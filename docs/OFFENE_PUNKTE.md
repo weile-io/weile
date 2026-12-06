@@ -51,6 +51,11 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   nicht geprüft.
 - **CI-Runner:** `macos-26` ist fest eingetragen und muss umgestellt werden, sobald GitHub ihn
   einstellt (`macos-14` war schon weg).
+- **Paketname unter Linux kollidiert:** Das `.deb` heißt `context`, unter Ubuntu ist `context`
+  aber schon das Textsatzsystem ConTeXt (Version 2023.05…, geprüft mit `apt-cache show context`).
+  Möglich sind Paketkonflikte und dass `apt` unsere 0.1.0 als veraltet ersetzt (nicht
+  ausprobiert). Zusammen mit der Namensfrage klären (Name ist generisch, ähnliche App
+  „Contextly Notes“ für Apple-Geräte).
 - **Größe:** Der Editor-Chunk ist rund 1 MB; das Linux-Artefakt (vor allem das AppImage) ist
   119 MiB groß.
 
