@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { ContextApi } from './types';
 
 /** Echte Umsetzung: ruft die Commands in src-tauri/src/lib.rs auf. */
@@ -28,4 +29,19 @@ export const tauriApi: ContextApi = {
   getSetting: (key) => invoke('get_setting', { key }),
   setSetting: (key, value) => invoke('set_setting', { key, value }),
   exportAll: (folder, files) => invoke('export_all', { folder, files }),
+  quickNoteStatus: () => invoke('quick_note_status'),
+  setQuickNoteShortcut: (shortcut) => invoke('set_quick_note_shortcut', { shortcut }),
+  onQuickNote: (handler) => {
+    // listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet.
+    let unlisten: (() => void) | null = null;
+    let gone = false;
+    void listen<number>('quick-note', (e) => handler(e.payload)).then((u) => {
+      if (gone) u();
+      else unlisten = u;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  },
 };

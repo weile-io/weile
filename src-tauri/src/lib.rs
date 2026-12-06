@@ -168,14 +168,154 @@ fn export_all(
         .map(|dir| dir.display().to_string())
 }
 
+// ---------------------------------------------------------------- Schnellnotiz (systemweit)
+
+/// Systemweites Tastenkürzel: holt das Fenster nach vorn und meldet dem Frontend den Zeitpunkt
+/// des Tastendrucks (`quick-note`, Unix-ms). Das Frontend legt das Dokument an, weil nur es die
+/// lokale IANA-Zeitzone kennt.
+#[cfg(desktop)]
+mod quick_note {
+    use std::sync::Mutex;
+
+    use serde::Serialize;
+    use tauri::{AppHandle, Emitter, Manager, Runtime};
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+    pub const DEFAULT: &str = "CommandOrControl+Alt+N";
+    pub const SETTING: &str = "quickNoteShortcut";
+    pub const EVENT: &str = "quick-note";
+
+    #[derive(Debug, Clone, Default, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Status {
+        pub shortcut: String,
+        pub active: bool,
+        pub error: Option<String>,
+        /// Hinweis zur Plattform, z. B. dass Wayland nicht unterstützt wird.
+        pub note: Option<String>,
+    }
+
+    /// Das Plugin (global-hotkey) kann unter Linux nur X11; unter Wayland greift das Kürzel
+    /// höchstens, solange ein X11-Fenster den Fokus hat.
+    pub fn platform_note(session_type: Option<&str>, wayland_display: bool) -> Option<String> {
+        let wayland =
+            session_type.is_some_and(|t| t.eq_ignore_ascii_case("wayland")) || wayland_display;
+        (cfg!(target_os = "linux") && wayland).then(|| {
+            "Unter Wayland funktionieren systemweite Kürzel nicht (nur X11). Alternative: in den \
+             Systemeinstellungen ein Kürzel anlegen, das die App startet bzw. nach vorn holt."
+                .to_string()
+        })
+    }
+
+    fn current_note() -> Option<String> {
+        platform_note(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        )
+    }
+
+    pub type State = Mutex<Status>;
+
+    fn trigger<R: Runtime>(app: &AppHandle<R>) {
+        let at = super::now();
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        let _ = app.emit(EVENT, at);
+    }
+
+    /// Kürzel registrieren; ein vorher aktives eigenes Kürzel wird erst danach freigegeben,
+    /// damit bei einem Fehler das alte erhalten bleibt.
+    pub fn register<R: Runtime>(app: &AppHandle<R>, shortcut: &str) -> Status {
+        let state = app.state::<State>();
+        let mut st = state.lock().expect("Schnellnotiz-Status");
+        let gs = app.global_shortcut();
+        let same = st.active && st.shortcut.eq_ignore_ascii_case(shortcut);
+        if same {
+            return st.clone();
+        }
+        match gs.on_shortcut(shortcut, |app, _sc, ev| {
+            if ev.state() == ShortcutState::Pressed {
+                trigger(app);
+            }
+        }) {
+            Ok(()) => {
+                if st.active {
+                    let _ = gs.unregister(st.shortcut.as_str());
+                }
+                *st = Status {
+                    shortcut: shortcut.to_string(),
+                    active: true,
+                    error: None,
+                    note: current_note(),
+                };
+            }
+            Err(e) => {
+                if !st.active {
+                    st.shortcut = shortcut.to_string();
+                }
+                st.error = Some(format!("„{shortcut}“ ist nicht verfügbar: {e}"));
+                st.note = current_note();
+            }
+        }
+        st.clone()
+    }
+}
+
+// Beide Commands sind bewusst synchron: Tauri führt sie auf dem Hauptthread aus, und unter macOS
+// muss das Plugin dort registrieren (es leitet sonst dorthin um und blockiert).
+#[cfg(desktop)]
+#[tauri::command]
+fn quick_note_status(state: tauri::State<quick_note::State>) -> CmdResult<quick_note::Status> {
+    state.lock().map(|s| s.clone()).map_err(|e| e.to_string())
+}
+
+/// Neues Kürzel setzen; gespeichert wird es nur, wenn die Registrierung klappt.
+#[cfg(desktop)]
+#[tauri::command]
+fn set_quick_note_shortcut(
+    app: tauri::AppHandle,
+    db: Db,
+    shortcut: String,
+) -> CmdResult<quick_note::Status> {
+    let shortcut = shortcut.trim();
+    if shortcut.is_empty() {
+        return Err("Kein Tastenkürzel angegeben".into());
+    }
+    let status = quick_note::register(&app, shortcut);
+    if status.active && status.error.is_none() {
+        with(&db, |s| {
+            s.set_setting(quick_note::SETTING, &Value::String(shortcut.into()))
+        })?;
+    }
+    Ok(status)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let store = Store::open(&dir.join("context.db"))?;
+            #[cfg(desktop)]
+            let shortcut = store
+                .get_setting(quick_note::SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| quick_note::DEFAULT.to_string());
             app.manage(Mutex::new(store));
+            #[cfg(desktop)]
+            {
+                app.manage(quick_note::State::default());
+                quick_note::register(app.handle(), &shortcut);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -201,8 +341,43 @@ pub fn run() {
             empty_trash,
             get_setting,
             set_setting,
-            export_all
+            export_all,
+            #[cfg(desktop)]
+            quick_note_status,
+            #[cfg(desktop)]
+            set_quick_note_shortcut
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Start von context");
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    use super::quick_note;
+    use std::str::FromStr;
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+
+    #[test]
+    fn default_shortcut_parses() {
+        let s = Shortcut::from_str(quick_note::DEFAULT).unwrap();
+        assert_eq!(s.key, Code::KeyN);
+        assert!(s.mods.contains(Modifiers::ALT));
+        // Vom Frontend aufgezeichnete Kombinationen nutzen KeyboardEvent.code.
+        let r = Shortcut::from_str("Control+Shift+Digit1").unwrap();
+        assert_eq!(r.key, Code::Digit1);
+        assert!(r.mods.contains(Modifiers::CONTROL | Modifiers::SHIFT));
+        assert!(Shortcut::from_str("Control+Gibtsnicht").is_err());
+    }
+
+    #[test]
+    fn wayland_note_only_on_linux_wayland() {
+        let w = quick_note::platform_note(Some("wayland"), false);
+        assert_eq!(w.is_some(), cfg!(target_os = "linux"));
+        assert_eq!(
+            quick_note::platform_note(Some("x11"), true).is_some(),
+            cfg!(target_os = "linux")
+        );
+        assert!(quick_note::platform_note(Some("x11"), false).is_none());
+        assert!(quick_note::platform_note(None, false).is_none());
+    }
 }

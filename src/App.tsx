@@ -143,6 +143,20 @@ export function App({ api, now = Date.now }: Props) {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [toggleOverlay]);
 
+  // Systemweite Schnellnotiz: Dokument zum Zeitpunkt des Tastendrucks, Cursor im Editor.
+  const createRef = useRef(create);
+  useEffect(() => {
+    createRef.current = create;
+  }, [create]);
+  useEffect(
+    () =>
+      api.onQuickNote((at) => {
+        toggleOverlay(null);
+        void createRef.current(at);
+      }),
+    [api, toggleOverlay],
+  );
+
   useEffect(() => {
     docLinkStore.setOpenHandler((id) => go({ view: 'doc', id }));
     docLinkStore.setLoader((id) => api.getDocument(id));
@@ -232,7 +246,7 @@ export function App({ api, now = Date.now }: Props) {
       {palette && (
         <CommandPalette api={api} commands={commands} onOpenDocument={(id) => go({ view: 'doc', id })} onClose={() => toggleOverlay(null)} onError={onError} />
       )}
-      {overlay === 'help' && <ShortcutHelp onClose={() => toggleOverlay(null)} />}
+      {overlay === 'help' && <ShortcutHelp api={api} onClose={() => toggleOverlay(null)} />}
     </div>
   );
 }

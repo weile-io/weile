@@ -40,10 +40,11 @@ function markFirst(text: string, terms: string[]): string {
  * In-Memory-Umsetzung der API für den Browser (ohne Tauri) und für Tests.
  * Vereinfacht gegenüber dem Rust-Kern: Historie = ein Schnappschuss je Speichern (ohne Zusammenfassen).
  */
-export function createMemoryApi(clock: () => number = Date.now): ContextApi & { exports: { folder: string; files: ExportFile[] }[] } {
+export function createMemoryApi(clock: () => number = Date.now): ContextApi & { exports: { folder: string; files: ExportFile[] }[]; triggerQuickNote: (at: number) => void } {
   const docs = new Map<string, Entry>();
   const settings = new Map<string, unknown>();
   const exports: { folder: string; files: ExportFile[] }[] = [];
+  const quickNoteHandlers = new Set<(at: number) => void>();
   let seq = 0;
 
   const get = (id: string): Entry => {
@@ -198,10 +199,22 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & { 
     async setSetting(key, value) {
       settings.set(key, clone(value));
     },
+    async quickNoteStatus() {
+      return null;
+    },
+    async setQuickNoteShortcut() {
+      throw new Error('Systemweite Kürzel gibt es nur in der Desktop-App');
+    },
+    onQuickNote(handler) {
+      quickNoteHandlers.add(handler);
+      return () => quickNoteHandlers.delete(handler);
+    },
     async exportAll(folder: string, files: ExportFile[]) {
       exports.push({ folder, files: clone(files) });
       return `Browser-Vorschau – nichts geschrieben (${folder}, ${files.length} Markdown-Dateien)`;
     },
   };
-  return Object.assign(api, { exports });
+  /** Für Tests: so tun, als wäre das systemweite Kürzel gedrückt worden. */
+  const triggerQuickNote = (at: number) => quickNoteHandlers.forEach((h) => h(at));
+  return Object.assign(api, { exports, triggerQuickNote });
 }

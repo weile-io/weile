@@ -70,6 +70,15 @@ export interface ListOptions {
   tag?: string;
 }
 
+/** Systemweites Kürzel für die Schnellnotiz (nur Desktop). */
+export interface QuickNoteStatus {
+  /** Tauri-Schreibweise, z. B. `CommandOrControl+Alt+N`. */
+  shortcut: string;
+  active: boolean;
+  error: string | null;
+  note: string | null;
+}
+
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
 export interface ContextApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
@@ -96,4 +105,9 @@ export interface ContextApi {
   setSetting(key: string, value: unknown): Promise<void>;
   /** Schreibt JSON (alle Dokumente, mit Historie) und die Markdown-Dateien in einen neuen Ordner; gibt den Pfad zurück. */
   exportAll(folder: string, files: ExportFile[]): Promise<string>;
+  /** `null`, wenn es kein systemweites Kürzel gibt (Browser-Vorschau). */
+  quickNoteStatus(): Promise<QuickNoteStatus | null>;
+  setQuickNoteShortcut(shortcut: string): Promise<QuickNoteStatus>;
+  /** Meldet jeden Druck des systemweiten Kürzels mit dessen Zeitpunkt; gibt eine Abmeldefunktion zurück. */
+  onQuickNote(handler: (at: number) => void): () => void;
 }

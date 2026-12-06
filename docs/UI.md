@@ -39,8 +39,17 @@ Startansicht:                      Dokument offen:
   Cursor sofort **im Editor** (Titel optional).
 - **Klick auf eine Stelle der Zeitachse/Timeline**: neues Dokument mit genau dieser Ankerzeit
   (für nachträglich erfasste Termine).
-- **Nach v1:** systemweiter Kurzbefehl öffnet ein Schnellnotiz-Fenster, auch wenn die App im
-  Hintergrund läuft (Tauri Global-Shortcut-Plugin; Verhalten unter Linux/Wayland vorher prüfen).
+- **Systemweite Schnellnotiz (umgesetzt):** `Strg/⌘ + Alt + N` (änderbar in der
+  Tastenkürzel-Übersicht, per Aufzeichnen) holt das Hauptfenster nach vorn und legt ein Dokument
+  mit dem **Zeitpunkt des Tastendrucks** an; der Cursor steht im Editor. Abweichung vom Entwurf:
+  kein eigenes Schnellnotiz-Fenster, sondern das normale Dokument im Hauptfenster – so hat die
+  Notiz sofort ihre Kontext-Seitenleiste.
+  - Wirkt nur, **solange die App läuft** (auch minimiert). Schließen beendet die App; ein
+    Tray-Symbol zum Weiterlaufen im Hintergrund gibt es noch nicht.
+  - **Linux nur X11:** das Plugin (`global-hotkey`) unterstützt laut README „Linux (X11 Only)“;
+    unter Wayland zeigt die Übersicht einen Hinweis. Ist die Kombination von einem anderen
+    Programm belegt, wird der Fehler dort angezeigt und das alte Kürzel bleibt aktiv.
+  - Geprüft: unter X11 (Xvfb + `xdotool`) Ende-zu-Ende; macOS/Windows nur gebaut, nicht bedient.
 
 ## 4. Historie
 

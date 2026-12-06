@@ -34,6 +34,8 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   YAML-Frontmatter und Obsidian-Links).
 - Tastenkürzel passend zur Plattform beschriftet (⌘ bzw. Strg). Übersicht mit `Strg/⌘ + /`;
   `/` springt ins Suchfeld der Timeline.
+- Systemweite Schnellnotiz mit `Strg/⌘ + Alt + N` (änderbar): neues Dokument zum Zeitpunkt des
+  Tastendrucks, solange die App läuft. Unter Linux nur mit X11, nicht unter Wayland.
 
 ## Entwickeln
 
