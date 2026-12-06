@@ -1,0 +1,109 @@
+import '@blocknote/core/fonts/inter.css';
+import '@blocknote/mantine/style.css';
+import { de } from '@blocknote/core/locales';
+import { BlockNoteView } from '@blocknote/mantine';
+import { SuggestionMenuController, useCreateBlockNote, type DefaultReactSuggestionItem } from '@blocknote/react';
+import { useEffect, useRef } from 'react';
+import type { BlockJson, ContextApi } from '../api/types';
+import { normalizeTag } from '../lib/blocks';
+import { formatDay } from '../lib/time';
+import { docLinkStore, documentLabel } from './docLinkStore';
+import { schema } from './schema';
+
+export const SAVE_DELAY_MS = 800;
+
+interface Props {
+  api: ContextApi;
+  documentId: string;
+  anchorAt: number;
+  initialBlocks: BlockJson[];
+  theme: 'light' | 'dark';
+  /** Nach jedem erfolgreichen Speichern (z. B. um Tags neu zu laden). */
+  onSaved?: () => void;
+  onError?: (message: string) => void;
+  autoFocus?: boolean;
+}
+
+/**
+ * EditorAdapter: einzige Stelle, die BlockNote kennt. Speichert entprellt den kompletten
+ * Block-Baum über die API; den Block-Vergleich macht das Backend.
+ */
+export function Editor({ api, documentId, anchorAt, initialBlocks, theme, onSaved, onError, autoFocus }: Props) {
+  const editor = useCreateBlockNote(
+    {
+      schema,
+      dictionary: de,
+      // Leere Dokumente: BlockNote legt selbst einen leeren Absatz an.
+      initialContent: initialBlocks.length ? (initialBlocks as never) : undefined,
+    },
+    [documentId],
+  );
+
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirty = useRef(false);
+  const cbs = useRef({ onSaved, onError });
+  cbs.current = { onSaved, onError };
+
+  const flush = useRef(async () => {});
+  flush.current = async () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (!dirty.current) return;
+    dirty.current = false;
+    try {
+      await api.saveDocument(documentId, editor.document as unknown as BlockJson[]);
+      cbs.current.onSaved?.();
+    } catch (e) {
+      dirty.current = true;
+      cbs.current.onError?.(`Speichern fehlgeschlagen: ${String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    const save = () => void flush.current();
+    window.addEventListener('beforeunload', save);
+    document.addEventListener('visibilitychange', save);
+    if (autoFocus) editor.focus();
+    return () => {
+      window.removeEventListener('beforeunload', save);
+      document.removeEventListener('visibilitychange', save);
+      save(); // beim Verlassen des Dokuments sofort speichern
+    };
+  }, [editor, autoFocus]);
+
+  const onChange = () => {
+    dirty.current = true;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => void flush.current(), SAVE_DELAY_MS);
+  };
+
+  const linkItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {
+    const docs = await api.suggestDocuments(query, anchorAt, documentId);
+    docLinkStore.remember(docs);
+    return docs.map((d) => ({
+      title: documentLabel(d),
+      subtext: d.title ? formatDay(d.anchorAt) : d.snippet.slice(0, 60),
+      onItemClick: () => editor.insertInlineContent([{ type: 'docLink', props: { documentId: d.id } }, ' ']),
+    }));
+  };
+
+  const tagItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {
+    const q = normalizeTag(query);
+    const insert = (name: string) => () => editor.insertInlineContent([{ type: 'tag', props: { name } }, ' ']);
+    const known = (await api.allTags()).filter(([t]) => t.includes(q)).slice(0, 8);
+    const items: DefaultReactSuggestionItem[] = known.map(([t, n]) => ({
+      title: `#${t}`,
+      subtext: n === 1 ? '1 Dokument' : `${n} Dokumente`,
+      onItemClick: insert(t),
+    }));
+    if (q && !known.some(([t]) => t === q)) items.unshift({ title: `#${q}`, subtext: 'Neues Tag', onItemClick: insert(q) });
+    return items;
+  };
+
+  return (
+    <BlockNoteView editor={editor} theme={theme} onChange={onChange} className="ctx-editor">
+      <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
+      <SuggestionMenuController triggerCharacter="#" getItems={tagItems} />
+    </BlockNoteView>
+  );
+}

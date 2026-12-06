@@ -1,0 +1,190 @@
+import { extractBlocks, normalizeTag } from '../lib/blocks';
+import type { BlockJson, ContextApi, DocumentData, DocumentMeta, SaveResult } from './types';
+
+interface Entry {
+  meta: Omit<DocumentMeta, 'snippet' | 'tags'>;
+  blocks: BlockJson[];
+  /** Ein Schnappschuss pro Speichern, für die Historie. */
+  versions: { at: number; blocks: BlockJson[] }[];
+}
+
+const clone = <T,>(v: T): T => structuredClone(v);
+
+function flatIds(blocks: BlockJson[], out = new Map<string, string>()): Map<string, string> {
+  blocks.forEach((b) => {
+    const { children, ...own } = b;
+    out.set(b.id, JSON.stringify(own));
+    flatIds(children ?? [], out);
+  });
+  return out;
+}
+
+function structureOf(blocks: BlockJson[]): string {
+  const s = (bs: BlockJson[]): unknown => bs.map((b) => [b.id, s(b.children ?? [])]);
+  return JSON.stringify(s(blocks));
+}
+
+/**
+ * In-Memory-Umsetzung der API für den Browser (ohne Tauri) und für Tests.
+ * Vereinfacht gegenüber dem Rust-Kern: Historie = ein Schnappschuss je Speichern (ohne Zusammenfassen).
+ */
+export function createMemoryApi(clock: () => number = Date.now): ContextApi {
+  const docs = new Map<string, Entry>();
+  const settings = new Map<string, unknown>();
+  let seq = 0;
+
+  const get = (id: string): Entry => {
+    const e = docs.get(id);
+    if (!e) throw new Error(`Nicht gefunden: Dokument ${id}`);
+    return e;
+  };
+  const metaOf = (e: Entry): DocumentMeta => {
+    const ex = extractBlocks(e.blocks);
+    const snippet = ex.text.length > 200 ? ex.text.slice(0, 200) + '…' : ex.text;
+    return { ...e.meta, snippet, tags: ex.tags };
+  };
+  const live = () => [...docs.values()].filter((e) => e.meta.deletedAt === null).map(metaOf);
+  const byAnchorDesc = (a: DocumentMeta, b: DocumentMeta) => b.anchorAt - a.anchorAt || b.id.localeCompare(a.id);
+
+  const api: ContextApi = {
+    async createDocument(tz, anchorAt) {
+      if (!tz.trim()) throw new Error('Ungültig: Zeitzone fehlt');
+      const now = clock();
+      const id = `doc-${String(++seq).padStart(4, '0')}`;
+      const e: Entry = {
+        meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null },
+        blocks: [],
+        versions: [],
+      };
+      docs.set(id, e);
+      return metaOf(e);
+    },
+    async getDocument(id) {
+      const e = get(id);
+      return { ...metaOf(e), blocks: clone(e.blocks) } satisfies DocumentData;
+    },
+    async saveDocument(id, blocks) {
+      const e = get(id);
+      if (e.meta.deletedAt !== null) throw new Error(`Ungültig: Dokument ${id} liegt im Papierkorb`);
+      const before = flatIds(e.blocks);
+      const after = flatIds(blocks);
+      const res: SaveResult = { created: [], updated: [], deleted: [], structureChanged: structureOf(e.blocks) !== structureOf(blocks) };
+      after.forEach((v, k) => {
+        if (!before.has(k)) res.created.push(k);
+        else if (before.get(k) !== v) res.updated.push(k);
+      });
+      before.forEach((_, k) => !after.has(k) && res.deleted.push(k));
+      if (res.created.length || res.updated.length || res.deleted.length || res.structureChanged) {
+        const now = clock();
+        e.blocks = clone(blocks);
+        e.meta.updatedAt = now;
+        e.versions.push({ at: now, blocks: clone(blocks) });
+      }
+      return res;
+    },
+    async setTitle(id, title) {
+      const e = get(id);
+      e.meta.title = title;
+      e.meta.updatedAt = clock();
+      return metaOf(e);
+    },
+    async setAnchor(id, anchorAt, tz) {
+      if (!tz.trim()) throw new Error('Ungültig: Zeitzone fehlt');
+      const e = get(id);
+      Object.assign(e.meta, { anchorAt, anchorTz: tz, updatedAt: clock() });
+      return metaOf(e);
+    },
+    async listDocuments(opts = {}) {
+      const tag = opts.tag ? normalizeTag(opts.tag) : null;
+      return live()
+        .filter((m) => (opts.from === undefined || m.anchorAt >= opts.from) && (opts.to === undefined || m.anchorAt <= opts.to))
+        .filter((m) => !tag || m.tags.includes(tag))
+        .sort(byAnchorDesc);
+    },
+    async history(id) {
+      return get(id).versions.map((v) => ({ at: v.at }));
+    },
+    async documentAt(id, at) {
+      const v = get(id).versions.filter((x) => x.at <= at).pop();
+      return v ? clone(v.blocks) : [];
+    },
+    async restoreVersion(id, at) {
+      return api.saveDocument(id, await api.documentAt(id, at));
+    },
+    async near(id, windowMs) {
+      const me = metaOf(get(id));
+      return live()
+        .filter((m) => m.id !== id && Math.abs(m.anchorAt - me.anchorAt) <= windowMs)
+        .sort((a, b) => Math.abs(a.anchorAt - me.anchorAt) - Math.abs(b.anchorAt - me.anchorAt))
+        .map((m) => ({ ...m, deltaMs: m.anchorAt - me.anchorAt, sharedTags: m.tags.filter((t) => me.tags.includes(t)) }));
+    },
+    async parallel(id) {
+      const mine = get(id).versions.map((v) => v.at);
+      const margin = 5 * 60_000;
+      return [...docs.values()]
+        .filter((e) => e.meta.id !== id && e.meta.deletedAt === null)
+        .map((e) => ({ e, hits: e.versions.map((v) => v.at).filter((t) => mine.some((m) => Math.abs(m - t) <= margin)) }))
+        .filter((x) => x.hits.length)
+        .map((x) => ({ ...metaOf(x.e), from: Math.min(...x.hits), to: Math.max(...x.hits) }));
+    },
+    async backlinks(id) {
+      get(id);
+      return [...docs.values()]
+        .filter((e) => e.meta.id !== id && e.meta.deletedAt === null && extractBlocks(e.blocks).links.includes(id))
+        .map(metaOf)
+        .sort(byAnchorDesc);
+    },
+    async search(query) {
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+      const tags = words.filter((w) => w.startsWith('#')).map(normalizeTag);
+      const terms = words.filter((w) => !w.startsWith('#'));
+      if (!words.length) return [];
+      return live()
+        .filter((m) => tags.every((t) => m.tags.includes(t)))
+        .filter((m) => terms.every((t) => `${m.title} ${m.snippet}`.toLowerCase().includes(t)))
+        .sort(byAnchorDesc)
+        .map((m) => ({ ...m, excerpt: m.snippet }));
+    },
+    async suggestDocuments(query, around, exclude) {
+      const q = query.trim().toLowerCase();
+      return live()
+        .filter((m) => m.id !== exclude && `${m.title} ${m.snippet}`.toLowerCase().includes(q))
+        .sort((a, b) => Math.abs(a.anchorAt - around) - Math.abs(b.anchorAt - around))
+        .slice(0, 10);
+    },
+    async allTags() {
+      const counts = new Map<string, number>();
+      live().forEach((m) => m.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)));
+      return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    },
+    async trash(id) {
+      const e = get(id);
+      e.meta.deletedAt = clock();
+      return metaOf(e);
+    },
+    async restore(id) {
+      const e = get(id);
+      e.meta.deletedAt = null;
+      return metaOf(e);
+    },
+    async listTrash() {
+      return [...docs.values()].filter((e) => e.meta.deletedAt !== null).map(metaOf);
+    },
+    async purge(id) {
+      if (get(id).meta.deletedAt === null) throw new Error(`Ungültig: Dokument ${id} ist nicht im Papierkorb`);
+      docs.delete(id);
+    },
+    async emptyTrash() {
+      const ids = (await api.listTrash()).map((m) => m.id);
+      ids.forEach((id) => docs.delete(id));
+      return ids.length;
+    },
+    async getSetting<T>(key: string) {
+      return (settings.has(key) ? clone(settings.get(key)) : null) as T | null;
+    },
+    async setSetting(key, value) {
+      settings.set(key, clone(value));
+    },
+  };
+  return api;
+}

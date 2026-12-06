@@ -1,0 +1,85 @@
+// Spiegel der Rust-Typen aus crates/context-core/src/model.rs (serde camelCase).
+
+/** Ein Block im BlockNote-JSON-Format (`editor.document`). */
+export interface BlockJson {
+  id: string;
+  type: string;
+  props: Record<string, unknown>;
+  content?: unknown;
+  children: BlockJson[];
+}
+
+export interface DocumentMeta {
+  id: string;
+  title: string;
+  /** Unix-Millisekunden UTC. */
+  anchorAt: number;
+  /** IANA-Zeitzone, z. B. "Europe/Berlin". */
+  anchorTz: string;
+  snippet: string;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
+export interface DocumentData extends DocumentMeta {
+  blocks: BlockJson[];
+}
+
+export interface SaveResult {
+  created: string[];
+  updated: string[];
+  deleted: string[];
+  structureChanged: boolean;
+}
+
+export interface HistoryPoint {
+  at: number;
+}
+
+export interface NearDocument extends DocumentMeta {
+  deltaMs: number;
+  sharedTags: string[];
+}
+
+export interface ParallelDocument extends DocumentMeta {
+  from: number;
+  to: number;
+}
+
+export interface SearchHit extends DocumentMeta {
+  excerpt: string;
+}
+
+export interface ListOptions {
+  from?: number;
+  to?: number;
+  tag?: string;
+}
+
+/** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
+export interface ContextApi {
+  createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
+  getDocument(id: string): Promise<DocumentData>;
+  saveDocument(id: string, blocks: BlockJson[]): Promise<SaveResult>;
+  setTitle(id: string, title: string): Promise<DocumentMeta>;
+  setAnchor(id: string, anchorAt: number, tz: string): Promise<DocumentMeta>;
+  listDocuments(opts?: ListOptions): Promise<DocumentMeta[]>;
+  history(id: string): Promise<HistoryPoint[]>;
+  documentAt(id: string, at: number): Promise<BlockJson[]>;
+  restoreVersion(id: string, at: number): Promise<SaveResult>;
+  near(id: string, windowMs: number): Promise<NearDocument[]>;
+  parallel(id: string): Promise<ParallelDocument[]>;
+  backlinks(id: string): Promise<DocumentMeta[]>;
+  search(query: string): Promise<SearchHit[]>;
+  suggestDocuments(query: string, around: number, exclude?: string): Promise<DocumentMeta[]>;
+  allTags(): Promise<[string, number][]>;
+  trash(id: string): Promise<DocumentMeta>;
+  restore(id: string): Promise<DocumentMeta>;
+  listTrash(): Promise<DocumentMeta[]>;
+  purge(id: string): Promise<void>;
+  emptyTrash(): Promise<number>;
+  getSetting<T = unknown>(key: string): Promise<T | null>;
+  setSetting(key: string, value: unknown): Promise<void>;
+}

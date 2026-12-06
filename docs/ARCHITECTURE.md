@@ -240,6 +240,12 @@ formatierte Ankerzeit (z. B. „Do, 6. Dez. 14:32“). Der Titel gehört nicht z
 Bekannte Unschärfe: Durch Coalescing sind Zwischenstände innerhalb eines 30-s-Fensters nicht
 abrufbar. Das ist gewollt.
 
+Historienpunkte (für den Regler) sind die `last_edit`-Zeitpunkte aller Versionen; Punkte, die mitten
+in einer anderen (zusammengefassten) Bearbeitungsphase liegen, entfallen, weil die Rekonstruktion
+dort ohnehin schon das Ende dieser Phase zeigt. Ein `delete` wird nie zusammengefasst; folgt danach
+wieder eine Version derselben ID (BlockNote-Undo, siehe `docs/spikes/blocknote-ids.md`), wird sie als
+neues `create` geführt.
+
 ### 6.4 Zeitlicher Kontext (Seitenleiste)
 
 Drei Abschnitte, alle aus Indizes beantwortbar:
@@ -291,8 +297,9 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
 
 ### 6.6 Suche
 
-FTS5 über den Klartext der Blöcke (aus BlockNotes `StyledText`-Elementen extrahiert, `docLink` als
-Titel). Ergebnisse werden standardmäßig **nach Ankerzeit** gruppiert/sortiert, nicht nur nach
+FTS5 über den Klartext der Blöcke (aus BlockNotes `text`-Elementen extrahiert, Tags als `#tag`)
+plus den Titel (eigene Zeile mit `block_id = ''`). Suchwörter werden als Präfix gesucht; mehrere
+Wörter müssen derzeit **im selben Block** (bzw. im Titel) vorkommen – bewusste Vereinfachung für v1. Ergebnisse werden standardmäßig **nach Ankerzeit** gruppiert/sortiert, nicht nur nach
 Relevanz.
 
 ### 6.7 Export (v1)
@@ -313,16 +320,19 @@ Relevanz.
 
 ```
 context/
-├─ src-tauri/                 Rust-Crate (Tauri v2)
-│  ├─ src/{main.rs, lib.rs}
-│  ├─ src/commands/  src/service/  src/model/  src/db/
-│  ├─ migrations/             SQL-Migrationen (nummeriert)
-│  └─ tauri.conf.json
+├─ crates/context-core/       Rust-Kern ohne Tauri: Migrationen, Store (Diff, Historie, Kontext,
+│                             Links/Tags, Suche, Papierkorb), vollständig mit cargo test geprüft
+├─ src-tauri/                 Tauri-Hülle: dünne Commands → context-core, App-Datenverzeichnis
 ├─ src/                       React-App
-│  ├─ api/  components/  views/  editor/  (EditorAdapter, BlockNote-Schema, docLink)
-├─ docs/ARCHITECTURE.md
-└─ package.json, vite.config.ts
+│  ├─ api/                    ContextApi (Tauri) + In-Memory-Variante für Browser und Tests
+│  ├─ editor/                 EditorAdapter: BlockNote-Schema (docLink, tag), Speichern
+│  ├─ views/ components/ lib/
+├─ docs/                      ARCHITECTURE.md, UI.md, spikes/
+└─ spikes/                    Wegwerf-Experimente
 ```
+
+Abweichung vom ersten Entwurf: Der Kern ist ein **eigenes Crate ohne Tauri-Abhängigkeit**. So
+lassen sich Logik und Tests ohne WebView-Bibliotheken bauen, und die Tauri-Schicht bleibt dünn.
 
 - **SQLite-Zugriff:** Vorschlag `rusqlite` (Feature `bundled` → eigene SQLite-Version mit FTS5,
   unabhängig vom System) + `rusqlite_migration`. Synchron hinter einem `Mutex<Connection>`; für eine
