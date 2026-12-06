@@ -1,0 +1,786 @@
+//! `Store`: alle Operationen auf der Datenbank.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use serde_json::Value;
+
+use crate::blocks::{self, canonical, extract, flatten, normalize_tag, truncate};
+use crate::db;
+use crate::model::*;
+use crate::{Error, Result};
+
+/// Änderungen am selben Block innerhalb dieses Fensters werden zu einer Version zusammengefasst.
+pub const DEFAULT_COALESCE_MS: i64 = 30_000;
+const SNIPPET_CHARS: usize = 200;
+const TAG_SEP: char = '\u{1f}';
+
+const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
+     (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag))";
+
+fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
+    let tags: Option<String> = r.get(8)?;
+    Ok(DocumentMeta {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        anchor_at: r.get(2)?,
+        anchor_tz: r.get(3)?,
+        snippet: r.get(4)?,
+        created_at: r.get(5)?,
+        updated_at: r.get(6)?,
+        deleted_at: r.get(7)?,
+        tags: tags
+            .map(|t| t.split(TAG_SEP).map(str::to_string).collect())
+            .unwrap_or_default(),
+    })
+}
+
+pub struct Store {
+    conn: Connection,
+    coalesce_ms: i64,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        Ok(Self {
+            conn: db::open(path)?,
+            coalesce_ms: DEFAULT_COALESCE_MS,
+        })
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Ok(Self {
+            conn: db::open_in_memory()?,
+            coalesce_ms: DEFAULT_COALESCE_MS,
+        })
+    }
+
+    pub fn with_coalesce_ms(mut self, ms: i64) -> Self {
+        self.coalesce_ms = ms;
+        self
+    }
+
+    // ------------------------------------------------------------------ Dokumente
+
+    /// Legt ein leeres Dokument an. Ankerzeit = `anchor_at` oder `now`.
+    pub fn create_document(
+        &mut self,
+        now: i64,
+        tz: &str,
+        anchor_at: Option<i64>,
+    ) -> Result<DocumentMeta> {
+        if tz.trim().is_empty() {
+            return Err(Error::Invalid("Zeitzone fehlt".into()));
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at) VALUES (?1, '', ?2, ?3, ?4, ?4)",
+            params![id, anchor_at.unwrap_or(now), tz, now],
+        )?;
+        tx.execute(
+            "INSERT INTO document_structure (document_id, structure, updated_at) VALUES (?1, '[]', ?2)",
+            params![id, now],
+        )?;
+        let meta = load_meta(&tx, &id)?;
+        write_document_version(&tx, &meta, now, 0)?;
+        tx.commit()?;
+        Ok(meta)
+    }
+
+    pub fn get_meta(&self, id: &str) -> Result<DocumentMeta> {
+        load_meta(&self.conn, id)
+    }
+
+    pub fn get_document(&self, id: &str) -> Result<Document> {
+        let meta = load_meta(&self.conn, id)?;
+        let structure: String = self.conn.query_row(
+            "SELECT structure FROM document_structure WHERE document_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
+        let contents = stmt
+            .query_map([id], |r| {
+                Ok(FlatBlock {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    props: r.get(2)?,
+                    content: r.get(3)?,
+                })
+            })?
+            .map(|fb| fb.map(|fb| (fb.id.clone(), fb)))
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        Ok(Document {
+            meta,
+            blocks: blocks::assemble(&structure, &contents),
+        })
+    }
+
+    /// Speichert den vollständigen Editor-Stand. Vergleicht Block für Block mit dem gespeicherten
+    /// Stand und schreibt Historie, Links, Tags und Suchindex.
+    pub fn save_document(
+        &mut self,
+        id: &str,
+        new_blocks: &[Block],
+        now: i64,
+    ) -> Result<SaveResult> {
+        let window = self.coalesce_ms;
+        let tx = self.conn.transaction()?;
+        let meta = load_meta(&tx, id)?;
+        if meta.deleted_at.is_some() {
+            return Err(Error::Invalid(format!("Dokument {id} liegt im Papierkorb")));
+        }
+        let (flat, structure) = flatten(new_blocks);
+        let mut seen = HashSet::new();
+        if let Some(dup) = flat.iter().find(|f| !seen.insert(f.id.as_str())) {
+            return Err(Error::Invalid(format!("Block-ID doppelt: {}", dup.id)));
+        }
+
+        let current = load_blocks(&tx, id)?;
+        let mut result = SaveResult::default();
+        for fb in &flat {
+            match current.get(&fb.id) {
+                None => {
+                    tx.execute(
+                        "INSERT INTO blocks (document_id, block_id, type, props, content, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![id, fb.id, fb.kind, fb.props, fb.content, now],
+                    )?;
+                    write_block_version(&tx, id, &fb.id, "create", Some(fb), now, window)?;
+                    write_derived(&tx, id, fb)?;
+                    result.created.push(fb.id.clone());
+                }
+                Some(old) if old != fb => {
+                    tx.execute(
+                        "UPDATE blocks SET type = ?3, props = ?4, content = ?5, updated_at = ?6 WHERE document_id = ?1 AND block_id = ?2",
+                        params![id, fb.id, fb.kind, fb.props, fb.content, now],
+                    )?;
+                    write_block_version(&tx, id, &fb.id, "update", Some(fb), now, window)?;
+                    write_derived(&tx, id, fb)?;
+                    result.updated.push(fb.id.clone());
+                }
+                Some(_) => {}
+            }
+        }
+        let new_ids: HashSet<&str> = flat.iter().map(|f| f.id.as_str()).collect();
+        let mut gone: Vec<&String> = current
+            .keys()
+            .filter(|k| !new_ids.contains(k.as_str()))
+            .collect();
+        gone.sort();
+        for block_id in gone {
+            tx.execute(
+                "DELETE FROM blocks WHERE document_id = ?1 AND block_id = ?2",
+                params![id, block_id],
+            )?;
+            write_block_version(&tx, id, block_id, "delete", None, now, window)?;
+            clear_derived(&tx, id, block_id)?;
+            result.deleted.push(block_id.clone());
+        }
+
+        let structure_json = serde_json::to_string(&structure)?;
+        let old_structure: String = tx.query_row(
+            "SELECT structure FROM document_structure WHERE document_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        if old_structure != structure_json {
+            tx.execute(
+                "UPDATE document_structure SET structure = ?2, updated_at = ?3 WHERE document_id = ?1",
+                params![id, structure_json, now],
+            )?;
+            write_structure_version(&tx, id, &structure_json, now, window)?;
+            result.structure_changed = true;
+        }
+
+        if !result.is_empty() {
+            let text: Vec<String> = flat
+                .iter()
+                .map(|fb| extract(parse_content(fb).as_ref()).text)
+                .filter(|t| !t.is_empty())
+                .collect();
+            tx.execute(
+                "UPDATE documents SET snippet = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, truncate(&text.join(" "), SNIPPET_CHARS), now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn set_title(&mut self, id: &str, title: &str, now: i64) -> Result<DocumentMeta> {
+        let window = self.coalesce_ms;
+        let tx = self.conn.transaction()?;
+        load_meta(&tx, id)?;
+        tx.execute(
+            "UPDATE documents SET title = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, title, now],
+        )?;
+        tx.execute(
+            "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ''",
+            [id],
+        )?;
+        if !title.trim().is_empty() {
+            tx.execute(
+                "INSERT INTO blocks_fts (document_id, block_id, text) VALUES (?1, '', ?2)",
+                params![id, title],
+            )?;
+        }
+        let meta = load_meta(&tx, id)?;
+        write_document_version(&tx, &meta, now, window)?;
+        tx.commit()?;
+        Ok(meta)
+    }
+
+    pub fn set_anchor(
+        &mut self,
+        id: &str,
+        anchor_at: i64,
+        tz: &str,
+        now: i64,
+    ) -> Result<DocumentMeta> {
+        if tz.trim().is_empty() {
+            return Err(Error::Invalid("Zeitzone fehlt".into()));
+        }
+        let tx = self.conn.transaction()?;
+        load_meta(&tx, id)?;
+        tx.execute(
+            "UPDATE documents SET anchor_at = ?2, anchor_tz = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, anchor_at, tz, now],
+        )?;
+        let meta = load_meta(&tx, id)?;
+        write_document_version(&tx, &meta, now, 0)?;
+        tx.commit()?;
+        Ok(meta)
+    }
+
+    /// Timeline: nicht gelöschte Dokumente, neueste Ankerzeit zuerst, optional begrenzt.
+    pub fn list_documents(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+        tag: Option<&str>,
+    ) -> Result<Vec<DocumentMeta>> {
+        let sql = format!(
+            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL \
+             AND (?1 IS NULL OR d.anchor_at >= ?1) AND (?2 IS NULL OR d.anchor_at <= ?2) \
+             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM tags t WHERE t.document_id = d.id AND t.tag = ?3)) \
+             ORDER BY d.anchor_at DESC, d.id DESC"
+        );
+        let tag = tag.map(normalize_tag);
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![from, to, tag], meta_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ------------------------------------------------------------------ Historie
+
+    /// Zeitpunkte, zu denen sich Inhalt oder Struktur geändert haben (aufsteigend).
+    /// Jeder Punkt ist das Ende einer (ggf. zusammengefassten) Bearbeitungsphase.
+    pub fn history(&self, id: &str) -> Result<Vec<HistoryPoint>> {
+        load_meta(&self.conn, id)?;
+        // Punkte, die mitten in einer (zusammengefassten) Bearbeitungsphase liegen, entfallen:
+        // dort zeigt die Rekonstruktion ohnehin schon das Ende der Phase.
+        let mut stmt = self.conn.prepare(
+            "SELECT x FROM (SELECT last_edit AS x FROM block_versions WHERE document_id = ?1 \
+             UNION SELECT last_edit FROM structure_versions WHERE document_id = ?1) \
+             WHERE NOT EXISTS (SELECT 1 FROM block_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
+             AND NOT EXISTS (SELECT 1 FROM structure_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
+             ORDER BY x",
+        )?;
+        let rows = stmt.query_map([id], |r| Ok(HistoryPoint { at: r.get(0)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Rekonstruiert den Block-Baum zum Zeitpunkt `at`.
+    pub fn document_at(&self, id: &str, at: i64) -> Result<Vec<Block>> {
+        load_meta(&self.conn, id)?;
+        let structure: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT structure FROM structure_versions WHERE document_id = ?1 AND valid_from <= ?2 \
+                 ORDER BY valid_from DESC, version_id DESC LIMIT 1",
+                params![id, at],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(structure) = structure else {
+            return Ok(Vec::new());
+        };
+        let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT block_id, op, type, props, content FROM block_versions \
+             WHERE document_id = ?1 AND valid_from <= ?2 ORDER BY valid_from, version_id",
+        )?;
+        let mut contents: HashMap<String, FlatBlock> = HashMap::new();
+        let mut rows = stmt.query(params![id, at])?;
+        while let Some(r) = rows.next()? {
+            let block_id: String = r.get(0)?;
+            let op: String = r.get(1)?;
+            if op == "delete" {
+                contents.remove(&block_id);
+            } else {
+                contents.insert(
+                    block_id.clone(),
+                    FlatBlock {
+                        id: block_id,
+                        kind: r.get(2)?,
+                        props: r.get(3)?,
+                        content: r.get(4)?,
+                    },
+                );
+            }
+        }
+        Ok(blocks::assemble(&structure, &contents))
+    }
+
+    /// Stellt den Stand von `at` als neue Version wieder her (nichts wird überschrieben).
+    pub fn restore_version(&mut self, id: &str, at: i64, now: i64) -> Result<SaveResult> {
+        let old = self.document_at(id, at)?;
+        // Ohne Zusammenfassen, damit die Wiederherstellung als eigener Punkt sichtbar bleibt.
+        let window = std::mem::replace(&mut self.coalesce_ms, 0);
+        let res = self.save_document(id, &old, now);
+        self.coalesce_ms = window;
+        res
+    }
+
+    // ------------------------------------------------------------------ Kontext
+
+    /// Dokumente, deren Ankerzeit höchstens `window_ms` vom Bezugsdokument entfernt ist,
+    /// nach Abstand sortiert.
+    pub fn near(&self, id: &str, window_ms: i64, limit: usize) -> Result<Vec<NearDocument>> {
+        let me = load_meta(&self.conn, id)?;
+        let sql = format!(
+            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND d.id <> ?1 \
+             AND d.anchor_at BETWEEN ?2 - ?3 AND ?2 + ?3 ORDER BY abs(d.anchor_at - ?2), d.anchor_at LIMIT ?4"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![id, me.anchor_at, window_ms, limit as i64],
+            meta_from_row,
+        )?;
+        let mine: BTreeSet<&String> = me.tags.iter().collect();
+        rows.map(|r| {
+            let meta = r?;
+            let shared_tags = meta
+                .tags
+                .iter()
+                .filter(|t| mine.contains(t))
+                .cloned()
+                .collect();
+            Ok(NearDocument {
+                delta_ms: meta.anchor_at - me.anchor_at,
+                shared_tags,
+                meta,
+            })
+        })
+        .collect()
+    }
+
+    /// Dokumente, die in denselben Zeiträumen bearbeitet wurden wie dieses (± `margin_ms`).
+    pub fn parallel(
+        &self,
+        id: &str,
+        margin_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<ParallelDocument>> {
+        load_meta(&self.conn, id)?;
+        let sql = format!(
+            "SELECT {META_COLS}, p.f, p.t FROM documents d JOIN ( \
+               SELECT o.document_id AS doc, min(o.valid_from) AS f, max(o.last_edit) AS t \
+               FROM block_versions o JOIN block_versions m ON m.document_id = ?1 \
+               WHERE o.document_id <> ?1 AND o.valid_from <= m.last_edit + ?2 AND o.last_edit >= m.valid_from - ?2 \
+               GROUP BY o.document_id) p ON p.doc = d.id \
+             WHERE d.deleted_at IS NULL ORDER BY p.t DESC LIMIT ?3"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![id, margin_ms, limit as i64], |r| {
+            Ok(ParallelDocument {
+                meta: meta_from_row(r)?,
+                from: r.get(9)?,
+                to: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Dokumente, die per `docLink` auf dieses verweisen.
+    pub fn backlinks(&self, id: &str) -> Result<Vec<DocumentMeta>> {
+        load_meta(&self.conn, id)?;
+        let sql = format!(
+            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND d.id <> ?1 AND d.id IN \
+             (SELECT source_document_id FROM links WHERE target_document_id = ?1) ORDER BY d.anchor_at DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([id], meta_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ------------------------------------------------------------------ Suche & Vorschläge
+
+    /// Volltextsuche. Wörter werden als Präfix gesucht (UND innerhalb eines Blocks bzw. Titels),
+    /// `#tag` filtert zusätzlich nach Tags. Ergebnis nach Ankerzeit absteigend.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let mut tags = Vec::new();
+        let mut terms = Vec::new();
+        for tok in query.split_whitespace() {
+            if tok.starts_with('#') {
+                let t = normalize_tag(tok);
+                if !t.is_empty() {
+                    tags.push(t);
+                }
+            } else {
+                terms.push(format!("\"{}\"*", tok.replace('"', "\"\"")));
+            }
+        }
+        if tags.is_empty() && terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut hits: Vec<SearchHit> = Vec::new();
+        if terms.is_empty() {
+            for meta in self.list_documents(None, None, Some(&tags[0]))? {
+                hits.push(SearchHit {
+                    excerpt: meta.snippet.clone(),
+                    meta,
+                });
+            }
+        } else {
+            // Bester Treffer (nach FTS-Rang) je Dokument.
+            let mut stmt = self.conn.prepare(
+                "SELECT document_id, snippet(blocks_fts, 2, '[', ']', '…', 12) FROM blocks_fts \
+                 WHERE blocks_fts MATCH ?1 ORDER BY rank",
+            )?;
+            let mut seen = HashSet::new();
+            let mut rows = stmt.query([terms.join(" ")])?;
+            while let Some(r) = rows.next()? {
+                let doc: String = r.get(0)?;
+                if seen.insert(doc.clone()) {
+                    let meta = load_meta(&self.conn, &doc)?;
+                    if meta.deleted_at.is_none() {
+                        hits.push(SearchHit {
+                            meta,
+                            excerpt: r.get(1)?,
+                        });
+                    }
+                }
+            }
+        }
+        hits.retain(|h| tags.iter().all(|t| h.meta.tags.contains(t)));
+        hits.sort_by(|a, b| {
+            b.meta
+                .anchor_at
+                .cmp(&a.meta.anchor_at)
+                .then_with(|| b.meta.id.cmp(&a.meta.id))
+        });
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    /// Vorschläge für das `@`-Menü: Titel/Textanfang enthält `query`, nach zeitlicher Nähe zu `around`.
+    pub fn suggest_documents(
+        &self,
+        query: &str,
+        around: i64,
+        exclude: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<DocumentMeta>> {
+        let pattern = format!(
+            "%{}%",
+            query
+                .trim()
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let sql = format!(
+            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND (?4 IS NULL OR d.id <> ?4) \
+             AND (d.title LIKE ?1 ESCAPE '\\' OR d.snippet LIKE ?1 ESCAPE '\\') \
+             ORDER BY abs(d.anchor_at - ?2) LIMIT ?3"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![pattern, around, limit as i64, exclude],
+            meta_from_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Alle Tags nicht gelöschter Dokumente mit Anzahl Dokumente, häufigste zuerst.
+    pub fn all_tags(&self) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.tag, count(DISTINCT t.document_id) FROM tags t JOIN documents d ON d.id = t.document_id \
+             WHERE d.deleted_at IS NULL GROUP BY t.tag ORDER BY 2 DESC, 1",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ------------------------------------------------------------------ Papierkorb
+
+    pub fn trash(&mut self, id: &str, now: i64) -> Result<DocumentMeta> {
+        self.set_deleted(id, Some(now), now)
+    }
+
+    pub fn restore(&mut self, id: &str, now: i64) -> Result<DocumentMeta> {
+        self.set_deleted(id, None, now)
+    }
+
+    fn set_deleted(&mut self, id: &str, deleted_at: Option<i64>, now: i64) -> Result<DocumentMeta> {
+        let tx = self.conn.transaction()?;
+        load_meta(&tx, id)?;
+        tx.execute(
+            "UPDATE documents SET deleted_at = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, deleted_at, now],
+        )?;
+        let meta = load_meta(&tx, id)?;
+        write_document_version(&tx, &meta, now, 0)?;
+        tx.commit()?;
+        Ok(meta)
+    }
+
+    pub fn list_trash(&self) -> Result<Vec<DocumentMeta>> {
+        let sql = format!("SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NOT NULL ORDER BY d.deleted_at DESC");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], meta_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Löscht ein Dokument aus dem Papierkorb endgültig, samt Historie, und gibt den Platz frei.
+    pub fn purge(&mut self, id: &str) -> Result<()> {
+        let meta = load_meta(&self.conn, id)?;
+        if meta.deleted_at.is_none() {
+            return Err(Error::Invalid(format!(
+                "Dokument {id} ist nicht im Papierkorb"
+            )));
+        }
+        let tx = self.conn.transaction()?;
+        purge_rows(&tx, id)?;
+        tx.commit()?;
+        self.conn.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
+    /// Leert den Papierkorb. Gibt die Anzahl endgültig gelöschter Dokumente zurück.
+    pub fn empty_trash(&mut self) -> Result<usize> {
+        let ids: Vec<String> = self.list_trash()?.into_iter().map(|m| m.id).collect();
+        let tx = self.conn.transaction()?;
+        for id in &ids {
+            purge_rows(&tx, id)?;
+        }
+        tx.commit()?;
+        self.conn.execute_batch("VACUUM")?;
+        Ok(ids.len())
+    }
+
+    // ------------------------------------------------------------------ Einstellungen
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<Value>> {
+        let v: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(match v {
+            Some(s) => Some(serde_json::from_str(&s)?),
+            None => None,
+        })
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: &Value) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, canonical(value)],
+        )?;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------- Hilfsfunktionen
+
+fn load_meta(conn: &Connection, id: &str) -> Result<DocumentMeta> {
+    let sql = format!("SELECT {META_COLS} FROM documents d WHERE d.id = ?1");
+    conn.query_row(&sql, [id], meta_from_row)
+        .optional()?
+        .ok_or_else(|| Error::NotFound(format!("Dokument {id}")))
+}
+
+fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, FlatBlock>> {
+    let mut stmt =
+        tx.prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
+    let rows = stmt.query_map([id], |r| {
+        Ok(FlatBlock {
+            id: r.get(0)?,
+            kind: r.get(1)?,
+            props: r.get(2)?,
+            content: r.get(3)?,
+        })
+    })?;
+    Ok(rows
+        .map(|r| r.map(|fb| (fb.id.clone(), fb)))
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn parse_content(fb: &FlatBlock) -> Option<Value> {
+    fb.content
+        .as_deref()
+        .and_then(|c| serde_json::from_str(c).ok())
+}
+
+/// Schreibt eine Block-Version. Folgt ein `create`/`update` auf eine `create`/`update`-Version
+/// desselben Blocks innerhalb von `window` ms, wird diese überschrieben (Zusammenfassen).
+fn write_block_version(
+    tx: &Transaction,
+    doc: &str,
+    block_id: &str,
+    op: &str,
+    fb: Option<&FlatBlock>,
+    now: i64,
+    window: i64,
+) -> Result<()> {
+    if op != "delete" {
+        let last: Option<(i64, String, i64)> = tx
+            .query_row(
+                "SELECT version_id, op, last_edit FROM block_versions WHERE document_id = ?1 AND block_id = ?2 \
+                 ORDER BY version_id DESC LIMIT 1",
+                params![doc, block_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((vid, last_op, last_edit)) = last {
+            if last_op != "delete" && now - last_edit < window {
+                let fb = fb.expect("create/update hat immer Inhalt");
+                tx.execute(
+                    "UPDATE block_versions SET type = ?2, props = ?3, content = ?4, last_edit = ?5 WHERE version_id = ?1",
+                    params![vid, fb.kind, fb.props, fb.content, now],
+                )?;
+                return Ok(());
+            }
+        }
+    }
+    tx.execute(
+        "INSERT INTO block_versions (document_id, block_id, op, type, props, content, valid_from, last_edit) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now],
+    )?;
+    Ok(())
+}
+
+fn write_structure_version(
+    tx: &Transaction,
+    doc: &str,
+    structure: &str,
+    now: i64,
+    window: i64,
+) -> Result<()> {
+    let last: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT version_id, last_edit FROM structure_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
+            [doc],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match last {
+        Some((vid, last_edit)) if now - last_edit < window => {
+            tx.execute(
+                "UPDATE structure_versions SET structure = ?2, last_edit = ?3 WHERE version_id = ?1",
+                params![vid, structure, now],
+            )?;
+        }
+        _ => {
+            tx.execute(
+                "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit) VALUES (?1, ?2, ?3, ?3)",
+                params![doc, structure, now],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn write_document_version(tx: &Transaction, m: &DocumentMeta, now: i64, window: i64) -> Result<()> {
+    let last: Option<(i64, i64, Option<i64>)> = tx
+        .query_row(
+            "SELECT version_id, last_edit, deleted_at FROM document_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
+            [&m.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    match last {
+        Some((vid, last_edit, deleted)) if now - last_edit < window && deleted == m.deleted_at => {
+            tx.execute(
+                "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5 WHERE version_id = ?1",
+                params![vid, m.title, m.anchor_at, m.anchor_tz, now],
+            )?;
+        }
+        _ => {
+            tx.execute(
+                "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM links WHERE source_document_id = ?1 AND source_block_id = ?2",
+        params![doc, block_id],
+    )?;
+    tx.execute(
+        "DELETE FROM tags WHERE document_id = ?1 AND block_id = ?2",
+        params![doc, block_id],
+    )?;
+    tx.execute(
+        "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ?2",
+        params![doc, block_id],
+    )?;
+    Ok(())
+}
+
+fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock) -> Result<()> {
+    clear_derived(tx, doc, &fb.id)?;
+    let ex = extract(parse_content(fb).as_ref());
+    for target in &ex.links {
+        tx.execute(
+            "INSERT INTO links (source_document_id, source_block_id, target_document_id) VALUES (?1, ?2, ?3)",
+            params![doc, fb.id, target],
+        )?;
+    }
+    for tag in &ex.tags {
+        tx.execute(
+            "INSERT INTO tags (document_id, block_id, tag) VALUES (?1, ?2, ?3)",
+            params![doc, fb.id, tag],
+        )?;
+    }
+    if !ex.text.is_empty() {
+        tx.execute(
+            "INSERT INTO blocks_fts (document_id, block_id, text) VALUES (?1, ?2, ?3)",
+            params![doc, fb.id, ex.text],
+        )?;
+    }
+    Ok(())
+}
+
+fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
+    for sql in [
+        "DELETE FROM blocks WHERE document_id = ?1",
+        "DELETE FROM document_structure WHERE document_id = ?1",
+        "DELETE FROM block_versions WHERE document_id = ?1",
+        "DELETE FROM structure_versions WHERE document_id = ?1",
+        "DELETE FROM document_versions WHERE document_id = ?1",
+        "DELETE FROM links WHERE source_document_id = ?1",
+        "DELETE FROM tags WHERE document_id = ?1",
+        "DELETE FROM blocks_fts WHERE document_id = ?1",
+        "DELETE FROM documents WHERE id = ?1",
+    ] {
+        tx.execute(sql, [id])?;
+    }
+    Ok(())
+}
