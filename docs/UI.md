@@ -65,7 +65,15 @@ Startansicht:                      Dokument offen:
   sonst eigene einfache Erkennung für die häufigsten Muster.
 - Weicht die Zeitzone des Dokuments von der aktuellen ab, wird sie dazu angezeigt.
 
-## 7. Noch zu klären
+## 7. Suche
+
+- **Suchfeld oben in der Timeline:** filtert die Liste beim Tippen, Sortierung bleibt zeitlich;
+  Treffer im Textanfang hervorgehoben; die **Zeitachse am Rand markiert, wann es Treffer gibt**.
+  Unterstützt `#tag` als Filter.
+- **Befehlspalette `Cmd/Ctrl+K`** (überall): Dokumente nach Titel/Inhalt finden und direkt öffnen,
+  dazu Befehle („Neues Dokument“, „Gehe zu gestern“, „Papierkorb“, „Export“).
+- Beide nutzen dieselbe FTS5-Suche im Backend.
+
+## 8. Noch zu klären
 
 - Visueller Stil (Farben, Schrift, Hell/Dunkel, Dichte).
-- Darstellung der Suche.
