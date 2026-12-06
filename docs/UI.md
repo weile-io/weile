@@ -1,0 +1,63 @@
+# context – Oberfläche & Interaktion (Entwurf v0.1)
+
+Ergänzt [ARCHITECTURE.md](ARCHITECTURE.md). Hält die Entscheidungen zur Oberfläche fest.
+
+## 1. Grundlayout
+
+Zwei Ansichten:
+
+- **Startansicht = Timeline** (volle Breite).
+- **Dokumentansicht = Editor + Kontext-Seitenleiste** (rechts). Zurück zur Timeline über einen
+  Zurück-Pfeil oder `Esc` (wenn der Editor nicht gerade ein Menü offen hat).
+
+```
+Startansicht:                      Dokument offen:
+┌──────────────────────────────┐   ┌──────────────────────┬──────────┐
+│  [+ Neu]           Suche     │   │ ← Timeline           │ Kontext  │
+│ ┃ Heute · Sa 6. Dez          │   │ Titel                │          │
+│ ┃  14:32 Architektur context │   │ Editor …             │          │
+│ ┃  11:05 Telefonat Verein    │   │                      │          │
+│ ┊  — 3 Tage —                │   │                      │          │
+└──────────────────────────────┘   └──────────────────────┴──────────┘
+```
+
+## 2. Timeline (Startansicht)
+
+- **Liste nach Tagen gruppiert** (Uhrzeit, Titel bzw. Ankerzeit, Tags, Textanfang) als
+  Hauptdarstellung.
+- **Schmale, maßstabsgetreue Zeitachse am linken Rand:** zeigt die Dichte, dient zum Navigieren
+  (klicken/ziehen springt in der Liste). Große Lücken werden in der Liste als „— 3 Tage —“
+  zusammengefasst.
+- Kalenderraster (Woche/Monat) evtl. später als zusätzliche Ansicht.
+
+## 3. Neues Dokument
+
+- **„+ Neu“** in der Startansicht und **`Cmd/Ctrl+N`** überall: neues Dokument, Ankerzeit = jetzt,
+  Cursor sofort **im Editor** (Titel optional).
+- **Klick auf eine Stelle der Zeitachse/Timeline**: neues Dokument mit genau dieser Ankerzeit
+  (für nachträglich erfasste Termine).
+- **Nach v1:** systemweiter Kurzbefehl öffnet ein Schnellnotiz-Fenster, auch wenn die App im
+  Hintergrund läuft (Tauri Global-Shortcut-Plugin; Verhalten unter Linux/Wayland vorher prüfen).
+
+## 4. Historie
+
+- **Phase A – Zeitschieberegler** über dem Dokument: Ziehen zeigt den Stand zum gewählten Zeitpunkt
+  schreibgeschützt; geänderte Blöcke farbig markiert. „Diesen Stand wiederherstellen“ für einzelne
+  Blöcke oder das ganze Dokument (Wiederherstellen = neue Version, nichts wird überschrieben).
+- **Phase B – Historie pro Block:** beim Überfahren eines Blocks ein Uhr-Symbol am Rand → Popover
+  mit allen Versionen dieses Blocks und Text-Diff.
+
+## 5. Kontext-Seitenleiste
+
+- Abschnitte: **Zeitlich nah** (mit Regler ±1 h … ±1 Monat, Default ±12 h; gemeinsame Tags
+  hervorgehoben), **Parallel bearbeitet**, **Backlinks**.
+- **Klick** auf einen Eintrag: Vorschau klappt in der Seitenleiste auf (schreibgeschützt).
+- **Doppelklick** (oder „Öffnen“ in der Vorschau): wechselt zum Dokument; Verlauf wie im Browser
+  (`Cmd/Ctrl+[` / `]`).
+- **Nach v1:** `Cmd/Ctrl+Klick` öffnet das Dokument nebeneinander in einer zweiten Editor-Spalte.
+
+## 6. Noch zu klären
+
+- Visueller Stil (Farben, Schrift, Hell/Dunkel, Dichte).
+- Wo und wie die Ankerzeit im Dokument angezeigt und geändert wird.
+- Darstellung der Suche.
