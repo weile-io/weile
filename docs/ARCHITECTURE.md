@@ -295,6 +295,20 @@ FTS5 über den Klartext der Blöcke (aus BlockNotes `StyledText`-Elementen extra
 Titel). Ergebnisse werden standardmäßig **nach Ankerzeit** gruppiert/sortiert, nicht nur nach
 Relevanz.
 
+### 6.7 Export (v1)
+
+- **JSON (verlustfrei):** ein Ordner bzw. ZIP mit einer Datei pro Dokument (Metadaten, aktueller
+  Block-Baum) plus optional der vollständigen Historie (`block_versions`, `structure_versions`,
+  `document_versions`). Dient als Backup und Ausstiegspfad; ein Re-Import ist damit möglich.
+- **Markdown (verlustbehaftet, lesbar):** eine `.md`-Datei pro Dokument, Dateiname
+  `YYYY-MM-DD_HHmm_<titel>.md` (nach Ankerzeit sortierbar), YAML-Frontmatter mit `id`, `title`,
+  `anchor_at` (ISO 8601 mit Offset), `anchor_tz`, `tags`. Inhalt über BlockNotes
+  `blocksToMarkdownLossy`; vorher werden `docLink` → `[[Titel]]` und `tag` → `#tag` umgesetzt.
+  Damit ist der Export in Obsidian u. ä. nutzbar.
+- Export läuft in Rust (Dateien schreiben, ZIP); die Markdown-Umwandlung selbst passiert im
+  Frontend, weil sie BlockNote braucht, und wird an Rust übergeben.
+- Kein PDF/DOCX in v1 (die BlockNote-Exporter dafür sind `xl-*`/GPL).
+
 ## 7. Projektstruktur & Werkzeuge
 
 ```
@@ -350,8 +364,7 @@ context/
 
 ## 9. Offene Fragen
 
-1. Export-Format(e) für v1.
-2. Zielplattformen für Builds (macOS, Windows, Linux)?
+1. Zielplattformen für Builds (macOS, Windows, Linux)?
 
 ## 10. Vorgeschlagene Phasen
 
