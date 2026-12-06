@@ -170,6 +170,14 @@ CREATE TABLE links (
 );
 CREATE INDEX idx_links_target ON links(target_document_id);
 
+CREATE TABLE tags (                       -- aus `tag`-Inline-Elementen abgeleitet
+  document_id TEXT NOT NULL,
+  block_id    TEXT NOT NULL,
+  tag         TEXT NOT NULL,                -- normalisiert: klein, ohne '#'
+  PRIMARY KEY (document_id, block_id, tag)
+);
+CREATE INDEX idx_tags_tag ON tags(tag);
+
 CREATE VIRTUAL TABLE blocks_fts USING fts5(
   document_id UNINDEXED, block_id UNINDEXED, text,
   tokenize = 'unicode61 remove_diacritics 2'
@@ -256,6 +264,17 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
 - Beim Speichern sammelt Rust alle `docLink`-Elemente aus `content` → Tabelle `links`.
 - Normale Web-Links bleiben BlockNotes eingebaute `link`-Inline-Elemente (`href`).
 
+### 6.5a Tags
+
+- Eigener **Inline-Content-Typ `tag`** (`props: { name }`), gleiche Technik wie `docLink`. Eingabe
+  über ein Vorschlagsmenü mit Trigger `#`, das vorhandene Tags vorschlägt oder ein neues anlegt.
+- Beim Speichern sammelt Rust alle `tag`-Elemente → Tabelle `tags` (pro Block). Da Tags im
+  Block-Inhalt stehen, ist über `block_versions` nachvollziehbar, **wann** ein Tag gesetzt wurde.
+- Normalisierung: Kleinschreibung, Unicode-NFC, kein `#`; Anzeige in der ursprünglichen Schreibweise
+  des Inline-Elements.
+- Kontext: In der Seitenleiste werden zeitlich nahe Dokumente mit gemeinsamem Tag hervorgehoben;
+  zusätzlich eine Tag-Ansicht = Timeline gefiltert auf ein Tag.
+
 ### 6.6 Suche
 
 FTS5 über den Klartext der Blöcke (aus BlockNotes `StyledText`-Elementen extrahiert, `docLink` als
@@ -317,10 +336,9 @@ context/
 
 ## 9. Offene Fragen
 
-1. Soll es neben Links auch **Tags** geben?
-2. Löschen: nur Soft Delete (Papierkorb) oder auch endgültiges Löschen inkl. Historie?
-3. Export-Format(e) für v1.
-4. Zielplattformen für Builds (macOS, Windows, Linux)?
+1. Löschen: nur Soft Delete (Papierkorb) oder auch endgültiges Löschen inkl. Historie?
+2. Export-Format(e) für v1.
+3. Zielplattformen für Builds (macOS, Windows, Linux)?
 
 ## 10. Vorgeschlagene Phasen
 
@@ -331,7 +349,7 @@ context/
       einfache Timeline. Block-Diff + Historie im Backend mit Tests.
 2. **Kontext:** Seitenleiste (zeitlich nah, gleichzeitig bearbeitet), Historienansicht mit
    Zeitschieberegler.
-3. **Verknüpfungen & Suche:** `docLink` + Vorschlagsmenü, Backlinks, FTS5-Suche, Export.
+3. **Verknüpfungen & Suche:** `docLink` + `tag` mit Vorschlagsmenüs, Backlinks, FTS5-Suche, Export.
 4. **Feinschliff:** Tastenkürzel, Packaging/Signierung.
 
 ## 11. Editor-Entscheidung: BlockNote statt Blok
