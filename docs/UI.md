@@ -105,6 +105,7 @@ Startansicht:                      Dokument offen:
   `context-export-JJJJ-MM-TT_HHmm` im Download-Ordner; der Pfad erscheint danach als Hinweis.
   Eine Ordnerauswahl fehlt noch (dafür bräuchte es das Dialog-Plugin von Tauri).
 
-## 8. Noch zu klären
+## 8. Visueller Stil
 
-- Visueller Stil (Farben, Schrift, Hell/Dunkel, Dichte).
+- Entschieden: Stil aus dem Prototyp übernommen (Hell/Dunkel nach System). Offene Punkte stehen
+  gesammelt in [OFFENE_PUNKTE.md](OFFENE_PUNKTE.md).

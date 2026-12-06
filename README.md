@@ -6,7 +6,8 @@ passiert ist. Jeder Block hat eine eigene Versionsgeschichte.
 
 Stack: **Tauri 2 · Rust · SQLite · React + TypeScript · BlockNote**.
 Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
-[docs/UI.md](docs/UI.md).
+[docs/UI.md](docs/UI.md). Was noch fehlt oder ungeprüft ist:
+[docs/OFFENE_PUNKTE.md](docs/OFFENE_PUNKTE.md).
 
 ## Stand (Phase 4)
 
