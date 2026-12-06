@@ -192,6 +192,12 @@ DB-Größe je relevant wird.)
 eine leere Struktur, erste `document_versions`-Zeile. Frontend navigiert direkt in den Editor,
 Fokus im ersten Block.
 
+### 6.1a Titel
+
+Eigenes, optionales Titelfeld über dem Editor (`documents.title`, versioniert über
+`document_versions`). Ist es leer, zeigen Timeline, Seitenleiste und `docLink`-Elemente die
+formatierte Ankerzeit (z. B. „Do, 6. Dez. 14:32“). Der Titel gehört nicht zum BlockNote-Inhalt.
+
 ### 6.2 Speichern & Block-Diff
 
 1. BlockNote meldet Änderungen über `editor.onChange`. Das Frontend **entprellt** (≈ 1 s nach der
@@ -306,10 +312,9 @@ context/
 
 1. Kontextfenster der Seitenleiste: gleicher Tag, ±X Stunden, oder einstellbar?
 2. Soll es neben Links auch **Tags** geben?
-3. Titel: eigenes Feld oder erste Überschrift des Dokuments?
-4. Löschen: nur Soft Delete (Papierkorb) oder auch endgültiges Löschen inkl. Historie?
-5. Export-Format(e) für v1.
-6. Zielplattformen für Builds (macOS, Windows, Linux)?
+3. Löschen: nur Soft Delete (Papierkorb) oder auch endgültiges Löschen inkl. Historie?
+4. Export-Format(e) für v1.
+5. Zielplattformen für Builds (macOS, Windows, Linux)?
 
 ## 10. Vorgeschlagene Phasen
 
