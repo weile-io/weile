@@ -56,8 +56,16 @@ Startansicht:                      Dokument offen:
   (`Cmd/Ctrl+[` / `]`).
 - **Nach v1:** `Cmd/Ctrl+Klick` öffnet das Dokument nebeneinander in einer zweiten Editor-Spalte.
 
-## 6. Noch zu klären
+## 6. Ankerzeit im Dokument
+
+- **Großer Zeitstempel über dem Titel** (z. B. „Samstag, 6. Dezember 2026 · 14:32“), darunter der
+  optionale Titel, darunter klein die Tags. Ohne Titel ist die Zeit die Überschrift.
+- Klick auf den Zeitstempel öffnet einen Datums-/Zeitwähler mit **Texteingabe** („gestern 15 Uhr“,
+  „Mo 9:00“, „vor 2 Stunden“). Deutsche Datumserkennung: Bibliothek noch auszuwählen (zu prüfen),
+  sonst eigene einfache Erkennung für die häufigsten Muster.
+- Weicht die Zeitzone des Dokuments von der aktuellen ab, wird sie dazu angezeigt.
+
+## 7. Noch zu klären
 
 - Visueller Stil (Farben, Schrift, Hell/Dunkel, Dichte).
-- Wo und wie die Ankerzeit im Dokument angezeigt und geändert wird.
 - Darstellung der Suche.
