@@ -110,7 +110,7 @@ export function App({ api, now = Date.now }: Props) {
       {route.view === 'timeline' ? (
         <TimelineView api={api} now={now} onOpen={(id) => go({ view: 'doc', id })} onCreate={(at) => void create(at)} onError={onError} />
       ) : (
-        <DocumentView key={route.id} api={api} id={route.id} now={now} theme={theme} autoFocus={route.fresh} onError={onError} />
+        <DocumentView key={route.id} api={api} id={route.id} now={now} theme={theme} autoFocus={route.fresh} onOpen={(docId) => go({ view: 'doc', id: docId })} onError={onError} />
       )}
     </div>
   );

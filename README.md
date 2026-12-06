@@ -8,7 +8,7 @@ Stack: **Tauri 2 · Rust · SQLite · React + TypeScript · BlockNote**.
 Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md).
 
-## Stand (Phase 1)
+## Stand (Phase 2)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -20,7 +20,12 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Navigation: `Esc` zurück zur Timeline, `Strg/⌘ + [` / `]` zurück/vor.
 - Backend (in `crates/context-core`, vollständig getestet): Block-Historie mit Rekonstruktion zu
   jedem Zeitpunkt, zeitlich nahe und parallel bearbeitete Dokumente, Backlinks, Volltextsuche,
-  Papierkorb mit endgültigem Löschen. Die Oberflächen dafür folgen in Phase 2/3.
+  Papierkorb mit endgültigem Löschen.
+- Kontext-Seitenleiste im Dokument: „Zeitlich nah“ (Zeitfenster ±1 h … ±1 Monat, wird
+  gespeichert), „Parallel bearbeitet“, „Backlinks“. Klick zeigt eine Vorschau, Doppelklick öffnet.
+- Historie: Schieberegler über alle Bearbeitungsstände, frühere Stände schreibgeschützt mit
+  hervorgehobenen Änderungen gegenüber dem Stand davor, „Diesen Stand wiederherstellen“.
+- Noch ohne Oberfläche (Phase 3): Suche, Cmd+K-Palette, Papierkorb, Export.
 
 ## Entwickeln
 

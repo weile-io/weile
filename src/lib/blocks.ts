@@ -43,3 +43,19 @@ export function extractBlocks(blocks: BlockJson[]): Extracted {
   visit(blocks);
   return { text: parts.join(' ').split(/\s+/).filter(Boolean).join(' '), links: [...links], tags: [...tags].sort() };
 }
+
+/** Inhalt je Block-ID (ohne Kinder), für Vergleiche zwischen zwei Ständen. */
+function contentById(blocks: BlockJson[], out = new Map<string, string>()): Map<string, string> {
+  blocks.forEach((b) => {
+    const { children, ...own } = b;
+    out.set(b.id, JSON.stringify(own));
+    contentById(children ?? [], out);
+  });
+  return out;
+}
+
+/** IDs der Blöcke in `current`, die gegenüber `previous` neu sind oder sich inhaltlich geändert haben. */
+export function changedBlockIds(previous: BlockJson[], current: BlockJson[]): string[] {
+  const before = contentById(previous);
+  return [...contentById(current).entries()].filter(([id, v]) => before.get(id) !== v).map(([id]) => id);
+}

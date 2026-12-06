@@ -22,13 +22,31 @@ interface Props {
   onSaved?: () => void;
   onError?: (message: string) => void;
   autoFocus?: boolean;
+  /** `false`: schreibgeschützte Ansicht (Historie), speichert nichts. */
+  editable?: boolean;
+  /** Blöcke, die hervorgehoben werden (geändert gegenüber dem vorherigen Stand). */
+  highlight?: string[];
+  /** Wird mit einer Funktion belegt, die ausstehende Änderungen sofort speichert. */
+  flushRef?: { current: (() => Promise<void>) | null };
 }
 
 /**
  * EditorAdapter: einzige Stelle, die BlockNote kennt. Speichert entprellt den kompletten
  * Block-Baum über die API; den Block-Vergleich macht das Backend.
  */
-export function Editor({ api, documentId, anchorAt, initialBlocks, theme, onSaved, onError, autoFocus }: Props) {
+export function Editor({
+  api,
+  documentId,
+  anchorAt,
+  initialBlocks,
+  theme,
+  onSaved,
+  onError,
+  autoFocus,
+  editable = true,
+  highlight = [],
+  flushRef,
+}: Props) {
   const editor = useCreateBlockNote(
     {
       schema,
@@ -60,6 +78,14 @@ export function Editor({ api, documentId, anchorAt, initialBlocks, theme, onSave
   };
 
   useEffect(() => {
+    if (!flushRef) return;
+    flushRef.current = () => flush.current();
+    return () => {
+      flushRef.current = null;
+    };
+  }, [flushRef]);
+
+  useEffect(() => {
     const save = () => void flush.current();
     window.addEventListener('beforeunload', save);
     document.addEventListener('visibilitychange', save);
@@ -72,6 +98,7 @@ export function Editor({ api, documentId, anchorAt, initialBlocks, theme, onSave
   }, [editor, autoFocus]);
 
   const onChange = () => {
+    if (!editable) return;
     dirty.current = true;
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush.current(), SAVE_DELAY_MS);
@@ -100,8 +127,20 @@ export function Editor({ api, documentId, anchorAt, initialBlocks, theme, onSave
     return items;
   };
 
+  // Hervorhebung über die data-id-Attribute, die BlockNote an jeden Block schreibt.
+  const highlightCss = highlight
+    .map((id) => `.ctx-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
+    .join(',\n');
+
   return (
-    <BlockNoteView editor={editor} theme={theme} onChange={onChange} className="ctx-editor">
+    <BlockNoteView
+      editor={editor}
+      theme={theme}
+      editable={editable}
+      onChange={onChange}
+      className={editable ? 'ctx-editor' : 'ctx-editor ctx-editor--readonly'}
+    >
+      {highlightCss && <style>{`${highlightCss} { background: var(--changed-bg); border-radius: 6px; }`}</style>}
       <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
       <SuggestionMenuController triggerCharacter="#" getItems={tagItems} />
     </BlockNoteView>

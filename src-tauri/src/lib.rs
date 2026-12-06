@@ -54,7 +54,12 @@ fn set_anchor(db: Db, id: String, anchor_at: i64, tz: String) -> CmdResult<Docum
 }
 
 #[tauri::command]
-fn list_documents(db: Db, from: Option<i64>, to: Option<i64>, tag: Option<String>) -> CmdResult<Vec<DocumentMeta>> {
+fn list_documents(
+    db: Db,
+    from: Option<i64>,
+    to: Option<i64>,
+    tag: Option<String>,
+) -> CmdResult<Vec<DocumentMeta>> {
     with(&db, |s| s.list_documents(from, to, tag.as_deref()))
 }
 
@@ -94,8 +99,15 @@ fn search(db: Db, query: String, limit: Option<usize>) -> CmdResult<Vec<SearchHi
 }
 
 #[tauri::command]
-fn suggest_documents(db: Db, query: String, around: i64, exclude: Option<String>) -> CmdResult<Vec<DocumentMeta>> {
-    with(&db, |s| s.suggest_documents(&query, around, exclude.as_deref(), 10))
+fn suggest_documents(
+    db: Db,
+    query: String,
+    around: i64,
+    exclude: Option<String>,
+) -> CmdResult<Vec<DocumentMeta>> {
+    with(&db, |s| {
+        s.suggest_documents(&query, around, exclude.as_deref(), 10)
+    })
 }
 
 #[tauri::command]
