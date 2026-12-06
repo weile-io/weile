@@ -101,4 +101,5 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   oder echte App) fehlt in der CI.
 - BlockNote ist vor 1.0 (0.57.1). Bei Updates die ID-Stabilität erneut prüfen, mit dem Spike in
   `spikes/blocknote-ids/`. Die `@blocknote/xl-*`-Pakete (GPL) weiter meiden.
-- Stand bei Abschluss: 108 Frontend-Tests, 45 Rust-Tests.
+- Stand bei Abschluss: 108 Frontend-Tests, 45 Rust-Tests, CI auf Linux/macOS/Windows grün (Tests
+  und unsignierte Installer).
