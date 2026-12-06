@@ -7,10 +7,12 @@ interface Props {
   now: number;
   /** Klick auf die Achse: neues Dokument zu diesem Zeitpunkt. */
   onPick: (ms: number) => void;
+  /** Bei einer Suche: IDs der Treffer (werden hervorgehoben, der Rest abgeblendet). */
+  highlight?: Set<string> | null;
 }
 
 /** Schmale, maßstabsgetreue Zeitachse neben der Timeline-Liste. */
-export function TimeAxis({ docs, now, onPick }: Props) {
+export function TimeAxis({ docs, now, onPick, highlight = null }: Props) {
   const range = axisRange(docs, now);
   const days: number[] = [];
   for (let t = range.top - DAY; t >= range.bottom; t -= DAY) days.push(t);
@@ -40,7 +42,7 @@ export function TimeAxis({ docs, now, onPick }: Props) {
         {docs.map((d) => (
           <span
             key={d.id}
-            className="ctx-axis__dot"
+            className={`ctx-axis__dot${highlight ? (highlight.has(d.id) ? ' ctx-axis__dot--hit' : ' ctx-axis__dot--dim') : ''}`}
             style={{ top: pct(d.anchorAt) }}
             title={`${formatDay(d.anchorAt)} ${formatTime(d.anchorAt)}`}
             aria-hidden="true"

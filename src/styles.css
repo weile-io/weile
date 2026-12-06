@@ -145,3 +145,46 @@ button:disabled { cursor: default; opacity: 0.5; }
 @media (max-width: 900px) {
   .ctx-sidebar { max-width: none; border-left: none; border-top: 1px solid var(--line); }
 }
+
+/* ---- Phase 3: Suche, Befehlspalette, Papierkorb, Hinweise ---- */
+:root { --hit-bg: #fff1a8; --hit-ink: #4a3b00; }
+@media (prefers-color-scheme: dark) { :root { --hit-bg: #5c4b00; --hit-ink: #fff3b0; } }
+mark { background: var(--hit-bg); color: var(--hit-ink); border-radius: 3px; padding: 0 1px; }
+kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6px; border: 1px solid var(--line-strong); border-radius: 5px; color: var(--muted); background: var(--bg); }
+
+.ctx-btn--quiet { border-color: transparent; background: transparent; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
+.ctx-btn--quiet:hover { color: var(--ink); background: var(--bg); }
+.ctx-btn--danger { border-color: var(--danger); background: var(--danger); color: #fff; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .ctx-btn--danger { color: #2a0705; } }
+
+.ctx-search { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.ctx-search__input { flex: 1; min-height: 44px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); }
+.ctx-search__status { min-width: 80px; font-size: 14px; color: var(--muted); text-align: right; }
+.ctx-axis__dot--hit { background: var(--accent); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-soft); }
+.ctx-axis__dot--dim { background: var(--line-strong); }
+
+.ctx-notice { display: flex; gap: 12px; align-items: center; padding: 8px 14px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-ink); margin: 0 0 12px; }
+.ctx-notice > span { flex: 1; overflow-wrap: anywhere; }
+.ctx-notice--app { margin: 12px 24px 0; }
+
+.ctx-palette__backdrop { position: fixed; inset: 0; z-index: 50; background: rgb(0 0 0 / 0.35); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
+.ctx-palette { width: min(640px, calc(100vw - 32px)); max-height: 70vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 20px 60px rgb(0 0 0 / 0.25); overflow: hidden; }
+.ctx-palette__input { border: 0; border-bottom: 1px solid var(--line); padding: 16px 18px; font-size: 17px; background: transparent; outline: none; }
+.ctx-palette__list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; }
+.ctx-palette__item { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 8px; cursor: pointer; }
+.ctx-palette__item[data-heading]::before { content: attr(data-heading); display: block; position: relative; }
+.ctx-palette__item[data-heading] { flex-wrap: wrap; }
+.ctx-palette__item[data-heading]::before { flex-basis: 100%; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 6px 0 4px; }
+.ctx-palette__item[aria-selected='true'] { background: var(--accent-soft); color: var(--accent-ink); }
+.ctx-palette__label { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ctx-palette__excerpt { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ctx-palette__hint { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.ctx-palette__empty { padding: 4px 18px 14px; }
+
+.ctx-trash { width: 100%; max-width: 820px; margin: 0 auto; padding: 24px; }
+.ctx-trash__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ctx-trash__title { font-size: 24px; margin: 0; }
+.ctx-trash__list { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ctx-trash__item { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); flex-wrap: wrap; }
+.ctx-trash__main { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 2px; }
+.ctx-trash__actions, .ctx-confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

@@ -48,8 +48,20 @@ export interface ParallelDocument extends DocumentMeta {
   to: number;
 }
 
+/** Markierung der Treffer in `SearchHit.excerpt` (wie `HIT_START`/`HIT_END` im Rust-Kern). */
+export const HIT_START = '\u0002';
+export const HIT_END = '\u0003';
+
 export interface SearchHit extends DocumentMeta {
+  /** Auszug um den Treffer; Treffer sind mit HIT_START … HIT_END markiert. */
   excerpt: string;
+}
+
+/** Eine Markdown-Datei des Exports (Name ohne Endung). */
+export interface ExportFile {
+  id: string;
+  name: string;
+  markdown: string;
 }
 
 export interface ListOptions {
@@ -82,4 +94,6 @@ export interface ContextApi {
   emptyTrash(): Promise<number>;
   getSetting<T = unknown>(key: string): Promise<T | null>;
   setSetting(key: string, value: unknown): Promise<void>;
+  /** Schreibt JSON (alle Dokumente, mit Historie) und die Markdown-Dateien in einen neuen Ordner; gibt den Pfad zurück. */
+  exportAll(folder: string, files: ExportFile[]): Promise<string>;
 }

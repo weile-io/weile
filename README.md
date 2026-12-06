@@ -8,7 +8,7 @@ Stack: **Tauri 2 · Rust · SQLite · React + TypeScript · BlockNote**.
 Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md).
 
-## Stand (Phase 2)
+## Stand (Phase 3)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -25,7 +25,13 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   gespeichert), „Parallel bearbeitet“, „Backlinks“. Klick zeigt eine Vorschau, Doppelklick öffnet.
 - Historie: Schieberegler über alle Bearbeitungsstände, frühere Stände schreibgeschützt mit
   hervorgehobenen Änderungen gegenüber dem Stand davor, „Diesen Stand wiederherstellen“.
-- Noch ohne Oberfläche (Phase 3): Suche, Cmd+K-Palette, Papierkorb, Export.
+- Suche oben in der Timeline (Wörter als Präfix, `#tag` als Filter). Treffer sind im Text
+  hervorgehoben und auf der Zeitachse markiert.
+- Befehlspalette `Strg/⌘ + K`: Dokumente finden und öffnen, Befehle (neu, Timeline, Papierkorb,
+  Export).
+- Löschen mit „Rückgängig“, Papierkorb mit Wiederherstellen und endgültigem Löschen.
+- Export in den Download-Ordner: `json/` (verlustfrei, mit Historie) und `markdown/` (mit
+  YAML-Frontmatter und Obsidian-Links).
 
 ## Entwickeln
 

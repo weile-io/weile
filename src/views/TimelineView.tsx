@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
-import type { ContextApi, DocumentMeta } from '../api/types';
+import { useEffect, useMemo, useState } from 'react';
+import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
+import { Excerpt } from '../components/Excerpt';
 import { TimeAxis } from '../components/TimeAxis';
 import { docLinkStore, documentLabel } from '../editor/docLinkStore';
 import { formatTime } from '../lib/time';
 import { buildTimelineRows } from '../lib/timeline';
+
+export const SEARCH_DELAY_MS = 200;
 
 interface Props {
   api: ContextApi;
@@ -13,9 +16,11 @@ interface Props {
   onError: (message: string) => void;
 }
 
-/** Startansicht: Liste nach Tagen mit maßstabsgetreuer Zeitachse am Rand. */
+/** Startansicht: Liste nach Tagen mit maßstabsgetreuer Zeitachse am Rand, darüber die Suche. */
 export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
   const [docs, setDocs] = useState<DocumentMeta[] | null>(null);
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<SearchHit[] | null>(null); // null = keine Suche aktiv
 
   useEffect(() => {
     let alive = true;
@@ -32,10 +37,32 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
     };
   }, [api, onError]);
 
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setHits(null);
+      return;
+    }
+    let alive = true;
+    const timer = setTimeout(() => {
+      api.search(q).then(
+        (h) => alive && setHits(h),
+        (e) => onError(`Suche fehlgeschlagen: ${String(e)}`),
+      );
+    }, SEARCH_DELAY_MS);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [api, query, onError]);
+
+  const hitIds = useMemo(() => (hits ? new Set(hits.map((h) => h.id)) : null), [hits]);
+
   if (docs === null) return <main className="ctx-timeline" aria-busy="true" />;
 
   const t = now();
-  const rows = buildTimelineRows(docs, t);
+  const excerpts = new Map(hits?.map((h) => [h.id, h.excerpt]));
+  const rows = buildTimelineRows(hits ?? docs, t);
 
   return (
     <main className="ctx-timeline">
@@ -48,39 +75,66 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
           <p className="ctx-hint">oder Strg/⌘ + N</p>
         </div>
       ) : (
-        <div className="ctx-timeline__body">
-          <TimeAxis docs={docs} now={t} onPick={(ms) => onCreate(ms)} />
-          <ol className="ctx-timeline__list">
-            {rows.map((r) =>
-              r.kind === 'day' ? (
-                <li key={r.key} className="ctx-day">
-                  {r.label}
-                </li>
-              ) : r.kind === 'gap' ? (
-                <li key={r.key} className="ctx-gap">
-                  <span>{r.label}</span>
-                </li>
-              ) : (
-                <li key={r.key}>
-                  <button type="button" className="ctx-entry" onClick={() => onOpen(r.doc.id)}>
-                    <span className="ctx-entry__time">{formatTime(r.doc.anchorAt)}</span>
-                    <span className="ctx-entry__main">
-                      <span className="ctx-entry__title">{documentLabel(r.doc)}</span>
-                      <span className="ctx-entry__snippet">{r.doc.snippet || 'Leer'}</span>
-                    </span>
-                    <span className="ctx-entry__tags">
-                      {r.doc.tags.map((tag) => (
-                        <span key={tag} className="ctx-tag">
-                          #{tag}
+        <>
+          <div className="ctx-search">
+            <input
+              type="search"
+              className="ctx-search__input"
+              aria-label="Suchen"
+              placeholder="Suchen … (Wörter, #tag)"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) {
+                  e.stopPropagation();
+                  setQuery('');
+                }
+              }}
+            />
+            <span className="ctx-search__status" role="status">
+              {hits && (hits.length === 1 ? '1 Treffer' : `${hits.length} Treffer`)}
+            </span>
+          </div>
+          <div className="ctx-timeline__body">
+            <TimeAxis docs={docs} now={t} onPick={(ms) => onCreate(ms)} highlight={hitIds} />
+            {hits && hits.length === 0 ? (
+              <p className="ctx-hint ctx-timeline__list">Keine Treffer für „{query.trim()}“.</p>
+            ) : (
+              <ol className="ctx-timeline__list">
+                {rows.map((r) =>
+                  r.kind === 'day' ? (
+                    <li key={r.key} className="ctx-day">
+                      {r.label}
+                    </li>
+                  ) : r.kind === 'gap' ? (
+                    <li key={r.key} className="ctx-gap">
+                      <span>{r.label}</span>
+                    </li>
+                  ) : (
+                    <li key={r.key}>
+                      <button type="button" className="ctx-entry" onClick={() => onOpen(r.doc.id)}>
+                        <span className="ctx-entry__time">{formatTime(r.doc.anchorAt)}</span>
+                        <span className="ctx-entry__main">
+                          <span className="ctx-entry__title">{documentLabel(r.doc)}</span>
+                          <span className="ctx-entry__snippet">
+                            {excerpts.has(r.doc.id) ? <Excerpt text={excerpts.get(r.doc.id)!} /> : r.doc.snippet || 'Leer'}
+                          </span>
                         </span>
-                      ))}
-                    </span>
-                  </button>
-                </li>
-              ),
+                        <span className="ctx-entry__tags">
+                          {r.doc.tags.map((tag) => (
+                            <span key={tag} className="ctx-tag">
+                              #{tag}
+                            </span>
+                          ))}
+                        </span>
+                      </button>
+                    </li>
+                  ),
+                )}
+              </ol>
             )}
-          </ol>
-        </div>
+          </div>
+        </>
       )}
     </main>
   );

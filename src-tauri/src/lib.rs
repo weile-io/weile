@@ -150,6 +150,24 @@ fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
     with(&db, |s| s.set_setting(&key, &value))
 }
 
+/// Export nach `Downloads/<folder>` (sonst Dokumente, sonst Home); gibt den Ordnerpfad zurück.
+#[tauri::command]
+fn export_all(
+    app: tauri::AppHandle,
+    db: Db,
+    folder: String,
+    files: Vec<ExportFile>,
+) -> CmdResult<String> {
+    let p = app.path();
+    let base = p
+        .download_dir()
+        .or_else(|_| p.document_dir())
+        .or_else(|_| p.home_dir())
+        .map_err(|e| e.to_string())?;
+    with(&db, |s| export::write_export(s, &base, &folder, &files))
+        .map(|dir| dir.display().to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -182,7 +200,8 @@ pub fn run() {
             purge,
             empty_trash,
             get_setting,
-            set_setting
+            set_setting,
+            export_all
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Start von context");

@@ -301,6 +301,8 @@ FTS5 über den Klartext der Blöcke (aus BlockNotes `text`-Elementen extrahiert,
 plus den Titel (eigene Zeile mit `block_id = ''`). Suchwörter werden als Präfix gesucht; mehrere
 Wörter müssen derzeit **im selben Block** (bzw. im Titel) vorkommen – bewusste Vereinfachung für v1. Ergebnisse werden standardmäßig **nach Ankerzeit** gruppiert/sortiert, nicht nur nach
 Relevanz.
+Der Auszug (`snippet()`) markiert Treffer mit den Steuerzeichen U+0002/U+0003. Die sind nicht von
+Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
 
 ### 6.7 Export (v1)
 
@@ -315,6 +317,22 @@ Relevanz.
 - Export läuft in Rust (Dateien schreiben, ZIP); die Markdown-Umwandlung selbst passiert im
   Frontend, weil sie BlockNote braucht, und wird an Rust übergeben.
 - Kein PDF/DOCX in v1 (die BlockNote-Exporter dafür sind `xl-*`/GPL).
+- **Umsetzung (Phase 3), Abweichungen vom Plan:**
+  - Ordner statt ZIP: `<Downloads>/context-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
+    schon, wird `-2`, `-3` … angehängt; es wird nichts überschrieben. Ohne Download-Ordner geht
+    der Export nach „Dokumente“, sonst ins Home-Verzeichnis.
+  - Die JSON-Dateien enthalten **immer** die vollständige Historie (Format 1: Dokument + `history`
+    mit `blockVersions`, `structureVersions`, `documentVersions`). Exportiert werden nur
+    Dokumente außerhalb des Papierkorbs.
+  - Dateinamen und `anchor_at` richten sich nach der **Zeitzone der Ankerzeit**, nicht nach der
+    lokalen. Doppelte Namen (ohne Rücksicht auf Groß-/Kleinschreibung) bekommen `_2`, `_3` ….
+  - `docLink` wird zu `[[Dateiname|Titel]]`, also zum Obsidian-Wikilink auf die exportierte Datei.
+    Ein bloßes `[[Titel]]` würde wegen des Datumspräfixes im Dateinamen nicht aufgelöst. Links auf
+    gelöschte Dokumente werden zu „(gelöschtes Dokument)“.
+  - Rust prüft die Datei- und Ordnernamen (keine Pfadtrenner, keine unter Windows verbotenen
+    Zeichen) und schreibt erst, wenn alle gültig sind.
+  - Bekannter Verlust: BlockNotes Markdown-Export rückt verschachtelte Kindblöcke nicht ein
+    (getestet mit BlockNote 0.57.1). Das JSON ist davon nicht betroffen.
 
 ## 7. Projektstruktur & Werkzeuge
 

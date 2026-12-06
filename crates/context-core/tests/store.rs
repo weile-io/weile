@@ -502,7 +502,7 @@ fn search_by_text_prefix_tag_and_combination() {
         "ohne Umlaute"
     );
     let hit = &s.search("planung", 10).unwrap()[0];
-    assert!(hit.excerpt.contains("[Planung]"), "{}", hit.excerpt);
+    assert!(hit.excerpt.contains("\u{2}Planung\u{3}"), "{}", hit.excerpt);
     assert!(s.search("   ", 10).unwrap().is_empty());
     assert!(
         s.search("\"", 10).unwrap().is_empty(),
@@ -623,4 +623,117 @@ fn settings_round_trip() {
         s.get_setting("contextWindow").unwrap(),
         Some(json!({"hours": 3}))
     );
+}
+
+// ------------------------------------------------------------------ Export
+
+#[test]
+fn export_document_contains_current_state_and_full_history() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.set_title(&id, "Plan", T0).unwrap();
+    s.save_document(&id, &[p("1", "eins")], T0 + MIN).unwrap();
+    s.save_document(&id, &[p("1", "zwei"), p("2", "neu")], T0 + 5 * MIN)
+        .unwrap();
+    let e = s.export_document(&id).unwrap();
+    let v = serde_json::to_value(&e).unwrap();
+    assert_eq!(v["format"], 1);
+    assert_eq!(v["title"], "Plan");
+    assert_eq!(v["blocks"][0]["content"][0]["text"], "zwei");
+    let bv = &v["history"]["blockVersions"];
+    assert_eq!(bv.as_array().unwrap().len(), 3);
+    assert_eq!(bv[0]["content"][0]["text"], "eins");
+    assert_eq!(bv[0]["op"], "create");
+    assert!(!v["history"]["structureVersions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!v["history"]["documentVersions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn file_names_are_validated() {
+    use context_core::export::is_safe_name;
+    for ok in ["2026-12-06_1432_Plan", "Über & mehr (1)", "a.b"] {
+        assert!(is_safe_name(ok), "{ok}");
+    }
+    let long = "x".repeat(201);
+    for bad in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "C:x",
+        "a?",
+        "a\u{0}",
+        "x.",
+        "x ",
+        long.as_str(),
+    ] {
+        assert!(!is_safe_name(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn write_export_writes_json_for_live_documents_and_given_markdown() {
+    use context_core::export::write_export;
+    let base = std::env::temp_dir().join(format!("context-export-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut s = store();
+    let a = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.save_document(&a, &[p("1", "Inhalt A")], T0).unwrap();
+    let b = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    let gone = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.trash(&gone, T0).unwrap();
+    let files = vec![ExportFile {
+        id: a.clone(),
+        name: "2026-12-06_1432_A".into(),
+        markdown: "Inhalt A\n".into(),
+    }];
+
+    let dir = write_export(&s, &base, "export", &files).unwrap();
+    assert_eq!(dir, base.join("export"));
+    let json = std::fs::read_to_string(dir.join("json/2026-12-06_1432_A.json")).unwrap();
+    assert!(json.contains("Inhalt A"));
+    assert!(
+        dir.join(format!("json/{b}.json")).exists(),
+        "ohne Namen: ID"
+    );
+    assert!(
+        !dir.join(format!("json/{gone}.json")).exists(),
+        "Papierkorb nicht exportiert"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("markdown/2026-12-06_1432_A.md")).unwrap(),
+        "Inhalt A\n"
+    );
+
+    // Zweiter Export überschreibt nichts.
+    let again = write_export(&s, &base, "export", &files).unwrap();
+    assert_eq!(again, base.join("export-2"));
+
+    // Ungültige oder doppelte Namen werden abgelehnt, bevor etwas geschrieben wird.
+    let bad = |name: &str| ExportFile {
+        id: a.clone(),
+        name: name.into(),
+        markdown: String::new(),
+    };
+    assert!(matches!(
+        write_export(&s, &base, "../x", &[]),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        write_export(&s, &base, "y", &[bad("../a")]),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        write_export(&s, &base, "y", &[bad("A"), bad("a")]),
+        Err(Error::Invalid(_))
+    ));
+    assert!(!base.join("y").exists());
+    std::fs::remove_dir_all(&base).unwrap();
 }

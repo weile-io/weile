@@ -98,3 +98,18 @@ describe('createMemoryApi', () => {
     expect(await api.getSetting('k')).toEqual({ h: 12 });
   });
 });
+
+describe('Suchauszug', () => {
+  it('markiert den ersten Treffer und schneidet davor ab', async () => {
+    const api = createMemoryApi(() => 0);
+    const m = await api.createDocument('UTC', 0);
+    const text = 'x'.repeat(60) + ' Ziel danach';
+    await api.saveDocument(m.id, [{ id: 'a', type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }]);
+    const [hit] = await api.search('ziel');
+    expect(hit.excerpt).toBe('…' + 'x'.repeat(39) + ' \u0002Ziel\u0003 danach');
+    const [kurz] = await api.search('danach');
+    expect(kurz.excerpt.startsWith('…')).toBe(true);
+    await api.setTitle(m.id, 'Titel');
+    expect((await api.search('titel'))[0].excerpt).toBe(text); // Treffer nur im Titel
+  });
+});

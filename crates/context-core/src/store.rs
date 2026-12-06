@@ -15,6 +15,9 @@ use crate::{Error, Result};
 pub const DEFAULT_COALESCE_MS: i64 = 30_000;
 const SNIPPET_CHARS: usize = 200;
 const TAG_SEP: char = '\u{1f}';
+/// Markierung der Suchtreffer im Auszug (Steuerzeichen, damit sie nicht mit Text kollidieren).
+pub const HIT_START: char = '\u{2}';
+pub const HIT_END: char = '\u{3}';
 
 const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
      (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag))";
@@ -421,6 +424,68 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // ------------------------------------------------------------------ Export
+
+    /// Aktueller Stand plus vollständige Historie eines Dokuments (für den JSON-Export).
+    pub fn export_document(&self, id: &str) -> Result<ExportDocument> {
+        let document = self.get_document(id)?;
+        let json = |s: Option<String>| -> Result<Value> {
+            Ok(match s {
+                Some(s) => serde_json::from_str(&s)?,
+                None => Value::Null,
+            })
+        };
+        let mut history = ExportHistory::default();
+        let mut stmt = self.conn.prepare(
+            "SELECT block_id, op, type, props, content, valid_from, last_edit FROM block_versions \
+             WHERE document_id = ?1 ORDER BY version_id",
+        )?;
+        let mut rows = stmt.query([id])?;
+        while let Some(r) = rows.next()? {
+            history.block_versions.push(serde_json::json!({
+                "blockId": r.get::<_, String>(0)?,
+                "op": r.get::<_, String>(1)?,
+                "type": r.get::<_, Option<String>>(2)?,
+                "props": json(r.get(3)?)?,
+                "content": json(r.get(4)?)?,
+                "validFrom": r.get::<_, i64>(5)?,
+                "lastEdit": r.get::<_, i64>(6)?,
+            }));
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT structure, valid_from, last_edit FROM structure_versions \
+             WHERE document_id = ?1 ORDER BY version_id",
+        )?;
+        let mut rows = stmt.query([id])?;
+        while let Some(r) = rows.next()? {
+            history.structure_versions.push(serde_json::json!({
+                "structure": json(r.get(0)?)?,
+                "validFrom": r.get::<_, i64>(1)?,
+                "lastEdit": r.get::<_, i64>(2)?,
+            }));
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit FROM document_versions \
+             WHERE document_id = ?1 ORDER BY version_id",
+        )?;
+        let mut rows = stmt.query([id])?;
+        while let Some(r) = rows.next()? {
+            history.document_versions.push(serde_json::json!({
+                "title": r.get::<_, String>(0)?,
+                "anchorAt": r.get::<_, i64>(1)?,
+                "anchorTz": r.get::<_, String>(2)?,
+                "deletedAt": r.get::<_, Option<i64>>(3)?,
+                "validFrom": r.get::<_, i64>(4)?,
+                "lastEdit": r.get::<_, i64>(5)?,
+            }));
+        }
+        Ok(ExportDocument {
+            format: 1,
+            document,
+            history,
+        })
+    }
+
     // ------------------------------------------------------------------ Suche & Vorschläge
 
     /// Volltextsuche. Wörter werden als Präfix gesucht (UND innerhalb eines Blocks bzw. Titels),
@@ -452,11 +517,15 @@ impl Store {
         } else {
             // Bester Treffer (nach FTS-Rang) je Dokument.
             let mut stmt = self.conn.prepare(
-                "SELECT document_id, snippet(blocks_fts, 2, '[', ']', '…', 12) FROM blocks_fts \
+                "SELECT document_id, snippet(blocks_fts, 2, ?2, ?3, '…', 12) FROM blocks_fts \
                  WHERE blocks_fts MATCH ?1 ORDER BY rank",
             )?;
             let mut seen = HashSet::new();
-            let mut rows = stmt.query([terms.join(" ")])?;
+            let mut rows = stmt.query(params![
+                terms.join(" "),
+                HIT_START.to_string(),
+                HIT_END.to_string()
+            ])?;
             while let Some(r) = rows.next()? {
                 let doc: String = r.get(0)?;
                 if seen.insert(doc.clone()) {

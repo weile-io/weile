@@ -6,11 +6,12 @@
 
 pub mod blocks;
 pub mod db;
+pub mod export;
 pub mod model;
 mod store;
 
 pub use model::*;
-pub use store::{Store, DEFAULT_COALESCE_MS};
+pub use store::{Store, DEFAULT_COALESCE_MS, HIT_END, HIT_START};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -20,6 +21,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("Nicht gefunden: {0}")]
     NotFound(String),
+    #[error("Dateifehler: {0}")]
+    Io(#[from] std::io::Error),
     #[error("Ungültig: {0}")]
     Invalid(String),
 }

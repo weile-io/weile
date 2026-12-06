@@ -27,4 +27,5 @@ export const tauriApi: ContextApi = {
   emptyTrash: () => invoke('empty_trash'),
   getSetting: (key) => invoke('get_setting', { key }),
   setSetting: (key, value) => invoke('set_setting', { key, value }),
+  exportAll: (folder, files) => invoke('export_all', { folder, files }),
 };

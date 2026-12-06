@@ -118,3 +118,33 @@ pub struct SearchHit {
     /// Textausschnitt mit Treffer; Treffer sind mit `[` `]` markiert.
     pub excerpt: String,
 }
+
+/// Ein Dokument im JSON-Export: aktueller Stand plus vollständige Historie (verlustfrei).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDocument {
+    /// Version des Exportformats.
+    pub format: u32,
+    #[serde(flatten)]
+    pub document: Document,
+    pub history: ExportHistory,
+}
+
+/// Rohdaten der Historientabellen; JSON-Spalten sind bereits geparst.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportHistory {
+    pub block_versions: Vec<serde_json::Value>,
+    pub structure_versions: Vec<serde_json::Value>,
+    pub document_versions: Vec<serde_json::Value>,
+}
+
+/// Vom Frontend erzeugte Markdown-Datei (die Umwandlung braucht BlockNote).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportFile {
+    pub id: String,
+    /// Dateiname ohne Endung, z. B. `2026-12-06_1432_Planung`.
+    pub name: String,
+    pub markdown: String,
+}

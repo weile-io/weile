@@ -1,0 +1,123 @@
+import type { BlockJson, DocumentData, ExportFile } from '../api/types';
+
+/** Datum/Uhrzeit-Teile eines Zeitpunkts in einer IANA-Zeitzone (ungültige Zone → UTC). */
+export function zonedParts(ms: number, tz: string) {
+  let fmt: Intl.DateTimeFormat;
+  try {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    return zonedParts(ms, 'UTC');
+  }
+  const p = Object.fromEntries(fmt.formatToParts(ms).map((x) => [x.type, x.value]));
+  const [y, mo, d, h, mi, s] = [p.year, p.month, p.day, p.hour, p.minute, p.second].map(Number);
+  const offsetMin = Math.round((Date.UTC(y, mo - 1, d, h, mi, s) - Math.floor(ms / 1000) * 1000) / 60_000);
+  return { y, mo, d, h, mi, s, offsetMin };
+}
+
+const two = (n: number) => String(n).padStart(2, '0');
+
+/** ISO 8601 mit Offset der Zone, z. B. `2026-12-06T14:32:00+01:00`. */
+export function isoWithOffset(ms: number, tz: string): string {
+  const z = zonedParts(ms, tz);
+  const sign = z.offsetMin < 0 ? '-' : '+';
+  const off = Math.abs(z.offsetMin);
+  return `${z.y}-${two(z.mo)}-${two(z.d)}T${two(z.h)}:${two(z.mi)}:${two(z.s)}${sign}${two(Math.floor(off / 60))}:${two(off % 60)}`;
+}
+
+/** Titel als Dateinamen-Teil: ohne Zeichen, die auf Windows/macOS/Linux stören, höchstens 80 Zeichen. */
+export function fileSafe(title: string): string {
+  return title
+    .replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
+    .replace(/[. ]+$/, '');
+}
+
+/** `YYYY-MM-DD_HHmm[_Titel]` in der Zeitzone der Ankerzeit – sortiert nach Ankerzeit. */
+export function baseName(doc: Pick<DocumentData, 'anchorAt' | 'anchorTz' | 'title'>): string {
+  const z = zonedParts(doc.anchorAt, doc.anchorTz);
+  const t = fileSafe(doc.title);
+  return `${z.y}-${two(z.mo)}-${two(z.d)}_${two(z.h)}${two(z.mi)}${t ? '_' + t : ''}`;
+}
+
+/** Ordnername des Exports, lokale Zeit. */
+export function exportFolderName(now: number): string {
+  const d = new Date(now);
+  return `context-export-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}`;
+}
+
+/** Eindeutige Dateinamen (ohne Groß-/Kleinschreibung) für alle Dokumente. */
+export function uniqueNames(docs: DocumentData[]): Map<string, string> {
+  const used = new Set<string>();
+  const out = new Map<string, string>();
+  for (const d of [...docs].sort((a, b) => a.anchorAt - b.anchorAt || a.id.localeCompare(b.id))) {
+    const base = baseName(d);
+    let name = base;
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base}_${i}`;
+    used.add(name.toLowerCase());
+    out.set(d.id, name);
+  }
+  return out;
+}
+
+const linkSafe = (s: string) => s.replace(/[[\]|]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/**
+ * Eigene Inline-Elemente in Text umwandeln, damit BlockNotes Standard-Markdown-Export sie versteht:
+ * `docLink` → `[[Dateiname|Titel]]` (Obsidian-Wikilink auf die exportierte Datei), `tag` → `#tag`.
+ */
+export function prepareBlocks(blocks: BlockJson[], target: (id: string) => { name: string; label: string } | null): BlockJson[] {
+  const text = (t: string) => ({ type: 'text', text: t, styles: {} });
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') {
+      const o = v as { type?: unknown; props?: Record<string, unknown> };
+      if (o.type === 'docLink') {
+        const t = target(String(o.props?.documentId ?? ''));
+        return text(t ? `[[${t.name}|${linkSafe(t.label) || t.name}]]` : '(gelöschtes Dokument)');
+      }
+      if (o.type === 'tag') return text(`#${String(o.props?.name ?? '')}`);
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    }
+    return v;
+  };
+  return blocks.map((b) => ({ ...b, content: walk(b.content), children: prepareBlocks(b.children ?? [], target) }));
+}
+
+/** YAML-Frontmatter; Strings als JSON-Strings (gültiges YAML). */
+export function frontmatter(doc: DocumentData): string {
+  return [
+    '---',
+    `id: ${JSON.stringify(doc.id)}`,
+    `title: ${JSON.stringify(doc.title)}`,
+    `anchor_at: ${isoWithOffset(doc.anchorAt, doc.anchorTz)}`,
+    `anchor_tz: ${JSON.stringify(doc.anchorTz)}`,
+    `tags: ${JSON.stringify(doc.tags)}`,
+    '---',
+    '',
+  ].join('\n');
+}
+
+/** Markdown-Dateien für alle Dokumente; `toMarkdown` ist BlockNotes `blocksToMarkdownLossy`. */
+export function buildExportFiles(docs: DocumentData[], toMarkdown: (blocks: BlockJson[]) => string): ExportFile[] {
+  const names = uniqueNames(docs);
+  const byId = new Map(docs.map((d) => [d.id, d]));
+  const target = (id: string) => {
+    const d = byId.get(id);
+    return d ? { name: names.get(id)!, label: d.title || names.get(id)! } : null;
+  };
+  return docs.map((d) => {
+    const heading = d.title ? `# ${d.title}\n\n` : '';
+    return { id: d.id, name: names.get(d.id)!, markdown: frontmatter(d) + heading + toMarkdown(prepareBlocks(d.blocks, target)) };
+  });
+}

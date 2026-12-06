@@ -19,6 +19,8 @@ interface Props {
   theme: 'light' | 'dark';
   autoFocus?: boolean;
   onOpen: (id: string) => void;
+  /** Nach dem Verschieben in den Papierkorb (App geht zur Timeline und bietet „Rückgängig“). */
+  onTrashed: (meta: DocumentMeta) => void;
   onError: (message: string) => void;
 }
 
@@ -29,7 +31,7 @@ interface PastState {
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onError }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onTrashed, onError }: Props) {
   const [doc, setDoc] = useState<DocumentData | null>(null);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
@@ -163,6 +165,26 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onError }
     }
   };
 
+  const moveToTrash = async () => {
+    try {
+      await flushRef.current?.();
+      flushTitle();
+      onTrashed(await api.trash(id));
+    } catch (e) {
+      onError(`Verschieben in den Papierkorb fehlgeschlagen: ${String(e)}`);
+    }
+  };
+
+  const restoreFromTrash = () =>
+    api.restore(id).then(
+      (m) => {
+        setMeta(m);
+        setRefreshKey((k) => k + 1);
+      },
+      (e) => onError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
+    );
+
+  const trashed = meta.deletedAt !== null;
   const otherZone = meta.anchorTz !== localTimeZone();
   // Nur anzeigen, solange der geladene Stand zum Reglerpunkt passt (kein veralteter Stand nach Schließen/Wiederherstellen).
   const shown = past && points && index < points.length - 1 && points[index].at === past.at ? past : null;
@@ -184,7 +206,20 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onError }
           <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
             Historie
           </button>
+          {!trashed && (
+            <button type="button" className="ctx-btn" title="In den Papierkorb verschieben" onClick={() => void moveToTrash()}>
+              Löschen
+            </button>
+          )}
         </div>
+        {trashed && (
+          <div className="ctx-notice" role="status">
+            <span>Dieses Dokument liegt im Papierkorb und ist schreibgeschützt.</span>
+            <button type="button" className="ctx-btn" onClick={() => void restoreFromTrash()}>
+              Wiederherstellen
+            </button>
+          </div>
+        )}
         {picking && (
           <AnchorTimePicker value={meta.anchorAt} now={now} onApply={applyAnchor} onCancel={() => setPicking(false)} />
         )}
@@ -196,6 +231,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onError }
           className="ctx-title"
           placeholder="Titel (optional)"
           value={title}
+          readOnly={trashed}
           onChange={(e) => {
             setTitle(e.target.value);
             pendingTitle.current = e.target.value;
@@ -230,7 +266,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onError }
             />
           ) : (
             <Editor
-              key={`live-${editorKey}`}
+              key={`live-${editorKey}-${trashed}`}
+              editable={!trashed}
               api={api}
               documentId={id}
               anchorAt={meta.anchorAt}

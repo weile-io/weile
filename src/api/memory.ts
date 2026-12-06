@@ -1,5 +1,5 @@
 import { extractBlocks, normalizeTag } from '../lib/blocks';
-import type { BlockJson, ContextApi, DocumentData, DocumentMeta, SaveResult } from './types';
+import { HIT_END, HIT_START, type BlockJson, type ContextApi, type DocumentData, type DocumentMeta, type ExportFile, type SaveResult } from './types';
 
 interface Entry {
   meta: Omit<DocumentMeta, 'snippet' | 'tags'>;
@@ -24,13 +24,26 @@ function structureOf(blocks: BlockJson[]): string {
   return JSON.stringify(s(blocks));
 }
 
+/** Ersten Treffer eines Suchworts im Text markieren (Rust: FTS5 `snippet`). */
+function markFirst(text: string, terms: string[]): string {
+  const lower = text.toLowerCase();
+  for (const t of terms) {
+    const i = lower.indexOf(t);
+    if (i < 0) continue;
+    const from = Math.max(0, i - 40); // wie FTS5: Ausschnitt um den Treffer
+    return (from > 0 ? '…' : '') + text.slice(from, i) + HIT_START + text.slice(i, i + t.length) + HIT_END + text.slice(i + t.length);
+  }
+  return text;
+}
+
 /**
  * In-Memory-Umsetzung der API für den Browser (ohne Tauri) und für Tests.
  * Vereinfacht gegenüber dem Rust-Kern: Historie = ein Schnappschuss je Speichern (ohne Zusammenfassen).
  */
-export function createMemoryApi(clock: () => number = Date.now): ContextApi {
+export function createMemoryApi(clock: () => number = Date.now): ContextApi & { exports: { folder: string; files: ExportFile[] }[] } {
   const docs = new Map<string, Entry>();
   const settings = new Map<string, unknown>();
+  const exports: { folder: string; files: ExportFile[] }[] = [];
   let seq = 0;
 
   const get = (id: string): Entry => {
@@ -143,7 +156,7 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi {
         .filter((m) => tags.every((t) => m.tags.includes(t)))
         .filter((m) => terms.every((t) => `${m.title} ${m.snippet}`.toLowerCase().includes(t)))
         .sort(byAnchorDesc)
-        .map((m) => ({ ...m, excerpt: m.snippet }));
+        .map((m) => ({ ...m, excerpt: markFirst(m.snippet, terms) }));
     },
     async suggestDocuments(query, around, exclude) {
       const q = query.trim().toLowerCase();
@@ -185,6 +198,10 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi {
     async setSetting(key, value) {
       settings.set(key, clone(value));
     },
+    async exportAll(folder: string, files: ExportFile[]) {
+      exports.push({ folder, files: clone(files) });
+      return `Browser-Vorschau – nichts geschrieben (${folder}, ${files.length} Markdown-Dateien)`;
+    },
   };
-  return api;
+  return Object.assign(api, { exports });
 }

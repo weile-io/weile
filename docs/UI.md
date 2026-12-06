@@ -76,6 +76,25 @@ Startansicht:                      Dokument offen:
 - **Befehlspalette `Cmd/Ctrl+K`** (überall): Dokumente nach Titel/Inhalt finden und direkt öffnen,
   dazu Befehle („Neues Dokument“, „Gehe zu gestern“, „Papierkorb“, „Export“).
 - Beide nutzen dieselbe FTS5-Suche im Backend.
+- *Umsetzung (Phase 3):* „Gehe zu gestern“ fehlt noch. `Strg/⌘+K` wird in der Capture-Phase
+  abgefangen und hat damit Vorrang vor Kürzeln des Editors. Ohne Eingabe zeigt die Palette die
+  8 zuletzt bearbeiteten Dokumente. Beim Schließen kehrt der Fokus dorthin zurück, wo er vorher war.
+
+## 7a. Löschen & Papierkorb (Phase 3)
+
+- „Löschen“ im Dokumentkopf verschiebt in den Papierkorb, geht zur Timeline und zeigt einen
+  Hinweis mit **Rückgängig**.
+- Papierkorb-Ansicht (Kopfleiste oder Palette): Wiederherstellen, „Endgültig löschen …“ und
+  „Papierkorb leeren“. Beides wird **am Knopf selbst bestätigt** (zweiter Klick), nicht in einem
+  Systemdialog.
+- Wer per „Zurück“ auf ein Dokument im Papierkorb gelangt, sieht es schreibgeschützt mit
+  „Wiederherstellen“.
+
+## 7b. Export (Phase 3)
+
+- „Exportieren“ in der Kopfleiste bzw. Palette, ohne Rückfrage. Ziel ist ein neuer Ordner
+  `context-export-JJJJ-MM-TT_HHmm` im Download-Ordner; der Pfad erscheint danach als Hinweis.
+  Eine Ordnerauswahl fehlt noch (dafür bräuchte es das Dialog-Plugin von Tauri).
 
 ## 8. Noch zu klären
 
