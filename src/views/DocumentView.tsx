@@ -1,0 +1,287 @@
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import type { BlockJson, ContextApi, DocumentData, DocumentMeta, HistoryPoint } from '../api/types';
+import { AnchorTimePicker } from '../components/AnchorTimePicker';
+import { ContextSidebar } from '../components/ContextSidebar';
+import { HistoryBar } from '../components/HistoryBar';
+import { docLinkStore } from '../editor/docLinkStore';
+import { changedBlockIds } from '../lib/blocks';
+import { formatLong, localTimeZone } from '../lib/time';
+
+// BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
+const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
+
+export const TITLE_SAVE_DELAY_MS = 500;
+
+interface Props {
+  api: ContextApi;
+  id: string;
+  now: () => number;
+  theme: 'light' | 'dark';
+  autoFocus?: boolean;
+  onOpen: (id: string) => void;
+  /** Nach dem Verschieben in den Papierkorb (App geht zur Timeline und bietet „Rückgängig“). */
+  onTrashed: (meta: DocumentMeta) => void;
+  onError: (message: string) => void;
+}
+
+interface PastState {
+  at: number;
+  blocks: BlockJson[];
+  changed: string[];
+}
+
+/** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
+export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onTrashed, onError }: Props) {
+  const [doc, setDoc] = useState<DocumentData | null>(null);
+  const [meta, setMeta] = useState<DocumentMeta | null>(null);
+  const [title, setTitle] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [editorKey, setEditorKey] = useState(0);
+  const [points, setPoints] = useState<HistoryPoint[] | null>(null); // null = Historie zu
+  const [index, setIndex] = useState(0);
+  const [past, setPast] = useState<PastState | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTitle = useRef<string | null>(null);
+  const flushRef = useRef<(() => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setDoc(null);
+    api
+      .getDocument(id)
+      .then((d) => {
+        if (!alive) return;
+        setDoc(d);
+        setMeta(d);
+        setTitle(d.title);
+      })
+      .catch((e) => onError(`Dokument konnte nicht geladen werden: ${String(e)}`));
+    return () => {
+      alive = false;
+    };
+  }, [api, id, onError]);
+
+  const flushTitle = useCallback(() => {
+    if (titleTimer.current) clearTimeout(titleTimer.current);
+    titleTimer.current = null;
+    const t = pendingTitle.current;
+    pendingTitle.current = null;
+    if (t === null) return;
+    api
+      .setTitle(id, t)
+      .then((m) => {
+        docLinkStore.remember([m]);
+        setMeta(m);
+      })
+      .catch((e) => onError(`Titel nicht gespeichert: ${String(e)}`));
+  }, [api, id, onError]);
+
+  useEffect(() => flushTitle, [flushTitle]);
+
+  const onSaved = useCallback(() => {
+    api.getDocument(id).then(setMeta, () => {});
+    setRefreshKey((k) => k + 1);
+  }, [api, id]);
+
+  // Stand zum gewählten Historienpunkt laden (letzter Punkt = aktueller, bearbeitbarer Stand).
+  useEffect(() => {
+    if (!points || index >= points.length - 1) {
+      setPast(null);
+      return;
+    }
+    let alive = true;
+    const at = points[index].at;
+    Promise.all([api.documentAt(id, at), index > 0 ? api.documentAt(id, points[index - 1].at) : Promise.resolve([])])
+      .then(([blocks, before]) => alive && setPast({ at, blocks, changed: changedBlockIds(before, blocks) }))
+      .catch((e) => onError(`Stand konnte nicht geladen werden: ${String(e)}`));
+    return () => {
+      alive = false;
+    };
+  }, [api, id, points, index, onError]);
+
+  if (!doc || !meta) return <main className="ctx-doc" aria-busy="true" />;
+
+  const applyAnchor = (ms: number) => {
+    setPicking(false);
+    api
+      .setAnchor(id, ms, localTimeZone())
+      .then((m) => {
+        docLinkStore.remember([m]);
+        setMeta(m);
+      })
+      .catch((e) => onError(`Ankerzeit nicht gespeichert: ${String(e)}`));
+  };
+
+  const toggleHistory = async () => {
+    if (points) {
+      setPoints(null);
+      return;
+    }
+    try {
+      await flushRef.current?.();
+      setDoc(await api.getDocument(id));
+      const p = await api.history(id);
+      setPoints(p);
+      setIndex(Math.max(0, p.length - 1));
+    } catch (e) {
+      onError(`Historie konnte nicht geladen werden: ${String(e)}`);
+    }
+  };
+
+  // Vor dem Wechsel vom bearbeitbaren Stand in die Vergangenheit: speichern und neu laden,
+  // damit der Editor beim Zurückkehren den aktuellen Stand zeigt.
+  const changeIndex = async (i: number) => {
+    if (points && index === points.length - 1 && i < index) {
+      try {
+        await flushRef.current?.();
+        setDoc(await api.getDocument(id));
+        setPoints(await api.history(id));
+      } catch (e) {
+        onError(`Historie konnte nicht geladen werden: ${String(e)}`);
+        return;
+      }
+    }
+    setIndex(i);
+  };
+
+  const restore = async () => {
+    if (!past || !points || points[index]?.at !== past.at) return; // Stand noch nicht geladen
+    setRestoring(true);
+    try {
+      await api.restoreVersion(id, past.at);
+      const d = await api.getDocument(id);
+      setDoc(d);
+      setMeta(d);
+      setPast(null);
+      setPoints(null);
+      setEditorKey((k) => k + 1);
+      setRefreshKey((k) => k + 1);
+    } catch (e) {
+      onError(`Wiederherstellen fehlgeschlagen: ${String(e)}`);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const moveToTrash = async () => {
+    try {
+      await flushRef.current?.();
+      flushTitle();
+      onTrashed(await api.trash(id));
+    } catch (e) {
+      onError(`Verschieben in den Papierkorb fehlgeschlagen: ${String(e)}`);
+    }
+  };
+
+  const restoreFromTrash = () =>
+    api.restore(id).then(
+      (m) => {
+        setMeta(m);
+        setRefreshKey((k) => k + 1);
+      },
+      (e) => onError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
+    );
+
+  const trashed = meta.deletedAt !== null;
+  const otherZone = meta.anchorTz !== localTimeZone();
+  // Nur anzeigen, solange der geladene Stand zum Reglerpunkt passt (kein veralteter Stand nach Schließen/Wiederherstellen).
+  const shown = past && points && index < points.length - 1 && points[index].at === past.at ? past : null;
+
+  return (
+    <div className="ctx-docwrap">
+      <main className="ctx-doc">
+        <div className="ctx-doc__head">
+          <button
+            type="button"
+            className="ctx-anchor"
+            aria-expanded={picking}
+            title="Ankerzeit ändern"
+            onClick={() => setPicking((p) => !p)}
+          >
+            {formatLong(meta.anchorAt)}
+            {otherZone && <span className="ctx-anchor__tz"> ({meta.anchorTz})</span>}
+          </button>
+          <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
+            Historie
+          </button>
+          {!trashed && (
+            <button type="button" className="ctx-btn" title="In den Papierkorb verschieben" onClick={() => void moveToTrash()}>
+              Löschen
+            </button>
+          )}
+        </div>
+        {trashed && (
+          <div className="ctx-notice" role="status">
+            <span>Dieses Dokument liegt im Papierkorb und ist schreibgeschützt.</span>
+            <button type="button" className="ctx-btn" onClick={() => void restoreFromTrash()}>
+              Wiederherstellen
+            </button>
+          </div>
+        )}
+        {picking && (
+          <AnchorTimePicker value={meta.anchorAt} now={now} onApply={applyAnchor} onCancel={() => setPicking(false)} />
+        )}
+        <label htmlFor="ctx-title" className="ctx-visually-hidden">
+          Titel
+        </label>
+        <input
+          id="ctx-title"
+          className="ctx-title"
+          placeholder="Titel (optional)"
+          value={title}
+          readOnly={trashed}
+          onChange={(e) => {
+            setTitle(e.target.value);
+            pendingTitle.current = e.target.value;
+            if (titleTimer.current) clearTimeout(titleTimer.current);
+            titleTimer.current = setTimeout(flushTitle, TITLE_SAVE_DELAY_MS);
+          }}
+          onBlur={flushTitle}
+        />
+        {meta.tags.length > 0 && (
+          <div className="ctx-doc__tags">
+            {meta.tags.map((t) => (
+              <span key={t} className="ctx-tag">
+                #{t}
+              </span>
+            ))}
+          </div>
+        )}
+        {points && (
+          <HistoryBar points={points} index={index} onChange={(i) => void changeIndex(i)} onRestore={() => void restore()} restoring={restoring} />
+        )}
+        <Suspense fallback={<div className="ctx-hint">Editor wird geladen …</div>}>
+          {shown ? (
+            <Editor
+              key={`past-${shown.at}`}
+              api={api}
+              documentId={id}
+              anchorAt={meta.anchorAt}
+              initialBlocks={shown.blocks}
+              theme={theme}
+              editable={false}
+              highlight={shown.changed}
+            />
+          ) : (
+            <Editor
+              key={`live-${editorKey}-${trashed}`}
+              editable={!trashed}
+              api={api}
+              documentId={id}
+              anchorAt={meta.anchorAt}
+              initialBlocks={doc.blocks}
+              theme={theme}
+              autoFocus={autoFocus && editorKey === 0}
+              onSaved={onSaved}
+              onError={onError}
+              flushRef={flushRef}
+            />
+          )}
+        </Suspense>
+      </main>
+      <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onError={onError} />
+    </div>
+  );
+}

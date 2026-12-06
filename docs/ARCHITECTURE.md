@@ -1,0 +1,448 @@
+# context – Architektur & Datenmodell (Entwurf v0.3)
+
+> Status: **Entwurf zur Prüfung.** Noch kein Code. Alles hier ist verhandelbar; offene Punkte stehen
+> am Ende unter [Offene Fragen](#9-offene-fragen) und [Risiken](#8-risiken).
+
+## 1. Ziel
+
+Eine lokale Desktop-App für Notizen/Dokumente, bei der der **Zeitpunkt** der primäre Bezugspunkt ist.
+
+- Mit **einem Klick** ein neues Dokument anlegen (Ankerzeitpunkt = jetzt).
+- Bearbeiten in einem **block-basierten Editor** ([BlockNote](https://www.blocknotejs.org/)).
+- **Zeitlicher Kontext steht im Vordergrund:** Timeline als Startansicht, im Dokument eine
+  Seitenleiste mit dem, was zeitlich drumherum passiert ist.
+- **Zusätzlich** explizite Verknüpfungen: Links zwischen Dokumenten und Backlinks.
+- **Vollständige Historie pro Block:** Für jeden Zeitpunkt lässt sich rekonstruieren, wie ein
+  Dokument aussah.
+
+Nicht-Ziele für v1: Mehrbenutzerbetrieb, Sync zwischen Geräten, Server, Mobile.
+
+## 2. Getroffene Entscheidungen
+
+| Thema          | Entscheidung                                                                  |
+|----------------|--------------------------------------------------------------------------------|
+| Plattform      | Desktop-App, **Tauri v2**                                                      |
+| Backend        | **Rust** (Tauri-Core)                                                          |
+| Speicher       | **SQLite** (eine Datei im App-Datenverzeichnis), FTS5 für Volltextsuche        |
+| Frontend       | **React + TypeScript + Vite**                                                  |
+| Editor         | **BlockNote** (`@blocknote/core`, `@blocknote/react`, `@blocknote/mantine`; MPL-2.0) – **keine `@blocknote/xl-*`-Pakete** (GPL-3.0/kommerziell) |
+| Zeitmodell     | Ankerzeitpunkt pro Dokument (Default „jetzt“, editierbar) **+** Block-Historie  |
+| Hauptansicht   | Timeline + zeitliche Kontext-Seitenleiste; Links/Backlinks ergänzend           |
+
+Referenz für den Stack ist [Tolaria](https://github.com/refactoringhq/tolaria) (Tauri v2, React,
+TypeScript). **Bewusste Abweichungen** von Tolaria:
+
+- Tolaria speichert Markdown-Dateien (Dateisystem = Quelle der Wahrheit) mit einem JSON-Cache.
+  Wir speichern in **SQLite**, weil zeitliche Abfragen und Block-Historie der Kern sind und BlockNote
+  JSON als einzig verlustfreies Format empfiehlt (Markdown-Export ist laut Doku „lossy“).
+- Editor wie bei Tolaria: BlockNote (Blok wurde geprüft und wegen geringer Verbreitung verworfen,
+  siehe [Abschnitt 11](#11-editor-entscheidung-blocknote-statt-blok)).
+- Tolaria ist AGPL-3.0 – **wir übernehmen keinen Code**, nur Ideen zum Stack.
+
+## 3. Systemübersicht
+
+```
+┌──────────────────────────── Tauri-Fenster (WebView) ────────────────────────────┐
+│ React-App                                                                       │
+│  ├─ TimelineView        (Startansicht, Dokumente nach Ankerzeit)                │
+│  ├─ DocumentView                                                                │
+│  │   ├─ AnchorTimePicker                                                        │
+│  │   ├─ EditorAdapter ── BlockNote (useCreateBlockNote, onChange)               │
+│  │   └─ ContextSidebar  (zeitlich nah · gleichzeitig bearbeitet · Backlinks)    │
+│  ├─ HistoryView         (Dokument zum Zeitpunkt X, Zeitschieberegler)           │
+│  └─ api/  typisierte Wrapper um Tauri invoke()                                  │
+└───────────────────────────────┬─────────────────────────────────────────────────┘
+                                │ invoke (JSON, serde)
+┌───────────────────────────────▼─────────────────────────────────────────────────┐
+│ Rust (src-tauri)                                                                │
+│  commands/   dünne Tauri-Commands, nur Validierung + Delegation                 │
+│  service/    documents, save (Diff), history (Rekonstruktion), context, links   │
+│  model/      Document, Block (serde-Typen für BlockNotes JSON)                   │
+│  db/         Verbindung, Migrationen, Repositories (SQL)                        │
+└───────────────────────────────┬─────────────────────────────────────────────────┘
+                                │
+                       SQLite (WAL) – context.db
+```
+
+**Grundsatz:** Die Logik (Diff, Versionierung, Kontext-Abfragen) liegt **in Rust**, nicht im
+Frontend. Das Frontend schickt beim Speichern den kompletten Editor-Stand; Rust entscheidet, was
+sich geändert hat. Das hält die Historie konsistent, egal welche Editor-Events es gibt, und ist ohne
+UI testbar.
+
+## 4. Zeitmodell
+
+- **Speicherung:** Alle Zeitpunkte als `INTEGER` = Unix-Millisekunden **UTC**.
+- **Anzeige-Zeitzone:** Zum Ankerzeitpunkt wird zusätzlich die IANA-Zeitzone gespeichert
+  (`anchor_tz`, z. B. `Europe/Berlin`), damit „Meeting um 14:00“ auch nach einer Reise korrekt
+  angezeigt wird.
+- **Drei Zeitarten, klar getrennt:**
+  1. `anchor_at` – fachlicher Bezugspunkt des Dokuments (editierbar, Default = Erstellzeit).
+  2. `created_at` / `updated_at` – technische Zeiten (nicht editierbar).
+  3. `valid_from` in den Versionstabellen – ab wann ein Stand galt (Historie).
+- Änderungen am Ankerzeitpunkt und am Titel werden selbst auch versioniert
+  (`document_versions`), damit „wann wurde das Meeting umdatiert?“ beantwortbar bleibt.
+
+## 5. Datenmodell (SQLite)
+
+IDs sind **UUIDv7** als `TEXT` (zeitlich sortierbar, global eindeutig). Block-IDs kommen von BlockNote
+und sind nur innerhalb eines Dokuments sicher eindeutig → Blöcke werden über
+`(document_id, block_id)` adressiert.
+
+```sql
+-- Aktueller Stand ----------------------------------------------------------------
+
+CREATE TABLE documents (
+  id          TEXT PRIMARY KEY,           -- UUIDv7
+  title       TEXT NOT NULL DEFAULT '',
+  anchor_at   INTEGER NOT NULL,           -- ms UTC
+  anchor_tz   TEXT NOT NULL,              -- IANA-Zone
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  deleted_at  INTEGER                     -- Soft Delete (Historie bleibt erhalten)
+);
+CREATE INDEX idx_documents_anchor ON documents(anchor_at) WHERE deleted_at IS NULL;
+
+CREATE TABLE blocks (
+  document_id TEXT NOT NULL REFERENCES documents(id),
+  block_id    TEXT NOT NULL,              -- ID aus BlockNote
+  type        TEXT NOT NULL,              -- 'paragraph', 'header', 'list', ...
+  props       TEXT NOT NULL,              -- JSON (BlockNote block.props)
+  content     TEXT,                       -- JSON (Inline-Content / TableContent; NULL z. B. bei Bildern)
+  updated_at  INTEGER NOT NULL,
+  PRIMARY KEY (document_id, block_id)
+);
+
+-- Struktur (Reihenfolge + Verschachtelung) eines Dokuments als ein JSON-Objekt:
+-- Baum nur aus IDs: [{ "id": "...", "children": [ ... ] }, ...] in Dokument-Reihenfolge.
+CREATE TABLE document_structure (
+  document_id TEXT PRIMARY KEY REFERENCES documents(id),
+  structure   TEXT NOT NULL,              -- JSON
+  updated_at  INTEGER NOT NULL
+);
+
+-- Historie ---------------------------------------------------------------------
+
+CREATE TABLE block_versions (
+  version_id  INTEGER PRIMARY KEY,        -- monoton
+  document_id TEXT NOT NULL,
+  block_id    TEXT NOT NULL,
+  op          TEXT NOT NULL CHECK (op IN ('create','update','delete')),
+  type        TEXT,                       -- vollständiger Stand (Snapshot), kein Delta
+  props       TEXT,
+  content     TEXT,
+  valid_from  INTEGER NOT NULL,           -- ms UTC
+  last_edit   INTEGER NOT NULL            -- für das Zusammenfassen (Coalescing)
+);
+CREATE INDEX idx_bv_block ON block_versions(document_id, block_id, valid_from);
+CREATE INDEX idx_bv_time  ON block_versions(valid_from);
+
+CREATE TABLE structure_versions (
+  version_id  INTEGER PRIMARY KEY,
+  document_id TEXT NOT NULL,
+  structure   TEXT NOT NULL,              -- JSON wie document_structure.structure
+  valid_from  INTEGER NOT NULL,
+  last_edit   INTEGER NOT NULL
+);
+CREATE INDEX idx_sv_doc ON structure_versions(document_id, valid_from);
+
+CREATE TABLE document_versions (           -- Titel / Ankerzeit / Löschung
+  version_id  INTEGER PRIMARY KEY,
+  document_id TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  anchor_at   INTEGER NOT NULL,
+  anchor_tz   TEXT NOT NULL,
+  deleted_at  INTEGER,
+  valid_from  INTEGER NOT NULL
+);
+
+CREATE TABLE settings (                    -- einfache Schlüssel/Wert-Einstellungen
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL                       -- JSON
+);
+
+-- Abgeleitete Daten (bei jedem Speichern aus `blocks` neu berechnet) -------------
+
+CREATE TABLE links (
+  source_document_id TEXT NOT NULL,
+  source_block_id    TEXT NOT NULL,
+  target_document_id TEXT NOT NULL,
+  PRIMARY KEY (source_document_id, source_block_id, target_document_id)
+);
+CREATE INDEX idx_links_target ON links(target_document_id);
+
+CREATE TABLE tags (                       -- aus `tag`-Inline-Elementen abgeleitet
+  document_id TEXT NOT NULL,
+  block_id    TEXT NOT NULL,
+  tag         TEXT NOT NULL,                -- normalisiert: klein, ohne '#'
+  PRIMARY KEY (document_id, block_id, tag)
+);
+CREATE INDEX idx_tags_tag ON tags(tag);
+
+CREATE VIRTUAL TABLE blocks_fts USING fts5(
+  document_id UNINDEXED, block_id UNINDEXED, text,
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+```
+
+### Warum Inhalt pro Block, Struktur pro Dokument?
+
+Wäre die Position Teil jeder Block-Version, würde das Einfügen eines Absatzes oben eine neue
+„move“-Version für **jeden** folgenden Block erzeugen – die Historie wäre voller Rauschen. Deshalb:
+
+- **Inhalt** eines Blocks → `block_versions` (echte Block-Historie, wie gewünscht).
+- **Reihenfolge/Verschachtelung** → ein kleines Strukturobjekt pro Dokument (nur IDs), das als
+  Ganzes versioniert wird. Es ist auch bei großen Dokumenten nur wenige KB groß.
+
+Snapshots statt Deltas: Jede Version enthält den vollen Block-Inhalt. Blöcke sind klein, das macht
+die Rekonstruktion trivial und robust. (Kompression/Deltas sind eine spätere Optimierung, falls die
+DB-Größe je relevant wird.)
+
+## 6. Kernabläufe
+
+### 6.1 Dokument anlegen (ein Klick)
+
+`create_document()` → neue UUIDv7, `anchor_at = now`, `anchor_tz` = Systemzone, leerer Titel,
+eine leere Struktur, erste `document_versions`-Zeile. Frontend navigiert direkt in den Editor,
+Fokus im ersten Block.
+
+### 6.1a Titel
+
+Eigenes, optionales Titelfeld über dem Editor (`documents.title`, versioniert über
+`document_versions`). Ist es leer, zeigen Timeline, Seitenleiste und `docLink`-Elemente die
+formatierte Ankerzeit (z. B. „Do, 6. Dez. 14:32“). Der Titel gehört nicht zum BlockNote-Inhalt.
+
+### 6.2 Speichern & Block-Diff
+
+1. BlockNote meldet Änderungen über `editor.onChange`. Das Frontend **entprellt** (≈ 1 s nach der
+   letzten Eingabe sowie beim Verlassen des Dokuments) und schickt den vollständigen Stand
+   `editor.document` (Block-Baum) per `save_document(document_id, blocks)` an Rust.
+   - BlockNote liefert über `getChanges()` zusätzlich typisierte Änderungen pro Block
+     (`insert`/`delete`/`update`/`move`, mit Block-ID und `source` wie `local`/`paste`/`undo`).
+     Diese nutzen wir **nicht als Quelle der Wahrheit**, sondern höchstens als Metadaten
+     (z. B. „eingefügt per Paste“). Grund: Ein Diff in Rust gegen den gespeicherten Stand ist
+     robust gegen verlorene Events, App-Abstürze und Editor-Updates.
+2. Rust flacht den Baum ab (Inhalt pro Block + ID-Struktur) und in **einer Transaktion**:
+   - Für jeden Block: Vergleich mit `blocks` (über `type`/`props`/`content`, JSON kanonisch serialisiert).
+     - neu → `create`, geändert → `update`, fehlt → `delete`.
+   - ID-Struktur (Reihenfolge + `children`) mit `document_structure` vergleichen.
+   - `blocks`, `document_structure`, `links`, `blocks_fts` aktualisieren.
+3. **Coalescing:** Ist die letzte Version desselben Blocks ein `update`/`create` mit
+   `now - last_edit < 30 s`, wird **diese Zeile überschrieben** (`props`/`content`, `last_edit`),
+   statt eine neue anzulegen. `valid_from` bleibt der Beginn der Bearbeitungsphase. Gleiches für die
+   Struktur. Das Fenster (30 s) ist eine Einstellung.
+
+### 6.3 Stand zum Zeitpunkt T rekonstruieren
+
+1. Struktur: letzte `structure_versions`-Zeile mit `valid_from <= T`.
+2. Für jede Block-ID darin: letzte `block_versions`-Zeile mit `valid_from <= T` und `op != 'delete'`.
+3. Daraus den BlockNote-Block-Baum zusammensetzen → BlockNote mit `editable={false}` anzeigen.
+
+Bekannte Unschärfe: Durch Coalescing sind Zwischenstände innerhalb eines 30-s-Fensters nicht
+abrufbar. Das ist gewollt.
+
+Historienpunkte (für den Regler) sind die `last_edit`-Zeitpunkte aller Versionen; Punkte, die mitten
+in einer anderen (zusammengefassten) Bearbeitungsphase liegen, entfallen, weil die Rekonstruktion
+dort ohnehin schon das Ende dieser Phase zeigt. Ein `delete` wird nie zusammengefasst; folgt danach
+wieder eine Version derselben ID (BlockNote-Undo, siehe `docs/spikes/blocknote-ids.md`), wird sie als
+neues `create` geführt.
+
+### 6.4 Zeitlicher Kontext (Seitenleiste)
+
+Drei Abschnitte, alle aus Indizes beantwortbar:
+
+1. **Zeitlich nah:** Dokumente mit `anchor_at` im Fenster ±N, sortiert nach
+   `|anchor_at − mein anchor_at|`. N ist über einen **Regler** in der Seitenleiste einstellbar, in
+   Stufen: ±1 h · ±3 h · ±12 h · ±1 Tag · ±3 Tage · ±1 Woche · ±1 Monat. Default ±12 h. Die gewählte
+   Stufe wird global gespeichert (Tabelle `settings`), nicht pro Dokument.
+2. **Gleichzeitig bearbeitet:** Dokumente, die `block_versions` mit `valid_from` innerhalb der
+   Bearbeitungszeiträume des aktuellen Dokuments haben („woran habe ich parallel gearbeitet?“).
+   Dieser Kontext fällt aus der Block-Historie quasi gratis ab.
+3. **Backlinks:** `links WHERE target_document_id = ?`.
+
+### 6.5 Links zwischen Dokumenten
+
+- Eigener **Inline-Content-Typ `docLink`** (BlockNote `createReactInlineContentSpec`,
+  `content: "none"`, `props: { documentId }`), analog zum offiziellen Mentions-Beispiel.
+  Angezeigt wird der **aktuelle Titel** des Ziels (live aufgelöst), gespeichert nur die ID – so
+  brechen Links bei Umbenennung nicht.
+- Einfügen über ein **Vorschlagsmenü** (`SuggestionMenuController`) mit Trigger `@` (ggf. zusätzlich
+  `[[`), das Dokumente per Titel-Suche **und** zeitlicher Nähe vorschlägt.
+- Beim Speichern sammelt Rust alle `docLink`-Elemente aus `content` → Tabelle `links`.
+- Normale Web-Links bleiben BlockNotes eingebaute `link`-Inline-Elemente (`href`).
+
+### 6.5a Tags
+
+- Eigener **Inline-Content-Typ `tag`** (`props: { name }`), gleiche Technik wie `docLink`. Eingabe
+  über ein Vorschlagsmenü mit Trigger `#`, das vorhandene Tags vorschlägt oder ein neues anlegt.
+- Beim Speichern sammelt Rust alle `tag`-Elemente → Tabelle `tags` (pro Block). Da Tags im
+  Block-Inhalt stehen, ist über `block_versions` nachvollziehbar, **wann** ein Tag gesetzt wurde.
+- Normalisierung: Kleinschreibung, Unicode-NFC, kein `#`; Anzeige in der ursprünglichen Schreibweise
+  des Inline-Elements.
+- Kontext: In der Seitenleiste werden zeitlich nahe Dokumente mit gemeinsamem Tag hervorgehoben;
+  zusätzlich eine Tag-Ansicht = Timeline gefiltert auf ein Tag.
+
+### 6.5b Löschen
+
+- **Papierkorb (Soft Delete):** `documents.deleted_at` wird gesetzt (und in `document_versions`
+  versioniert). Das Dokument verschwindet aus Timeline, Kontext, Suche und Vorschlagsmenüs; Links
+  darauf werden als „gelöscht“ angezeigt. Wiederherstellen setzt `deleted_at` zurück.
+- **Endgültig löschen** (einzeln im Papierkorb oder „Papierkorb leeren“, mit Bestätigung):
+  in einer Transaktion alle Zeilen des Dokuments aus `documents`, `blocks`, `document_structure`,
+  `block_versions`, `structure_versions`, `document_versions`, `links` (als Quelle), `tags`,
+  `blocks_fts` entfernen. Eingehende `links` bleiben als „Ziel existiert nicht mehr“ sichtbar.
+- Danach `PRAGMA secure_delete = ON` (dauerhaft gesetzt) **und** `VACUUM`, damit die Inhalte auch
+  physisch aus der Datei und dem WAL verschwinden. Hinweis an den Nutzer: Backups/Kopien der
+  DB-Datei sind davon nicht betroffen.
+- Kein automatisches Leeren des Papierkorbs in v1.
+
+### 6.6 Suche
+
+FTS5 über den Klartext der Blöcke (aus BlockNotes `text`-Elementen extrahiert, Tags als `#tag`)
+plus den Titel (eigene Zeile mit `block_id = ''`). Suchwörter werden als Präfix gesucht; mehrere
+Wörter müssen derzeit **im selben Block** (bzw. im Titel) vorkommen – bewusste Vereinfachung für v1. Ergebnisse werden standardmäßig **nach Ankerzeit** gruppiert/sortiert, nicht nur nach
+Relevanz.
+Der Auszug (`snippet()`) markiert Treffer mit den Steuerzeichen U+0002/U+0003. Die sind nicht von
+Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
+
+### 6.7 Export (v1)
+
+- **JSON (verlustfrei):** ein Ordner bzw. ZIP mit einer Datei pro Dokument (Metadaten, aktueller
+  Block-Baum) plus optional der vollständigen Historie (`block_versions`, `structure_versions`,
+  `document_versions`). Dient als Backup und Ausstiegspfad; ein Re-Import ist damit möglich.
+- **Markdown (verlustbehaftet, lesbar):** eine `.md`-Datei pro Dokument, Dateiname
+  `YYYY-MM-DD_HHmm_<titel>.md` (nach Ankerzeit sortierbar), YAML-Frontmatter mit `id`, `title`,
+  `anchor_at` (ISO 8601 mit Offset), `anchor_tz`, `tags`. Inhalt über BlockNotes
+  `blocksToMarkdownLossy`; vorher werden `docLink` → `[[Titel]]` und `tag` → `#tag` umgesetzt.
+  Damit ist der Export in Obsidian u. ä. nutzbar.
+- Export läuft in Rust (Dateien schreiben, ZIP); die Markdown-Umwandlung selbst passiert im
+  Frontend, weil sie BlockNote braucht, und wird an Rust übergeben.
+- Kein PDF/DOCX in v1 (die BlockNote-Exporter dafür sind `xl-*`/GPL).
+- **Umsetzung (Phase 3), Abweichungen vom Plan:**
+  - Ordner statt ZIP: `<Downloads>/context-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
+    schon, wird `-2`, `-3` … angehängt; es wird nichts überschrieben. Ohne Download-Ordner geht
+    der Export nach „Dokumente“, sonst ins Home-Verzeichnis.
+  - Die JSON-Dateien enthalten **immer** die vollständige Historie (Format 1: Dokument + `history`
+    mit `blockVersions`, `structureVersions`, `documentVersions`). Exportiert werden nur
+    Dokumente außerhalb des Papierkorbs.
+  - Dateinamen und `anchor_at` richten sich nach der **Zeitzone der Ankerzeit**, nicht nach der
+    lokalen. Doppelte Namen (ohne Rücksicht auf Groß-/Kleinschreibung) bekommen `_2`, `_3` ….
+  - `docLink` wird zu `[[Dateiname|Titel]]`, also zum Obsidian-Wikilink auf die exportierte Datei.
+    Ein bloßes `[[Titel]]` würde wegen des Datumspräfixes im Dateinamen nicht aufgelöst. Links auf
+    gelöschte Dokumente werden zu „(gelöschtes Dokument)“.
+  - Rust prüft die Datei- und Ordnernamen (keine Pfadtrenner, keine unter Windows verbotenen
+    Zeichen) und schreibt erst, wenn alle gültig sind.
+  - Bekannter Verlust: BlockNotes Markdown-Export rückt verschachtelte Kindblöcke nicht ein
+    (getestet mit BlockNote 0.57.1). Das JSON ist davon nicht betroffen.
+
+## 7. Projektstruktur & Werkzeuge
+
+```
+context/
+├─ crates/context-core/       Rust-Kern ohne Tauri: Migrationen, Store (Diff, Historie, Kontext,
+│                             Links/Tags, Suche, Papierkorb), vollständig mit cargo test geprüft
+├─ src-tauri/                 Tauri-Hülle: dünne Commands → context-core, App-Datenverzeichnis
+├─ src/                       React-App
+│  ├─ api/                    ContextApi (Tauri) + In-Memory-Variante für Browser und Tests
+│  ├─ editor/                 EditorAdapter: BlockNote-Schema (docLink, tag), Speichern
+│  ├─ views/ components/ lib/
+├─ docs/                      ARCHITECTURE.md, UI.md, spikes/
+└─ spikes/                    Wegwerf-Experimente
+```
+
+Abweichung vom ersten Entwurf: Der Kern ist ein **eigenes Crate ohne Tauri-Abhängigkeit**. So
+lassen sich Logik und Tests ohne WebView-Bibliotheken bauen, und die Tauri-Schicht bleibt dünn.
+
+- **SQLite-Zugriff:** Vorschlag `rusqlite` (Feature `bundled` → eigene SQLite-Version mit FTS5,
+  unabhängig vom System) + `rusqlite_migration`. Synchron hinter einem `Mutex<Connection>`; für eine
+  Einzelnutzer-App reicht das. Alternative `sqlx` (async, Compile-Time-Checks) bringt hier wenig und
+  verkompliziert den Build. **Nicht** `tauri-plugin-sql`, weil dort das Frontend SQL ausführt – das
+  widerspricht dem Grundsatz „Logik in Rust“.
+- `PRAGMA journal_mode = WAL`, `foreign_keys = ON`, `secure_delete = ON`.
+- Typen zwischen Rust und TS: Vorschlag `specta`/`tauri-specta`, um TS-Typen aus Rust zu generieren
+  (verhindert Drift). Alternativ von Hand gepflegt.
+- **Tests:** Rust-Unit-Tests gegen In-Memory-SQLite für Diff, Coalescing, Rekonstruktion und
+  Kontext-Abfragen (Kernlogik → hohe Abdeckung). Frontend: Vitest + Testing Library.
+  Wichtigster Test: **Round-Trip** „Folge von Speicherständen → Rekonstruktion zu jedem Zeitpunkt
+  liefert exakt den damaligen Stand“.
+- **Zielplattformen: macOS, Windows, Linux.** CI (GitHub Actions) mit `cargo test`, `cargo clippy`,
+  `npm test` auf allen drei; Builds per Matrix mit je einem nativen Runner (Tauri baut nicht
+  plattformübergreifend). Artefakte: `.dmg` (macOS, Universal), `.msi`/NSIS (Windows),
+  `.AppImage`/`.deb` (Linux).
+- **Signierung:** Für den Eigengebrauch zunächst unsigniert (Gatekeeper/SmartScreen-Warnung muss
+  einmal bestätigt werden). Für Weitergabe später: Apple Developer ID + Notarisierung, Windows
+  Code-Signing-Zertifikat. Kosten/Verfahren vor Umsetzung prüfen (Stand hier: Trainingswissen).
+  *Umsetzung (Phase 4):* Unter macOS **ad-hoc signiert** (`bundle.macOS.signingIdentity = "-"`).
+  Laut Tauri-Doku ist das auf Apple Silicon nötig, weil dort jede App aus dem Internet signiert
+  sein muss. Es erspart aber nicht die Freigabe unter „Datenschutz & Sicherheit“
+  (<https://v2.tauri.app/distribute/sign/macos/>, Stand 17.05.2026). macOS-Runner ist `macos-26`:
+  `macos-14` lehnte GitHub ab („configuration … is not supported“), und die Runner-Liste
+  (<https://github.com/actions/runner-images>, Dezember 2026) führt nur noch 15 und 26.
+- **Pfade:** SQLite-Datei im plattformüblichen App-Datenverzeichnis (Tauri `app_data_dir`).
+
+## 8. Risiken
+
+1. **BlockNote ist vor 1.0 und bricht APIs regelmäßig** (laut Changelog Breaking Changes in 0.56.0
+   und 0.57.0, z. B. ESM-only ab 0.57.0).
+   *Gegenmaßnahme:* exakte Version pinnen (kein `^`), Updates bewusst und mit Tests; BlockNote nur
+   hinter einem `EditorAdapter` im Frontend. Das Backend kennt nur das Blockformat
+   `{id, type, props, content, children}`.
+2. **Lizenz:** Kern MPL-2.0 (kommerziell/closed-source nutzbar, Änderungen *an BlockNote-Dateien*
+   bleiben MPL). Die `@blocknote/xl-*`-Pakete (u. a. PDF/DOCX/ODT-Export) sind GPL-3.0 oder
+   kostenpflichtig → **nicht verwenden**, Export selbst bauen. Quelle für die Aufteilung ist nur das
+   README; die LICENSE-Dateien sind noch zu prüfen.
+3. **Block-IDs bei Teilen/Zusammenführen/Einfügen:** Die Doku sagt „a block will keep the same ID from
+   when it's created until it's removed“, aber nicht, *welcher* Block beim Teilen (Enter mitten im
+   Text) bzw. Zusammenführen (Backspace am Anfang) die alte ID behält. → **Prototyp-Test als erster
+   Schritt von Phase 1.** Schlimmstenfalls wirkt ein Split wie „update + create“ – die Historie
+   bleibt korrekt, nur die Zuordnung „dieser Absatz stammt von jenem ab“ fehlt.
+4. **Wachstum der Historie:** Unkritisch bei Snapshots kleiner Blöcke; große Blöcke (Tabellen,
+   Code) könnten auffallen. Messen statt vorab optimieren.
+5. **Keine Klartextdateien:** Inhalte sind nicht mit anderen Editoren/Git bearbeitbar. Export
+   (Markdown verlustbehaftet, JSON verlustfrei) sollte früh kommen, damit keine Datenfalle entsteht.
+6. **Ich kann die Desktop-App nicht selbst bedienen:** Entwicklung/Tests laufen in einem
+   Linux-Container; das Frontend lässt sich im Browser prüfen, das native Fenster nicht.
+
+## 9. Offene Fragen
+
+Derzeit keine. (Geklärt: Titel → 6.1a, Kontextfenster → 6.4, Tags → 6.5a, Löschen → 6.5b,
+Export → 6.7, Plattformen → 7.)
+
+## 10. Vorgeschlagene Phasen
+
+1. **Grundgerüst:**
+   0. *Spike:* BlockNote-ID-Verhalten bei Teilen, Zusammenführen, Einfügen, Verschieben und
+      Undo/Redo automatisiert prüfen (Playwright im Browser) und dokumentieren.
+   1. Tauri + React + BlockNote, Migrationen, Dokument anlegen/bearbeiten/speichern, Ankerzeit,
+      einfache Timeline. Block-Diff + Historie im Backend mit Tests.
+2. **Kontext:** Seitenleiste (zeitlich nah, gleichzeitig bearbeitet), Historienansicht mit
+   Zeitschieberegler.
+3. **Verknüpfungen & Suche:** `docLink` + `tag` mit Vorschlagsmenüs, Backlinks, FTS5-Suche, Export.
+4. **Feinschliff:** Tastenkürzel, Packaging/Signierung für macOS, Windows, Linux.
+
+## 11. Editor-Entscheidung: BlockNote statt Blok
+
+| | BlockNote | Blok |
+|---|---|---|
+| Basis | ProseMirror + Tiptap | Fork von Editor.js (seit 11/2025) |
+| Verbreitung (06.12.2026) | ~10,4k Sterne, 800 Forks; Editor von Tolaria | ~60 Sterne, 1 Fork |
+| Finanzierung | NLnet, EU „Open Internet Stack“, Feature-Sponsoren (XWiki, DINUM) | nicht gefunden |
+| Version | 0.57.1 (vor 1.0) | 3.0.0 |
+| Lizenz | MPL-2.0 (Kern), `xl-*` GPL-3.0/kommerziell | Apache-2.0 |
+| Stabile Block-IDs | dokumentiert | nicht dokumentiert gefunden |
+| Änderungen pro Block | `getChanges()` mit Block, Vorstand, Quelle | `onChange`; Block-ID im Event nicht verifiziert |
+| Erwähnungen / eigene Inline-Elemente | offizielles Beispiel + Vorschlagsmenü | kein Mention-Tool; Inline-API nicht verifiziert |
+
+Ausschlaggebend: Verbreitung/Finanzierung (Bus-Faktor), dokumentierte ID-Stabilität und die fertige
+Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigkeiten.
+
+## Quellen
+
+- Tolaria-Stack/Speicher: README und `docs/ARCHITECTURE.md` in
+  <https://github.com/refactoringhq/tolaria> (gelesen am 06.12.2026).
+- BlockNote: <https://github.com/TypeCellOS/BlockNote> (README, Releases) und
+  <https://www.blocknotejs.org/docs/> (document-structure, supported-formats, manipulating-content,
+  collaboration, reference/editor/events, extensions, Beispiel suggestion-menus-mentions), gelesen am
+  06.12.2026. Fast alles stammt aus Projektquellen; unabhängiges Indiz für Praxistauglichkeit ist der
+  Einsatz in Tolaria.
+- Blok: <https://blokeditor.com/docs/> und <https://github.com/JackUait/blok>, gelesen am 06.12.2026.
+- SQLite/FTS5, rusqlite, Tauri-Interna: aus Trainingswissen, nicht gesondert verifiziert.

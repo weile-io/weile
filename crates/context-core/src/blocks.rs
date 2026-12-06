@@ -1,0 +1,243 @@
+//! Reine Funktionen auf Blöcken: Abflachen, Zusammensetzen, Text/Links/Tags extrahieren.
+
+use std::collections::{BTreeSet, HashMap};
+
+use serde_json::Value;
+
+use crate::model::{Block, FlatBlock, StructureNode};
+
+/// Kanonisches JSON: `serde_json` (ohne `preserve_order`) sortiert Objektschlüssel,
+/// gleiche Werte ergeben also denselben String.
+pub fn canonical(value: &Value) -> String {
+    serde_json::to_string(value).expect("JSON-Wert ist immer serialisierbar")
+}
+
+/// Zerlegt den Block-Baum in Inhalte (ohne Kinder) und eine reine ID-Struktur.
+pub fn flatten(blocks: &[Block]) -> (Vec<FlatBlock>, Vec<StructureNode>) {
+    let mut flat = Vec::new();
+    let structure = flatten_into(blocks, &mut flat);
+    (flat, structure)
+}
+
+fn flatten_into(blocks: &[Block], flat: &mut Vec<FlatBlock>) -> Vec<StructureNode> {
+    blocks
+        .iter()
+        .map(|b| {
+            flat.push(FlatBlock {
+                id: b.id.clone(),
+                kind: b.kind.clone(),
+                props: canonical(&b.props),
+                content: b.content.as_ref().map(canonical),
+            });
+            StructureNode {
+                id: b.id.clone(),
+                children: flatten_into(&b.children, flat),
+            }
+        })
+        .collect()
+}
+
+/// Setzt aus Struktur und Inhalten wieder einen Block-Baum zusammen.
+/// IDs ohne Inhalt werden samt ihrer Kinder übersprungen, die Kinder rücken eine Ebene hoch.
+pub fn assemble(structure: &[StructureNode], contents: &HashMap<String, FlatBlock>) -> Vec<Block> {
+    let mut out = Vec::new();
+    for node in structure {
+        let children = assemble(&node.children, contents);
+        match contents.get(&node.id) {
+            Some(fb) => out.push(Block {
+                id: fb.id.clone(),
+                kind: fb.kind.clone(),
+                props: serde_json::from_str(&fb.props).unwrap_or(Value::Null),
+                content: fb
+                    .content
+                    .as_deref()
+                    .and_then(|c| serde_json::from_str(c).ok()),
+                children,
+            }),
+            None => out.extend(children),
+        }
+    }
+    out
+}
+
+/// Was aus dem Inhalt eines Blocks abgeleitet wird.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Extracted {
+    pub text: String,
+    pub links: BTreeSet<String>,
+    pub tags: BTreeSet<String>,
+}
+
+/// Normalisiert einen Tag: ohne führendes `#`, getrimmt, klein geschrieben.
+pub fn normalize_tag(raw: &str) -> String {
+    raw.trim().trim_start_matches('#').trim().to_lowercase()
+}
+
+/// Liest Text, Dokument-Links (`docLink`) und Tags (`tag`) aus dem Inhalt eines Blocks.
+/// Läuft generisch durch das JSON, damit auch Tabellen und verschachtelte Inhalte erfasst werden.
+pub fn extract(content: Option<&Value>) -> Extracted {
+    let mut ex = Extracted::default();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(c) = content {
+        walk(c, &mut ex, &mut parts);
+    }
+    ex.text = parts
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    ex
+}
+
+fn walk(v: &Value, ex: &mut Extracted, parts: &mut Vec<String>) {
+    match v {
+        Value::Array(items) => items.iter().for_each(|i| walk(i, ex, parts)),
+        Value::Object(map) => match map.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(t) = map.get("text").and_then(Value::as_str) {
+                    parts.push(t.to_string());
+                }
+            }
+            Some("docLink") => {
+                if let Some(id) = map
+                    .get("props")
+                    .and_then(|p| p.get("documentId"))
+                    .and_then(Value::as_str)
+                {
+                    if !id.is_empty() {
+                        ex.links.insert(id.to_string());
+                    }
+                }
+            }
+            Some("tag") => {
+                if let Some(name) = map
+                    .get("props")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                {
+                    let tag = normalize_tag(name);
+                    if !tag.is_empty() {
+                        parts.push(format!("#{tag}"));
+                        ex.tags.insert(tag);
+                    }
+                }
+            }
+            _ => map.values().for_each(|i| walk(i, ex, parts)),
+        },
+        _ => {}
+    }
+}
+
+/// Kürzt Text auf höchstens `max` Zeichen (an Zeichengrenzen) und hängt `…` an.
+pub fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut s: String = text.chars().take(max).collect();
+    s.push('…');
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn block(id: &str, text: &str, children: Vec<Block>) -> Block {
+        Block {
+            id: id.into(),
+            kind: "paragraph".into(),
+            props: json!({"textColor": "default", "backgroundColor": "default"}),
+            content: Some(json!([{"type": "text", "text": text, "styles": {}}])),
+            children,
+        }
+    }
+
+    #[test]
+    fn canonical_sorts_keys() {
+        assert_eq!(
+            canonical(&json!({"b": 1, "a": 2})),
+            canonical(&json!({"a": 2, "b": 1}))
+        );
+    }
+
+    #[test]
+    fn flatten_and_assemble_round_trip() {
+        let doc = vec![
+            block("a", "A", vec![block("a1", "A1", vec![])]),
+            block("b", "B", vec![]),
+        ];
+        let (flat, structure) = flatten(&doc);
+        assert_eq!(
+            flat.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["a", "a1", "b"]
+        );
+        assert_eq!(structure.len(), 2);
+        assert_eq!(structure[0].children[0].id, "a1");
+        let map: HashMap<_, _> = flat.into_iter().map(|f| (f.id.clone(), f)).collect();
+        assert_eq!(assemble(&structure, &map), doc);
+    }
+
+    #[test]
+    fn assemble_lifts_children_of_missing_blocks() {
+        let structure = vec![StructureNode {
+            id: "gone".into(),
+            children: vec![StructureNode {
+                id: "kid".into(),
+                children: vec![],
+            }],
+        }];
+        let (flat, _) = flatten(&[block("kid", "K", vec![])]);
+        let map: HashMap<_, _> = flat.into_iter().map(|f| (f.id.clone(), f)).collect();
+        let out = assemble(&structure, &map);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "kid");
+    }
+
+    #[test]
+    fn block_without_content_round_trips() {
+        let img = Block {
+            id: "i".into(),
+            kind: "image".into(),
+            props: json!({"url": "x"}),
+            content: None,
+            children: vec![],
+        };
+        let (flat, structure) = flatten(std::slice::from_ref(&img));
+        assert_eq!(flat[0].content, None);
+        let map: HashMap<_, _> = flat.into_iter().map(|f| (f.id.clone(), f)).collect();
+        assert_eq!(assemble(&structure, &map), vec![img]);
+    }
+
+    #[test]
+    fn extract_text_links_and_tags() {
+        let content = json!([
+            {"type": "text", "text": "Siehe ", "styles": {}},
+            {"type": "docLink", "props": {"documentId": "doc-2"}, "content": []},
+            {"type": "link", "href": "https://example.org", "content": [{"type": "text", "text": "Web", "styles": {}}]},
+            {"type": "tag", "props": {"name": "#Projekt "}},
+            {"type": "tag", "props": {"name": ""}},
+            {"type": "docLink", "props": {"documentId": ""}}
+        ]);
+        let ex = extract(Some(&content));
+        assert_eq!(ex.text, "Siehe Web #projekt");
+        assert_eq!(ex.links.into_iter().collect::<Vec<_>>(), ["doc-2"]);
+        assert_eq!(ex.tags.into_iter().collect::<Vec<_>>(), ["projekt"]);
+    }
+
+    #[test]
+    fn extract_reads_table_cells() {
+        let content = json!({"type": "tableContent", "rows": [{"cells": [
+            [{"type": "text", "text": "Zelle", "styles": {}}],
+            {"type": "tableCell", "content": [{"type": "text", "text": "Zwei", "styles": {}}]}
+        ]}]});
+        assert_eq!(extract(Some(&content)).text, "Zelle Zwei");
+        assert_eq!(extract(None), Extracted::default());
+    }
+
+    #[test]
+    fn truncate_respects_char_boundaries() {
+        assert_eq!(truncate("äöü", 5), "äöü");
+        assert_eq!(truncate("äöüß", 2), "äö…");
+    }
+}

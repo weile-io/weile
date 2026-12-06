@@ -1,0 +1,22 @@
+[package]
+name = "context-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "context – Desktop-App (Tauri-Hülle um context-core)"
+
+[lib]
+name = "context_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+context-core = { path = "../crates/context-core" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-global-shortcut = "2"

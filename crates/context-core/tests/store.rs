@@ -1,0 +1,739 @@
+//! Verhaltenstests für `Store` gegen eine In-Memory-Datenbank.
+#![allow(clippy::cloned_ref_to_slice_refs)] // `[id.clone()]` liest sich in Asserts klarer
+
+use context_core::*;
+use serde_json::{json, Value};
+
+const TZ: &str = "Europe/Berlin";
+const MIN: i64 = 60_000;
+const T0: i64 = 1_796_000_000_000; // fester Startzeitpunkt
+
+fn store() -> Store {
+    Store::open_in_memory().unwrap()
+}
+
+fn text(s: &str) -> Value {
+    json!([{"type": "text", "text": s, "styles": {}}])
+}
+
+fn p(id: &str, s: &str) -> Block {
+    Block {
+        id: id.into(),
+        kind: "paragraph".into(),
+        props: json!({}),
+        content: Some(text(s)),
+        children: vec![],
+    }
+}
+
+fn with_children(mut b: Block, children: Vec<Block>) -> Block {
+    b.children = children;
+    b
+}
+
+fn rich(id: &str, parts: Value) -> Block {
+    Block {
+        id: id.into(),
+        kind: "paragraph".into(),
+        props: json!({}),
+        content: Some(parts),
+        children: vec![],
+    }
+}
+
+fn doc_link(target: &str) -> Value {
+    json!({"type": "docLink", "props": {"documentId": target}})
+}
+
+fn tag(name: &str) -> Value {
+    json!({"type": "tag", "props": {"name": name}})
+}
+
+fn texts(blocks: &[Block]) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(bs: &[Block], out: &mut Vec<String>) {
+        for b in bs {
+            out.push(
+                b.content
+                    .as_ref()
+                    .map(|c| c[0]["text"].as_str().unwrap_or("").to_string())
+                    .unwrap_or_default(),
+            );
+            walk(&b.children, out);
+        }
+    }
+    walk(blocks, &mut out);
+    out
+}
+
+// ---------------------------------------------------------------- Anlegen & Laden
+
+#[test]
+fn create_document_defaults_to_now_and_is_empty() {
+    let mut s = store();
+    let m = s.create_document(T0, TZ, None).unwrap();
+    assert_eq!(m.anchor_at, T0);
+    assert_eq!(m.anchor_tz, TZ);
+    assert_eq!(m.title, "");
+    assert!(m.tags.is_empty());
+    let d = s.get_document(&m.id).unwrap();
+    assert!(d.blocks.is_empty());
+}
+
+#[test]
+fn create_document_with_explicit_anchor_and_rejects_empty_tz() {
+    let mut s = store();
+    let m = s.create_document(T0, TZ, Some(T0 - 3 * 60 * MIN)).unwrap();
+    assert_eq!(m.anchor_at, T0 - 3 * 60 * MIN);
+    assert!(matches!(
+        s.create_document(T0, " ", None),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn unknown_document_is_not_found() {
+    let mut s = store();
+    assert!(matches!(s.get_document("nope"), Err(Error::NotFound(_))));
+    assert!(matches!(
+        s.save_document("nope", &[], T0),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(s.history("nope"), Err(Error::NotFound(_))));
+    assert!(matches!(s.near("nope", MIN, 10), Err(Error::NotFound(_))));
+}
+
+#[test]
+fn save_and_load_round_trip_with_nesting() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    let blocks = vec![
+        with_children(p("a", "Eltern"), vec![p("a1", "Kind")]),
+        p("b", "Zwei"),
+    ];
+    let r = s.save_document(&id, &blocks, T0 + MIN).unwrap();
+    assert_eq!(r.created, ["a", "a1", "b"]);
+    assert!(r.structure_changed);
+    assert_eq!(s.get_document(&id).unwrap().blocks, blocks);
+    assert_eq!(s.get_meta(&id).unwrap().snippet, "Eltern Kind Zwei");
+}
+
+#[test]
+fn saving_same_state_changes_nothing() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&id, &[p("a", "x")], T0).unwrap();
+    let before = s.get_meta(&id).unwrap().updated_at;
+    let r = s.save_document(&id, &[p("a", "x")], T0 + 5 * MIN).unwrap();
+    assert!(r.is_empty());
+    assert_eq!(s.get_meta(&id).unwrap().updated_at, before);
+}
+
+#[test]
+fn duplicate_block_ids_are_rejected() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    let err = s
+        .save_document(&id, &[p("a", "1"), p("a", "2")], T0)
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)));
+    assert!(
+        s.get_document(&id).unwrap().blocks.is_empty(),
+        "nichts darf gespeichert sein"
+    );
+}
+
+#[test]
+fn diff_reports_created_updated_deleted() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&id, &[p("a", "1"), p("b", "2"), p("c", "3")], T0)
+        .unwrap();
+    let r = s
+        .save_document(&id, &[p("a", "1"), p("b", "zwei"), p("d", "4")], T0 + MIN)
+        .unwrap();
+    assert_eq!(r.created, ["d"]);
+    assert_eq!(r.updated, ["b"]);
+    assert_eq!(r.deleted, ["c"]);
+}
+
+#[test]
+fn moving_a_block_changes_only_the_structure() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&id, &[p("a", "1"), p("b", "2")], T0)
+        .unwrap();
+    let r = s
+        .save_document(&id, &[p("b", "2"), p("a", "1")], T0 + MIN)
+        .unwrap();
+    assert!(r.created.is_empty() && r.updated.is_empty() && r.deleted.is_empty());
+    assert!(r.structure_changed);
+}
+
+#[test]
+fn props_key_order_does_not_count_as_change() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    let mut b = p("a", "x");
+    b.props = json!({"a": 1, "b": 2});
+    s.save_document(&id, &[b.clone()], T0).unwrap();
+    let reordered: Block = serde_json::from_value(json!({
+        "id": "a", "type": "paragraph", "props": {"b": 2, "a": 1}, "content": text("x"), "children": []
+    }))
+    .unwrap();
+    assert!(s
+        .save_document(&id, &[reordered], T0 + MIN)
+        .unwrap()
+        .is_empty());
+}
+
+// ---------------------------------------------------------------- Historie
+
+#[test]
+fn history_reconstructs_each_state() {
+    let mut s = store().with_coalesce_ms(0);
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    let states: Vec<(i64, Vec<Block>)> = vec![
+        (T0 + MIN, vec![p("a", "Hallo")]),
+        (T0 + 2 * MIN, vec![p("a", "Hallo Welt"), p("b", "Zwei")]),
+        (
+            T0 + 3 * MIN,
+            vec![
+                p("b", "Zwei"),
+                with_children(p("c", "Neu"), vec![p("a", "Hallo Welt")]),
+            ],
+        ),
+        (T0 + 4 * MIN, vec![p("c", "Neu")]),
+        (T0 + 5 * MIN, vec![]),
+    ];
+    for (at, blocks) in &states {
+        s.save_document(&id, blocks, *at).unwrap();
+    }
+    let points: Vec<i64> = s.history(&id).unwrap().into_iter().map(|h| h.at).collect();
+    assert_eq!(points, states.iter().map(|(at, _)| *at).collect::<Vec<_>>());
+    for (at, blocks) in &states {
+        assert_eq!(&s.document_at(&id, *at).unwrap(), blocks, "Stand bei {at}");
+        // Zwischen zwei Speicherungen gilt der frühere Stand.
+        assert_eq!(&s.document_at(&id, at + MIN / 2).unwrap(), blocks);
+    }
+    assert!(
+        s.document_at(&id, T0).unwrap().is_empty(),
+        "vor der ersten Speicherung leer"
+    );
+}
+
+#[test]
+fn edits_within_the_window_are_coalesced() {
+    let mut s = store(); // 30 s Fenster
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&id, &[p("a", "H")], T0).unwrap();
+    s.save_document(&id, &[p("a", "Ha")], T0 + 10_000).unwrap();
+    s.save_document(&id, &[p("a", "Hal")], T0 + 20_000).unwrap();
+    s.save_document(&id, &[p("a", "Hallo")], T0 + 70_000)
+        .unwrap(); // Pause > 30 s
+    let points: Vec<i64> = s.history(&id).unwrap().into_iter().map(|h| h.at).collect();
+    assert_eq!(points, [T0 + 20_000, T0 + 70_000]);
+    assert_eq!(texts(&s.document_at(&id, T0 + 20_000).unwrap()), ["Hal"]);
+    assert_eq!(texts(&s.document_at(&id, T0 + 70_000).unwrap()), ["Hallo"]);
+}
+
+#[test]
+fn delete_then_undo_with_same_id_continues_history() {
+    // Spike: BlockNote setzt nach Undo dieselbe ID fort.
+    let mut s = store().with_coalesce_ms(0);
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&id, &[p("a", "1"), p("b", "2")], T0)
+        .unwrap();
+    s.save_document(&id, &[p("a", "1")], T0 + MIN).unwrap();
+    let r = s
+        .save_document(&id, &[p("a", "1"), p("b", "2")], T0 + 2 * MIN)
+        .unwrap();
+    assert_eq!(r.created, ["b"]);
+    assert_eq!(texts(&s.document_at(&id, T0 + MIN).unwrap()), ["1"]);
+    assert_eq!(
+        texts(&s.document_at(&id, T0 + 2 * MIN).unwrap()),
+        ["1", "2"]
+    );
+}
+
+#[test]
+fn delete_is_never_coalesced_into_an_update() {
+    let mut s = store(); // 30 s Fenster
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&id, &[p("a", "1"), p("b", "2")], T0)
+        .unwrap();
+    s.save_document(&id, &[p("a", "1")], T0 + 5_000).unwrap();
+    s.save_document(&id, &[p("a", "1"), p("b", "wieder")], T0 + 10_000)
+        .unwrap();
+    assert_eq!(texts(&s.get_document(&id).unwrap().blocks), ["1", "wieder"]);
+    assert_eq!(
+        texts(&s.document_at(&id, T0 + 10_000).unwrap()),
+        ["1", "wieder"]
+    );
+}
+
+#[test]
+fn restore_version_creates_a_new_state() {
+    let mut s = store().with_coalesce_ms(0);
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&id, &[p("a", "alt")], T0).unwrap();
+    s.save_document(&id, &[p("a", "neu"), p("b", "dazu")], T0 + MIN)
+        .unwrap();
+    let r = s.restore_version(&id, T0, T0 + 2 * MIN).unwrap();
+    assert_eq!(r.updated, ["a"]);
+    assert_eq!(r.deleted, ["b"]);
+    assert_eq!(texts(&s.get_document(&id).unwrap().blocks), ["alt"]);
+    // Der zwischenzeitliche Stand bleibt abrufbar.
+    assert_eq!(
+        texts(&s.document_at(&id, T0 + MIN).unwrap()),
+        ["neu", "dazu"]
+    );
+    assert_eq!(s.history(&id).unwrap().len(), 3);
+}
+
+// ---------------------------------------------------------------- Titel & Ankerzeit
+
+#[test]
+fn title_and_anchor_updates() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    assert_eq!(
+        s.set_title(&id, "Meeting", T0 + 1).unwrap().title,
+        "Meeting"
+    );
+    let m = s
+        .set_anchor(&id, T0 - 60 * MIN, "America/New_York", T0 + 2)
+        .unwrap();
+    assert_eq!(
+        (m.anchor_at, m.anchor_tz.as_str()),
+        (T0 - 60 * MIN, "America/New_York")
+    );
+    assert!(matches!(
+        s.set_anchor(&id, T0, "", T0),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.set_title("nope", "x", T0),
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[test]
+fn title_is_searchable_and_can_be_cleared() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.set_title(&id, "Vereinssitzung", T0).unwrap();
+    assert_eq!(s.search("verein", 10).unwrap().len(), 1);
+    s.set_title(&id, "", T0 + MIN).unwrap();
+    assert!(s.search("verein", 10).unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------- Timeline
+
+#[test]
+fn list_documents_sorted_and_filtered() {
+    let mut s = store();
+    let a = s.create_document(T0, TZ, Some(T0 - 120 * MIN)).unwrap().id;
+    let b = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    let c = s.create_document(T0, TZ, Some(T0 - 60 * MIN)).unwrap().id;
+    s.save_document(&c, &[rich("x", json!([tag("Projekt")]))], T0)
+        .unwrap();
+    let ids = |v: Vec<DocumentMeta>| v.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(s.list_documents(None, None, None).unwrap()),
+        [b.clone(), c.clone(), a.clone()]
+    );
+    assert_eq!(
+        ids(s
+            .list_documents(Some(T0 - 90 * MIN), Some(T0 - 30 * MIN), None)
+            .unwrap()),
+        [c.clone()]
+    );
+    assert_eq!(
+        ids(s.list_documents(None, None, Some("#PROJEKT")).unwrap()),
+        [c.clone()]
+    );
+    s.trash(&b, T0).unwrap();
+    assert_eq!(ids(s.list_documents(None, None, None).unwrap()), [c, a]);
+}
+
+// ---------------------------------------------------------------- Kontext
+
+#[test]
+fn near_respects_window_order_and_shared_tags() {
+    let mut s = store();
+    let me = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.save_document(
+        &me,
+        &[rich("t", json!([tag("verein"), tag("projekt")]))],
+        T0,
+    )
+    .unwrap();
+    let far = s.create_document(T0, TZ, Some(T0 + 300 * MIN)).unwrap().id;
+    let close = s.create_document(T0, TZ, Some(T0 - 30 * MIN)).unwrap().id;
+    let mid = s.create_document(T0, TZ, Some(T0 + 90 * MIN)).unwrap().id;
+    s.save_document(&mid, &[rich("t", json!([tag("Verein")]))], T0)
+        .unwrap();
+    let near = s.near(&me, 120 * MIN, 10).unwrap();
+    assert_eq!(
+        near.iter().map(|n| n.meta.id.as_str()).collect::<Vec<_>>(),
+        [close.as_str(), mid.as_str()]
+    );
+    assert_eq!(near[0].delta_ms, -30 * MIN);
+    assert_eq!(near[1].shared_tags, ["verein"]);
+    assert!(!near.iter().any(|n| n.meta.id == far));
+    assert_eq!(s.near(&me, 120 * MIN, 1).unwrap().len(), 1);
+}
+
+#[test]
+fn parallel_finds_documents_edited_at_the_same_time() {
+    let mut s = store().with_coalesce_ms(0);
+    let me = s.create_document(T0, TZ, None).unwrap().id;
+    let other = s.create_document(T0, TZ, None).unwrap().id;
+    let later = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&me, &[p("a", "1")], T0 + 10 * MIN).unwrap();
+    s.save_document(&me, &[p("a", "2")], T0 + 20 * MIN).unwrap();
+    s.save_document(&other, &[p("o", "x")], T0 + 22 * MIN)
+        .unwrap();
+    s.save_document(&later, &[p("l", "x")], T0 + 300 * MIN)
+        .unwrap();
+    let par = s.parallel(&me, 5 * MIN, 10).unwrap();
+    assert_eq!(par.len(), 1);
+    assert_eq!(par[0].meta.id, other);
+    assert_eq!((par[0].from, par[0].to), (T0 + 22 * MIN, T0 + 22 * MIN));
+    assert!(s.parallel(&me, 0, 10).unwrap().is_empty());
+}
+
+#[test]
+fn backlinks_follow_doc_links_and_update_on_edit() {
+    let mut s = store();
+    let target = s.create_document(T0, TZ, None).unwrap().id;
+    let src = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(
+        &src,
+        &[rich(
+            "l",
+            json!([{"type": "text", "text": "siehe ", "styles": {}}, doc_link(&target)]),
+        )],
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        s.backlinks(&target)
+            .unwrap()
+            .iter()
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>(),
+        [src.clone()]
+    );
+    s.save_document(&src, &[p("l", "kein Link mehr")], T0 + MIN)
+        .unwrap();
+    assert!(s.backlinks(&target).unwrap().is_empty());
+    s.save_document(&src, &[rich("l", json!([doc_link(&target)]))], T0 + 2 * MIN)
+        .unwrap();
+    s.trash(&src, T0 + 3 * MIN).unwrap();
+    assert!(
+        s.backlinks(&target).unwrap().is_empty(),
+        "gelöschte Quellen zählen nicht"
+    );
+}
+
+// ---------------------------------------------------------------- Tags & Suche
+
+#[test]
+fn tags_are_derived_per_document() {
+    let mut s = store();
+    let a = s.create_document(T0, TZ, None).unwrap().id;
+    let b = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(
+        &a,
+        &[
+            rich("1", json!([tag("Verein")])),
+            rich("2", json!([tag("verein"), tag("idee")])),
+        ],
+        T0,
+    )
+    .unwrap();
+    s.save_document(&b, &[rich("1", json!([tag("verein")]))], T0)
+        .unwrap();
+    assert_eq!(s.get_meta(&a).unwrap().tags, ["idee", "verein"]);
+    assert_eq!(
+        s.all_tags().unwrap(),
+        [("verein".to_string(), 2), ("idee".to_string(), 1)]
+    );
+    s.save_document(&a, &[], T0 + MIN).unwrap();
+    assert!(s.get_meta(&a).unwrap().tags.is_empty());
+}
+
+#[test]
+fn search_by_text_prefix_tag_and_combination() {
+    let mut s = store();
+    let a = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    let b = s.create_document(T0, TZ, Some(T0 + MIN)).unwrap().id;
+    s.save_document(
+        &a,
+        &[
+            p("1", "Wattturnier Planung"),
+            rich("2", json!([tag("verein")])),
+        ],
+        T0,
+    )
+    .unwrap();
+    s.save_document(
+        &b,
+        &[
+            p("1", "Turnier im Frühling"),
+            p("2", "Wattturnier Nachlese"),
+        ],
+        T0,
+    )
+    .unwrap();
+    let ids = |v: Vec<SearchHit>| v.into_iter().map(|h| h.meta.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(s.search("watt", 10).unwrap()),
+        [b.clone(), a.clone()],
+        "Präfix, neueste zuerst, ein Treffer je Dokument"
+    );
+    assert_eq!(ids(s.search("watt #verein", 10).unwrap()), [a.clone()]);
+    assert_eq!(ids(s.search("#verein", 10).unwrap()), [a.clone()]);
+    assert_eq!(
+        ids(s.search("fruhling", 10).unwrap()),
+        [b.clone()],
+        "ohne Umlaute"
+    );
+    let hit = &s.search("planung", 10).unwrap()[0];
+    assert!(hit.excerpt.contains("\u{2}Planung\u{3}"), "{}", hit.excerpt);
+    assert!(s.search("   ", 10).unwrap().is_empty());
+    assert!(
+        s.search("\"", 10).unwrap().is_empty(),
+        "Anführungszeichen dürfen nicht crashen"
+    );
+    s.trash(&a, T0).unwrap();
+    assert!(s.search("#verein", 10).unwrap().is_empty());
+}
+
+#[test]
+fn suggest_documents_by_title_and_time() {
+    let mut s = store();
+    let a = s.create_document(T0, TZ, Some(T0 - 600 * MIN)).unwrap().id;
+    let b = s.create_document(T0, TZ, Some(T0 - 10 * MIN)).unwrap().id;
+    let c = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.set_title(&a, "Verein Planung", T0).unwrap();
+    s.set_title(&b, "Vereinsabend", T0).unwrap();
+    s.set_title(&c, "100% sicher", T0).unwrap();
+    let ids = |v: Vec<DocumentMeta>| v.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(s.suggest_documents("verein", T0, None, 10).unwrap()),
+        [b.clone(), a.clone()]
+    );
+    assert_eq!(
+        ids(s.suggest_documents("verein", T0, Some(&b), 10).unwrap()),
+        [a.clone()]
+    );
+    assert_eq!(
+        ids(s.suggest_documents("%", T0, None, 10).unwrap()),
+        [c.clone()],
+        "% wird wörtlich gesucht"
+    );
+    assert_eq!(s.suggest_documents("", T0, None, 2).unwrap().len(), 2);
+}
+
+// ---------------------------------------------------------------- Papierkorb
+
+#[test]
+fn trash_restore_and_purge() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(
+        &id,
+        &[rich(
+            "1",
+            json!([{"type": "text", "text": "geheim", "styles": {}}, tag("x")]),
+        )],
+        T0,
+    )
+    .unwrap();
+    assert!(
+        matches!(s.purge(&id), Err(Error::Invalid(_))),
+        "nur aus dem Papierkorb"
+    );
+    s.trash(&id, T0 + 1).unwrap();
+    assert_eq!(s.list_trash().unwrap().len(), 1);
+    assert!(matches!(
+        s.save_document(&id, &[], T0 + 2),
+        Err(Error::Invalid(_))
+    ));
+    s.restore(&id, T0 + 3).unwrap();
+    assert!(s.list_trash().unwrap().is_empty());
+    s.trash(&id, T0 + 4).unwrap();
+    s.purge(&id).unwrap();
+    assert!(matches!(s.get_document(&id), Err(Error::NotFound(_))));
+    assert!(s.search("geheim", 10).unwrap().is_empty());
+    assert!(s.all_tags().unwrap().is_empty());
+}
+
+#[test]
+fn empty_trash_purges_all_deleted() {
+    let mut s = store();
+    let a = s.create_document(T0, TZ, None).unwrap().id;
+    let b = s.create_document(T0, TZ, None).unwrap().id;
+    let keep = s.create_document(T0, TZ, None).unwrap().id;
+    s.trash(&a, T0).unwrap();
+    s.trash(&b, T0).unwrap();
+    assert_eq!(s.empty_trash().unwrap(), 2);
+    assert!(s.get_meta(&keep).is_ok());
+    assert_eq!(s.empty_trash().unwrap(), 0);
+}
+
+#[test]
+fn purged_data_is_gone_from_the_file() {
+    let dir = std::env::temp_dir().join(format!("context-purge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.db");
+    let secret = "Streng-Geheimes-Passwort-4711";
+    {
+        let mut s = Store::open(&path).unwrap();
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[p("1", secret)], T0).unwrap();
+        s.trash(&id, T0).unwrap();
+        s.purge(&id).unwrap();
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    if let Ok(wal) = std::fs::read(path.with_extension("db-wal")) {
+        bytes.extend(wal);
+    }
+    assert!(
+        !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+        "Klartext noch in Datei/WAL"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---------------------------------------------------------------- Einstellungen
+
+#[test]
+fn settings_round_trip() {
+    let mut s = store();
+    assert_eq!(s.get_setting("contextWindow").unwrap(), None);
+    s.set_setting("contextWindow", &json!({"hours": 12}))
+        .unwrap();
+    s.set_setting("contextWindow", &json!({"hours": 3}))
+        .unwrap();
+    assert_eq!(
+        s.get_setting("contextWindow").unwrap(),
+        Some(json!({"hours": 3}))
+    );
+}
+
+// ------------------------------------------------------------------ Export
+
+#[test]
+fn export_document_contains_current_state_and_full_history() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.set_title(&id, "Plan", T0).unwrap();
+    s.save_document(&id, &[p("1", "eins")], T0 + MIN).unwrap();
+    s.save_document(&id, &[p("1", "zwei"), p("2", "neu")], T0 + 5 * MIN)
+        .unwrap();
+    let e = s.export_document(&id).unwrap();
+    let v = serde_json::to_value(&e).unwrap();
+    assert_eq!(v["format"], 1);
+    assert_eq!(v["title"], "Plan");
+    assert_eq!(v["blocks"][0]["content"][0]["text"], "zwei");
+    let bv = &v["history"]["blockVersions"];
+    assert_eq!(bv.as_array().unwrap().len(), 3);
+    assert_eq!(bv[0]["content"][0]["text"], "eins");
+    assert_eq!(bv[0]["op"], "create");
+    assert!(!v["history"]["structureVersions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!v["history"]["documentVersions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn file_names_are_validated() {
+    use context_core::export::is_safe_name;
+    for ok in ["2026-12-06_1432_Plan", "Über & mehr (1)", "a.b"] {
+        assert!(is_safe_name(ok), "{ok}");
+    }
+    let long = "x".repeat(201);
+    for bad in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "C:x",
+        "a?",
+        "a\u{0}",
+        "x.",
+        "x ",
+        long.as_str(),
+    ] {
+        assert!(!is_safe_name(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn write_export_writes_json_for_live_documents_and_given_markdown() {
+    use context_core::export::write_export;
+    let base = std::env::temp_dir().join(format!("context-export-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut s = store();
+    let a = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.save_document(&a, &[p("1", "Inhalt A")], T0).unwrap();
+    let b = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    let gone = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.trash(&gone, T0).unwrap();
+    let files = vec![ExportFile {
+        id: a.clone(),
+        name: "2026-12-06_1432_A".into(),
+        markdown: "Inhalt A\n".into(),
+    }];
+
+    let dir = write_export(&s, &base, "export", &files).unwrap();
+    assert_eq!(dir, base.join("export"));
+    let json = std::fs::read_to_string(dir.join("json/2026-12-06_1432_A.json")).unwrap();
+    assert!(json.contains("Inhalt A"));
+    assert!(
+        dir.join(format!("json/{b}.json")).exists(),
+        "ohne Namen: ID"
+    );
+    assert!(
+        !dir.join(format!("json/{gone}.json")).exists(),
+        "Papierkorb nicht exportiert"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("markdown/2026-12-06_1432_A.md")).unwrap(),
+        "Inhalt A\n"
+    );
+
+    // Zweiter Export überschreibt nichts.
+    let again = write_export(&s, &base, "export", &files).unwrap();
+    assert_eq!(again, base.join("export-2"));
+
+    // Ungültige oder doppelte Namen werden abgelehnt, bevor etwas geschrieben wird.
+    let bad = |name: &str| ExportFile {
+        id: a.clone(),
+        name: name.into(),
+        markdown: String::new(),
+    };
+    assert!(matches!(
+        write_export(&s, &base, "../x", &[]),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        write_export(&s, &base, "y", &[bad("../a")]),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        write_export(&s, &base, "y", &[bad("A"), bad("a")]),
+        Err(Error::Invalid(_))
+    ));
+    assert!(!base.join("y").exists());
+    std::fs::remove_dir_all(&base).unwrap();
+}
