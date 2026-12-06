@@ -3,6 +3,9 @@
 //! Die gesamte Logik liegt in `context-core`; hier wird nur die Datenbank geöffnet,
 //! die aktuelle Zeit eingesetzt und Fehler in Strings übersetzt.
 
+#[cfg(desktop)]
+mod background;
+
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -216,13 +219,10 @@ mod quick_note {
 
     pub type State = Mutex<Status>;
 
-    fn trigger<R: Runtime>(app: &AppHandle<R>) {
+    /// Auch aus dem Tray-Menü („Neue Notiz“) aufgerufen.
+    pub fn trigger<R: Runtime>(app: &AppHandle<R>) {
         let at = super::now();
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
+        super::background::show_main(app);
         let _ = app.emit(EVENT, at);
     }
 
@@ -293,12 +293,78 @@ fn set_quick_note_shortcut(
     Ok(status)
 }
 
+// ---------------------------------------------------------------- Hintergrund und Beenden
+
+#[cfg(desktop)]
+#[tauri::command]
+fn background_status(state: tauri::State<background::State>) -> CmdResult<background::Status> {
+    state.lock().map(|s| *s).map_err(|e| e.to_string())
+}
+
+/// Einstellung „Beim Schließen im Hintergrund weiterlaufen“.
+#[cfg(desktop)]
+#[tauri::command]
+fn set_run_in_background(app: tauri::AppHandle, enabled: bool) -> CmdResult<background::Status> {
+    background::set_enabled(&app, enabled)
+}
+
+/// Antwort auf die einmalige Frage beim ersten Schließen: `background`, `quit` oder `cancel`.
+#[cfg(desktop)]
+#[tauri::command]
+fn answer_close(app: tauri::AppHandle, choice: String) -> CmdResult<background::Status> {
+    match choice.as_str() {
+        "background" => {
+            let st = background::set_enabled(&app, true)?;
+            background::hide_main(&app);
+            Ok(st)
+        }
+        "quit" => {
+            let st = background::set_enabled(&app, false)?;
+            background::request_quit(&app);
+            Ok(st)
+        }
+        "cancel" => {
+            let state = app.state::<background::State>();
+            let mut st = state.lock().map_err(|e| e.to_string())?;
+            st.asking = false;
+            Ok(*st)
+        }
+        other => Err(format!("Unbekannte Antwort: {other}")),
+    }
+}
+
+/// Beenden anfordern (Strg/⌘+Q, Befehlspalette); das Frontend speichert und ruft `quit_app`.
+#[cfg(desktop)]
+#[tauri::command]
+fn request_quit(app: tauri::AppHandle) {
+    background::request_quit(&app);
+}
+
+/// Sofort beenden, nachdem das Frontend gespeichert hat.
+#[cfg(desktop)]
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    // Einzelinstanz zuerst registrieren (Plugin-Doku). Ein zweiter Start holt das vorhandene
+    // Fenster nach vorn, statt einen zweiten Prozess auf derselben Datenbank zu starten.
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
-    builder
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            background::show_main(app)
+        }))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                background::on_close_requested(window, api);
+            }
+        })
+        .on_menu_event(|app, event| background::on_menu(app, event.id().as_ref()));
+    let app = builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -310,11 +376,20 @@ pub fn run() {
                 .flatten()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_else(|| quick_note::DEFAULT.to_string());
+            #[cfg(desktop)]
+            app.manage(background::State::new(background::load(&store)));
             app.manage(Mutex::new(store));
             #[cfg(desktop)]
             {
                 app.manage(quick_note::State::default());
                 quick_note::register(app.handle(), &shortcut);
+                if let Err(e) = background::create_tray(app.handle()) {
+                    eprintln!("context: {e}");
+                }
+                #[cfg(target_os = "macos")]
+                if let Err(e) = background::install_macos_menu(app.handle()) {
+                    eprintln!("context: App-Menü nicht angepasst: {e}");
+                }
             }
             Ok(())
         })
@@ -345,10 +420,31 @@ pub fn run() {
             #[cfg(desktop)]
             quick_note_status,
             #[cfg(desktop)]
-            set_quick_note_shortcut
+            set_quick_note_shortcut,
+            #[cfg(desktop)]
+            background_status,
+            #[cfg(desktop)]
+            set_run_in_background,
+            #[cfg(desktop)]
+            answer_close,
+            #[cfg(desktop)]
+            request_quit,
+            #[cfg(desktop)]
+            quit_app
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Fehler beim Start von context");
+    app.run(|_app, _event| {
+        // macOS: Klick aufs Dock-Symbol, während das Fenster versteckt ist.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = _event
+        {
+            background::show_main(_app);
+        }
+    });
 }
 
 #[cfg(all(test, desktop))]

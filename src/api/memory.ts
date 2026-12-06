@@ -40,11 +40,30 @@ function markFirst(text: string, terms: string[]): string {
  * In-Memory-Umsetzung der API für den Browser (ohne Tauri) und für Tests.
  * Vereinfacht gegenüber dem Rust-Kern: Historie = ein Schnappschuss je Speichern (ohne Zusammenfassen).
  */
-export function createMemoryApi(clock: () => number = Date.now): ContextApi & { exports: { folder: string; files: ExportFile[] }[]; triggerQuickNote: (at: number) => void } {
+/** Für Tests: Ereignisse, die sonst vom Desktop-Backend kommen. */
+export interface MemoryApiExtras {
+  exports: { folder: string; files: ExportFile[] }[];
+  triggerQuickNote: (at: number) => void;
+  /** So tun, als hätte das Backend ein Ereignis gemeldet. */
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested') => void;
+  /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
+  calls: string[];
+}
+
+export function createMemoryApi(clock: () => number = Date.now): ContextApi & MemoryApiExtras {
   const docs = new Map<string, Entry>();
   const settings = new Map<string, unknown>();
   const exports: { folder: string; files: ExportFile[] }[] = [];
   const quickNoteHandlers = new Set<(at: number) => void>();
+  const handlers = new Map<string, Set<() => void>>();
+  const calls: string[] = [];
+  const subscribe = (event: string, h: () => void) => {
+    if (!handlers.has(event)) handlers.set(event, new Set());
+    handlers.get(event)!.add(h);
+    return () => {
+      handlers.get(event)?.delete(h);
+    };
+  };
   let seq = 0;
 
   const get = (id: string): Entry => {
@@ -209,6 +228,25 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & { 
       quickNoteHandlers.add(handler);
       return () => quickNoteHandlers.delete(handler);
     },
+    async backgroundStatus() {
+      return null;
+    },
+    async setRunInBackground() {
+      throw new Error('Hintergrundbetrieb gibt es nur in der Desktop-App');
+    },
+    async answerClose(choice) {
+      calls.push(`answerClose:${choice}`);
+      return { enabled: choice !== 'quit', asked: choice !== 'cancel' };
+    },
+    async requestQuit() {
+      calls.push('requestQuit');
+    },
+    async quitApp() {
+      calls.push('quitApp');
+    },
+    onBackgroundAsk: (h) => subscribe('background-ask', h),
+    onWindowHidden: (h) => subscribe('window-hidden', h),
+    onQuitRequested: (h) => subscribe('quit-requested', h),
     async exportAll(folder: string, files: ExportFile[]) {
       exports.push({ folder, files: clone(files) });
       return `Browser-Vorschau – nichts geschrieben (${folder}, ${files.length} Markdown-Dateien)`;
@@ -216,5 +254,6 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & { 
   };
   /** Für Tests: so tun, als wäre das systemweite Kürzel gedrückt worden. */
   const triggerQuickNote = (at: number) => quickNoteHandlers.forEach((h) => h(at));
-  return Object.assign(api, { exports, triggerQuickNote });
+  const emit = (event: string) => handlers.get(event)?.forEach((h) => h());
+  return Object.assign(api, { exports, triggerQuickNote, emit, calls });
 }

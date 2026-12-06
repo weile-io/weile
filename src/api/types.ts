@@ -79,6 +79,16 @@ export interface QuickNoteStatus {
   note: string | null;
 }
 
+/** Verhalten beim Schließen des Fensters (nur Desktop). */
+export interface BackgroundStatus {
+  /** Schließen versteckt nur das Fenster, die App läuft im Hintergrund weiter. */
+  enabled: boolean;
+  /** Die einmalige Frage beim ersten Schließen ist beantwortet. */
+  asked: boolean;
+}
+
+export type CloseAnswer = 'background' | 'quit' | 'cancel';
+
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
 export interface ContextApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
@@ -110,4 +120,19 @@ export interface ContextApi {
   setQuickNoteShortcut(shortcut: string): Promise<QuickNoteStatus>;
   /** Meldet jeden Druck des systemweiten Kürzels mit dessen Zeitpunkt; gibt eine Abmeldefunktion zurück. */
   onQuickNote(handler: (at: number) => void): () => void;
+  /** `null` in der Browser-Vorschau (dort gibt es kein Fenster zu verstecken). */
+  backgroundStatus(): Promise<BackgroundStatus | null>;
+  setRunInBackground(enabled: boolean): Promise<BackgroundStatus>;
+  /** Antwort auf die einmalige Frage beim ersten Schließen. */
+  answerClose(choice: CloseAnswer): Promise<BackgroundStatus>;
+  /** Beenden anfordern; das Backend meldet daraufhin `onQuitRequested`. */
+  requestQuit(): Promise<void>;
+  /** Sofort beenden (nach dem Speichern). */
+  quitApp(): Promise<void>;
+  /** Erstes Schließen: Frage anzeigen, ob die App im Hintergrund weiterlaufen soll. */
+  onBackgroundAsk(handler: () => void): () => void;
+  /** Das Fenster wurde versteckt. */
+  onWindowHidden(handler: () => void): () => void;
+  /** Die App soll beenden: ausstehende Änderungen speichern, dann `quitApp`. */
+  onQuitRequested(handler: () => void): () => void;
 }

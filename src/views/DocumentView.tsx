@@ -6,6 +6,7 @@ import { HistoryBar } from '../components/HistoryBar';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
+import { registerFlusher } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -63,13 +64,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onTrashed
     };
   }, [api, id, onError]);
 
-  const flushTitle = useCallback(() => {
+  const flushTitle = useCallback((): Promise<void> => {
     if (titleTimer.current) clearTimeout(titleTimer.current);
     titleTimer.current = null;
     const t = pendingTitle.current;
     pendingTitle.current = null;
-    if (t === null) return;
-    api
+    if (t === null) return Promise.resolve();
+    return api
       .setTitle(id, t)
       .then((m) => {
         docLinkStore.remember([m]);
@@ -78,7 +79,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onTrashed
       .catch((e) => onError(`Titel nicht gespeichert: ${String(e)}`));
   }, [api, id, onError]);
 
-  useEffect(() => flushTitle, [flushTitle]);
+  useEffect(
+    () => () => {
+      void flushTitle();
+    },
+    [flushTitle],
+  );
+  useEffect(() => registerFlusher(flushTitle), [flushTitle]);
 
   const onSaved = useCallback(() => {
     api.getDocument(id).then(setMeta, () => {});

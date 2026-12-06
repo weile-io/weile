@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import type { ContextApi, QuickNoteStatus } from "../api/types";
+import type {
+  BackgroundStatus,
+  ContextApi,
+  QuickNoteStatus,
+} from "../api/types";
 import {
   acceleratorFromEvent,
   acceleratorLabel,
@@ -55,7 +59,7 @@ function QuickNoteSettings({ api }: { api: ContextApi }) {
           <p className="ctx-hint">
             Legt von überall ein neues Dokument mit dem Zeitpunkt des
             Tastendrucks an und holt context nach vorn – solange die App läuft
-            (auch minimiert).
+            (auch minimiert oder im Hintergrund).
           </p>
           <dl className="ctx-help__list">
             <div className="ctx-help__row">
@@ -107,6 +111,49 @@ function QuickNoteSettings({ api }: { api: ContextApi }) {
   );
 }
 
+/** Einstellung: Schließen des Fensters versteckt nur (App läuft weiter) oder beendet. */
+function BackgroundSettings({ api }: { api: ContextApi }) {
+  const [status, setStatus] = useState<BackgroundStatus | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.backgroundStatus().then(setStatus, (e) => setFailure(String(e)));
+  }, [api]);
+
+  if (!status && !failure) return null;
+
+  const change = async (enabled: boolean) => {
+    setFailure(null);
+    try {
+      setStatus(await api.setRunInBackground(enabled));
+    } catch (e) {
+      setFailure(String(e));
+    }
+  };
+
+  return (
+    <section className="ctx-help__quick" aria-label="Im Hintergrund">
+      <h3 className="ctx-help__subtitle">Im Hintergrund</h3>
+      {status && (
+        <label className="ctx-help__check">
+          <input
+            type="checkbox"
+            checked={status.enabled}
+            onChange={(e) => void change(e.target.checked)}
+          />
+          Beim Schließen des Fensters im Hintergrund weiterlaufen
+        </label>
+      )}
+      <p className="ctx-hint">
+        Das Fenster kommt über das Tray-Symbol (macOS: Dock oder Menüleiste)
+        oder durch erneutes Starten zurück. Beenden mit{" "}
+        <kbd>{keyLabel("Mod+Q")}</kbd>.
+      </p>
+      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+    </section>
+  );
+}
+
 /** Übersicht der Tastenkürzel (Strg/⌘ + /). */
 export function ShortcutHelp({ api, onClose }: Props) {
   return (
@@ -148,6 +195,7 @@ export function ShortcutHelp({ api, onClose }: Props) {
           ))}
         </dl>
         <QuickNoteSettings api={api} />
+        <BackgroundSettings api={api} />
       </div>
     </div>
   );

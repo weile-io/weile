@@ -2,6 +2,20 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ContextApi } from './types';
 
+/** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
+function on<T>(event: string, handler: (payload: T) => void): () => void {
+  let unlisten: (() => void) | null = null;
+  let gone = false;
+  void listen<T>(event, (e) => handler(e.payload)).then((u) => {
+    if (gone) u();
+    else unlisten = u;
+  });
+  return () => {
+    gone = true;
+    unlisten?.();
+  };
+}
+
 /** Echte Umsetzung: ruft die Commands in src-tauri/src/lib.rs auf. */
 export const tauriApi: ContextApi = {
   createDocument: (tz, anchorAt) => invoke('create_document', { tz, anchorAt: anchorAt ?? null }),
@@ -31,17 +45,13 @@ export const tauriApi: ContextApi = {
   exportAll: (folder, files) => invoke('export_all', { folder, files }),
   quickNoteStatus: () => invoke('quick_note_status'),
   setQuickNoteShortcut: (shortcut) => invoke('set_quick_note_shortcut', { shortcut }),
-  onQuickNote: (handler) => {
-    // listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet.
-    let unlisten: (() => void) | null = null;
-    let gone = false;
-    void listen<number>('quick-note', (e) => handler(e.payload)).then((u) => {
-      if (gone) u();
-      else unlisten = u;
-    });
-    return () => {
-      gone = true;
-      unlisten?.();
-    };
-  },
+  onQuickNote: (handler) => on<number>('quick-note', handler),
+  backgroundStatus: () => invoke('background_status'),
+  setRunInBackground: (enabled) => invoke('set_run_in_background', { enabled }),
+  answerClose: (choice) => invoke('answer_close', { choice }),
+  requestQuit: () => invoke('request_quit'),
+  quitApp: () => invoke('quit_app'),
+  onBackgroundAsk: (handler) => on('background-ask', () => handler()),
+  onWindowHidden: (handler) => on('window-hidden', () => handler()),
+  onQuitRequested: (handler) => on('quit-requested', () => handler()),
 };
