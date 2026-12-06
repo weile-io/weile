@@ -27,7 +27,7 @@ type Item =
   | { kind: 'command'; key: string; command: Command }
   | { kind: 'doc'; key: string; doc: DocumentMeta; excerpt?: string };
 
-/** Strg/⌘ + K: Befehle und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
+/** Strg+K bzw. ⌘K: Befehle und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
 export function CommandPalette({ api, commands, onOpenDocument, onClose, onError }: Props) {
   const [query, setQuery] = useState('');
   const [recent, setRecent] = useState<DocumentMeta[]>([]);

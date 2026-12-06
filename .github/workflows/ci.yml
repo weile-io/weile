@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14, windows-2022]
+        os: [ubuntu-24.04, macos-26, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +45,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             args: --bundles deb,appimage
-          - os: macos-14
+          - os: macos-26
             args: --target universal-apple-darwin --bundles dmg
           - os: windows-2022
             args: --bundles msi,nsis

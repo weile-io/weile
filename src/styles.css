@@ -188,3 +188,11 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .ctx-trash__item { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); flex-wrap: wrap; }
 .ctx-trash__main { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 2px; }
 .ctx-trash__actions, .ctx-confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* ---- Phase 4: Tastenkürzel-Hilfe ---- */
+.ctx-help { padding: 8px 8px 14px; }
+.ctx-help__head { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; }
+.ctx-help__title { font-size: 18px; margin: 0; }
+.ctx-help__list { margin: 0; padding: 0 10px; display: grid; gap: 6px; overflow-y: auto; }
+.ctx-help__row { display: grid; grid-template-columns: 120px 1fr; gap: 12px; align-items: center; }
+.ctx-help__row dt, .ctx-help__row dd { margin: 0; }

@@ -371,6 +371,12 @@ lassen sich Logik und Tests ohne WebView-Bibliotheken bauen, und die Tauri-Schic
 - **Signierung:** Für den Eigengebrauch zunächst unsigniert (Gatekeeper/SmartScreen-Warnung muss
   einmal bestätigt werden). Für Weitergabe später: Apple Developer ID + Notarisierung, Windows
   Code-Signing-Zertifikat. Kosten/Verfahren vor Umsetzung prüfen (Stand hier: Trainingswissen).
+  *Umsetzung (Phase 4):* Unter macOS **ad-hoc signiert** (`bundle.macOS.signingIdentity = "-"`).
+  Laut Tauri-Doku ist das auf Apple Silicon nötig, weil dort jede App aus dem Internet signiert
+  sein muss. Es erspart aber nicht die Freigabe unter „Datenschutz & Sicherheit“
+  (<https://v2.tauri.app/distribute/sign/macos/>, Stand 17.05.2026). macOS-Runner ist `macos-26`:
+  `macos-14` lehnte GitHub ab („configuration … is not supported“), und die Runner-Liste
+  (<https://github.com/actions/runner-images>, Dezember 2026) führt nur noch 15 und 26.
 - **Pfade:** SQLite-Datei im plattformüblichen App-Datenverzeichnis (Tauri `app_data_dir`).
 
 ## 8. Risiken

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
 import { Excerpt } from '../components/Excerpt';
 import { TimeAxis } from '../components/TimeAxis';
 import { docLinkStore, documentLabel } from '../editor/docLinkStore';
+import { isTyping, keyLabel } from '../lib/keys';
 import { formatTime } from '../lib/time';
 import { buildTimelineRows } from '../lib/timeline';
 
@@ -21,6 +22,19 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
   const [docs, setDocs] = useState<DocumentMeta[] | null>(null);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[] | null>(null); // null = keine Suche aktiv
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // „/“ springt ins Suchfeld (wenn nicht gerade getippt wird).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target) && searchRef.current) {
+        e.preventDefault();
+        searchRef.current.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -72,16 +86,17 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
           <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => onCreate()}>
             Erstes Dokument anlegen
           </button>
-          <p className="ctx-hint">oder Strg/⌘ + N</p>
+          <p className="ctx-hint">oder {keyLabel('Mod+N')}</p>
         </div>
       ) : (
         <>
           <div className="ctx-search">
             <input
+              ref={searchRef}
               type="search"
               className="ctx-search__input"
               aria-label="Suchen"
-              placeholder="Suchen … (Wörter, #tag)"
+              placeholder="Suchen … (Wörter, #tag)  –  Taste /"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ContextApi, DocumentMeta } from './api/types';
 import { CommandPalette, type Command } from './components/CommandPalette';
+import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel } from './editor/docLinkStore';
+import { isTyping, keyLabel } from './lib/keys';
 import { localTimeZone } from './lib/time';
 import { DocumentView } from './views/DocumentView';
 import { TimelineView } from './views/TimelineView';
@@ -28,8 +30,6 @@ function useColorScheme(): 'light' | 'dark' {
   return scheme;
 }
 
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
 
 interface Props {
   api: ContextApi;
@@ -43,22 +43,24 @@ export function App({ api, now = Date.now }: Props) {
   const [pos, setPos] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [palette, setPaletteState] = useState(false);
-  // Fokus nach dem Schließen der Palette dorthin zurück, wo er beim Öffnen war (z. B. in den Editor).
+  // Überlagerung (Palette oder Tastenkürzel-Hilfe). Beim Schließen kehrt der Fokus dorthin zurück,
+  // wo er beim Öffnen war (z. B. in den Editor).
+  const [overlay, setOverlayState] = useState<'palette' | 'help' | null>(null);
   const opener = useRef<Element | null>(null);
-  const setPalette = useCallback((next: boolean | ((open: boolean) => boolean)) => {
-    setPaletteState((open) => {
-      const value = typeof next === 'function' ? next(open) : next;
-      if (value && !open) opener.current = document.activeElement;
-      return value;
+  const toggleOverlay = useCallback((which: 'palette' | 'help' | null) => {
+    setOverlayState((cur) => {
+      const next = which === null || cur === which ? null : which;
+      if (next && !cur) opener.current = document.activeElement;
+      return next;
     });
   }, []);
+  const palette = overlay === 'palette';
   useEffect(() => {
-    if (palette) return;
+    if (overlay) return;
     const el = opener.current;
     opener.current = null;
     if (el instanceof HTMLElement && el.isConnected) el.focus();
-  }, [palette]);
+  }, [overlay]);
   // Erzwingt ein Neuladen der Ansicht (z. B. Timeline nach „Rückgängig“).
   const [reload, setReload] = useState(0);
   const route = stack[pos];
@@ -120,24 +122,26 @@ export function App({ api, now = Date.now }: Props) {
   );
 
   const commands: Command[] = [
-    { id: 'new', label: 'Neues Dokument', hint: 'Strg/⌘ N', run: () => void create() },
+    { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
     { id: 'timeline', label: 'Zur Timeline', hint: 'Esc', run: () => go({ view: 'timeline' }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
     { id: 'export', label: 'Alles exportieren (JSON + Markdown)', run: () => void runExport() },
+    { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
   ];
 
-  // Strg/⌘ + K in der Capture-Phase, damit der Editor das Kürzel nicht vorher abfängt.
+  // Strg/⌘ + K und Strg/⌘ + / in der Capture-Phase, damit der Editor sie nicht vorher abfängt.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        e.stopPropagation();
-        setPalette((p) => !p);
-      }
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const which = e.key.toLowerCase() === 'k' ? 'palette' : e.key === '/' ? 'help' : null;
+      if (!which) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleOverlay(which);
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [setPalette]);
+  }, [toggleOverlay]);
 
   useEffect(() => {
     docLinkStore.setOpenHandler((id) => go({ view: 'doc', id }));
@@ -156,13 +160,13 @@ export function App({ api, now = Date.now }: Props) {
       } else if (mod && e.key === ']') {
         e.preventDefault();
         forward();
-      } else if (e.key === 'Escape' && route.view !== 'timeline' && !palette && !isTyping(e.target)) {
+      } else if (e.key === 'Escape' && route.view !== 'timeline' && !overlay && !isTyping(e.target)) {
         go({ view: 'timeline' });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [create, back, forward, go, route.view, palette]);
+  }, [create, back, forward, go, route.view, overlay]);
 
   return (
     <div className={`ctx-app ctx-app--${theme}`}>
@@ -174,8 +178,8 @@ export function App({ api, now = Date.now }: Props) {
         )}
         <span className="ctx-brand">context</span>
         <span className="ctx-spacer" />
-        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => setPalette(true)} title="Suchen und Befehle (Strg/⌘ + K)">
-          Suchen … <kbd>Strg/⌘ K</kbd>
+        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
+          Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
         </button>
         <button type="button" className="ctx-btn ctx-btn--quiet" aria-pressed={route.view === 'trash'} onClick={() => go({ view: 'trash' })}>
           Papierkorb
@@ -183,7 +187,7 @@ export function App({ api, now = Date.now }: Props) {
         <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void runExport()} title="Alle Dokumente als JSON (mit Historie) und Markdown exportieren">
           Exportieren
         </button>
-        <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => void create()} title="Neues Dokument (Strg/⌘ + N)">
+        <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
           + Neu
         </button>
       </header>
@@ -226,8 +230,9 @@ export function App({ api, now = Date.now }: Props) {
         />
       )}
       {palette && (
-        <CommandPalette api={api} commands={commands} onOpenDocument={(id) => go({ view: 'doc', id })} onClose={() => setPalette(false)} onError={onError} />
+        <CommandPalette api={api} commands={commands} onOpenDocument={(id) => go({ view: 'doc', id })} onClose={() => toggleOverlay(null)} onError={onError} />
       )}
+      {overlay === 'help' && <ShortcutHelp onClose={() => toggleOverlay(null)} />}
     </div>
   );
 }

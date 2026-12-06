@@ -8,7 +8,7 @@ Stack: **Tauri 2 · Rust · SQLite · React + TypeScript · BlockNote**.
 Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md).
 
-## Stand (Phase 3)
+## Stand (Phase 4)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -32,6 +32,8 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Löschen mit „Rückgängig“, Papierkorb mit Wiederherstellen und endgültigem Löschen.
 - Export in den Download-Ordner: `json/` (verlustfrei, mit Historie) und `markdown/` (mit
   YAML-Frontmatter und Obsidian-Links).
+- Tastenkürzel passend zur Plattform beschriftet (⌘ bzw. Strg). Übersicht mit `Strg/⌘ + /`;
+  `/` springt ins Suchfeld der Timeline.
 
 ## Entwickeln
 
@@ -64,6 +66,18 @@ npm run tauri build                        # Installer für das aktuelle System
 
 Die CI (`.github/workflows/ci.yml`) testet auf Linux, macOS und Windows und baut bei jedem Push
 unsignierte Installer (`.deb`/`.AppImage`, `.dmg`, `.msi`/`.exe`) als Artefakte.
+
+### Installieren der CI-Builds (unsigniert)
+
+Die Installer liegen unter *Actions → Lauf → Artifacts*.
+
+- **macOS:** Die `.dmg` ist nur ad-hoc signiert und nicht notarisiert. Nach dem ersten
+  Startversuch die App unter *Systemeinstellungen → Datenschutz & Sicherheit* freigeben
+  (laut Tauri-Doku auch bei ad-hoc signierten Apps nötig).
+- **Windows:** SmartScreen warnt bei unsignierten Installern. Über *Weitere Informationen →
+  Trotzdem ausführen* geht es weiter. Das ist Erfahrungswissen und nicht eigens geprüft.
+- **Linux:** `.deb` mit `sudo apt install ./context_*.deb` installieren, oder das `.AppImage`
+  mit `chmod +x` ausführbar machen.
 
 ## Aufbau
 
