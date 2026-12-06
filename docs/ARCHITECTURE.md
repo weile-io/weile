@@ -155,6 +155,11 @@ CREATE TABLE document_versions (           -- Titel / Ankerzeit / Löschung
   valid_from  INTEGER NOT NULL
 );
 
+CREATE TABLE settings (                    -- einfache Schlüssel/Wert-Einstellungen
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL                       -- JSON
+);
+
 -- Abgeleitete Daten (bei jedem Speichern aus `blocks` neu berechnet) -------------
 
 CREATE TABLE links (
@@ -231,8 +236,10 @@ abrufbar. Das ist gewollt.
 
 Drei Abschnitte, alle aus Indizes beantwortbar:
 
-1. **Zeitlich nah:** Dokumente mit `anchor_at` im Fenster ±N (Default: gleicher Tag, sortiert nach
-   `|anchor_at − mein anchor_at|`).
+1. **Zeitlich nah:** Dokumente mit `anchor_at` im Fenster ±N, sortiert nach
+   `|anchor_at − mein anchor_at|`. N ist über einen **Regler** in der Seitenleiste einstellbar, in
+   Stufen: ±1 h · ±3 h · ±12 h · ±1 Tag · ±3 Tage · ±1 Woche · ±1 Monat. Default ±12 h. Die gewählte
+   Stufe wird global gespeichert (Tabelle `settings`), nicht pro Dokument.
 2. **Gleichzeitig bearbeitet:** Dokumente, die `block_versions` mit `valid_from` innerhalb der
    Bearbeitungszeiträume des aktuellen Dokuments haben („woran habe ich parallel gearbeitet?“).
    Dieser Kontext fällt aus der Block-Historie quasi gratis ab.
@@ -310,11 +317,10 @@ context/
 
 ## 9. Offene Fragen
 
-1. Kontextfenster der Seitenleiste: gleicher Tag, ±X Stunden, oder einstellbar?
-2. Soll es neben Links auch **Tags** geben?
-3. Löschen: nur Soft Delete (Papierkorb) oder auch endgültiges Löschen inkl. Historie?
-4. Export-Format(e) für v1.
-5. Zielplattformen für Builds (macOS, Windows, Linux)?
+1. Soll es neben Links auch **Tags** geben?
+2. Löschen: nur Soft Delete (Papierkorb) oder auch endgültiges Löschen inkl. Historie?
+3. Export-Format(e) für v1.
+4. Zielplattformen für Builds (macOS, Windows, Linux)?
 
 ## 10. Vorgeschlagene Phasen
 
