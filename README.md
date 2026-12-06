@@ -9,7 +9,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md). Was noch fehlt oder ungeprüft ist:
 [docs/OFFENE_PUNKTE.md](docs/OFFENE_PUNKTE.md).
 
-## Stand (Phase 4)
+## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -37,6 +37,9 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   `/` springt ins Suchfeld der Timeline.
 - Systemweite Schnellnotiz mit `Strg/⌘ + Alt + N` (änderbar): neues Dokument zum Zeitpunkt des
   Tastendrucks, solange die App läuft. Unter Linux nur mit X11, nicht unter Wayland.
+- Weiterlaufen im Hintergrund: Schließen versteckt das Fenster (abschaltbar, beim ersten Mal wird
+  gefragt). Tray-Symbol mit „context öffnen“, „Neue Notiz“, „Beenden“; Beenden auch mit
+  `Strg/⌘ + Q`. Ein zweiter Start holt das laufende Fenster nach vorn.
 
 ## Entwickeln
 

@@ -1,20 +1,21 @@
 # Offene Punkte
 
-Stand: 06.12.2026, nach Phase 4 und der systemweiten Schnellnotiz. Die vier geplanten Phasen
-(siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind umgesetzt. Hier steht, was fehlt,
-was bewusst vereinfacht ist und was nicht geprüft wurde.
+Stand: 06.12.2026, nach Phase 4, der systemweiten Schnellnotiz und dem Hintergrundbetrieb (F1).
+Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
+umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
 ## 1. Funktionen (noch nicht umgesetzt)
 
 | # | Punkt | Notizen |
 |---|---|---|
-| F1 | **Tray-Symbol / Weiterlaufen im Hintergrund** | Schließen des Fensters beendet die App, danach wirkt die Schnellnotiz nicht mehr. Empfohlen als Nächstes. Unter Linux braucht es dafür `libayatana-appindicator`, das ist in CI bereits installiert. |
 | F2 | **Historie pro Block** | Popover an einem einzelnen Block: alle Fassungen, einzeln wiederherstellen. Das Backend speichert `block_versions` schon pro Block, es fehlt nur die Oberfläche. |
 | F3 | **Dokumente nebeneinander** | Ein Dokument aus der Seitenleiste neben dem aktuellen öffnen und bearbeiten. |
 | F4 | **Ordnerauswahl beim Export** | Derzeit immer in den Download-Ordner (Fallback „Dokumente“, dann Home). Braucht das Tauri-Dialog-Plugin. |
 | F5 | **„Gehe zu Datum“ / „Gehe zu gestern“** in der Befehlspalette | Steht im UI-Entwurf (UI.md, Abschnitt 7). |
 | F6 | **Gelöschte Blöcke in der Historie sichtbar machen** | Ein früherer Stand markiert nur Blöcke, die gegenüber dem Stand davor neu oder geändert sind. Was danach weggefallen ist, ist nicht hervorgehoben. |
 | F7 | **Re-Import des JSON-Exports** | Das Format (Version 1, mit vollständiger Historie) ist dafür ausgelegt, ein Import fehlt aber. |
+| F9 | **Autostart beim Anmelden** | Ohne Autostart läuft die App nach einem Neustart des Rechners nicht, und die Schnellnotiz wirkt erst nach dem ersten Start. Möglich mit `tauri-plugin-autostart`; Verhalten je Plattform vorher prüfen. |
+| F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -65,6 +66,34 @@ was bewusst vereinfacht ist und was nicht geprüft wurde.
 - **Windows:** Die Sperre gegen „Fenster stiehlt Fokus“ kann verhindern, dass die App nach vorn
   kommt. Dann blinkt sie nur in der Taskleiste. Nicht geprüft.
 
+## 4a. Hintergrundbetrieb, Tray, Beenden (F1, umgesetzt)
+
+- **Geprüft unter Linux/X11** (Xvfb, openbox, `stalonetray`, `xdotool`, Debug-Build, Ende-zu-Ende):
+  Frage beim ersten Schließen, Verstecken, Schnellnotiz bei verstecktem Fenster, zweites Schließen
+  ohne Frage, zweiter Start holt das Fenster (zweiter Prozess endet), Tray-Menü „Neue Notiz“ und
+  „Beenden“, `Strg + Q` direkt nach dem Tippen (Text liegt in der Datenbank), Schließen bei
+  abgeschalteter Einstellung beendet, Start ohne AppIndicator-Bibliothek (läuft ohne Tray weiter).
+  Das `.deb` hängt jetzt von `libayatana-appindicator3-1` ab.
+- **Tray unter Linux nur über den XEmbed-Ersatz geprüft** (`stalonetray`). Mit einem echten
+  StatusNotifier-Host (KDE, GNOME mit AppIndicator-Erweiterung) nicht geprüft.
+- **GNOME ohne AppIndicator-Erweiterung** (z. B. Fedora Workstation laut Red-Hat-Bug 1709401, Stand
+  nicht nachgeprüft): kein sichtbares Tray-Symbol. Zurück nur durch erneutes Starten; unter Wayland
+  wirkt dort auch das Kürzel nicht, das Weiterlaufen bringt für die Schnellnotiz also nichts.
+- **macOS nicht bedient:** eigener ⌘Q-Menüeintrag (ersetzt das vorgegebene „Quit“), Dock-Klick
+  (`RunEvent::Reopen`), Menüleisten-Symbol. Nur in der CI gebaut und getestet.
+- **macOS: Beenden über das Dock-Menü, Abmelden oder Herunterfahren** geht über `terminate:` und
+  wartet nicht auf das Speichern. Bis zu 0,8 s Tipparbeit können dann fehlen (Trainingswissen und
+  Quellcode von tao, nicht ausprobiert).
+- **Windows nicht bedient:** Linksklick aufs Tray-Symbol, Rechtsklick-Menü. Ob Abmelden oder
+  Herunterfahren durch das abgefangene Schließen verzögert wird, ist nicht geprüft.
+- **Fehlt unter Linux die AppIndicator-Bibliothek,** steht ein Panic-Stacktrace in der Ausgabe
+  (der Panic wird abgefangen, die App läuft weiter). Schöner wäre, vorher zu prüfen, ob die
+  Bibliothek ladbar ist.
+- **Beenden wartet höchstens 3 s** auf das Speichern; dauert es länger (sehr große Dokumente,
+  hängendes Frontend), wird trotzdem beendet.
+- **Snap/Flatpak:** Die Einzelinstanz braucht dort zusätzliche D-Bus-Freigaben (Plugin-Doku).
+  Derzeit werden keine solchen Pakete gebaut.
+
 ## 5. Tests und Qualität
 
 - Frontend-Unit-Tests ersetzen den BlockNote-Editor durch eine Attrappe. Der echte Editor wurde
@@ -72,4 +101,4 @@ was bewusst vereinfacht ist und was nicht geprüft wurde.
   oder echte App) fehlt in der CI.
 - BlockNote ist vor 1.0 (0.57.1). Bei Updates die ID-Stabilität erneut prüfen, mit dem Spike in
   `spikes/blocknote-ids/`. Die `@blocknote/xl-*`-Pakete (GPL) weiter meiden.
-- Stand bei Abschluss: 98 Frontend-Tests, 41 Rust-Tests, CI auf Linux/macOS/Windows grün.
+- Stand bei Abschluss: 108 Frontend-Tests, 45 Rust-Tests.

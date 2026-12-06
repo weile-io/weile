@@ -44,12 +44,30 @@ Startansicht:                      Dokument offen:
   mit dem **Zeitpunkt des Tastendrucks** an; der Cursor steht im Editor. Abweichung vom Entwurf:
   kein eigenes Schnellnotiz-Fenster, sondern das normale Dokument im Hauptfenster – so hat die
   Notiz sofort ihre Kontext-Seitenleiste.
-  - Wirkt nur, **solange die App läuft** (auch minimiert). Schließen beendet die App; ein
-    Tray-Symbol zum Weiterlaufen im Hintergrund gibt es noch nicht.
+  - Wirkt, **solange die App läuft**: auch minimiert und nach dem Schließen des Fensters, weil die
+    App dann im Hintergrund weiterläuft (siehe Abschnitt 3a).
   - **Linux nur X11:** das Plugin (`global-hotkey`) unterstützt laut README „Linux (X11 Only)“;
     unter Wayland zeigt die Übersicht einen Hinweis. Ist die Kombination von einem anderen
     Programm belegt, wird der Fehler dort angezeigt und das alte Kürzel bleibt aktiv.
   - Geprüft: unter X11 (Xvfb + `xdotool`) Ende-zu-Ende; macOS/Windows nur gebaut, nicht bedient.
+
+## 3a. Hintergrund, Tray und Beenden
+
+Entschieden am 06.12.2026, für alle drei Plattformen gleich:
+
+- **Schließen versteckt nur das Fenster**, die App läuft weiter (Standard). Abschaltbar in der
+  Übersicht `Strg/⌘ + /` („Beim Schließen des Fensters im Hintergrund weiterlaufen“).
+- **Beim ersten Schließen** bleibt das Fenster offen und fragt einmal: „Im Hintergrund
+  weiterlaufen“ (vorausgewählt), „Beenden“ (schaltet die Einstellung aus) oder „Abbrechen“.
+  Keine System-Benachrichtigung, also kein zusätzliches Plugin.
+- **Zurückholen:** Tray-Symbol (Windows: Linksklick; überall: Menü „context öffnen“), unter macOS
+  zusätzlich das Dock-Symbol, und überall erneutes Starten der App (es läuft nur eine Instanz).
+- **Tray-Menü:** „context öffnen“, „Neue Notiz“ (wie das systemweite Kürzel), „Beenden“. Unter macOS
+  als Symbol in der Menüleiste; das Dock-Symbol bleibt.
+- **Beenden:** Tray-Menü, `Strg/⌘ + Q` und „context beenden“ in der Befehlspalette (beides nur in
+  der Desktop-App). Vor dem Beenden wird alles Ausstehende gespeichert.
+- Unter Linux kann das Tray-Symbol unsichtbar sein (GNOME ohne AppIndicator-Erweiterung). Dann
+  bleiben erneutes Starten, das Kürzel (nur X11) und `Strg + Q`.
 
 ## 4. Historie
 

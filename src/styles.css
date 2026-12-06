@@ -168,6 +168,7 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .ctx-notice--app { margin: 12px 24px 0; }
 
 .ctx-palette__backdrop { position: fixed; inset: 0; z-index: 50; background: rgb(0 0 0 / 0.35); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
+.ctx-palette__backdrop:has(.ctx-help) { padding-top: 6vh; }
 .ctx-palette { width: min(640px, calc(100vw - 32px)); max-height: 70vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 20px 60px rgb(0 0 0 / 0.25); overflow: hidden; }
 .ctx-palette__input { border: 0; border-bottom: 1px solid var(--line); padding: 16px 18px; font-size: 17px; background: transparent; outline: none; }
 .ctx-palette__list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; }
@@ -190,7 +191,9 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .ctx-trash__actions, .ctx-confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* ---- Phase 4: Tastenkürzel-Hilfe ---- */
-.ctx-help { padding: 8px 8px 14px; }
+/* Ganze Übersicht scrollt (nicht nur die Liste), damit alle Kürzel sichtbar bleiben. */
+.ctx-help { padding: 8px 8px 14px; max-height: 84vh; overflow-y: auto; }
+.ctx-help .ctx-help__list { overflow: visible; }
 .ctx-help__head { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; }
 .ctx-help__title { font-size: 18px; margin: 0; }
 .ctx-help__list { margin: 0; padding: 0 10px; display: grid; gap: 6px; overflow-y: auto; }
@@ -200,4 +203,8 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .ctx-help__quick .ctx-help__list { padding: 0; }
 .ctx-help__subtitle { font-size: 14px; margin: 4px 0; }
 .ctx-help__quickstate { display: flex; align-items: center; gap: 12px; }
+.ctx-help__check { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
+.ctx-close-question { padding: 14px 18px; }
+.ctx-close-question .ctx-help__title { margin: 0 0 8px; }
+.ctx-close-question__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .ctx-help__recorder { min-height: 34px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); min-width: 260px; }

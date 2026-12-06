@@ -58,6 +58,7 @@ export const SHORTCUTS: Shortcut[] = [
   { combo: 'Mod+]', label: 'Vor' },
   { combo: 'Esc', label: 'Zur Timeline (außerhalb von Eingabefeldern)' },
   { combo: 'Mod+/', label: 'Diese Übersicht' },
+  { combo: 'Mod+Q', label: 'context beenden (Desktop-App)' },
   { combo: '@', label: 'Im Editor: Dokument verlinken' },
   { combo: '#', label: 'Im Editor: Tag setzen' },
   { combo: '/', label: 'Im Editor: Blocktyp wählen' },

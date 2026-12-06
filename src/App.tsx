@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ContextApi, DocumentMeta } from './api/types';
+import type { CloseAnswer, ContextApi, DocumentMeta } from './api/types';
+import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel } from './editor/docLinkStore';
 import { isTyping, keyLabel } from './lib/keys';
+import { flushAll } from './lib/pendingSaves';
 import { localTimeZone } from './lib/time';
 import { DocumentView } from './views/DocumentView';
 import { TimelineView } from './views/TimelineView';
@@ -121,18 +123,66 @@ export function App({ api, now = Date.now }: Props) {
     [api, go],
   );
 
+  // Desktop: Schließen versteckt das Fenster (abschaltbar), Beenden speichert vorher alles.
+  const [desktop, setDesktop] = useState(false);
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api.backgroundStatus().then(
+      (s) => alive && setDesktop(s !== null),
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+  useEffect(() => {
+    const offs = [
+      api.onBackgroundAsk(() => {
+        toggleOverlay(null);
+        setAsking(true);
+      }),
+      api.onWindowHidden(() => {
+        setAsking(false);
+        void flushAll();
+      }),
+      api.onQuitRequested(() => {
+        void flushAll().finally(() => api.quitApp());
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [api, toggleOverlay]);
+  const quit = useCallback(() => {
+    api.requestQuit().catch((e) => setError(`Beenden fehlgeschlagen: ${String(e)}`));
+  }, [api]);
+  const answerClose = useCallback(
+    (choice: CloseAnswer) => {
+      setAsking(false);
+      api.answerClose(choice).catch((e) => setError(`Einstellung nicht gespeichert: ${String(e)}`));
+    },
+    [api],
+  );
+
   const commands: Command[] = [
     { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
     { id: 'timeline', label: 'Zur Timeline', hint: 'Esc', run: () => go({ view: 'timeline' }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
     { id: 'export', label: 'Alles exportieren (JSON + Markdown)', run: () => void runExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+    ...(desktop ? [{ id: 'quit', label: 'context beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
 
-  // Strg/⌘ + K und Strg/⌘ + / in der Capture-Phase, damit der Editor sie nicht vorher abfängt.
+  // Strg/⌘ + K, Strg/⌘ + / und Strg/⌘ + Q in der Capture-Phase, damit der Editor sie nicht
+  // vorher abfängt. (Unter macOS kommt ⌘Q über das App-Menü, siehe background.rs.)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (desktop && e.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        e.stopPropagation();
+        quit();
+        return;
+      }
       const which = e.key.toLowerCase() === 'k' ? 'palette' : e.key === '/' ? 'help' : null;
       if (!which) return;
       e.preventDefault();
@@ -141,7 +191,7 @@ export function App({ api, now = Date.now }: Props) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [toggleOverlay]);
+  }, [toggleOverlay, desktop, quit]);
 
   // Systemweite Schnellnotiz: Dokument zum Zeitpunkt des Tastendrucks, Cursor im Editor.
   const createRef = useRef(create);
@@ -247,6 +297,7 @@ export function App({ api, now = Date.now }: Props) {
         <CommandPalette api={api} commands={commands} onOpenDocument={(id) => go({ view: 'doc', id })} onClose={() => toggleOverlay(null)} onError={onError} />
       )}
       {overlay === 'help' && <ShortcutHelp api={api} onClose={() => toggleOverlay(null)} />}
+      {asking && <CloseQuestion onAnswer={answerClose} />}
     </div>
   );
 }

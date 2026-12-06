@@ -6,6 +6,7 @@ import { SuggestionMenuController, useCreateBlockNote, type DefaultReactSuggesti
 import { useEffect, useRef } from 'react';
 import type { BlockJson, ContextApi } from '../api/types';
 import { normalizeTag } from '../lib/blocks';
+import { registerFlusher } from '../lib/pendingSaves';
 import { formatDay } from '../lib/time';
 import { docLinkStore, documentLabel } from './docLinkStore';
 import { schema } from './schema';
@@ -84,6 +85,9 @@ export function Editor({
       flushRef.current = null;
     };
   }, [flushRef]);
+
+  // Vor dem Beenden der App bzw. Verstecken des Fensters sofort speichern (lib/pendingSaves).
+  useEffect(() => registerFlusher(() => flush.current()), []);
 
   useEffect(() => {
     const save = () => void flush.current();

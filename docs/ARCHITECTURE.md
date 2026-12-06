@@ -334,6 +334,37 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
   - Bekannter Verlust: BlockNotes Markdown-Export rückt verschachtelte Kindblöcke nicht ein
     (getestet mit BlockNote 0.57.1). Das JSON ist davon nicht betroffen.
 
+### 6.8 Hintergrundbetrieb, Tray und Beenden
+
+Damit die systemweite Schnellnotiz auch bei geschlossenem Fenster wirkt, läuft die App weiter.
+Umsetzung in `src-tauri/src/background.rs`:
+
+- **Schließen** (`WindowEvent::CloseRequested`, abgefangen mit `prevent_close`): Ist
+  `runInBackground` an (Standard), wird das Fenster nur versteckt. Beim allerersten Schließen fragt
+  das Frontend einmal nach (`background-ask`): „Im Hintergrund weiterlaufen“, „Beenden“ oder
+  „Abbrechen“. Die Antwort steht in den Einstellungen (`runInBackground`, `backgroundAsked`). Kommt
+  ein zweites Schließen, solange die Frage offen ist, wird versteckt, ohne sie als beantwortet zu
+  merken (Schutz gegen ein hängendes Frontend). Ist die Einstellung aus, beendet Schließen die App.
+- **Beenden** (Tray-Menü, `Strg/⌘ + Q`, Befehlspalette, Schließen bei abgeschalteter Einstellung)
+  läuft immer über `request_quit`: Rust meldet `quit-requested`, das Frontend schreibt alle
+  ausstehenden Änderungen (Editor speichert sonst erst nach 800 ms, Titel nach 500 ms;
+  `src/lib/pendingSaves.ts`) und ruft dann `quit_app`. Antwortet es nicht, beendet ein Zeitgeber
+  nach 3 s. Ein zweites Beenden in dieser Zeit beendet sofort.
+- **macOS:** Das Standardmenü von Tauri beendet mit ⌘Q über `terminate:` sofort, ohne
+  `ExitRequested` (im Quellcode von tao 0.38 nachgesehen: `applicationWillTerminate` →
+  `LoopDestroyed`). Deshalb ersetzt ein eigener Eintrag „context beenden“ mit ⌘Q den letzten
+  Eintrag des App-Menüs. Der Klick aufs Dock-Symbol (`RunEvent::Reopen`) holt das Fenster zurück.
+  Das Dock-Symbol bleibt immer sichtbar (Activation Policy unverändert).
+- **Tray-Symbol** (Tauri-Feature `tray-icon`) mit Menü „context öffnen“, „Neue Notiz“, „Beenden“.
+  Windows: Linksklick öffnet das Fenster, Rechtsklick das Menü. macOS: Menü bei Klick. Linux:
+  nur das Menü, weil Tauri dort keine Klick-Ereignisse meldet („Linux: Unsupported“, Tauri-Leitfaden
+  *System Tray*). Fehlt unter Linux die AppIndicator-Bibliothek, bricht `libappindicator-sys` mit
+  einem Panic ab; der wird abgefangen, die App läuft ohne Tray weiter.
+- **Einzelinstanz** (`tauri-plugin-single-instance`, als erstes Plugin registriert): Ein zweiter
+  Start holt das vorhandene Fenster nach vorn, statt einen zweiten Prozess auf derselben
+  Datenbank zu starten. Unter Linux läuft das über D-Bus; Snap/Flatpak bräuchten zusätzliche
+  Freigaben (Plugin-Doku).
+
 ## 7. Projektstruktur & Werkzeuge
 
 ```
@@ -446,3 +477,10 @@ Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigke
   Einsatz in Tolaria.
 - Blok: <https://blokeditor.com/docs/> und <https://github.com/JackUait/blok>, gelesen am 06.12.2026.
 - SQLite/FTS5, rusqlite, Tauri-Interna: aus Trainingswissen, nicht gesondert verifiziert.
+- Hintergrundbetrieb (6.8): Tauri-Leitfaden <https://v2.tauri.app/learn/system-tray/>, docs.rs zu
+  `tauri` 2.13.0 (`TrayIconBuilder`, `WindowEvent`, `CloseRequestApi`, `RunEvent`), Plugin-Doku
+  <https://v2.tauri.app/plugin/single-instance/>, gelesen am 06.12.2026. `RunEvent::Reopen` fehlt in
+  der Linux-Ansicht auf docs.rs und wurde im Quellcode von tauri 2.13.0 nachgesehen, ebenso das
+  ⌘Q-Verhalten in tao 0.38.0 und das Panic in `libappindicator-sys` 0.10.0. GNOME zeigt ohne
+  AppIndicator-Erweiterung keine Tray-Symbole: Red-Hat-Bug 1709401, GNOME-Issue
+  gnome-shell#1014 (beide älter; aktueller Stand der Distributionen nicht geprüft).
