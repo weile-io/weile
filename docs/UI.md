@@ -2,6 +2,9 @@
 
 Ergänzt [ARCHITECTURE.md](ARCHITECTURE.md). Hält die Entscheidungen zur Oberfläche fest.
 
+Klickbarer Entwurf (Attrappe mit Beispieldaten, vom Auftraggeber als passend bestätigt):
+<https://claude.ai/artifact/QK6raiqYPRZHpVD65vmJJn> (privat, nur für den Eigentümer sichtbar).
+
 ## 1. Grundlayout
 
 Zwei Ansichten:
