@@ -1,0 +1,16 @@
+{
+  "name": "spike-blocknote-ids",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite --port 5199 --strictPort", "test": "node run.mjs" },
+  "dependencies": {
+    "@blocknote/core": "0.57.1",
+    "@blocknote/mantine": "0.57.1",
+    "@blocknote/react": "0.57.1",
+    "@mantine/core": "8.3.18",
+    "@mantine/hooks": "8.3.18",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": { "@vitejs/plugin-react": "6.3.1", "vite": "8.4.1" }
+}
