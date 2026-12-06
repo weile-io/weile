@@ -1,4 +1,4 @@
-# context – Architektur & Datenmodell (Entwurf v0.2)
+# context – Architektur & Datenmodell (Entwurf v0.3)
 
 > Status: **Entwurf zur Prüfung.** Noch kein Code. Alles hier ist verhandelbar; offene Punkte stehen
 > am Ende unter [Offene Fragen](#9-offene-fragen) und [Risiken](#8-risiken).
@@ -336,8 +336,14 @@ context/
   Kontext-Abfragen (Kernlogik → hohe Abdeckung). Frontend: Vitest + Testing Library.
   Wichtigster Test: **Round-Trip** „Folge von Speicherständen → Rekonstruktion zu jedem Zeitpunkt
   liefert exakt den damaligen Stand“.
-- CI: GitHub Actions mit `cargo test`, `cargo clippy`, `npm test`, Build für Linux (macOS/Windows
-  später).
+- **Zielplattformen: macOS, Windows, Linux.** CI (GitHub Actions) mit `cargo test`, `cargo clippy`,
+  `npm test` auf allen drei; Builds per Matrix mit je einem nativen Runner (Tauri baut nicht
+  plattformübergreifend). Artefakte: `.dmg` (macOS, Universal), `.msi`/NSIS (Windows),
+  `.AppImage`/`.deb` (Linux).
+- **Signierung:** Für den Eigengebrauch zunächst unsigniert (Gatekeeper/SmartScreen-Warnung muss
+  einmal bestätigt werden). Für Weitergabe später: Apple Developer ID + Notarisierung, Windows
+  Code-Signing-Zertifikat. Kosten/Verfahren vor Umsetzung prüfen (Stand hier: Trainingswissen).
+- **Pfade:** SQLite-Datei im plattformüblichen App-Datenverzeichnis (Tauri `app_data_dir`).
 
 ## 8. Risiken
 
@@ -364,7 +370,8 @@ context/
 
 ## 9. Offene Fragen
 
-1. Zielplattformen für Builds (macOS, Windows, Linux)?
+Derzeit keine. (Geklärt: Titel → 6.1a, Kontextfenster → 6.4, Tags → 6.5a, Löschen → 6.5b,
+Export → 6.7, Plattformen → 7.)
 
 ## 10. Vorgeschlagene Phasen
 
@@ -376,7 +383,7 @@ context/
 2. **Kontext:** Seitenleiste (zeitlich nah, gleichzeitig bearbeitet), Historienansicht mit
    Zeitschieberegler.
 3. **Verknüpfungen & Suche:** `docLink` + `tag` mit Vorschlagsmenüs, Backlinks, FTS5-Suche, Export.
-4. **Feinschliff:** Tastenkürzel, Packaging/Signierung.
+4. **Feinschliff:** Tastenkürzel, Packaging/Signierung für macOS, Windows, Linux.
 
 ## 11. Editor-Entscheidung: BlockNote statt Blok
 
