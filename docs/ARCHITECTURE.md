@@ -275,6 +275,20 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
 - Kontext: In der Seitenleiste werden zeitlich nahe Dokumente mit gemeinsamem Tag hervorgehoben;
   zusätzlich eine Tag-Ansicht = Timeline gefiltert auf ein Tag.
 
+### 6.5b Löschen
+
+- **Papierkorb (Soft Delete):** `documents.deleted_at` wird gesetzt (und in `document_versions`
+  versioniert). Das Dokument verschwindet aus Timeline, Kontext, Suche und Vorschlagsmenüs; Links
+  darauf werden als „gelöscht“ angezeigt. Wiederherstellen setzt `deleted_at` zurück.
+- **Endgültig löschen** (einzeln im Papierkorb oder „Papierkorb leeren“, mit Bestätigung):
+  in einer Transaktion alle Zeilen des Dokuments aus `documents`, `blocks`, `document_structure`,
+  `block_versions`, `structure_versions`, `document_versions`, `links` (als Quelle), `tags`,
+  `blocks_fts` entfernen. Eingehende `links` bleiben als „Ziel existiert nicht mehr“ sichtbar.
+- Danach `PRAGMA secure_delete = ON` (dauerhaft gesetzt) **und** `VACUUM`, damit die Inhalte auch
+  physisch aus der Datei und dem WAL verschwinden. Hinweis an den Nutzer: Backups/Kopien der
+  DB-Datei sind davon nicht betroffen.
+- Kein automatisches Leeren des Papierkorbs in v1.
+
 ### 6.6 Suche
 
 FTS5 über den Klartext der Blöcke (aus BlockNotes `StyledText`-Elementen extrahiert, `docLink` als
@@ -301,7 +315,7 @@ context/
   Einzelnutzer-App reicht das. Alternative `sqlx` (async, Compile-Time-Checks) bringt hier wenig und
   verkompliziert den Build. **Nicht** `tauri-plugin-sql`, weil dort das Frontend SQL ausführt – das
   widerspricht dem Grundsatz „Logik in Rust“.
-- `PRAGMA journal_mode = WAL`, `foreign_keys = ON`.
+- `PRAGMA journal_mode = WAL`, `foreign_keys = ON`, `secure_delete = ON`.
 - Typen zwischen Rust und TS: Vorschlag `specta`/`tauri-specta`, um TS-Typen aus Rust zu generieren
   (verhindert Drift). Alternativ von Hand gepflegt.
 - **Tests:** Rust-Unit-Tests gegen In-Memory-SQLite für Diff, Coalescing, Rekonstruktion und
@@ -336,9 +350,8 @@ context/
 
 ## 9. Offene Fragen
 
-1. Löschen: nur Soft Delete (Papierkorb) oder auch endgültiges Löschen inkl. Historie?
-2. Export-Format(e) für v1.
-3. Zielplattformen für Builds (macOS, Windows, Linux)?
+1. Export-Format(e) für v1.
+2. Zielplattformen für Builds (macOS, Windows, Linux)?
 
 ## 10. Vorgeschlagene Phasen
 
