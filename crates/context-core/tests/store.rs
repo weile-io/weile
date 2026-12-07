@@ -931,3 +931,140 @@ fn set_task_checked_goes_through_history() {
         Err(Error::Invalid(_))
     ));
 }
+
+// ---------------------------------------------------------------------- Fälligkeit
+
+fn due(at: i64, all_day: bool) -> Value {
+    json!({"type": "due", "props": {"at": at, "allDay": all_day, "tz": TZ}})
+}
+
+fn task_with(id: &str, parts: Value) -> Block {
+    Block {
+        id: id.into(),
+        kind: "checkListItem".into(),
+        props: json!({"checked": false}),
+        content: Some(parts),
+        children: vec![],
+    }
+}
+
+#[test]
+fn due_is_derived_from_inline_element_earliest_wins() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    let day = T0 + 24 * 60 * MIN;
+    s.save_document(
+        &d.id,
+        &[
+            task_with(
+                "a",
+                json!([{"type": "text", "text": "Preise ", "styles": {}}, due(day, true), due(day - 60 * MIN, false)]),
+            ),
+            task("b", "ohne", false),
+            // In einem Absatz zählt die Fälligkeit nicht als Aufgabe.
+            rich("p", json!([due(day, true)])),
+        ],
+        T0,
+    )
+    .unwrap();
+    let tasks = s.list_tasks(false, 10).unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(
+        (tasks[0].due_at, tasks[0].due_all_day),
+        (Some(day - 60 * MIN), false)
+    );
+    assert_eq!(tasks[0].text, "Preise", "Fälligkeit gehört nicht zum Text");
+    assert_eq!((tasks[1].due_at, tasks[1].due_all_day), (None, false));
+}
+
+#[test]
+fn set_task_due_replaces_and_removes_the_element() {
+    let mut s = store().with_coalesce_ms(0);
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(
+        &d.id,
+        &[task_with(
+            "a",
+            json!([{"type": "text", "text": "Halle", "styles": {}}, tag("verein"), due(T0, true)]),
+        )],
+        T0,
+    )
+    .unwrap();
+
+    let input = DueInput {
+        at: T0 + 90 * MIN,
+        all_day: false,
+        tz: TZ.into(),
+    };
+    s.set_task_due(&d.id, "a", Some(&input), T0 + MIN).unwrap();
+    let content = s.get_document(&d.id).unwrap().blocks[0]
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(
+        content,
+        json!([
+            {"type": "text", "text": "Halle", "styles": {}},
+            tag("verein"),
+            {"type": "text", "text": " ", "styles": {}},
+            {"type": "due", "props": {"at": T0 + 90 * MIN, "allDay": false, "tz": TZ}},
+        ])
+    );
+    let t = &s.list_tasks(false, 10).unwrap()[0];
+    assert_eq!((t.due_at, t.due_all_day), (Some(T0 + 90 * MIN), false));
+
+    s.set_task_due(&d.id, "a", None, T0 + 2 * MIN).unwrap();
+    let content = s.get_document(&d.id).unwrap().blocks[0]
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(
+        content,
+        json!([{"type": "text", "text": "Halle", "styles": {}}, tag("verein")])
+    );
+    assert_eq!(s.list_tasks(false, 10).unwrap()[0].due_at, None);
+    // Der alte Stand mit Fälligkeit bleibt in der Historie.
+    assert_eq!(
+        s.document_at(&d.id, T0 + MIN).unwrap()[0]
+            .content
+            .as_ref()
+            .unwrap()[3]["type"],
+        "due"
+    );
+
+    // Leere Aufgabe: nur das Element, ohne führendes Leerzeichen.
+    s.save_document(&d.id, &[task_with("e", json!([]))], T0 + 3 * MIN)
+        .unwrap();
+    s.set_task_due(&d.id, "e", Some(&input), T0 + 4 * MIN)
+        .unwrap();
+    assert_eq!(
+        s.get_document(&d.id).unwrap().blocks[0]
+            .content
+            .clone()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let bad = DueInput {
+        at: 0,
+        all_day: true,
+        tz: TZ.into(),
+    };
+    assert!(matches!(
+        s.set_task_due(&d.id, "e", Some(&bad), T0),
+        Err(Error::Invalid(_))
+    ));
+    s.save_document(&d.id, &[p("x", "kein Task")], T0 + 5 * MIN)
+        .unwrap();
+    assert!(matches!(
+        s.set_task_due(&d.id, "x", None, T0),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.set_task_due(&d.id, "fehlt", None, T0),
+        Err(Error::NotFound(_))
+    ));
+}

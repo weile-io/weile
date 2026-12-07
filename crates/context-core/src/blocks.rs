@@ -66,6 +66,31 @@ pub struct Extracted {
     pub text: String,
     pub links: BTreeSet<String>,
     pub tags: BTreeSet<String>,
+    /// Früheste Fälligkeit (`due`-Inline-Element) im Block.
+    pub due: Option<Due>,
+}
+
+/// Fälligkeit aus einem `due`-Inline-Element (`props: { at, allDay, tz }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Due {
+    /// ms UTC; bei ganztägig der Beginn des lokalen Tags.
+    pub at: i64,
+    pub all_day: bool,
+}
+
+/// Liest ein `due`-Inline-Element; `None`, wenn kein gültiger Zeitpunkt gesetzt ist.
+pub fn parse_due(item: &Value) -> Option<Due> {
+    let props = item.get("props")?;
+    let at = props
+        .get("at")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))?;
+    (at > 0).then(|| Due {
+        at,
+        all_day: props
+            .get("allDay")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
 }
 
 /// Normalisiert einen Tag: ohne führendes `#`, getrimmt, klein geschrieben.
@@ -73,7 +98,7 @@ pub fn normalize_tag(raw: &str) -> String {
     raw.trim().trim_start_matches('#').trim().to_lowercase()
 }
 
-/// Liest Text, Dokument-Links (`docLink`) und Tags (`tag`) aus dem Inhalt eines Blocks.
+/// Liest Text, Dokument-Links (`docLink`), Tags (`tag`) und Fälligkeit (`due`) aus dem Inhalt eines Blocks.
 /// Läuft generisch durch das JSON, damit auch Tabellen und verschachtelte Inhalte erfasst werden.
 pub fn extract(content: Option<&Value>) -> Extracted {
     let mut ex = Extracted::default();
@@ -122,6 +147,13 @@ fn walk(v: &Value, ex: &mut Extracted, parts: &mut Vec<String>) {
                     }
                 }
             }
+            Some("due") => {
+                if let Some(d) = parse_due(v) {
+                    if ex.due.is_none_or(|old| d.at < old.at) {
+                        ex.due = Some(d);
+                    }
+                }
+            }
             _ => map.values().for_each(|i| walk(i, ex, parts)),
         },
         _ => {}
@@ -150,6 +182,35 @@ pub fn order(structure: &[StructureNode]) -> Vec<String> {
     let mut out = Vec::new();
     walk(structure, &mut out);
     out
+}
+
+/// Ersetzt alle `due`-Elemente im Inhalt eines Blocks durch `due` (am Ende) bzw. entfernt sie.
+pub fn replace_due(content: Option<Value>, due: Option<Value>) -> Value {
+    let mut items: Vec<Value> = match content {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    items.retain(|i| i.get("type").and_then(Value::as_str) != Some("due"));
+    // Leerzeichen vor dem Element wieder entfernen.
+    while let Some(last) = items.last_mut() {
+        let Some(text) = last.get("text").and_then(Value::as_str) else {
+            break;
+        };
+        let trimmed = text.trim_end().to_string();
+        if trimmed.is_empty() {
+            items.pop();
+        } else {
+            last["text"] = Value::String(trimmed);
+            break;
+        }
+    }
+    if let Some(due) = due {
+        if !items.is_empty() {
+            items.push(serde_json::json!({ "type": "text", "text": " ", "styles": {} }));
+        }
+        items.push(due);
+    }
+    Value::Array(items)
 }
 
 /// Sucht einen Block im Baum und gibt ihn veränderbar zurück.

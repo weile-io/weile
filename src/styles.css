@@ -199,6 +199,17 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .ctx-task--done .ctx-task__text { text-decoration: line-through; color: var(--muted); }
 .ctx-task__doc { padding: 0; border: 0; background: none; cursor: pointer; font-size: 13px; color: var(--muted); }
 .ctx-task__doc:hover { color: var(--accent); text-decoration: underline; }
+.ctx-due { display: inline-flex; align-items: center; gap: 2px; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 0.85em; line-height: 1.5; cursor: pointer; white-space: nowrap; }
+.ctx-due:disabled { cursor: default; }
+.ctx-due--today { color: var(--accent); border-color: var(--accent); }
+.ctx-due--overdue { color: #c62828; border-color: #e57373; background: rgba(229, 115, 115, 0.12); }
+.ctx-due--add { border-style: dashed; opacity: 0.75; }
+.ctx-due--done, .bn-block-content[data-checked=true] .ctx-due { color: var(--muted); border-color: var(--line); background: transparent; }
+.ctx-popover--due { width: 400px; }
+.ctx-task__picker { flex-basis: 100%; }
+.ctx-tasks__heading { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ctx-tasks__heading--plain { margin: 24px 0 0; }
+.ctx-tasks__group--overdue .ctx-tasks__heading { color: #c62828; }
 .ctx-trash__actions, .ctx-confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* ---- Phase 4: Tastenkürzel-Hilfe ---- */

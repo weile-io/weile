@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createMemoryApi } from '../api/memory';
 import type { BlockJson } from '../api/types';
 import { App } from '../App';
-import { findTasks, withTaskChecked } from '../lib/blocks';
+import { dueOf, findTasks, replaceDue, withTaskChecked, withTaskDue } from '../lib/blocks';
 import { flushAll, trackSave } from '../lib/pendingSaves';
 import { HOUR, MINUTE } from '../lib/time';
 
@@ -25,9 +25,9 @@ describe('Aufgaben-Hilfsfunktionen', () => {
   it('findet Checklisten-Blöcke in Dokument-Reihenfolge, auch verschachtelt', () => {
     const blocks = [p('a', 'Absatz', [todo('b', 'Kind')]), todo('c', 'Oben', true, [todo('d', 'Unter')])];
     expect(findTasks(blocks)).toEqual([
-      { blockId: 'b', text: 'Kind', checked: false },
-      { blockId: 'c', text: 'Oben', checked: true },
-      { blockId: 'd', text: 'Unter', checked: false },
+      { blockId: 'b', text: 'Kind', checked: false, dueAt: null, dueAllDay: false },
+      { blockId: 'c', text: 'Oben', checked: true, dueAt: null, dueAllDay: false },
+      { blockId: 'd', text: 'Unter', checked: false, dueAt: null, dueAllDay: false },
     ]);
   });
 
@@ -38,6 +38,31 @@ describe('Aufgaben-Hilfsfunktionen', () => {
     expect(blocks[0].children[0].props.checked).toBe(false);
     expect(withTaskChecked(blocks, 'a', true)).toBeNull();
     expect(withTaskChecked(blocks, 'fehlt', true)).toBeNull();
+  });
+});
+
+const dueEl = (at: number, allDay = true) => ({ type: 'due', props: { at, allDay, tz: 'Europe/Berlin' } });
+
+describe('Fälligkeit in Blöcken', () => {
+  it('nimmt die früheste gültige Fälligkeit', () => {
+    expect(dueOf([dueEl(5000), dueEl(3000, false), dueEl(0)])).toEqual({ at: 3000, allDay: false });
+    expect(dueOf([{ type: 'text', text: 'x' }])).toBeNull();
+    expect(dueOf(undefined)).toBeNull();
+    const [t] = findTasks([{ ...todo('a', 'Preise '), content: [...text('Preise '), dueEl(BASE)] }]);
+    expect(t).toMatchObject({ text: 'Preise', dueAt: BASE, dueAllDay: true });
+  });
+
+  it('ersetzt bzw. entfernt die Fälligkeit am Ende des Inhalts', () => {
+    const tz = 'Europe/Berlin';
+    expect(replaceDue([...text('Halle  '), dueEl(1)], { at: 9, allDay: false, tz })).toEqual([
+      ...text('Halle'),
+      { type: 'text', text: ' ', styles: {} },
+      { type: 'due', props: { at: 9, allDay: false, tz } },
+    ]);
+    expect(replaceDue([...text('Halle '), dueEl(1), { type: 'text', text: ' ', styles: {} }], null)).toEqual(text('Halle'));
+    expect(replaceDue(undefined, { at: 9, allDay: true, tz })).toEqual([{ type: 'due', props: { at: 9, allDay: true, tz } }]);
+    expect(withTaskDue([p('x', 'kein Task')], 'x', null)).toBeNull();
+    expect(withTaskDue([p('x', 'y', [todo('t', 'Kind')])], 't', { at: 9, allDay: true, tz })![0].children[0].content).toHaveLength(3);
   });
 });
 
@@ -59,6 +84,11 @@ describe('In-Memory-API: Aufgaben', () => {
     expect((await api.listTasks(false)).map((x) => x.blockId)).toEqual(['n', 'x']);
 
     await expect(api.setTaskChecked(old.id, 'fehlt', true)).rejects.toThrow(/Nicht gefunden/);
+
+    await api.setTaskDue(old.id, 'x', { at: BASE + HOUR, allDay: false, tz: 'Europe/Berlin' });
+    expect((await api.listTasks(false)).find((x) => x.blockId === 'x')).toMatchObject({ dueAt: BASE + HOUR, dueAllDay: false });
+    await expect(api.setTaskDue(old.id, 'x', { at: 0, allDay: true, tz: 'Europe/Berlin' })).rejects.toThrow(/Ungültig/);
+    await expect(api.setTaskDue(old.id, 'fehlt', null)).rejects.toThrow(/Nicht gefunden/);
     await api.trash(old.id);
     expect((await api.listTasks(true)).map((x) => x.blockId)).toEqual(['n', 'm']);
   });
@@ -151,5 +181,78 @@ describe('Aufgabenansicht', () => {
     fireEvent.click(await screen.findByRole('option', { name: /Aufgaben anzeigen/ }));
     expect(await screen.findByText(/Keine offenen Aufgaben/)).toHaveTextContent('„Checkliste“');
     expect(screen.queryByRole('button', { name: /Erledigt/ })).toBeNull();
+  });
+});
+
+describe('Aufgabenansicht: Fälligkeit', () => {
+  // BASE + HOUR (Ansicht) = Sonntag, 6.12.2026, 15:00
+  async function dueWorld() {
+    const api = createMemoryApi(() => BASE);
+    const d = await api.createDocument('Europe/Berlin', BASE - 2 * HOUR);
+    await api.setTitle(d.id, 'Wattturnier');
+    const day = (n: number) => new Date(2026, 11, 6 + n).getTime();
+    await api.saveDocument(d.id, [
+      { ...todo('a', 'Später '), content: [...text('Später '), dueEl(day(5))] },
+      { ...todo('b', 'Alt '), content: [...text('Alt '), dueEl(day(-1))] },
+      { ...todo('c', 'Heute '), content: [...text('Heute '), dueEl(day(0))] },
+      todo('d', 'Ohne'),
+    ]);
+    render(<App api={api} now={() => BASE + HOUR} />);
+    await screen.findByRole('button', { name: /Wattturnier/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Aufgaben' }));
+    await screen.findByRole('heading', { name: 'Aufgaben' });
+    return { api, doc: d.id, day };
+  }
+
+  it('gliedert in Überfällig, Heute, Demnächst und Ohne Fälligkeit', async () => {
+    await dueWorld();
+    const names = (label: string) =>
+      within(screen.getByRole('region', { name: label }))
+        .getAllByRole('checkbox')
+        .map((c) => c.parentElement?.textContent);
+    expect(names('Überfällig')).toEqual(['Alt']);
+    expect(names('Heute')).toEqual(['Heute']);
+    expect(names('Demnächst')).toEqual(['Später']);
+    expect(screen.getByRole('heading', { name: 'Ohne Fälligkeit' })).toBeInTheDocument();
+    expect(names('Wattturnier')).toEqual(['Ohne']);
+    expect(screen.getByRole('button', { name: 'Fällig gestern – ändern' })).toHaveClass('ctx-due--overdue');
+  });
+
+  it('setzt, ändert und entfernt die Fälligkeit aus der Liste', async () => {
+    const { api, doc, day } = await dueWorld();
+    fireEvent.click(screen.getByRole('button', { name: 'Fälligkeit setzen für „Ohne“' }));
+    const dialog = screen.getByRole('dialog', { name: 'Fälligkeit' });
+    expect(within(dialog).queryByRole('button', { name: 'Entfernen' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Morgen' }));
+    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: 'Ohne' })[0].closest('section')).toHaveAttribute('aria-label', 'Demnächst'));
+    expect((await api.listTasks(false)).find((t) => t.blockId === 'd')).toMatchObject({ dueAt: day(1), dueAllDay: true });
+
+    // Per Text mit Uhrzeit ändern.
+    fireEvent.click(screen.getByRole('button', { name: 'Fällig morgen – ändern' }));
+    const input = screen.getByLabelText(/als Text eingeben/);
+    fireEvent.change(input, { target: { value: 'quatsch' } });
+    expect(screen.getByText('Nicht erkannt')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'heute 18 uhr' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Fällig heute 18:00 – ändern' })).toBeInTheDocument());
+
+    // Entfernen.
+    fireEvent.click(screen.getByRole('button', { name: 'Fällig heute 18:00 – ändern' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Entfernen' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Fälligkeit setzen für „Ohne“' })).toBeInTheDocument());
+    const content = (await api.getDocument(doc)).blocks[3].content as { type: string }[];
+    expect(content.map((c) => c.type)).toEqual(['text']);
+  });
+
+  it('Escape schließt den Wähler ohne Änderung; Fehler werden gemeldet', async () => {
+    const { api } = await dueWorld();
+    fireEvent.click(screen.getByRole('button', { name: 'Fälligkeit setzen für „Ohne“' }));
+    fireEvent.keyDown(screen.getByLabelText(/als Text eingeben/), { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Fälligkeit' })).toBeNull();
+
+    api.setTaskDue = () => Promise.reject(new Error('kaputt'));
+    fireEvent.click(screen.getByRole('button', { name: 'Fälligkeit setzen für „Ohne“' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Heute' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Fälligkeit nicht geändert: Error: kaputt');
   });
 });

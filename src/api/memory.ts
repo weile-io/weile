@@ -1,4 +1,4 @@
-import { extractBlocks, findTasks, normalizeTag, withTaskChecked } from '../lib/blocks';
+import { extractBlocks, findTasks, normalizeTag, withTaskChecked, withTaskDue } from '../lib/blocks';
 import { HIT_END, HIT_START, type BlockJson, type ContextApi, type DocumentData, type DocumentMeta, type ExportFile, type SaveResult, type Task } from './types';
 
 interface Entry {
@@ -213,6 +213,13 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
       const exists = findTasks(e.blocks).some((t) => t.blockId === blockId);
       const next = withTaskChecked(e.blocks, blockId, checked);
       if (!exists || !next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
+      return api.saveDocument(documentId, next);
+    },
+    async setTaskDue(documentId, blockId, due) {
+      if (due && (!(due.at > 0) || !due.tz.trim())) throw new Error('Ungültig: Fälligkeit ohne Zeitpunkt oder Zeitzone');
+      const e = get(documentId);
+      const next = withTaskDue(e.blocks, blockId, due);
+      if (!next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
       return api.saveDocument(documentId, next);
     },
     async trash(id) {

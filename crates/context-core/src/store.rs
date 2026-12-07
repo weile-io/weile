@@ -603,7 +603,7 @@ impl Store {
     /// erledigte Aufgaben, zuletzt abgehakte zuerst.
     pub fn list_tasks(&self, include_done: bool, done_limit: usize) -> Result<Vec<Task>> {
         let sql = format!(
-            "SELECT t.document_id, t.block_id, t.text, t.checked, t.checked_at, {META_COLS} \
+            "SELECT t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, {META_COLS} \
              FROM tasks t JOIN documents d ON d.id = t.document_id \
              WHERE d.deleted_at IS NULL AND t.checked = ?1 \
              ORDER BY t.checked_at DESC, d.anchor_at DESC, d.id LIMIT ?2"
@@ -617,7 +617,9 @@ impl Store {
                     text: r.get(2)?,
                     checked: r.get(3)?,
                     checked_at: r.get(4)?,
-                    document: meta_from_row_at(r, 5)?,
+                    due_at: r.get(5)?,
+                    due_all_day: r.get(6)?,
+                    document: meta_from_row_at(r, 7)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -679,6 +681,41 @@ impl Store {
             }
             None => block.props = serde_json::json!({ "checked": checked }),
         }
+        self.save_document(document_id, &doc.blocks, now)
+    }
+
+    /// Setzt die Fälligkeit einer Aufgabe (ersetzt vorhandene `due`-Elemente im Block) oder
+    /// entfernt sie mit `None`. Läuft wie `set_task_checked` über `save_document`.
+    pub fn set_task_due(
+        &mut self,
+        document_id: &str,
+        block_id: &str,
+        due: Option<&DueInput>,
+        now: i64,
+    ) -> Result<SaveResult> {
+        if let Some(d) = due {
+            if d.at <= 0 || d.tz.trim().is_empty() {
+                return Err(Error::Invalid(
+                    "Fälligkeit ohne Zeitpunkt oder Zeitzone".into(),
+                ));
+            }
+        }
+        let mut doc = self.get_document(document_id)?;
+        let block = blocks::find_mut(&mut doc.blocks, block_id).ok_or_else(|| {
+            Error::NotFound(format!("Block {block_id} in Dokument {document_id}"))
+        })?;
+        if block.kind != blocks::TASK_TYPE {
+            return Err(Error::Invalid(format!(
+                "Block {block_id} ist keine Aufgabe"
+            )));
+        }
+        let element = due.map(|d| {
+            serde_json::json!({
+                "type": "due",
+                "props": { "at": d.at, "allDay": d.all_day, "tz": d.tz },
+            })
+        });
+        block.content = Some(blocks::replace_due(block.content.take(), element));
         self.save_document(document_id, &doc.blocks, now)
     }
 
@@ -936,8 +973,16 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: i64) -> Resul
         let checked = blocks::is_checked(&serde_json::from_str(&fb.props)?);
         let checked_at = checked.then(|| was_checked_at.unwrap_or(now));
         tx.execute(
-            "INSERT INTO tasks (document_id, block_id, checked, text, checked_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![doc, fb.id, checked, ex.text, checked_at],
+            "INSERT INTO tasks (document_id, block_id, checked, text, checked_at, due_at, due_all_day) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                doc,
+                fb.id,
+                checked,
+                ex.text,
+                checked_at,
+                ex.due.map(|d| d.at),
+                ex.due.is_some_and(|d| d.all_day)
+            ],
         )?;
     }
     for target in &ex.links {

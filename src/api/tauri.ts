@@ -37,6 +37,7 @@ export const tauriApi: ContextApi = {
   allTags: () => invoke('all_tags'),
   listTasks: (includeDone) => invoke('list_tasks', { includeDone }),
   setTaskChecked: (documentId, blockId, checked) => invoke('set_task_checked', { documentId, blockId, checked }),
+  setTaskDue: (documentId, blockId, due) => invoke('set_task_due', { documentId, blockId, due }),
   trash: (id) => invoke('trash', { id }),
   restore: (id) => invoke('restore', { id }),
   listTrash: () => invoke('list_trash'),

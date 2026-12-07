@@ -82,6 +82,17 @@ describe('Inhalt', () => {
     expect(blocks[0].content).toHaveLength(4); // Original unverändert
   });
 
+  it('due → 📅-Datum in der Zone der Fälligkeit, mit Uhrzeit nur wenn nicht ganztägig', () => {
+    const at = Date.UTC(2026, 11, 7, 23, 30); // in Berlin schon der 8.12., 00:30
+    const blocks: BlockJson[] = [
+      para('1', [text('Preise '), { type: 'due', props: { at, allDay: true, tz: 'Europe/Berlin' } }]),
+      para('2', [{ type: 'due', props: { at, allDay: false, tz: 'Europe/Berlin' } }, { type: 'due', props: { at: 0 } }]),
+    ];
+    const out = prepareBlocks(blocks, () => null);
+    expect(out[0].content).toEqual([text('Preise '), text('📅 2026-12-08')]);
+    expect(out[1].content).toEqual([text('📅 2026-12-08 00:30'), text('')]);
+  });
+
   it('Frontmatter ist gültiges YAML mit ISO-Zeit und Tags', () => {
     expect(frontmatter(doc({ id: 'a1', title: 'Sag "Hallo"', tags: ['idee', 'verein'] }))).toBe(
       '---\nid: "a1"\ntitle: "Sag \\"Hallo\\""\nanchor_at: 2026-12-06T14:32:00+01:00\nanchor_tz: "Europe/Berlin"\ntags: ["idee","verein"]\n---\n',

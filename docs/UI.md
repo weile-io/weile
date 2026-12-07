@@ -126,6 +126,14 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - Abhaken direkt in der Liste. Die Aufgabe bleibt durchgestrichen stehen, bis die Ansicht neu
   geöffnet wird, damit ein Fehlklick sofort zurückgenommen werden kann.
 - „Erledigt (n)“ ist zugeklappt und zeigt die zuletzt abgehakten Aufgaben mit Dokument und Zeitpunkt.
+- **Fälligkeit:** im Dokument über `/` → „Fälligkeit“; es öffnet sich ein Wähler mit Texteingabe
+  („morgen“, „Fr 14 Uhr“, „nächste Woche“, „3.1.“) und Schnellauswahl (Heute, Morgen, Freitag,
+  Nächste Woche). Eingefügt wird ein Chip „📅 morgen“. Klick auf den Chip ändert das Datum;
+  entfernen durch Löschen des Chips. Überfällige Chips sind rot, heutige blau, bei abgehakten
+  Aufgaben grau.
+- In der Aufgabenansicht stehen Aufgaben mit Fälligkeit oben in „Überfällig“, „Heute“,
+  „Demnächst“ (nach Datum, mit Dokumentname), darunter „Ohne Fälligkeit“ nach Dokument. An jeder
+  offenen Aufgabe lässt sich die Fälligkeit setzen, ändern oder entfernen.
 
 ## 7b. Export (Phase 3)
 

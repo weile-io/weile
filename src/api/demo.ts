@@ -7,7 +7,14 @@ const text = (t: string) => ({ type: 'text', text: t, styles: {} });
 const p = (...content: unknown[]): BlockJson => ({ id: id(), type: 'paragraph', props: {}, content, children: [] });
 const h = (t: string): BlockJson => ({ id: id(), type: 'heading', props: { level: 2 }, content: [text(t)], children: [] });
 const li = (t: string): BlockJson => ({ id: id(), type: 'bulletListItem', props: {}, content: [text(t)], children: [] });
-const todo = (t: string, checked = false): BlockJson => ({ id: id(), type: 'checkListItem', props: { checked }, content: [text(t)], children: [] });
+const todo = (t: string, checked = false, ...extra: unknown[]): BlockJson => ({
+  id: id(),
+  type: 'checkListItem',
+  props: { checked },
+  content: [text(t), ...extra],
+  children: [],
+});
+const due = (at: number, allDay = true) => ({ type: 'due', props: { at, allDay, tz: 'Europe/Berlin' } });
 const tag = (name: string) => ({ type: 'tag', props: { name } });
 const link = (documentId: string) => ({ type: 'docLink', props: { documentId } });
 
@@ -27,8 +34,8 @@ export async function seedDemo(api: ContextApi, now: number, setClock: (t: numbe
   ]);
   const plan = await mk(today - DAY + 19 * HOUR + 40 * MINUTE, 'Wattturnier Planung', [
     h('Offene Punkte'),
-    todo('Preise besorgen'),
-    todo('Spielplan drucken'),
+    todo('Preise besorgen ', false, due(today + DAY)),
+    todo('Spielplan drucken ', false, due(today - DAY)),
     todo('Halle reservieren', true),
     p(tag('verein')),
   ]);
@@ -57,7 +64,7 @@ export async function seedDemo(api: ContextApi, now: number, setClock: (t: numbe
     { ...editorItem, content: [text('BlockNote als Editor')] },
     li('Timeline als Startansicht, Kontext-Seitenleiste im Dokument'),
   ]);
-  await mk(today - DAY + 8 * HOUR + 10 * MINUTE, 'Einkauf', [todo('Kaffee'), todo('Spielkarten')]);
+  await mk(today - DAY + 8 * HOUR + 10 * MINUTE, 'Einkauf', [todo('Kaffee ', false, due(today + 17 * HOUR, false)), todo('Spielkarten')]);
   await mk(today - 4 * DAY + 10 * HOUR, 'Meeting Team', [p(text('Prioritäten für Dezember besprochen. '), tag('projekt'))]);
   setClock(null);
 }

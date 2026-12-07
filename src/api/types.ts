@@ -56,7 +56,17 @@ export interface Task {
   checked: boolean;
   /** Seit wann abgehakt (ms UTC); `null` bei offenen Aufgaben. */
   checkedAt: number | null;
+  /** Fälligkeit (ms UTC); bei ganztägig der Beginn des lokalen Tags. */
+  dueAt: number | null;
+  dueAllDay: boolean;
   document: DocumentMeta;
+}
+
+/** Neue Fälligkeit einer Aufgabe; `tz` = IANA-Zone, in der sie gemeint ist. */
+export interface DueInput {
+  at: number;
+  allDay: boolean;
+  tz: string;
 }
 
 /** Markierung der Treffer in `SearchHit.excerpt` (wie `HIT_START`/`HIT_END` im Rust-Kern). */
@@ -124,6 +134,8 @@ export interface ContextApi {
   listTasks(includeDone: boolean): Promise<Task[]>;
   /** Hakt eine Aufgabe ab oder öffnet sie wieder; landet wie jede Bearbeitung in der Historie. */
   setTaskChecked(documentId: string, blockId: string, checked: boolean): Promise<SaveResult>;
+  /** Setzt die Fälligkeit (ersetzt ein vorhandenes `due`-Element im Block) oder entfernt sie mit `null`. */
+  setTaskDue(documentId: string, blockId: string, due: DueInput | null): Promise<SaveResult>;
   trash(id: string): Promise<DocumentMeta>;
   restore(id: string): Promise<DocumentMeta>;
   listTrash(): Promise<DocumentMeta[]>;

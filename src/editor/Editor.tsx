@@ -2,14 +2,17 @@ import '@blocknote/core/fonts/inter.css';
 import '@blocknote/mantine/style.css';
 import { de } from '@blocknote/core/locales';
 import { BlockNoteView } from '@blocknote/mantine';
-import { SuggestionMenuController, useCreateBlockNote, type DefaultReactSuggestionItem } from '@blocknote/react';
-import { useEffect, useRef } from 'react';
+import { filterSuggestionItems } from '@blocknote/core';
+import { SuggestionMenuController, getDefaultReactSlashMenuItems, useCreateBlockNote, type DefaultReactSuggestionItem } from '@blocknote/react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { DuePicker } from '../components/DuePicker';
 import type { BlockJson, ContextApi } from '../api/types';
 import { normalizeTag } from '../lib/blocks';
 import { registerFlusher, trackSave } from '../lib/pendingSaves';
-import { formatDay } from '../lib/time';
+import { formatDay, localTimeZone } from '../lib/time';
 import { docLinkStore, documentLabel } from './docLinkStore';
-import { schema } from './schema';
+import { popoverPosition, schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
 
@@ -131,6 +134,22 @@ export function Editor({
     return items;
   };
 
+  // Fälligkeit über das Slash-Menü: erst Datum wählen, dann an der Cursorposition einfügen.
+  const [duePrompt, setDuePrompt] = useState<{ left: number; bottom: number } | null>(null);
+  const slashItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {
+    const due: DefaultReactSuggestionItem = {
+      title: 'Fälligkeit',
+      subtext: 'Datum für eine Aufgabe, z. B. morgen oder Fr 14 Uhr',
+      aliases: ['fällig', 'faellig', 'due', 'datum', 'termin', 'deadline', 'bis'],
+      group: 'Aufgaben',
+      onItemClick: () => {
+        const r = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0).getBoundingClientRect() : null;
+        setDuePrompt(r && (r.left || r.bottom) ? { left: r.left, bottom: r.bottom } : { left: 120, bottom: 160 });
+      },
+    };
+    return filterSuggestionItems([...getDefaultReactSlashMenuItems(editor), due], query);
+  };
+
   // Hervorhebung über die data-id-Attribute, die BlockNote an jeden Block schreibt.
   const highlightCss = highlight
     .map((id) => `.ctx-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
@@ -142,11 +161,32 @@ export function Editor({
       theme={theme}
       editable={editable}
       onChange={onChange}
+      slashMenu={false}
       className={editable ? 'ctx-editor' : 'ctx-editor ctx-editor--readonly'}
     >
       {highlightCss && <style>{`${highlightCss} { background: var(--changed-bg); border-radius: 6px; }`}</style>}
       <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
       <SuggestionMenuController triggerCharacter="#" getItems={tagItems} />
+      <SuggestionMenuController triggerCharacter="/" getItems={slashItems} />
+      {duePrompt &&
+        createPortal(
+          <div style={popoverPosition(duePrompt)}>
+            <DuePicker
+              value={null}
+              now={Date.now}
+              onApply={(d) => {
+                setDuePrompt(null);
+                editor.focus();
+                editor.insertInlineContent([{ type: 'due', props: { at: d.at, allDay: d.allDay, tz: localTimeZone() } }, ' ']);
+              }}
+              onCancel={() => {
+                setDuePrompt(null);
+                editor.focus();
+              }}
+            />
+          </div>,
+          document.body,
+        )}
     </BlockNoteView>
   );
 }

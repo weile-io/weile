@@ -184,6 +184,8 @@ CREATE TABLE tasks (                      -- aus `checkListItem`-Blöcken abgele
   checked     INTEGER NOT NULL,             -- props.checked
   text        TEXT NOT NULL,                -- Klartext des Blocks ohne Kinder
   checked_at  INTEGER,                      -- seit wann abgehakt; NULL wenn offen
+  due_at      INTEGER,                      -- Fälligkeit (Migration 0003); ganztägig: Tagesbeginn
+  due_all_day INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (document_id, block_id)
 );
 CREATE INDEX idx_tasks_checked ON tasks(checked, checked_at);
@@ -322,8 +324,25 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
   zuletzt abgehakte zuerst. Dokumente im Papierkorb fehlen.
 - `set_task_checked` ändert `props.checked` im gespeicherten Stand und ruft `save_document` auf.
   Abhaken aus der Aufgabenliste ist damit eine normale Bearbeitung mit Historie.
-- Bewusst **nicht** in v1: Fälligkeiten, Erinnerungen, Prioritäten, Wiederholungen
-  (siehe OFFENE_PUNKTE.md, F13/F14).
+- **Fälligkeit** ist ein eigener Inline-Content-Typ `due` (`props: { at, allDay, tz }`) im Text
+  der Aufgabe, gebaut wie `tag`. `at` in ms UTC, bei `allDay` der Beginn des lokalen Tags; `tz`
+  ist die Zone, in der die Fälligkeit gemeint ist (für den Export). Rust leitet daraus
+  `tasks.due_at`/`due_all_day` ab; stehen mehrere `due` im Block, gilt die früheste. Ein `due` in
+  einem normalen Absatz wird angezeigt, macht ihn aber nicht zur Aufgabe.
+  - Eingabe über das Slash-Menü („Fälligkeit“), nicht über ein eigenes Auslösezeichen: BlockNote
+    öffnet ein Vorschlagsmenü bei jedem Vorkommen des Zeichens, und mit `!` würde „Achtung!“ plus
+    Enter ein Datum einfügen.
+  - Die Texteingabe nutzt denselben Parser wie die Ankerzeit, aber in die Zukunft gerichtet
+    (`parseDue`: „Fr“ = nächster Freitag, „3.1.“ = nächster 3. Januar, „nächste Woche“ = Montag).
+    Ohne Uhrzeit ist die Fälligkeit ganztägig und gilt erst ab dem Folgetag als überfällig.
+  - `set_task_due` ersetzt alle `due`-Elemente des Blocks durch eines am Ende (oder entfernt sie)
+    und speichert über `save_document`, also mit Historie.
+  - Fälligkeiten erscheinen **nicht in der Timeline**: Die Timeline ordnet nach Ankerzeit (wann
+    etwas war), Fälligkeit ist eine zweite, in die Zukunft gerichtete Zeitachse. Sie stehen in der
+    Aufgabenansicht und als Chip im Dokument.
+  - Markdown-Export: `📅 JJJJ-MM-TT`, mit Uhrzeit `📅 JJJJ-MM-TT HH:MM` (Schreibweise des
+    Obsidian-Plugins „Tasks“, das nur das Datum auswertet).
+- Bewusst **nicht** in v1: Erinnerungen, Prioritäten, Wiederholungen (siehe OFFENE_PUNKTE.md, F14).
 
 ### 6.6 Suche
 

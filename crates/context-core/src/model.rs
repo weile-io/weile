@@ -149,6 +149,16 @@ pub struct ExportFile {
     pub markdown: String,
 }
 
+/// Neue Fälligkeit einer Aufgabe (für `Store::set_task_due`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DueInput {
+    pub at: i64,
+    pub all_day: bool,
+    /// IANA-Zone, in der die Fälligkeit gemeint ist.
+    pub tz: String,
+}
+
 /// Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +169,9 @@ pub struct Task {
     pub checked: bool,
     /// Seit wann abgehakt (ms UTC); `None` bei offenen Aufgaben.
     pub checked_at: Option<i64>,
+    /// Fälligkeit (ms UTC); bei ganztägig der Beginn des lokalen Tags.
+    pub due_at: Option<i64>,
+    pub due_all_day: bool,
     /// Das Dokument, in dem die Aufgabe steht.
     pub document: DocumentMeta,
 }
