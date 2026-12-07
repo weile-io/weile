@@ -62,6 +62,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 npm test                                   # Frontend (Vitest)
 npm run test:coverage                      # mit Abdeckungsgrenzen
 npm run typecheck
+npx playwright install chromium            # einmalig: Browser für die Browser-Tests
+npm run test:e2e                           # Layout im Browser (Playwright, Demo-Daten)
 ```
 
 ## Bauen
