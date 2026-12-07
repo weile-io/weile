@@ -6,13 +6,13 @@ import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel } from './editor/docLinkStore';
 import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
-import { localTimeZone } from './lib/time';
+import { localTimeZone, parseGermanDay } from './lib/time';
 import { DocumentView } from './views/DocumentView';
 import { TasksView } from './views/TasksView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 
-type Route = { view: 'timeline' } | { view: 'tasks' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string };
+type Route = { view: 'timeline'; at?: number } | { view: 'tasks' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string };
 
 interface Notice {
   text: string;
@@ -195,6 +195,8 @@ export function App({ api, now = Date.now }: Props) {
   const commands: Command[] = [
     { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
     { id: 'timeline', label: 'Zur Timeline', hint: 'Esc', run: () => go({ view: 'timeline' }) },
+    { id: 'goto-yesterday', label: 'Gehe zu gestern', run: () => go({ view: 'timeline', at: parseGermanDay('gestern', now())! }) },
+    { id: 'goto-date', label: 'Gehe zu Datum …', hint: 'z. B. 3.11.', fill: 'gehe zu ' },
     { id: 'tasks', label: 'Aufgaben anzeigen', run: () => go({ view: 'tasks' }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
     { id: 'export', label: 'Alles exportieren (JSON + Markdown)', run: () => void runExport() },
@@ -310,7 +312,15 @@ export function App({ api, now = Date.now }: Props) {
         </div>
       )}
       {route.view === 'timeline' ? (
-        <TimelineView key={`tl-${pos}-${reload}`} api={api} now={now} onOpen={(id) => go({ view: 'doc', id })} onCreate={(at) => void create(at)} onError={onError} />
+        <TimelineView
+          key={`tl-${pos}-${reload}`}
+          api={api}
+          now={now}
+          goTo={route.at}
+          onOpen={(id) => go({ view: 'doc', id })}
+          onCreate={(at) => void create(at)}
+          onError={onError}
+        />
       ) : route.view === 'tasks' ? (
         <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => go({ view: 'doc', id, block })} onError={onError} />
       ) : route.view === 'trash' ? (
@@ -356,6 +366,8 @@ export function App({ api, now = Date.now }: Props) {
           commands={commands}
           onOpenDocument={openDoc}
           onOpenDocumentSide={route.view === 'doc' ? openSide : undefined}
+          onGoTo={(at) => go({ view: 'timeline', at })}
+          now={now}
           onClose={() => toggleOverlay(null)}
           onError={onError}
         />

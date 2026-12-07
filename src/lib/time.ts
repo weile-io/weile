@@ -108,22 +108,41 @@ export function formatDue(due: Due, now: number): string {
   return due.allDay ? day : `${day} ${formatTime(due.at)}`;
 }
 
-function parseParts(raw: string, now: number, future: boolean): { at: number; hasTime: boolean } | null {
-  const s = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+/**
+ * Ein Tag zum Hinspringen (Befehlspalette „Gehe zu …“): wie `parseGermanTime`, aber nur, wenn ein
+ * Tag erkannt wurde („gestern“, „Mo“, „3.11.“, „3. November 2025“, „vor 2 Wochen“). Eine bloße
+ * Uhrzeit („14“, „2026“ = 20:26) zählt nicht, sonst würde fast jede Zahl als Ziel vorgeschlagen.
+ */
+export function parseGermanDay(raw: string, now: number): number | null {
+  const p = parseParts(raw, now, false);
+  return p && p.hasDay ? p.at : null;
+}
+
+const MONTHS = ['jan', 'feb', 'mär', 'apr', 'mai', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dez'];
+
+function parseParts(raw: string, now: number, future: boolean): { at: number; hasTime: boolean; hasDay: boolean } | null {
+  const s = raw.trim().toLowerCase().replace(/\s+/g, ' ').replace(/maerz|märz/g, 'mär');
   if (!s) return null;
-  if (s === 'jetzt' || s === 'now') return { at: now, hasTime: true };
+  if (s === 'jetzt' || s === 'now') return { at: now, hasTime: true, hasDay: false };
 
   const rel = s.match(/^(vor|in) (\d+) ?(min|minute|minuten|h|std|stunde|stunden|tag|tage|tagen|woche|wochen)$/);
   if (rel) {
     const n = Number(rel[2]);
     const byDay = rel[3].startsWith('t') || rel[3].startsWith('w');
     const unit = rel[3].startsWith('m') ? MINUTE : rel[3].startsWith('t') ? DAY : rel[3].startsWith('w') ? 7 * DAY : HOUR;
-    return { at: now + (rel[1] === 'vor' ? -1 : 1) * n * unit, hasTime: !byDay };
+    return { at: now + (rel[1] === 'vor' ? -1 : 1) * n * unit, hasTime: !byDay, hasDay: byDay };
   }
 
   const today = new Date(now);
   let day: Date | null = null;
-  let rest = ` ${s} `;
+  let rest = ` ${s} `.replace(/ am /g, ' ');
+  // „letzten Montag“: der Montag davor, auch wenn heute Montag ist. „letzte Woche“: deren Montag.
+  const last = / letzte[nrs]? /.test(rest);
+  rest = rest.replace(/ letzte[nrs]? /g, ' ');
+  if (!future && last && rest.includes(' woche ')) {
+    day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7) - 7);
+    rest = rest.replace(' woche ', ' ');
+  }
 
   if (future && rest.includes(' nächste woche ')) {
     day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + ((8 - today.getDay()) % 7 || 7));
@@ -142,7 +161,8 @@ function parseParts(raw: string, now: number, future: boolean): { at: number; ha
     const wd = rest.match(/ (so|mo|di|mi|do|fr|sa)[a-z]*\.? /);
     if (wd) {
       const target = WEEKDAYS.indexOf(wd[1]);
-      const diff = future ? (target - today.getDay() + 7) % 7 : -((today.getDay() - target + 7) % 7);
+      let diff = future ? (target - today.getDay() + 7) % 7 : -((today.getDay() - target + 7) % 7);
+      if (!future && last && diff === 0) diff = -7;
       day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + diff);
       rest = rest.replace(wd[0], ' ');
     }
@@ -159,6 +179,20 @@ function parseParts(raw: string, now: number, future: boolean): { at: number; ha
       rest = rest.replace(dm[0], ' ');
     }
   }
+  if (!day) {
+    // „3. Dezember“, „3 dez 2025“, „3. Dez.“
+    const mn = rest.match(/ (\d{1,2})\.? ([a-zä]{3})[a-zä]*\.?(?: (\d{4}))? /);
+    const month = mn ? MONTHS.indexOf(mn[2]) : -1;
+    if (mn && month >= 0) {
+      let year = mn[3] ? Number(mn[3]) : today.getFullYear();
+      const date = Number(mn[1]);
+      if (!mn[3] && future && new Date(year, month, date).getTime() < startOfDay(now)) year += 1;
+      day = new Date(year, month, date);
+      if (day.getMonth() !== month || day.getDate() !== date) return null;
+      rest = rest.replace(mn[0], ' ');
+    }
+  }
+  if (last && !day) return null; // „letzte“ ohne erkannten Tag
 
   rest = rest.replace(/ um /g, ' ').replace(/ uhr /g, ' ').trim();
   let hours = 9;
@@ -174,5 +208,5 @@ function parseParts(raw: string, now: number, future: boolean): { at: number; ha
   }
   const base = day ?? new Date(today.getFullYear(), today.getMonth(), today.getDate());
   base.setHours(hours, minutes, 0, 0);
-  return { at: base.getTime(), hasTime: rest !== '' };
+  return { at: base.getTime(), hasTime: rest !== '', hasDay: day !== null };
 }

@@ -1,4 +1,4 @@
-import { DAY, HOUR, MINUTE, daysBetween, dueStatus, formatDelta, formatDue, formatLong, formatTime, parseDue, parseGermanTime, startOfDay } from './time';
+import { DAY, HOUR, MINUTE, daysBetween, dueStatus, formatDelta, formatDue, formatLong, formatTime, parseDue, parseGermanDay, parseGermanTime, startOfDay } from './time';
 
 // Samstag, 6. Dezember 2026, 15:10 Ortszeit
 const NOW = new Date(2026, 11, 6, 15, 10).getTime();
@@ -103,5 +103,37 @@ describe('dueStatus und formatDue', () => {
     expect(formatDue({ at: at(2026, 12, 5), allDay: true }, NOW)).toBe('gestern');
     expect(formatDue({ at: at(2026, 12, 11), allDay: true }, NOW)).toBe('Fr., 11. Dez.');
     expect(formatDue({ at: at(2027, 1, 4), allDay: true }, NOW)).toBe('Mo., 4. Jan. 2027');
+  });
+});
+
+describe('parseGermanDay (Gehe zu …)', () => {
+  // NOW ist Sonntag, 6. Dezember 2026.
+  it.each([
+    ['gestern', at(2026, 12, 5, 9)],
+    ['am 3.11.', at(2026, 11, 3, 9)],
+    ['3. November', at(2026, 11, 3, 9)],
+    ['3 nov 2025', at(2025, 11, 3, 9)],
+    ['3. Dez.', at(2026, 12, 3, 9)],
+    ['1. März', at(2026, 3, 1, 9)],
+    ['1. Maerz 2024 14 Uhr', at(2024, 3, 1, 14)],
+    ['vor 2 wochen', NOW - 14 * DAY],
+    ['letzten sonntag', at(2026, 11, 29, 9)],
+    ['sonntag', at(2026, 12, 6, 9)],
+    ['letzten Mo', at(2026, 11, 30, 9)],
+    ['letzte woche', at(2026, 11, 23, 9)],
+  ])('%s', (input, expected) => {
+    expect(parseGermanDay(input, NOW)).toBe(expected);
+  });
+
+  it.each(['14', '2026', '14:15', 'vor 2 stunden', 'jetzt', 'verein', '31. feb', '3. foo', 'letzte', 'letzten verein', '3 tage'])(
+    'kein Tag: "%s"',
+    (input) => {
+      expect(parseGermanDay(input, NOW)).toBeNull();
+    },
+  );
+
+  it('Monatsnamen auch für Fälligkeiten (in die Zukunft: ohne Jahr das nächste Mal)', () => {
+    expect(parseDue('3. März', NOW)).toEqual({ at: at(2027, 3, 3), allDay: true });
+    expect(parseDue('24. dezember 18 uhr', NOW)).toEqual({ at: at(2026, 12, 24, 18), allDay: false });
   });
 });

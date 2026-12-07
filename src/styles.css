@@ -66,6 +66,12 @@ button:disabled { cursor: default; opacity: 0.5; }
 .ctx-timeline__list { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .ctx-day { padding: 18px 4px 6px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .ctx-day:first-child { padding-top: 0; }
+.ctx-day, .ctx-gap { scroll-margin-top: 72px; } /* nicht unter der festen Kopfleiste */
+.ctx-day:focus { outline: none; }
+.ctx-day--target { color: var(--accent-ink); animation: ctx-flash 2.5s ease-out; border-radius: 6px; }
+.ctx-day--target:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ctx-timeline__goto { margin: 12px 0; scroll-margin-top: 72px; }
+.ctx-timeline__goto:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ctx-gap { display: flex; align-items: center; gap: 10px; padding: 10px 4px; font-size: 13px; color: var(--muted); }
 .ctx-gap::before, .ctx-gap::after { content: ''; flex: 1; border-top: 1px dashed var(--line-strong); }
 .ctx-entry { width: 100%; display: flex; gap: 16px; align-items: flex-start; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }

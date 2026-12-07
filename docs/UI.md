@@ -116,7 +116,12 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - **Befehlspalette `Cmd/Ctrl+K`** (überall): Dokumente nach Titel/Inhalt finden und direkt öffnen,
   dazu Befehle („Neues Dokument“, „Gehe zu gestern“, „Papierkorb“, „Export“).
 - Beide nutzen dieselbe FTS5-Suche im Backend.
-- *Umsetzung (Phase 3):* „Gehe zu gestern“ fehlt noch. `Strg/⌘+K` wird in der Capture-Phase
+- *Gehe zu Datum (F5):* In der Palette „Gehe zu gestern“ und „Gehe zu Datum …“ (füllt „gehe zu “
+  ins Feld). Erkennt die Eingabe einen Tag („gestern“, „3.11.“, „letzten Montag“, „3. November
+  2025“, wahlweise mit „gehe zu“ davor), steht „Gehe zu Montag, 3. November 2025“ als erster
+  Eintrag. Die Timeline scrollt dann zur Tageszeile, hebt sie kurz hervor und setzt den Fokus darauf.
+  Gibt es an dem Tag nichts, steht an der Stelle ein Hinweis mit „Dokument für diesen Tag anlegen“.
+- *Umsetzung (Phase 3):* `Strg/⌘+K` wird in der Capture-Phase
   abgefangen und hat damit Vorrang vor Kürzeln des Editors. Ohne Eingabe zeigt die Palette die
   8 zuletzt bearbeiteten Dokumente. Beim Schließen kehrt der Fokus dorthin zurück, wo er vorher war.
 

@@ -2,7 +2,7 @@
 
 Stand: 07.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
 der Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9), Aufgaben an Dokumentkarten (F15), Dokumenten
-nebeneinander (F3), der Historie pro Block (F2) und entfernten Blöcken in der Historie (F6).
+nebeneinander (F3), der Historie pro Block (F2), entfernten Blöcken in der Historie (F6) und „Gehe zu Datum“ (F5).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -11,7 +11,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | # | Punkt | Notizen |
 |---|---|---|
 | F4 | **Ordnerauswahl beim Export** | Derzeit immer in den Download-Ordner (Fallback „Dokumente“, dann Home). Braucht das Tauri-Dialog-Plugin. |
-| F5 | **„Gehe zu Datum“ / „Gehe zu gestern“** in der Befehlspalette | Steht im UI-Entwurf (UI.md, Abschnitt 7). |
 | F7 | **Re-Import des JSON-Exports** | Das Format (Version 1, mit vollständiger Historie) ist dafür ausgelegt, ein Import fehlt aber. |
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
@@ -43,6 +42,16 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Speichervorgänge). Auch F3 ändert daran nichts: Neben einem Dokument steht nur ein Dokument,
   nie die Aufgabenliste. Käme die Liste einmal als Spalte dazu, müsste ein Abhaken von außen den
   offenen Editor aktualisieren, sonst überschreibt dessen nächstes Speichern den Haken.
+- **Gehe zu Datum** (F5, umgesetzt):
+  - Die Datumserkennung ist selbst geschrieben und deckt die üblichen Muster ab: „gestern“,
+    „Mo“, „letzten Montag“, „letzte Woche“, „3.11.“, „3. November 2025“, „vor 2 Wochen“.
+    Nicht erkannt werden z. B. „Anfang Dezember“, „Weihnachten“ oder ein Monat allein
+    („November“).
+  - Ohne Jahr meint „3.11.“ immer dieses Jahr, auch wenn der Tag in der Zukunft liegt.
+  - Eine bloße Zahl wird nie als Ziel vorgeschlagen, damit Suchen wie „2026“ nicht als Uhrzeit
+    gelesen werden.
+  - Die Zeitachse am Rand springt bei Klick weiterhin nicht, sie legt dort ein Dokument an (so seit
+    Phase 1). Der UI-Entwurf sah Springen vor.
 - **Entfernte Blöcke in der Historie** (F6, umgesetzt):
   - Sichtbar nur bei früheren Ständen. Der letzte Punkt des Reglers ist der bearbeitbare Editor;
     was im allerletzten Schritt entfernt wurde, sieht man daher erst über die Historie pro Block
