@@ -39,6 +39,15 @@ export interface SaveResult {
   structureChanged: boolean;
 }
 
+/** Eine Fassung eines Blocks; `block` ohne Kinder, `null` bei einer Löschung. */
+export interface BlockVersion {
+  versionId: number;
+  at: number;
+  until: number;
+  deleted: boolean;
+  block: BlockJson | null;
+}
+
 export interface HistoryPoint {
   at: number;
 }
@@ -140,6 +149,10 @@ export interface ContextApi {
   history(id: string): Promise<HistoryPoint[]>;
   documentAt(id: string, at: number): Promise<BlockJson[]>;
   restoreVersion(id: string, at: number): Promise<SaveResult>;
+  /** Alle Fassungen eines Blocks, älteste zuerst (Historie pro Block). */
+  blockHistory(id: string, blockId: string): Promise<BlockVersion[]>;
+  /** Block auf eine Fassung zurücksetzen (Kinder bleiben); neue Fassung, nichts wird überschrieben. */
+  restoreBlock(id: string, versionId: number): Promise<SaveResult>;
   near(id: string, windowMs: number): Promise<NearDocument[]>;
   parallel(id: string): Promise<ParallelDocument[]>;
   backlinks(id: string): Promise<DocumentMeta[]>;

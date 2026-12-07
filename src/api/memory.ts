@@ -1,5 +1,5 @@
 import { extractBlocks, findTasks, normalizeTag, withTaskChecked, withTaskDue } from '../lib/blocks';
-import { HIT_END, HIT_START, type BlockJson, type ContextApi, type DocumentData, type DocumentMeta, type ExportFile, type SaveResult, type Task } from './types';
+import { HIT_END, HIT_START, type BlockJson, type BlockVersion, type ContextApi, type DocumentData, type DocumentMeta, type ExportFile, type SaveResult, type Task } from './types';
 
 interface Entry {
   meta: Omit<DocumentMeta, 'snippet' | 'tags' | 'openTasks' | 'nextDueAt' | 'nextDueAllDay'>;
@@ -19,6 +19,15 @@ function flatIds(blocks: BlockJson[], out = new Map<string, string>()): Map<stri
     flatIds(children ?? [], out);
   });
   return out;
+}
+
+function findBlock(blocks: BlockJson[], id: string): BlockJson | null {
+  for (const b of blocks) {
+    if (b.id === id) return b;
+    const inner = findBlock(b.children ?? [], id);
+    if (inner) return inner;
+  }
+  return null;
 }
 
 function structureOf(blocks: BlockJson[]): string {
@@ -67,6 +76,8 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     };
   };
   let seq = 0;
+  let versionSeq = 0;
+  const blockVersions = new Map<number, { docId: string; blockId: string; block: BlockJson | null }>();
 
   const get = (id: string): Entry => {
     const e = docs.get(id);
@@ -151,6 +162,33 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     },
     async restoreVersion(id, at) {
       return api.saveDocument(id, await api.documentAt(id, at));
+    },
+    async blockHistory(id, blockId) {
+      // Aus den Schnappschüssen: jede Änderung des Blocks selbst (ohne Kinder) ist eine Fassung.
+      const out: BlockVersion[] = [];
+      let last: string | null = null;
+      for (const v of get(id).versions) {
+        const b = findBlock(v.blocks, blockId);
+        const own = b ? JSON.stringify({ ...b, children: [] }) : null;
+        if (own === last) continue;
+        if (own === null && last === null) continue;
+        last = own;
+        const versionId = ++versionSeq;
+        const block = b ? { ...clone(b), children: [] } : null;
+        blockVersions.set(versionId, { docId: id, blockId, block });
+        out.push({ versionId, at: v.at, until: v.at, deleted: block === null, block });
+      }
+      return out;
+    },
+    async restoreBlock(id, versionId) {
+      const v = blockVersions.get(versionId);
+      if (!v || v.docId !== id) throw new Error(`Nicht gefunden: Fassung ${versionId} in Dokument ${id}`);
+      if (!v.block) throw new Error('Ungültig: Eine Löschung lässt sich nicht wiederherstellen');
+      const blocks = clone(get(id).blocks);
+      const cur = findBlock(blocks, v.blockId);
+      if (!cur) throw new Error(`Nicht gefunden: Block ${v.blockId} ist nicht mehr im Dokument`);
+      Object.assign(cur, { type: v.block.type, props: clone(v.block.props), content: clone(v.block.content) });
+      return api.saveDocument(id, blocks);
     },
     async near(id, windowMs) {
       const me = metaOf(get(id));

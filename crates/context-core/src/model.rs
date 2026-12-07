@@ -98,6 +98,20 @@ pub struct HistoryPoint {
     pub at: i64,
 }
 
+/// Eine Fassung eines einzelnen Blocks (Historie pro Block). Bearbeitungen innerhalb des
+/// Zusammenfassungsfensters bilden eine Fassung von `at` bis `until`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockVersion {
+    pub version_id: i64,
+    pub at: i64,
+    pub until: i64,
+    /// Block wurde hier entfernt; dann ist `block` leer.
+    pub deleted: bool,
+    /// Der Block ohne Kinder (die haben ihre eigene Historie).
+    pub block: Option<Block>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NearDocument {

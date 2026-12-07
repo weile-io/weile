@@ -63,4 +63,5 @@ export const SHORTCUTS: Shortcut[] = [
   { combo: '@', label: 'Im Editor: Dokument verlinken' },
   { combo: '#', label: 'Im Editor: Tag setzen' },
   { combo: '/', label: 'Im Editor: Blocktyp wählen' },
+  { combo: 'Mod+Shift+H', label: 'Im Editor: Verlauf des Blocks (auch Uhr am Blockrand)' },
 ];

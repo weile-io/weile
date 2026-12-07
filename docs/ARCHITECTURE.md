@@ -265,6 +265,23 @@ dort ohnehin schon das Ende dieser Phase zeigt. Ein `delete` wird nie zusammenge
 wieder eine Version derselben ID (BlockNote-Undo, siehe `docs/spikes/blocknote-ids.md`), wird sie als
 neues `create` geführt.
 
+### 6.3a Historie pro Block
+
+`block_history(dokument, block)` liefert alle `block_versions`-Zeilen eines Blocks, älteste zuerst,
+jeweils als Block ohne Kinder (Kinder haben ihre eigene Historie) mit `at` (= `valid_from`),
+`until` (= `last_edit`) und `deleted`. Die Oberfläche (Uhr im Seitenmenü eines Blocks oder
+`Strg/⌘ + Umschalt + H`) zeigt sie neueste zuerst mit einem Wort-Diff zur Fassung davor
+(`src/lib/diff.ts`, längste gemeinsame Teilfolge über Wörter; bei sehr langen Blöcken nur
+„alt raus, neu rein“).
+
+`restore_block(dokument, version_id)` setzt Typ, Eigenschaften und Inhalt des Blocks auf die
+Fassung zurück; Kinder und Position bleiben. Es läuft über `save_document`, aber **ohne
+Zusammenfassen**: Sonst überschriebe ein Zurücksetzen innerhalb von 30 s nach dem letzten Tippen
+genau diese letzte Fassung, und sie wäre aus der Historie verschwunden. Vor dem Öffnen und vor dem
+Zurücksetzen speichert der Editor ausstehende Änderungen; danach wird er neu geladen und springt zum
+Block. Gelöschte Blöcke lassen sich so nicht zurückholen (sie haben keinen Ort mehr im Editor),
+dafür bleibt die Historie des ganzen Dokuments.
+
 ### 6.4 Zeitlicher Kontext (Seitenleiste)
 
 Drei Abschnitte, alle aus Indizes beantwortbar:

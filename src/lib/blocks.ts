@@ -148,3 +148,64 @@ export function changedBlockIds(previous: BlockJson[], current: BlockJson[]): st
   const before = contentById(previous);
   return [...contentById(current).entries()].filter(([id, v]) => before.get(id) !== v).map(([id]) => id);
 }
+
+/** Bezeichnung eines Blocktyps für Menschen (Historie pro Block). */
+export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
+  const props = (b.props ?? {}) as Record<string, unknown>;
+  switch (b.type) {
+    case 'paragraph':
+      return 'Absatz';
+    case 'heading':
+      return `Überschrift ${typeof props.level === 'number' ? props.level : ''}`.trim();
+    case 'bulletListItem':
+      return 'Aufzählung';
+    case 'numberedListItem':
+      return 'Nummerierte Liste';
+    case TASK_TYPE:
+      return props.checked ? 'Aufgabe (erledigt)' : 'Aufgabe';
+    case 'quote':
+      return 'Zitat';
+    case 'codeBlock':
+      return 'Code';
+    case 'table':
+      return 'Tabelle';
+    case 'image':
+      return 'Bild';
+    default:
+      return b.type;
+  }
+}
+
+/**
+ * Lesbarer Text eines einzelnen Blocks (ohne Kinder): Text, `#tag`, `@Dokument`, `📅 Datum`.
+ * `label` liefert den Namen eines verlinkten Dokuments, `due` formatiert eine Fälligkeit.
+ */
+export function blockText(
+  b: Pick<BlockJson, 'content'>,
+  label: (documentId: string) => string,
+  due: (at: number, allDay: boolean) => string,
+): string {
+  const parts: string[] = [];
+  const walk = (v: unknown, sep: string): void => {
+    if (Array.isArray(v)) {
+      v.forEach((x, i) => {
+        if (i > 0 && sep) parts.push(sep);
+        walk(x, '');
+      });
+      return;
+    }
+    if (!v || typeof v !== 'object') return;
+    const o = v as Record<string, unknown>;
+    const props = (o.props ?? {}) as Record<string, unknown>;
+    if (o.type === 'text' && typeof o.text === 'string') parts.push(o.text);
+    else if (o.type === 'link') walk(o.content, '');
+    else if (o.type === 'docLink') parts.push('@' + label(String(props.documentId ?? '')));
+    else if (o.type === 'tag') parts.push('#' + normalizeTag(String(props.name ?? '')));
+    else if (o.type === 'due') parts.push('📅 ' + due(Number(props.at), Boolean(props.allDay)));
+    else if (o.type === 'tableContent') walk(o.rows, '\n');
+    else if (Array.isArray(o.cells)) walk(o.cells, ' | ');
+    else if (Array.isArray(o.content)) walk(o.content, '');
+  };
+  walk(b.content, '');
+  return parts.join('');
+}

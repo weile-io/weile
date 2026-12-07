@@ -9,7 +9,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md). Was noch fehlt oder ungeprüft ist:
 [docs/OFFENE_PUNKTE.md](docs/OFFENE_PUNKTE.md).
 
-## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + Aufgaben + Nebeneinander)
+## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + Aufgaben + Nebeneinander + Block-Historie)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -26,6 +26,8 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   gespeichert), „Parallel bearbeitet“, „Backlinks“. Klick zeigt eine Vorschau, Doppelklick öffnet.
 - Historie: Schieberegler über alle Bearbeitungsstände, frühere Stände schreibgeschützt mit
   hervorgehobenen Änderungen gegenüber dem Stand davor, „Diesen Stand wiederherstellen“.
+- Historie pro Block: Uhr am linken Blockrand (oder `Strg/⌘ + Umschalt + H`) zeigt alle Fassungen
+  dieses Blocks mit Wort-Diff; eine Fassung lässt sich einzeln wiederherstellen.
 - Suche oben in der Timeline (Wörter als Präfix, `#tag` als Filter). Treffer sind im Text
   hervorgehoben und auf der Zeitachse markiert.
 - Befehlspalette `Strg/⌘ + K`: Dokumente finden und öffnen, Befehle (neu, Timeline, Papierkorb,

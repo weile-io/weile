@@ -365,6 +365,86 @@ impl Store {
         res
     }
 
+    /// Alle Fassungen eines Blocks, älteste zuerst.
+    pub fn block_history(&self, id: &str, block_id: &str) -> Result<Vec<BlockVersion>> {
+        load_meta(&self.conn, id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT version_id, op, type, props, content, valid_from, last_edit FROM block_versions \
+             WHERE document_id = ?1 AND block_id = ?2 ORDER BY valid_from, version_id",
+        )?;
+        let rows = stmt.query_map(params![id, block_id], |r| {
+            let op: String = r.get(1)?;
+            let fb = (op != "delete").then(|| -> rusqlite::Result<FlatBlock> {
+                Ok(FlatBlock {
+                    id: block_id.to_string(),
+                    kind: r.get(2)?,
+                    props: r.get(3)?,
+                    content: r.get(4)?,
+                })
+            });
+            Ok((r.get::<_, i64>(0)?, fb.transpose()?, r.get(5)?, r.get(6)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (version_id, fb, at, until) = row?;
+            out.push(BlockVersion {
+                version_id,
+                at,
+                until,
+                deleted: fb.is_none(),
+                block: fb.map(|fb| flat_to_block(&fb)),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Setzt einen Block auf eine frühere Fassung zurück (Typ, Eigenschaften, Inhalt; Kinder
+    /// bleiben). Wird als neue Fassung gespeichert, ohne Zusammenfassen: Sonst überschriebe ein
+    /// Zurücksetzen kurz nach dem Tippen die letzte Fassung, und die wäre aus der Historie weg.
+    pub fn restore_block(&mut self, id: &str, version_id: i64, now: i64) -> Result<SaveResult> {
+        let version: Option<(String, FlatBlock)> = self
+            .conn
+            .query_row(
+                "SELECT op, block_id, type, props, content FROM block_versions WHERE version_id = ?1 AND document_id = ?2",
+                params![version_id, id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        FlatBlock {
+                            id: r.get(1)?,
+                            kind: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                            props: r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "{}".into()),
+                            content: r.get(4)?,
+                        },
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((op, fb)) = version else {
+            return Err(Error::NotFound(format!(
+                "Fassung {version_id} in Dokument {id}"
+            )));
+        };
+        if op == "delete" {
+            return Err(Error::Invalid(
+                "Eine Löschung lässt sich nicht wiederherstellen".into(),
+            ));
+        }
+        let block_id = fb.id.clone();
+        let old = flat_to_block(&fb);
+        let mut doc = self.get_document(id)?;
+        let block = blocks::find_mut(&mut doc.blocks, &block_id).ok_or_else(|| {
+            Error::NotFound(format!("Block {block_id} ist nicht mehr im Dokument"))
+        })?;
+        block.kind = old.kind;
+        block.props = old.props;
+        block.content = old.content;
+        let window = std::mem::replace(&mut self.coalesce_ms, 0);
+        let res = self.save_document(id, &doc.blocks, now);
+        self.coalesce_ms = window;
+        res
+    }
+
     // ------------------------------------------------------------------ Kontext
 
     /// Dokumente, deren Ankerzeit höchstens `window_ms` vom Bezugsdokument entfernt ist,
@@ -885,6 +965,17 @@ fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, FlatBlock>>
     Ok(rows
         .map(|r| r.map(|fb| (fb.id.clone(), fb)))
         .collect::<rusqlite::Result<_>>()?)
+}
+
+fn flat_to_block(fb: &FlatBlock) -> Block {
+    blocks::assemble(
+        &[StructureNode {
+            id: fb.id.clone(),
+            children: vec![],
+        }],
+        &HashMap::from([(fb.id.clone(), fb.clone())]),
+    )
+    .remove(0)
 }
 
 fn parse_content(fb: &FlatBlock) -> Option<Value> {

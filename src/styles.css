@@ -152,8 +152,10 @@ button:disabled { cursor: default; opacity: 0.5; }
 .ctx-split > .ctx-docwrap { flex: 1 1 0; min-width: 0; }
 .ctx-app:has(.ctx-split--two) { height: 100vh; min-height: 0; }
 .ctx-split--two > .ctx-docwrap { overflow-y: auto; }
-.ctx-split--two .ctx-doc { padding: 20px 40px 64px; }
+.ctx-split--two .ctx-doc { padding: 20px 40px 64px 72px; } /* links Platz für das Seitenmenü (+, Ziehen, Verlauf) */
 .ctx-split--two .ctx-anchor { font-size: 20px; }
+/* Rechts nicht über den Spaltenrand (BlockNote rückt 54 px ein, die Spalte hat nur 40 px Rand). */
+.ctx-split--two .ctx-editor { margin-right: -40px; }
 .ctx-split--two .ctx-doc__head { gap: 8px; }
 .ctx-docwrap--side { border-left: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 45%, var(--bg)); }
 .ctx-doc__pane { display: flex; gap: 4px; margin-left: auto; }
@@ -257,3 +259,18 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .ctx-close-question .ctx-help__title { margin: 0 0 8px; }
 .ctx-close-question__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .ctx-help__recorder { min-height: 34px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); min-width: 260px; }
+
+/* F2: Historie pro Block */
+.ctx-blockhistory { width: min(720px, calc(100vw - 32px)); }
+.ctx-blockhistory__list { list-style: none; margin: 0; padding: 0 10px; display: flex; flex-direction: column; gap: 10px; }
+.ctx-blockhistory__item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.ctx-blockhistory__meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 13px; color: var(--muted); }
+.ctx-blockhistory__when { font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 600; }
+.ctx-blockhistory__state { padding: 1px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); }
+.ctx-blockhistory__state--current { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-soft); }
+.ctx-blockhistory__state--deleted { border-color: var(--danger); color: var(--danger); }
+.ctx-blockhistory__text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.ctx-blockhistory__text ins { text-decoration: none; background: var(--changed-bg); border-radius: 3px; }
+.ctx-blockhistory__text del { color: var(--muted); text-decoration: line-through; }
+.ctx-blockhistory__msg { padding: 4px 10px 0; margin: 0; font-size: 12px; }
+.ctx-blockhistory__error { margin: 0 10px 8px; color: var(--danger); }

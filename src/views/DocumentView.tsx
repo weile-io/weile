@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { BlockJson, ContextApi, DocumentData, DocumentMeta, HistoryPoint } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
+import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { HistoryBar } from '../components/HistoryBar';
 import { docLinkStore } from '../editor/docLinkStore';
@@ -52,6 +53,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const [index, setIndex] = useState(0);
   const [past, setPast] = useState<PastState | null>(null);
   const [restoring, setRestoring] = useState(false);
+  // Historie pro Block: offener Block und der Block, zu dem nach dem Wiederherstellen gesprungen wird.
+  const [blockHistory, setBlockHistory] = useState<string | null>(null);
+  const [jumpTo, setJumpTo] = useState<string | undefined>(undefined);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTitle = useRef<string | null>(null);
   const flushRef = useRef<(() => Promise<void>) | null>(null);
@@ -206,6 +210,25 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       (e) => onError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
     );
 
+  const openBlockHistory = async (blockId: string) => {
+    await flushRef.current?.(); // die letzte Fassung soll dem Editor entsprechen
+    setBlockHistory(blockId);
+  };
+
+  // Fehler wirft BlockHistory selbst an, damit er im Dialog steht.
+  const restoreBlock = async (versionId: number) => {
+    const blockId = blockHistory;
+    await flushRef.current?.();
+    await api.restoreBlock(id, versionId);
+    const d = await api.getDocument(id);
+    setDoc(d);
+    setMeta(d);
+    setBlockHistory(null);
+    setJumpTo(blockId ?? undefined);
+    setEditorKey((k) => k + 1);
+    setRefreshKey((k) => k + 1);
+  };
+
   const trashed = meta.deletedAt !== null;
   const otherZone = meta.anchorTz !== localTimeZone();
   // Nur anzeigen, solange der geladene Stand zum Reglerpunkt passt (kein veralteter Stand nach Schließen/Wiederherstellen).
@@ -309,13 +332,24 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               initialBlocks={doc.blocks}
               theme={theme}
               autoFocus={autoFocus && editorKey === 0}
-              focusBlockId={editorKey === 0 ? focusBlock : undefined}
+              focusBlockId={editorKey === 0 ? focusBlock : jumpTo}
               onSaved={onSaved}
               onError={onError}
               flushRef={flushRef}
+              onBlockHistory={trashed ? undefined : (b) => void openBlockHistory(b)}
             />
           )}
         </Suspense>
+        {blockHistory && (
+          <BlockHistory
+            api={api}
+            documentId={id}
+            blockId={blockHistory}
+            readOnly={trashed}
+            onRestore={restoreBlock}
+            onClose={() => setBlockHistory(null)}
+          />
+        )}
       </Pane>
       {!side && !hideSidebar && (
         <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onError={onError} />

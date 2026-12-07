@@ -291,6 +291,125 @@ fn restore_version_creates_a_new_state() {
     assert_eq!(s.history(&id).unwrap().len(), 3);
 }
 
+#[test]
+fn block_history_lists_versions_of_one_block() {
+    let mut s = store(); // 30 s Fenster
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    let h = |b: Block| {
+        let mut b = b;
+        b.kind = "heading".into();
+        b.props = json!({"level": 2});
+        b
+    };
+    s.save_document(&id, &[with_children(p("a", "H"), vec![p("k", "Kind")])], T0)
+        .unwrap();
+    s.save_document(
+        &id,
+        &[with_children(p("a", "Hallo"), vec![p("k", "Kind")])],
+        T0 + 10_000,
+    )
+    .unwrap(); // zusammengefasst
+    s.save_document(
+        &id,
+        &[h(with_children(
+            p("a", "Hallo Welt"),
+            vec![p("k", "Kind 2")],
+        ))],
+        T0 + MIN,
+    )
+    .unwrap();
+    s.save_document(&id, &[p("b", "anderer")], T0 + 2 * MIN)
+        .unwrap();
+    let v = s.block_history(&id, "a").unwrap();
+    assert_eq!(v.len(), 3);
+    assert_eq!(
+        (v[0].at, v[0].until, v[0].deleted),
+        (T0, T0 + 10_000, false)
+    );
+    assert_eq!(texts(&[v[0].block.clone().unwrap()]), ["Hallo"]);
+    let second = v[1].block.as_ref().unwrap();
+    assert_eq!(
+        (second.kind.as_str(), &second.props),
+        ("heading", &json!({"level": 2}))
+    );
+    assert!(
+        second.children.is_empty(),
+        "Kinder haben ihre eigene Historie"
+    );
+    assert!(v[2].deleted && v[2].block.is_none());
+    assert_eq!(v[2].at, T0 + 2 * MIN);
+    assert!(s.block_history(&id, "fehlt").unwrap().is_empty());
+    assert!(s.block_history("kein-dokument", "a").is_err());
+}
+
+#[test]
+fn restore_block_keeps_children_and_every_version() {
+    let mut s = store(); // 30 s Fenster: Zurücksetzen darf trotzdem nichts überschreiben
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(
+        &id,
+        &[
+            with_children(p("a", "alt"), vec![p("k", "Kind")]),
+            p("b", "B"),
+        ],
+        T0,
+    )
+    .unwrap();
+    s.save_document(
+        &id,
+        &[
+            with_children(p("a", "neu"), vec![p("k", "Kind neu")]),
+            p("b", "B"),
+        ],
+        T0 + MIN,
+    )
+    .unwrap();
+    let first = s.block_history(&id, "a").unwrap()[0].version_id;
+    let r = s.restore_block(&id, first, T0 + MIN + 5_000).unwrap();
+    assert_eq!(r.updated, ["a"]);
+    let doc = s.get_document(&id).unwrap();
+    assert_eq!(texts(&doc.blocks), ["alt", "Kind neu", "B"]);
+    // „neu“ bleibt als eigene Fassung erhalten, das Zurücksetzen ist eine weitere.
+    let v: Vec<Vec<String>> = s
+        .block_history(&id, "a")
+        .unwrap()
+        .into_iter()
+        .map(|v| texts(&[v.block.unwrap()]))
+        .collect();
+    assert_eq!(v, [["alt"], ["neu"], ["alt"]]);
+
+    // Fremde, gelöschte oder unbekannte Fassungen.
+    let other = s.create_document(T0, TZ, None).unwrap().id;
+    assert!(matches!(
+        s.restore_block(&other, first, T0 + 3 * MIN),
+        Err(Error::NotFound(_))
+    ));
+    s.save_document(&id, &[p("b", "B")], T0 + 4 * MIN).unwrap();
+    let del = s
+        .block_history(&id, "a")
+        .unwrap()
+        .last()
+        .unwrap()
+        .version_id;
+    assert!(matches!(
+        s.restore_block(&id, del, T0 + 5 * MIN),
+        Err(Error::Invalid(_))
+    ));
+    assert!(
+        matches!(
+            s.restore_block(&id, first, T0 + 5 * MIN),
+            Err(Error::NotFound(_))
+        ),
+        "Block nicht mehr da"
+    );
+    s.trash(&id, T0 + 6 * MIN).unwrap();
+    let b = s.block_history(&id, "b").unwrap()[0].version_id;
+    assert!(
+        s.restore_block(&id, b, T0 + 7 * MIN).is_err(),
+        "Papierkorb ist schreibgeschützt"
+    );
+}
+
 // ---------------------------------------------------------------- Titel & Ankerzeit
 
 #[test]

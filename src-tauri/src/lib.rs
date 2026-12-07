@@ -86,6 +86,16 @@ fn restore_version(db: Db, id: String, at: i64) -> CmdResult<SaveResult> {
 }
 
 #[tauri::command]
+fn block_history(db: Db, id: String, block_id: String) -> CmdResult<Vec<BlockVersion>> {
+    with(&db, |s| s.block_history(&id, &block_id))
+}
+
+#[tauri::command]
+fn restore_block(db: Db, id: String, version_id: i64) -> CmdResult<SaveResult> {
+    with(&db, |s| s.restore_block(&id, version_id, now()))
+}
+
+#[tauri::command]
 fn near(db: Db, id: String, window_ms: i64, limit: Option<usize>) -> CmdResult<Vec<NearDocument>> {
     with(&db, |s| s.near(&id, window_ms, limit.unwrap_or(50)))
 }
@@ -495,6 +505,8 @@ pub fn run() {
             history,
             document_at,
             restore_version,
+            block_history,
+            restore_block,
             near,
             parallel,
             backlinks,

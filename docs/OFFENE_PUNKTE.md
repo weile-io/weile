@@ -1,8 +1,8 @@
 # Offene Punkte
 
 Stand: 07.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
-der Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9), Aufgaben an Dokumentkarten (F15) und Dokumenten
-nebeneinander (F3).
+der Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9), Aufgaben an Dokumentkarten (F15), Dokumenten
+nebeneinander (F3) und der Historie pro Block (F2).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -10,7 +10,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 
 | # | Punkt | Notizen |
 |---|---|---|
-| F2 | **Historie pro Block** | Popover an einem einzelnen Block: alle Fassungen, einzeln wiederherstellen. Das Backend speichert `block_versions` schon pro Block, es fehlt nur die Oberfläche. |
 | F4 | **Ordnerauswahl beim Export** | Derzeit immer in den Download-Ordner (Fallback „Dokumente“, dann Home). Braucht das Tauri-Dialog-Plugin. |
 | F5 | **„Gehe zu Datum“ / „Gehe zu gestern“** in der Befehlspalette | Steht im UI-Entwurf (UI.md, Abschnitt 7). |
 | F6 | **Gelöschte Blöcke in der Historie sichtbar machen** | Ein früherer Stand markiert nur Blöcke, die gegenüber dem Stand davor neu oder geändert sind. Was danach weggefallen ist, ist nicht hervorgehoben. |
@@ -45,6 +44,18 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Speichervorgänge). Auch F3 ändert daran nichts: Neben einem Dokument steht nur ein Dokument,
   nie die Aufgabenliste. Käme die Liste einmal als Spalte dazu, müsste ein Abhaken von außen den
   offenen Editor aktualisieren, sonst überschreibt dessen nächstes Speichern den Haken.
+- **Historie pro Block** (F2, umgesetzt):
+  - Nur für Blöcke, die noch im Dokument stehen. Ein gelöschter Block hat keinen Platz mehr im
+    Editor, an dem man die Uhr anklicken könnte; dafür bleibt die Historie des ganzen Dokuments.
+    Weggefallene Blöcke sichtbar machen ist F6.
+  - Der Diff vergleicht nur den lesbaren Text. Reine Formatänderungen (fett, Farbe) erscheinen als
+    Fassung ohne markierte Wörter; ein Wechsel des Blocktyps wird angezeigt.
+  - Wiederherstellen lädt den Editor neu: Rückgängig (`Strg/⌘ + Z`) greift danach nicht mehr, und
+    die Cursorposition springt an das Ende des Blocks. Zurück geht es über eine weitere Fassung.
+  - Ein Dokument im Papierkorb bietet die Uhr nicht an (der Editor ist schreibgeschützt).
+  - Geprüft mit Rust- und Komponententests sowie in der Browser-Vorschau mit dem echten
+    BlockNote-Seitenmenü. In der Vorschau fasst die In-Memory-API nicht zusammen, dort ist jedes
+    Speichern eine Fassung. Im Desktop-Fenster nicht gesondert geprüft.
 - **Dokumente nebeneinander** (F3, umgesetzt):
   - Während zwei Dokumente offen sind, fehlt die Kontext-Seitenleiste. Ein anderes zweites
     Dokument wählt man über die Befehlspalette (`Strg/⌘ + Enter`) oder nach dem Schließen

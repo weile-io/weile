@@ -3,7 +3,21 @@ import '@blocknote/mantine/style.css';
 import { de } from '@blocknote/core/locales';
 import { BlockNoteView } from '@blocknote/mantine';
 import { filterSuggestionItems } from '@blocknote/core';
-import { SuggestionMenuController, getDefaultReactSlashMenuItems, useCreateBlockNote, type DefaultReactSuggestionItem } from '@blocknote/react';
+import { SideMenuExtension } from '@blocknote/core/extensions';
+import {
+  AddBlockButton,
+  DragHandleButton,
+  SideMenu,
+  SideMenuController,
+  SuggestionMenuController,
+  getDefaultReactSlashMenuItems,
+  useBlockNoteEditor,
+  useComponentsContext,
+  useCreateBlockNote,
+  useExtensionState,
+  type DefaultReactSuggestionItem,
+  type SideMenuProps,
+} from '@blocknote/react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
@@ -34,6 +48,31 @@ interface Props {
   focusBlockId?: string;
   /** Wird mit einer Funktion belegt, die ausstehende Änderungen sofort speichert. */
   flushRef?: { current: (() => Promise<void>) | null };
+  /** Verlauf eines Blocks zeigen (Uhr im Seitenmenü oder Strg/⌘+Umschalt+H). */
+  onBlockHistory?: (blockId: string) => void;
+}
+
+const ClockIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
+  </svg>
+);
+
+/** Zusätzlicher Knopf im Seitenmenü eines Blocks: Verlauf dieses Blocks. */
+function HistoryButton({ onOpen }: { onOpen: (blockId: string) => void }) {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor();
+  const block = useExtensionState(SideMenuExtension, { editor, selector: (state) => state?.block });
+  if (!block) return null;
+  return (
+    <Components.SideMenu.Button
+      className="bn-button ctx-sidemenu-history"
+      label="Verlauf dieses Blocks"
+      icon={<ClockIcon />}
+      onClick={() => onOpen(block.id)}
+    />
+  );
 }
 
 /**
@@ -53,6 +92,7 @@ export function Editor({
   highlight = [],
   focusBlockId,
   flushRef,
+  onBlockHistory,
 }: Props) {
   const editor = useCreateBlockNote(
     {
@@ -178,8 +218,28 @@ export function Editor({
       editable={editable}
       onChange={onChange}
       slashMenu={false}
+      sideMenu={!onBlockHistory}
       className={editable ? 'ctx-editor' : 'ctx-editor ctx-editor--readonly'}
+      onKeyDownCapture={(e) => {
+        // Strg/⌘+Umschalt+H: Verlauf des Blocks, in dem der Cursor steht.
+        if (onBlockHistory && editable && (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
+          e.preventDefault();
+          e.stopPropagation();
+          onBlockHistory(editor.getTextCursorPosition().block.id);
+        }
+      }}
     >
+      {onBlockHistory && (
+        <SideMenuController
+          sideMenu={(props: SideMenuProps) => (
+            <SideMenu {...props}>
+              <AddBlockButton />
+              <DragHandleButton {...props} />
+              <HistoryButton onOpen={onBlockHistory} />
+            </SideMenu>
+          )}
+        />
+      )}
       {flash && (
         <style>{`.ctx-editor [data-id="${CSS.escape(flash)}"] > .bn-block-content { animation: ctx-flash 2.5s ease-out; border-radius: 6px; }`}</style>
       )}

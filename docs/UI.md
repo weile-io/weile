@@ -74,8 +74,12 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - **Phase A – Zeitschieberegler** über dem Dokument: Ziehen zeigt den Stand zum gewählten Zeitpunkt
   schreibgeschützt; geänderte Blöcke farbig markiert. „Diesen Stand wiederherstellen“ für einzelne
   Blöcke oder das ganze Dokument (Wiederherstellen = neue Version, nichts wird überschrieben).
-- **Phase B – Historie pro Block:** beim Überfahren eines Blocks ein Uhr-Symbol am Rand → Popover
-  mit allen Versionen dieses Blocks und Text-Diff.
+- **Phase B – Historie pro Block** (umgesetzt): beim Überfahren eines Blocks eine Uhr im
+  Seitenmenü am linken Rand (neben + und Ziehgriff), per Tastatur `Strg/⌘ + Umschalt + H` für den
+  Block mit dem Cursor. Öffnet einen Dialog (statt Popover, damit er auch per Tastatur gut bedienbar
+  ist) mit allen Fassungen, neueste oben: Zeit, Status (Angelegt/Geändert/Aktuell/Entfernt), Blocktyp
+  bzw. Typwechsel, Wort-Diff zur Fassung davor (neu hinterlegt, weggefallen durchgestrichen) und
+  „Diese Fassung wiederherstellen“. Nur in bearbeitbaren Dokumenten.
 
 ## 5. Kontext-Seitenleiste
 
