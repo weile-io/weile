@@ -72,7 +72,9 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 ## 4. Historie
 
 - **Phase A – Zeitschieberegler** über dem Dokument: Ziehen zeigt den Stand zum gewählten Zeitpunkt
-  schreibgeschützt; geänderte Blöcke farbig markiert. „Diesen Stand wiederherstellen“ für einzelne
+  schreibgeschützt; geänderte Blöcke farbig markiert, in diesem Schritt entfernte Blöcke stehen
+  rot hinterlegt und durchgestrichen an ihrer alten Stelle (F6). Die Leiste nennt die Anzahl
+  („2 Blöcke neu oder geändert“, „1 Block entfernt“). „Diesen Stand wiederherstellen“ für einzelne
   Blöcke oder das ganze Dokument (Wiederherstellen = neue Version, nichts wird überschrieben).
 - **Phase B – Historie pro Block** (umgesetzt): beim Überfahren eines Blocks eine Uhr im
   Seitenmenü am linken Rand (neben + und Ziehgriff), per Tastatur `Strg/⌘ + Umschalt + H` für den

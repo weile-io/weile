@@ -2,7 +2,7 @@
 
 Stand: 07.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
 der Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9), Aufgaben an Dokumentkarten (F15), Dokumenten
-nebeneinander (F3) und der Historie pro Block (F2).
+nebeneinander (F3), der Historie pro Block (F2) und entfernten Blöcken in der Historie (F6).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -12,7 +12,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 |---|---|---|
 | F4 | **Ordnerauswahl beim Export** | Derzeit immer in den Download-Ordner (Fallback „Dokumente“, dann Home). Braucht das Tauri-Dialog-Plugin. |
 | F5 | **„Gehe zu Datum“ / „Gehe zu gestern“** in der Befehlspalette | Steht im UI-Entwurf (UI.md, Abschnitt 7). |
-| F6 | **Gelöschte Blöcke in der Historie sichtbar machen** | Ein früherer Stand markiert nur Blöcke, die gegenüber dem Stand davor neu oder geändert sind. Was danach weggefallen ist, ist nicht hervorgehoben. |
 | F7 | **Re-Import des JSON-Exports** | Das Format (Version 1, mit vollständiger Historie) ist dafür ausgelegt, ein Import fehlt aber. |
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
@@ -44,10 +43,22 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Speichervorgänge). Auch F3 ändert daran nichts: Neben einem Dokument steht nur ein Dokument,
   nie die Aufgabenliste. Käme die Liste einmal als Spalte dazu, müsste ein Abhaken von außen den
   offenen Editor aktualisieren, sonst überschreibt dessen nächstes Speichern den Haken.
+- **Entfernte Blöcke in der Historie** (F6, umgesetzt):
+  - Sichtbar nur bei früheren Ständen. Der letzte Punkt des Reglers ist der bearbeitbare Editor;
+    was im allerletzten Schritt entfernt wurde, sieht man daher erst über die Historie pro Block
+    oder nach einer weiteren Änderung.
+  - Ein entfernter Block steht hinter seinem letzten noch vorhandenen Vorgänger. Wurde dieser
+    Vorgänger zugleich verschoben, landet der entfernte Block am Anfang seiner Liste: Er ist
+    sichtbar, aber nicht unbedingt an der genauen alten Stelle.
+  - Markierung nur über Farbe und Durchstreichen (wie bei „geändert“); Screenreader erfahren nur die
+    Anzahl über die Statuszeile, nicht welcher Block es ist.
+  - Erstes Speichern von Demodaten (Browser-Vorschau) markiert alle Blöcke als geändert, weil der
+    Editor fehlende Standard-Eigenschaften ergänzt. Echte Dokumente speichert immer der Editor.
 - **Historie pro Block** (F2, umgesetzt):
   - Nur für Blöcke, die noch im Dokument stehen. Ein gelöschter Block hat keinen Platz mehr im
     Editor, an dem man die Uhr anklicken könnte; dafür bleibt die Historie des ganzen Dokuments.
-    Weggefallene Blöcke sichtbar machen ist F6.
+    Im Zeitschieberegler sind sie aber sichtbar (F6), und „Diesen Stand wiederherstellen“ auf dem
+    Stand davor holt sie zurück (setzt dabei aber das ganze Dokument auf diesen Stand).
   - Der Diff vergleicht nur den lesbaren Text. Reine Formatänderungen (fett, Farbe) erscheinen als
     Fassung ohne markierte Wörter; ein Wechsel des Blocktyps wird angezeigt.
   - Wiederherstellen lädt den Editor neu: Rückgängig (`Strg/⌘ + Z`) greift danach nicht mehr, und

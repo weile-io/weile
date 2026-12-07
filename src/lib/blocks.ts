@@ -209,3 +209,64 @@ export function blockText(
   walk(b.content, '');
   return parts.join('');
 }
+
+/**
+ * Fügt Blöcke, die es in `previous` gab und in `current` nicht mehr, an ihrer alten Stelle in
+ * `current` ein (Historie: „was ist in diesem Schritt weggefallen?“). Ein entfernter Block landet
+ * hinter seinem letzten noch vorhandenen Vorgänger unter demselben Elternblock, sonst als erstes
+ * Kind dort; ist auch der Elternblock weg, kommt er mit ihm. Kinder eines entfernten Blocks, die es
+ * noch gibt (verschoben), bleiben an ihrem neuen Ort und werden nicht verdoppelt.
+ */
+export function withRemovedBlocks(previous: BlockJson[], current: BlockJson[]): { blocks: BlockJson[]; removed: string[] } {
+  const alive = new Set<string>();
+  const collect = (bs: BlockJson[]) =>
+    bs.forEach((b) => {
+      alive.add(b.id);
+      collect(b.children ?? []);
+    });
+  collect(current);
+
+  const removed: string[] = [];
+  // Entfernter Block samt seiner ebenfalls entfernten Nachkommen.
+  const ghost = (b: BlockJson): BlockJson => {
+    removed.push(b.id);
+    return { ...b, children: keepRemoved(b.children ?? []) };
+  };
+  const keepRemoved = (bs: BlockJson[]): BlockJson[] =>
+    bs.flatMap((b) => (alive.has(b.id) ? [] : [ghost(b)]));
+
+  // Kopie von `current`, damit wir einfügen können; Kinderlisten je Elternblock (null = oberste Ebene).
+  const lists = new Map<string | null, BlockJson[]>();
+  const copy = (bs: BlockJson[], parent: string | null): BlockJson[] => {
+    const out = bs.map((b) => ({ ...b, children: [] as BlockJson[] }));
+    out.forEach((c, i) => (c.children = copy(bs[i].children ?? [], c.id)));
+    lists.set(parent, out);
+    return out;
+  };
+  const blocks = copy(current, null);
+
+  const walk = (bs: BlockJson[], parent: string | null) => {
+    let anchor: string | null = null; // letzter noch vorhandener Vorgänger
+    bs.forEach((b) => {
+      if (alive.has(b.id)) {
+        anchor = b.id;
+        walk(b.children ?? [], b.id);
+        return;
+      }
+      const list = lists.get(parent);
+      if (!list) return; // Elternblock selbst entfernt: kommt mit ihm (ghost)
+      const at = anchor === null ? 0 : list.findIndex((x) => x.id === anchor) + 1;
+      const g = ghost(b);
+      list.splice(at, 0, g);
+      anchor = b.id;
+      // Damit spätere Geschwister nach diesem Geist eingereiht werden:
+      alive.add(b.id);
+      g.children.forEach(function mark(c: BlockJson) {
+        alive.add(c.id);
+        c.children.forEach(mark);
+      });
+    });
+  };
+  walk(previous, null);
+  return { blocks, removed };
+}

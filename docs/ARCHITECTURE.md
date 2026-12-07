@@ -265,6 +265,12 @@ dort ohnehin schon das Ende dieser Phase zeigt. Ein `delete` wird nie zusammenge
 wieder eine Version derselben ID (BlockNote-Undo, siehe `docs/spikes/blocknote-ids.md`), wird sie als
 neues `create` geführt.
 
+Beim Anzeigen eines früheren Stands vergleicht das Frontend mit dem Stand davor:
+`changedBlockIds` markiert neue/geänderte Blöcke, `withRemovedBlocks` (`src/lib/blocks.ts`) setzt
+die in diesem Schritt entfernten Blöcke als „Geister“ an ihre alte Stelle (hinter den letzten noch
+vorhandenen Vorgänger unter demselben Elternblock; verschobene Kinder werden nicht verdoppelt).
+Das betrifft nur die Anzeige; „Diesen Stand wiederherstellen“ arbeitet weiter auf dem Backend-Stand.
+
 ### 6.3a Historie pro Block
 
 `block_history(dokument, block)` liefert alle `block_versions`-Zeilen eines Blocks, älteste zuerst,

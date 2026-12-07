@@ -25,7 +25,8 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Kontext-Seitenleiste im Dokument: „Zeitlich nah“ (Zeitfenster ±1 h … ±1 Monat, wird
   gespeichert), „Parallel bearbeitet“, „Backlinks“. Klick zeigt eine Vorschau, Doppelklick öffnet.
 - Historie: Schieberegler über alle Bearbeitungsstände, frühere Stände schreibgeschützt mit
-  hervorgehobenen Änderungen gegenüber dem Stand davor, „Diesen Stand wiederherstellen“.
+  hervorgehobenen Änderungen gegenüber dem Stand davor (entfernte Blöcke durchgestrichen an ihrer
+  alten Stelle), „Diesen Stand wiederherstellen“.
 - Historie pro Block: Uhr am linken Blockrand (oder `Strg/⌘ + Umschalt + H`) zeigt alle Fassungen
   dieses Blocks mit Wort-Diff; eine Fassung lässt sich einzeln wiederherstellen.
 - Suche oben in der Timeline (Wörter als Präfix, `#tag` als Filter). Treffer sind im Text

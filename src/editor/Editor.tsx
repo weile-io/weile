@@ -44,6 +44,8 @@ interface Props {
   editable?: boolean;
   /** Blöcke, die hervorgehoben werden (geändert gegenüber dem vorherigen Stand). */
   highlight?: string[];
+  /** Blöcke, die als entfernt markiert werden (durchgestrichen, nur in der Historie). */
+  removed?: string[];
   /** Block, zu dem beim Öffnen gesprungen wird (Cursor ans Ende, kurz hervorgehoben). */
   focusBlockId?: string;
   /** Wird mit einer Funktion belegt, die ausstehende Änderungen sofort speichert. */
@@ -90,6 +92,7 @@ export function Editor({
   autoFocus,
   editable = true,
   highlight = [],
+  removed = [],
   focusBlockId,
   flushRef,
   onBlockHistory,
@@ -210,6 +213,7 @@ export function Editor({
   const highlightCss = highlight
     .map((id) => `.ctx-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
     .join(',\n');
+  const removedCss = removed.map((id) => `.ctx-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`).join(',\n');
 
   return (
     <BlockNoteView
@@ -244,6 +248,9 @@ export function Editor({
         <style>{`.ctx-editor [data-id="${CSS.escape(flash)}"] > .bn-block-content { animation: ctx-flash 2.5s ease-out; border-radius: 6px; }`}</style>
       )}
       {highlightCss && <style>{`${highlightCss} { background: var(--changed-bg); border-radius: 6px; }`}</style>}
+      {removedCss && (
+        <style>{`${removedCss} { background: var(--removed-bg); border-radius: 6px; text-decoration: line-through; text-decoration-color: var(--danger); opacity: 0.8; }`}</style>
+      )}
       <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
       <SuggestionMenuController triggerCharacter="#" getItems={tagItems} />
       <SuggestionMenuController triggerCharacter="/" getItems={slashItems} />

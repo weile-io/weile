@@ -5,7 +5,7 @@ import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { HistoryBar } from '../components/HistoryBar';
 import { docLinkStore } from '../editor/docLinkStore';
-import { changedBlockIds } from '../lib/blocks';
+import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
 import { registerFlusher, trackSave } from '../lib/pendingSaves';
 
@@ -38,6 +38,8 @@ interface PastState {
   at: number;
   blocks: BlockJson[];
   changed: string[];
+  /** In diesem Schritt entfernte Blöcke; stehen durchgestrichen an ihrer alten Stelle in `blocks`. */
+  removed: string[];
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
@@ -113,7 +115,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     let alive = true;
     const at = points[index].at;
     Promise.all([api.documentAt(id, at), index > 0 ? api.documentAt(id, points[index - 1].at) : Promise.resolve([])])
-      .then(([blocks, before]) => alive && setPast({ at, blocks, changed: changedBlockIds(before, blocks) }))
+      .then(([blocks, before]) => {
+        if (!alive) return;
+        const merged = withRemovedBlocks(before, blocks);
+        setPast({ at, blocks: merged.blocks, changed: changedBlockIds(before, blocks), removed: merged.removed });
+      })
       .catch((e) => onError(`Stand konnte nicht geladen werden: ${String(e)}`));
     return () => {
       alive = false;
@@ -308,7 +314,14 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           </div>
         )}
         {points && (
-          <HistoryBar points={points} index={index} onChange={(i) => void changeIndex(i)} onRestore={() => void restore()} restoring={restoring} />
+          <HistoryBar
+            points={points}
+            index={index}
+            onChange={(i) => void changeIndex(i)}
+            onRestore={() => void restore()}
+            restoring={restoring}
+            counts={shown ? { changed: shown.changed.length, removed: shown.removed.length } : undefined}
+          />
         )}
         <Suspense fallback={<div className="ctx-hint">Editor wird geladen …</div>}>
           {shown ? (
@@ -321,6 +334,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               theme={theme}
               editable={false}
               highlight={shown.changed}
+              removed={shown.removed}
             />
           ) : (
             <Editor

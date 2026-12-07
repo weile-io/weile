@@ -108,8 +108,8 @@ button:disabled { cursor: default; opacity: 0.5; }
 }
 
 /* Phase 2: Dokument mit Kontext-Seitenleiste, Historie */
-:root { --changed-bg: #fff4cc; }
-@media (prefers-color-scheme: dark) { :root { --changed-bg: #4a3d12; } }
+:root { --changed-bg: #fff4cc; --removed-bg: #fde4e2; }
+@media (prefers-color-scheme: dark) { :root { --changed-bg: #4a3d12; --removed-bg: #4d2220; } }
 .ctx-docwrap { display: flex; flex-wrap: wrap; flex: 1; align-items: stretch; }
 .ctx-docwrap > .ctx-doc { flex: 999 1 560px; min-width: 0; }
 .ctx-doc__head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
@@ -139,6 +139,8 @@ button:disabled { cursor: default; opacity: 0.5; }
 .ctx-history__row { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; }
 .ctx-history__when { font-variant-numeric: tabular-nums; }
 .ctx-history__legend { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: var(--changed-bg); }
+.ctx-history__legends { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.ctx-history__legend--removed { background: var(--removed-bg); text-decoration: line-through; text-decoration-color: var(--danger); }
 .ctx-history input[type='range'] { width: 100%; accent-color: var(--accent); }
 .ctx-history__ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
 .ctx-editor--readonly { opacity: 0.95; }
