@@ -5,6 +5,8 @@
 
 #[cfg(desktop)]
 mod background;
+#[cfg(desktop)]
+mod reminders;
 
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -365,6 +367,31 @@ fn answer_close(app: tauri::AppHandle, choice: String) -> CmdResult<background::
     }
 }
 
+/// Einstellungen für Erinnerungen an fällige Aufgaben.
+#[cfg(desktop)]
+#[tauri::command]
+fn reminder_settings(db: Db) -> CmdResult<reminders::Settings> {
+    with(&db, |s| Ok(reminders::load(s)))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_reminder_settings(db: Db, settings: reminders::Settings) -> CmdResult<reminders::Settings> {
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    reminders::save(&mut store, &settings)
+}
+
+/// Probemeldung, um zu sehen, ob das System Benachrichtigungen von context zeigt.
+#[cfg(desktop)]
+#[tauri::command]
+fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
+    reminders::show(
+        &app,
+        "context: Probe",
+        "So sehen Erinnerungen an fällige Aufgaben aus.",
+    )
+}
+
 /// Beenden anfordern (Strg/⌘+Q, Befehlspalette); das Frontend speichert und ruft `quit_app`.
 #[cfg(desktop)]
 #[tauri::command]
@@ -390,6 +417,7 @@ pub fn run() {
             background::show_main(app)
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 background::on_close_requested(window, api);
@@ -422,6 +450,7 @@ pub fn run() {
                 if let Err(e) = background::install_macos_menu(app.handle()) {
                     eprintln!("context: App-Menü nicht angepasst: {e}");
                 }
+                reminders::start(app.handle());
             }
             Ok(())
         })
@@ -452,6 +481,12 @@ pub fn run() {
             get_setting,
             set_setting,
             export_all,
+            #[cfg(desktop)]
+            reminder_settings,
+            #[cfg(desktop)]
+            set_reminder_settings,
+            #[cfg(desktop)]
+            test_notification,
             #[cfg(desktop)]
             quick_note_status,
             #[cfg(desktop)]

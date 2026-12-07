@@ -1,7 +1,7 @@
 # Offene Punkte
 
 Stand: 07.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
-der Aufgabenansicht mit Fälligkeiten (F13).
+der Aufgabenansicht mit Fälligkeiten (F13) und Erinnerungen (F14).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -15,11 +15,10 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F5 | **„Gehe zu Datum“ / „Gehe zu gestern“** in der Befehlspalette | Steht im UI-Entwurf (UI.md, Abschnitt 7). |
 | F6 | **Gelöschte Blöcke in der Historie sichtbar machen** | Ein früherer Stand markiert nur Blöcke, die gegenüber dem Stand davor neu oder geändert sind. Was danach weggefallen ist, ist nicht hervorgehoben. |
 | F7 | **Re-Import des JSON-Exports** | Das Format (Version 1, mit vollständiger Historie) ist dafür ausgelegt, ein Import fehlt aber. |
-| F9 | **Autostart beim Anmelden** | Ohne Autostart läuft die App nach einem Neustart des Rechners nicht, und die Schnellnotiz wirkt erst nach dem ersten Start. Möglich mit `tauri-plugin-autostart`; Verhalten je Plattform vorher prüfen. |
+| F9 | **Autostart beim Anmelden** | Ohne Autostart läuft die App nach einem Neustart des Rechners nicht, die Schnellnotiz wirkt erst nach dem ersten Start, und Erinnerungen (F14) kommen erst dann. Möglich mit `tauri-plugin-autostart`; Verhalten je Plattform vorher prüfen. |
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
 | F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
-| F14 | **Erinnerungen** | Systembenachrichtigung zur Fälligkeit (F13), z. B. mit `tauri-plugin-notification`. Wirkt nur, solange die App läuft, hängt also am Hintergrundbetrieb (F1) und am Autostart (F9). |
 | F15 | **Aufgaben in Timeline und Seitenleiste** | Zahl offener Aufgaben an der Dokumentkarte; Sprung aus der Aufgabenliste direkt zum Block (Hervorhebung wie in der Historie). |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
@@ -51,7 +50,23 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   aktualisiert sich nicht von selbst, wenn die App über Mitternacht offen bleibt. Ganztägige
   Fälligkeiten hängen am Tagesbeginn der Zone, in der sie gesetzt wurden; nach einer Reise in
   eine andere Zone kann der Tag um eins verrutscht angezeigt werden. Es gibt keine
-  Wiederholungen und keine Erinnerungen (F14).
+  Wiederholungen.
+- **Erinnerungen** (F14, umgesetzt):
+  - Nur solange die App läuft. Ohne Autostart (F9) gibt es nach einem Neustart des Rechners
+    keine Erinnerungen, bis context geöffnet wird; dann kommen die verpassten als eine
+    Sammelmeldung.
+  - Kein „Später erinnern“: Eine verschickte Erinnerung kommt nicht wieder, außer die
+    Fälligkeit wird geändert.
+  - Geprüft nur unter Linux, mit einem nachgebauten Benachrichtigungsdienst unter Xvfb: Die
+    Meldung kommt einmal, der Klick öffnet die Aufgabenansicht. Unter Linux heißt der Absender
+    „context-app“ (Name der Programmdatei).
+  - **macOS** nicht geprüft. Laut Plugin-Quelltext fragt das Plugin auf dem Desktop nicht nach
+    einer Erlaubnis; in der Entwicklungsversion erscheinen Meldungen als „Terminal“. Ob macOS
+    Meldungen einer nur ad-hoc signierten App zeigt, ist offen; dafür gibt es die
+    „Probemeldung“.
+  - **Windows** nicht geprüft. Laut Plugin-Quelltext wird ein Klick nur gemeldet, solange die
+    Meldung auf dem Bildschirm ist, nicht mehr aus dem Info-Center; die App-Kennung wird nur bei
+    der installierten App gesetzt (nicht bei `tauri dev`).
 - **In-Memory-API** (Browser-Vorschau und Tests) ist einfacher als der Rust-Kern: ein Stand je
   Speichern, kein Zusammenfassen, Suche nur in Titel und Textanfang.
 

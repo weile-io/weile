@@ -124,6 +124,11 @@ export function App({ api, now = Date.now }: Props) {
     [api, go],
   );
 
+  const goRef = useRef(go);
+  useEffect(() => {
+    goRef.current = go;
+  }, [go]);
+
   // Desktop: Schließen versteckt das Fenster (abschaltbar), Beenden speichert vorher alles.
   const [desktop, setDesktop] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -149,6 +154,10 @@ export function App({ api, now = Date.now }: Props) {
       }),
       api.onQuitRequested(() => {
         void flushAll().finally(() => api.quitApp());
+      }),
+      api.onOpenTasks(() => {
+        toggleOverlay(null);
+        goRef.current({ view: 'tasks' });
       }),
     ];
     return () => offs.forEach((off) => off());

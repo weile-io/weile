@@ -47,7 +47,7 @@ export interface MemoryApiExtras {
   exports: { folder: string; files: ExportFile[] }[];
   triggerQuickNote: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested') => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
 }
@@ -276,6 +276,16 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     async quitApp() {
       calls.push('quitApp');
     },
+    async reminderSettings() {
+      return null;
+    },
+    async setReminderSettings() {
+      throw new Error('Erinnerungen gibt es nur in der Desktop-App');
+    },
+    async testNotification() {
+      throw new Error('Benachrichtigungen gibt es nur in der Desktop-App');
+    },
+    onOpenTasks: (h) => subscribe('open-tasks', h),
     onBackgroundAsk: (h) => subscribe('background-ask', h),
     onWindowHidden: (h) => subscribe('window-hidden', h),
     onQuitRequested: (h) => subscribe('quit-requested', h),

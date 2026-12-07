@@ -719,6 +719,50 @@ impl Store {
         self.save_document(document_id, &doc.blocks, now)
     }
 
+    /// Offene Aufgaben, an die jetzt erinnert werden soll und noch nicht erinnert wurde,
+    /// früheste zuerst. Erinnert wird zur Fälligkeit, bei ganztägigen `all_day_offset_ms` nach
+    /// Tagesbeginn (z. B. 9 h). Dokumente im Papierkorb zählen nicht.
+    pub fn pending_reminders(&self, now: i64, all_day_offset_ms: i64) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, {META_COLS} \
+             FROM tasks t JOIN documents d ON d.id = t.document_id \
+             WHERE d.deleted_at IS NULL AND t.checked = 0 AND t.due_at IS NOT NULL \
+             AND t.due_at + CASE WHEN t.due_all_day THEN ?2 ELSE 0 END <= ?1 \
+             AND NOT EXISTS (SELECT 1 FROM reminders_sent r WHERE r.document_id = t.document_id \
+                             AND r.block_id = t.block_id AND r.due_at = t.due_at) \
+             ORDER BY t.due_at + CASE WHEN t.due_all_day THEN ?2 ELSE 0 END, d.id, t.block_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![now, all_day_offset_ms], |r| {
+            Ok(Task {
+                document_id: r.get(0)?,
+                block_id: r.get(1)?,
+                text: r.get(2)?,
+                checked: r.get(3)?,
+                checked_at: r.get(4)?,
+                due_at: r.get(5)?,
+                due_all_day: r.get(6)?,
+                document: meta_from_row_at(r, 7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Merkt, dass an diese Aufgaben (mit ihrer jetzigen Fälligkeit) erinnert wurde.
+    pub fn mark_reminded(&mut self, tasks: &[Task], now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for t in tasks {
+            if let Some(due) = t.due_at {
+                tx.execute(
+                    "INSERT OR IGNORE INTO reminders_sent (document_id, block_id, due_at, sent_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![t.document_id, t.block_id, due, now],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn structure_order(&self, id: &str) -> Result<Vec<String>> {
         let structure: String = self.conn.query_row(
             "SELECT structure FROM document_structure WHERE document_id = ?1",
@@ -1017,6 +1061,7 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM tags WHERE document_id = ?1",
         "DELETE FROM blocks_fts WHERE document_id = ?1",
         "DELETE FROM tasks WHERE document_id = ?1",
+        "DELETE FROM reminders_sent WHERE document_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
     ] {
         tx.execute(sql, [id])?;

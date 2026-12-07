@@ -20,4 +20,5 @@ tauri = { version = "2", features = ["tray-icon"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"

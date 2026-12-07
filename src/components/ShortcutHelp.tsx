@@ -3,6 +3,7 @@ import type {
   BackgroundStatus,
   ContextApi,
   QuickNoteStatus,
+  ReminderSettings,
 } from "../api/types";
 import {
   acceleratorFromEvent,
@@ -154,6 +155,96 @@ function BackgroundSettings({ api }: { api: ContextApi }) {
   );
 }
 
+/** Erinnerungen an fällige Aufgaben (nur Desktop). */
+function ReminderSection({ api }: { api: ContextApi }) {
+  const [settings, setSettings] = useState<ReminderSettings | null>(null);
+  const [time, setTime] = useState("");
+  const [failure, setFailure] = useState<string | null>(null);
+  const [tested, setTested] = useState(false);
+
+  useEffect(() => {
+    api.reminderSettings().then(
+      (s) => {
+        setSettings(s);
+        if (s) setTime(s.allDayTime);
+      },
+      (e) => setFailure(String(e)),
+    );
+  }, [api]);
+
+  if (!settings && !failure) return null;
+
+  const change = async (next: ReminderSettings) => {
+    setFailure(null);
+    try {
+      const saved = await api.setReminderSettings(next);
+      setSettings(saved);
+      setTime(saved.allDayTime);
+    } catch (e) {
+      setFailure(String(e));
+      if (settings) setTime(settings.allDayTime);
+    }
+  };
+
+  const test = async () => {
+    setFailure(null);
+    try {
+      await api.testNotification();
+      setTested(true);
+    } catch (e) {
+      setFailure(String(e));
+    }
+  };
+
+  return (
+    <section className="ctx-help__quick" aria-label="Erinnerungen">
+      <h3 className="ctx-help__subtitle">Erinnerungen</h3>
+      {settings && (
+        <>
+          <label className="ctx-help__check">
+            <input
+              type="checkbox"
+              checked={settings.enabled}
+              onChange={(e) =>
+                void change({ ...settings, enabled: e.target.checked })
+              }
+            />
+            Bei Fälligkeit einer Aufgabe benachrichtigen
+          </label>
+          <label className="ctx-help__check">
+            Ganztägige Aufgaben um
+            <input
+              type="time"
+              className="ctx-input ctx-input--time"
+              aria-label="Uhrzeit für ganztägige Aufgaben"
+              value={time}
+              disabled={!settings.enabled}
+              onChange={(e) => setTime(e.target.value)}
+              onBlur={() =>
+                time !== settings.allDayTime &&
+                void change({ ...settings, allDayTime: time })
+              }
+            />
+          </label>
+          <p className="ctx-hint">
+            Wirkt nur, solange context läuft (auch im Hintergrund). Ein Klick
+            auf die Meldung öffnet die Aufgaben.{" "}
+            <button
+              type="button"
+              className="ctx-btn ctx-btn--small"
+              onClick={() => void test()}
+            >
+              Probemeldung
+            </button>
+            {tested && " Gesendet – keine Meldung zu sehen? Dann in den Systemeinstellungen Benachrichtigungen für context erlauben."}
+          </p>
+        </>
+      )}
+      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+    </section>
+  );
+}
+
 /** Übersicht der Tastenkürzel (Strg/⌘ + /). */
 export function ShortcutHelp({ api, onClose }: Props) {
   return (
@@ -196,6 +287,7 @@ export function ShortcutHelp({ api, onClose }: Props) {
         </dl>
         <QuickNoteSettings api={api} />
         <BackgroundSettings api={api} />
+        <ReminderSection api={api} />
       </div>
     </div>
   );

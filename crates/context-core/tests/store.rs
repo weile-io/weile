@@ -1068,3 +1068,81 @@ fn set_task_due_replaces_and_removes_the_element() {
         Err(Error::NotFound(_))
     ));
 }
+
+// ---------------------------------------------------------------------- Erinnerungen
+
+const NINE_H: i64 = 9 * 60 * MIN;
+
+#[test]
+fn reminders_fire_once_per_due_date() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    let day = T0; // Tagesbeginn einer ganztägigen Fälligkeit
+    s.save_document(
+        &d.id,
+        &[
+            task_with("a", json!([{"type": "text", "text": "Termin", "styles": {}}, due(day + 14 * 60 * MIN, false)])),
+            task_with("b", json!([{"type": "text", "text": "Ganzer Tag", "styles": {}}, due(day, true)])),
+            task("c", "ohne", false),
+        ],
+        T0,
+    )
+    .unwrap();
+
+    let ids = |v: Vec<Task>| v.into_iter().map(|t| t.block_id).collect::<Vec<_>>();
+    assert!(s
+        .pending_reminders(day + NINE_H - 1, NINE_H)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        ids(s.pending_reminders(day + NINE_H, NINE_H).unwrap()),
+        ["b"]
+    );
+    let both = s.pending_reminders(day + 14 * 60 * MIN, NINE_H).unwrap();
+    assert_eq!(ids(both.clone()), ["b", "a"], "früheste zuerst");
+
+    s.mark_reminded(&both, day + 14 * 60 * MIN).unwrap();
+    assert!(s
+        .pending_reminders(day + 20 * 60 * MIN, NINE_H)
+        .unwrap()
+        .is_empty());
+
+    // Neue Fälligkeit: wieder erinnern.
+    let later = DueInput {
+        at: day + 16 * 60 * MIN,
+        all_day: false,
+        tz: TZ.into(),
+    };
+    s.set_task_due(&d.id, "a", Some(&later), day + 15 * 60 * MIN)
+        .unwrap();
+    assert!(s
+        .pending_reminders(day + 15 * 60 * MIN, NINE_H)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        ids(s.pending_reminders(day + 16 * 60 * MIN, NINE_H).unwrap()),
+        ["a"]
+    );
+
+    // Abgehakt oder im Papierkorb: keine Erinnerung.
+    s.set_task_checked(&d.id, "a", true, day + 16 * 60 * MIN)
+        .unwrap();
+    assert!(s
+        .pending_reminders(day + 17 * 60 * MIN, NINE_H)
+        .unwrap()
+        .is_empty());
+    s.set_task_checked(&d.id, "a", false, day + 17 * 60 * MIN)
+        .unwrap();
+    assert_eq!(
+        s.pending_reminders(day + 17 * 60 * MIN, NINE_H)
+            .unwrap()
+            .len(),
+        1
+    );
+    s.trash(&d.id, day + 18 * 60 * MIN).unwrap();
+    assert!(s
+        .pending_reminders(day + 18 * 60 * MIN, NINE_H)
+        .unwrap()
+        .is_empty());
+    s.purge(&d.id).unwrap();
+}

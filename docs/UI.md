@@ -134,6 +134,10 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - In der Aufgabenansicht stehen Aufgaben mit Fälligkeit oben in „Überfällig“, „Heute“,
   „Demnächst“ (nach Datum, mit Dokumentname), darunter „Ohne Fälligkeit“ nach Dokument. An jeder
   offenen Aufgabe lässt sich die Fälligkeit setzen, ändern oder entfernen.
+- **Erinnerungen** (Desktop): Systemmeldung „Fällig: Preise besorgen – in „Wattturnier““ zur
+  Fälligkeit, bei ganztägigen zur eingestellten Uhrzeit; mehrere auf einmal als Sammelmeldung.
+  Klick öffnet die Aufgabenansicht. Einstellungen in der Übersicht (`Strg/⌘ + /`): an/aus,
+  Uhrzeit für ganztägige Aufgaben, „Probemeldung“ zum Prüfen, ob das System Meldungen zeigt.
 
 ## 7b. Export (Phase 3)
 

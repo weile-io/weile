@@ -188,6 +188,13 @@ CREATE TABLE tasks (                      -- aus `checkListItem`-Blöcken abgele
   due_all_day INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (document_id, block_id)
 );
+CREATE TABLE reminders_sent (              -- verschickte Erinnerungen (Migration 0004), nicht abgeleitet
+  document_id TEXT NOT NULL,
+  block_id    TEXT NOT NULL,
+  due_at      INTEGER NOT NULL,
+  sent_at     INTEGER NOT NULL,
+  PRIMARY KEY (document_id, block_id, due_at)
+);
 CREATE INDEX idx_tasks_checked ON tasks(checked, checked_at);
 
 CREATE VIRTUAL TABLE blocks_fts USING fts5(
@@ -342,7 +349,20 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
     Aufgabenansicht und als Chip im Dokument.
   - Markdown-Export: `📅 JJJJ-MM-TT`, mit Uhrzeit `📅 JJJJ-MM-TT HH:MM` (Schreibweise des
     Obsidian-Plugins „Tasks“, das nur das Datum auswertet).
-- Bewusst **nicht** in v1: Erinnerungen, Prioritäten, Wiederholungen (siehe OFFENE_PUNKTE.md, F14).
+- **Erinnerungen** (nur Desktop, `src-tauri/src/reminders.rs`): Ein Thread fragt alle 30 s
+  `Store::pending_reminders` nach offenen Aufgaben, deren Erinnerungszeit erreicht ist: die
+  Fälligkeit, bei ganztägigen die eingestellte Uhrzeit (Standard 9:00) an diesem Tag. Verschickte
+  Erinnerungen stehen in `reminders_sent` (Migration 0004), Schlüssel ist Dokument, Block **und**
+  Fälligkeit; eine geänderte Fälligkeit erinnert also erneut. Die Tabelle ist nicht abgeleitet und
+  übersteht deshalb das Neuschreiben von `tasks` beim Speichern.
+  - Mehrere fällige Aufgaben auf einmal (etwa nach dem Start der App) ergeben **eine**
+    Sammelmeldung („5 Aufgaben fällig“, die ersten drei mit Namen).
+  - Gemerkt wird vor dem Zeigen: lieber eine verlorene Meldung als dieselbe alle 30 s.
+  - Meldungen über `tauri-plugin-notification` (2.8.1). Ein Klick (`tap`) holt das Fenster nach
+    vorn und schickt `open-tasks` an das Frontend, das die Aufgabenansicht öffnet.
+  - Einstellungen in `settings` unter `reminders`: `{ enabled, allDayTime: "HH:MM" }`, Standard an.
+  - Wirkt nur, solange die App läuft (auch versteckt im Hintergrund).
+- Bewusst **nicht** in v1: Prioritäten, Wiederholungen, „Später erinnern“.
 
 ### 6.6 Suche
 

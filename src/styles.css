@@ -210,6 +210,7 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .ctx-tasks__heading { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .ctx-tasks__heading--plain { margin: 24px 0 0; }
 .ctx-tasks__group--overdue .ctx-tasks__heading { color: #c62828; }
+.ctx-input--time { width: auto; padding: 2px 6px; margin-left: 6px; }
 .ctx-trash__actions, .ctx-confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* ---- Phase 4: Tastenkürzel-Hilfe ---- */

@@ -108,6 +108,13 @@ export interface BackgroundStatus {
   asked: boolean;
 }
 
+/** Erinnerungen an fällige Aufgaben (nur Desktop). */
+export interface ReminderSettings {
+  enabled: boolean;
+  /** Uhrzeit für ganztägige Fälligkeiten, `HH:MM`. */
+  allDayTime: string;
+}
+
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
 
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
@@ -159,6 +166,13 @@ export interface ContextApi {
   requestQuit(): Promise<void>;
   /** Sofort beenden (nach dem Speichern). */
   quitApp(): Promise<void>;
+  /** `null` in der Browser-Vorschau (dort gibt es keine Systembenachrichtigungen). */
+  reminderSettings(): Promise<ReminderSettings | null>;
+  setReminderSettings(settings: ReminderSettings): Promise<ReminderSettings>;
+  /** Zeigt eine Probemeldung, um zu prüfen, ob das System Benachrichtigungen von context zeigt. */
+  testNotification(): Promise<void>;
+  /** Klick auf eine Erinnerung: Aufgabenansicht öffnen. */
+  onOpenTasks(handler: () => void): () => void;
   /** Erstes Schließen: Frage anzeigen, ob die App im Hintergrund weiterlaufen soll. */
   onBackgroundAsk(handler: () => void): () => void;
   /** Das Fenster wurde versteckt. */
