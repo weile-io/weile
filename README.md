@@ -43,6 +43,8 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Fälligkeit: `/` → „Fälligkeit“ setzt ein Datum („morgen“, „Fr 14 Uhr“, „nächste Woche“) als
   Chip in die Aufgabe; Klick darauf ändert es. Die Aufgabenansicht gliedert in Überfällig, Heute,
   Demnächst und Ohne Fälligkeit und kann die Fälligkeit auch selbst setzen.
+- Autostart beim Anmelden (abschaltbar, Standard aus, unter `Strg/⌘ + /`): startet versteckt
+  mit Tray-Symbol, damit Schnellnotiz und Erinnerungen ab der Anmeldung wirken.
 - Erinnerungen (Desktop): Systemmeldung, wenn eine Aufgabe fällig wird (ganztägige um 9:00,
   einstellbar unter `Strg/⌘ + /`); Klick öffnet die Aufgaben. Nur solange die App läuft.
 - Weiterlaufen im Hintergrund: Schließen versteckt das Fenster (abschaltbar, beim ersten Mal wird

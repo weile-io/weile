@@ -4,6 +4,8 @@
 //! die aktuelle Zeit eingesetzt und Fehler in Strings übersetzt.
 
 #[cfg(desktop)]
+mod autostart;
+#[cfg(desktop)]
 mod background;
 #[cfg(desktop)]
 mod reminders;
@@ -381,6 +383,19 @@ fn set_reminder_settings(db: Db, settings: reminders::Settings) -> CmdResult<rem
     reminders::save(&mut store, &settings)
 }
 
+/// Autostart beim Anmelden (Eintrag beim Betriebssystem).
+#[cfg(desktop)]
+#[tauri::command]
+fn autostart_status(app: tauri::AppHandle) -> CmdResult<autostart::Status> {
+    autostart::status(&app)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, enabled: bool) -> CmdResult<autostart::Status> {
+    autostart::set(&app, enabled)
+}
+
 /// Probemeldung, um zu sehen, ob das System Benachrichtigungen von context zeigt.
 #[cfg(desktop)]
 #[tauri::command]
@@ -418,6 +433,11 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(autostart::ARG)
+                .build(),
+        )
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 background::on_close_requested(window, api);
@@ -426,6 +446,16 @@ pub fn run() {
         .on_menu_event(|app, event| background::on_menu(app, event.id().as_ref()));
     let app = builder
         .setup(|app| {
+            // Das Hauptfenster ist in tauri.conf.json unsichtbar angelegt: Beim Autostart bleibt
+            // es versteckt (nur Tray), sonst wird es sofort gezeigt.
+            #[cfg(desktop)]
+            if !autostart::is_login_start(std::env::args()) {
+                background::show_main(app.handle());
+            }
+            #[cfg(not(desktop))]
+            if let Some(w) = app.get_webview_window("main") {
+                w.show()?;
+            }
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let store = Store::open(&dir.join("context.db"))?;
@@ -451,6 +481,7 @@ pub fn run() {
                     eprintln!("context: App-Menü nicht angepasst: {e}");
                 }
                 reminders::start(app.handle());
+                autostart::refresh(app.handle());
             }
             Ok(())
         })
@@ -481,6 +512,10 @@ pub fn run() {
             get_setting,
             set_setting,
             export_all,
+            #[cfg(desktop)]
+            autostart_status,
+            #[cfg(desktop)]
+            set_autostart,
             #[cfg(desktop)]
             reminder_settings,
             #[cfg(desktop)]

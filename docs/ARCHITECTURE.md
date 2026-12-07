@@ -405,6 +405,12 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
 
 ### 6.8 Hintergrundbetrieb, Tray und Beenden
 
+**Autostart** (`src-tauri/src/autostart.rs`): optional über `tauri-plugin-autostart`; der Eintrag
+startet die App mit `--autostart`, dann bleibt das (in `tauri.conf.json` unsichtbar angelegte)
+Fenster versteckt. Ein vorhandener Eintrag wird bei jedem Start außerhalb der
+Entwicklungsversion auf die aktuelle Programmdatei aktualisiert. Details in OFFENE_PUNKTE.md, 4b.
+
+
 Damit die systemweite Schnellnotiz auch bei geschlossenem Fenster wirkt, läuft die App weiter.
 Umsetzung in `src-tauri/src/background.rs`:
 

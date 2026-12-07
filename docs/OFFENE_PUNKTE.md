@@ -1,7 +1,7 @@
 # Offene Punkte
 
 Stand: 07.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
-der Aufgabenansicht mit Fälligkeiten (F13) und Erinnerungen (F14).
+der Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14) und Autostart (F9).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -15,7 +15,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F5 | **„Gehe zu Datum“ / „Gehe zu gestern“** in der Befehlspalette | Steht im UI-Entwurf (UI.md, Abschnitt 7). |
 | F6 | **Gelöschte Blöcke in der Historie sichtbar machen** | Ein früherer Stand markiert nur Blöcke, die gegenüber dem Stand davor neu oder geändert sind. Was danach weggefallen ist, ist nicht hervorgehoben. |
 | F7 | **Re-Import des JSON-Exports** | Das Format (Version 1, mit vollständiger Historie) ist dafür ausgelegt, ein Import fehlt aber. |
-| F9 | **Autostart beim Anmelden** | Ohne Autostart läuft die App nach einem Neustart des Rechners nicht, die Schnellnotiz wirkt erst nach dem ersten Start, und Erinnerungen (F14) kommen erst dann. Möglich mit `tauri-plugin-autostart`; Verhalten je Plattform vorher prüfen. |
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
 | F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
@@ -52,8 +51,8 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   eine andere Zone kann der Tag um eins verrutscht angezeigt werden. Es gibt keine
   Wiederholungen.
 - **Erinnerungen** (F14, umgesetzt):
-  - Nur solange die App läuft. Ohne Autostart (F9) gibt es nach einem Neustart des Rechners
-    keine Erinnerungen, bis context geöffnet wird; dann kommen die verpassten als eine
+  - Nur solange die App läuft. Mit Autostart (F9, abschaltbar, Standard aus) ab der Anmeldung;
+    ohne ihn erst, wenn context geöffnet wird, dann kommen die verpassten als eine
     Sammelmeldung.
   - Kein „Später erinnern“: Eine verschickte Erinnerung kommt nicht wieder, außer die
     Fälligkeit wird geändert.
@@ -130,6 +129,29 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   hängendes Frontend), wird trotzdem beendet.
 - **Snap/Flatpak:** Die Einzelinstanz braucht dort zusätzliche D-Bus-Freigaben (Plugin-Doku).
   Derzeit werden keine solchen Pakete gebaut.
+
+## 4b. Autostart (F9, umgesetzt)
+
+- Standard **aus**; einschalten in der Übersicht (`Strg/⌘ + /`). Der Eintrag liegt beim
+  Betriebssystem (`tauri-plugin-autostart` 2.7.0): Linux `~/.config/autostart/context.desktop`,
+  macOS LaunchAgent `~/Library/LaunchAgents/context.plist`, Windows Registry (Run-Schlüssel).
+- Beim Autostart läuft die App mit `--autostart` und bleibt versteckt (Fenster in
+  `tauri.conf.json` unsichtbar angelegt, beim normalen Start in `setup` gezeigt).
+- Bei jedem Start (nicht in der Entwicklungsversion) wird ein vorhandener Eintrag neu
+  geschrieben, damit er auf die aktuelle Programmdatei zeigt, z. B. nach Verschieben eines
+  AppImage. Folge: Sind zwei Kopien installiert (etwa AppImage und `.deb`), gewinnt die zuletzt
+  gestartete.
+- **Geprüft** unter Linux mit Xvfb: Ein veralteter Eintrag wird auf die aktuelle Programmdatei
+  mit `--autostart` umgeschrieben; Start mit `--autostart` zeigt kein Fenster; ein zweiter
+  Start holt das versteckte Fenster nach vorn. Nicht geprüft: das Tray-Symbol nach verstecktem
+  Start (Xvfb hat keinen Tray-Bereich) und echtes Anmelden an einer Desktop-Sitzung.
+- **macOS und Windows nicht geprüft.** Aus Erfahrung, nicht geprüft: Neuere macOS-Versionen
+  melden beim Anlegen eines LaunchAgents „Hintergrundobjekt hinzugefügt“.
+- **Deinstallieren entfernt den Eintrag nicht** (das Plugin hat dafür keinen Haken, die
+  Installer kennen den Eintrag nicht). Vorher Autostart abschalten, sonst bleibt ein Eintrag
+  auf eine fehlende Programmdatei zurück.
+- Der Name `context` des Eintrags ist allgemein und könnte mit einer anderen App kollidieren
+  (siehe F12, Name).
 
 ## 5. Tests und Qualität
 

@@ -108,6 +108,13 @@ export interface BackgroundStatus {
   asked: boolean;
 }
 
+/** Autostart beim Anmelden (nur Desktop). Der Eintrag liegt beim Betriebssystem. */
+export interface AutostartStatus {
+  enabled: boolean;
+  /** Hinweis, z. B. in der Entwicklungsversion. */
+  note: string | null;
+}
+
 /** Erinnerungen an fällige Aufgaben (nur Desktop). */
 export interface ReminderSettings {
   enabled: boolean;
@@ -166,6 +173,10 @@ export interface ContextApi {
   requestQuit(): Promise<void>;
   /** Sofort beenden (nach dem Speichern). */
   quitApp(): Promise<void>;
+  /** `null` in der Browser-Vorschau. */
+  autostartStatus(): Promise<AutostartStatus | null>;
+  /** Autostart ein-/ausschalten; beim Autostart startet die App versteckt (nur Tray). */
+  setAutostart(enabled: boolean): Promise<AutostartStatus>;
   /** `null` in der Browser-Vorschau (dort gibt es keine Systembenachrichtigungen). */
   reminderSettings(): Promise<ReminderSettings | null>;
   setReminderSettings(settings: ReminderSettings): Promise<ReminderSettings>;

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type {
+  AutostartStatus,
   BackgroundStatus,
   ContextApi,
   QuickNoteStatus,
@@ -155,6 +156,54 @@ function BackgroundSettings({ api }: { api: ContextApi }) {
   );
 }
 
+/** Autostart beim Anmelden (nur Desktop). */
+function AutostartSettings({ api }: { api: ContextApi }) {
+  const [status, setStatus] = useState<AutostartStatus | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.autostartStatus().then(setStatus, (e) => setFailure(String(e)));
+  }, [api]);
+
+  if (!status && !failure) return null;
+
+  const change = async (enabled: boolean) => {
+    setFailure(null);
+    setBusy(true);
+    try {
+      setStatus(await api.setAutostart(enabled));
+    } catch (e) {
+      setFailure(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="ctx-help__quick" aria-label="Autostart">
+      <h3 className="ctx-help__subtitle">Autostart</h3>
+      {status && (
+        <label className="ctx-help__check">
+          <input
+            type="checkbox"
+            checked={status.enabled}
+            disabled={busy}
+            onChange={(e) => void change(e.target.checked)}
+          />
+          Beim Anmelden starten (versteckt, nur Tray-Symbol)
+        </label>
+      )}
+      <p className="ctx-hint">
+        Damit wirken Schnellnotiz und Erinnerungen ab der Anmeldung, ohne dass
+        du context erst öffnen musst.
+      </p>
+      {status?.note && <p className="ctx-hint">{status.note}</p>}
+      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+    </section>
+  );
+}
+
 /** Erinnerungen an fällige Aufgaben (nur Desktop). */
 function ReminderSection({ api }: { api: ContextApi }) {
   const [settings, setSettings] = useState<ReminderSettings | null>(null);
@@ -287,6 +336,7 @@ export function ShortcutHelp({ api, onClose }: Props) {
         </dl>
         <QuickNoteSettings api={api} />
         <BackgroundSettings api={api} />
+        <AutostartSettings api={api} />
         <ReminderSection api={api} />
       </div>
     </div>

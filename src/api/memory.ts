@@ -276,6 +276,12 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     async quitApp() {
       calls.push('quitApp');
     },
+    async autostartStatus() {
+      return null;
+    },
+    async setAutostart() {
+      throw new Error('Autostart gibt es nur in der Desktop-App');
+    },
     async reminderSettings() {
       return null;
     },
