@@ -6,7 +6,7 @@ import { HistoryBar } from '../components/HistoryBar';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
-import { registerFlusher } from '../lib/pendingSaves';
+import { registerFlusher, trackSave } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -70,8 +70,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onTrashed
     const t = pendingTitle.current;
     pendingTitle.current = null;
     if (t === null) return Promise.resolve();
-    return api
-      .setTitle(id, t)
+    return trackSave(api.setTitle(id, t))
       .then((m) => {
         docLinkStore.remember([m]);
         setMeta(m);

@@ -23,16 +23,21 @@ const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.c
      (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag))";
 
 fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
-    let tags: Option<String> = r.get(8)?;
+    meta_from_row_at(r, 0)
+}
+
+/// Liest `META_COLS` ab Spalte `o` (für Abfragen, die davor eigene Spalten haben).
+fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
+    let tags: Option<String> = r.get(o + 8)?;
     Ok(DocumentMeta {
-        id: r.get(0)?,
-        title: r.get(1)?,
-        anchor_at: r.get(2)?,
-        anchor_tz: r.get(3)?,
-        snippet: r.get(4)?,
-        created_at: r.get(5)?,
-        updated_at: r.get(6)?,
-        deleted_at: r.get(7)?,
+        id: r.get(o)?,
+        title: r.get(o + 1)?,
+        anchor_at: r.get(o + 2)?,
+        anchor_tz: r.get(o + 3)?,
+        snippet: r.get(o + 4)?,
+        created_at: r.get(o + 5)?,
+        updated_at: r.get(o + 6)?,
+        deleted_at: r.get(o + 7)?,
         tags: tags
             .map(|t| t.split(TAG_SEP).map(str::to_string).collect())
             .unwrap_or_default(),
@@ -154,7 +159,7 @@ impl Store {
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
                     write_block_version(&tx, id, &fb.id, "create", Some(fb), now, window)?;
-                    write_derived(&tx, id, fb)?;
+                    write_derived(&tx, id, fb, now)?;
                     result.created.push(fb.id.clone());
                 }
                 Some(old) if old != fb => {
@@ -163,7 +168,7 @@ impl Store {
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
                     write_block_version(&tx, id, &fb.id, "update", Some(fb), now, window)?;
-                    write_derived(&tx, id, fb)?;
+                    write_derived(&tx, id, fb, now)?;
                     result.updated.push(fb.id.clone());
                 }
                 Some(_) => {}
@@ -589,6 +594,104 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // ------------------------------------------------------------------ Aufgaben
+
+    /// Aufgaben (Checklisten-Blöcke) aller Dokumente außerhalb des Papierkorbs.
+    ///
+    /// Offene Aufgaben kommen zuerst, nach Ankerzeit des Dokuments (neueste zuerst) und innerhalb
+    /// eines Dokuments in Dokument-Reihenfolge. Mit `include_done` folgen höchstens `done_limit`
+    /// erledigte Aufgaben, zuletzt abgehakte zuerst.
+    pub fn list_tasks(&self, include_done: bool, done_limit: usize) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT t.document_id, t.block_id, t.text, t.checked, t.checked_at, {META_COLS} \
+             FROM tasks t JOIN documents d ON d.id = t.document_id \
+             WHERE d.deleted_at IS NULL AND t.checked = ?1 \
+             ORDER BY t.checked_at DESC, d.anchor_at DESC, d.id LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut query = |checked: bool, limit: i64| -> Result<Vec<Task>> {
+            let rows = stmt.query_map(params![checked, limit], |r| {
+                Ok(Task {
+                    document_id: r.get(0)?,
+                    block_id: r.get(1)?,
+                    text: r.get(2)?,
+                    checked: r.get(3)?,
+                    checked_at: r.get(4)?,
+                    document: meta_from_row_at(r, 5)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let mut open = query(false, -1)?;
+        // Innerhalb eines Dokuments in der Reihenfolge, in der die Aufgaben dort stehen.
+        let mut positions: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for t in &open {
+            if !positions.contains_key(&t.document_id) {
+                let pos = self
+                    .structure_order(&t.document_id)?
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, id)| (id, i))
+                    .collect();
+                positions.insert(t.document_id.clone(), pos);
+            }
+        }
+        let pos = |t: &Task| {
+            positions[&t.document_id]
+                .get(&t.block_id)
+                .copied()
+                .unwrap_or(usize::MAX)
+        };
+        open.sort_by(|a, b| {
+            b.document
+                .anchor_at
+                .cmp(&a.document.anchor_at)
+                .then_with(|| a.document_id.cmp(&b.document_id))
+                .then_with(|| pos(a).cmp(&pos(b)))
+        });
+        if include_done {
+            open.extend(query(true, done_limit as i64)?);
+        }
+        Ok(open)
+    }
+
+    /// Hakt eine Aufgabe ab oder öffnet sie wieder. Läuft über `save_document`, damit die Änderung
+    /// wie jede Bearbeitung in der Historie landet.
+    pub fn set_task_checked(
+        &mut self,
+        document_id: &str,
+        block_id: &str,
+        checked: bool,
+        now: i64,
+    ) -> Result<SaveResult> {
+        let mut doc = self.get_document(document_id)?;
+        let block = blocks::find_mut(&mut doc.blocks, block_id).ok_or_else(|| {
+            Error::NotFound(format!("Block {block_id} in Dokument {document_id}"))
+        })?;
+        if block.kind != blocks::TASK_TYPE {
+            return Err(Error::Invalid(format!(
+                "Block {block_id} ist keine Aufgabe"
+            )));
+        }
+        match block.props.as_object_mut() {
+            Some(props) => {
+                props.insert("checked".into(), Value::Bool(checked));
+            }
+            None => block.props = serde_json::json!({ "checked": checked }),
+        }
+        self.save_document(document_id, &doc.blocks, now)
+    }
+
+    fn structure_order(&self, id: &str) -> Result<Vec<String>> {
+        let structure: String = self.conn.query_row(
+            "SELECT structure FROM document_structure WHERE document_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
+        Ok(blocks::order(&structure))
+    }
+
     // ------------------------------------------------------------------ Papierkorb
 
     pub fn trash(&mut self, id: &str, now: i64) -> Result<DocumentMeta> {
@@ -810,12 +913,33 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
         "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ?2",
         params![doc, block_id],
     )?;
+    tx.execute(
+        "DELETE FROM tasks WHERE document_id = ?1 AND block_id = ?2",
+        params![doc, block_id],
+    )?;
     Ok(())
 }
 
-fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock) -> Result<()> {
+fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: i64) -> Result<()> {
+    // Vor dem Löschen merken, seit wann die Aufgabe abgehakt ist (bleibt bei Textänderungen erhalten).
+    let was_checked_at: Option<i64> = tx
+        .query_row(
+            "SELECT checked_at FROM tasks WHERE document_id = ?1 AND block_id = ?2 AND checked = 1",
+            params![doc, fb.id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
     clear_derived(tx, doc, &fb.id)?;
     let ex = extract(parse_content(fb).as_ref());
+    if fb.kind == blocks::TASK_TYPE {
+        let checked = blocks::is_checked(&serde_json::from_str(&fb.props)?);
+        let checked_at = checked.then(|| was_checked_at.unwrap_or(now));
+        tx.execute(
+            "INSERT INTO tasks (document_id, block_id, checked, text, checked_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![doc, fb.id, checked, ex.text, checked_at],
+        )?;
+    }
     for target in &ex.links {
         tx.execute(
             "INSERT INTO links (source_document_id, source_block_id, target_document_id) VALUES (?1, ?2, ?3)",
@@ -847,6 +971,7 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM links WHERE source_document_id = ?1",
         "DELETE FROM tags WHERE document_id = ?1",
         "DELETE FROM blocks_fts WHERE document_id = ?1",
+        "DELETE FROM tasks WHERE document_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
     ] {
         tx.execute(sql, [id])?;

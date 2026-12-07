@@ -128,6 +128,43 @@ fn walk(v: &Value, ex: &mut Extracted, parts: &mut Vec<String>) {
     }
 }
 
+/// Block-Typ von BlockNote für Checklisten-Einträge; jeder davon ist eine Aufgabe.
+pub const TASK_TYPE: &str = "checkListItem";
+
+/// Ob ein Checklisten-Block abgehakt ist (`props.checked`).
+pub fn is_checked(props: &Value) -> bool {
+    props
+        .get("checked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// IDs aller Blöcke einer Struktur in Dokument-Reihenfolge (Tiefensuche).
+pub fn order(structure: &[StructureNode]) -> Vec<String> {
+    fn walk(nodes: &[StructureNode], out: &mut Vec<String>) {
+        for n in nodes {
+            out.push(n.id.clone());
+            walk(&n.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(structure, &mut out);
+    out
+}
+
+/// Sucht einen Block im Baum und gibt ihn veränderbar zurück.
+pub fn find_mut<'a>(blocks: &'a mut [Block], id: &str) -> Option<&'a mut Block> {
+    for b in blocks {
+        if b.id == id {
+            return Some(b);
+        }
+        if let Some(found) = find_mut(&mut b.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// Kürzt Text auf höchstens `max` Zeichen (an Zeichengrenzen) und hängt `…` an.
 pub fn truncate(text: &str, max: usize) -> String {
     if text.chars().count() <= max {

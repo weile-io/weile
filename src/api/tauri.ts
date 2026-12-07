@@ -35,6 +35,8 @@ export const tauriApi: ContextApi = {
   suggestDocuments: (query, around, exclude) =>
     invoke('suggest_documents', { query, around, exclude: exclude ?? null }),
   allTags: () => invoke('all_tags'),
+  listTasks: (includeDone) => invoke('list_tasks', { includeDone }),
+  setTaskChecked: (documentId, blockId, checked) => invoke('set_task_checked', { documentId, blockId, checked }),
   trash: (id) => invoke('trash', { id }),
   restore: (id) => invoke('restore', { id }),
   listTrash: () => invoke('list_trash'),

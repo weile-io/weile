@@ -8,10 +8,11 @@ import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
 import { localTimeZone } from './lib/time';
 import { DocumentView } from './views/DocumentView';
+import { TasksView } from './views/TasksView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 
-type Route = { view: 'timeline' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean };
+type Route = { view: 'timeline' } | { view: 'tasks' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean };
 
 interface Notice {
   text: string;
@@ -166,6 +167,7 @@ export function App({ api, now = Date.now }: Props) {
   const commands: Command[] = [
     { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
     { id: 'timeline', label: 'Zur Timeline', hint: 'Esc', run: () => go({ view: 'timeline' }) },
+    { id: 'tasks', label: 'Aufgaben anzeigen', run: () => go({ view: 'tasks' }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
     { id: 'export', label: 'Alles exportieren (JSON + Markdown)', run: () => void runExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
@@ -245,6 +247,9 @@ export function App({ api, now = Date.now }: Props) {
         <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
           Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
         </button>
+        <button type="button" className="ctx-btn ctx-btn--quiet" aria-pressed={route.view === 'tasks'} onClick={() => go({ view: 'tasks' })}>
+          Aufgaben
+        </button>
         <button type="button" className="ctx-btn ctx-btn--quiet" aria-pressed={route.view === 'trash'} onClick={() => go({ view: 'trash' })}>
           Papierkorb
         </button>
@@ -278,6 +283,8 @@ export function App({ api, now = Date.now }: Props) {
       )}
       {route.view === 'timeline' ? (
         <TimelineView key={`tl-${pos}-${reload}`} api={api} now={now} onOpen={(id) => go({ view: 'doc', id })} onCreate={(at) => void create(at)} onError={onError} />
+      ) : route.view === 'tasks' ? (
+        <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id) => go({ view: 'doc', id })} onError={onError} />
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
       ) : (

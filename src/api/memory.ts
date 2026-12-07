@@ -1,11 +1,13 @@
-import { extractBlocks, normalizeTag } from '../lib/blocks';
-import { HIT_END, HIT_START, type BlockJson, type ContextApi, type DocumentData, type DocumentMeta, type ExportFile, type SaveResult } from './types';
+import { extractBlocks, findTasks, normalizeTag, withTaskChecked } from '../lib/blocks';
+import { HIT_END, HIT_START, type BlockJson, type ContextApi, type DocumentData, type DocumentMeta, type ExportFile, type SaveResult, type Task } from './types';
 
 interface Entry {
   meta: Omit<DocumentMeta, 'snippet' | 'tags'>;
   blocks: BlockJson[];
   /** Ein Schnappschuss pro Speichern, für die Historie. */
   versions: { at: number; blocks: BlockJson[] }[];
+  /** Seit wann eine Aufgabe abgehakt ist, je Block-ID (Rust: `tasks.checked_at`). */
+  checkedAt: Map<string, number>;
 }
 
 const clone = <T,>(v: T): T => structuredClone(v);
@@ -88,6 +90,7 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
         meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null },
         blocks: [],
         versions: [],
+        checkedAt: new Map(),
       };
       docs.set(id, e);
       return metaOf(e);
@@ -111,6 +114,9 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
         const now = clock();
         e.blocks = clone(blocks);
         e.meta.updatedAt = now;
+        const done = new Set(findTasks(blocks).filter((t) => t.checked).map((t) => t.blockId));
+        [...e.checkedAt.keys()].forEach((k) => !done.has(k) && e.checkedAt.delete(k));
+        done.forEach((k) => !e.checkedAt.has(k) && e.checkedAt.set(k, now));
         e.versions.push({ at: now, blocks: clone(blocks) });
       }
       return res;
@@ -189,6 +195,25 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
       const counts = new Map<string, number>();
       live().forEach((m) => m.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)));
       return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    },
+    async listTasks(includeDone) {
+      const all: Task[] = [...docs.values()]
+        .filter((e) => e.meta.deletedAt === null)
+        .flatMap((e) => {
+          const document = metaOf(e);
+          return findTasks(e.blocks).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
+        });
+      // Stabil sortiert: innerhalb eines Dokuments bleibt die Dokument-Reihenfolge erhalten.
+      const open = all.filter((t) => !t.checked).sort((a, b) => byAnchorDesc(a.document, b.document));
+      const done = all.filter((t) => t.checked).sort((a, b) => (b.checkedAt ?? 0) - (a.checkedAt ?? 0)).slice(0, 100);
+      return includeDone ? [...open, ...done] : open;
+    },
+    async setTaskChecked(documentId, blockId, checked) {
+      const e = get(documentId);
+      const exists = findTasks(e.blocks).some((t) => t.blockId === blockId);
+      const next = withTaskChecked(e.blocks, blockId, checked);
+      if (!exists || !next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
+      return api.saveDocument(documentId, next);
     },
     async trash(id) {
       const e = get(id);

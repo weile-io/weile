@@ -48,6 +48,17 @@ export interface ParallelDocument extends DocumentMeta {
   to: number;
 }
 
+/** Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument. */
+export interface Task {
+  documentId: string;
+  blockId: string;
+  text: string;
+  checked: boolean;
+  /** Seit wann abgehakt (ms UTC); `null` bei offenen Aufgaben. */
+  checkedAt: number | null;
+  document: DocumentMeta;
+}
+
 /** Markierung der Treffer in `SearchHit.excerpt` (wie `HIT_START`/`HIT_END` im Rust-Kern). */
 export const HIT_START = '\u0002';
 export const HIT_END = '\u0003';
@@ -106,6 +117,13 @@ export interface ContextApi {
   search(query: string): Promise<SearchHit[]>;
   suggestDocuments(query: string, around: number, exclude?: string): Promise<DocumentMeta[]>;
   allTags(): Promise<[string, number][]>;
+  /**
+   * Aufgaben aller Dokumente außerhalb des Papierkorbs: zuerst die offenen (Dokument nach Ankerzeit,
+   * neueste zuerst; darin in Dokument-Reihenfolge), mit `includeDone` danach die zuletzt erledigten.
+   */
+  listTasks(includeDone: boolean): Promise<Task[]>;
+  /** Hakt eine Aufgabe ab oder öffnet sie wieder; landet wie jede Bearbeitung in der Historie. */
+  setTaskChecked(documentId: string, blockId: string, checked: boolean): Promise<SaveResult>;
   trash(id: string): Promise<DocumentMeta>;
   restore(id: string): Promise<DocumentMeta>;
   listTrash(): Promise<DocumentMeta[]>;

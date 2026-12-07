@@ -118,6 +118,26 @@ fn all_tags(db: Db) -> CmdResult<Vec<(String, i64)>> {
     with(&db, |s| s.all_tags())
 }
 
+/// Höchstens so viele erledigte Aufgaben liefert `list_tasks`.
+const DONE_TASKS_LIMIT: usize = 100;
+
+#[tauri::command]
+fn list_tasks(db: Db, include_done: bool) -> CmdResult<Vec<Task>> {
+    with(&db, |s| s.list_tasks(include_done, DONE_TASKS_LIMIT))
+}
+
+#[tauri::command]
+fn set_task_checked(
+    db: Db,
+    document_id: String,
+    block_id: String,
+    checked: bool,
+) -> CmdResult<SaveResult> {
+    with(&db, |s| {
+        s.set_task_checked(&document_id, &block_id, checked, now())
+    })
+}
+
 #[tauri::command]
 fn trash(db: Db, id: String) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.trash(&id, now()))
@@ -409,6 +429,8 @@ pub fn run() {
             search,
             suggest_documents,
             all_tags,
+            list_tasks,
+            set_task_checked,
             trash,
             restore,
             list_trash,

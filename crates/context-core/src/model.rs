@@ -148,3 +148,17 @@ pub struct ExportFile {
     pub name: String,
     pub markdown: String,
 }
+
+/// Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub document_id: String,
+    pub block_id: String,
+    pub text: String,
+    pub checked: bool,
+    /// Seit wann abgehakt (ms UTC); `None` bei offenen Aufgaben.
+    pub checked_at: Option<i64>,
+    /// Das Dokument, in dem die Aufgabe steht.
+    pub document: DocumentMeta,
+}

@@ -7,7 +7,10 @@ use rusqlite::Connection;
 use crate::Result;
 
 /// Migrationen in Reihenfolge; Index + 1 = `PRAGMA user_version` nach Anwendung.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_tasks.sql"),
+];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -61,6 +64,41 @@ mod tests {
         // Zweites Öffnen darf nichts erneut anwenden (würde an CREATE TABLE scheitern).
         open(&path).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tasks_migration_takes_over_existing_checklists() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO documents (id, anchor_at, anchor_tz, created_at, updated_at) VALUES ('d', 1, 'UTC', 1, 1);
+             INSERT INTO blocks VALUES ('d', 'a', 'checkListItem', '{\"checked\":true}', '[]', 42);
+             INSERT INTO blocks VALUES ('d', 'b', 'checkListItem', '{\"checked\":false}', '[]', 43);
+             INSERT INTO blocks VALUES ('d', 'c', 'paragraph', '{}', '[]', 44);
+             INSERT INTO blocks_fts (document_id, block_id, text) VALUES ('d', 'a', 'Preise besorgen');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let rows: Vec<(String, bool, String, Option<i64>)> = conn
+            .prepare("SELECT block_id, checked, text, checked_at FROM tasks ORDER BY block_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "a".to_string(),
+                    true,
+                    "Preise besorgen".to_string(),
+                    Some(42)
+                ),
+                ("b".to_string(), false, String::new(), None),
+            ]
+        );
     }
 
     #[test]

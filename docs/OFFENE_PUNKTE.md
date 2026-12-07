@@ -1,6 +1,7 @@
 # Offene Punkte
 
-Stand: 06.12.2026, nach Phase 4, der systemweiten Schnellnotiz und dem Hintergrundbetrieb (F1).
+Stand: 07.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
+der Aufgabenansicht.
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -18,6 +19,9 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
 | F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
+| F13 | **Fälligkeit für Aufgaben** | Inline-Element `due` (`props: { at, tz }`) nach dem Muster von `tag`, mit eigenem Auslöser im Editor; die Texteingabe für Zeiten („morgen 9 Uhr“) lässt sich wiederverwenden. Rust leitet `tasks.due_at` ab. Aufgabenansicht dann gegliedert in überfällig, heute, später. Vorher entscheiden: erscheinen Fälligkeiten auch in der Timeline? Dort steht bisher nur, wann etwas war (Ankerzeit), nicht, wann etwas fällig ist. |
+| F14 | **Erinnerungen** | Systembenachrichtigung zur Fälligkeit (F13), z. B. mit `tauri-plugin-notification`. Wirkt nur, solange die App läuft, hängt also am Hintergrundbetrieb (F1) und am Autostart (F9). |
+| F15 | **Aufgaben in Timeline und Seitenleiste** | Zahl offener Aufgaben an der Dokumentkarte; Sprung aus der Aufgabenliste direkt zum Block (Hervorhebung wie in der Historie). |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -37,6 +41,13 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   das Dokument im Papierkorb liegt. Das sollte gesperrt sein.
 - **`Strg/⌘ + K`** wird vor dem Editor abgefangen. Ob BlockNote das Kürzel selbst (z. B. für
   Links) belegt, ist nicht geprüft.
+- **Aufgaben:** „Stand wiederherstellen“ in der Historie setzt auch Haken zurück (folgerichtig,
+  weil die Aufgabe ein Block ist, kann aber überraschen). Aufgaben in Dokumenten im Papierkorb
+  sind ausgeblendet. Ohne Kürzel: die Ansicht ist nur über Kopfleiste und Palette erreichbar.
+- **Aufgaben, Abhaken bei offenem Dokument:** derzeit kein Problem, weil die Aufgabenliste und
+  ein Dokument nie gleichzeitig offen sind (die Liste wartet beim Öffnen auf ausstehende
+  Speichervorgänge). Mit F3 (Dokumente nebeneinander) müsste ein Abhaken von außen den offenen
+  Editor aktualisieren, sonst überschreibt dessen nächstes Speichern den Haken.
 - **In-Memory-API** (Browser-Vorschau und Tests) ist einfacher als der Rust-Kern: ein Stand je
   Speichern, kein Zusammenfassen, Suche nur in Titel und Textanfang.
 

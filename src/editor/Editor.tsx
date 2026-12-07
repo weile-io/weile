@@ -6,7 +6,7 @@ import { SuggestionMenuController, useCreateBlockNote, type DefaultReactSuggesti
 import { useEffect, useRef } from 'react';
 import type { BlockJson, ContextApi } from '../api/types';
 import { normalizeTag } from '../lib/blocks';
-import { registerFlusher } from '../lib/pendingSaves';
+import { registerFlusher, trackSave } from '../lib/pendingSaves';
 import { formatDay } from '../lib/time';
 import { docLinkStore, documentLabel } from './docLinkStore';
 import { schema } from './schema';
@@ -70,7 +70,7 @@ export function Editor({
     if (!dirty.current) return;
     dirty.current = false;
     try {
-      await api.saveDocument(documentId, editor.document as unknown as BlockJson[]);
+      await trackSave(api.saveDocument(documentId, editor.document as unknown as BlockJson[]));
       cbs.current.onSaved?.();
     } catch (e) {
       dirty.current = true;

@@ -737,3 +737,197 @@ fn write_export_writes_json_for_live_documents_and_given_markdown() {
     assert!(!base.join("y").exists());
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+// ---------------------------------------------------------------------- Aufgaben
+
+fn task(id: &str, s: &str, checked: bool) -> Block {
+    Block {
+        id: id.into(),
+        kind: "checkListItem".into(),
+        props: json!({"checked": checked, "textColor": "default"}),
+        content: Some(text(s)),
+        children: vec![],
+    }
+}
+
+fn task_ids(tasks: &[Task]) -> Vec<String> {
+    tasks
+        .iter()
+        .map(|t| format!("{}:{}", t.document_id, t.block_id))
+        .collect()
+}
+
+#[test]
+fn tasks_are_derived_from_checklist_blocks() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(
+        &d.id,
+        &[
+            p("p", "Notiz"),
+            task("a", "Preise besorgen", false),
+            task("b", "Halle buchen", true),
+        ],
+        T0,
+    )
+    .unwrap();
+    let tasks = s.list_tasks(true, 10).unwrap();
+    assert_eq!(
+        task_ids(&tasks),
+        [format!("{}:a", d.id), format!("{}:b", d.id)]
+    );
+    assert_eq!(tasks[0].text, "Preise besorgen");
+    assert!(!tasks[0].checked);
+    assert_eq!(tasks[0].checked_at, None);
+    assert!(tasks[1].checked);
+    assert_eq!(tasks[1].checked_at, Some(T0));
+    assert_eq!(tasks[1].document.id, d.id);
+
+    // Ohne erledigte nur die offene.
+    assert_eq!(s.list_tasks(false, 10).unwrap().len(), 1);
+
+    // Block wird zum Absatz: keine Aufgabe mehr. Block gelöscht: ebenso.
+    s.save_document(
+        &d.id,
+        &[p("p", "Notiz"), p("a", "Preise besorgen")],
+        T0 + 10 * MIN,
+    )
+    .unwrap();
+    assert!(s.list_tasks(true, 10).unwrap().is_empty());
+}
+
+#[test]
+fn checked_at_survives_text_edits_and_resets_when_reopened() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(&d.id, &[task("a", "Kaffee", false)], T0)
+        .unwrap();
+    s.save_document(&d.id, &[task("a", "Kaffee", true)], T0 + MIN)
+        .unwrap();
+    s.save_document(&d.id, &[task("a", "Kaffee kaufen", true)], T0 + 5 * MIN)
+        .unwrap();
+    let t = &s.list_tasks(true, 10).unwrap()[0];
+    assert_eq!(
+        (t.text.as_str(), t.checked_at),
+        ("Kaffee kaufen", Some(T0 + MIN))
+    );
+
+    s.save_document(&d.id, &[task("a", "Kaffee kaufen", false)], T0 + 6 * MIN)
+        .unwrap();
+    s.save_document(&d.id, &[task("a", "Kaffee kaufen", true)], T0 + 9 * MIN)
+        .unwrap();
+    assert_eq!(
+        s.list_tasks(true, 10).unwrap()[0].checked_at,
+        Some(T0 + 9 * MIN)
+    );
+}
+
+#[test]
+fn task_list_orders_open_by_document_then_position_and_done_by_time() {
+    let mut s = store();
+    let old = s.create_document(T0, TZ, Some(T0 - 60 * MIN)).unwrap();
+    let new = s.create_document(T0, TZ, Some(T0)).unwrap();
+    // Verschachtelt: Kind-Aufgabe steht zwischen Eltern- und Folgeaufgabe.
+    s.save_document(
+        &old.id,
+        &[
+            with_children(task("x", "Eltern", false), vec![task("y", "Kind", false)]),
+            task("z", "Danach", false),
+        ],
+        T0,
+    )
+    .unwrap();
+    s.save_document(
+        &new.id,
+        &[task("n", "Neu", false), task("m", "Fertig", true)],
+        T0,
+    )
+    .unwrap();
+    s.save_document(
+        &old.id,
+        &[
+            with_children(task("x", "Eltern", false), vec![task("y", "Kind", false)]),
+            task("z", "Danach", true),
+        ],
+        T0 + 2 * MIN,
+    )
+    .unwrap();
+
+    let ids = task_ids(&s.list_tasks(true, 10).unwrap());
+    assert_eq!(
+        ids,
+        [
+            format!("{}:n", new.id),
+            format!("{}:x", old.id),
+            format!("{}:y", old.id),
+            format!("{}:z", old.id), // zuletzt abgehakt
+            format!("{}:m", new.id),
+        ]
+    );
+    assert_eq!(
+        s.list_tasks(true, 1).unwrap().len(),
+        4,
+        "Grenze nur für erledigte"
+    );
+
+    // Papierkorb blendet die Aufgaben aus, endgültiges Löschen entfernt sie.
+    s.trash(&old.id, T0 + 3 * MIN).unwrap();
+    assert_eq!(s.list_tasks(true, 10).unwrap().len(), 2);
+    s.purge(&old.id).unwrap();
+    s.restore(&new.id, T0 + 4 * MIN).unwrap();
+    assert_eq!(s.list_tasks(true, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn set_task_checked_goes_through_history() {
+    let mut s = store().with_coalesce_ms(0);
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(
+        &d.id,
+        &[with_children(
+            p("p", "Liste"),
+            vec![task("a", "Tische zählen", false)],
+        )],
+        T0,
+    )
+    .unwrap();
+
+    let r = s.set_task_checked(&d.id, "a", true, T0 + MIN).unwrap();
+    assert_eq!(r.updated, ["a".to_string()]);
+    let doc = s.get_document(&d.id).unwrap();
+    let block = &doc.blocks[0].children[0];
+    assert_eq!(block.props["checked"], json!(true));
+    assert_eq!(
+        block.props["textColor"],
+        json!("default"),
+        "andere props bleiben"
+    );
+    assert_eq!(
+        s.list_tasks(true, 10).unwrap()[0].checked_at,
+        Some(T0 + MIN)
+    );
+
+    // Der frühere Stand ist rekonstruierbar.
+    let before = s.document_at(&d.id, T0).unwrap();
+    assert_eq!(before[0].children[0].props["checked"], json!(false));
+
+    // Gleicher Zustand nochmal: keine neue Version.
+    assert!(s
+        .set_task_checked(&d.id, "a", true, T0 + 2 * MIN)
+        .unwrap()
+        .is_empty());
+
+    assert!(matches!(
+        s.set_task_checked(&d.id, "p", true, T0),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.set_task_checked(&d.id, "fehlt", true, T0),
+        Err(Error::NotFound(_))
+    ));
+    s.trash(&d.id, T0 + 3 * MIN).unwrap();
+    assert!(matches!(
+        s.set_task_checked(&d.id, "a", false, T0 + 4 * MIN),
+        Err(Error::Invalid(_))
+    ));
+}

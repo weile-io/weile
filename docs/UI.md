@@ -117,6 +117,16 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - Wer per „Zurück“ auf ein Dokument im Papierkorb gelangt, sieht es schreibgeschützt mit
   „Wiederherstellen“.
 
+## 7a1. Aufgaben
+
+- Aufgaben schreibt man im Dokument als Checkliste (`/` → „Checkliste“). Es gibt keine eigene
+  Eingabe für Aufgaben.
+- Ansicht „Aufgaben“ (Kopfleiste oder Palette): offene Aufgaben gruppiert nach Dokument, neuestes
+  Dokument zuerst. Klick auf den Dokumentkopf öffnet das Dokument.
+- Abhaken direkt in der Liste. Die Aufgabe bleibt durchgestrichen stehen, bis die Ansicht neu
+  geöffnet wird, damit ein Fehlklick sofort zurückgenommen werden kann.
+- „Erledigt (n)“ ist zugeklappt und zeigt die zuletzt abgehakten Aufgaben mit Dokument und Zeitpunkt.
+
 ## 7b. Export (Phase 3)
 
 - „Exportieren“ in der Kopfleiste bzw. Palette, ohne Rückfrage. Ziel ist ein neuer Ordner

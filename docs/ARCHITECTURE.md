@@ -178,6 +178,16 @@ CREATE TABLE tags (                       -- aus `tag`-Inline-Elementen abgeleit
 );
 CREATE INDEX idx_tags_tag ON tags(tag);
 
+CREATE TABLE tasks (                      -- aus `checkListItem`-Blöcken abgeleitet (Migration 0002)
+  document_id TEXT NOT NULL,
+  block_id    TEXT NOT NULL,
+  checked     INTEGER NOT NULL,             -- props.checked
+  text        TEXT NOT NULL,                -- Klartext des Blocks ohne Kinder
+  checked_at  INTEGER,                      -- seit wann abgehakt; NULL wenn offen
+  PRIMARY KEY (document_id, block_id)
+);
+CREATE INDEX idx_tasks_checked ON tasks(checked, checked_at);
+
 CREATE VIRTUAL TABLE blocks_fts USING fts5(
   document_id UNINDEXED, block_id UNINDEXED, text,
   tokenize = 'unicode61 remove_diacritics 2'
@@ -294,6 +304,26 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
   physisch aus der Datei und dem WAL verschwinden. Hinweis an den Nutzer: Backups/Kopien der
   DB-Datei sind davon nicht betroffen.
 - Kein automatisches Leeren des Papierkorbs in v1.
+
+### 6.5c Aufgaben
+
+- **Eine Aufgabe ist ein Block**, und zwar BlockNotes eingebauter Checklisten-Block
+  (`checkListItem`, `props.checked`). Es gibt kein eigenes Aufgabenobjekt. Damit funktionieren
+  Historie, Kontext-Seitenleiste, Suche, Export und Papierkorb ohne Zusatzarbeit, und eine Aufgabe
+  steht immer dort, wo sie entstanden ist.
+- Beim Speichern leitet Rust daraus die Tabelle `tasks` ab, genau wie `links` und `tags`.
+  `checked_at` wird beim Abhaken auf den Speicherzeitpunkt gesetzt und bleibt bei späteren
+  Textänderungen erhalten; wird die Aufgabe wieder geöffnet, fällt es weg. Wegen des
+  Zusammenfassens (6.2) ist der Zeitpunkt auf etwa 30 s genau.
+- Bestehende Datenbanken übernimmt die Migration `0002_tasks.sql`: Text aus `blocks_fts`, als
+  `checked_at` mangels besserer Angabe `blocks.updated_at`.
+- `list_tasks`: offene Aufgaben nach Ankerzeit des Dokuments (neueste zuerst), innerhalb eines
+  Dokuments in Dokument-Reihenfolge (aus `document_structure`); danach höchstens 100 erledigte,
+  zuletzt abgehakte zuerst. Dokumente im Papierkorb fehlen.
+- `set_task_checked` ändert `props.checked` im gespeicherten Stand und ruft `save_document` auf.
+  Abhaken aus der Aufgabenliste ist damit eine normale Bearbeitung mit Historie.
+- Bewusst **nicht** in v1: Fälligkeiten, Erinnerungen, Prioritäten, Wiederholungen
+  (siehe OFFENE_PUNKTE.md, F13/F14).
 
 ### 6.6 Suche
 
