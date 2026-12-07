@@ -64,7 +64,7 @@ describe('Hilfsfunktionen', () => {
   });
 
   it('cardTitle: Titel, sonst Textanfang, sonst Zeit', () => {
-    const m = { id: 'x', title: '', anchorAt: BASE, anchorTz: 'UTC', snippet: '', tags: [], createdAt: 0, updatedAt: 0, deletedAt: null };
+    const m = { id: 'x', title: '', anchorAt: BASE, anchorTz: 'UTC', snippet: '', tags: [], createdAt: 0, updatedAt: 0, deletedAt: null, openTasks: 0, nextDueAt: null, nextDueAllDay: false };
     expect(cardTitle({ ...m, title: 'T' })).toBe('T');
     expect(cardTitle({ ...m, snippet: 'x'.repeat(70) })).toBe('x'.repeat(60) + '…');
     expect(cardTitle(m)).toMatch(/14:00/);

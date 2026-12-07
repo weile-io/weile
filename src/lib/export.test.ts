@@ -25,6 +25,9 @@ const doc = (over: Partial<DocumentData>): DocumentData => ({
   createdAt: 0,
   updatedAt: 0,
   deletedAt: null,
+  openTasks: 0,
+  nextDueAt: null,
+  nextDueAllDay: false,
   blocks: [],
   ...over,
 });

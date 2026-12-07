@@ -21,6 +21,11 @@ export interface DocumentMeta {
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
+  /** Anzahl offener Aufgaben im Dokument. */
+  openTasks: number;
+  /** Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn). */
+  nextDueAt: number | null;
+  nextDueAllDay: boolean;
 }
 
 export interface DocumentData extends DocumentMeta {

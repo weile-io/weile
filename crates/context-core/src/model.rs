@@ -55,6 +55,14 @@ pub struct DocumentMeta {
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
+    /// Anzahl offener Aufgaben im Dokument.
+    #[serde(default)]
+    pub open_tasks: i64,
+    /// Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+    #[serde(default)]
+    pub next_due_at: Option<i64>,
+    #[serde(default)]
+    pub next_due_all_day: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

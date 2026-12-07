@@ -198,6 +198,9 @@ mod tests {
                 created_at: 0,
                 updated_at: 0,
                 deleted_at: None,
+                open_tasks: 1,
+                next_due_at: Some(1),
+                next_due_all_day: true,
             },
         }
     }

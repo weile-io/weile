@@ -30,6 +30,8 @@ interface Props {
   editable?: boolean;
   /** Blöcke, die hervorgehoben werden (geändert gegenüber dem vorherigen Stand). */
   highlight?: string[];
+  /** Block, zu dem beim Öffnen gesprungen wird (Cursor ans Ende, kurz hervorgehoben). */
+  focusBlockId?: string;
   /** Wird mit einer Funktion belegt, die ausstehende Änderungen sofort speichert. */
   flushRef?: { current: (() => Promise<void>) | null };
 }
@@ -49,6 +51,7 @@ export function Editor({
   autoFocus,
   editable = true,
   highlight = [],
+  focusBlockId,
   flushRef,
 }: Props) {
   const editor = useCreateBlockNote(
@@ -150,6 +153,19 @@ export function Editor({
     return filterSuggestionItems([...getDefaultReactSlashMenuItems(editor), due], query);
   };
 
+  // Sprung zu einem Block (aus der Aufgabenliste): Cursor ans Ende, sichtbar machen, kurz aufleuchten.
+  const [flash, setFlash] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusBlockId || !editor.getBlock(focusBlockId)) return;
+    editor.setTextCursorPosition(focusBlockId, 'end');
+    editor.focus();
+    const el = document.querySelector(`.ctx-editor [data-id="${CSS.escape(focusBlockId)}"]`);
+    el?.scrollIntoView?.({ block: 'center' });
+    setFlash(focusBlockId);
+    const timer = setTimeout(() => setFlash(null), 2500);
+    return () => clearTimeout(timer);
+  }, [editor, focusBlockId]);
+
   // Hervorhebung über die data-id-Attribute, die BlockNote an jeden Block schreibt.
   const highlightCss = highlight
     .map((id) => `.ctx-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
@@ -164,6 +180,9 @@ export function Editor({
       slashMenu={false}
       className={editable ? 'ctx-editor' : 'ctx-editor ctx-editor--readonly'}
     >
+      {flash && (
+        <style>{`.ctx-editor [data-id="${CSS.escape(flash)}"] > .bn-block-content { animation: ctx-flash 2.5s ease-out; border-radius: 6px; }`}</style>
+      )}
       {highlightCss && <style>{`${highlightCss} { background: var(--changed-bg); border-radius: 6px; }`}</style>}
       <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
       <SuggestionMenuController triggerCharacter="#" getItems={tagItems} />

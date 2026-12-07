@@ -8,7 +8,8 @@ import { dueStatus, formatDay, formatDue, formatTime, localTimeZone, type Due } 
 interface Props {
   api: ContextApi;
   now: () => number;
-  onOpen: (documentId: string) => void;
+  /** Dokument öffnen; mit `blockId` direkt zur Aufgabe springen. */
+  onOpen: (documentId: string, blockId?: string) => void;
   onError: (message: string) => void;
 }
 
@@ -116,10 +117,18 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
 
   const item = (r: Row, withDocument: boolean) => (
     <li key={key(r)} className={r.checked ? 'ctx-task ctx-task--done' : 'ctx-task'}>
-      <label className="ctx-task__label">
-        <input type="checkbox" checked={r.checked} disabled={busy === key(r)} onChange={() => void toggle(r)} />
-        <span className="ctx-task__text">{r.text || <em className="ctx-hint">(leere Aufgabe)</em>}</span>
-      </label>
+      <span className="ctx-task__label">
+        <input
+          type="checkbox"
+          aria-label={r.text || '(leere Aufgabe)'}
+          checked={r.checked}
+          disabled={busy === key(r)}
+          onChange={() => void toggle(r)}
+        />
+        <button type="button" className="ctx-task__text" title="Im Dokument zeigen" onClick={() => onOpen(r.documentId, r.blockId)}>
+          {r.text || <em className="ctx-hint">(leere Aufgabe)</em>}
+        </button>
+      </span>
       {!r.wasDone && dueButton(r)}
       {editing === key(r) && (
         <div className="ctx-task__picker">

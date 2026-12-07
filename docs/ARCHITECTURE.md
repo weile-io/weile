@@ -349,6 +349,13 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
     Aufgabenansicht und als Chip im Dokument.
   - Markdown-Export: `📅 JJJJ-MM-TT`, mit Uhrzeit `📅 JJJJ-MM-TT HH:MM` (Schreibweise des
     Obsidian-Plugins „Tasks“, das nur das Datum auswertet).
+- **An Dokumentkarten:** `DocumentMeta` trägt `openTasks`, `nextDueAt` und `nextDueAllDay`
+  (Unterabfragen auf `tasks` in `META_COLS`, über den Primärschlüssel nach `document_id`
+  indiziert). Timeline und Seitenleiste zeigen daraus „☐ 2 · gestern“, rot bei Überfälligem.
+  Im JSON-Export stehen die Felder mit; sie sind abgeleitet und werden beim Lesen ignoriert bzw.
+  mit Standardwerten ergänzt.
+- **Sprung zur Aufgabe:** Die Route ins Dokument kann einen Block tragen (`block`); der Editor
+  setzt den Cursor an dessen Ende, scrollt ihn in die Mitte und lässt ihn 2,5 s aufleuchten.
 - **Erinnerungen** (nur Desktop, `src-tauri/src/reminders.rs`): Ein Thread fragt alle 30 s
   `Store::pending_reminders` nach offenen Aufgaben, deren Erinnerungszeit erreicht ist: die
   Fälligkeit, bei ganztägigen die eingestellte Uhrzeit (Standard 9:00) an diesem Tag. Verschickte

@@ -12,7 +12,7 @@ import { TasksView } from './views/TasksView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 
-type Route = { view: 'timeline' } | { view: 'tasks' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean };
+type Route = { view: 'timeline' } | { view: 'tasks' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean; block?: string };
 
 interface Notice {
   text: string;
@@ -293,7 +293,7 @@ export function App({ api, now = Date.now }: Props) {
       {route.view === 'timeline' ? (
         <TimelineView key={`tl-${pos}-${reload}`} api={api} now={now} onOpen={(id) => go({ view: 'doc', id })} onCreate={(at) => void create(at)} onError={onError} />
       ) : route.view === 'tasks' ? (
-        <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id) => go({ view: 'doc', id })} onError={onError} />
+        <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => go({ view: 'doc', id, block })} onError={onError} />
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
       ) : (
@@ -304,6 +304,7 @@ export function App({ api, now = Date.now }: Props) {
           now={now}
           theme={theme}
           autoFocus={route.fresh}
+          focusBlock={route.block}
           onOpen={(docId) => go({ view: 'doc', id: docId })}
           onTrashed={onTrashed}
           onError={onError}

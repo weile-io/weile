@@ -7,7 +7,12 @@ import { flushAll, trackSave } from '../lib/pendingSaves';
 import { HOUR, MINUTE } from '../lib/time';
 
 vi.mock('../editor/Editor', () => ({
-  Editor: (props: { documentId: string }) => <div data-testid="editor">editor:{props.documentId}</div>,
+  Editor: (props: { documentId: string; focusBlockId?: string }) => (
+    <div data-testid="editor">
+      editor:{props.documentId}
+      {props.focusBlockId && `:${props.focusBlockId}`}
+    </div>
+  ),
 }));
 
 const BASE = new Date(2026, 11, 6, 14, 0).getTime();
@@ -252,7 +257,52 @@ describe('Aufgabenansicht: Fälligkeit', () => {
 
     api.setTaskDue = () => Promise.reject(new Error('kaputt'));
     fireEvent.click(screen.getByRole('button', { name: 'Fälligkeit setzen für „Ohne“' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Heute' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Fälligkeit' })).getByRole('button', { name: 'Heute' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Fälligkeit nicht geändert: Error: kaputt');
+  });
+});
+
+describe('F15: Aufgaben an Dokumentkarten und Sprung zum Block', () => {
+  it('Timeline zeigt Zahl offener Aufgaben und nächste Fälligkeit, rot wenn überfällig', async () => {
+    const api = createMemoryApi(() => BASE);
+    const a = await api.createDocument('Europe/Berlin', BASE - HOUR);
+    await api.setTitle(a.id, 'Mit Aufgaben');
+    const yesterday = new Date(2026, 11, 5).getTime();
+    await api.saveDocument(a.id, [
+      { ...todo('x', 'Alt '), content: [...text('Alt '), dueEl(yesterday)] },
+      todo('y', 'Ohne'),
+      todo('z', 'Fertig', true),
+    ]);
+    const b = await api.createDocument('Europe/Berlin', BASE - 2 * HOUR);
+    await api.setTitle(b.id, 'Nur offen');
+    await api.saveDocument(b.id, [todo('k', 'Kaffee')]);
+    const c = await api.createDocument('Europe/Berlin', BASE - 3 * HOUR);
+    await api.setTitle(c.id, 'Keine');
+    render(<App api={api} now={() => BASE + HOUR} />);
+    const badgeA = await screen.findByRole('img', { name: '2 offene Aufgaben, nächste fällig gestern' });
+    expect(badgeA).toHaveClass('ctx-taskbadge--overdue');
+    expect(badgeA).toHaveTextContent('☐ 2 · gestern');
+    expect(screen.getByRole('img', { name: '1 offene Aufgabe' })).toHaveTextContent('☐ 1');
+    expect(within(screen.getByRole('button', { name: /Keine/ })).queryByRole('img')).toBeNull();
+  });
+
+  it('Seitenleiste zeigt das Abzeichen an Karten zeitlich naher Dokumente', async () => {
+    const api = createMemoryApi(() => BASE);
+    const a = await api.createDocument('Europe/Berlin', BASE);
+    await api.setTitle(a.id, 'Hier');
+    const b = await api.createDocument('Europe/Berlin', BASE - HOUR);
+    await api.setTitle(b.id, 'Nachbar');
+    await api.saveDocument(b.id, [todo('k', 'Kaffee')]);
+    render(<App api={api} now={() => BASE + HOUR} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Hier/ }));
+    const sidebar = await screen.findByRole('complementary', { name: 'Kontext' });
+    expect(await within(sidebar).findByRole('img', { name: '1 offene Aufgabe' })).toBeInTheDocument();
+  });
+
+  it('Klick auf den Aufgabentext öffnet das Dokument und springt zur Aufgabe', async () => {
+    const { plan } = await world();
+    fireEvent.click(screen.getByRole('button', { name: 'Aufgaben' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Spielplan drucken' }));
+    expect(await screen.findByTestId('editor')).toHaveTextContent(`editor:${plan}:b`);
   });
 });

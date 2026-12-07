@@ -1146,3 +1146,43 @@ fn reminders_fire_once_per_due_date() {
         .is_empty());
     s.purge(&d.id).unwrap();
 }
+
+#[test]
+fn document_meta_counts_open_tasks_and_next_due() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    let other = s.create_document(T0, TZ, Some(T0 + MIN)).unwrap();
+    assert_eq!((d.open_tasks, d.next_due_at), (0, None));
+    s.save_document(
+        &d.id,
+        &[
+            task_with("a", json!([due(T0 + 90 * MIN, false)])),
+            task_with("b", json!([due(T0, true)])),
+            task("c", "ohne", false),
+            task("x", "fertig", true),
+        ],
+        T0,
+    )
+    .unwrap();
+    let m = s.get_meta(&d.id).unwrap();
+    assert_eq!(
+        (m.open_tasks, m.next_due_at, m.next_due_all_day),
+        (3, Some(T0), true)
+    );
+
+    // Auch in Listen und im Kontext (parallel liest Spalten hinter META_COLS).
+    let listed = s.list_documents(None, None, None).unwrap();
+    assert_eq!(listed.iter().find(|x| x.id == d.id).unwrap().open_tasks, 3);
+    s.save_document(&other.id, &[p("o", "parallel")], T0)
+        .unwrap();
+    let par = s.parallel(&other.id, 5 * MIN, 10).unwrap();
+    assert_eq!(par[0].meta.open_tasks, 3);
+    assert_eq!((par[0].from, par[0].to), (T0, T0));
+
+    s.set_task_checked(&d.id, "b", true, T0 + MIN).unwrap();
+    let m = s.get_meta(&d.id).unwrap();
+    assert_eq!(
+        (m.open_tasks, m.next_due_at, m.next_due_all_day),
+        (2, Some(T0 + 90 * MIN), false)
+    );
+}

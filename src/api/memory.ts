@@ -2,7 +2,7 @@ import { extractBlocks, findTasks, normalizeTag, withTaskChecked, withTaskDue } 
 import { HIT_END, HIT_START, type BlockJson, type ContextApi, type DocumentData, type DocumentMeta, type ExportFile, type SaveResult, type Task } from './types';
 
 interface Entry {
-  meta: Omit<DocumentMeta, 'snippet' | 'tags'>;
+  meta: Omit<DocumentMeta, 'snippet' | 'tags' | 'openTasks' | 'nextDueAt' | 'nextDueAllDay'>;
   blocks: BlockJson[];
   /** Ein Schnappschuss pro Speichern, für die Historie. */
   versions: { at: number; blocks: BlockJson[] }[];
@@ -76,7 +76,9 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
   const metaOf = (e: Entry): DocumentMeta => {
     const ex = extractBlocks(e.blocks);
     const snippet = ex.text.length > 200 ? ex.text.slice(0, 200) + '…' : ex.text;
-    return { ...e.meta, snippet, tags: ex.tags };
+    const open = findTasks(e.blocks).filter((t) => !t.checked);
+    const next = open.filter((t) => t.dueAt !== null).sort((a, b) => a.dueAt! - b.dueAt!)[0];
+    return { ...e.meta, snippet, tags: ex.tags, openTasks: open.length, nextDueAt: next?.dueAt ?? null, nextDueAllDay: next?.dueAllDay ?? false };
   };
   const live = () => [...docs.values()].filter((e) => e.meta.deletedAt === null).map(metaOf);
   const byAnchorDesc = (a: DocumentMeta, b: DocumentMeta) => b.anchorAt - a.anchorAt || b.id.localeCompare(a.id);

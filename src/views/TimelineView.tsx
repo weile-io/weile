@@ -6,6 +6,7 @@ import { docLinkStore, documentLabel } from '../editor/docLinkStore';
 import { isTyping, keyLabel } from '../lib/keys';
 import { formatTime } from '../lib/time';
 import { buildTimelineRows } from '../lib/timeline';
+import { TaskBadge } from '../components/TaskBadge';
 
 export const SEARCH_DELAY_MS = 200;
 
@@ -136,6 +137,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
                           </span>
                         </span>
                         <span className="ctx-entry__tags">
+                          <TaskBadge meta={r.doc} now={t} />
                           {r.doc.tags.map((tag) => (
                             <span key={tag} className="ctx-tag">
                               #{tag}

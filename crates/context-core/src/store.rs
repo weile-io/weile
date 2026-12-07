@@ -20,7 +20,12 @@ pub const HIT_START: char = '\u{2}';
 pub const HIT_END: char = '\u{3}';
 
 const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
-     (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag))";
+     (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag)), \
+     (SELECT count(*) FROM tasks WHERE document_id = d.id AND checked = 0), \
+     (SELECT due_at FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
+     (SELECT due_all_day FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1)";
+/// Anzahl der Spalten in `META_COLS` (für Abfragen mit Spalten dahinter).
+const META_COL_COUNT: usize = 12;
 
 fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
     meta_from_row_at(r, 0)
@@ -41,6 +46,9 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
         tags: tags
             .map(|t| t.split(TAG_SEP).map(str::to_string).collect())
             .unwrap_or_default(),
+        open_tasks: r.get(o + 9)?,
+        next_due_at: r.get(o + 10)?,
+        next_due_all_day: r.get::<_, Option<bool>>(o + 11)?.unwrap_or(false),
     })
 }
 
@@ -410,8 +418,8 @@ impl Store {
         let rows = stmt.query_map(params![id, margin_ms, limit as i64], |r| {
             Ok(ParallelDocument {
                 meta: meta_from_row(r)?,
-                from: r.get(9)?,
-                to: r.get(10)?,
+                from: r.get(META_COL_COUNT)?,
+                to: r.get(META_COL_COUNT + 1)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

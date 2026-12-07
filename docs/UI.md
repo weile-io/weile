@@ -126,6 +126,10 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - Abhaken direkt in der Liste. Die Aufgabe bleibt durchgestrichen stehen, bis die Ansicht neu
   geöffnet wird, damit ein Fehlklick sofort zurückgenommen werden kann.
 - „Erledigt (n)“ ist zugeklappt und zeigt die zuletzt abgehakten Aufgaben mit Dokument und Zeitpunkt.
+- Klick auf eine Aufgabe in der Liste öffnet das Dokument und springt zu ihr (Cursor am Ende,
+  kurzes Aufleuchten); abgehakt wird nur über das Kästchen.
+- Dokumentkarten in Timeline und Seitenleiste zeigen „☐ 2“ (offene Aufgaben) und die nächste
+  Fälligkeit, z. B. „☐ 2 · gestern“; rot, wenn überfällig, blau, wenn heute.
 - **Fälligkeit:** im Dokument über `/` → „Fälligkeit“; es öffnet sich ein Wähler mit Texteingabe
   („morgen“, „Fr 14 Uhr“, „nächste Woche“, „3.1.“) und Schnellauswahl (Heute, Morgen, Freitag,
   Nächste Woche). Eingefügt wird ein Chip „📅 morgen“. Klick auf den Chip ändert das Datum;

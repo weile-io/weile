@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ContextApi, DocumentMeta, NearDocument, ParallelDocument } from '../api/types';
 import { docLinkStore, documentLabel } from '../editor/docLinkStore';
 import { formatDay, formatDelta, formatTime, HOUR } from '../lib/time';
+import { TaskBadge } from './TaskBadge';
 
 export const WINDOW_SETTING = 'contextWindowHours';
 export const WINDOWS: { hours: number; label: string }[] = [
@@ -82,6 +83,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onError }: Props)
         >
           <span className="ctx-card__meta">{meta}</span>
           <span className="ctx-card__title">{cardTitle(m)}</span>
+          <TaskBadge meta={m} now={Date.now()} />
           {extra && <span className="ctx-card__shared">{extra}</span>}
         </button>
         {open && (

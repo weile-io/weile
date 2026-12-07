@@ -40,6 +40,8 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Aufgaben: jede Checkliste (`/` → „Checkliste“) ist eine Aufgabe. Die Ansicht „Aufgaben“ zeigt
   alle offenen Aufgaben nach Dokument, Abhaken geht direkt dort und landet in der Historie des
   Dokuments. Erledigte sind darunter aufklappbar.
+- Dokumentkarten in Timeline und Seitenleiste zeigen offene Aufgaben und die nächste Fälligkeit;
+  ein Klick auf eine Aufgabe in der Liste springt direkt zu ihr ins Dokument.
 - Fälligkeit: `/` → „Fälligkeit“ setzt ein Datum („morgen“, „Fr 14 Uhr“, „nächste Woche“) als
   Chip in die Aufgabe; Klick darauf ändert es. Die Aufgabenansicht gliedert in Überfällig, Heute,
   Demnächst und Ohne Fälligkeit und kann die Fälligkeit auch selbst setzen.
