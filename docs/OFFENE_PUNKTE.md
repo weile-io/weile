@@ -2,7 +2,8 @@
 
 Stand: 07.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
 der Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9), Aufgaben an Dokumentkarten (F15), Dokumenten
-nebeneinander (F3), der Historie pro Block (F2), entfernten Blöcken in der Historie (F6) und „Gehe zu Datum“ (F5).
+nebeneinander (F3), der Historie pro Block (F2), entfernten Blöcken in der Historie (F6), „Gehe zu Datum“ (F5) und der Ordnerauswahl beim
+Export (F4).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -10,7 +11,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 
 | # | Punkt | Notizen |
 |---|---|---|
-| F4 | **Ordnerauswahl beim Export** | Derzeit immer in den Download-Ordner (Fallback „Dokumente“, dann Home). Braucht das Tauri-Dialog-Plugin. |
 | F7 | **Re-Import des JSON-Exports** | Das Format (Version 1, mit vollständiger Historie) ist dafür ausgelegt, ein Import fehlt aber. |
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
@@ -42,6 +42,13 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Speichervorgänge). Auch F3 ändert daran nichts: Neben einem Dokument steht nur ein Dokument,
   nie die Aufgabenliste. Käme die Liste einmal als Spalte dazu, müsste ein Abhaken von außen den
   offenen Editor aktualisieren, sonst überschreibt dessen nächstes Speichern den Haken.
+- **Ordnerauswahl beim Export** (F4, umgesetzt):
+  - Es wird jedes Mal gefragt; einen „ohne Rückfrage in den letzten Ordner“-Export gibt es nicht.
+    Der Dialog beginnt aber dort.
+  - Geprüft unter Linux (Xvfb, GTK-Dialog des Systems, per `xdotool` bedient): Wahl, Export in
+    den gewählten Ordner, zweiter Dialog beginnt dort, Abbrechen. macOS und Windows nicht
+    geprüft. Der Dialog folgt der Systemsprache (im Test Englisch).
+  - In der Browser-Vorschau gibt es keinen Dialog; der Export wird dort wie bisher nur simuliert.
 - **Gehe zu Datum** (F5, umgesetzt):
   - Die Datumserkennung ist selbst geschrieben und deckt die üblichen Muster ab: „gestern“,
     „Mo“, „letzten Montag“, „letzte Woche“, „3.11.“, „3. November 2025“, „vor 2 Wochen“.

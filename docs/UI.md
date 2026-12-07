@@ -163,9 +163,10 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 
 ## 7b. Export (Phase 3)
 
-- „Exportieren“ in der Kopfleiste bzw. Palette, ohne Rückfrage. Ziel ist ein neuer Ordner
-  `context-export-JJJJ-MM-TT_HHmm` im Download-Ordner; der Pfad erscheint danach als Hinweis.
-  Eine Ordnerauswahl fehlt noch (dafür bräuchte es das Dialog-Plugin von Tauri).
+- „Exportieren …“ in der Kopfleiste bzw. Palette öffnet zuerst den Ordnerdialog des Systems,
+  beginnend im zuletzt gewählten Ordner (anfangs Downloads). Darin entsteht ein neuer Ordner
+  `context-export-JJJJ-MM-TT_HHmm`; der Pfad erscheint danach als Hinweis. Abbrechen →
+  „Export abgebrochen.“, es wird nichts geschrieben.
 
 ## 8. Visueller Stil
 

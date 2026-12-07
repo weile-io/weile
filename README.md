@@ -36,7 +36,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Befehlspalette `Strg/⌘ + K`: Dokumente finden und öffnen, Befehle (neu, Timeline, Papierkorb,
   Export).
 - Löschen mit „Rückgängig“, Papierkorb mit Wiederherstellen und endgültigem Löschen.
-- Export in den Download-Ordner: `json/` (verlustfrei, mit Historie) und `markdown/` (mit
+- Export in einen wählbaren Ordner (Systemdialog, merkt sich die Wahl): `json/` (verlustfrei, mit Historie) und `markdown/` (mit
   YAML-Frontmatter und Obsidian-Links).
 - Tastenkürzel passend zur Plattform beschriftet (⌘ bzw. Strg). Übersicht mit `Strg/⌘ + /`;
   `/` springt ins Suchfeld der Timeline.

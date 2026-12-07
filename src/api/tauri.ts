@@ -48,6 +48,7 @@ export const tauriApi: ContextApi = {
   getSetting: (key) => invoke('get_setting', { key }),
   setSetting: (key, value) => invoke('set_setting', { key, value }),
   exportAll: (folder, files) => invoke('export_all', { folder, files }),
+  chooseExportDir: () => invoke('choose_export_dir'),
   quickNoteStatus: () => invoke('quick_note_status'),
   setQuickNoteShortcut: (shortcut) => invoke('set_quick_note_shortcut', { shortcut }),
   onQuickNote: (handler) => on<number>('quick-note', handler),

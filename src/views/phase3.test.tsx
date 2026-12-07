@@ -261,9 +261,32 @@ describe('Papierkorb', () => {
 describe('Export', () => {
   it('exportiert über den Knopf und meldet den Ordner', async () => {
     const { api } = await world();
-    fireEvent.click(screen.getByRole('button', { name: 'Exportieren' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Exportieren …' }));
     expect(await screen.findByText(/Exportiert \(JSON mit Historie \+ Markdown\) nach Browser-Vorschau/)).toBeInTheDocument();
     expect(api.exports[0].files).toHaveLength(2);
+    expect(api.calls).toEqual(['chooseExportDir']);
+  });
+
+  it('erst Zielordner wählen; Abbruch exportiert nichts', async () => {
+    const { api } = await world();
+    let answer: (dir: string | null) => void = () => {};
+    api.chooseExportDir = () => new Promise((r) => (answer = r));
+    const exportAll = vi.spyOn(api, 'exportAll');
+    fireEvent.click(screen.getByRole('button', { name: 'Exportieren …' }));
+    expect(await screen.findByText('Zielordner wählen …')).toBeInTheDocument();
+    expect(exportAll).not.toHaveBeenCalled();
+    answer(null);
+    expect(await screen.findByText('Export abgebrochen.')).toBeInTheDocument();
+    expect(exportAll).not.toHaveBeenCalled();
+    expect(api.exports).toHaveLength(0);
+  });
+
+  it('Fehler beim Ordnerdialog wird gemeldet', async () => {
+    const { api } = await world();
+    api.chooseExportDir = () => Promise.reject(new Error('kein Dialog'));
+    fireEvent.click(screen.getByRole('button', { name: 'Exportieren …' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Export fehlgeschlagen: Error: kein Dialog');
+    expect(screen.queryByText('Zielordner wählen …')).toBeNull();
   });
 
   it('meldet Fehler', async () => {

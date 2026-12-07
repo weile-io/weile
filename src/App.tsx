@@ -111,8 +111,15 @@ export function App({ api, now = Date.now }: Props) {
   );
 
   const runExport = useCallback(async () => {
-    setNotice({ text: 'Exportiere …' });
     try {
+      // Erst den Ordner wählen: Die Markdown-Erzeugung danach kann bei vielen Dokumenten dauern.
+      setNotice({ text: 'Zielordner wählen …' });
+      const dir = await api.chooseExportDir();
+      if (dir === null) {
+        setNotice({ text: 'Export abgebrochen.' });
+        return;
+      }
+      setNotice({ text: 'Exportiere …' });
       const { exportAll } = await import('./editor/exportAll');
       const path = await exportAll(api, now());
       setNotice({ text: `Exportiert (JSON mit Historie + Markdown) nach ${path}` });
@@ -199,7 +206,7 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'goto-date', label: 'Gehe zu Datum …', hint: 'z. B. 3.11.', fill: 'gehe zu ' },
     { id: 'tasks', label: 'Aufgaben anzeigen', run: () => go({ view: 'tasks' }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
-    { id: 'export', label: 'Alles exportieren (JSON + Markdown)', run: () => void runExport() },
+    { id: 'export', label: 'Alles exportieren (JSON + Markdown) …', run: () => void runExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
     ...(desktop ? [{ id: 'quit', label: 'context beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
@@ -283,8 +290,8 @@ export function App({ api, now = Date.now }: Props) {
         <button type="button" className="ctx-btn ctx-btn--quiet" aria-pressed={route.view === 'trash'} onClick={() => go({ view: 'trash' })}>
           Papierkorb
         </button>
-        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void runExport()} title="Alle Dokumente als JSON (mit Historie) und Markdown exportieren">
-          Exportieren
+        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void runExport()} title="Alle Dokumente als JSON (mit Historie) und Markdown exportieren; fragt nach dem Zielordner">
+          Exportieren …
         </button>
         <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
           + Neu

@@ -7,6 +7,7 @@
 mod autostart;
 #[cfg(desktop)]
 mod background;
+mod export_dir;
 #[cfg(desktop)]
 mod reminders;
 
@@ -196,10 +197,14 @@ fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
 
 #[tauri::command]
 fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
+    if export_dir::is_protected(&key) {
+        return Err(format!("Einstellung {key} lässt sich so nicht ändern"));
+    }
     with(&db, |s| s.set_setting(&key, &value))
 }
 
-/// Export nach `Downloads/<folder>` (sonst Dokumente, sonst Home); gibt den Ordnerpfad zurück.
+/// Export in einen neuen Unterordner `<folder>` des gewählten Zielordners (ohne Wahl: Downloads,
+/// sonst Dokumente, sonst Home); gibt den Ordnerpfad zurück.
 #[tauri::command]
 fn export_all(
     app: tauri::AppHandle,
@@ -208,13 +213,51 @@ fn export_all(
     files: Vec<ExportFile>,
 ) -> CmdResult<String> {
     let p = app.path();
-    let base = p
-        .download_dir()
-        .or_else(|_| p.document_dir())
-        .or_else(|_| p.home_dir())
-        .map_err(|e| e.to_string())?;
-    with(&db, |s| export::write_export(s, &base, &folder, &files))
-        .map(|dir| dir.display().to_string())
+    let defaults = [
+        p.download_dir().ok(),
+        p.document_dir().ok(),
+        p.home_dir().ok(),
+    ];
+    with(&db, |s| {
+        let base = export_dir::base(s, &defaults).ok_or_else(|| {
+            context_core::Error::Invalid("Kein Zielordner für den Export gefunden".into())
+        })?;
+        export::write_export(s, &base, &folder, &files)
+    })
+    .map(|dir| dir.display().to_string())
+}
+
+/// Öffnet den Ordnerdialog (im zuletzt gewählten Ordner) und merkt sich die Wahl. `None` bei Abbruch.
+/// `async`, damit der Dialog nicht auf dem Hauptthread blockiert (dort würde die App einfrieren).
+#[cfg(desktop)]
+#[tauri::command]
+async fn choose_export_dir(
+    app: tauri::AppHandle,
+    db: State<'_, Mutex<Store>>,
+) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let start = {
+        let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        let p = app.path();
+        export_dir::base(&store, &[p.download_dir().ok(), p.home_dir().ok()])
+    };
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Zielordner für den Export wählen");
+    if let Some(dir) = start {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    let Some(picked) = dialog.blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let dir = picked.into_path().map_err(|e| e.to_string())?;
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    export_dir::remember(&mut store, &dir)?;
+    Ok(Some(dir.display().to_string()))
 }
 
 // ---------------------------------------------------------------- Schnellnotiz (systemweit)
@@ -443,6 +486,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .arg(autostart::ARG)
@@ -524,6 +568,8 @@ pub fn run() {
             get_setting,
             set_setting,
             export_all,
+            #[cfg(desktop)]
+            choose_export_dir,
             #[cfg(desktop)]
             autostart_status,
             #[cfg(desktop)]

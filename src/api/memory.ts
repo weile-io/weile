@@ -335,6 +335,10 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     onBackgroundAsk: (h) => subscribe('background-ask', h),
     onWindowHidden: (h) => subscribe('window-hidden', h),
     onQuitRequested: (h) => subscribe('quit-requested', h),
+    async chooseExportDir() {
+      calls.push('chooseExportDir');
+      return 'Browser-Vorschau';
+    },
     async exportAll(folder: string, files: ExportFile[]) {
       exports.push({ folder, files: clone(files) });
       return `Browser-Vorschau – nichts geschrieben (${folder}, ${files.length} Markdown-Dateien)`;

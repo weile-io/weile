@@ -435,9 +435,15 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
   Frontend, weil sie BlockNote braucht, und wird an Rust übergeben.
 - Kein PDF/DOCX in v1 (die BlockNote-Exporter dafür sind `xl-*`/GPL).
 - **Umsetzung (Phase 3), Abweichungen vom Plan:**
-  - Ordner statt ZIP: `<Downloads>/context-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
-    schon, wird `-2`, `-3` … angehängt; es wird nichts überschrieben. Ohne Download-Ordner geht
-    der Export nach „Dokumente“, sonst ins Home-Verzeichnis.
+  - Ordner statt ZIP: `<Zielordner>/context-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
+    schon, wird `-2`, `-3` … angehängt; es wird nichts überschrieben.
+  - Zielordner (F4): Vor jedem Export öffnet das Backend selbst den nativen Ordnerdialog
+    (`choose_export_dir`, Tauri-Dialog-Plugin, als `async`-Kommando, damit er nicht den
+    Hauptthread blockiert). Er beginnt im zuletzt gewählten Ordner; die Wahl steht in `settings`
+    unter `exportDir`. `export_all` schreibt immer dorthin, ohne Wahl (oder wenn der Ordner
+    nicht mehr existiert) in Downloads, sonst „Dokumente“, sonst Home. Ein Pfad aus der
+    Webansicht wird nie angenommen: `set_setting` lehnt `exportDir` ab, und der Dialog braucht
+    keine JS-Rechte (`capabilities` unverändert).
   - Die JSON-Dateien enthalten **immer** die vollständige Historie (Format 1: Dokument + `history`
     mit `blockVersions`, `structureVersions`, `documentVersions`). Exportiert werden nur
     Dokumente außerhalb des Papierkorbs.

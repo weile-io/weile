@@ -177,6 +177,11 @@ export interface ContextApi {
   setSetting(key: string, value: unknown): Promise<void>;
   /** Schreibt JSON (alle Dokumente, mit Historie) und die Markdown-Dateien in einen neuen Ordner; gibt den Pfad zurück. */
   exportAll(folder: string, files: ExportFile[]): Promise<string>;
+  /**
+   * Zielordner für `exportAll` wählen (nativer Dialog, beginnt im zuletzt gewählten Ordner; die
+   * Wahl wird gespeichert). `null` bei Abbruch.
+   */
+  chooseExportDir(): Promise<string | null>;
   /** `null`, wenn es kein systemweites Kürzel gibt (Browser-Vorschau). */
   quickNoteStatus(): Promise<QuickNoteStatus | null>;
   setQuickNoteShortcut(shortcut: string): Promise<QuickNoteStatus>;
