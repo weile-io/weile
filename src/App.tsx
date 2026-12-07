@@ -12,7 +12,7 @@ import { TasksView } from './views/TasksView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 
-type Route = { view: 'timeline' } | { view: 'tasks' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean; block?: string };
+type Route = { view: 'timeline' } | { view: 'tasks' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string };
 
 interface Notice {
   text: string;
@@ -74,6 +74,25 @@ export function App({ api, now = Date.now }: Props) {
       setPos((p) => p + 1);
     },
     [pos],
+  );
+  // Hauptdokument wechseln; ein daneben offenes Dokument bleibt (außer es wird selbst geöffnet).
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const openDoc = useCallback(
+    (id: string) => {
+      const r = routeRef.current;
+      const side = r.view === 'doc' && r.side !== id ? r.side : undefined;
+      go(side ? { view: 'doc', id, side } : { view: 'doc', id });
+    },
+    [go],
+  );
+  // Zweites Dokument neben dem Hauptdokument öffnen (nie dasselbe zweimal: zwei Editoren würden sich überschreiben).
+  const openSide = useCallback(
+    (id: string) => {
+      const r = routeRef.current;
+      if (r.view === 'doc' && r.id !== id) go({ view: 'doc', id: r.id, side: id });
+    },
+    [go],
   );
   const back = useCallback(() => setPos((p) => Math.max(0, p - 1)), []);
   const forward = useCallback(() => setPos((p) => Math.min(stack.length - 1, p + 1)), [stack.length]);
@@ -219,9 +238,9 @@ export function App({ api, now = Date.now }: Props) {
   );
 
   useEffect(() => {
-    docLinkStore.setOpenHandler((id) => go({ view: 'doc', id }));
+    docLinkStore.setOpenHandler(openDoc);
     docLinkStore.setLoader((id) => api.getDocument(id));
-  }, [api, go]);
+  }, [api, openDoc]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -297,21 +316,49 @@ export function App({ api, now = Date.now }: Props) {
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
       ) : (
-        <DocumentView
-          key={route.id}
-          api={api}
-          id={route.id}
-          now={now}
-          theme={theme}
-          autoFocus={route.fresh}
-          focusBlock={route.block}
-          onOpen={(docId) => go({ view: 'doc', id: docId })}
-          onTrashed={onTrashed}
-          onError={onError}
-        />
+        <div className={route.side ? 'ctx-split ctx-split--two' : 'ctx-split'}>
+          <DocumentView
+            key={route.id}
+            api={api}
+            id={route.id}
+            now={now}
+            theme={theme}
+            autoFocus={route.fresh}
+            focusBlock={route.block}
+            onOpen={openDoc}
+            onOpenSide={openSide}
+            hideSidebar={route.side !== undefined}
+            onTrashed={onTrashed}
+            onError={onError}
+          />
+          {route.side && (
+            <DocumentView
+              key={`side-${route.side}`}
+              api={api}
+              id={route.side}
+              now={now}
+              theme={theme}
+              onOpen={openDoc}
+              onTrashed={onTrashed}
+              onError={onError}
+              side={{
+                onClose: () => go({ view: 'doc', id: route.id }),
+                onSwap: () => go({ view: 'doc', id: route.side!, side: route.id }),
+                onPromote: () => go({ view: 'doc', id: route.side! }),
+              }}
+            />
+          )}
+        </div>
       )}
       {palette && (
-        <CommandPalette api={api} commands={commands} onOpenDocument={(id) => go({ view: 'doc', id })} onClose={() => toggleOverlay(null)} onError={onError} />
+        <CommandPalette
+          api={api}
+          commands={commands}
+          onOpenDocument={openDoc}
+          onOpenDocumentSide={route.view === 'doc' ? openSide : undefined}
+          onClose={() => toggleOverlay(null)}
+          onError={onError}
+        />
       )}
       {overlay === 'help' && <ShortcutHelp api={api} onClose={() => toggleOverlay(null)} />}
       {asking && <CloseQuestion onAnswer={answerClose} />}

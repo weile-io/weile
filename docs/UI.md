@@ -84,7 +84,14 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - **Klick** auf einen Eintrag: Vorschau klappt in der Seitenleiste auf (schreibgeschützt).
 - **Doppelklick** (oder „Öffnen“ in der Vorschau): wechselt zum Dokument; Verlauf wie im Browser
   (`Cmd/Ctrl+[` / `]`).
-- **Nach v1:** `Cmd/Ctrl+Klick` öffnet das Dokument nebeneinander in einer zweiten Editor-Spalte.
+- **Daneben öffnen:** `Cmd/Ctrl+Klick` auf einen Eintrag oder „Daneben öffnen“ in der Vorschau
+  öffnet das Dokument in einer zweiten Spalte rechts, beide bearbeitbar. In der Befehlspalette
+  tut das `Cmd/Ctrl+Enter` (bzw. `Cmd/Ctrl+Klick`), solange ein Dokument offen ist.
+  - Die Seitenleiste weicht so lange der zweiten Spalte. Jede Spalte scrollt für sich; unter
+    900 px Breite stehen sie untereinander.
+  - Kopf der zweiten Spalte: **⇄** tauscht die Seiten, **Allein öffnen** macht sie zum
+    Hauptdokument (mit Seitenleiste), **×** schließt sie. Kein „Löschen“ in der zweiten Spalte.
+  - Dasselbe Dokument kann nicht in beiden Spalten offen sein.
 
 ## 6. Ankerzeit im Dokument
 

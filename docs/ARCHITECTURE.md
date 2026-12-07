@@ -278,6 +278,24 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
    Dieser Kontext fällt aus der Block-Historie quasi gratis ab.
 3. **Backlinks:** `links WHERE target_document_id = ?`.
 
+### 6.4a Zwei Dokumente nebeneinander
+
+Reine Frontend-Sache, das Backend weiß davon nichts. Die Route eines Dokuments trägt optional ein
+zweites (`{ view: 'doc', id, side }`). Dann rendert `App` zwei `DocumentView`s nebeneinander. Das
+zweite hat eine eigene Kopfzeile (Tauschen, Allein öffnen, Schließen) statt „Löschen“, und
+die Kontext-Seitenleiste fällt in dieser Zeit weg, weil drei Spalten zu schmal würden.
+
+- **Nie dasselbe Dokument zweimal:** Zwei Editoren desselben Dokuments würden sich beim Speichern
+  gegenseitig überschreiben. `openSide` lehnt das Hauptdokument ab. Wird das zweite Dokument zum
+  Hauptdokument (Link, Palette, „Allein öffnen“), schließt sich die zweite Spalte.
+- **Navigation:** Wechselt das Hauptdokument (Dokument-Link, Palette), bleibt das zweite offen.
+  Timeline, Aufgaben und Papierkorb heben die Teilung auf. Jede Änderung der Teilung ist ein
+  eigener Eintrag im Verlauf, `Strg/⌘ + [` stellt sie wieder her.
+- **Speichern:** Jeder Editor speichert für sich und meldet sich bei `pendingSaves` an. Beim
+  Tauschen werden beide neu aufgebaut und speichern beim Abbauen.
+- **Eindeutige IDs:** Titel-, Ankerzeit-, Fälligkeits- und Historienfeld holen ihre `id` über
+  `useId`, damit Labels in beiden Spalten das richtige Feld treffen.
+
 ### 6.5 Links zwischen Dokumenten
 
 - Eigener **Inline-Content-Typ `docLink`** (BlockNote `createReactInlineContentSpec`,

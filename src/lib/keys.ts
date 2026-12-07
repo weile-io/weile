@@ -54,6 +54,7 @@ export const SHORTCUTS: Shortcut[] = [
   { combo: 'Mod+N', label: 'Neues Dokument' },
   { combo: 'Mod+K', label: 'Suchen und Befehle' },
   { combo: '/', label: 'Suche in der Timeline' },
+  { combo: 'Mod+Enter', label: 'In der Palette: Dokument daneben öffnen' },
   { combo: 'Mod+[', label: 'Zurück' },
   { combo: 'Mod+]', label: 'Vor' },
   { combo: 'Esc', label: 'Zur Timeline (außerhalb von Eingabefeldern)' },

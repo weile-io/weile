@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
 import { documentLabel } from '../editor/docLinkStore';
+import { keyLabel } from '../lib/keys';
 import { formatDay, formatTime } from '../lib/time';
 import { Excerpt } from './Excerpt';
 
@@ -19,6 +20,8 @@ interface Props {
   api: ContextApi;
   commands: Command[];
   onOpenDocument: (id: string) => void;
+  /** Mod+Enter / Mod+Klick: neben dem aktuellen Dokument öffnen; ohne → wie Enter. */
+  onOpenDocumentSide?: (id: string) => void;
   onClose: () => void;
   onError: (message: string) => void;
 }
@@ -28,7 +31,7 @@ type Item =
   | { kind: 'doc'; key: string; doc: DocumentMeta; excerpt?: string };
 
 /** Strg+K bzw. ⌘K: Befehle und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
-export function CommandPalette({ api, commands, onOpenDocument, onClose, onError }: Props) {
+export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSide, onClose, onError }: Props) {
   const [query, setQuery] = useState('');
   const [recent, setRecent] = useState<DocumentMeta[]>([]);
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -79,9 +82,10 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
   }, [current]);
 
-  const run = (item: Item) => {
+  const run = (item: Item, beside = false) => {
     onClose();
     if (item.kind === 'command') item.command.run();
+    else if (beside && onOpenDocumentSide) onOpenDocumentSide(item.doc.id);
     else onOpenDocument(item.doc.id);
   };
 
@@ -91,7 +95,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
       if (items.length) setActive((current + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (items[current]) run(items[current]);
+      if (items[current]) run(items[current], e.ctrlKey || e.metaKey);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -128,7 +132,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
               className="ctx-palette__item"
               data-heading={i === firstDoc ? docHeading : i === 0 && item.kind === 'command' ? 'Befehle' : undefined}
               onMouseMove={() => i !== current && setActive(i)}
-              onClick={() => run(item)}
+              onClick={(e) => run(item, e.ctrlKey || e.metaKey)}
             >
               {item.kind === 'command' ? (
                 <>
@@ -154,6 +158,11 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
           ))}
         </ul>
         {items.length === 0 && <p className="ctx-hint ctx-palette__empty">Nichts gefunden.</p>}
+        {onOpenDocumentSide && firstDoc >= 0 && (
+          <p className="ctx-palette__foot">
+            <kbd>{keyLabel('Mod+Enter')}</kbd> öffnet ein Dokument neben dem aktuellen
+          </p>
+        )}
       </div>
     </div>
   );

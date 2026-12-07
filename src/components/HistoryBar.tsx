@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { HistoryPoint } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
 
@@ -12,6 +13,7 @@ interface Props {
 
 /** Zeitschieberegler über dem Dokument. */
 export function HistoryBar({ points, index, onChange, onRestore, restoring }: Props) {
+  const inputId = useId();
   if (points.length < 2) {
     return (
       <div className="ctx-popover ctx-history">
@@ -25,7 +27,7 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring }: Pr
   return (
     <div className="ctx-popover ctx-history">
       <div className="ctx-history__row">
-        <label htmlFor="ctx-history-range" className="ctx-label">
+        <label htmlFor={inputId} className="ctx-label">
           Stand vom
         </label>
         <strong className="ctx-history__when">
@@ -38,7 +40,7 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring }: Pr
         )}
       </div>
       <input
-        id="ctx-history-range"
+        id={inputId}
         type="range"
         min={0}
         max={last}

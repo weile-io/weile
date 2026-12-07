@@ -22,6 +22,8 @@ interface Props {
   /** Ändert sich nach Speichern/Umdatieren, damit die Abschnitte neu geladen werden. */
   refreshKey: number;
   onOpen: (id: string) => void;
+  /** Dokument neben dem aktuellen öffnen (F3); ohne → kein Knopf. */
+  onOpenSide?: (id: string) => void;
   onError: (message: string) => void;
 }
 
@@ -32,7 +34,7 @@ export const cardTitle = (m: DocumentMeta) =>
 const when = (m: DocumentMeta) => `${formatDay(m.anchorAt)} · ${formatTime(m.anchorAt)}`;
 
 /** Seitenleiste im Dokument: zeitlich nah, parallel bearbeitet, Backlinks. */
-export function ContextSidebar({ api, doc, refreshKey, onOpen, onError }: Props) {
+export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onError }: Props) {
   const [hours, setHours] = useState<number | null>(null);
   const [near, setNear] = useState<NearDocument[]>([]);
   const [parallel, setParallel] = useState<ParallelDocument[]>([]);
@@ -77,8 +79,11 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onError }: Props)
           type="button"
           className="ctx-card__head"
           aria-expanded={open}
-          title="Klick: Vorschau · Doppelklick: öffnen"
-          onClick={() => setPreview(open ? null : key)}
+          title={onOpenSide ? 'Klick: Vorschau · Doppelklick: öffnen · Strg/⌘+Klick: daneben öffnen' : 'Klick: Vorschau · Doppelklick: öffnen'}
+          onClick={(e) => {
+            if (onOpenSide && (e.ctrlKey || e.metaKey)) onOpenSide(m.id);
+            else setPreview(open ? null : key);
+          }}
           onDoubleClick={() => onOpen(m.id)}
         >
           <span className="ctx-card__meta">{meta}</span>
@@ -89,9 +94,16 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onError }: Props)
         {open && (
           <div className="ctx-card__preview">
             <p>{m.snippet || 'Leer'}</p>
-            <button type="button" className="ctx-btn ctx-btn--small" onClick={() => onOpen(m.id)}>
-              Öffnen
-            </button>
+            <div className="ctx-card__actions">
+              <button type="button" className="ctx-btn ctx-btn--small" onClick={() => onOpen(m.id)}>
+                Öffnen
+              </button>
+              {onOpenSide && (
+                <button type="button" className="ctx-btn ctx-btn--small" title="Neben dem aktuellen Dokument öffnen" onClick={() => onOpenSide(m.id)}>
+                  Daneben öffnen
+                </button>
+              )}
+            </div>
           </div>
         )}
       </li>

@@ -9,7 +9,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md). Was noch fehlt oder ungeprüft ist:
 [docs/OFFENE_PUNKTE.md](docs/OFFENE_PUNKTE.md).
 
-## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + Aufgaben)
+## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + Aufgaben + Nebeneinander)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -45,6 +45,8 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Fälligkeit: `/` → „Fälligkeit“ setzt ein Datum („morgen“, „Fr 14 Uhr“, „nächste Woche“) als
   Chip in die Aufgabe; Klick darauf ändert es. Die Aufgabenansicht gliedert in Überfällig, Heute,
   Demnächst und Ohne Fälligkeit und kann die Fälligkeit auch selbst setzen.
+- Zwei Dokumente nebeneinander: „Daneben öffnen“ (oder `Strg/⌘ + Klick`) in der
+  Kontext-Seitenleiste, in der Befehlspalette `Strg/⌘ + Enter`. Beide sind bearbeitbar, ⇄ tauscht.
 - Autostart beim Anmelden (abschaltbar, Standard aus, unter `Strg/⌘ + /`): startet versteckt
   mit Tray-Symbol, damit Schnellnotiz und Erinnerungen ab der Anmeldung wirken.
 - Erinnerungen (Desktop): Systemmeldung, wenn eine Aufgabe fällig wird (ganztägige um 9:00,

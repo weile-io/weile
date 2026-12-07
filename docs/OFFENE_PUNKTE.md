@@ -1,7 +1,8 @@
 # Offene Punkte
 
 Stand: 07.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
-der Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9) und Aufgaben an Dokumentkarten (F15).
+der Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9), Aufgaben an Dokumentkarten (F15) und Dokumenten
+nebeneinander (F3).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -10,7 +11,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | # | Punkt | Notizen |
 |---|---|---|
 | F2 | **Historie pro Block** | Popover an einem einzelnen Block: alle Fassungen, einzeln wiederherstellen. Das Backend speichert `block_versions` schon pro Block, es fehlt nur die Oberfläche. |
-| F3 | **Dokumente nebeneinander** | Ein Dokument aus der Seitenleiste neben dem aktuellen öffnen und bearbeiten. |
 | F4 | **Ordnerauswahl beim Export** | Derzeit immer in den Download-Ordner (Fallback „Dokumente“, dann Home). Braucht das Tauri-Dialog-Plugin. |
 | F5 | **„Gehe zu Datum“ / „Gehe zu gestern“** in der Befehlspalette | Steht im UI-Entwurf (UI.md, Abschnitt 7). |
 | F6 | **Gelöschte Blöcke in der Historie sichtbar machen** | Ein früherer Stand markiert nur Blöcke, die gegenüber dem Stand davor neu oder geändert sind. Was danach weggefallen ist, ist nicht hervorgehoben. |
@@ -42,8 +42,18 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   sind ausgeblendet. Ohne Kürzel: die Ansicht ist nur über Kopfleiste und Palette erreichbar.
 - **Aufgaben, Abhaken bei offenem Dokument:** derzeit kein Problem, weil die Aufgabenliste und
   ein Dokument nie gleichzeitig offen sind (die Liste wartet beim Öffnen auf ausstehende
-  Speichervorgänge). Mit F3 (Dokumente nebeneinander) müsste ein Abhaken von außen den offenen
-  Editor aktualisieren, sonst überschreibt dessen nächstes Speichern den Haken.
+  Speichervorgänge). Auch F3 ändert daran nichts: Neben einem Dokument steht nur ein Dokument,
+  nie die Aufgabenliste. Käme die Liste einmal als Spalte dazu, müsste ein Abhaken von außen den
+  offenen Editor aktualisieren, sonst überschreibt dessen nächstes Speichern den Haken.
+- **Dokumente nebeneinander** (F3, umgesetzt):
+  - Während zwei Dokumente offen sind, fehlt die Kontext-Seitenleiste. Ein anderes zweites
+    Dokument wählt man über die Befehlspalette (`Strg/⌘ + Enter`) oder nach dem Schließen
+    der zweiten Spalte.
+  - Dokument-Links in der zweiten Spalte öffnen im Hauptdokument, nicht in der Spalte selbst.
+  - Nur ein zweites Dokument, keine frei einstellbare Spaltenbreite (fest 50/50).
+  - Geprüft mit Komponententests und in der Browser-Vorschau (Tippen in der zweiten Spalte
+    wird gespeichert, Tauschen lädt den gespeicherten Stand). Im Desktop-Fenster (WebKitGTK)
+    nicht gesondert geprüft. Das Layout nutzt CSS `:has()`, das WebKit seit Safari 15.4 kann.
 - **Fälligkeit:** Der Status eines Chips (überfällig/heute) wird beim Anzeigen berechnet und
   aktualisiert sich nicht von selbst, wenn die App über Mitternacht offen bleibt. Ganztägige
   Fälligkeiten hängen am Tagesbeginn der Zone, in der sie gesetzt wurden; nach einer Reise in

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { formatLong, parseGermanTime } from '../lib/time';
 
 interface Props {
@@ -17,6 +17,7 @@ const QUICK: [string, string][] = [
 
 /** Ankerzeit ändern: Texteingabe mit Live-Vorschau plus Schnellauswahl. */
 export function AnchorTimePicker({ value, now, onApply, onCancel }: Props) {
+  const inputId = useId();
   const [text, setText] = useState('');
   const parsed = text ? parseGermanTime(text, now()) : null;
 
@@ -26,11 +27,11 @@ export function AnchorTimePicker({ value, now, onApply, onCancel }: Props) {
 
   return (
     <div className="ctx-popover" role="dialog" aria-label="Ankerzeit ändern">
-      <label htmlFor="ctx-anchor-input" className="ctx-label">
+      <label htmlFor={inputId} className="ctx-label">
         Ankerzeit – als Text eingeben
       </label>
       <input
-        id="ctx-anchor-input"
+        id={inputId}
         className="ctx-input"
         autoFocus
         value={text}

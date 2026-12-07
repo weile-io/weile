@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { formatDue, formatLong, parseDue, type Due } from '../lib/time';
 
 interface Props {
@@ -20,6 +20,7 @@ const QUICK: [string, string][] = [
 
 /** Fälligkeit wählen: Texteingabe („morgen“, „Fr 14 Uhr“, „3.1.“) mit Vorschau plus Schnellauswahl. */
 export function DuePicker({ value, now, onApply, onRemove, onCancel }: Props) {
+  const inputId = useId();
   const [text, setText] = useState('');
   const parsed = text ? parseDue(text, now()) : null;
   const apply = (due: Due | null) => due && onApply(due);
@@ -33,11 +34,11 @@ export function DuePicker({ value, now, onApply, onRemove, onCancel }: Props) {
       // Klicks im Popover sollen den Editor nicht erreichen (sonst springt dort die Auswahl).
       onMouseDown={(e) => e.stopPropagation()}
     >
-      <label htmlFor="ctx-due-input" className="ctx-label">
+      <label htmlFor={inputId} className="ctx-label">
         Fällig – als Text eingeben
       </label>
       <input
-        id="ctx-due-input"
+        id={inputId}
         className="ctx-input"
         autoFocus
         value={text}

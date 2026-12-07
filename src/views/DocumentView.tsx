@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { BlockJson, ContextApi, DocumentData, DocumentMeta, HistoryPoint } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { ContextSidebar } from '../components/ContextSidebar';
@@ -25,6 +25,12 @@ interface Props {
   /** Nach dem Verschieben in den Papierkorb (App geht zur Timeline und bietet „Rückgängig“). */
   onTrashed: (meta: DocumentMeta) => void;
   onError: (message: string) => void;
+  /** Dokument aus der Kontext-Seitenleiste neben diesem öffnen. */
+  onOpenSide?: (id: string) => void;
+  /** Ohne Kontext-Seitenleiste (Hauptdokument, während daneben ein zweites offen ist). */
+  hideSidebar?: boolean;
+  /** Zweites Dokument daneben: eigene Kopfzeile statt „Löschen“, keine Seitenleiste. */
+  side?: { onClose: () => void; onSwap: () => void; onPromote: () => void };
 }
 
 interface PastState {
@@ -34,7 +40,8 @@ interface PastState {
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onTrashed, onError }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onTrashed, onError, onOpenSide, hideSidebar, side }: Props) {
+  const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
@@ -109,7 +116,14 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     };
   }, [api, id, points, index, onError]);
 
-  if (!doc || !meta) return <main className="ctx-doc" aria-busy="true" />;
+  const Pane = side ? 'section' : 'main';
+  const paneLabel = side ? 'Zweites Dokument' : undefined;
+  if (!doc || !meta)
+    return (
+      <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
+        <Pane className="ctx-doc" aria-label={paneLabel} aria-busy="true" />
+      </div>
+    );
 
   const applyAnchor = (ms: number) => {
     setPicking(false);
@@ -198,8 +212,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const shown = past && points && index < points.length - 1 && points[index].at === past.at ? past : null;
 
   return (
-    <div className="ctx-docwrap">
-      <main className="ctx-doc">
+    <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
+      <Pane className="ctx-doc" aria-label={paneLabel}>
         <div className="ctx-doc__head">
           <button
             type="button"
@@ -214,10 +228,23 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
             Historie
           </button>
-          {!trashed && (
+          {!trashed && !side && (
             <button type="button" className="ctx-btn" title="In den Papierkorb verschieben" onClick={() => void moveToTrash()}>
               Löschen
             </button>
+          )}
+          {side && (
+            <span className="ctx-doc__pane">
+              <button type="button" className="ctx-btn ctx-btn--quiet" title="Seiten tauschen" aria-label="Seiten tauschen" onClick={side.onSwap}>
+                ⇄
+              </button>
+              <button type="button" className="ctx-btn ctx-btn--quiet" title="Allein öffnen (mit Kontext)" onClick={side.onPromote}>
+                Allein öffnen
+              </button>
+              <button type="button" className="ctx-btn ctx-btn--quiet" aria-label="Zweites Dokument schließen" title="Schließen" onClick={side.onClose}>
+                ×
+              </button>
+            </span>
           )}
         </div>
         {trashed && (
@@ -231,11 +258,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         {picking && (
           <AnchorTimePicker value={meta.anchorAt} now={now} onApply={applyAnchor} onCancel={() => setPicking(false)} />
         )}
-        <label htmlFor="ctx-title" className="ctx-visually-hidden">
+        <label htmlFor={titleId} className="ctx-visually-hidden">
           Titel
         </label>
         <input
-          id="ctx-title"
+          id={titleId}
           className="ctx-title"
           placeholder="Titel (optional)"
           value={title}
@@ -289,8 +316,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             />
           )}
         </Suspense>
-      </main>
-      <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onError={onError} />
+      </Pane>
+      {!side && !hideSidebar && (
+        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onError={onError} />
+      )}
     </div>
   );
 }
