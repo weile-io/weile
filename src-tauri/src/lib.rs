@@ -4,9 +4,11 @@
 //! die aktuelle Zeit eingesetzt und Fehler in Strings übersetzt.
 
 #[cfg(desktop)]
+mod agent;
+#[cfg(desktop)]
 mod background;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use context_core::*;
@@ -16,7 +18,7 @@ use tauri::{Manager, State};
 /// Standard-Fenster (± ms) für die Suche nach "parallel bearbeitet".
 const PARALLEL_MARGIN_MS: i64 = 5 * 60_000;
 
-type Db<'a> = State<'a, Mutex<Store>>;
+type Db<'a> = State<'a, Arc<Mutex<Store>>>;
 type CmdResult<T> = std::result::Result<T, String>;
 
 fn now() -> i64 {
@@ -293,6 +295,32 @@ fn set_quick_note_shortcut(
     Ok(status)
 }
 
+// ---------------------------------------------------------------- Zugang für KI-Agenten (MCP)
+
+#[cfg(desktop)]
+#[tauri::command]
+fn agent_status(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+    agent::status(&app)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_agent_access(app: tauri::AppHandle, enabled: bool) -> CmdResult<agent::Status> {
+    agent::set_enabled(&app, enabled)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_agent_allow_write(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+    agent::set_allow_write(&app, allowed)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn renew_agent_token(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+    agent::renew_token(&app)
+}
+
 // ---------------------------------------------------------------- Hintergrund und Beenden
 
 #[cfg(desktop)]
@@ -378,9 +406,12 @@ pub fn run() {
                 .unwrap_or_else(|| quick_note::DEFAULT.to_string());
             #[cfg(desktop)]
             app.manage(background::State::new(background::load(&store)));
-            app.manage(Mutex::new(store));
+            // Arc: Der MCP-Server für Agenten (agent.rs) teilt sich den Store mit der Oberfläche.
+            app.manage(Arc::new(Mutex::new(store)));
             #[cfg(desktop)]
             {
+                app.manage(agent::State::default());
+                agent::init(app.handle());
                 app.manage(quick_note::State::default());
                 quick_note::register(app.handle(), &shortcut);
                 if let Err(e) = background::create_tray(app.handle()) {
@@ -430,7 +461,15 @@ pub fn run() {
             #[cfg(desktop)]
             request_quit,
             #[cfg(desktop)]
-            quit_app
+            quit_app,
+            #[cfg(desktop)]
+            agent_status,
+            #[cfg(desktop)]
+            set_agent_access,
+            #[cfg(desktop)]
+            set_agent_allow_write,
+            #[cfg(desktop)]
+            renew_agent_token
         ])
         .build(tauri::generate_context!())
         .expect("Fehler beim Start von context");

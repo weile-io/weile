@@ -1,6 +1,7 @@
 # Offene Punkte
 
-Stand: 06.12.2026, nach Phase 4, der systemweiten Schnellnotiz und dem Hintergrundbetrieb (F1).
+Stand: 09.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
+dem Zugang für KI-Agenten (MCP).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -18,6 +19,8 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
 | F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
+| F13 | **Agenten bearbeiten bestehende Notizen** | Bewusst nicht gebaut (ARCHITECTURE.md 6.9): Der Editor speichert immer seinen ganzen Stand und würde Änderungen des Agenten wieder entfernen. Nötig wären eine Versionsprüfung beim Speichern (z. B. über `updated_at`) und ein Nachladen im offenen Editor bei `documents-changed`. Erst angehen, wenn „nur anlegen“ im Alltag nicht reicht. |
+| F14 | **Agenten-Port in der Oberfläche ändern** | Port 47321 ist fest; belegt ihn ein anderes Programm, zeigt die App einen Fehler. Ändern geht derzeit nur über die Einstellung `agentPort` in der Datenbank. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -100,6 +103,29 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   hängendes Frontend), wird trotzdem beendet.
 - **Snap/Flatpak:** Die Einzelinstanz braucht dort zusätzliche D-Bus-Freigaben (Plugin-Doku).
   Derzeit werden keine solchen Pakete gebaut.
+
+## 4b. Zugang für KI-Agenten (MCP)
+
+- **Geprüft:** Unit- und HTTP-Tests in `crates/context-mcp` (Token, Origin, fremder Host,
+  Werkzeuge, Schreibsperre); echte App unter Linux/Xvfb (Server startet mit der App, Token wird
+  erzeugt, 401 ohne Token, `initialize` mit Token); Claude Code 2.1.340 gegen den Beispielserver
+  (`claude mcp list` → verbunden, Agent nutzt `list_notes`/`context_around`, `#privat` bleibt
+  verborgen). **Nicht geprüft:** Ein- und Ausschalten über die Oberfläche in der echten App,
+  „Neu erzeugen“ (Neustart auf demselben Port, mit bis zu 1 s Wiederholung), das Neuladen der
+  Timeline in der echten App, macOS und Windows (nur Linux).
+- **Claude Desktop:** Eigene Connectoren werden dort (Trainingswissen, nicht geprüft) von den
+  Servern des Anbieters aus verbunden und erreichen `127.0.0.1` nicht. Lokal ginge es über die
+  Konfigurationsdatei mit einer stdio-Brücke wie `mcp-remote`. Nicht ausprobiert.
+- **Bekannte Berichte zu Claude Code:** In einzelnen Issues wird der `Authorization`-Header nicht
+  gesendet oder Claude Code weicht auf OAuth aus. Mit 2.1.340 trat das nicht auf.
+- **Datenschutz:** Was ein Agent liest, verlässt den Rechner (Anbieter des Sprachmodells).
+  Endgültiges Löschen in context erfasst diese Kopien nicht. `#privat` schützt nur, wenn das Tag
+  gesetzt ist; versehentlich ungetaggte Notizen sind sichtbar.
+- **„Parallel bearbeitet“** wirkt bei Notizen, die ein Agent in einem Zug anlegt, wie ein
+  Zusammenhang, ist aber nur zeitgleiches Anlegen. Im Agentenlauf hat das Modell das selbst so
+  eingeordnet; die Werkzeugbeschreibung erklärt es nicht eigens.
+- **Sperre:** Werkzeuge halten den `Mutex` des Stores kurz auf einem Tokio-Thread. Bei sehr großen
+  Datenbanken könnte eine Suche die Oberfläche kurz blockieren; nicht gemessen.
 
 ## 5. Tests und Qualität
 

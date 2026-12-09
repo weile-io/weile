@@ -89,6 +89,20 @@ export interface BackgroundStatus {
 
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
 
+/** Zugang für KI-Agenten über MCP (nur Desktop). */
+export interface AgentStatus {
+  /** Eingeschaltet (Einstellung); `running` sagt, ob der Server tatsächlich läuft. */
+  enabled: boolean;
+  running: boolean;
+  /** Agenten dürfen neue Dokumente anlegen (bestehende nie ändern). */
+  allowWrite: boolean;
+  port: number;
+  /** z. B. `http://127.0.0.1:47321/mcp`, solange der Server läuft. */
+  url: string | null;
+  token: string | null;
+  error: string | null;
+}
+
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
 export interface ContextApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
@@ -135,4 +149,11 @@ export interface ContextApi {
   onWindowHidden(handler: () => void): () => void;
   /** Die App soll beenden: ausstehende Änderungen speichern, dann `quitApp`. */
   onQuitRequested(handler: () => void): () => void;
+  /** `null` in der Browser-Vorschau. */
+  agentStatus(): Promise<AgentStatus | null>;
+  setAgentAccess(enabled: boolean): Promise<AgentStatus>;
+  setAgentAllowWrite(allowed: boolean): Promise<AgentStatus>;
+  renewAgentToken(): Promise<AgentStatus>;
+  /** Ein Agent hat ein Dokument angelegt (ID). */
+  onDocumentsChanged(handler: (id: string) => void): () => void;
 }

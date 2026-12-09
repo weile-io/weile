@@ -54,4 +54,9 @@ export const tauriApi: ContextApi = {
   onBackgroundAsk: (handler) => on('background-ask', () => handler()),
   onWindowHidden: (handler) => on('window-hidden', () => handler()),
   onQuitRequested: (handler) => on('quit-requested', () => handler()),
+  agentStatus: () => invoke('agent_status'),
+  setAgentAccess: (enabled) => invoke('set_agent_access', { enabled }),
+  setAgentAllowWrite: (allowed) => invoke('set_agent_allow_write', { allowed }),
+  renewAgentToken: () => invoke('renew_agent_token'),
+  onDocumentsChanged: (handler) => on<string>('documents-changed', handler),
 };

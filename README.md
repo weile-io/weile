@@ -40,6 +40,28 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Weiterlaufen im Hintergrund: Schließen versteckt das Fenster (abschaltbar, beim ersten Mal wird
   gefragt). Tray-Symbol mit „context öffnen“, „Neue Notiz“, „Beenden“; Beenden auch mit
   `Strg/⌘ + Q`. Ein zweiter Start holt das laufende Fenster nach vorn.
+- Zugang für KI-Agenten über MCP (Model Context Protocol), standardmäßig aus: Einschalten unter
+  `Strg/⌘ + /` → „Zugang für KI-Agenten“. Agenten können suchen, lesen (auch frühere Stände) und
+  den zeitlichen Kontext abfragen, auf Wunsch neue Notizen anlegen. Siehe unten.
+
+## KI-Agenten anbinden (MCP)
+
+Solange context läuft, lauscht ein MCP-Server auf `http://127.0.0.1:47321/mcp` (nur dieser
+Rechner, Bearer-Token). Die Einstellungen zeigen Adresse, Token und den fertigen Befehl für
+Claude Code:
+
+```bash
+claude mcp add --transport http context http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"
+```
+
+Werkzeuge: `search_notes`, `list_notes`, `read_note` (Markdown, mit `at` frühere Stände),
+`context_around` (zeitlich nah, parallel bearbeitet, Backlinks), `note_history` und – nur wenn
+erlaubt – `create_note`. Bestehende Notizen ändert ein Agent nie. Dokumente mit `#privat` und im
+Papierkorb sieht er nicht. Was ein Agent liest, geht an den Anbieter seines Sprachmodells.
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), Abschnitt 6.9.
+
+Ohne App zum Ausprobieren: `cargo run -p context-mcp --example serve -- /pfad/zu/test.db`
+(gibt Adresse und Token aus; nicht auf die echte Datenbank richten, während die App läuft).
 
 ## Entwickeln
 
@@ -91,6 +113,7 @@ Die Installer liegen unter *Actions → Lauf → Artifacts*.
 
 ```
 crates/context-core/   Rust-Kern ohne Tauri: Schema/Migrationen, Block-Diff, Historie, Kontext, Suche
+crates/context-mcp/    MCP-Server für KI-Agenten (Werkzeuge, Markdown-Umwandlung, HTTP mit Token)
 src-tauri/             Tauri-Hülle: dünne Commands → context-core
 src/                   React-Oberfläche
   api/                 Schnittstelle zum Backend (Tauri) + In-Memory-Variante für Browser/Tests

@@ -45,7 +45,7 @@ export interface MemoryApiExtras {
   exports: { folder: string; files: ExportFile[] }[];
   triggerQuickNote: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested') => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'documents-changed') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
 }
@@ -247,6 +247,19 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     onBackgroundAsk: (h) => subscribe('background-ask', h),
     onWindowHidden: (h) => subscribe('window-hidden', h),
     onQuitRequested: (h) => subscribe('quit-requested', h),
+    async agentStatus() {
+      return null;
+    },
+    async setAgentAccess() {
+      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+    },
+    async setAgentAllowWrite() {
+      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+    },
+    async renewAgentToken() {
+      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+    },
+    onDocumentsChanged: (h) => subscribe('documents-changed', () => h('')),
     async exportAll(folder: string, files: ExportFile[]) {
       exports.push({ folder, files: clone(files) });
       return `Browser-Vorschau – nichts geschrieben (${folder}, ${files.length} Markdown-Dateien)`;
