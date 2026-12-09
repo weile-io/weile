@@ -695,7 +695,7 @@ fn write_export_writes_json_for_live_documents_and_given_markdown() {
         markdown: "Inhalt A\n".into(),
     }];
 
-    let dir = write_export(&s, &base, "export", &files).unwrap();
+    let dir = write_export(&s, &base, "export", &files, None).unwrap();
     assert_eq!(dir, base.join("export"));
     let json = std::fs::read_to_string(dir.join("json/2026-12-06_1432_A.json")).unwrap();
     assert!(json.contains("Inhalt A"));
@@ -713,7 +713,7 @@ fn write_export_writes_json_for_live_documents_and_given_markdown() {
     );
 
     // Zweiter Export überschreibt nichts.
-    let again = write_export(&s, &base, "export", &files).unwrap();
+    let again = write_export(&s, &base, "export", &files, None).unwrap();
     assert_eq!(again, base.join("export-2"));
 
     // Ungültige oder doppelte Namen werden abgelehnt, bevor etwas geschrieben wird.
@@ -723,15 +723,15 @@ fn write_export_writes_json_for_live_documents_and_given_markdown() {
         markdown: String::new(),
     };
     assert!(matches!(
-        write_export(&s, &base, "../x", &[]),
+        write_export(&s, &base, "../x", &[], None),
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        write_export(&s, &base, "y", &[bad("../a")]),
+        write_export(&s, &base, "y", &[bad("../a")], None),
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        write_export(&s, &base, "y", &[bad("A"), bad("a")]),
+        write_export(&s, &base, "y", &[bad("A"), bad("a")], None),
         Err(Error::Invalid(_))
     ));
     assert!(!base.join("y").exists());

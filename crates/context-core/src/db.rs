@@ -7,7 +7,10 @@ use rusqlite::Connection;
 use crate::Result;
 
 /// Migrationen in Reihenfolge; Index + 1 = `PRAGMA user_version` nach Anwendung.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_people.sql"),
+];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;

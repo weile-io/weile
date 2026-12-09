@@ -1,7 +1,7 @@
 # Offene Punkte
 
 Stand: 09.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
-dem Zugang für KI-Agenten (MCP).
+dem Zugang für KI-Agenten (MCP) und den Personen (ARCHITECTURE.md 6.10).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -21,6 +21,12 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
 | F13 | **Agenten bearbeiten bestehende Notizen** | Bewusst nicht gebaut (ARCHITECTURE.md 6.9): Der Editor speichert immer seinen ganzen Stand und würde Änderungen des Agenten wieder entfernen. Nötig wären eine Versionsprüfung beim Speichern (z. B. über `updated_at`) und ein Nachladen im offenen Editor bei `documents-changed`. Erst angehen, wenn „nur anlegen“ im Alltag nicht reicht. |
 | F14 | **Agenten-Port in der Oberfläche ändern** | Port 47321 ist fest; belegt ihn ein anderes Programm, zeigt die App einen Fehler. Ändern geht derzeit nur über die Einstellung `agentPort` in der Datenbank. |
+| F15 | **Personen: fachliches Gültigkeitsdatum** | Der Verlauf kennt nur den Zeitpunkt der Bearbeitung. „Wechselt ab 1.11. in den Vertrieb“, nachträglich eingetragen, wird für Notizen davor falsch zugeordnet. Lösung wäre ein optionales „gilt ab“ je Änderung (bitemporal); erst bauen, wenn es im Alltag stört. |
+| F16 | **Personen: Fassung wiederherstellen** | Der Verlauf zeigt Änderungen, ein „Diesen Stand wiederherstellen“ fehlt. |
+| F17 | **Personen zusammenführen** | Doppelte Einträge (z. B. nach Import mit abweichender Schreibweise) lassen sich nicht zusammenlegen; Erwähnungen müssten dabei umgehängt werden. |
+| F18 | **Firmen umbenennen** | Firma/Abteilung sind Textfelder; „ACME“ und „Acme GmbH“ gelten als zwei Firmen. Ein „bei allen Personen umbenennen“ fehlt. |
+| F19 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in context noch gar nicht. |
+| F20 | **Agenten ändern Personen** | Wie F13: „Anna ist jetzt im Vertrieb“ kann ein Agent nicht eintragen, nur eine neue Person anlegen. Braucht dieselbe Versionsprüfung und ein Nachladen der offenen Personenseite. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -41,7 +47,30 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - **`Strg/⌘ + K`** wird vor dem Editor abgefangen. Ob BlockNote das Kürzel selbst (z. B. für
   Links) belegt, ist nicht geprüft.
 - **In-Memory-API** (Browser-Vorschau und Tests) ist einfacher als der Rust-Kern: ein Stand je
-  Speichern, kein Zusammenfassen, Suche nur in Titel und Textanfang.
+  Speichern, kein Zusammenfassen, Suche nur in Titel und Textanfang. Das gilt auch für Personen.
+- **Personen-Suche** faltet nur gängige Umlaute und Akzente (ä, ö, ü, ß, é, ñ, ø …), nicht alle
+  Unicode-Zeichen; das Frontend (Browser-Vorschau) faltet etwas mehr als der Rust-Kern.
+- **Suche nach Personen in Notizen** findet den Namen, der beim letzten Speichern bzw. Umbenennen
+  galt. Spitzname, Firma usw. der Person machen eine Notiz nicht auffindbar.
+- **Papierkorb leeren** löscht Personen einzeln nacheinander (je ein `VACUUM`); bei vielen
+  Personen im Papierkorb dauert das.
+- **Geburtstag mit zweistelligem Jahr** („6.12.80“): 20JJ, solange das nicht in der Zukunft liegt,
+  sonst 19JJ.
+
+## 2a. Personen: nicht geprüft
+
+- **vCard-Austausch mit echten Programmen** (Apple Kontakte, Google Kontakte, Outlook, Android):
+  weder Import ihrer Dateien noch Import unserer Datei dort ausprobiert. Geprüft sind nur
+  selbst geschriebene Beispiele nach RFC und Apple-Praxis (aus Trainingswissen).
+- **Dateiauswahl in der Desktop-App:** Der vCard-Import nutzt ein normales `<input type="file">`.
+  Dass das in den WebViews von Tauri (WebKitGTK, WKWebView, WebView2) den Systemdialog öffnet, ist
+  Trainingswissen und nicht ausprobiert; nur im Browser (Chromium) geprüft. Falls nicht: auf das
+  Dialog-Plugin umstellen (siehe F4).
+- **Desktop-App selbst** wurde mit den Personen nicht bedient, nur gebaut; geprüft sind Rust-Kern
+  (`cargo test`), Oberfläche mit In-Memory-API (Vitest) und der echte Editor im Browser
+  (Playwright: `@`-Erwähnung, Klick auf die Erwähnung, Layout bei 400/680/720 px).
+- **Datenschutz:** Personen sind Daten Dritter. Endgültiges Löschen entfernt sie samt Historie
+  aus der Datenbank, nicht aber aus Exporten, `.vcf`-Dateien oder Sicherungskopien.
 
 ## 3. Plattformen und Verteilung
 
@@ -121,6 +150,12 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - **Datenschutz:** Was ein Agent liest, verlässt den Rechner (Anbieter des Sprachmodells).
   Endgültiges Löschen in context erfasst diese Kopien nicht. `#privat` schützt nur, wenn das Tag
   gesetzt ist; versehentlich ungetaggte Notizen sind sichtbar.
+- **Personen über MCP:** Ohne Freigabe der Kontaktdaten sieht ein Agent trotzdem Name, Firma,
+  Abteilung, Position und welche (nicht privaten) Notizen eine Person erwähnen. Eine Person, die
+  nur in `#privat`-Notizen vorkommt, ist als Person sichtbar, die Notizen nicht. Ein `#privat` für
+  Personen gibt es nicht. In Notiztexten selbst stehen Kontaktdaten, wenn man sie hineinschreibt –
+  die Freigabe gilt nur für die Felder der Person. Mit echten Agenten (Claude Code) wurden die
+  Personen-Werkzeuge nicht ausprobiert, nur mit Unit- und HTTP-Tests.
 - **„Parallel bearbeitet“** wirkt bei Notizen, die ein Agent in einem Zug anlegt, wie ein
   Zusammenhang, ist aber nur zeitgleiches Anlegen. Im Agentenlauf hat das Modell das selbst so
   eingeordnet; die Werkzeugbeschreibung erklärt es nicht eigens.
@@ -134,5 +169,5 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   oder echte App) fehlt in der CI.
 - BlockNote ist vor 1.0 (0.57.1). Bei Updates die ID-Stabilität erneut prüfen, mit dem Spike in
   `spikes/blocknote-ids/`. Die `@blocknote/xl-*`-Pakete (GPL) weiter meiden.
-- Stand bei Abschluss: 108 Frontend-Tests, 45 Rust-Tests, CI auf Linux/macOS/Windows grün (Tests
-  und unsignierte Installer).
+- Stand nach Personen und MCP (09.12.2026): 150 Frontend-Tests, 87 Rust-Tests, 16 Browser-Tests
+  (Playwright), lokal unter Linux grün. Die CI auf macOS/Windows lief dafür noch nicht.

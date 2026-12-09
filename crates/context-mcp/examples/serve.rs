@@ -14,6 +14,7 @@ async fn main() {
     let shared = context_mcp::Shared {
         store: Arc::new(Mutex::new(store)),
         allow_write: Arc::new(AtomicBool::new(true)),
+        people_details: Arc::new(AtomicBool::new(true)),
         on_change: Arc::new(|id: &str| eprintln!("geändert: {id}")),
     };
     let token = context_mcp::new_token();

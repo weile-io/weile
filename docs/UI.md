@@ -123,6 +123,28 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
   `context-export-JJJJ-MM-TT_HHmm` im Download-Ordner; der Pfad erscheint danach als Hinweis.
   Eine Ordnerauswahl fehlt noch (dafür bräuchte es das Dialog-Plugin von Tauri).
 
+## 7c. Personen
+
+- **„Personen“ in der Kopfleiste** (und Befehlspalette: „Personen öffnen“, „Neue Person“,
+  „Personen als vCard exportieren“). Die Liste ist **nach Firma gruppiert** („Ohne Firma“ zuletzt),
+  innerhalb nach Nachname. Suchfeld (`/`) für Name, Firma, Abteilung, Position, E-Mail, Telefon,
+  Ort; Auswahl für eine Firma oder „Ohne Firma“.
+- **Anlegen:** Name ins Feld „Neue Person“ tippen, Enter; die Personenseite öffnet sich mit dem
+  Cursor im Vornamen. Bewusst kein leeres „+ Neu“ wie bei Dokumenten, damit keine namenlosen
+  Einträge entstehen.
+- **Personenseite:** Formular in Abschnitten (Name, Organisation, E-Mail, Telefon, Adresse, Web,
+  Weiteres). Speichert automatisch (0,5 s nach der letzten Eingabe und beim Verlassen eines Feldes).
+  Firma und Abteilung schlagen vorhandene Werte vor, Abteilungen passend zur Firma. Geburtstag als
+  „6.12.1980“ oder „6.12.“; ungültige Eingaben werden markiert und nicht gespeichert.
+  Rechts: „Notizen mit …“ (Klick öffnet) und „Verlauf“ (was sich wann geändert hat).
+- **Im Text:** `@` schlägt Personen und Dokumente vor; „Neue Person „…“ anlegen und erwähnen“, wenn
+  kein Name genau passt. Erwähnungen sind grün (Dokument-Links blau, Tags orange); Klick öffnet die
+  Person.
+- **Seitenleiste im Dokument:** Abschnitt „Personen“ mit Firma · Abteilung · Position, bei
+  Abweichung „damals: …“ (Stand zur Ankerzeit, siehe ARCHITECTURE.md 6.10).
+- **Löschen** wie bei Dokumenten: Papierkorb mit „Rückgängig“; im Papierkorb eigener Abschnitt
+  „Personen“.
+
 ## 8. Visueller Stil
 
 - Entschieden: Stil aus dem Prototyp übernommen (Hell/Dunkel nach System). Offene Punkte stehen

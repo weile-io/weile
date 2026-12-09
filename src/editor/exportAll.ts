@@ -1,6 +1,7 @@
 import { BlockNoteEditor } from '@blocknote/core';
 import type { BlockJson, ContextApi } from '../api/types';
 import { buildExportFiles, exportFolderName } from '../lib/export';
+import { peopleToVcards } from '../lib/vcard';
 
 let editor: BlockNoteEditor | null = null;
 
@@ -10,9 +11,10 @@ export function toMarkdown(blocks: BlockJson[]): string {
   return editor.blocksToMarkdownLossy(blocks as never);
 }
 
-/** Alle nicht gelöschten Dokumente exportieren; gibt den Zielordner zurück. Wird lazy geladen (BlockNote). */
+/** Alle Dokumente und Personen außerhalb des Papierkorbs exportieren; gibt den Zielordner zurück. Wird lazy geladen (BlockNote). */
 export async function exportAll(api: ContextApi, now: number): Promise<string> {
-  const metas = await api.listDocuments();
+  const [metas, people] = await Promise.all([api.listDocuments(), api.listPeople()]);
   const docs = await Promise.all(metas.map((m) => api.getDocument(m.id)));
-  return api.exportAll(exportFolderName(now), buildExportFiles(docs, toMarkdown));
+  const names = new Map(people.map((p) => [p.id, p.displayName]));
+  return api.exportAll(exportFolderName(now), buildExportFiles(docs, toMarkdown, names), people.length ? peopleToVcards(people) : undefined);
 }

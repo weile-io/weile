@@ -1,4 +1,5 @@
 import type { BlockJson, DocumentData, ExportFile } from '../api/types';
+import { extractBlocks } from './blocks';
 
 /** Datum/Uhrzeit-Teile eines Zeitpunkts in einer IANA-Zeitzone (ungültige Zone → UTC). */
 export function zonedParts(ms: number, tz: string) {
@@ -74,9 +75,14 @@ const linkSafe = (s: string) => s.replace(/[[\]|]/g, ' ').replace(/\s+/g, ' ').t
 
 /**
  * Eigene Inline-Elemente in Text umwandeln, damit BlockNotes Standard-Markdown-Export sie versteht:
- * `docLink` → `[[Dateiname|Titel]]` (Obsidian-Wikilink auf die exportierte Datei), `tag` → `#tag`.
+ * `docLink` → `[[Dateiname|Titel]]` (Obsidian-Wikilink auf die exportierte Datei), `tag` → `#tag`,
+ * `personMention` → `@Name`.
  */
-export function prepareBlocks(blocks: BlockJson[], target: (id: string) => { name: string; label: string } | null): BlockJson[] {
+export function prepareBlocks(
+  blocks: BlockJson[],
+  target: (id: string) => { name: string; label: string } | null,
+  personName: (id: string) => string | null = () => null,
+): BlockJson[] {
   const text = (t: string) => ({ type: 'text', text: t, styles: {} });
   const walk = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(walk);
@@ -87,15 +93,16 @@ export function prepareBlocks(blocks: BlockJson[], target: (id: string) => { nam
         return text(t ? `[[${t.name}|${linkSafe(t.label) || t.name}]]` : '(gelöschtes Dokument)');
       }
       if (o.type === 'tag') return text(`#${String(o.props?.name ?? '')}`);
+      if (o.type === 'personMention') return text(`@${personName(String(o.props?.personId ?? '')) ?? '(gelöschte Person)'}`);
       return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
     }
     return v;
   };
-  return blocks.map((b) => ({ ...b, content: walk(b.content), children: prepareBlocks(b.children ?? [], target) }));
+  return blocks.map((b) => ({ ...b, content: walk(b.content), children: prepareBlocks(b.children ?? [], target, personName) }));
 }
 
-/** YAML-Frontmatter; Strings als JSON-Strings (gültiges YAML). */
-export function frontmatter(doc: DocumentData): string {
+/** YAML-Frontmatter; Strings als JSON-Strings (gültiges YAML). `people`: Namen erwähnter Personen. */
+export function frontmatter(doc: DocumentData, people: string[] = []): string {
   return [
     '---',
     `id: ${JSON.stringify(doc.id)}`,
@@ -103,21 +110,37 @@ export function frontmatter(doc: DocumentData): string {
     `anchor_at: ${isoWithOffset(doc.anchorAt, doc.anchorTz)}`,
     `anchor_tz: ${JSON.stringify(doc.anchorTz)}`,
     `tags: ${JSON.stringify(doc.tags)}`,
+    ...(people.length ? [`people: ${JSON.stringify(people)}`] : []),
     '---',
     '',
   ].join('\n');
 }
 
-/** Markdown-Dateien für alle Dokumente; `toMarkdown` ist BlockNotes `blocksToMarkdownLossy`. */
-export function buildExportFiles(docs: DocumentData[], toMarkdown: (blocks: BlockJson[]) => string): ExportFile[] {
+/**
+ * Markdown-Dateien für alle Dokumente; `toMarkdown` ist BlockNotes `blocksToMarkdownLossy`,
+ * `personNames` die Anzeigenamen der Personen nach ID.
+ */
+export function buildExportFiles(
+  docs: DocumentData[],
+  toMarkdown: (blocks: BlockJson[]) => string,
+  personNames: Map<string, string> = new Map(),
+): ExportFile[] {
   const names = uniqueNames(docs);
   const byId = new Map(docs.map((d) => [d.id, d]));
   const target = (id: string) => {
     const d = byId.get(id);
     return d ? { name: names.get(id)!, label: d.title || names.get(id)! } : null;
   };
+  const personName = (id: string) => personNames.get(id) ?? null;
   return docs.map((d) => {
     const heading = d.title ? `# ${d.title}\n\n` : '';
-    return { id: d.id, name: names.get(d.id)!, markdown: frontmatter(d) + heading + toMarkdown(prepareBlocks(d.blocks, target)) };
+    const people = extractBlocks(d.blocks)
+      .people.map(personName)
+      .filter((n): n is string => n !== null);
+    return {
+      id: d.id,
+      name: names.get(d.id)!,
+      markdown: frontmatter(d, people) + heading + toMarkdown(prepareBlocks(d.blocks, target, personName)),
+    };
   });
 }

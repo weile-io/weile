@@ -3,6 +3,7 @@ import { createMemoryApi } from '../api/memory';
 import type { AgentStatus } from '../api/types';
 import { App } from '../App';
 import { claudeCodeCommand } from '../components/ShortcutHelp';
+import { completePerson } from '../lib/people';
 
 vi.mock('../editor/Editor', () => ({
   Editor: () => <div data-testid="editor" />,
@@ -17,6 +18,7 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     enabled: false,
     running: false,
     allowWrite: false,
+    peopleDetails: false,
     port: 47321,
     url: null,
     token: null,
@@ -32,6 +34,7 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     on(enabled ? { enabled, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN } : { enabled, running: false, url: null }),
   );
   api.setAgentAllowWrite = vi.fn(async (allowWrite: boolean) => on({ allowWrite }));
+  api.setAgentPeopleDetails = vi.fn(async (peopleDetails: boolean) => on({ peopleDetails }));
   api.renewAgentToken = vi.fn(async () => on({ token: 'b'.repeat(64) }));
   return api;
 }
@@ -79,11 +82,23 @@ describe('Zugang für KI-Agenten', () => {
     const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
     render(<App api={api} now={() => BASE} />);
     openSettings();
-    const write = await screen.findByRole('checkbox', { name: /Neue Notizen anlegen/ });
+    const write = await screen.findByRole('checkbox', { name: /Neue Notizen und Personen anlegen/ });
     expect(write).not.toBeChecked();
     fireEvent.click(write);
     await waitFor(() => expect(write).toBeChecked());
     expect(api.setAgentAllowWrite).toHaveBeenCalledWith(true);
+  });
+
+  it('Kontaktdaten von Personen sind getrennt freizugeben und standardmäßig aus', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    const details = await screen.findByRole('checkbox', { name: /Kontaktdaten von Personen/ });
+    expect(details).not.toBeChecked();
+    fireEvent.click(details);
+    await waitFor(() => expect(details).toBeChecked());
+    expect(api.setAgentPeopleDetails).toHaveBeenCalledWith(true);
+    expect(api.setAgentAllowWrite).not.toHaveBeenCalled();
   });
 
   it('zeigt Fehler, z. B. belegten Port', async () => {
@@ -92,6 +107,16 @@ describe('Zugang für KI-Agenten', () => {
     openSettings();
     expect(await screen.findByText(/Port 47321 ist schon belegt/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/Für Claude Code/)).toBeNull();
+  });
+
+  it('Personenliste lädt neu, wenn ein Agent eine Person anlegt', async () => {
+    const api = agentApi();
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Personen' }));
+    await screen.findByText(/Noch keine Personen/);
+    await api.createPerson(completePerson({ firstName: "Sepp", lastName: "Huber" }));
+    act(() => api.emit('documents-changed'));
+    expect(await screen.findByText('Sepp Huber')).toBeInTheDocument();
   });
 
   it('Timeline lädt neu, wenn ein Agent ein Dokument anlegt', async () => {

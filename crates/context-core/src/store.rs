@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde_json::Value;
 
-use crate::blocks::{self, canonical, extract, flatten, normalize_tag, truncate};
+use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
 use crate::{Error, Result};
@@ -19,10 +19,10 @@ const TAG_SEP: char = '\u{1f}';
 pub const HIT_START: char = '\u{2}';
 pub const HIT_END: char = '\u{3}';
 
-const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
+pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
      (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag))";
 
-fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
+pub(crate) fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
     let tags: Option<String> = r.get(8)?;
     Ok(DocumentMeta {
         id: r.get(0)?,
@@ -40,8 +40,8 @@ fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
 }
 
 pub struct Store {
-    conn: Connection,
-    coalesce_ms: i64,
+    pub(crate) conn: Connection,
+    pub(crate) coalesce_ms: i64,
 }
 
 impl Store {
@@ -201,14 +201,9 @@ impl Store {
         }
 
         if !result.is_empty() {
-            let text: Vec<String> = flat
-                .iter()
-                .map(|fb| extract(parse_content(fb).as_ref()).text)
-                .filter(|t| !t.is_empty())
-                .collect();
             tx.execute(
                 "UPDATE documents SET snippet = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, truncate(&text.join(" "), SNIPPET_CHARS), now],
+                params![id, snippet_of(&tx, &flat), now],
             )?;
         }
         tx.commit()?;
@@ -368,6 +363,7 @@ impl Store {
             meta_from_row,
         )?;
         let mine: BTreeSet<&String> = me.tags.iter().collect();
+        let my_people = crate::people::mentioned_ids(&self.conn, id)?;
         rows.map(|r| {
             let meta = r?;
             let shared_tags = meta
@@ -376,9 +372,18 @@ impl Store {
                 .filter(|t| mine.contains(t))
                 .cloned()
                 .collect();
+            let shared_people = if my_people.is_empty() {
+                Vec::new()
+            } else {
+                crate::people::mentioned_ids(&self.conn, &meta.id)?
+                    .intersection(&my_people)
+                    .filter_map(|p| person_name(&self.conn, p))
+                    .collect()
+            };
             Ok(NearDocument {
                 delta_ms: meta.anchor_at - me.anchor_at,
                 shared_tags,
+                shared_people,
                 meta,
             })
         })
@@ -672,14 +677,14 @@ impl Store {
 
 // ---------------------------------------------------------------------- Hilfsfunktionen
 
-fn load_meta(conn: &Connection, id: &str) -> Result<DocumentMeta> {
+pub(crate) fn load_meta(conn: &Connection, id: &str) -> Result<DocumentMeta> {
     let sql = format!("SELECT {META_COLS} FROM documents d WHERE d.id = ?1");
     conn.query_row(&sql, [id], meta_from_row)
         .optional()?
         .ok_or_else(|| Error::NotFound(format!("Dokument {id}")))
 }
 
-fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, FlatBlock>> {
+pub(crate) fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, FlatBlock>> {
     let mut stmt =
         tx.prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
     let rows = stmt.query_map([id], |r| {
@@ -807,15 +812,76 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
         params![doc, block_id],
     )?;
     tx.execute(
+        "DELETE FROM mentions WHERE document_id = ?1 AND block_id = ?2",
+        params![doc, block_id],
+    )?;
+    tx.execute(
         "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ?2",
         params![doc, block_id],
     )?;
     Ok(())
 }
 
+/// Text eines Blocks samt `@Name` erwähnter Personen (Namen aus der Datenbank).
+fn extract_block(conn: &Connection, fb: &FlatBlock) -> blocks::Extracted {
+    extract_with(parse_content(fb).as_ref(), &|pid| person_name(conn, pid))
+}
+
+/// Anzeigename einer Person, die nicht im Papierkorb liegt.
+pub(crate) fn person_name(conn: &Connection, id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT display_name FROM people WHERE id = ?1 AND deleted_at IS NULL",
+        [id],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+/// Textanfang für die Timeline aus den Blöcken in Dokument-Reihenfolge.
+fn snippet_of(conn: &Connection, flat: &[FlatBlock]) -> String {
+    let text: Vec<String> = flat
+        .iter()
+        .map(|fb| extract_block(conn, fb).text)
+        .filter(|t| !t.is_empty())
+        .collect();
+    truncate(&text.join(" "), SNIPPET_CHARS)
+}
+
+/// Suchindex und Textanfang der Dokumente neu schreiben, die eine Person erwähnen
+/// (nach Umbenennen, Papierkorb, Wiederherstellen oder endgültigem Löschen der Person).
+pub(crate) fn reindex_mentions(tx: &Transaction, person_id: &str) -> Result<()> {
+    let docs: Vec<String> = {
+        let mut stmt =
+            tx.prepare("SELECT DISTINCT document_id FROM mentions WHERE person_id = ?1")?;
+        let rows = stmt.query_map([person_id], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for doc in docs {
+        let structure: Option<String> = tx
+            .query_row(
+                "SELECT structure FROM document_structure WHERE document_id = ?1",
+                [&doc],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(structure) = structure else { continue };
+        let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
+        let contents = load_blocks(tx, &doc)?;
+        let (flat, _) = flatten(&blocks::assemble(&structure, &contents));
+        for fb in &flat {
+            write_derived(tx, &doc, fb)?;
+        }
+        tx.execute(
+            "UPDATE documents SET snippet = ?2 WHERE id = ?1",
+            params![doc, snippet_of(tx, &flat)],
+        )?;
+    }
+    Ok(())
+}
+
 fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock) -> Result<()> {
     clear_derived(tx, doc, &fb.id)?;
-    let ex = extract(parse_content(fb).as_ref());
+    let ex = extract_block(tx, fb);
     for target in &ex.links {
         tx.execute(
             "INSERT INTO links (source_document_id, source_block_id, target_document_id) VALUES (?1, ?2, ?3)",
@@ -826,6 +892,12 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock) -> Result<()> {
         tx.execute(
             "INSERT INTO tags (document_id, block_id, tag) VALUES (?1, ?2, ?3)",
             params![doc, fb.id, tag],
+        )?;
+    }
+    for person in &ex.people {
+        tx.execute(
+            "INSERT INTO mentions (document_id, block_id, person_id) VALUES (?1, ?2, ?3)",
+            params![doc, fb.id, person],
         )?;
     }
     if !ex.text.is_empty() {
@@ -846,6 +918,7 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM document_versions WHERE document_id = ?1",
         "DELETE FROM links WHERE source_document_id = ?1",
         "DELETE FROM tags WHERE document_id = ?1",
+        "DELETE FROM mentions WHERE document_id = ?1",
         "DELETE FROM blocks_fts WHERE document_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
     ] {

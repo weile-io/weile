@@ -1,7 +1,8 @@
 //! Zugang für KI-Agenten (MCP über HTTP auf 127.0.0.1), siehe `context-mcp`.
 //!
 //! Standardmäßig aus. Eingeschaltet startet der Server mit der App und läuft, solange sie läuft
-//! (auch im Hintergrund). Einstellungen: `agentAccess`, `agentAllowWrite`, `agentPort`,
+//! (auch im Hintergrund). Einstellungen: `agentAccess`, `agentAllowWrite`,
+//! `agentPeopleDetails` (Kontaktdaten von Personen, standardmäßig aus), `agentPort`,
 //! `agentToken` (wird beim ersten Einschalten erzeugt).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,7 @@ pub const EVENT_CHANGED: &str = "documents-changed";
 
 const KEY_ACCESS: &str = "agentAccess";
 const KEY_WRITE: &str = "agentAllowWrite";
+const KEY_PEOPLE_DETAILS: &str = "agentPeopleDetails";
 const KEY_PORT: &str = "agentPort";
 const KEY_TOKEN: &str = "agentToken";
 
@@ -26,6 +28,7 @@ pub struct Status {
     pub enabled: bool,
     pub running: bool,
     pub allow_write: bool,
+    pub people_details: bool,
     pub port: u16,
     pub url: Option<String>,
     pub token: Option<String>,
@@ -36,6 +39,7 @@ pub struct Status {
 pub struct Agent {
     running: Option<context_mcp::Running>,
     allow_write: Arc<AtomicBool>,
+    people_details: Arc<AtomicBool>,
     status: Status,
 }
 
@@ -72,6 +76,12 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
             .unwrap_or(false),
         Ordering::Relaxed,
     );
+    agent.people_details.store(
+        setting(&store, KEY_PEOPLE_DETAILS)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        Ordering::Relaxed,
+    );
     agent.status = Status {
         enabled,
         ..Default::default()
@@ -87,6 +97,7 @@ fn refresh(store: &SharedStore, agent: &mut Agent) {
     agent.status.port = port(store);
     agent.status.token = setting(store, KEY_TOKEN).and_then(|v| v.as_str().map(String::from));
     agent.status.allow_write = agent.allow_write.load(Ordering::Relaxed);
+    agent.status.people_details = agent.people_details.load(Ordering::Relaxed);
     agent.status.running = agent.running.is_some();
     agent.status.url = agent.running.as_ref().map(|r| r.url());
 }
@@ -126,6 +137,7 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
     let shared = context_mcp::Shared {
         store,
         allow_write: agent.allow_write.clone(),
+        people_details: agent.people_details.clone(),
         on_change: Arc::new(move |id: &str| {
             let _ = emitter.emit(EVENT_CHANGED, id.to_string());
         }),
@@ -195,6 +207,16 @@ pub fn set_allow_write<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<
         let state = app.state::<State>();
         let agent = state.lock().map_err(|e| e.to_string())?;
         agent.allow_write.store(allowed, Ordering::Relaxed);
+    }
+    status(app)
+}
+
+pub fn set_people_details<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<Status, String> {
+    save(&store_of(app), KEY_PEOPLE_DETAILS, Value::Bool(allowed))?;
+    {
+        let state = app.state::<State>();
+        let agent = state.lock().map_err(|e| e.to_string())?;
+        agent.people_details.store(allowed, Ordering::Relaxed);
     }
     status(app)
 }

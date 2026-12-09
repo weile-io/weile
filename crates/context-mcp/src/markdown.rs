@@ -12,19 +12,22 @@ use serde_json::{json, Map, Value};
 
 // ------------------------------------------------------------------------- Blöcke → Markdown
 
-/// Rendert Blöcke als Markdown. `title_of` liefert den Titel eines verlinkten Dokuments.
-pub fn to_markdown(blocks: &[Block], title_of: &dyn Fn(&str) -> Option<String>) -> String {
+/// Namen für Verweise im Text. `None` heißt: gelöscht, im Papierkorb oder für Agenten verborgen.
+pub struct Names<'a> {
+    /// Titel eines verlinkten Dokuments.
+    pub document: &'a dyn Fn(&str) -> Option<String>,
+    /// Anzeigename einer erwähnten Person.
+    pub person: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// Rendert Blöcke als Markdown. Links: `[[Titel]](context:ID)`, Personen: `[@Name](person:ID)`.
+pub fn to_markdown(blocks: &[Block], names: &Names) -> String {
     let mut out = Vec::new();
-    render_blocks(blocks, 0, title_of, &mut out);
+    render_blocks(blocks, 0, names, &mut out);
     out.join("\n")
 }
 
-fn render_blocks(
-    blocks: &[Block],
-    depth: usize,
-    title_of: &dyn Fn(&str) -> Option<String>,
-    out: &mut Vec<String>,
-) {
+fn render_blocks(blocks: &[Block], depth: usize, names: &Names, out: &mut Vec<String>) {
     let indent = "  ".repeat(depth);
     let mut number = 0;
     for b in blocks {
@@ -33,7 +36,7 @@ fn render_blocks(
         } else {
             0
         };
-        let text = inline(b.content.as_ref(), title_of);
+        let text = inline(b.content.as_ref(), names);
         let prop = |k: &str| b.props.get(k);
         let line = match b.kind.as_str() {
             "heading" => {
@@ -61,7 +64,7 @@ fn render_blocks(
                     .join("\n");
                 format!("```{lang}\n{body}\n{indent}```")
             }
-            "table" => table(b.content.as_ref(), &indent, title_of),
+            "table" => table(b.content.as_ref(), &indent, names),
             "image" | "file" | "video" | "audio" => {
                 let name = ["caption", "name", "url"]
                     .iter()
@@ -73,7 +76,7 @@ fn render_blocks(
             _ => text,
         };
         out.push(format!("{indent}{line}"));
-        render_blocks(&b.children, depth + 1, title_of, out);
+        render_blocks(&b.children, depth + 1, names, out);
     }
 }
 
@@ -86,8 +89,8 @@ fn media_label(kind: &str) -> &'static str {
     }
 }
 
-/// Inline-Inhalt (Text, Links, `docLink`, `tag`) als Markdown.
-fn inline(content: Option<&Value>, title_of: &dyn Fn(&str) -> Option<String>) -> String {
+/// Inline-Inhalt (Text, Links, `docLink`, `personMention`, `tag`) als Markdown.
+fn inline(content: Option<&Value>, names: &Names) -> String {
     let Some(Value::Array(items)) = content else {
         return String::new();
     };
@@ -98,7 +101,7 @@ fn inline(content: Option<&Value>, title_of: &dyn Fn(&str) -> Option<String>) ->
         match kind {
             "text" => s.push_str(&styled(item)),
             "link" => {
-                let label = inline(item.get("content"), title_of);
+                let label = inline(item.get("content"), names);
                 let href = item.get("href").and_then(Value::as_str).unwrap_or("");
                 s.push_str(&format!("[{label}]({href})"));
             }
@@ -107,8 +110,18 @@ fn inline(content: Option<&Value>, title_of: &dyn Fn(&str) -> Option<String>) ->
                     .and_then(|p| p.get("documentId"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let title = title_of(id).unwrap_or_else(|| "(Dokument)".into());
+                let title = (names.document)(id).unwrap_or_else(|| "(Dokument)".into());
                 s.push_str(&format!("[[{title}]](context:{id})"));
+            }
+            "personMention" => {
+                let id = props
+                    .and_then(|p| p.get("personId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match (names.person)(id) {
+                    Some(name) => s.push_str(&format!("[@{name}](person:{id})")),
+                    None => s.push_str("@(gelöschte Person)"),
+                }
             }
             "tag" => {
                 let name = props
@@ -165,11 +178,7 @@ fn code_text(content: Option<&Value>) -> String {
 }
 
 /// BlockNote-Tabelle (`tableContent` mit `rows[].cells[]`) als Markdown-Tabelle.
-fn table(
-    content: Option<&Value>,
-    indent: &str,
-    title_of: &dyn Fn(&str) -> Option<String>,
-) -> String {
+fn table(content: Option<&Value>, indent: &str, names: &Names) -> String {
     let rows: Vec<Vec<String>> = content
         .and_then(|c| c.get("rows"))
         .and_then(Value::as_array)
@@ -188,7 +197,7 @@ fn table(
                                     } else {
                                         c.get("content")
                                     };
-                                    inline(inner, title_of).replace('|', "\\|")
+                                    inline(inner, names).replace('|', "\\|")
                                 })
                                 .collect()
                         })
@@ -215,7 +224,8 @@ fn table(
 
 /// Wandelt einfaches Markdown in BlockNote-Blöcke mit neuen IDs um. Jede nicht leere Zeile wird
 /// ein Block; Einrückung (2 Leerzeichen oder Tab) bei Listen ergibt Kindblöcke.
-pub fn from_markdown(text: &str) -> Vec<Block> {
+/// `[@Name](person:ID)` wird zur Erwähnung, wenn `person_ok(ID)` zutrifft, sonst zu `@Name`.
+pub fn from_markdown(text: &str, person_ok: &dyn Fn(&str) -> bool) -> Vec<Block> {
     let mut roots: Vec<Block> = Vec::new();
     // Pfad der zuletzt angelegten Blöcke je Einrückungsebene, für Kindblöcke.
     let mut lines = text.lines().peekable();
@@ -250,7 +260,7 @@ pub fn from_markdown(text: &str) -> Vec<Block> {
         if kind == "divider" {
             continue; // Trennlinien gibt es im Standardschema nicht.
         }
-        let content = Some(Value::Array(inline_from_text(rest)));
+        let content = Some(Value::Array(inline_from_text(rest, person_ok)));
         props.extend(default_props());
         let list = matches!(
             kind,
@@ -330,13 +340,27 @@ fn classify(line: &str) -> (&'static str, Map<String, Value>, &str) {
     ("paragraph", props, line)
 }
 
-/// Text mit `#tag` → Inline-Inhalt. Ein Tag beginnt am Zeilenanfang oder nach Leerraum.
-fn inline_from_text(text: &str) -> Vec<Value> {
+/// Text mit `#tag` und `[@Name](person:ID)` → Inline-Inhalt. Ein Tag beginnt am Zeilenanfang
+/// oder nach Leerraum.
+fn inline_from_text(text: &str, person_ok: &dyn Fn(&str) -> bool) -> Vec<Value> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
+        if let Some((name, id, len)) = person_link(&chars[i..]) {
+            if person_ok(&id) {
+                if !buf.is_empty() {
+                    out.push(text_node(&std::mem::take(&mut buf)));
+                }
+                out.push(json!({ "type": "personMention", "props": { "personId": id } }));
+            } else {
+                buf.push('@');
+                buf.push_str(&name);
+            }
+            i += len;
+            continue;
+        }
         let at_word_start = i == 0 || chars[i - 1].is_whitespace();
         if chars[i] == '#' && at_word_start {
             let len = chars[i + 1..]
@@ -360,6 +384,27 @@ fn inline_from_text(text: &str) -> Vec<Value> {
         out.push(text_node(&buf));
     }
     out
+}
+
+/// Erkennt `[@Name](person:ID)` am Anfang von `chars`: (Name, ID, Länge in Zeichen).
+fn person_link(chars: &[char]) -> Option<(String, String, usize)> {
+    if chars.len() < 2 || chars[0] != '[' || chars[1] != '@' {
+        return None;
+    }
+    let close = chars.iter().position(|c| *c == ']')?;
+    let name: String = chars[2..close].iter().collect();
+    const PREFIX: &str = "(person:";
+    let rest: String = chars[close + 1..].iter().take(PREFIX.len()).collect();
+    if rest != PREFIX || name.trim().is_empty() {
+        return None;
+    }
+    let start = close + 1 + PREFIX.len();
+    let end = start + chars[start..].iter().position(|c| *c == ')')?;
+    let id: String = chars[start..end].iter().collect();
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((name.trim().to_string(), id, end + 1))
 }
 
 fn text_node(t: &str) -> Value {
@@ -391,6 +436,19 @@ mod tests {
 
     fn titles(id: &str) -> Option<String> {
         (id == "d1").then(|| "Planung".to_string())
+    }
+
+    fn people(id: &str) -> Option<String> {
+        (id == "p1").then(|| "Anna Berger".to_string())
+    }
+
+    const NAMES: Names = Names {
+        document: &titles,
+        person: &people,
+    };
+
+    fn known(id: &str) -> bool {
+        id == "p1"
     }
 
     fn b(kind: &str, props: Value, content: Value, children: Vec<Block>) -> Block {
@@ -446,7 +504,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            to_markdown(&blocks, &titles),
+            to_markdown(&blocks, &NAMES),
             "## Ziel\nSiehe [[Planung]](context:d1) #projekt**wichtig**\n- oben\n  - [x] erledigt\n1. eins\n2. zwei\n```rust\nfn main() {}\n```"
         );
     }
@@ -464,7 +522,7 @@ mod tests {
             vec![],
         )];
         assert_eq!(
-            to_markdown(&blocks, &titles),
+            to_markdown(&blocks, &NAMES),
             "| A | B |\n| --- | --- |\n| 1\\|2 | 3 |"
         );
     }
@@ -473,6 +531,7 @@ mod tests {
     fn parses_markdown_into_blocks() {
         let blocks = from_markdown(
             "# Titel\n\nText mit #Idee und C# bleibt\n- eins\n  - [x] zwei\n3. drei\n> zitat\n```js\nlet a = 1;\n```",
+            &known,
         );
         let kinds: Vec<&str> = blocks.iter().map(|b| b.kind.as_str()).collect();
         assert_eq!(
@@ -507,6 +566,44 @@ mod tests {
     #[test]
     fn round_trip_keeps_text_and_tags() {
         let md = "## Plan\n- Preise #verein\n  - Spielplan\n- [ ] drucken";
-        assert_eq!(to_markdown(&from_markdown(md), &titles), md);
+        assert_eq!(to_markdown(&from_markdown(md, &known), &NAMES), md);
+    }
+
+    #[test]
+    fn person_mentions_round_trip() {
+        let md = "Mit [@Anna Berger](person:p1) gesprochen #verein";
+        let blocks = from_markdown(md, &known);
+        let content = blocks[0].content.as_ref().unwrap();
+        assert_eq!(
+            content[1],
+            json!({ "type": "personMention", "props": { "personId": "p1" } })
+        );
+        assert_eq!(to_markdown(&blocks, &NAMES), md);
+    }
+
+    #[test]
+    fn unknown_or_malformed_person_links_stay_text() {
+        let blocks = from_markdown(
+            "[@Max](person:p9) und [@Eva](person: x) und [@](person:p1) und [@Anna](person:p1",
+            &known,
+        );
+        let content = blocks[0].content.as_ref().unwrap().as_array().unwrap();
+        assert!(content.iter().all(|c| c["type"] == "text"), "{content:?}");
+        let text: String = content.iter().filter_map(|c| c["text"].as_str()).collect();
+        assert_eq!(
+            text,
+            "@Max und [@Eva](person: x) und [@](person:p1) und [@Anna](person:p1"
+        );
+    }
+
+    #[test]
+    fn deleted_person_is_not_named() {
+        let blocks = vec![b(
+            "paragraph",
+            json!({}),
+            json!([{ "type": "personMention", "props": { "personId": "p2" } }]),
+            vec![],
+        )];
+        assert_eq!(to_markdown(&blocks, &NAMES), "@(gelöschte Person)");
     }
 }

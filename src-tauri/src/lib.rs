@@ -155,22 +155,110 @@ fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
     with(&db, |s| s.set_setting(&key, &value))
 }
 
-/// Export nach `Downloads/<folder>` (sonst Dokumente, sonst Home); gibt den Ordnerpfad zurück.
+/// Zielordner für Exporte: Downloads, sonst Dokumente, sonst Home.
+fn export_base(app: &tauri::AppHandle) -> CmdResult<std::path::PathBuf> {
+    let p = app.path();
+    p.download_dir()
+        .or_else(|_| p.document_dir())
+        .or_else(|_| p.home_dir())
+        .map_err(|e| e.to_string())
+}
+
+/// Export nach `Downloads/<folder>`; gibt den Ordnerpfad zurück.
 #[tauri::command]
 fn export_all(
     app: tauri::AppHandle,
     db: Db,
     folder: String,
     files: Vec<ExportFile>,
+    vcard: Option<String>,
 ) -> CmdResult<String> {
-    let p = app.path();
-    let base = p
-        .download_dir()
-        .or_else(|_| p.document_dir())
-        .or_else(|_| p.home_dir())
-        .map_err(|e| e.to_string())?;
-    with(&db, |s| export::write_export(s, &base, &folder, &files))
-        .map(|dir| dir.display().to_string())
+    let base = export_base(&app)?;
+    with(&db, |s| {
+        export::write_export(s, &base, &folder, &files, vcard.as_deref())
+    })
+    .map(|dir| dir.display().to_string())
+}
+
+/// Eine Textdatei (z. B. `.vcf`) in den Download-Ordner schreiben; gibt den Pfad zurück.
+#[tauri::command]
+fn save_download(app: tauri::AppHandle, name: String, text: String) -> CmdResult<String> {
+    let base = export_base(&app)?;
+    export::write_file(&base, &name, &text)
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- Personen
+
+#[tauri::command]
+fn create_person(db: Db, data: PersonData) -> CmdResult<Person> {
+    with(&db, |s| s.create_person(&data, now()))
+}
+
+#[tauri::command]
+fn get_person(db: Db, id: String) -> CmdResult<Person> {
+    with(&db, |s| s.get_person(&id))
+}
+
+#[tauri::command]
+fn update_person(db: Db, id: String, data: PersonData) -> CmdResult<Person> {
+    with(&db, |s| s.update_person(&id, &data, now()))
+}
+
+#[tauri::command]
+fn list_people(db: Db, query: Option<String>, company: Option<String>) -> CmdResult<Vec<Person>> {
+    with(&db, |s| s.list_people(query.as_deref(), company.as_deref()))
+}
+
+#[tauri::command]
+fn companies(db: Db) -> CmdResult<Vec<(String, i64)>> {
+    with(&db, |s| s.companies())
+}
+
+#[tauri::command]
+fn departments(db: Db, company: Option<String>) -> CmdResult<Vec<(String, i64)>> {
+    with(&db, |s| s.departments(company.as_deref()))
+}
+
+#[tauri::command]
+fn person_history(db: Db, id: String) -> CmdResult<Vec<PersonVersion>> {
+    with(&db, |s| s.person_history(&id))
+}
+
+#[tauri::command]
+fn person_documents(db: Db, id: String) -> CmdResult<Vec<DocumentMeta>> {
+    with(&db, |s| s.person_documents(&id))
+}
+
+#[tauri::command]
+fn document_people(db: Db, id: String) -> CmdResult<Vec<MentionedPerson>> {
+    with(&db, |s| s.document_people(&id))
+}
+
+#[tauri::command]
+fn trash_person(db: Db, id: String) -> CmdResult<Person> {
+    with(&db, |s| s.trash_person(&id, now()))
+}
+
+#[tauri::command]
+fn restore_person(db: Db, id: String) -> CmdResult<Person> {
+    with(&db, |s| s.restore_person(&id, now()))
+}
+
+#[tauri::command]
+fn list_trashed_people(db: Db) -> CmdResult<Vec<Person>> {
+    with(&db, |s| s.list_trashed_people())
+}
+
+#[tauri::command]
+fn purge_person(db: Db, id: String) -> CmdResult<()> {
+    with(&db, |s| s.purge_person(&id))
+}
+
+#[tauri::command]
+fn import_people(db: Db, people: Vec<PersonData>) -> CmdResult<ImportResult> {
+    with(&db, |s| s.import_people(&people, now()))
 }
 
 // ---------------------------------------------------------------- Schnellnotiz (systemweit)
@@ -317,6 +405,12 @@ fn set_agent_allow_write(app: tauri::AppHandle, allowed: bool) -> CmdResult<agen
 
 #[cfg(desktop)]
 #[tauri::command]
+fn set_agent_people_details(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+    agent::set_people_details(&app, allowed)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
 fn renew_agent_token(app: tauri::AppHandle) -> CmdResult<agent::Status> {
     agent::renew_token(&app)
 }
@@ -448,6 +542,21 @@ pub fn run() {
             get_setting,
             set_setting,
             export_all,
+            save_download,
+            create_person,
+            get_person,
+            update_person,
+            list_people,
+            companies,
+            departments,
+            person_history,
+            person_documents,
+            document_people,
+            trash_person,
+            restore_person,
+            list_trashed_people,
+            purge_person,
+            import_people,
             #[cfg(desktop)]
             quick_note_status,
             #[cfg(desktop)]
@@ -468,6 +577,8 @@ pub fn run() {
             set_agent_access,
             #[cfg(desktop)]
             set_agent_allow_write,
+            #[cfg(desktop)]
+            set_agent_people_details,
             #[cfg(desktop)]
             renew_agent_token
         ])

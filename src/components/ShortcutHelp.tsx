@@ -210,7 +210,7 @@ function AgentSettings({ api }: { api: ContextApi }) {
             Über das Model Context Protocol, solange context läuft. Nur von diesem Rechner aus
             erreichbar und mit einem Token geschützt. Was ein Agent liest, geht an den Anbieter
             seines Sprachmodells. Dokumente mit <code>#{"privat"}</code> und im Papierkorb bleiben
-            verborgen.
+            verborgen. Von Personen sieht ein Agent Name, Firma, Abteilung und Position.
           </p>
           {status.enabled && (
             <label className="ctx-help__check">
@@ -219,7 +219,17 @@ function AgentSettings({ api }: { api: ContextApi }) {
                 checked={status.allowWrite}
                 onChange={(e) => void run(() => api.setAgentAllowWrite(e.target.checked))}
               />
-              Neue Notizen anlegen erlauben (bestehende werden nie geändert)
+              Neue Notizen und Personen anlegen erlauben (bestehende werden nie geändert)
+            </label>
+          )}
+          {status.enabled && (
+            <label className="ctx-help__check">
+              <input
+                type="checkbox"
+                checked={status.peopleDetails}
+                onChange={(e) => void run(() => api.setAgentPeopleDetails(e.target.checked))}
+              />
+              Kontaktdaten von Personen lesen lassen (E-Mail, Telefon, Adresse, Geburtstag, Notiz)
             </label>
           )}
           {status.enabled && status.running && status.url && (

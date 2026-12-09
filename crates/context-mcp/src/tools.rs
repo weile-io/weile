@@ -15,7 +15,7 @@ const MAX_DOC_CHARS: usize = 40_000;
 
 pub type ToolResult = std::result::Result<String, String>;
 
-fn err(e: context_core::Error) -> String {
+pub(crate) fn err(e: context_core::Error) -> String {
     e.to_string()
 }
 
@@ -32,7 +32,7 @@ fn visible_meta(store: &Store, id: &str) -> Result<DocumentMeta, String> {
     Ok(meta)
 }
 
-fn title(meta: &DocumentMeta) -> String {
+pub(crate) fn title(meta: &DocumentMeta) -> String {
     if meta.title.trim().is_empty() {
         "(ohne Titel)".into()
     } else {
@@ -41,7 +41,7 @@ fn title(meta: &DocumentMeta) -> String {
 }
 
 /// Eine Zeile je Dokument in Listen.
-fn line(meta: &DocumentMeta, extra: &str) -> String {
+pub(crate) fn line(meta: &DocumentMeta, extra: &str) -> String {
     let tags = if meta.tags.is_empty() {
         String::new()
     } else {
@@ -67,7 +67,7 @@ fn line(meta: &DocumentMeta, extra: &str) -> String {
     )
 }
 
-fn list(metas: impl Iterator<Item = (DocumentMeta, String)>, empty: &str) -> String {
+pub(crate) fn list(metas: impl Iterator<Item = (DocumentMeta, String)>, empty: &str) -> String {
     let lines: Vec<String> = metas.map(|(m, extra)| line(&m, &extra)).collect();
     if lines.is_empty() {
         empty.into()
@@ -127,7 +127,8 @@ pub struct HistoryArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateArgs {
     /// Inhalt als einfaches Markdown: Absätze, `#`-Überschriften, Listen (`-`, `1.`),
-    /// Aufgaben (`- [ ]`), Zitate (`>`), Codeblöcke. `#wort` im Text wird zum Tag.
+    /// Aufgaben (`- [ ]`), Zitate (`>`), Codeblöcke. `#wort` im Text wird zum Tag,
+    /// `[@Name](person:ID)` zur Erwähnung einer Person (ID aus `search_people`).
     pub text: String,
     /// Optionaler Titel.
     pub title: Option<String>,
@@ -214,7 +215,12 @@ pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
             .filter(|m| m.deleted_at.is_none() && !is_private(m))
             .map(|m| title(&m))
     };
-    let mut body = markdown::to_markdown(&blocks, &title_of);
+    let person_of = |id: &str| crate::people::visible_name(store, id);
+    let names = markdown::Names {
+        document: &title_of,
+        person: &person_of,
+    };
+    let mut body = markdown::to_markdown(&blocks, &names);
     if body.chars().count() > MAX_DOC_CHARS {
         body = context_core::blocks::truncate(&body, MAX_DOC_CHARS);
         body.push_str("\n\n(gekürzt)");
@@ -251,11 +257,17 @@ pub fn context_around(store: &Store, a: AroundArgs, tz: &TimeZone) -> ToolResult
             let near = store.near(id, window, 50).map_err(err)?;
             let near = list(
                 near.into_iter().filter(|n| !is_private(&n.meta)).map(|n| {
-                    let shared = if n.shared_tags.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · gemeinsame Tags: {}", n.shared_tags.join(", "))
-                    };
+                    let mut shared = String::new();
+                    if !n.shared_tags.is_empty() {
+                        shared
+                            .push_str(&format!(" · gemeinsame Tags: {}", n.shared_tags.join(", ")));
+                    }
+                    if !n.shared_people.is_empty() {
+                        shared.push_str(&format!(
+                            " · gemeinsame Personen: {}",
+                            n.shared_people.join(", ")
+                        ));
+                    }
                     (n.meta, format!(" · {}{shared}", time::delta(n.delta_ms)))
                 }),
                 "Keine.",
@@ -357,7 +369,9 @@ pub fn create_note(
     if let Some(t) = a.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         store.set_title(&meta.id, t, now).map_err(err)?;
     }
-    let blocks = markdown::from_markdown(&a.text);
+    let blocks = markdown::from_markdown(&a.text, &|id| {
+        crate::people::visible_name(store, id).is_some()
+    });
     if !blocks.is_empty() {
         store.save_document(&meta.id, &blocks, now).map_err(err)?;
     }

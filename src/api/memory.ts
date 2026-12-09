@@ -1,5 +1,24 @@
 import { extractBlocks, normalizeTag } from '../lib/blocks';
-import { HIT_END, HIT_START, type BlockJson, type ContextApi, type DocumentData, type DocumentMeta, type ExportFile, type SaveResult } from './types';
+import { displayName, fold, normalizePerson, searchText, sortKey } from '../lib/people';
+import {
+  HIT_END,
+  HIT_START,
+  type BlockJson,
+  type ContextApi,
+  type DocumentData,
+  type DocumentMeta,
+  type ExportFile,
+  type Person,
+  type PersonData,
+  type PersonVersion,
+  type SaveResult,
+} from './types';
+
+interface PersonEntry {
+  person: Person;
+  /** Ein Stand pro Änderung (ohne Zusammenfassen). */
+  versions: PersonVersion[];
+}
 
 interface Entry {
   meta: Omit<DocumentMeta, 'snippet' | 'tags'>;
@@ -42,7 +61,9 @@ function markFirst(text: string, terms: string[]): string {
  */
 /** Für Tests: Ereignisse, die sonst vom Desktop-Backend kommen. */
 export interface MemoryApiExtras {
-  exports: { folder: string; files: ExportFile[] }[];
+  exports: { folder: string; files: ExportFile[]; vcard?: string }[];
+  /** Mit `saveDownload` „geschriebene“ Dateien. */
+  downloads: { name: string; text: string }[];
   triggerQuickNote: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
   emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'documents-changed') => void;
@@ -52,8 +73,10 @@ export interface MemoryApiExtras {
 
 export function createMemoryApi(clock: () => number = Date.now): ContextApi & MemoryApiExtras {
   const docs = new Map<string, Entry>();
+  const people = new Map<string, PersonEntry>();
   const settings = new Map<string, unknown>();
-  const exports: { folder: string; files: ExportFile[] }[] = [];
+  const exports: { folder: string; files: ExportFile[]; vcard?: string }[] = [];
+  const downloads: { name: string; text: string }[] = [];
   const quickNoteHandlers = new Set<(at: number) => void>();
   const handlers = new Map<string, Set<() => void>>();
   const calls: string[] = [];
@@ -65,6 +88,31 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     };
   };
   let seq = 0;
+  let personSeq = 0;
+
+  const getPerson = (id: string): PersonEntry => {
+    const e = people.get(id);
+    if (!e) throw new Error(`Nicht gefunden: Person ${id}`);
+    return e;
+  };
+  const personName = (id: string) => {
+    const p = people.get(id)?.person;
+    return p && p.deletedAt === null ? p.displayName : null;
+  };
+  const livePeople = () => [...people.values()].map((e) => e.person).filter((p) => p.deletedAt === null);
+  const bySortKey = (a: Person, b: Person) => sortKey(a).localeCompare(sortKey(b)) || a.id.localeCompare(b.id);
+  const addVersion = (e: PersonEntry, at: number) => {
+    const { id: _id, displayName: _n, createdAt: _c, updatedAt: _u, deletedAt, ...data } = e.person;
+    e.versions.push({ validFrom: at, lastEdit: at, data: clone(data), deletedAt });
+  };
+  const writePerson = (e: PersonEntry, data: PersonData, now: number) => {
+    Object.assign(e.person, clone(data), { displayName: displayName(data), updatedAt: now });
+    addVersion(e, now);
+  };
+  const identity = (d: PersonData) => ({
+    name: d.firstName || d.lastName ? fold(`${d.firstName} ${d.lastName}`.split(/\s+/).filter(Boolean).join(' ')) : null,
+    emails: d.emails.map((e) => e.value.toLowerCase()),
+  });
 
   const get = (id: string): Entry => {
     const e = docs.get(id);
@@ -72,7 +120,7 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     return e;
   };
   const metaOf = (e: Entry): DocumentMeta => {
-    const ex = extractBlocks(e.blocks);
+    const ex = extractBlocks(e.blocks, personName);
     const snippet = ex.text.length > 200 ? ex.text.slice(0, 200) + '…' : ex.text;
     return { ...e.meta, snippet, tags: ex.tags };
   };
@@ -149,7 +197,12 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
       return live()
         .filter((m) => m.id !== id && Math.abs(m.anchorAt - me.anchorAt) <= windowMs)
         .sort((a, b) => Math.abs(a.anchorAt - me.anchorAt) - Math.abs(b.anchorAt - me.anchorAt))
-        .map((m) => ({ ...m, deltaMs: m.anchorAt - me.anchorAt, sharedTags: m.tags.filter((t) => me.tags.includes(t)) }));
+        .map((m) => {
+          const mine = extractBlocks(get(id).blocks).people;
+          const theirs = extractBlocks(get(m.id).blocks).people;
+          const sharedPeople = mine.filter((p) => theirs.includes(p)).map(personName).filter((n): n is string => n !== null);
+          return { ...m, deltaMs: m.anchorAt - me.anchorAt, sharedTags: m.tags.filter((t) => me.tags.includes(t)), sharedPeople };
+        });
     },
     async parallel(id) {
       const mine = get(id).versions.map((v) => v.at);
@@ -256,17 +309,129 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     async setAgentAllowWrite() {
       throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
     },
+    async setAgentPeopleDetails() {
+      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+    },
     async renewAgentToken() {
       throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
     },
     onDocumentsChanged: (h) => subscribe('documents-changed', () => h('')),
-    async exportAll(folder: string, files: ExportFile[]) {
-      exports.push({ folder, files: clone(files) });
+    async exportAll(folder: string, files: ExportFile[], vcard?: string) {
+      exports.push({ folder, files: clone(files), vcard });
       return `Browser-Vorschau – nichts geschrieben (${folder}, ${files.length} Markdown-Dateien)`;
+    },
+    async saveDownload(name, text) {
+      if (!name || /[/\\:*?"<>|]/.test(name)) throw new Error(`Ungültig: Dateiname "${name}"`);
+      downloads.push({ name, text });
+      return `Browser-Vorschau – nichts geschrieben (${name})`;
+    },
+    async createPerson(data) {
+      const d = normalizePerson(data);
+      const now = clock();
+      const id = `person-${String(++personSeq).padStart(4, '0')}`;
+      const e: PersonEntry = { person: { ...clone(d), id, displayName: displayName(d), createdAt: now, updatedAt: now, deletedAt: null }, versions: [] };
+      addVersion(e, now);
+      people.set(id, e);
+      return clone(e.person);
+    },
+    async getPerson(id) {
+      return clone(getPerson(id).person);
+    },
+    async updatePerson(id, data) {
+      const d = normalizePerson(data);
+      const e = getPerson(id);
+      if (e.person.deletedAt !== null) throw new Error(`Ungültig: Person ${id} liegt im Papierkorb`);
+      if (JSON.stringify(e.versions[e.versions.length - 1].data) !== JSON.stringify(d)) writePerson(e, d, clock());
+      return clone(e.person);
+    },
+    async listPeople(query, company) {
+      const terms = (query ?? '').split(/\s+/).filter(Boolean).map(fold);
+      return clone(
+        livePeople()
+          .filter((p) => company === undefined || p.company === company.trim())
+          .filter((p) => terms.every((t) => searchText(p).includes(t)))
+          .sort(bySortKey),
+      );
+    },
+    async companies() {
+      const counts = new Map<string, number>();
+      livePeople().forEach((p) => p.company && counts.set(p.company, (counts.get(p.company) ?? 0) + 1));
+      return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    },
+    async departments(company) {
+      const counts = new Map<string, number>();
+      livePeople()
+        .filter((p) => company === undefined || p.company === company.trim())
+        .forEach((p) => p.department && counts.set(p.department, (counts.get(p.department) ?? 0) + 1));
+      return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    },
+    async personHistory(id) {
+      return clone(getPerson(id).versions);
+    },
+    async personDocuments(id) {
+      getPerson(id);
+      return [...docs.values()]
+        .filter((e) => e.meta.deletedAt === null && extractBlocks(e.blocks).people.includes(id))
+        .map(metaOf)
+        .sort(byAnchorDesc);
+    },
+    async documentPeople(documentId) {
+      const doc = get(documentId);
+      return extractBlocks(doc.blocks)
+        .people.map((pid) => people.get(pid))
+        .filter((e): e is PersonEntry => !!e && e.person.deletedAt === null)
+        .sort((a, b) => bySortKey(a.person, b.person))
+        .map((e) => ({
+          person: clone(e.person),
+          then: clone(e.versions.filter((v) => v.validFrom <= doc.meta.anchorAt).pop()?.data ?? null),
+        }));
+    },
+    async trashPerson(id) {
+      const e = getPerson(id);
+      e.person.deletedAt = clock();
+      addVersion(e, clock());
+      return clone(e.person);
+    },
+    async restorePerson(id) {
+      const e = getPerson(id);
+      e.person.deletedAt = null;
+      addVersion(e, clock());
+      return clone(e.person);
+    },
+    async listTrashedPeople() {
+      return clone([...people.values()].map((e) => e.person).filter((p) => p.deletedAt !== null));
+    },
+    async purgePerson(id) {
+      if (getPerson(id).person.deletedAt === null) throw new Error(`Ungültig: Person ${id} ist nicht im Papierkorb`);
+      people.delete(id);
+    },
+    async importPeople(list) {
+      const normalized = list.map(normalizePerson);
+      const names = new Set<string>();
+      const emails = new Set<string>();
+      livePeople().forEach((p) => {
+        const i = identity(p);
+        if (i.name) names.add(i.name);
+        i.emails.forEach((m) => emails.add(m));
+      });
+      const result: { created: Person[]; skipped: { name: string; reason: string }[] } = { created: [], skipped: [] };
+      for (const d of normalized) {
+        const i = identity(d);
+        const mail = i.emails.find((m) => emails.has(m));
+        const reason = i.name && names.has(i.name) ? 'gleicher Name schon vorhanden' : mail ? `E-Mail ${mail} schon vorhanden` : null;
+        if (reason) {
+          result.skipped.push({ name: displayName(d), reason });
+          continue;
+        }
+        if (i.name) names.add(i.name);
+        i.emails.forEach((m) => emails.add(m));
+        result.created.push(await api.createPerson(d));
+      }
+      return result;
     },
   };
   /** Für Tests: so tun, als wäre das systemweite Kürzel gedrückt worden. */
   const triggerQuickNote = (at: number) => quickNoteHandlers.forEach((h) => h(at));
   const emit = (event: string) => handlers.get(event)?.forEach((h) => h());
-  return Object.assign(api, { exports, triggerQuickNote, emit, calls });
+  return Object.assign(api, { exports, downloads, triggerQuickNote, emit, calls });
 }

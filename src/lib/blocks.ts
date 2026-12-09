@@ -4,6 +4,8 @@ export interface Extracted {
   text: string;
   links: string[];
   tags: string[];
+  /** IDs erwähnter Personen (`personMention`). */
+  people: string[];
 }
 
 export function normalizeTag(raw: string): string {
@@ -11,13 +13,15 @@ export function normalizeTag(raw: string): string {
 }
 
 /**
- * Liest Text, Dokument-Links und Tags aus Blöcken (inkl. Kindern).
- * Entspricht `blocks::extract` im Rust-Kern; wird von der In-Memory-API genutzt.
+ * Liest Text, Dokument-Links, Tags und erwähnte Personen aus Blöcken (inkl. Kindern).
+ * Entspricht `blocks::extract_with` im Rust-Kern; wird von der In-Memory-API genutzt.
+ * `personName` liefert den Namen für `@Name` im Text (sonst erscheint die Erwähnung nicht im Text).
  */
-export function extractBlocks(blocks: BlockJson[]): Extracted {
+export function extractBlocks(blocks: BlockJson[], personName: (id: string) => string | null = () => null): Extracted {
   const parts: string[] = [];
   const links = new Set<string>();
   const tags = new Set<string>();
+  const people = new Set<string>();
   const walk = (v: unknown): void => {
     if (Array.isArray(v)) {
       v.forEach(walk);
@@ -32,6 +36,12 @@ export function extractBlocks(blocks: BlockJson[]): Extracted {
           tags.add(t);
           parts.push('#' + t);
         }
+      } else if (o.type === 'personMention') {
+        if (typeof props.personId === 'string' && props.personId) {
+          people.add(props.personId);
+          const n = personName(props.personId);
+          if (n?.trim()) parts.push('@' + n);
+        }
       } else Object.values(o).forEach(walk);
     }
   };
@@ -41,7 +51,7 @@ export function extractBlocks(blocks: BlockJson[]): Extracted {
       visit(b.children ?? []);
     });
   visit(blocks);
-  return { text: parts.join(' ').split(/\s+/).filter(Boolean).join(' '), links: [...links], tags: [...tags].sort() };
+  return { text: parts.join(' ').split(/\s+/).filter(Boolean).join(' '), links: [...links], tags: [...tags].sort(), people: [...people] };
 }
 
 /** Inhalt je Block-ID (ohne Kinder), für Vergleiche zwischen zwei Ständen. */

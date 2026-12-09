@@ -14,6 +14,7 @@ struct Fixture {
     token: String,
     store: Arc<Mutex<Store>>,
     allow_write: Arc<AtomicBool>,
+    people_details: Arc<AtomicBool>,
     changed: Arc<Mutex<Vec<String>>>,
     _server: context_mcp::Running,
 }
@@ -26,11 +27,13 @@ async fn fixture() -> Fixture {
         .unwrap();
     let store = Arc::new(Mutex::new(store));
     let allow_write = Arc::new(AtomicBool::new(false));
+    let people_details = Arc::new(AtomicBool::new(false));
     let changed = Arc::new(Mutex::new(Vec::new()));
     let log = changed.clone();
     let shared = Shared {
         store: store.clone(),
         allow_write: allow_write.clone(),
+        people_details: people_details.clone(),
         on_change: Arc::new(move |id: &str| log.lock().unwrap().push(id.to_string())),
     };
     let token = new_token();
@@ -40,6 +43,7 @@ async fn fixture() -> Fixture {
         token,
         store,
         allow_write,
+        people_details,
         changed,
         _server: server,
     }
@@ -196,6 +200,9 @@ async fn lists_tools_and_answers_queries() {
         "context_around",
         "note_history",
         "create_note",
+        "search_people",
+        "read_person",
+        "create_person",
     ] {
         assert!(names.contains(&n), "{n} fehlt in {names:?}");
     }
@@ -222,4 +229,62 @@ async fn create_note_only_when_allowed() {
     let meta = f.store.lock().unwrap().get_meta(&changed[0]).unwrap();
     assert_eq!(meta.title, "Vom Agenten");
     assert_eq!(meta.tags, vec!["verein".to_string()]);
+}
+
+#[tokio::test]
+async fn people_with_contact_details_only_when_released() {
+    let f = fixture().await;
+    let id = {
+        let mut store = f.store.lock().unwrap();
+        let p = store
+            .create_person(
+                &context_core::PersonData {
+                    first_name: "Anna".into(),
+                    last_name: "Berger".into(),
+                    company: "Brauerei Seewald".into(),
+                    emails: vec![context_core::LabeledValue {
+                        label: String::new(),
+                        value: "anna@seewald.example".into(),
+                    }],
+                    ..Default::default()
+                },
+                1_000,
+            )
+            .unwrap();
+        p.id
+    };
+    let mut s = Session::open(&f).await;
+    let found = s.call("search_people", json!({ "query": "seewald" })).await;
+    assert!(text(&found).contains(&id), "{found}");
+    let hidden = s.call("read_person", json!({ "id": id })).await;
+    assert!(!text(&hidden).contains("anna@seewald"), "{hidden}");
+    f.people_details.store(true, Ordering::Relaxed);
+    let shown = s.call("read_person", json!({ "id": id })).await;
+    assert!(text(&shown).contains("anna@seewald.example"), "{shown}");
+
+    let args = json!({ "first_name": "Sepp", "last_name": "Huber" });
+    let denied = s.call("create_person", args.clone()).await;
+    assert_eq!(denied["isError"], true, "{denied}");
+    f.allow_write.store(true, Ordering::Relaxed);
+    let ok = s.call("create_person", args).await;
+    assert_ne!(ok["isError"], true, "{ok}");
+    let changed = f.changed.lock().unwrap().clone();
+    assert_eq!(changed.len(), 1);
+    let p = f.store.lock().unwrap().get_person(&changed[0]).unwrap();
+    assert_eq!(p.display_name, "Sepp Huber");
+
+    // Eine Notiz mit Erwähnung anlegen und lesen.
+    let note = s
+        .call(
+            "create_note",
+            json!({ "text": format!("Treffen mit [@Anna](person:{id})"), "title": "Treffen" }),
+        )
+        .await;
+    assert_ne!(note["isError"], true, "{note}");
+    let doc = f.changed.lock().unwrap()[1].clone();
+    let read = s.call("read_note", json!({ "id": doc })).await;
+    assert!(
+        text(&read).contains(&format!("Treffen mit [@Anna Berger](person:{id})")),
+        "{read}"
+    );
 }

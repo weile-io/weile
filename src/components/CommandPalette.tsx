@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
+import type { ContextApi, DocumentMeta, Person, SearchHit } from '../api/types';
 import { documentLabel } from '../editor/docLinkStore';
+import { personSubtitle } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
 import { Excerpt } from './Excerpt';
 
@@ -19,19 +20,24 @@ interface Props {
   api: ContextApi;
   commands: Command[];
   onOpenDocument: (id: string) => void;
+  onOpenPerson: (id: string) => void;
   onClose: () => void;
   onError: (message: string) => void;
 }
 
 type Item =
   | { kind: 'command'; key: string; command: Command }
-  | { kind: 'doc'; key: string; doc: DocumentMeta; excerpt?: string };
+  | { kind: 'doc'; key: string; doc: DocumentMeta; excerpt?: string }
+  | { kind: 'person'; key: string; person: Person };
 
-/** Strg+K bzw. ⌘K: Befehle und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
-export function CommandPalette({ api, commands, onOpenDocument, onClose, onError }: Props) {
+const PEOPLE = 5;
+
+/** Strg+K bzw. ⌘K: Befehle, Personen und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
+export function CommandPalette({ api, commands, onOpenDocument, onOpenPerson, onClose, onError }: Props) {
   const [query, setQuery] = useState('');
   const [recent, setRecent] = useState<DocumentMeta[]>([]);
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
 
@@ -46,12 +52,17 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
     const q = query.trim();
     if (!q) {
       setHits([]);
+      setPeople([]);
       return;
     }
     let alive = true;
     const timer = setTimeout(() => {
-      api.search(q).then(
-        (h) => alive && setHits(h),
+      Promise.all([api.search(q), api.listPeople(q)]).then(
+        ([h, p]) => {
+          if (!alive) return;
+          setHits(h);
+          setPeople(p.slice(0, PEOPLE));
+        },
         (e) => onError(`Suche fehlgeschlagen: ${String(e)}`),
       );
     }, PALETTE_SEARCH_DELAY_MS);
@@ -66,11 +77,12 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
     const cmds = commands
       .filter((c) => !q || c.label.toLowerCase().includes(q))
       .map((c): Item => ({ kind: 'command', key: `cmd-${c.id}`, command: c }));
+    const persons = q ? people.map((p): Item => ({ kind: 'person', key: `person-${p.id}`, person: p })) : [];
     const docs = q
       ? hits.map((h): Item => ({ kind: 'doc', key: `doc-${h.id}`, doc: h, excerpt: h.excerpt }))
       : recent.map((d): Item => ({ kind: 'doc', key: `doc-${d.id}`, doc: d }));
-    return [...cmds, ...docs];
-  }, [commands, hits, recent, query]);
+    return [...cmds, ...persons, ...docs];
+  }, [commands, hits, people, recent, query]);
 
   useEffect(() => setActive(0), [query]);
   const current = Math.min(active, Math.max(0, items.length - 1));
@@ -82,6 +94,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
   const run = (item: Item) => {
     onClose();
     if (item.kind === 'command') item.command.run();
+    else if (item.kind === 'person') onOpenPerson(item.person.id);
     else onOpenDocument(item.doc.id);
   };
 
@@ -100,7 +113,10 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
   };
 
   const firstDoc = items.findIndex((i) => i.kind === 'doc');
+  const firstPerson = items.findIndex((i) => i.kind === 'person');
   const docHeading = query.trim() ? 'Dokumente' : 'Zuletzt bearbeitet';
+  const heading = (i: number, item: Item) =>
+    i === firstDoc ? docHeading : i === firstPerson ? 'Personen' : i === 0 && item.kind === 'command' ? 'Befehle' : undefined;
 
   return (
     <div className="ctx-palette__backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -126,7 +142,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
               role="option"
               aria-selected={i === current}
               className="ctx-palette__item"
-              data-heading={i === firstDoc ? docHeading : i === 0 && item.kind === 'command' ? 'Befehle' : undefined}
+              data-heading={heading(i, item)}
               onMouseMove={() => i !== current && setActive(i)}
               onClick={() => run(item)}
             >
@@ -134,6 +150,11 @@ export function CommandPalette({ api, commands, onOpenDocument, onClose, onError
                 <>
                   <span className="ctx-palette__label">{item.command.label}</span>
                   {item.command.hint && <kbd className="ctx-palette__hint">{item.command.hint}</kbd>}
+                </>
+              ) : item.kind === 'person' ? (
+                <>
+                  <span className="ctx-palette__label">@{item.person.displayName}</span>
+                  <span className="ctx-palette__hint">{personSubtitle(item.person)}</span>
                 </>
               ) : (
                 <>
