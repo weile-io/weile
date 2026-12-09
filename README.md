@@ -9,7 +9,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md). Was noch fehlt oder ungeprüft ist:
 [docs/OFFENE_PUNKTE.md](docs/OFFENE_PUNKTE.md).
 
-## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb)
+## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + Personen)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -31,12 +31,17 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Befehlspalette `Strg/⌘ + K`: Dokumente finden und öffnen, Befehle (neu, Timeline, Papierkorb,
   Export).
 - Löschen mit „Rückgängig“, Papierkorb mit Wiederherstellen und endgültigem Löschen.
-- Export in den Download-Ordner: `json/` (verlustfrei, mit Historie) und `markdown/` (mit
-  YAML-Frontmatter und Obsidian-Links).
+- Export in den Download-Ordner: `json/` (verlustfrei, mit Historie, Personen unter
+  `json/personen/`), `markdown/` (mit YAML-Frontmatter und Obsidian-Links) und `personen.vcf`.
 - Tastenkürzel passend zur Plattform beschriftet (⌘ bzw. Strg). Übersicht mit `Strg/⌘ + /`;
   `/` springt ins Suchfeld der Timeline.
 - Systemweite Schnellnotiz mit `Strg/⌘ + Alt + N` (änderbar): neues Dokument zum Zeitpunkt des
   Tastendrucks, solange die App läuft. Unter Linux nur mit X11, nicht unter Wayland.
+- Personen mit Kontaktdaten, Firma, Abteilung, Position, Adressen, Geburtstag, Links und Notiz;
+  Änderungen mit Verlauf. Liste nach Firma gruppiert, mit Suche und Firmenfilter. Im Text mit `@`
+  erwähnen; die Personenseite zeigt alle Notizen mit der Person, die Seitenleiste im Dokument die
+  erwähnten Personen (mit Stand zur Ankerzeit). vCard-Import (2.1/3.0/4.0, Duplikate werden
+  übersprungen) und -Export (3.0).
 - Weiterlaufen im Hintergrund: Schließen versteckt das Fenster (abschaltbar, beim ersten Mal wird
   gefragt). Tray-Symbol mit „context öffnen“, „Neue Notiz“, „Beenden“; Beenden auch mit
   `Strg/⌘ + Q`. Ein zweiter Start holt das laufende Fenster nach vorn.
@@ -90,7 +95,7 @@ Die Installer liegen unter *Actions → Lauf → Artifacts*.
 ## Aufbau
 
 ```
-crates/context-core/   Rust-Kern ohne Tauri: Schema/Migrationen, Block-Diff, Historie, Kontext, Suche
+crates/context-core/   Rust-Kern ohne Tauri: Schema/Migrationen, Block-Diff, Historie, Kontext, Suche, Personen
 src-tauri/             Tauri-Hülle: dünne Commands → context-core
 src/                   React-Oberfläche
   api/                 Schnittstelle zum Backend (Tauri) + In-Memory-Variante für Browser/Tests

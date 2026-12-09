@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloseAnswer, ContextApi, DocumentMeta } from './api/types';
+import type { CloseAnswer, ContextApi, DocumentMeta, Person } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { ShortcutHelp } from './components/ShortcutHelp';
-import { docLinkStore, documentLabel } from './editor/docLinkStore';
+import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
 import { localTimeZone } from './lib/time';
 import { DocumentView } from './views/DocumentView';
+import { exportVcards, PeopleView } from './views/PeopleView';
+import { PersonView } from './views/PersonView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 
-type Route = { view: 'timeline' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean };
+type Route =
+  | { view: 'timeline' }
+  | { view: 'trash' }
+  | { view: 'doc'; id: string; fresh?: boolean }
+  | { view: 'people'; focusNew?: boolean }
+  | { view: 'person'; id: string; fresh?: boolean };
 
 interface Notice {
   text: string;
@@ -123,6 +130,37 @@ export function App({ api, now = Date.now }: Props) {
     [api, go],
   );
 
+  const runVcardExport = useCallback(async () => {
+    try {
+      const { path, count } = await exportVcards(api, now());
+      setNotice({ text: count ? `${count === 1 ? '1 Person' : `${count} Personen`} als vCard exportiert nach ${path}` : 'Keine Personen zum Exportieren.' });
+    } catch (e) {
+      setError(`vCard-Export fehlgeschlagen: ${String(e)}`);
+    }
+  }, [api, now]);
+
+  const onPersonTrashed = useCallback(
+    (p: Person) => {
+      go({ view: 'people' });
+      setNotice({
+        text: `„${p.displayName}“ liegt jetzt im Papierkorb.`,
+        action: {
+          label: 'Rückgängig',
+          run: () =>
+            api.restorePerson(p.id).then(
+              (r) => {
+                personStore.remember([r]);
+                setNotice(null);
+                setReload((n) => n + 1);
+              },
+              (e) => setError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
+            ),
+        },
+      });
+    },
+    [api, go],
+  );
+
   // Desktop: Schließen versteckt das Fenster (abschaltbar), Beenden speichert vorher alles.
   const [desktop, setDesktop] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -166,8 +204,11 @@ export function App({ api, now = Date.now }: Props) {
   const commands: Command[] = [
     { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
     { id: 'timeline', label: 'Zur Timeline', hint: 'Esc', run: () => go({ view: 'timeline' }) },
+    { id: 'people', label: 'Personen öffnen', run: () => go({ view: 'people' }) },
+    { id: 'new-person', label: 'Neue Person', run: () => go({ view: 'people', focusNew: true }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
-    { id: 'export', label: 'Alles exportieren (JSON + Markdown)', run: () => void runExport() },
+    { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard)', run: () => void runExport() },
+    { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
     ...(desktop ? [{ id: 'quit', label: 'context beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
@@ -210,6 +251,8 @@ export function App({ api, now = Date.now }: Props) {
   useEffect(() => {
     docLinkStore.setOpenHandler((id) => go({ view: 'doc', id }));
     docLinkStore.setLoader((id) => api.getDocument(id));
+    personStore.setOpenHandler((id) => go({ view: 'person', id }));
+    personStore.setLoader((id) => api.getPerson(id));
   }, [api, go]);
 
   useEffect(() => {
@@ -240,15 +283,28 @@ export function App({ api, now = Date.now }: Props) {
             ← Timeline
           </button>
         )}
+        {route.view === 'person' && (
+          <button type="button" className="ctx-btn" onClick={() => go({ view: 'people' })} aria-label="Zurück zu den Personen">
+            ← Personen
+          </button>
+        )}
         <span className="ctx-brand">context</span>
         <span className="ctx-spacer" />
         <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
           Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
         </button>
+        <button
+          type="button"
+          className="ctx-btn ctx-btn--quiet"
+          aria-pressed={route.view === 'people' || route.view === 'person'}
+          onClick={() => go({ view: 'people' })}
+        >
+          Personen
+        </button>
         <button type="button" className="ctx-btn ctx-btn--quiet" aria-pressed={route.view === 'trash'} onClick={() => go({ view: 'trash' })}>
           Papierkorb
         </button>
-        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void runExport()} title="Alle Dokumente als JSON (mit Historie) und Markdown exportieren">
+        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void runExport()} title="Alle Dokumente und Personen als JSON (mit Historie), Markdown und vCard exportieren">
           Exportieren
         </button>
         <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
@@ -280,6 +336,25 @@ export function App({ api, now = Date.now }: Props) {
         <TimelineView key={`tl-${pos}-${reload}`} api={api} now={now} onOpen={(id) => go({ view: 'doc', id })} onCreate={(at) => void create(at)} onError={onError} />
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
+      ) : route.view === 'people' ? (
+        <PeopleView
+          key={`people-${pos}-${reload}`}
+          api={api}
+          now={now}
+          focusNew={route.focusNew}
+          onOpen={(id, fresh) => go({ view: 'person', id, fresh })}
+          onError={onError}
+        />
+      ) : route.view === 'person' ? (
+        <PersonView
+          key={`person-${route.id}-${reload}`}
+          api={api}
+          id={route.id}
+          autoFocus={route.fresh}
+          onOpenDocument={(docId) => go({ view: 'doc', id: docId })}
+          onTrashed={onPersonTrashed}
+          onError={onError}
+        />
       ) : (
         <DocumentView
           key={route.id}
@@ -289,12 +364,20 @@ export function App({ api, now = Date.now }: Props) {
           theme={theme}
           autoFocus={route.fresh}
           onOpen={(docId) => go({ view: 'doc', id: docId })}
+          onOpenPerson={(personId) => go({ view: 'person', id: personId })}
           onTrashed={onTrashed}
           onError={onError}
         />
       )}
       {palette && (
-        <CommandPalette api={api} commands={commands} onOpenDocument={(id) => go({ view: 'doc', id })} onClose={() => toggleOverlay(null)} onError={onError} />
+        <CommandPalette
+          api={api}
+          commands={commands}
+          onOpenDocument={(id) => go({ view: 'doc', id })}
+          onOpenPerson={(id) => go({ view: 'person', id })}
+          onClose={() => toggleOverlay(null)}
+          onError={onError}
+        />
       )}
       {overlay === 'help' && <ShortcutHelp api={api} onClose={() => toggleOverlay(null)} />}
       {asking && <CloseQuestion onAnswer={answerClose} />}

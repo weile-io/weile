@@ -6,9 +6,10 @@ import { SuggestionMenuController, useCreateBlockNote, type DefaultReactSuggesti
 import { useEffect, useRef } from 'react';
 import type { BlockJson, ContextApi } from '../api/types';
 import { normalizeTag } from '../lib/blocks';
+import { emptyPerson, personSubtitle, splitName } from '../lib/people';
 import { registerFlusher } from '../lib/pendingSaves';
 import { formatDay } from '../lib/time';
-import { docLinkStore, documentLabel } from './docLinkStore';
+import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
@@ -108,14 +109,42 @@ export function Editor({
     timer.current = setTimeout(() => void flush.current(), SAVE_DELAY_MS);
   };
 
+  // `@`: Personen und Dokumente; dazu „Neue Person“, wenn kein Name genau passt.
   const linkItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {
-    const docs = await api.suggestDocuments(query, anchorAt, documentId);
+    const [people, docs] = await Promise.all([api.listPeople(query.trim() || undefined), api.suggestDocuments(query, anchorAt, documentId)]);
     docLinkStore.remember(docs);
-    return docs.map((d) => ({
+    personStore.remember(people);
+    const mention = (personId: string) => editor.insertInlineContent([{ type: 'personMention', props: { personId } }, ' ']);
+    const personItems: DefaultReactSuggestionItem[] = people.slice(0, 6).map((p) => ({
+      title: p.displayName,
+      subtext: personSubtitle(p) || undefined,
+      group: 'Personen',
+      onItemClick: () => mention(p.id),
+    }));
+    const name = query.trim();
+    if (name && !people.some((p) => p.displayName.toLowerCase() === name.toLowerCase())) {
+      personItems.push({
+        title: `Neue Person „${name}“`,
+        subtext: 'anlegen und erwähnen',
+        group: 'Personen',
+        onItemClick: () => {
+          api.createPerson({ ...emptyPerson(), ...splitName(name) }).then(
+            (p) => {
+              personStore.remember([p]);
+              mention(p.id);
+            },
+            (e) => cbs.current.onError?.(`Person konnte nicht angelegt werden: ${String(e)}`),
+          );
+        },
+      });
+    }
+    const docItems: DefaultReactSuggestionItem[] = docs.map((d) => ({
       title: documentLabel(d),
       subtext: d.title ? formatDay(d.anchorAt) : d.snippet.slice(0, 60),
+      group: 'Dokumente',
       onItemClick: () => editor.insertInlineContent([{ type: 'docLink', props: { documentId: d.id } }, ' ']),
     }));
+    return [...personItems, ...docItems];
   };
 
   const tagItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {

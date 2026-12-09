@@ -80,21 +80,24 @@ describe('Befehlspalette', () => {
     const dialog = screen.getByRole('dialog', { name: 'Befehlspalette' });
     const input = within(dialog).getByRole('combobox');
     expect(input).toHaveFocus();
-    await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(7));
+    await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(10));
     const options = within(dialog).getAllByRole('option');
     expect(options.map((o) => o.textContent)).toEqual([
       expect.stringContaining('Neues Dokument'),
       expect.stringContaining('Zur Timeline'),
+      expect.stringContaining('Personen öffnen'),
+      expect.stringContaining('Neue Person'),
       expect.stringContaining('Papierkorb öffnen'),
       expect.stringContaining('Alles exportieren'),
+      expect.stringContaining('Personen als vCard exportieren'),
       expect.stringContaining('Tastenkürzel anzeigen'),
       expect.stringContaining('Telefonat'), // zuletzt bearbeitet zuerst
       expect.stringContaining('Wattturnier'),
     ]);
     expect(options[0]).toHaveAttribute('aria-selected', 'true');
-    expect(options[5]).toHaveAttribute('data-heading', 'Zuletzt bearbeitet');
+    expect(options[8]).toHaveAttribute('data-heading', 'Zuletzt bearbeitet');
     fireEvent.keyDown(input, { key: 'ArrowUp' }); // springt ans Ende
-    expect(options[6]).toHaveAttribute('aria-selected', 'true');
+    expect(options[9]).toHaveAttribute('aria-selected', 'true');
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(options[1]).toHaveAttribute('aria-selected', 'true');

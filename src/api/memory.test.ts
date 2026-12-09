@@ -17,7 +17,14 @@ describe('extractBlocks', () => {
     const blocks: BlockJson[] = [
       { ...p('a', txt('Hallo '), { type: 'docLink', props: { documentId: 'd2' } }, { type: 'tag', props: { name: '#Verein' } }), children: [p('b', txt('Kind'), { type: 'tag', props: { name: '' } })] },
     ];
-    expect(extractBlocks(blocks)).toEqual({ text: 'Hallo #verein Kind', links: ['d2'], tags: ['verein'] });
+    expect(extractBlocks(blocks)).toEqual({ text: 'Hallo #verein Kind', links: ['d2'], tags: ['verein'], people: [] });
+  });
+
+  it('liest erwähnte Personen; Name nur, wenn bekannt', () => {
+    const mention = (personId: string) => ({ type: 'personMention', props: { personId } });
+    const blocks = [p('a', txt('Mit'), mention('p1'), mention('p2'), mention(''))];
+    expect(extractBlocks(blocks)).toEqual({ text: 'Mit', links: [], tags: [], people: ['p1', 'p2'] });
+    expect(extractBlocks(blocks, (id) => (id === 'p1' ? 'Anna Müller' : null)).text).toBe('Mit @Anna Müller');
   });
 });
 

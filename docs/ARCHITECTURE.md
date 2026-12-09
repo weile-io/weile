@@ -365,6 +365,57 @@ Umsetzung in `src-tauri/src/background.rs`:
   Datenbank zu starten. Unter Linux läuft das über D-Bus; Snap/Flatpak bräuchten zusätzliche
   Freigaben (Plugin-Doku).
 
+### 6.9 Personen (Dezember 2026)
+
+Entschieden am 09.12.2026: Personen sind **mit Notizen verknüpft**, **Firma und Abteilung sind
+Textfelder** an der Person (mit Vorschlägen aus vorhandenen Werten, keine eigenen Firmen-Einträge),
+Änderungen werden **mit Historie** gespeichert, dazu Adresse, Geburtstag, Web-Links, eine
+Freitext-Notiz und **vCard-Import/-Export**.
+
+- **Tabellen** (Migration `0002_people.sql`): `people` (Angaben als JSON in `data`, daneben
+  abgeleitete Spalten `display_name`, `sort_key`, `company`, `department`, `search_text`; Papierkorb
+  über `deleted_at`), `person_versions` (vollständiger Stand je Fassung, zusammengefasst wie
+  `document_versions`), `mentions` (abgeleitet pro Block, wie `links`/`tags`).
+- **Angaben** (`PersonData`): Anrede/Titel, Vor-, Nachname, Spitzname, Firma, Abteilung, Position,
+  beliebig viele E-Mails, Telefonnummern, Adressen und Web-Links (je mit Bezeichnung), Geburtstag
+  (`JJJJ-MM-TT` oder `--MM-TT` ohne Jahr), Notiz. Rust bereinigt beim Speichern (Leerzeichen am
+  Rand, leere Listeneinträge weg) und lehnt ungültige Geburtstage ab.
+- **Erwähnung im Text:** Inline-Element `personMention` (`props: { personId }`), eingefügt über
+  dasselbe `@`-Menü wie Dokument-Links (Gruppen „Personen“ und „Dokumente“, dazu „Neue Person …
+  anlegen“). Gespeichert wird nur die ID, angezeigt der aktuelle Name.
+- **Name im Text:** Beim Speichern setzt Rust `@Name` in Textanfang und Suchindex. Ändert sich der
+  Anzeigename (oder landet die Person im Papierkorb), werden Textanfang und Suchindex aller
+  erwähnenden Dokumente nachgezogen (`reindex_mentions`). So findet die Suche Notizen auch über den
+  Namen der Person.
+- **Kontext:** Seitenleiste im Dokument mit Abschnitt „Personen“; bei „Zeitlich nah“ werden
+  gemeinsam erwähnte Personen wie gemeinsame Tags genannt. Die Personenseite zeigt alle Notizen mit
+  der Person (nach Ankerzeit) und den Verlauf.
+- **Stand zur Ankerzeit:** `document_people` liefert zu jeder erwähnten Person zusätzlich den Stand
+  zur Ankerzeit des Dokuments (`person_at`). Weichen Firma/Abteilung/Position ab, zeigt die
+  Seitenleiste „damals: …“. **Einschränkung:** Maßgeblich ist der Zeitpunkt der *Bearbeitung* in
+  context, nicht der fachliche Zeitpunkt des Wechsels (keine bitemporale Historie). Wer einen
+  Abteilungswechsel erst Wochen später einträgt, sieht für Notizen dazwischen den alten Stand.
+  War die Person zur Ankerzeit noch nicht erfasst, gibt es kein „damals“.
+- **Suche:** Personenliste und Befehlspalette suchen in `search_text` (alle Wörter, Groß-/
+  Kleinschreibung und gängige Umlaute/Akzente gefaltet, Telefonnummern auch als reine Ziffern).
+  Sortiert wird nach Nachname, Vorname (ebenfalls gefaltet: „Öztürk“ steht bei O).
+- **Papierkorb:** wie bei Dokumenten; endgültiges Löschen entfernt Person und Historie (mit
+  `VACUUM`). Erwähnungen in Dokumenten bleiben und erscheinen als „gelöschte Person“.
+- **vCard** (`src/lib/vcard.ts`): Abweichung vom Grundsatz „Logik in Rust“. Lesen und Schreiben
+  passiert im Frontend, damit es in Desktop-App und Browser-Vorschau gleich funktioniert und mit
+  Vitest geprüft ist. Rust übernimmt die Duplikatprüfung beim Import (`import_people`: gleicher
+  Vor- und Nachname, gefaltet, oder gemeinsame E-Mail, auch innerhalb einer Datei; alles in einer
+  Transaktion) und schreibt die Datei (`save_download`).
+  - Lesen: vCard 2.1, 3.0, 4.0; gefaltete Zeilen, Escaping, Quoted-Printable (2.1), Typen mit und
+    ohne `TYPE=`, Apple-Bezeichnungen (`itemN.X-ABLabel`), `ORG` → Firma + Abteilung(en),
+    `ROLE` als Ersatz für `TITLE`, `BDAY` in mehreren Schreibweisen. Fotos und Kategorien werden
+    übergangen.
+  - Schreiben: vCard 3.0 (verbreiteter als 4.0), Zeilen nach 75 Bytes gefaltet, eigene
+    Bezeichnungen als `X-ABLabel`, Geburtstag ohne Jahr als
+    `BDAY;X-APPLE-OMIT-YEAR=1604:1604-MM-TT` (Apple-Konvention, nicht standardisiert).
+- **Export:** Der Gesamtexport schreibt zusätzlich `json/personen/<id>.json` (mit Historie) und
+  `personen.vcf`; im Markdown werden Erwähnungen zu `@Name`, das Frontmatter bekommt `people`.
+
 ## 7. Projektstruktur & Werkzeuge
 
 ```
@@ -477,6 +528,9 @@ Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigke
   Einsatz in Tolaria.
 - Blok: <https://blokeditor.com/docs/> und <https://github.com/JackUait/blok>, gelesen am 06.12.2026.
 - SQLite/FTS5, rusqlite, Tauri-Interna: aus Trainingswissen, nicht gesondert verifiziert.
+- vCard (6.9): RFC 2426 (3.0), RFC 6350 (4.0) und die Apple-Erweiterungen aus Trainingswissen,
+  nicht gegen die Texte geprüft. Nicht ausprobiert: Import der erzeugten Datei in Apple Kontakte,
+  Google Kontakte oder Outlook.
 - Hintergrundbetrieb (6.8): Tauri-Leitfaden <https://v2.tauri.app/learn/system-tray/>, docs.rs zu
   `tauri` 2.13.0 (`TrayIconBuilder`, `WindowEvent`, `CloseRequestApi`, `RunEvent`), Plugin-Doku
   <https://v2.tauri.app/plugin/single-instance/>, gelesen am 06.12.2026. `RunEvent::Reopen` fehlt in

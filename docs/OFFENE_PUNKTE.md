@@ -1,6 +1,7 @@
 # Offene Punkte
 
-Stand: 06.12.2026, nach Phase 4, der systemweiten Schnellnotiz und dem Hintergrundbetrieb (F1).
+Stand: 09.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
+den Personen (ARCHITECTURE.md 6.9).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -18,6 +19,11 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
 | F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
+| F13 | **Personen: fachliches Gültigkeitsdatum** | Der Verlauf kennt nur den Zeitpunkt der Bearbeitung. „Wechselt ab 1.11. in den Vertrieb“, nachträglich eingetragen, wird für Notizen davor falsch zugeordnet. Lösung wäre ein optionales „gilt ab“ je Änderung (bitemporal); erst bauen, wenn es im Alltag stört. |
+| F14 | **Personen: Fassung wiederherstellen** | Der Verlauf zeigt Änderungen, ein „Diesen Stand wiederherstellen“ fehlt. |
+| F15 | **Personen zusammenführen** | Doppelte Einträge (z. B. nach Import mit abweichender Schreibweise) lassen sich nicht zusammenlegen; Erwähnungen müssten dabei umgehängt werden. |
+| F16 | **Firmen umbenennen** | Firma/Abteilung sind Textfelder; „ACME“ und „Acme GmbH“ gelten als zwei Firmen. Ein „bei allen Personen umbenennen“ fehlt. |
+| F17 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in context noch gar nicht. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -38,7 +44,30 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - **`Strg/⌘ + K`** wird vor dem Editor abgefangen. Ob BlockNote das Kürzel selbst (z. B. für
   Links) belegt, ist nicht geprüft.
 - **In-Memory-API** (Browser-Vorschau und Tests) ist einfacher als der Rust-Kern: ein Stand je
-  Speichern, kein Zusammenfassen, Suche nur in Titel und Textanfang.
+  Speichern, kein Zusammenfassen, Suche nur in Titel und Textanfang. Das gilt auch für Personen.
+- **Personen-Suche** faltet nur gängige Umlaute und Akzente (ä, ö, ü, ß, é, ñ, ø …), nicht alle
+  Unicode-Zeichen; das Frontend (Browser-Vorschau) faltet etwas mehr als der Rust-Kern.
+- **Suche nach Personen in Notizen** findet den Namen, der beim letzten Speichern bzw. Umbenennen
+  galt. Spitzname, Firma usw. der Person machen eine Notiz nicht auffindbar.
+- **Papierkorb leeren** löscht Personen einzeln nacheinander (je ein `VACUUM`); bei vielen
+  Personen im Papierkorb dauert das.
+- **Geburtstag mit zweistelligem Jahr** („6.12.80“): 20JJ, solange das nicht in der Zukunft liegt,
+  sonst 19JJ.
+
+## 2a. Personen: nicht geprüft
+
+- **vCard-Austausch mit echten Programmen** (Apple Kontakte, Google Kontakte, Outlook, Android):
+  weder Import ihrer Dateien noch Import unserer Datei dort ausprobiert. Geprüft sind nur
+  selbst geschriebene Beispiele nach RFC und Apple-Praxis (aus Trainingswissen).
+- **Dateiauswahl in der Desktop-App:** Der vCard-Import nutzt ein normales `<input type="file">`.
+  Dass das in den WebViews von Tauri (WebKitGTK, WKWebView, WebView2) den Systemdialog öffnet, ist
+  Trainingswissen und nicht ausprobiert; nur im Browser (Chromium) geprüft. Falls nicht: auf das
+  Dialog-Plugin umstellen (siehe F4).
+- **Desktop-App selbst** wurde mit den Personen nicht bedient, nur gebaut; geprüft sind Rust-Kern
+  (`cargo test`), Oberfläche mit In-Memory-API (Vitest) und der echte Editor im Browser
+  (Playwright: `@`-Erwähnung, Klick auf die Erwähnung, Layout bei 400/680/720 px).
+- **Datenschutz:** Personen sind Daten Dritter. Endgültiges Löschen entfernt sie samt Historie
+  aus der Datenbank, nicht aber aus Exporten, `.vcf`-Dateien oder Sicherungskopien.
 
 ## 3. Plattformen und Verteilung
 
@@ -108,5 +137,5 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   oder echte App) fehlt in der CI.
 - BlockNote ist vor 1.0 (0.57.1). Bei Updates die ID-Stabilität erneut prüfen, mit dem Spike in
   `spikes/blocknote-ids/`. Die `@blocknote/xl-*`-Pakete (GPL) weiter meiden.
-- Stand bei Abschluss: 108 Frontend-Tests, 45 Rust-Tests, CI auf Linux/macOS/Windows grün (Tests
-  und unsignierte Installer).
+- Stand nach den Personen (09.12.2026): 143 Frontend-Tests, 61 Rust-Tests, 16 Browser-Tests
+  (Playwright), lokal unter Linux grün. Die CI auf macOS/Windows lief dafür noch nicht.

@@ -66,6 +66,8 @@ pub struct Extracted {
     pub text: String,
     pub links: BTreeSet<String>,
     pub tags: BTreeSet<String>,
+    /// IDs erwähnter Personen (`personMention`).
+    pub people: BTreeSet<String>,
 }
 
 /// Normalisiert einen Tag: ohne führendes `#`, getrimmt, klein geschrieben.
@@ -73,13 +75,19 @@ pub fn normalize_tag(raw: &str) -> String {
     raw.trim().trim_start_matches('#').trim().to_lowercase()
 }
 
-/// Liest Text, Dokument-Links (`docLink`) und Tags (`tag`) aus dem Inhalt eines Blocks.
-/// Läuft generisch durch das JSON, damit auch Tabellen und verschachtelte Inhalte erfasst werden.
+/// Liest Text, Dokument-Links (`docLink`), Tags (`tag`) und Personen (`personMention`) aus dem
+/// Inhalt eines Blocks. Läuft generisch durch das JSON, damit auch Tabellen und verschachtelte
+/// Inhalte erfasst werden. Erwähnte Personen erscheinen im Text nicht (nur die ID ist gespeichert).
 pub fn extract(content: Option<&Value>) -> Extracted {
+    extract_with(content, &|_| None)
+}
+
+/// Wie [`extract`], setzt aber für erwähnte Personen `@Name` in den Text, sofern `name` ihn kennt.
+pub fn extract_with(content: Option<&Value>, name: &dyn Fn(&str) -> Option<String>) -> Extracted {
     let mut ex = Extracted::default();
     let mut parts: Vec<String> = Vec::new();
     if let Some(c) = content {
-        walk(c, &mut ex, &mut parts);
+        walk(c, &mut ex, &mut parts, name);
     }
     ex.text = parts
         .join(" ")
@@ -89,9 +97,14 @@ pub fn extract(content: Option<&Value>) -> Extracted {
     ex
 }
 
-fn walk(v: &Value, ex: &mut Extracted, parts: &mut Vec<String>) {
+fn walk(
+    v: &Value,
+    ex: &mut Extracted,
+    parts: &mut Vec<String>,
+    name: &dyn Fn(&str) -> Option<String>,
+) {
     match v {
-        Value::Array(items) => items.iter().for_each(|i| walk(i, ex, parts)),
+        Value::Array(items) => items.iter().for_each(|i| walk(i, ex, parts, name)),
         Value::Object(map) => match map.get("type").and_then(Value::as_str) {
             Some("text") => {
                 if let Some(t) = map.get("text").and_then(Value::as_str) {
@@ -122,7 +135,20 @@ fn walk(v: &Value, ex: &mut Extracted, parts: &mut Vec<String>) {
                     }
                 }
             }
-            _ => map.values().for_each(|i| walk(i, ex, parts)),
+            Some("personMention") => {
+                if let Some(id) = map
+                    .get("props")
+                    .and_then(|p| p.get("personId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                {
+                    if let Some(n) = name(id).filter(|n| !n.trim().is_empty()) {
+                        parts.push(format!("@{n}"));
+                    }
+                    ex.people.insert(id.to_string());
+                }
+            }
+            _ => map.values().for_each(|i| walk(i, ex, parts, name)),
         },
         _ => {}
     }
@@ -223,6 +249,24 @@ mod tests {
         assert_eq!(ex.text, "Siehe Web #projekt");
         assert_eq!(ex.links.into_iter().collect::<Vec<_>>(), ["doc-2"]);
         assert_eq!(ex.tags.into_iter().collect::<Vec<_>>(), ["projekt"]);
+    }
+
+    #[test]
+    fn extract_people_with_and_without_names() {
+        let content = json!([
+            {"type": "text", "text": "Mit", "styles": {}},
+            {"type": "personMention", "props": {"personId": "p1"}},
+            {"type": "personMention", "props": {"personId": "p2"}},
+            {"type": "personMention", "props": {"personId": ""}}
+        ]);
+        let ex = extract(Some(&content));
+        assert_eq!(ex.text, "Mit");
+        assert_eq!(ex.people.iter().collect::<Vec<_>>(), ["p1", "p2"]);
+        let named = extract_with(Some(&content), &|id| {
+            (id == "p1").then(|| "Anna Müller".to_string())
+        });
+        assert_eq!(named.text, "Mit @Anna Müller");
+        assert_eq!(named.people.len(), 2);
     }
 
     #[test]

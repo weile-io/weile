@@ -49,5 +49,40 @@ for (const width of widths) {
       await expect(page.getByRole('button', { name: 'Papierkorb' })).toHaveAttribute('aria-pressed', 'true');
       await expectNoOverflow(page);
     });
+
+    test('Personenliste', async ({ page }) => {
+      await page.getByRole('button', { name: 'Personen', exact: true }).click();
+      await expect(page.getByText('Anna Berger')).toBeVisible();
+      await expectNoOverflow(page);
+    });
+
+    test('Personenseite mit Adresse', async ({ page }) => {
+      await page.getByRole('button', { name: 'Personen', exact: true }).click();
+      await page.getByText('Anna Berger').click();
+      await page.getByRole('button', { name: '+ Adresse' }).click();
+      await expect(page.getByLabel('Adresse 1: Straße')).toBeVisible();
+      await expectNoOverflow(page);
+    });
   });
 }
+
+test('@ erwähnt eine Person im Editor; Klick öffnet die Personenseite', async ({ page }) => {
+  await page.goto('/');
+  await page.getByText('Einkauf').first().click();
+  const editor = page.locator('.ctx-editor .bn-editor');
+  await expect(editor).toBeVisible();
+  await editor.locator('li, p').last().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' @Sepp');
+  await expect(page.getByText('Schützenverein · Vorstand · Kassier')).toBeVisible();
+  await page.keyboard.press('Enter');
+  const chip = editor.locator('.ctx-person', { hasText: 'Sepp Huber' });
+  await expect(chip).toBeVisible();
+  const side = page.getByRole('complementary', { name: 'Kontext' });
+  await expect(side.getByRole('button', { name: /^Sepp Huber Schützenverein/ })).toBeVisible();
+  // Zeitlich nah: das Dokument vom selben Tag erwähnt Sepp ebenfalls.
+  await expect(side.getByText('gemeinsam: @Sepp Huber')).toBeVisible();
+  await chip.click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Sepp Huber' })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Zur Person' }).getByText('Einkauf')).toBeVisible();
+});

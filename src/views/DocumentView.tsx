@@ -20,6 +20,7 @@ interface Props {
   theme: 'light' | 'dark';
   autoFocus?: boolean;
   onOpen: (id: string) => void;
+  onOpenPerson: (id: string) => void;
   /** Nach dem Verschieben in den Papierkorb (App geht zur Timeline und bietet „Rückgängig“). */
   onTrashed: (meta: DocumentMeta) => void;
   onError: (message: string) => void;
@@ -32,7 +33,7 @@ interface PastState {
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onTrashed, onError }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPerson, onTrashed, onError }: Props) {
   const [doc, setDoc] = useState<DocumentData | null>(null);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
@@ -288,7 +289,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onTrashed
           )}
         </Suspense>
       </main>
-      <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onError={onError} />
+      <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenPerson={onOpenPerson} onError={onError} />
     </div>
   );
 }
