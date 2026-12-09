@@ -365,7 +365,40 @@ Umsetzung in `src-tauri/src/background.rs`:
   Datenbank zu starten. Unter Linux läuft das über D-Bus; Snap/Flatpak bräuchten zusätzliche
   Freigaben (Plugin-Doku).
 
-### 6.9 Personen (Dezember 2026)
+### 6.9 Zugang für KI-Agenten (MCP)
+
+Agenten (z. B. Claude Code) greifen über das Model Context Protocol auf die Notizen zu. Crate
+`crates/context-mcp` (ohne Tauri, mit `cargo test` geprüft), eingebunden in `src-tauri/src/agent.rs`.
+
+- **Transport: Streamable HTTP im App-Prozess** statt eines eigenen stdio-Programms. Entschieden,
+  weil die App ohnehin im Hintergrund läuft und so der `Store` (jetzt `Arc<Mutex<Store>>`) mit der
+  Oberfläche geteilt wird: keine zweite Verbindung auf dieselbe Datei, und Änderungen eines
+  Agenten kann die App sofort melden (`documents-changed` → Timeline lädt neu). Preis: Ohne
+  laufende App kein Zugang. Bibliothek: `rmcp` 3.12 (offizielles Rust-SDK), mit `axum`.
+- **Standardmäßig aus.** Einstellungen `agentAccess`, `agentAllowWrite`, `agentPort` (Standard
+  47321, nur in der Datenbank änderbar), `agentToken` (32 Zufallsbyte, beim ersten Einschalten
+  erzeugt, „Neu erzeugen“ startet den Server neu).
+- **Schutz:** Bindung an `127.0.0.1`; `Host`-Prüfung von rmcp (nur Loopback-Namen, gegen
+  DNS-Rebinding); jede Anfrage mit `Origin`-Header wird abgewiesen (Webseiten im Browser);
+  Bearer-Token, Vergleich in konstanter Zeit. Das Token liegt im Klartext in `settings` – wer die
+  Datenbankdatei lesen kann, kann ohnehin alle Notizen lesen.
+- **Werkzeuge** (Ausgabe als Markdown, Zeiten als ISO 8601 ein, lesbar mit Zone aus):
+  `search_notes`, `list_notes`, `read_note` (optional `at` = früherer Stand), `context_around`
+  (zu einem Dokument: `near`, `parallel`, `backlinks`; zu einem Zeitpunkt: Dokumente im Fenster
+  nach Abstand), `note_history`, `create_note`, dazu für Personen (6.10) `search_people`,
+  `read_person`, `create_person`. Links erscheinen als `[[Titel]](context:ID)`, Erwähnungen als
+  `[@Name](person:ID)`.
+- **Schreiben nur als Anlegen.** `save_document` ersetzt immer den ganzen Stand; ein offener Editor
+  würde eine Änderung des Agenten beim nächsten Speichern wieder entfernen. Neue Dokumente kann
+  der Editor nicht überschreiben. Bearbeiten bestehender Dokumente bräuchte eine Versionsprüfung
+  und ein Nachladen im Editor (siehe OFFENE_PUNKTE.md, F13).
+- **`#privat`:** Dokumente mit diesem Tag sind für Agenten unsichtbar (Listen, Suche, Kontext,
+  Lesen, Linktitel). Papierkorb ebenso.
+- **Markdown → Blöcke** beim Anlegen: Zeilenformate (Überschrift 1–6, Listen mit Einrückung,
+  Aufgaben, Zitat, Code) und `#tag`; Fettdruck u. ä. bleibt als Text stehen. Neue Blöcke tragen die
+  Standard-Props von BlockNote, damit das erste Öffnen keinen Bearbeitungsstand erzeugt.
+
+### 6.10 Personen (Dezember 2026)
 
 Entschieden am 09.12.2026: Personen sind **mit Notizen verknüpft**, **Firma und Abteilung sind
 Textfelder** an der Person (mit Vorschlägen aus vorhandenen Werten, keine eigenen Firmen-Einträge),
@@ -415,6 +448,23 @@ Freitext-Notiz und **vCard-Import/-Export**.
     `BDAY;X-APPLE-OMIT-YEAR=1604:1604-MM-TT` (Apple-Konvention, nicht standardisiert).
 - **Export:** Der Gesamtexport schreibt zusätzlich `json/personen/<id>.json` (mit Historie) und
   `personen.vcf`; im Markdown werden Erwähnungen zu `@Name`, das Frontmatter bekommt `people`.
+- **KI-Agenten (MCP, 6.9):** `crates/context-mcp/src/people.rs`.
+  - In `read_note` erscheint eine Erwähnung als `[@Name](person:ID)` (Person im Papierkorb:
+    `@(gelöschte Person)`). `create_note` macht daraus wieder eine Erwähnung, wenn die ID zu einer
+    vorhandenen Person gehört, sonst bleibt `@Name` als Text. `context_around` nennt gemeinsam
+    erwähnte Personen.
+  - `search_people` (ohne Suchwort: alle, dazu die Firmen mit Anzahl), `read_person` (Rolle,
+    Notizen mit der Person ohne `#privat`, Wechsel von Firma/Abteilung/Position im Verlauf, mit
+    `at` der Stand zu einem Zeitpunkt), `create_person` (nur mit Schreibrecht, dieselbe
+    Duplikatprüfung wie der vCard-Import).
+  - **Kontaktdaten sind eine eigene Freigabe** (`agentPeopleDetails`, standardmäßig aus):
+    E-Mail, Telefon, Adresse, Web, Geburtstag und Notiz sind Daten Dritter, die mit dem Lesen an
+    den Anbieter des Sprachmodells gehen. Name, Firma, Abteilung und Position sieht ein Agent
+    immer; die Namen stehen ohnehin in den Notizen. Ohne Freigabe sucht `search_people` nur in
+    diesen Feldern, damit sich z. B. eine Telefonnummer nicht über Treffer erraten lässt.
+  - **Nur Anlegen, kein Ändern** – aus demselben Grund wie bei Dokumenten: Die offene
+    Personenseite speichert ihren ganzen Stand und würde eine Änderung des Agenten beim nächsten
+    Tippen überschreiben (OFFENE_PUNKTE.md, F20).
 
 ## 7. Projektstruktur & Werkzeuge
 
@@ -422,6 +472,7 @@ Freitext-Notiz und **vCard-Import/-Export**.
 context/
 ├─ crates/context-core/       Rust-Kern ohne Tauri: Migrationen, Store (Diff, Historie, Kontext,
 │                             Links/Tags, Suche, Papierkorb), vollständig mit cargo test geprüft
+├─ crates/context-mcp/        MCP-Server für KI-Agenten (Werkzeuge, Markdown, HTTP + Token)
 ├─ src-tauri/                 Tauri-Hülle: dünne Commands → context-core, App-Datenverzeichnis
 ├─ src/                       React-App
 │  ├─ api/                    ContextApi (Tauri) + In-Memory-Variante für Browser und Tests
@@ -528,7 +579,7 @@ Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigke
   Einsatz in Tolaria.
 - Blok: <https://blokeditor.com/docs/> und <https://github.com/JackUait/blok>, gelesen am 06.12.2026.
 - SQLite/FTS5, rusqlite, Tauri-Interna: aus Trainingswissen, nicht gesondert verifiziert.
-- vCard (6.9): RFC 2426 (3.0), RFC 6350 (4.0) und die Apple-Erweiterungen aus Trainingswissen,
+- vCard (6.10): RFC 2426 (3.0), RFC 6350 (4.0) und die Apple-Erweiterungen aus Trainingswissen,
   nicht gegen die Texte geprüft. Nicht ausprobiert: Import der erzeugten Datei in Apple Kontakte,
   Google Kontakte oder Outlook.
 - Hintergrundbetrieb (6.8): Tauri-Leitfaden <https://v2.tauri.app/learn/system-tray/>, docs.rs zu
@@ -538,3 +589,10 @@ Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigke
   ⌘Q-Verhalten in tao 0.38.0 und das Panic in `libappindicator-sys` 0.10.0. GNOME zeigt ohne
   AppIndicator-Erweiterung keine Tray-Symbole: Red-Hat-Bug 1709401, GNOME-Issue
   gnome-shell#1014 (beide älter; aktueller Stand der Distributionen nicht geprüft).
+- MCP (6.9): Spezifikation <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports>
+  (Streamable HTTP, Origin-Prüfung, Anmeldung), Quellcode und README von `rmcp` 3.12.1
+  (`StreamableHttpServerConfig`: Host-Prüfung standardmäßig nur Loopback, Origin-Prüfung abschaltbar),
+  gelesen am 09.12.2026. Beides stammt aus dem MCP-Projekt, ist also keine unabhängige Bestätigung.
+  Befehl für Claude Code laut <https://code.claude.com/docs/en/mcp>; geprüft mit Claude Code
+  2.1.340 (`claude mcp list` → verbunden, ein Agentenlauf mit `list_notes`/`context_around`).
+  Heading-Ebenen 1–6 und Standard-Props im Quellcode von `@blocknote/core` 0.57 nachgesehen.

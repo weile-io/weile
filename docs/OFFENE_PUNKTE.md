@@ -1,7 +1,7 @@
 # Offene Punkte
 
 Stand: 09.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1) und
-den Personen (ARCHITECTURE.md 6.9).
+dem Zugang für KI-Agenten (MCP) und den Personen (ARCHITECTURE.md 6.10).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -19,11 +19,14 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
 | F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
-| F13 | **Personen: fachliches Gültigkeitsdatum** | Der Verlauf kennt nur den Zeitpunkt der Bearbeitung. „Wechselt ab 1.11. in den Vertrieb“, nachträglich eingetragen, wird für Notizen davor falsch zugeordnet. Lösung wäre ein optionales „gilt ab“ je Änderung (bitemporal); erst bauen, wenn es im Alltag stört. |
-| F14 | **Personen: Fassung wiederherstellen** | Der Verlauf zeigt Änderungen, ein „Diesen Stand wiederherstellen“ fehlt. |
-| F15 | **Personen zusammenführen** | Doppelte Einträge (z. B. nach Import mit abweichender Schreibweise) lassen sich nicht zusammenlegen; Erwähnungen müssten dabei umgehängt werden. |
-| F16 | **Firmen umbenennen** | Firma/Abteilung sind Textfelder; „ACME“ und „Acme GmbH“ gelten als zwei Firmen. Ein „bei allen Personen umbenennen“ fehlt. |
-| F17 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in context noch gar nicht. |
+| F13 | **Agenten bearbeiten bestehende Notizen** | Bewusst nicht gebaut (ARCHITECTURE.md 6.9): Der Editor speichert immer seinen ganzen Stand und würde Änderungen des Agenten wieder entfernen. Nötig wären eine Versionsprüfung beim Speichern (z. B. über `updated_at`) und ein Nachladen im offenen Editor bei `documents-changed`. Erst angehen, wenn „nur anlegen“ im Alltag nicht reicht. |
+| F14 | **Agenten-Port in der Oberfläche ändern** | Port 47321 ist fest; belegt ihn ein anderes Programm, zeigt die App einen Fehler. Ändern geht derzeit nur über die Einstellung `agentPort` in der Datenbank. |
+| F15 | **Personen: fachliches Gültigkeitsdatum** | Der Verlauf kennt nur den Zeitpunkt der Bearbeitung. „Wechselt ab 1.11. in den Vertrieb“, nachträglich eingetragen, wird für Notizen davor falsch zugeordnet. Lösung wäre ein optionales „gilt ab“ je Änderung (bitemporal); erst bauen, wenn es im Alltag stört. |
+| F16 | **Personen: Fassung wiederherstellen** | Der Verlauf zeigt Änderungen, ein „Diesen Stand wiederherstellen“ fehlt. |
+| F17 | **Personen zusammenführen** | Doppelte Einträge (z. B. nach Import mit abweichender Schreibweise) lassen sich nicht zusammenlegen; Erwähnungen müssten dabei umgehängt werden. |
+| F18 | **Firmen umbenennen** | Firma/Abteilung sind Textfelder; „ACME“ und „Acme GmbH“ gelten als zwei Firmen. Ein „bei allen Personen umbenennen“ fehlt. |
+| F19 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in context noch gar nicht. |
+| F20 | **Agenten ändern Personen** | Wie F13: „Anna ist jetzt im Vertrieb“ kann ein Agent nicht eintragen, nur eine neue Person anlegen. Braucht dieselbe Versionsprüfung und ein Nachladen der offenen Personenseite. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -130,6 +133,35 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - **Snap/Flatpak:** Die Einzelinstanz braucht dort zusätzliche D-Bus-Freigaben (Plugin-Doku).
   Derzeit werden keine solchen Pakete gebaut.
 
+## 4b. Zugang für KI-Agenten (MCP)
+
+- **Geprüft:** Unit- und HTTP-Tests in `crates/context-mcp` (Token, Origin, fremder Host,
+  Werkzeuge, Schreibsperre); echte App unter Linux/Xvfb (Server startet mit der App, Token wird
+  erzeugt, 401 ohne Token, `initialize` mit Token); Claude Code 2.1.340 gegen den Beispielserver
+  (`claude mcp list` → verbunden, Agent nutzt `list_notes`/`context_around`, `#privat` bleibt
+  verborgen). **Nicht geprüft:** Ein- und Ausschalten über die Oberfläche in der echten App,
+  „Neu erzeugen“ (Neustart auf demselben Port, mit bis zu 1 s Wiederholung), das Neuladen der
+  Timeline in der echten App, macOS und Windows (nur Linux).
+- **Claude Desktop:** Eigene Connectoren werden dort (Trainingswissen, nicht geprüft) von den
+  Servern des Anbieters aus verbunden und erreichen `127.0.0.1` nicht. Lokal ginge es über die
+  Konfigurationsdatei mit einer stdio-Brücke wie `mcp-remote`. Nicht ausprobiert.
+- **Bekannte Berichte zu Claude Code:** In einzelnen Issues wird der `Authorization`-Header nicht
+  gesendet oder Claude Code weicht auf OAuth aus. Mit 2.1.340 trat das nicht auf.
+- **Datenschutz:** Was ein Agent liest, verlässt den Rechner (Anbieter des Sprachmodells).
+  Endgültiges Löschen in context erfasst diese Kopien nicht. `#privat` schützt nur, wenn das Tag
+  gesetzt ist; versehentlich ungetaggte Notizen sind sichtbar.
+- **Personen über MCP:** Ohne Freigabe der Kontaktdaten sieht ein Agent trotzdem Name, Firma,
+  Abteilung, Position und welche (nicht privaten) Notizen eine Person erwähnen. Eine Person, die
+  nur in `#privat`-Notizen vorkommt, ist als Person sichtbar, die Notizen nicht. Ein `#privat` für
+  Personen gibt es nicht. In Notiztexten selbst stehen Kontaktdaten, wenn man sie hineinschreibt –
+  die Freigabe gilt nur für die Felder der Person. Mit echten Agenten (Claude Code) wurden die
+  Personen-Werkzeuge nicht ausprobiert, nur mit Unit- und HTTP-Tests.
+- **„Parallel bearbeitet“** wirkt bei Notizen, die ein Agent in einem Zug anlegt, wie ein
+  Zusammenhang, ist aber nur zeitgleiches Anlegen. Im Agentenlauf hat das Modell das selbst so
+  eingeordnet; die Werkzeugbeschreibung erklärt es nicht eigens.
+- **Sperre:** Werkzeuge halten den `Mutex` des Stores kurz auf einem Tokio-Thread. Bei sehr großen
+  Datenbanken könnte eine Suche die Oberfläche kurz blockieren; nicht gemessen.
+
 ## 5. Tests und Qualität
 
 - Frontend-Unit-Tests ersetzen den BlockNote-Editor durch eine Attrappe. Der echte Editor wurde
@@ -137,5 +169,5 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   oder echte App) fehlt in der CI.
 - BlockNote ist vor 1.0 (0.57.1). Bei Updates die ID-Stabilität erneut prüfen, mit dem Spike in
   `spikes/blocknote-ids/`. Die `@blocknote/xl-*`-Pakete (GPL) weiter meiden.
-- Stand nach den Personen (09.12.2026): 143 Frontend-Tests, 61 Rust-Tests, 16 Browser-Tests
+- Stand nach Personen und MCP (09.12.2026): 150 Frontend-Tests, 87 Rust-Tests, 16 Browser-Tests
   (Playwright), lokal unter Linux grün. Die CI auf macOS/Windows lief dafür noch nicht.

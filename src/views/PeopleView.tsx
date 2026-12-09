@@ -57,6 +57,9 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Ein KI-Agent hat etwas angelegt (MCP): Liste neu laden.
+  useEffect(() => api.onDocumentsChanged(() => setReload((r) => r + 1)), [api]);
+
   useEffect(() => {
     api.companies().then(setCompanies, (e) => onError(`Firmen konnten nicht geladen werden: ${String(e)}`));
   }, [api, onError, reload]);

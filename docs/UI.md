@@ -141,7 +141,7 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
   kein Name genau passt. Erwähnungen sind grün (Dokument-Links blau, Tags orange); Klick öffnet die
   Person.
 - **Seitenleiste im Dokument:** Abschnitt „Personen“ mit Firma · Abteilung · Position, bei
-  Abweichung „damals: …“ (Stand zur Ankerzeit, siehe ARCHITECTURE.md 6.9).
+  Abweichung „damals: …“ (Stand zur Ankerzeit, siehe ARCHITECTURE.md 6.10).
 - **Löschen** wie bei Dokumenten: Papierkorb mit „Rückgängig“; im Papierkorb eigener Abschnitt
   „Personen“.
 

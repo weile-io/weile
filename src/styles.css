@@ -210,6 +210,10 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .ctx-close-question .ctx-help__title { margin: 0 0 8px; }
 .ctx-close-question__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .ctx-help__recorder { min-height: 34px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); min-width: 260px; }
+.ctx-help__command { margin-top: 8px; }
+.ctx-help__command .ctx-help__quickstate { margin-top: 4px; }
+.ctx-help__commandfield { flex: 1; min-width: 0; min-height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font-family: ui-monospace, monospace; font-size: 12px; }
+.ctx-help__token { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
 
 /* Personen */
 :root { --person-bg: #e3f4ea; --person-ink: #1d6b3f; }
