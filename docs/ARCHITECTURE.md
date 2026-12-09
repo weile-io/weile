@@ -365,12 +365,44 @@ Umsetzung in `src-tauri/src/background.rs`:
   Datenbank zu starten. Unter Linux läuft das über D-Bus; Snap/Flatpak bräuchten zusätzliche
   Freigaben (Plugin-Doku).
 
+### 6.9 Zugang für KI-Agenten (MCP)
+
+Agenten (z. B. Claude Code) greifen über das Model Context Protocol auf die Notizen zu. Crate
+`crates/context-mcp` (ohne Tauri, mit `cargo test` geprüft), eingebunden in `src-tauri/src/agent.rs`.
+
+- **Transport: Streamable HTTP im App-Prozess** statt eines eigenen stdio-Programms. Entschieden,
+  weil die App ohnehin im Hintergrund läuft und so der `Store` (jetzt `Arc<Mutex<Store>>`) mit der
+  Oberfläche geteilt wird: keine zweite Verbindung auf dieselbe Datei, und Änderungen eines
+  Agenten kann die App sofort melden (`documents-changed` → Timeline lädt neu). Preis: Ohne
+  laufende App kein Zugang. Bibliothek: `rmcp` 3.12 (offizielles Rust-SDK), mit `axum`.
+- **Standardmäßig aus.** Einstellungen `agentAccess`, `agentAllowWrite`, `agentPort` (Standard
+  47321, nur in der Datenbank änderbar), `agentToken` (32 Zufallsbyte, beim ersten Einschalten
+  erzeugt, „Neu erzeugen“ startet den Server neu).
+- **Schutz:** Bindung an `127.0.0.1`; `Host`-Prüfung von rmcp (nur Loopback-Namen, gegen
+  DNS-Rebinding); jede Anfrage mit `Origin`-Header wird abgewiesen (Webseiten im Browser);
+  Bearer-Token, Vergleich in konstanter Zeit. Das Token liegt im Klartext in `settings` – wer die
+  Datenbankdatei lesen kann, kann ohnehin alle Notizen lesen.
+- **Werkzeuge** (Ausgabe als Markdown, Zeiten als ISO 8601 ein, lesbar mit Zone aus):
+  `search_notes`, `list_notes`, `read_note` (optional `at` = früherer Stand), `context_around`
+  (zu einem Dokument: `near`, `parallel`, `backlinks`; zu einem Zeitpunkt: Dokumente im Fenster
+  nach Abstand), `note_history`, `create_note`. Links erscheinen als `[[Titel]](context:ID)`.
+- **Schreiben nur als Anlegen.** `save_document` ersetzt immer den ganzen Stand; ein offener Editor
+  würde eine Änderung des Agenten beim nächsten Speichern wieder entfernen. Neue Dokumente kann
+  der Editor nicht überschreiben. Bearbeiten bestehender Dokumente bräuchte eine Versionsprüfung
+  und ein Nachladen im Editor (siehe OFFENE_PUNKTE.md, F13).
+- **`#privat`:** Dokumente mit diesem Tag sind für Agenten unsichtbar (Listen, Suche, Kontext,
+  Lesen, Linktitel). Papierkorb ebenso.
+- **Markdown → Blöcke** beim Anlegen: Zeilenformate (Überschrift 1–6, Listen mit Einrückung,
+  Aufgaben, Zitat, Code) und `#tag`; Fettdruck u. ä. bleibt als Text stehen. Neue Blöcke tragen die
+  Standard-Props von BlockNote, damit das erste Öffnen keinen Bearbeitungsstand erzeugt.
+
 ## 7. Projektstruktur & Werkzeuge
 
 ```
 context/
 ├─ crates/context-core/       Rust-Kern ohne Tauri: Migrationen, Store (Diff, Historie, Kontext,
 │                             Links/Tags, Suche, Papierkorb), vollständig mit cargo test geprüft
+├─ crates/context-mcp/        MCP-Server für KI-Agenten (Werkzeuge, Markdown, HTTP + Token)
 ├─ src-tauri/                 Tauri-Hülle: dünne Commands → context-core, App-Datenverzeichnis
 ├─ src/                       React-App
 │  ├─ api/                    ContextApi (Tauri) + In-Memory-Variante für Browser und Tests
@@ -484,3 +516,10 @@ Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigke
   ⌘Q-Verhalten in tao 0.38.0 und das Panic in `libappindicator-sys` 0.10.0. GNOME zeigt ohne
   AppIndicator-Erweiterung keine Tray-Symbole: Red-Hat-Bug 1709401, GNOME-Issue
   gnome-shell#1014 (beide älter; aktueller Stand der Distributionen nicht geprüft).
+- MCP (6.9): Spezifikation <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports>
+  (Streamable HTTP, Origin-Prüfung, Anmeldung), Quellcode und README von `rmcp` 3.12.1
+  (`StreamableHttpServerConfig`: Host-Prüfung standardmäßig nur Loopback, Origin-Prüfung abschaltbar),
+  gelesen am 09.12.2026. Beides stammt aus dem MCP-Projekt, ist also keine unabhängige Bestätigung.
+  Befehl für Claude Code laut <https://code.claude.com/docs/en/mcp>; geprüft mit Claude Code
+  2.1.340 (`claude mcp list` → verbunden, ein Agentenlauf mit `list_notes`/`context_around`).
+  Heading-Ebenen 1–6 und Standard-Props im Quellcode von `@blocknote/core` 0.57 nachgesehen.

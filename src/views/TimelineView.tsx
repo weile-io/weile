@@ -23,6 +23,10 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[] | null>(null); // null = keine Suche aktiv
   const searchRef = useRef<HTMLInputElement>(null);
+  // Steigt, wenn ein KI-Agent ein Dokument angelegt hat: Liste und Suche neu laden, ohne die
+  // Ansicht neu aufzubauen (Suchbegriff und Scrollposition bleiben).
+  const [version, setVersion] = useState(0);
+  useEffect(() => api.onDocumentsChanged(() => setVersion((v) => v + 1)), [api]);
 
   // „/“ springt ins Suchfeld (wenn nicht gerade getippt wird).
   useEffect(() => {
@@ -49,7 +53,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
     return () => {
       alive = false;
     };
-  }, [api, onError]);
+  }, [api, onError, version]);
 
   useEffect(() => {
     const q = query.trim();
@@ -68,7 +72,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [api, query, onError]);
+  }, [api, query, onError, version]);
 
   const hitIds = useMemo(() => (hits ? new Set(hits.map((h) => h.id)) : null), [hits]);
 
