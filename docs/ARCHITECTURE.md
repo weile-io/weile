@@ -23,7 +23,7 @@ Nicht-Ziele für v1: Mehrbenutzerbetrieb, Sync zwischen Geräten, Server, Mobile
 |----------------|--------------------------------------------------------------------------------|
 | Plattform      | Desktop-App, **Tauri v2**                                                      |
 | Backend        | **Rust** (Tauri-Core)                                                          |
-| Speicher       | **SQLite** (eine Datei im App-Datenverzeichnis), FTS5 für Volltextsuche        |
+| Speicher       | **SQLite** (eine Datei im App-Datenverzeichnis), FTS5 für Volltextsuche. Geplant: wählbarer Bibliotheksordner mit Backups und Anhängen (6.11) |
 | Frontend       | **React + TypeScript + Vite**                                                  |
 | Editor         | **BlockNote** (`@blocknote/core`, `@blocknote/react`, `@blocknote/mantine`; MPL-2.0) – **keine `@blocknote/xl-*`-Pakete** (GPL-3.0/kommerziell) |
 | Zeitmodell     | Ankerzeitpunkt pro Dokument (Default „jetzt“, editierbar) **+** Block-Historie  |
@@ -308,7 +308,9 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
 
 - **JSON (verlustfrei):** ein Ordner bzw. ZIP mit einer Datei pro Dokument (Metadaten, aktueller
   Block-Baum) plus optional der vollständigen Historie (`block_versions`, `structure_versions`,
-  `document_versions`). Dient als Backup und Ausstiegspfad; ein Re-Import ist damit möglich.
+  `document_versions`). Dient als Ausstiegspfad; das Format ist für einen Re-Import ausgelegt,
+  ein Import ist aber **nicht gebaut** (OFFENE_PUNKTE.md, F7). Der Export ist deshalb **kein
+  Backup**: Wiederhergestellt wurde daraus nie etwas. Backups siehe 6.11.
 - **Markdown (verlustbehaftet, lesbar):** eine `.md`-Datei pro Dokument, Dateiname
   `YYYY-MM-DD_HHmm_<titel>.md` (nach Ankerzeit sortierbar), YAML-Frontmatter mit `id`, `title`,
   `anchor_at` (ISO 8601 mit Offset), `anchor_tz`, `tags`. Inhalt über BlockNotes
@@ -466,6 +468,102 @@ Freitext-Notiz und **vCard-Import/-Export**.
     Personenseite speichert ihren ganzen Stand und würde eine Änderung des Agenten beim nächsten
     Tippen überschreiben (OFFENE_PUNKTE.md, F20).
 
+### 6.11 Speicherort, Backups und Anhänge (Entscheidung 10.12.2026, noch nicht umgesetzt)
+
+Ausgangslage: Alles liegt in `context.db` (+ `-wal`, `-shm`) im App-Datenverzeichnis
+(`io.github.pwoehrl.context`). Es gibt keine automatische Sicherung, und der JSON-Export lässt
+sich nicht zurückspielen (6.7). Das größte reale Risiko ist Datenverlust, nicht Datendiebstahl.
+
+**Reihenfolge:** (1) Backups mit Wiederherstellung → (2) wählbarer Bibliotheksordner →
+(3) Anhänge. Erst das Sicherheitsnetz, dann Umzug und neue Datenarten.
+
+#### Bibliotheksordner statt Datenbankdatei
+
+Der Nutzer wählt einen **Ordner**, nicht eine Datei (wie ein Obsidian-Vault oder ein
+Lightroom-Katalog). Grund: Sobald Anhänge kommen, gehören Datenbank und Dateien zusammen.
+Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zweites Mal bauen.
+
+```
+<Bibliothek>/
+├─ context.db              Notizen, Historie, Personen, Metadaten der Anhänge
+├─ attachments/            unveränderliche Dateien, Name = SHA-256 (ab Schritt 3)
+│  └─ 3f/3fa9…e1.pdf
+└─ backups/                Standardziel der Backups, verlegbar
+```
+
+- **Wo die Wahl steht:** in einer kleinen Datei (`location.json`) im Konfigurationsordner der
+  App, nicht in der Datenbank (die man ohne den Pfad nicht findet). Fehlt sie, gilt der heutige
+  Pfad; bestehende Installationen ändern sich nicht.
+- **Verschieben:** Kopie über die Backup-API, `PRAGMA integrity_check` auf der Kopie, dann
+  umschalten. Der alte Ordner bleibt, bis der neue einmal erfolgreich geöffnet wurde. Vorher
+  läuft ein Backup.
+- **Vorhandene Bibliothek öffnen:** prüfen, dass es eine context-Datenbank ist; vor einer
+  Migration ein Backup.
+- **Ort nicht erreichbar** (Platte abgezogen, Netz weg): Dialog „Erneut versuchen / Anderen
+  Ort wählen / Beenden“. **Nie still eine neue, leere Datenbank anlegen** – sonst wirkt alles
+  verloren, und es wird in die falsche Datei weitergeschrieben.
+- **Sync- und Netzwerkordner:** Pfade von Dropbox, iCloud Drive (`Mobile Documents`), OneDrive
+  und Google Drive erkennen und deutlich warnen, aber nicht verbieten. Begründung:
+  - WAL funktioniert laut SQLite nicht über Netzwerkdateisysteme, weil alle Prozesse
+    gemeinsamen Speicher brauchen (wal.html).
+  - Wird die Datenbankdatei von ihrer WAL-Datei getrennt, können bestätigte Transaktionen
+    verloren gehen oder die Datei kaputtgehen (wal.html, Abschnitt 4; howtocorrupt.html 1.4).
+  - Sync-Dienste übertragen `context.db`, `-wal` und `-shm` einzeln und zeitversetzt. Dass das
+    genau diese Trennung bewirkt, ist **unsere Schlussfolgerung**; die SQLite-Doku erwähnt
+    Cloud-Sync-Dienste nicht.
+  - Unter Windows kann „Dokumente“ von OneDrive umgeleitet sein (Erfahrungswissen, nicht geprüft).
+- **Zwei Rechner, eine Bibliothek:** Sperrdatei neben der Datenbank mit Rechnername und Zeit.
+  Ist sie von einem anderen Rechner gesetzt, warnen statt weiterschreiben. Die Einzelinstanz
+  (6.8) schützt nur auf demselben Rechner. Sync zwischen Geräten bleibt Nicht-Ziel (1).
+
+#### Backups
+
+- **Verfahren:** SQLite-Online-Backup-API (rusqlite-Feature `backup`) oder `VACUUM INTO`. Beide
+  liefern laut SQLite einen konsistenten Schnappschuss einer laufenden Datenbank (backup.html,
+  lang_vacuum.html, howtocorrupt.html 1.2). Kein einfaches Kopieren der Datei: Ein Kopieren
+  mitten in einer Transaktion kann eine kaputte Kopie ergeben (howtocorrupt.html 1.2).
+- **Wann:** beim Start, wenn das letzte Backup älter als 24 h ist, und **immer vor einer
+  Schema-Migration** und vor einem Umzug.
+- **Aufbewahrung:** 7 tägliche, 4 wöchentliche, 12 monatliche Stände (Vorschlag).
+- **Prüfung:** `PRAGMA integrity_check` auf jedem Backup; ein Fehler wird in der App angezeigt.
+- **Ziel:** Standard `<Bibliothek>/backups/`, frei wählbar mit Hinweis, dass ein Backup auf
+  derselben Platte nicht gegen Plattenausfall schützt. Anders als die Datenbank selbst darf ein
+  Backup in einem Sync-Ordner liegen (fertige, geschlossene Datei).
+- **Anhänge:** Da sie unveränderlich sind, werden sie nur ergänzt, nie neu kopiert. Ein Backup
+  der Datenbank ohne ihre Anhänge ist unvollständig.
+- **Wiederherstellen in der App:** Liste der Backups, „Diesen Stand wiederherstellen“; der
+  aktuelle Stand wird vorher selbst gesichert. Ein automatischer Test spielt ein Backup zurück.
+- **Löschen und Datenschutz:** Backups enthalten endgültig gelöschte Dokumente und Personen
+  (Daten Dritter). Beim endgültigen Löschen darauf hinweisen und anbieten, ältere Backups zu
+  bereinigen; die Aufbewahrung ist damit zugleich die Frist, nach der Gelöschtes wirklich weg ist.
+- **Verschlüsselung:** vorerst nicht für die Datenbank (SQLCipher). Bei eingeschalteter
+  Festplattenverschlüsselung bringt das wenig, und ein verlorener Schlüssel heißt alle Daten
+  verloren. Später optional für Backups in fremden Ordnern (Cloud).
+
+#### Anhänge (Bilder, PDFs)
+
+- **Ablage:** als Dateien unter `attachments/`, benannt nach SHA-256 des Inhalts, nicht als BLOB
+  in SQLite. Tabelle `attachments` (Hash, ursprünglicher Name, MIME-Typ, Größe, Importzeit);
+  Blöcke speichern nur den Hash.
+- **Warum Dateien:**
+  - Unveränderliche, inhaltsadressierte Dateien passen zur Block-Historie: Alte Fassungen
+    verweisen dauerhaft auf den richtigen Inhalt, Doppeltes liegt nur einmal da.
+  - Die Datenbank bleibt klein; Backups bleiben schnell (siehe oben).
+  - Ab etwa 100 KB liest SQLite BLOBs aus eigenen Dateien schneller als aus der Datenbank
+    (intern-v-extern-blob.html). Achtung: Messung von 2011 mit SQLite 3.7.8, nur Lesen; Fotos und
+    PDFs liegen meist darüber.
+  - Ohne die App lesbar; ein Ordner mit unveränderlichen Dateien verträgt Sync-Dienste.
+- **Einbinden heißt kopieren,** nicht auf die Originaldatei verweisen (die verschoben werden kann).
+- **Reihenfolge beim Speichern:** erst Datei schreiben, dann Datenbankeintrag. Verwaiste Dateien
+  entfernt ein Aufräumlauf; ein fehlender Anhang wird als solcher angezeigt.
+- **Löschen:** Eine Datei darf erst weg, wenn keine Fassung mehr auf sie verweist (auch nicht im
+  Papierkorb). Auf SSDs ist physisches Entfernen nicht garantiert (wie bei `secure_delete`).
+- **Anzeige:** eigenes Protokoll (z. B. `context-file://<hash>`), das Rust auflöst; das Frontend
+  bekommt keinen freien Dateizugriff. Hash-Namen schließen Pfadangriffe über Dateinamen aus.
+- **Später:** Vorschaubilder als Cache (nicht im Backup), PDF-Text für FTS5, Export nach
+  `attachments/` mit relativen Links im Markdown, MCP zeigt zunächst nur Name und Typ.
+- **Ungeprüft:** BlockNote bringt Bild-/Dateiblöcke mit Upload-Callback mit (Trainingswissen).
+
 ## 7. Projektstruktur & Werkzeuge
 
 ```
@@ -511,6 +609,7 @@ lassen sich Logik und Tests ohne WebView-Bibliotheken bauen, und die Tauri-Schic
   `macos-14` lehnte GitHub ab („configuration … is not supported“), und die Runner-Liste
   (<https://github.com/actions/runner-images>, Dezember 2026) führt nur noch 15 und 26.
 - **Pfade:** SQLite-Datei im plattformüblichen App-Datenverzeichnis (Tauri `app_data_dir`).
+  Geplant: frei wählbarer Bibliotheksordner (6.11).
 
 ## 8. Risiken
 
@@ -579,6 +678,13 @@ Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigke
   Einsatz in Tolaria.
 - Blok: <https://blokeditor.com/docs/> und <https://github.com/JackUait/blok>, gelesen am 06.12.2026.
 - SQLite/FTS5, rusqlite, Tauri-Interna: aus Trainingswissen, nicht gesondert verifiziert.
+- Speicherort, Backups, Anhänge (6.11): sqlite.org, gelesen am 10.12.2026 –
+  <https://www.sqlite.org/wal.html>, <https://www.sqlite.org/howtocorrupt.html>,
+  <https://www.sqlite.org/backup.html>, <https://www.sqlite.org/lang_vacuum.html>,
+  <https://www.sqlite.org/intern-v-extern-blob.html>, <https://www.sqlite.org/useovernet.html>.
+  Alles aus dem SQLite-Projekt selbst, also keine unabhängige Bestätigung. Zu Cloud-Sync-Diensten
+  sagt keine der Seiten etwas; die Warnung dazu ist abgeleitet. Die Pfade von `app_data_dir` je
+  Betriebssystem und der OneDrive-Hinweis: Trainingswissen, nicht geprüft.
 - vCard (6.10): RFC 2426 (3.0), RFC 6350 (4.0) und die Apple-Erweiterungen aus Trainingswissen,
   nicht gegen die Texte geprüft. Nicht ausprobiert: Import der erzeugten Datei in Apple Kontakte,
   Google Kontakte oder Outlook.
