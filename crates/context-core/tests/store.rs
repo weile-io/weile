@@ -291,6 +291,125 @@ fn restore_version_creates_a_new_state() {
     assert_eq!(s.history(&id).unwrap().len(), 3);
 }
 
+#[test]
+fn block_history_lists_versions_of_one_block() {
+    let mut s = store(); // 30 s Fenster
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    let h = |b: Block| {
+        let mut b = b;
+        b.kind = "heading".into();
+        b.props = json!({"level": 2});
+        b
+    };
+    s.save_document(&id, &[with_children(p("a", "H"), vec![p("k", "Kind")])], T0)
+        .unwrap();
+    s.save_document(
+        &id,
+        &[with_children(p("a", "Hallo"), vec![p("k", "Kind")])],
+        T0 + 10_000,
+    )
+    .unwrap(); // zusammengefasst
+    s.save_document(
+        &id,
+        &[h(with_children(
+            p("a", "Hallo Welt"),
+            vec![p("k", "Kind 2")],
+        ))],
+        T0 + MIN,
+    )
+    .unwrap();
+    s.save_document(&id, &[p("b", "anderer")], T0 + 2 * MIN)
+        .unwrap();
+    let v = s.block_history(&id, "a").unwrap();
+    assert_eq!(v.len(), 3);
+    assert_eq!(
+        (v[0].at, v[0].until, v[0].deleted),
+        (T0, T0 + 10_000, false)
+    );
+    assert_eq!(texts(&[v[0].block.clone().unwrap()]), ["Hallo"]);
+    let second = v[1].block.as_ref().unwrap();
+    assert_eq!(
+        (second.kind.as_str(), &second.props),
+        ("heading", &json!({"level": 2}))
+    );
+    assert!(
+        second.children.is_empty(),
+        "Kinder haben ihre eigene Historie"
+    );
+    assert!(v[2].deleted && v[2].block.is_none());
+    assert_eq!(v[2].at, T0 + 2 * MIN);
+    assert!(s.block_history(&id, "fehlt").unwrap().is_empty());
+    assert!(s.block_history("kein-dokument", "a").is_err());
+}
+
+#[test]
+fn restore_block_keeps_children_and_every_version() {
+    let mut s = store(); // 30 s Fenster: Zurücksetzen darf trotzdem nichts überschreiben
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(
+        &id,
+        &[
+            with_children(p("a", "alt"), vec![p("k", "Kind")]),
+            p("b", "B"),
+        ],
+        T0,
+    )
+    .unwrap();
+    s.save_document(
+        &id,
+        &[
+            with_children(p("a", "neu"), vec![p("k", "Kind neu")]),
+            p("b", "B"),
+        ],
+        T0 + MIN,
+    )
+    .unwrap();
+    let first = s.block_history(&id, "a").unwrap()[0].version_id;
+    let r = s.restore_block(&id, first, T0 + MIN + 5_000).unwrap();
+    assert_eq!(r.updated, ["a"]);
+    let doc = s.get_document(&id).unwrap();
+    assert_eq!(texts(&doc.blocks), ["alt", "Kind neu", "B"]);
+    // „neu“ bleibt als eigene Fassung erhalten, das Zurücksetzen ist eine weitere.
+    let v: Vec<Vec<String>> = s
+        .block_history(&id, "a")
+        .unwrap()
+        .into_iter()
+        .map(|v| texts(&[v.block.unwrap()]))
+        .collect();
+    assert_eq!(v, [["alt"], ["neu"], ["alt"]]);
+
+    // Fremde, gelöschte oder unbekannte Fassungen.
+    let other = s.create_document(T0, TZ, None).unwrap().id;
+    assert!(matches!(
+        s.restore_block(&other, first, T0 + 3 * MIN),
+        Err(Error::NotFound(_))
+    ));
+    s.save_document(&id, &[p("b", "B")], T0 + 4 * MIN).unwrap();
+    let del = s
+        .block_history(&id, "a")
+        .unwrap()
+        .last()
+        .unwrap()
+        .version_id;
+    assert!(matches!(
+        s.restore_block(&id, del, T0 + 5 * MIN),
+        Err(Error::Invalid(_))
+    ));
+    assert!(
+        matches!(
+            s.restore_block(&id, first, T0 + 5 * MIN),
+            Err(Error::NotFound(_))
+        ),
+        "Block nicht mehr da"
+    );
+    s.trash(&id, T0 + 6 * MIN).unwrap();
+    let b = s.block_history(&id, "b").unwrap()[0].version_id;
+    assert!(
+        s.restore_block(&id, b, T0 + 7 * MIN).is_err(),
+        "Papierkorb ist schreibgeschützt"
+    );
+}
+
 // ---------------------------------------------------------------- Titel & Ankerzeit
 
 #[test]
@@ -644,6 +763,63 @@ fn reopening_rebuilds_outdated_snippets_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn database_with_people_schema_gets_tasks_on_open() {
+    // Stand von main vor den Aufgaben: Schema-Version 2 (Personen), Checkliste schon im Dokument.
+    let dir = std::env::temp_dir().join(format!("context-v2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v2.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(include_str!("../migrations/0001_init.sql"))
+            .unwrap();
+        c.execute_batch(include_str!("../migrations/0002_people.sql"))
+            .unwrap();
+        c.pragma_update(None, "user_version", 2).unwrap();
+        c.execute_batch(
+            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at) \
+               VALUES ('d1', 'Einkauf', 1000, 'Europe/Berlin', 1000, 1000);
+             INSERT INTO document_structure (document_id, structure, updated_at) \
+               VALUES ('d1', '[{\"id\":\"a\",\"children\":[]},{\"id\":\"b\",\"children\":[]}]', 1000);
+             INSERT INTO blocks (document_id, block_id, type, props, content, updated_at) VALUES \
+               ('d1', 'a', 'checkListItem', '{\"checked\":true}', '[{\"type\":\"text\",\"text\":\"Kaffee\",\"styles\":{}}]', 4000), \
+               ('d1', 'b', 'checkListItem', '{\"checked\":false}', '[{\"type\":\"text\",\"text\":\"Karten\",\"styles\":{}}]', 5000);
+             INSERT INTO blocks_fts (document_id, block_id, text) VALUES ('d1', 'a', 'Kaffee'), ('d1', 'b', 'Karten');",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let mut tasks = s.list_tasks(true, 10).unwrap();
+    tasks.sort_by(|x, y| x.block_id.cmp(&y.block_id));
+    let got: Vec<_> = tasks
+        .iter()
+        .map(|t| {
+            (
+                t.block_id.as_str(),
+                t.text.as_str(),
+                t.checked,
+                t.checked_at,
+            )
+        })
+        .collect();
+    // Abgehakt seit der letzten Änderung des Blocks; das Neuindizieren beim Öffnen ändert das nicht.
+    assert_eq!(
+        got,
+        [
+            ("a", "Kaffee", true, Some(4000)),
+            ("b", "Karten", false, None)
+        ]
+    );
+    assert_eq!(s.get_meta("d1").unwrap().open_tasks, 1);
+    drop(s);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let v: i64 = c
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 5);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // ---------------------------------------------------------------- Einstellungen
 
 #[test]
@@ -771,4 +947,453 @@ fn write_export_writes_json_for_live_documents_and_given_markdown() {
     ));
     assert!(!base.join("y").exists());
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+// ---------------------------------------------------------------------- Aufgaben
+
+fn task(id: &str, s: &str, checked: bool) -> Block {
+    Block {
+        id: id.into(),
+        kind: "checkListItem".into(),
+        props: json!({"checked": checked, "textColor": "default"}),
+        content: Some(text(s)),
+        children: vec![],
+    }
+}
+
+fn task_ids(tasks: &[Task]) -> Vec<String> {
+    tasks
+        .iter()
+        .map(|t| format!("{}:{}", t.document_id, t.block_id))
+        .collect()
+}
+
+#[test]
+fn tasks_are_derived_from_checklist_blocks() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(
+        &d.id,
+        &[
+            p("p", "Notiz"),
+            task("a", "Preise besorgen", false),
+            task("b", "Halle buchen", true),
+        ],
+        T0,
+    )
+    .unwrap();
+    let tasks = s.list_tasks(true, 10).unwrap();
+    assert_eq!(
+        task_ids(&tasks),
+        [format!("{}:a", d.id), format!("{}:b", d.id)]
+    );
+    assert_eq!(tasks[0].text, "Preise besorgen");
+    assert!(!tasks[0].checked);
+    assert_eq!(tasks[0].checked_at, None);
+    assert!(tasks[1].checked);
+    assert_eq!(tasks[1].checked_at, Some(T0));
+    assert_eq!(tasks[1].document.id, d.id);
+
+    // Ohne erledigte nur die offene.
+    assert_eq!(s.list_tasks(false, 10).unwrap().len(), 1);
+
+    // Block wird zum Absatz: keine Aufgabe mehr. Block gelöscht: ebenso.
+    s.save_document(
+        &d.id,
+        &[p("p", "Notiz"), p("a", "Preise besorgen")],
+        T0 + 10 * MIN,
+    )
+    .unwrap();
+    assert!(s.list_tasks(true, 10).unwrap().is_empty());
+}
+
+#[test]
+fn checked_at_survives_text_edits_and_resets_when_reopened() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(&d.id, &[task("a", "Kaffee", false)], T0)
+        .unwrap();
+    s.save_document(&d.id, &[task("a", "Kaffee", true)], T0 + MIN)
+        .unwrap();
+    s.save_document(&d.id, &[task("a", "Kaffee kaufen", true)], T0 + 5 * MIN)
+        .unwrap();
+    let t = &s.list_tasks(true, 10).unwrap()[0];
+    assert_eq!(
+        (t.text.as_str(), t.checked_at),
+        ("Kaffee kaufen", Some(T0 + MIN))
+    );
+
+    s.save_document(&d.id, &[task("a", "Kaffee kaufen", false)], T0 + 6 * MIN)
+        .unwrap();
+    s.save_document(&d.id, &[task("a", "Kaffee kaufen", true)], T0 + 9 * MIN)
+        .unwrap();
+    assert_eq!(
+        s.list_tasks(true, 10).unwrap()[0].checked_at,
+        Some(T0 + 9 * MIN)
+    );
+}
+
+#[test]
+fn task_list_orders_open_by_document_then_position_and_done_by_time() {
+    let mut s = store();
+    let old = s.create_document(T0, TZ, Some(T0 - 60 * MIN)).unwrap();
+    let new = s.create_document(T0, TZ, Some(T0)).unwrap();
+    // Verschachtelt: Kind-Aufgabe steht zwischen Eltern- und Folgeaufgabe.
+    s.save_document(
+        &old.id,
+        &[
+            with_children(task("x", "Eltern", false), vec![task("y", "Kind", false)]),
+            task("z", "Danach", false),
+        ],
+        T0,
+    )
+    .unwrap();
+    s.save_document(
+        &new.id,
+        &[task("n", "Neu", false), task("m", "Fertig", true)],
+        T0,
+    )
+    .unwrap();
+    s.save_document(
+        &old.id,
+        &[
+            with_children(task("x", "Eltern", false), vec![task("y", "Kind", false)]),
+            task("z", "Danach", true),
+        ],
+        T0 + 2 * MIN,
+    )
+    .unwrap();
+
+    let ids = task_ids(&s.list_tasks(true, 10).unwrap());
+    assert_eq!(
+        ids,
+        [
+            format!("{}:n", new.id),
+            format!("{}:x", old.id),
+            format!("{}:y", old.id),
+            format!("{}:z", old.id), // zuletzt abgehakt
+            format!("{}:m", new.id),
+        ]
+    );
+    assert_eq!(
+        s.list_tasks(true, 1).unwrap().len(),
+        4,
+        "Grenze nur für erledigte"
+    );
+
+    // Papierkorb blendet die Aufgaben aus, endgültiges Löschen entfernt sie.
+    s.trash(&old.id, T0 + 3 * MIN).unwrap();
+    assert_eq!(s.list_tasks(true, 10).unwrap().len(), 2);
+    s.purge(&old.id).unwrap();
+    s.restore(&new.id, T0 + 4 * MIN).unwrap();
+    assert_eq!(s.list_tasks(true, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn set_task_checked_goes_through_history() {
+    let mut s = store().with_coalesce_ms(0);
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(
+        &d.id,
+        &[with_children(
+            p("p", "Liste"),
+            vec![task("a", "Tische zählen", false)],
+        )],
+        T0,
+    )
+    .unwrap();
+
+    let r = s.set_task_checked(&d.id, "a", true, T0 + MIN).unwrap();
+    assert_eq!(r.updated, ["a".to_string()]);
+    let doc = s.get_document(&d.id).unwrap();
+    let block = &doc.blocks[0].children[0];
+    assert_eq!(block.props["checked"], json!(true));
+    assert_eq!(
+        block.props["textColor"],
+        json!("default"),
+        "andere props bleiben"
+    );
+    assert_eq!(
+        s.list_tasks(true, 10).unwrap()[0].checked_at,
+        Some(T0 + MIN)
+    );
+
+    // Der frühere Stand ist rekonstruierbar.
+    let before = s.document_at(&d.id, T0).unwrap();
+    assert_eq!(before[0].children[0].props["checked"], json!(false));
+
+    // Gleicher Zustand nochmal: keine neue Version.
+    assert!(s
+        .set_task_checked(&d.id, "a", true, T0 + 2 * MIN)
+        .unwrap()
+        .is_empty());
+
+    assert!(matches!(
+        s.set_task_checked(&d.id, "p", true, T0),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.set_task_checked(&d.id, "fehlt", true, T0),
+        Err(Error::NotFound(_))
+    ));
+    s.trash(&d.id, T0 + 3 * MIN).unwrap();
+    assert!(matches!(
+        s.set_task_checked(&d.id, "a", false, T0 + 4 * MIN),
+        Err(Error::Invalid(_))
+    ));
+}
+
+// ---------------------------------------------------------------------- Fälligkeit
+
+fn due(at: i64, all_day: bool) -> Value {
+    json!({"type": "due", "props": {"at": at, "allDay": all_day, "tz": TZ}})
+}
+
+fn task_with(id: &str, parts: Value) -> Block {
+    Block {
+        id: id.into(),
+        kind: "checkListItem".into(),
+        props: json!({"checked": false}),
+        content: Some(parts),
+        children: vec![],
+    }
+}
+
+#[test]
+fn due_is_derived_from_inline_element_earliest_wins() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    let day = T0 + 24 * 60 * MIN;
+    s.save_document(
+        &d.id,
+        &[
+            task_with(
+                "a",
+                json!([{"type": "text", "text": "Preise ", "styles": {}}, due(day, true), due(day - 60 * MIN, false)]),
+            ),
+            task("b", "ohne", false),
+            // In einem Absatz zählt die Fälligkeit nicht als Aufgabe.
+            rich("p", json!([due(day, true)])),
+        ],
+        T0,
+    )
+    .unwrap();
+    let tasks = s.list_tasks(false, 10).unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(
+        (tasks[0].due_at, tasks[0].due_all_day),
+        (Some(day - 60 * MIN), false)
+    );
+    assert_eq!(tasks[0].text, "Preise", "Fälligkeit gehört nicht zum Text");
+    assert_eq!((tasks[1].due_at, tasks[1].due_all_day), (None, false));
+}
+
+#[test]
+fn set_task_due_replaces_and_removes_the_element() {
+    let mut s = store().with_coalesce_ms(0);
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(
+        &d.id,
+        &[task_with(
+            "a",
+            json!([{"type": "text", "text": "Halle", "styles": {}}, tag("verein"), due(T0, true)]),
+        )],
+        T0,
+    )
+    .unwrap();
+
+    let input = DueInput {
+        at: T0 + 90 * MIN,
+        all_day: false,
+        tz: TZ.into(),
+    };
+    s.set_task_due(&d.id, "a", Some(&input), T0 + MIN).unwrap();
+    let content = s.get_document(&d.id).unwrap().blocks[0]
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(
+        content,
+        json!([
+            {"type": "text", "text": "Halle", "styles": {}},
+            tag("verein"),
+            {"type": "text", "text": " ", "styles": {}},
+            {"type": "due", "props": {"at": T0 + 90 * MIN, "allDay": false, "tz": TZ}},
+        ])
+    );
+    let t = &s.list_tasks(false, 10).unwrap()[0];
+    assert_eq!((t.due_at, t.due_all_day), (Some(T0 + 90 * MIN), false));
+
+    s.set_task_due(&d.id, "a", None, T0 + 2 * MIN).unwrap();
+    let content = s.get_document(&d.id).unwrap().blocks[0]
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(
+        content,
+        json!([{"type": "text", "text": "Halle", "styles": {}}, tag("verein")])
+    );
+    assert_eq!(s.list_tasks(false, 10).unwrap()[0].due_at, None);
+    // Der alte Stand mit Fälligkeit bleibt in der Historie.
+    assert_eq!(
+        s.document_at(&d.id, T0 + MIN).unwrap()[0]
+            .content
+            .as_ref()
+            .unwrap()[3]["type"],
+        "due"
+    );
+
+    // Leere Aufgabe: nur das Element, ohne führendes Leerzeichen.
+    s.save_document(&d.id, &[task_with("e", json!([]))], T0 + 3 * MIN)
+        .unwrap();
+    s.set_task_due(&d.id, "e", Some(&input), T0 + 4 * MIN)
+        .unwrap();
+    assert_eq!(
+        s.get_document(&d.id).unwrap().blocks[0]
+            .content
+            .clone()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let bad = DueInput {
+        at: 0,
+        all_day: true,
+        tz: TZ.into(),
+    };
+    assert!(matches!(
+        s.set_task_due(&d.id, "e", Some(&bad), T0),
+        Err(Error::Invalid(_))
+    ));
+    s.save_document(&d.id, &[p("x", "kein Task")], T0 + 5 * MIN)
+        .unwrap();
+    assert!(matches!(
+        s.set_task_due(&d.id, "x", None, T0),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.set_task_due(&d.id, "fehlt", None, T0),
+        Err(Error::NotFound(_))
+    ));
+}
+
+// ---------------------------------------------------------------------- Erinnerungen
+
+const NINE_H: i64 = 9 * 60 * MIN;
+
+#[test]
+fn reminders_fire_once_per_due_date() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    let day = T0; // Tagesbeginn einer ganztägigen Fälligkeit
+    s.save_document(
+        &d.id,
+        &[
+            task_with("a", json!([{"type": "text", "text": "Termin", "styles": {}}, due(day + 14 * 60 * MIN, false)])),
+            task_with("b", json!([{"type": "text", "text": "Ganzer Tag", "styles": {}}, due(day, true)])),
+            task("c", "ohne", false),
+        ],
+        T0,
+    )
+    .unwrap();
+
+    let ids = |v: Vec<Task>| v.into_iter().map(|t| t.block_id).collect::<Vec<_>>();
+    assert!(s
+        .pending_reminders(day + NINE_H - 1, NINE_H)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        ids(s.pending_reminders(day + NINE_H, NINE_H).unwrap()),
+        ["b"]
+    );
+    let both = s.pending_reminders(day + 14 * 60 * MIN, NINE_H).unwrap();
+    assert_eq!(ids(both.clone()), ["b", "a"], "früheste zuerst");
+
+    s.mark_reminded(&both, day + 14 * 60 * MIN).unwrap();
+    assert!(s
+        .pending_reminders(day + 20 * 60 * MIN, NINE_H)
+        .unwrap()
+        .is_empty());
+
+    // Neue Fälligkeit: wieder erinnern.
+    let later = DueInput {
+        at: day + 16 * 60 * MIN,
+        all_day: false,
+        tz: TZ.into(),
+    };
+    s.set_task_due(&d.id, "a", Some(&later), day + 15 * 60 * MIN)
+        .unwrap();
+    assert!(s
+        .pending_reminders(day + 15 * 60 * MIN, NINE_H)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        ids(s.pending_reminders(day + 16 * 60 * MIN, NINE_H).unwrap()),
+        ["a"]
+    );
+
+    // Abgehakt oder im Papierkorb: keine Erinnerung.
+    s.set_task_checked(&d.id, "a", true, day + 16 * 60 * MIN)
+        .unwrap();
+    assert!(s
+        .pending_reminders(day + 17 * 60 * MIN, NINE_H)
+        .unwrap()
+        .is_empty());
+    s.set_task_checked(&d.id, "a", false, day + 17 * 60 * MIN)
+        .unwrap();
+    assert_eq!(
+        s.pending_reminders(day + 17 * 60 * MIN, NINE_H)
+            .unwrap()
+            .len(),
+        1
+    );
+    s.trash(&d.id, day + 18 * 60 * MIN).unwrap();
+    assert!(s
+        .pending_reminders(day + 18 * 60 * MIN, NINE_H)
+        .unwrap()
+        .is_empty());
+    s.purge(&d.id).unwrap();
+}
+
+#[test]
+fn document_meta_counts_open_tasks_and_next_due() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    let other = s.create_document(T0, TZ, Some(T0 + MIN)).unwrap();
+    assert_eq!((d.open_tasks, d.next_due_at), (0, None));
+    s.save_document(
+        &d.id,
+        &[
+            task_with("a", json!([due(T0 + 90 * MIN, false)])),
+            task_with("b", json!([due(T0, true)])),
+            task("c", "ohne", false),
+            task("x", "fertig", true),
+        ],
+        T0,
+    )
+    .unwrap();
+    let m = s.get_meta(&d.id).unwrap();
+    assert_eq!(
+        (m.open_tasks, m.next_due_at, m.next_due_all_day),
+        (3, Some(T0), true)
+    );
+
+    // Auch in Listen und im Kontext (parallel liest Spalten hinter META_COLS).
+    let listed = s.list_documents(None, None, None).unwrap();
+    assert_eq!(listed.iter().find(|x| x.id == d.id).unwrap().open_tasks, 3);
+    s.save_document(&other.id, &[p("o", "parallel")], T0)
+        .unwrap();
+    let par = s.parallel(&other.id, 5 * MIN, 10).unwrap();
+    assert_eq!(par[0].meta.open_tasks, 3);
+    assert_eq!((par[0].from, par[0].to), (T0, T0));
+
+    s.set_task_checked(&d.id, "b", true, T0 + MIN).unwrap();
+    let m = s.get_meta(&d.id).unwrap();
+    assert_eq!(
+        (m.open_tasks, m.next_due_at, m.next_due_all_day),
+        (2, Some(T0 + 90 * MIN), false)
+    );
 }

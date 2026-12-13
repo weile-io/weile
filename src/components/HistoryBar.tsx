@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { HistoryPoint } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
 
@@ -8,10 +9,15 @@ interface Props {
   onChange: (index: number) => void;
   onRestore: () => void;
   restoring: boolean;
+  /** Für den angezeigten früheren Stand: wie viele Blöcke neu/geändert bzw. entfernt sind. */
+  counts?: { changed: number; removed: number };
 }
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
 /** Zeitschieberegler über dem Dokument. */
-export function HistoryBar({ points, index, onChange, onRestore, restoring }: Props) {
+export function HistoryBar({ points, index, onChange, onRestore, restoring, counts }: Props) {
+  const inputId = useId();
   if (points.length < 2) {
     return (
       <div className="ctx-popover ctx-history">
@@ -25,20 +31,27 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring }: Pr
   return (
     <div className="ctx-popover ctx-history">
       <div className="ctx-history__row">
-        <label htmlFor="ctx-history-range" className="ctx-label">
+        <label htmlFor={inputId} className="ctx-label">
           Stand vom
         </label>
         <strong className="ctx-history__when">
           {formatDay(at)} · {formatTime(at)}
         </strong>
         {isPast ? (
-          <span className="ctx-history__legend">geändert gegenüber dem Stand davor</span>
+          <span className="ctx-history__legends" role="status">
+            <span className="ctx-history__legend">
+              {counts ? plural(counts.changed, 'Block', 'Blöcke') + ' neu oder geändert' : 'geändert gegenüber dem Stand davor'}
+            </span>
+            {counts && counts.removed > 0 && (
+              <span className="ctx-history__legend ctx-history__legend--removed">{plural(counts.removed, 'Block', 'Blöcke')} entfernt</span>
+            )}
+          </span>
         ) : (
           <span className="ctx-hint">aktueller Stand – bearbeitbar</span>
         )}
       </div>
       <input
-        id="ctx-history-range"
+        id={inputId}
         type="range"
         min={0}
         max={last}

@@ -20,22 +20,35 @@ pub const HIT_START: char = '\u{2}';
 pub const HIT_END: char = '\u{3}';
 
 pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
-     (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag))";
+     (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag)), \
+     (SELECT count(*) FROM tasks WHERE document_id = d.id AND checked = 0), \
+     (SELECT due_at FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
+     (SELECT due_all_day FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1)";
+/// Anzahl der Spalten in `META_COLS` (für Abfragen mit Spalten dahinter).
+const META_COL_COUNT: usize = 12;
 
 pub(crate) fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
-    let tags: Option<String> = r.get(8)?;
+    meta_from_row_at(r, 0)
+}
+
+/// Liest `META_COLS` ab Spalte `o` (für Abfragen, die davor eigene Spalten haben).
+fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
+    let tags: Option<String> = r.get(o + 8)?;
     Ok(DocumentMeta {
-        id: r.get(0)?,
-        title: r.get(1)?,
-        anchor_at: r.get(2)?,
-        anchor_tz: r.get(3)?,
-        snippet: r.get(4)?,
-        created_at: r.get(5)?,
-        updated_at: r.get(6)?,
-        deleted_at: r.get(7)?,
+        id: r.get(o)?,
+        title: r.get(o + 1)?,
+        anchor_at: r.get(o + 2)?,
+        anchor_tz: r.get(o + 3)?,
+        snippet: r.get(o + 4)?,
+        created_at: r.get(o + 5)?,
+        updated_at: r.get(o + 6)?,
+        deleted_at: r.get(o + 7)?,
         tags: tags
             .map(|t| t.split(TAG_SEP).map(str::to_string).collect())
             .unwrap_or_default(),
+        open_tasks: r.get(o + 9)?,
+        next_due_at: r.get(o + 10)?,
+        next_due_all_day: r.get::<_, Option<bool>>(o + 11)?.unwrap_or(false),
     })
 }
 
@@ -182,7 +195,7 @@ impl Store {
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
                     write_block_version(&tx, id, &fb.id, "create", Some(fb), now, window)?;
-                    write_derived(&tx, id, fb)?;
+                    write_derived(&tx, id, fb, Some(now))?;
                     result.created.push(fb.id.clone());
                 }
                 Some(old) if old != fb => {
@@ -191,7 +204,7 @@ impl Store {
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
                     write_block_version(&tx, id, &fb.id, "update", Some(fb), now, window)?;
-                    write_derived(&tx, id, fb)?;
+                    write_derived(&tx, id, fb, Some(now))?;
                     result.updated.push(fb.id.clone());
                 }
                 Some(_) => {}
@@ -375,6 +388,86 @@ impl Store {
         res
     }
 
+    /// Alle Fassungen eines Blocks, älteste zuerst.
+    pub fn block_history(&self, id: &str, block_id: &str) -> Result<Vec<BlockVersion>> {
+        load_meta(&self.conn, id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT version_id, op, type, props, content, valid_from, last_edit FROM block_versions \
+             WHERE document_id = ?1 AND block_id = ?2 ORDER BY valid_from, version_id",
+        )?;
+        let rows = stmt.query_map(params![id, block_id], |r| {
+            let op: String = r.get(1)?;
+            let fb = (op != "delete").then(|| -> rusqlite::Result<FlatBlock> {
+                Ok(FlatBlock {
+                    id: block_id.to_string(),
+                    kind: r.get(2)?,
+                    props: r.get(3)?,
+                    content: r.get(4)?,
+                })
+            });
+            Ok((r.get::<_, i64>(0)?, fb.transpose()?, r.get(5)?, r.get(6)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (version_id, fb, at, until) = row?;
+            out.push(BlockVersion {
+                version_id,
+                at,
+                until,
+                deleted: fb.is_none(),
+                block: fb.map(|fb| flat_to_block(&fb)),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Setzt einen Block auf eine frühere Fassung zurück (Typ, Eigenschaften, Inhalt; Kinder
+    /// bleiben). Wird als neue Fassung gespeichert, ohne Zusammenfassen: Sonst überschriebe ein
+    /// Zurücksetzen kurz nach dem Tippen die letzte Fassung, und die wäre aus der Historie weg.
+    pub fn restore_block(&mut self, id: &str, version_id: i64, now: i64) -> Result<SaveResult> {
+        let version: Option<(String, FlatBlock)> = self
+            .conn
+            .query_row(
+                "SELECT op, block_id, type, props, content FROM block_versions WHERE version_id = ?1 AND document_id = ?2",
+                params![version_id, id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        FlatBlock {
+                            id: r.get(1)?,
+                            kind: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                            props: r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "{}".into()),
+                            content: r.get(4)?,
+                        },
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((op, fb)) = version else {
+            return Err(Error::NotFound(format!(
+                "Fassung {version_id} in Dokument {id}"
+            )));
+        };
+        if op == "delete" {
+            return Err(Error::Invalid(
+                "Eine Löschung lässt sich nicht wiederherstellen".into(),
+            ));
+        }
+        let block_id = fb.id.clone();
+        let old = flat_to_block(&fb);
+        let mut doc = self.get_document(id)?;
+        let block = blocks::find_mut(&mut doc.blocks, &block_id).ok_or_else(|| {
+            Error::NotFound(format!("Block {block_id} ist nicht mehr im Dokument"))
+        })?;
+        block.kind = old.kind;
+        block.props = old.props;
+        block.content = old.content;
+        let window = std::mem::replace(&mut self.coalesce_ms, 0);
+        let res = self.save_document(id, &doc.blocks, now);
+        self.coalesce_ms = window;
+        res
+    }
+
     // ------------------------------------------------------------------ Kontext
 
     /// Dokumente, deren Ankerzeit höchstens `window_ms` vom Bezugsdokument entfernt ist,
@@ -438,8 +531,8 @@ impl Store {
         let rows = stmt.query_map(params![id, margin_ms, limit as i64], |r| {
             Ok(ParallelDocument {
                 meta: meta_from_row(r)?,
-                from: r.get(9)?,
-                to: r.get(10)?,
+                from: r.get(META_COL_COUNT)?,
+                to: r.get(META_COL_COUNT + 1)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -622,6 +715,185 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // ------------------------------------------------------------------ Aufgaben
+
+    /// Aufgaben (Checklisten-Blöcke) aller Dokumente außerhalb des Papierkorbs.
+    ///
+    /// Offene Aufgaben kommen zuerst, nach Ankerzeit des Dokuments (neueste zuerst) und innerhalb
+    /// eines Dokuments in Dokument-Reihenfolge. Mit `include_done` folgen höchstens `done_limit`
+    /// erledigte Aufgaben, zuletzt abgehakte zuerst.
+    pub fn list_tasks(&self, include_done: bool, done_limit: usize) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, {META_COLS} \
+             FROM tasks t JOIN documents d ON d.id = t.document_id \
+             WHERE d.deleted_at IS NULL AND t.checked = ?1 \
+             ORDER BY t.checked_at DESC, d.anchor_at DESC, d.id LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut query = |checked: bool, limit: i64| -> Result<Vec<Task>> {
+            let rows = stmt.query_map(params![checked, limit], |r| {
+                Ok(Task {
+                    document_id: r.get(0)?,
+                    block_id: r.get(1)?,
+                    text: r.get(2)?,
+                    checked: r.get(3)?,
+                    checked_at: r.get(4)?,
+                    due_at: r.get(5)?,
+                    due_all_day: r.get(6)?,
+                    document: meta_from_row_at(r, 7)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let mut open = query(false, -1)?;
+        // Innerhalb eines Dokuments in der Reihenfolge, in der die Aufgaben dort stehen.
+        let mut positions: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for t in &open {
+            if !positions.contains_key(&t.document_id) {
+                let pos = self
+                    .structure_order(&t.document_id)?
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, id)| (id, i))
+                    .collect();
+                positions.insert(t.document_id.clone(), pos);
+            }
+        }
+        let pos = |t: &Task| {
+            positions[&t.document_id]
+                .get(&t.block_id)
+                .copied()
+                .unwrap_or(usize::MAX)
+        };
+        open.sort_by(|a, b| {
+            b.document
+                .anchor_at
+                .cmp(&a.document.anchor_at)
+                .then_with(|| a.document_id.cmp(&b.document_id))
+                .then_with(|| pos(a).cmp(&pos(b)))
+        });
+        if include_done {
+            open.extend(query(true, done_limit as i64)?);
+        }
+        Ok(open)
+    }
+
+    /// Hakt eine Aufgabe ab oder öffnet sie wieder. Läuft über `save_document`, damit die Änderung
+    /// wie jede Bearbeitung in der Historie landet.
+    pub fn set_task_checked(
+        &mut self,
+        document_id: &str,
+        block_id: &str,
+        checked: bool,
+        now: i64,
+    ) -> Result<SaveResult> {
+        let mut doc = self.get_document(document_id)?;
+        let block = blocks::find_mut(&mut doc.blocks, block_id).ok_or_else(|| {
+            Error::NotFound(format!("Block {block_id} in Dokument {document_id}"))
+        })?;
+        if block.kind != blocks::TASK_TYPE {
+            return Err(Error::Invalid(format!(
+                "Block {block_id} ist keine Aufgabe"
+            )));
+        }
+        match block.props.as_object_mut() {
+            Some(props) => {
+                props.insert("checked".into(), Value::Bool(checked));
+            }
+            None => block.props = serde_json::json!({ "checked": checked }),
+        }
+        self.save_document(document_id, &doc.blocks, now)
+    }
+
+    /// Setzt die Fälligkeit einer Aufgabe (ersetzt vorhandene `due`-Elemente im Block) oder
+    /// entfernt sie mit `None`. Läuft wie `set_task_checked` über `save_document`.
+    pub fn set_task_due(
+        &mut self,
+        document_id: &str,
+        block_id: &str,
+        due: Option<&DueInput>,
+        now: i64,
+    ) -> Result<SaveResult> {
+        if let Some(d) = due {
+            if d.at <= 0 || d.tz.trim().is_empty() {
+                return Err(Error::Invalid(
+                    "Fälligkeit ohne Zeitpunkt oder Zeitzone".into(),
+                ));
+            }
+        }
+        let mut doc = self.get_document(document_id)?;
+        let block = blocks::find_mut(&mut doc.blocks, block_id).ok_or_else(|| {
+            Error::NotFound(format!("Block {block_id} in Dokument {document_id}"))
+        })?;
+        if block.kind != blocks::TASK_TYPE {
+            return Err(Error::Invalid(format!(
+                "Block {block_id} ist keine Aufgabe"
+            )));
+        }
+        let element = due.map(|d| {
+            serde_json::json!({
+                "type": "due",
+                "props": { "at": d.at, "allDay": d.all_day, "tz": d.tz },
+            })
+        });
+        block.content = Some(blocks::replace_due(block.content.take(), element));
+        self.save_document(document_id, &doc.blocks, now)
+    }
+
+    /// Offene Aufgaben, an die jetzt erinnert werden soll und noch nicht erinnert wurde,
+    /// früheste zuerst. Erinnert wird zur Fälligkeit, bei ganztägigen `all_day_offset_ms` nach
+    /// Tagesbeginn (z. B. 9 h). Dokumente im Papierkorb zählen nicht.
+    pub fn pending_reminders(&self, now: i64, all_day_offset_ms: i64) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, {META_COLS} \
+             FROM tasks t JOIN documents d ON d.id = t.document_id \
+             WHERE d.deleted_at IS NULL AND t.checked = 0 AND t.due_at IS NOT NULL \
+             AND t.due_at + CASE WHEN t.due_all_day THEN ?2 ELSE 0 END <= ?1 \
+             AND NOT EXISTS (SELECT 1 FROM reminders_sent r WHERE r.document_id = t.document_id \
+                             AND r.block_id = t.block_id AND r.due_at = t.due_at) \
+             ORDER BY t.due_at + CASE WHEN t.due_all_day THEN ?2 ELSE 0 END, d.id, t.block_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![now, all_day_offset_ms], |r| {
+            Ok(Task {
+                document_id: r.get(0)?,
+                block_id: r.get(1)?,
+                text: r.get(2)?,
+                checked: r.get(3)?,
+                checked_at: r.get(4)?,
+                due_at: r.get(5)?,
+                due_all_day: r.get(6)?,
+                document: meta_from_row_at(r, 7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Merkt, dass an diese Aufgaben (mit ihrer jetzigen Fälligkeit) erinnert wurde.
+    pub fn mark_reminded(&mut self, tasks: &[Task], now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for t in tasks {
+            if let Some(due) = t.due_at {
+                tx.execute(
+                    "INSERT OR IGNORE INTO reminders_sent (document_id, block_id, due_at, sent_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![t.document_id, t.block_id, due, now],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn structure_order(&self, id: &str) -> Result<Vec<String>> {
+        let structure: String = self.conn.query_row(
+            "SELECT structure FROM document_structure WHERE document_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
+        Ok(blocks::order(&structure))
+    }
+
     // ------------------------------------------------------------------ Papierkorb
 
     pub fn trash(&mut self, id: &str, now: i64) -> Result<DocumentMeta> {
@@ -726,6 +998,17 @@ pub(crate) fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, 
     Ok(rows
         .map(|r| r.map(|fb| (fb.id.clone(), fb)))
         .collect::<rusqlite::Result<_>>()?)
+}
+
+fn flat_to_block(fb: &FlatBlock) -> Block {
+    blocks::assemble(
+        &[StructureNode {
+            id: fb.id.clone(),
+            children: vec![],
+        }],
+        &HashMap::from([(fb.id.clone(), fb.clone())]),
+    )
+    .remove(0)
 }
 
 fn parse_content(fb: &FlatBlock) -> Option<Value> {
@@ -847,6 +1130,10 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
         "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ?2",
         params![doc, block_id],
     )?;
+    tx.execute(
+        "DELETE FROM tasks WHERE document_id = ?1 AND block_id = ?2",
+        params![doc, block_id],
+    )?;
     Ok(())
 }
 
@@ -918,7 +1205,7 @@ fn reindex_document(tx: &Transaction, doc: &str) -> Result<()> {
     let contents = load_blocks(tx, doc)?;
     let (flat, _) = flatten(&blocks::assemble(&structure, &contents));
     for fb in &flat {
-        write_derived(tx, doc, fb)?;
+        write_derived(tx, doc, fb, None)?;
     }
     tx.execute(
         "UPDATE documents SET snippet = ?2 WHERE id = ?1",
@@ -927,9 +1214,47 @@ fn reindex_document(tx: &Transaction, doc: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock) -> Result<()> {
+/// Schreibt Links, Tags, Erwähnungen, Suchindex und Aufgabe eines Blocks neu. `now` ist der Zeitpunkt
+/// einer Bearbeitung (für „seit wann abgehakt“); beim Neuindizieren `None`, dann bleibt der bisherige
+/// Wert, ersatzweise die letzte Änderung des Blocks (wie in der Migration `0003_tasks.sql`).
+fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) -> Result<()> {
+    // Vor dem Löschen merken, seit wann die Aufgabe abgehakt ist (bleibt bei Textänderungen erhalten).
+    let was_checked_at: Option<i64> = tx
+        .query_row(
+            "SELECT checked_at FROM tasks WHERE document_id = ?1 AND block_id = ?2 AND checked = 1",
+            params![doc, fb.id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
     clear_derived(tx, doc, &fb.id)?;
     let ex = extract_block(tx, fb);
+    if fb.kind == blocks::TASK_TYPE {
+        let checked = blocks::is_checked(&serde_json::from_str(&fb.props)?);
+        let checked_at = match (checked, was_checked_at.or(now)) {
+            (false, _) => None,
+            (true, Some(at)) => Some(at),
+            (true, None) => tx
+                .query_row(
+                    "SELECT updated_at FROM blocks WHERE document_id = ?1 AND block_id = ?2",
+                    params![doc, fb.id],
+                    |r| r.get(0),
+                )
+                .optional()?,
+        };
+        tx.execute(
+            "INSERT INTO tasks (document_id, block_id, checked, text, checked_at, due_at, due_all_day) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                doc,
+                fb.id,
+                checked,
+                ex.text,
+                checked_at,
+                ex.due.map(|d| d.at),
+                ex.due.is_some_and(|d| d.all_day)
+            ],
+        )?;
+    }
     for target in &ex.links {
         tx.execute(
             "INSERT INTO links (source_document_id, source_block_id, target_document_id) VALUES (?1, ?2, ?3)",
@@ -968,6 +1293,8 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM tags WHERE document_id = ?1",
         "DELETE FROM mentions WHERE document_id = ?1",
         "DELETE FROM blocks_fts WHERE document_id = ?1",
+        "DELETE FROM tasks WHERE document_id = ?1",
+        "DELETE FROM reminders_sent WHERE document_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
     ] {
         tx.execute(sql, [id])?;

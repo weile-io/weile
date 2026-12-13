@@ -5,8 +5,12 @@
 
 #[cfg(desktop)]
 mod agent;
+mod autostart;
 #[cfg(desktop)]
 mod background;
+mod export_dir;
+#[cfg(desktop)]
+mod reminders;
 
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,7 +22,9 @@ use tauri::{Manager, State};
 /// Standard-Fenster (± ms) für die Suche nach "parallel bearbeitet".
 const PARALLEL_MARGIN_MS: i64 = 5 * 60_000;
 
-type Db<'a> = State<'a, Arc<Mutex<Store>>>;
+/// Der Store, wie er im Tauri-State liegt (geteilt mit dem MCP-Server in agent.rs).
+pub(crate) type SharedStore = Arc<Mutex<Store>>;
+type Db<'a> = State<'a, SharedStore>;
 type CmdResult<T> = std::result::Result<T, String>;
 
 fn now() -> i64 {
@@ -84,6 +90,16 @@ fn restore_version(db: Db, id: String, at: i64) -> CmdResult<SaveResult> {
 }
 
 #[tauri::command]
+fn block_history(db: Db, id: String, block_id: String) -> CmdResult<Vec<BlockVersion>> {
+    with(&db, |s| s.block_history(&id, &block_id))
+}
+
+#[tauri::command]
+fn restore_block(db: Db, id: String, version_id: i64) -> CmdResult<SaveResult> {
+    with(&db, |s| s.restore_block(&id, version_id, now()))
+}
+
+#[tauri::command]
 fn near(db: Db, id: String, window_ms: i64, limit: Option<usize>) -> CmdResult<Vec<NearDocument>> {
     with(&db, |s| s.near(&id, window_ms, limit.unwrap_or(50)))
 }
@@ -121,6 +137,38 @@ fn all_tags(db: Db) -> CmdResult<Vec<(String, i64)>> {
 }
 
 #[tauri::command]
+fn set_task_due(
+    db: Db,
+    document_id: String,
+    block_id: String,
+    due: Option<DueInput>,
+) -> CmdResult<SaveResult> {
+    with(&db, |s| {
+        s.set_task_due(&document_id, &block_id, due.as_ref(), now())
+    })
+}
+
+/// Höchstens so viele erledigte Aufgaben liefert `list_tasks`.
+const DONE_TASKS_LIMIT: usize = 100;
+
+#[tauri::command]
+fn list_tasks(db: Db, include_done: bool) -> CmdResult<Vec<Task>> {
+    with(&db, |s| s.list_tasks(include_done, DONE_TASKS_LIMIT))
+}
+
+#[tauri::command]
+fn set_task_checked(
+    db: Db,
+    document_id: String,
+    block_id: String,
+    checked: bool,
+) -> CmdResult<SaveResult> {
+    with(&db, |s| {
+        s.set_task_checked(&document_id, &block_id, checked, now())
+    })
+}
+
+#[tauri::command]
 fn trash(db: Db, id: String) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.trash(&id, now()))
 }
@@ -152,19 +200,26 @@ fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
 
 #[tauri::command]
 fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
+    if export_dir::is_protected(&key) {
+        return Err(format!("Einstellung {key} lässt sich so nicht ändern"));
+    }
     with(&db, |s| s.set_setting(&key, &value))
 }
 
-/// Zielordner für Exporte: Downloads, sonst Dokumente, sonst Home.
-fn export_base(app: &tauri::AppHandle) -> CmdResult<std::path::PathBuf> {
+/// Zielordner für Exporte: der gewählte (`export_dir`), sonst Downloads, Dokumente oder Home.
+fn export_base(app: &tauri::AppHandle, db: &Db) -> CmdResult<std::path::PathBuf> {
     let p = app.path();
-    p.download_dir()
-        .or_else(|_| p.document_dir())
-        .or_else(|_| p.home_dir())
-        .map_err(|e| e.to_string())
+    let defaults = [
+        p.download_dir().ok(),
+        p.document_dir().ok(),
+        p.home_dir().ok(),
+    ];
+    let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    export_dir::base(&store, &defaults)
+        .ok_or_else(|| "Kein Zielordner für den Export gefunden".to_string())
 }
 
-/// Export nach `Downloads/<folder>`; gibt den Ordnerpfad zurück.
+/// Export in einen neuen Unterordner `<folder>` des Zielordners; gibt den Ordnerpfad zurück.
 #[tauri::command]
 fn export_all(
     app: tauri::AppHandle,
@@ -173,17 +228,50 @@ fn export_all(
     files: Vec<ExportFile>,
     vcard: Option<String>,
 ) -> CmdResult<String> {
-    let base = export_base(&app)?;
+    let base = export_base(&app, &db)?;
     with(&db, |s| {
         export::write_export(s, &base, &folder, &files, vcard.as_deref())
     })
     .map(|dir| dir.display().to_string())
 }
 
-/// Eine Textdatei (z. B. `.vcf`) in den Download-Ordner schreiben; gibt den Pfad zurück.
+/// Öffnet den Ordnerdialog (im zuletzt gewählten Ordner) und merkt sich die Wahl. `None` bei Abbruch.
+/// `async`, damit der Dialog nicht auf dem Hauptthread blockiert (dort würde die App einfrieren).
+#[cfg(desktop)]
 #[tauri::command]
-fn save_download(app: tauri::AppHandle, name: String, text: String) -> CmdResult<String> {
-    let base = export_base(&app)?;
+async fn choose_export_dir(
+    app: tauri::AppHandle,
+    db: Db<'_>,
+) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let start = {
+        let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        let p = app.path();
+        export_dir::base(&store, &[p.download_dir().ok(), p.home_dir().ok()])
+    };
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Zielordner für den Export wählen");
+    if let Some(dir) = start {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    let Some(picked) = dialog.blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let dir = picked.into_path().map_err(|e| e.to_string())?;
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    export_dir::remember(&mut store, &dir)?;
+    Ok(Some(dir.display().to_string()))
+}
+
+/// Eine Textdatei (z. B. `.vcf`) in den Zielordner für Exporte schreiben; gibt den Pfad zurück.
+#[tauri::command]
+fn save_download(app: tauri::AppHandle, db: Db, name: String, text: String) -> CmdResult<String> {
+    let base = export_base(&app, &db)?;
     export::write_file(&base, &name, &text)
         .map(|p| p.display().to_string())
         .map_err(|e| e.to_string())
@@ -455,6 +543,44 @@ fn answer_close(app: tauri::AppHandle, choice: String) -> CmdResult<background::
     }
 }
 
+/// Einstellungen für Erinnerungen an fällige Aufgaben.
+#[cfg(desktop)]
+#[tauri::command]
+fn reminder_settings(db: Db) -> CmdResult<reminders::Settings> {
+    with(&db, |s| Ok(reminders::load(s)))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_reminder_settings(db: Db, settings: reminders::Settings) -> CmdResult<reminders::Settings> {
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    reminders::save(&mut store, &settings)
+}
+
+/// Autostart beim Anmelden (Eintrag beim Betriebssystem).
+#[cfg(desktop)]
+#[tauri::command]
+fn autostart_status(app: tauri::AppHandle) -> CmdResult<autostart::Status> {
+    autostart::status(&app)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, enabled: bool) -> CmdResult<autostart::Status> {
+    autostart::set(&app, enabled)
+}
+
+/// Probemeldung, um zu sehen, ob das System Benachrichtigungen von context zeigt.
+#[cfg(desktop)]
+#[tauri::command]
+fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
+    reminders::show(
+        &app,
+        "context: Probe",
+        "So sehen Erinnerungen an fällige Aufgaben aus.",
+    )
+}
+
 /// Beenden anfordern (Strg/⌘+Q, Befehlspalette); das Frontend speichert und ruft `quit_app`.
 #[cfg(desktop)]
 #[tauri::command]
@@ -480,6 +606,13 @@ pub fn run() {
             background::show_main(app)
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(autostart::ARG)
+                .build(),
+        )
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 background::on_close_requested(window, api);
@@ -488,6 +621,16 @@ pub fn run() {
         .on_menu_event(|app, event| background::on_menu(app, event.id().as_ref()));
     let app = builder
         .setup(|app| {
+            // Das Hauptfenster ist in tauri.conf.json unsichtbar angelegt: Beim Autostart bleibt
+            // es versteckt (nur Tray), sonst wird es sofort gezeigt.
+            #[cfg(desktop)]
+            if !autostart::is_login_start(std::env::args()) {
+                background::show_main(app.handle());
+            }
+            #[cfg(not(desktop))]
+            if let Some(w) = app.get_webview_window("main") {
+                w.show()?;
+            }
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let store = Store::open(&dir.join("context.db"))?;
@@ -515,6 +658,8 @@ pub fn run() {
                 if let Err(e) = background::install_macos_menu(app.handle()) {
                     eprintln!("context: App-Menü nicht angepasst: {e}");
                 }
+                reminders::start(app.handle());
+                autostart::refresh(app.handle());
             }
             Ok(())
         })
@@ -528,12 +673,17 @@ pub fn run() {
             history,
             document_at,
             restore_version,
+            block_history,
+            restore_block,
             near,
             parallel,
             backlinks,
             search,
             suggest_documents,
             all_tags,
+            list_tasks,
+            set_task_checked,
+            set_task_due,
             trash,
             restore,
             list_trash,
@@ -557,6 +707,18 @@ pub fn run() {
             list_trashed_people,
             purge_person,
             import_people,
+            #[cfg(desktop)]
+            choose_export_dir,
+            #[cfg(desktop)]
+            autostart_status,
+            #[cfg(desktop)]
+            set_autostart,
+            #[cfg(desktop)]
+            reminder_settings,
+            #[cfg(desktop)]
+            set_reminder_settings,
+            #[cfg(desktop)]
+            test_notification,
             #[cfg(desktop)]
             quick_note_status,
             #[cfg(desktop)]

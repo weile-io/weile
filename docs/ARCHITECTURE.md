@@ -178,6 +178,25 @@ CREATE TABLE tags (                       -- aus `tag`-Inline-Elementen abgeleit
 );
 CREATE INDEX idx_tags_tag ON tags(tag);
 
+CREATE TABLE tasks (                      -- aus `checkListItem`-Blöcken abgeleitet (Migration 0002)
+  document_id TEXT NOT NULL,
+  block_id    TEXT NOT NULL,
+  checked     INTEGER NOT NULL,             -- props.checked
+  text        TEXT NOT NULL,                -- Klartext des Blocks ohne Kinder
+  checked_at  INTEGER,                      -- seit wann abgehakt; NULL wenn offen
+  due_at      INTEGER,                      -- Fälligkeit (Migration 0003); ganztägig: Tagesbeginn
+  due_all_day INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (document_id, block_id)
+);
+CREATE TABLE reminders_sent (              -- verschickte Erinnerungen (Migration 0004), nicht abgeleitet
+  document_id TEXT NOT NULL,
+  block_id    TEXT NOT NULL,
+  due_at      INTEGER NOT NULL,
+  sent_at     INTEGER NOT NULL,
+  PRIMARY KEY (document_id, block_id, due_at)
+);
+CREATE INDEX idx_tasks_checked ON tasks(checked, checked_at);
+
 CREATE VIRTUAL TABLE blocks_fts USING fts5(
   document_id UNINDEXED, block_id UNINDEXED, text,
   tokenize = 'unicode61 remove_diacritics 2'
@@ -246,6 +265,29 @@ dort ohnehin schon das Ende dieser Phase zeigt. Ein `delete` wird nie zusammenge
 wieder eine Version derselben ID (BlockNote-Undo, siehe `docs/spikes/blocknote-ids.md`), wird sie als
 neues `create` geführt.
 
+Beim Anzeigen eines früheren Stands vergleicht das Frontend mit dem Stand davor:
+`changedBlockIds` markiert neue/geänderte Blöcke, `withRemovedBlocks` (`src/lib/blocks.ts`) setzt
+die in diesem Schritt entfernten Blöcke als „Geister“ an ihre alte Stelle (hinter den letzten noch
+vorhandenen Vorgänger unter demselben Elternblock; verschobene Kinder werden nicht verdoppelt).
+Das betrifft nur die Anzeige; „Diesen Stand wiederherstellen“ arbeitet weiter auf dem Backend-Stand.
+
+### 6.3a Historie pro Block
+
+`block_history(dokument, block)` liefert alle `block_versions`-Zeilen eines Blocks, älteste zuerst,
+jeweils als Block ohne Kinder (Kinder haben ihre eigene Historie) mit `at` (= `valid_from`),
+`until` (= `last_edit`) und `deleted`. Die Oberfläche (Uhr im Seitenmenü eines Blocks oder
+`Strg/⌘ + Umschalt + H`) zeigt sie neueste zuerst mit einem Wort-Diff zur Fassung davor
+(`src/lib/diff.ts`, längste gemeinsame Teilfolge über Wörter; bei sehr langen Blöcken nur
+„alt raus, neu rein“).
+
+`restore_block(dokument, version_id)` setzt Typ, Eigenschaften und Inhalt des Blocks auf die
+Fassung zurück; Kinder und Position bleiben. Es läuft über `save_document`, aber **ohne
+Zusammenfassen**: Sonst überschriebe ein Zurücksetzen innerhalb von 30 s nach dem letzten Tippen
+genau diese letzte Fassung, und sie wäre aus der Historie verschwunden. Vor dem Öffnen und vor dem
+Zurücksetzen speichert der Editor ausstehende Änderungen; danach wird er neu geladen und springt zum
+Block. Gelöschte Blöcke lassen sich so nicht zurückholen (sie haben keinen Ort mehr im Editor),
+dafür bleibt die Historie des ganzen Dokuments.
+
 ### 6.4 Zeitlicher Kontext (Seitenleiste)
 
 Drei Abschnitte, alle aus Indizes beantwortbar:
@@ -258,6 +300,24 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
    Bearbeitungszeiträume des aktuellen Dokuments haben („woran habe ich parallel gearbeitet?“).
    Dieser Kontext fällt aus der Block-Historie quasi gratis ab.
 3. **Backlinks:** `links WHERE target_document_id = ?`.
+
+### 6.4a Zwei Dokumente nebeneinander
+
+Reine Frontend-Sache, das Backend weiß davon nichts. Die Route eines Dokuments trägt optional ein
+zweites (`{ view: 'doc', id, side }`). Dann rendert `App` zwei `DocumentView`s nebeneinander. Das
+zweite hat eine eigene Kopfzeile (Tauschen, Allein öffnen, Schließen) statt „Löschen“, und
+die Kontext-Seitenleiste fällt in dieser Zeit weg, weil drei Spalten zu schmal würden.
+
+- **Nie dasselbe Dokument zweimal:** Zwei Editoren desselben Dokuments würden sich beim Speichern
+  gegenseitig überschreiben. `openSide` lehnt das Hauptdokument ab. Wird das zweite Dokument zum
+  Hauptdokument (Link, Palette, „Allein öffnen“), schließt sich die zweite Spalte.
+- **Navigation:** Wechselt das Hauptdokument (Dokument-Link, Palette), bleibt das zweite offen.
+  Timeline, Aufgaben und Papierkorb heben die Teilung auf. Jede Änderung der Teilung ist ein
+  eigener Eintrag im Verlauf, `Strg/⌘ + [` stellt sie wieder her.
+- **Speichern:** Jeder Editor speichert für sich und meldet sich bei `pendingSaves` an. Beim
+  Tauschen werden beide neu aufgebaut und speichern beim Abbauen.
+- **Eindeutige IDs:** Titel-, Ankerzeit-, Fälligkeits- und Historienfeld holen ihre `id` über
+  `useId`, damit Labels in beiden Spalten das richtige Feld treffen.
 
 ### 6.5 Links zwischen Dokumenten
 
@@ -295,6 +355,63 @@ Drei Abschnitte, alle aus Indizes beantwortbar:
   DB-Datei sind davon nicht betroffen.
 - Kein automatisches Leeren des Papierkorbs in v1.
 
+### 6.5c Aufgaben
+
+- **Eine Aufgabe ist ein Block**, und zwar BlockNotes eingebauter Checklisten-Block
+  (`checkListItem`, `props.checked`). Es gibt kein eigenes Aufgabenobjekt. Damit funktionieren
+  Historie, Kontext-Seitenleiste, Suche, Export und Papierkorb ohne Zusatzarbeit, und eine Aufgabe
+  steht immer dort, wo sie entstanden ist.
+- Beim Speichern leitet Rust daraus die Tabelle `tasks` ab, genau wie `links` und `tags`.
+  `checked_at` wird beim Abhaken auf den Speicherzeitpunkt gesetzt und bleibt bei späteren
+  Textänderungen erhalten; wird die Aufgabe wieder geöffnet, fällt es weg. Wegen des
+  Zusammenfassens (6.2) ist der Zeitpunkt auf etwa 30 s genau.
+- Bestehende Datenbanken übernimmt die Migration `0003_tasks.sql` (nach `0002_people.sql`): Text aus `blocks_fts`, als
+  `checked_at` mangels besserer Angabe `blocks.updated_at`.
+- `list_tasks`: offene Aufgaben nach Ankerzeit des Dokuments (neueste zuerst), innerhalb eines
+  Dokuments in Dokument-Reihenfolge (aus `document_structure`); danach höchstens 100 erledigte,
+  zuletzt abgehakte zuerst. Dokumente im Papierkorb fehlen.
+- `set_task_checked` ändert `props.checked` im gespeicherten Stand und ruft `save_document` auf.
+  Abhaken aus der Aufgabenliste ist damit eine normale Bearbeitung mit Historie.
+- **Fälligkeit** ist ein eigener Inline-Content-Typ `due` (`props: { at, allDay, tz }`) im Text
+  der Aufgabe, gebaut wie `tag`. `at` in ms UTC, bei `allDay` der Beginn des lokalen Tags; `tz`
+  ist die Zone, in der die Fälligkeit gemeint ist (für den Export). Rust leitet daraus
+  `tasks.due_at`/`due_all_day` ab; stehen mehrere `due` im Block, gilt die früheste. Ein `due` in
+  einem normalen Absatz wird angezeigt, macht ihn aber nicht zur Aufgabe.
+  - Eingabe über das Slash-Menü („Fälligkeit“), nicht über ein eigenes Auslösezeichen: BlockNote
+    öffnet ein Vorschlagsmenü bei jedem Vorkommen des Zeichens, und mit `!` würde „Achtung!“ plus
+    Enter ein Datum einfügen.
+  - Die Texteingabe nutzt denselben Parser wie die Ankerzeit, aber in die Zukunft gerichtet
+    (`parseDue`: „Fr“ = nächster Freitag, „3.1.“ = nächster 3. Januar, „nächste Woche“ = Montag).
+    Ohne Uhrzeit ist die Fälligkeit ganztägig und gilt erst ab dem Folgetag als überfällig.
+  - `set_task_due` ersetzt alle `due`-Elemente des Blocks durch eines am Ende (oder entfernt sie)
+    und speichert über `save_document`, also mit Historie.
+  - Fälligkeiten erscheinen **nicht in der Timeline**: Die Timeline ordnet nach Ankerzeit (wann
+    etwas war), Fälligkeit ist eine zweite, in die Zukunft gerichtete Zeitachse. Sie stehen in der
+    Aufgabenansicht und als Chip im Dokument.
+  - Markdown-Export: `📅 JJJJ-MM-TT`, mit Uhrzeit `📅 JJJJ-MM-TT HH:MM` (Schreibweise des
+    Obsidian-Plugins „Tasks“, das nur das Datum auswertet).
+- **An Dokumentkarten:** `DocumentMeta` trägt `openTasks`, `nextDueAt` und `nextDueAllDay`
+  (Unterabfragen auf `tasks` in `META_COLS`, über den Primärschlüssel nach `document_id`
+  indiziert). Timeline und Seitenleiste zeigen daraus „☐ 2 · gestern“, rot bei Überfälligem.
+  Im JSON-Export stehen die Felder mit; sie sind abgeleitet und werden beim Lesen ignoriert bzw.
+  mit Standardwerten ergänzt.
+- **Sprung zur Aufgabe:** Die Route ins Dokument kann einen Block tragen (`block`); der Editor
+  setzt den Cursor an dessen Ende, scrollt ihn in die Mitte und lässt ihn 2,5 s aufleuchten.
+- **Erinnerungen** (nur Desktop, `src-tauri/src/reminders.rs`): Ein Thread fragt alle 30 s
+  `Store::pending_reminders` nach offenen Aufgaben, deren Erinnerungszeit erreicht ist: die
+  Fälligkeit, bei ganztägigen die eingestellte Uhrzeit (Standard 9:00) an diesem Tag. Verschickte
+  Erinnerungen stehen in `reminders_sent` (Migration 0004), Schlüssel ist Dokument, Block **und**
+  Fälligkeit; eine geänderte Fälligkeit erinnert also erneut. Die Tabelle ist nicht abgeleitet und
+  übersteht deshalb das Neuschreiben von `tasks` beim Speichern.
+  - Mehrere fällige Aufgaben auf einmal (etwa nach dem Start der App) ergeben **eine**
+    Sammelmeldung („5 Aufgaben fällig“, die ersten drei mit Namen).
+  - Gemerkt wird vor dem Zeigen: lieber eine verlorene Meldung als dieselbe alle 30 s.
+  - Meldungen über `tauri-plugin-notification` (2.8.1). Ein Klick (`tap`) holt das Fenster nach
+    vorn und schickt `open-tasks` an das Frontend, das die Aufgabenansicht öffnet.
+  - Einstellungen in `settings` unter `reminders`: `{ enabled, allDayTime: "HH:MM" }`, Standard an.
+  - Wirkt nur, solange die App läuft (auch versteckt im Hintergrund).
+- Bewusst **nicht** in v1: Prioritäten, Wiederholungen, „Später erinnern“.
+
 ### 6.6 Suche
 
 FTS5 über den Klartext der Blöcke (aus BlockNotes `text`-Elementen extrahiert, Tags als `#tag`)
@@ -320,9 +437,15 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
   Frontend, weil sie BlockNote braucht, und wird an Rust übergeben.
 - Kein PDF/DOCX in v1 (die BlockNote-Exporter dafür sind `xl-*`/GPL).
 - **Umsetzung (Phase 3), Abweichungen vom Plan:**
-  - Ordner statt ZIP: `<Downloads>/context-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
-    schon, wird `-2`, `-3` … angehängt; es wird nichts überschrieben. Ohne Download-Ordner geht
-    der Export nach „Dokumente“, sonst ins Home-Verzeichnis.
+  - Ordner statt ZIP: `<Zielordner>/context-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
+    schon, wird `-2`, `-3` … angehängt; es wird nichts überschrieben.
+  - Zielordner (F4): Vor jedem Export öffnet das Backend selbst den nativen Ordnerdialog
+    (`choose_export_dir`, Tauri-Dialog-Plugin, als `async`-Kommando, damit er nicht den
+    Hauptthread blockiert). Er beginnt im zuletzt gewählten Ordner; die Wahl steht in `settings`
+    unter `exportDir`. `export_all` schreibt immer dorthin, ohne Wahl (oder wenn der Ordner
+    nicht mehr existiert) in Downloads, sonst „Dokumente“, sonst Home. Ein Pfad aus der
+    Webansicht wird nie angenommen: `set_setting` lehnt `exportDir` ab, und der Dialog braucht
+    keine JS-Rechte (`capabilities` unverändert).
   - Die JSON-Dateien enthalten **immer** die vollständige Historie (Format 1: Dokument + `history`
     mit `blockVersions`, `structureVersions`, `documentVersions`). Exportiert werden nur
     Dokumente außerhalb des Papierkorbs.
@@ -337,6 +460,12 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
     (getestet mit BlockNote 0.57.1). Das JSON ist davon nicht betroffen.
 
 ### 6.8 Hintergrundbetrieb, Tray und Beenden
+
+**Autostart** (`src-tauri/src/autostart.rs`): optional über `tauri-plugin-autostart`; der Eintrag
+startet die App mit `--autostart`, dann bleibt das (in `tauri.conf.json` unsichtbar angelegte)
+Fenster versteckt. Ein vorhandener Eintrag wird bei jedem Start außerhalb der
+Entwicklungsversion auf die aktuelle Programmdatei aktualisiert. Details in OFFENE_PUNKTE.md, 4b.
+
 
 Damit die systemweite Schnellnotiz auch bei geschlossenem Fenster wirkt, läuft die App weiter.
 Umsetzung in `src-tauri/src/background.rs`:

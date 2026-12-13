@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
 import { Excerpt } from '../components/Excerpt';
+import { TaskBadge } from '../components/TaskBadge';
 import { TimeAxis } from '../components/TimeAxis';
 import { docLinkStore } from '../editor/docLinkStore';
 import { isTyping, keyLabel } from '../lib/keys';
-import { formatTime } from '../lib/time';
-import { buildTimelineRows, snippetWithoutTags, visibleSpan } from '../lib/timeline';
+import { formatDay, formatTime, startOfDay } from '../lib/time';
+import { buildTimelineRows, rowForDay, snippetWithoutTags, visibleSpan } from '../lib/timeline';
 
 export const SEARCH_DELAY_MS = 200;
+const GOTO_NOTICE = 'goto-notice';
 
 interface Props {
   api: ContextApi;
@@ -15,10 +17,12 @@ interface Props {
   onOpen: (id: string) => void;
   onCreate: (anchorAt?: number) => void;
   onError: (message: string) => void;
+  /** Zeitpunkt, zu dessen Tag beim Öffnen gesprungen wird („Gehe zu …“ in der Befehlspalette). */
+  goTo?: number;
 }
 
 /** Startansicht: Liste nach Tagen mit maßstabsgetreuer Zeitachse am Rand, darüber die Suche. */
-export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
+export function TimelineView({ api, now, onOpen, onCreate, onError, goTo }: Props) {
   const [docs, setDocs] = useState<DocumentMeta[] | null>(null);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[] | null>(null); // null = keine Suche aktiv
@@ -74,10 +78,29 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
     };
   }, [api, query, onError, version]);
 
+  // „Gehe zu <Tag>“: einmal nach dem Laden zur passenden Zeile springen. Gibt es an dem Tag nichts,
+  // steht an der Stelle ein Hinweis (mit „Dokument anlegen“), und der bekommt den Fokus.
+  const [jump, setJump] = useState<{ key: string; exact: boolean; after: boolean } | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (goTo === undefined || docs === null || jump) return;
+    const rows = buildTimelineRows(docs, now());
+    const target = rowForDay(rows, goTo);
+    if (!target) return;
+    const row = rows.find((r) => r.key === target.key);
+    // Älter als alle Einträge: Hinweis ans Ende, sonst vor die Zielzeile.
+    setJump({ ...target, after: row?.kind === 'day' && row.day > startOfDay(goTo) });
+  }, [goTo, docs, now, jump]);
+  useEffect(() => {
+    if (!jump) return;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-row="${jump.exact ? jump.key : GOTO_NOTICE}"]`);
+    el?.scrollIntoView?.({ block: 'start' });
+    el?.focus({ preventScroll: true });
+  }, [jump]);
+
   const hitIds = useMemo(() => (hits ? new Set(hits.map((h) => h.id)) : null), [hits]);
 
   // Welche Einträge gerade zu sehen sind – als Band auf der Zeitachse.
-  const listRef = useRef<HTMLOListElement>(null);
   const [visible, setVisible] = useState<{ newest: number; oldest: number } | null>(null);
   useEffect(() => {
     let frame = 0;
@@ -113,6 +136,15 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
   const t = now();
   const excerpts = new Map(hits?.map((h) => [h.id, h.excerpt]));
   const rows = buildTimelineRows(hits ?? docs, t);
+  const notice =
+    goTo !== undefined && jump && !jump.exact && !hits ? (
+      <li key={GOTO_NOTICE} className="ctx-notice ctx-timeline__goto" data-row={GOTO_NOTICE} tabIndex={-1} role="status">
+        <span>Am {formatDay(goTo)} gibt es keine Einträge. Hier läge er.</span>
+        <button type="button" className="ctx-btn" onClick={() => onCreate(goTo)}>
+          Dokument für diesen Tag anlegen
+        </button>
+      </li>
+    ) : null;
 
   return (
     <main className="ctx-timeline">
@@ -151,10 +183,16 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
             {hits && hits.length === 0 ? (
               <p className="ctx-hint ctx-timeline__list">Keine Treffer für „{query.trim()}“.</p>
             ) : (
-              <ol ref={listRef} className="ctx-timeline__list">
-                {rows.map((r) =>
+              <ol className="ctx-timeline__list" ref={listRef}>
+                {rows.flatMap((r) => [
+                  ...(notice && !jump!.after && r.key === jump!.key ? [notice] : []),
                   r.kind === 'day' ? (
-                    <li key={r.key} className="ctx-day">
+                    <li
+                      key={r.key}
+                      className={jump?.exact && jump.key === r.key ? 'ctx-day ctx-day--target' : 'ctx-day'}
+                      data-row={r.key}
+                      tabIndex={-1}
+                    >
                       {r.label}
                     </li>
                   ) : r.kind === 'gap' ? (
@@ -167,6 +205,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
                         <span className="ctx-entry__time">{formatTime(r.doc.anchorAt)}</span>
                         <EntryText doc={r.doc} excerpt={excerpts.get(r.doc.id)} />
                         <span className="ctx-entry__tags">
+                          <TaskBadge meta={r.doc} now={t} />
                           {r.doc.tags.map((tag) => (
                             <span key={tag} className="ctx-tag">
                               #{tag}
@@ -176,7 +215,8 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
                       </button>
                     </li>
                   ),
-                )}
+                ])}
+                {notice && jump!.after && notice}
               </ol>
             )}
           </div>

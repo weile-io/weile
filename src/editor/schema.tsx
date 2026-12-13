@@ -1,5 +1,9 @@
 import { BlockNoteSchema, defaultInlineContentSpecs } from '@blocknote/core';
 import { createReactInlineContentSpec } from '@blocknote/react';
+import { useState } from 'react';
+import { createPortal } from 'react-dom';
+import { DuePicker } from '../components/DuePicker';
+import { dueStatus, formatDue, localTimeZone, type Due as DueValue } from '../lib/time';
 import { useDocLinkLabel, docLinkStore, personStore, usePersonLabel } from './docLinkStore';
 
 function DocLinkChip({ id }: { id: string }) {
@@ -56,6 +60,61 @@ export const Tag = createReactInlineContentSpec(
   { render: ({ inlineContent }) => <span className="ctx-tag">#{inlineContent.props.name}</span> },
 );
 
+/** Position eines Popovers unter einem Element bzw. Bereich (Fensterkoordinaten). */
+export function popoverPosition(rect: { left: number; bottom: number }): React.CSSProperties {
+  return { position: 'fixed', left: Math.max(8, Math.min(rect.left, window.innerWidth - 420)), top: rect.bottom + 6, zIndex: 1000 };
+}
+
+function DueChip({ due, editable, onChange }: { due: DueValue; editable: boolean; onChange: (d: DueValue) => void }) {
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const status = dueStatus(due, Date.now());
+  return (
+    <>
+      <button
+        type="button"
+        className={`ctx-due ctx-due--${status}`}
+        title={editable ? 'Fälligkeit ändern (zum Entfernen löschen)' : 'Fällig'}
+        disabled={!editable}
+        onClick={(e) => setAnchor(e.currentTarget.getBoundingClientRect())}
+      >
+        📅 {formatDue(due, Date.now())}
+      </button>
+      {anchor &&
+        createPortal(
+          <div style={popoverPosition(anchor)}>
+            <DuePicker
+              value={due}
+              now={Date.now}
+              onApply={(d) => {
+                setAnchor(null);
+                onChange(d);
+              }}
+              onCancel={() => setAnchor(null)}
+            />
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/**
+ * Fälligkeit einer Aufgabe, z. B. „📅 morgen“. `at` in ms UTC (ganztägig: Beginn des lokalen Tags),
+ * `tz` = Zone, in der sie gemeint ist. Rust leitet daraus `tasks.due_at` ab.
+ */
+export const Due = createReactInlineContentSpec(
+  { type: 'due', propSchema: { at: { default: 0 }, allDay: { default: true }, tz: { default: '' } }, content: 'none' },
+  {
+    render: ({ inlineContent, updateInlineContent, editor }) => (
+      <DueChip
+        due={{ at: inlineContent.props.at, allDay: inlineContent.props.allDay }}
+        editable={editor.isEditable}
+        onChange={(d) => updateInlineContent({ type: 'due', props: { at: d.at, allDay: d.allDay, tz: localTimeZone() } })}
+      />
+    ),
+  },
+);
+
 export const schema = BlockNoteSchema.create({
-  inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, personMention: PersonMention },
+  inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, due: Due, personMention: PersonMention },
 });

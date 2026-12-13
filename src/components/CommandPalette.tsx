@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextApi, DocumentMeta, Person, SearchHit } from '../api/types';
 import { documentLabel } from '../editor/docLinkStore';
+import { keyLabel } from '../lib/keys';
 import { personSubtitle } from '../lib/people';
-import { formatDay, formatTime } from '../lib/time';
+import { formatDay, formatTime, parseGermanDay } from '../lib/time';
 import { Excerpt } from './Excerpt';
 
 export const PALETTE_SEARCH_DELAY_MS = 150;
@@ -13,16 +14,31 @@ export interface Command {
   label: string;
   /** Tastenkürzel o. Ä., nur zur Anzeige. */
   hint?: string;
-  run: () => void;
+  run?: () => void;
+  /** Statt auszuführen: diesen Text ins Eingabefeld setzen, Palette bleibt offen (z. B. „gehe zu “). */
+  fill?: string;
 }
+
+/** „gehe zu 3.11.“, „zu gestern“, „springe zu Mo“ → der Datumsteil; sonst die ganze Eingabe. */
+export function dateQuery(q: string): string {
+  return q.trim().replace(/^(?:(?:gehe?|springe?)\s+)?(?:zu|zum|nach)\s+/i, '');
+}
+
+/** Langes Datum für den Sprungbefehl: „Montag, 3. November 2025“. */
+const longDay = (ms: number) => new Date(ms).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
 interface Props {
   api: ContextApi;
   commands: Command[];
   onOpenDocument: (id: string) => void;
+  /** Mod+Enter / Mod+Klick: neben dem aktuellen Dokument öffnen; ohne → wie Enter. */
+  onOpenDocumentSide?: (id: string) => void;
   onOpenPerson: (id: string) => void;
   onClose: () => void;
   onError: (message: string) => void;
+  /** Ist die Eingabe ein Tag („gestern“, „3.11.“, „gehe zu Mo“), wird „Gehe zu …“ angeboten. */
+  onGoTo?: (at: number) => void;
+  now?: () => number;
 }
 
 type Item =
@@ -33,13 +49,14 @@ type Item =
 const PEOPLE = 5;
 
 /** Strg+K bzw. ⌘K: Befehle, Personen und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
-export function CommandPalette({ api, commands, onOpenDocument, onOpenPerson, onClose, onError }: Props) {
+export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSide, onOpenPerson, onClose, onError, onGoTo, now = Date.now }: Props) {
   const [query, setQuery] = useState('');
   const [recent, setRecent] = useState<DocumentMeta[]>([]);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     api.listDocuments().then(
@@ -74,15 +91,19 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenPerson, on
 
   const items = useMemo<Item[]>(() => {
     const q = query.trim().toLowerCase();
+    const at = onGoTo && q ? parseGermanDay(dateQuery(q), now()) : null;
+    const jump: Item[] =
+      at === null ? [] : [{ kind: 'command', key: 'cmd-goto-day', command: { id: 'goto-day', label: `Gehe zu ${longDay(at)}`, run: () => onGoTo!(at) } }];
     const cmds = commands
-      .filter((c) => !q || c.label.toLowerCase().includes(q))
+      // Ist schon ein Tag erkannt, sind die festen „Gehe zu …“-Befehle überflüssig.
+      .filter((c) => (!q || c.label.toLowerCase().includes(q)) && !(jump.length && c.id.startsWith('goto')))
       .map((c): Item => ({ kind: 'command', key: `cmd-${c.id}`, command: c }));
     const persons = q ? people.map((p): Item => ({ kind: 'person', key: `person-${p.id}`, person: p })) : [];
     const docs = q
       ? hits.map((h): Item => ({ kind: 'doc', key: `doc-${h.id}`, doc: h, excerpt: h.excerpt }))
       : recent.map((d): Item => ({ kind: 'doc', key: `doc-${d.id}`, doc: d }));
-    return [...cmds, ...persons, ...docs];
-  }, [commands, hits, people, recent, query]);
+    return [...jump, ...cmds, ...persons, ...docs];
+  }, [commands, hits, people, recent, query, onGoTo, now]);
 
   useEffect(() => setActive(0), [query]);
   const current = Math.min(active, Math.max(0, items.length - 1));
@@ -91,10 +112,16 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenPerson, on
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
   }, [current]);
 
-  const run = (item: Item) => {
+  const run = (item: Item, beside = false) => {
+    if (item.kind === 'command' && item.command.fill !== undefined) {
+      setQuery(item.command.fill);
+      inputRef.current?.focus();
+      return;
+    }
     onClose();
-    if (item.kind === 'command') item.command.run();
+    if (item.kind === 'command') item.command.run?.();
     else if (item.kind === 'person') onOpenPerson(item.person.id);
+    else if (beside && onOpenDocumentSide) onOpenDocumentSide(item.doc.id);
     else onOpenDocument(item.doc.id);
   };
 
@@ -104,7 +131,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenPerson, on
       if (items.length) setActive((current + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (items[current]) run(items[current]);
+      if (items[current]) run(items[current], e.ctrlKey || e.metaKey);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -122,6 +149,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenPerson, on
     <div className="ctx-palette__backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="ctx-palette" role="dialog" aria-modal="true" aria-label="Befehlspalette">
         <input
+          ref={inputRef}
           autoFocus
           className="ctx-palette__input"
           role="combobox"
@@ -144,7 +172,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenPerson, on
               className="ctx-palette__item"
               data-heading={heading(i, item)}
               onMouseMove={() => i !== current && setActive(i)}
-              onClick={() => run(item)}
+              onClick={(e) => run(item, e.ctrlKey || e.metaKey)}
             >
               {item.kind === 'command' ? (
                 <>
@@ -175,6 +203,11 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenPerson, on
           ))}
         </ul>
         {items.length === 0 && <p className="ctx-hint ctx-palette__empty">Nichts gefunden.</p>}
+        {onOpenDocumentSide && firstDoc >= 0 && (
+          <p className="ctx-palette__foot">
+            <kbd>{keyLabel('Mod+Enter')}</kbd> öffnet ein Dokument neben dem aktuellen
+          </p>
+        )}
       </div>
     </div>
   );

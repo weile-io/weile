@@ -1,10 +1,10 @@
 import type { DocumentMeta } from '../api/types';
 import { DAY } from './time';
-import { axisLabels, axisPosition, axisRange, axisTime, buildTimelineRows, snippetWithoutTags, visibleSpan } from './timeline';
+import { axisLabels, axisPosition, axisRange, axisTime, buildTimelineRows, rowForDay, snippetWithoutTags, visibleSpan } from './timeline';
 
 const NOW = new Date(2026, 11, 6, 15, 0).getTime();
 const doc = (id: string, at: number): DocumentMeta => ({
-  id, title: id, anchorAt: at, anchorTz: 'Europe/Berlin', snippet: '', tags: [], createdAt: at, updatedAt: at, deletedAt: null,
+  id, title: id, anchorAt: at, anchorTz: 'Europe/Berlin', snippet: '', tags: [], createdAt: at, updatedAt: at, deletedAt: null, openTasks: 0, nextDueAt: null, nextDueAllDay: false,
 });
 const at = (d: number, h: number) => new Date(2026, 11, d, h).getTime();
 
@@ -50,6 +50,23 @@ describe('Zeitachse', () => {
     expect(axisPosition(r.top + DAY, r)).toBe(0);
     expect(axisPosition(r.bottom - DAY, r)).toBe(1);
     expect(axisTime(2, r)).toBe(r.bottom);
+  });
+});
+
+describe('rowForDay', () => {
+  const rows = buildTimelineRows([doc('a', at(2, 10)), doc('c', at(6, 14)), doc('d', at(5, 8))], NOW);
+  const day = (d: number) => new Date(2026, 11, d).getTime();
+  it('Tag mit Einträgen: genau dessen Überschrift', () => {
+    expect(rowForDay(rows, at(5, 20))).toEqual({ key: `day-${day(5)}`, exact: true });
+  });
+  it('Tag in einer Lücke: die Lücke', () => {
+    expect(rowForDay(rows, at(3, 9))).toEqual({ key: `gap-${day(2)}`, exact: false });
+    expect(rowForDay(rows, at(4, 9))).toEqual({ key: `gap-${day(2)}`, exact: false });
+  });
+  it('nach allen Einträgen: oberste Zeile; vor allen: älteste Tageszeile', () => {
+    expect(rowForDay(rows, at(20, 9))).toEqual({ key: `day-${day(6)}`, exact: false });
+    expect(rowForDay(rows, at(1, 9))).toEqual({ key: `day-${day(2)}`, exact: false });
+    expect(rowForDay([], at(1, 9))).toBeNull();
   });
 });
 

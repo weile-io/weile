@@ -81,11 +81,14 @@ describe('Befehlspalette', () => {
     const dialog = screen.getByRole('dialog', { name: 'Befehlspalette' });
     const input = within(dialog).getByRole('combobox');
     expect(input).toHaveFocus();
-    await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(10));
+    await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(13));
     const options = within(dialog).getAllByRole('option');
     expect(options.map((o) => o.textContent)).toEqual([
       expect.stringContaining('Neues Dokument'),
       expect.stringContaining('Zur Timeline'),
+      expect.stringContaining('Gehe zu gestern'),
+      expect.stringContaining('Gehe zu Datum'),
+      expect.stringContaining('Aufgaben anzeigen'),
       expect.stringContaining('Personen öffnen'),
       expect.stringContaining('Neue Person'),
       expect.stringContaining('Papierkorb öffnen'),
@@ -96,9 +99,9 @@ describe('Befehlspalette', () => {
       expect.stringContaining('Wattturnier'),
     ]);
     expect(options[0]).toHaveAttribute('aria-selected', 'true');
-    expect(options[8]).toHaveAttribute('data-heading', 'Zuletzt bearbeitet');
+    expect(options[11]).toHaveAttribute('data-heading', 'Zuletzt bearbeitet');
     fireEvent.keyDown(input, { key: 'ArrowUp' }); // springt ans Ende
-    expect(options[9]).toHaveAttribute('aria-selected', 'true');
+    expect(options[12]).toHaveAttribute('aria-selected', 'true');
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(options[1]).toHaveAttribute('aria-selected', 'true');
@@ -265,9 +268,32 @@ describe('Papierkorb', () => {
 describe('Export', () => {
   it('exportiert über den Knopf und meldet den Ordner', async () => {
     const { api } = await world();
-    await appMenu('Alles exportieren');
+    await appMenu('Alles exportieren …');
     expect(await screen.findByText(/Exportiert \(JSON mit Historie \+ Markdown\) nach Browser-Vorschau/)).toBeInTheDocument();
     expect(api.exports[0].files).toHaveLength(2);
+    expect(api.calls).toEqual(['chooseExportDir']);
+  });
+
+  it('erst Zielordner wählen; Abbruch exportiert nichts', async () => {
+    const { api } = await world();
+    let answer: (dir: string | null) => void = () => {};
+    api.chooseExportDir = () => new Promise((r) => (answer = r));
+    const exportAll = vi.spyOn(api, 'exportAll');
+    await appMenu('Alles exportieren …');
+    expect(await screen.findByText('Zielordner wählen …')).toBeInTheDocument();
+    expect(exportAll).not.toHaveBeenCalled();
+    answer(null);
+    expect(await screen.findByText('Export abgebrochen.')).toBeInTheDocument();
+    expect(exportAll).not.toHaveBeenCalled();
+    expect(api.exports).toHaveLength(0);
+  });
+
+  it('Fehler beim Ordnerdialog wird gemeldet', async () => {
+    const { api } = await world();
+    api.chooseExportDir = () => Promise.reject(new Error('kein Dialog'));
+    await appMenu('Alles exportieren …');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Export fehlgeschlagen: Error: kein Dialog');
+    expect(screen.queryByText('Zielordner wählen …')).toBeNull();
   });
 
   it('meldet Fehler', async () => {

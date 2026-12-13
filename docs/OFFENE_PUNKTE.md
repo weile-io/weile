@@ -1,7 +1,10 @@
 # Offene Punkte
 
-Stand: 10.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1),
-dem Zugang für KI-Agenten (MCP) und den Personen (ARCHITECTURE.md 6.10). Neu geplant:
+Stand: 13.12.2026, nach Phase 4, der systemweiten Schnellnotiz, dem Hintergrundbetrieb (F1),
+dem Zugang für KI-Agenten (MCP), den Personen (ARCHITECTURE.md 6.10), dem UI-Umbau sowie der
+Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9), Aufgaben an
+Dokumentkarten (F15), Dokumenten nebeneinander (F3), der Historie pro Block (F2), entfernten Blöcken
+in der Historie (F6), „Gehe zu Datum“ (F5) und der Ordnerauswahl beim Export (F4). Neu geplant:
 Speicherort, Backups und Anhänge (ARCHITECTURE.md 6.11, F21–F23).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
@@ -10,13 +13,7 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 
 | # | Punkt | Notizen |
 |---|---|---|
-| F2 | **Historie pro Block** | Popover an einem einzelnen Block: alle Fassungen, einzeln wiederherstellen. Das Backend speichert `block_versions` schon pro Block, es fehlt nur die Oberfläche. |
-| F3 | **Dokumente nebeneinander** | Ein Dokument aus der Seitenleiste neben dem aktuellen öffnen und bearbeiten. |
-| F4 | **Ordnerauswahl beim Export** | Derzeit immer in den Download-Ordner (Fallback „Dokumente“, dann Home). Braucht das Tauri-Dialog-Plugin. |
-| F5 | **„Gehe zu Datum“ / „Gehe zu gestern“** in der Befehlspalette | Steht im UI-Entwurf (UI.md, Abschnitt 7). |
-| F6 | **Gelöschte Blöcke in der Historie sichtbar machen** | Ein früherer Stand markiert nur Blöcke, die gegenüber dem Stand davor neu oder geändert sind. Was danach weggefallen ist, ist nicht hervorgehoben. |
 | F7 | **Re-Import des JSON-Exports** | Das Format (Version 1, mit vollständiger Historie) ist dafür ausgelegt, ein Import fehlt aber. Deshalb ist der Export kein Backup. Vorerst nicht bauen: Wiederherstellen läuft über Datenbank-Backups (F21). |
-| F9 | **Autostart beim Anmelden** | Ohne Autostart läuft die App nach einem Neustart des Rechners nicht, und die Schnellnotiz wirkt erst nach dem ersten Start. Möglich mit `tauri-plugin-autostart`; Verhalten je Plattform vorher prüfen. |
 | F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Anhänge siehe F23. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
 | F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
@@ -50,6 +47,85 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   das Dokument im Papierkorb liegt. Das sollte gesperrt sein.
 - **`Strg/⌘ + K`** wird vor dem Editor abgefangen. Ob BlockNote das Kürzel selbst (z. B. für
   Links) belegt, ist nicht geprüft.
+- **Aufgaben:** „Stand wiederherstellen“ in der Historie setzt auch Haken zurück (folgerichtig,
+  weil die Aufgabe ein Block ist, kann aber überraschen). Aufgaben in Dokumenten im Papierkorb
+  sind ausgeblendet. Ohne Kürzel: die Ansicht ist nur über Kopfleiste und Palette erreichbar.
+- **Aufgaben, Abhaken bei offenem Dokument:** derzeit kein Problem, weil die Aufgabenliste und
+  ein Dokument nie gleichzeitig offen sind (die Liste wartet beim Öffnen auf ausstehende
+  Speichervorgänge). Auch F3 ändert daran nichts: Neben einem Dokument steht nur ein Dokument,
+  nie die Aufgabenliste. Käme die Liste einmal als Spalte dazu, müsste ein Abhaken von außen den
+  offenen Editor aktualisieren, sonst überschreibt dessen nächstes Speichern den Haken.
+- **Ordnerauswahl beim Export** (F4, umgesetzt):
+  - Es wird jedes Mal gefragt; einen „ohne Rückfrage in den letzten Ordner“-Export gibt es nicht.
+    Der Dialog beginnt aber dort.
+  - Geprüft unter Linux (Xvfb, GTK-Dialog des Systems, per `xdotool` bedient): Wahl, Export in
+    den gewählten Ordner, zweiter Dialog beginnt dort, Abbrechen. macOS und Windows nicht
+    geprüft. Der Dialog folgt der Systemsprache (im Test Englisch).
+  - In der Browser-Vorschau gibt es keinen Dialog; der Export wird dort wie bisher nur simuliert.
+- **Gehe zu Datum** (F5, umgesetzt):
+  - Die Datumserkennung ist selbst geschrieben und deckt die üblichen Muster ab: „gestern“,
+    „Mo“, „letzten Montag“, „letzte Woche“, „3.11.“, „3. November 2025“, „vor 2 Wochen“.
+    Nicht erkannt werden z. B. „Anfang Dezember“, „Weihnachten“ oder ein Monat allein
+    („November“).
+  - Ohne Jahr meint „3.11.“ immer dieses Jahr, auch wenn der Tag in der Zukunft liegt.
+  - Eine bloße Zahl wird nie als Ziel vorgeschlagen, damit Suchen wie „2026“ nicht als Uhrzeit
+    gelesen werden.
+  - Die Zeitachse am Rand springt bei Klick weiterhin nicht, sie legt dort ein Dokument an (so seit
+    Phase 1). Der UI-Entwurf sah Springen vor.
+- **Entfernte Blöcke in der Historie** (F6, umgesetzt):
+  - Sichtbar nur bei früheren Ständen. Der letzte Punkt des Reglers ist der bearbeitbare Editor;
+    was im allerletzten Schritt entfernt wurde, sieht man daher erst über die Historie pro Block
+    oder nach einer weiteren Änderung.
+  - Ein entfernter Block steht hinter seinem letzten noch vorhandenen Vorgänger. Wurde dieser
+    Vorgänger zugleich verschoben, landet der entfernte Block am Anfang seiner Liste: Er ist
+    sichtbar, aber nicht unbedingt an der genauen alten Stelle.
+  - Markierung nur über Farbe und Durchstreichen (wie bei „geändert“); Screenreader erfahren nur die
+    Anzahl über die Statuszeile, nicht welcher Block es ist.
+  - Erstes Speichern von Demodaten (Browser-Vorschau) markiert alle Blöcke als geändert, weil der
+    Editor fehlende Standard-Eigenschaften ergänzt. Echte Dokumente speichert immer der Editor.
+- **Historie pro Block** (F2, umgesetzt):
+  - Nur für Blöcke, die noch im Dokument stehen. Ein gelöschter Block hat keinen Platz mehr im
+    Editor, an dem man die Uhr anklicken könnte; dafür bleibt die Historie des ganzen Dokuments.
+    Im Zeitschieberegler sind sie aber sichtbar (F6), und „Diesen Stand wiederherstellen“ auf dem
+    Stand davor holt sie zurück (setzt dabei aber das ganze Dokument auf diesen Stand).
+  - Der Diff vergleicht nur den lesbaren Text. Reine Formatänderungen (fett, Farbe) erscheinen als
+    Fassung ohne markierte Wörter; ein Wechsel des Blocktyps wird angezeigt.
+  - Wiederherstellen lädt den Editor neu: Rückgängig (`Strg/⌘ + Z`) greift danach nicht mehr, und
+    die Cursorposition springt an das Ende des Blocks. Zurück geht es über eine weitere Fassung.
+  - Ein Dokument im Papierkorb bietet die Uhr nicht an (der Editor ist schreibgeschützt).
+  - Geprüft mit Rust- und Komponententests sowie in der Browser-Vorschau mit dem echten
+    BlockNote-Seitenmenü. In der Vorschau fasst die In-Memory-API nicht zusammen, dort ist jedes
+    Speichern eine Fassung. Im Desktop-Fenster nicht gesondert geprüft.
+- **Dokumente nebeneinander** (F3, umgesetzt):
+  - Während zwei Dokumente offen sind, fehlt die Kontext-Seitenleiste. Ein anderes zweites
+    Dokument wählt man über die Befehlspalette (`Strg/⌘ + Enter`) oder nach dem Schließen
+    der zweiten Spalte.
+  - Dokument-Links in der zweiten Spalte öffnen im Hauptdokument, nicht in der Spalte selbst.
+  - Nur ein zweites Dokument, keine frei einstellbare Spaltenbreite (fest 50/50).
+  - Geprüft mit Komponententests und in der Browser-Vorschau (Tippen in der zweiten Spalte
+    wird gespeichert, Tauschen lädt den gespeicherten Stand). Im Desktop-Fenster (WebKitGTK)
+    nicht gesondert geprüft. Das Layout nutzt CSS `:has()`, das WebKit seit Safari 15.4 kann.
+- **Fälligkeit:** Der Status eines Chips (überfällig/heute) wird beim Anzeigen berechnet und
+  aktualisiert sich nicht von selbst, wenn die App über Mitternacht offen bleibt. Ganztägige
+  Fälligkeiten hängen am Tagesbeginn der Zone, in der sie gesetzt wurden; nach einer Reise in
+  eine andere Zone kann der Tag um eins verrutscht angezeigt werden. Es gibt keine
+  Wiederholungen.
+- **Erinnerungen** (F14, umgesetzt):
+  - Nur solange die App läuft. Mit Autostart (F9, abschaltbar, Standard aus) ab der Anmeldung;
+    ohne ihn erst, wenn context geöffnet wird, dann kommen die verpassten als eine
+    Sammelmeldung.
+  - Kein „Später erinnern“: Eine verschickte Erinnerung kommt nicht wieder, außer die
+    Fälligkeit wird geändert.
+  - Geprüft nur unter Linux, mit einem nachgebauten Benachrichtigungsdienst unter Xvfb: Die
+    Meldung kommt einmal, der Klick öffnet die Aufgabenansicht. Unter Linux heißt der Absender
+    „context-app“ (Name der Programmdatei).
+  - **macOS** nicht geprüft. Laut Plugin-Quelltext fragt das Plugin auf dem Desktop nicht nach
+    einer Erlaubnis; in der Entwicklungsversion erscheinen Meldungen als „Terminal“. Ob macOS
+    Meldungen einer nur ad-hoc signierten App zeigt, ist offen; dafür gibt es die
+    „Probemeldung“.
+  - **Windows** nicht geprüft. Laut Plugin-Quelltext wird ein Klick nur gemeldet, solange die
+    Meldung auf dem Bildschirm ist, nicht mehr aus dem Info-Center; die App-Kennung wird nur bei
+    der installierten App gesetzt (nicht bei `tauri dev`).
 - **In-Memory-API** (Browser-Vorschau und Tests) ist einfacher als der Rust-Kern: ein Stand je
   Speichern, kein Zusammenfassen, Suche nur in Titel und Textanfang. Das gilt auch für Personen.
 - **Personen-Suche** faltet nur gängige Umlaute und Akzente (ä, ö, ü, ß, é, ñ, ø …), nicht alle
@@ -182,6 +258,28 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   eingeordnet; die Werkzeugbeschreibung erklärt es nicht eigens.
 - **Sperre:** Werkzeuge halten den `Mutex` des Stores kurz auf einem Tokio-Thread. Bei sehr großen
   Datenbanken könnte eine Suche die Oberfläche kurz blockieren; nicht gemessen.
+## 4c. Autostart (F9, umgesetzt)
+
+- Standard **aus**; einschalten in der Übersicht (`Strg/⌘ + /`). Der Eintrag liegt beim
+  Betriebssystem (`tauri-plugin-autostart` 2.7.0): Linux `~/.config/autostart/context.desktop`,
+  macOS LaunchAgent `~/Library/LaunchAgents/context.plist`, Windows Registry (Run-Schlüssel).
+- Beim Autostart läuft die App mit `--autostart` und bleibt versteckt (Fenster in
+  `tauri.conf.json` unsichtbar angelegt, beim normalen Start in `setup` gezeigt).
+- Bei jedem Start (nicht in der Entwicklungsversion) wird ein vorhandener Eintrag neu
+  geschrieben, damit er auf die aktuelle Programmdatei zeigt, z. B. nach Verschieben eines
+  AppImage. Folge: Sind zwei Kopien installiert (etwa AppImage und `.deb`), gewinnt die zuletzt
+  gestartete.
+- **Geprüft** unter Linux mit Xvfb: Ein veralteter Eintrag wird auf die aktuelle Programmdatei
+  mit `--autostart` umgeschrieben; Start mit `--autostart` zeigt kein Fenster; ein zweiter
+  Start holt das versteckte Fenster nach vorn. Nicht geprüft: das Tray-Symbol nach verstecktem
+  Start (Xvfb hat keinen Tray-Bereich) und echtes Anmelden an einer Desktop-Sitzung.
+- **macOS und Windows nicht geprüft.** Aus Erfahrung, nicht geprüft: Neuere macOS-Versionen
+  melden beim Anlegen eines LaunchAgents „Hintergrundobjekt hinzugefügt“.
+- **Deinstallieren entfernt den Eintrag nicht** (das Plugin hat dafür keinen Haken, die
+  Installer kennen den Eintrag nicht). Vorher Autostart abschalten, sonst bleibt ein Eintrag
+  auf eine fehlende Programmdatei zurück.
+- Der Name `context` des Eintrags ist allgemein und könnte mit einer anderen App kollidieren
+  (siehe F12, Name).
 
 ## 5. Tests und Qualität
 

@@ -1,13 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { BlockJson, ContextApi, DocumentData, DocumentMeta, HistoryPoint } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
+import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { HistoryBar } from '../components/HistoryBar';
 import { Menu } from '../components/Menu';
 import { docLinkStore } from '../editor/docLinkStore';
-import { changedBlockIds } from '../lib/blocks';
+import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
-import { registerFlusher } from '../lib/pendingSaves';
+import { registerFlusher, trackSave } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -20,21 +21,32 @@ interface Props {
   now: () => number;
   theme: 'light' | 'dark';
   autoFocus?: boolean;
+  /** Block, zu dem beim Öffnen gesprungen wird (z. B. eine Aufgabe aus der Aufgabenliste). */
+  focusBlock?: string;
   onOpen: (id: string) => void;
   onOpenPerson: (id: string) => void;
   /** Nach dem Verschieben in den Papierkorb (App geht zur Timeline und bietet „Rückgängig“). */
   onTrashed: (meta: DocumentMeta) => void;
   onError: (message: string) => void;
+  /** Dokument aus der Kontext-Seitenleiste neben diesem öffnen. */
+  onOpenSide?: (id: string) => void;
+  /** Ohne Kontext-Seitenleiste (Hauptdokument, während daneben ein zweites offen ist). */
+  hideSidebar?: boolean;
+  /** Zweites Dokument daneben: eigene Kopfzeile statt „Löschen“, keine Seitenleiste. */
+  side?: { onClose: () => void; onSwap: () => void; onPromote: () => void };
 }
 
 interface PastState {
   at: number;
   blocks: BlockJson[];
   changed: string[];
+  /** In diesem Schritt entfernte Blöcke; stehen durchgestrichen an ihrer alten Stelle in `blocks`. */
+  removed: string[];
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPerson, onTrashed, onError }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, hideSidebar, side }: Props) {
+  const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
@@ -45,6 +57,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
   const [index, setIndex] = useState(0);
   const [past, setPast] = useState<PastState | null>(null);
   const [restoring, setRestoring] = useState(false);
+  // Historie pro Block: offener Block und der Block, zu dem nach dem Wiederherstellen gesprungen wird.
+  const [blockHistory, setBlockHistory] = useState<string | null>(null);
+  const [jumpTo, setJumpTo] = useState<string | undefined>(undefined);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTitle = useRef<string | null>(null);
   const flushRef = useRef<(() => Promise<void>) | null>(null);
@@ -72,8 +87,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
     const t = pendingTitle.current;
     pendingTitle.current = null;
     if (t === null) return Promise.resolve();
-    return api
-      .setTitle(id, t)
+    return trackSave(api.setTitle(id, t))
       .then((m) => {
         docLinkStore.remember([m]);
         setMeta(m);
@@ -103,14 +117,25 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
     let alive = true;
     const at = points[index].at;
     Promise.all([api.documentAt(id, at), index > 0 ? api.documentAt(id, points[index - 1].at) : Promise.resolve([])])
-      .then(([blocks, before]) => alive && setPast({ at, blocks, changed: changedBlockIds(before, blocks) }))
+      .then(([blocks, before]) => {
+        if (!alive) return;
+        const merged = withRemovedBlocks(before, blocks);
+        setPast({ at, blocks: merged.blocks, changed: changedBlockIds(before, blocks), removed: merged.removed });
+      })
       .catch((e) => onError(`Stand konnte nicht geladen werden: ${String(e)}`));
     return () => {
       alive = false;
     };
   }, [api, id, points, index, onError]);
 
-  if (!doc || !meta) return <main className="ctx-doc" aria-busy="true" />;
+  const Pane = side ? 'section' : 'main';
+  const paneLabel = side ? 'Zweites Dokument' : undefined;
+  if (!doc || !meta)
+    return (
+      <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
+        <Pane className="ctx-doc" aria-label={paneLabel} aria-busy="true" />
+      </div>
+    );
 
   const applyAnchor = (ms: number) => {
     setPicking(false);
@@ -193,14 +218,33 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
       (e) => onError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
     );
 
+  const openBlockHistory = async (blockId: string) => {
+    await flushRef.current?.(); // die letzte Fassung soll dem Editor entsprechen
+    setBlockHistory(blockId);
+  };
+
+  // Fehler wirft BlockHistory selbst an, damit er im Dialog steht.
+  const restoreBlock = async (versionId: number) => {
+    const blockId = blockHistory;
+    await flushRef.current?.();
+    await api.restoreBlock(id, versionId);
+    const d = await api.getDocument(id);
+    setDoc(d);
+    setMeta(d);
+    setBlockHistory(null);
+    setJumpTo(blockId ?? undefined);
+    setEditorKey((k) => k + 1);
+    setRefreshKey((k) => k + 1);
+  };
+
   const trashed = meta.deletedAt !== null;
   const otherZone = meta.anchorTz !== localTimeZone();
   // Nur anzeigen, solange der geladene Stand zum Reglerpunkt passt (kein veralteter Stand nach Schließen/Wiederherstellen).
   const shown = past && points && index < points.length - 1 && points[index].at === past.at ? past : null;
 
   return (
-    <div className="ctx-docwrap">
-      <main className="ctx-doc">
+    <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
+      <Pane className="ctx-doc" aria-label={paneLabel}>
         <div className="ctx-doc__head">
           <button
             type="button"
@@ -216,13 +260,26 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
             <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
               Historie
             </button>
-            {!trashed && (
+            {!trashed && !side && (
               <Menu
                 label="Weitere Aktionen für dieses Dokument"
                 items={[{ label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() }]}
               />
             )}
           </span>
+          {side && (
+            <span className="ctx-doc__pane">
+              <button type="button" className="ctx-btn ctx-btn--quiet" title="Seiten tauschen" aria-label="Seiten tauschen" onClick={side.onSwap}>
+                ⇄
+              </button>
+              <button type="button" className="ctx-btn ctx-btn--quiet" title="Allein öffnen (mit Kontext)" onClick={side.onPromote}>
+                Allein öffnen
+              </button>
+              <button type="button" className="ctx-btn ctx-btn--quiet" aria-label="Zweites Dokument schließen" title="Schließen" onClick={side.onClose}>
+                ×
+              </button>
+            </span>
+          )}
         </div>
         {trashed && (
           <div className="ctx-notice" role="status">
@@ -235,11 +292,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
         {picking && (
           <AnchorTimePicker value={meta.anchorAt} now={now} onApply={applyAnchor} onCancel={() => setPicking(false)} />
         )}
-        <label htmlFor="ctx-title" className="ctx-visually-hidden">
+        <label htmlFor={titleId} className="ctx-visually-hidden">
           Titel
         </label>
         <input
-          id="ctx-title"
+          id={titleId}
           className="ctx-title"
           placeholder="Titel (optional)"
           value={title}
@@ -262,7 +319,14 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
           </div>
         )}
         {points && (
-          <HistoryBar points={points} index={index} onChange={(i) => void changeIndex(i)} onRestore={() => void restore()} restoring={restoring} />
+          <HistoryBar
+            points={points}
+            index={index}
+            onChange={(i) => void changeIndex(i)}
+            onRestore={() => void restore()}
+            restoring={restoring}
+            counts={shown ? { changed: shown.changed.length, removed: shown.removed.length } : undefined}
+          />
         )}
         <Suspense fallback={<div className="ctx-hint">Editor wird geladen …</div>}>
           {shown ? (
@@ -275,6 +339,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
               theme={theme}
               editable={false}
               highlight={shown.changed}
+              removed={shown.removed}
             />
           ) : (
             <Editor
@@ -286,14 +351,28 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
               initialBlocks={doc.blocks}
               theme={theme}
               autoFocus={autoFocus && editorKey === 0}
+              focusBlockId={editorKey === 0 ? focusBlock : jumpTo}
               onSaved={onSaved}
               onError={onError}
               flushRef={flushRef}
+              onBlockHistory={trashed ? undefined : (b) => void openBlockHistory(b)}
             />
           )}
         </Suspense>
-      </main>
-      <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenPerson={onOpenPerson} onError={onError} />
+        {blockHistory && (
+          <BlockHistory
+            api={api}
+            documentId={id}
+            blockId={blockHistory}
+            readOnly={trashed}
+            onRestore={restoreBlock}
+            onClose={() => setBlockHistory(null)}
+          />
+        )}
+      </Pane>
+      {!side && !hideSidebar && (
+        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenPerson={onOpenPerson} onError={onError} />
+      )}
     </div>
   );
 }

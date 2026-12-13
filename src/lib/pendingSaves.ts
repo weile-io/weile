@@ -14,7 +14,21 @@ export function registerFlusher(f: Flusher): () => void {
   };
 }
 
+const inflight = new Set<Promise<unknown>>();
+
+/**
+ * Meldet einen laufenden Speichervorgang an. Nötig, weil der Editor beim Verlassen eines Dokuments
+ * speichert, während die nächste Ansicht schon lädt (z. B. die Aufgabenliste).
+ */
+export function trackSave<T>(p: Promise<T>): Promise<T> {
+  inflight.add(p);
+  const done = () => inflight.delete(p);
+  p.then(done, done);
+  return p;
+}
+
 /** Alles Ausstehende speichern. Fehler melden die Komponenten selbst; hier wird nur gewartet. */
 export async function flushAll(): Promise<void> {
   await Promise.allSettled([...flushers].map(async (f) => f()));
+  await Promise.allSettled([...inflight]);
 }

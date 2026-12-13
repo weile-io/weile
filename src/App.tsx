@@ -7,17 +7,19 @@ import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
-import { localTimeZone } from './lib/time';
+import { localTimeZone, parseGermanDay } from './lib/time';
 import { DocumentView } from './views/DocumentView';
 import { exportVcards, PeopleView } from './views/PeopleView';
 import { PersonView } from './views/PersonView';
+import { TasksView } from './views/TasksView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 
 type Route =
-  | { view: 'timeline' }
+  | { view: 'timeline'; at?: number }
+  | { view: 'tasks' }
   | { view: 'trash' }
-  | { view: 'doc'; id: string; fresh?: boolean }
+  | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
   | { view: 'people'; focusNew?: boolean }
   | { view: 'person'; id: string; fresh?: boolean };
 
@@ -82,6 +84,25 @@ export function App({ api, now = Date.now }: Props) {
     },
     [pos],
   );
+  // Hauptdokument wechseln; ein daneben offenes Dokument bleibt (außer es wird selbst geöffnet).
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const openDoc = useCallback(
+    (id: string) => {
+      const r = routeRef.current;
+      const side = r.view === 'doc' && r.side !== id ? r.side : undefined;
+      go(side ? { view: 'doc', id, side } : { view: 'doc', id });
+    },
+    [go],
+  );
+  // Zweites Dokument neben dem Hauptdokument öffnen (nie dasselbe zweimal: zwei Editoren würden sich überschreiben).
+  const openSide = useCallback(
+    (id: string) => {
+      const r = routeRef.current;
+      if (r.view === 'doc' && r.id !== id) go({ view: 'doc', id: r.id, side: id });
+    },
+    [go],
+  );
   const back = useCallback(() => setPos((p) => Math.max(0, p - 1)), []);
   const forward = useCallback(() => setPos((p) => Math.min(stack.length - 1, p + 1)), [stack.length]);
   const onError = useCallback((m: string) => setError(m), []);
@@ -99,8 +120,15 @@ export function App({ api, now = Date.now }: Props) {
   );
 
   const runExport = useCallback(async () => {
-    setNotice({ text: 'Exportiere …' });
     try {
+      // Erst den Ordner wählen: Die Markdown-Erzeugung danach kann bei vielen Dokumenten dauern.
+      setNotice({ text: 'Zielordner wählen …' });
+      const dir = await api.chooseExportDir();
+      if (dir === null) {
+        setNotice({ text: 'Export abgebrochen.' });
+        return;
+      }
+      setNotice({ text: 'Exportiere …' });
       const { exportAll } = await import('./editor/exportAll');
       const path = await exportAll(api, now());
       setNotice({ text: `Exportiert (JSON mit Historie + Markdown) nach ${path}` });
@@ -131,6 +159,10 @@ export function App({ api, now = Date.now }: Props) {
     [api, go],
   );
 
+  const goRef = useRef(go);
+  useEffect(() => {
+    goRef.current = go;
+  }, [go]);
   const runVcardExport = useCallback(async () => {
     try {
       const { path, count } = await exportVcards(api, now());
@@ -188,6 +220,10 @@ export function App({ api, now = Date.now }: Props) {
       api.onQuitRequested(() => {
         void flushAll().finally(() => api.quitApp());
       }),
+      api.onOpenTasks(() => {
+        toggleOverlay(null);
+        goRef.current({ view: 'tasks' });
+      }),
     ];
     return () => offs.forEach((off) => off());
   }, [api, toggleOverlay]);
@@ -205,10 +241,13 @@ export function App({ api, now = Date.now }: Props) {
   const commands: Command[] = [
     { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
     { id: 'timeline', label: 'Zur Timeline', hint: 'Esc', run: () => go({ view: 'timeline' }) },
+    { id: 'goto-yesterday', label: 'Gehe zu gestern', run: () => go({ view: 'timeline', at: parseGermanDay('gestern', now())! }) },
+    { id: 'goto-date', label: 'Gehe zu Datum …', hint: 'z. B. 3.11.', fill: 'gehe zu ' },
+    { id: 'tasks', label: 'Aufgaben anzeigen', run: () => go({ view: 'tasks' }) },
     { id: 'people', label: 'Personen öffnen', run: () => go({ view: 'people' }) },
     { id: 'new-person', label: 'Neue Person', run: () => go({ view: 'people', focusNew: true }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
-    { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard)', run: () => void runExport() },
+    { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard) …', run: () => void runExport() },
     { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
     ...(desktop ? [{ id: 'quit', label: 'context beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
@@ -250,11 +289,11 @@ export function App({ api, now = Date.now }: Props) {
   );
 
   useEffect(() => {
-    docLinkStore.setOpenHandler((id) => go({ view: 'doc', id }));
+    docLinkStore.setOpenHandler(openDoc);
     docLinkStore.setLoader((id) => api.getDocument(id));
     personStore.setOpenHandler((id) => go({ view: 'person', id }));
     personStore.setLoader((id) => api.getPerson(id));
-  }, [api, go]);
+  }, [api, go, openDoc]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -293,6 +332,14 @@ export function App({ api, now = Date.now }: Props) {
           <button
             type="button"
             className="ctx-nav__item"
+            aria-current={route.view === 'tasks' ? 'page' : undefined}
+            onClick={() => go({ view: 'tasks' })}
+          >
+            Aufgaben
+          </button>
+          <button
+            type="button"
+            className="ctx-nav__item"
             aria-current={route.view === 'people' || route.view === 'person' ? 'page' : undefined}
             onClick={() => go({ view: 'people' })}
           >
@@ -315,7 +362,7 @@ export function App({ api, now = Date.now }: Props) {
           label="Weitere Aktionen"
           items={[
             { label: 'Papierkorb', run: () => go({ view: 'trash' }) },
-            { label: 'Alles exportieren', run: () => void runExport() },
+            { label: 'Alles exportieren …', run: () => void runExport() },
             { label: 'Tastenkürzel und Einstellungen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
           ]}
         />
@@ -345,7 +392,17 @@ export function App({ api, now = Date.now }: Props) {
         </div>
       )}
       {route.view === 'timeline' ? (
-        <TimelineView key={`tl-${pos}-${reload}`} api={api} now={now} onOpen={(id) => go({ view: 'doc', id })} onCreate={(at) => void create(at)} onError={onError} />
+        <TimelineView
+          key={`tl-${pos}-${reload}`}
+          api={api}
+          now={now}
+          goTo={route.at}
+          onOpen={(id) => go({ view: 'doc', id })}
+          onCreate={(at) => void create(at)}
+          onError={onError}
+        />
+      ) : route.view === 'tasks' ? (
+        <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => go({ view: 'doc', id, block })} onError={onError} />
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
       ) : route.view === 'people' ? (
@@ -368,25 +425,51 @@ export function App({ api, now = Date.now }: Props) {
           onError={onError}
         />
       ) : (
-        <DocumentView
-          key={route.id}
-          api={api}
-          id={route.id}
-          now={now}
-          theme={theme}
-          autoFocus={route.fresh}
-          onOpen={(docId) => go({ view: 'doc', id: docId })}
-          onOpenPerson={(personId) => go({ view: 'person', id: personId })}
-          onTrashed={onTrashed}
-          onError={onError}
-        />
+        <div className={route.side ? 'ctx-split ctx-split--two' : 'ctx-split'}>
+          <DocumentView
+            key={route.id}
+            api={api}
+            id={route.id}
+            now={now}
+            theme={theme}
+            autoFocus={route.fresh}
+            focusBlock={route.block}
+            onOpen={openDoc}
+            onOpenPerson={(personId) => go({ view: 'person', id: personId })}
+            onOpenSide={openSide}
+            hideSidebar={route.side !== undefined}
+            onTrashed={onTrashed}
+            onError={onError}
+          />
+          {route.side && (
+            <DocumentView
+              key={`side-${route.side}`}
+              api={api}
+              id={route.side}
+              now={now}
+              theme={theme}
+              onOpen={openDoc}
+              onOpenPerson={(personId) => go({ view: 'person', id: personId })}
+              onTrashed={onTrashed}
+              onError={onError}
+              side={{
+                onClose: () => go({ view: 'doc', id: route.id }),
+                onSwap: () => go({ view: 'doc', id: route.side!, side: route.id }),
+                onPromote: () => go({ view: 'doc', id: route.side! }),
+              }}
+            />
+          )}
+        </div>
       )}
       {palette && (
         <CommandPalette
           api={api}
           commands={commands}
-          onOpenDocument={(id) => go({ view: 'doc', id })}
+          onOpenDocument={openDoc}
           onOpenPerson={(id) => go({ view: 'person', id })}
+          onOpenDocumentSide={route.view === 'doc' ? openSide : undefined}
+          onGoTo={(at) => go({ view: 'timeline', at })}
+          now={now}
           onClose={() => toggleOverlay(null)}
           onError={onError}
         />

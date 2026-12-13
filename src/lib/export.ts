@@ -76,6 +76,8 @@ const linkSafe = (s: string) => s.replace(/[[\]|]/g, ' ').replace(/\s+/g, ' ').t
 /**
  * Eigene Inline-Elemente in Text umwandeln, damit BlockNotes Standard-Markdown-Export sie versteht:
  * `docLink` → `[[Dateiname|Titel]]` (Obsidian-Wikilink auf die exportierte Datei), `tag` → `#tag`,
+ * `due` → `📅 2026-12-08` bzw. `📅 2026-12-08 14:00` (Datumsschreibweise des Obsidian-Plugins „Tasks“,
+ * das allerdings nur das Datum auswertet).
  * `personMention` → `@Name`.
  */
 export function prepareBlocks(
@@ -93,6 +95,12 @@ export function prepareBlocks(
         return text(t ? `[[${t.name}|${linkSafe(t.label) || t.name}]]` : '(gelöschtes Dokument)');
       }
       if (o.type === 'tag') return text(`#${String(o.props?.name ?? '')}`);
+      if (o.type === 'due') {
+        const at = Number(o.props?.at);
+        if (!(at > 0)) return text('');
+        const z = zonedParts(at, String(o.props?.tz || 'UTC'));
+        return text(`📅 ${z.y}-${two(z.mo)}-${two(z.d)}${o.props?.allDay === false ? ` ${two(z.h)}:${two(z.mi)}` : ''}`);
+      }
       if (o.type === 'personMention') return text(`@${personName(String(o.props?.personId ?? '')) ?? '(gelöschte Person)'}`);
       return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
     }

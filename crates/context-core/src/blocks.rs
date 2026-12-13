@@ -68,6 +68,31 @@ pub struct Extracted {
     pub tags: BTreeSet<String>,
     /// IDs erwähnter Personen (`personMention`).
     pub people: BTreeSet<String>,
+    /// Früheste Fälligkeit (`due`-Inline-Element) im Block.
+    pub due: Option<Due>,
+}
+
+/// Fälligkeit aus einem `due`-Inline-Element (`props: { at, allDay, tz }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Due {
+    /// ms UTC; bei ganztägig der Beginn des lokalen Tags.
+    pub at: i64,
+    pub all_day: bool,
+}
+
+/// Liest ein `due`-Inline-Element; `None`, wenn kein gültiger Zeitpunkt gesetzt ist.
+pub fn parse_due(item: &Value) -> Option<Due> {
+    let props = item.get("props")?;
+    let at = props
+        .get("at")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))?;
+    (at > 0).then(|| Due {
+        at,
+        all_day: props
+            .get("allDay")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
 }
 
 /// Normalisiert einen Tag: ohne führendes `#`, getrimmt, klein geschrieben.
@@ -75,8 +100,8 @@ pub fn normalize_tag(raw: &str) -> String {
     raw.trim().trim_start_matches('#').trim().to_lowercase()
 }
 
-/// Liest Text, Dokument-Links (`docLink`), Tags (`tag`) und Personen (`personMention`) aus dem
-/// Inhalt eines Blocks. Läuft generisch durch das JSON, damit auch Tabellen und verschachtelte
+/// Liest Text, Dokument-Links (`docLink`), Tags (`tag`), Personen (`personMention`) und Fälligkeit
+/// (`due`) aus dem Inhalt eines Blocks. Läuft generisch durch das JSON, damit auch Tabellen und verschachtelte
 /// Inhalte erfasst werden. Erwähnte Personen erscheinen im Text nicht (nur die ID ist gespeichert).
 pub fn extract(content: Option<&Value>) -> Extracted {
     extract_with(content, &|_| None)
@@ -153,6 +178,13 @@ fn walk(
                     }
                 }
             }
+            Some("due") => {
+                if let Some(d) = parse_due(v) {
+                    if ex.due.is_none_or(|old| d.at < old.at) {
+                        ex.due = Some(d);
+                    }
+                }
+            }
             Some("personMention") => {
                 if let Some(id) = map
                     .get("props")
@@ -170,6 +202,72 @@ fn walk(
         },
         _ => {}
     }
+}
+
+/// Block-Typ von BlockNote für Checklisten-Einträge; jeder davon ist eine Aufgabe.
+pub const TASK_TYPE: &str = "checkListItem";
+
+/// Ob ein Checklisten-Block abgehakt ist (`props.checked`).
+pub fn is_checked(props: &Value) -> bool {
+    props
+        .get("checked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// IDs aller Blöcke einer Struktur in Dokument-Reihenfolge (Tiefensuche).
+pub fn order(structure: &[StructureNode]) -> Vec<String> {
+    fn walk(nodes: &[StructureNode], out: &mut Vec<String>) {
+        for n in nodes {
+            out.push(n.id.clone());
+            walk(&n.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(structure, &mut out);
+    out
+}
+
+/// Ersetzt alle `due`-Elemente im Inhalt eines Blocks durch `due` (am Ende) bzw. entfernt sie.
+pub fn replace_due(content: Option<Value>, due: Option<Value>) -> Value {
+    let mut items: Vec<Value> = match content {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    items.retain(|i| i.get("type").and_then(Value::as_str) != Some("due"));
+    // Leerzeichen vor dem Element wieder entfernen.
+    while let Some(last) = items.last_mut() {
+        let Some(text) = last.get("text").and_then(Value::as_str) else {
+            break;
+        };
+        let trimmed = text.trim_end().to_string();
+        if trimmed.is_empty() {
+            items.pop();
+        } else {
+            last["text"] = Value::String(trimmed);
+            break;
+        }
+    }
+    if let Some(due) = due {
+        if !items.is_empty() {
+            items.push(serde_json::json!({ "type": "text", "text": " ", "styles": {} }));
+        }
+        items.push(due);
+    }
+    Value::Array(items)
+}
+
+/// Sucht einen Block im Baum und gibt ihn veränderbar zurück.
+pub fn find_mut<'a>(blocks: &'a mut [Block], id: &str) -> Option<&'a mut Block> {
+    for b in blocks {
+        if b.id == id {
+            return Some(b);
+        }
+        if let Some(found) = find_mut(&mut b.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Kürzt Text auf höchstens `max` Zeichen (an Zeichengrenzen) und hängt `…` an.

@@ -9,7 +9,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md). Was noch fehlt oder ungeprüft ist:
 [docs/OFFENE_PUNKTE.md](docs/OFFENE_PUNKTE.md).
 
-## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + KI-Agenten + Personen)
+## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + KI-Agenten + Personen + Aufgaben + Nebeneinander + Block-Historie)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -25,18 +25,38 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Kontext-Seitenleiste im Dokument: „Zeitlich nah“ (Zeitfenster ±1 h … ±1 Monat, wird
   gespeichert), „Parallel bearbeitet“, „Backlinks“. Klick zeigt eine Vorschau, Doppelklick öffnet.
 - Historie: Schieberegler über alle Bearbeitungsstände, frühere Stände schreibgeschützt mit
-  hervorgehobenen Änderungen gegenüber dem Stand davor, „Diesen Stand wiederherstellen“.
+  hervorgehobenen Änderungen gegenüber dem Stand davor (entfernte Blöcke durchgestrichen an ihrer
+  alten Stelle), „Diesen Stand wiederherstellen“.
+- Historie pro Block: Uhr am linken Blockrand (oder `Strg/⌘ + Umschalt + H`) zeigt alle Fassungen
+  dieses Blocks mit Wort-Diff; eine Fassung lässt sich einzeln wiederherstellen.
+- „Gehe zu“ in der Befehlspalette: `Strg/⌘ + K`, dann z. B. „gestern“, „3.11.“ oder „letzten
+  Montag“ springt in der Timeline zu diesem Tag.
 - Suche oben in der Timeline (Wörter als Präfix, `#tag` als Filter). Treffer sind im Text
   hervorgehoben und auf der Zeitachse markiert.
 - Befehlspalette `Strg/⌘ + K`: Dokumente finden und öffnen, Befehle (neu, Timeline, Papierkorb,
   Export).
 - Löschen mit „Rückgängig“, Papierkorb mit Wiederherstellen und endgültigem Löschen.
-- Export in den Download-Ordner: `json/` (verlustfrei, mit Historie, Personen unter
-  `json/personen/`), `markdown/` (mit YAML-Frontmatter und Obsidian-Links) und `personen.vcf`.
+- Export in einen wählbaren Ordner (Systemdialog, merkt sich die Wahl; anfangs Downloads): `json/`
+  (verlustfrei, mit Historie, Personen unter `json/personen/`), `markdown/` (mit YAML-Frontmatter
+  und Obsidian-Links) und `personen.vcf`. Der vCard-Export allein landet im selben Ordner.
 - Tastenkürzel passend zur Plattform beschriftet (⌘ bzw. Strg). Übersicht mit `Strg/⌘ + /`;
   `/` springt ins Suchfeld der Timeline.
 - Systemweite Schnellnotiz mit `Strg/⌘ + Alt + N` (änderbar): neues Dokument zum Zeitpunkt des
   Tastendrucks, solange die App läuft. Unter Linux nur mit X11, nicht unter Wayland.
+- Aufgaben: jede Checkliste (`/` → „Checkliste“) ist eine Aufgabe. Die Ansicht „Aufgaben“ zeigt
+  alle offenen Aufgaben nach Dokument, Abhaken geht direkt dort und landet in der Historie des
+  Dokuments. Erledigte sind darunter aufklappbar.
+- Dokumentkarten in Timeline und Seitenleiste zeigen offene Aufgaben und die nächste Fälligkeit;
+  ein Klick auf eine Aufgabe in der Liste springt direkt zu ihr ins Dokument.
+- Fälligkeit: `/` → „Fälligkeit“ setzt ein Datum („morgen“, „Fr 14 Uhr“, „nächste Woche“) als
+  Chip in die Aufgabe; Klick darauf ändert es. Die Aufgabenansicht gliedert in Überfällig, Heute,
+  Demnächst und Ohne Fälligkeit und kann die Fälligkeit auch selbst setzen.
+- Zwei Dokumente nebeneinander: „Daneben öffnen“ (oder `Strg/⌘ + Klick`) in der
+  Kontext-Seitenleiste, in der Befehlspalette `Strg/⌘ + Enter`. Beide sind bearbeitbar, ⇄ tauscht.
+- Autostart beim Anmelden (abschaltbar, Standard aus, unter `Strg/⌘ + /`): startet versteckt
+  mit Tray-Symbol, damit Schnellnotiz und Erinnerungen ab der Anmeldung wirken.
+- Erinnerungen (Desktop): Systemmeldung, wenn eine Aufgabe fällig wird (ganztägige um 9:00,
+  einstellbar unter `Strg/⌘ + /`); Klick öffnet die Aufgaben. Nur solange die App läuft.
 - Personen mit Kontaktdaten, Firma, Abteilung, Position, Adressen, Geburtstag, Links und Notiz;
   Änderungen mit Verlauf. Liste nach Firma gruppiert, mit Suche und Firmenfilter. Im Text mit `@`
   erwähnen; die Personenseite zeigt alle Notizen mit der Person, die Seitenleiste im Dokument die

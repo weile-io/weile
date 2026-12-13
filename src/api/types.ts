@@ -21,6 +21,11 @@ export interface DocumentMeta {
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
+  /** Anzahl offener Aufgaben im Dokument. */
+  openTasks: number;
+  /** Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn). */
+  nextDueAt: number | null;
+  nextDueAllDay: boolean;
 }
 
 export interface DocumentData extends DocumentMeta {
@@ -32,6 +37,15 @@ export interface SaveResult {
   updated: string[];
   deleted: string[];
   structureChanged: boolean;
+}
+
+/** Eine Fassung eines Blocks; `block` ohne Kinder, `null` bei einer Löschung. */
+export interface BlockVersion {
+  versionId: number;
+  at: number;
+  until: number;
+  deleted: boolean;
+  block: BlockJson | null;
 }
 
 export interface HistoryPoint {
@@ -48,6 +62,27 @@ export interface NearDocument extends DocumentMeta {
 export interface ParallelDocument extends DocumentMeta {
   from: number;
   to: number;
+}
+
+/** Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument. */
+export interface Task {
+  documentId: string;
+  blockId: string;
+  text: string;
+  checked: boolean;
+  /** Seit wann abgehakt (ms UTC); `null` bei offenen Aufgaben. */
+  checkedAt: number | null;
+  /** Fälligkeit (ms UTC); bei ganztägig der Beginn des lokalen Tags. */
+  dueAt: number | null;
+  dueAllDay: boolean;
+  document: DocumentMeta;
+}
+
+/** Neue Fälligkeit einer Aufgabe; `tz` = IANA-Zone, in der sie gemeint ist. */
+export interface DueInput {
+  at: number;
+  allDay: boolean;
+  tz: string;
 }
 
 /** Markierung der Treffer in `SearchHit.excerpt` (wie `HIT_START`/`HIT_END` im Rust-Kern). */
@@ -152,6 +187,20 @@ export interface BackgroundStatus {
   asked: boolean;
 }
 
+/** Autostart beim Anmelden (nur Desktop). Der Eintrag liegt beim Betriebssystem. */
+export interface AutostartStatus {
+  enabled: boolean;
+  /** Hinweis, z. B. in der Entwicklungsversion. */
+  note: string | null;
+}
+
+/** Erinnerungen an fällige Aufgaben (nur Desktop). */
+export interface ReminderSettings {
+  enabled: boolean;
+  /** Uhrzeit für ganztägige Fälligkeiten, `HH:MM`. */
+  allDayTime: string;
+}
+
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
 
 /** Zugang für KI-Agenten über MCP (nur Desktop). */
@@ -181,12 +230,25 @@ export interface ContextApi {
   history(id: string): Promise<HistoryPoint[]>;
   documentAt(id: string, at: number): Promise<BlockJson[]>;
   restoreVersion(id: string, at: number): Promise<SaveResult>;
+  /** Alle Fassungen eines Blocks, älteste zuerst (Historie pro Block). */
+  blockHistory(id: string, blockId: string): Promise<BlockVersion[]>;
+  /** Block auf eine Fassung zurücksetzen (Kinder bleiben); neue Fassung, nichts wird überschrieben. */
+  restoreBlock(id: string, versionId: number): Promise<SaveResult>;
   near(id: string, windowMs: number): Promise<NearDocument[]>;
   parallel(id: string): Promise<ParallelDocument[]>;
   backlinks(id: string): Promise<DocumentMeta[]>;
   search(query: string): Promise<SearchHit[]>;
   suggestDocuments(query: string, around: number, exclude?: string): Promise<DocumentMeta[]>;
   allTags(): Promise<[string, number][]>;
+  /**
+   * Aufgaben aller Dokumente außerhalb des Papierkorbs: zuerst die offenen (Dokument nach Ankerzeit,
+   * neueste zuerst; darin in Dokument-Reihenfolge), mit `includeDone` danach die zuletzt erledigten.
+   */
+  listTasks(includeDone: boolean): Promise<Task[]>;
+  /** Hakt eine Aufgabe ab oder öffnet sie wieder; landet wie jede Bearbeitung in der Historie. */
+  setTaskChecked(documentId: string, blockId: string, checked: boolean): Promise<SaveResult>;
+  /** Setzt die Fälligkeit (ersetzt ein vorhandenes `due`-Element im Block) oder entfernt sie mit `null`. */
+  setTaskDue(documentId: string, blockId: string, due: DueInput | null): Promise<SaveResult>;
   trash(id: string): Promise<DocumentMeta>;
   restore(id: string): Promise<DocumentMeta>;
   listTrash(): Promise<DocumentMeta[]>;
@@ -199,7 +261,12 @@ export interface ContextApi {
    * optional `personen.vcf` in einen neuen Ordner; gibt den Pfad zurück.
    */
   exportAll(folder: string, files: ExportFile[], vcard?: string): Promise<string>;
-  /** Eine Textdatei in den Download-Ordner schreiben (nichts wird überschrieben); gibt den Pfad zurück. */
+  /**
+   * Zielordner für `exportAll` und `saveDownload` wählen (nativer Dialog, beginnt im zuletzt gewählten
+   * Ordner; die Wahl wird gespeichert). `null` bei Abbruch.
+   */
+  chooseExportDir(): Promise<string | null>;
+  /** Eine Textdatei in den Zielordner für Exporte schreiben (nichts wird überschrieben); gibt den Pfad zurück. */
   saveDownload(name: string, text: string): Promise<string>;
   createPerson(data: PersonData): Promise<Person>;
   getPerson(id: string): Promise<Person>;
@@ -233,6 +300,17 @@ export interface ContextApi {
   requestQuit(): Promise<void>;
   /** Sofort beenden (nach dem Speichern). */
   quitApp(): Promise<void>;
+  /** `null` in der Browser-Vorschau. */
+  autostartStatus(): Promise<AutostartStatus | null>;
+  /** Autostart ein-/ausschalten; beim Autostart startet die App versteckt (nur Tray). */
+  setAutostart(enabled: boolean): Promise<AutostartStatus>;
+  /** `null` in der Browser-Vorschau (dort gibt es keine Systembenachrichtigungen). */
+  reminderSettings(): Promise<ReminderSettings | null>;
+  setReminderSettings(settings: ReminderSettings): Promise<ReminderSettings>;
+  /** Zeigt eine Probemeldung, um zu prüfen, ob das System Benachrichtigungen von context zeigt. */
+  testNotification(): Promise<void>;
+  /** Klick auf eine Erinnerung: Aufgabenansicht öffnen. */
+  onOpenTasks(handler: () => void): () => void;
   /** Erstes Schließen: Frage anzeigen, ob die App im Hintergrund weiterlaufen soll. */
   onBackgroundAsk(handler: () => void): () => void;
   /** Das Fenster wurde versteckt. */

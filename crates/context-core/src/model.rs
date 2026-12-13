@@ -55,6 +55,14 @@ pub struct DocumentMeta {
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
+    /// Anzahl offener Aufgaben im Dokument.
+    #[serde(default)]
+    pub open_tasks: i64,
+    /// Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+    #[serde(default)]
+    pub next_due_at: Option<i64>,
+    #[serde(default)]
+    pub next_due_all_day: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +96,20 @@ impl SaveResult {
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPoint {
     pub at: i64,
+}
+
+/// Eine Fassung eines einzelnen Blocks (Historie pro Block). Bearbeitungen innerhalb des
+/// Zusammenfassungsfensters bilden eine Fassung von `at` bis `until`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockVersion {
+    pub version_id: i64,
+    pub at: i64,
+    pub until: i64,
+    /// Block wurde hier entfernt; dann ist `block` leer.
+    pub deleted: bool,
+    /// Der Block ohne Kinder (die haben ihre eigene Historie).
+    pub block: Option<Block>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +171,33 @@ pub struct ExportFile {
     /// Dateiname ohne Endung, z. B. `2026-12-06_1432_Planung`.
     pub name: String,
     pub markdown: String,
+}
+
+/// Neue Fälligkeit einer Aufgabe (für `Store::set_task_due`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DueInput {
+    pub at: i64,
+    pub all_day: bool,
+    /// IANA-Zone, in der die Fälligkeit gemeint ist.
+    pub tz: String,
+}
+
+/// Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub document_id: String,
+    pub block_id: String,
+    pub text: String,
+    pub checked: bool,
+    /// Seit wann abgehakt (ms UTC); `None` bei offenen Aufgaben.
+    pub checked_at: Option<i64>,
+    /// Fälligkeit (ms UTC); bei ganztägig der Beginn des lokalen Tags.
+    pub due_at: Option<i64>,
+    pub due_all_day: bool,
+    /// Das Dokument, in dem die Aufgabe steht.
+    pub document: DocumentMeta,
 }
 
 // ---------------------------------------------------------------------- Personen

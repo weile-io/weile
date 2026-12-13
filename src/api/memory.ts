@@ -1,9 +1,10 @@
-import { extractBlocks, normalizeTag } from '../lib/blocks';
+import { extractBlocks, findTasks, normalizeTag, withTaskChecked, withTaskDue } from '../lib/blocks';
 import { displayName, fold, normalizePerson, searchText, sortKey } from '../lib/people';
 import {
   HIT_END,
   HIT_START,
   type BlockJson,
+  type BlockVersion,
   type ContextApi,
   type DocumentData,
   type DocumentMeta,
@@ -12,6 +13,7 @@ import {
   type PersonData,
   type PersonVersion,
   type SaveResult,
+  type Task,
 } from './types';
 
 interface PersonEntry {
@@ -21,10 +23,12 @@ interface PersonEntry {
 }
 
 interface Entry {
-  meta: Omit<DocumentMeta, 'snippet' | 'tags'>;
+  meta: Omit<DocumentMeta, 'snippet' | 'tags' | 'openTasks' | 'nextDueAt' | 'nextDueAllDay'>;
   blocks: BlockJson[];
   /** Ein Schnappschuss pro Speichern, für die Historie. */
   versions: { at: number; blocks: BlockJson[] }[];
+  /** Seit wann eine Aufgabe abgehakt ist, je Block-ID (Rust: `tasks.checked_at`). */
+  checkedAt: Map<string, number>;
 }
 
 const clone = <T,>(v: T): T => structuredClone(v);
@@ -36,6 +40,15 @@ function flatIds(blocks: BlockJson[], out = new Map<string, string>()): Map<stri
     flatIds(children ?? [], out);
   });
   return out;
+}
+
+function findBlock(blocks: BlockJson[], id: string): BlockJson | null {
+  for (const b of blocks) {
+    if (b.id === id) return b;
+    const inner = findBlock(b.children ?? [], id);
+    if (inner) return inner;
+  }
+  return null;
 }
 
 function structureOf(blocks: BlockJson[]): string {
@@ -66,7 +79,7 @@ export interface MemoryApiExtras {
   downloads: { name: string; text: string }[];
   triggerQuickNote: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'documents-changed') => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
 }
@@ -88,6 +101,8 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     };
   };
   let seq = 0;
+  let versionSeq = 0;
+  const blockVersions = new Map<number, { docId: string; blockId: string; block: BlockJson | null }>();
   let personSeq = 0;
 
   const getPerson = (id: string): PersonEntry => {
@@ -122,7 +137,9 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
   const metaOf = (e: Entry): DocumentMeta => {
     const ex = extractBlocks(e.blocks, personName);
     const snippet = ex.text.length > 200 ? ex.text.slice(0, 200) + '…' : ex.text;
-    return { ...e.meta, snippet, tags: ex.tags };
+    const open = findTasks(e.blocks).filter((t) => !t.checked);
+    const next = open.filter((t) => t.dueAt !== null).sort((a, b) => a.dueAt! - b.dueAt!)[0];
+    return { ...e.meta, snippet, tags: ex.tags, openTasks: open.length, nextDueAt: next?.dueAt ?? null, nextDueAllDay: next?.dueAllDay ?? false };
   };
   const live = () => [...docs.values()].filter((e) => e.meta.deletedAt === null).map(metaOf);
   const byAnchorDesc = (a: DocumentMeta, b: DocumentMeta) => b.anchorAt - a.anchorAt || b.id.localeCompare(a.id);
@@ -136,6 +153,7 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
         meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null },
         blocks: [],
         versions: [],
+        checkedAt: new Map(),
       };
       docs.set(id, e);
       return metaOf(e);
@@ -159,6 +177,9 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
         const now = clock();
         e.blocks = clone(blocks);
         e.meta.updatedAt = now;
+        const done = new Set(findTasks(blocks).filter((t) => t.checked).map((t) => t.blockId));
+        [...e.checkedAt.keys()].forEach((k) => !done.has(k) && e.checkedAt.delete(k));
+        done.forEach((k) => !e.checkedAt.has(k) && e.checkedAt.set(k, now));
         e.versions.push({ at: now, blocks: clone(blocks) });
       }
       return res;
@@ -191,6 +212,33 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     },
     async restoreVersion(id, at) {
       return api.saveDocument(id, await api.documentAt(id, at));
+    },
+    async blockHistory(id, blockId) {
+      // Aus den Schnappschüssen: jede Änderung des Blocks selbst (ohne Kinder) ist eine Fassung.
+      const out: BlockVersion[] = [];
+      let last: string | null = null;
+      for (const v of get(id).versions) {
+        const b = findBlock(v.blocks, blockId);
+        const own = b ? JSON.stringify({ ...b, children: [] }) : null;
+        if (own === last) continue;
+        if (own === null && last === null) continue;
+        last = own;
+        const versionId = ++versionSeq;
+        const block = b ? { ...clone(b), children: [] } : null;
+        blockVersions.set(versionId, { docId: id, blockId, block });
+        out.push({ versionId, at: v.at, until: v.at, deleted: block === null, block });
+      }
+      return out;
+    },
+    async restoreBlock(id, versionId) {
+      const v = blockVersions.get(versionId);
+      if (!v || v.docId !== id) throw new Error(`Nicht gefunden: Fassung ${versionId} in Dokument ${id}`);
+      if (!v.block) throw new Error('Ungültig: Eine Löschung lässt sich nicht wiederherstellen');
+      const blocks = clone(get(id).blocks);
+      const cur = findBlock(blocks, v.blockId);
+      if (!cur) throw new Error(`Nicht gefunden: Block ${v.blockId} ist nicht mehr im Dokument`);
+      Object.assign(cur, { type: v.block.type, props: clone(v.block.props), content: clone(v.block.content) });
+      return api.saveDocument(id, blocks);
     },
     async near(id, windowMs) {
       const me = metaOf(get(id));
@@ -242,6 +290,32 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
       const counts = new Map<string, number>();
       live().forEach((m) => m.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)));
       return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    },
+    async listTasks(includeDone) {
+      const all: Task[] = [...docs.values()]
+        .filter((e) => e.meta.deletedAt === null)
+        .flatMap((e) => {
+          const document = metaOf(e);
+          return findTasks(e.blocks).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
+        });
+      // Stabil sortiert: innerhalb eines Dokuments bleibt die Dokument-Reihenfolge erhalten.
+      const open = all.filter((t) => !t.checked).sort((a, b) => byAnchorDesc(a.document, b.document));
+      const done = all.filter((t) => t.checked).sort((a, b) => (b.checkedAt ?? 0) - (a.checkedAt ?? 0)).slice(0, 100);
+      return includeDone ? [...open, ...done] : open;
+    },
+    async setTaskChecked(documentId, blockId, checked) {
+      const e = get(documentId);
+      const exists = findTasks(e.blocks).some((t) => t.blockId === blockId);
+      const next = withTaskChecked(e.blocks, blockId, checked);
+      if (!exists || !next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
+      return api.saveDocument(documentId, next);
+    },
+    async setTaskDue(documentId, blockId, due) {
+      if (due && (!(due.at > 0) || !due.tz.trim())) throw new Error('Ungültig: Fälligkeit ohne Zeitpunkt oder Zeitzone');
+      const e = get(documentId);
+      const next = withTaskDue(e.blocks, blockId, due);
+      if (!next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
+      return api.saveDocument(documentId, next);
     },
     async trash(id) {
       const e = get(id);
@@ -297,6 +371,22 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     async quitApp() {
       calls.push('quitApp');
     },
+    async autostartStatus() {
+      return null;
+    },
+    async setAutostart() {
+      throw new Error('Autostart gibt es nur in der Desktop-App');
+    },
+    async reminderSettings() {
+      return null;
+    },
+    async setReminderSettings() {
+      throw new Error('Erinnerungen gibt es nur in der Desktop-App');
+    },
+    async testNotification() {
+      throw new Error('Benachrichtigungen gibt es nur in der Desktop-App');
+    },
+    onOpenTasks: (h) => subscribe('open-tasks', h),
     onBackgroundAsk: (h) => subscribe('background-ask', h),
     onWindowHidden: (h) => subscribe('window-hidden', h),
     onQuitRequested: (h) => subscribe('quit-requested', h),
@@ -316,6 +406,10 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
       throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
     },
     onDocumentsChanged: (h) => subscribe('documents-changed', () => h('')),
+    async chooseExportDir() {
+      calls.push('chooseExportDir');
+      return 'Browser-Vorschau';
+    },
     async exportAll(folder: string, files: ExportFile[], vcard?: string) {
       exports.push({ folder, files: clone(files), vcard });
       return `Browser-Vorschau – nichts geschrieben (${folder}, ${files.length} Markdown-Dateien)`;

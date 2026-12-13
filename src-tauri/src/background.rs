@@ -97,7 +97,7 @@ pub fn load(store: &Store) -> Status {
 }
 
 fn save<R: Runtime>(app: &AppHandle<R>, st: &Status) -> Result<(), String> {
-    let db = app.state::<Mutex<Store>>();
+    let db = app.state::<crate::SharedStore>();
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     store
         .set_setting(SETTING_ENABLED, &Value::Bool(st.enabled))

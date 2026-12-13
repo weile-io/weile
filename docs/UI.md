@@ -40,7 +40,7 @@ Startansicht:                      Dokument offen:
 
 ## 2a. Kopfleiste (Umbau 13.12.2026)
 
-- Links Reiter **Timeline** und **Personen** (der aktive ist hervorgehoben; im Dokument gilt
+- Links Reiter **Timeline**, **Aufgaben** und **Personen** (der aktive ist hervorgehoben; im Dokument gilt
   Timeline, auf einer Personenseite Personen), rechts „Suchen … ⌘K“ (nicht auf der Timeline, die hat
   ein eigenes Suchfeld), ein **„…“-Menü** mit Papierkorb, „Alles exportieren“ und „Tastenkürzel und
   Einstellungen“, dann „+ Neu“. Die früheren Knöpfe „← Timeline“/„← Personen“ entfallen.
@@ -85,10 +85,16 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 ## 4. Historie
 
 - **Phase A – Zeitschieberegler** über dem Dokument: Ziehen zeigt den Stand zum gewählten Zeitpunkt
-  schreibgeschützt; geänderte Blöcke farbig markiert. „Diesen Stand wiederherstellen“ für einzelne
+  schreibgeschützt; geänderte Blöcke farbig markiert, in diesem Schritt entfernte Blöcke stehen
+  rot hinterlegt und durchgestrichen an ihrer alten Stelle (F6). Die Leiste nennt die Anzahl
+  („2 Blöcke neu oder geändert“, „1 Block entfernt“). „Diesen Stand wiederherstellen“ für einzelne
   Blöcke oder das ganze Dokument (Wiederherstellen = neue Version, nichts wird überschrieben).
-- **Phase B – Historie pro Block:** beim Überfahren eines Blocks ein Uhr-Symbol am Rand → Popover
-  mit allen Versionen dieses Blocks und Text-Diff.
+- **Phase B – Historie pro Block** (umgesetzt): beim Überfahren eines Blocks eine Uhr im
+  Seitenmenü am linken Rand (neben + und Ziehgriff), per Tastatur `Strg/⌘ + Umschalt + H` für den
+  Block mit dem Cursor. Öffnet einen Dialog (statt Popover, damit er auch per Tastatur gut bedienbar
+  ist) mit allen Fassungen, neueste oben: Zeit, Status (Angelegt/Geändert/Aktuell/Entfernt), Blocktyp
+  bzw. Typwechsel, Wort-Diff zur Fassung davor (neu hinterlegt, weggefallen durchgestrichen) und
+  „Diese Fassung wiederherstellen“. Nur in bearbeitbaren Dokumenten.
 
 ## 5. Kontext-Seitenleiste
 
@@ -99,7 +105,14 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - **Klick** auf einen Eintrag: Vorschau klappt in der Seitenleiste auf (schreibgeschützt).
 - **Doppelklick** (oder „Öffnen“ in der Vorschau): wechselt zum Dokument; Verlauf wie im Browser
   (`Cmd/Ctrl+[` / `]`).
-- **Nach v1:** `Cmd/Ctrl+Klick` öffnet das Dokument nebeneinander in einer zweiten Editor-Spalte.
+- **Daneben öffnen:** `Cmd/Ctrl+Klick` auf einen Eintrag oder „Daneben öffnen“ in der Vorschau
+  öffnet das Dokument in einer zweiten Spalte rechts, beide bearbeitbar. In der Befehlspalette
+  tut das `Cmd/Ctrl+Enter` (bzw. `Cmd/Ctrl+Klick`), solange ein Dokument offen ist.
+  - Die Seitenleiste weicht so lange der zweiten Spalte. Jede Spalte scrollt für sich; unter
+    900 px Breite stehen sie untereinander.
+  - Kopf der zweiten Spalte: **⇄** tauscht die Seiten, **Allein öffnen** macht sie zum
+    Hauptdokument (mit Seitenleiste), **×** schließt sie. Kein „…“-Menü (In den Papierkorb) in der zweiten Spalte.
+  - Dasselbe Dokument kann nicht in beiden Spalten offen sein.
 
 ## 6. Ankerzeit im Dokument
 
@@ -118,7 +131,12 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - **Befehlspalette `Cmd/Ctrl+K`** (überall): Dokumente nach Titel/Inhalt finden und direkt öffnen,
   dazu Befehle („Neues Dokument“, „Gehe zu gestern“, „Papierkorb“, „Export“).
 - Beide nutzen dieselbe FTS5-Suche im Backend.
-- *Umsetzung (Phase 3):* „Gehe zu gestern“ fehlt noch. `Strg/⌘+K` wird in der Capture-Phase
+- *Gehe zu Datum (F5):* In der Palette „Gehe zu gestern“ und „Gehe zu Datum …“ (füllt „gehe zu “
+  ins Feld). Erkennt die Eingabe einen Tag („gestern“, „3.11.“, „letzten Montag“, „3. November
+  2025“, wahlweise mit „gehe zu“ davor), steht „Gehe zu Montag, 3. November 2025“ als erster
+  Eintrag. Die Timeline scrollt dann zur Tageszeile, hebt sie kurz hervor und setzt den Fokus darauf.
+  Gibt es an dem Tag nichts, steht an der Stelle ein Hinweis mit „Dokument für diesen Tag anlegen“.
+- *Umsetzung (Phase 3):* `Strg/⌘+K` wird in der Capture-Phase
   abgefangen und hat damit Vorrang vor Kürzeln des Editors. Ohne Eingabe zeigt die Palette die
   8 zuletzt bearbeiteten Dokumente. Beim Schließen kehrt der Fokus dorthin zurück, wo er vorher war.
 
@@ -132,11 +150,39 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - Wer per „Zurück“ auf ein Dokument im Papierkorb gelangt, sieht es schreibgeschützt mit
   „Wiederherstellen“.
 
+## 7a1. Aufgaben
+
+- Aufgaben schreibt man im Dokument als Checkliste (`/` → „Checkliste“). Es gibt keine eigene
+  Eingabe für Aufgaben.
+- Ansicht „Aufgaben“ (Reiter in der Kopfleiste oder Palette): offene Aufgaben gruppiert nach Dokument, neuestes
+  Dokument zuerst. Klick auf den Dokumentkopf öffnet das Dokument.
+- Abhaken direkt in der Liste. Die Aufgabe bleibt durchgestrichen stehen, bis die Ansicht neu
+  geöffnet wird, damit ein Fehlklick sofort zurückgenommen werden kann.
+- „Erledigt (n)“ ist zugeklappt und zeigt die zuletzt abgehakten Aufgaben mit Dokument und Zeitpunkt.
+- Klick auf eine Aufgabe in der Liste öffnet das Dokument und springt zu ihr (Cursor am Ende,
+  kurzes Aufleuchten); abgehakt wird nur über das Kästchen.
+- Dokumentkarten in Timeline und Seitenleiste zeigen „☐ 2“ (offene Aufgaben) und die nächste
+  Fälligkeit, z. B. „☐ 2 · gestern“; rot, wenn überfällig, blau, wenn heute.
+- **Fälligkeit:** im Dokument über `/` → „Fälligkeit“; es öffnet sich ein Wähler mit Texteingabe
+  („morgen“, „Fr 14 Uhr“, „nächste Woche“, „3.1.“) und Schnellauswahl (Heute, Morgen, Freitag,
+  Nächste Woche). Eingefügt wird ein Chip „📅 morgen“. Klick auf den Chip ändert das Datum;
+  entfernen durch Löschen des Chips. Überfällige Chips sind rot, heutige blau, bei abgehakten
+  Aufgaben grau.
+- In der Aufgabenansicht stehen Aufgaben mit Fälligkeit oben in „Überfällig“, „Heute“,
+  „Demnächst“ (nach Datum, mit Dokumentname), darunter „Ohne Fälligkeit“ nach Dokument. An jeder
+  offenen Aufgabe lässt sich die Fälligkeit setzen, ändern oder entfernen.
+- **Erinnerungen** (Desktop): Systemmeldung „Fällig: Preise besorgen – in „Wattturnier““ zur
+  Fälligkeit, bei ganztägigen zur eingestellten Uhrzeit; mehrere auf einmal als Sammelmeldung.
+  Klick öffnet die Aufgabenansicht. Einstellungen in der Übersicht (`Strg/⌘ + /`): an/aus,
+  Uhrzeit für ganztägige Aufgaben, „Probemeldung“ zum Prüfen, ob das System Meldungen zeigt.
+
 ## 7b. Export (Phase 3)
 
-- „…“ → „Alles exportieren“ in der Kopfleiste bzw. Palette, ohne Rückfrage. Ziel ist ein neuer Ordner
-  `context-export-JJJJ-MM-TT_HHmm` im Download-Ordner; der Pfad erscheint danach als Hinweis.
-  Eine Ordnerauswahl fehlt noch (dafür bräuchte es das Dialog-Plugin von Tauri).
+- „…“ → „Alles exportieren …“ in der Kopfleiste bzw. Palette öffnet zuerst den Ordnerdialog des Systems,
+  beginnend im zuletzt gewählten Ordner (anfangs Downloads). Darin entsteht ein neuer Ordner
+  `context-export-JJJJ-MM-TT_HHmm`; der Pfad erscheint danach als Hinweis. Abbrechen →
+  „Export abgebrochen.“, es wird nichts geschrieben. „Personen als vCard exportieren“ schreibt ohne
+  Rückfrage in denselben Zielordner.
 
 ## 7c. Personen
 
