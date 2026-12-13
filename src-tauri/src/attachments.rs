@@ -122,15 +122,25 @@ pub fn serve<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Response
             header::CACHE_CONTROL,
             "private, max-age=31536000, immutable",
         )
-        .header(
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
-        )
         .header(header::CONTENT_LENGTH, body.len().to_string());
+    if let Some(csp) = content_security_policy(&att.mime) {
+        b = b.header(header::CONTENT_SECURITY_POLICY, csp);
+    }
     if status == StatusCode::PARTIAL_CONTENT {
         b = b.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
     }
     b.body(body).expect("Antwort")
+}
+
+/// CSP der Antwort. Formate, die Skripte enthalten können (SVG, HTML, XML …), laufen in einer
+/// Sandbox. PDF nicht: WebKit zeigt PDFs über ein eingebautes Plugin, und Plugins sind in einer
+/// Sandbox verboten – die Vorschau bliebe leer. Bilder, Audio, Video brauchen keine CSP.
+pub fn content_security_policy(mime: &str) -> Option<&'static str> {
+    let passive = mime == "application/pdf"
+        || (mime.starts_with("image/") && mime != "image/svg+xml")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/");
+    (!passive).then_some("default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
 }
 
 /// Dateiname, der sich gefahrlos in einen Ordner legen lässt.
@@ -193,6 +203,25 @@ mod tests {
         assert_eq!(parse_range("bytes=5-1", 1000), None);
         assert_eq!(parse_range("bytes=0-1,5-6", 1000), None);
         assert_eq!(parse_range("items=0-1", 1000), None);
+    }
+
+    #[test]
+    fn pdf_is_not_sandboxed_but_scriptable_formats_are() {
+        assert_eq!(content_security_policy("application/pdf"), None);
+        assert_eq!(content_security_policy("image/jpeg"), None);
+        assert_eq!(content_security_policy("video/mp4"), None);
+        for m in [
+            "image/svg+xml",
+            "text/html",
+            "text/plain",
+            "application/xml",
+            "application/octet-stream",
+        ] {
+            assert!(
+                content_security_policy(m).unwrap().contains("sandbox"),
+                "{m}"
+            );
+        }
     }
 
     #[test]
