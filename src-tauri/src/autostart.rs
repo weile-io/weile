@@ -1,5 +1,5 @@
 //! Autostart beim Anmelden. Der Eintrag liegt beim Betriebssystem (Linux:
-//! `~/.config/autostart/context.desktop`, macOS: LaunchAgent, Windows: Registry), nicht in der
+//! `~/.config/autostart/Weile.desktop` nach dem Produktnamen, macOS: LaunchAgent, Windows: Registry), nicht in der
 //! Datenbank; Quelle der Wahrheit ist also immer `is_enabled` des Plugins.
 //!
 //! Beim Autostart bekommt die App [`ARG`] mit und startet versteckt: nur Tray-Symbol,

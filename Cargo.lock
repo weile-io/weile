@@ -581,6 +581,7 @@ version = "0.1.0"
 dependencies = [
  "context-core",
  "context-mcp",
+ "libloading",
  "serde",
  "serde_json",
  "tauri",
