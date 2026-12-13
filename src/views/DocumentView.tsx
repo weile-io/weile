@@ -3,6 +3,7 @@ import type { BlockJson, ContextApi, DocumentData, DocumentMeta, HistoryPoint } 
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { HistoryBar } from '../components/HistoryBar';
+import { Menu } from '../components/Menu';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
@@ -211,14 +212,17 @@ export function DocumentView({ api, id, now, theme, autoFocus, onOpen, onOpenPer
             {formatLong(meta.anchorAt)}
             {otherZone && <span className="ctx-anchor__tz"> ({meta.anchorTz})</span>}
           </button>
-          <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
-            Historie
-          </button>
-          {!trashed && (
-            <button type="button" className="ctx-btn" title="In den Papierkorb verschieben" onClick={() => void moveToTrash()}>
-              Löschen
+          <span className="ctx-doc__actions">
+            <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
+              Historie
             </button>
-          )}
+            {!trashed && (
+              <Menu
+                label="Weitere Aktionen für dieses Dokument"
+                items={[{ label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() }]}
+              />
+            )}
+          </span>
         </div>
         {trashed && (
           <div className="ctx-notice" role="status">

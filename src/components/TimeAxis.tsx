@@ -1,6 +1,6 @@
 import type { DocumentMeta } from '../api/types';
-import { DAY, formatDay, formatTime } from '../lib/time';
-import { axisPosition, axisRange, axisTime } from '../lib/timeline';
+import { formatDay, formatTime } from '../lib/time';
+import { axisLabels, axisPosition, axisRange, axisTime } from '../lib/timeline';
 
 interface Props {
   docs: DocumentMeta[];
@@ -9,13 +9,14 @@ interface Props {
   onPick: (ms: number) => void;
   /** Bei einer Suche: IDs der Treffer (werden hervorgehoben, der Rest abgeblendet). */
   highlight?: Set<string> | null;
+  /** Zeitspanne der gerade sichtbaren Einträge; wird als Band auf der Achse gezeigt. */
+  visible?: { newest: number; oldest: number } | null;
 }
 
 /** Schmale, maßstabsgetreue Zeitachse neben der Timeline-Liste. */
-export function TimeAxis({ docs, now, onPick, highlight = null }: Props) {
+export function TimeAxis({ docs, now, onPick, highlight = null, visible = null }: Props) {
   const range = axisRange(docs, now);
-  const days: number[] = [];
-  for (let t = range.top - DAY; t >= range.bottom; t -= DAY) days.push(t);
+  const labels = axisLabels(range);
   const pct = (ms: number) => `${(axisPosition(ms, range) * 100).toFixed(3)}%`;
 
   return (
@@ -32,11 +33,22 @@ export function TimeAxis({ docs, now, onPick, highlight = null }: Props) {
           onPick(Math.min(at, now));
         }}
       >
+        {visible && (
+          <span
+            className="ctx-axis__view"
+            data-testid="axis-view"
+            style={{ top: pct(visible.newest), height: `calc(${pct(visible.oldest)} - ${pct(visible.newest)})` }}
+            aria-hidden="true"
+          />
+        )}
         <span className="ctx-axis__line" aria-hidden="true" />
-        {days.map((d) => (
-          <span key={d} className="ctx-axis__tick" style={{ top: pct(d) }} aria-hidden="true">
-            {new Date(d).getDate()}.
+        {labels.map((l) => (
+          <span key={l.day} className="ctx-axis__tick" style={{ top: pct(l.at) }} aria-hidden="true">
+            {l.text}
           </span>
+        ))}
+        {labels.map((l) => (
+          <span key={`b${l.day}`} className="ctx-axis__daystart" style={{ top: pct(l.day) }} aria-hidden="true" />
         ))}
         <span className="ctx-axis__now" style={{ top: pct(now) }} aria-hidden="true" />
         {docs.map((d) => (

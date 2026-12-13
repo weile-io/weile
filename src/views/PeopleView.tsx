@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ContextApi, Person } from '../api/types';
+import { Menu } from '../components/Menu';
 import { personStore } from '../editor/docLinkStore';
 import { isTyping } from '../lib/keys';
-import { emptyPerson, splitName } from '../lib/people';
+import { emptyPerson, fold, splitName } from '../lib/people';
 import { parseVcards, peopleToVcards } from '../lib/vcard';
 
 export const PEOPLE_SEARCH_DELAY_MS = 150;
@@ -14,7 +15,7 @@ interface Props {
   now: () => number;
   onOpen: (id: string, fresh?: boolean) => void;
   onError: (message: string) => void;
-  /** Feld „Neue Person“ beim Öffnen fokussieren (Befehl „Neue Person“). */
+  /** Such- und Anlegefeld beim Öffnen fokussieren (Befehl „Neue Person“). */
   focusNew?: boolean;
 }
 
@@ -36,10 +37,11 @@ export async function exportVcards(api: ContextApi, now: number): Promise<{ path
 /** Personenliste: anlegen, suchen, nach Firma filtern, nach Firma gruppiert; vCard-Import/-Export. */
 export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
   const [people, setPeople] = useState<Person[] | null>(null);
+  // Suchtext und Firmenfilter, zu denen `people` gehört (die Suche läuft verzögert).
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [companies, setCompanies] = useState<[string, number][]>([]);
   const [query, setQuery] = useState('');
   const [company, setCompany] = useState('');
-  const [newName, setNewName] = useState('');
   const [status, setStatus] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -74,6 +76,7 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
             if (!alive) return;
             personStore.remember(p);
             setPeople(p);
+            setLoadedFor(`${company}\n${query.trim()}`);
           },
           (e) => onError(`Personen konnten nicht geladen werden: ${String(e)}`),
         ),
@@ -85,13 +88,34 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
     };
   }, [api, query, company, onError, reload]);
 
-  const create = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newName.trim();
-    if (!name) return;
+  // Ein Feld für beides: tippen filtert; passt kein Name genau, wird Anlegen angeboten.
+  const typed = query.trim().replace(/\s+/g, ' ');
+  const fresh = loadedFor === `${company}\n${query.trim()}`;
+  const exact = typed ? (people ?? []).find((p) => fold(p.displayName) === fold(typed)) : undefined;
+  const offerCreate = typed !== '' && !exact;
+  // Enter: die genau passende Person, sonst der erste Treffer, sonst neu anlegen.
+  const targetIn = (list: Person[]): 'create' | Person =>
+    list.find((p) => fold(p.displayName) === fold(typed)) ?? list[0] ?? 'create';
+  const enterTarget = typed && fresh && people ? targetIn(people) : null;
+
+  const onEnter = async () => {
+    if (!typed) return;
     try {
-      const p = await api.createPerson({ ...emptyPerson(), ...splitName(name) });
-      setNewName('');
+      // Noch nicht geladen (schnell getippt): erst das passende Ergebnis holen, nicht das alte nehmen.
+      const list = fresh && people ? people : await api.listPeople(typed, company === '' ? undefined : company === NO_COMPANY ? '' : company);
+      const t = targetIn(list);
+      if (t === 'create') void create();
+      else onOpen(t.id);
+    } catch (err) {
+      onError(`Personen konnten nicht geladen werden: ${String(err)}`);
+    }
+  };
+
+  const create = async () => {
+    if (!typed) return;
+    try {
+      const p = await api.createPerson({ ...emptyPerson(), ...splitName(typed) });
+      setQuery('');
       onOpen(p.id, true);
     } catch (err) {
       onError(`Person konnte nicht angelegt werden: ${String(err)}`);
@@ -137,14 +161,13 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
     <main className="ctx-people" aria-busy={people === null}>
       <div className="ctx-people__head">
         <h1 className="ctx-trash__title">Personen</h1>
-        <span className="ctx-trash__actions">
-          <button type="button" className="ctx-btn" onClick={() => fileRef.current?.click()}>
-            vCard importieren …
-          </button>
-          <button type="button" className="ctx-btn" onClick={() => void runExport()}>
-            vCard exportieren
-          </button>
-        </span>
+        <Menu
+          label="Weitere Aktionen für Personen"
+          items={[
+            { label: 'vCard importieren …', run: () => fileRef.current?.click() },
+            { label: 'Alle als vCard exportieren', run: () => void runExport() },
+          ]}
+        />
         <input
           ref={fileRef}
           type="file"
@@ -155,35 +178,24 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
           onChange={(e) => void importFiles(e.target.files)}
         />
       </div>
-      <form className="ctx-people__new" onSubmit={(e) => void create(e)}>
-        <label htmlFor="ctx-new-person" className="ctx-visually-hidden">
-          Neue Person
-        </label>
-        <input
-          id="ctx-new-person"
-          className="ctx-search__input"
-          placeholder="Neue Person: Vor- und Nachname"
-          autoFocus={focusNew}
-          value={newName}
-          onChange={(e) => setNewName(e.target.value)}
-        />
-        <button type="submit" className="ctx-btn ctx-btn--primary" disabled={!newName.trim()}>
-          Anlegen
-        </button>
-      </form>
       <div className="ctx-search">
         <input
           ref={searchRef}
           type="search"
           className="ctx-search__input"
           aria-label="Personen suchen"
-          placeholder="Suchen … (Name, Firma, Abteilung, E-Mail, Telefon)  –  Taste /"
+          aria-describedby="ctx-people-hint"
+          placeholder="Suchen oder neue Person anlegen …  –  Taste /"
+          autoFocus={focusNew}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape' && query) {
               e.stopPropagation();
               setQuery('');
+            } else if (e.key === 'Enter' && typed) {
+              e.preventDefault();
+              void onEnter();
             }
           }}
         />
@@ -205,8 +217,21 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
           </button>
         </div>
       )}
-      {people !== null && people.length === 0 && (
-        <p className="ctx-hint">{query || company ? 'Keine passenden Personen.' : 'Noch keine Personen. Oben einen Namen eingeben oder eine vCard importieren.'}</p>
+      <p id="ctx-people-hint" className="ctx-visually-hidden">
+        Enter öffnet die passende Person oder legt eine neue an.
+      </p>
+      {offerCreate && (
+        <button type="button" className="ctx-people__create" onClick={() => void create()}>
+          <span>
+            Neue Person „{typed}“ anlegen
+          </span>
+          {enterTarget === 'create' && <kbd>Enter</kbd>}
+        </button>
+      )}
+      {people !== null && people.length === 0 && !offerCreate && (
+        <p className="ctx-hint">
+          {query || company ? 'Keine passenden Personen.' : 'Noch keine Personen. Oben einen Namen eingeben oder über „…“ eine vCard importieren.'}
+        </p>
       )}
       {[...groups.entries()].map(([c, list]) => (
         <section key={c || NO_COMPANY} aria-label={c || 'Ohne Firma'}>

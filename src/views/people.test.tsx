@@ -9,6 +9,7 @@ import { formatTime, HOUR } from '../lib/time';
 import { parseVcards } from '../lib/vcard';
 import { PERSON_SAVE_DELAY_MS } from './PersonView';
 import { vcardFileName } from './PeopleView';
+import { appMenu, chooseFromMenu } from '../test/menu';
 
 // BlockNote braucht ein echtes DOM; für den Export reicht eine einfache Umwandlung.
 vi.mock('@blocknote/core', () => ({
@@ -71,7 +72,8 @@ describe('Personenliste', () => {
     await waitFor(() => expect(screen.queryByText('Bernd Albers')).toBeNull());
     expect(screen.getByText('Anna Müller')).toBeInTheDocument();
     fireEvent.change(search, { target: { value: 'gibtsnicht' } });
-    expect(await screen.findByText('Keine passenden Personen.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Neue Person „gibtsnicht“ anlegen/ })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Anna Müller')).toBeNull());
     fireEvent.keyDown(search, { key: 'Escape' });
     expect(search).toHaveValue('');
 
@@ -98,14 +100,54 @@ describe('Personenliste', () => {
   it('legt eine Person per Name an und öffnet sie mit Cursor im Vornamen', async () => {
     const { api, now } = await world();
     await openPeople(api, now);
-    const name = screen.getByRole('textbox', { name: 'Neue Person' });
-    expect(screen.getByRole('button', { name: 'Anlegen' })).toBeDisabled();
-    fireEvent.change(name, { target: { value: 'Dora Maria Öztürk' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Anlegen' }));
+    const field = screen.getByRole('searchbox', { name: 'Personen suchen' });
+    expect(screen.queryByRole('button', { name: /anlegen/ })).toBeNull();
+    fireEvent.change(field, { target: { value: 'Dora Maria Öztürk' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Neue Person „Dora Maria Öztürk“ anlegen' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'Dora Maria Öztürk' })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Vorname' })).toHaveValue('Dora Maria');
     expect(screen.getByRole('textbox', { name: 'Vorname' })).toHaveFocus();
     expect(screen.getByRole('textbox', { name: 'Nachname' })).toHaveValue('Öztürk');
+  });
+
+  it('Enter öffnet die passende Person, den ersten Treffer oder legt neu an', async () => {
+    const { api, now } = await world();
+    await openPeople(api, now);
+    const field = screen.getByRole('searchbox', { name: 'Personen suchen' });
+    // Genau passender Name: kein Anlegen-Angebot, Enter öffnet die Person.
+    fireEvent.change(field, { target: { value: '  anna   müller ' } });
+    await waitFor(() => expect(screen.queryByText('Bernd Albers')).toBeNull());
+    expect(screen.queryByRole('button', { name: /anlegen/ })).toBeNull();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Anna Müller' })).toBeInTheDocument();
+
+    // Teiltreffer: Anlegen wird angeboten, Enter öffnet aber den ersten Treffer.
+    fireEvent.click(screen.getByRole('button', { name: 'Personen' }));
+    const again = await screen.findByRole('searchbox', { name: 'Personen suchen' });
+    fireEvent.change(again, { target: { value: 'Clara' } });
+    await waitFor(() => expect(screen.queryByText('Bernd Albers')).toBeNull());
+    expect(screen.getByRole('button', { name: 'Neue Person „Clara“ anlegen' })).not.toHaveTextContent('Enter');
+    fireEvent.keyDown(again, { key: 'Enter' });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Clara Zander' })).toBeInTheDocument();
+
+    // Kein Treffer: Enter legt an.
+    fireEvent.click(screen.getByRole('button', { name: 'Personen' }));
+    const third = await screen.findByRole('searchbox', { name: 'Personen suchen' });
+    fireEvent.change(third, { target: { value: 'Erika Neu' } });
+    const offer = await screen.findByRole('button', { name: /Neue Person „Erika Neu“ anlegen/ });
+    await waitFor(() => expect(offer).toHaveTextContent('Enter')); // sobald klar ist, dass niemand passt
+    fireEvent.keyDown(third, { key: 'Enter' });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Erika Neu' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Vorname' })).toHaveValue('Erika');
+  });
+
+  it('Enter direkt nach dem Tippen nimmt das neue Ergebnis, nicht das alte', async () => {
+    const { api, now } = await world();
+    await openPeople(api, now);
+    const field = screen.getByRole('searchbox', { name: 'Personen suchen' });
+    fireEvent.change(field, { target: { value: 'Clara' } });
+    fireEvent.keyDown(field, { key: 'Enter' }); // Liste zeigt noch alle, zuerst Bernd – gesucht wird aber neu
+    expect(await screen.findByRole('heading', { level: 1, name: 'Clara Zander' })).toBeInTheDocument();
   });
 
   it('Befehl „Neue Person“ fokussiert das Namensfeld', async () => {
@@ -115,7 +157,7 @@ describe('Personenliste', () => {
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'neue person' } });
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
-    expect(await screen.findByRole('textbox', { name: 'Neue Person' })).toHaveFocus();
+    expect(await screen.findByRole('searchbox', { name: 'Personen suchen' })).toHaveFocus();
   });
 
   it('vCard-Import legt an, überspringt Vorhandenes und meldet Hinweise', async () => {
@@ -140,7 +182,7 @@ describe('Personenliste', () => {
   it('vCard-Export schreibt alle Personen in eine Datei', async () => {
     const { api, now } = await world();
     await openPeople(api, now);
-    fireEvent.click(screen.getByRole('button', { name: 'vCard exportieren' }));
+    await chooseFromMenu('Weitere Aktionen für Personen', 'Alle als vCard exportieren');
     expect(await screen.findByText(/3 Personen als vCard exportiert/)).toBeInTheDocument();
     const [d] = (api as ReturnType<typeof createMemoryApi>).downloads;
     expect(d.name).toBe(vcardFileName(now()));
@@ -229,7 +271,7 @@ describe('Personenseite', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Telefon 1 entfernen' }));
     fireEvent.click(screen.getByRole('button', { name: 'Adresse 1 entfernen' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Zurück zu den Personen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Personen' }));
     await screen.findByRole('searchbox', { name: 'Personen suchen' });
     await waitFor(async () => expect((await api.getPerson(ids.clara)).phones).toEqual([]));
     expect((await api.getPerson(ids.clara)).addresses).toEqual([]);
@@ -266,7 +308,7 @@ describe('Personenseite', () => {
     expect(await screen.findByRole('button', { name: /Clara Zander/ })).toBeInTheDocument();
 
     await api.trashPerson(ids.clara);
-    fireEvent.click(screen.getByRole('button', { name: 'Papierkorb' }));
+    await appMenu('Papierkorb');
     fireEvent.keyDown(window, { key: '[', ctrlKey: true }); // Personenliste
     fireEvent.keyDown(window, { key: '[', ctrlKey: true }); // Clara
     expect(await screen.findByText('Diese Person liegt im Papierkorb und ist schreibgeschützt.')).toBeInTheDocument();
@@ -288,7 +330,7 @@ describe('Personenseite', () => {
     fireEvent.blur(first);
     expect(await screen.findByRole('alert')).toHaveTextContent('Person nicht gespeichert');
     api.getPerson = () => Promise.reject(new Error('weg'));
-    fireEvent.click(screen.getByRole('button', { name: 'Zurück zu den Personen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Personen' }));
     fireEvent.click(await screen.findByRole('button', { name: /Anna Müller/ }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Person konnte nicht geladen werden'));
   });
@@ -308,7 +350,7 @@ describe('Personen im Dokument', () => {
     expect(within(side).getByText('gemeinsam: @Anna Müller')).toBeInTheDocument();
     fireEvent.click(anna);
     expect(await screen.findByRole('heading', { level: 1, name: 'Anna Müller' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Personen' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Personen' })).toHaveAttribute('aria-current', 'page');
   });
 
   it('ohne Erwähnung ein Hinweis; Textanfang zeigt Namen', async () => {
@@ -350,7 +392,7 @@ describe('Personen in Palette, Papierkorb und Export', () => {
     await api.trashPerson(ids.bernd);
     await api.trash(ids.call);
     render(<App api={api} now={now} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Papierkorb' }));
+    await appMenu('Papierkorb');
     const people = await screen.findByRole('region', { name: 'Personen im Papierkorb' });
     expect(within(people).getByText('Bernd Albers')).toBeInTheDocument();
     expect(within(people).getByText(/ACME · Vertrieb · Leitung · gelöscht/)).toBeInTheDocument();
@@ -370,7 +412,7 @@ describe('Personen in Palette, Papierkorb und Export', () => {
 
     await api.trashPerson(ids.clara);
     fireEvent.click(screen.getByRole('button', { name: 'Personen' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Papierkorb' }));
+    await appMenu('Papierkorb');
     fireEvent.click(await screen.findByRole('button', { name: 'Papierkorb leeren' }));
     expect(screen.getByText('Alle 2 endgültig löschen?')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Ja, endgültig löschen' }));

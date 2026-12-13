@@ -28,10 +28,23 @@ Startansicht:                      Dokument offen:
 
 - **Liste nach Tagen gruppiert** (Uhrzeit, Titel bzw. Ankerzeit, Tags, Textanfang) als
   Hauptdarstellung.
-- **Schmale, maßstabsgetreue Zeitachse am linken Rand:** zeigt die Dichte, dient zum Navigieren
-  (klicken/ziehen springt in der Liste). Große Lücken werden in der Liste als „— 3 Tage —“
+- **Schmale, maßstabsgetreue Zeitachse am linken Rand:** zeigt die Dichte. Tagesnummern stehen in
+  der Tagesmitte, feine Striche markieren die Tagesgrenzen; bei langen Zeiträumen wird nur jeder
+  n-te Tag beschriftet. Ein Band zeigt, welcher Zeitraum in der Liste gerade zu sehen ist; die
+  Jetzt-Markierung steht als Dreieck neben der Linie. Klick legt ein Dokument zu diesem Zeitpunkt an
+  (Springen per Klick/Ziehen noch offen). Große Lücken werden in der Liste als „— 3 Tage —“
   zusammengefasst.
+- Einträge ohne Titel zeigen den Textanfang an Stelle des Titels. Tags stehen als Chips, nicht
+  zusätzlich im Textanfang (außer in Suchergebnissen).
 - Kalenderraster (Woche/Monat) evtl. später als zusätzliche Ansicht.
+
+## 2a. Kopfleiste (Umbau 13.12.2026)
+
+- Links Reiter **Timeline** und **Personen** (der aktive ist hervorgehoben; im Dokument gilt
+  Timeline, auf einer Personenseite Personen), rechts „Suchen … ⌘K“ (nicht auf der Timeline, die hat
+  ein eigenes Suchfeld), ein **„…“-Menü** mit Papierkorb, „Alles exportieren“ und „Tastenkürzel und
+  Einstellungen“, dann „+ Neu“. Die früheren Knöpfe „← Timeline“/„← Personen“ entfallen.
+- Im Dokumentkopf: „Historie“ und ein „…“-Menü mit „In den Papierkorb“.
 
 ## 3. Neues Dokument
 
@@ -79,8 +92,10 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 
 ## 5. Kontext-Seitenleiste
 
-- Abschnitte: **Zeitlich nah** (mit Regler ±1 h … ±1 Monat, Default ±12 h; gemeinsame Tags
-  hervorgehoben), **Parallel bearbeitet**, **Backlinks**.
+- Abschnitte: **Zeitlich nah** (Auswahl ±1 h … ±1 Monat neben der Überschrift, Default ±12 h;
+  gemeinsame Tags hervorgehoben), **Parallel bearbeitet**, **Backlinks**, **Personen**.
+- Jedes Dokument steht nur einmal: Was schon weiter oben steht, bekommt dort einen Hinweis
+  („parallel bearbeitet“, „verlinkt hierher“) statt einer zweiten Karte.
 - **Klick** auf einen Eintrag: Vorschau klappt in der Seitenleiste auf (schreibgeschützt).
 - **Doppelklick** (oder „Öffnen“ in der Vorschau): wechselt zum Dokument; Verlauf wie im Browser
   (`Cmd/Ctrl+[` / `]`).
@@ -109,7 +124,7 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 
 ## 7a. Löschen & Papierkorb (Phase 3)
 
-- „Löschen“ im Dokumentkopf verschiebt in den Papierkorb, geht zur Timeline und zeigt einen
+- „…“ → „In den Papierkorb“ im Dokumentkopf verschiebt in den Papierkorb, geht zur Timeline und zeigt einen
   Hinweis mit **Rückgängig**.
 - Papierkorb-Ansicht (Kopfleiste oder Palette): Wiederherstellen, „Endgültig löschen …“ und
   „Papierkorb leeren“. Beides wird **am Knopf selbst bestätigt** (zweiter Klick), nicht in einem
@@ -119,17 +134,19 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 
 ## 7b. Export (Phase 3)
 
-- „Exportieren“ in der Kopfleiste bzw. Palette, ohne Rückfrage. Ziel ist ein neuer Ordner
+- „…“ → „Alles exportieren“ in der Kopfleiste bzw. Palette, ohne Rückfrage. Ziel ist ein neuer Ordner
   `context-export-JJJJ-MM-TT_HHmm` im Download-Ordner; der Pfad erscheint danach als Hinweis.
   Eine Ordnerauswahl fehlt noch (dafür bräuchte es das Dialog-Plugin von Tauri).
 
 ## 7c. Personen
 
-- **„Personen“ in der Kopfleiste** (und Befehlspalette: „Personen öffnen“, „Neue Person“,
+- **Reiter „Personen“ in der Kopfleiste** (und Befehlspalette: „Personen öffnen“, „Neue Person“,
   „Personen als vCard exportieren“). Die Liste ist **nach Firma gruppiert** („Ohne Firma“ zuletzt),
-  innerhalb nach Nachname. Suchfeld (`/`) für Name, Firma, Abteilung, Position, E-Mail, Telefon,
-  Ort; Auswahl für eine Firma oder „Ohne Firma“.
-- **Anlegen:** Name ins Feld „Neue Person“ tippen, Enter; die Personenseite öffnet sich mit dem
+  innerhalb nach Nachname. Ein Feld (`/`) zum Suchen und Anlegen: sucht in Name, Firma, Abteilung,
+  Position, E-Mail, Telefon, Ort; Auswahl für eine Firma oder „Ohne Firma“. vCard-Import und -Export
+  im „…“-Menü neben der Überschrift.
+- **Anlegen:** Passt kein Name genau, erscheint „Neue Person „…“ anlegen“. Enter öffnet die genau
+  passende Person, sonst den ersten Treffer, sonst legt es an; die Personenseite öffnet sich mit dem
   Cursor im Vornamen. Bewusst kein leeres „+ Neu“ wie bei Dokumenten, damit keine namenlosen
   Einträge entstehen.
 - **Personenseite:** Formular in Abschnitten (Name, Organisation, E-Mail, Telefon, Adresse, Web,

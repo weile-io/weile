@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloseAnswer, ContextApi, DocumentMeta, Person } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
+import { Menu } from './components/Menu';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { isTyping, keyLabel } from './lib/keys';
@@ -278,17 +279,31 @@ export function App({ api, now = Date.now }: Props) {
   return (
     <div className={`ctx-app ctx-app--${theme}`}>
       <header className="ctx-topbar">
-        {route.view === 'doc' && (
-          <button type="button" className="ctx-btn" onClick={() => go({ view: 'timeline' })} aria-label="Zurück zur Timeline">
-            ← Timeline
-          </button>
-        )}
-        {route.view === 'person' && (
-          <button type="button" className="ctx-btn" onClick={() => go({ view: 'people' })} aria-label="Zurück zu den Personen">
-            ← Personen
-          </button>
-        )}
         <span className="ctx-brand">context</span>
+        <nav className="ctx-nav" aria-label="Bereiche">
+          <button
+            type="button"
+            className="ctx-nav__item"
+            aria-current={route.view === 'timeline' || route.view === 'doc' ? 'page' : undefined}
+            title="Timeline (Esc)"
+            onClick={() => go({ view: 'timeline' })}
+          >
+            Timeline
+          </button>
+          <button
+            type="button"
+            className="ctx-nav__item"
+            aria-current={route.view === 'people' || route.view === 'person' ? 'page' : undefined}
+            onClick={() => go({ view: 'people' })}
+          >
+            Personen
+          </button>
+          {route.view === 'trash' && (
+            <span className="ctx-nav__item" aria-current="page">
+              Papierkorb
+            </span>
+          )}
+        </nav>
         <span className="ctx-spacer" />
         {/* Auf der Timeline gibt es ein eigenes Suchfeld; die Palette bleibt dort über Strg/⌘ + K erreichbar. */}
         {route.view !== 'timeline' && (
@@ -296,20 +311,14 @@ export function App({ api, now = Date.now }: Props) {
             Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
           </button>
         )}
-        <button
-          type="button"
-          className="ctx-btn ctx-btn--quiet"
-          aria-pressed={route.view === 'people' || route.view === 'person'}
-          onClick={() => go({ view: 'people' })}
-        >
-          Personen
-        </button>
-        <button type="button" className="ctx-btn ctx-btn--quiet" aria-pressed={route.view === 'trash'} onClick={() => go({ view: 'trash' })}>
-          Papierkorb
-        </button>
-        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void runExport()} title="Alle Dokumente und Personen als JSON (mit Historie), Markdown und vCard exportieren">
-          Exportieren
-        </button>
+        <Menu
+          label="Weitere Aktionen"
+          items={[
+            { label: 'Papierkorb', run: () => go({ view: 'trash' }) },
+            { label: 'Alles exportieren', run: () => void runExport() },
+            { label: 'Tastenkürzel und Einstellungen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+          ]}
+        />
         <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
           + Neu
         </button>
