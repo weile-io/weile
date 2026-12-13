@@ -165,9 +165,11 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   das eigene Protokoll, „Öffnen“ im zugehörigen Programm, Dateien nahe 512 MB. Der Export enthält
   die Dateien noch nicht. Gespiegelte Anhänge im Backup-Ordner werden nie aufgeräumt.
 - **Bibliotheksordner (F22):** Kopieren, Prüfen, Aufräumen, Sperre und Sync-Erkennung haben
-  Rust-Tests, die Ansicht Komponententests. **Nicht geprüft:** Verschieben und Wechseln in der
-  echten App (Ordnerdialog, Neuladen, MCP nach dem Wechsel), die Start-Dialoge bei nicht
-  erreichbarem Ort und fremder Sperre, Netzwerkfreigaben, Windows/Linux. Die Sperre schützt nur,
+  Rust-Tests, die Ansicht Komponententests. **Geprüft (13.12.2026, macOS):** Verschieben in der
+  echten App (Ordnerdialog, Kopie, Weiterarbeiten am neuen Ort). **Nicht geprüft:** „Andere
+  Bibliothek öffnen“ und „Bibliothek im Standardordner öffnen“, „Alten Ordner löschen“, MCP nach dem
+  Wechsel, die Start-Dialoge bei nicht erreichbarem Ort und fremder Sperre, Netzwerkfreigaben,
+  Windows/Linux. Die Sperre schützt nur,
   wenn beide Rechner den Ordner sehen; sie wird nicht laufend erneuert. Sync-Ordner erkennt die App
   nur an bekannten Namen.
 - **Kein Re-Import des JSON-Exports** (F7); wiederhergestellt wird über die Backups.
