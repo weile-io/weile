@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextApi, DocumentMeta } from './api/types';
 import { useColorScheme } from './App';
 import { Logo } from './components/Logo';
@@ -62,6 +62,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
     () =>
       onCloseRequested?.(async () => {
         await flushAll();
+        if (moving.current) return; // wandert ins Hauptfenster, nicht verwerfen
         try {
           if (await base.discardIfEmpty(id)) await base.notifyDocumentsChanged(id);
         } catch {
@@ -71,9 +72,11 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
     [base, id, onCloseRequested],
   );
 
+  const moving = useRef(false);
   const toMain = useCallback(async () => {
+    moving.current = true;
     await flushAll();
-    await base.showInMain({ view: 'doc', id });
+    await base.showInMain({ view: 'doc', id, moved: true });
     onClose();
   }, [base, id, onClose]);
 
