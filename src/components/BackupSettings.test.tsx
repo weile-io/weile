@@ -90,9 +90,21 @@ describe('BackupSettings', () => {
     expect(formatSize(2_500_000)).toBe('2,4 MB');
   });
 
-  it('die App meldet ein fehlgeschlagenes Backup beim Start', async () => {
+  it('die App meldet ein fehlgeschlagenes Backup beim Start und führt zur Ansicht „Backups“', async () => {
     const api = desktop({ warnings: ['Tägliches Backup fehlgeschlagen: Platte voll'] });
     render(<App api={api} now={() => NOW} />);
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Platte voll.*Backups/);
+    expect(await screen.findByText('Tägliches Backup fehlgeschlagen: Platte voll')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Backups öffnen' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Backups' })).toBeInTheDocument();
+    expect(screen.getByText(/Letztes Backup:/)).toBeInTheDocument();
+  });
+
+  it('eigene Ansicht über das Menü; in der Browser-Vorschau mit Hinweis', async () => {
+    const api = createMemoryApi(() => NOW);
+    render(<App api={api} now={() => NOW} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Backups' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Backups' })).toBeInTheDocument();
+    expect(await screen.findByText('Backups gibt es nur in der Desktop-App.')).toBeInTheDocument();
   });
 });

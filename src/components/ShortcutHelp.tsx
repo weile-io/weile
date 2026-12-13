@@ -13,7 +13,6 @@ import {
   keyLabel,
   SHORTCUTS,
 } from "../lib/keys";
-import { BackupSettings } from "./BackupSettings";
 
 interface Props {
   api: ContextApi;
@@ -473,7 +472,6 @@ export function ShortcutHelp({ api, onClose }: Props) {
         </dl>
         <QuickNoteSettings api={api} />
         <BackgroundSettings api={api} />
-        <BackupSettings api={api} />
         <AutostartSettings api={api} />
         <ReminderSection api={api} />
         <AgentSettings api={api} />

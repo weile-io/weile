@@ -38,7 +38,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Löschen mit „Rückgängig“, Papierkorb mit Wiederherstellen und endgültigem Löschen.
 - Automatische Backups der Datenbank (täglich und vor jeder Aktualisierung, geprüft mit
   `integrity_check`, aufbewahrt 7 Tage/4 Wochen/12 Monate) mit Wiederherstellen unter
-  `Strg/⌘ + /` → Backups; Zielordner wählbar (Standard `backups/` neben der Datenbank).
+  „…“ → Backups (eigene Ansicht, auch in der Befehlspalette); Zielordner wählbar (Standard `backups/` neben der Datenbank).
 - Export in einen wählbaren Ordner (Systemdialog, merkt sich die Wahl; anfangs Downloads): `json/`
   (verlustfrei, mit Historie, Personen unter `json/personen/`), `markdown/` (mit YAML-Frontmatter
   und Obsidian-Links) und `personen.vcf`. Der vCard-Export allein landet im selben Ordner.

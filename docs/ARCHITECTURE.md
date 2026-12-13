@@ -655,7 +655,7 @@ Migration sichern (scheitert das, wird nicht migriert und die App meldet es und 
 danach täglich, wenn das letzte älter als 24 h ist; solange die App läuft, wird stündlich
 nachgesehen. Wiederherstellen über die Backup-API in die laufende Verbindung, vorher Sicherung
 „vor Wiederherstellung“, danach Migrationen und Neuberechnung der abgeleiteten Daten; die
-Oberfläche lädt neu. Ein Backup aus einer neueren Version wird abgelehnt. Sicherungen vor
+Oberfläche lädt neu. Bedienung in einer eigenen Ansicht „Backups“ („…“-Menü, Befehlspalette). Ein Backup aus einer neueren Version wird abgelehnt. Sicherungen vor
 Migration/Wiederherstellung und von Hand bleiben zusätzlich 30 Tage. Ziel wählbar über den
 Ordnerdialog (Einstellung `backupDir`, nur vom Backend schreibbar). Offen: beim endgültigen
 Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den Einstellungen).

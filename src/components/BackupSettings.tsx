@@ -19,24 +19,41 @@ const when = (b: BackupInfo) => `${formatDay(b.createdAt)}, ${formatTime(b.creat
 
 interface Props {
   api: ContextApi;
+  /** Als eigene Ansicht (Überschrift h1, Hinweis in der Browser-Vorschau) statt als Abschnitt. */
+  page?: boolean;
   /** Nach dem Wiederherstellen: Oberfläche neu laden (Standard: Seite neu laden). */
   onRestored?: () => void;
 }
 
 /** Backups der Datenbank (F21, nur Desktop): Stand, Ort, „Jetzt sichern“, Wiederherstellen. */
-export function BackupSettings({ api, onRestored = () => window.location.reload() }: Props) {
+export function BackupSettings({ api, page = false, onRestored = () => window.location.reload() }: Props) {
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    const load = () => api.backupStatus().then(setStatus, (e) => setFailure(String(e)));
+    const load = () =>
+      api.backupStatus().then(
+        (s) => {
+          setStatus(s);
+          setLoaded(true);
+        },
+        (e) => setFailure(String(e)),
+      );
     load();
     return api.onBackupWarning(load);
   }, [api]);
 
-  if (!status && !failure) return null;
+  if (!status && !failure) {
+    return page && loaded ? (
+      <main className="ctx-trash ctx-backups">
+        <h1 className="ctx-trash__title">Backups</h1>
+        <p className="ctx-hint">Backups gibt es nur in der Desktop-App.</p>
+      </main>
+    ) : null;
+  }
 
   const run = async (f: () => Promise<BackupStatus | null>) => {
     setFailure(null);
@@ -66,8 +83,7 @@ export function BackupSettings({ api, onRestored = () => window.location.reload(
   const latest = status?.backups[0];
 
   return (
-    <section className="ctx-help__quick" aria-label="Backups">
-      <h3 className="ctx-help__subtitle">Backups</h3>
+    <Wrapper page={page}>
       {status && (
         <>
           <p className="ctx-help__backupline">
@@ -114,7 +130,7 @@ export function BackupSettings({ api, onRestored = () => window.location.reload(
             </button>
           )}
           {status.backups.length > 0 && (
-            <details className="ctx-help__backups">
+            <details className="ctx-help__backups" open={page}>
               <summary>Alle Backups ({status.backups.length})</summary>
               <ul className="ctx-help__backuplist">
                 {status.backups.map((b) => (
@@ -149,6 +165,20 @@ export function BackupSettings({ api, onRestored = () => window.location.reload(
           {failure}
         </p>
       )}
+    </Wrapper>
+  );
+}
+
+function Wrapper({ page, children }: { page: boolean; children: React.ReactNode }) {
+  return page ? (
+    <main className="ctx-trash ctx-backups" aria-label="Backups">
+      <h1 className="ctx-trash__title">Backups</h1>
+      {children}
+    </main>
+  ) : (
+    <section className="ctx-help__quick" aria-label="Backups">
+      <h3 className="ctx-help__subtitle">Backups</h3>
+      {children}
     </section>
   );
 }
