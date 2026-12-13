@@ -290,9 +290,12 @@ export function App({ api, now = Date.now }: Props) {
         )}
         <span className="ctx-brand">context</span>
         <span className="ctx-spacer" />
-        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
-          Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
-        </button>
+        {/* Auf der Timeline gibt es ein eigenes Suchfeld; die Palette bleibt dort über Strg/⌘ + K erreichbar. */}
+        {route.view !== 'timeline' && (
+          <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
+            Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
+          </button>
+        )}
         <button
           type="button"
           className="ctx-btn ctx-btn--quiet"

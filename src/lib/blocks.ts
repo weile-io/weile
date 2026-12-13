@@ -12,6 +12,23 @@ export function normalizeTag(raw: string): string {
   return raw.trim().replace(/^#+/, '').trim().toLowerCase();
 }
 
+const GLUE_AFTER = /[\s([{„‚"']$/;
+const GLUE_BEFORE = /^[\s.,:;!?)\]}“‘"'…]/;
+
+/**
+ * Fügt Textstücke zusammen wie `blocks::join_inline` im Rust-Kern: ein Leerzeichen nur dort, wo
+ * keines steht und kein Satzzeichen folgt („@Anna Berger.“ statt „@Anna Berger .“).
+ */
+export function joinInline(parts: string[]): string {
+  let out = '';
+  for (const part of parts) {
+    if (!part) continue;
+    if (out && !GLUE_AFTER.test(out) && !GLUE_BEFORE.test(part)) out += ' ';
+    out += part;
+  }
+  return out.split(/\s+/).filter(Boolean).join(' ');
+}
+
 /**
  * Liest Text, Dokument-Links, Tags und erwähnte Personen aus Blöcken (inkl. Kindern).
  * Entspricht `blocks::extract_with` im Rust-Kern; wird von der In-Memory-API genutzt.
@@ -51,7 +68,7 @@ export function extractBlocks(blocks: BlockJson[], personName: (id: string) => s
       visit(b.children ?? []);
     });
   visit(blocks);
-  return { text: parts.join(' ').split(/\s+/).filter(Boolean).join(' '), links: [...links], tags: [...tags].sort(), people: [...people] };
+  return { text: joinInline(parts), links: [...links], tags: [...tags].sort(), people: [...people] };
 }
 
 /** Inhalt je Block-ID (ohne Kinder), für Vergleiche zwischen zwei Ständen. */

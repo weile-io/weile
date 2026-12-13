@@ -138,7 +138,10 @@ describe('Befehlspalette', () => {
 
   it('Befehle per Klick; Klick auf den Hintergrund schließt', async () => {
     await world();
-    fireEvent.click(screen.getByRole('button', { name: /Suchen …/ }));
+    // Auf der Timeline gibt es nur das eigene Suchfeld, sonst den Knopf für die Palette.
+    expect(screen.queryByRole('button', { name: /Suchen …/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Papierkorb' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Suchen …/ }));
     fireEvent.mouseDown(document.querySelector('.ctx-palette__backdrop')!);
     expect(screen.queryByRole('dialog')).toBeNull();
     ctrl('k');

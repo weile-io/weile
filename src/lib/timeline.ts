@@ -56,3 +56,18 @@ export function axisTime(fraction: number, r: AxisRange): number {
   const ms = r.top - Math.min(1, Math.max(0, fraction)) * (r.top - r.bottom);
   return Math.round(ms / 300_000) * 300_000;
 }
+
+/**
+ * Textanfang ohne die Tags des Dokuments – die stehen in der Timeline schon als Chips daneben.
+ * Leerzeichen vor Satzzeichen, die dadurch entstehen, werden mit entfernt.
+ */
+export function snippetWithoutTags(snippet: string, tags: string[]): string {
+  if (tags.length === 0) return snippet;
+  const escaped = tags.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`(^|\\s)#(?:${escaped.join('|')})(?=$|[\\s.,:;!?)\\]}…])`, 'giu');
+  return snippet
+    .replace(re, '$1')
+    .replace(/\s+([.,:;!?)\]}…])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

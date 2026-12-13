@@ -609,6 +609,41 @@ fn purged_data_is_gone_from_the_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn reopening_rebuilds_outdated_snippets_once() {
+    let dir = std::env::temp_dir().join(format!("context-derived-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("d.db");
+    let id = {
+        let mut s = Store::open(&path).unwrap();
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(
+            &id,
+            &[rich(
+                "1",
+                json!([text("Weiter in "), tag("verein"), text(".")]),
+            )],
+            T0,
+        )
+        .unwrap();
+        assert_eq!(s.get_meta(&id).unwrap().snippet, "Weiter in #verein.");
+        id
+    };
+    // Stand vor der Korrektur nachstellen: alter Textanfang, keine Versionsmarke.
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute("UPDATE documents SET snippet = 'alt'", [])
+            .unwrap();
+        c.execute("DELETE FROM settings WHERE key = 'derived_version'", [])
+            .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.get_meta(&id).unwrap().snippet, "Weiter in #verein.");
+    assert_eq!(s.get_setting("derived_version").unwrap(), Some(json!(1)));
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // ---------------------------------------------------------------- Einstellungen
 
 #[test]

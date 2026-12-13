@@ -95,7 +95,8 @@ describe('Tastenkürzel', () => {
 
   it('Kopfleiste zeigt die Kürzel der Plattform', async () => {
     await app();
+    fireEvent.click(screen.getByRole('button', { name: 'Papierkorb' })); // auf der Timeline gibt es den Knopf nicht
     const label = keyLabel('Mod+K');
-    expect(screen.getByRole('button', { name: new RegExp(`Suchen … ${label.replace('+', '\\+')}`) })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: new RegExp(`Suchen … ${label.replace('+', '\\+')}`) })).toBeInTheDocument();
   });
 });

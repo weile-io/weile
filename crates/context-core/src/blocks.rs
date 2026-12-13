@@ -89,12 +89,30 @@ pub fn extract_with(content: Option<&Value>, name: &dyn Fn(&str) -> Option<Strin
     if let Some(c) = content {
         walk(c, &mut ex, &mut parts, name);
     }
-    ex.text = parts
-        .join(" ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    ex.text = join_inline(&parts);
     ex
+}
+
+/// Fügt Textstücke zusammen. Ein Leerzeichen kommt nur dazwischen, wo keines steht und das
+/// folgende Stück nicht mit einem Satzzeichen beginnt (z. B. „@Anna Berger.“ statt
+/// „@Anna Berger .“); nach öffnenden Klammern und Anführungszeichen ebenfalls keines.
+/// Mehrfache Leerzeichen werden zusammengefasst.
+pub fn join_inline(parts: &[String]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        if part.is_empty() {
+            continue;
+        }
+        let prev = out.chars().last();
+        let next = part.chars().next();
+        let glue = matches!(prev, Some(c) if c.is_whitespace() || "([{„‚\"'".contains(c))
+            || matches!(next, Some(c) if c.is_whitespace() || ".,:;!?)]}“‘\"'…".contains(c));
+        if !out.is_empty() && !glue {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn walk(
@@ -267,6 +285,24 @@ mod tests {
         });
         assert_eq!(named.text, "Mit @Anna Müller");
         assert_eq!(named.people.len(), 2);
+    }
+
+    #[test]
+    fn extract_glues_punctuation_after_mentions_and_styles() {
+        let content = json!([
+            {"type": "text", "text": "Mit ", "styles": {}},
+            {"type": "personMention", "props": {"personId": "p1"}},
+            {"type": "text", "text": ": Termin mit ", "styles": {}},
+            {"type": "text", "text": "Anna", "styles": {"bold": true}},
+            {"type": "text", "text": ", danach (", "styles": {}},
+            {"type": "tag", "props": {"name": "verein"}},
+            {"type": "text", "text": ").", "styles": {}}
+        ]);
+        let ex = extract_with(Some(&content), &|_| Some("Sepp Huber".to_string()));
+        assert_eq!(
+            ex.text,
+            "Mit @Sepp Huber: Termin mit Anna, danach (#verein)."
+        );
     }
 
     #[test]
