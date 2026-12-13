@@ -23,7 +23,7 @@ Promise.all([createApi(), windowKind()]).then(async ([api, kind]) => {
         <DocWindow
           api={api}
           id={kind.docId}
-          onClose={() => void win.close()}
+          onClose={() => win.close().catch((e) => console.error('Fenster schließen:', e))}
           onCloseRequested={(handler) => {
             let off: (() => void) | null = null;
             let gone = false;

@@ -3,5 +3,9 @@
   "identifier": "default",
   "description": "Rechte des Hauptfensters und der Notizfenster",
   "windows": ["main", "doc-*"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy"
+  ]
 }
