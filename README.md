@@ -109,7 +109,10 @@ npm run tauri dev        # Desktop-App mit Hot Reload
 npm run dev              # nur Oberfläche im Browser, mit Beispieldaten im Speicher (ohne Rust)
 ```
 
-Die Datenbank liegt im App-Datenverzeichnis des Systems (`context.db`).
+Die Bibliothek (`context.db`, `attachments/`, `backups/`) liegt standardmäßig im
+App-Datenverzeichnis des Systems; unter „…“ → Speicherort lässt sie sich in einen anderen Ordner
+verschieben oder eine vorhandene Bibliothek öffnen. Der gewählte Ort steht in `location.json` im
+Konfigurationsordner der App.
 
 ## Tests
 

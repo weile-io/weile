@@ -11,6 +11,7 @@ mod autostart;
 mod background;
 mod backups;
 mod export_dir;
+mod library;
 #[cfg(desktop)]
 mod reminders;
 
@@ -28,6 +29,62 @@ const PARALLEL_MARGIN_MS: i64 = 5 * 60_000;
 pub(crate) type SharedStore = Arc<Mutex<Store>>;
 type Db<'a> = State<'a, SharedStore>;
 type CmdResult<T> = std::result::Result<T, String>;
+
+/// Öffnet die Bibliothek (mit Backups, F21) und startet den Rest der App.
+fn open_and_start(app: &tauri::AppHandle) {
+    let store = match library::open(app) {
+        Ok((store, warnings)) => {
+            for w in warnings {
+                backups::add_warning(app, w);
+            }
+            store
+        }
+        Err(e) => {
+            // Fenster bleibt unsichtbar; ohne Datenbank gibt es nichts anzuzeigen.
+            eprintln!("context: Datenbank nicht geöffnet: {e}");
+            fatal(app, &e);
+            return;
+        }
+    };
+    // Das Hauptfenster ist in tauri.conf.json unsichtbar angelegt: Beim Autostart bleibt
+    // es versteckt (nur Tray), sonst wird es sofort gezeigt.
+    #[cfg(desktop)]
+    if !autostart::is_login_start(std::env::args()) {
+        background::show_main(app);
+    }
+    #[cfg(not(desktop))]
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+    }
+    #[cfg(desktop)]
+    let shortcut = store
+        .get_setting(quick_note::SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| quick_note::DEFAULT.to_string());
+    #[cfg(desktop)]
+    app.manage(background::State::new(background::load(&store)));
+    // Arc: Der MCP-Server für Agenten (agent.rs) teilt sich den Store mit der Oberfläche.
+    app.manage(Arc::new(Mutex::new(store)));
+    #[cfg(desktop)]
+    {
+        app.manage(agent::State::default());
+        agent::init(app);
+        app.manage(quick_note::State::default());
+        quick_note::register(app, &shortcut);
+        if let Err(e) = background::create_tray(app) {
+            eprintln!("context: {e}");
+        }
+        #[cfg(target_os = "macos")]
+        if let Err(e) = background::install_macos_menu(app) {
+            eprintln!("context: App-Menü nicht angepasst: {e}");
+        }
+        reminders::start(app);
+        backups::start(app.clone());
+        autostart::refresh(app);
+    }
+}
 
 /// Die Datenbank ließ sich nicht öffnen: Meldung zeigen, dann beenden.
 fn fatal(app: &tauri::AppHandle, message: &str) {
@@ -314,6 +371,87 @@ async fn add_attachment(
 #[tauri::command]
 async fn open_attachment(app: tauri::AppHandle, hash: String) -> CmdResult<()> {
     attachments::open_with_system(&app, &hash)
+}
+
+// ---------------------------------------------------------------- Bibliotheksordner (F22)
+
+#[tauri::command]
+fn library_status(app: tauri::AppHandle) -> library::Status {
+    library::status(&app)
+}
+
+/// Ordnerdialog des Systems (blockierend, darum nur aus `async`-Befehlen).
+#[cfg(desktop)]
+fn pick_folder(app: &tauri::AppHandle, title: &str) -> Option<std::path::PathBuf> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app.dialog().file().set_title(title);
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    dialog
+        .blocking_pick_folder()
+        .and_then(|p| p.into_path().ok())
+}
+
+/// Bibliothek in einen leeren Ordner verschieben. `None` bei Abbruch. Danach lädt die Oberfläche neu.
+#[cfg(desktop)]
+#[tauri::command]
+async fn move_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<library::Status>> {
+    let Some(target) = pick_folder(&app, "Leeren Ordner für die Bibliothek wählen") else {
+        return Ok(None);
+    };
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    library::move_to(&app, &mut store, &target)?;
+    Ok(Some(library::status(&app)))
+}
+
+/// Vorhandene Bibliothek öffnen (`default`: die im Standardordner, sonst Ordnerdialog).
+#[cfg(desktop)]
+#[tauri::command]
+async fn open_library(
+    app: tauri::AppHandle,
+    db: Db<'_>,
+    default: bool,
+) -> CmdResult<library::OpenResult> {
+    let target = if default {
+        library::default_dir(&app)
+    } else {
+        match pick_folder(&app, "Ordner mit einer context-Bibliothek wählen") {
+            Some(p) => p,
+            None => return Ok(library::OpenResult::Cancelled),
+        }
+    };
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    library::open_other(&app, &mut store, &target, false)
+}
+
+/// Nach der Rückfrage wegen einer fremden Sperre: trotzdem öffnen.
+#[tauri::command]
+fn confirm_open_library(app: tauri::AppHandle, db: Db) -> CmdResult<library::OpenResult> {
+    let target = library::take_pending(&app)?;
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    library::open_other(&app, &mut store, &target, true)
+}
+
+#[tauri::command]
+fn delete_previous_library(app: tauri::AppHandle) -> CmdResult<library::Status> {
+    library::delete_previous(&app)
+}
+
+/// Bibliothek im Finder/Explorer zeigen.
+#[cfg(desktop)]
+#[tauri::command]
+fn reveal_library(app: tauri::AppHandle) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let d = library::dir(&app);
+    let target = if d.join(context_core::library::DB_FILE).is_file() {
+        d.join(context_core::library::DB_FILE)
+    } else {
+        d
+    };
+    app.opener()
+        .reveal_item_in_dir(target)
+        .map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------- Backups (F21)
@@ -747,65 +885,32 @@ pub fn run() {
         .on_menu_event(|app, event| background::on_menu(app, event.id().as_ref()));
     let app = builder
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&dir)?;
             app.manage(backups::State::default());
-            // Öffnen mit Backup vor Migrationen und täglichem Backup (F21).
-            let store = match Store::open_with_backups(
-                &dir.join("context.db"),
-                &dir.join("backups"),
-                now(),
-            ) {
-                Ok((store, warnings)) => {
-                    for w in warnings {
-                        backups::add_warning(app.handle(), w);
-                    }
-                    store.with_attachments_dir(dir.join("attachments"))
+            app.manage(library::State::new(app.handle())?);
+            // Bibliotheksordner prüfen (F22). Gibt es ein Problem, fragt ein Dialog in einem
+            // eigenen Thread; die App startet danach weiter.
+            match library::check(app.handle()) {
+                None => open_and_start(app.handle()),
+                #[cfg(desktop)]
+                Some(problem) => {
+                    let handle = app.handle().clone();
+                    std::thread::spawn(move || {
+                        if !library::resolve_blocking(&handle, problem) {
+                            handle.exit(0);
+                            return;
+                        }
+                        let h = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            open_and_start(&h);
+                            // Die Oberfläche lief schon ohne Datenbank: neu laden.
+                            if let Some(w) = h.get_webview_window("main") {
+                                let _ = w.eval("window.location.reload()");
+                            }
+                        });
+                    });
                 }
-                Err(e) => {
-                    // Fenster bleibt unsichtbar; ohne Datenbank gibt es nichts anzuzeigen.
-                    eprintln!("context: Datenbank nicht geöffnet: {e}");
-                    fatal(app.handle(), &e.to_string());
-                    return Ok(());
-                }
-            };
-            // Das Hauptfenster ist in tauri.conf.json unsichtbar angelegt: Beim Autostart bleibt
-            // es versteckt (nur Tray), sonst wird es sofort gezeigt.
-            #[cfg(desktop)]
-            if !autostart::is_login_start(std::env::args()) {
-                background::show_main(app.handle());
-            }
-            #[cfg(not(desktop))]
-            if let Some(w) = app.get_webview_window("main") {
-                w.show()?;
-            }
-            #[cfg(desktop)]
-            let shortcut = store
-                .get_setting(quick_note::SETTING)
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| quick_note::DEFAULT.to_string());
-            #[cfg(desktop)]
-            app.manage(background::State::new(background::load(&store)));
-            // Arc: Der MCP-Server für Agenten (agent.rs) teilt sich den Store mit der Oberfläche.
-            app.manage(Arc::new(Mutex::new(store)));
-            #[cfg(desktop)]
-            {
-                app.manage(agent::State::default());
-                agent::init(app.handle());
-                app.manage(quick_note::State::default());
-                quick_note::register(app.handle(), &shortcut);
-                if let Err(e) = background::create_tray(app.handle()) {
-                    eprintln!("context: {e}");
-                }
-                #[cfg(target_os = "macos")]
-                if let Err(e) = background::install_macos_menu(app.handle()) {
-                    eprintln!("context: App-Menü nicht angepasst: {e}");
-                }
-                reminders::start(app.handle());
-                backups::start(app.handle().clone());
-                autostart::refresh(app.handle());
+                #[cfg(not(desktop))]
+                Some(_) => open_and_start(app.handle()),
             }
             Ok(())
         })
@@ -857,6 +962,12 @@ pub fn run() {
             choose_export_dir,
             add_attachment,
             open_attachment,
+            library_status,
+            move_library,
+            open_library,
+            confirm_open_library,
+            delete_previous_library,
+            reveal_library,
             backup_status,
             backup_now,
             restore_backup,
@@ -901,6 +1012,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Fehler beim Start von context");
     app.run(|_app, _event| {
+        // Sperre der Bibliothek freigeben (F22).
+        if let tauri::RunEvent::Exit = _event {
+            library::release(_app);
+        }
         // macOS: Klick aufs Dock-Symbol, während das Fenster versteckt ist.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen {

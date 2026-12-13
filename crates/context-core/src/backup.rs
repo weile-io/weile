@@ -37,6 +37,7 @@ pub enum Reason {
     BeforeMigration,
     BeforeRestore,
     Manual,
+    BeforeMove,
 }
 
 impl Reason {
@@ -46,6 +47,7 @@ impl Reason {
             Reason::BeforeMigration => "vor-migration",
             Reason::BeforeRestore => "vor-wiederherstellung",
             Reason::Manual => "manuell",
+            Reason::BeforeMove => "vor-umzug",
         }
     }
 
@@ -55,6 +57,7 @@ impl Reason {
             Reason::BeforeMigration,
             Reason::BeforeRestore,
             Reason::Manual,
+            Reason::BeforeMove,
         ]
         .into_iter()
         .find(|r| r.slug() == s)
@@ -232,7 +235,7 @@ fn parse_name(name: &str) -> Option<(i64, Reason)> {
 }
 
 /// `2026-12-13_120501` (UTC, ohne „Z“).
-fn stamp(ms: i64) -> String {
+pub(crate) fn stamp(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
     let s = secs.rem_euclid(86_400);

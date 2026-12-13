@@ -7,6 +7,7 @@ const REASON: Record<BackupReason, string> = {
   beforeMigration: 'vor Aktualisierung',
   beforeRestore: 'vor Wiederherstellung',
   manual: 'von Hand',
+  beforeMove: 'vor Umzug/Wechsel',
 };
 
 export function formatSize(bytes: number): string {

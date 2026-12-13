@@ -10,6 +10,7 @@ pub mod backup;
 pub mod blocks;
 pub mod db;
 pub mod export;
+pub mod library;
 pub mod model;
 pub mod people;
 mod store;

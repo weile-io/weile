@@ -220,8 +220,26 @@ export interface AddedAttachment {
   takenAt: string | null;
 }
 
+/** Bibliotheksordner (F22): Datenbank, Anhänge und Backups (nur Desktop). */
+export interface LibraryStatus {
+  dir: string;
+  isDefault: boolean;
+  /** z. B. „Dropbox“, wenn der Ordner in einem Sync-Dienst liegt (Warnung). */
+  syncService: string | null;
+  /** Alter Ordner nach einem Umzug, zum Löschen angeboten. */
+  previous: string | null;
+  /** Im Standardordner liegt (noch) eine Bibliothek. */
+  defaultHasLibrary: boolean;
+  host: string;
+}
+
+export type LibraryOpenResult =
+  | { kind: 'opened'; status: LibraryStatus }
+  | { kind: 'locked'; dir: string; host: string; since: string }
+  | { kind: 'cancelled' };
+
 /** Anlass eines Backups. */
-export type BackupReason = 'daily' | 'beforeMigration' | 'beforeRestore' | 'manual';
+export type BackupReason = 'daily' | 'beforeMigration' | 'beforeRestore' | 'manual' | 'beforeMove';
 
 export interface BackupInfo {
   fileName: string;
@@ -369,6 +387,16 @@ export interface ContextApi {
   attachmentUrl(url: string): string;
   /** Anhang im zugehörigen Programm öffnen. */
   openAttachment(hash: string): Promise<void>;
+  /** `null` in der Browser-Vorschau. */
+  libraryStatus(): Promise<LibraryStatus | null>;
+  /** In einen leeren Ordner verschieben (Ordnerdialog); `null` bei Abbruch. Danach neu laden. */
+  moveLibrary(): Promise<LibraryStatus | null>;
+  /** Vorhandene Bibliothek öffnen (`useDefault`: die im Standardordner). Danach neu laden. */
+  openLibrary(useDefault: boolean): Promise<LibraryOpenResult>;
+  /** Nach Rückfrage wegen fremder Sperre trotzdem öffnen. */
+  confirmOpenLibrary(): Promise<LibraryOpenResult>;
+  deletePreviousLibrary(): Promise<LibraryStatus>;
+  revealLibrary(): Promise<void>;
   /** `null` in der Browser-Vorschau. */
   backupStatus(): Promise<BackupStatus | null>;
   backupNow(): Promise<BackupStatus>;
