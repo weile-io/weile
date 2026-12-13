@@ -38,6 +38,12 @@ for (const width of widths) {
       await expectNoOverflow(page);
     });
 
+    test('Menü der Kopfleiste', async ({ page }) => {
+      await page.getByRole('button', { name: 'Weitere Aktionen', exact: true }).click();
+      await expect(page.getByRole('menu')).toBeVisible();
+      await expectNoOverflow(page);
+    });
+
     test('Dokument mit Seitenleiste', async ({ page }) => {
       await page.getByText('Architektur context').first().click();
       await expect(page.locator('.ctx-editor .bn-editor')).toBeVisible();
@@ -45,8 +51,9 @@ for (const width of widths) {
     });
 
     test('Papierkorb', async ({ page }) => {
-      await page.getByRole('button', { name: 'Papierkorb' }).click();
-      await expect(page.getByRole('button', { name: 'Papierkorb' })).toHaveAttribute('aria-pressed', 'true');
+      await page.getByRole('button', { name: 'Weitere Aktionen', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Papierkorb' }).click();
+      await expect(page.getByRole('heading', { name: 'Papierkorb' })).toBeVisible();
       await expectNoOverflow(page);
     });
 
