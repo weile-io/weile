@@ -8,7 +8,6 @@
 //! Das wirkt nur, solange die App läuft (auch versteckt im Hintergrund). Ein Klick auf die
 //! Meldung holt das Fenster nach vorn und öffnet die Aufgabenansicht.
 
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use context_core::{blocks::truncate, Store, Task};
@@ -128,7 +127,7 @@ fn now() -> i64 {
 /// gemerkt: Lieber eine verlorene Meldung als dieselbe alle 30 Sekunden.
 pub fn tick<R: Runtime>(app: &AppHandle<R>, at: i64) -> Result<(), String> {
     let tasks = {
-        let db = app.state::<Mutex<Store>>();
+        let db = app.state::<crate::SharedStore>();
         let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
         let settings = load(&store);
         if !settings.enabled {

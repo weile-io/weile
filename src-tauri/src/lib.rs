@@ -22,7 +22,9 @@ use tauri::{Manager, State};
 /// Standard-Fenster (± ms) für die Suche nach "parallel bearbeitet".
 const PARALLEL_MARGIN_MS: i64 = 5 * 60_000;
 
-type Db<'a> = State<'a, Arc<Mutex<Store>>>;
+/// Der Store, wie er im Tauri-State liegt (geteilt mit dem MCP-Server in agent.rs).
+pub(crate) type SharedStore = Arc<Mutex<Store>>;
+type Db<'a> = State<'a, SharedStore>;
 type CmdResult<T> = std::result::Result<T, String>;
 
 fn now() -> i64 {
@@ -239,7 +241,7 @@ fn export_all(
 #[tauri::command]
 async fn choose_export_dir(
     app: tauri::AppHandle,
-    db: State<'_, Mutex<Store>>,
+    db: Db<'_>,
 ) -> CmdResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     let start = {
