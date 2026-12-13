@@ -8,6 +8,8 @@ import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
+import { installUpdate, progressText } from './lib/update';
+import type { UpdateStatus } from './api/types';
 import { anchorFromFiles, attachmentBlock, attachmentHost, hasFiles } from './lib/attachments';
 import { localTimeZone, parseGermanDay } from './lib/time';
 import { DocumentView } from './views/DocumentView';
@@ -388,6 +390,49 @@ export function App({ api, now = Date.now }: Props) {
     [api],
   );
 
+  // Updates (F25): gefundene Version einmal pro Sitzung melden, Laden mit Fortschritt.
+  const announced = useRef<string | null>(null);
+  const install = useCallback(() => {
+    setNotice({ text: 'Update wird vorbereitet …' });
+    installUpdate(api).catch((e) => {
+      setNotice(null);
+      setError(String(e));
+    });
+  }, [api]);
+  const announce = useCallback(
+    (s: UpdateStatus | null, force = false) => {
+      if (!s?.available || s.installing) return;
+      if (!force && announced.current === s.available.version) return;
+      announced.current = s.available.version;
+      setNotice({
+        text: `Weile ${s.available.version} ist verfügbar (installiert: ${s.currentVersion}).`,
+        action: { label: 'Installieren und neu starten', run: install },
+      });
+    },
+    [install],
+  );
+  useEffect(() => {
+    api.updateStatus().then((s) => announce(s), () => {});
+    const offs = [
+      api.onUpdateStatus((s) => announce(s)),
+      api.onUpdateProgress((p) => setNotice({ text: progressText(p) })),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [api, announce]);
+  const checkForUpdate = useCallback(() => {
+    setNotice({ text: 'Suche nach Updates …' });
+    api.checkForUpdate().then(
+      (s) => {
+        if (s.available) announce(s, true);
+        else setNotice({ text: `Weile ${s.currentVersion} ist aktuell.` });
+      },
+      (e) => {
+        setNotice(null);
+        setError(String(e));
+      },
+    );
+  }, [api, announce]);
+
   const commands: Command[] = [
     { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
     ...(api.windowsSupported && route.view === 'doc'
@@ -405,6 +450,7 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard) …', run: () => void runExport() },
     { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+    ...(desktop ? [{ id: 'update', label: 'Nach Updates suchen', run: checkForUpdate }] : []),
     ...(desktop ? [{ id: 'quit', label: 'Weile beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
 

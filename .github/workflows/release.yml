@@ -1,0 +1,179 @@
+name: Release
+
+# Ein Tag `vX.Y.Z` baut signierte Installer und Updater-Pakete für macOS, Windows und Linux und
+# veröffentlicht sie im öffentlichen Release-Repo. Erst wenn alle Systeme gebaut sind, wird das
+# Release veröffentlicht; erst dann sehen installierte Versionen das Update (`latest.json`).
+#
+# Einmalig einrichten (README, Abschnitt „Updates veröffentlichen“):
+#   Secret   TAURI_SIGNING_PRIVATE_KEY           privater Updater-Schlüssel (Inhalt der Datei)
+#   Secret   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  dessen Passwort
+#   Secret   RELEASE_REPO_TOKEN                  Token mit „Contents: Read and write“ nur für das Release-Repo
+#   Variable UPDATER_PUBKEY                      öffentlicher Schlüssel (Inhalt der .pub-Datei)
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  RELEASE_REPO: pwoehrl/weile-releases
+
+jobs:
+  prepare:
+    name: Vorbereiten
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Version aus dem Tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME ist keine Version wie v1.2.3"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Einrichtung prüfen
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PUBKEY: ${{ vars.UPDATER_PUBKEY }}
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$KEY" ] || missing="$missing Secret:TAURI_SIGNING_PRIVATE_KEY"
+          [ -n "$PUBKEY" ] || missing="$missing Variable:UPDATER_PUBKEY"
+          [ -n "$GH_TOKEN" ] || missing="$missing Secret:RELEASE_REPO_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "::error::Fehlt:$missing (siehe README, Updates veröffentlichen)"
+            exit 1
+          fi
+          visibility=$(gh api "repos/$RELEASE_REPO" --jq .visibility) || {
+            echo "::error::$RELEASE_REPO nicht erreichbar (gibt es das Repo, darf der Token darauf zugreifen?)"
+            exit 1
+          }
+          if [ "$visibility" != "public" ]; then
+            echo "::error::$RELEASE_REPO ist $visibility; die App kann Updates nur aus einem öffentlichen Repo laden"
+            exit 1
+          fi
+      - name: Release-Entwurf anlegen
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            echo "::error::Release $GITHUB_REF_NAME gibt es in $RELEASE_REPO schon (Entwurf löschen oder neue Version taggen)"
+            exit 1
+          fi
+          # Hinweise zum Release = Text des Tags (git tag -a vX.Y.Z -m "…").
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '/^-----BEGIN/,$d' > notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --draft \
+            --title "Weile $VERSION" --notes-file notes.md
+
+  build:
+    name: Bauen (${{ matrix.os }})
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            args: --bundles deb,appimage
+          - os: macos-26
+            args: --target universal-apple-darwin --bundles app,dmg
+          - os: windows-2022
+            args: --bundles msi,nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux-Abhängigkeiten für Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Version, Updater-Pakete und öffentlicher Schlüssel kommen nur hier dazu; normale Builds
+      # (CI-Artefakte, Entwicklung) suchen deshalb nicht nach Updates.
+      - name: Release-Konfiguration
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PUBKEY: ${{ vars.UPDATER_PUBKEY }}
+        run: |
+          node -e '
+            const { VERSION, PUBKEY } = process.env;
+            const conf = { version: VERSION, bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: PUBKEY.trim() } } };
+            require("fs").writeFileSync("release.conf.json", JSON.stringify(conf));
+          '
+      - name: Bauen und signieren
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build ${{ matrix.args }} --config release.conf.json
+      - name: In den Release-Entwurf hochladen
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir upload
+          # Das macOS-Updater-Paket heißt nur „Weile.app.tar.gz“: Version und Art ergänzen.
+          while IFS= read -r f; do
+            base=$(basename "$f")
+            case "$base" in
+              *.app.tar.gz) cp "$f" "upload/Weile_${VERSION}_universal.app.tar.gz" ;;
+              *.app.tar.gz.sig) cp "$f" "upload/Weile_${VERSION}_universal.app.tar.gz.sig" ;;
+              *) cp "$f" "upload/$base" ;;
+            esac
+          done < <(find target -path '*/release/bundle/*' -type f \
+            \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' \
+               -o -name '*.app.tar.gz' -o -name '*.sig' \))
+          ls -l upload
+          if ! ls upload/*.sig >/dev/null 2>&1; then
+            echo "::error::Keine Signaturen gebaut (createUpdaterArtifacts/Schlüssel prüfen)"
+            exit 1
+          fi
+          gh release upload "$GITHUB_REF_NAME" upload/* --repo "$RELEASE_REPO" --clobber
+
+  publish:
+    name: Veröffentlichen
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: latest.json erzeugen
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --pattern '*.sig' --dir sigs
+          gh release view "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --json body --jq .body > notes.md
+          node scripts/updater-manifest.mjs --dir sigs --version "$VERSION" --notes-file notes.md \
+            --base-url "https://github.com/$RELEASE_REPO/releases/download/$GITHUB_REF_NAME" > latest.json
+          cat latest.json
+      - name: Hochladen und veröffentlichen
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" latest.json --repo "$RELEASE_REPO" --clobber
+          gh release edit "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" --draft=false --latest

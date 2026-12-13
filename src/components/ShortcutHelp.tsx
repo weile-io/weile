@@ -6,6 +6,7 @@ import type {
   ContextApi,
   QuickNoteStatus,
   ReminderSettings,
+  UpdateStatus,
 } from "../api/types";
 import {
   acceleratorFromEvent,
@@ -13,6 +14,7 @@ import {
   keyLabel,
   SHORTCUTS,
 } from "../lib/keys";
+import { installUpdate } from "../lib/update";
 
 interface Props {
   api: ContextApi;
@@ -340,6 +342,106 @@ function AutostartSettings({ api }: { api: ContextApi }) {
   );
 }
 
+/** Automatische Updates (nur Desktop). */
+function UpdateSection({ api }: { api: ContextApi }) {
+  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [checked, setChecked] = useState(false);
+
+  useEffect(() => {
+    api.updateStatus().then(setStatus, (e) => setFailure(String(e)));
+    return api.onUpdateStatus(setStatus);
+  }, [api]);
+
+  if (!status && !failure) return null;
+
+  const run = async (action: () => Promise<UpdateStatus | void>) => {
+    setFailure(null);
+    try {
+      const next = await action();
+      if (next) setStatus(next);
+    } catch (e) {
+      setFailure(String(e));
+    }
+  };
+  const check = () =>
+    run(async () => {
+      const next = await api.checkForUpdate();
+      setChecked(true);
+      return next;
+    });
+  const busy = !!status && (status.checking || status.installing);
+
+  return (
+    <section className="ctx-help__quick" aria-label="Updates">
+      <h3 className="ctx-help__subtitle">Updates</h3>
+      {status && (
+        <>
+          <p className="ctx-hint">Installiert: Weile {status.currentVersion}</p>
+          {status.configured && (
+            <>
+              <label className="ctx-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.autoCheck}
+                  onChange={(e) =>
+                    void run(() => api.setUpdateCheck(e.target.checked))
+                  }
+                />
+                Automatisch nach Updates suchen (alle 6 Stunden)
+              </label>
+              <div className="ctx-help__quickstate">
+                <button
+                  type="button"
+                  className="ctx-btn ctx-btn--small"
+                  disabled={busy}
+                  onClick={() => void check()}
+                >
+                  {status.checking ? "Suche …" : "Jetzt suchen"}
+                </button>
+                {status.available ? (
+                  <button
+                    type="button"
+                    className="ctx-btn ctx-btn--small"
+                    disabled={status.installing}
+                    onClick={() => void run(() => installUpdate(api))}
+                  >
+                    {status.installing
+                      ? "Wird installiert …"
+                      : `Weile ${status.available.version} installieren und neu starten`}
+                  </button>
+                ) : (
+                  (checked || status.lastCheck) &&
+                  !status.error && (
+                    <span className="ctx-hint">Weile ist aktuell.</span>
+                  )
+                )}
+              </div>
+              {status.available?.notes && (
+                <p className="ctx-hint">{status.available.notes}</p>
+              )}
+              {status.lastCheck && (
+                <p className="ctx-hint">
+                  Zuletzt gesucht:{" "}
+                  {new Date(status.lastCheck).toLocaleString("de-DE", {
+                    dateStyle: "short",
+                    timeStyle: "short",
+                  })}
+                </p>
+              )}
+            </>
+          )}
+          {status.note && <p className="ctx-hint">{status.note}</p>}
+          {status.error && !failure && (
+            <p className="ctx-hint ctx-hint--error">{status.error}</p>
+          )}
+        </>
+      )}
+      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+    </section>
+  );
+}
+
 /** Erinnerungen an fällige Aufgaben (nur Desktop). */
 function ReminderSection({ api }: { api: ContextApi }) {
   const [settings, setSettings] = useState<ReminderSettings | null>(null);
@@ -473,6 +575,7 @@ export function ShortcutHelp({ api, onClose }: Props) {
         <QuickNoteSettings api={api} />
         <BackgroundSettings api={api} />
         <AutostartSettings api={api} />
+        <UpdateSection api={api} />
         <ReminderSection api={api} />
         <AgentSettings api={api} />
       </div>

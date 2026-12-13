@@ -494,6 +494,20 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     },
     async clearBackupWarnings() {},
     onBackupWarning: () => () => {},
+    async updateStatus() {
+      return null;
+    },
+    async setUpdateCheck() {
+      throw new Error('Updates gibt es nur in der Desktop-App');
+    },
+    async checkForUpdate() {
+      throw new Error('Updates gibt es nur in der Desktop-App');
+    },
+    async installUpdate() {
+      throw new Error('Updates gibt es nur in der Desktop-App');
+    },
+    onUpdateStatus: () => () => {},
+    onUpdateProgress: () => () => {},
     async setAgentAccess() {
       throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
     },

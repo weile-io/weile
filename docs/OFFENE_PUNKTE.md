@@ -303,6 +303,27 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - Der Eintrag heißt seit der Umbenennung „Weile“. Ein Autostart-Eintrag der früheren App
   „context“ bleibt liegen und muss von Hand entfernt werden (Autostart vorher abschalten).
 
+## 4d. Automatische Updates (F25, umgesetzt)
+
+- **Einrichtung fehlt noch:** öffentliches Repo `pwoehrl/weile-releases`, Schlüsselpaar und
+  Token (README, „Updates veröffentlichen“). Bis dahin scheitert der Release-Workflow mit einer
+  Meldung, was fehlt.
+- **Noch nie ein echtes Update durchgespielt.** Geprüft: Unit-Tests (Rust, Oberfläche,
+  `latest.json`-Erzeugung) und ein signierter Linux-Release-Build (siehe unten). Nicht geprüft:
+  Suche gegen das echte Release-Repo, Installation und Neustart auf allen drei Systemen, der
+  Workflow selbst (läuft erst mit Tag und Secrets).
+- **macOS:** ad-hoc signiert, nicht notarisiert. Ob ein vom Updater ersetztes `.app` ohne
+  erneute Freigabe startet, ist offen (Trainingswissen: Dateien, die die App selbst lädt,
+  bekommen kein Quarantäne-Attribut; nicht geprüft).
+- **Linux `.deb`:** braucht `pkexec` (Polkit) für die Passwortabfrage; das Plugin versucht sonst
+  `zenity`/`kdialog`. Ohne grafische Abfrage scheitert die Installation mit Meldung.
+- **Release-Hinweise** kommen aus dem Text des Tags; ein Tag ohne `-a -m` nimmt die
+  Commit-Nachricht.
+- **Erste Version:** CI-Builds und bisherige Installationen melden `0.1.0` und suchen nicht.
+  Die erste Release-Version muss einmal von Hand installiert werden; ab dann kommen Updates.
+- **Token-Ablauf:** `RELEASE_REPO_TOKEN` läuft ab (fine-grained Tokens höchstens 1 Jahr, laut
+  Erfahrung; nicht geprüft). Danach scheitert der Workflow im Schritt „Einrichtung prüfen“.
+
 ## 5. Tests und Qualität
 
 - Frontend-Unit-Tests ersetzen den BlockNote-Editor durch eine Attrappe. Der echte Editor wurde

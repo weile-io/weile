@@ -114,4 +114,10 @@ export const tauriApi: ContextApi = {
   resetBackupDir: () => invoke('reset_backup_dir'),
   clearBackupWarnings: () => invoke('clear_backup_warnings'),
   onBackupWarning: (handler) => on('backup-warning', () => handler()),
+  updateStatus: () => invoke('update_status'),
+  setUpdateCheck: (enabled) => invoke('set_update_check', { enabled }),
+  checkForUpdate: () => invoke('check_for_update'),
+  installUpdate: () => invoke('install_update'),
+  onUpdateStatus: (handler) => on('update-status', handler),
+  onUpdateProgress: (handler) => on('update-progress', handler),
 };

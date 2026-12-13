@@ -78,6 +78,11 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   `Strg/⌘ + /` → „Zugang für KI-Agenten“. Agenten können suchen, lesen (auch frühere Stände) und
   den zeitlichen Kontext abfragen, Personen nachschlagen, auf Wunsch neue Notizen und Personen
   anlegen. Siehe unten.
+- Automatische Updates (nur veröffentlichte Versionen, siehe „Updates veröffentlichen“): Weile
+  sucht beim Start und alle 6 Stunden nach einer neuen Version und meldet sie; installiert wird
+  erst nach Klick auf „Installieren und neu starten“. Jedes Update ist signiert und wird vor der
+  Installation geprüft. Abschaltbar unter `Strg/⌘ + /` → „Updates“, dort auch „Jetzt suchen“;
+  in der Befehlspalette „Nach Updates suchen“.
 
 ## KI-Agenten anbinden (MCP)
 
@@ -147,8 +152,59 @@ Die Installer liegen unter *Actions → Lauf → Artifacts*.
   (laut Tauri-Doku auch bei ad-hoc signierten Apps nötig).
 - **Windows:** SmartScreen warnt bei unsignierten Installern. Über *Weitere Informationen →
   Trotzdem ausführen* geht es weiter. Das ist Erfahrungswissen und nicht eigens geprüft.
-- **Linux:** `.deb` mit `sudo apt install ./context_*.deb` installieren, oder das `.AppImage`
+- **Linux:** `.deb` mit `sudo apt install ./Weile_*.deb` installieren, oder das `.AppImage`
   mit `chmod +x` ausführbar machen.
+
+CI-Builds suchen **nicht** nach Updates. Für automatische Updates die Releases aus
+`pwoehrl/weile-releases` installieren (nächster Abschnitt).
+
+### Updates veröffentlichen
+
+Releases liegen im öffentlichen Repo `pwoehrl/weile-releases`; der Code bleibt privat. Ein Tag
+`vX.Y.Z` startet `.github/workflows/release.yml`: Er baut auf allen drei Systemen, signiert die
+Updater-Pakete, lädt alles in einen Release-Entwurf und veröffentlicht ihn erst, wenn alle Builds
+fertig sind, zusammen mit der `latest.json`, die installierte Versionen abfragen
+(`https://github.com/pwoehrl/weile-releases/releases/latest/download/latest.json`).
+
+**Einmalig einrichten:**
+
+1. Öffentliches Repo `pwoehrl/weile-releases` anlegen, **mit einer README** (ein Release
+   braucht mindestens einen Commit).
+2. Updater-Schlüssel erzeugen, auf dem eigenen Rechner, mit Passwort:
+   ```bash
+   npx tauri signer generate -w ~/.tauri/weile.key
+   ```
+   **Den privaten Schlüssel und das Passwort sicher aufbewahren** (z. B. Passwortmanager). Gehen
+   sie verloren, bekommen alle installierten Versionen keine Updates mehr; dann hilft nur, die
+   nächste Version von Hand zu installieren.
+3. Im Repo `pwoehrl/context` unter *Settings → Secrets and variables → Actions*:
+   - Secret `TAURI_SIGNING_PRIVATE_KEY`: Inhalt von `~/.tauri/weile.key`
+   - Secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: das Passwort
+   - Variable (nicht Secret) `UPDATER_PUBKEY`: Inhalt von `~/.tauri/weile.key.pub`
+   - Secret `RELEASE_REPO_TOKEN`: ein *fine-grained* Token (GitHub → Settings → Developer
+     settings), Zugriff **nur** auf `pwoehrl/weile-releases`, Berechtigung *Contents: Read and
+     write*. Ablaufdatum notieren; läuft es ab, scheitert der nächste Release mit einer Meldung.
+
+**Eine Version veröffentlichen:**
+
+```bash
+git tag -a v0.2.0 -m "Was neu ist (erscheint im Release und im Update-Hinweis)"
+git push origin v0.2.0
+```
+
+Die Versionsnummer kommt nur aus dem Tag (sie wird beim Bauen eingesetzt); `tauri.conf.json`
+muss dafür nicht geändert werden. Sie muss höher sein als die zuletzt veröffentlichte. Schlägt
+ein Build fehl, bleibt nur ein Entwurf liegen: im Release-Repo löschen, Fehler beheben und eine
+neue Version taggen.
+
+**Was beim Update passiert:** Weile speichert, lädt das Paket, prüft die Signatur, installiert
+und startet neu. Ändert die neue Version die Datenbank, legt sie vorher ein Backup an.
+
+- **Windows:** Der Installer läuft mit kleinem Fortschrittsfenster und startet Weile danach.
+- **macOS:** Das App-Paket wird ersetzt. Ob Gatekeeper bei der nur ad-hoc signierten App nach
+  einem Update erneut nachfragt, ist nicht geprüft.
+- **Linux:** Das AppImage ersetzt sich selbst. Beim `.deb` fragt das System nach dem Passwort
+  (`pkexec`), weil `dpkg` Administratorrechte braucht.
 
 ## Aufbau
 

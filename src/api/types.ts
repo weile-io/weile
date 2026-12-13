@@ -201,6 +201,36 @@ export interface ReminderSettings {
   allDayTime: string;
 }
 
+/** Ein gefundenes Update. */
+export interface AvailableUpdate {
+  version: string;
+  /** Text des Releases, falls vorhanden. */
+  notes: string | null;
+}
+
+/** Automatische Updates (nur Desktop). */
+export interface UpdateStatus {
+  currentVersion: string;
+  /** Dieser Build kann Updates suchen (nur veröffentlichte Versionen). */
+  configured: boolean;
+  /** Regelmäßig selbst suchen. */
+  autoCheck: boolean;
+  checking: boolean;
+  installing: boolean;
+  available: AvailableUpdate | null;
+  /** Letzte abgeschlossene Suche (ms seit 1970). */
+  lastCheck: number | null;
+  error: string | null;
+  /** Hinweis, warum nicht gesucht wird. */
+  note: string | null;
+}
+
+/** Fortschritt beim Laden eines Updates (Bytes). */
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+}
+
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
 
 /**
@@ -433,4 +463,15 @@ export interface ContextApi {
   clearBackupWarnings(): Promise<void>;
   /** Ein Backup ist fehlgeschlagen (Details in `backupStatus().warnings`). */
   onBackupWarning(handler: () => void): () => void;
+  /** `null` in der Browser-Vorschau. */
+  updateStatus(): Promise<UpdateStatus | null>;
+  /** Regelmäßige Suche ein-/ausschalten. */
+  setUpdateCheck(enabled: boolean): Promise<UpdateStatus>;
+  /** Sofort suchen; lehnt mit der Fehlermeldung ab, wenn die Suche scheitert. */
+  checkForUpdate(): Promise<UpdateStatus>;
+  /** Lädt, prüft, installiert und startet neu. Vorher speichern (`flushAll`). */
+  installUpdate(): Promise<void>;
+  /** Der Stand hat sich geändert (Suche fertig, Update gefunden, Fehler). */
+  onUpdateStatus(handler: (status: UpdateStatus) => void): () => void;
+  onUpdateProgress(handler: (progress: UpdateProgress) => void): () => void;
 }

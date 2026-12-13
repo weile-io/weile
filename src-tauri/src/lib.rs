@@ -14,6 +14,8 @@ mod export_dir;
 mod library;
 #[cfg(desktop)]
 mod reminders;
+#[cfg(desktop)]
+mod updates;
 mod windows;
 
 use std::sync::{Arc, Mutex};
@@ -82,6 +84,7 @@ fn open_and_start(app: &tauri::AppHandle) {
             eprintln!("weile: App-Menü nicht angepasst: {e}");
         }
         reminders::start(app);
+        updates::start(app);
         backups::start(app.clone());
         autostart::refresh(app);
     }
@@ -861,6 +864,41 @@ fn set_autostart(app: tauri::AppHandle, enabled: bool) -> CmdResult<autostart::S
     autostart::set(&app, enabled)
 }
 
+/// Automatische Updates (F25): Stand, regelmäßige Suche, Suchen und Installieren.
+#[cfg(desktop)]
+#[tauri::command]
+fn update_status(app: tauri::AppHandle) -> updates::Status {
+    updates::status(&app)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_update_check(app: tauri::AppHandle, db: Db, enabled: bool) -> CmdResult<updates::Status> {
+    {
+        let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        updates::save(
+            &mut store,
+            &updates::Settings {
+                auto_check: enabled,
+            },
+        )?;
+    }
+    Ok(updates::status(&app))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> CmdResult<updates::Status> {
+    updates::check(&app).await
+}
+
+/// Installiert und startet neu; das Frontend hat vorher gespeichert.
+#[cfg(desktop)]
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> CmdResult<()> {
+    updates::install(&app).await
+}
+
 /// Probemeldung, um zu sehen, ob das System Benachrichtigungen von context zeigt.
 #[cfg(desktop)]
 #[tauri::command]
@@ -900,6 +938,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Anhänge anzeigen (F23); eigener Thread, damit große Dateien nichts blockieren.
         .register_asynchronous_uri_scheme_protocol("context-file", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
@@ -919,6 +958,8 @@ pub fn run() {
     let app = builder
         .setup(|app| {
             app.manage(backups::State::default());
+            #[cfg(desktop)]
+            app.manage(updates::State::default());
             app.manage(library::State::new(app.handle())?);
             // Bibliotheksordner prüfen (F22). Gibt es ein Problem, fragt ein Dialog in einem
             // eigenen Thread; die App startet danach weiter.
@@ -1022,6 +1063,14 @@ pub fn run() {
             set_reminder_settings,
             #[cfg(desktop)]
             test_notification,
+            #[cfg(desktop)]
+            update_status,
+            #[cfg(desktop)]
+            set_update_check,
+            #[cfg(desktop)]
+            check_for_update,
+            #[cfg(desktop)]
+            install_update,
             #[cfg(desktop)]
             quick_note_status,
             #[cfg(desktop)]

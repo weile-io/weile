@@ -802,6 +802,38 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   gerendert als 44×44-PNG `tray-template.png` (Linie, ein Ring, Punkt); macOS färbt es hell/dunkel.
   Windows und Linux zeigen im Tray das farbige App-Symbol.
 
+### 6.13 Automatische Updates (13.12.2026, F25)
+
+- **Plugin:** `tauri-plugin-updater` 2.14, nur in Rust benutzt (`src-tauri/src/updates.rs`); das
+  Frontend ruft eigene Commands (`update_status`, `set_update_check`, `check_for_update`,
+  `install_update`), die JS-Berechtigung `updater:default` ist deshalb nicht freigegeben.
+- **Verteilung:** Das Code-Repo ist privat. Ein Token in der App, um private Releases zu laden,
+  wäre für jeden mit der App auslesbar. Deshalb liegen Installer und `latest.json` im
+  **öffentlichen Repo `pwoehrl/weile-releases`**; die Adresse steht in `tauri.conf.json`
+  (`plugins.updater.endpoints`).
+- **Signatur:** Das Plugin installiert nur Pakete mit gültiger Signatur zum öffentlichen Schlüssel
+  (laut Tauri-Doku nicht abschaltbar). Der Schlüssel ist unabhängig von Apple-/Windows-Code-Signing.
+  `pubkey` ist in `tauri.conf.json` **leer** und wird nur im Release-Workflow eingesetzt
+  (`--config release.conf.json`, zusammen mit der Version aus dem Tag und
+  `createUpdaterArtifacts`). Folge: CI-Artefakte und Entwicklungsversion suchen nicht nach
+  Updates und brauchen keinen Schlüssel.
+- **Ablauf in der App:** erste Suche 60 s nach dem Start, dann alle 6 h (abschaltbar, Einstellung
+  `updates` in der Datenbank). Ein Fund wird gemeldet (einmal pro Version und Sitzung), nie still
+  installiert: Weile läuft oft tagelang im Hintergrund, ein Neustart mitten in der Arbeit wäre
+  störend. „Installieren und neu starten“ speichert zuerst (`flushAll`), dann laden, Signatur
+  prüfen, installieren, `app.restart()`. Unter Windows beendet der Installer die App selbst
+  (`installMode: passive`).
+- **Paketarten:** Das Plugin wählt nach der Art der laufenden Installation
+  (`{os}-{arch}-{installer}`, sonst `{os}-{arch}`): AppImage ersetzt sich selbst, `.deb` per
+  `pkexec dpkg -i`, macOS ersetzt das `.app`, Windows startet NSIS oder MSI. Laut Quellcode des
+  Plugins (2.14.1); die Updater-Seite der Tauri-Doku nennt für Linux nur das AppImage.
+- **Release-Workflow** (`.github/workflows/release.yml`): Entwurf anlegen → drei Builds laden in den
+  Entwurf → `scripts/updater-manifest.mjs` baut `latest.json` aus den `.sig`-Dateien → hochladen
+  und veröffentlichen. Erst die Veröffentlichung macht `releases/latest/download/latest.json`
+  sichtbar; so sieht keine App ein halbes Release. `tauri-action` wird nicht benutzt: Es schreibt
+  `latest.json` aus jedem Matrix-Job per Lesen-Ändern-Schreiben ohne Sperre (laut Quellcode,
+  `upload-version-json.ts`), parallele Jobs können sich Einträge überschreiben.
+
 ## 7. Projektstruktur & Werkzeuge
 
 ```
