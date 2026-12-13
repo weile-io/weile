@@ -203,6 +203,16 @@ export interface ReminderSettings {
 
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
 
+/**
+ * Was ein Notizfenster im Hauptfenster öffnen möchte. `moved`: Die Notiz wandert aus ihrem eigenen
+ * Fenster ins Hauptfenster (das Fenster schließt gleich) – nicht zum Fenster springen.
+ */
+export interface MainRoute {
+  view: 'doc' | 'person';
+  id: string;
+  moved?: boolean;
+}
+
 /** Ein gespeicherter Anhang (F23). */
 export interface Attachment {
   hash: string;
@@ -388,9 +398,9 @@ export interface ContextApi {
   /** Holt das Fenster einer Notiz nach vorn; `false`, wenn sie in keinem eigenen Fenster offen ist. */
   focusDocWindow(id: string): Promise<boolean>;
   /** Aus einem Notizfenster heraus etwas im Hauptfenster öffnen. */
-  showInMain(route: { view: 'doc' | 'person'; id: string }): Promise<void>;
+  showInMain(route: MainRoute): Promise<void>;
   /** Hauptfenster: Ein Notizfenster möchte hier etwas öffnen. */
-  onOpenInMain(handler: (route: { view: 'doc' | 'person'; id: string }) => void): () => void;
+  onOpenInMain(handler: (route: MainRoute) => void): () => void;
   setWindowTitle(title: string): Promise<void>;
   /** Andere Fenster über eine Änderung informieren (Timeline neu laden). */
   notifyDocumentsChanged(id: string): Promise<void>;

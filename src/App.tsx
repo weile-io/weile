@@ -135,7 +135,9 @@ export function App({ api, now = Date.now }: Props) {
   useEffect(
     () =>
       api.onOpenInMain((r) => {
-        if (r.view === 'doc') openDoc(r.id);
+        // Aus dem eigenen Fenster zurück: direkt hier zeigen (das Fenster schließt gerade).
+        if (r.view === 'doc' && r.moved) go({ view: 'doc', id: r.id });
+        else if (r.view === 'doc') openDoc(r.id);
         else go({ view: 'person', id: r.id });
       }),
     [api, openDoc, go],

@@ -16,7 +16,7 @@ const NOW = new Date(2026, 11, 13, 12, 0).getTime();
 function desktop() {
   const api = createMemoryApi(() => NOW);
   const open = new Set<string>();
-  let toMain: ((r: { view: 'doc' | 'person'; id: string }) => void) | null = null;
+  let toMain: ((r: { view: 'doc' | 'person'; id: string; moved?: boolean }) => void) | null = null;
   Object.defineProperty(api, 'windowsSupported', { value: true });
   api.openDocWindow = vi.fn(async (id: string) => void open.add(id));
   api.focusDocWindow = vi.fn(async (id: string) => open.has(id));
@@ -24,7 +24,7 @@ function desktop() {
     toMain = h;
     return () => (toMain = null);
   };
-  return { api, open, sendToMain: (r: { view: 'doc' | 'person'; id: string }) => act(() => toMain?.(r)) };
+  return { api, open, sendToMain: (r: { view: 'doc' | 'person'; id: string; moved?: boolean }) => act(() => toMain?.(r)) };
 }
 
 describe('Notiz in eigenem Fenster', () => {
@@ -55,6 +55,9 @@ describe('Notiz in eigenem Fenster', () => {
     const other = await api.createDocument('Europe/Berlin', NOW);
     sendToMain({ view: 'doc', id: other.id });
     expect(await screen.findByTestId('editor')).toHaveTextContent(other.id);
+    // „Im Hauptfenster öffnen“ aus dem Fenster der Notiz selbst: hier zeigen, nicht zum Fenster springen.
+    sendToMain({ view: 'doc', id: m.id, moved: true });
+    await waitFor(() => expect(screen.getByTestId('editor')).toHaveTextContent(m.id));
   });
 
   it('Browser-Vorschau: kein Menüpunkt für Fenster', async () => {
@@ -96,7 +99,18 @@ describe('DocWindow', () => {
     expect(api.notifyDocumentsChanged).toHaveBeenCalledWith(m.id);
     fireEvent.click(screen.getByRole('button', { name: 'Im Hauptfenster öffnen' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(api.showInMain).toHaveBeenCalledWith({ view: 'doc', id: m.id });
+    expect(api.showInMain).toHaveBeenCalledWith({ view: 'doc', id: m.id, moved: true });
+  });
+
+  it('„Im Hauptfenster öffnen“ verwirft auch eine leere Notiz nicht', async () => {
+    const { api, onClose, onCloseRequested, close } = setup();
+    const empty = await api.createDocument('Europe/Berlin', NOW);
+    render(<DocWindow api={api} id={empty.id} onClose={onClose} onCloseRequested={onCloseRequested} />);
+    await screen.findByTestId('editor');
+    fireEvent.click(screen.getByRole('button', { name: 'Im Hauptfenster öffnen' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    await close(); // das Fenster schließt sich danach
+    expect((await api.listDocuments()).map((d) => d.id)).toEqual([empty.id]);
   });
 
   it('Schließen ohne Eingabe verwirft die leere Notiz; mit Inhalt bleibt sie', async () => {
