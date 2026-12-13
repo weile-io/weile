@@ -87,4 +87,11 @@ export const tauriApi: ContextApi = {
   setAgentPeopleDetails: (allowed) => invoke('set_agent_people_details', { allowed }),
   renewAgentToken: () => invoke('renew_agent_token'),
   onDocumentsChanged: (handler) => on<string>('documents-changed', handler),
+  backupStatus: () => invoke('backup_status'),
+  backupNow: () => invoke('backup_now'),
+  restoreBackup: (fileName) => invoke('restore_backup', { fileName }),
+  chooseBackupDir: () => invoke('choose_backup_dir'),
+  resetBackupDir: () => invoke('reset_backup_dir'),
+  clearBackupWarnings: () => invoke('clear_backup_warnings'),
+  onBackupWarning: (handler) => on('backup-warning', () => handler()),
 };

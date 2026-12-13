@@ -1,0 +1,445 @@
+//! Backups der Datenbank (ARCHITECTURE.md 6.11, F21).
+//!
+//! - Sichern mit `VACUUM INTO`: konsistenter Schnappschuss auch der laufenden Datenbank, ohne die
+//!   WAL-Datei getrennt mitkopieren zu müssen. Jede Sicherung wird danach mit
+//!   `PRAGMA integrity_check` geprüft; eine fehlerhafte wird gelöscht und gemeldet.
+//! - Dateiname `context-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC), damit die Liste ohne Datenbank
+//!   auskommt und sich nach Namen sortieren lässt.
+//! - Aufbewahrung: je Tag, Woche und Monat der jüngste Stand (7/4/12). Sicherungen vor einer
+//!   Migration, vor einer Wiederherstellung und von Hand bleiben zusätzlich 30 Tage.
+//! - Wiederherstellen über die Backup-API von SQLite in die laufende Verbindung; vorher wird der
+//!   aktuelle Stand selbst gesichert.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+/// Einstellung mit dem gewählten Zielordner (fehlt sie, gilt der Standardordner).
+pub const DIR_SETTING: &str = "backupDir";
+
+const DAY: i64 = 86_400_000;
+const PREFIX: &str = "context-";
+const KEEP_DAYS: usize = 7;
+const KEEP_WEEKS: usize = 4;
+const KEEP_MONTHS: usize = 12;
+/// So lange bleiben Sicherungen vor Migration/Wiederherstellung und von Hand mindestens erhalten.
+const KEEP_SPECIAL_MS: i64 = 30 * DAY;
+
+/// Anlass einer Sicherung; steht im Dateinamen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    Daily,
+    BeforeMigration,
+    BeforeRestore,
+    Manual,
+}
+
+impl Reason {
+    fn slug(self) -> &'static str {
+        match self {
+            Reason::Daily => "taeglich",
+            Reason::BeforeMigration => "vor-migration",
+            Reason::BeforeRestore => "vor-wiederherstellung",
+            Reason::Manual => "manuell",
+        }
+    }
+
+    fn from_slug(s: &str) -> Option<Self> {
+        [
+            Reason::Daily,
+            Reason::BeforeMigration,
+            Reason::BeforeRestore,
+            Reason::Manual,
+        ]
+        .into_iter()
+        .find(|r| r.slug() == s)
+    }
+}
+
+/// Eine vorhandene Sicherung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    pub file_name: String,
+    /// Zeitpunkt der Sicherung (ms UTC, auf die Sekunde genau).
+    pub created_at: i64,
+    pub size: u64,
+    pub reason: Reason,
+}
+
+/// Sichert die Datenbank von `conn` nach `dir` und prüft die Kopie.
+pub fn create(conn: &Connection, dir: &Path, reason: Reason, now: i64) -> Result<BackupInfo> {
+    std::fs::create_dir_all(dir)?;
+    let base = format!("{PREFIX}{}Z-{}", stamp(now), reason.slug());
+    let mut path = dir.join(format!("{base}.db"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{base}-{n}.db"));
+        n += 1;
+    }
+    let target = path.to_str().ok_or_else(|| {
+        Error::Invalid(format!("Pfad ist kein gültiges UTF-8: {}", path.display()))
+    })?;
+    conn.execute("VACUUM INTO ?1", [target])?;
+    if let Err(e) = verify(&path) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    info(&path).ok_or_else(|| Error::Invalid(format!("Backup nicht lesbar: {}", path.display())))
+}
+
+/// Prüft eine Sicherung: `integrity_check` muss „ok“ melden, und es muss eine context-Datenbank
+/// sein. Gibt die Schema-Version zurück.
+pub fn verify(path: &Path) -> Result<i64> {
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let check: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        return Err(Error::Invalid(format!(
+            "Backup {} ist beschädigt: {check}",
+            path.display()
+        )));
+    }
+    let has_documents: bool = c.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'documents'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_documents {
+        return Err(Error::Invalid(format!(
+            "{} ist keine context-Datenbank",
+            path.display()
+        )));
+    }
+    Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
+/// Alle Sicherungen in `dir`, neueste zuerst. Fremde Dateien werden übergangen.
+pub fn list(dir: &Path) -> Result<Vec<BackupInfo>> {
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        if let Some(i) = info(&entry?.path()) {
+            out.push(i);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then(b.file_name.cmp(&a.file_name))
+    });
+    Ok(out)
+}
+
+/// Ist eine tägliche Sicherung fällig (keine, oder die letzte älter als 24 h)?
+pub fn due(dir: &Path, now: i64) -> Result<bool> {
+    Ok(list(dir)?.first().is_none_or(|b| now - b.created_at >= DAY))
+}
+
+/// Pfad einer Sicherung aus ihrem Dateinamen. Nur Namen, die `list` liefert, sind erlaubt
+/// (kein Pfad, keine fremden Dateien).
+pub fn path_of(dir: &Path, file_name: &str) -> Result<PathBuf> {
+    if file_name.contains(['/', '\\']) || parse_name(file_name).is_none() {
+        return Err(Error::Invalid(format!("Kein Backup: {file_name}")));
+    }
+    let path = dir.join(file_name);
+    if !path.is_file() {
+        return Err(Error::NotFound(format!("Backup {file_name}")));
+    }
+    Ok(path)
+}
+
+/// Löscht Sicherungen außerhalb der Aufbewahrung; gibt die gelöschten Dateinamen zurück.
+pub fn prune(dir: &Path, now: i64) -> Result<Vec<String>> {
+    let all = list(dir)?;
+    let keep = keep_set(&all, now);
+    let mut removed = Vec::new();
+    for b in all.into_iter().filter(|b| !keep.contains(&b.file_name)) {
+        std::fs::remove_file(dir.join(&b.file_name))?;
+        removed.push(b.file_name);
+    }
+    Ok(removed)
+}
+
+/// Welche Sicherungen bleiben (Liste neueste zuerst).
+fn keep_set(all: &[BackupInfo], now: i64) -> HashSet<String> {
+    let (mut days, mut weeks, mut months) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let mut keep = HashSet::new();
+    for b in all {
+        let day = b.created_at.div_euclid(DAY);
+        // Tag 0 (1.1.1970) war ein Donnerstag: +3 lässt Wochen am Montag beginnen.
+        let week = (day + 3).div_euclid(7);
+        let (y, m, _) = civil_from_days(day);
+        let month = y * 12 + m;
+        let mut k = false;
+        if !days.contains(&day) && days.len() < KEEP_DAYS {
+            days.insert(day);
+            k = true;
+        }
+        if !weeks.contains(&week) && weeks.len() < KEEP_WEEKS {
+            weeks.insert(week);
+            k = true;
+        }
+        if !months.contains(&month) && months.len() < KEEP_MONTHS {
+            months.insert(month);
+            k = true;
+        }
+        if b.reason != Reason::Daily && now - b.created_at < KEEP_SPECIAL_MS {
+            k = true;
+        }
+        if k {
+            keep.insert(b.file_name.clone());
+        }
+    }
+    keep
+}
+
+fn info(path: &Path) -> Option<BackupInfo> {
+    let file_name = path.file_name()?.to_str()?.to_string();
+    let (created_at, reason) = parse_name(&file_name)?;
+    let size = std::fs::metadata(path).ok().filter(|m| m.is_file())?.len();
+    Some(BackupInfo {
+        file_name,
+        created_at,
+        size,
+        reason,
+    })
+}
+
+/// `context-2026-12-13_120501Z-taeglich(-2).db` → (Zeitpunkt, Anlass).
+fn parse_name(name: &str) -> Option<(i64, Reason)> {
+    let rest = name.strip_prefix(PREFIX)?.strip_suffix(".db")?;
+    let (st, tail) = rest.split_once("Z-")?;
+    let at = parse_stamp(st)?;
+    let slug = match tail.rsplit_once('-') {
+        Some((s, n)) if n.chars().all(|c| c.is_ascii_digit()) && Reason::from_slug(s).is_some() => {
+            s
+        }
+        _ => tail,
+    };
+    Some((at, Reason::from_slug(slug)?))
+}
+
+/// `2026-12-13_120501` (UTC, ohne „Z“).
+fn stamp(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    let s = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}_{:02}{:02}{:02}",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
+}
+
+fn parse_stamp(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 17 || b[4] != b'-' || b[7] != b'-' || b[10] != b'_' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hh, mm, ss) = (num(11..13)?, num(13..15)?, num(15..17)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 59 {
+        return None;
+    }
+    Some((days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss) * 1000)
+}
+
+// Kalenderrechnung nach Howard Hinnant („chrono-Compatible Low-Level Date Algorithms“).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+// ---------------------------------------------------------------------- Store
+
+impl crate::Store {
+    /// Öffnet die Datenbank wie [`crate::Store::open`], sichert aber vor einer Schema-Migration
+    /// (schlägt das fehl, wird nicht migriert) und zieht danach die tägliche Sicherung, wenn sie
+    /// fällig ist. Fehler der täglichen Sicherung brechen das Öffnen nicht ab; sie stehen in der
+    /// zurückgegebenen Liste.
+    pub fn open_with_backups(
+        path: &Path,
+        default_dir: &Path,
+        now: i64,
+    ) -> Result<(Self, Vec<String>)> {
+        let mut conn = crate::db::open_unmigrated(path)?;
+        let version = crate::db::schema_version(&conn)?;
+        if version > 0 && version < crate::db::SCHEMA_VERSION {
+            let dir = configured_dir(&conn, default_dir);
+            create(&conn, &dir, Reason::BeforeMigration, now).map_err(|e| {
+                Error::Invalid(format!(
+                    "Vor dem Aktualisieren der Datenbank ließ sich kein Backup anlegen, deshalb wurde nichts geändert. {e}"
+                ))
+            })?;
+        }
+        crate::db::migrate(&mut conn)?;
+        let store = Self::from_connection(conn)?;
+        let mut warnings = Vec::new();
+        if let Err(e) = store.daily_backup(default_dir, now) {
+            warnings.push(format!("Tägliches Backup fehlgeschlagen: {e}"));
+        }
+        Ok((store, warnings))
+    }
+
+    /// Zielordner der Sicherungen: der gewählte, sonst `default_dir`.
+    pub fn backup_dir(&self, default_dir: &Path) -> PathBuf {
+        configured_dir(&self.conn, default_dir)
+    }
+
+    /// Sichert jetzt und räumt danach nach der Aufbewahrungsregel auf.
+    pub fn backup_now(&self, default_dir: &Path, reason: Reason, now: i64) -> Result<BackupInfo> {
+        let dir = self.backup_dir(default_dir);
+        let info = create(&self.conn, &dir, reason, now)?;
+        prune(&dir, now)?;
+        Ok(info)
+    }
+
+    /// Tägliche Sicherung, wenn die letzte älter als 24 h ist (sonst `None`).
+    pub fn daily_backup(&self, default_dir: &Path, now: i64) -> Result<Option<BackupInfo>> {
+        if !due(&self.backup_dir(default_dir), now)? {
+            return Ok(None);
+        }
+        self.backup_now(default_dir, Reason::Daily, now).map(Some)
+    }
+
+    /// Spielt eine Sicherung in die laufende Datenbank zurück. Vorher wird der aktuelle Stand
+    /// gesichert; ein älteres Schema wird danach migriert.
+    pub fn restore_backup(&mut self, default_dir: &Path, file_name: &str, now: i64) -> Result<()> {
+        let dir = self.backup_dir(default_dir);
+        let src = path_of(&dir, file_name)?;
+        let version = verify(&src)?;
+        if version > crate::db::SCHEMA_VERSION {
+            return Err(Error::Invalid(
+                "Das Backup stammt aus einer neueren Version von context".into(),
+            ));
+        }
+        create(&self.conn, &dir, Reason::BeforeRestore, now)?;
+        self.conn.restore(
+            rusqlite::MAIN_DB,
+            &src,
+            None::<fn(rusqlite::backup::Progress)>,
+        )?;
+        crate::db::migrate(&mut self.conn)?;
+        self.refresh_after_restore()?;
+        prune(&dir, now)?;
+        Ok(())
+    }
+}
+
+/// Gewählter Zielordner aus den Einstellungen (JSON-String), sonst `default_dir`. Liest direkt aus
+/// der Tabelle, weil das auch vor den Migrationen gehen muss (`settings` gibt es seit Version 1).
+fn configured_dir(conn: &Connection, default_dir: &Path) -> PathBuf {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        [DIR_SETTING],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|v| serde_json::from_str::<String>(&v).ok())
+    .filter(|s| !s.trim().is_empty())
+    .map(PathBuf::from)
+    .unwrap_or_else(|| default_dir.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: i64 = 1_765_627_501_000; // 2025-12-13 12:05:01 UTC
+
+    #[test]
+    fn stamp_round_trip() {
+        assert_eq!(stamp(T), "2025-12-13_120501");
+        assert_eq!(parse_stamp("2025-12-13_120501"), Some(T));
+        assert_eq!(stamp(0), "1970-01-01_000000");
+        assert_eq!(parse_stamp("2024-02-29_235959"), Some(1_709_251_199_000));
+        assert_eq!(parse_stamp("2025-13-01_000000"), None);
+        assert_eq!(parse_stamp("2025-12-13 120501"), None);
+    }
+
+    #[test]
+    fn names_are_parsed_strictly() {
+        assert_eq!(
+            parse_name("context-2025-12-13_120501Z-taeglich.db"),
+            Some((T, Reason::Daily))
+        );
+        assert_eq!(
+            parse_name("context-2025-12-13_120501Z-vor-migration-2.db"),
+            Some((T, Reason::BeforeMigration))
+        );
+        assert_eq!(parse_name("context-2025-12-13_120501Z-sonstwas.db"), None);
+        assert_eq!(parse_name("context.db"), None);
+        assert_eq!(
+            parse_name("context-2025-12-13_120501Z-taeglich.db-wal"),
+            None
+        );
+    }
+
+    fn b(at: i64, reason: Reason) -> BackupInfo {
+        BackupInfo {
+            file_name: format!("{PREFIX}{}Z-{}.db", stamp(at), reason.slug()),
+            created_at: at,
+            size: 1,
+            reason,
+        }
+    }
+
+    #[test]
+    fn retention_keeps_7_days_4_weeks_12_months() {
+        // Zwei Jahre lang jeden Tag eine Sicherung, neueste zuerst.
+        let all: Vec<_> = (0..730).map(|i| b(T - i * DAY, Reason::Daily)).collect();
+        let keep = keep_set(&all, T);
+        let kept: Vec<_> = all.iter().filter(|x| keep.contains(&x.file_name)).collect();
+        // 7 Tage, dazu ältere Wochen- und Monatsstände; nie mehr als 7 + 4 + 12.
+        assert!(kept.len() <= 23 && kept.len() >= 12, "{}", kept.len());
+        assert!(kept[..7]
+            .iter()
+            .enumerate()
+            .all(|(i, x)| x.created_at == T - i as i64 * DAY));
+        let oldest = kept.last().unwrap().created_at;
+        assert!(T - oldest > 300 * DAY && T - oldest < 400 * DAY);
+    }
+
+    #[test]
+    fn special_backups_stay_30_days() {
+        let all = vec![
+            b(T, Reason::Daily),
+            b(T - 1000, Reason::BeforeMigration),
+            b(T - 2000, Reason::Manual),
+        ];
+        let keep = keep_set(&all, T);
+        assert_eq!(keep.len(), 3);
+        let keep = keep_set(&all, T + 31 * DAY);
+        assert_eq!(keep.len(), 1); // nur noch der jüngste des Tages
+    }
+}

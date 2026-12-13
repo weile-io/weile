@@ -14,11 +14,13 @@ import { PersonView } from './views/PersonView';
 import { TasksView } from './views/TasksView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
+import { BackupSettings } from './components/BackupSettings';
 
 type Route =
   | { view: 'timeline'; at?: number }
   | { view: 'tasks' }
   | { view: 'trash' }
+  | { view: 'backups' }
   | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
   | { view: 'people'; focusNew?: boolean }
   | { view: 'person'; id: string; fresh?: boolean };
@@ -247,6 +249,7 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'people', label: 'Personen öffnen', run: () => go({ view: 'people' }) },
     { id: 'new-person', label: 'Neue Person', run: () => go({ view: 'people', focusNew: true }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
+    { id: 'backups', label: 'Backups öffnen', run: () => go({ view: 'backups' }) },
     { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard) …', run: () => void runExport() },
     { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
@@ -287,6 +290,20 @@ export function App({ api, now = Date.now }: Props) {
       }),
     [api, toggleOverlay],
   );
+
+  // Fehlgeschlagene Backups melden (beim Start und wenn die stündliche Prüfung scheitert).
+  useEffect(() => {
+    const check = () =>
+      api.backupStatus().then(
+        (s) => {
+          if (s?.warnings.length)
+            setNotice({ text: s.warnings.join(' '), action: { label: 'Backups öffnen', run: () => goRef.current({ view: 'backups' }) } });
+        },
+        () => {},
+      );
+    void check();
+    return api.onBackupWarning(() => void check());
+  }, [api]);
 
   useEffect(() => {
     docLinkStore.setOpenHandler(openDoc);
@@ -345,9 +362,9 @@ export function App({ api, now = Date.now }: Props) {
           >
             Personen
           </button>
-          {route.view === 'trash' && (
+          {(route.view === 'trash' || route.view === 'backups') && (
             <span className="ctx-nav__item" aria-current="page">
-              Papierkorb
+              {route.view === 'trash' ? 'Papierkorb' : 'Backups'}
             </span>
           )}
         </nav>
@@ -362,6 +379,7 @@ export function App({ api, now = Date.now }: Props) {
           label="Weitere Aktionen"
           items={[
             { label: 'Papierkorb', run: () => go({ view: 'trash' }) },
+            { label: 'Backups', run: () => go({ view: 'backups' }) },
             { label: 'Alles exportieren …', run: () => void runExport() },
             { label: 'Tastenkürzel und Einstellungen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
           ]}
@@ -405,6 +423,8 @@ export function App({ api, now = Date.now }: Props) {
         <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => go({ view: 'doc', id, block })} onError={onError} />
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
+      ) : route.view === 'backups' ? (
+        <BackupSettings key={`backups-${pos}`} api={api} page />
       ) : route.view === 'people' ? (
         <PeopleView
           key={`people-${pos}-${reload}`}

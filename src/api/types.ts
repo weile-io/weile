@@ -203,6 +203,27 @@ export interface ReminderSettings {
 
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
 
+/** Anlass eines Backups. */
+export type BackupReason = 'daily' | 'beforeMigration' | 'beforeRestore' | 'manual';
+
+export interface BackupInfo {
+  fileName: string;
+  createdAt: number;
+  size: number;
+  reason: BackupReason;
+}
+
+/** Backups der Datenbank (nur Desktop). */
+export interface BackupStatus {
+  /** Zielordner (gewählt oder Standard `backups/` neben der Datenbank). */
+  dir: string;
+  isDefault: boolean;
+  /** Neueste zuerst; jedes ist beim Anlegen mit `integrity_check` geprüft. */
+  backups: BackupInfo[];
+  /** Fehler seit dem Start (z. B. tägliches Backup fehlgeschlagen). */
+  warnings: string[];
+}
+
 /** Zugang für KI-Agenten über MCP (nur Desktop). */
 export interface AgentStatus {
   /** Eingeschaltet (Einstellung); `running` sagt, ob der Server tatsächlich läuft. */
@@ -325,4 +346,15 @@ export interface ContextApi {
   renewAgentToken(): Promise<AgentStatus>;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
+  /** `null` in der Browser-Vorschau. */
+  backupStatus(): Promise<BackupStatus | null>;
+  backupNow(): Promise<BackupStatus>;
+  /** Spielt ein Backup zurück (der aktuelle Stand wird vorher gesichert). Danach neu laden. */
+  restoreBackup(fileName: string): Promise<void>;
+  /** Ordnerdialog; `null` bei Abbruch. Sichert gleich in den neuen Ordner. */
+  chooseBackupDir(): Promise<BackupStatus | null>;
+  resetBackupDir(): Promise<BackupStatus>;
+  clearBackupWarnings(): Promise<void>;
+  /** Ein Backup ist fehlgeschlagen (Details in `backupStatus().warnings`). */
+  onBackupWarning(handler: () => void): () => void;
 }
