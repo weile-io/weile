@@ -204,6 +204,15 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         let mut tray = TrayIconBuilder::with_id("main")
             .menu(&menu)
             .tooltip("Weile");
+        // macOS: einfarbiges „Template“-Symbol (F10), das die Menüleiste hell/dunkel einfärbt.
+        // Sonst das farbige App-Symbol.
+        #[cfg(target_os = "macos")]
+        {
+            tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/tray-template.png"
+            ))?);
+        }
+        #[cfg(not(target_os = "macos"))]
         if let Some(icon) = app.default_window_icon() {
             tray = tray.icon(icon.clone());
         }

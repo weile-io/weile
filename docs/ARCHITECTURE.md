@@ -785,6 +785,12 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   dem Namen `context` funktioniert weiter, der Name ist nur ein lokaler Alias).
 - Folgen auf dem Rechner: Benachrichtigungen müssen für „Weile“ neu erlaubt werden (an die Kennung
   gebunden); ein Autostart-Eintrag der früheren App bleibt liegen.
+- **Logo** (F12): Punkt auf einer Zeitlinie mit zwei Ringen („zeitlich nah“), weiß auf der
+  Akzentfarbe, der Punkt warm gelb („der Moment“). Quelle `src-tauri/icons/source.svg`, alle
+  Größen per `npx tauri icon src-tauri/icons/source.svg -o src-tauri/icons` (ohne android/ios).
+- **Menüleiste macOS** (F10): einfarbiges Template-Symbol `src-tauri/icons/tray-template.svg`,
+  gerendert als 44×44-PNG `tray-template.png` (Linie, ein Ring, Punkt); macOS färbt es hell/dunkel.
+  Windows und Linux zeigen im Tray das farbige App-Symbol.
 
 ## 7. Projektstruktur & Werkzeuge
 
