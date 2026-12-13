@@ -50,10 +50,11 @@ describe('Dokumente nebeneinander (F3)', () => {
     const titles = screen.getAllByLabelText('Titel');
     expect(titles.map((t) => (t as HTMLInputElement).value)).toEqual(['Protokoll', 'Angebot']);
     expect(titles[0].id).not.toBe(titles[1].id);
-    // Im zweiten Dokument kein „Löschen“, dafür Schließen/Tauschen.
-    expect(within(sidePane()).queryByRole('button', { name: 'Löschen' })).toBeNull();
+    // Im zweiten Dokument kein Menü mit „In den Papierkorb“, dafür Schließen/Tauschen.
+    const menu = 'Weitere Aktionen für dieses Dokument';
+    expect(within(sidePane()).queryByRole('button', { name: menu })).toBeNull();
     expect(within(sidePane()).getByRole('button', { name: 'Historie' })).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: 'Löschen' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: menu })).toHaveLength(1);
   });
 
   it('Strg/⌘+Klick auf einen Eintrag öffnet ihn direkt daneben', async () => {

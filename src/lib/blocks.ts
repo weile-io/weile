@@ -4,20 +4,41 @@ export interface Extracted {
   text: string;
   links: string[];
   tags: string[];
+  /** IDs erwähnter Personen (`personMention`). */
+  people: string[];
 }
 
 export function normalizeTag(raw: string): string {
   return raw.trim().replace(/^#+/, '').trim().toLowerCase();
 }
 
+const GLUE_AFTER = /[\s([{„‚"']$/;
+const GLUE_BEFORE = /^[\s.,:;!?)\]}“‘"'…]/;
+
 /**
- * Liest Text, Dokument-Links und Tags aus Blöcken (inkl. Kindern).
- * Entspricht `blocks::extract` im Rust-Kern; wird von der In-Memory-API genutzt.
+ * Fügt Textstücke zusammen wie `blocks::join_inline` im Rust-Kern: ein Leerzeichen nur dort, wo
+ * keines steht und kein Satzzeichen folgt („@Anna Berger.“ statt „@Anna Berger .“).
  */
-export function extractBlocks(blocks: BlockJson[]): Extracted {
+export function joinInline(parts: string[]): string {
+  let out = '';
+  for (const part of parts) {
+    if (!part) continue;
+    if (out && !GLUE_AFTER.test(out) && !GLUE_BEFORE.test(part)) out += ' ';
+    out += part;
+  }
+  return out.split(/\s+/).filter(Boolean).join(' ');
+}
+
+/**
+ * Liest Text, Dokument-Links, Tags und erwähnte Personen aus Blöcken (inkl. Kindern).
+ * Entspricht `blocks::extract_with` im Rust-Kern; wird von der In-Memory-API genutzt.
+ * `personName` liefert den Namen für `@Name` im Text (sonst erscheint die Erwähnung nicht im Text).
+ */
+export function extractBlocks(blocks: BlockJson[], personName: (id: string) => string | null = () => null): Extracted {
   const parts: string[] = [];
   const links = new Set<string>();
   const tags = new Set<string>();
+  const people = new Set<string>();
   const walk = (v: unknown): void => {
     if (Array.isArray(v)) {
       v.forEach(walk);
@@ -32,6 +53,12 @@ export function extractBlocks(blocks: BlockJson[]): Extracted {
           tags.add(t);
           parts.push('#' + t);
         }
+      } else if (o.type === 'personMention') {
+        if (typeof props.personId === 'string' && props.personId) {
+          people.add(props.personId);
+          const n = personName(props.personId);
+          if (n?.trim()) parts.push('@' + n);
+        }
       } else if (o.type !== 'due') Object.values(o).forEach(walk);
     }
   };
@@ -41,7 +68,7 @@ export function extractBlocks(blocks: BlockJson[]): Extracted {
       visit(b.children ?? []);
     });
   visit(blocks);
-  return { text: parts.join(' ').split(/\s+/).filter(Boolean).join(' '), links: [...links], tags: [...tags].sort() };
+  return { text: joinInline(parts), links: [...links], tags: [...tags].sort(), people: [...people] };
 }
 
 /** BlockNote-Typ der Checklisten-Einträge; jeder davon ist eine Aufgabe. */

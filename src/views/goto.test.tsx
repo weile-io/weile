@@ -61,7 +61,7 @@ describe('Gehe zu Datum (F5)', () => {
     expect(options[0]).toHaveTextContent('Gehe zu Samstag, 5. Dezember 2026');
     expect(options[0]).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('option', { name: /Gehe zu gestern/ })).toBeNull();
-    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Suchen oder Befehl' }), { key: 'Enter' });
     await waitFor(() => expect(dayRow(/^Gestern/)).toHaveFocus());
   });
 
@@ -96,7 +96,7 @@ describe('Gehe zu Datum (F5)', () => {
   it('älter als alle Einträge: Hinweis am Ende der Liste; neuer als alle: am Anfang', async () => {
     await world();
     await palette('gehe zu 1.11.');
-    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Suchen oder Befehl' }), { key: 'Enter' });
     const old = (await screen.findByText(/Am So\., 1\. Nov\. gibt es keine Einträge/)).closest('li')!;
     await waitFor(() => expect(old).toHaveFocus());
     expect(old.nextElementSibling).toBeNull();
@@ -105,7 +105,7 @@ describe('Gehe zu Datum (F5)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Heutiges/ }));
     await screen.findByTestId('editor');
     await palette('gehe zu übermorgen');
-    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Suchen oder Befehl' }), { key: 'Enter' });
     const future = (await screen.findByText(/Am Di\., 8\. Dez\. gibt es keine Einträge/)).closest('li')!;
     await waitFor(() => expect(future).toHaveFocus());
     expect(future.previousElementSibling).toBeNull();
@@ -117,7 +117,7 @@ describe('Gehe zu Datum (F5)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Alt/ }));
     await screen.findByTestId('editor');
     await palette('heute');
-    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Suchen oder Befehl' }), { key: 'Enter' });
     await waitFor(() => expect(dayRow(/^Heute/)).toHaveFocus());
     fireEvent.keyDown(window, { key: '[', ctrlKey: true });
     expect(await screen.findByTestId('editor')).toBeInTheDocument();

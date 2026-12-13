@@ -120,6 +120,8 @@ pub struct NearDocument {
     /// Abstand der Ankerzeit zum Bezugsdokument in ms (negativ = früher).
     pub delta_ms: i64,
     pub shared_tags: Vec<String>,
+    /// Anzeigenamen der Personen, die in beiden Dokumenten erwähnt sind.
+    pub shared_people: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -196,4 +198,105 @@ pub struct Task {
     pub due_all_day: bool,
     /// Das Dokument, in dem die Aufgabe steht.
     pub document: DocumentMeta,
+}
+
+// ---------------------------------------------------------------------- Personen
+
+/// Ein Wert mit Bezeichnung, z. B. `{label: "Arbeit", value: "anna@firma.de"}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LabeledValue {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PostalAddress {
+    pub label: String,
+    pub street: String,
+    pub postal_code: String,
+    pub city: String,
+    pub region: String,
+    pub country: String,
+}
+
+/// Bearbeitbare Angaben zu einer Person. Alle Felder sind optional (leer).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersonData {
+    /// Anrede bzw. akademischer Titel, z. B. „Dr.“.
+    pub prefix: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub nickname: String,
+    pub company: String,
+    pub department: String,
+    /// Position/Funktion.
+    pub job_title: String,
+    pub emails: Vec<LabeledValue>,
+    pub phones: Vec<LabeledValue>,
+    pub addresses: Vec<PostalAddress>,
+    pub urls: Vec<LabeledValue>,
+    /// `""`, `"JJJJ-MM-TT"` oder `"--MM-TT"` (Jahr unbekannt, wie in vCard 4).
+    pub birthday: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    pub id: String,
+    #[serde(flatten)]
+    pub data: PersonData,
+    pub display_name: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+/// Ein Stand aus der Historie einer Person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonVersion {
+    /// Beginn der (ggf. zusammengefassten) Bearbeitung.
+    pub valid_from: i64,
+    pub last_edit: i64,
+    pub data: PersonData,
+    pub deleted_at: Option<i64>,
+}
+
+/// Eine in einem Dokument erwähnte Person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionedPerson {
+    pub person: Person,
+    /// Stand zur Ankerzeit des Dokuments, falls die Person damals schon erfasst war.
+    pub then: Option<PersonData>,
+}
+
+/// Ergebnis eines Imports (z. B. aus vCard).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub created: Vec<Person>,
+    /// Übersprungen, weil schon vorhanden: Anzeigename und Grund.
+    pub skipped: Vec<ImportSkip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSkip {
+    pub name: String,
+    pub reason: String,
+}
+
+/// Eine Person im JSON-Export: aktueller Stand plus Historie.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportPerson {
+    pub format: u32,
+    #[serde(flatten)]
+    pub person: Person,
+    pub history: Vec<PersonVersion>,
 }

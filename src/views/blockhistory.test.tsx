@@ -5,6 +5,7 @@ import { App } from '../App';
 import { docLinkStore } from '../editor/docLinkStore';
 import { blockText, blockTypeLabel } from '../lib/blocks';
 import { wordDiff } from '../lib/diff';
+import { docMenu } from '../test/menu';
 
 // Editor-Attrappe: zeigt Inhalt und einen „Verlauf“-Knopf je Block (statt der Uhr im Seitenmenü).
 vi.mock('../editor/Editor', () => ({
@@ -192,7 +193,7 @@ describe('Historie pro Block: Dialog', () => {
     render(<App api={api} now={() => BASE} />);
     fireEvent.click(await screen.findByRole('button', { name: /Protokoll/ }));
     expect(await screen.findByRole('button', { name: 'Verlauf a' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Löschen' }));
+    await docMenu('In den Papierkorb');
     await screen.findByText(/liegt jetzt im Papierkorb/);
     act(() => docLinkStore.open(id));
     expect(await screen.findByText(/im Papierkorb und ist schreibgeschützt/)).toBeInTheDocument();

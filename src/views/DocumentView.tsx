@@ -4,6 +4,7 @@ import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { HistoryBar } from '../components/HistoryBar';
+import { Menu } from '../components/Menu';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
@@ -23,6 +24,7 @@ interface Props {
   /** Block, zu dem beim Öffnen gesprungen wird (z. B. eine Aufgabe aus der Aufgabenliste). */
   focusBlock?: string;
   onOpen: (id: string) => void;
+  onOpenPerson: (id: string) => void;
   /** Nach dem Verschieben in den Papierkorb (App geht zur Timeline und bietet „Rückgängig“). */
   onTrashed: (meta: DocumentMeta) => void;
   onError: (message: string) => void;
@@ -43,7 +45,7 @@ interface PastState {
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onTrashed, onError, onOpenSide, hideSidebar, side }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, hideSidebar, side }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
@@ -254,14 +256,17 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             {formatLong(meta.anchorAt)}
             {otherZone && <span className="ctx-anchor__tz"> ({meta.anchorTz})</span>}
           </button>
-          <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
-            Historie
-          </button>
-          {!trashed && !side && (
-            <button type="button" className="ctx-btn" title="In den Papierkorb verschieben" onClick={() => void moveToTrash()}>
-              Löschen
+          <span className="ctx-doc__actions">
+            <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
+              Historie
             </button>
-          )}
+            {!trashed && !side && (
+              <Menu
+                label="Weitere Aktionen für dieses Dokument"
+                items={[{ label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() }]}
+              />
+            )}
+          </span>
           {side && (
             <span className="ctx-doc__pane">
               <button type="button" className="ctx-btn ctx-btn--quiet" title="Seiten tauschen" aria-label="Seiten tauschen" onClick={side.onSwap}>
@@ -366,7 +371,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         )}
       </Pane>
       {!side && !hideSidebar && (
-        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onError={onError} />
+        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenPerson={onOpenPerson} onError={onError} />
       )}
     </div>
   );

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
 import { dueStatus, formatDue, localTimeZone, type Due as DueValue } from '../lib/time';
-import { useDocLinkLabel, docLinkStore } from './docLinkStore';
+import { useDocLinkLabel, docLinkStore, personStore, usePersonLabel } from './docLinkStore';
 
 function DocLinkChip({ id }: { id: string }) {
   const label = useDocLinkLabel(id);
@@ -28,6 +28,30 @@ function DocLinkChip({ id }: { id: string }) {
 export const DocLink = createReactInlineContentSpec(
   { type: 'docLink', propSchema: { documentId: { default: '' } }, content: 'none' },
   { render: ({ inlineContent }) => <DocLinkChip id={inlineContent.props.documentId} /> },
+);
+
+function PersonChip({ id }: { id: string }) {
+  const label = usePersonLabel(id);
+  const missing = label === null;
+  return (
+    <a
+      href="#"
+      className={missing ? 'ctx-person ctx-person--missing' : 'ctx-person'}
+      title={missing ? 'Person existiert nicht mehr' : 'Person öffnen'}
+      onClick={(e) => {
+        e.preventDefault();
+        if (!missing) personStore.open(id);
+      }}
+    >
+      @{missing ? 'gelöschte Person' : (label ?? '…')}
+    </a>
+  );
+}
+
+/** Erwähnung einer Person. Gespeichert wird nur die ID; angezeigt der aktuelle Name. */
+export const PersonMention = createReactInlineContentSpec(
+  { type: 'personMention', propSchema: { personId: { default: '' } }, content: 'none' },
+  { render: ({ inlineContent }) => <PersonChip id={inlineContent.props.personId} /> },
 );
 
 /** Tag im Text, z. B. #verein. */
@@ -92,5 +116,5 @@ export const Due = createReactInlineContentSpec(
 );
 
 export const schema = BlockNoteSchema.create({
-  inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, due: Due },
+  inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, due: Due, personMention: PersonMention },
 });

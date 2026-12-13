@@ -75,21 +75,29 @@ describe('Kontext-Seitenleiste', () => {
   it('zeigt nahe, parallele und verlinkende Dokumente; Fenster ist einstellbar und wird gespeichert', async () => {
     const { api, now } = await world();
     const side = await openMain(api, now);
-    const near = within(side).getByRole('group', { name: 'Zeitfenster' });
-    await waitFor(() => expect(within(near).getByRole('button', { name: '±12 h' })).toHaveAttribute('aria-pressed', 'true'));
+    const near = within(side).getByRole('combobox', { name: 'Zeitfenster' });
+    await waitFor(() => expect(near).toHaveValue('12'));
     expect(DEFAULT_WINDOW_HOURS).toBe(12);
-    // ±12 h: nur das Dokument zwei Stunden vorher (zählt auch als parallel bearbeitet und Backlink)
-    await waitFor(() => expect(within(side).getAllByText('Zwei Stunden vorher')).toHaveLength(3));
+    // ±12 h: nur das Dokument zwei Stunden vorher. Es ist auch parallel bearbeitet und verlinkt hierher,
+    // steht aber nur einmal da – mit Hinweisen statt weiterer Karten.
+    await waitFor(() => expect(within(side).getAllByText('Zwei Stunden vorher')).toHaveLength(1));
     expect(within(side).getByText(/−2 h/)).toBeInTheDocument();
-    expect(within(side).getByText(/^bearbeitet \d/)).toBeInTheDocument();
+    expect(within(side).getByText('parallel bearbeitet')).toBeInTheDocument();
+    expect(within(side).getByText('verlinkt hierher')).toBeInTheDocument();
+    expect(within(side).getByText('Steht schon unter „Zeitlich nah“.')).toBeInTheDocument();
+    expect(within(side).getByText('Steht schon weiter oben.')).toBeInTheDocument();
     expect(within(side).queryByText('Am nächsten Tag ohne Titel')).toBeNull();
 
-    fireEvent.click(within(near).getByRole('button', { name: '±1 Tag' }));
+    fireEvent.change(near, { target: { value: '24' } });
     expect(await within(side).findByText('Am nächsten Tag ohne Titel')).toBeInTheDocument();
     expect(await api.getSetting(WINDOW_SETTING)).toBe(24);
 
-    fireEvent.click(within(near).getByRole('button', { name: '±1 h' }));
+    fireEvent.change(near, { target: { value: '1' } });
     expect(await within(side).findByText('Nichts in diesem Zeitfenster.')).toBeInTheDocument();
+    // Ohne Überschneidung stehen parallel bearbeitete Dokumente und Backlinks wieder in ihren Abschnitten.
+    expect(await within(side).findByText(/^bearbeitet \d/)).toBeInTheDocument();
+    expect(within(side).getAllByText('Zwei Stunden vorher')).toHaveLength(1);
+    expect(within(side).getByText('verlinkt hierher')).toBeInTheDocument();
   });
 
   it('Klick zeigt Vorschau, Öffnen und Doppelklick wechseln das Dokument', async () => {
@@ -113,7 +121,7 @@ describe('Kontext-Seitenleiste', () => {
     const { api, now } = await world();
     await api.setSetting(WINDOW_SETTING, 168);
     const side = await openMain(api, now);
-    await waitFor(() => expect(within(side).getByRole('button', { name: '±1 Woche' })).toHaveAttribute('aria-pressed', 'true'));
+    await waitFor(() => expect(within(side).getByRole('combobox', { name: 'Zeitfenster' })).toHaveValue('168'));
   });
 });
 

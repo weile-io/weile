@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import { App } from '../App';
 import { isMac, isTyping, keyLabel, SHORTCUTS } from '../lib/keys';
+import { appMenu } from '../test/menu';
 
 vi.mock('../editor/Editor', () => ({ Editor: () => <div data-testid="editor" /> }));
 
@@ -95,7 +96,8 @@ describe('Tastenkürzel', () => {
 
   it('Kopfleiste zeigt die Kürzel der Plattform', async () => {
     await app();
+    await appMenu('Papierkorb'); // auf der Timeline gibt es den Knopf nicht
     const label = keyLabel('Mod+K');
-    expect(screen.getByRole('button', { name: new RegExp(`Suchen … ${label.replace('+', '\\+')}`) })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: new RegExp(`Suchen … ${label.replace('+', '\\+')}`) })).toBeInTheDocument();
   });
 });

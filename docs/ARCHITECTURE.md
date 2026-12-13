@@ -23,7 +23,7 @@ Nicht-Ziele für v1: Mehrbenutzerbetrieb, Sync zwischen Geräten, Server, Mobile
 |----------------|--------------------------------------------------------------------------------|
 | Plattform      | Desktop-App, **Tauri v2**                                                      |
 | Backend        | **Rust** (Tauri-Core)                                                          |
-| Speicher       | **SQLite** (eine Datei im App-Datenverzeichnis), FTS5 für Volltextsuche        |
+| Speicher       | **SQLite** (eine Datei im App-Datenverzeichnis), FTS5 für Volltextsuche. Geplant: wählbarer Bibliotheksordner mit Backups und Anhängen (6.11) |
 | Frontend       | **React + TypeScript + Vite**                                                  |
 | Editor         | **BlockNote** (`@blocknote/core`, `@blocknote/react`, `@blocknote/mantine`; MPL-2.0) – **keine `@blocknote/xl-*`-Pakete** (GPL-3.0/kommerziell) |
 | Zeitmodell     | Ankerzeitpunkt pro Dokument (Default „jetzt“, editierbar) **+** Block-Historie  |
@@ -365,7 +365,7 @@ die Kontext-Seitenleiste fällt in dieser Zeit weg, weil drei Spalten zu schmal 
   `checked_at` wird beim Abhaken auf den Speicherzeitpunkt gesetzt und bleibt bei späteren
   Textänderungen erhalten; wird die Aufgabe wieder geöffnet, fällt es weg. Wegen des
   Zusammenfassens (6.2) ist der Zeitpunkt auf etwa 30 s genau.
-- Bestehende Datenbanken übernimmt die Migration `0002_tasks.sql`: Text aus `blocks_fts`, als
+- Bestehende Datenbanken übernimmt die Migration `0003_tasks.sql` (nach `0002_people.sql`): Text aus `blocks_fts`, als
   `checked_at` mangels besserer Angabe `blocks.updated_at`.
 - `list_tasks`: offene Aufgaben nach Ankerzeit des Dokuments (neueste zuerst), innerhalb eines
   Dokuments in Dokument-Reihenfolge (aus `document_structure`); danach höchstens 100 erledigte,
@@ -425,7 +425,9 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
 
 - **JSON (verlustfrei):** ein Ordner bzw. ZIP mit einer Datei pro Dokument (Metadaten, aktueller
   Block-Baum) plus optional der vollständigen Historie (`block_versions`, `structure_versions`,
-  `document_versions`). Dient als Backup und Ausstiegspfad; ein Re-Import ist damit möglich.
+  `document_versions`). Dient als Ausstiegspfad; das Format ist für einen Re-Import ausgelegt,
+  ein Import ist aber **nicht gebaut** (OFFENE_PUNKTE.md, F7). Der Export ist deshalb **kein
+  Backup**: Wiederhergestellt wurde daraus nie etwas. Backups siehe 6.11.
 - **Markdown (verlustbehaftet, lesbar):** eine `.md`-Datei pro Dokument, Dateiname
   `YYYY-MM-DD_HHmm_<titel>.md` (nach Ankerzeit sortierbar), YAML-Frontmatter mit `id`, `title`,
   `anchor_at` (ISO 8601 mit Offset), `anchor_tz`, `tags`. Inhalt über BlockNotes
@@ -494,12 +496,210 @@ Umsetzung in `src-tauri/src/background.rs`:
   Datenbank zu starten. Unter Linux läuft das über D-Bus; Snap/Flatpak bräuchten zusätzliche
   Freigaben (Plugin-Doku).
 
+### 6.9 Zugang für KI-Agenten (MCP)
+
+Agenten (z. B. Claude Code) greifen über das Model Context Protocol auf die Notizen zu. Crate
+`crates/context-mcp` (ohne Tauri, mit `cargo test` geprüft), eingebunden in `src-tauri/src/agent.rs`.
+
+- **Transport: Streamable HTTP im App-Prozess** statt eines eigenen stdio-Programms. Entschieden,
+  weil die App ohnehin im Hintergrund läuft und so der `Store` (jetzt `Arc<Mutex<Store>>`) mit der
+  Oberfläche geteilt wird: keine zweite Verbindung auf dieselbe Datei, und Änderungen eines
+  Agenten kann die App sofort melden (`documents-changed` → Timeline lädt neu). Preis: Ohne
+  laufende App kein Zugang. Bibliothek: `rmcp` 3.12 (offizielles Rust-SDK), mit `axum`.
+- **Standardmäßig aus.** Einstellungen `agentAccess`, `agentAllowWrite`, `agentPort` (Standard
+  47321, nur in der Datenbank änderbar), `agentToken` (32 Zufallsbyte, beim ersten Einschalten
+  erzeugt, „Neu erzeugen“ startet den Server neu).
+- **Schutz:** Bindung an `127.0.0.1`; `Host`-Prüfung von rmcp (nur Loopback-Namen, gegen
+  DNS-Rebinding); jede Anfrage mit `Origin`-Header wird abgewiesen (Webseiten im Browser);
+  Bearer-Token, Vergleich in konstanter Zeit. Das Token liegt im Klartext in `settings` – wer die
+  Datenbankdatei lesen kann, kann ohnehin alle Notizen lesen.
+- **Werkzeuge** (Ausgabe als Markdown, Zeiten als ISO 8601 ein, lesbar mit Zone aus):
+  `search_notes`, `list_notes`, `read_note` (optional `at` = früherer Stand), `context_around`
+  (zu einem Dokument: `near`, `parallel`, `backlinks`; zu einem Zeitpunkt: Dokumente im Fenster
+  nach Abstand), `note_history`, `create_note`, dazu für Personen (6.10) `search_people`,
+  `read_person`, `create_person`. Links erscheinen als `[[Titel]](context:ID)`, Erwähnungen als
+  `[@Name](person:ID)`.
+- **Schreiben nur als Anlegen.** `save_document` ersetzt immer den ganzen Stand; ein offener Editor
+  würde eine Änderung des Agenten beim nächsten Speichern wieder entfernen. Neue Dokumente kann
+  der Editor nicht überschreiben. Bearbeiten bestehender Dokumente bräuchte eine Versionsprüfung
+  und ein Nachladen im Editor (siehe OFFENE_PUNKTE.md, F13).
+- **`#privat`:** Dokumente mit diesem Tag sind für Agenten unsichtbar (Listen, Suche, Kontext,
+  Lesen, Linktitel). Papierkorb ebenso.
+- **Markdown → Blöcke** beim Anlegen: Zeilenformate (Überschrift 1–6, Listen mit Einrückung,
+  Aufgaben, Zitat, Code) und `#tag`; Fettdruck u. ä. bleibt als Text stehen. Neue Blöcke tragen die
+  Standard-Props von BlockNote, damit das erste Öffnen keinen Bearbeitungsstand erzeugt.
+
+### 6.10 Personen (Dezember 2026)
+
+Entschieden am 09.12.2026: Personen sind **mit Notizen verknüpft**, **Firma und Abteilung sind
+Textfelder** an der Person (mit Vorschlägen aus vorhandenen Werten, keine eigenen Firmen-Einträge),
+Änderungen werden **mit Historie** gespeichert, dazu Adresse, Geburtstag, Web-Links, eine
+Freitext-Notiz und **vCard-Import/-Export**.
+
+- **Tabellen** (Migration `0002_people.sql`): `people` (Angaben als JSON in `data`, daneben
+  abgeleitete Spalten `display_name`, `sort_key`, `company`, `department`, `search_text`; Papierkorb
+  über `deleted_at`), `person_versions` (vollständiger Stand je Fassung, zusammengefasst wie
+  `document_versions`), `mentions` (abgeleitet pro Block, wie `links`/`tags`).
+- **Angaben** (`PersonData`): Anrede/Titel, Vor-, Nachname, Spitzname, Firma, Abteilung, Position,
+  beliebig viele E-Mails, Telefonnummern, Adressen und Web-Links (je mit Bezeichnung), Geburtstag
+  (`JJJJ-MM-TT` oder `--MM-TT` ohne Jahr), Notiz. Rust bereinigt beim Speichern (Leerzeichen am
+  Rand, leere Listeneinträge weg) und lehnt ungültige Geburtstage ab.
+- **Erwähnung im Text:** Inline-Element `personMention` (`props: { personId }`), eingefügt über
+  dasselbe `@`-Menü wie Dokument-Links (Gruppen „Personen“ und „Dokumente“, dazu „Neue Person …
+  anlegen“). Gespeichert wird nur die ID, angezeigt der aktuelle Name.
+- **Name im Text:** Beim Speichern setzt Rust `@Name` in Textanfang und Suchindex. Ändert sich der
+  Anzeigename (oder landet die Person im Papierkorb), werden Textanfang und Suchindex aller
+  erwähnenden Dokumente nachgezogen (`reindex_mentions`). So findet die Suche Notizen auch über den
+  Namen der Person.
+- **Kontext:** Seitenleiste im Dokument mit Abschnitt „Personen“; bei „Zeitlich nah“ werden
+  gemeinsam erwähnte Personen wie gemeinsame Tags genannt. Die Personenseite zeigt alle Notizen mit
+  der Person (nach Ankerzeit) und den Verlauf.
+- **Stand zur Ankerzeit:** `document_people` liefert zu jeder erwähnten Person zusätzlich den Stand
+  zur Ankerzeit des Dokuments (`person_at`). Weichen Firma/Abteilung/Position ab, zeigt die
+  Seitenleiste „damals: …“. **Einschränkung:** Maßgeblich ist der Zeitpunkt der *Bearbeitung* in
+  context, nicht der fachliche Zeitpunkt des Wechsels (keine bitemporale Historie). Wer einen
+  Abteilungswechsel erst Wochen später einträgt, sieht für Notizen dazwischen den alten Stand.
+  War die Person zur Ankerzeit noch nicht erfasst, gibt es kein „damals“.
+- **Suche:** Personenliste und Befehlspalette suchen in `search_text` (alle Wörter, Groß-/
+  Kleinschreibung und gängige Umlaute/Akzente gefaltet, Telefonnummern auch als reine Ziffern).
+  Sortiert wird nach Nachname, Vorname (ebenfalls gefaltet: „Öztürk“ steht bei O).
+- **Papierkorb:** wie bei Dokumenten; endgültiges Löschen entfernt Person und Historie (mit
+  `VACUUM`). Erwähnungen in Dokumenten bleiben und erscheinen als „gelöschte Person“.
+- **vCard** (`src/lib/vcard.ts`): Abweichung vom Grundsatz „Logik in Rust“. Lesen und Schreiben
+  passiert im Frontend, damit es in Desktop-App und Browser-Vorschau gleich funktioniert und mit
+  Vitest geprüft ist. Rust übernimmt die Duplikatprüfung beim Import (`import_people`: gleicher
+  Vor- und Nachname, gefaltet, oder gemeinsame E-Mail, auch innerhalb einer Datei; alles in einer
+  Transaktion) und schreibt die Datei (`save_download`).
+  - Lesen: vCard 2.1, 3.0, 4.0; gefaltete Zeilen, Escaping, Quoted-Printable (2.1), Typen mit und
+    ohne `TYPE=`, Apple-Bezeichnungen (`itemN.X-ABLabel`), `ORG` → Firma + Abteilung(en),
+    `ROLE` als Ersatz für `TITLE`, `BDAY` in mehreren Schreibweisen. Fotos und Kategorien werden
+    übergangen.
+  - Schreiben: vCard 3.0 (verbreiteter als 4.0), Zeilen nach 75 Bytes gefaltet, eigene
+    Bezeichnungen als `X-ABLabel`, Geburtstag ohne Jahr als
+    `BDAY;X-APPLE-OMIT-YEAR=1604:1604-MM-TT` (Apple-Konvention, nicht standardisiert).
+- **Export:** Der Gesamtexport schreibt zusätzlich `json/personen/<id>.json` (mit Historie) und
+  `personen.vcf`; im Markdown werden Erwähnungen zu `@Name`, das Frontmatter bekommt `people`.
+- **KI-Agenten (MCP, 6.9):** `crates/context-mcp/src/people.rs`.
+  - In `read_note` erscheint eine Erwähnung als `[@Name](person:ID)` (Person im Papierkorb:
+    `@(gelöschte Person)`). `create_note` macht daraus wieder eine Erwähnung, wenn die ID zu einer
+    vorhandenen Person gehört, sonst bleibt `@Name` als Text. `context_around` nennt gemeinsam
+    erwähnte Personen.
+  - `search_people` (ohne Suchwort: alle, dazu die Firmen mit Anzahl), `read_person` (Rolle,
+    Notizen mit der Person ohne `#privat`, Wechsel von Firma/Abteilung/Position im Verlauf, mit
+    `at` der Stand zu einem Zeitpunkt), `create_person` (nur mit Schreibrecht, dieselbe
+    Duplikatprüfung wie der vCard-Import).
+  - **Kontaktdaten sind eine eigene Freigabe** (`agentPeopleDetails`, standardmäßig aus):
+    E-Mail, Telefon, Adresse, Web, Geburtstag und Notiz sind Daten Dritter, die mit dem Lesen an
+    den Anbieter des Sprachmodells gehen. Name, Firma, Abteilung und Position sieht ein Agent
+    immer; die Namen stehen ohnehin in den Notizen. Ohne Freigabe sucht `search_people` nur in
+    diesen Feldern, damit sich z. B. eine Telefonnummer nicht über Treffer erraten lässt.
+  - **Nur Anlegen, kein Ändern** – aus demselben Grund wie bei Dokumenten: Die offene
+    Personenseite speichert ihren ganzen Stand und würde eine Änderung des Agenten beim nächsten
+    Tippen überschreiben (OFFENE_PUNKTE.md, F20).
+
+### 6.11 Speicherort, Backups und Anhänge (Entscheidung 10.12.2026, noch nicht umgesetzt)
+
+Ausgangslage: Alles liegt in `context.db` (+ `-wal`, `-shm`) im App-Datenverzeichnis
+(`io.github.pwoehrl.context`). Es gibt keine automatische Sicherung, und der JSON-Export lässt
+sich nicht zurückspielen (6.7). Das größte reale Risiko ist Datenverlust, nicht Datendiebstahl.
+
+**Reihenfolge:** (1) Backups mit Wiederherstellung → (2) wählbarer Bibliotheksordner →
+(3) Anhänge. Erst das Sicherheitsnetz, dann Umzug und neue Datenarten.
+
+#### Bibliotheksordner statt Datenbankdatei
+
+Der Nutzer wählt einen **Ordner**, nicht eine Datei (wie ein Obsidian-Vault oder ein
+Lightroom-Katalog). Grund: Sobald Anhänge kommen, gehören Datenbank und Dateien zusammen.
+Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zweites Mal bauen.
+
+```
+<Bibliothek>/
+├─ context.db              Notizen, Historie, Personen, Metadaten der Anhänge
+├─ attachments/            unveränderliche Dateien, Name = SHA-256 (ab Schritt 3)
+│  └─ 3f/3fa9…e1.pdf
+└─ backups/                Standardziel der Backups, verlegbar
+```
+
+- **Wo die Wahl steht:** in einer kleinen Datei (`location.json`) im Konfigurationsordner der
+  App, nicht in der Datenbank (die man ohne den Pfad nicht findet). Fehlt sie, gilt der heutige
+  Pfad; bestehende Installationen ändern sich nicht.
+- **Verschieben:** Kopie über die Backup-API, `PRAGMA integrity_check` auf der Kopie, dann
+  umschalten. Der alte Ordner bleibt, bis der neue einmal erfolgreich geöffnet wurde. Vorher
+  läuft ein Backup.
+- **Vorhandene Bibliothek öffnen:** prüfen, dass es eine context-Datenbank ist; vor einer
+  Migration ein Backup.
+- **Ort nicht erreichbar** (Platte abgezogen, Netz weg): Dialog „Erneut versuchen / Anderen
+  Ort wählen / Beenden“. **Nie still eine neue, leere Datenbank anlegen** – sonst wirkt alles
+  verloren, und es wird in die falsche Datei weitergeschrieben.
+- **Sync- und Netzwerkordner:** Pfade von Dropbox, iCloud Drive (`Mobile Documents`), OneDrive
+  und Google Drive erkennen und deutlich warnen, aber nicht verbieten. Begründung:
+  - WAL funktioniert laut SQLite nicht über Netzwerkdateisysteme, weil alle Prozesse
+    gemeinsamen Speicher brauchen (wal.html).
+  - Wird die Datenbankdatei von ihrer WAL-Datei getrennt, können bestätigte Transaktionen
+    verloren gehen oder die Datei kaputtgehen (wal.html, Abschnitt 4; howtocorrupt.html 1.4).
+  - Sync-Dienste übertragen `context.db`, `-wal` und `-shm` einzeln und zeitversetzt. Dass das
+    genau diese Trennung bewirkt, ist **unsere Schlussfolgerung**; die SQLite-Doku erwähnt
+    Cloud-Sync-Dienste nicht.
+  - Unter Windows kann „Dokumente“ von OneDrive umgeleitet sein (Erfahrungswissen, nicht geprüft).
+- **Zwei Rechner, eine Bibliothek:** Sperrdatei neben der Datenbank mit Rechnername und Zeit.
+  Ist sie von einem anderen Rechner gesetzt, warnen statt weiterschreiben. Die Einzelinstanz
+  (6.8) schützt nur auf demselben Rechner. Sync zwischen Geräten bleibt Nicht-Ziel (1).
+
+#### Backups
+
+- **Verfahren:** SQLite-Online-Backup-API (rusqlite-Feature `backup`) oder `VACUUM INTO`. Beide
+  liefern laut SQLite einen konsistenten Schnappschuss einer laufenden Datenbank (backup.html,
+  lang_vacuum.html, howtocorrupt.html 1.2). Kein einfaches Kopieren der Datei: Ein Kopieren
+  mitten in einer Transaktion kann eine kaputte Kopie ergeben (howtocorrupt.html 1.2).
+- **Wann:** beim Start, wenn das letzte Backup älter als 24 h ist, und **immer vor einer
+  Schema-Migration** und vor einem Umzug.
+- **Aufbewahrung:** 7 tägliche, 4 wöchentliche, 12 monatliche Stände (Vorschlag).
+- **Prüfung:** `PRAGMA integrity_check` auf jedem Backup; ein Fehler wird in der App angezeigt.
+- **Ziel:** Standard `<Bibliothek>/backups/`, frei wählbar mit Hinweis, dass ein Backup auf
+  derselben Platte nicht gegen Plattenausfall schützt. Anders als die Datenbank selbst darf ein
+  Backup in einem Sync-Ordner liegen (fertige, geschlossene Datei).
+- **Anhänge:** Da sie unveränderlich sind, werden sie nur ergänzt, nie neu kopiert. Ein Backup
+  der Datenbank ohne ihre Anhänge ist unvollständig.
+- **Wiederherstellen in der App:** Liste der Backups, „Diesen Stand wiederherstellen“; der
+  aktuelle Stand wird vorher selbst gesichert. Ein automatischer Test spielt ein Backup zurück.
+- **Löschen und Datenschutz:** Backups enthalten endgültig gelöschte Dokumente und Personen
+  (Daten Dritter). Beim endgültigen Löschen darauf hinweisen und anbieten, ältere Backups zu
+  bereinigen; die Aufbewahrung ist damit zugleich die Frist, nach der Gelöschtes wirklich weg ist.
+- **Verschlüsselung:** vorerst nicht für die Datenbank (SQLCipher). Bei eingeschalteter
+  Festplattenverschlüsselung bringt das wenig, und ein verlorener Schlüssel heißt alle Daten
+  verloren. Später optional für Backups in fremden Ordnern (Cloud).
+
+#### Anhänge (Bilder, PDFs)
+
+- **Ablage:** als Dateien unter `attachments/`, benannt nach SHA-256 des Inhalts, nicht als BLOB
+  in SQLite. Tabelle `attachments` (Hash, ursprünglicher Name, MIME-Typ, Größe, Importzeit);
+  Blöcke speichern nur den Hash.
+- **Warum Dateien:**
+  - Unveränderliche, inhaltsadressierte Dateien passen zur Block-Historie: Alte Fassungen
+    verweisen dauerhaft auf den richtigen Inhalt, Doppeltes liegt nur einmal da.
+  - Die Datenbank bleibt klein; Backups bleiben schnell (siehe oben).
+  - Ab etwa 100 KB liest SQLite BLOBs aus eigenen Dateien schneller als aus der Datenbank
+    (intern-v-extern-blob.html). Achtung: Messung von 2011 mit SQLite 3.7.8, nur Lesen; Fotos und
+    PDFs liegen meist darüber.
+  - Ohne die App lesbar; ein Ordner mit unveränderlichen Dateien verträgt Sync-Dienste.
+- **Einbinden heißt kopieren,** nicht auf die Originaldatei verweisen (die verschoben werden kann).
+- **Reihenfolge beim Speichern:** erst Datei schreiben, dann Datenbankeintrag. Verwaiste Dateien
+  entfernt ein Aufräumlauf; ein fehlender Anhang wird als solcher angezeigt.
+- **Löschen:** Eine Datei darf erst weg, wenn keine Fassung mehr auf sie verweist (auch nicht im
+  Papierkorb). Auf SSDs ist physisches Entfernen nicht garantiert (wie bei `secure_delete`).
+- **Anzeige:** eigenes Protokoll (z. B. `context-file://<hash>`), das Rust auflöst; das Frontend
+  bekommt keinen freien Dateizugriff. Hash-Namen schließen Pfadangriffe über Dateinamen aus.
+- **Später:** Vorschaubilder als Cache (nicht im Backup), PDF-Text für FTS5, Export nach
+  `attachments/` mit relativen Links im Markdown, MCP zeigt zunächst nur Name und Typ.
+- **Ungeprüft:** BlockNote bringt Bild-/Dateiblöcke mit Upload-Callback mit (Trainingswissen).
+
 ## 7. Projektstruktur & Werkzeuge
 
 ```
 context/
 ├─ crates/context-core/       Rust-Kern ohne Tauri: Migrationen, Store (Diff, Historie, Kontext,
 │                             Links/Tags, Suche, Papierkorb), vollständig mit cargo test geprüft
+├─ crates/context-mcp/        MCP-Server für KI-Agenten (Werkzeuge, Markdown, HTTP + Token)
 ├─ src-tauri/                 Tauri-Hülle: dünne Commands → context-core, App-Datenverzeichnis
 ├─ src/                       React-App
 │  ├─ api/                    ContextApi (Tauri) + In-Memory-Variante für Browser und Tests
@@ -538,6 +738,7 @@ lassen sich Logik und Tests ohne WebView-Bibliotheken bauen, und die Tauri-Schic
   `macos-14` lehnte GitHub ab („configuration … is not supported“), und die Runner-Liste
   (<https://github.com/actions/runner-images>, Dezember 2026) führt nur noch 15 und 26.
 - **Pfade:** SQLite-Datei im plattformüblichen App-Datenverzeichnis (Tauri `app_data_dir`).
+  Geplant: frei wählbarer Bibliotheksordner (6.11).
 
 ## 8. Risiken
 
@@ -606,6 +807,16 @@ Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigke
   Einsatz in Tolaria.
 - Blok: <https://blokeditor.com/docs/> und <https://github.com/JackUait/blok>, gelesen am 06.12.2026.
 - SQLite/FTS5, rusqlite, Tauri-Interna: aus Trainingswissen, nicht gesondert verifiziert.
+- Speicherort, Backups, Anhänge (6.11): sqlite.org, gelesen am 10.12.2026 –
+  <https://www.sqlite.org/wal.html>, <https://www.sqlite.org/howtocorrupt.html>,
+  <https://www.sqlite.org/backup.html>, <https://www.sqlite.org/lang_vacuum.html>,
+  <https://www.sqlite.org/intern-v-extern-blob.html>, <https://www.sqlite.org/useovernet.html>.
+  Alles aus dem SQLite-Projekt selbst, also keine unabhängige Bestätigung. Zu Cloud-Sync-Diensten
+  sagt keine der Seiten etwas; die Warnung dazu ist abgeleitet. Die Pfade von `app_data_dir` je
+  Betriebssystem und der OneDrive-Hinweis: Trainingswissen, nicht geprüft.
+- vCard (6.10): RFC 2426 (3.0), RFC 6350 (4.0) und die Apple-Erweiterungen aus Trainingswissen,
+  nicht gegen die Texte geprüft. Nicht ausprobiert: Import der erzeugten Datei in Apple Kontakte,
+  Google Kontakte oder Outlook.
 - Hintergrundbetrieb (6.8): Tauri-Leitfaden <https://v2.tauri.app/learn/system-tray/>, docs.rs zu
   `tauri` 2.13.0 (`TrayIconBuilder`, `WindowEvent`, `CloseRequestApi`, `RunEvent`), Plugin-Doku
   <https://v2.tauri.app/plugin/single-instance/>, gelesen am 06.12.2026. `RunEvent::Reopen` fehlt in
@@ -613,3 +824,10 @@ Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigke
   ⌘Q-Verhalten in tao 0.38.0 und das Panic in `libappindicator-sys` 0.10.0. GNOME zeigt ohne
   AppIndicator-Erweiterung keine Tray-Symbole: Red-Hat-Bug 1709401, GNOME-Issue
   gnome-shell#1014 (beide älter; aktueller Stand der Distributionen nicht geprüft).
+- MCP (6.9): Spezifikation <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports>
+  (Streamable HTTP, Origin-Prüfung, Anmeldung), Quellcode und README von `rmcp` 3.12.1
+  (`StreamableHttpServerConfig`: Host-Prüfung standardmäßig nur Loopback, Origin-Prüfung abschaltbar),
+  gelesen am 09.12.2026. Beides stammt aus dem MCP-Projekt, ist also keine unabhängige Bestätigung.
+  Befehl für Claude Code laut <https://code.claude.com/docs/en/mcp>; geprüft mit Claude Code
+  2.1.340 (`claude mcp list` → verbunden, ein Agentenlauf mit `list_notes`/`context_around`).
+  Heading-Ebenen 1–6 und Standard-Props im Quellcode von `@blocknote/core` 0.57 nachgesehen.

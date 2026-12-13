@@ -728,6 +728,98 @@ fn purged_data_is_gone_from_the_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn reopening_rebuilds_outdated_snippets_once() {
+    let dir = std::env::temp_dir().join(format!("context-derived-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("d.db");
+    let id = {
+        let mut s = Store::open(&path).unwrap();
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(
+            &id,
+            &[rich(
+                "1",
+                json!([text("Weiter in "), tag("verein"), text(".")]),
+            )],
+            T0,
+        )
+        .unwrap();
+        assert_eq!(s.get_meta(&id).unwrap().snippet, "Weiter in #verein.");
+        id
+    };
+    // Stand vor der Korrektur nachstellen: alter Textanfang, keine Versionsmarke.
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute("UPDATE documents SET snippet = 'alt'", [])
+            .unwrap();
+        c.execute("DELETE FROM settings WHERE key = 'derived_version'", [])
+            .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.get_meta(&id).unwrap().snippet, "Weiter in #verein.");
+    assert_eq!(s.get_setting("derived_version").unwrap(), Some(json!(1)));
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn database_with_people_schema_gets_tasks_on_open() {
+    // Stand von main vor den Aufgaben: Schema-Version 2 (Personen), Checkliste schon im Dokument.
+    let dir = std::env::temp_dir().join(format!("context-v2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v2.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(include_str!("../migrations/0001_init.sql"))
+            .unwrap();
+        c.execute_batch(include_str!("../migrations/0002_people.sql"))
+            .unwrap();
+        c.pragma_update(None, "user_version", 2).unwrap();
+        c.execute_batch(
+            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at) \
+               VALUES ('d1', 'Einkauf', 1000, 'Europe/Berlin', 1000, 1000);
+             INSERT INTO document_structure (document_id, structure, updated_at) \
+               VALUES ('d1', '[{\"id\":\"a\",\"children\":[]},{\"id\":\"b\",\"children\":[]}]', 1000);
+             INSERT INTO blocks (document_id, block_id, type, props, content, updated_at) VALUES \
+               ('d1', 'a', 'checkListItem', '{\"checked\":true}', '[{\"type\":\"text\",\"text\":\"Kaffee\",\"styles\":{}}]', 4000), \
+               ('d1', 'b', 'checkListItem', '{\"checked\":false}', '[{\"type\":\"text\",\"text\":\"Karten\",\"styles\":{}}]', 5000);
+             INSERT INTO blocks_fts (document_id, block_id, text) VALUES ('d1', 'a', 'Kaffee'), ('d1', 'b', 'Karten');",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let mut tasks = s.list_tasks(true, 10).unwrap();
+    tasks.sort_by(|x, y| x.block_id.cmp(&y.block_id));
+    let got: Vec<_> = tasks
+        .iter()
+        .map(|t| {
+            (
+                t.block_id.as_str(),
+                t.text.as_str(),
+                t.checked,
+                t.checked_at,
+            )
+        })
+        .collect();
+    // Abgehakt seit der letzten Änderung des Blocks; das Neuindizieren beim Öffnen ändert das nicht.
+    assert_eq!(
+        got,
+        [
+            ("a", "Kaffee", true, Some(4000)),
+            ("b", "Karten", false, None)
+        ]
+    );
+    assert_eq!(s.get_meta("d1").unwrap().open_tasks, 1);
+    drop(s);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let v: i64 = c
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 5);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // ---------------------------------------------------------------- Einstellungen
 
 #[test]
@@ -814,7 +906,7 @@ fn write_export_writes_json_for_live_documents_and_given_markdown() {
         markdown: "Inhalt A\n".into(),
     }];
 
-    let dir = write_export(&s, &base, "export", &files).unwrap();
+    let dir = write_export(&s, &base, "export", &files, None).unwrap();
     assert_eq!(dir, base.join("export"));
     let json = std::fs::read_to_string(dir.join("json/2026-12-06_1432_A.json")).unwrap();
     assert!(json.contains("Inhalt A"));
@@ -832,7 +924,7 @@ fn write_export_writes_json_for_live_documents_and_given_markdown() {
     );
 
     // Zweiter Export überschreibt nichts.
-    let again = write_export(&s, &base, "export", &files).unwrap();
+    let again = write_export(&s, &base, "export", &files, None).unwrap();
     assert_eq!(again, base.join("export-2"));
 
     // Ungültige oder doppelte Namen werden abgelehnt, bevor etwas geschrieben wird.
@@ -842,15 +934,15 @@ fn write_export_writes_json_for_live_documents_and_given_markdown() {
         markdown: String::new(),
     };
     assert!(matches!(
-        write_export(&s, &base, "../x", &[]),
+        write_export(&s, &base, "../x", &[], None),
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        write_export(&s, &base, "y", &[bad("../a")]),
+        write_export(&s, &base, "y", &[bad("../a")], None),
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        write_export(&s, &base, "y", &[bad("A"), bad("a")]),
+        write_export(&s, &base, "y", &[bad("A"), bad("a")], None),
         Err(Error::Invalid(_))
     ));
     assert!(!base.join("y").exists());

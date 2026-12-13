@@ -1,18 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloseAnswer, ContextApi, DocumentMeta } from './api/types';
+import type { CloseAnswer, ContextApi, DocumentMeta, Person } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
+import { Menu } from './components/Menu';
 import { ShortcutHelp } from './components/ShortcutHelp';
-import { docLinkStore, documentLabel } from './editor/docLinkStore';
+import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
 import { localTimeZone, parseGermanDay } from './lib/time';
 import { DocumentView } from './views/DocumentView';
+import { exportVcards, PeopleView } from './views/PeopleView';
+import { PersonView } from './views/PersonView';
 import { TasksView } from './views/TasksView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 
-type Route = { view: 'timeline'; at?: number } | { view: 'tasks' } | { view: 'trash' } | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string };
+type Route =
+  | { view: 'timeline'; at?: number }
+  | { view: 'tasks' }
+  | { view: 'trash' }
+  | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
+  | { view: 'people'; focusNew?: boolean }
+  | { view: 'person'; id: string; fresh?: boolean };
 
 interface Notice {
   text: string;
@@ -154,6 +163,36 @@ export function App({ api, now = Date.now }: Props) {
   useEffect(() => {
     goRef.current = go;
   }, [go]);
+  const runVcardExport = useCallback(async () => {
+    try {
+      const { path, count } = await exportVcards(api, now());
+      setNotice({ text: count ? `${count === 1 ? '1 Person' : `${count} Personen`} als vCard exportiert nach ${path}` : 'Keine Personen zum Exportieren.' });
+    } catch (e) {
+      setError(`vCard-Export fehlgeschlagen: ${String(e)}`);
+    }
+  }, [api, now]);
+
+  const onPersonTrashed = useCallback(
+    (p: Person) => {
+      go({ view: 'people' });
+      setNotice({
+        text: `„${p.displayName}“ liegt jetzt im Papierkorb.`,
+        action: {
+          label: 'Rückgängig',
+          run: () =>
+            api.restorePerson(p.id).then(
+              (r) => {
+                personStore.remember([r]);
+                setNotice(null);
+                setReload((n) => n + 1);
+              },
+              (e) => setError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
+            ),
+        },
+      });
+    },
+    [api, go],
+  );
 
   // Desktop: Schließen versteckt das Fenster (abschaltbar), Beenden speichert vorher alles.
   const [desktop, setDesktop] = useState(false);
@@ -205,8 +244,11 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'goto-yesterday', label: 'Gehe zu gestern', run: () => go({ view: 'timeline', at: parseGermanDay('gestern', now())! }) },
     { id: 'goto-date', label: 'Gehe zu Datum …', hint: 'z. B. 3.11.', fill: 'gehe zu ' },
     { id: 'tasks', label: 'Aufgaben anzeigen', run: () => go({ view: 'tasks' }) },
+    { id: 'people', label: 'Personen öffnen', run: () => go({ view: 'people' }) },
+    { id: 'new-person', label: 'Neue Person', run: () => go({ view: 'people', focusNew: true }) },
     { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
-    { id: 'export', label: 'Alles exportieren (JSON + Markdown) …', run: () => void runExport() },
+    { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard) …', run: () => void runExport() },
+    { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
     ...(desktop ? [{ id: 'quit', label: 'context beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
@@ -249,7 +291,9 @@ export function App({ api, now = Date.now }: Props) {
   useEffect(() => {
     docLinkStore.setOpenHandler(openDoc);
     docLinkStore.setLoader((id) => api.getDocument(id));
-  }, [api, openDoc]);
+    personStore.setOpenHandler((id) => go({ view: 'person', id }));
+    personStore.setLoader((id) => api.getPerson(id));
+  }, [api, go, openDoc]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -274,25 +318,54 @@ export function App({ api, now = Date.now }: Props) {
   return (
     <div className={`ctx-app ctx-app--${theme}`}>
       <header className="ctx-topbar">
-        {route.view === 'doc' && (
-          <button type="button" className="ctx-btn" onClick={() => go({ view: 'timeline' })} aria-label="Zurück zur Timeline">
-            ← Timeline
+        <span className="ctx-brand">context</span>
+        <nav className="ctx-nav" aria-label="Bereiche">
+          <button
+            type="button"
+            className="ctx-nav__item"
+            aria-current={route.view === 'timeline' || route.view === 'doc' ? 'page' : undefined}
+            title="Timeline (Esc)"
+            onClick={() => go({ view: 'timeline' })}
+          >
+            Timeline
+          </button>
+          <button
+            type="button"
+            className="ctx-nav__item"
+            aria-current={route.view === 'tasks' ? 'page' : undefined}
+            onClick={() => go({ view: 'tasks' })}
+          >
+            Aufgaben
+          </button>
+          <button
+            type="button"
+            className="ctx-nav__item"
+            aria-current={route.view === 'people' || route.view === 'person' ? 'page' : undefined}
+            onClick={() => go({ view: 'people' })}
+          >
+            Personen
+          </button>
+          {route.view === 'trash' && (
+            <span className="ctx-nav__item" aria-current="page">
+              Papierkorb
+            </span>
+          )}
+        </nav>
+        <span className="ctx-spacer" />
+        {/* Auf der Timeline gibt es ein eigenes Suchfeld; die Palette bleibt dort über Strg/⌘ + K erreichbar. */}
+        {route.view !== 'timeline' && (
+          <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
+            Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
           </button>
         )}
-        <span className="ctx-brand">context</span>
-        <span className="ctx-spacer" />
-        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
-          Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
-        </button>
-        <button type="button" className="ctx-btn ctx-btn--quiet" aria-pressed={route.view === 'tasks'} onClick={() => go({ view: 'tasks' })}>
-          Aufgaben
-        </button>
-        <button type="button" className="ctx-btn ctx-btn--quiet" aria-pressed={route.view === 'trash'} onClick={() => go({ view: 'trash' })}>
-          Papierkorb
-        </button>
-        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void runExport()} title="Alle Dokumente als JSON (mit Historie) und Markdown exportieren; fragt nach dem Zielordner">
-          Exportieren …
-        </button>
+        <Menu
+          label="Weitere Aktionen"
+          items={[
+            { label: 'Papierkorb', run: () => go({ view: 'trash' }) },
+            { label: 'Alles exportieren …', run: () => void runExport() },
+            { label: 'Tastenkürzel und Einstellungen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+          ]}
+        />
         <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
           + Neu
         </button>
@@ -332,6 +405,25 @@ export function App({ api, now = Date.now }: Props) {
         <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => go({ view: 'doc', id, block })} onError={onError} />
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
+      ) : route.view === 'people' ? (
+        <PeopleView
+          key={`people-${pos}-${reload}`}
+          api={api}
+          now={now}
+          focusNew={route.focusNew}
+          onOpen={(id, fresh) => go({ view: 'person', id, fresh })}
+          onError={onError}
+        />
+      ) : route.view === 'person' ? (
+        <PersonView
+          key={`person-${route.id}-${reload}`}
+          api={api}
+          id={route.id}
+          autoFocus={route.fresh}
+          onOpenDocument={(docId) => go({ view: 'doc', id: docId })}
+          onTrashed={onPersonTrashed}
+          onError={onError}
+        />
       ) : (
         <div className={route.side ? 'ctx-split ctx-split--two' : 'ctx-split'}>
           <DocumentView
@@ -343,6 +435,7 @@ export function App({ api, now = Date.now }: Props) {
             autoFocus={route.fresh}
             focusBlock={route.block}
             onOpen={openDoc}
+            onOpenPerson={(personId) => go({ view: 'person', id: personId })}
             onOpenSide={openSide}
             hideSidebar={route.side !== undefined}
             onTrashed={onTrashed}
@@ -356,6 +449,7 @@ export function App({ api, now = Date.now }: Props) {
               now={now}
               theme={theme}
               onOpen={openDoc}
+              onOpenPerson={(personId) => go({ view: 'person', id: personId })}
               onTrashed={onTrashed}
               onError={onError}
               side={{
@@ -372,6 +466,7 @@ export function App({ api, now = Date.now }: Props) {
           api={api}
           commands={commands}
           onOpenDocument={openDoc}
+          onOpenPerson={(id) => go({ view: 'person', id })}
           onOpenDocumentSide={route.view === 'doc' ? openSide : undefined}
           onGoTo={(at) => go({ view: 'timeline', at })}
           now={now}

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
+import type { ContextApi, DocumentMeta, Person, SearchHit } from '../api/types';
 import { documentLabel } from '../editor/docLinkStore';
 import { keyLabel } from '../lib/keys';
+import { personSubtitle } from '../lib/people';
 import { formatDay, formatTime, parseGermanDay } from '../lib/time';
 import { Excerpt } from './Excerpt';
 
@@ -32,6 +33,7 @@ interface Props {
   onOpenDocument: (id: string) => void;
   /** Mod+Enter / Mod+Klick: neben dem aktuellen Dokument öffnen; ohne → wie Enter. */
   onOpenDocumentSide?: (id: string) => void;
+  onOpenPerson: (id: string) => void;
   onClose: () => void;
   onError: (message: string) => void;
   /** Ist die Eingabe ein Tag („gestern“, „3.11.“, „gehe zu Mo“), wird „Gehe zu …“ angeboten. */
@@ -41,13 +43,17 @@ interface Props {
 
 type Item =
   | { kind: 'command'; key: string; command: Command }
-  | { kind: 'doc'; key: string; doc: DocumentMeta; excerpt?: string };
+  | { kind: 'doc'; key: string; doc: DocumentMeta; excerpt?: string }
+  | { kind: 'person'; key: string; person: Person };
 
-/** Strg+K bzw. ⌘K: Befehle und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
-export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSide, onClose, onError, onGoTo, now = Date.now }: Props) {
+const PEOPLE = 5;
+
+/** Strg+K bzw. ⌘K: Befehle, Personen und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
+export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSide, onOpenPerson, onClose, onError, onGoTo, now = Date.now }: Props) {
   const [query, setQuery] = useState('');
   const [recent, setRecent] = useState<DocumentMeta[]>([]);
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -63,12 +69,17 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
     const q = query.trim();
     if (!q) {
       setHits([]);
+      setPeople([]);
       return;
     }
     let alive = true;
     const timer = setTimeout(() => {
-      api.search(q).then(
-        (h) => alive && setHits(h),
+      Promise.all([api.search(q), api.listPeople(q)]).then(
+        ([h, p]) => {
+          if (!alive) return;
+          setHits(h);
+          setPeople(p.slice(0, PEOPLE));
+        },
         (e) => onError(`Suche fehlgeschlagen: ${String(e)}`),
       );
     }, PALETTE_SEARCH_DELAY_MS);
@@ -87,11 +98,12 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
       // Ist schon ein Tag erkannt, sind die festen „Gehe zu …“-Befehle überflüssig.
       .filter((c) => (!q || c.label.toLowerCase().includes(q)) && !(jump.length && c.id.startsWith('goto')))
       .map((c): Item => ({ kind: 'command', key: `cmd-${c.id}`, command: c }));
+    const persons = q ? people.map((p): Item => ({ kind: 'person', key: `person-${p.id}`, person: p })) : [];
     const docs = q
       ? hits.map((h): Item => ({ kind: 'doc', key: `doc-${h.id}`, doc: h, excerpt: h.excerpt }))
       : recent.map((d): Item => ({ kind: 'doc', key: `doc-${d.id}`, doc: d }));
-    return [...jump, ...cmds, ...docs];
-  }, [commands, hits, recent, query, onGoTo, now]);
+    return [...jump, ...cmds, ...persons, ...docs];
+  }, [commands, hits, people, recent, query, onGoTo, now]);
 
   useEffect(() => setActive(0), [query]);
   const current = Math.min(active, Math.max(0, items.length - 1));
@@ -108,6 +120,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
     }
     onClose();
     if (item.kind === 'command') item.command.run?.();
+    else if (item.kind === 'person') onOpenPerson(item.person.id);
     else if (beside && onOpenDocumentSide) onOpenDocumentSide(item.doc.id);
     else onOpenDocument(item.doc.id);
   };
@@ -127,7 +140,10 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
   };
 
   const firstDoc = items.findIndex((i) => i.kind === 'doc');
+  const firstPerson = items.findIndex((i) => i.kind === 'person');
   const docHeading = query.trim() ? 'Dokumente' : 'Zuletzt bearbeitet';
+  const heading = (i: number, item: Item) =>
+    i === firstDoc ? docHeading : i === firstPerson ? 'Personen' : i === 0 && item.kind === 'command' ? 'Befehle' : undefined;
 
   return (
     <div className="ctx-palette__backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -154,7 +170,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
               role="option"
               aria-selected={i === current}
               className="ctx-palette__item"
-              data-heading={i === firstDoc ? docHeading : i === 0 && item.kind === 'command' ? 'Befehle' : undefined}
+              data-heading={heading(i, item)}
               onMouseMove={() => i !== current && setActive(i)}
               onClick={(e) => run(item, e.ctrlKey || e.metaKey)}
             >
@@ -162,6 +178,11 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
                 <>
                   <span className="ctx-palette__label">{item.command.label}</span>
                   {item.command.hint && <kbd className="ctx-palette__hint">{item.command.hint}</kbd>}
+                </>
+              ) : item.kind === 'person' ? (
+                <>
+                  <span className="ctx-palette__label">@{item.person.displayName}</span>
+                  <span className="ctx-palette__hint">{personSubtitle(item.person)}</span>
                 </>
               ) : (
                 <>

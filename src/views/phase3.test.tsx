@@ -5,6 +5,7 @@ import type { BlockJson } from '../api/types';
 import { App } from '../App';
 import { splitExcerpt } from '../components/Excerpt';
 import { HOUR } from '../lib/time';
+import { appMenu, docMenu } from '../test/menu';
 
 vi.mock('../editor/Editor', () => ({
   Editor: (props: { initialBlocks: BlockJson[]; editable?: boolean }) => (
@@ -80,7 +81,7 @@ describe('Befehlspalette', () => {
     const dialog = screen.getByRole('dialog', { name: 'Befehlspalette' });
     const input = within(dialog).getByRole('combobox');
     expect(input).toHaveFocus();
-    await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(10));
+    await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(13));
     const options = within(dialog).getAllByRole('option');
     expect(options.map((o) => o.textContent)).toEqual([
       expect.stringContaining('Neues Dokument'),
@@ -88,16 +89,19 @@ describe('Befehlspalette', () => {
       expect.stringContaining('Gehe zu gestern'),
       expect.stringContaining('Gehe zu Datum'),
       expect.stringContaining('Aufgaben anzeigen'),
+      expect.stringContaining('Personen öffnen'),
+      expect.stringContaining('Neue Person'),
       expect.stringContaining('Papierkorb öffnen'),
       expect.stringContaining('Alles exportieren'),
+      expect.stringContaining('Personen als vCard exportieren'),
       expect.stringContaining('Tastenkürzel anzeigen'),
       expect.stringContaining('Telefonat'), // zuletzt bearbeitet zuerst
       expect.stringContaining('Wattturnier'),
     ]);
     expect(options[0]).toHaveAttribute('aria-selected', 'true');
-    expect(options[8]).toHaveAttribute('data-heading', 'Zuletzt bearbeitet');
+    expect(options[11]).toHaveAttribute('data-heading', 'Zuletzt bearbeitet');
     fireEvent.keyDown(input, { key: 'ArrowUp' }); // springt ans Ende
-    expect(options[9]).toHaveAttribute('aria-selected', 'true');
+    expect(options[12]).toHaveAttribute('aria-selected', 'true');
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(options[1]).toHaveAttribute('aria-selected', 'true');
@@ -138,7 +142,10 @@ describe('Befehlspalette', () => {
 
   it('Befehle per Klick; Klick auf den Hintergrund schließt', async () => {
     await world();
-    fireEvent.click(screen.getByRole('button', { name: /Suchen …/ }));
+    // Auf der Timeline gibt es nur das eigene Suchfeld, sonst den Knopf für die Palette.
+    expect(screen.queryByRole('button', { name: /Suchen …/ })).toBeNull();
+    await appMenu('Papierkorb');
+    fireEvent.click(await screen.findByRole('button', { name: /Suchen …/ }));
     fireEvent.mouseDown(document.querySelector('.ctx-palette__backdrop')!);
     expect(screen.queryByRole('dialog')).toBeNull();
     ctrl('k');
@@ -168,7 +175,7 @@ describe('Papierkorb', () => {
   it('Löschen im Dokument → Timeline mit Rückgängig', async () => {
     const { api, plan } = await world();
     fireEvent.click(screen.getByRole('button', { name: /Wattturnier/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Löschen' }));
+    await docMenu('In den Papierkorb');
     expect(await screen.findByText('„Wattturnier“ liegt jetzt im Papierkorb.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('button', { name: /Wattturnier/ })).toBeNull());
     expect((await api.getDocument(plan)).deletedAt).not.toBeNull();
@@ -182,7 +189,7 @@ describe('Papierkorb', () => {
   it('zurück zu einem gelöschten Dokument: schreibgeschützt mit Wiederherstellen', async () => {
     await world();
     fireEvent.click(screen.getByRole('button', { name: /Wattturnier/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Löschen' }));
+    await docMenu('In den Papierkorb');
     await screen.findByText(/liegt jetzt im Papierkorb/);
     fireEvent.click(screen.getByRole('button', { name: 'Hinweis schließen' }));
     expect(screen.queryByText(/liegt jetzt im Papierkorb/)).toBeNull();
@@ -190,10 +197,10 @@ describe('Papierkorb', () => {
     expect(await screen.findByText(/liegt im Papierkorb und ist schreibgeschützt/)).toBeInTheDocument();
     expect(screen.getByTestId('editor')).toHaveAttribute('data-editable', 'false');
     expect(screen.getByDisplayValue('Wattturnier')).toHaveAttribute('readonly');
-    expect(screen.queryByRole('button', { name: 'Löschen' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Weitere Aktionen für dieses Dokument' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Wiederherstellen' }));
     await waitFor(() => expect(screen.getByTestId('editor')).toHaveAttribute('data-editable', 'true'));
-    expect(screen.getByRole('button', { name: 'Löschen' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Weitere Aktionen für dieses Dokument' })).toBeInTheDocument();
   });
 
   it('Ansicht: wiederherstellen, einzeln endgültig löschen (mit Abbrechen), leeren', async () => {
@@ -202,7 +209,7 @@ describe('Papierkorb', () => {
     await api.trash(plan);
     await api.trash(call);
     await api.trash(extra);
-    fireEvent.click(screen.getByRole('button', { name: 'Papierkorb' }));
+    await appMenu('Papierkorb');
     expect(await screen.findByRole('heading', { name: 'Papierkorb' })).toBeInTheDocument();
     const item = (name: RegExp) => screen.getByText(name).closest('li')!;
     await screen.findByText('Wattturnier');
@@ -235,11 +242,11 @@ describe('Papierkorb', () => {
     const { api, plan } = await world();
     await api.trash(plan);
     api.restore = () => Promise.reject(new Error('nein'));
-    fireEvent.click(screen.getByRole('button', { name: 'Papierkorb' }));
+    await appMenu('Papierkorb');
     fireEvent.click(await screen.findByRole('button', { name: 'Wiederherstellen' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Wiederherstellen fehlgeschlagen: Error: nein');
     api.listTrash = () => Promise.reject(new Error('weg'));
-    fireEvent.click(screen.getByRole('button', { name: 'Papierkorb' }));
+    await appMenu('Papierkorb');
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Papierkorb konnte nicht geladen werden'));
   });
 
@@ -248,11 +255,11 @@ describe('Papierkorb', () => {
     const trash = api.trash;
     api.trash = () => Promise.reject(new Error('nein'));
     fireEvent.click(screen.getByRole('button', { name: /Wattturnier/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Löschen' }));
+    await docMenu('In den Papierkorb');
     expect(await screen.findByRole('alert')).toHaveTextContent('Verschieben in den Papierkorb fehlgeschlagen');
     api.trash = trash;
     api.restore = () => Promise.reject(new Error('nein'));
-    fireEvent.click(screen.getByRole('button', { name: 'Löschen' }));
+    await docMenu('In den Papierkorb');
     fireEvent.click(await screen.findByRole('button', { name: 'Rückgängig' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Wiederherstellen fehlgeschlagen'));
   });
@@ -261,7 +268,7 @@ describe('Papierkorb', () => {
 describe('Export', () => {
   it('exportiert über den Knopf und meldet den Ordner', async () => {
     const { api } = await world();
-    fireEvent.click(screen.getByRole('button', { name: 'Exportieren …' }));
+    await appMenu('Alles exportieren …');
     expect(await screen.findByText(/Exportiert \(JSON mit Historie \+ Markdown\) nach Browser-Vorschau/)).toBeInTheDocument();
     expect(api.exports[0].files).toHaveLength(2);
     expect(api.calls).toEqual(['chooseExportDir']);
@@ -272,7 +279,7 @@ describe('Export', () => {
     let answer: (dir: string | null) => void = () => {};
     api.chooseExportDir = () => new Promise((r) => (answer = r));
     const exportAll = vi.spyOn(api, 'exportAll');
-    fireEvent.click(screen.getByRole('button', { name: 'Exportieren …' }));
+    await appMenu('Alles exportieren …');
     expect(await screen.findByText('Zielordner wählen …')).toBeInTheDocument();
     expect(exportAll).not.toHaveBeenCalled();
     answer(null);
@@ -284,7 +291,7 @@ describe('Export', () => {
   it('Fehler beim Ordnerdialog wird gemeldet', async () => {
     const { api } = await world();
     api.chooseExportDir = () => Promise.reject(new Error('kein Dialog'));
-    fireEvent.click(screen.getByRole('button', { name: 'Exportieren …' }));
+    await appMenu('Alles exportieren …');
     expect(await screen.findByRole('alert')).toHaveTextContent('Export fehlgeschlagen: Error: kein Dialog');
     expect(screen.queryByText('Zielordner wählen …')).toBeNull();
   });

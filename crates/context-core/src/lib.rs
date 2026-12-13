@@ -1,4 +1,5 @@
-//! Kern von context: Speicherung in SQLite, Block-Historie, zeitlicher Kontext, Links, Tags, Suche.
+//! Kern von context: Speicherung in SQLite, Block-Historie, zeitlicher Kontext, Links, Tags, Suche,
+//! Personen.
 //!
 //! Bewusst ohne Tauri-Abhängigkeit, damit die gesamte Logik mit `cargo test` geprüft werden kann.
 //! Zeitpunkte sind immer Unix-Millisekunden (UTC) und werden explizit übergeben (`now`),
@@ -8,6 +9,7 @@ pub mod blocks;
 pub mod db;
 pub mod export;
 pub mod model;
+pub mod people;
 mod store;
 
 pub use model::*;

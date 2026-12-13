@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde_json::Value;
 
-use crate::blocks::{self, canonical, extract, flatten, normalize_tag, truncate};
+use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
 use crate::{Error, Result};
@@ -19,7 +19,7 @@ const TAG_SEP: char = '\u{1f}';
 pub const HIT_START: char = '\u{2}';
 pub const HIT_END: char = '\u{3}';
 
-const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
+pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
      (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag)), \
      (SELECT count(*) FROM tasks WHERE document_id = d.id AND checked = 0), \
      (SELECT due_at FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
@@ -27,7 +27,7 @@ const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.c
 /// Anzahl der Spalten in `META_COLS` (für Abfragen mit Spalten dahinter).
 const META_COL_COUNT: usize = 12;
 
-fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
+pub(crate) fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
     meta_from_row_at(r, 0)
 }
 
@@ -52,17 +52,45 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
     })
 }
 
+/// Version der Berechnung abgeleiteter Daten. Erhöhen, wenn sich z. B. die Textextraktion
+/// ändert; beim nächsten Öffnen werden dann alle Dokumente neu indiziert.
+/// 1: Satzzeichen nach Erwähnungen und Formatierungen ohne Leerzeichen.
+const DERIVED_VERSION: i64 = 1;
+const DERIVED_VERSION_KEY: &str = "derived_version";
+
 pub struct Store {
-    conn: Connection,
-    coalesce_ms: i64,
+    pub(crate) conn: Connection,
+    pub(crate) coalesce_ms: i64,
 }
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        Ok(Self {
+        let mut store = Self {
             conn: db::open(path)?,
             coalesce_ms: DEFAULT_COALESCE_MS,
-        })
+        };
+        store.refresh_derived()?;
+        Ok(store)
+    }
+
+    /// Schreibt abgeleitete Daten (Suchindex, Textanfang …) einmalig neu, wenn sich ihre
+    /// Berechnung geändert hat. Stand steht in der Einstellung `derived_version`.
+    fn refresh_derived(&mut self) -> Result<()> {
+        let done = self
+            .get_setting(DERIVED_VERSION_KEY)?
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if done >= DERIVED_VERSION {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        reindex_all(&tx)?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![DERIVED_VERSION_KEY, DERIVED_VERSION.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -167,7 +195,7 @@ impl Store {
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
                     write_block_version(&tx, id, &fb.id, "create", Some(fb), now, window)?;
-                    write_derived(&tx, id, fb, now)?;
+                    write_derived(&tx, id, fb, Some(now))?;
                     result.created.push(fb.id.clone());
                 }
                 Some(old) if old != fb => {
@@ -176,7 +204,7 @@ impl Store {
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
                     write_block_version(&tx, id, &fb.id, "update", Some(fb), now, window)?;
-                    write_derived(&tx, id, fb, now)?;
+                    write_derived(&tx, id, fb, Some(now))?;
                     result.updated.push(fb.id.clone());
                 }
                 Some(_) => {}
@@ -214,14 +242,9 @@ impl Store {
         }
 
         if !result.is_empty() {
-            let text: Vec<String> = flat
-                .iter()
-                .map(|fb| extract(parse_content(fb).as_ref()).text)
-                .filter(|t| !t.is_empty())
-                .collect();
             tx.execute(
                 "UPDATE documents SET snippet = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, truncate(&text.join(" "), SNIPPET_CHARS), now],
+                params![id, snippet_of(&tx, &flat), now],
             )?;
         }
         tx.commit()?;
@@ -461,6 +484,7 @@ impl Store {
             meta_from_row,
         )?;
         let mine: BTreeSet<&String> = me.tags.iter().collect();
+        let my_people = crate::people::mentioned_ids(&self.conn, id)?;
         rows.map(|r| {
             let meta = r?;
             let shared_tags = meta
@@ -469,9 +493,18 @@ impl Store {
                 .filter(|t| mine.contains(t))
                 .cloned()
                 .collect();
+            let shared_people = if my_people.is_empty() {
+                Vec::new()
+            } else {
+                crate::people::mentioned_ids(&self.conn, &meta.id)?
+                    .intersection(&my_people)
+                    .filter_map(|p| person_name(&self.conn, p))
+                    .collect()
+            };
             Ok(NearDocument {
                 delta_ms: meta.anchor_at - me.anchor_at,
                 shared_tags,
+                shared_people,
                 meta,
             })
         })
@@ -944,14 +977,14 @@ impl Store {
 
 // ---------------------------------------------------------------------- Hilfsfunktionen
 
-fn load_meta(conn: &Connection, id: &str) -> Result<DocumentMeta> {
+pub(crate) fn load_meta(conn: &Connection, id: &str) -> Result<DocumentMeta> {
     let sql = format!("SELECT {META_COLS} FROM documents d WHERE d.id = ?1");
     conn.query_row(&sql, [id], meta_from_row)
         .optional()?
         .ok_or_else(|| Error::NotFound(format!("Dokument {id}")))
 }
 
-fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, FlatBlock>> {
+pub(crate) fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, FlatBlock>> {
     let mut stmt =
         tx.prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
     let rows = stmt.query_map([id], |r| {
@@ -1090,6 +1123,10 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
         params![doc, block_id],
     )?;
     tx.execute(
+        "DELETE FROM mentions WHERE document_id = ?1 AND block_id = ?2",
+        params![doc, block_id],
+    )?;
+    tx.execute(
         "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ?2",
         params![doc, block_id],
     )?;
@@ -1100,7 +1137,87 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: i64) -> Result<()> {
+/// Text eines Blocks samt `@Name` erwähnter Personen (Namen aus der Datenbank).
+fn extract_block(conn: &Connection, fb: &FlatBlock) -> blocks::Extracted {
+    extract_with(parse_content(fb).as_ref(), &|pid| person_name(conn, pid))
+}
+
+/// Anzeigename einer Person, die nicht im Papierkorb liegt.
+pub(crate) fn person_name(conn: &Connection, id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT display_name FROM people WHERE id = ?1 AND deleted_at IS NULL",
+        [id],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+/// Textanfang für die Timeline aus den Blöcken in Dokument-Reihenfolge.
+fn snippet_of(conn: &Connection, flat: &[FlatBlock]) -> String {
+    let text: Vec<String> = flat
+        .iter()
+        .map(|fb| extract_block(conn, fb).text)
+        .filter(|t| !t.is_empty())
+        .collect();
+    truncate(&text.join(" "), SNIPPET_CHARS)
+}
+
+/// Suchindex und Textanfang der Dokumente neu schreiben, die eine Person erwähnen
+/// (nach Umbenennen, Papierkorb, Wiederherstellen oder endgültigem Löschen der Person).
+pub(crate) fn reindex_mentions(tx: &Transaction, person_id: &str) -> Result<()> {
+    let docs: Vec<String> = {
+        let mut stmt =
+            tx.prepare("SELECT DISTINCT document_id FROM mentions WHERE person_id = ?1")?;
+        let rows = stmt.query_map([person_id], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for doc in docs {
+        reindex_document(tx, &doc)?;
+    }
+    Ok(())
+}
+
+/// Suchindex, Links, Tags, Erwähnungen und Textanfang aller Dokumente neu schreiben.
+pub(crate) fn reindex_all(tx: &Transaction) -> Result<()> {
+    let docs: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT document_id FROM document_structure")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for doc in docs {
+        reindex_document(tx, &doc)?;
+    }
+    Ok(())
+}
+
+fn reindex_document(tx: &Transaction, doc: &str) -> Result<()> {
+    let structure: Option<String> = tx
+        .query_row(
+            "SELECT structure FROM document_structure WHERE document_id = ?1",
+            [doc],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(structure) = structure else {
+        return Ok(());
+    };
+    let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
+    let contents = load_blocks(tx, doc)?;
+    let (flat, _) = flatten(&blocks::assemble(&structure, &contents));
+    for fb in &flat {
+        write_derived(tx, doc, fb, None)?;
+    }
+    tx.execute(
+        "UPDATE documents SET snippet = ?2 WHERE id = ?1",
+        params![doc, snippet_of(tx, &flat)],
+    )?;
+    Ok(())
+}
+
+/// Schreibt Links, Tags, Erwähnungen, Suchindex und Aufgabe eines Blocks neu. `now` ist der Zeitpunkt
+/// einer Bearbeitung (für „seit wann abgehakt“); beim Neuindizieren `None`, dann bleibt der bisherige
+/// Wert, ersatzweise die letzte Änderung des Blocks (wie in der Migration `0003_tasks.sql`).
+fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) -> Result<()> {
     // Vor dem Löschen merken, seit wann die Aufgabe abgehakt ist (bleibt bei Textänderungen erhalten).
     let was_checked_at: Option<i64> = tx
         .query_row(
@@ -1111,10 +1228,20 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: i64) -> Resul
         .optional()?
         .flatten();
     clear_derived(tx, doc, &fb.id)?;
-    let ex = extract(parse_content(fb).as_ref());
+    let ex = extract_block(tx, fb);
     if fb.kind == blocks::TASK_TYPE {
         let checked = blocks::is_checked(&serde_json::from_str(&fb.props)?);
-        let checked_at = checked.then(|| was_checked_at.unwrap_or(now));
+        let checked_at = match (checked, was_checked_at.or(now)) {
+            (false, _) => None,
+            (true, Some(at)) => Some(at),
+            (true, None) => tx
+                .query_row(
+                    "SELECT updated_at FROM blocks WHERE document_id = ?1 AND block_id = ?2",
+                    params![doc, fb.id],
+                    |r| r.get(0),
+                )
+                .optional()?,
+        };
         tx.execute(
             "INSERT INTO tasks (document_id, block_id, checked, text, checked_at, due_at, due_all_day) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -1140,6 +1267,12 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: i64) -> Resul
             params![doc, fb.id, tag],
         )?;
     }
+    for person in &ex.people {
+        tx.execute(
+            "INSERT INTO mentions (document_id, block_id, person_id) VALUES (?1, ?2, ?3)",
+            params![doc, fb.id, person],
+        )?;
+    }
     if !ex.text.is_empty() {
         tx.execute(
             "INSERT INTO blocks_fts (document_id, block_id, text) VALUES (?1, ?2, ?3)",
@@ -1158,6 +1291,7 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM document_versions WHERE document_id = ?1",
         "DELETE FROM links WHERE source_document_id = ?1",
         "DELETE FROM tags WHERE document_id = ?1",
+        "DELETE FROM mentions WHERE document_id = ?1",
         "DELETE FROM blocks_fts WHERE document_id = ?1",
         "DELETE FROM tasks WHERE document_id = ?1",
         "DELETE FROM reminders_sent WHERE document_id = ?1",

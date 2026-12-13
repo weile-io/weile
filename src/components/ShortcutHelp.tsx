@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type {
   AutostartStatus,
+  AgentStatus,
   BackgroundStatus,
   ContextApi,
   QuickNoteStatus,
@@ -151,6 +152,141 @@ function BackgroundSettings({ api }: { api: ContextApi }) {
         oder durch erneutes Starten zurück. Beenden mit{" "}
         <kbd>{keyLabel("Mod+Q")}</kbd>.
       </p>
+      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+    </section>
+  );
+}
+
+/** Befehl, mit dem Claude Code den Server einträgt (Syntax laut Claude-Code-Doku, Abschnitt MCP). */
+export function claudeCodeCommand(url: string, token: string): string {
+  return `claude mcp add --transport http context ${url} --header "Authorization: Bearer ${token}"`;
+}
+
+/** Zugang für KI-Agenten über MCP: ein/aus, Schreibrecht, Adresse und Token. */
+function AgentSettings({ api }: { api: ContextApi }) {
+  const [status, setStatus] = useState<AgentStatus | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [showToken, setShowToken] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    api.agentStatus().then(setStatus, (e) => setFailure(String(e)));
+  }, [api]);
+
+  if (!status && !failure) return null;
+
+  const run = async (f: () => Promise<AgentStatus>) => {
+    setFailure(null);
+    setCopied(false);
+    try {
+      setStatus(await f());
+    } catch (e) {
+      setFailure(String(e));
+    }
+  };
+  const command = status?.url && status.token ? claudeCodeCommand(status.url, status.token) : null;
+  const copy = async () => {
+    if (!command) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+    } catch {
+      setFailure("Kopieren nicht möglich – den Befehl bitte im Feld markieren.");
+    }
+  };
+
+  return (
+    <section className="ctx-help__quick" aria-label="Zugang für KI-Agenten">
+      <h3 className="ctx-help__subtitle">Zugang für KI-Agenten (MCP)</h3>
+      {status && (
+        <>
+          <label className="ctx-help__check">
+            <input
+              type="checkbox"
+              checked={status.enabled}
+              onChange={(e) => void run(() => api.setAgentAccess(e.target.checked))}
+            />
+            KI-Agenten dürfen meine Notizen durchsuchen und lesen
+          </label>
+          <p className="ctx-hint">
+            Über das Model Context Protocol, solange context läuft. Nur von diesem Rechner aus
+            erreichbar und mit einem Token geschützt. Was ein Agent liest, geht an den Anbieter
+            seines Sprachmodells. Dokumente mit <code>#{"privat"}</code> und im Papierkorb bleiben
+            verborgen. Von Personen sieht ein Agent Name, Firma, Abteilung und Position.
+          </p>
+          {status.enabled && (
+            <label className="ctx-help__check">
+              <input
+                type="checkbox"
+                checked={status.allowWrite}
+                onChange={(e) => void run(() => api.setAgentAllowWrite(e.target.checked))}
+              />
+              Neue Notizen und Personen anlegen erlauben (bestehende werden nie geändert)
+            </label>
+          )}
+          {status.enabled && (
+            <label className="ctx-help__check">
+              <input
+                type="checkbox"
+                checked={status.peopleDetails}
+                onChange={(e) => void run(() => api.setAgentPeopleDetails(e.target.checked))}
+              />
+              Kontaktdaten von Personen lesen lassen (E-Mail, Telefon, Adresse, Geburtstag, Notiz)
+            </label>
+          )}
+          {status.enabled && status.running && status.url && (
+            <dl className="ctx-help__list">
+              <div className="ctx-help__row">
+                <dt>Adresse</dt>
+                <dd>
+                  <code>{status.url}</code>
+                </dd>
+              </div>
+              <div className="ctx-help__row">
+                <dt>Token</dt>
+                <dd className="ctx-help__quickstate">
+                  <code className="ctx-help__token">
+                    {showToken ? status.token : "•".repeat(12)}
+                  </code>
+                  <button type="button" className="ctx-btn ctx-btn--small" onClick={() => setShowToken((v) => !v)}>
+                    {showToken ? "Verbergen" : "Anzeigen"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ctx-btn ctx-btn--small"
+                    onClick={() => void run(() => api.renewAgentToken())}
+                  >
+                    Neu erzeugen
+                  </button>
+                </dd>
+              </div>
+            </dl>
+          )}
+          {command && (
+            <div className="ctx-help__command">
+              <label htmlFor="ctx-agent-command" className="ctx-hint">
+                Für Claude Code (im Terminal ausführen):
+              </label>
+              <div className="ctx-help__quickstate">
+                <input
+                  id="ctx-agent-command"
+                  readOnly
+                  className="ctx-help__commandfield"
+                  value={showToken ? command : claudeCodeCommand(status!.url!, "•".repeat(12))}
+                  onFocus={(e) => {
+                    setShowToken(true);
+                    e.currentTarget.select();
+                  }}
+                />
+                <button type="button" className="ctx-btn ctx-btn--small" onClick={() => void copy()}>
+                  {copied ? "Kopiert" : "Kopieren"}
+                </button>
+              </div>
+            </div>
+          )}
+          {status.error && <p className="ctx-hint ctx-hint--error">{status.error}</p>}
+        </>
+      )}
       {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
     </section>
   );
@@ -338,6 +474,7 @@ export function ShortcutHelp({ api, onClose }: Props) {
         <BackgroundSettings api={api} />
         <AutostartSettings api={api} />
         <ReminderSection api={api} />
+        <AgentSettings api={api} />
       </div>
     </div>
   );

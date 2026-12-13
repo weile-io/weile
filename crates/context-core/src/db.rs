@@ -9,9 +9,11 @@ use crate::Result;
 /// Migrationen in Reihenfolge; Index + 1 = `PRAGMA user_version` nach Anwendung.
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
-    include_str!("../migrations/0002_tasks.sql"),
-    include_str!("../migrations/0003_task_due.sql"),
-    include_str!("../migrations/0004_reminders.sql"),
+    // Reihenfolge: Personen kamen zuerst nach main, Aufgaben danach (bestehende DBs stehen auf 2).
+    include_str!("../migrations/0002_people.sql"),
+    include_str!("../migrations/0003_tasks.sql"),
+    include_str!("../migrations/0004_task_due.sql"),
+    include_str!("../migrations/0005_reminders.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

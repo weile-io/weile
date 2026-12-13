@@ -9,7 +9,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/UI.md](docs/UI.md). Was noch fehlt oder ungeprüft ist:
 [docs/OFFENE_PUNKTE.md](docs/OFFENE_PUNKTE.md).
 
-## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + Aufgaben + Nebeneinander + Block-Historie)
+## Stand (Phase 4 + Schnellnotiz + Hintergrundbetrieb + KI-Agenten + Personen + Aufgaben + Nebeneinander + Block-Historie)
 
 - Timeline nach Tagen mit maßstabsgetreuer Zeitachse; Klick auf die Achse legt ein Dokument zu
   diesem Zeitpunkt an.
@@ -36,8 +36,9 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Befehlspalette `Strg/⌘ + K`: Dokumente finden und öffnen, Befehle (neu, Timeline, Papierkorb,
   Export).
 - Löschen mit „Rückgängig“, Papierkorb mit Wiederherstellen und endgültigem Löschen.
-- Export in einen wählbaren Ordner (Systemdialog, merkt sich die Wahl): `json/` (verlustfrei, mit Historie) und `markdown/` (mit
-  YAML-Frontmatter und Obsidian-Links).
+- Export in einen wählbaren Ordner (Systemdialog, merkt sich die Wahl; anfangs Downloads): `json/`
+  (verlustfrei, mit Historie, Personen unter `json/personen/`), `markdown/` (mit YAML-Frontmatter
+  und Obsidian-Links) und `personen.vcf`. Der vCard-Export allein landet im selben Ordner.
 - Tastenkürzel passend zur Plattform beschriftet (⌘ bzw. Strg). Übersicht mit `Strg/⌘ + /`;
   `/` springt ins Suchfeld der Timeline.
 - Systemweite Schnellnotiz mit `Strg/⌘ + Alt + N` (änderbar): neues Dokument zum Zeitpunkt des
@@ -56,9 +57,40 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   mit Tray-Symbol, damit Schnellnotiz und Erinnerungen ab der Anmeldung wirken.
 - Erinnerungen (Desktop): Systemmeldung, wenn eine Aufgabe fällig wird (ganztägige um 9:00,
   einstellbar unter `Strg/⌘ + /`); Klick öffnet die Aufgaben. Nur solange die App läuft.
+- Personen mit Kontaktdaten, Firma, Abteilung, Position, Adressen, Geburtstag, Links und Notiz;
+  Änderungen mit Verlauf. Liste nach Firma gruppiert, mit Suche und Firmenfilter. Im Text mit `@`
+  erwähnen; die Personenseite zeigt alle Notizen mit der Person, die Seitenleiste im Dokument die
+  erwähnten Personen (mit Stand zur Ankerzeit). vCard-Import (2.1/3.0/4.0, Duplikate werden
+  übersprungen) und -Export (3.0).
 - Weiterlaufen im Hintergrund: Schließen versteckt das Fenster (abschaltbar, beim ersten Mal wird
   gefragt). Tray-Symbol mit „context öffnen“, „Neue Notiz“, „Beenden“; Beenden auch mit
   `Strg/⌘ + Q`. Ein zweiter Start holt das laufende Fenster nach vorn.
+- Zugang für KI-Agenten über MCP (Model Context Protocol), standardmäßig aus: Einschalten unter
+  `Strg/⌘ + /` → „Zugang für KI-Agenten“. Agenten können suchen, lesen (auch frühere Stände) und
+  den zeitlichen Kontext abfragen, Personen nachschlagen, auf Wunsch neue Notizen und Personen
+  anlegen. Siehe unten.
+
+## KI-Agenten anbinden (MCP)
+
+Solange context läuft, lauscht ein MCP-Server auf `http://127.0.0.1:47321/mcp` (nur dieser
+Rechner, Bearer-Token). Die Einstellungen zeigen Adresse, Token und den fertigen Befehl für
+Claude Code:
+
+```bash
+claude mcp add --transport http context http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"
+```
+
+Werkzeuge: `search_notes`, `list_notes`, `read_note` (Markdown, mit `at` frühere Stände),
+`context_around` (zeitlich nah, parallel bearbeitet, Backlinks), `note_history`,
+`search_people`, `read_person` (Firma, Abteilung, Position, Notizen mit der Person, Wechsel im
+Verlauf, mit `at` der damalige Stand) und – nur wenn erlaubt – `create_note` und `create_person`.
+Bestehende Notizen und Personen ändert ein Agent nie. Kontaktdaten von Personen (E-Mail, Telefon,
+Adresse, Geburtstag, Notiz) sieht er nur, wenn sie eigens freigegeben sind. Dokumente mit `#privat` und im
+Papierkorb sieht er nicht. Was ein Agent liest, geht an den Anbieter seines Sprachmodells.
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), Abschnitt 6.9.
+
+Ohne App zum Ausprobieren: `cargo run -p context-mcp --example serve -- /pfad/zu/test.db`
+(gibt Adresse und Token aus; nicht auf die echte Datenbank richten, während die App läuft).
 
 ## Entwickeln
 
@@ -81,6 +113,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 npm test                                   # Frontend (Vitest)
 npm run test:coverage                      # mit Abdeckungsgrenzen
 npm run typecheck
+npx playwright install chromium            # einmalig: Browser für die Browser-Tests
+npm run test:e2e                           # Layout im Browser (Playwright, Demo-Daten)
 ```
 
 ## Bauen
@@ -107,7 +141,8 @@ Die Installer liegen unter *Actions → Lauf → Artifacts*.
 ## Aufbau
 
 ```
-crates/context-core/   Rust-Kern ohne Tauri: Schema/Migrationen, Block-Diff, Historie, Kontext, Suche
+crates/context-core/   Rust-Kern ohne Tauri: Schema/Migrationen, Block-Diff, Historie, Kontext, Suche, Personen
+crates/context-mcp/    MCP-Server für KI-Agenten (Werkzeuge, Markdown-Umwandlung, HTTP mit Token)
 src-tauri/             Tauri-Hülle: dünne Commands → context-core
 src/                   React-Oberfläche
   api/                 Schnittstelle zum Backend (Tauri) + In-Memory-Variante für Browser/Tests

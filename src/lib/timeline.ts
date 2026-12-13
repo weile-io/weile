@@ -81,3 +81,59 @@ export function axisTime(fraction: number, r: AxisRange): number {
   const ms = r.top - Math.min(1, Math.max(0, fraction)) * (r.top - r.bottom);
   return Math.round(ms / 300_000) * 300_000;
 }
+
+/** Beschriftung eines Tages auf der Zeitachse: steht in der Tagesmitte, nicht an der Grenze. */
+export interface AxisLabel {
+  day: number; // Tagesbeginn
+  at: number; // Position der Beschriftung (Mittag)
+  text: string;
+}
+
+/**
+ * Tagesbeschriftungen der Achse von oben (neu) nach unten (alt). Bei langen Zeiträumen wird nur
+ * jeder n-te Tag beschriftet, damit sich höchstens `max` Beschriftungen die Achse teilen.
+ */
+export function axisLabels(r: AxisRange, max = 24): AxisLabel[] {
+  const days: number[] = [];
+  for (let t = startOfDay(r.top - DAY / 2); t >= r.bottom; t = startOfDay(t - DAY / 2)) days.push(t);
+  const step = Math.max(1, Math.ceil(days.length / max));
+  return days
+    .filter((_, i) => i % step === 0)
+    .map((day) => ({ day, at: day + DAY / 2, text: `${new Date(day).getDate()}.` }));
+}
+
+/** Ein Eintrag der Liste mit seiner Lage im Fenster (in Pixeln). */
+export interface PlacedEntry {
+  anchorAt: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Zeitspanne der Einträge, die zwischen `viewTop` und `viewBottom` (mindestens zur Hälfte) zu sehen
+ * sind – für das Band auf der Achse. `null`, wenn keiner sichtbar ist.
+ */
+export function visibleSpan(entries: PlacedEntry[], viewTop: number, viewBottom: number): { newest: number; oldest: number } | null {
+  const seen = entries.filter((e) => {
+    const mid = (e.top + e.bottom) / 2;
+    return mid >= viewTop && mid <= viewBottom;
+  });
+  if (seen.length === 0) return null;
+  const times = seen.map((e) => e.anchorAt);
+  return { newest: Math.max(...times), oldest: Math.min(...times) };
+}
+
+/**
+ * Textanfang ohne die Tags des Dokuments – die stehen in der Timeline schon als Chips daneben.
+ * Leerzeichen vor Satzzeichen, die dadurch entstehen, werden mit entfernt.
+ */
+export function snippetWithoutTags(snippet: string, tags: string[]): string {
+  if (tags.length === 0) return snippet;
+  const escaped = tags.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`(^|\\s)#(?:${escaped.join('|')})(?=$|[\\s.,:;!?)\\]}…])`, 'giu');
+  return snippet
+    .replace(re, '$1')
+    .replace(/\s+([.,:;!?)\]}…])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

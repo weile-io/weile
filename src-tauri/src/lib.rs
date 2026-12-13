@@ -4,6 +4,7 @@
 //! die aktuelle Zeit eingesetzt und Fehler in Strings übersetzt.
 
 #[cfg(desktop)]
+mod agent;
 mod autostart;
 #[cfg(desktop)]
 mod background;
@@ -11,7 +12,7 @@ mod export_dir;
 #[cfg(desktop)]
 mod reminders;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use context_core::*;
@@ -21,7 +22,7 @@ use tauri::{Manager, State};
 /// Standard-Fenster (± ms) für die Suche nach "parallel bearbeitet".
 const PARALLEL_MARGIN_MS: i64 = 5 * 60_000;
 
-type Db<'a> = State<'a, Mutex<Store>>;
+type Db<'a> = State<'a, Arc<Mutex<Store>>>;
 type CmdResult<T> = std::result::Result<T, String>;
 
 fn now() -> i64 {
@@ -203,26 +204,31 @@ fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
     with(&db, |s| s.set_setting(&key, &value))
 }
 
-/// Export in einen neuen Unterordner `<folder>` des gewählten Zielordners (ohne Wahl: Downloads,
-/// sonst Dokumente, sonst Home); gibt den Ordnerpfad zurück.
-#[tauri::command]
-fn export_all(
-    app: tauri::AppHandle,
-    db: Db,
-    folder: String,
-    files: Vec<ExportFile>,
-) -> CmdResult<String> {
+/// Zielordner für Exporte: der gewählte (`export_dir`), sonst Downloads, Dokumente oder Home.
+fn export_base(app: &tauri::AppHandle, db: &Db) -> CmdResult<std::path::PathBuf> {
     let p = app.path();
     let defaults = [
         p.download_dir().ok(),
         p.document_dir().ok(),
         p.home_dir().ok(),
     ];
+    let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    export_dir::base(&store, &defaults)
+        .ok_or_else(|| "Kein Zielordner für den Export gefunden".to_string())
+}
+
+/// Export in einen neuen Unterordner `<folder>` des Zielordners; gibt den Ordnerpfad zurück.
+#[tauri::command]
+fn export_all(
+    app: tauri::AppHandle,
+    db: Db,
+    folder: String,
+    files: Vec<ExportFile>,
+    vcard: Option<String>,
+) -> CmdResult<String> {
+    let base = export_base(&app, &db)?;
     with(&db, |s| {
-        let base = export_dir::base(s, &defaults).ok_or_else(|| {
-            context_core::Error::Invalid("Kein Zielordner für den Export gefunden".into())
-        })?;
-        export::write_export(s, &base, &folder, &files)
+        export::write_export(s, &base, &folder, &files, vcard.as_deref())
     })
     .map(|dir| dir.display().to_string())
 }
@@ -258,6 +264,87 @@ async fn choose_export_dir(
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     export_dir::remember(&mut store, &dir)?;
     Ok(Some(dir.display().to_string()))
+}
+
+/// Eine Textdatei (z. B. `.vcf`) in den Zielordner für Exporte schreiben; gibt den Pfad zurück.
+#[tauri::command]
+fn save_download(app: tauri::AppHandle, db: Db, name: String, text: String) -> CmdResult<String> {
+    let base = export_base(&app, &db)?;
+    export::write_file(&base, &name, &text)
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- Personen
+
+#[tauri::command]
+fn create_person(db: Db, data: PersonData) -> CmdResult<Person> {
+    with(&db, |s| s.create_person(&data, now()))
+}
+
+#[tauri::command]
+fn get_person(db: Db, id: String) -> CmdResult<Person> {
+    with(&db, |s| s.get_person(&id))
+}
+
+#[tauri::command]
+fn update_person(db: Db, id: String, data: PersonData) -> CmdResult<Person> {
+    with(&db, |s| s.update_person(&id, &data, now()))
+}
+
+#[tauri::command]
+fn list_people(db: Db, query: Option<String>, company: Option<String>) -> CmdResult<Vec<Person>> {
+    with(&db, |s| s.list_people(query.as_deref(), company.as_deref()))
+}
+
+#[tauri::command]
+fn companies(db: Db) -> CmdResult<Vec<(String, i64)>> {
+    with(&db, |s| s.companies())
+}
+
+#[tauri::command]
+fn departments(db: Db, company: Option<String>) -> CmdResult<Vec<(String, i64)>> {
+    with(&db, |s| s.departments(company.as_deref()))
+}
+
+#[tauri::command]
+fn person_history(db: Db, id: String) -> CmdResult<Vec<PersonVersion>> {
+    with(&db, |s| s.person_history(&id))
+}
+
+#[tauri::command]
+fn person_documents(db: Db, id: String) -> CmdResult<Vec<DocumentMeta>> {
+    with(&db, |s| s.person_documents(&id))
+}
+
+#[tauri::command]
+fn document_people(db: Db, id: String) -> CmdResult<Vec<MentionedPerson>> {
+    with(&db, |s| s.document_people(&id))
+}
+
+#[tauri::command]
+fn trash_person(db: Db, id: String) -> CmdResult<Person> {
+    with(&db, |s| s.trash_person(&id, now()))
+}
+
+#[tauri::command]
+fn restore_person(db: Db, id: String) -> CmdResult<Person> {
+    with(&db, |s| s.restore_person(&id, now()))
+}
+
+#[tauri::command]
+fn list_trashed_people(db: Db) -> CmdResult<Vec<Person>> {
+    with(&db, |s| s.list_trashed_people())
+}
+
+#[tauri::command]
+fn purge_person(db: Db, id: String) -> CmdResult<()> {
+    with(&db, |s| s.purge_person(&id))
+}
+
+#[tauri::command]
+fn import_people(db: Db, people: Vec<PersonData>) -> CmdResult<ImportResult> {
+    with(&db, |s| s.import_people(&people, now()))
 }
 
 // ---------------------------------------------------------------- Schnellnotiz (systemweit)
@@ -380,6 +467,38 @@ fn set_quick_note_shortcut(
         })?;
     }
     Ok(status)
+}
+
+// ---------------------------------------------------------------- Zugang für KI-Agenten (MCP)
+
+#[cfg(desktop)]
+#[tauri::command]
+fn agent_status(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+    agent::status(&app)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_agent_access(app: tauri::AppHandle, enabled: bool) -> CmdResult<agent::Status> {
+    agent::set_enabled(&app, enabled)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_agent_allow_write(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+    agent::set_allow_write(&app, allowed)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_agent_people_details(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+    agent::set_people_details(&app, allowed)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn renew_agent_token(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+    agent::renew_token(&app)
 }
 
 // ---------------------------------------------------------------- Hintergrund und Beenden
@@ -522,9 +641,12 @@ pub fn run() {
                 .unwrap_or_else(|| quick_note::DEFAULT.to_string());
             #[cfg(desktop)]
             app.manage(background::State::new(background::load(&store)));
-            app.manage(Mutex::new(store));
+            // Arc: Der MCP-Server für Agenten (agent.rs) teilt sich den Store mit der Oberfläche.
+            app.manage(Arc::new(Mutex::new(store)));
             #[cfg(desktop)]
             {
+                app.manage(agent::State::default());
+                agent::init(app.handle());
                 app.manage(quick_note::State::default());
                 quick_note::register(app.handle(), &shortcut);
                 if let Err(e) = background::create_tray(app.handle()) {
@@ -568,6 +690,21 @@ pub fn run() {
             get_setting,
             set_setting,
             export_all,
+            save_download,
+            create_person,
+            get_person,
+            update_person,
+            list_people,
+            companies,
+            departments,
+            person_history,
+            person_documents,
+            document_people,
+            trash_person,
+            restore_person,
+            list_trashed_people,
+            purge_person,
+            import_people,
             #[cfg(desktop)]
             choose_export_dir,
             #[cfg(desktop)]
@@ -593,7 +730,17 @@ pub fn run() {
             #[cfg(desktop)]
             request_quit,
             #[cfg(desktop)]
-            quit_app
+            quit_app,
+            #[cfg(desktop)]
+            agent_status,
+            #[cfg(desktop)]
+            set_agent_access,
+            #[cfg(desktop)]
+            set_agent_allow_write,
+            #[cfg(desktop)]
+            set_agent_people_details,
+            #[cfg(desktop)]
+            renew_agent_token
         ])
         .build(tauri::generate_context!())
         .expect("Fehler beim Start von context");

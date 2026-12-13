@@ -1,3 +1,4 @@
+import { emptyPerson } from '../lib/people';
 import { DAY, HOUR, MINUTE, startOfDay } from '../lib/time';
 import type { BlockJson, ContextApi } from './types';
 
@@ -17,6 +18,7 @@ const todo = (t: string, checked = false, ...extra: unknown[]): BlockJson => ({
 const due = (at: number, allDay = true) => ({ type: 'due', props: { at, allDay, tz: 'Europe/Berlin' } });
 const tag = (name: string) => ({ type: 'tag', props: { name } });
 const link = (documentId: string) => ({ type: 'docLink', props: { documentId } });
+const who = (personId: string) => ({ type: 'personMention', props: { personId } });
 
 /** Beispieldaten für die Browser-Vorschau (nicht in der Desktop-App). */
 export async function seedDemo(api: ContextApi, now: number, setClock: (t: number | null) => void = () => {}): Promise<void> {
@@ -29,6 +31,27 @@ export async function seedDemo(api: ContextApi, now: number, setClock: (t: numbe
     if (blocks.length) await api.saveDocument(m.id, blocks);
     return m.id;
   };
+  setClock(today - 10 * DAY);
+  const anna = await api.createPerson({
+    ...emptyPerson(),
+    firstName: 'Anna',
+    lastName: 'Berger',
+    company: 'Brauerei Seewald',
+    department: 'Einkauf',
+    jobTitle: 'Teamleitung',
+    emails: [{ label: 'Arbeit', value: 'anna.berger@example.org' }],
+    phones: [{ label: 'Mobil', value: '+49 170 0000000' }],
+  });
+  const sepp = await api.createPerson({
+    ...emptyPerson(),
+    firstName: 'Sepp',
+    lastName: 'Huber',
+    company: 'Schützenverein',
+    department: 'Vorstand',
+    jobTitle: 'Kassier',
+    birthday: '--03-14',
+  });
+  await api.createPerson({ ...emptyPerson(), prefix: 'Dr.', firstName: 'Lea', lastName: 'Novak', company: 'Brauerei Seewald', department: 'Vertrieb' });
   const ideas = await mk(today + 9 * HOUR + 20 * MINUTE, '', [
     p(text('Kontext = was war zur gleichen Zeit? Zeit als Ordnung statt Ordner. '), tag('context'), text(' '), tag('idee')),
   ]);
@@ -40,7 +63,7 @@ export async function seedDemo(api: ContextApi, now: number, setClock: (t: numbe
     p(tag('verein')),
   ]);
   await mk(today + 11 * HOUR + 5 * MINUTE, 'Telefonat Verein', [
-    p(text('Anmeldeschluss klären, Tische zählen. Weiter in '), link(plan), text(' '), tag('verein')),
+    p(text('Mit '), who(sepp.id), text(': Anmeldeschluss klären, Tische zählen. Weiter in '), link(plan), text(' '), tag('verein')),
   ]);
   // Architektur: drei Bearbeitungsstände für die Historie, parallel zur Ideen-Sammlung.
   const goal = h('Ziel');
@@ -65,6 +88,10 @@ export async function seedDemo(api: ContextApi, now: number, setClock: (t: numbe
     li('Timeline als Startansicht, Kontext-Seitenleiste im Dokument'),
   ]);
   await mk(today - DAY + 8 * HOUR + 10 * MINUTE, 'Einkauf', [todo('Kaffee ', false, due(today + 17 * HOUR, false)), todo('Spielkarten')]);
-  await mk(today - 4 * DAY + 10 * HOUR, 'Meeting Team', [p(text('Prioritäten für Dezember besprochen. '), tag('projekt'))]);
+  await mk(today - 4 * DAY + 10 * HOUR, 'Meeting Team', [p(text('Prioritäten für Dezember besprochen mit '), who(anna.id), text('. '), tag('projekt'))]);
+  await mk(today - DAY + 16 * HOUR, 'Preise Wattturnier', [p(who(sepp.id), text(' fragt bei '), who(anna.id), text(' nach Freibier.'))]);
+  // Firmenwechsel nach den Notizen: Seitenleiste zeigt „damals: …“.
+  setClock(today - DAY + 18 * HOUR);
+  await api.updatePerson(anna.id, { ...(await api.getPerson(anna.id)), department: 'Vertrieb' });
   setClock(null);
 }

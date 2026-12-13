@@ -55,6 +55,8 @@ export interface HistoryPoint {
 export interface NearDocument extends DocumentMeta {
   deltaMs: number;
   sharedTags: string[];
+  /** Anzeigenamen der Personen, die in beiden Dokumenten erwähnt sind. */
+  sharedPeople: string[];
 }
 
 export interface ParallelDocument extends DocumentMeta {
@@ -105,6 +107,69 @@ export interface ListOptions {
   tag?: string;
 }
 
+// ---------------------------------------------------------------- Personen
+
+export interface LabeledValue {
+  label: string;
+  value: string;
+}
+
+export interface PostalAddress {
+  label: string;
+  street: string;
+  postalCode: string;
+  city: string;
+  region: string;
+  country: string;
+}
+
+/** Bearbeitbare Angaben zu einer Person (alle Felder optional = leer). */
+export interface PersonData {
+  /** Anrede bzw. akademischer Titel, z. B. „Dr.“. */
+  prefix: string;
+  firstName: string;
+  lastName: string;
+  nickname: string;
+  company: string;
+  department: string;
+  /** Position/Funktion. */
+  jobTitle: string;
+  emails: LabeledValue[];
+  phones: LabeledValue[];
+  addresses: PostalAddress[];
+  urls: LabeledValue[];
+  /** `''`, `'JJJJ-MM-TT'` oder `'--MM-TT'` (Jahr unbekannt). */
+  birthday: string;
+  note: string;
+}
+
+export interface Person extends PersonData {
+  id: string;
+  displayName: string;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
+export interface PersonVersion {
+  /** Beginn der (ggf. zusammengefassten) Bearbeitung. */
+  validFrom: number;
+  lastEdit: number;
+  data: PersonData;
+  deletedAt: number | null;
+}
+
+export interface MentionedPerson {
+  person: Person;
+  /** Stand zur Ankerzeit des Dokuments (nach Bearbeitungszeit), falls damals schon erfasst. */
+  then: PersonData | null;
+}
+
+export interface ImportResult {
+  created: Person[];
+  skipped: { name: string; reason: string }[];
+}
+
 /** Systemweites Kürzel für die Schnellnotiz (nur Desktop). */
 export interface QuickNoteStatus {
   /** Tauri-Schreibweise, z. B. `CommandOrControl+Alt+N`. */
@@ -137,6 +202,22 @@ export interface ReminderSettings {
 }
 
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
+
+/** Zugang für KI-Agenten über MCP (nur Desktop). */
+export interface AgentStatus {
+  /** Eingeschaltet (Einstellung); `running` sagt, ob der Server tatsächlich läuft. */
+  enabled: boolean;
+  running: boolean;
+  /** Agenten dürfen neue Dokumente anlegen (bestehende nie ändern). */
+  allowWrite: boolean;
+  /** Agenten dürfen Kontaktdaten von Personen lesen (E-Mail, Telefon, Adresse, Geburtstag, Notiz). */
+  peopleDetails: boolean;
+  port: number;
+  /** z. B. `http://127.0.0.1:47321/mcp`, solange der Server läuft. */
+  url: string | null;
+  token: string | null;
+  error: string | null;
+}
 
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
 export interface ContextApi {
@@ -175,13 +256,36 @@ export interface ContextApi {
   emptyTrash(): Promise<number>;
   getSetting<T = unknown>(key: string): Promise<T | null>;
   setSetting(key: string, value: unknown): Promise<void>;
-  /** Schreibt JSON (alle Dokumente, mit Historie) und die Markdown-Dateien in einen neuen Ordner; gibt den Pfad zurück. */
-  exportAll(folder: string, files: ExportFile[]): Promise<string>;
   /**
-   * Zielordner für `exportAll` wählen (nativer Dialog, beginnt im zuletzt gewählten Ordner; die
-   * Wahl wird gespeichert). `null` bei Abbruch.
+   * Schreibt JSON (alle Dokumente und Personen, mit Historie), die Markdown-Dateien und
+   * optional `personen.vcf` in einen neuen Ordner; gibt den Pfad zurück.
+   */
+  exportAll(folder: string, files: ExportFile[], vcard?: string): Promise<string>;
+  /**
+   * Zielordner für `exportAll` und `saveDownload` wählen (nativer Dialog, beginnt im zuletzt gewählten
+   * Ordner; die Wahl wird gespeichert). `null` bei Abbruch.
    */
   chooseExportDir(): Promise<string | null>;
+  /** Eine Textdatei in den Zielordner für Exporte schreiben (nichts wird überschrieben); gibt den Pfad zurück. */
+  saveDownload(name: string, text: string): Promise<string>;
+  createPerson(data: PersonData): Promise<Person>;
+  getPerson(id: string): Promise<Person>;
+  /** Vollständigen Stand speichern (versioniert). */
+  updatePerson(id: string, data: PersonData): Promise<Person>;
+  /** Ohne Papierkorb, nach Nachname sortiert. `company: ''` = ohne Firma. */
+  listPeople(query?: string, company?: string): Promise<Person[]>;
+  companies(): Promise<[string, number][]>;
+  departments(company?: string): Promise<[string, number][]>;
+  personHistory(id: string): Promise<PersonVersion[]>;
+  /** Dokumente, die die Person erwähnen, neueste Ankerzeit zuerst. */
+  personDocuments(id: string): Promise<DocumentMeta[]>;
+  documentPeople(documentId: string): Promise<MentionedPerson[]>;
+  trashPerson(id: string): Promise<Person>;
+  restorePerson(id: string): Promise<Person>;
+  listTrashedPeople(): Promise<Person[]>;
+  purgePerson(id: string): Promise<void>;
+  /** Legt Personen an, überspringt vorhandene (gleicher Name oder gemeinsame E-Mail). */
+  importPeople(people: PersonData[]): Promise<ImportResult>;
   /** `null`, wenn es kein systemweites Kürzel gibt (Browser-Vorschau). */
   quickNoteStatus(): Promise<QuickNoteStatus | null>;
   setQuickNoteShortcut(shortcut: string): Promise<QuickNoteStatus>;
@@ -213,4 +317,12 @@ export interface ContextApi {
   onWindowHidden(handler: () => void): () => void;
   /** Die App soll beenden: ausstehende Änderungen speichern, dann `quitApp`. */
   onQuitRequested(handler: () => void): () => void;
+  /** `null` in der Browser-Vorschau. */
+  agentStatus(): Promise<AgentStatus | null>;
+  setAgentAccess(enabled: boolean): Promise<AgentStatus>;
+  setAgentAllowWrite(allowed: boolean): Promise<AgentStatus>;
+  setAgentPeopleDetails(allowed: boolean): Promise<AgentStatus>;
+  renewAgentToken(): Promise<AgentStatus>;
+  /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
+  onDocumentsChanged(handler: (id: string) => void): () => void;
 }
