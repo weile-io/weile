@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ContextApi, Task } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { DuePicker } from '../components/DuePicker';
+import { useMinuteTick } from '../lib/clock';
 import { flushAll } from '../lib/pendingSaves';
 import { dueStatus, formatDay, formatDue, formatTime, localTimeZone, type Due } from '../lib/time';
 
@@ -46,6 +47,7 @@ function byDocument(rows: Row[]): Row[][] {
  */
 export function TasksView({ api, now, onOpen, onError }: Props) {
   const [rows, setRows] = useState<Row[] | null>(null);
+  useMinuteTick(); // Gruppen (Überfällig/Heute/Demnächst) auch nach Mitternacht richtig
   const [showDone, setShowDone] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);

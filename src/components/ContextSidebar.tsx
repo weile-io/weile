@@ -112,7 +112,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
         >
           <span className="ctx-card__meta">{meta}</span>
           <span className="ctx-card__title">{cardTitle(m)}</span>
-          <TaskBadge meta={m} now={Date.now()} />
+          <TaskBadge meta={m} now={Date.now} />
           {badges.length > 0 && (
             <span className="ctx-card__badges">
               {badges.map((b) => (

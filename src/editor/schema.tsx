@@ -3,6 +3,7 @@ import { createReactInlineContentSpec } from '@blocknote/react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
+import { useMinuteTick } from '../lib/clock';
 import { dueStatus, formatDue, localTimeZone, type Due as DueValue } from '../lib/time';
 import { FileCardBlock, PdfBlock, TextFileBlock } from './attachments';
 import { useDocLinkLabel, docLinkStore, personStore, usePersonLabel } from './docLinkStore';
@@ -68,6 +69,7 @@ export function popoverPosition(rect: { left: number; bottom: number }): React.C
 
 function DueChip({ due, editable, onChange }: { due: DueValue; editable: boolean; onChange: (d: DueValue) => void }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  useMinuteTick(); // überfällig/heute auch nach Mitternacht richtig
   const status = dueStatus(due, Date.now());
   return (
     <>
