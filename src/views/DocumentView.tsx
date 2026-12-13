@@ -4,26 +4,19 @@ import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { HistoryBar } from '../components/HistoryBar';
+import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon } from '../components/icons';
 import { Menu } from '../components/Menu';
+import { SaveButton } from '../components/SaveButton';
 import { hasFiles } from '../lib/attachments';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
-import { registerFlusher, trackSave } from '../lib/pendingSaves';
+import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
 
 export const TITLE_SAVE_DELAY_MS = 500;
-
-/** Symbol: Fenster mit Pfeil nach außen. */
-const NewWindowIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M14 4h6v6" />
-    <path d="M20 4l-8 8" />
-    <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
-  </svg>
-);
 
 interface Props {
   api: ContextApi;
@@ -42,6 +35,10 @@ interface Props {
   onOpenSide?: (id: string) => void;
   /** Diese Notiz in einem eigenen Fenster öffnen (nur Desktop). */
   onOpenWindow?: (id: string) => void;
+  /** „Zurück“ in der Werkzeugleiste (vorige Ansicht). */
+  onBack?: () => void;
+  /** „Schließen“ in der Werkzeugleiste (Hauptfenster: zur Timeline; Notizfenster: Fenster zu). */
+  onClose?: () => void;
   /** Symbol „In neuem Fenster öffnen“ im Kopf zeigen (nicht, wenn die Notiz schon ein eigenes Fenster ist). */
   windowButton?: boolean;
   /** Ohne Kontext-Seitenleiste (Hauptdokument, während daneben ein zweites offen ist). */
@@ -59,7 +56,7 @@ interface PastState {
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, hideSidebar, side }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
@@ -106,8 +103,12 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       .then((m) => {
         docLinkStore.remember([m]);
         setMeta(m);
+        if (pendingTitle.current === null) markSaved(`title:${id}`);
       })
-      .catch((e) => onError(`Titel nicht gespeichert: ${String(e)}`));
+      .catch((e) => {
+        markFailed(`title:${id}`);
+        onError(`Titel nicht gespeichert: ${String(e)}`);
+      });
   }, [api, id, onError]);
 
   useEffect(
@@ -272,6 +273,65 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           void filesRef.current?.(Array.from(e.dataTransfer.files));
         }}
       >
+        <div className="ctx-doc__toolbar" role="toolbar" aria-label="Notiz">
+          {onBack && !side && (
+            <button type="button" className="ctx-btn ctx-btn--quiet ctx-tool" title="Zurück zur vorigen Ansicht (Strg/⌘ + [)" onClick={onBack}>
+              <BackIcon />
+              <span>Zurück</span>
+            </button>
+          )}
+          <span className="ctx-spacer" />
+          {!trashed && <SaveButton />}
+          <button
+            type="button"
+            className="ctx-btn ctx-btn--quiet ctx-tool"
+            aria-pressed={points !== null}
+            title="Frühere Stände ansehen und wiederherstellen"
+            onClick={() => void toggleHistory()}
+          >
+            <ClockIcon />
+            <span>Historie</span>
+          </button>
+          {onOpenWindow && windowButton && !side && (
+            <button
+              type="button"
+              className="ctx-btn ctx-btn--quiet ctx-btn--icon"
+              title="In neuem Fenster öffnen"
+              aria-label="In neuem Fenster öffnen"
+              onClick={() => onOpenWindow(id)}
+            >
+              <NewWindowIcon />
+            </button>
+          )}
+          {!trashed && !side && (
+            <Menu
+              label="Weitere Aktionen für dieses Dokument"
+              items={[
+                ...(onOpenWindow && windowButton ? [{ label: 'In neuem Fenster öffnen', run: () => onOpenWindow(id) }] : []),
+                { label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() },
+              ]}
+            />
+          )}
+          {side && (
+            <span className="ctx-doc__pane">
+              <button type="button" className="ctx-btn ctx-btn--quiet" title="Seiten tauschen" aria-label="Seiten tauschen" onClick={side.onSwap}>
+                ⇄
+              </button>
+              <button type="button" className="ctx-btn ctx-btn--quiet" title="Allein öffnen (mit Kontext)" onClick={side.onPromote}>
+                Allein öffnen
+              </button>
+              <button type="button" className="ctx-btn ctx-btn--quiet ctx-btn--icon" aria-label="Zweites Dokument schließen" title="Schließen" onClick={side.onClose}>
+                <CloseIcon />
+              </button>
+            </span>
+          )}
+          {onClose && !side && (
+            <button type="button" className="ctx-btn ctx-btn--quiet ctx-tool" title="Notiz schließen" onClick={onClose}>
+              <CloseIcon />
+              <span>Schließen</span>
+            </button>
+          )}
+        </div>
         <div className="ctx-doc__head">
           <button
             type="button"
@@ -283,44 +343,6 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             {formatLong(meta.anchorAt)}
             {otherZone && <span className="ctx-anchor__tz"> ({meta.anchorTz})</span>}
           </button>
-          <span className="ctx-doc__actions">
-            <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
-              Historie
-            </button>
-            {onOpenWindow && windowButton && !side && (
-              <button
-                type="button"
-                className="ctx-btn ctx-btn--quiet ctx-btn--icon"
-                title="In neuem Fenster öffnen"
-                aria-label="In neuem Fenster öffnen"
-                onClick={() => onOpenWindow(id)}
-              >
-                <NewWindowIcon />
-              </button>
-            )}
-            {!trashed && !side && (
-              <Menu
-                label="Weitere Aktionen für dieses Dokument"
-                items={[
-                  ...(onOpenWindow && windowButton ? [{ label: 'In neuem Fenster öffnen', run: () => onOpenWindow(id) }] : []),
-                  { label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() },
-                ]}
-              />
-            )}
-          </span>
-          {side && (
-            <span className="ctx-doc__pane">
-              <button type="button" className="ctx-btn ctx-btn--quiet" title="Seiten tauschen" aria-label="Seiten tauschen" onClick={side.onSwap}>
-                ⇄
-              </button>
-              <button type="button" className="ctx-btn ctx-btn--quiet" title="Allein öffnen (mit Kontext)" onClick={side.onPromote}>
-                Allein öffnen
-              </button>
-              <button type="button" className="ctx-btn ctx-btn--quiet" aria-label="Zweites Dokument schließen" title="Schließen" onClick={side.onClose}>
-                ×
-              </button>
-            </span>
-          )}
         </div>
         {trashed && (
           <div className="ctx-notice" role="status">
@@ -345,6 +367,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           onChange={(e) => {
             setTitle(e.target.value);
             pendingTitle.current = e.target.value;
+            markPending(`title:${id}`);
             if (titleTimer.current) clearTimeout(titleTimer.current);
             titleTimer.current = setTimeout(flushTitle, TITLE_SAVE_DELAY_MS);
           }}

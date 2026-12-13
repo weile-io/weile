@@ -621,6 +621,8 @@ export function App({ api, now = Date.now }: Props) {
             onOpenPerson={(personId) => go({ view: 'person', id: personId })}
             onOpenSide={openSide}
             onOpenWindow={api.windowsSupported ? (docId) => void openInWindow(docId) : undefined}
+            onBack={() => (pos > 0 ? back() : go({ view: 'timeline' }))}
+            onClose={() => go({ view: 'timeline' })}
             hideSidebar={route.side !== undefined}
             onTrashed={onTrashed}
             onError={onError}

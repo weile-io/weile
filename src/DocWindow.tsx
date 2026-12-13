@@ -111,6 +111,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
         onError={setError}
         onOpenWindow={(doc) => void base.openDocWindow(doc)}
         windowButton={false}
+        onClose={onClose}
       />
     </div>
   );
