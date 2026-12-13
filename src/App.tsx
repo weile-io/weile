@@ -109,6 +109,39 @@ export function App({ api, now = Date.now }: Props) {
     },
     [go],
   );
+  // Leere Notizen verwerfen (nach „+ Neu“ ohne Eingabe): Wird ein Dokument verlassen, das nie
+  // Inhalt hatte, wird es gelöscht und aus dem Verlauf genommen.
+  const nav = useRef({ stack, pos });
+  nav.current = { stack, pos };
+  const openDocs = useRef<string[]>([]);
+  useEffect(() => {
+    const open = route.view === 'doc' ? [route.id, ...(route.side ? [route.side] : [])] : [];
+    const left = openDocs.current.filter((id) => !open.includes(id));
+    openDocs.current = open;
+    if (!left.length) return;
+    void (async () => {
+      await flushAll(); // Editor und Titel speichern beim Verlassen noch
+      for (const id of left) {
+        let gone = false;
+        try {
+          gone = await api.discardIfEmpty(id);
+        } catch {
+          // nicht verworfen ist kein Fehler für den Nutzer
+        }
+        if (!gone) continue;
+        const { stack: s, pos: p } = nav.current;
+        const current = s[p];
+        const next = s
+          .map((r) => (r.view === 'doc' && r.side === id ? { ...r, side: undefined } : r))
+          .filter((r) => !(r.view === 'doc' && r.id === id));
+        const at = next.findIndex((r) => r === current || (r.view === current.view && JSON.stringify(r) === JSON.stringify(current)));
+        setStack(next.length ? next : [{ view: 'timeline' }]);
+        setPos(Math.max(0, at));
+        setReload((n) => n + 1);
+      }
+    })();
+  }, [route, api]);
+
   const back = useCallback(() => setPos((p) => Math.max(0, p - 1)), []);
   const forward = useCallback(() => setPos((p) => Math.min(stack.length - 1, p + 1)), [stack.length]);
   const onError = useCallback((m: string) => setError(m), []);

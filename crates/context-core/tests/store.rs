@@ -1397,3 +1397,69 @@ fn document_meta_counts_open_tasks_and_next_due() {
         (2, Some(T0 + 90 * MIN), false)
     );
 }
+
+// ---------------------------------------------------------------- Leere Notizen verwerfen
+
+fn empty_paragraph(id: &str) -> Block {
+    rich(id, json!([]))
+}
+
+#[test]
+fn untouched_new_documents_are_discarded() {
+    let mut s = store();
+    // Nur angelegt.
+    let a = s.create_document(T0, TZ, None).unwrap().id;
+    assert!(s.discard_if_empty(&a).unwrap());
+    assert!(s.get_meta(&a).is_err());
+    // Mit leerem Absatz gespeichert (so speichert der Editor ein leeres Dokument) und umdatiert.
+    let b = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&b, &[empty_paragraph("p")], T0).unwrap();
+    s.set_anchor(&b, T0 - 3_600_000, TZ, T0).unwrap();
+    assert!(s.discard_if_empty(&b).unwrap());
+    assert!(s.history(&b).is_err() || s.history(&b).unwrap().is_empty());
+}
+
+#[test]
+fn documents_that_ever_had_content_stay() {
+    let mut s = store();
+    // Text, dann alles gelöscht: bleibt (hat eine Historie).
+    let a = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&a, &[p("1", "Hallo")], T0).unwrap();
+    s.save_document(&a, &[empty_paragraph("1")], T0 + 60_000)
+        .unwrap();
+    assert!(!s.discard_if_empty(&a).unwrap());
+    // Nur ein Titel, der wieder entfernt wurde: bleibt.
+    let b = s.create_document(T0, TZ, None).unwrap().id;
+    s.set_title(&b, "Plan", T0).unwrap();
+    s.set_title(&b, "", T0 + 60_000).unwrap();
+    assert!(!s.discard_if_empty(&b).unwrap());
+    // Nur ein Tag: Inhalt.
+    let c = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&c, &[rich("1", json!([tag("idee")]))], T0)
+        .unwrap();
+    assert!(!s.discard_if_empty(&c).unwrap());
+    // Im Papierkorb: nie verwerfen.
+    let d = s.create_document(T0, TZ, None).unwrap().id;
+    s.trash(&d, T0).unwrap();
+    assert!(!s.discard_if_empty(&d).unwrap());
+    // Unbekannt: nichts.
+    assert!(!s.discard_if_empty("gibt-es-nicht").unwrap());
+}
+
+#[test]
+fn startup_sweep_removes_only_never_filled_documents() {
+    let mut s = store();
+    let keep = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&keep, &[p("1", "bleibt")], T0).unwrap();
+    s.create_document(T0, TZ, None).unwrap();
+    let e2 = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&e2, &[empty_paragraph("p")], T0).unwrap();
+    assert_eq!(s.discard_empty_documents().unwrap(), 2);
+    let left: Vec<_> = s
+        .list_documents(None, None, None)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(left, [keep]);
+}

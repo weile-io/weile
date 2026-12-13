@@ -381,6 +381,8 @@ export interface ContextApi {
   renewAgentToken(): Promise<AgentStatus>;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
+  /** Verwirft ein Dokument, das nie Inhalt hatte (kein Titel, kein Text, kein Anhang); `true`, wenn gelöscht. */
+  discardIfEmpty(id: string): Promise<boolean>;
   /** Datei als Anhang speichern (gleicher Inhalt liegt nur einmal vor). */
   addAttachment(file: File): Promise<AddedAttachment>;
   /** URL zum Anzeigen eines Anhangs aus `attachment:<hash>`. */

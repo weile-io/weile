@@ -956,6 +956,38 @@ impl Store {
     }
 
     /// Leert den Papierkorb. Gibt die Anzahl endgültig gelöschter Dokumente zurück.
+    /// Löscht ein Dokument spurlos, wenn es **nie Inhalt hatte**: kein Titel, kein Text, keine
+    /// Anhänge – auch in keiner früheren Fassung. Für „+ Neu“, ohne etwas einzugeben. Eine bewusst
+    /// leer geräumte Notiz bleibt (sie hat eine Historie). Gibt zurück, ob gelöscht wurde.
+    pub fn discard_if_empty(&mut self, id: &str) -> Result<bool> {
+        if !never_had_content(&self.conn, id)? {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        purge_rows(&tx, id)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Verwirft alle Dokumente, die nie Inhalt hatten (beim Start: übrig nach Absturz oder Beenden
+    /// mit offener leerer Notiz). Gibt die Anzahl zurück.
+    pub fn discard_empty_documents(&mut self) -> Result<usize> {
+        let ids: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM documents WHERE deleted_at IS NULL AND title = ''")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut n = 0;
+        for id in ids {
+            if self.discard_if_empty(&id)? {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     pub fn empty_trash(&mut self) -> Result<usize> {
         let ids: Vec<String> = self.list_trash()?.into_iter().map(|m| m.id).collect();
         let tx = self.conn.transaction()?;
@@ -1321,6 +1353,25 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) 
         )?;
     }
     Ok(())
+}
+
+/// Hatte das Dokument nie Titel oder Inhalt (jetzt und in allen Fassungen)? Ein Block zählt als
+/// Inhalt, wenn er Text oder Inline-Elemente hat oder auf einen Anhang verweist; leere Absätze,
+/// Listenpunkte oder Checklisten zählen nicht. Dokumente im Papierkorb gelten nie als leer.
+fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT coalesce((SELECT title = '' AND deleted_at IS NULL FROM documents WHERE id = ?1), 0) \
+               AND NOT EXISTS (SELECT 1 FROM document_versions WHERE document_id = ?1 AND title != '') \
+               AND NOT EXISTS (SELECT 1 FROM blocks WHERE document_id = ?1 \
+                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR props LIKE '%attachment:%')) \
+               AND NOT EXISTS (SELECT 1 FROM block_versions WHERE document_id = ?1 \
+                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR coalesce(props, '') LIKE '%attachment:%'))",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
 fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {

@@ -50,6 +50,12 @@ Startansicht:                      Dokument offen:
 
 - **„+ Neu“** in der Startansicht und **`Cmd/Ctrl+N`** überall: neues Dokument, Ankerzeit = jetzt,
   Cursor sofort **im Editor** (Titel optional).
+- **Leere Notizen verschwinden wieder** (13.12.2026): Wer eine neue Notiz ohne Eingabe verlässt,
+  hinterlässt nichts – sie wird spurlos gelöscht und aus „Zurück“ genommen. Gilt nur, wenn sie
+  **nie** Inhalt hatte (kein Titel, kein Text, kein Tag/Link, kein Anhang, auch in keiner früheren
+  Fassung); leere Absätze, Listenpunkte oder eine geänderte Ankerzeit zählen nicht als Inhalt. Eine
+  bewusst leer geräumte Notiz bleibt mit ihrer Historie. Beim Start räumt die App solche Notizen
+  auf, falls sie zuvor mit offener leerer Notiz beendet wurde oder abgestürzt ist.
 - **Klick auf eine Stelle der Zeitachse/Timeline**: neues Dokument mit genau dieser Ankerzeit
   (für nachträglich erfasste Termine).
 - **Systemweite Schnellnotiz (umgesetzt):** `Strg/⌘ + Alt + N` (änderbar in der

@@ -342,6 +342,12 @@ async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Optio
     Ok(Some(dir.display().to_string()))
 }
 
+/// Verwirft ein Dokument, das nie Inhalt hatte (beim Verlassen nach „+ Neu“). `true`, wenn gelöscht.
+#[tauri::command]
+fn discard_if_empty(db: Db, id: String) -> CmdResult<bool> {
+    with(&db, |s| s.discard_if_empty(&id))
+}
+
 // ---------------------------------------------------------------- Anhänge (F23)
 
 /// Nimmt eine Datei als Anhang an: Inhalt als Rohdaten, Name (`x-name`) und Typ (`x-mime`)
@@ -960,6 +966,7 @@ pub fn run() {
             import_people,
             #[cfg(desktop)]
             choose_export_dir,
+            discard_if_empty,
             add_attachment,
             open_attachment,
             library_status,

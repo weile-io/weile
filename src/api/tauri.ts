@@ -87,6 +87,7 @@ export const tauriApi: ContextApi = {
   setAgentPeopleDetails: (allowed) => invoke('set_agent_people_details', { allowed }),
   renewAgentToken: () => invoke('renew_agent_token'),
   onDocumentsChanged: (handler) => on<string>('documents-changed', handler),
+  discardIfEmpty: (id) => invoke('discard_if_empty', { id }),
   addAttachment: async (file) =>
     invoke('add_attachment', new Uint8Array(await file.arrayBuffer()), {
       headers: { 'x-name': encodeURIComponent(file.name), 'x-mime': encodeURIComponent(file.type) },
