@@ -1,6 +1,6 @@
 import type { DocumentMeta } from '../api/types';
 import { DAY } from './time';
-import { axisPosition, axisRange, axisTime, buildTimelineRows } from './timeline';
+import { axisPosition, axisRange, axisTime, buildTimelineRows, snippetWithoutTags } from './timeline';
 
 const NOW = new Date(2026, 11, 6, 15, 0).getTime();
 const doc = (id: string, at: number): DocumentMeta => ({
@@ -50,5 +50,19 @@ describe('Zeitachse', () => {
     expect(axisPosition(r.top + DAY, r)).toBe(0);
     expect(axisPosition(r.bottom - DAY, r)).toBe(1);
     expect(axisTime(2, r)).toBe(r.bottom);
+  });
+});
+
+describe('snippetWithoutTags', () => {
+  it('entfernt die Tags des Dokuments, auch vor Satzzeichen', () => {
+    expect(snippetWithoutTags('Spielplan drucken #verein', ['verein'])).toBe('Spielplan drucken');
+    expect(snippetWithoutTags('Besprochen mit Anna #projekt. Danach #Idee, fertig', ['projekt', 'idee'])).toBe(
+      'Besprochen mit Anna. Danach, fertig',
+    );
+  });
+
+  it('lässt fremde Tags, Wortteile und Texte ohne Tags stehen', () => {
+    expect(snippetWithoutTags('#vereinsheim und #sonst', ['verein'])).toBe('#vereinsheim und #sonst');
+    expect(snippetWithoutTags('Kaffee Spielkarten', [])).toBe('Kaffee Spielkarten');
   });
 });

@@ -74,6 +74,13 @@ button:disabled { cursor: default; opacity: 0.5; }
 .ctx-entry__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .ctx-entry__title { font-weight: 600; }
 .ctx-entry__snippet { font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-entry__lead { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.ctx-entry__lead--empty { color: var(--muted); font-style: italic; }
+/* Suchfeld bündig über den Einträgen (rechts neben der Zeitachse: 64 px + 20 px Abstand);
+   die Trefferzahl steht im Feld, damit es bis zum rechten Rand der Einträge reicht. */
+.ctx-timeline > .ctx-search { position: relative; margin-left: 84px; }
+.ctx-timeline > .ctx-search .ctx-search__input { padding-right: 110px; }
+.ctx-timeline > .ctx-search .ctx-search__status { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); min-width: 0; pointer-events: none; }
 .ctx-entry__tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
 .ctx-axis { flex: 0 0 64px; display: flex; flex-direction: column; gap: 6px; position: sticky; top: 76px; }
@@ -88,11 +95,15 @@ button:disabled { cursor: default; opacity: 0.5; }
 .ctx-doc { width: 100%; max-width: 860px; margin: 0 auto; padding: 24px 54px 96px; display: flex; flex-direction: column; gap: 12px; }
 .ctx-anchor { align-self: flex-start; text-align: left; border: none; border-bottom: 2px dashed var(--line-strong); background: transparent; padding: 4px 0; font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
 .ctx-anchor__tz { font-size: 14px; font-weight: 500; color: var(--muted); }
-.ctx-title { border: none; background: transparent; font-size: 20px; font-weight: 600; padding: 4px 0; }
+.ctx-title { border: none; background: transparent; font-size: 24px; font-weight: 650; letter-spacing: -0.01em; padding: 4px 0; }
 .ctx-title::placeholder { color: var(--muted); }
 .ctx-doc__tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .ctx-editor { margin: 0 -54px; } /* = Seitenrand von .ctx-doc, sonst ragt der BlockNote-Rand über das Fenster */
 .ctx-editor .bn-editor { background: transparent; }
+/* Überschriften im Text bleiben unter dem Dokumenttitel (24 px); BlockNote setzt sonst 48/32/21 px. */
+.ctx-editor [data-content-type=heading][data-level="1"] { --level: 1.375em; }
+.ctx-editor [data-content-type=heading][data-level="2"] { --level: 1.2em; }
+.ctx-editor [data-content-type=heading][data-level="3"] { --level: 1.075em; }
 
 .ctx-popover { border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); max-width: 560px; }
 .ctx-label { font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -107,6 +118,7 @@ button:disabled { cursor: default; opacity: 0.5; }
   .ctx-doc { padding: 16px 20px 64px; }
   .ctx-editor { margin: 0 -20px; }
   .ctx-axis { display: none; }
+  .ctx-timeline > .ctx-search { margin-left: 0; }
 }
 
 /* Phase 2: Dokument mit Kontext-Seitenleiste, Historie */

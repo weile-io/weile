@@ -39,6 +39,12 @@ pub(crate) fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
     })
 }
 
+/// Version der Berechnung abgeleiteter Daten. Erhöhen, wenn sich z. B. die Textextraktion
+/// ändert; beim nächsten Öffnen werden dann alle Dokumente neu indiziert.
+/// 1: Satzzeichen nach Erwähnungen und Formatierungen ohne Leerzeichen.
+const DERIVED_VERSION: i64 = 1;
+const DERIVED_VERSION_KEY: &str = "derived_version";
+
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) coalesce_ms: i64,
@@ -46,10 +52,32 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        Ok(Self {
+        let mut store = Self {
             conn: db::open(path)?,
             coalesce_ms: DEFAULT_COALESCE_MS,
-        })
+        };
+        store.refresh_derived()?;
+        Ok(store)
+    }
+
+    /// Schreibt abgeleitete Daten (Suchindex, Textanfang …) einmalig neu, wenn sich ihre
+    /// Berechnung geändert hat. Stand steht in der Einstellung `derived_version`.
+    fn refresh_derived(&mut self) -> Result<()> {
+        let done = self
+            .get_setting(DERIVED_VERSION_KEY)?
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if done >= DERIVED_VERSION {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        reindex_all(&tx)?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![DERIVED_VERSION_KEY, DERIVED_VERSION.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -857,25 +885,45 @@ pub(crate) fn reindex_mentions(tx: &Transaction, person_id: &str) -> Result<()> 
         rows.collect::<rusqlite::Result<_>>()?
     };
     for doc in docs {
-        let structure: Option<String> = tx
-            .query_row(
-                "SELECT structure FROM document_structure WHERE document_id = ?1",
-                [&doc],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(structure) = structure else { continue };
-        let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
-        let contents = load_blocks(tx, &doc)?;
-        let (flat, _) = flatten(&blocks::assemble(&structure, &contents));
-        for fb in &flat {
-            write_derived(tx, &doc, fb)?;
-        }
-        tx.execute(
-            "UPDATE documents SET snippet = ?2 WHERE id = ?1",
-            params![doc, snippet_of(tx, &flat)],
-        )?;
+        reindex_document(tx, &doc)?;
     }
+    Ok(())
+}
+
+/// Suchindex, Links, Tags, Erwähnungen und Textanfang aller Dokumente neu schreiben.
+pub(crate) fn reindex_all(tx: &Transaction) -> Result<()> {
+    let docs: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT document_id FROM document_structure")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for doc in docs {
+        reindex_document(tx, &doc)?;
+    }
+    Ok(())
+}
+
+fn reindex_document(tx: &Transaction, doc: &str) -> Result<()> {
+    let structure: Option<String> = tx
+        .query_row(
+            "SELECT structure FROM document_structure WHERE document_id = ?1",
+            [doc],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(structure) = structure else {
+        return Ok(());
+    };
+    let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
+    let contents = load_blocks(tx, doc)?;
+    let (flat, _) = flatten(&blocks::assemble(&structure, &contents));
+    for fb in &flat {
+        write_derived(tx, doc, fb)?;
+    }
+    tx.execute(
+        "UPDATE documents SET snippet = ?2 WHERE id = ?1",
+        params![doc, snippet_of(tx, &flat)],
+    )?;
     Ok(())
 }
 

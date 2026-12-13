@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
 import { Excerpt } from '../components/Excerpt';
 import { TimeAxis } from '../components/TimeAxis';
-import { docLinkStore, documentLabel } from '../editor/docLinkStore';
+import { docLinkStore } from '../editor/docLinkStore';
 import { isTyping, keyLabel } from '../lib/keys';
 import { formatTime } from '../lib/time';
-import { buildTimelineRows } from '../lib/timeline';
+import { buildTimelineRows, snippetWithoutTags } from '../lib/timeline';
 
 export const SEARCH_DELAY_MS = 200;
 
@@ -133,12 +133,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
                     <li key={r.key}>
                       <button type="button" className="ctx-entry" onClick={() => onOpen(r.doc.id)}>
                         <span className="ctx-entry__time">{formatTime(r.doc.anchorAt)}</span>
-                        <span className="ctx-entry__main">
-                          <span className="ctx-entry__title">{documentLabel(r.doc)}</span>
-                          <span className="ctx-entry__snippet">
-                            {excerpts.has(r.doc.id) ? <Excerpt text={excerpts.get(r.doc.id)!} /> : r.doc.snippet || 'Leer'}
-                          </span>
-                        </span>
+                        <EntryText doc={r.doc} excerpt={excerpts.get(r.doc.id)} />
                         <span className="ctx-entry__tags">
                           {r.doc.tags.map((tag) => (
                             <span key={tag} className="ctx-tag">
@@ -156,5 +151,27 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
         </>
       )}
     </main>
+  );
+}
+
+/**
+ * Titel und Textanfang eines Eintrags. Ohne Titel steht der Textanfang an seiner Stelle (zweizeilig),
+ * statt Datum und Uhrzeit zu wiederholen, die links und in der Tagesüberschrift schon stehen.
+ * Außerhalb der Suche fehlen die Tags im Text, weil sie als Chips daneben stehen.
+ */
+function EntryText({ doc, excerpt }: { doc: DocumentMeta; excerpt?: string }) {
+  const text = excerpt !== undefined ? <Excerpt text={excerpt} /> : snippetWithoutTags(doc.snippet, doc.tags) || null;
+  if (!doc.title.trim()) {
+    return (
+      <span className="ctx-entry__main">
+        <span className={text ? 'ctx-entry__lead' : 'ctx-entry__lead ctx-entry__lead--empty'}>{text ?? 'Leer'}</span>
+      </span>
+    );
+  }
+  return (
+    <span className="ctx-entry__main">
+      <span className="ctx-entry__title">{doc.title.trim()}</span>
+      {text && <span className="ctx-entry__snippet">{text}</span>}
+    </span>
   );
 }

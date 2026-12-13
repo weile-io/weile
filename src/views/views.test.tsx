@@ -67,7 +67,7 @@ describe('App', () => {
     expect(await screen.findByText(/^Heute · /)).toBeInTheDocument();
     expect(screen.getByText('3 Tage ohne Einträge')).toBeInTheDocument();
     expect(screen.getByText('#projekt')).toBeInTheDocument();
-    expect(screen.getByText('Hallo #projekt')).toBeInTheDocument();
+    expect(screen.getByText('Hallo')).toBeInTheDocument(); // Tag steht als Chip daneben, nicht im Text
     fireEvent.click(screen.getByRole('button', { name: /Architektur/ }));
     expect(await screen.findByTestId('editor')).toHaveTextContent(`editor:${ids[0]}:1`);
     expect(screen.getByDisplayValue('Architektur')).toBeInTheDocument();
@@ -77,7 +77,7 @@ describe('App', () => {
     expect(await screen.findByTestId('editor')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: ']', metaKey: true });
     expect(await screen.findByText(/^Heute · /)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Mi\., 2\. Dez\./ }));
+    fireEvent.click(screen.getByRole('button', { name: /^10:00\s?Leer/ })); // ohne Titel und Text
     await screen.findByTestId('editor');
     fireEvent.click(screen.getByRole('button', { name: 'Zurück zur Timeline' }));
     expect(await screen.findByText(/^Heute · /)).toBeInTheDocument();
