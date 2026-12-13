@@ -36,11 +36,11 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   in diesem Fenster nicht einzeln abrufbar.
 - **Papierkorb:** wird nie automatisch geleert (so entschieden). Endgültiges Löschen betrifft
   keine Sicherungskopien der Datenbankdatei.
-- **Navigation:** Wer per „Zurück“ auf ein endgültig gelöschtes Dokument kommt, sieht nur die
-  allgemeine Fehlermeldung „Dokument konnte nicht geladen werden“. Hier fehlt ein eigener
-  Hinweis.
-- **Gelöschtes Dokument:** Die Historie lässt sich öffnen und ein Stand wiederherstellen, obwohl
-  das Dokument im Papierkorb liegt. Das sollte gesperrt sein.
+- **Navigation:** Wer per „Zurück“ auf ein endgültig gelöschtes Dokument kommt, sieht den
+  Hinweis „wurde endgültig gelöscht“. Der Eintrag bleibt aber im Zurück-Verlauf; er wird nicht
+  übersprungen.
+- **Gelöschtes Dokument:** Die Historie lässt sich ansehen, einen Stand wiederherstellen kann man
+  erst nach dem Zurückholen aus dem Papierkorb (der Kern lehnt das Speichern ohnehin ab).
 - **`Strg/⌘ + K`** wird vor dem Editor abgefangen. Ob BlockNote das Kürzel selbst (z. B. für
   Links) belegt, ist nicht geprüft.
 - **Aufgaben:** „Stand wiederherstellen“ in der Historie setzt auch Haken zurück (folgerichtig,
@@ -178,10 +178,10 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - **Keine Verschlüsselung:** Notizen, Kontaktdaten Dritter und das MCP-Token (`agentToken`)
   stehen im Klartext in der Datenbank. Bewusst so (ARCHITECTURE.md 6.9, 6.11); setzt
   Festplattenverschlüsselung voraus.
-- **SQLite-Version prüfen:** Laut sqlite.org (howtocorrupt.html 8.1, wal.html 11) gab es von 3.7.0
-  bis 3.51.2 einen Fehler beim Zurücksetzen der WAL-Datei, behoben in 3.51.3 (auch 3.44.6,
-  3.50.7). Welche Version `libsqlite3-sys` 0.40.0 (Feature `bundled`) mitbringt, ist nicht
-  nachgesehen.
+- **SQLite-Version (geprüft 13.12.2026):** Laut sqlite.org (howtocorrupt.html 8.1, wal.html 11)
+  gab es von 3.7.0 bis 3.51.2 einen Fehler beim Zurücksetzen der WAL-Datei, behoben in 3.51.3.
+  `libsqlite3-sys` 0.40.0 (Feature `bundled`) bringt laut seinem `sqlite3.h` SQLite 3.54.1 mit,
+  ist also nicht betroffen. Bei einem Update der Crate erneut nachsehen.
 - **Nicht geprüft:** konkrete Pfade von `app_data_dir` je Betriebssystem, Umleitung von
   „Dokumente“ durch OneDrive, Bild-/Dateiblöcke von BlockNote (alles Trainingswissen).
 
@@ -303,5 +303,9 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   oder echte App) fehlt in der CI.
 - BlockNote ist vor 1.0 (0.57.1). Bei Updates die ID-Stabilität erneut prüfen, mit dem Spike in
   `spikes/blocknote-ids/`. Die `@blocknote/xl-*`-Pakete (GPL) weiter meiden.
-- Stand nach Personen und MCP (09.12.2026): 150 Frontend-Tests, 87 Rust-Tests, 16 Browser-Tests
-  (Playwright), lokal unter Linux grün. Die CI auf macOS/Windows lief dafür noch nicht.
+- Stand 13.12.2026: 302 Frontend-Tests, 19 Browser-Tests (Playwright) und die Rust-Tests von
+  `context-core` und `context-mcp` lokal unter Linux grün; `src-tauri` dabei nicht ausgeführt.
+- **Die CI lief seit dem 9.12.2026 nicht:** GitHub startete die Jobs wegen eines
+  Abrechnungsproblems des Kontos nicht (rote Läufe ohne Testausgabe). Alles seit dem letzten
+  grünen Lauf (7.12.) ist unter macOS und Windows weder getestet noch gebaut. Die CI baut jetzt
+  mit `--locked`, damit eine veraltete `Cargo.lock` auffällt statt still ergänzt zu werden.

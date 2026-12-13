@@ -11,12 +11,14 @@ interface Props {
   restoring: boolean;
   /** Für den angezeigten früheren Stand: wie viele Blöcke neu/geändert bzw. entfernt sind. */
   counts?: { changed: number; removed: number };
+  /** Nur ansehen (Dokument im Papierkorb): kein Wiederherstellen eines Stands. */
+  readOnly?: boolean;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** Zeitschieberegler über dem Dokument. */
-export function HistoryBar({ points, index, onChange, onRestore, restoring, counts }: Props) {
+export function HistoryBar({ points, index, onChange, onRestore, restoring, counts, readOnly = false }: Props) {
   const inputId = useId();
   if (points.length < 2) {
     return (
@@ -47,7 +49,7 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring, coun
             )}
           </span>
         ) : (
-          <span className="ctx-hint">aktueller Stand – bearbeitbar</span>
+          <span className="ctx-hint">{readOnly ? 'aktueller Stand' : 'aktueller Stand – bearbeitbar'}</span>
         )}
       </div>
       <input
@@ -71,9 +73,13 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring, coun
           <button type="button" className="ctx-btn" onClick={() => onChange(last)}>
             Zum aktuellen Stand
           </button>
-          <button type="button" className="ctx-btn ctx-btn--primary" disabled={restoring} onClick={onRestore}>
-            Diesen Stand wiederherstellen
-          </button>
+          {readOnly ? (
+            <span className="ctx-hint">Zum Wiederherstellen eines Stands erst das Dokument aus dem Papierkorb holen.</span>
+          ) : (
+            <button type="button" className="ctx-btn ctx-btn--primary" disabled={restoring} onClick={onRestore}>
+              Diesen Stand wiederherstellen
+            </button>
+          )}
         </div>
       )}
     </div>
