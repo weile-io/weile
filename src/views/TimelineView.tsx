@@ -5,7 +5,7 @@ import { TimeAxis } from '../components/TimeAxis';
 import { docLinkStore } from '../editor/docLinkStore';
 import { isTyping, keyLabel } from '../lib/keys';
 import { formatTime } from '../lib/time';
-import { buildTimelineRows, snippetWithoutTags } from '../lib/timeline';
+import { buildTimelineRows, snippetWithoutTags, visibleSpan } from '../lib/timeline';
 
 export const SEARCH_DELAY_MS = 200;
 
@@ -76,6 +76,38 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
 
   const hitIds = useMemo(() => (hits ? new Set(hits.map((h) => h.id)) : null), [hits]);
 
+  // Welche Einträge gerade zu sehen sind – als Band auf der Zeitachse.
+  const listRef = useRef<HTMLOListElement>(null);
+  const [visible, setVisible] = useState<{ newest: number; oldest: number } | null>(null);
+  useEffect(() => {
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const items = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])];
+      const top = document.querySelector('.ctx-topbar')?.getBoundingClientRect().bottom ?? 0;
+      const span = visibleSpan(
+        items.map((el) => {
+          const r = el.getBoundingClientRect();
+          return { anchorAt: Number(el.dataset.anchor), top: r.top, bottom: r.bottom };
+        }),
+        top,
+        window.innerHeight,
+      );
+      setVisible((v) => (v?.newest === span?.newest && v?.oldest === span?.oldest ? v : span));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    measure();
+    document.addEventListener('scroll', schedule, { capture: true, passive: true });
+    window.addEventListener('resize', schedule);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      document.removeEventListener('scroll', schedule, { capture: true });
+      window.removeEventListener('resize', schedule);
+    };
+  }, [docs, hits]);
+
   if (docs === null) return <main className="ctx-timeline" aria-busy="true" />;
 
   const t = now();
@@ -115,11 +147,11 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
             </span>
           </div>
           <div className="ctx-timeline__body">
-            <TimeAxis docs={docs} now={t} onPick={(ms) => onCreate(ms)} highlight={hitIds} />
+            <TimeAxis docs={docs} now={t} onPick={(ms) => onCreate(ms)} highlight={hitIds} visible={visible} />
             {hits && hits.length === 0 ? (
               <p className="ctx-hint ctx-timeline__list">Keine Treffer für „{query.trim()}“.</p>
             ) : (
-              <ol className="ctx-timeline__list">
+              <ol ref={listRef} className="ctx-timeline__list">
                 {rows.map((r) =>
                   r.kind === 'day' ? (
                     <li key={r.key} className="ctx-day">
@@ -130,7 +162,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError }: Props) {
                       <span>{r.label}</span>
                     </li>
                   ) : (
-                    <li key={r.key}>
+                    <li key={r.key} data-anchor={r.doc.anchorAt}>
                       <button type="button" className="ctx-entry" onClick={() => onOpen(r.doc.id)}>
                         <span className="ctx-entry__time">{formatTime(r.doc.anchorAt)}</span>
                         <EntryText doc={r.doc} excerpt={excerpts.get(r.doc.id)} />

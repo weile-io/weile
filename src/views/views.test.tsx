@@ -79,7 +79,7 @@ describe('App', () => {
     expect(await screen.findByText(/^Heute · /)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^10:00\s?Leer/ })); // ohne Titel und Text
     await screen.findByTestId('editor');
-    fireEvent.click(screen.getByRole('button', { name: 'Zurück zur Timeline' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
     expect(await screen.findByText(/^Heute · /)).toBeInTheDocument();
   });
 

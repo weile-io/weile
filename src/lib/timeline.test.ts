@@ -1,6 +1,6 @@
 import type { DocumentMeta } from '../api/types';
 import { DAY } from './time';
-import { axisPosition, axisRange, axisTime, buildTimelineRows, snippetWithoutTags } from './timeline';
+import { axisLabels, axisPosition, axisRange, axisTime, buildTimelineRows, snippetWithoutTags, visibleSpan } from './timeline';
 
 const NOW = new Date(2026, 11, 6, 15, 0).getTime();
 const doc = (id: string, at: number): DocumentMeta => ({
@@ -64,5 +64,36 @@ describe('snippetWithoutTags', () => {
   it('lässt fremde Tags, Wortteile und Texte ohne Tags stehen', () => {
     expect(snippetWithoutTags('#vereinsheim und #sonst', ['verein'])).toBe('#vereinsheim und #sonst');
     expect(snippetWithoutTags('Kaffee Spielkarten', [])).toBe('Kaffee Spielkarten');
+  });
+});
+
+describe('axisLabels', () => {
+  const day = (d: number) => new Date(2026, 11, d).getTime();
+
+  it('beschriftet jeden Tag in der Tagesmitte, von neu nach alt', () => {
+    const labels = axisLabels({ top: day(14), bottom: day(11) });
+    expect(labels.map((l) => l.text)).toEqual(['13.', '12.', '11.']);
+    expect(labels[0].day).toBe(day(13));
+    expect(labels[0].at).toBe(day(13) + DAY / 2);
+  });
+
+  it('dünnt bei langen Zeiträumen aus', () => {
+    const labels = axisLabels({ top: day(31), bottom: new Date(2026, 9, 1).getTime() }, 10);
+    expect(labels.length).toBeLessThanOrEqual(10);
+    expect(labels[0].text).toBe('30.');
+  });
+});
+
+describe('visibleSpan', () => {
+  const e = (anchorAt: number, top: number) => ({ anchorAt, top, bottom: top + 60 });
+
+  it('nimmt Einträge, deren Mitte im Fenster liegt', () => {
+    const list = [e(500, -100), e(400, 20), e(300, 200), e(200, 380), e(100, 700)];
+    expect(visibleSpan(list, 60, 420)).toEqual({ newest: 300, oldest: 200 });
+  });
+
+  it('liefert null, wenn nichts zu sehen ist', () => {
+    expect(visibleSpan([e(1, 900)], 0, 500)).toBeNull();
+    expect(visibleSpan([], 0, 500)).toBeNull();
   });
 });
