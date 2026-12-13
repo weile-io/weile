@@ -1,4 +1,7 @@
-# context
+# Weile
+
+*Früher „context“ – umbenannt am 13.12.2026. Beim ersten Start übernimmt Weile die Bibliothek der
+früheren App (ohne zu kopieren; der Ort steht danach in Weiles `location.json`).*
 
 Desktop-App für Notizen, bei der der **Zeitpunkt** der Bezugspunkt ist: Dokumente hängen an einer
 Ankerzeit, die Timeline ist die Startansicht, und jedes Dokument zeigt, was zeitlich drumherum
@@ -69,7 +72,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   erwähnten Personen (mit Stand zur Ankerzeit). vCard-Import (2.1/3.0/4.0, Duplikate werden
   übersprungen) und -Export (3.0).
 - Weiterlaufen im Hintergrund: Schließen versteckt das Fenster (abschaltbar, beim ersten Mal wird
-  gefragt). Tray-Symbol mit „context öffnen“, „Neue Notiz“, „Beenden“; Beenden auch mit
+  gefragt). Tray-Symbol mit „Weile öffnen“, „Neue Notiz“, „Beenden“; Beenden auch mit
   `Strg/⌘ + Q`. Ein zweiter Start holt das laufende Fenster nach vorn.
 - Zugang für KI-Agenten über MCP (Model Context Protocol), standardmäßig aus: Einschalten unter
   `Strg/⌘ + /` → „Zugang für KI-Agenten“. Agenten können suchen, lesen (auch frühere Stände) und
@@ -78,12 +81,12 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 
 ## KI-Agenten anbinden (MCP)
 
-Solange context läuft, lauscht ein MCP-Server auf `http://127.0.0.1:47321/mcp` (nur dieser
+Solange Weile läuft, lauscht ein MCP-Server auf `http://127.0.0.1:47321/mcp` (nur dieser
 Rechner, Bearer-Token). Die Einstellungen zeigen Adresse, Token und den fertigen Befehl für
 Claude Code:
 
 ```bash
-claude mcp add --transport http context http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http weile http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"
 ```
 
 Werkzeuge: `search_notes`, `list_notes`, `read_note` (Markdown, mit `at` frühere Stände),

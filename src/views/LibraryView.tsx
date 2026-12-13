@@ -110,7 +110,7 @@ export function LibraryView({ api, onSwitched = () => window.location.reload() }
         <div className="ctx-notice" role="alertdialog" aria-label="Bibliothek gesperrt">
           <span>
             Die Bibliothek unter <code>{locked.dir}</code> ist auf „{locked.host}“ geöffnet (seit {locked.since}). Gleichzeitig auf zwei
-            Rechnern zu arbeiten kann Daten zerstören. Wurde context dort nicht sauber beendet, kannst du sie trotzdem öffnen.
+            Rechnern zu arbeiten kann Daten zerstören. Wurde Weile dort nicht sauber beendet, kannst du sie trotzdem öffnen.
           </span>
           <button
             type="button"

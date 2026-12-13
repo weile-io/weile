@@ -324,7 +324,7 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard) …', run: () => void runExport() },
     { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
-    ...(desktop ? [{ id: 'quit', label: 'context beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
+    ...(desktop ? [{ id: 'quit', label: 'Weile beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
 
   // Strg/⌘ + K, Strg/⌘ + / und Strg/⌘ + Q in der Capture-Phase, damit der Editor sie nicht
@@ -406,7 +406,7 @@ export function App({ api, now = Date.now }: Props) {
   return (
     <div className={`ctx-app ctx-app--${theme}`}>
       <header className="ctx-topbar">
-        <span className="ctx-brand">context</span>
+        <span className="ctx-brand">Weile</span>
         <nav className="ctx-nav" aria-label="Bereiche">
           <button
             type="button"

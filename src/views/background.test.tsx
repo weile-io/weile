@@ -114,7 +114,7 @@ describe('Hintergrund und Beenden', () => {
     render(<App api={api} now={() => BASE} />);
     await screen.findByText('Noch keine Dokumente.');
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    const entry = await screen.findByText('context beenden');
+    const entry = await screen.findByText('Weile beenden');
     // Erst wenn der Desktop-Status geladen ist, greift auch das Kürzel.
     fireEvent.click(entry);
     await waitFor(() => expect(api.calls).toEqual(['requestQuit']));
@@ -129,7 +129,7 @@ describe('Hintergrund und Beenden', () => {
     expect(fireEvent.keyDown(window, { key: 'q', ctrlKey: true })).toBe(true); // nicht verhindert
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await screen.findByRole('dialog');
-    expect(screen.queryByText('context beenden')).toBeNull();
+    expect(screen.queryByText('Weile beenden')).toBeNull();
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     fireEvent.keyDown(window, { key: '/', ctrlKey: true });
     await screen.findByText(/Nur in der Desktop-App verfügbar/);

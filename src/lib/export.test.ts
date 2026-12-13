@@ -65,7 +65,7 @@ describe('Dateinamen', () => {
   });
 
   it('Exportordner in lokaler Zeit', () => {
-    expect(exportFolderName(new Date(2026, 11, 6, 9, 5).getTime())).toBe('context-export-2026-12-06_0905');
+    expect(exportFolderName(new Date(2026, 11, 6, 9, 5).getTime())).toBe('weile-export-2026-12-06_0905');
   });
 });
 
@@ -139,7 +139,7 @@ describe('Markdown über BlockNote', () => {
     expect(result).toMatch(/Browser-Vorschau/);
     expect(api.exports).toHaveLength(1);
     const { folder, files } = api.exports[0];
-    expect(folder).toBe('context-export-2026-12-06_1507');
+    expect(folder).toBe('weile-export-2026-12-06_1507');
     expect(files.map((f) => f.id).sort()).toEqual([a.id, b.id].sort());
     const md = files.find((f) => f.id === a.id)!.markdown;
     expect(md).toMatch(/^---\nid: /);

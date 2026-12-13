@@ -61,7 +61,7 @@ function QuickNoteSettings({ api }: { api: ContextApi }) {
         <>
           <p className="ctx-hint">
             Legt von überall ein neues Dokument mit dem Zeitpunkt des
-            Tastendrucks an und holt context nach vorn – solange die App läuft
+            Tastendrucks an und holt Weile nach vorn – solange die App läuft
             (auch minimiert oder im Hintergrund).
           </p>
           <dl className="ctx-help__list">
@@ -159,7 +159,7 @@ function BackgroundSettings({ api }: { api: ContextApi }) {
 
 /** Befehl, mit dem Claude Code den Server einträgt (Syntax laut Claude-Code-Doku, Abschnitt MCP). */
 export function claudeCodeCommand(url: string, token: string): string {
-  return `claude mcp add --transport http context ${url} --header "Authorization: Bearer ${token}"`;
+  return `claude mcp add --transport http weile ${url} --header "Authorization: Bearer ${token}"`;
 }
 
 /** Zugang für KI-Agenten über MCP: ein/aus, Schreibrecht, Adresse und Token. */
@@ -209,7 +209,7 @@ function AgentSettings({ api }: { api: ContextApi }) {
             KI-Agenten dürfen meine Notizen durchsuchen und lesen
           </label>
           <p className="ctx-hint">
-            Über das Model Context Protocol, solange context läuft. Nur von diesem Rechner aus
+            Über das Model Context Protocol, solange Weile läuft. Nur von diesem Rechner aus
             erreichbar und mit einem Token geschützt. Was ein Agent liest, geht an den Anbieter
             seines Sprachmodells. Dokumente mit <code>#{"privat"}</code> und im Papierkorb bleiben
             verborgen. Von Personen sieht ein Agent Name, Firma, Abteilung und Position.
@@ -332,7 +332,7 @@ function AutostartSettings({ api }: { api: ContextApi }) {
       )}
       <p className="ctx-hint">
         Damit wirken Schnellnotiz und Erinnerungen ab der Anmeldung, ohne dass
-        du context erst öffnen musst.
+        du Weile erst öffnen musst.
       </p>
       {status?.note && <p className="ctx-hint">{status.note}</p>}
       {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
@@ -412,7 +412,7 @@ function ReminderSection({ api }: { api: ContextApi }) {
             />
           </label>
           <p className="ctx-hint">
-            Wirkt nur, solange context läuft (auch im Hintergrund). Ein Klick
+            Wirkt nur, solange Weile läuft (auch im Hintergrund). Ein Klick
             auf die Meldung öffnet die Aufgaben.{" "}
             <button
               type="button"
@@ -421,7 +421,7 @@ function ReminderSection({ api }: { api: ContextApi }) {
             >
               Probemeldung
             </button>
-            {tested && " Gesendet – keine Meldung zu sehen? Dann in den Systemeinstellungen Benachrichtigungen für context erlauben."}
+            {tested && " Gesendet – keine Meldung zu sehen? Dann in den Systemeinstellungen Benachrichtigungen für Weile erlauben."}
           </p>
         </>
       )}

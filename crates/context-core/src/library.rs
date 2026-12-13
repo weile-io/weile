@@ -56,14 +56,14 @@ pub fn has_library(dir: &Path) -> bool {
 pub fn verify_library(dir: &Path) -> Result<()> {
     if !has_library(dir) {
         return Err(Error::Invalid(format!(
-            "In {} liegt keine context-Bibliothek",
+            "In {} liegt keine Weile-Bibliothek",
             dir.display()
         )));
     }
     let version = backup::verify(&dir.join(DB_FILE))?;
     if version > crate::db::SCHEMA_VERSION {
         return Err(Error::Invalid(
-            "Die Bibliothek stammt aus einer neueren Version von context".into(),
+            "Die Bibliothek stammt aus einer neueren Version von Weile".into(),
         ));
     }
     Ok(())
@@ -267,6 +267,36 @@ pub fn resolve(config_dir: &Path, default_dir: &Path) -> (PathBuf, bool) {
     }
 }
 
+/// Übernahme nach einer Umbenennung der App (andere Kennung = andere Ordner): Hat die neue App
+/// noch keinen Ort gewählt und im eigenen Standardordner keine Bibliothek, wird die Bibliothek der
+/// alten App übernommen – ihr gewählter Ort, sonst ihr Standardordner. Es wird nichts kopiert; der
+/// neue `location.json` zeigt auf die vorhandenen Daten. Gibt den übernommenen Ordner zurück.
+pub fn adopt_previous_app(
+    config_dir: &Path,
+    default_dir: &Path,
+    old_config_dir: &Path,
+    old_default_dir: &Path,
+) -> Result<Option<PathBuf>> {
+    if config_dir.join(LOCATION_FILE).exists() || has_library(default_dir) {
+        return Ok(None);
+    }
+    let old = match load_location(old_config_dir).dir {
+        Some(d) if !d.trim().is_empty() => PathBuf::from(d),
+        _ => old_default_dir.to_path_buf(),
+    };
+    if !has_library(&old) {
+        return Ok(None);
+    }
+    save_location(
+        config_dir,
+        &Location {
+            dir: Some(path_string(&old)?),
+            previous: None,
+        },
+    )?;
+    Ok(Some(old))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +348,59 @@ mod tests {
             (PathBuf::from("/x/y"), false)
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn adopts_the_library_of_the_renamed_app_once() {
+        let root = std::env::temp_dir().join(format!("context-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (cfg, data) = (root.join("neu-cfg"), root.join("neu-data"));
+        let (old_cfg, old_data) = (root.join("alt-cfg"), root.join("alt-data"));
+        // Ohne alte Bibliothek: nichts.
+        assert_eq!(
+            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
+            None
+        );
+        assert!(!cfg.join(LOCATION_FILE).exists());
+        // Alte App im Standardordner: übernommen.
+        std::fs::create_dir_all(&old_data).unwrap();
+        std::fs::write(old_data.join(DB_FILE), b"").unwrap();
+        assert_eq!(
+            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
+            Some(old_data.clone())
+        );
+        assert_eq!(resolve(&cfg, &data), (old_data.clone(), false));
+        // Nur einmal: Danach gibt es eine eigene location.json.
+        assert_eq!(
+            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
+            None
+        );
+        // Alte App mit gewähltem Ort: dieser zählt.
+        std::fs::remove_dir_all(&cfg).unwrap();
+        let moved = root.join("extern");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::write(moved.join(DB_FILE), b"").unwrap();
+        save_location(
+            &old_cfg,
+            &Location {
+                dir: Some(path_string(&moved).unwrap()),
+                previous: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
+            Some(moved)
+        );
+        // Hat die neue App schon eine eigene Bibliothek, bleibt alles, wie es ist.
+        std::fs::remove_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join(DB_FILE), b"").unwrap();
+        assert_eq!(
+            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
+            None
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

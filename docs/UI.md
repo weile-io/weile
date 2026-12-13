@@ -1,4 +1,4 @@
-# context – Oberfläche & Interaktion (Entwurf v0.1)
+# Weile – Oberfläche & Interaktion (Entwurf v0.1)
 
 Ergänzt [ARCHITECTURE.md](ARCHITECTURE.md). Hält die Entscheidungen zur Oberfläche fest.
 
@@ -73,11 +73,11 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 - **Beim ersten Schließen** bleibt das Fenster offen und fragt einmal: „Im Hintergrund
   weiterlaufen“ (vorausgewählt), „Beenden“ (schaltet die Einstellung aus) oder „Abbrechen“.
   Keine System-Benachrichtigung, also kein zusätzliches Plugin.
-- **Zurückholen:** Tray-Symbol (Windows: Linksklick; überall: Menü „context öffnen“), unter macOS
+- **Zurückholen:** Tray-Symbol (Windows: Linksklick; überall: Menü „Weile öffnen“), unter macOS
   zusätzlich das Dock-Symbol, und überall erneutes Starten der App (es läuft nur eine Instanz).
-- **Tray-Menü:** „context öffnen“, „Neue Notiz“ (wie das systemweite Kürzel), „Beenden“. Unter macOS
+- **Tray-Menü:** „Weile öffnen“, „Neue Notiz“ (wie das systemweite Kürzel), „Beenden“. Unter macOS
   als Symbol in der Menüleiste; das Dock-Symbol bleibt.
-- **Beenden:** Tray-Menü, `Strg/⌘ + Q` und „context beenden“ in der Befehlspalette (beides nur in
+- **Beenden:** Tray-Menü, `Strg/⌘ + Q` und „Weile beenden“ in der Befehlspalette (beides nur in
   der Desktop-App). Vor dem Beenden wird alles Ausstehende gespeichert.
 - Unter Linux kann das Tray-Symbol unsichtbar sein (GNOME ohne AppIndicator-Erweiterung). Dann
   bleiben erneutes Starten, das Kürzel (nur X11) und `Strg + Q`.

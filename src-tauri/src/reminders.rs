@@ -167,7 +167,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     std::thread::spawn(move || loop {
         if let Err(e) = tick(&handle, now()) {
-            eprintln!("context: Erinnerung: {e}");
+            eprintln!("weile: Erinnerung: {e}");
         }
         std::thread::sleep(TICK);
     });

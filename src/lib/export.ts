@@ -54,7 +54,7 @@ export function baseName(doc: Pick<DocumentData, 'anchorAt' | 'anchorTz' | 'titl
 /** Ordnername des Exports, lokale Zeit. */
 export function exportFolderName(now: number): string {
   const d = new Date(now);
-  return `context-export-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}`;
+  return `weile-export-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}`;
 }
 
 /** Eindeutige Dateinamen (ohne Groß-/Kleinschreibung) für alle Dokumente. */

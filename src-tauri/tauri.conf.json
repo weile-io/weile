@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "context",
+  "productName": "Weile",
   "version": "0.1.0",
-  "identifier": "io.github.pwoehrl.context",
+  "identifier": "io.github.pwoehrl.weile",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "context",
+        "title": "Weile",
         "width": 1280,
         "height": 840,
         "minWidth": 720,

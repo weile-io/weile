@@ -62,7 +62,7 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
     let manager = app.autolaunch();
     if manager.is_enabled().unwrap_or(false) {
         if let Err(e) = manager.enable() {
-            eprintln!("context: Autostart-Eintrag nicht erneuert: {e}");
+            eprintln!("weile: Autostart-Eintrag nicht erneuert: {e}");
         }
     }
 }
@@ -73,9 +73,9 @@ mod tests {
 
     #[test]
     fn detects_login_start() {
-        assert!(is_login_start(["context", ARG]));
-        assert!(!is_login_start(["context"]));
-        assert!(!is_login_start(["context", "--autostart=1"]));
+        assert!(is_login_start(["Weile", ARG]));
+        assert!(!is_login_start(["Weile"]));
+        assert!(!is_login_start(["Weile", "--autostart=1"]));
         assert!(!is_login_start(Vec::<String>::new()));
     }
 }

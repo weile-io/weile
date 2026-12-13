@@ -186,7 +186,7 @@ describe('Personenliste', () => {
     expect(await screen.findByText(/3 Personen als vCard exportiert/)).toBeInTheDocument();
     const [d] = (api as ReturnType<typeof createMemoryApi>).downloads;
     expect(d.name).toBe(vcardFileName(now()));
-    expect(d.name).toMatch(/^context-personen-2026-12-06_\d{4}\.vcf$/);
+    expect(d.name).toMatch(/^weile-personen-2026-12-06_\d{4}\.vcf$/);
     expect(parseVcards(d.text).people.map((p) => p.lastName)).toEqual(['Albers', 'Müller', 'Zander']);
   });
 
