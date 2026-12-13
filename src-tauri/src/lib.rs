@@ -794,6 +794,12 @@ fn renew_agent_token(app: tauri::AppHandle) -> CmdResult<agent::Status> {
     agent::renew_token(&app)
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+fn set_agent_port(app: tauri::AppHandle, port: u16) -> CmdResult<agent::Status> {
+    agent::set_port(&app, port)
+}
+
 // ---------------------------------------------------------------- Hintergrund und Beenden
 
 #[cfg(desktop)]
@@ -1045,7 +1051,9 @@ pub fn run() {
             #[cfg(desktop)]
             set_agent_people_details,
             #[cfg(desktop)]
-            renew_agent_token
+            renew_agent_token,
+            #[cfg(desktop)]
+            set_agent_port
         ])
         .build(tauri::generate_context!())
         .expect("Fehler beim Start von Weile");

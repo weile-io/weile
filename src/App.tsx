@@ -18,6 +18,7 @@ import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 import { LibraryView } from './views/LibraryView';
 import { BackupSettings } from './components/BackupSettings';
+import { SettingsView } from './views/SettingsView';
 
 type Route =
   | { view: 'timeline'; at?: number }
@@ -25,6 +26,7 @@ type Route =
   | { view: 'trash' }
   | { view: 'backups' }
   | { view: 'library' }
+  | { view: 'settings' }
   | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
   | { view: 'people'; focusNew?: boolean }
   | { view: 'person'; id: string; fresh?: boolean };
@@ -404,19 +406,29 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'library', label: 'Speicherort der Bibliothek', run: () => go({ view: 'library' }) },
     { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard) …', run: () => void runExport() },
     { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
+    { id: 'settings', label: 'Einstellungen', hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
     ...(desktop ? [{ id: 'quit', label: 'Weile beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
 
-  // Strg/⌘ + K, Strg/⌘ + / und Strg/⌘ + Q in der Capture-Phase, damit der Editor sie nicht
+  // Strg/⌘ + K, Strg/⌘ + /, Strg/⌘ + , und Strg/⌘ + Q in der Capture-Phase, damit der Editor sie nicht
   // vorher abfängt. (Unter macOS kommt ⌘Q über das App-Menü, siehe background.rs.)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      // Beim Aufnehmen eines neuen Schnellnotiz-Kürzels gehört der Tastendruck dem Aufnahmefeld.
+      if (e.target instanceof Element && e.target.closest('.ctx-help__recorder')) return;
       if (desktop && e.key.toLowerCase() === 'q') {
         e.preventDefault();
         e.stopPropagation();
         quit();
+        return;
+      }
+      if (e.key === ',') {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleOverlay(null);
+        goRef.current({ view: 'settings' });
         return;
       }
       const which = e.key.toLowerCase() === 'k' ? 'palette' : e.key === '/' ? 'help' : null;
@@ -517,9 +529,9 @@ export function App({ api, now = Date.now }: Props) {
           >
             Personen
           </button>
-          {(route.view === 'trash' || route.view === 'backups' || route.view === 'library') && (
+          {(route.view === 'trash' || route.view === 'backups' || route.view === 'library' || route.view === 'settings') && (
             <span className="ctx-nav__item" aria-current="page">
-              {{ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort' }[route.view]}
+              {{ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort', settings: 'Einstellungen' }[route.view]}
             </span>
           )}
         </nav>
@@ -537,7 +549,8 @@ export function App({ api, now = Date.now }: Props) {
             { label: 'Backups', run: () => go({ view: 'backups' }) },
             { label: 'Speicherort', run: () => go({ view: 'library' }) },
             { label: 'Alles exportieren …', run: () => void runExport() },
-            { label: 'Tastenkürzel und Einstellungen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+            { label: 'Einstellungen', hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
+            { label: 'Tastenkürzel', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
           ]}
         />
         <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
@@ -588,6 +601,8 @@ export function App({ api, now = Date.now }: Props) {
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
       ) : route.view === 'library' ? (
         <LibraryView key={`library-${pos}`} api={api} />
+      ) : route.view === 'settings' ? (
+        <SettingsView key={`settings-${pos}`} api={api} onOpen={(view) => go({ view })} />
       ) : route.view === 'backups' ? (
         <BackupSettings key={`backups-${pos}`} api={api} page />
       ) : route.view === 'people' ? (
@@ -662,7 +677,7 @@ export function App({ api, now = Date.now }: Props) {
           onError={onError}
         />
       )}
-      {overlay === 'help' && <ShortcutHelp api={api} onClose={() => toggleOverlay(null)} />}
+      {overlay === 'help' && <ShortcutHelp onClose={() => toggleOverlay(null)} />}
       {asking && <CloseQuestion onAnswer={answerClose} />}
     </div>
   );

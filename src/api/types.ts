@@ -389,6 +389,8 @@ export interface ContextApi {
   setAgentAllowWrite(allowed: boolean): Promise<AgentStatus>;
   setAgentPeopleDetails(allowed: boolean): Promise<AgentStatus>;
   renewAgentToken(): Promise<AgentStatus>;
+  /** Port des MCP-Servers (1024–65535); ein laufender Server startet darauf neu. */
+  setAgentPort(port: number): Promise<AgentStatus>;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
   /** Können Notizen in eigenen Fenstern geöffnet werden (nur Desktop)? */

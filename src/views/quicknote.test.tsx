@@ -56,7 +56,7 @@ describe('Schnellnotiz', () => {
     const api = createMemoryApi(() => BASE);
     await expect(api.setQuickNoteShortcut('Control+J')).rejects.toThrow(/Desktop-App/);
     render(<App api={api} now={() => BASE} />);
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     expect(await screen.findByText(/Nur in der Desktop-App verfügbar\.$/)).toBeInTheDocument();
   });
 
@@ -72,15 +72,15 @@ describe('Schnellnotiz', () => {
     });
     api.setQuickNoteShortcut = set;
     render(<App api={api} now={() => BASE} />);
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     expect(await screen.findByText('aktiv')).toBeInTheDocument();
     expect(screen.getByText('Wayland-Hinweis')).toBeInTheDocument();
     expect(screen.getByText(/Strg\+Alt\+N|⌘⌥N/)).toBeInTheDocument();
 
-    // Esc bricht nur die Aufnahme ab, nicht den Dialog; Fokusverlust ebenso.
+    // Esc bricht nur die Aufnahme ab, verlässt die Einstellungen nicht; Fokusverlust ebenso.
     fireEvent.click(screen.getByRole('button', { name: 'Ändern …' }));
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Neue Tastenkombination drücken' }), { key: 'Escape', code: 'Escape' });
-    expect(screen.getByRole('dialog', { name: 'Tastenkürzel' })).toBeInTheDocument();
+    expect(screen.getByRole('main', { name: 'Einstellungen' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Ändern …' }));
     fireEvent.blur(screen.getByRole('textbox'));
     expect(screen.queryByRole('textbox')).toBeNull();
@@ -108,14 +108,14 @@ describe('Schnellnotiz', () => {
     const api = createMemoryApi(() => BASE);
     api.quickNoteStatus = async () => ({ shortcut: 'Control+Alt+N', active: false, error: 'belegt', note: null });
     const { unmount } = render(<App api={api} now={() => BASE} />);
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     expect(await screen.findByText('nicht aktiv')).toBeInTheDocument();
     expect(screen.getByText('belegt')).toBeInTheDocument();
     unmount();
 
     api.quickNoteStatus = () => Promise.reject(new Error('weg'));
     render(<App api={api} now={() => BASE} />);
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     expect(await screen.findByText(/Nur in der Desktop-App verfügbar\. \(Error: weg\)/)).toBeInTheDocument();
   });
 });

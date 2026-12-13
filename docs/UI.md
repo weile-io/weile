@@ -42,8 +42,8 @@ Startansicht:                      Dokument offen:
 
 - Links Reiter **Timeline**, **Aufgaben** und **Personen** (der aktive ist hervorgehoben; im Dokument gilt
   Timeline, auf einer Personenseite Personen), rechts „Suchen … ⌘K“ (nicht auf der Timeline, die hat
-  ein eigenes Suchfeld), ein **„…“-Menü** mit Papierkorb, „Alles exportieren“ und „Tastenkürzel und
-  Einstellungen“, dann „+ Neu“. Die früheren Knöpfe „← Timeline“/„← Personen“ entfallen.
+  ein eigenes Suchfeld), ein **„…“-Menü** mit Papierkorb, Backups, Speicherort, „Alles exportieren“, „Einstellungen“
+  und „Tastenkürzel“, dann „+ Neu“. Die früheren Knöpfe „← Timeline“/„← Personen“ entfallen.
 - Im Dokumentkopf: „Historie“ und ein „…“-Menü mit „In den Papierkorb“.
 
 ## 3. Neues Dokument
@@ -80,8 +80,8 @@ Startansicht:                      Dokument offen:
 
 Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 
-- **Schließen versteckt nur das Fenster**, die App läuft weiter (Standard). Abschaltbar in der
-  Übersicht `Strg/⌘ + /` („Beim Schließen des Fensters im Hintergrund weiterlaufen“).
+- **Schließen versteckt nur das Fenster**, die App läuft weiter (Standard). Abschaltbar in den
+  Einstellungen `Strg/⌘ + ,` („Beim Schließen des Fensters im Hintergrund weiterlaufen“).
 - **Beim ersten Schließen** bleibt das Fenster offen und fragt einmal: „Im Hintergrund
   weiterlaufen“ (vorausgewählt), „Beenden“ (schaltet die Einstellung aus) oder „Abbrechen“.
   Keine System-Benachrichtigung, also kein zusätzliches Plugin.
@@ -195,7 +195,7 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
   offenen Aufgabe lässt sich die Fälligkeit setzen, ändern oder entfernen.
 - **Erinnerungen** (Desktop): Systemmeldung „Fällig: Preise besorgen – in „Wattturnier““ zur
   Fälligkeit, bei ganztägigen zur eingestellten Uhrzeit; mehrere auf einmal als Sammelmeldung.
-  Klick öffnet die Aufgabenansicht. Einstellungen in der Übersicht (`Strg/⌘ + /`): an/aus,
+  Klick öffnet die Aufgabenansicht. Einstellungen (`Strg/⌘ + ,`, Gruppe „Aufgaben“): an/aus,
   Uhrzeit für ganztägige Aufgaben, „Probemeldung“ zum Prüfen, ob das System Meldungen zeigt.
 
 ## 7b. Export (Phase 3)
@@ -229,6 +229,25 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
   Abweichung „damals: …“ (Stand zur Ankerzeit, siehe ARCHITECTURE.md 6.10).
 - **Löschen** wie bei Dokumenten: Papierkorb mit „Rückgängig“; im Papierkorb eigener Abschnitt
   „Personen“.
+
+## 7d. Einstellungen (13.12.2026)
+
+- Eigene Ansicht statt Abschnitte in der Tastenkürzel-Übersicht, die dort schwer zu finden waren
+  (der Dialog hieß „Tastenkürzel“). Erreichbar mit `Strg/⌘ + ,` (macOS-Gewohnheit), über „…“ →
+  „Einstellungen“ und die Befehlspalette; in der Kopfleiste steht dann „Einstellungen“ als
+  aktiver Reiter.
+- Eine Seite mit Gruppen zum Durchscrollen, keine Reiter (dafür sind es zu wenige):
+  **Allgemein** (im Hintergrund weiterlaufen, Autostart, Schnellnotiz-Kürzel), **Aufgaben**
+  (Erinnerungen), **Daten**, **KI-Agenten** (Zugang, Schreibrecht, Kontaktdaten, Port, Adresse,
+  Token, Befehl für Claude Code).
+- **Daten** zeigt nur, wo Bibliothek und Backups liegen, und führt mit „Speicherort ändern …“ bzw.
+  „Backups und Zielordner …“ zu den eigenen Ansichten. Verschieben, Wechseln und Wiederherstellen
+  sind folgenreiche Aktionen und stehen bewusst nicht zwischen einfachen Schaltern.
+- Nicht hier: das Zeitfenster der Seitenleiste („Zeitlich nah“) wird dort eingestellt, wo es wirkt.
+- In der Browser-Vorschau ein Hinweis; Gruppen ohne Inhalt sind ausgeblendet.
+- Die Tastenkürzel-Übersicht ist wieder reine Übersicht und verweist auf `Strg/⌘ + ,`.
+- Beim Aufnehmen eines neuen Schnellnotiz-Kürzels lösen App-Kürzel (`Strg/⌘ + K`, `/`, `,`, `Q`)
+  nichts aus; der Tastendruck gehört dem Aufnahmefeld.
 
 ## 8. Visueller Stil
 

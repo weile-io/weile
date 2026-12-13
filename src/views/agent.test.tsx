@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryApi } from '../api/memory';
 import type { AgentStatus } from '../api/types';
 import { App } from '../App';
-import { claudeCodeCommand } from '../components/ShortcutHelp';
+import { claudeCodeCommand } from './SettingsView';
 import { completePerson } from '../lib/people';
 
 vi.mock('../editor/Editor', () => ({
@@ -40,7 +40,7 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
 }
 
 function openSettings() {
-  fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+  fireEvent.keyDown(window, { key: ',', ctrlKey: true });
 }
 
 describe('Zugang für KI-Agenten', () => {
@@ -49,7 +49,7 @@ describe('Zugang für KI-Agenten', () => {
     render(<App api={api} now={() => BASE} />);
     await screen.findByText('Noch keine Dokumente.');
     openSettings();
-    await screen.findByRole('dialog', { name: 'Tastenkürzel' });
+    await screen.findByRole('main', { name: 'Einstellungen' });
     expect(screen.queryByRole('region', { name: 'Zugang für KI-Agenten' })).toBeNull();
     await expect(api.setAgentAccess(true)).rejects.toThrow(/Desktop-App/);
   });

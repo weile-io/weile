@@ -221,6 +221,29 @@ pub fn set_people_details<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Resu
     status(app)
 }
 
+/// Anderer Port (1024–65535, wie beim Lesen in [`port`]); ein laufender Server startet darauf neu.
+/// Ist der Port belegt, bleibt die Wahl gespeichert und der Status nennt den Fehler.
+pub fn set_port<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<Status, String> {
+    validate_port(port)?;
+    save(&store_of(app), KEY_PORT, Value::from(port))?;
+    {
+        let state = app.state::<State>();
+        let mut agent = state.lock().map_err(|e| e.to_string())?;
+        if agent.status.enabled {
+            stop(&mut agent);
+            start(app, &mut agent);
+        }
+    }
+    status(app)
+}
+
+fn validate_port(port: u16) -> Result<(), String> {
+    if port < 1024 {
+        return Err("Der Port muss zwischen 1024 und 65535 liegen.".into());
+    }
+    Ok(())
+}
+
 /// Neues Token; ein laufender Server wird damit neu gestartet (alte Verbindungen enden).
 pub fn renew_token<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
     let store = store_of(app);
@@ -234,4 +257,17 @@ pub fn renew_token<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
         }
     }
     status(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_port;
+
+    #[test]
+    fn port_below_1024_is_refused() {
+        assert!(validate_port(80).is_err());
+        assert!(validate_port(1023).is_err());
+        assert!(validate_port(1024).is_ok());
+        assert!(validate_port(65_535).is_ok());
+    }
 }

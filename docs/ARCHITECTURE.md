@@ -513,7 +513,8 @@ Agenten (z. B. Claude Code) greifen über das Model Context Protocol auf die Not
   Agenten kann die App sofort melden (`documents-changed` → Timeline lädt neu). Preis: Ohne
   laufende App kein Zugang. Bibliothek: `rmcp` 3.12 (offizielles Rust-SDK), mit `axum`.
 - **Standardmäßig aus.** Einstellungen `agentAccess`, `agentAllowWrite`, `agentPort` (Standard
-  47321, nur in der Datenbank änderbar), `agentToken` (32 Zufallsbyte, beim ersten Einschalten
+  47321, 1024–65535, in den Einstellungen änderbar; ein laufender Server startet darauf neu, ist
+  der Port belegt, bleibt die Wahl gespeichert und der Fehler steht im Status), `agentToken` (32 Zufallsbyte, beim ersten Einschalten
   erzeugt, „Neu erzeugen“ startet den Server neu).
 - **Schutz:** Bindung an `127.0.0.1`; `Host`-Prüfung von rmcp (nur Loopback-Namen, gegen
   DNS-Rebinding); jede Anfrage mit `Origin`-Header wird abgewiesen (Webseiten im Browser);
