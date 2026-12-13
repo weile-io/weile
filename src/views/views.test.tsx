@@ -91,13 +91,36 @@ describe('App', () => {
     await screen.findByTestId('editor');
     expect((await api.listDocuments()).length).toBe(3);
     fireEvent.keyDown(window, { key: 'Escape' });
+    // Ohne Eingabe verlassen: die leere Notiz verschwindet wieder.
+    await waitFor(async () => expect((await api.listDocuments()).length).toBe(2));
     const axis = await screen.findByRole('button', { name: /Zeitachse/ });
     axis.getBoundingClientRect = () => ({ top: 0, height: 100, left: 0, width: 64, right: 64, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
     fireEvent.click(axis, { clientY: 100 });
     await screen.findByTestId('editor');
     const docs = await api.listDocuments();
-    expect(docs.length).toBe(4);
+    expect(docs.length).toBe(3);
     expect(Math.min(...docs.map((d) => d.anchorAt))).toBe(new Date(2026, 10, 29).getTime());
+  });
+
+  it('leere neue Notiz verschwindet beim Verlassen, auch aus „Zurück“; mit Titel bleibt sie', async () => {
+    const { api } = await seeded();
+    render(<App api={api} now={now} />);
+    await screen.findByText(/^Heute · /);
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+    await screen.findByTestId('editor');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(async () => expect((await api.listDocuments()).length).toBe(2));
+    // „Zurück“ führt nicht in die verworfene Notiz.
+    fireEvent.keyDown(window, { key: '[', ctrlKey: true });
+    await screen.findByText(/^Heute · /);
+    expect(screen.queryByTestId('editor')).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+    await screen.findByTestId('editor');
+    fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Idee' } });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await screen.findByText(/^Heute · /);
+    await waitFor(async () => expect((await api.listDocuments()).map((d) => d.title)).toContain('Idee'));
   });
 
   it('Dokument: Titel wird entprellt gespeichert, Ankerzeit geändert', async () => {

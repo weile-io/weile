@@ -48,8 +48,20 @@ Startansicht:                      Dokument offen:
 
 ## 3. Neues Dokument
 
+- **Werkzeugleiste über der Notiz** (13.12.2026): links „← Zurück“ (vorige Ansicht, wie
+  `Strg/⌘ + [`), rechts der Speicherstatus („Gespeichert ✓“ / „Speichern“ / „Speichert …“ /
+  „Nicht gespeichert – erneut versuchen“; Klick oder `Strg/⌘ + S` speichert sofort, sonst
+  speichert Weile automatisch), „Historie“, „In neuem Fenster öffnen“, „…“ und „✕ Schließen“
+  (Hauptfenster: zur Timeline; Notizfenster: Fenster zu). In schmalen Fenstern nur Symbole.
+
 - **„+ Neu“** in der Startansicht und **`Cmd/Ctrl+N`** überall: neues Dokument, Ankerzeit = jetzt,
   Cursor sofort **im Editor** (Titel optional).
+- **Leere Notizen verschwinden wieder** (13.12.2026): Wer eine neue Notiz ohne Eingabe verlässt,
+  hinterlässt nichts – sie wird spurlos gelöscht und aus „Zurück“ genommen. Gilt nur, wenn sie
+  **nie** Inhalt hatte (kein Titel, kein Text, kein Tag/Link, kein Anhang, auch in keiner früheren
+  Fassung); leere Absätze, Listenpunkte oder eine geänderte Ankerzeit zählen nicht als Inhalt. Eine
+  bewusst leer geräumte Notiz bleibt mit ihrer Historie. Beim Start räumt die App solche Notizen
+  auf, falls sie zuvor mit offener leerer Notiz beendet wurde oder abgestürzt ist.
 - **Klick auf eine Stelle der Zeitachse/Timeline**: neues Dokument mit genau dieser Ankerzeit
   (für nachträglich erfasste Termine).
 - **Systemweite Schnellnotiz (umgesetzt):** `Strg/⌘ + Alt + N` (änderbar in der
@@ -112,6 +124,16 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
     900 px Breite stehen sie untereinander.
   - Kopf der zweiten Spalte: **⇄** tauscht die Seiten, **Allein öffnen** macht sie zum
     Hauptdokument (mit Seitenleiste), **×** schließt sie. Kein „…“-Menü (In den Papierkorb) in der zweiten Spalte.
+- **Eigenes Fenster** (13.12.2026, nur Desktop): Symbol (Fenster mit Pfeil) neben „Historie“,
+  **Rechtsklick** auf eine Notiz in Timeline oder Seitenleiste (Menü „Öffnen“, „Daneben öffnen“,
+  „In neuem Fenster öffnen“), „…“ → „In neuem Fenster öffnen“ in der Notiz bzw.
+  „Notiz in neuem Fenster öffnen“ in der Befehlspalette. Aus Timeline und Seitenleiste bleibt das
+  Hauptfenster, wo es ist; aus der Notiz selbst geht es zurück. Das Hauptfenster geht zurück, die Notiz
+  öffnet in einem eigenen Fenster (Fenstertitel = Titel der Notiz). Jede Notiz hat höchstens ein
+  Fenster: Wird sie erneut geöffnet (Timeline, Link, Aufgabe, daneben), kommt ihr Fenster nach vorn.
+  Links und Personen im Notizfenster öffnen im Hauptfenster; „Im Hauptfenster öffnen“ holt sie
+  zurück. Speichern im Fenster lädt die Timeline im Hauptfenster neu. Schließen speichert; eine
+  Notiz, die nie Inhalt hatte, verschwindet. Notizfenster laufen nicht im Hintergrund weiter.
   - Dasselbe Dokument kann nicht in beiden Spalten offen sein.
 
 ## 6. Ankerzeit im Dokument

@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import type { ContextApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
@@ -87,6 +87,14 @@ export const tauriApi: ContextApi = {
   setAgentPeopleDetails: (allowed) => invoke('set_agent_people_details', { allowed }),
   renewAgentToken: () => invoke('renew_agent_token'),
   onDocumentsChanged: (handler) => on<string>('documents-changed', handler),
+  discardIfEmpty: (id) => invoke('discard_if_empty', { id }),
+  windowsSupported: true,
+  openDocWindow: (id) => invoke('open_doc_window', { id }),
+  focusDocWindow: (id) => invoke('focus_doc_window', { id }),
+  showInMain: (route) => invoke('show_in_main', { route }),
+  onOpenInMain: (handler) => on('open-in-main', handler),
+  setWindowTitle: (title) => invoke('set_window_title', { title }),
+  notifyDocumentsChanged: (id) => emit('documents-changed', id),
   addAttachment: async (file) =>
     invoke('add_attachment', new Uint8Array(await file.arrayBuffer()), {
       headers: { 'x-name': encodeURIComponent(file.name), 'x-mime': encodeURIComponent(file.type) },

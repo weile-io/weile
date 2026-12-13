@@ -30,7 +30,18 @@ interface Entry {
   versions: { at: number; blocks: BlockJson[] }[];
   /** Seit wann eine Aufgabe abgehakt ist, je Block-ID (Rust: `tasks.checked_at`). */
   checkedAt: Map<string, number>;
+  /** Hatte je einen Titel (Rust: `document_versions.title`). */
+  everTitled?: boolean;
 }
+
+/** Hat ein Block Inhalt (Text/Inline-Elemente, Tabelle) oder einen Anhang – wie `never_had_content` in Rust. */
+const hasContent = (blocks: BlockJson[]): boolean =>
+  blocks.some(
+    (b) =>
+      (Array.isArray(b.content) ? b.content.length > 0 : b.content != null) ||
+      (typeof b.props?.url === 'string' && b.props.url.startsWith('attachment:')) ||
+      hasContent(b.children ?? []),
+  );
 
 const clone = <T,>(v: T): T => structuredClone(v);
 
@@ -199,6 +210,7 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     async setTitle(id, title) {
       const e = get(id);
       e.meta.title = title;
+      e.everTitled ||= title.trim() !== '';
       e.meta.updatedAt = clock();
       return metaOf(e);
     },
@@ -341,6 +353,26 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     },
     async listTrash() {
       return [...docs.values()].filter((e) => e.meta.deletedAt !== null).map(metaOf);
+    },
+    windowsSupported: false,
+    async openDocWindow(): Promise<never> {
+      throw new Error('Eigene Fenster gibt es nur in der Desktop-App');
+    },
+    async focusDocWindow() {
+      return false;
+    },
+    async showInMain() {},
+    onOpenInMain: () => () => {},
+    async setWindowTitle() {},
+    async notifyDocumentsChanged() {
+      emit('documents-changed');
+    },
+    async discardIfEmpty(id) {
+      const e = docs.get(id);
+      if (!e || e.meta.deletedAt !== null || e.meta.title !== '' || e.everTitled) return false;
+      if (hasContent(e.blocks) || e.versions.some((v) => hasContent(v.blocks))) return false;
+      docs.delete(id);
+      return true;
     },
     async purge(id) {
       if (get(id).meta.deletedAt === null) throw new Error(`Ungültig: Dokument ${id} ist nicht im Papierkorb`);

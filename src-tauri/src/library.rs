@@ -141,6 +141,13 @@ fn open_at<R: Runtime>(app: &AppHandle<R>, d: &Path) -> Result<(Store, Vec<Strin
     let (store, warnings) =
         Store::open_with_backups(&d.join(library::DB_FILE), &d.join("backups"), crate::now())
             .map_err(|e| e.to_string())?;
+    let mut store = store;
+    // Leere Notizen, die nach einem Absturz oder Beenden übrig sind (nie Inhalt gehabt).
+    match store.discard_empty_documents() {
+        Ok(0) => {}
+        Ok(n) => eprintln!("weile: {n} leere Notiz(en) verworfen"),
+        Err(e) => eprintln!("weile: Leere Notizen nicht aufgeräumt: {e}"),
+    }
     if let Err(e) = library::write_lock(d, &st.host, crate::now()) {
         eprintln!("weile: Sperrdatei nicht geschrieben: {e}");
     }

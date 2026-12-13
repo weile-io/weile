@@ -392,3 +392,19 @@ button.ctx-nav__item:not([aria-current]):hover { color: var(--ink); background: 
 .ctx-library__warn { border-color: var(--danger); }
 .ctx-library__previous { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius); }
 .ctx-library__previous p { margin: 0; }
+
+/* Notiz in eigenem Fenster */
+.ctx-docwindow__title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-contextmenu { position: fixed; right: auto; z-index: 60; }
+.ctx-btn--icon { min-width: 40px; padding: 0 10px; justify-content: center; }
+
+/* Werkzeugleiste der Notiz */
+.ctx-doc__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: -8px 0 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.ctx-tool { gap: 6px; }
+.ctx-tool[aria-pressed='true'] { color: var(--accent-ink); background: var(--accent-soft); }
+.ctx-save { gap: 6px; font-size: 14px; }
+.ctx-save--saved { color: var(--muted); opacity: 0.85; }
+.ctx-save--pending { color: var(--accent-ink); }
+.ctx-save--failed { color: var(--danger); }
+.ctx-save:disabled { cursor: default; background: transparent; }
+@media (max-width: 700px) { .ctx-tool span, .ctx-save span { display: none; } }

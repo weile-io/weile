@@ -24,7 +24,7 @@ import { DuePicker } from '../components/DuePicker';
 import type { BlockJson, ContextApi } from '../api/types';
 import { normalizeTag } from '../lib/blocks';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
-import { registerFlusher, trackSave } from '../lib/pendingSaves';
+import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { attachmentBlock } from './attachments';
@@ -137,9 +137,11 @@ export function Editor({
     dirty.current = false;
     try {
       await trackSave(api.saveDocument(documentId, editor.document as unknown as BlockJson[]));
+      if (!dirty.current) markSaved(`doc:${documentId}`);
       cbs.current.onSaved?.();
     } catch (e) {
       dirty.current = true;
+      markFailed(`doc:${documentId}`);
       cbs.current.onError?.(`Speichern fehlgeschlagen: ${String(e)}`);
     }
   };
@@ -191,6 +193,7 @@ export function Editor({
   const onChange = () => {
     if (!editable) return;
     dirty.current = true;
+    markPending(`doc:${documentId}`);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush.current(), SAVE_DELAY_MS);
   };
