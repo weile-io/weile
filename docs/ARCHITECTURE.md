@@ -645,7 +645,21 @@ Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zwei
   Ist sie von einem anderen Rechner gesetzt, warnen statt weiterschreiben. Die Einzelinstanz
   (6.8) schützt nur auf demselben Rechner. Sync zwischen Geräten bleibt Nicht-Ziel (1).
 
-#### Backups
+#### Backups (umgesetzt 13.12.2026, F21)
+
+**Stand der Umsetzung** (`crates/context-core/src/backup.rs`, `src-tauri/src/backups.rs`):
+`VACUUM INTO` statt Backup-API zum Sichern (eine Datei, keine WAL-Reste), Prüfung mit
+`integrity_check` und „ist eine context-Datenbank“; fehlerhafte Kopien werden gelöscht und
+gemeldet. Dateiname `context-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC). Beim Start: vor einer
+Migration sichern (scheitert das, wird nicht migriert und die App meldet es und beendet sich),
+danach täglich, wenn das letzte älter als 24 h ist; solange die App läuft, wird stündlich
+nachgesehen. Wiederherstellen über die Backup-API in die laufende Verbindung, vorher Sicherung
+„vor Wiederherstellung“, danach Migrationen und Neuberechnung der abgeleiteten Daten; die
+Oberfläche lädt neu. Ein Backup aus einer neueren Version wird abgelehnt. Sicherungen vor
+Migration/Wiederherstellung und von Hand bleiben zusätzlich 30 Tage. Ziel wählbar über den
+Ordnerdialog (Einstellung `backupDir`, nur vom Backend schreibbar). Offen: beim endgültigen
+Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den Einstellungen).
+
 
 - **Verfahren:** SQLite-Online-Backup-API (rusqlite-Feature `backup`) oder `VACUUM INTO`. Beide
   liefern laut SQLite einen konsistenten Schnappschuss einer laufenden Datenbank (backup.html,
@@ -692,6 +706,13 @@ Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zwei
 - **Später:** Vorschaubilder als Cache (nicht im Backup), PDF-Text für FTS5, Export nach
   `attachments/` mit relativen Links im Markdown, MCP zeigt zunächst nur Name und Typ.
 - **Ungeprüft:** BlockNote bringt Bild-/Dateiblöcke mit Upload-Callback mit (Trainingswissen).
+- **Entscheidungen zur Bedienung (13.12.2026):**
+  - Dateien in die Timeline ziehen legt eine neue Notiz an; in eine Notiz ziehen fügt sie dort ein.
+  - Ankerzeit der neuen Notiz: Datum der Datei – bei Fotos das Aufnahmedatum (EXIF), sonst das
+    Änderungsdatum.
+  - Mehrere Dateien auf einmal in die Timeline: eine Notiz mit allen, Ankerzeit das früheste Datum.
+  - Direkt dargestellt: Bilder, PDF, Audio und Video, Text und Code (gekürzte Vorschau). Alles
+    andere als Dateikarte (Name, Größe), Klick öffnet die Datei im zugehörigen Programm.
 
 ## 7. Projektstruktur & Werkzeuge
 

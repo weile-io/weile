@@ -25,9 +25,8 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F18 | **Firmen umbenennen** | Firma/Abteilung sind Textfelder; „ACME“ und „Acme GmbH“ gelten als zwei Firmen. Ein „bei allen Personen umbenennen“ fehlt. |
 | F19 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in context noch gar nicht. Braucht die Anhänge (F23). |
 | F20 | **Agenten ändern Personen** | Wie F13: „Anna ist jetzt im Vertrieb“ kann ein Agent nicht eintragen, nur eine neue Person anlegen. Braucht dieselbe Versionsprüfung und ein Nachladen der offenen Personenseite. |
-| F21 | **Automatische Backups mit Wiederherstellung** (zuerst) | ARCHITECTURE.md 6.11. Backup-API oder `VACUUM INTO`, beim Start (älter als 24 h), vor Migrationen und vor einem Umzug; Aufbewahrung 7/4/12; `integrity_check`; Ziel wählbar; Wiederherstellen in der App mit automatischem Test. Offen: wie beim endgültigen Löschen mit Backups umgehen (Daten Dritter). |
-| F22 | **Wählbarer Bibliotheksordner** (nach F21) | ARCHITECTURE.md 6.11. Ordner statt Datei; Wahl in `location.json` im Konfigurationsordner; Verschieben über die Backup-API; bei nicht erreichbarem Ort Dialog statt neuer leerer Datenbank; Warnung bei Sync-Ordnern; Sperrdatei gegen zwei Rechner. Vorher Pfad anzeigen mit „Im Finder/Explorer zeigen“ (wenig Aufwand, kann vorab kommen). Auch `context-mcp`-Beispiel und README anpassen. |
-| F23 | **Anhänge: Bilder und PDFs** (nach F22) | ARCHITECTURE.md 6.11. Dateien unter `attachments/`, Name = SHA-256, Metadaten in SQLite; kopieren statt verlinken; eigenes Protokoll zur Anzeige; Löschen erst, wenn keine Fassung mehr verweist. Später: Vorschaubilder, PDF-Volltext, Export, MCP. |
+| F22 | **Wählbarer Bibliotheksordner** (nach F23) | ARCHITECTURE.md 6.11. Ordner statt Datei; Wahl in `location.json` im Konfigurationsordner; Verschieben über die Backup-API; bei nicht erreichbarem Ort Dialog statt neuer leerer Datenbank; Warnung bei Sync-Ordnern; Sperrdatei gegen zwei Rechner. Vorher Pfad anzeigen mit „Im Finder/Explorer zeigen“ (wenig Aufwand, kann vorab kommen). Auch `context-mcp`-Beispiel und README anpassen. |
+| F23 | **Anhänge** (als Nächstes, vor F22; Bedienung entschieden, ARCHITECTURE.md 6.11) | ARCHITECTURE.md 6.11. Dateien unter `attachments/`, Name = SHA-256, Metadaten in SQLite; kopieren statt verlinken; eigenes Protokoll zur Anzeige; Löschen erst, wenn keine Fassung mehr verweist. Später: Vorschaubilder, PDF-Volltext, Export, MCP. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -154,11 +153,13 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 
 ## 2b. Speicherung: Risiken und nicht geprüft
 
-- **Heute keine Sicherung:** Weder automatische Backups noch ein Re-Import (F7, F21). Geht
-  `context.db` verloren oder kaputt, sind die Daten weg.
-- **Dateikopie als Backup ist unsicher:** Wer `context.db` bei laufender App kopiert, kann eine
-  kaputte Kopie bekommen (sqlite.org/howtocorrupt.html 1.2); ohne `-wal` fehlen ggf. die letzten
-  Änderungen. Bis F21 da ist: App beenden, dann kopieren.
+- **Backups (F21):** Sichern, Prüfen,
+  Aufbewahrung, Wiederherstellen und das Backup vor Migrationen haben Rust-Tests; die Oberfläche
+  hat Komponententests. **Nicht geprüft:** Ordnerdialog für den Zielordner in der echten App,
+  Wiederherstellen in der echten App (inkl. Neuladen), die stündliche Prüfung über Tage, die
+  Fehlermeldung mit Beenden, wenn das Backup vor einer Migration scheitert. Ein Backup im selben
+  Ordner wie die Datenbank schützt nicht vor Plattenausfall; Anhänge (F23) sind noch nicht dabei.
+- **Kein Re-Import des JSON-Exports** (F7); wiederhergestellt wird über die Backups.
 - **Keine Verschlüsselung:** Notizen, Kontaktdaten Dritter und das MCP-Token (`agentToken`)
   stehen im Klartext in der Datenbank. Bewusst so (ARCHITECTURE.md 6.9, 6.11); setzt
   Festplattenverschlüsselung voraus.

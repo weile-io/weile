@@ -288,6 +288,19 @@ export function App({ api, now = Date.now }: Props) {
     [api, toggleOverlay],
   );
 
+  // Fehlgeschlagene Backups melden (beim Start und wenn die stündliche Prüfung scheitert).
+  useEffect(() => {
+    const check = () =>
+      api.backupStatus().then(
+        (s) => {
+          if (s?.warnings.length) setError(`${s.warnings.join(' ')} Details: ${keyLabel('Mod+/')} → Backups.`);
+        },
+        () => {},
+      );
+    void check();
+    return api.onBackupWarning(() => void check());
+  }, [api]);
+
   useEffect(() => {
     docLinkStore.setOpenHandler(openDoc);
     docLinkStore.setLoader((id) => api.getDocument(id));

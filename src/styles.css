@@ -367,3 +367,9 @@ button.ctx-nav__item:not([aria-current]):hover { color: var(--ink); background: 
 .ctx-axis__daystart { position: absolute; left: 33px; width: 14px; height: 1px; background: var(--line-strong); opacity: 0.6; }
 .ctx-axis__view { position: absolute; left: 31px; width: 18px; min-height: 10px; margin-top: -5px; padding-bottom: 10px; box-sizing: content-box; border-radius: 9px; background: var(--accent-soft); transition: top 120ms ease-out, height 120ms ease-out; }
 @media (prefers-reduced-motion: reduce) { .ctx-axis__view { transition: none; } }
+
+/* Backups (F21) */
+.ctx-help__backupline { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ctx-help__backups summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 4px 0; }
+.ctx-help__backuplist { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.ctx-help__backuplist li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 6px 0; border-top: 1px solid var(--line); }

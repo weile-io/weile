@@ -65,12 +65,22 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::from_connection(db::open(path)?)
+    }
+
+    /// Store über einer schon migrierten Verbindung.
+    pub(crate) fn from_connection(conn: Connection) -> Result<Self> {
         let mut store = Self {
-            conn: db::open(path)?,
+            conn,
             coalesce_ms: DEFAULT_COALESCE_MS,
         };
         store.refresh_derived()?;
         Ok(store)
+    }
+
+    /// Nach dem Zurückspielen eines Backups: abgeleitete Daten ggf. neu berechnen.
+    pub(crate) fn refresh_after_restore(&mut self) -> Result<()> {
+        self.refresh_derived()
     }
 
     /// Schreibt abgeleitete Daten (Suchindex, Textanfang …) einmalig neu, wenn sich ihre

@@ -1,0 +1,178 @@
+//! Backups: Sichern, Wiederherstellen, Sicherung vor Migrationen (F21).
+
+use std::path::{Path, PathBuf};
+
+use context_core::backup::{self, Reason};
+use context_core::*;
+use serde_json::json;
+
+const TZ: &str = "Europe/Berlin";
+const T0: i64 = 1_765_627_501_000;
+const DAY: i64 = 86_400_000;
+
+struct Dir(PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn tmp(name: &str) -> Dir {
+    let d = std::env::temp_dir().join(format!("context-backup-{name}-{}", uuid_like()));
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+fn uuid_like() -> String {
+    format!("{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], "")
+}
+
+fn titles(s: &Store) -> Vec<String> {
+    let mut t: Vec<_> = s
+        .list_documents(None, None, None)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.title)
+        .collect();
+    t.sort();
+    t
+}
+
+fn doc(s: &mut Store, title: &str, now: i64) {
+    let id = s.create_document(now, TZ, None).unwrap().id;
+    s.set_title(&id, title, now).unwrap();
+}
+
+#[test]
+fn first_open_makes_a_daily_backup_and_not_again_within_24h() {
+    let d = tmp("daily");
+    let bdir = d.0.join("backups");
+    let (s, warnings) = Store::open_with_backups(&d.0.join("c.db"), &bdir, T0).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(backup::list(&bdir).unwrap().len(), 1);
+    assert_eq!(s.daily_backup(&bdir, T0 + DAY - 1).unwrap(), None);
+    let next = s.daily_backup(&bdir, T0 + DAY).unwrap().unwrap();
+    assert_eq!(next.reason, Reason::Daily);
+    assert_eq!(backup::list(&bdir).unwrap().len(), 2);
+}
+
+#[test]
+fn restore_brings_back_the_old_state_and_saves_the_current_one() {
+    let d = tmp("restore");
+    let bdir = d.0.join("backups");
+    let (mut s, _) = Store::open_with_backups(&d.0.join("c.db"), &bdir, T0).unwrap();
+    doc(&mut s, "Alt", T0);
+    let saved = s.backup_now(&bdir, Reason::Manual, T0 + 1000).unwrap();
+    doc(&mut s, "Neu", T0 + 2000);
+    assert_eq!(titles(&s), ["Alt", "Neu"]);
+
+    s.restore_backup(&bdir, &saved.file_name, T0 + 3000)
+        .unwrap();
+    assert_eq!(titles(&s), ["Alt"]);
+    // Suche und abgeleitete Daten passen zum zurückgespielten Stand.
+    assert_eq!(s.search("Neu", 10).unwrap().len(), 0);
+
+    // Der Stand vor dem Wiederherstellen liegt als eigenes Backup vor und enthält „Neu“.
+    let before = backup::list(&bdir)
+        .unwrap()
+        .into_iter()
+        .find(|b| b.reason == Reason::BeforeRestore)
+        .unwrap();
+    let mut back = Store::open(&bdir.join(&before.file_name)).unwrap();
+    assert_eq!(titles(&back), ["Alt", "Neu"]);
+    doc(&mut back, "x", T0); // Backups sind eigenständige Datenbanken
+}
+
+#[test]
+fn restore_rejects_foreign_or_broken_files() {
+    let d = tmp("reject");
+    let bdir = d.0.join("backups");
+    let (mut s, _) = Store::open_with_backups(&d.0.join("c.db"), &bdir, T0).unwrap();
+    for bad in ["../c.db", "c.db", "context-2024-01-01_000000Z-taeglich.db"] {
+        assert!(s.restore_backup(&bdir, bad, T0).is_err(), "{bad}");
+    }
+    let broken = "context-2025-12-13_130000Z-manuell.db";
+    std::fs::write(bdir.join(broken), b"kein SQLite").unwrap();
+    assert!(s.restore_backup(&bdir, broken, T0).is_err());
+    // Nichts zurückgespielt, nichts kaputt.
+    doc(&mut s, "geht noch", T0);
+    assert_eq!(titles(&s), ["geht noch"]);
+}
+
+/// Datenbank im Stand von Schema-Version 2 (vor den Aufgaben).
+fn v2_database(path: &Path) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch(include_str!("../migrations/0001_init.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/0002_people.sql"))
+        .unwrap();
+    c.pragma_update(None, "user_version", 2).unwrap();
+    c.execute(
+        "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at) VALUES ('d1', 'Vorher', 1, 'UTC', 1, 1)",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn migration_is_preceded_by_a_backup_of_the_old_schema() {
+    let d = tmp("migrate");
+    let bdir = d.0.join("backups");
+    let path = d.0.join("c.db");
+    v2_database(&path);
+    let (s, _) = Store::open_with_backups(&path, &bdir, T0).unwrap();
+    assert_eq!(titles(&s), ["Vorher"]);
+    let list = backup::list(&bdir).unwrap();
+    let pre = list
+        .iter()
+        .find(|b| b.reason == Reason::BeforeMigration)
+        .unwrap();
+    assert_eq!(backup::verify(&bdir.join(&pre.file_name)).unwrap(), 2);
+}
+
+#[test]
+fn no_migration_without_backup() {
+    let d = tmp("nobackup");
+    let path = d.0.join("c.db");
+    v2_database(&path);
+    // Zielordner ist eine Datei: Backup unmöglich.
+    let blocker = d.0.join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![backup::DIR_SETTING, json!(blocker.join("sub")).to_string()],
+        )
+        .unwrap();
+    }
+    let err = Store::open_with_backups(&path, &d.0.join("backups"), T0)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("kein Backup"), "{err}");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let v: i64 = c
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 2);
+}
+
+#[test]
+fn configured_dir_is_used_and_newer_schema_is_refused() {
+    let d = tmp("dir");
+    let own = d.0.join("eigene");
+    let (mut s, _) = Store::open_with_backups(&d.0.join("c.db"), &d.0.join("std"), T0).unwrap();
+    s.set_setting(backup::DIR_SETTING, &json!(own.to_str().unwrap()))
+        .unwrap();
+    assert_eq!(s.backup_dir(&d.0.join("std")), own);
+    let b = s.backup_now(&d.0.join("std"), Reason::Manual, T0).unwrap();
+    assert!(own.join(&b.file_name).is_file());
+
+    // Eine Datenbank aus einer neueren Version öffnet diese Version nicht.
+    let newer = d.0.join("neu.db");
+    {
+        let c = rusqlite::Connection::open(&newer).unwrap();
+        c.pragma_update(None, "user_version", db::SCHEMA_VERSION + 1)
+            .unwrap();
+    }
+    assert!(Store::open(&newer).is_err());
+}

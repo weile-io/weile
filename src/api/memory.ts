@@ -393,6 +393,23 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     async agentStatus() {
       return null;
     },
+    async backupStatus() {
+      return null;
+    },
+    async backupNow(): Promise<never> {
+      throw new Error('Backups gibt es nur in der Desktop-App');
+    },
+    async restoreBackup(): Promise<never> {
+      throw new Error('Backups gibt es nur in der Desktop-App');
+    },
+    async chooseBackupDir(): Promise<never> {
+      throw new Error('Backups gibt es nur in der Desktop-App');
+    },
+    async resetBackupDir(): Promise<never> {
+      throw new Error('Backups gibt es nur in der Desktop-App');
+    },
+    async clearBackupWarnings() {},
+    onBackupWarning: () => () => {},
     async setAgentAccess() {
       throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
     },

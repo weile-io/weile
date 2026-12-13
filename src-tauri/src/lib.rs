@@ -8,6 +8,7 @@ mod agent;
 mod autostart;
 #[cfg(desktop)]
 mod background;
+mod backups;
 mod export_dir;
 #[cfg(desktop)]
 mod reminders;
@@ -27,7 +28,25 @@ pub(crate) type SharedStore = Arc<Mutex<Store>>;
 type Db<'a> = State<'a, SharedStore>;
 type CmdResult<T> = std::result::Result<T, String>;
 
-fn now() -> i64 {
+/// Die Datenbank ließ sich nicht öffnen: Meldung zeigen, dann beenden.
+fn fatal(app: &tauri::AppHandle, message: &str) {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+        let handle = app.clone();
+        app.dialog()
+            .message(format!(
+                "context kann die Datenbank nicht öffnen.\n\n{message}"
+            ))
+            .title("context")
+            .kind(MessageDialogKind::Error)
+            .show(move |_| handle.exit(1));
+    }
+    #[cfg(not(desktop))]
+    app.exit(1);
+}
+
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -200,7 +219,7 @@ fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
 
 #[tauri::command]
 fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
-    if export_dir::is_protected(&key) {
+    if export_dir::is_protected(&key) || key == context_core::backup::DIR_SETTING {
         return Err(format!("Einstellung {key} lässt sich so nicht ändern"));
     }
     with(&db, |s| s.set_setting(&key, &value))
@@ -239,10 +258,7 @@ fn export_all(
 /// `async`, damit der Dialog nicht auf dem Hauptthread blockiert (dort würde die App einfrieren).
 #[cfg(desktop)]
 #[tauri::command]
-async fn choose_export_dir(
-    app: tauri::AppHandle,
-    db: Db<'_>,
-) -> CmdResult<Option<String>> {
+async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     let start = {
         let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
@@ -266,6 +282,78 @@ async fn choose_export_dir(
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     export_dir::remember(&mut store, &dir)?;
     Ok(Some(dir.display().to_string()))
+}
+
+// ---------------------------------------------------------------- Backups (F21)
+
+#[tauri::command]
+fn backup_status(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
+    let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    backups::status(&app, &store)
+}
+
+#[tauri::command]
+fn backup_now(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
+    let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    backups::backup_now(&app, &store, now())
+}
+
+/// Spielt ein Backup zurück. Die Oberfläche lädt danach neu.
+#[tauri::command]
+fn restore_backup(app: tauri::AppHandle, db: Db, file_name: String) -> CmdResult<()> {
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    backups::restore(&app, &mut store, &file_name, now())
+}
+
+#[tauri::command]
+fn clear_backup_warnings(app: tauri::AppHandle) {
+    backups::clear_warnings(&app);
+}
+
+#[tauri::command]
+fn reset_backup_dir(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    backups::set_dir(&mut store, None)?;
+    backups::status(&app, &store)
+}
+
+/// Ordnerdialog für den Zielordner der Backups. `None` bei Abbruch.
+#[cfg(desktop)]
+#[tauri::command]
+async fn choose_backup_dir(
+    app: tauri::AppHandle,
+    db: Db<'_>,
+) -> CmdResult<Option<backups::Status>> {
+    use tauri_plugin_dialog::DialogExt;
+    let start = {
+        let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        store.backup_dir(&backups::default_dir(&app)?)
+    };
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Zielordner für Backups wählen");
+    if start.is_dir() {
+        dialog = dialog.set_directory(start);
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    let Some(picked) = dialog.blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let dir = picked.into_path().map_err(|e| e.to_string())?;
+    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    backups::set_dir(&mut store, Some(&dir))?;
+    // Gleich in den neuen Ordner sichern: zeigt, dass er beschreibbar ist.
+    store
+        .backup_now(
+            &backups::default_dir(&app)?,
+            context_core::backup::Reason::Manual,
+            now(),
+        )
+        .map_err(|e| e.to_string())?;
+    backups::status(&app, &store).map(Some)
 }
 
 /// Eine Textdatei (z. B. `.vcf`) in den Zielordner für Exporte schreiben; gibt den Pfad zurück.
@@ -621,6 +709,28 @@ pub fn run() {
         .on_menu_event(|app, event| background::on_menu(app, event.id().as_ref()));
     let app = builder
         .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            app.manage(backups::State::default());
+            // Öffnen mit Backup vor Migrationen und täglichem Backup (F21).
+            let store = match Store::open_with_backups(
+                &dir.join("context.db"),
+                &dir.join("backups"),
+                now(),
+            ) {
+                Ok((store, warnings)) => {
+                    for w in warnings {
+                        backups::add_warning(app.handle(), w);
+                    }
+                    store
+                }
+                Err(e) => {
+                    // Fenster bleibt unsichtbar; ohne Datenbank gibt es nichts anzuzeigen.
+                    eprintln!("context: Datenbank nicht geöffnet: {e}");
+                    fatal(app.handle(), &e.to_string());
+                    return Ok(());
+                }
+            };
             // Das Hauptfenster ist in tauri.conf.json unsichtbar angelegt: Beim Autostart bleibt
             // es versteckt (nur Tray), sonst wird es sofort gezeigt.
             #[cfg(desktop)]
@@ -631,9 +741,6 @@ pub fn run() {
             if let Some(w) = app.get_webview_window("main") {
                 w.show()?;
             }
-            let dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&dir)?;
-            let store = Store::open(&dir.join("context.db"))?;
             #[cfg(desktop)]
             let shortcut = store
                 .get_setting(quick_note::SETTING)
@@ -659,6 +766,7 @@ pub fn run() {
                     eprintln!("context: App-Menü nicht angepasst: {e}");
                 }
                 reminders::start(app.handle());
+                backups::start(app.handle().clone());
                 autostart::refresh(app.handle());
             }
             Ok(())
@@ -709,6 +817,12 @@ pub fn run() {
             import_people,
             #[cfg(desktop)]
             choose_export_dir,
+            backup_status,
+            backup_now,
+            restore_backup,
+            clear_backup_warnings,
+            reset_backup_dir,
+            choose_backup_dir,
             #[cfg(desktop)]
             autostart_status,
             #[cfg(desktop)]

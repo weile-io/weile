@@ -16,10 +16,26 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_reminders.sql"),
 ];
 
+/// Schema-Version nach allen Migrationen.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
 pub fn open(path: &Path) -> Result<Connection> {
+    let mut conn = open_unmigrated(path)?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+/// Öffnen ohne Migrationen (etwa um vorher ein Backup zu ziehen). Danach [`migrate`] aufrufen.
+pub fn open_unmigrated(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
-    prepare(conn)
+    pragmas(&conn)?;
+    Ok(conn)
+}
+
+/// Aktuelle Schema-Version der Datenbank (`PRAGMA user_version`).
+pub fn schema_version(conn: &Connection) -> Result<i64> {
+    Ok(conn.pragma_query_value(None, "user_version", |r| r.get(0))?)
 }
 
 pub fn open_in_memory() -> Result<Connection> {
@@ -27,15 +43,26 @@ pub fn open_in_memory() -> Result<Connection> {
 }
 
 fn prepare(mut conn: Connection) -> Result<Connection> {
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.pragma_update(None, "secure_delete", "ON")?;
+    pragmas(&conn)?;
     migrate(&mut conn)?;
     Ok(conn)
 }
 
-fn migrate(conn: &mut Connection) -> Result<()> {
-    let current: usize =
-        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
+fn pragmas(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    Ok(())
+}
+
+/// Wendet fehlende Migrationen an. Eine Datenbank aus einer neueren Version wird abgelehnt.
+pub fn migrate(conn: &mut Connection) -> Result<()> {
+    let version = schema_version(conn)?;
+    if version > SCHEMA_VERSION {
+        return Err(crate::Error::Invalid(format!(
+            "Die Datenbank stammt aus einer neueren Version von context (Schema {version}, diese Version kennt {SCHEMA_VERSION})"
+        )));
+    }
+    let current = version as usize;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
