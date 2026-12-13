@@ -71,6 +71,8 @@ export function uniqueNames(docs: DocumentData[]): Map<string, string> {
   return out;
 }
 
+const OWN_FILE_BLOCKS = new Set(['pdf', 'textFile']);
+
 const linkSafe = (s: string) => s.replace(/[[\]|]/g, ' ').replace(/\s+/g, ' ').trim();
 
 /**
@@ -106,7 +108,14 @@ export function prepareBlocks(
     }
     return v;
   };
-  return blocks.map((b) => ({ ...b, content: walk(b.content), children: prepareBlocks(b.children ?? [], target, personName) }));
+  return blocks.map((b) => ({
+    ...b,
+    // Eigene Anhang-Blöcke kennt BlockNotes Standard-Markdown nicht; als Datei-Block bleibt der Verweis
+    // `[Name](attachment:…)` erhalten, den der Export auf die kopierte Datei in `anhaenge/` umschreibt.
+    type: OWN_FILE_BLOCKS.has(b.type) ? 'file' : b.type,
+    content: walk(b.content),
+    children: prepareBlocks(b.children ?? [], target, personName),
+  }));
 }
 
 /** YAML-Frontmatter; Strings als JSON-Strings (gültiges YAML). `people`: Namen erwähnter Personen. */

@@ -125,6 +125,15 @@ describe('Markdown über BlockNote', () => {
     expect(md).toContain('[x] fertig');
   });
 
+  it('Anhänge (auch PDF und Textdatei) behalten im Markdown ihren Verweis attachment:…', () => {
+    const h = 'ab'.repeat(32);
+    const file = (id: string, type: string, name: string): BlockJson => ({ id, type, props: { url: `attachment:${h}`, name, caption: '' }, children: [] });
+    const md = toMarkdown(prepareBlocks([file('1', 'image', 'Foto.jpg'), file('2', 'pdf', 'Bericht.pdf'), file('3', 'textFile', 'log.txt')], () => null));
+    expect(md).toContain(`![Foto.jpg](attachment:${h})`);
+    expect(md).toContain(`[Bericht.pdf](attachment:${h})`);
+    expect(md).toContain(`[log.txt](attachment:${h})`);
+  });
+
   it('exportAll: alle lebenden Dokumente, Ordnername aus der Zeit', async () => {
     let t = Date.UTC(2026, 11, 6, 13, 0);
     const api = createMemoryApi(() => t);
