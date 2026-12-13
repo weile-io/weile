@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
+import { useContextMenu } from '../components/ContextMenu';
 import { Excerpt } from '../components/Excerpt';
 import { TaskBadge } from '../components/TaskBadge';
 import { TimeAxis } from '../components/TimeAxis';
@@ -16,13 +17,16 @@ interface Props {
   now: () => number;
   onOpen: (id: string) => void;
   onCreate: (anchorAt?: number) => void;
+  /** Rechtsklick auf einen Eintrag: in eigenem Fenster öffnen (nur Desktop). */
+  onOpenWindow?: (id: string) => void;
   onError: (message: string) => void;
   /** Zeitpunkt, zu dessen Tag beim Öffnen gesprungen wird („Gehe zu …“ in der Befehlspalette). */
   goTo?: number;
 }
 
 /** Startansicht: Liste nach Tagen mit maßstabsgetreuer Zeitachse am Rand, darüber die Suche. */
-export function TimelineView({ api, now, onOpen, onCreate, onError, goTo }: Props) {
+export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpenWindow }: Props) {
+  const menu = useContextMenu();
   const [docs, setDocs] = useState<DocumentMeta[] | null>(null);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[] | null>(null); // null = keine Suche aktiv
@@ -148,6 +152,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo }: Prop
 
   return (
     <main className="ctx-timeline">
+      {menu.element}
       {docs.length === 0 ? (
         <div className="ctx-empty">
           <p>Noch keine Dokumente.</p>
@@ -201,7 +206,18 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo }: Prop
                     </li>
                   ) : (
                     <li key={r.key} data-anchor={r.doc.anchorAt}>
-                      <button type="button" className="ctx-entry" onClick={() => onOpen(r.doc.id)}>
+                      <button
+                        type="button"
+                        className="ctx-entry"
+                        onClick={() => onOpen(r.doc.id)}
+                        onContextMenu={(e) =>
+                          onOpenWindow &&
+                          menu.open(e, [
+                            { label: 'Öffnen', run: () => onOpen(r.doc.id) },
+                            { label: 'In neuem Fenster öffnen', run: () => onOpenWindow(r.doc.id) },
+                          ])
+                        }
+                      >
                         <span className="ctx-entry__time">{formatTime(r.doc.anchorAt)}</span>
                         <EntryText doc={r.doc} excerpt={excerpts.get(r.doc.id)} />
                         <span className="ctx-entry__tags">

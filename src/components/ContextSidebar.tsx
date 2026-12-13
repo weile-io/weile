@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ContextApi, DocumentMeta, MentionedPerson, NearDocument, ParallelDocument } from '../api/types';
 import { docLinkStore, documentLabel, personStore } from '../editor/docLinkStore';
+import { useContextMenu } from './ContextMenu';
 import { personSubtitle } from '../lib/people';
 import { formatDay, formatDelta, formatTime, HOUR } from '../lib/time';
 import { TaskBadge } from './TaskBadge';
@@ -26,6 +27,8 @@ interface Props {
   /** Dokument neben dem aktuellen öffnen (F3); ohne → kein Knopf. */
   onOpenSide?: (id: string) => void;
   onOpenPerson: (id: string) => void;
+  /** Rechtsklick: in eigenem Fenster öffnen (nur Desktop). */
+  onOpenWindow?: (id: string) => void;
   onError: (message: string) => void;
 }
 
@@ -44,7 +47,8 @@ export const cardTitle = (m: DocumentMeta) =>
 const when = (m: DocumentMeta) => `${formatDay(m.anchorAt)} · ${formatTime(m.anchorAt)}`;
 
 /** Seitenleiste im Dokument: zeitlich nah, parallel bearbeitet, Backlinks, erwähnte Personen. */
-export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpenPerson, onError }: Props) {
+export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpenWindow, onOpenPerson, onError }: Props) {
+  const menu = useContextMenu();
   const [hours, setHours] = useState<number | null>(null);
   const [near, setNear] = useState<NearDocument[]>([]);
   const [parallel, setParallel] = useState<ParallelDocument[]>([]);
@@ -98,6 +102,13 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
             else setPreview(open ? null : key);
           }}
           onDoubleClick={() => onOpen(m.id)}
+          onContextMenu={(e) =>
+            menu.open(e, [
+              { label: 'Öffnen', run: () => onOpen(m.id) },
+              ...(onOpenSide ? [{ label: 'Daneben öffnen', run: () => onOpenSide(m.id) }] : []),
+              ...(onOpenWindow ? [{ label: 'In neuem Fenster öffnen', run: () => onOpenWindow(m.id) }] : []),
+            ])
+          }
         >
           <span className="ctx-card__meta">{meta}</span>
           <span className="ctx-card__title">{cardTitle(m)}</span>
@@ -141,6 +152,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
 
   return (
     <aside className="ctx-sidebar" aria-label="Kontext">
+      {menu.element}
       <section>
         <div className="ctx-sidebar__row">
           <h2 className="ctx-sidebar__h">Zeitlich nah</h2>

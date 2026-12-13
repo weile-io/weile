@@ -116,3 +116,56 @@ describe('DocWindow', () => {
     expect((await api.listDocuments()).map((d) => d.title)).toEqual(['Bleibt']);
   });
 });
+
+describe('Symbol und Rechtsklick', () => {
+  it('Symbol im Notizkopf öffnet das Fenster', async () => {
+    const { api } = desktop();
+    const m = await api.createDocument('Europe/Berlin', NOW);
+    await api.setTitle(m.id, 'Mit Symbol');
+    render(<App api={api} now={() => NOW} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Mit Symbol/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'In neuem Fenster öffnen' }));
+    await waitFor(() => expect(api.openDocWindow).toHaveBeenCalledWith(m.id));
+    await waitFor(() => expect(screen.queryByTestId('editor')).toBeNull());
+  });
+
+  it('Rechtsklick auf einen Timeline-Eintrag: Menü; Fenster öffnet, Timeline bleibt', async () => {
+    const { api } = desktop();
+    const m = await api.createDocument('Europe/Berlin', NOW);
+    await api.setTitle(m.id, 'Rechtsklick');
+    render(<App api={api} now={() => NOW} />);
+    const entry = await screen.findByRole('button', { name: /Rechtsklick/ });
+    fireEvent.contextMenu(entry, { clientX: 50, clientY: 60 });
+    const menu = screen.getByRole('menu', { name: 'Kontextmenü' });
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Öffnen', 'In neuem Fenster öffnen']);
+    expect(screen.getByRole('menuitem', { name: 'Öffnen' })).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'In neuem Fenster öffnen' }), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'In neuem Fenster öffnen' }));
+    await waitFor(() => expect(api.openDocWindow).toHaveBeenCalledWith(m.id));
+    expect(screen.queryByRole('menu', { name: 'Kontextmenü' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Rechtsklick/ })).toBeInTheDocument(); // Timeline bleibt
+  });
+
+  it('Rechtsklick-Menü schließt mit Esc und Klick daneben; im Browser kein eigenes Menü', async () => {
+    const { api } = desktop();
+    const m = await api.createDocument('Europe/Berlin', NOW);
+    await api.setTitle(m.id, 'Schließen');
+    const { unmount } = render(<App api={api} now={() => NOW} />);
+    const entry = await screen.findByRole('button', { name: /Schließen/ });
+    fireEvent.contextMenu(entry);
+    fireEvent.keyDown(screen.getByRole('menu', { name: 'Kontextmenü' }), { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'Kontextmenü' })).toBeNull();
+    fireEvent.contextMenu(entry);
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('menu', { name: 'Kontextmenü' })).toBeNull();
+    unmount();
+
+    const browser = createMemoryApi(() => NOW);
+    const b = await browser.createDocument('Europe/Berlin', NOW);
+    await browser.setTitle(b.id, 'Vorschau');
+    render(<App api={browser} now={() => NOW} />);
+    fireEvent.contextMenu(await screen.findByRole('button', { name: /Vorschau/ }));
+    expect(screen.queryByRole('menu', { name: 'Kontextmenü' })).toBeNull();
+  });
+});

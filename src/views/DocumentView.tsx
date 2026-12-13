@@ -16,6 +16,15 @@ const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.E
 
 export const TITLE_SAVE_DELAY_MS = 500;
 
+/** Symbol: Fenster mit Pfeil nach außen. */
+const NewWindowIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M14 4h6v6" />
+    <path d="M20 4l-8 8" />
+    <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
+  </svg>
+);
+
 interface Props {
   api: ContextApi;
   id: string;
@@ -32,7 +41,9 @@ interface Props {
   /** Dokument aus der Kontext-Seitenleiste neben diesem öffnen. */
   onOpenSide?: (id: string) => void;
   /** Diese Notiz in einem eigenen Fenster öffnen (nur Desktop). */
-  onOpenWindow?: () => void;
+  onOpenWindow?: (id: string) => void;
+  /** Symbol „In neuem Fenster öffnen“ im Kopf zeigen (nicht, wenn die Notiz schon ein eigenes Fenster ist). */
+  windowButton?: boolean;
   /** Ohne Kontext-Seitenleiste (Hauptdokument, während daneben ein zweites offen ist). */
   hideSidebar?: boolean;
   /** Zweites Dokument daneben: eigene Kopfzeile statt „Löschen“, keine Seitenleiste. */
@@ -48,7 +59,7 @@ interface PastState {
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, hideSidebar, side }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, hideSidebar, side }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
@@ -276,11 +287,22 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             <button type="button" className="ctx-btn" aria-pressed={points !== null} onClick={() => void toggleHistory()}>
               Historie
             </button>
+            {onOpenWindow && windowButton && !side && (
+              <button
+                type="button"
+                className="ctx-btn ctx-btn--quiet ctx-btn--icon"
+                title="In neuem Fenster öffnen"
+                aria-label="In neuem Fenster öffnen"
+                onClick={() => onOpenWindow(id)}
+              >
+                <NewWindowIcon />
+              </button>
+            )}
             {!trashed && !side && (
               <Menu
                 label="Weitere Aktionen für dieses Dokument"
                 items={[
-                  ...(onOpenWindow ? [{ label: 'In neuem Fenster öffnen', run: onOpenWindow }] : []),
+                  ...(onOpenWindow && windowButton ? [{ label: 'In neuem Fenster öffnen', run: () => onOpenWindow(id) }] : []),
                   { label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() },
                 ]}
               />
@@ -391,7 +413,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         )}
       </Pane>
       {!side && !hideSidebar && (
-        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenPerson={onOpenPerson} onError={onError} />
+        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onError={onError} />
       )}
     </div>
   );

@@ -116,9 +116,14 @@ export function App({ api, now = Date.now }: Props) {
       try {
         await flushAll();
         await api.openDocWindow(id);
-        const { pos: p } = nav.current;
-        if (p > 0) setPos(p - 1);
-        else go({ view: 'timeline' });
+        // Zeigt das Hauptfenster gerade diese Notiz, geht es zurück (bzw. schließt die zweite Spalte).
+        const { stack: s, pos: p } = nav.current;
+        const r = s[p];
+        if (r.view === 'doc' && r.side === id) go({ view: 'doc', id: r.id });
+        else if (r.view === 'doc' && r.id === id) {
+          if (p > 0) setPos(p - 1);
+          else go({ view: 'timeline' });
+        } else inWindow.current.delete(id);
       } catch (e) {
         inWindow.current.delete(id);
         setError(`Fenster konnte nicht geöffnet werden: ${String(e)}`);
@@ -151,7 +156,9 @@ export function App({ api, now = Date.now }: Props) {
   const openDocs = useRef<string[]>([]);
   useEffect(() => {
     const open = route.view === 'doc' ? [route.id, ...(route.side ? [route.side] : [])] : [];
-    const left = openDocs.current.filter((id) => !open.includes(id) && !inWindow.current.has(id));
+    const gone = openDocs.current.filter((id) => !open.includes(id));
+    // Was ins eigene Fenster gewandert ist, wird nicht verworfen (gilt nur für dieses Verlassen).
+    const left = gone.filter((id) => !inWindow.current.delete(id));
     openDocs.current = open;
     if (!left.length) return;
     void (async () => {
@@ -569,6 +576,7 @@ export function App({ api, now = Date.now }: Props) {
           now={now}
           goTo={route.at}
           onOpen={(id) => openDoc(id)}
+          onOpenWindow={api.windowsSupported ? (id) => void openInWindow(id) : undefined}
           onCreate={(at) => void create(at)}
           onError={onError}
         />
@@ -612,7 +620,7 @@ export function App({ api, now = Date.now }: Props) {
             onOpen={openDoc}
             onOpenPerson={(personId) => go({ view: 'person', id: personId })}
             onOpenSide={openSide}
-            onOpenWindow={api.windowsSupported ? () => void openInWindow(route.id) : undefined}
+            onOpenWindow={api.windowsSupported ? (docId) => void openInWindow(docId) : undefined}
             hideSidebar={route.side !== undefined}
             onTrashed={onTrashed}
             onError={onError}

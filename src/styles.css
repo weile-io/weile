@@ -395,3 +395,5 @@ button.ctx-nav__item:not([aria-current]):hover { color: var(--ink); background: 
 
 /* Notiz in eigenem Fenster */
 .ctx-docwindow__title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-contextmenu { position: fixed; right: auto; z-index: 60; }
+.ctx-btn--icon { min-width: 40px; padding: 0 10px; justify-content: center; }
