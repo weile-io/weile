@@ -36,11 +36,11 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   in diesem Fenster nicht einzeln abrufbar.
 - **Papierkorb:** wird nie automatisch geleert (so entschieden). Endgültiges Löschen betrifft
   keine Sicherungskopien der Datenbankdatei.
-- **Navigation:** Wer per „Zurück“ auf ein endgültig gelöschtes Dokument kommt, sieht nur die
-  allgemeine Fehlermeldung „Dokument konnte nicht geladen werden“. Hier fehlt ein eigener
-  Hinweis.
-- **Gelöschtes Dokument:** Die Historie lässt sich öffnen und ein Stand wiederherstellen, obwohl
-  das Dokument im Papierkorb liegt. Das sollte gesperrt sein.
+- **Navigation:** Wer per „Zurück“ auf ein endgültig gelöschtes Dokument kommt, sieht den
+  Hinweis „wurde endgültig gelöscht“. Der Eintrag bleibt aber im Zurück-Verlauf; er wird nicht
+  übersprungen.
+- **Gelöschtes Dokument:** Die Historie lässt sich ansehen, einen Stand wiederherstellen kann man
+  erst nach dem Zurückholen aus dem Papierkorb (der Kern lehnt das Speichern ohnehin ab).
 - **`Strg/⌘ + K`** wird vor dem Editor abgefangen. Ob BlockNote das Kürzel selbst (z. B. für
   Links) belegt, ist nicht geprüft.
 - **Aufgaben:** „Stand wiederherstellen“ in der Historie setzt auch Haken zurück (folgerichtig,
@@ -101,8 +101,9 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   - Geprüft mit Komponententests und in der Browser-Vorschau (Tippen in der zweiten Spalte
     wird gespeichert, Tauschen lädt den gespeicherten Stand). Im Desktop-Fenster (WebKitGTK)
     nicht gesondert geprüft. Das Layout nutzt CSS `:has()`, das WebKit seit Safari 15.4 kann.
-- **Fälligkeit:** Der Status eines Chips (überfällig/heute) wird beim Anzeigen berechnet und
-  aktualisiert sich nicht von selbst, wenn die App über Mitternacht offen bleibt. Ganztägige
+- **Fälligkeit:** Der Status eines Chips (überfällig/heute), die Abzeichen an Dokumentkarten und
+  die Gruppen der Aufgabenansicht werden jede Minute neu berechnet (gemeinsamer Takt,
+  `src/lib/clock.ts`), stimmen also auch, wenn die App über Mitternacht offen bleibt. Ganztägige
   Fälligkeiten hängen am Tagesbeginn der Zone, in der sie gesetzt wurden; nach einer Reise in
   eine andere Zone kann der Tag um eins verrutscht angezeigt werden. Es gibt keine
   Wiederholungen.
@@ -113,8 +114,10 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   - Kein „Später erinnern“: Eine verschickte Erinnerung kommt nicht wieder, außer die
     Fälligkeit wird geändert.
   - Geprüft nur unter Linux, mit einem nachgebauten Benachrichtigungsdienst unter Xvfb: Die
-    Meldung kommt einmal, der Klick öffnet die Aufgabenansicht. Unter Linux heißt der Absender
-    „context-app“ (Name der Programmdatei).
+    Meldung kommt einmal, der Klick öffnet die Aufgabenansicht. Unter Linux ist der Absender der
+    Name der Programmdatei (`notify-rust`, vom Plugin nicht überschrieben); seit 13.12.2026 heißt
+    sie `weile` statt `context-app`. Die Meldung selbst mit dem neuen Namen ist nicht erneut
+    ausgelöst worden.
   - **macOS** nicht geprüft. Laut Plugin-Quelltext fragt das Plugin auf dem Desktop nicht nach
     einer Erlaubnis; in der Entwicklungsversion erscheinen Meldungen als „Terminal“. Ob macOS
     Meldungen einer nur ad-hoc signierten App zeigt, ist offen; dafür gibt es die
@@ -155,14 +158,17 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   hat Komponententests. **Nicht geprüft:** Ordnerdialog für den Zielordner in der echten App,
   Wiederherstellen in der echten App (inkl. Neuladen), die stündliche Prüfung über Tage, die
   Fehlermeldung mit Beenden, wenn das Backup vor einer Migration scheitert. Ein Backup im selben
-  Ordner wie die Datenbank schützt nicht vor Plattenausfall; Anhänge (F23) sind noch nicht dabei.
+  Ordner wie die Datenbank schützt nicht vor Plattenausfall. Anhänge (F23) werden bei jedem Backup
+  nach `<Backup-Ordner>/attachments/` gespiegelt und beim Wiederherstellen zurückgeholt.
 - **Anhänge (F23):** Kern (Ablage, Doppeltes, Aufräumen, Backups, EXIF) und Oberfläche (Reinziehen
   in Timeline und Notiz, Blöcke) haben Tests; im Browser mit Chrome per Skript reingezogen: Bild,
   PDF, Text und Dateikarte werden angezeigt. **Nicht geprüft:** Reinziehen aus dem Finder/Explorer
   in der echten App (WKWebView, WebView2, WebKitGTK), PDF-Anzeige außerhalb von Chrome (unter
   Linux/WebKitGTK vermutlich keine eingebettete PDF-Ansicht), HEIC-Bilder, Spulen in Videos über
-  das eigene Protokoll, „Öffnen“ im zugehörigen Programm, Dateien nahe 512 MB. Der Export enthält
-  die Dateien noch nicht. Gespiegelte Anhänge im Backup-Ordner werden nie aufgeräumt.
+  das eigene Protokoll, „Öffnen“ im zugehörigen Programm, Dateien nahe 512 MB. Der Export kopiert
+  die Dateien, auf die JSON (auch frühere Fassungen) oder Markdown verweisen, nach `anhaenge/` und
+  verlinkt sie im Markdown relativ; Anhänge nur aus Dokumenten im Papierkorb bleiben draußen.
+  Geprüft mit Rust- und Komponententests, nicht in der echten App. Gespiegelte Anhänge im Backup-Ordner werden nie aufgeräumt.
 - **Bibliotheksordner (F22):** Kopieren, Prüfen, Aufräumen, Sperre und Sync-Erkennung haben
   Rust-Tests, die Ansicht Komponententests. **Geprüft (13.12.2026, macOS):** Verschieben in der
   echten App (Ordnerdialog, Kopie, Weiterarbeiten am neuen Ort). **Nicht geprüft:** „Andere
@@ -178,10 +184,10 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - **Keine Verschlüsselung:** Notizen, Kontaktdaten Dritter und das MCP-Token (`agentToken`)
   stehen im Klartext in der Datenbank. Bewusst so (ARCHITECTURE.md 6.9, 6.11); setzt
   Festplattenverschlüsselung voraus.
-- **SQLite-Version prüfen:** Laut sqlite.org (howtocorrupt.html 8.1, wal.html 11) gab es von 3.7.0
-  bis 3.51.2 einen Fehler beim Zurücksetzen der WAL-Datei, behoben in 3.51.3 (auch 3.44.6,
-  3.50.7). Welche Version `libsqlite3-sys` 0.40.0 (Feature `bundled`) mitbringt, ist nicht
-  nachgesehen.
+- **SQLite-Version (geprüft 13.12.2026):** Laut sqlite.org (howtocorrupt.html 8.1, wal.html 11)
+  gab es von 3.7.0 bis 3.51.2 einen Fehler beim Zurücksetzen der WAL-Datei, behoben in 3.51.3.
+  `libsqlite3-sys` 0.40.0 (Feature `bundled`) bringt laut seinem `sqlite3.h` SQLite 3.54.1 mit,
+  ist also nicht betroffen. Bei einem Update der Crate erneut nachsehen.
 - **Nicht geprüft:** konkrete Pfade von `app_data_dir` je Betriebssystem, Umleitung von
   „Dokumente“ durch OneDrive, Bild-/Dateiblöcke von BlockNote (alles Trainingswissen).
 
@@ -237,9 +243,9 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Quellcode von tao, nicht ausprobiert).
 - **Windows nicht bedient:** Linksklick aufs Tray-Symbol, Rechtsklick-Menü. Ob Abmelden oder
   Herunterfahren durch das abgefangene Schließen verzögert wird, ist nicht geprüft.
-- **Fehlt unter Linux die AppIndicator-Bibliothek,** steht ein Panic-Stacktrace in der Ausgabe
-  (der Panic wird abgefangen, die App läuft weiter). Schöner wäre, vorher zu prüfen, ob die
-  Bibliothek ladbar ist.
+- **Fehlt unter Linux die AppIndicator-Bibliothek,** prüft die App das vorher (dieselben vier
+  Dateinamen wie `libappindicator-sys` 0.10.0) und meldet nur eine Zeile; der Panic bleibt als
+  Rückfallebene abgefangen. Geprüft unter Xvfb mit und ohne installiertes Paket.
 - **Beenden wartet höchstens 3 s** auf das Speichern; dauert es länger (sehr große Dokumente,
   hängendes Frontend), wird trotzdem beendet.
 - **Snap/Flatpak:** Die Einzelinstanz braucht dort zusätzliche D-Bus-Freigaben (Plugin-Doku).
@@ -276,8 +282,9 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 ## 4c. Autostart (F9, umgesetzt)
 
 - Standard **aus**; einschalten in der Übersicht (`Strg/⌘ + /`). Der Eintrag liegt beim
-  Betriebssystem (`tauri-plugin-autostart` 2.7.0): Linux `~/.config/autostart/context.desktop`,
-  macOS LaunchAgent `~/Library/LaunchAgents/context.plist`, Windows Registry (Run-Schlüssel).
+  Betriebssystem (`tauri-plugin-autostart` 2.7.0): Linux `~/.config/autostart/Weile.desktop`,
+  macOS ein LaunchAgent, Windows Registry (Run-Schlüssel); benannt nach dem Produktnamen
+  (`package_info().name`), nicht nach der Programmdatei.
 - Beim Autostart läuft die App mit `--autostart` und bleibt versteckt (Fenster in
   `tauri.conf.json` unsichtbar angelegt, beim normalen Start in `setup` gezeigt).
 - Bei jedem Start (nicht in der Entwicklungsversion) wird ein vorhandener Eintrag neu
@@ -303,5 +310,9 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   oder echte App) fehlt in der CI.
 - BlockNote ist vor 1.0 (0.57.1). Bei Updates die ID-Stabilität erneut prüfen, mit dem Spike in
   `spikes/blocknote-ids/`. Die `@blocknote/xl-*`-Pakete (GPL) weiter meiden.
-- Stand nach Personen und MCP (09.12.2026): 150 Frontend-Tests, 87 Rust-Tests, 16 Browser-Tests
-  (Playwright), lokal unter Linux grün. Die CI auf macOS/Windows lief dafür noch nicht.
+- Stand 13.12.2026: 304 Frontend-Tests, 19 Browser-Tests (Playwright) und 142 Rust-Tests des
+  ganzen Workspaces (inkl. `src-tauri`, `clippy` und `fmt` wie in der CI) lokal unter Linux grün.
+- **Die CI lief seit dem 9.12.2026 nicht:** GitHub startete die Jobs wegen eines
+  Abrechnungsproblems des Kontos nicht (rote Läufe ohne Testausgabe). Alles seit dem letzten
+  grünen Lauf (7.12.) ist unter macOS und Windows weder getestet noch gebaut. Die CI baut jetzt
+  mit `--locked`, damit eine veraltete `Cargo.lock` auffällt statt still ergänzt zu werden.

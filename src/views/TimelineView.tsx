@@ -221,7 +221,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
                         <span className="ctx-entry__time">{formatTime(r.doc.anchorAt)}</span>
                         <EntryText doc={r.doc} excerpt={excerpts.get(r.doc.id)} />
                         <span className="ctx-entry__tags">
-                          <TaskBadge meta={r.doc} now={t} />
+                          <TaskBadge meta={r.doc} now={now} />
                           {r.doc.tags.map((tag) => (
                             <span key={tag} className="ctx-tag">
                               #{tag}

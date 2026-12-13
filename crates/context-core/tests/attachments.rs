@@ -197,3 +197,62 @@ fn jpeg_with_exif(date: &str, offset: &str) -> Vec<u8> {
     out.extend_from_slice(&[0xFF, 0xD9]);
     out
 }
+
+#[test]
+fn export_copies_referenced_files_and_links_them_in_markdown() {
+    use context_core::export::write_export;
+    let d = tmp("export");
+    let mut s = store(&d);
+    let a = s
+        .add_attachment("foto.jpg", "image/jpeg", b"jpegdaten", T0)
+        .unwrap();
+    let old = s
+        .add_attachment("alt.txt", "text/plain", b"frueher", T0)
+        .unwrap();
+    let hidden = s
+        .add_attachment("geheim.pdf", "", b"%PDF-1.4 g", T0)
+        .unwrap();
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    // Frühere Fassung verweist auf `alt.txt`, die aktuelle nur noch auf das Foto.
+    s.save_document(&id, &[file_block("f", &old.url, "alt.txt")], T0)
+        .unwrap();
+    s.save_document(&id, &[file_block("f", &a.url, "foto.jpg")], T0 + 3_600_000)
+        .unwrap();
+    // Anhang nur in einem Dokument im Papierkorb: gehört nicht in den Export.
+    let gone = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&gone, &[file_block("g", &hidden.url, "geheim.pdf")], T0)
+        .unwrap();
+    s.trash(&gone, T0).unwrap();
+
+    let files = vec![ExportFile {
+        id: id.clone(),
+        name: "notiz".into(),
+        markdown: format!("![foto.jpg]({})\n", a.url),
+    }];
+    let dir = write_export(&s, &d.0.join("out"), "export", &files, None).unwrap();
+    let adir = dir.join("anhaenge");
+    let foto = format!("{}.jpg", a.attachment.hash);
+    assert_eq!(std::fs::read(adir.join(&foto)).unwrap(), b"jpegdaten");
+    assert_eq!(
+        std::fs::read(adir.join(format!("{}.txt", old.attachment.hash))).unwrap(),
+        b"frueher"
+    );
+    assert!(!adir
+        .join(format!("{}.pdf", hidden.attachment.hash))
+        .exists());
+    assert_eq!(std::fs::read_dir(&adir).unwrap().count(), 2);
+    let md = std::fs::read_to_string(dir.join("markdown").join("notiz.md")).unwrap();
+    assert_eq!(md, format!("![foto.jpg](../anhaenge/{foto})\n"));
+}
+
+#[test]
+fn export_without_attachments_has_no_folder() {
+    use context_core::export::write_export;
+    let d = tmp("export-none");
+    let mut s = store(&d);
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&id, &[file_block("f", "https://example.org/x", "x")], T0)
+        .unwrap();
+    let dir = write_export(&s, &d.0.join("out"), "export", &[], None).unwrap();
+    assert!(!dir.join("anhaenge").exists());
+}

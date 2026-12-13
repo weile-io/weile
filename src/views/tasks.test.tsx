@@ -4,6 +4,7 @@ import type { BlockJson } from '../api/types';
 import { App } from '../App';
 import { dueOf, findTasks, replaceDue, withTaskChecked, withTaskDue } from '../lib/blocks';
 import { flushAll, trackSave } from '../lib/pendingSaves';
+import { TICK_MS } from '../lib/clock';
 import { HOUR, MINUTE } from '../lib/time';
 
 vi.mock('../editor/Editor', () => ({
@@ -247,6 +248,31 @@ describe('Aufgabenansicht: Fälligkeit', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Fälligkeit setzen für „Ohne“' })).toBeInTheDocument());
     const content = (await api.getDocument(doc)).blocks[3].content as { type: string }[];
     expect(content.map((c) => c.type)).toEqual(['text']);
+  });
+
+  it('nach Mitternacht rutscht „Heute“ ohne Neuladen nach „Überfällig“', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const api = createMemoryApi(() => BASE);
+      const d = await api.createDocument('Europe/Berlin', BASE - 2 * HOUR);
+      await api.setTitle(d.id, 'Wattturnier');
+      await api.saveDocument(d.id, [{ ...todo('c', 'Heute '), content: [...text('Heute '), dueEl(new Date(2026, 11, 6).getTime())] }]);
+      let t = BASE + HOUR;
+      render(<App api={api} now={() => t} />);
+      const badge = await screen.findByRole('img', { name: '1 offene Aufgabe, nächste fällig heute' });
+      expect(badge).toHaveClass('ctx-taskbadge--today');
+      fireEvent.click(screen.getByRole('button', { name: 'Aufgaben' }));
+      await screen.findByRole('heading', { name: 'Aufgaben' });
+      expect(screen.getByRole('region', { name: 'Heute' })).toBeInTheDocument();
+
+      t = new Date(2026, 11, 7, 0, 5).getTime(); // App bleibt über Mitternacht offen
+      act(() => vi.advanceTimersByTime(TICK_MS));
+      expect(screen.getByRole('region', { name: 'Überfällig' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Heute' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Fällig gestern – ändern' })).toHaveClass('ctx-due--overdue');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Escape schließt den Wähler ohne Änderung; Fehler werden gemeldet', async () => {

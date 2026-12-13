@@ -59,6 +59,8 @@ interface PastState {
 export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
+  // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
+  const [missing, setMissing] = useState(false);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
   const [picking, setPicking] = useState(false);
@@ -79,6 +81,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   useEffect(() => {
     let alive = true;
     setDoc(null);
+    setMissing(false);
     api
       .getDocument(id)
       .then((d) => {
@@ -87,7 +90,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         setMeta(d);
         setTitle(d.title);
       })
-      .catch((e) => onError(`Dokument konnte nicht geladen werden: ${String(e)}`));
+      .catch((e) => {
+        if (!alive) return;
+        if (/Nicht gefunden: Dokument/.test(String(e))) setMissing(true);
+        else onError(`Dokument konnte nicht geladen werden: ${String(e)}`);
+      });
     return () => {
       alive = false;
     };
@@ -146,6 +153,31 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
 
   const Pane = side ? 'section' : 'main';
   const paneLabel = side ? 'Zweites Dokument' : undefined;
+  if (missing)
+    return (
+      <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
+        <Pane className="ctx-doc" aria-label={paneLabel}>
+          <div className="ctx-doc__toolbar" role="toolbar" aria-label="Notiz">
+            {onBack && !side && (
+              <button type="button" className="ctx-btn ctx-btn--quiet ctx-tool" title="Zurück zur vorigen Ansicht (Strg/⌘ + [)" onClick={onBack}>
+                <BackIcon />
+                <span>Zurück</span>
+              </button>
+            )}
+            <span className="ctx-spacer" />
+            {(side?.onClose ?? onClose) && (
+              <button type="button" className="ctx-btn ctx-btn--quiet ctx-tool" title="Schließen" onClick={side?.onClose ?? onClose}>
+                <CloseIcon />
+                <span>Schließen</span>
+              </button>
+            )}
+          </div>
+          <div className="ctx-notice" role="status">
+            <span>Dieses Dokument wurde endgültig gelöscht und lässt sich nicht mehr öffnen.</span>
+          </div>
+        </Pane>
+      </div>
+    );
   if (!doc || !meta)
     return (
       <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
@@ -198,6 +230,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
 
   const restore = async () => {
     if (!past || !points || points[index]?.at !== past.at) return; // Stand noch nicht geladen
+    if (meta.deletedAt !== null) return; // im Papierkorb schreibgeschützt
     setRestoring(true);
     try {
       await api.restoreVersion(id, past.at);
@@ -389,6 +422,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             onChange={(i) => void changeIndex(i)}
             onRestore={() => void restore()}
             restoring={restoring}
+            readOnly={trashed}
             counts={shown ? { changed: shown.changed.length, removed: shown.removed.length } : undefined}
           />
         )}

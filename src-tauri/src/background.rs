@@ -184,12 +184,37 @@ pub fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
 }
 
+/// Unter Linux: Lädt sich eine der Bibliotheken, die `libappindicator-sys` versucht? Gleiche
+/// Namen und Reihenfolge wie dort (0.10.0, `src/lib.rs`, inkl. der Namen ohne `.1`).
+#[cfg(target_os = "linux")]
+fn appindicator_available() -> bool {
+    [
+        "libayatana-appindicator3.so.1",
+        "libappindicator3.so.1",
+        "libayatana-appindicator3.so",
+        "libappindicator3.so",
+    ]
+    .iter()
+    // SAFETY: wie in libappindicator-sys; die Bibliothek wird nur geladen und wieder freigegeben.
+    .any(|&name| unsafe { libloading::Library::new(name) }.is_ok())
+}
+
 /// Tray-Symbol mit Menü. Unter Linux kommen Klicks auf das Symbol nicht an (nur das Menü), und
 /// `libappindicator-sys` bricht mit einem Panic ab, wenn keine AppIndicator-Bibliothek installiert
-/// ist. Das wird abgefangen: Die App läuft dann ohne Tray-Symbol weiter.
+/// ist. Deshalb wird vorher geprüft, ob sie ladbar ist; der Panic bleibt zusätzlich abgefangen.
+/// Die App läuft dann ohne Tray-Symbol weiter.
 pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::TrayIconBuilder;
+
+    #[cfg(target_os = "linux")]
+    if !appindicator_available() {
+        return Err(
+            "Tray-Symbol nicht verfügbar: AppIndicator-Bibliothek fehlt \
+                    (Paket libayatana-appindicator3-1)"
+                .into(),
+        );
+    }
 
     let build = || -> tauri::Result<()> {
         let menu = Menu::with_items(

@@ -205,6 +205,38 @@ describe('Papierkorb', () => {
     expect(screen.getByRole('button', { name: 'Weitere Aktionen für dieses Dokument' })).toBeInTheDocument();
   });
 
+  it('Historie eines gelöschten Dokuments: ansehen ja, Stand wiederherstellen nein', async () => {
+    const { api, plan } = await world();
+    await api.saveDocument(plan, [p('Planung der Preise'), p('Nachtrag')]);
+    fireEvent.click(screen.getByRole('button', { name: /Wattturnier/ }));
+    await docMenu('In den Papierkorb');
+    await screen.findByText(/liegt jetzt im Papierkorb/);
+    ctrl('['); // zurück
+    await screen.findByText(/liegt im Papierkorb und ist schreibgeschützt/);
+    fireEvent.click(screen.getByRole('button', { name: 'Historie' }));
+    const slider = await screen.findByRole('slider');
+    expect(screen.getByText('aktueller Stand')).toBeInTheDocument();
+    fireEvent.change(slider, { target: { value: '0' } });
+    expect(await screen.findByText(/erst das Dokument aus dem Papierkorb holen/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Diesen Stand wiederherstellen' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Zum aktuellen Stand' })).toBeInTheDocument();
+  });
+
+  it('zurück zu einem endgültig gelöschten Dokument: eigener Hinweis statt Fehler', async () => {
+    const { api, plan } = await world();
+    fireEvent.click(screen.getByRole('button', { name: /Wattturnier/ }));
+    await screen.findByDisplayValue('Wattturnier');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await screen.findByRole('searchbox');
+    await api.trash(plan);
+    await api.purge(plan);
+    ctrl('['); // zurück
+    expect(await screen.findByText(/wurde endgültig gelöscht/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Schließen/ }));
+    expect(await screen.findByRole('searchbox')).toBeInTheDocument();
+  });
+
   it('Ansicht: wiederherstellen, einzeln endgültig löschen (mit Abbrechen), leeren', async () => {
     const { api, plan, call } = await world();
     const extra = (await api.createDocument('Europe/Berlin', BASE)).id;

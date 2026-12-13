@@ -433,6 +433,12 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
   `anchor_at` (ISO 8601 mit Offset), `anchor_tz`, `tags`. Inhalt über BlockNotes
   `blocksToMarkdownLossy`; vorher werden `docLink` → `[[Titel]]` und `tag` → `#tag` umgesetzt.
   Damit ist der Export in Obsidian u. ä. nutzbar.
+- **Anhänge (seit 13.12.2026):** Rust sucht in JSON (samt Historie) und Markdown alle Verweise
+  `attachment:<sha256>` und kopiert diese Dateien nach `anhaenge/<sha256>.<endung>`. Im Markdown
+  wird der Verweis zu `../anhaenge/<sha256>.<endung>`; im JSON bleibt `attachment:<sha256>`
+  stehen, der Dateiname im Ordner ergibt sich daraus. Eigene Blöcke (`pdf`, `textFile`) gehen als
+  `file`-Block in BlockNotes Markdown, damit der Verweis `[Name](…)` erhalten bleibt. Dokumente im
+  Papierkorb werden nicht exportiert, ihre Anhänge daher auch nicht.
 - Export läuft in Rust (Dateien schreiben, ZIP); die Markdown-Umwandlung selbst passiert im
   Frontend, weil sie BlockNote braucht, und wird an Rust übergeben.
 - Kein PDF/DOCX in v1 (die BlockNote-Exporter dafür sind `xl-*`/GPL).
@@ -780,6 +786,10 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   auf die vorhandenen Daten. Verschieben in Weiles eigenen Ordner geht danach über „Speicherort“.
 - **Unverändert** (Datenverträglichkeit): `context.db`, `context.lock`, Präfix der Backup-Dateien
   `context-…`, Protokoll `context-file://`, die Rust-Crates `context-core`/`context-mcp`/`context-app`.
+- **Programmdatei** heißt seit dem 13.12.2026 `weile` (`[[bin]]` in `src-tauri/Cargo.toml`,
+  `mainBinaryName` in `tauri.conf.json`), vorher `context-app`. Unter Linux ist das der Absender
+  der Benachrichtigungen und der Befehl im `.deb` (`/usr/bin/weile`). Autostart-Einträge zeigen
+  nach einem Start wieder auf die aktuelle Programmdatei (siehe OFFENE_PUNKTE.md 4c).
 - **Neu benannt:** Fenster, Tray, Dialoge, Meldungen, Exportordner (`weile-export-…`),
   vCard-Datei (`weile-personen-…`), MCP-Servername (`weile`; ein schon eingetragener Agent mit
   dem Namen `context` funktioniert weiter, der Name ist nur ein lokaler Alias).

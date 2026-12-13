@@ -1,12 +1,63 @@
 //! Export in einen Ordner: `json/` (verlustfrei, mit Historie; Personen unter `json/personen/`),
-//! `markdown/` (lesbar) und `personen.vcf` (vCard, vom Frontend erzeugt).
+//! `markdown/` (lesbar), `anhaenge/` (Dateien, auf die JSON oder Markdown verweisen) und
+//! `personen.vcf` (vCard, vom Frontend erzeugt).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::attachments::{is_hash, URL_PREFIX};
 use crate::model::ExportFile;
 use crate::{Error, Result, Store};
+
+/// Unterordner des Exports mit den Anhängen.
+pub const ATTACHMENTS_FOLDER: &str = "anhaenge";
+
+/// Alle `attachment:<sha256>` in einem Text (JSON oder Markdown).
+fn attachment_hashes(text: &str, out: &mut BTreeSet<String>) {
+    for (i, _) in text.match_indices(URL_PREFIX) {
+        let rest = &text[i + URL_PREFIX.len()..];
+        if let Some(h) = rest.get(..64).filter(|h| is_hash(h)) {
+            out.insert(h.to_string());
+        }
+    }
+}
+
+/// Kopiert die Anhänge nach `dir/anhaenge/<sha256>.<endung>` und gibt je Hash den Dateinamen
+/// zurück. Fehlt eine Datei (oder ist kein Ordner für Anhänge eingerichtet), fehlt sie auch hier.
+fn copy_attachments(
+    store: &Store,
+    dir: &Path,
+    hashes: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for h in hashes {
+        let Ok((_, src)) = store.attachment_path(h) else {
+            continue;
+        };
+        let name = match src.extension().and_then(|e| e.to_str()) {
+            Some(ext) => format!("{h}.{ext}"),
+            None => h.clone(),
+        };
+        let adir = dir.join(ATTACHMENTS_FOLDER);
+        fs::create_dir_all(&adir)?;
+        fs::copy(&src, adir.join(&name))?;
+        out.insert(h.clone(), name);
+    }
+    Ok(out)
+}
+
+/// Ersetzt `attachment:<sha256>` durch den relativen Pfad der kopierten Datei.
+fn link_attachments(markdown: &str, files: &BTreeMap<String, String>) -> String {
+    let mut text = markdown.to_string();
+    for (h, name) in files {
+        text = text.replace(
+            &format!("{URL_PREFIX}{h}"),
+            &format!("../{ATTACHMENTS_FOLDER}/{name}"),
+        );
+    }
+    text
+}
 
 /// Datei-/Ordnername ohne Pfadanteile und ohne Zeichen, die unter Windows, macOS oder Linux Probleme machen.
 pub fn is_safe_name(name: &str) -> bool {
@@ -60,21 +111,26 @@ pub fn write_export(
     fs::create_dir_all(dir.join("json"))?;
     fs::create_dir_all(dir.join("markdown"))?;
 
+    // Anhänge: alles, worauf das JSON (auch frühere Fassungen) oder das Markdown verweist.
+    let mut hashes = BTreeSet::new();
     for meta in store.list_documents(None, None, None)? {
         let name = names
             .get(meta.id.as_str())
             .copied()
             .unwrap_or(meta.id.as_str());
         let doc = store.export_document(&meta.id)?;
-        fs::write(
-            dir.join("json").join(format!("{name}.json")),
-            serde_json::to_vec_pretty(&doc)?,
-        )?;
+        let json = serde_json::to_string_pretty(&doc)?;
+        attachment_hashes(&json, &mut hashes);
+        fs::write(dir.join("json").join(format!("{name}.json")), json)?;
     }
+    for f in files {
+        attachment_hashes(&f.markdown, &mut hashes);
+    }
+    let copied = copy_attachments(store, &dir, &hashes)?;
     for f in files {
         fs::write(
             dir.join("markdown").join(format!("{}.md", f.name)),
-            &f.markdown,
+            link_attachments(&f.markdown, &copied),
         )?;
     }
     let people = store.list_people(None, None)?;

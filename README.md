@@ -47,7 +47,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   „…“ → Backups (eigene Ansicht, auch in der Befehlspalette); Zielordner wählbar (Standard `backups/` neben der Datenbank).
 - Export in einen wählbaren Ordner (Systemdialog, merkt sich die Wahl; anfangs Downloads): `json/`
   (verlustfrei, mit Historie, Personen unter `json/personen/`), `markdown/` (mit YAML-Frontmatter
-  und Obsidian-Links) und `personen.vcf`. Der vCard-Export allein landet im selben Ordner.
+  und Obsidian-Links), `anhaenge/` (die Dateien der Anhänge) und `personen.vcf`. Der vCard-Export allein landet im selben Ordner.
 - Tastenkürzel passend zur Plattform beschriftet (⌘ bzw. Strg). Übersicht mit `Strg/⌘ + /`;
   `/` springt ins Suchfeld der Timeline.
 - Systemweite Schnellnotiz mit `Strg/⌘ + Alt + N` (änderbar): neues Dokument zum Zeitpunkt des
