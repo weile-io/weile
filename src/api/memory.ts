@@ -429,6 +429,22 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
       calls.push(`openAttachment:${e.attachment.name}`);
       window.open(api.attachmentUrl(`attachment:${hash}`), '_blank');
     },
+    async libraryStatus() {
+      return null;
+    },
+    async moveLibrary(): Promise<never> {
+      throw new Error('Den Speicherort gibt es nur in der Desktop-App');
+    },
+    async openLibrary(): Promise<never> {
+      throw new Error('Den Speicherort gibt es nur in der Desktop-App');
+    },
+    async confirmOpenLibrary(): Promise<never> {
+      throw new Error('Den Speicherort gibt es nur in der Desktop-App');
+    },
+    async deletePreviousLibrary(): Promise<never> {
+      throw new Error('Den Speicherort gibt es nur in der Desktop-App');
+    },
+    async revealLibrary() {},
     async backupStatus() {
       return null;
     },

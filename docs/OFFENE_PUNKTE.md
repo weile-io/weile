@@ -25,7 +25,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F18 | **Firmen umbenennen** | Firma/Abteilung sind Textfelder; „ACME“ und „Acme GmbH“ gelten als zwei Firmen. Ein „bei allen Personen umbenennen“ fehlt. |
 | F19 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in context noch gar nicht. Braucht die Anhänge (F23). |
 | F20 | **Agenten ändern Personen** | Wie F13: „Anna ist jetzt im Vertrieb“ kann ein Agent nicht eintragen, nur eine neue Person anlegen. Braucht dieselbe Versionsprüfung und ein Nachladen der offenen Personenseite. |
-| F22 | **Wählbarer Bibliotheksordner** (nach F23) | ARCHITECTURE.md 6.11. Ordner statt Datei; Wahl in `location.json` im Konfigurationsordner; Verschieben über die Backup-API; bei nicht erreichbarem Ort Dialog statt neuer leerer Datenbank; Warnung bei Sync-Ordnern; Sperrdatei gegen zwei Rechner. Vorher Pfad anzeigen mit „Im Finder/Explorer zeigen“ (wenig Aufwand, kann vorab kommen). Auch `context-mcp`-Beispiel und README anpassen. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -165,6 +164,12 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Linux/WebKitGTK vermutlich keine eingebettete PDF-Ansicht), HEIC-Bilder, Spulen in Videos über
   das eigene Protokoll, „Öffnen“ im zugehörigen Programm, Dateien nahe 512 MB. Der Export enthält
   die Dateien noch nicht. Gespiegelte Anhänge im Backup-Ordner werden nie aufgeräumt.
+- **Bibliotheksordner (F22):** Kopieren, Prüfen, Aufräumen, Sperre und Sync-Erkennung haben
+  Rust-Tests, die Ansicht Komponententests. **Nicht geprüft:** Verschieben und Wechseln in der
+  echten App (Ordnerdialog, Neuladen, MCP nach dem Wechsel), die Start-Dialoge bei nicht
+  erreichbarem Ort und fremder Sperre, Netzwerkfreigaben, Windows/Linux. Die Sperre schützt nur,
+  wenn beide Rechner den Ordner sehen; sie wird nicht laufend erneuert. Sync-Ordner erkennt die App
+  nur an bekannten Namen.
 - **Kein Re-Import des JSON-Exports** (F7); wiederhergestellt wird über die Backups.
 - **Keine Verschlüsselung:** Notizen, Kontaktdaten Dritter und das MCP-Token (`agentToken`)
   stehen im Klartext in der Datenbank. Bewusst so (ARCHITECTURE.md 6.9, 6.11); setzt

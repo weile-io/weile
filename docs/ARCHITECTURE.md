@@ -606,7 +606,28 @@ sich nicht zurückspielen (6.7). Das größte reale Risiko ist Datenverlust, nic
 **Reihenfolge:** (1) Backups mit Wiederherstellung → (2) wählbarer Bibliotheksordner →
 (3) Anhänge. Erst das Sicherheitsnetz, dann Umzug und neue Datenarten.
 
-#### Bibliotheksordner statt Datenbankdatei
+#### Bibliotheksordner statt Datenbankdatei (umgesetzt 13.12.2026, F22)
+
+**Stand der Umsetzung** (`crates/context-core/src/library.rs`, `src-tauri/src/library.rs`,
+`src/views/LibraryView.tsx`), mit den Entscheidungen vom 13.12.:
+- Ansicht „Speicherort“ („…“-Menü, Befehlspalette): Pfad, „Im Finder/Explorer zeigen“, Warnung bei
+  Sync-Ordnern, „Verschieben …“, „Andere Bibliothek öffnen …“, „Bibliothek im Standardordner öffnen“.
+- **Verschieben** nur in einen leeren Ordner (Systemdateien wie `.DS_Store` zählen nicht): Backup
+  „vor Umzug“, dann `VACUUM INTO` + Prüfung, Anhänge und Backups kopieren, Store im geteilten
+  Mutex austauschen (Oberfläche und MCP arbeiten ohne Neustart weiter), `location.json` mit
+  `previous`. Der Store bleibt während der Kopie gesperrt, damit nichts verloren geht. Der alte
+  Ordner bleibt; die Ansicht bietet „Alten Ordner löschen …“ an (nur Datenbank samt WAL, Sperre,
+  `attachments/`, `backups/`; fremde Dateien bleiben).
+- **Vorhandene Bibliothek öffnen:** gründlich geprüft (`integrity_check`, context-Datenbank, nicht
+  neuer), vorher Backup der aktuellen; die bisherige bleibt unverändert.
+- **Sperrdatei** `context.lock` (Rechnername, PID, Zeit). Eine Sperre dieses Rechners zählt nicht
+  (es läuft nur eine Instanz). Fremde Sperre: beim Start Dialog „Trotzdem öffnen / Anderen Ort
+  wählen … / Beenden“, beim Wechseln Rückfrage in der Ansicht. Freigegeben beim Beenden.
+- **Ort nicht erreichbar** (gewählter Ordner ohne `context.db`): Dialog „Erneut versuchen / Anderen
+  Ort wählen … / Beenden“ in einem eigenen Thread; die Oberfläche lädt nach der Klärung neu. Der
+  Standardordner ohne Datenbank gilt als erste Nutzung.
+- Rechnername über `COMPUTERNAME` bzw. das Programm `hostname`.
+
 
 Der Nutzer wählt einen **Ordner**, nicht eine Datei (wie ein Obsidian-Vault oder ein
 Lightroom-Katalog). Grund: Sobald Anhänge kommen, gehören Datenbank und Dateien zusammen.

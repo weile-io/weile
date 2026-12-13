@@ -34,11 +34,9 @@ pub struct Status {
 }
 
 /// Standardordner: `backups/` neben der Datenbank.
+/// Standardordner: `backups/` in der Bibliothek.
 pub fn default_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .map(|d| d.join("backups"))
-        .map_err(|e| e.to_string())
+    Ok(crate::library::dir(app).join("backups"))
 }
 
 pub fn status<R: Runtime>(app: &AppHandle<R>, store: &Store) -> Result<Status, String> {
