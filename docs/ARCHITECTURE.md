@@ -1,4 +1,4 @@
-# context – Architektur & Datenmodell (Entwurf v0.3)
+# Weile – Architektur & Datenmodell (Entwurf v0.3)
 
 > Status: **Entwurf zur Prüfung.** Noch kein Code. Alles hier ist verhandelbar; offene Punkte stehen
 > am Ende unter [Offene Fragen](#9-offene-fragen) und [Risiken](#8-risiken).
@@ -483,10 +483,10 @@ Umsetzung in `src-tauri/src/background.rs`:
   nach 3 s. Ein zweites Beenden in dieser Zeit beendet sofort.
 - **macOS:** Das Standardmenü von Tauri beendet mit ⌘Q über `terminate:` sofort, ohne
   `ExitRequested` (im Quellcode von tao 0.38 nachgesehen: `applicationWillTerminate` →
-  `LoopDestroyed`). Deshalb ersetzt ein eigener Eintrag „context beenden“ mit ⌘Q den letzten
+  `LoopDestroyed`). Deshalb ersetzt ein eigener Eintrag „Weile beenden“ mit ⌘Q den letzten
   Eintrag des App-Menüs. Der Klick aufs Dock-Symbol (`RunEvent::Reopen`) holt das Fenster zurück.
   Das Dock-Symbol bleibt immer sichtbar (Activation Policy unverändert).
-- **Tray-Symbol** (Tauri-Feature `tray-icon`) mit Menü „context öffnen“, „Neue Notiz“, „Beenden“.
+- **Tray-Symbol** (Tauri-Feature `tray-icon`) mit Menü „Weile öffnen“, „Neue Notiz“, „Beenden“.
   Windows: Linksklick öffnet das Fenster, Rechtsklick das Menü. macOS: Menü bei Klick. Linux:
   nur das Menü, weil Tauri dort keine Klick-Ereignisse meldet („Linux: Unsupported“, Tauri-Leitfaden
   *System Tray*). Fehlt unter Linux die AppIndicator-Bibliothek, bricht `libappindicator-sys` mit
@@ -557,7 +557,7 @@ Freitext-Notiz und **vCard-Import/-Export**.
 - **Stand zur Ankerzeit:** `document_people` liefert zu jeder erwähnten Person zusätzlich den Stand
   zur Ankerzeit des Dokuments (`person_at`). Weichen Firma/Abteilung/Position ab, zeigt die
   Seitenleiste „damals: …“. **Einschränkung:** Maßgeblich ist der Zeitpunkt der *Bearbeitung* in
-  context, nicht der fachliche Zeitpunkt des Wechsels (keine bitemporale Historie). Wer einen
+  Weile, nicht der fachliche Zeitpunkt des Wechsels (keine bitemporale Historie). Wer einen
   Abteilungswechsel erst Wochen später einträgt, sieht für Notizen dazwischen den alten Stand.
   War die Person zur Ankerzeit noch nicht erfasst, gibt es kein „damals“.
 - **Suche:** Personenliste und Befehlspalette suchen in `search_text` (alle Wörter, Groß-/
@@ -597,7 +597,7 @@ Freitext-Notiz und **vCard-Import/-Export**.
     Personenseite speichert ihren ganzen Stand und würde eine Änderung des Agenten beim nächsten
     Tippen überschreiben (OFFENE_PUNKTE.md, F20).
 
-### 6.11 Speicherort, Backups und Anhänge (Entscheidung 10.12.2026, noch nicht umgesetzt)
+### 6.11 Speicherort, Backups und Anhänge (Entscheidung 10.12.2026, umgesetzt 13.12.2026)
 
 Ausgangslage: Alles liegt in `context.db` (+ `-wal`, `-shm`) im App-Datenverzeichnis
 (`io.github.pwoehrl.context`). Es gibt keine automatische Sicherung, und der JSON-Export lässt
@@ -767,6 +767,30 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   - Mehrere Dateien auf einmal in die Timeline: eine Notiz mit allen, Ankerzeit das früheste Datum.
   - Direkt dargestellt: Bilder, PDF, Audio und Video, Text und Code (gekürzte Vorschau). Alles
     andere als Dateikarte (Name, Größe), Klick öffnet die Datei im zugehörigen Programm.
+
+### 6.12 Umbenennung in „Weile“ (13.12.2026, F12)
+
+- Produktname und Kennung: `Weile`, `io.github.pwoehrl.weile` (vorher `context`,
+  `io.github.pwoehrl.context`). Grund: Weitergabe ist geplant, „context“ ist generisch und
+  kollidiert unter Linux mit ConTeXt. Weitergabe international → englische Oberfläche (F24).
+- Die Kennung bestimmt die Ordner der App. **Übernahme beim ersten Start**
+  (`library::adopt_previous_app`): Hat Weile noch keine `location.json` und im eigenen
+  Standardordner keine Bibliothek, wird die Bibliothek der früheren App übernommen – ihr
+  gewählter Ort, sonst ihr Standardordner. Es wird nichts kopiert; Weiles `location.json` zeigt
+  auf die vorhandenen Daten. Verschieben in Weiles eigenen Ordner geht danach über „Speicherort“.
+- **Unverändert** (Datenverträglichkeit): `context.db`, `context.lock`, Präfix der Backup-Dateien
+  `context-…`, Protokoll `context-file://`, die Rust-Crates `context-core`/`context-mcp`/`context-app`.
+- **Neu benannt:** Fenster, Tray, Dialoge, Meldungen, Exportordner (`weile-export-…`),
+  vCard-Datei (`weile-personen-…`), MCP-Servername (`weile`; ein schon eingetragener Agent mit
+  dem Namen `context` funktioniert weiter, der Name ist nur ein lokaler Alias).
+- Folgen auf dem Rechner: Benachrichtigungen müssen für „Weile“ neu erlaubt werden (an die Kennung
+  gebunden); ein Autostart-Eintrag der früheren App bleibt liegen.
+- **Logo** (F12): Punkt auf einer Zeitlinie mit zwei Ringen („zeitlich nah“), weiß auf der
+  Akzentfarbe, der Punkt warm gelb („der Moment“). Quelle `src-tauri/icons/source.svg`, alle
+  Größen per `npx tauri icon src-tauri/icons/source.svg -o src-tauri/icons` (ohne android/ios).
+- **Menüleiste macOS** (F10): einfarbiges Template-Symbol `src-tauri/icons/tray-template.svg`,
+  gerendert als 44×44-PNG `tray-template.png` (Linie, ein Ring, Punkt); macOS färbt es hell/dunkel.
+  Windows und Linux zeigen im Tray das farbige App-Symbol.
 
 ## 7. Projektstruktur & Werkzeuge
 

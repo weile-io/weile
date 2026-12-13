@@ -172,9 +172,7 @@ pub fn open_with_system<R: Runtime>(app: &AppHandle<R>, hash: &str) -> Result<()
         let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
         store.attachment_path(hash).map_err(|e| e.to_string())?
     };
-    let dir = std::env::temp_dir()
-        .join("context-dateien")
-        .join(&hash[..12]);
+    let dir = std::env::temp_dir().join("weile-dateien").join(&hash[..12]);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dst = dir.join(safe_file_name(&att.name));
     if !dst.is_file() {

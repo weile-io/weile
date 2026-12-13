@@ -24,7 +24,7 @@ const two = (n: number) => String(n).padStart(2, '0');
 /** Dateiname für den vCard-Export, lokale Zeit. */
 export function vcardFileName(now: number): string {
   const d = new Date(now);
-  return `context-personen-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}.vcf`;
+  return `weile-personen-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}.vcf`;
 }
 
 /** Alle Personen als .vcf in den Download-Ordner; gibt den Pfad und die Anzahl zurück. */

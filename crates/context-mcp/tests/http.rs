@@ -91,7 +91,7 @@ impl Session {
             .get("mcp-session-id")
             .map(|v| v.to_str().unwrap().to_string());
         let init = body_json(res).await;
-        assert_eq!(init["result"]["serverInfo"]["name"], "context");
+        assert_eq!(init["result"]["serverInfo"]["name"], "weile");
         assert!(init["result"]["instructions"]
             .as_str()
             .unwrap()

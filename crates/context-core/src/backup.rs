@@ -96,7 +96,7 @@ pub fn create(conn: &Connection, dir: &Path, reason: Reason, now: i64) -> Result
     info(&path).ok_or_else(|| Error::Invalid(format!("Backup nicht lesbar: {}", path.display())))
 }
 
-/// Prüft eine Sicherung: `integrity_check` muss „ok“ melden, und es muss eine context-Datenbank
+/// Prüft eine Sicherung: `integrity_check` muss „ok“ melden, und es muss eine Weile-Datenbank
 /// sein. Gibt die Schema-Version zurück.
 pub fn verify(path: &Path) -> Result<i64> {
     let c = Connection::open_with_flags(
@@ -117,7 +117,7 @@ pub fn verify(path: &Path) -> Result<i64> {
     )?;
     if !has_documents {
         return Err(Error::Invalid(format!(
-            "{} ist keine context-Datenbank",
+            "{} ist keine Weile-Datenbank",
             path.display()
         )));
     }
@@ -375,7 +375,7 @@ impl crate::Store {
         let version = verify(&src)?;
         if version > crate::db::SCHEMA_VERSION {
             return Err(Error::Invalid(
-                "Das Backup stammt aus einer neueren Version von context".into(),
+                "Das Backup stammt aus einer neueren Version von Weile".into(),
             ));
         }
         self.mirror_attachments(&dir)?;

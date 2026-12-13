@@ -363,7 +363,7 @@ export interface ContextApi {
   /** `null` in der Browser-Vorschau (dort gibt es keine Systembenachrichtigungen). */
   reminderSettings(): Promise<ReminderSettings | null>;
   setReminderSettings(settings: ReminderSettings): Promise<ReminderSettings>;
-  /** Zeigt eine Probemeldung, um zu prüfen, ob das System Benachrichtigungen von context zeigt. */
+  /** Zeigt eine Probemeldung, um zu prüfen, ob das System Benachrichtigungen von Weile zeigt. */
   testNotification(): Promise<void>;
   /** Klick auf eine Erinnerung: Aufgabenansicht öffnen. */
   onOpenTasks(handler: () => void): () => void;

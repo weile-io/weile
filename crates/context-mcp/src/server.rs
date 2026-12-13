@@ -74,7 +74,7 @@ impl ContextServer {
             Ok(())
         } else {
             Err(
-                "Anlegen ist in context nicht erlaubt (Einstellungen → Zugang für KI-Agenten)."
+                "Anlegen ist in Weile nicht erlaubt (Einstellungen → Zugang für KI-Agenten)."
                     .into(),
             )
         }
@@ -155,7 +155,7 @@ impl ContextServer {
     #[tool(
         description = "Neue Person anlegen (bestehende werden nie verändert; gibt es schon eine \
                        mit gleichem Namen oder gleicher E-Mail, wird nichts angelegt). Nur möglich, \
-                       wenn der Nutzer Anlegen in context erlaubt hat.",
+                       wenn der Nutzer Anlegen in Weile erlaubt hat.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -180,7 +180,7 @@ impl ContextServer {
 
     #[tool(
         description = "Neue Notiz anlegen (bestehende werden nie verändert). Nur möglich, wenn der \
-                       Nutzer das in context erlaubt hat.",
+                       Nutzer das in Weile erlaubt hat.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -200,7 +200,7 @@ impl ContextServer {
 impl ServerHandler for ContextServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("context", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("weile", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
 }

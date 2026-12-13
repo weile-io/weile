@@ -53,7 +53,7 @@ export async function seedDemo(api: ContextApi, now: number, setClock: (t: numbe
   });
   await api.createPerson({ ...emptyPerson(), prefix: 'Dr.', firstName: 'Lea', lastName: 'Novak', company: 'Brauerei Seewald', department: 'Vertrieb' });
   const ideas = await mk(today + 9 * HOUR + 20 * MINUTE, '', [
-    p(text('Kontext = was war zur gleichen Zeit? Zeit als Ordnung statt Ordner. '), tag('context'), text(' '), tag('idee')),
+    p(text('Kontext = was war zur gleichen Zeit? Zeit als Ordnung statt Ordner. '), tag('weile'), text(' '), tag('idee')),
   ]);
   const plan = await mk(today - DAY + 19 * HOUR + 40 * MINUTE, 'Wattturnier Planung', [
     h('Offene Punkte'),
@@ -71,12 +71,12 @@ export async function seedDemo(api: ContextApi, now: number, setClock: (t: numbe
   const stack = li('Tauri + Rust + SQLite');
   const editorItem = li('Blok als Editor');
   const start = today + 14 * HOUR + 32 * MINUTE;
-  const arch = await mk(start, 'Architektur context', [goal, intro]);
+  const arch = await mk(start, 'Architektur Weile', [goal, intro]);
   setClock(start + 19 * MINUTE);
   await api.saveDocument(arch, [goal, intro, stack, editorItem]);
   setClock(start + 30 * MINUTE);
   await api.saveDocument(ideas, [
-    p(text('Kontext = was war zur gleichen Zeit? Zeit als Ordnung statt Ordner. '), tag('context'), text(' '), tag('idee')),
+    p(text('Kontext = was war zur gleichen Zeit? Zeit als Ordnung statt Ordner. '), tag('weile'), text(' '), tag('idee')),
     p(text('Umsetzung siehe '), link(arch)),
   ]);
   setClock(start + 33 * MINUTE);

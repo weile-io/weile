@@ -369,7 +369,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
                 </li>
               ))}
           </ol>
-          <p className="ctx-hint">Zeitpunkte sind die der Bearbeitung in context, nicht des Wechsels selbst.</p>
+          <p className="ctx-hint">Zeitpunkte sind die der Bearbeitung in Weile, nicht des Wechsels selbst.</p>
         </section>
       </aside>
     </div>

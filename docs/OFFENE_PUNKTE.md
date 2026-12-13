@@ -14,16 +14,15 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | # | Punkt | Notizen |
 |---|---|---|
 | F7 | **Re-Import des JSON-Exports** | Das Format (Version 1, mit vollständiger Historie) ist dafür ausgelegt, ein Import fehlt aber. Deshalb ist der Export kein Backup. Vorerst nicht bauen: Wiederherstellen läuft über Datenbank-Backups (F21). |
-| F10 | **Eigenes Tray-Symbol für macOS** | Die Menüleiste zeigt derzeit das farbige App-Symbol. Üblich ist ein einfarbiges „Template“-Symbol (`icon_as_template`), das sich hell/dunkel anpasst. |
-| F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Anhänge siehe F23. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: context als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
-| F12 | **Name und Logo** (nächster Schritt) | Erst klären: nur Eigengebrauch oder Weitergabe? Davon hängt ab, ob umbenannt wird (Name generisch, Paketkonflikt unter Linux, siehe Abschnitt 3). Vor einer Umbenennung bedenken: Die Kennung `io.github.pwoehrl.context` bestimmt den Datenordner. Logo-Idee: Punkt auf einer Zeitlinie mit Ringen („zeitlich nah“), als SVG, Größen per `tauri icon`, dazu die einfarbige Variante für die macOS-Menüleiste (F10). |
+| F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Anhänge siehe F23. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: Weile als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
+| F24 | **Englische Oberfläche** | Folge der internationalen Weitergabe (F12). Alle Texte sind bisher deutsch und stehen direkt im Code; nötig wären Übersetzungsdateien, Sprachwahl nach System, BlockNote-Wörterbuch `en`, englische Datumserkennung („yesterday 3pm“) neben der deutschen. |
 | F13 | **Agenten bearbeiten bestehende Notizen** | Bewusst nicht gebaut (ARCHITECTURE.md 6.9): Der Editor speichert immer seinen ganzen Stand und würde Änderungen des Agenten wieder entfernen. Nötig wären eine Versionsprüfung beim Speichern (z. B. über `updated_at`) und ein Nachladen im offenen Editor bei `documents-changed`. Erst angehen, wenn „nur anlegen“ im Alltag nicht reicht. |
 | F14 | **Agenten-Port in der Oberfläche ändern** | Port 47321 ist fest; belegt ihn ein anderes Programm, zeigt die App einen Fehler. Ändern geht derzeit nur über die Einstellung `agentPort` in der Datenbank. |
 | F15 | **Personen: fachliches Gültigkeitsdatum** | Der Verlauf kennt nur den Zeitpunkt der Bearbeitung. „Wechselt ab 1.11. in den Vertrieb“, nachträglich eingetragen, wird für Notizen davor falsch zugeordnet. Lösung wäre ein optionales „gilt ab“ je Änderung (bitemporal); erst bauen, wenn es im Alltag stört. |
 | F16 | **Personen: Fassung wiederherstellen** | Der Verlauf zeigt Änderungen, ein „Diesen Stand wiederherstellen“ fehlt. |
 | F17 | **Personen zusammenführen** | Doppelte Einträge (z. B. nach Import mit abweichender Schreibweise) lassen sich nicht zusammenlegen; Erwähnungen müssten dabei umgehängt werden. |
 | F18 | **Firmen umbenennen** | Firma/Abteilung sind Textfelder; „ACME“ und „Acme GmbH“ gelten als zwei Firmen. Ein „bei allen Personen umbenennen“ fehlt. |
-| F19 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in context noch gar nicht. Braucht die Anhänge (F23). |
+| F19 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in Weile noch gar nicht. Braucht die Anhänge (F23). |
 | F20 | **Agenten ändern Personen** | Wie F13: „Anna ist jetzt im Vertrieb“ kann ein Agent nicht eintragen, nur eine neue Person anlegen. Braucht dieselbe Versionsprüfung und ein Nachladen der offenen Personenseite. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
@@ -109,7 +108,7 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Wiederholungen.
 - **Erinnerungen** (F14, umgesetzt):
   - Nur solange die App läuft. Mit Autostart (F9, abschaltbar, Standard aus) ab der Anmeldung;
-    ohne ihn erst, wenn context geöffnet wird, dann kommen die verpassten als eine
+    ohne ihn erst, wenn Weile geöffnet wird, dann kommen die verpassten als eine
     Sammelmeldung.
   - Kein „Später erinnern“: Eine verschickte Erinnerung kommt nicht wieder, außer die
     Fälligkeit wird geändert.
@@ -195,11 +194,10 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   nicht geprüft.
 - **CI-Runner:** `macos-26` ist fest eingetragen und muss umgestellt werden, sobald GitHub ihn
   einstellt (`macos-14` war schon weg).
-- **Paketname unter Linux kollidiert:** Das `.deb` heißt `context`, unter Ubuntu ist `context`
-  aber schon das Textsatzsystem ConTeXt (Version 2023.05…, geprüft mit `apt-cache show context`).
-  Möglich sind Paketkonflikte und dass `apt` unsere 0.1.0 als veraltet ersetzt (nicht
-  ausprobiert). Zusammen mit der Namensfrage klären (Name ist generisch, ähnliche App
-  „Contextly Notes“ für Apple-Geräte).
+- **Paketname unter Linux:** Früher hieß das `.deb` `context` und kollidierte mit dem
+  Textsatzsystem ConTeXt. Seit der Umbenennung (F12) heißt es nach dem Produktnamen `weile`; ein
+  Debian-Paket dieses Namens gibt es nicht (geprüft auf sources.debian.org, 13.12.2026). Das neue
+  Paket wurde noch nicht gebaut.
 - **Größe:** Der Editor-Chunk ist rund 1 MB; das Linux-Artefakt (vor allem das AppImage) ist
   119 MiB groß.
 
@@ -259,7 +257,7 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - **Bekannte Berichte zu Claude Code:** In einzelnen Issues wird der `Authorization`-Header nicht
   gesendet oder Claude Code weicht auf OAuth aus. Mit 2.1.340 trat das nicht auf.
 - **Datenschutz:** Was ein Agent liest, verlässt den Rechner (Anbieter des Sprachmodells).
-  Endgültiges Löschen in context erfasst diese Kopien nicht. `#privat` schützt nur, wenn das Tag
+  Endgültiges Löschen in Weile erfasst diese Kopien nicht. `#privat` schützt nur, wenn das Tag
   gesetzt ist; versehentlich ungetaggte Notizen sind sichtbar.
 - **Personen über MCP:** Ohne Freigabe der Kontaktdaten sieht ein Agent trotzdem Name, Firma,
   Abteilung, Position und welche (nicht privaten) Notizen eine Person erwähnen. Eine Person, die
@@ -292,8 +290,8 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 - **Deinstallieren entfernt den Eintrag nicht** (das Plugin hat dafür keinen Haken, die
   Installer kennen den Eintrag nicht). Vorher Autostart abschalten, sonst bleibt ein Eintrag
   auf eine fehlende Programmdatei zurück.
-- Der Name `context` des Eintrags ist allgemein und könnte mit einer anderen App kollidieren
-  (siehe F12, Name).
+- Der Eintrag heißt seit der Umbenennung „Weile“. Ein Autostart-Eintrag der früheren App
+  „context“ bleibt liegen und muss von Hand entfernt werden (Autostart vorher abschalten).
 
 ## 5. Tests und Qualität
 

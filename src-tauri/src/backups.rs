@@ -56,7 +56,7 @@ pub fn status<R: Runtime>(app: &AppHandle<R>, store: &Store) -> Result<Status, S
 }
 
 pub fn add_warning<R: Runtime>(app: &AppHandle<R>, text: String) {
-    eprintln!("context: {text}");
+    eprintln!("weile: {text}");
     if let Ok(mut w) = app.state::<State>().warnings.lock() {
         w.push(text);
     }

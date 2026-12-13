@@ -31,7 +31,7 @@ for (const width of widths) {
 
     test.beforeEach(async ({ page }) => {
       await page.goto('/');
-      await expect(page.getByText('Architektur context').first()).toBeVisible();
+      await expect(page.getByText('Architektur Weile').first()).toBeVisible();
     });
 
     test('Timeline', async ({ page }) => {
@@ -45,7 +45,7 @@ for (const width of widths) {
     });
 
     test('Dokument mit Seitenleiste', async ({ page }) => {
-      await page.getByText('Architektur context').first().click();
+      await page.getByText('Architektur Weile').first().click();
       await expect(page.locator('.ctx-editor .bn-editor')).toBeVisible();
       await expectNoOverflow(page);
     });

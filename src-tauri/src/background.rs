@@ -195,7 +195,7 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         let menu = Menu::with_items(
             app,
             &[
-                &MenuItem::with_id(app, MENU_SHOW, "context öffnen", true, None::<&str>)?,
+                &MenuItem::with_id(app, MENU_SHOW, "Weile öffnen", true, None::<&str>)?,
                 &MenuItem::with_id(app, MENU_NEW_NOTE, "Neue Notiz", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(app)?,
                 &MenuItem::with_id(app, MENU_QUIT, "Beenden", true, None::<&str>)?,
@@ -203,7 +203,16 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         )?;
         let mut tray = TrayIconBuilder::with_id("main")
             .menu(&menu)
-            .tooltip("context");
+            .tooltip("Weile");
+        // macOS: einfarbiges „Template“-Symbol (F10), das die Menüleiste hell/dunkel einfärbt.
+        // Sonst das farbige App-Symbol.
+        #[cfg(target_os = "macos")]
+        {
+            tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/tray-template.png"
+            ))?);
+        }
+        #[cfg(not(target_os = "macos"))]
         if let Some(icon) = app.default_window_icon() {
             tray = tray.icon(icon.clone());
         }
@@ -249,7 +258,7 @@ pub fn install_macos_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         app_menu.append(&MenuItem::with_id(
             app,
             MENU_QUIT,
-            "context beenden",
+            "Weile beenden",
             true,
             Some("CmdOrCtrl+Q"),
         )?)?;

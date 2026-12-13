@@ -15,6 +15,9 @@ use context_core::Store;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
 
+/// Kennung der App vor der Umbenennung in „Weile“; ihre Bibliothek wird beim ersten Start übernommen.
+const OLD_IDENTIFIER: &str = "io.github.pwoehrl.context";
+
 pub struct State {
     dir: Mutex<PathBuf>,
     default_dir: PathBuf,
@@ -29,6 +32,21 @@ impl State {
         let p = app.path();
         let default_dir = p.app_data_dir().map_err(|e| e.to_string())?;
         let config_dir = p.app_config_dir().map_err(|e| e.to_string())?;
+        // Umbenennung context → Weile (13.12.2026): Die alte Kennung hatte eigene Ordner.
+        let old = |d: &Path| d.with_file_name(OLD_IDENTIFIER);
+        match library::adopt_previous_app(
+            &config_dir,
+            &default_dir,
+            &old(&config_dir),
+            &old(&default_dir),
+        ) {
+            Ok(Some(d)) => eprintln!(
+                "weile: Bibliothek der früheren App „context“ übernommen: {}",
+                d.display()
+            ),
+            Ok(None) => {}
+            Err(e) => eprintln!("weile: Übernahme der früheren Bibliothek fehlgeschlagen: {e}"),
+        }
         let (dir, _) = library::resolve(&config_dir, &default_dir);
         Ok(Self {
             dir: Mutex::new(dir),
@@ -124,7 +142,7 @@ fn open_at<R: Runtime>(app: &AppHandle<R>, d: &Path) -> Result<(Store, Vec<Strin
         Store::open_with_backups(&d.join(library::DB_FILE), &d.join("backups"), crate::now())
             .map_err(|e| e.to_string())?;
     if let Err(e) = library::write_lock(d, &st.host, crate::now()) {
-        eprintln!("context: Sperrdatei nicht geschrieben: {e}");
+        eprintln!("weile: Sperrdatei nicht geschrieben: {e}");
     }
     Ok((store.with_attachments_dir(d.join("attachments")), warnings))
 }
@@ -292,7 +310,7 @@ fn ask<R: Runtime>(app: &AppHandle<R>, text: &str, buttons: [&str; 3]) -> Answer
     let res = app
         .dialog()
         .message(text)
-        .title("context")
+        .title("Weile")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::YesNoCancelCustom(
             buttons[0].into(),
@@ -312,7 +330,7 @@ fn ask<R: Runtime>(app: &AppHandle<R>, text: &str, buttons: [&str; 3]) -> Answer
 #[cfg(desktop)]
 fn info<R: Runtime>(app: &AppHandle<R>, text: &str) {
     use tauri_plugin_dialog::DialogExt;
-    app.dialog().message(text).title("context").blocking_show();
+    app.dialog().message(text).title("Weile").blocking_show();
 }
 
 /// Klärt ein Startproblem mit dem Nutzer. `true`: jetzt öffnen; `false`: beenden.
@@ -324,14 +342,14 @@ pub fn resolve_blocking<R: Runtime>(app: &AppHandle<R>, mut problem: Problem) ->
         let (text, first) = match &problem {
             Problem::Unreachable(d) => (
                 format!(
-                    "Die Bibliothek unter\n{}\nist nicht erreichbar (Platte abgezogen, Netzwerk weg?).\n\ncontext legt dort keine neue, leere Bibliothek an.",
+                    "Die Bibliothek unter\n{}\nist nicht erreichbar (Platte abgezogen, Netzwerk weg?).\n\nWeile legt dort keine neue, leere Bibliothek an.",
                     d.display()
                 ),
                 "Erneut versuchen",
             ),
             Problem::Locked(d, l) => (
                 format!(
-                    "Die Bibliothek unter\n{}\nist auf „{}“ geöffnet (seit {}).\n\nWird sie auf zwei Rechnern gleichzeitig benutzt, können Daten verloren gehen. Wurde context dort nicht sauber beendet, kann man sie trotzdem öffnen.",
+                    "Die Bibliothek unter\n{}\nist auf „{}“ geöffnet (seit {}).\n\nWird sie auf zwei Rechnern gleichzeitig benutzt, können Daten verloren gehen. Wurde Weile dort nicht sauber beendet, kann man sie trotzdem öffnen.",
                     d.display(),
                     l.host,
                     library::format_utc(l.since)
@@ -349,7 +367,7 @@ pub fn resolve_blocking<R: Runtime>(app: &AppHandle<R>, mut problem: Problem) ->
                 let picked = app
                     .dialog()
                     .file()
-                    .set_title("Ordner mit einer context-Bibliothek wählen")
+                    .set_title("Ordner mit einer Weile-Bibliothek wählen")
                     .blocking_pick_folder()
                     .and_then(|p| p.into_path().ok());
                 if let Some(p) = picked {

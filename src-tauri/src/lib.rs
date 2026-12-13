@@ -41,7 +41,7 @@ fn open_and_start(app: &tauri::AppHandle) {
         }
         Err(e) => {
             // Fenster bleibt unsichtbar; ohne Datenbank gibt es nichts anzuzeigen.
-            eprintln!("context: Datenbank nicht geöffnet: {e}");
+            eprintln!("weile: Datenbank nicht geöffnet: {e}");
             fatal(app, &e);
             return;
         }
@@ -74,11 +74,11 @@ fn open_and_start(app: &tauri::AppHandle) {
         app.manage(quick_note::State::default());
         quick_note::register(app, &shortcut);
         if let Err(e) = background::create_tray(app) {
-            eprintln!("context: {e}");
+            eprintln!("weile: {e}");
         }
         #[cfg(target_os = "macos")]
         if let Err(e) = background::install_macos_menu(app) {
-            eprintln!("context: App-Menü nicht angepasst: {e}");
+            eprintln!("weile: App-Menü nicht angepasst: {e}");
         }
         reminders::start(app);
         backups::start(app.clone());
@@ -94,9 +94,9 @@ fn fatal(app: &tauri::AppHandle, message: &str) {
         let handle = app.clone();
         app.dialog()
             .message(format!(
-                "context kann die Datenbank nicht öffnen.\n\n{message}"
+                "Weile kann die Datenbank nicht öffnen.\n\n{message}"
             ))
-            .title("context")
+            .title("Weile")
             .kind(MessageDialogKind::Error)
             .show(move |_| handle.exit(1));
     }
@@ -416,7 +416,7 @@ async fn open_library(
     let target = if default {
         library::default_dir(&app)
     } else {
-        match pick_folder(&app, "Ordner mit einer context-Bibliothek wählen") {
+        match pick_folder(&app, "Ordner mit einer Weile-Bibliothek wählen") {
             Some(p) => p,
             None => return Ok(library::OpenResult::Cancelled),
         }
@@ -834,7 +834,7 @@ fn set_autostart(app: tauri::AppHandle, enabled: bool) -> CmdResult<autostart::S
 fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
     reminders::show(
         &app,
-        "context: Probe",
+        "Weile: Probe",
         "So sehen Erinnerungen an fällige Aufgaben aus.",
     )
 }
@@ -1010,7 +1010,7 @@ pub fn run() {
             renew_agent_token
         ])
         .build(tauri::generate_context!())
-        .expect("Fehler beim Start von context");
+        .expect("Fehler beim Start von Weile");
     app.run(|_app, _event| {
         // Sperre der Bibliothek freigeben (F22).
         if let tauri::RunEvent::Exit = _event {
