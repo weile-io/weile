@@ -48,6 +48,12 @@ Startansicht:                      Dokument offen:
 
 ## 3. Neues Dokument
 
+- **Werkzeugleiste über der Notiz** (13.12.2026): links „← Zurück“ (vorige Ansicht, wie
+  `Strg/⌘ + [`), rechts der Speicherstatus („Gespeichert ✓“ / „Speichern“ / „Speichert …“ /
+  „Nicht gespeichert – erneut versuchen“; Klick oder `Strg/⌘ + S` speichert sofort, sonst
+  speichert Weile automatisch), „Historie“, „In neuem Fenster öffnen“, „…“ und „✕ Schließen“
+  (Hauptfenster: zur Timeline; Notizfenster: Fenster zu). In schmalen Fenstern nur Symbole.
+
 - **„+ Neu“** in der Startansicht und **`Cmd/Ctrl+N`** überall: neues Dokument, Ankerzeit = jetzt,
   Cursor sofort **im Editor** (Titel optional).
 - **Leere Notizen verschwinden wieder** (13.12.2026): Wer eine neue Notiz ohne Eingabe verlässt,
