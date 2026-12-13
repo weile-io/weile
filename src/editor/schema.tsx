@@ -1,9 +1,10 @@
-import { BlockNoteSchema, defaultInlineContentSpecs } from '@blocknote/core';
+import { BlockNoteSchema, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
 import { createReactInlineContentSpec } from '@blocknote/react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
 import { dueStatus, formatDue, localTimeZone, type Due as DueValue } from '../lib/time';
+import { FileCardBlock, PdfBlock, TextFileBlock } from './attachments';
 import { useDocLinkLabel, docLinkStore, personStore, usePersonLabel } from './docLinkStore';
 
 function DocLinkChip({ id }: { id: string }) {
@@ -116,5 +117,8 @@ export const Due = createReactInlineContentSpec(
 );
 
 export const schema = BlockNoteSchema.create({
+  // Anhänge (F23): Bild, Video, Audio wie BlockNote; PDF und Text mit Vorschau; der Rest als Karte.
+  // Beim Reinziehen gewinnt der letzte Block, dessen `fileBlockAccept` passt – daher PDF/Text am Ende.
+  blockSpecs: { ...defaultBlockSpecs, file: FileCardBlock(), pdf: PdfBlock(), textFile: TextFileBlock() },
   inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, due: Due, personMention: PersonMention },
 });

@@ -26,7 +26,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F19 | **Personen-Foto** | vCard-Fotos werden beim Import übergangen; Bilder gibt es in context noch gar nicht. Braucht die Anhänge (F23). |
 | F20 | **Agenten ändern Personen** | Wie F13: „Anna ist jetzt im Vertrieb“ kann ein Agent nicht eintragen, nur eine neue Person anlegen. Braucht dieselbe Versionsprüfung und ein Nachladen der offenen Personenseite. |
 | F22 | **Wählbarer Bibliotheksordner** (nach F23) | ARCHITECTURE.md 6.11. Ordner statt Datei; Wahl in `location.json` im Konfigurationsordner; Verschieben über die Backup-API; bei nicht erreichbarem Ort Dialog statt neuer leerer Datenbank; Warnung bei Sync-Ordnern; Sperrdatei gegen zwei Rechner. Vorher Pfad anzeigen mit „Im Finder/Explorer zeigen“ (wenig Aufwand, kann vorab kommen). Auch `context-mcp`-Beispiel und README anpassen. |
-| F23 | **Anhänge** (als Nächstes, vor F22; Bedienung entschieden, ARCHITECTURE.md 6.11) | ARCHITECTURE.md 6.11. Dateien unter `attachments/`, Name = SHA-256, Metadaten in SQLite; kopieren statt verlinken; eigenes Protokoll zur Anzeige; Löschen erst, wenn keine Fassung mehr verweist. Später: Vorschaubilder, PDF-Volltext, Export, MCP. |
 | F8 | **Eigenes Schnellnotiz-Fenster** (optional) | Bewusst nicht gebaut: Die Notiz öffnet im Hauptfenster, damit sie sofort ihre Kontext-Seitenleiste hat. Neu entscheiden, falls das im Alltag stört. |
 
 ## 2. Bewusste Vereinfachungen / bekannte Schwächen
@@ -159,6 +158,13 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Wiederherstellen in der echten App (inkl. Neuladen), die stündliche Prüfung über Tage, die
   Fehlermeldung mit Beenden, wenn das Backup vor einer Migration scheitert. Ein Backup im selben
   Ordner wie die Datenbank schützt nicht vor Plattenausfall; Anhänge (F23) sind noch nicht dabei.
+- **Anhänge (F23):** Kern (Ablage, Doppeltes, Aufräumen, Backups, EXIF) und Oberfläche (Reinziehen
+  in Timeline und Notiz, Blöcke) haben Tests; im Browser mit Chrome per Skript reingezogen: Bild,
+  PDF, Text und Dateikarte werden angezeigt. **Nicht geprüft:** Reinziehen aus dem Finder/Explorer
+  in der echten App (WKWebView, WebView2, WebKitGTK), PDF-Anzeige außerhalb von Chrome (unter
+  Linux/WebKitGTK vermutlich keine eingebettete PDF-Ansicht), HEIC-Bilder, Spulen in Videos über
+  das eigene Protokoll, „Öffnen“ im zugehörigen Programm, Dateien nahe 512 MB. Der Export enthält
+  die Dateien noch nicht. Gespiegelte Anhänge im Backup-Ordner werden nie aufgeräumt.
 - **Kein Re-Import des JSON-Exports** (F7); wiederhergestellt wird über die Backups.
 - **Keine Verschlüsselung:** Notizen, Kontaktdaten Dritter und das MCP-Token (`agentToken`)
   stehen im Klartext in der Datenbank. Bewusst so (ARCHITECTURE.md 6.9, 6.11); setzt

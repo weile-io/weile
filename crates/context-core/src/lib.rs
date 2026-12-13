@@ -5,6 +5,7 @@
 //! Zeitpunkte sind immer Unix-Millisekunden (UTC) und werden explizit übergeben (`now`),
 //! damit Tests deterministisch sind.
 
+pub mod attachments;
 pub mod backup;
 pub mod blocks;
 pub mod db;

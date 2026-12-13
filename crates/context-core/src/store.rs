@@ -61,6 +61,8 @@ const DERIVED_VERSION_KEY: &str = "derived_version";
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) coalesce_ms: i64,
+    /// Ordner der Anhänge (F23); ohne ihn keine Anhänge.
+    pub(crate) attachments_dir: Option<std::path::PathBuf>,
 }
 
 impl Store {
@@ -73,6 +75,7 @@ impl Store {
         let mut store = Self {
             conn,
             coalesce_ms: DEFAULT_COALESCE_MS,
+            attachments_dir: None,
         };
         store.refresh_derived()?;
         Ok(store)
@@ -107,6 +110,7 @@ impl Store {
         Ok(Self {
             conn: db::open_in_memory()?,
             coalesce_ms: DEFAULT_COALESCE_MS,
+            attachments_dir: None,
         })
     }
 
@@ -945,6 +949,8 @@ impl Store {
         let tx = self.conn.transaction()?;
         purge_rows(&tx, id)?;
         tx.commit()?;
+        // Anhänge, auf die jetzt nichts mehr verweist, sind mit weg.
+        self.gc_attachments()?;
         self.conn.execute_batch("VACUUM")?;
         Ok(())
     }
@@ -957,6 +963,7 @@ impl Store {
             purge_rows(&tx, id)?;
         }
         tx.commit()?;
+        self.gc_attachments()?;
         self.conn.execute_batch("VACUUM")?;
         Ok(ids.len())
     }
@@ -1149,7 +1156,31 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
 
 /// Text eines Blocks samt `@Name` erwähnter Personen (Namen aus der Datenbank).
 fn extract_block(conn: &Connection, fb: &FlatBlock) -> blocks::Extracted {
-    extract_with(parse_content(fb).as_ref(), &|pid| person_name(conn, pid))
+    let mut ex = extract_with(parse_content(fb).as_ref(), &|pid| person_name(conn, pid));
+    // Dateiblöcke haben keinen Inhalt: Dateiname und Bildunterschrift suchbar machen.
+    if let Ok(props) = serde_json::from_str::<Value>(&fb.props) {
+        let is_file = props
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(|u| u.starts_with(crate::attachments::URL_PREFIX));
+        if is_file {
+            let words: Vec<&str> = ["name", "caption"]
+                .iter()
+                .filter_map(|k| props.get(*k).and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .collect();
+            if !words.is_empty() {
+                ex.text = blocks::join_inline(
+                    &std::iter::once(ex.text.clone())
+                        .chain(words.iter().map(|w| w.to_string()))
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+    ex
 }
 
 /// Anzeigename einer Person, die nicht im Papierkorb liegt.

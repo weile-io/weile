@@ -374,3 +374,13 @@ button.ctx-nav__item:not([aria-current]):hover { color: var(--ink); background: 
 .ctx-help__backuplist { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .ctx-help__backuplist li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 6px 0; border-top: 1px solid var(--line); }
 .ctx-backups { display: flex; flex-direction: column; gap: 12px; }
+
+/* Anhänge (F23) */
+.ctx-dropzone { position: fixed; inset: 12px; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 3px dashed var(--accent); border-radius: 16px; background: color-mix(in srgb, var(--bg) 85%, transparent); pointer-events: none; font-size: 20px; font-weight: 600; color: var(--accent-ink); }
+.ctx-dropzone p { margin: 0; }
+.ctx-file { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.ctx-file--pending { color: var(--muted); font-style: italic; }
+.ctx-file__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ctx-file__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ctx-file__pdf { width: 100%; height: min(70vh, 720px); border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.ctx-file__text { margin: 0; max-height: 360px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: var(--bg); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

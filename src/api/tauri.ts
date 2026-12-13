@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ContextApi } from './types';
 
@@ -87,6 +87,12 @@ export const tauriApi: ContextApi = {
   setAgentPeopleDetails: (allowed) => invoke('set_agent_people_details', { allowed }),
   renewAgentToken: () => invoke('renew_agent_token'),
   onDocumentsChanged: (handler) => on<string>('documents-changed', handler),
+  addAttachment: async (file) =>
+    invoke('add_attachment', new Uint8Array(await file.arrayBuffer()), {
+      headers: { 'x-name': encodeURIComponent(file.name), 'x-mime': encodeURIComponent(file.type) },
+    }),
+  attachmentUrl: (url) => (url.startsWith('attachment:') ? convertFileSrc(url.slice('attachment:'.length), 'context-file') : url),
+  openAttachment: (hash) => invoke('open_attachment', { hash }),
   backupStatus: () => invoke('backup_status'),
   backupNow: () => invoke('backup_now'),
   restoreBackup: (fileName) => invoke('restore_backup', { fileName }),

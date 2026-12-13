@@ -4,6 +4,7 @@ import {
   HIT_END,
   HIT_START,
   type BlockJson,
+  type Attachment,
   type BlockVersion,
   type ContextApi,
   type DocumentData,
@@ -93,6 +94,17 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
   const quickNoteHandlers = new Set<(at: number) => void>();
   const handlers = new Map<string, Set<() => void>>();
   const calls: string[] = [];
+  // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
+  const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
+  const fakeHash = async (bytes: ArrayBuffer) => {
+    if (globalThis.crypto?.subtle) {
+      const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      return [...d].map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    let h = 2166136261;
+    for (const b of new Uint8Array(bytes)) h = Math.imul(h ^ b, 16777619);
+    return (h >>> 0).toString(16).padStart(8, '0').repeat(8);
+  };
   const subscribe = (event: string, h: () => void) => {
     if (!handlers.has(event)) handlers.set(event, new Set());
     handlers.get(event)!.add(h);
@@ -392,6 +404,30 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     onQuitRequested: (h) => subscribe('quit-requested', h),
     async agentStatus() {
       return null;
+    },
+    async addAttachment(file: File) {
+      const bytes = await file.arrayBuffer();
+      const hash = await fakeHash(bytes);
+      if (!attachments.has(hash)) {
+        attachments.set(hash, {
+          file,
+          attachment: { hash, name: file.name, mime: file.type || 'application/octet-stream', size: bytes.byteLength, createdAt: clock() },
+        });
+      }
+      return { attachment: clone(attachments.get(hash)!.attachment), url: `attachment:${hash}`, takenAt: null };
+    },
+    attachmentUrl(url: string) {
+      const hash = url.startsWith('attachment:') ? url.slice('attachment:'.length) : null;
+      const e = hash ? attachments.get(hash) : undefined;
+      if (!e) return url;
+      if (!e.objectUrl) e.objectUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(e.file) : `blob:vorschau/${hash}`;
+      return e.objectUrl;
+    },
+    async openAttachment(hash: string) {
+      const e = attachments.get(hash);
+      if (!e) throw new Error('Anhang nicht gefunden');
+      calls.push(`openAttachment:${e.attachment.name}`);
+      window.open(api.attachmentUrl(`attachment:${hash}`), '_blank');
     },
     async backupStatus() {
       return null;

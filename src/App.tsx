@@ -7,6 +7,7 @@ import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
+import { anchorFromFiles, attachmentBlock, attachmentHost, hasFiles } from './lib/attachments';
 import { localTimeZone, parseGermanDay } from './lib/time';
 import { DocumentView } from './views/DocumentView';
 import { exportVcards, PeopleView } from './views/PeopleView';
@@ -120,6 +121,73 @@ export function App({ api, now = Date.now }: Props) {
     },
     [api, go],
   );
+
+  // Anhänge (F23): Anzeige und Öffnen für die Dateiblöcke im Editor.
+  useEffect(() => {
+    attachmentHost.url = (u) => api.attachmentUrl(u);
+    attachmentHost.open = (hash) => api.openAttachment(hash);
+  }, [api]);
+
+  // Dateien außerhalb einer Notiz losgelassen: neue Notiz mit allen Dateien, Ankerzeit = Datum der
+  // Dateien (EXIF, sonst Änderungsdatum; das früheste).
+  const createFromFiles = useCallback(
+    async (files: File[]) => {
+      const added = [];
+      const failed: string[] = [];
+      for (const file of files) {
+        try {
+          added.push({ file, ...(await api.addAttachment(file)) });
+        } catch (e) {
+          failed.push(`„${file.name}“: ${String(e)}`);
+        }
+      }
+      if (failed.length) setError(`Nicht gespeichert: ${failed.join('; ')}`);
+      if (!added.length) return;
+      try {
+        const m = await api.createDocument(localTimeZone(), anchorFromFiles(added, now()));
+        const blocks = [
+          ...added.map((a) => attachmentBlock(a, a.file.name)),
+          { id: globalThis.crypto?.randomUUID?.() ?? `p-${Date.now()}`, type: 'paragraph', props: {}, content: [], children: [] },
+        ];
+        await api.saveDocument(m.id, blocks);
+        go({ view: 'doc', id: m.id });
+      } catch (e) {
+        setError(`Notiz konnte nicht angelegt werden: ${String(e)}`);
+      }
+    },
+    [api, go, now],
+  );
+  const [dropping, setDropping] = useState(false);
+  const routeView = route.view;
+  useEffect(() => {
+    // In einer Notiz kümmern sich Editor und Dokumentansicht um Dateien.
+    const outside = routeView !== 'doc';
+    // dragover kommt laufend, solange gezogen wird; bleibt es aus, ist die Maus weg (WebKit
+    // liefert bei dragleave kein verlässliches relatedTarget).
+    let off: ReturnType<typeof setTimeout> | undefined;
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); // sonst öffnet das Fenster die Datei
+      if (!outside) return;
+      setDropping(true);
+      clearTimeout(off);
+      off = setTimeout(() => setDropping(false), 250);
+    };
+    const drop = (e: DragEvent) => {
+      clearTimeout(off);
+      setDropping(false);
+      if (!hasFiles(e) || e.defaultPrevented) return;
+      e.preventDefault();
+      if (outside && e.dataTransfer?.files.length) void createFromFiles(Array.from(e.dataTransfer.files));
+    };
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
+    return () => {
+      clearTimeout(off);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('drop', drop);
+    };
+  }, [routeView, createFromFiles]);
 
   const runExport = useCallback(async () => {
     try {
@@ -388,6 +456,12 @@ export function App({ api, now = Date.now }: Props) {
           + Neu
         </button>
       </header>
+      {dropping && (
+        <div className="ctx-dropzone" aria-hidden="true">
+          <p>Loslassen: neue Notiz mit diesen Dateien</p>
+          <p className="ctx-hint">Zeitpunkt der Notiz ist das Datum der Datei (bei Fotos die Aufnahme).</p>
+        </div>
+      )}
       {error && (
         <div className="ctx-error" role="alert">
           <span>{error}</span>

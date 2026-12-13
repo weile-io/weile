@@ -27,6 +27,7 @@ import { emptyPerson, personSubtitle, splitName } from '../lib/people';
 import { registerFlusher, trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
+import { attachmentBlock } from './attachments';
 import { popoverPosition, schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
@@ -53,6 +54,8 @@ interface Props {
   flushRef?: { current: (() => Promise<void>) | null };
   /** Verlauf eines Blocks zeigen (Uhr im Seitenmenü oder Strg/⌘+Umschalt+H). */
   onBlockHistory?: (blockId: string) => void;
+  /** Wird mit einer Funktion belegt, die Dateien als Anhänge ans Ende des Dokuments setzt. */
+  filesRef?: { current: ((files: File[]) => Promise<void>) | null };
 }
 
 const ClockIcon = () => (
@@ -97,11 +100,24 @@ export function Editor({
   focusBlockId,
   flushRef,
   onBlockHistory,
+  filesRef,
 }: Props) {
   const editor = useCreateBlockNote(
     {
       schema,
       dictionary: de,
+      // Anhänge (F23): Reinziehen und Einfügen von Dateien speichert sie über die API.
+      uploadFile: async (file: File, blockId?: string) => {
+        try {
+          const added = await api.addAttachment(file);
+          return { props: { url: added.url, name: file.name } };
+        } catch (e) {
+          cbs.current.onError?.(`„${file.name}“ konnte nicht gespeichert werden: ${String(e)}`);
+          if (blockId) setTimeout(() => editor.getBlock(blockId) && editor.removeBlocks([blockId]));
+          throw e;
+        }
+      },
+      resolveFileUrl: async (url: string) => api.attachmentUrl(url),
       // Leere Dokumente: BlockNote legt selbst einen leeren Absatz an.
       initialContent: initialBlocks.length ? (initialBlocks as never) : undefined,
     },
@@ -135,6 +151,27 @@ export function Editor({
       flushRef.current = null;
     };
   }, [flushRef]);
+
+  // Dateien, die neben dem Text losgelassen wurden: ans Ende (vor einen leeren letzten Absatz).
+  useEffect(() => {
+    if (!filesRef) return;
+    filesRef.current = async (files) => {
+      for (const file of files) {
+        try {
+          const block = attachmentBlock(await api.addAttachment(file), file.name);
+          const doc = editor.document;
+          const last = doc[doc.length - 1];
+          const emptyLast = last?.type === 'paragraph' && Array.isArray(last.content) && last.content.length === 0;
+          editor.insertBlocks([block as never], last, emptyLast ? 'before' : 'after');
+        } catch (e) {
+          cbs.current.onError?.(`„${file.name}“ konnte nicht gespeichert werden: ${String(e)}`);
+        }
+      }
+    };
+    return () => {
+      filesRef.current = null;
+    };
+  }, [filesRef, api, editor]);
 
   // Vor dem Beenden der App bzw. Verstecken des Fensters sofort speichern (lib/pendingSaves).
   useEffect(() => registerFlusher(() => flush.current()), []);

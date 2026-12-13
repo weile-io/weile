@@ -683,7 +683,40 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   Festplattenverschlüsselung bringt das wenig, und ein verlorener Schlüssel heißt alle Daten
   verloren. Später optional für Backups in fremden Ordnern (Cloud).
 
-#### Anhänge (Bilder, PDFs)
+#### Anhänge (umgesetzt 13.12.2026, F23)
+
+**Stand der Umsetzung** (`crates/context-core/src/attachments.rs`, `src-tauri/src/attachments.rs`,
+`src/editor/attachments.tsx`, `src/lib/attachments.ts`):
+- Ablage wie unten geplant: `<app-daten>/attachments/<ab>/<sha256>.<endung>`, Tabelle
+  `attachments` (Migration 0006). Endung aus dem ersten Dateinamen (für „Öffnen mit …“).
+- **Annehmen:** Das Frontend schickt den Inhalt als Rohdaten (`invoke` mit `Uint8Array`), Name und
+  Typ als Kopfzeilen. Es gibt keinen Befehl, der einen Pfad annimmt. Größte Datei 512 MB (geht als
+  Ganzes durch den Speicher).
+- **Reinziehen:** `dragDropEnabled: false` im Fenster, damit HTML5-Drop im Webview ankommt. Im
+  Text erledigt das BlockNote (`uploadFile`), neben dem Text die Dokumentansicht (ans Ende),
+  außerhalb einer Notiz die App (neue Notiz). Einfügen aus der Zwischenablage geht im Editor auch.
+- **Blöcke:** BlockNotes `image`, `video`, `audio`; eigene `pdf` (eingebettete Ansicht des Systems),
+  `textFile` (erste 20 KB/200 Zeilen) und `file` (Karte, ersetzt BlockNotes). Welcher Block, entscheidet
+  `fileBlockAccept` (der letzte passende gewinnt) bzw. `fileKind` für neue Notizen.
+- **Anzeige:** Protokoll `context-file://localhost/<sha256>` (Windows: `http://context-file.localhost/…`),
+  eigener Thread, `Range` für Audio/Video (offene Bereiche in 8-MB-Stücken), HTML nur als Text,
+  Antwort mit eigener CSP (`sandbox`). In der App-CSP für `img`, `media`, `frame`, `connect` freigegeben.
+- **Öffnen im zugehörigen Programm:** Kopie im Temp-Ordner (`context-dateien/`), dann
+  `tauri-plugin-opener`; die Ablage selbst bleibt unverändert.
+- **Suche:** Dateiname und Bildunterschrift gehen in Suchindex und Textanfang.
+- **Löschen:** Nach dem endgültigen Löschen von Dokumenten entfernt `gc_attachments` Dateien, auf die
+  kein Block und keine Fassung mehr verweist (Suche nach `attachment:<hash>` in `blocks.props` und
+  `block_versions.props`).
+- **Backups:** Anhänge werden nach `<backups>/attachments/` gespiegelt (nur ergänzt). Beim
+  Wiederherstellen werden fehlende Dateien von dort zurückgeholt. Die Spiegelung wird nie
+  aufgeräumt: Endgültig Gelöschtes bleibt dort liegen (offen).
+- **Ankerzeit** neuer Notizen aus Dateien: EXIF `DateTimeOriginal` (mit `OffsetTimeOriginal`, sonst
+  Ortszeit), sonst `lastModified` der Datei; das früheste. EXIF liest `kamadak-exif` (JPEG, HEIF/HEIC,
+  PNG, WebP, TIFF).
+- **Noch offen:** Export der Dateien (Markdown verweist auf `attachment:<hash>`), Vorschaubilder,
+  PDF-Volltext, MCP (sieht nur den Dateinamen im Text).
+
+#### Anhänge – Entwurf (Bilder, PDFs)
 
 - **Ablage:** als Dateien unter `attachments/`, benannt nach SHA-256 des Inhalts, nicht als BLOB
   in SQLite. Tabelle `attachments` (Hash, ursprünglicher Name, MIME-Typ, Größe, Importzeit);

@@ -18,11 +18,12 @@
         "height": 840,
         "minWidth": 720,
         "minHeight": 480,
+        "dragDropEnabled": false,
         "visible": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+      "csp": "default-src 'self'; img-src 'self' asset: data: blob: context-file: http://context-file.localhost; media-src 'self' blob: context-file: http://context-file.localhost; frame-src context-file: http://context-file.localhost; connect-src 'self' ipc: http://ipc.localhost blob: context-file: http://context-file.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
   "bundle": {

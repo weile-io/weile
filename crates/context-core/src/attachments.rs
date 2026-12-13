@@ -1,0 +1,334 @@
+//! Anhänge (ARCHITECTURE.md 6.11, F23).
+//!
+//! - Dateien liegen unveränderlich unter `<attachments>/<ab>/<sha256>.<endung>`; Doppeltes liegt
+//!   nur einmal da. Erst die Datei schreiben (über eine Temporärdatei und Umbenennen), dann den
+//!   Datenbankeintrag.
+//! - Blöcke verweisen mit `url = "attachment:<sha256>"`. Alte Fassungen verweisen dauerhaft auf
+//!   den richtigen Inhalt.
+//! - Eine Datei wird erst gelöscht, wenn kein Block und keine Fassung mehr auf sie verweist
+//!   (nach dem endgültigen Löschen von Dokumenten, siehe [`crate::Store::gc_attachments`]).
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{Error, Result};
+
+/// Präfix der Block-URL für Anhänge.
+pub const URL_PREFIX: &str = "attachment:";
+/// Größter Anhang (die Datei geht als Ganzes durch den Speicher).
+pub const MAX_SIZE: usize = 512 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub hash: String,
+    pub name: String,
+    pub mime: String,
+    pub size: i64,
+    pub created_at: i64,
+}
+
+/// Ergebnis von [`crate::Store::add_attachment`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Added {
+    pub attachment: Attachment,
+    /// `attachment:<hash>`, für die `url` des Blocks.
+    pub url: String,
+    /// Aufnahmezeit aus EXIF, z. B. `2024-07-14T18:22:05` (Ortszeit der Kamera) oder mit
+    /// Versatz `2024-07-14T18:22:05+02:00`, falls die Kamera ihn mitschreibt.
+    pub taken_at: Option<String>,
+}
+
+/// Ist `s` ein SHA-256 in Hex (Kleinbuchstaben)? Schützt Pfade vor fremden Namen.
+pub fn is_hash(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Hash aus einer Block-URL `attachment:<hash>`.
+pub fn hash_of_url(url: &str) -> Option<&str> {
+    url.strip_prefix(URL_PREFIX).filter(|h| is_hash(h))
+}
+
+/// Endung aus dem Dateinamen: Kleinbuchstaben und Ziffern, höchstens 10 Zeichen, sonst `bin`.
+pub fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && e.len() <= 10 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or_else(|| "bin".into())
+}
+
+/// MIME-Typ aus der Endung, falls der Browser keinen geliefert hat.
+pub fn guess_mime(ext: &str) -> &'static str {
+    match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "pdf" => "application/pdf",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "txt" | "log" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        "ts" | "tsx" | "rs" | "py" | "java" | "kt" | "go" | "c" | "h" | "cpp" | "sh" | "sql"
+        | "yaml" | "yml" | "toml" | "ini" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Pfad einer Anhangsdatei.
+pub fn file_path(dir: &Path, hash: &str, ext: &str) -> PathBuf {
+    dir.join(&hash[..2]).join(format!("{hash}.{ext}"))
+}
+
+/// Aufnahmezeit aus EXIF (`DateTimeOriginal`, sonst `DateTime`), mit `OffsetTimeOriginal`.
+pub fn exif_taken_at(bytes: &[u8]) -> Option<String> {
+    use exif::{In, Tag, Value};
+    let data = exif::Reader::new()
+        .read_from_container(&mut std::io::Cursor::new(bytes))
+        .ok()?;
+    let ascii = |tag| match data.get_field(tag, In::PRIMARY).map(|f| &f.value) {
+        Some(Value::Ascii(v)) => v
+            .first()
+            .map(|s| String::from_utf8_lossy(s).trim().to_string()),
+        _ => None,
+    };
+    let raw = ascii(Tag::DateTimeOriginal).or_else(|| ascii(Tag::DateTime))?;
+    // „2024:07:14 18:22:05“ → „2024-07-14T18:22:05“
+    let b = raw.as_bytes();
+    if b.len() < 19 || b[4] != b':' || b[7] != b':' || b[10] != b' ' || raw.starts_with("0000") {
+        return None;
+    }
+    let iso = format!(
+        "{}-{}-{}T{}",
+        &raw[0..4],
+        &raw[5..7],
+        &raw[8..10],
+        &raw[11..19]
+    );
+    let offset = ascii(Tag::OffsetTimeOriginal).filter(|o| {
+        o.len() == 6 && (o.starts_with('+') || o.starts_with('-')) && o.as_bytes()[3] == b':'
+    });
+    Some(match offset {
+        Some(o) => format!("{iso}{o}"),
+        None => iso,
+    })
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl crate::Store {
+    /// Ordner der Anhänge setzen (neben der Datenbank). Ohne ihn gibt es keine Anhänge.
+    pub fn with_attachments_dir(mut self, dir: PathBuf) -> Self {
+        self.attachments_dir = Some(dir);
+        self
+    }
+
+    pub fn attachments_dir(&self) -> Result<&Path> {
+        self.attachments_dir
+            .as_deref()
+            .ok_or_else(|| Error::Invalid("Kein Ordner für Anhänge eingerichtet".into()))
+    }
+
+    /// Speichert eine Datei als Anhang (oder findet die vorhandene mit gleichem Inhalt).
+    pub fn add_attachment(
+        &mut self,
+        name: &str,
+        mime: &str,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<Added> {
+        if bytes.len() > MAX_SIZE {
+            return Err(Error::Invalid(format!(
+                "„{name}“ ist zu groß (höchstens {} MB)",
+                MAX_SIZE / 1024 / 1024
+            )));
+        }
+        let dir = self.attachments_dir()?.to_path_buf();
+        let hash = sha256_hex(bytes);
+        let name = name.trim();
+        let name = if name.is_empty() { "Datei" } else { name };
+        let ext = extension(name);
+        let mime = match mime.trim() {
+            "" | "application/octet-stream" => guess_mime(&ext).to_string(),
+            m => m.to_string(),
+        };
+        let existing = self.attachment(&hash).ok();
+        let ext_on_disk = match &existing {
+            Some(_) => self.attachment_ext(&hash)?,
+            None => ext.clone(),
+        };
+        let path = file_path(&dir, &hash, &ext_on_disk);
+        if !path.is_file() {
+            // Erst die Datei, dann der Eintrag; Umbenennen macht das Schreiben atomar.
+            let parent = path.parent().expect("Unterordner");
+            std::fs::create_dir_all(parent)?;
+            let tmp = parent.join(format!(".{hash}.tmp"));
+            {
+                let mut f = std::fs::File::create(&tmp)?;
+                f.write_all(bytes)?;
+                f.sync_all()?;
+            }
+            std::fs::rename(&tmp, &path)?;
+        }
+        if existing.is_none() {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO attachments (hash, name, mime, ext, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![hash, name, mime, ext_on_disk, bytes.len() as i64, now],
+            )?;
+        }
+        let attachment = self.attachment(&hash)?;
+        Ok(Added {
+            url: format!("{URL_PREFIX}{hash}"),
+            taken_at: exif_taken_at(bytes),
+            attachment,
+        })
+    }
+
+    pub fn attachment(&self, hash: &str) -> Result<Attachment> {
+        if !is_hash(hash) {
+            return Err(Error::Invalid(format!("Kein Anhang: {hash}")));
+        }
+        self.conn
+            .query_row(
+                "SELECT hash, name, mime, size, created_at FROM attachments WHERE hash = ?1",
+                [hash],
+                |r| {
+                    Ok(Attachment {
+                        hash: r.get(0)?,
+                        name: r.get(1)?,
+                        mime: r.get(2)?,
+                        size: r.get(3)?,
+                        created_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("Anhang {hash}")))
+    }
+
+    fn attachment_ext(&self, hash: &str) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row("SELECT ext FROM attachments WHERE hash = ?1", [hash], |r| {
+                r.get(0)
+            })?)
+    }
+
+    /// Pfad der Datei eines Anhangs; Fehler, wenn sie fehlt.
+    pub fn attachment_path(&self, hash: &str) -> Result<(Attachment, PathBuf)> {
+        let a = self.attachment(hash)?;
+        let path = file_path(self.attachments_dir()?, hash, &self.attachment_ext(hash)?);
+        if !path.is_file() {
+            return Err(Error::NotFound(format!("Datei zu „{}“", a.name)));
+        }
+        Ok((a, path))
+    }
+
+    /// Löscht Anhänge, auf die weder ein Block noch eine frühere Fassung verweist (auch nicht im
+    /// Papierkorb). Gibt die gelöschten Hashes zurück.
+    pub fn gc_attachments(&mut self) -> Result<Vec<String>> {
+        let Some(dir) = self.attachments_dir.clone() else {
+            return Ok(Vec::new());
+        };
+        let all: Vec<(String, String)> = {
+            let mut stmt = self.conn.prepare("SELECT hash, ext FROM attachments")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut removed = Vec::new();
+        for (hash, ext) in all {
+            let needle = format!("%{URL_PREFIX}{hash}%");
+            let used: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM blocks WHERE props LIKE ?1) \
+                 OR EXISTS (SELECT 1 FROM block_versions WHERE props LIKE ?1)",
+                [&needle],
+                |r| r.get(0),
+            )?;
+            if used {
+                continue;
+            }
+            match std::fs::remove_file(file_path(&dir, &hash, &ext)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            self.conn
+                .execute("DELETE FROM attachments WHERE hash = ?1", [&hash])?;
+            removed.push(hash);
+        }
+        Ok(removed)
+    }
+
+    /// Alle Anhänge mit Dateipfad (für die Sicherung).
+    pub(crate) fn attachment_files(&self) -> Result<Vec<(String, PathBuf)>> {
+        let Some(dir) = self.attachments_dir.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare("SELECT hash, ext FROM attachments")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (hash, ext) = row?;
+            let rel = PathBuf::from(&hash[..2]).join(format!("{hash}.{ext}"));
+            out.push((rel.display().to_string(), dir.join(&rel)));
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_types() {
+        assert_eq!(extension("Rechnung.PDF"), "pdf");
+        assert_eq!(extension("ohne"), "bin");
+        assert_eq!(extension("x.tar.gz"), "gz");
+        assert_eq!(extension("böse.p/df"), "bin");
+        assert_eq!(guess_mime("heic"), "image/heic");
+        assert!(is_hash(&"a".repeat(64)));
+        assert!(!is_hash("../etc/passwd"));
+        assert!(!is_hash(&"A".repeat(64)));
+        assert_eq!(
+            hash_of_url(&format!("attachment:{}", "b".repeat(64))),
+            Some("b".repeat(64).as_str())
+        );
+        assert_eq!(hash_of_url("https://x"), None);
+    }
+
+    #[test]
+    fn exif_without_data_is_none() {
+        assert_eq!(exif_taken_at(b"kein Bild"), None);
+    }
+}
