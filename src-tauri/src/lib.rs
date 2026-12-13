@@ -5,6 +5,7 @@
 
 #[cfg(desktop)]
 mod agent;
+mod attachments;
 mod autostart;
 #[cfg(desktop)]
 mod background;
@@ -282,6 +283,37 @@ async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Optio
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     export_dir::remember(&mut store, &dir)?;
     Ok(Some(dir.display().to_string()))
+}
+
+// ---------------------------------------------------------------- Anhänge (F23)
+
+/// Nimmt eine Datei als Anhang an: Inhalt als Rohdaten, Name (`x-name`) und Typ (`x-mime`)
+/// URL-kodiert als Kopfzeilen. `async`, damit große Dateien den Hauptthread nicht blockieren.
+#[tauri::command]
+async fn add_attachment(
+    db: Db<'_>,
+    request: tauri::ipc::Request<'_>,
+) -> CmdResult<context_core::attachments::Added> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Erwartet: Dateiinhalt als Rohdaten".into());
+    };
+    let header = |k: &str| {
+        request
+            .headers()
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .map(attachments::percent_decode)
+            .unwrap_or_default()
+    };
+    let (name, mime) = (header("x-name"), header("x-mime"));
+    with(&db, |s| s.add_attachment(&name, &mime, bytes, now()))
+}
+
+/// Öffnet einen Anhang im zugehörigen Programm (über eine Kopie im Temp-Ordner).
+#[cfg(desktop)]
+#[tauri::command]
+async fn open_attachment(app: tauri::AppHandle, hash: String) -> CmdResult<()> {
+    attachments::open_with_system(&app, &hash)
 }
 
 // ---------------------------------------------------------------- Backups (F21)
@@ -696,6 +728,12 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        // Anhänge anzeigen (F23); eigener Thread, damit große Dateien nichts blockieren.
+        .register_asynchronous_uri_scheme_protocol("context-file", |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            std::thread::spawn(move || responder.respond(attachments::serve(&app, &req)));
+        })
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .arg(autostart::ARG)
@@ -722,7 +760,7 @@ pub fn run() {
                     for w in warnings {
                         backups::add_warning(app.handle(), w);
                     }
-                    store
+                    store.with_attachments_dir(dir.join("attachments"))
                 }
                 Err(e) => {
                     // Fenster bleibt unsichtbar; ohne Datenbank gibt es nichts anzuzeigen.
@@ -817,6 +855,8 @@ pub fn run() {
             import_people,
             #[cfg(desktop)]
             choose_export_dir,
+            add_attachment,
+            open_attachment,
             backup_status,
             backup_now,
             restore_backup,

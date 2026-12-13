@@ -36,6 +36,9 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Befehlspalette `Strg/⌘ + K`: Dokumente finden und öffnen, Befehle (neu, Timeline, Papierkorb,
   Export).
 - Löschen mit „Rückgängig“, Papierkorb mit Wiederherstellen und endgültigem Löschen.
+- Anhänge: Dateien in die Timeline ziehen legt eine Notiz an (Zeitpunkt = Aufnahme- bzw.
+  Änderungsdatum der Datei), in eine Notiz ziehen oder einfügen setzt sie dort ein. Bilder, PDF,
+  Audio/Video und Text/Code werden angezeigt, alles andere als Karte mit „Öffnen“.
 - Automatische Backups der Datenbank (täglich und vor jeder Aktualisierung, geprüft mit
   `integrity_check`, aufbewahrt 7 Tage/4 Wochen/12 Monate) mit Wiederherstellen unter
   „…“ → Backups (eigene Ansicht, auch in der Befehlspalette); Zielordner wählbar (Standard `backups/` neben der Datenbank).

@@ -319,9 +319,41 @@ impl crate::Store {
     /// Sichert jetzt und räumt danach nach der Aufbewahrungsregel auf.
     pub fn backup_now(&self, default_dir: &Path, reason: Reason, now: i64) -> Result<BackupInfo> {
         let dir = self.backup_dir(default_dir);
+        // Anhänge zuerst: Sie ändern sich nie und werden nur ergänzt, nie neu kopiert.
+        self.mirror_attachments(&dir)?;
         let info = create(&self.conn, &dir, reason, now)?;
         prune(&dir, now)?;
         Ok(info)
+    }
+
+    /// Kopiert Anhänge, die im Backup-Ordner noch fehlen, nach `<dir>/attachments/`.
+    fn mirror_attachments(&self, dir: &Path) -> Result<usize> {
+        let mut copied = 0;
+        for (rel, src) in self.attachment_files()? {
+            let dst = dir.join("attachments").join(&rel);
+            if dst.is_file() || !src.is_file() {
+                continue;
+            }
+            std::fs::create_dir_all(dst.parent().expect("Unterordner"))?;
+            let tmp = dst.with_extension("tmp");
+            std::fs::copy(&src, &tmp)?;
+            std::fs::rename(&tmp, &dst)?;
+            copied += 1;
+        }
+        Ok(copied)
+    }
+
+    /// Nach dem Wiederherstellen: fehlende Anhänge aus dem Backup-Ordner zurückholen.
+    fn restore_attachments(&self, dir: &Path) -> Result<()> {
+        for (rel, dst) in self.attachment_files()? {
+            let src = dir.join("attachments").join(&rel);
+            if dst.is_file() || !src.is_file() {
+                continue;
+            }
+            std::fs::create_dir_all(dst.parent().expect("Unterordner"))?;
+            std::fs::copy(&src, &dst)?;
+        }
+        Ok(())
     }
 
     /// Tägliche Sicherung, wenn die letzte älter als 24 h ist (sonst `None`).
@@ -343,6 +375,7 @@ impl crate::Store {
                 "Das Backup stammt aus einer neueren Version von context".into(),
             ));
         }
+        self.mirror_attachments(&dir)?;
         create(&self.conn, &dir, Reason::BeforeRestore, now)?;
         self.conn.restore(
             rusqlite::MAIN_DB,
@@ -351,6 +384,7 @@ impl crate::Store {
         )?;
         crate::db::migrate(&mut self.conn)?;
         self.refresh_after_restore()?;
+        self.restore_attachments(&dir)?;
         prune(&dir, now)?;
         Ok(())
     }

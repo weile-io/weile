@@ -1,0 +1,209 @@
+//! Anhänge in der Desktop-App (F23).
+//!
+//! - Annehmen: Der Dateiinhalt kommt als Rohdaten über `invoke`, Name und Typ als Kopfzeilen.
+//!   Das Frontend bekommt damit keinen Dateizugriff und kann keine Pfade vorgeben.
+//! - Anzeigen: eigenes Protokoll `context-file://localhost/<sha256>` (unter Windows
+//!   `http://context-file.localhost/<sha256>`). Es liefert nur bekannte Anhänge, mit
+//!   Teilbereichen (`Range`), damit Audio und Video spulen können.
+//! - Öffnen im zugehörigen Programm: über eine Kopie im Temp-Ordner, damit ein fremdes Programm
+//!   die unveränderliche Ablage nicht verändert.
+
+use std::io::{Read, Seek, SeekFrom};
+
+use tauri::http::{header, Request, Response, StatusCode};
+use tauri::{AppHandle, Manager, Runtime};
+
+/// Ein offener Bereich (`bytes=100-`) wird in Stücken dieser Größe geliefert.
+const CHUNK: u64 = 8 * 1024 * 1024;
+
+/// `%XX`-Kodierung (encodeURIComponent) zurückwandeln.
+pub fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `bytes=a-b`, `bytes=a-` oder `bytes=-n` → (Anfang, Ende inklusive); `None` bei Unsinn.
+pub fn parse_range(h: &str, len: u64) -> Option<(u64, u64)> {
+    let spec = h.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || len == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (start, end) = match (a.trim(), b.trim()) {
+        ("", n) => {
+            let n: u64 = n.parse().ok()?;
+            (len.saturating_sub(n), len - 1)
+        }
+        (a, "") => {
+            let a: u64 = a.parse().ok()?;
+            (a, (a + CHUNK - 1).min(len - 1))
+        }
+        (a, b) => (a.parse().ok()?, b.parse::<u64>().ok()?.min(len - 1)),
+    };
+    (start <= end && start < len).then_some((start, end))
+}
+
+fn empty(status: StatusCode) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(Vec::new())
+        .expect("Antwort")
+}
+
+/// Antwort des Protokolls `context-file`.
+pub fn serve<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let hash = req.uri().path().trim_start_matches('/');
+    let found = {
+        let db = app.state::<crate::SharedStore>();
+        let Ok(store) = db.lock() else {
+            return empty(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        store.attachment_path(hash)
+    };
+    let Ok((att, path)) = found else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    // HTML nie als Seite ausliefern; SVG nur ohne Skripte.
+    let mime = match att.mime.as_str() {
+        "text/html" | "application/xhtml+xml" => "text/plain; charset=utf-8".to_string(),
+        m if m.starts_with("text/") => format!("{m}; charset=utf-8"),
+        m => m.to_string(),
+    };
+    let range = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| parse_range(h, len));
+    let (status, start, end) = match range {
+        None => (StatusCode::OK, 0, len.saturating_sub(1)),
+        Some(Some((s, e))) => (StatusCode::PARTIAL_CONTENT, s, e),
+        Some(None) => {
+            let mut r = empty(StatusCode::RANGE_NOT_SATISFIABLE);
+            r.headers_mut().insert(
+                header::CONTENT_RANGE,
+                format!("bytes */{len}").parse().expect("Kopfzeile"),
+            );
+            return r;
+        }
+    };
+    let mut body = Vec::new();
+    if len > 0 {
+        let n = end - start + 1;
+        if file.seek(SeekFrom::Start(start)).is_err()
+            || file.take(n).read_to_end(&mut body).is_err()
+        {
+            return empty(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+    let mut b = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        )
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+        )
+        .header(header::CONTENT_LENGTH, body.len().to_string());
+    if status == StatusCode::PARTIAL_CONTENT {
+        b = b.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+    }
+    b.body(body).expect("Antwort")
+}
+
+/// Dateiname, der sich gefahrlos in einen Ordner legen lässt.
+pub fn safe_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').to_string();
+    if cleaned.is_empty() {
+        "Datei".into()
+    } else {
+        cleaned.chars().take(150).collect()
+    }
+}
+
+/// Kopie im Temp-Ordner anlegen und im zugehörigen Programm öffnen.
+#[cfg(desktop)]
+pub fn open_with_system<R: Runtime>(app: &AppHandle<R>, hash: &str) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let (att, src) = {
+        let db = app.state::<crate::SharedStore>();
+        let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        store.attachment_path(hash).map_err(|e| e.to_string())?
+    };
+    let dir = std::env::temp_dir()
+        .join("context-dateien")
+        .join(&hash[..12]);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dst = dir.join(safe_file_name(&att.name));
+    if !dst.is_file() {
+        std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+    }
+    app.opener()
+        .open_path(dst.display().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("bytes=0-99", 1000), Some((0, 99)));
+        assert_eq!(parse_range("bytes=900-", 1000), Some((900, 999)));
+        assert_eq!(parse_range("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(parse_range("bytes=0-5000", 1000), Some((0, 999)));
+        assert_eq!(
+            parse_range("bytes=0-", 20 * 1024 * 1024),
+            Some((0, CHUNK - 1))
+        );
+        assert_eq!(parse_range("bytes=1000-", 1000), None);
+        assert_eq!(parse_range("bytes=5-1", 1000), None);
+        assert_eq!(parse_range("bytes=0-1,5-6", 1000), None);
+        assert_eq!(parse_range("items=0-1", 1000), None);
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(
+            percent_decode("Rechnung%20M%C3%A4rz.pdf"),
+            "Rechnung März.pdf"
+        );
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(safe_file_name("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(safe_file_name("  "), "Datei");
+        assert_eq!(safe_file_name("a:b?.txt"), "a_b_.txt");
+    }
+}

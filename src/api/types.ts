@@ -203,6 +203,23 @@ export interface ReminderSettings {
 
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
 
+/** Ein gespeicherter Anhang (F23). */
+export interface Attachment {
+  hash: string;
+  name: string;
+  mime: string;
+  size: number;
+  createdAt: number;
+}
+
+export interface AddedAttachment {
+  attachment: Attachment;
+  /** `attachment:<hash>` für die `url` des Blocks. */
+  url: string;
+  /** Aufnahmezeit aus EXIF: `2024-07-14T18:22:05` (Ortszeit) oder mit Versatz `…+02:00`. */
+  takenAt: string | null;
+}
+
 /** Anlass eines Backups. */
 export type BackupReason = 'daily' | 'beforeMigration' | 'beforeRestore' | 'manual';
 
@@ -346,6 +363,12 @@ export interface ContextApi {
   renewAgentToken(): Promise<AgentStatus>;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
+  /** Datei als Anhang speichern (gleicher Inhalt liegt nur einmal vor). */
+  addAttachment(file: File): Promise<AddedAttachment>;
+  /** URL zum Anzeigen eines Anhangs aus `attachment:<hash>`. */
+  attachmentUrl(url: string): string;
+  /** Anhang im zugehörigen Programm öffnen. */
+  openAttachment(hash: string): Promise<void>;
   /** `null` in der Browser-Vorschau. */
   backupStatus(): Promise<BackupStatus | null>;
   backupNow(): Promise<BackupStatus>;

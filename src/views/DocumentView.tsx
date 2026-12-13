@@ -5,6 +5,7 @@ import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { HistoryBar } from '../components/HistoryBar';
 import { Menu } from '../components/Menu';
+import { hasFiles } from '../lib/attachments';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
@@ -63,6 +64,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTitle = useRef<string | null>(null);
   const flushRef = useRef<(() => Promise<void>) | null>(null);
+  const filesRef = useRef<((files: File[]) => Promise<void>) | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -244,7 +246,19 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
 
   return (
     <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
-      <Pane className="ctx-doc" aria-label={paneLabel}>
+      <Pane
+        className="ctx-doc"
+        aria-label={paneLabel}
+        onDragOver={(e: React.DragEvent) => {
+          if (!trashed && hasFiles(e)) e.preventDefault();
+        }}
+        onDrop={(e: React.DragEvent) => {
+          // Im Text fängt BlockNote den Drop selbst ab; daneben (Rand, unter dem Text) ans Ende.
+          if (e.defaultPrevented || trashed || shown || !hasFiles(e)) return;
+          e.preventDefault();
+          void filesRef.current?.(Array.from(e.dataTransfer.files));
+        }}
+      >
         <div className="ctx-doc__head">
           <button
             type="button"
@@ -355,6 +369,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               onSaved={onSaved}
               onError={onError}
               flushRef={flushRef}
+              filesRef={filesRef}
               onBlockHistory={trashed ? undefined : (b) => void openBlockHistory(b)}
             />
           )}

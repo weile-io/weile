@@ -65,6 +65,13 @@ export function extractBlocks(blocks: BlockJson[], personName: (id: string) => s
   const visit = (bs: BlockJson[]) =>
     bs.forEach((b) => {
       walk(b.content);
+      // Dateiblöcke (Anhänge) haben keinen Inhalt: Name und Bildunterschrift suchbar machen.
+      if (typeof b.props?.url === 'string' && b.props.url.startsWith('attachment:')) {
+        for (const k of ['name', 'caption']) {
+          const v = b.props[k];
+          if (typeof v === 'string' && v.trim()) parts.push(v.trim());
+        }
+      }
       visit(b.children ?? []);
     });
   visit(blocks);
