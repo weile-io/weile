@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloseAnswer, ContextApi, DocumentMeta, Person } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
+import { Logo } from './components/Logo';
 import { Menu } from './components/Menu';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
@@ -406,7 +407,10 @@ export function App({ api, now = Date.now }: Props) {
   return (
     <div className={`ctx-app ctx-app--${theme}`}>
       <header className="ctx-topbar">
-        <span className="ctx-brand">Weile</span>
+        <span className="ctx-brand">
+          <Logo size={26} />
+          Weile
+        </span>
         <nav className="ctx-nav" aria-label="Bereiche">
           <button
             type="button"

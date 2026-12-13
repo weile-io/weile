@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3567e6"/>
+      <stop offset="1" stop-color="#1d46b8"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS-Raster: 824er Fläche mit 100 Rand, Eckradius ~185 -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <!-- Zeitlinie -->
+  <line x1="190" y1="512" x2="834" y2="512" stroke="#ffffff" stroke-opacity="0.55" stroke-width="22" stroke-linecap="round"/>
+  <!-- Ringe: zeitlich nah -->
+  <circle cx="512" cy="512" r="232" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="20"/>
+  <circle cx="512" cy="512" r="150" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="22"/>
+  <!-- der Moment -->
+  <circle cx="512" cy="512" r="72" fill="#ffc65a"/>
+</svg>
