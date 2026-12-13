@@ -354,6 +354,19 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     async listTrash() {
       return [...docs.values()].filter((e) => e.meta.deletedAt !== null).map(metaOf);
     },
+    windowsSupported: false,
+    async openDocWindow(): Promise<never> {
+      throw new Error('Eigene Fenster gibt es nur in der Desktop-App');
+    },
+    async focusDocWindow() {
+      return false;
+    },
+    async showInMain() {},
+    onOpenInMain: () => () => {},
+    async setWindowTitle() {},
+    async notifyDocumentsChanged() {
+      emit('documents-changed');
+    },
     async discardIfEmpty(id) {
       const e = docs.get(id);
       if (!e || e.meta.deletedAt !== null || e.meta.title !== '' || e.everTitled) return false;

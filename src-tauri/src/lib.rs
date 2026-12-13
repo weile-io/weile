@@ -14,6 +14,7 @@ mod export_dir;
 mod library;
 #[cfg(desktop)]
 mod reminders;
+mod windows;
 
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -340,6 +341,32 @@ async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Optio
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     export_dir::remember(&mut store, &dir)?;
     Ok(Some(dir.display().to_string()))
+}
+
+// ---------------------------------------------------------------- Notizfenster
+
+/// Notiz in eigenem Fenster öffnen (oder das vorhandene nach vorn holen). `async`: Fenster dürfen
+/// unter Windows nicht aus einem synchronen Befehl angelegt werden.
+#[tauri::command]
+async fn open_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<()> {
+    windows::open(&app, &id)
+}
+
+/// Holt das Fenster einer Notiz nach vorn; `false`, wenn sie in keinem eigenen Fenster offen ist.
+#[tauri::command]
+fn focus_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<bool> {
+    windows::focus(&app, &id)
+}
+
+/// Aus einem Notizfenster: im Hauptfenster öffnen (Link, Person).
+#[tauri::command]
+fn show_in_main(app: tauri::AppHandle, route: Value) -> CmdResult<()> {
+    windows::show_in_main(&app, route)
+}
+
+#[tauri::command]
+fn set_window_title(window: tauri::Window, title: String) -> CmdResult<()> {
+    window.set_title(&title).map_err(|e| e.to_string())
 }
 
 /// Verwirft ein Dokument, das nie Inhalt hatte (beim Verlassen nach „+ Neu“). `true`, wenn gelöscht.
@@ -967,6 +994,10 @@ pub fn run() {
             #[cfg(desktop)]
             choose_export_dir,
             discard_if_empty,
+            open_doc_window,
+            focus_doc_window,
+            show_in_main,
+            set_window_title,
             add_attachment,
             open_attachment,
             library_status,

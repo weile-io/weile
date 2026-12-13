@@ -392,3 +392,6 @@ button.ctx-nav__item:not([aria-current]):hover { color: var(--ink); background: 
 .ctx-library__warn { border-color: var(--danger); }
 .ctx-library__previous { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius); }
 .ctx-library__previous p { margin: 0; }
+
+/* Notiz in eigenem Fenster */
+.ctx-docwindow__title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

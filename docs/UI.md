@@ -118,6 +118,13 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
     900 px Breite stehen sie untereinander.
   - Kopf der zweiten Spalte: **⇄** tauscht die Seiten, **Allein öffnen** macht sie zum
     Hauptdokument (mit Seitenleiste), **×** schließt sie. Kein „…“-Menü (In den Papierkorb) in der zweiten Spalte.
+- **Eigenes Fenster** (13.12.2026, nur Desktop): „…“ → „In neuem Fenster öffnen“ in der Notiz bzw.
+  „Notiz in neuem Fenster öffnen“ in der Befehlspalette. Das Hauptfenster geht zurück, die Notiz
+  öffnet in einem eigenen Fenster (Fenstertitel = Titel der Notiz). Jede Notiz hat höchstens ein
+  Fenster: Wird sie erneut geöffnet (Timeline, Link, Aufgabe, daneben), kommt ihr Fenster nach vorn.
+  Links und Personen im Notizfenster öffnen im Hauptfenster; „Im Hauptfenster öffnen“ holt sie
+  zurück. Speichern im Fenster lädt die Timeline im Hauptfenster neu. Schließen speichert; eine
+  Notiz, die nie Inhalt hatte, verschwindet. Notizfenster laufen nicht im Hintergrund weiter.
   - Dasselbe Dokument kann nicht in beiden Spalten offen sein.
 
 ## 6. Ankerzeit im Dokument

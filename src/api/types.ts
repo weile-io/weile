@@ -381,6 +381,19 @@ export interface ContextApi {
   renewAgentToken(): Promise<AgentStatus>;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
+  /** Können Notizen in eigenen Fenstern geöffnet werden (nur Desktop)? */
+  readonly windowsSupported: boolean;
+  /** Notiz in eigenem Fenster öffnen bzw. das vorhandene nach vorn holen. */
+  openDocWindow(id: string): Promise<void>;
+  /** Holt das Fenster einer Notiz nach vorn; `false`, wenn sie in keinem eigenen Fenster offen ist. */
+  focusDocWindow(id: string): Promise<boolean>;
+  /** Aus einem Notizfenster heraus etwas im Hauptfenster öffnen. */
+  showInMain(route: { view: 'doc' | 'person'; id: string }): Promise<void>;
+  /** Hauptfenster: Ein Notizfenster möchte hier etwas öffnen. */
+  onOpenInMain(handler: (route: { view: 'doc' | 'person'; id: string }) => void): () => void;
+  setWindowTitle(title: string): Promise<void>;
+  /** Andere Fenster über eine Änderung informieren (Timeline neu laden). */
+  notifyDocumentsChanged(id: string): Promise<void>;
   /** Verwirft ein Dokument, das nie Inhalt hatte (kein Titel, kein Text, kein Anhang); `true`, wenn gelöscht. */
   discardIfEmpty(id: string): Promise<boolean>;
   /** Datei als Anhang speichern (gleicher Inhalt liegt nur einmal vor). */

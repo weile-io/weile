@@ -171,6 +171,9 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Windows/Linux. Die Sperre schützt nur,
   wenn beide Rechner den Ordner sehen; sie wird nicht laufend erneuert. Sync-Ordner erkennt die App
   nur an bekannten Namen.
+- **Notizfenster:** Komponententests für Öffnen, Nach-vorn-Holen, Links ins Hauptfenster und
+  Verwerfen beim Schließen. **Nicht geprüft:** mehrere Fenster in der echten App unter Windows und
+  Linux; Tastenkürzel im Notizfenster (Strg/⌘+K, Esc) haben dort keine Wirkung.
 - **Kein Re-Import des JSON-Exports** (F7); wiederhergestellt wird über die Backups.
 - **Keine Verschlüsselung:** Notizen, Kontaktdaten Dritter und das MCP-Token (`agentToken`)
   stehen im Klartext in der Datenbank. Bewusst so (ARCHITECTURE.md 6.9, 6.11); setzt

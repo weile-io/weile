@@ -1,0 +1,115 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ContextApi, DocumentMeta } from './api/types';
+import { useColorScheme } from './App';
+import { Logo } from './components/Logo';
+import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { flushAll } from './lib/pendingSaves';
+import { DocumentView } from './views/DocumentView';
+
+interface Props {
+  api: ContextApi;
+  id: string;
+  now?: () => number;
+  /** Fenster schließen (Desktop: `getCurrentWindow().close()`). */
+  onClose: () => void;
+  /** Meldet sich für „Fenster wird geschlossen“ an; gibt die Abmeldung zurück. */
+  onCloseRequested?: (handler: () => Promise<void>) => () => void;
+}
+
+/**
+ * Eine Notiz in einem eigenen Fenster. Links und Personen öffnen im Hauptfenster; Änderungen
+ * melden sich dort, damit Timeline & Co. neu laden.
+ */
+export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseRequested }: Props) {
+  const theme = useColorScheme();
+  const [error, setError] = useState<string | null>(null);
+  const [title, setTitle] = useState<string>('');
+
+  // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
+  const api = useMemo<ContextApi>(() => {
+    const notify = <T,>(p: Promise<T>) => p.then((r) => (void base.notifyDocumentsChanged(id), r));
+    return Object.assign(Object.create(base) as ContextApi, {
+      saveDocument: (doc: string, blocks: Parameters<ContextApi['saveDocument']>[1]) => notify(base.saveDocument(doc, blocks)),
+      setAnchor: (doc: string, at: number, tz: string) => notify(base.setAnchor(doc, at, tz)),
+      setTitle: (doc: string, t: string) =>
+        notify(base.setTitle(doc, t)).then((m: DocumentMeta) => {
+          setTitle(documentLabel(m));
+          return m;
+        }),
+    });
+  }, [base, id]);
+
+  useEffect(() => {
+    base.getDocument(id).then(
+      (d) => setTitle(documentLabel(d)),
+      (e) => setError(`Notiz konnte nicht geladen werden: ${String(e)}`),
+    );
+  }, [base, id]);
+  useEffect(() => {
+    void base.setWindowTitle(title ? `${title} – Weile` : 'Weile');
+  }, [base, title]);
+
+  // Links in der Notiz öffnen im Hauptfenster.
+  useEffect(() => {
+    docLinkStore.setOpenHandler((doc) => void base.showInMain({ view: 'doc', id: doc }));
+    docLinkStore.setLoader((doc) => base.getDocument(doc));
+    personStore.setOpenHandler((person) => void base.showInMain({ view: 'person', id: person }));
+    personStore.setLoader((person) => base.getPerson(person));
+  }, [base]);
+
+  // Beim Schließen speichern; eine Notiz, die nie Inhalt hatte, verschwindet (wie im Hauptfenster).
+  useEffect(
+    () =>
+      onCloseRequested?.(async () => {
+        await flushAll();
+        try {
+          if (await base.discardIfEmpty(id)) await base.notifyDocumentsChanged(id);
+        } catch {
+          // nicht verworfen ist kein Fehler für den Nutzer
+        }
+      }),
+    [base, id, onCloseRequested],
+  );
+
+  const toMain = useCallback(async () => {
+    await flushAll();
+    await base.showInMain({ view: 'doc', id });
+    onClose();
+  }, [base, id, onClose]);
+
+  return (
+    <div className={`ctx-app ctx-app--${theme} ctx-docwindow`}>
+      <header className="ctx-topbar">
+        <span className="ctx-brand">
+          <Logo size={22} />
+        </span>
+        <span className="ctx-docwindow__title">{title}</span>
+        <span className="ctx-spacer" />
+        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void toMain()}>
+          Im Hauptfenster öffnen
+        </button>
+      </header>
+      {error && (
+        <div className="ctx-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="ctx-btn" onClick={() => setError(null)}>
+            Schließen
+          </button>
+        </div>
+      )}
+      <DocumentView
+        api={api}
+        id={id}
+        now={now}
+        theme={theme}
+        onOpen={(doc) => void base.showInMain({ view: 'doc', id: doc })}
+        onOpenPerson={(person) => void base.showInMain({ view: 'person', id: person })}
+        onTrashed={() => {
+          void base.notifyDocumentsChanged(id);
+          onClose();
+        }}
+        onError={setError}
+      />
+    </div>
+  );
+}

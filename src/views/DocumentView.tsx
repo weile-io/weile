@@ -31,6 +31,8 @@ interface Props {
   onError: (message: string) => void;
   /** Dokument aus der Kontext-Seitenleiste neben diesem öffnen. */
   onOpenSide?: (id: string) => void;
+  /** Diese Notiz in einem eigenen Fenster öffnen (nur Desktop). */
+  onOpenWindow?: () => void;
   /** Ohne Kontext-Seitenleiste (Hauptdokument, während daneben ein zweites offen ist). */
   hideSidebar?: boolean;
   /** Zweites Dokument daneben: eigene Kopfzeile statt „Löschen“, keine Seitenleiste. */
@@ -46,7 +48,7 @@ interface PastState {
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, hideSidebar, side }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, hideSidebar, side }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
@@ -277,7 +279,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             {!trashed && !side && (
               <Menu
                 label="Weitere Aktionen für dieses Dokument"
-                items={[{ label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() }]}
+                items={[
+                  ...(onOpenWindow ? [{ label: 'In neuem Fenster öffnen', run: onOpenWindow }] : []),
+                  { label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() },
+                ]}
               />
             )}
           </span>

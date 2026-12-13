@@ -34,7 +34,7 @@ interface Notice {
   action?: { label: string; run: () => void };
 }
 
-function useColorScheme(): 'light' | 'dark' {
+export function useColorScheme(): 'light' | 'dark' {
   const query = '(prefers-color-scheme: dark)';
   const get = () => (window.matchMedia?.(query).matches ? 'dark' : 'light');
   const [scheme, setScheme] = useState<'light' | 'dark'>(get);
@@ -94,29 +94,64 @@ export function App({ api, now = Date.now }: Props) {
   const routeRef = useRef(route);
   routeRef.current = route;
   const openDoc = useCallback(
-    (id: string) => {
-      const r = routeRef.current;
-      const side = r.view === 'doc' && r.side !== id ? r.side : undefined;
-      go(side ? { view: 'doc', id, side } : { view: 'doc', id });
+    (id: string, block?: string) => {
+      const show = () => {
+        const r = routeRef.current;
+        const side = r.view === 'doc' && r.side !== id ? r.side : undefined;
+        go({ view: 'doc', id, ...(side ? { side } : {}), ...(block ? { block } : {}) });
+      };
+      // Ist die Notiz schon in einem eigenen Fenster offen, dorthin (nie zwei Editoren auf einer Notiz).
+      if (!api.windowsSupported) return show();
+      api.focusDocWindow(id).then((inWindow) => inWindow || show(), show);
     },
-    [go],
+    [go, api],
+  );
+  const nav = useRef({ stack, pos });
+  nav.current = { stack, pos };
+  // Notiz in ein eigenes Fenster verschieben: erst speichern, dann Fenster öffnen, hier zurück.
+  const inWindow = useRef(new Set<string>());
+  const openInWindow = useCallback(
+    async (id: string) => {
+      inWindow.current.add(id); // nicht als „leer verlassen“ verwerfen
+      try {
+        await flushAll();
+        await api.openDocWindow(id);
+        const { pos: p } = nav.current;
+        if (p > 0) setPos(p - 1);
+        else go({ view: 'timeline' });
+      } catch (e) {
+        inWindow.current.delete(id);
+        setError(`Fenster konnte nicht geöffnet werden: ${String(e)}`);
+      }
+    },
+    [api, go],
+  );
+  // Aus einem Notizfenster: Link oder Person im Hauptfenster öffnen.
+  useEffect(
+    () =>
+      api.onOpenInMain((r) => {
+        if (r.view === 'doc') openDoc(r.id);
+        else go({ view: 'person', id: r.id });
+      }),
+    [api, openDoc, go],
   );
   // Zweites Dokument neben dem Hauptdokument öffnen (nie dasselbe zweimal: zwei Editoren würden sich überschreiben).
   const openSide = useCallback(
     (id: string) => {
       const r = routeRef.current;
-      if (r.view === 'doc' && r.id !== id) go({ view: 'doc', id: r.id, side: id });
+      if (r.view !== 'doc' || r.id === id) return;
+      const show = () => go({ view: 'doc', id: r.id, side: id });
+      if (!api.windowsSupported) return show();
+      api.focusDocWindow(id).then((inWindow) => inWindow || show(), show);
     },
-    [go],
+    [go, api],
   );
   // Leere Notizen verwerfen (nach „+ Neu“ ohne Eingabe): Wird ein Dokument verlassen, das nie
   // Inhalt hatte, wird es gelöscht und aus dem Verlauf genommen.
-  const nav = useRef({ stack, pos });
-  nav.current = { stack, pos };
   const openDocs = useRef<string[]>([]);
   useEffect(() => {
     const open = route.view === 'doc' ? [route.id, ...(route.side ? [route.side] : [])] : [];
-    const left = openDocs.current.filter((id) => !open.includes(id));
+    const left = openDocs.current.filter((id) => !open.includes(id) && !inWindow.current.has(id));
     openDocs.current = open;
     if (!left.length) return;
     void (async () => {
@@ -346,6 +381,9 @@ export function App({ api, now = Date.now }: Props) {
 
   const commands: Command[] = [
     { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
+    ...(api.windowsSupported && route.view === 'doc'
+      ? [{ id: 'window', label: 'Notiz in neuem Fenster öffnen', run: () => void openInWindow(route.id) }]
+      : []),
     { id: 'timeline', label: 'Zur Timeline', hint: 'Esc', run: () => go({ view: 'timeline' }) },
     { id: 'goto-yesterday', label: 'Gehe zu gestern', run: () => go({ view: 'timeline', at: parseGermanDay('gestern', now())! }) },
     { id: 'goto-date', label: 'Gehe zu Datum …', hint: 'z. B. 3.11.', fill: 'gehe zu ' },
@@ -530,12 +568,12 @@ export function App({ api, now = Date.now }: Props) {
           api={api}
           now={now}
           goTo={route.at}
-          onOpen={(id) => go({ view: 'doc', id })}
+          onOpen={(id) => openDoc(id)}
           onCreate={(at) => void create(at)}
           onError={onError}
         />
       ) : route.view === 'tasks' ? (
-        <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => go({ view: 'doc', id, block })} onError={onError} />
+        <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => openDoc(id, block)} onError={onError} />
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
       ) : route.view === 'library' ? (
@@ -557,7 +595,7 @@ export function App({ api, now = Date.now }: Props) {
           api={api}
           id={route.id}
           autoFocus={route.fresh}
-          onOpenDocument={(docId) => go({ view: 'doc', id: docId })}
+          onOpenDocument={(docId) => openDoc(docId)}
           onTrashed={onPersonTrashed}
           onError={onError}
         />
@@ -574,6 +612,7 @@ export function App({ api, now = Date.now }: Props) {
             onOpen={openDoc}
             onOpenPerson={(personId) => go({ view: 'person', id: personId })}
             onOpenSide={openSide}
+            onOpenWindow={api.windowsSupported ? () => void openInWindow(route.id) : undefined}
             hideSidebar={route.side !== undefined}
             onTrashed={onTrashed}
             onError={onError}
