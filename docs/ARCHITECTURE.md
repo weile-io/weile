@@ -820,7 +820,7 @@ Es gab noch keine produktive Installation; deshalb ist alles umbenannt, ohne Üb
   umbenennen und den Ordner dann öffnen.
 - **Bleibt:** der fachliche Begriff „Kontext“ (`ContextSidebar`, `context_around`,
   `contextWindow`), Kontextmenü (`ContextMenu`), „Model Context Protocol“.
-- **Noch offen:** das GitHub-Repository heißt `pwoehrl/context` und wird später umgezogen.
+- **Repository** `weile-io/weile` (vorher `pwoehrl/context`, umgezogen am 14.12.2026).
 
 ## 7. Projektstruktur & Werkzeuge
 
