@@ -1,255 +1,259 @@
-# Weile – Oberfläche & Interaktion (Entwurf v0.1)
+# Weile – UI & interaction (draft v0.1)
 
-Ergänzt [ARCHITECTURE.md](ARCHITECTURE.md). Hält die Entscheidungen zur Oberfläche fest.
+Complements [ARCHITECTURE.md](ARCHITECTURE.md). Records the decisions about the user interface.
 
-Klickbarer Entwurf (Attrappe mit Beispieldaten, vom Auftraggeber als passend bestätigt):
-<https://claude.ai/artifact/QK6raiqYPRZHpVD65vmJJn> (privat, nur für den Eigentümer sichtbar).
+> The app's UI is currently **German only** (an English UI is planned, see
+> [OPEN_ITEMS.md](OPEN_ITEMS.md), F24). Labels below are given in English, with the German
+> original in parentheses where it helps to find it in the app or in the code. Date input
+> examples are German because the date parser is German.
 
-## 1. Grundlayout
+Clickable mock-up (dummy with sample data, confirmed as suitable by the project owner):
+<https://claude.ai/artifact/QK6raiqYPRZHpVD65vmJJn> (private, visible to the owner only).
 
-Zwei Ansichten:
+## 1. Basic layout
 
-- **Startansicht = Timeline** (volle Breite).
-- **Dokumentansicht = Editor + Kontext-Seitenleiste** (rechts). Zurück zur Timeline über einen
-  Zurück-Pfeil oder `Esc` (wenn der Editor nicht gerade ein Menü offen hat).
+Two views:
+
+- **Home view = timeline** (full width).
+- **Document view = editor + context sidebar** (on the right). Back to the timeline via a back
+  arrow or `Esc` (unless the editor has a menu open).
 
 ```
-Startansicht:                      Dokument offen:
+Home view:                         Document open:
 ┌──────────────────────────────┐   ┌──────────────────────┬──────────┐
-│  [+ Neu]           Suche     │   │ ← Timeline           │ Kontext  │
-│ ┃ Heute · Sa 6. Dez          │   │ Titel                │          │
-│ ┃  14:32 Architektur Weile   │   │ Editor …             │          │
-│ ┃  11:05 Telefonat Verein    │   │                      │          │
-│ ┊  — 3 Tage —                │   │                      │          │
+│  [+ New]           Search    │   │ ← Timeline           │ Context  │
+│ ┃ Today · Sat 6 Dec          │   │ Title                │          │
+│ ┃  14:32 Weile architecture  │   │ Editor …             │          │
+│ ┃  11:05 Call with the club  │   │                      │          │
+│ ┊  — 3 days —                │   │                      │          │
 └──────────────────────────────┘   └──────────────────────┴──────────┘
 ```
 
-## 2. Timeline (Startansicht)
+## 2. Timeline (home view)
 
-- **Liste nach Tagen gruppiert** (Uhrzeit, Titel bzw. Ankerzeit, Tags, Textanfang) als
-  Hauptdarstellung.
-- **Schmale, maßstabsgetreue Zeitachse am linken Rand:** zeigt die Dichte. Tagesnummern stehen in
-  der Tagesmitte, feine Striche markieren die Tagesgrenzen; bei langen Zeiträumen wird nur jeder
-  n-te Tag beschriftet. Ein Band zeigt, welcher Zeitraum in der Liste gerade zu sehen ist; die
-  Jetzt-Markierung steht als Dreieck neben der Linie. Klick legt ein Dokument zu diesem Zeitpunkt an
-  (Springen per Klick/Ziehen noch offen). Große Lücken werden in der Liste als „— 3 Tage —“
-  zusammengefasst.
-- Einträge ohne Titel zeigen den Textanfang an Stelle des Titels. Tags stehen als Chips, nicht
-  zusätzlich im Textanfang (außer in Suchergebnissen).
-- Kalenderraster (Woche/Monat) evtl. später als zusätzliche Ansicht.
+- **List grouped by day** (time, title or anchor time, tags, start of text) as the main
+  presentation.
+- **Narrow time axis drawn to scale on the left edge:** shows density. Day numbers sit in the
+  middle of each day, fine ticks mark day boundaries; over long periods only every n-th day is
+  labelled. A band shows which period is currently visible in the list; the "now" marker is a
+  triangle next to the line. Clicking creates a document at that point in time (jumping by
+  click/drag still open). Large gaps are collapsed in the list as "— 3 days —".
+- Entries without a title show the start of the text instead. Tags appear as chips, not
+  additionally in the start of the text (except in search results).
+- A calendar grid (week/month) may come later as an additional view.
 
-## 2a. Kopfleiste (Umbau 13.12.2026)
+## 2a. Header bar (rework 13.12.2026)
 
-- Links Reiter **Timeline**, **Aufgaben** und **Personen** (der aktive ist hervorgehoben; im Dokument gilt
-  Timeline, auf einer Personenseite Personen), rechts „Suchen … ⌘K“ (nicht auf der Timeline, die hat
-  ein eigenes Suchfeld), ein **„…“-Menü** mit Papierkorb, Backups, Speicherort, „Alles exportieren“, „Einstellungen“
-  und „Tastenkürzel“, dann „+ Neu“. Die früheren Knöpfe „← Timeline“/„← Personen“ entfallen.
-- Im Dokumentkopf: „Historie“ und ein „…“-Menü mit „In den Papierkorb“.
+- On the left, tabs **Timeline**, **Tasks** (Aufgaben) and **People** (Personen) (the active one
+  is highlighted; in a document Timeline counts as active, on a person page People); on the right
+  "Search … ⌘K" (not on the timeline, which has its own search field), a **"…" menu** with Trash,
+  Backups, Library location, "Export everything", "Settings" and "Keyboard shortcuts", then
+  "+ New". The former "← Timeline" / "← People" buttons are gone.
+- In the document header: "History" and a "…" menu with "Move to trash".
 
-## 3. Neues Dokument
+## 3. New document
 
-- **Werkzeugleiste über der Notiz** (13.12.2026): links „← Zurück“ (vorige Ansicht, wie
-  `Strg/⌘ + [`), rechts der Speicherstatus („Gespeichert ✓“ / „Speichern“ / „Speichert …“ /
-  „Nicht gespeichert – erneut versuchen“; Klick oder `Strg/⌘ + S` speichert sofort, sonst
-  speichert Weile automatisch), „Historie“, „In neuem Fenster öffnen“, „…“ und „✕ Schließen“
-  (Hauptfenster: zur Timeline; Notizfenster: Fenster zu). In schmalen Fenstern nur Symbole.
+- **Toolbar above the note** (13.12.2026): on the left "← Back" (previous view, like
+  `Ctrl/⌘ + [`), on the right the save status ("Saved ✓" / "Save" / "Saving …" /
+  "Not saved – try again"; clicking or `Ctrl/⌘ + S` saves immediately, otherwise Weile saves
+  automatically), "History", "Open in new window", "…" and "✕ Close" (main window: to the
+  timeline; note window: closes the window). In narrow windows icons only.
 
-- **„+ Neu“** in der Startansicht und **`Cmd/Ctrl+N`** überall: neues Dokument, Ankerzeit = jetzt,
-  Cursor sofort **im Editor** (Titel optional).
-- **Leere Notizen verschwinden wieder** (13.12.2026): Wer eine neue Notiz ohne Eingabe verlässt,
-  hinterlässt nichts – sie wird spurlos gelöscht und aus „Zurück“ genommen. Gilt nur, wenn sie
-  **nie** Inhalt hatte (kein Titel, kein Text, kein Tag/Link, kein Anhang, auch in keiner früheren
-  Fassung); leere Absätze, Listenpunkte oder eine geänderte Ankerzeit zählen nicht als Inhalt. Eine
-  bewusst leer geräumte Notiz bleibt mit ihrer Historie. Beim Start räumt die App solche Notizen
-  auf, falls sie zuvor mit offener leerer Notiz beendet wurde oder abgestürzt ist.
-- **Klick auf eine Stelle der Zeitachse/Timeline**: neues Dokument mit genau dieser Ankerzeit
-  (für nachträglich erfasste Termine).
-- **Systemweite Schnellnotiz (umgesetzt):** `Strg/⌘ + Alt + N` (änderbar in der
-  Tastenkürzel-Übersicht, per Aufzeichnen) holt das Hauptfenster nach vorn und legt ein Dokument
-  mit dem **Zeitpunkt des Tastendrucks** an; der Cursor steht im Editor. Abweichung vom Entwurf:
-  kein eigenes Schnellnotiz-Fenster, sondern das normale Dokument im Hauptfenster – so hat die
-  Notiz sofort ihre Kontext-Seitenleiste.
-  - Wirkt, **solange die App läuft**: auch minimiert und nach dem Schließen des Fensters, weil die
-    App dann im Hintergrund weiterläuft (siehe Abschnitt 3a).
-  - **Linux nur X11:** das Plugin (`global-hotkey`) unterstützt laut README „Linux (X11 Only)“;
-    unter Wayland zeigt die Übersicht einen Hinweis. Ist die Kombination von einem anderen
-    Programm belegt, wird der Fehler dort angezeigt und das alte Kürzel bleibt aktiv.
-  - Geprüft: unter X11 (Xvfb + `xdotool`) Ende-zu-Ende; macOS/Windows nur gebaut, nicht bedient.
+- **"+ New"** in the home view and **`Cmd/Ctrl+N`** everywhere: new document, anchor time = now,
+  cursor right **in the editor** (title optional).
+- **Empty notes disappear again** (13.12.2026): leaving a new note without typing anything leaves
+  nothing behind; it is deleted without a trace and removed from "Back". This only applies if it
+  **never** had content (no title, no text, no tag/link, no attachment, in no earlier version
+  either); empty paragraphs, list items or a changed anchor time do not count as content. A note
+  that was deliberately emptied stays, with its history. On start-up the app cleans up such notes
+  in case it was previously quit or crashed with an empty note open.
+- **Clicking a point on the time axis/timeline**: new document with exactly that anchor time
+  (for appointments recorded after the fact).
+- **System-wide quick note (implemented):** `Ctrl/⌘ + Alt + N` (configurable in the keyboard
+  shortcut overview, by recording) brings the main window to the front and creates a document at
+  the **moment of the key press**; the cursor is in the editor. Deviation from the draft: no
+  separate quick-note window, but the normal document in the main window, so the note has its
+  context sidebar right away.
+  - Works **as long as the app is running**: also when minimised and after closing the window,
+    because the app then keeps running in the background (see section 3a).
+  - **Linux X11 only:** according to its README the plugin (`global-hotkey`) supports
+    "Linux (X11 Only)"; under Wayland the overview shows a notice. If the combination is taken by
+    another program, the error is shown there and the old shortcut stays active.
+  - Verified: under X11 (Xvfb + `xdotool`) end to end; macOS/Windows only built, not operated.
 
-## 3a. Hintergrund, Tray und Beenden
+## 3a. Background, tray and quitting
 
-Entschieden am 06.12.2026, für alle drei Plattformen gleich:
+Decided on 06.12.2026, the same on all three platforms:
 
-- **Schließen versteckt nur das Fenster**, die App läuft weiter (Standard). Abschaltbar in den
-  Einstellungen `Strg/⌘ + ,` („Beim Schließen des Fensters im Hintergrund weiterlaufen“).
-- **Beim ersten Schließen** bleibt das Fenster offen und fragt einmal: „Im Hintergrund
-  weiterlaufen“ (vorausgewählt), „Beenden“ (schaltet die Einstellung aus) oder „Abbrechen“.
-  Keine System-Benachrichtigung, also kein zusätzliches Plugin.
-- **Zurückholen:** Tray-Symbol (Windows: Linksklick; überall: Menü „Weile öffnen“), unter macOS
-  zusätzlich das Dock-Symbol, und überall erneutes Starten der App (es läuft nur eine Instanz).
-- **Tray-Menü:** „Weile öffnen“, „Neue Notiz“ (wie das systemweite Kürzel), „Beenden“. Unter macOS
-  als Symbol in der Menüleiste; das Dock-Symbol bleibt.
-- **Beenden:** Tray-Menü, `Strg/⌘ + Q` und „Weile beenden“ in der Befehlspalette (beides nur in
-  der Desktop-App). Vor dem Beenden wird alles Ausstehende gespeichert.
-- Unter Linux kann das Tray-Symbol unsichtbar sein (GNOME ohne AppIndicator-Erweiterung). Dann
-  bleiben erneutes Starten, das Kürzel (nur X11) und `Strg + Q`.
+- **Closing only hides the window**, the app keeps running (default). Can be turned off in
+  Settings `Ctrl/⌘ + ,` ("Keep running in the background when the window is closed").
+- **On the first close** the window stays open and asks once: "Keep running in the background"
+  (preselected), "Quit" (turns the setting off) or "Cancel". No system notification, so no extra
+  plugin.
+- **Bringing it back:** tray icon (Windows: left click; everywhere: menu "Open Weile"), on macOS
+  also the Dock icon, and everywhere starting the app again (only one instance runs).
+- **Tray menu:** "Open Weile", "New note" (like the system-wide shortcut), "Quit". On macOS as an
+  icon in the menu bar; the Dock icon stays.
+- **Quitting:** tray menu, `Ctrl/⌘ + Q` and "Quit Weile" in the command palette (both only in the
+  desktop app). Everything pending is saved before quitting.
+- On Linux the tray icon may be invisible (GNOME without the AppIndicator extension). Then
+  starting again, the shortcut (X11 only) and `Ctrl + Q` remain.
 
-## 4. Historie
+## 4. History
 
-- **Phase A – Zeitschieberegler** über dem Dokument: Ziehen zeigt den Stand zum gewählten Zeitpunkt
-  schreibgeschützt; geänderte Blöcke farbig markiert, in diesem Schritt entfernte Blöcke stehen
-  rot hinterlegt und durchgestrichen an ihrer alten Stelle (F6). Die Leiste nennt die Anzahl
-  („2 Blöcke neu oder geändert“, „1 Block entfernt“). „Diesen Stand wiederherstellen“ für einzelne
-  Blöcke oder das ganze Dokument (Wiederherstellen = neue Version, nichts wird überschrieben).
-- **Phase B – Historie pro Block** (umgesetzt): beim Überfahren eines Blocks eine Uhr im
-  Seitenmenü am linken Rand (neben + und Ziehgriff), per Tastatur `Strg/⌘ + Umschalt + H` für den
-  Block mit dem Cursor. Öffnet einen Dialog (statt Popover, damit er auch per Tastatur gut bedienbar
-  ist) mit allen Fassungen, neueste oben: Zeit, Status (Angelegt/Geändert/Aktuell/Entfernt), Blocktyp
-  bzw. Typwechsel, Wort-Diff zur Fassung davor (neu hinterlegt, weggefallen durchgestrichen) und
-  „Diese Fassung wiederherstellen“. Nur in bearbeitbaren Dokumenten.
+- **Phase A – time slider** above the document: dragging shows the state at the chosen time,
+  read-only; changed blocks are highlighted in colour, blocks removed in that step appear with a
+  red background and struck through at their old position (F6). The bar shows the counts
+  ("2 blocks new or changed", "1 block removed"). "Restore this state" for single blocks or the
+  whole document (restoring = a new version, nothing is overwritten).
+- **Phase B – per-block history** (implemented): hovering a block shows a clock in the side menu
+  on the left edge (next to + and the drag handle); via keyboard `Ctrl/⌘ + Shift + H` for the
+  block with the cursor. Opens a dialog (rather than a popover, so it works well by keyboard) with
+  all versions, newest first: time, status (Created/Changed/Current/Removed), block type or type
+  change, word diff against the previous version (new highlighted, removed struck through) and
+  "Restore this version". Only in editable documents.
 
-## 5. Kontext-Seitenleiste
+## 5. Context sidebar
 
-- Abschnitte: **Zeitlich nah** (Auswahl ±1 h … ±1 Monat neben der Überschrift, Default ±12 h;
-  gemeinsame Tags hervorgehoben), **Parallel bearbeitet**, **Backlinks**, **Personen**.
-- Jedes Dokument steht nur einmal: Was schon weiter oben steht, bekommt dort einen Hinweis
-  („parallel bearbeitet“, „verlinkt hierher“) statt einer zweiten Karte.
-- **Klick** auf einen Eintrag: Vorschau klappt in der Seitenleiste auf (schreibgeschützt).
-- **Doppelklick** (oder „Öffnen“ in der Vorschau): wechselt zum Dokument; Verlauf wie im Browser
+- Sections: **Close in time** (selector ±1 h … ±1 month next to the heading, default ±12 h;
+  shared tags highlighted), **Edited in parallel**, **Backlinks**, **People**.
+- Each document appears only once: if it already appears further up, it gets a note there
+  ("edited in parallel", "links here") instead of a second card.
+- **Click** on an entry: a preview expands in the sidebar (read-only).
+- **Double-click** (or "Open" in the preview): switches to the document; history as in a browser
   (`Cmd/Ctrl+[` / `]`).
-- **Daneben öffnen:** `Cmd/Ctrl+Klick` auf einen Eintrag oder „Daneben öffnen“ in der Vorschau
-  öffnet das Dokument in einer zweiten Spalte rechts, beide bearbeitbar. In der Befehlspalette
-  tut das `Cmd/Ctrl+Enter` (bzw. `Cmd/Ctrl+Klick`), solange ein Dokument offen ist.
-  - Die Seitenleiste weicht so lange der zweiten Spalte. Jede Spalte scrollt für sich; unter
-    900 px Breite stehen sie untereinander.
-  - Kopf der zweiten Spalte: **⇄** tauscht die Seiten, **Allein öffnen** macht sie zum
-    Hauptdokument (mit Seitenleiste), **×** schließt sie. Kein „…“-Menü (In den Papierkorb) in der zweiten Spalte.
-- **Eigenes Fenster** (13.12.2026, nur Desktop): Symbol (Fenster mit Pfeil) neben „Historie“,
-  **Rechtsklick** auf eine Notiz in Timeline oder Seitenleiste (Menü „Öffnen“, „Daneben öffnen“,
-  „In neuem Fenster öffnen“), „…“ → „In neuem Fenster öffnen“ in der Notiz bzw.
-  „Notiz in neuem Fenster öffnen“ in der Befehlspalette. Aus Timeline und Seitenleiste bleibt das
-  Hauptfenster, wo es ist; aus der Notiz selbst geht es zurück. Das Hauptfenster geht zurück, die Notiz
-  öffnet in einem eigenen Fenster (Fenstertitel = Titel der Notiz). Jede Notiz hat höchstens ein
-  Fenster: Wird sie erneut geöffnet (Timeline, Link, Aufgabe, daneben), kommt ihr Fenster nach vorn.
-  Links und Personen im Notizfenster öffnen im Hauptfenster; „Im Hauptfenster öffnen“ holt sie
-  zurück. Speichern im Fenster lädt die Timeline im Hauptfenster neu. Schließen speichert; eine
-  Notiz, die nie Inhalt hatte, verschwindet. Notizfenster laufen nicht im Hintergrund weiter.
-  - Dasselbe Dokument kann nicht in beiden Spalten offen sein.
+- **Open beside:** `Cmd/Ctrl+click` on an entry or "Open beside" in the preview opens the document
+  in a second column on the right, both editable. In the command palette `Cmd/Ctrl+Enter` (or
+  `Cmd/Ctrl+click`) does this while a document is open.
+  - The sidebar gives way to the second column in the meantime. Each column scrolls on its own;
+    below 900 px width they are stacked.
+  - Header of the second column: **⇄** swaps the sides, **Open alone** makes it the main
+    document (with sidebar), **×** closes it. No "…" menu (Move to trash) in the second column.
+- **Separate window** (13.12.2026, desktop only): icon (window with arrow) next to "History",
+  **right-click** on a note in the timeline or sidebar (menu "Open", "Open beside",
+  "Open in new window"), "…" → "Open in new window" in the note, or "Open note in new window" in
+  the command palette. From the timeline and sidebar the main window stays where it is; from the
+  note itself it goes back. The main window goes back, the note opens in its own window (window
+  title = note title). Each note has at most one window: if it is opened again (timeline, link,
+  task, beside), its window comes to the front. Links and people in the note window open in the
+  main window; "Open in main window" brings them back. Saving in the window reloads the timeline
+  in the main window. Closing saves; a note that never had content disappears. Note windows do
+  not keep running in the background.
+  - The same document cannot be open in both columns.
 
-## 6. Ankerzeit im Dokument
+## 6. Anchor time in the document
 
-- **Großer Zeitstempel über dem Titel** (z. B. „Samstag, 6. Dezember 2026 · 14:32“), darunter der
-  optionale Titel, darunter klein die Tags. Ohne Titel ist die Zeit die Überschrift.
-- Klick auf den Zeitstempel öffnet einen Datums-/Zeitwähler mit **Texteingabe** („gestern 15 Uhr“,
-  „Mo 9:00“, „vor 2 Stunden“). Deutsche Datumserkennung: Bibliothek noch auszuwählen (zu prüfen),
-  sonst eigene einfache Erkennung für die häufigsten Muster.
-- Weicht die Zeitzone des Dokuments von der aktuellen ab, wird sie dazu angezeigt.
+- **Large timestamp above the title** (e.g. „Samstag, 6. Dezember 2026 · 14:32“), below it the
+  optional title, below that the tags in small type. Without a title the time is the heading.
+- Clicking the timestamp opens a date/time picker with **text input** („gestern 15 Uhr“ =
+  yesterday 3 pm, „Mo 9:00“, „vor 2 Stunden“ = 2 hours ago). German date recognition: library
+  still to be chosen (to be checked), otherwise our own simple recognition for the most common
+  patterns.
+- If the document's time zone differs from the current one, it is shown as well.
 
-## 7. Suche
+## 7. Search
 
-- **Suchfeld oben in der Timeline:** filtert die Liste beim Tippen, Sortierung bleibt zeitlich;
-  Treffer im Textanfang hervorgehoben; die **Zeitachse am Rand markiert, wann es Treffer gibt**.
-  Unterstützt `#tag` als Filter.
-- **Befehlspalette `Cmd/Ctrl+K`** (überall): Dokumente nach Titel/Inhalt finden und direkt öffnen,
-  dazu Befehle („Neues Dokument“, „Gehe zu gestern“, „Papierkorb“, „Export“).
-- Beide nutzen dieselbe FTS5-Suche im Backend.
-- *Gehe zu Datum (F5):* In der Palette „Gehe zu gestern“ und „Gehe zu Datum …“ (füllt „gehe zu “
-  ins Feld). Erkennt die Eingabe einen Tag („gestern“, „3.11.“, „letzten Montag“, „3. November
-  2025“, wahlweise mit „gehe zu“ davor), steht „Gehe zu Montag, 3. November 2025“ als erster
-  Eintrag. Die Timeline scrollt dann zur Tageszeile, hebt sie kurz hervor und setzt den Fokus darauf.
-  Gibt es an dem Tag nichts, steht an der Stelle ein Hinweis mit „Dokument für diesen Tag anlegen“.
-- *Umsetzung (Phase 3):* `Strg/⌘+K` wird in der Capture-Phase
-  abgefangen und hat damit Vorrang vor Kürzeln des Editors. Ohne Eingabe zeigt die Palette die
-  8 zuletzt bearbeiteten Dokumente. Beim Schließen kehrt der Fokus dorthin zurück, wo er vorher war.
+- **Search field at the top of the timeline:** filters the list while typing, order stays
+  chronological; hits highlighted in the start of the text; the **time axis at the edge marks
+  when there are hits**. Supports `#tag` as a filter.
+- **Command palette `Cmd/Ctrl+K`** (everywhere): find documents by title/content and open them
+  directly, plus commands ("New document", "Go to yesterday", "Trash", "Export").
+- Both use the same FTS5 search in the backend.
+- *Go to date (F5):* in the palette "Go to yesterday" and "Go to date …" (fills „gehe zu “
+  = "go to" into the field). If the input is recognised as a day („gestern“, „3.11.“,
+  „letzten Montag“, „3. November 2025“, optionally preceded by „gehe zu“), "Go to Monday,
+  3 November 2025" is the first entry. The timeline then scrolls to the day row, highlights it
+  briefly and focuses it. If there is nothing on that day, a notice with "Create document for this
+  day" appears in its place.
+- *Implementation (phase 3):* `Ctrl/⌘+K` is caught in the capture phase and therefore takes
+  precedence over editor shortcuts. With no input the palette shows the 8 most recently edited
+  documents. On closing, focus returns to where it was before.
 
-## 7a. Löschen & Papierkorb (Phase 3)
+## 7a. Deleting & trash (phase 3)
 
-- „…“ → „In den Papierkorb“ im Dokumentkopf verschiebt in den Papierkorb, geht zur Timeline und zeigt einen
-  Hinweis mit **Rückgängig**.
-- Papierkorb-Ansicht (Kopfleiste oder Palette): Wiederherstellen, „Endgültig löschen …“ und
-  „Papierkorb leeren“. Beides wird **am Knopf selbst bestätigt** (zweiter Klick), nicht in einem
-  Systemdialog.
-- Wer per „Zurück“ auf ein Dokument im Papierkorb gelangt, sieht es schreibgeschützt mit
-  „Wiederherstellen“.
+- "…" → "Move to trash" in the document header moves it to the trash, goes to the timeline and
+  shows a notice with **Undo**.
+- Trash view (header bar or palette): Restore, "Delete permanently …" and "Empty trash". Both are
+  **confirmed on the button itself** (second click), not in a system dialog.
+- Anyone who reaches a document in the trash via "Back" sees it read-only with "Restore".
 
-## 7a1. Aufgaben
+## 7a1. Tasks
 
-- Aufgaben schreibt man im Dokument als Checkliste (`/` → „Checkliste“). Es gibt keine eigene
-  Eingabe für Aufgaben.
-- Ansicht „Aufgaben“ (Reiter in der Kopfleiste oder Palette): offene Aufgaben gruppiert nach Dokument, neuestes
-  Dokument zuerst. Klick auf den Dokumentkopf öffnet das Dokument.
-- Abhaken direkt in der Liste. Die Aufgabe bleibt durchgestrichen stehen, bis die Ansicht neu
-  geöffnet wird, damit ein Fehlklick sofort zurückgenommen werden kann.
-- „Erledigt (n)“ ist zugeklappt und zeigt die zuletzt abgehakten Aufgaben mit Dokument und Zeitpunkt.
-- Klick auf eine Aufgabe in der Liste öffnet das Dokument und springt zu ihr (Cursor am Ende,
-  kurzes Aufleuchten); abgehakt wird nur über das Kästchen.
-- Dokumentkarten in Timeline und Seitenleiste zeigen „☐ 2“ (offene Aufgaben) und die nächste
-  Fälligkeit, z. B. „☐ 2 · gestern“; rot, wenn überfällig, blau, wenn heute.
-- **Fälligkeit:** im Dokument über `/` → „Fälligkeit“; es öffnet sich ein Wähler mit Texteingabe
-  („morgen“, „Fr 14 Uhr“, „nächste Woche“, „3.1.“) und Schnellauswahl (Heute, Morgen, Freitag,
-  Nächste Woche). Eingefügt wird ein Chip „📅 morgen“. Klick auf den Chip ändert das Datum;
-  entfernen durch Löschen des Chips. Überfällige Chips sind rot, heutige blau, bei abgehakten
-  Aufgaben grau.
-- In der Aufgabenansicht stehen Aufgaben mit Fälligkeit oben in „Überfällig“, „Heute“,
-  „Demnächst“ (nach Datum, mit Dokumentname), darunter „Ohne Fälligkeit“ nach Dokument. An jeder
-  offenen Aufgabe lässt sich die Fälligkeit setzen, ändern oder entfernen.
-- **Erinnerungen** (Desktop): Systemmeldung „Fällig: Preise besorgen – in „Wattturnier““ zur
-  Fälligkeit, bei ganztägigen zur eingestellten Uhrzeit; mehrere auf einmal als Sammelmeldung.
-  Klick öffnet die Aufgabenansicht. Einstellungen (`Strg/⌘ + ,`, Gruppe „Aufgaben“): an/aus,
-  Uhrzeit für ganztägige Aufgaben, „Probemeldung“ zum Prüfen, ob das System Meldungen zeigt.
+- Tasks are written in the document as a checklist (`/` → "Checklist"). There is no separate
+  input for tasks.
+- "Tasks" view (tab in the header bar or palette): open tasks grouped by document, newest
+  document first. Clicking the document header opens the document.
+- Check off directly in the list. The task stays struck through until the view is opened again,
+  so a misclick can be undone immediately.
+- "Done (n)" is collapsed and shows the most recently checked tasks with document and time.
+- Clicking a task in the list opens the document and jumps to it (cursor at the end, brief
+  highlight); checking off only happens via the checkbox.
+- Document cards in the timeline and sidebar show "☐ 2" (open tasks) and the next due date, e.g.
+  "☐ 2 · yesterday"; red if overdue, blue if today.
+- **Due date:** in the document via `/` → "Due date"; a picker opens with text input
+  („morgen“ = tomorrow, „Fr 14 Uhr“ = Fri 2 pm, „nächste Woche“ = next week, „3.1.“) and quick
+  picks (Today, Tomorrow, Friday, Next week). A chip "📅 tomorrow" is inserted. Clicking the chip
+  changes the date; remove it by deleting the chip. Overdue chips are red, today's blue, those of
+  checked tasks grey.
+- In the task view, tasks with a due date are at the top in "Overdue", "Today", "Upcoming" (by
+  date, with document name), below them "No due date" by document. The due date can be set,
+  changed or removed on every open task.
+- **Reminders** (desktop): system notification "Due: Get prices – in "Wattturnier"" at the due
+  time, for all-day tasks at the configured time; several at once as a combined notification.
+  Clicking opens the task view. Settings (`Ctrl/⌘ + ,`, group "Tasks"): on/off, time for all-day
+  tasks, "Test notification" to check whether the system shows notifications.
 
-## 7b. Export (Phase 3)
+## 7b. Export (phase 3)
 
-- „…“ → „Alles exportieren …“ in der Kopfleiste bzw. Palette öffnet zuerst den Ordnerdialog des Systems,
-  beginnend im zuletzt gewählten Ordner (anfangs Downloads). Darin entsteht ein neuer Ordner
-  `weile-export-JJJJ-MM-TT_HHmm`; der Pfad erscheint danach als Hinweis. Abbrechen →
-  „Export abgebrochen.“, es wird nichts geschrieben. „Personen als vCard exportieren“ schreibt ohne
-  Rückfrage in denselben Zielordner.
+- "…" → "Export everything …" in the header bar or palette first opens the system's folder
+  dialog, starting in the last chosen folder (initially Downloads). A new folder
+  `weile-export-YYYY-MM-DD_HHmm` is created in it; its path is then shown as a notice. Cancel →
+  "Export cancelled.", nothing is written. "Export people as vCard" writes to the same target
+  folder without asking.
 
-## 7c. Personen
+## 7c. People
 
-- **Reiter „Personen“ in der Kopfleiste** (und Befehlspalette: „Personen öffnen“, „Neue Person“,
-  „Personen als vCard exportieren“). Die Liste ist **nach Firma gruppiert** („Ohne Firma“ zuletzt),
-  innerhalb nach Nachname. Ein Feld (`/`) zum Suchen und Anlegen: sucht in Name, Firma, Abteilung,
-  Position, E-Mail, Telefon, Ort; Auswahl für eine Firma oder „Ohne Firma“. vCard-Import und -Export
-  im „…“-Menü neben der Überschrift.
-- **Anlegen:** Passt kein Name genau, erscheint „Neue Person „…“ anlegen“. Enter öffnet die genau
-  passende Person, sonst den ersten Treffer, sonst legt es an; die Personenseite öffnet sich mit dem
-  Cursor im Vornamen. Bewusst kein leeres „+ Neu“ wie bei Dokumenten, damit keine namenlosen
-  Einträge entstehen.
-- **Personenseite:** Formular in Abschnitten (Name, Organisation, E-Mail, Telefon, Adresse, Web,
-  Weiteres). Speichert automatisch (0,5 s nach der letzten Eingabe und beim Verlassen eines Feldes).
-  Firma und Abteilung schlagen vorhandene Werte vor, Abteilungen passend zur Firma. Geburtstag als
-  „6.12.1980“ oder „6.12.“; ungültige Eingaben werden markiert und nicht gespeichert.
-  Rechts: „Notizen mit …“ (Klick öffnet) und „Verlauf“ (was sich wann geändert hat).
-- **Im Text:** `@` schlägt Personen und Dokumente vor; „Neue Person „…“ anlegen und erwähnen“, wenn
-  kein Name genau passt. Erwähnungen sind grün (Dokument-Links blau, Tags orange); Klick öffnet die
-  Person.
-- **Seitenleiste im Dokument:** Abschnitt „Personen“ mit Firma · Abteilung · Position, bei
-  Abweichung „damals: …“ (Stand zur Ankerzeit, siehe ARCHITECTURE.md 6.10).
-- **Löschen** wie bei Dokumenten: Papierkorb mit „Rückgängig“; im Papierkorb eigener Abschnitt
-  „Personen“.
+- **"People" tab in the header bar** (and command palette: "Open people", "New person",
+  "Export people as vCard"). The list is **grouped by company** ("No company" last), within that
+  by last name. One field (`/`) for searching and creating: searches name, company, department,
+  position, email, phone, city; a selector for one company or "No company". vCard import and
+  export in the "…" menu next to the heading.
+- **Creating:** if no name matches exactly, "Create new person "…"" appears. Enter opens the
+  exactly matching person, otherwise the first hit, otherwise creates one; the person page opens
+  with the cursor in the first name. Deliberately no empty "+ New" as for documents, so that no
+  nameless entries are created.
+- **Person page:** form in sections (name, organisation, email, phone, address, web, more).
+  Saves automatically (0.5 s after the last input and when leaving a field). Company and
+  department suggest existing values, departments matching the company. Birthday as „6.12.1980“
+  or „6.12.“; invalid input is marked and not saved. On the right: "Notes with …" (click opens)
+  and "History" (what changed when).
+- **In the text:** `@` suggests people and documents; "Create new person "…" and mention" if no
+  name matches exactly. Mentions are green (document links blue, tags orange); clicking opens the
+  person.
+- **Document sidebar:** section "People" with company · department · position, and if different
+  "then: …" (state at the anchor time, see ARCHITECTURE.md 6.10).
+- **Deleting** as for documents: trash with "Undo"; the trash has its own "People" section.
 
-## 7d. Einstellungen (13.12.2026)
+## 7d. Settings (13.12.2026)
 
-- Eigene Ansicht statt Abschnitte in der Tastenkürzel-Übersicht, die dort schwer zu finden waren
-  (der Dialog hieß „Tastenkürzel“). Erreichbar mit `Strg/⌘ + ,` (macOS-Gewohnheit), über „…“ →
-  „Einstellungen“ und die Befehlspalette; in der Kopfleiste steht dann „Einstellungen“ als
-  aktiver Reiter.
-- Eine Seite mit Gruppen zum Durchscrollen, keine Reiter (dafür sind es zu wenige):
-  **Allgemein** (im Hintergrund weiterlaufen, Autostart, Schnellnotiz-Kürzel), **Aufgaben**
-  (Erinnerungen), **Daten**, **KI-Agenten** (Zugang, Schreibrecht, Kontaktdaten, Port, Adresse,
-  Token, Befehl für Claude Code).
-- **Daten** zeigt nur, wo Bibliothek und Backups liegen, und führt mit „Speicherort ändern …“ bzw.
-  „Backups und Zielordner …“ zu den eigenen Ansichten. Verschieben, Wechseln und Wiederherstellen
-  sind folgenreiche Aktionen und stehen bewusst nicht zwischen einfachen Schaltern.
-- Nicht hier: das Zeitfenster der Seitenleiste („Zeitlich nah“) wird dort eingestellt, wo es wirkt.
-- In der Browser-Vorschau ein Hinweis; Gruppen ohne Inhalt sind ausgeblendet.
-- Die Tastenkürzel-Übersicht ist wieder reine Übersicht und verweist auf `Strg/⌘ + ,`.
-- Beim Aufnehmen eines neuen Schnellnotiz-Kürzels lösen App-Kürzel (`Strg/⌘ + K`, `/`, `,`, `Q`)
-  nichts aus; der Tastendruck gehört dem Aufnahmefeld.
+- A view of its own instead of sections in the keyboard shortcut overview, where they were hard
+  to find (the dialog was called "Keyboard shortcuts"). Reachable with `Ctrl/⌘ + ,` (macOS
+  convention), via "…" → "Settings" and the command palette; the header bar then shows "Settings"
+  as the active tab.
+- One page with groups to scroll through, no tabs (there are too few for that):
+  **General** (keep running in the background, autostart, quick-note shortcut), **Tasks**
+  (reminders), **Data**, **AI agents** (access, write permission, contact details, port, address,
+  token, command for Claude Code).
+- **Data** only shows where the library and backups are, and leads to their own views with
+  "Change library location …" and "Backups and target folder …". Moving, switching and restoring
+  are consequential actions and deliberately do not sit between simple toggles.
+- Not here: the sidebar's time window ("Close in time") is set where it takes effect.
+- In the browser preview there is a notice; groups without content are hidden.
+- The keyboard shortcut overview is a pure overview again and points to `Ctrl/⌘ + ,`.
+- While recording a new quick-note shortcut, app shortcuts (`Ctrl/⌘ + K`, `/`, `,`, `Q`) do
+  nothing; the key press belongs to the recording field.
 
-## 8. Visueller Stil
+## 8. Visual style
 
-- Entschieden: Stil aus dem Prototyp übernommen (Hell/Dunkel nach System). Offene Punkte stehen
-  gesammelt in [OFFENE_PUNKTE.md](OFFENE_PUNKTE.md).
+- Decided: style taken over from the prototype (light/dark following the system). Open items are
+  collected in [OPEN_ITEMS.md](OPEN_ITEMS.md).
