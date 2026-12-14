@@ -131,7 +131,7 @@ describe('Hintergrund und Beenden', () => {
     await screen.findByRole('dialog');
     expect(screen.queryByText('Weile beenden')).toBeNull();
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     await screen.findByText(/Nur in der Desktop-App verfügbar/);
     expect(screen.queryByRole('region', { name: 'Im Hintergrund' })).toBeNull();
     expect(api.calls).toEqual([]);
@@ -140,7 +140,7 @@ describe('Hintergrund und Beenden', () => {
   it('Einstellung in der Übersicht ändert das Verhalten beim Schließen', async () => {
     const api = desktopApi({ enabled: true, asked: true });
     render(<App api={api} now={() => BASE} />);
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     const box = await screen.findByRole('checkbox', { name: /im Hintergrund weiterlaufen/ });
     expect(box).toBeChecked();
     fireEvent.click(box);
@@ -154,7 +154,7 @@ describe('Hintergrund und Beenden', () => {
       throw new Error('Datenbank gesperrt');
     };
     render(<App api={api} now={() => BASE} />);
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     fireEvent.click(await screen.findByRole('checkbox'));
     expect(await screen.findByText(/Datenbank gesperrt/)).toBeInTheDocument();
   });

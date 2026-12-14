@@ -23,7 +23,7 @@ function desktopApi(initial: ReminderSettings = { enabled: true, allDayTime: '09
 }
 
 async function openSettings() {
-  fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+  fireEvent.keyDown(window, { key: ',', ctrlKey: true });
   return screen.findByRole('region', { name: 'Erinnerungen' });
 }
 
@@ -82,8 +82,8 @@ describe('Erinnerungen', () => {
     await expect(api.setReminderSettings({ enabled: true, allDayTime: '09:00' })).rejects.toThrow(/Desktop-App/);
     await expect(api.testNotification()).rejects.toThrow(/Desktop-App/);
     render(<App api={api} now={() => BASE} />);
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
-    await screen.findByRole('dialog', { name: 'Tastenkürzel' });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await screen.findByRole('main', { name: 'Einstellungen' });
     expect(screen.queryByRole('region', { name: 'Erinnerungen' })).toBeNull();
   });
 });

@@ -5,7 +5,9 @@ dem Zugang für KI-Agenten (MCP), den Personen (ARCHITECTURE.md 6.10), dem UI-Um
 Aufgabenansicht mit Fälligkeiten (F13), Erinnerungen (F14), Autostart (F9), Aufgaben an
 Dokumentkarten (F15), Dokumenten nebeneinander (F3), der Historie pro Block (F2), entfernten Blöcken
 in der Historie (F6), „Gehe zu Datum“ (F5) und der Ordnerauswahl beim Export (F4). Neu geplant:
-Speicherort, Backups und Anhänge (ARCHITECTURE.md 6.11, F21–F23).
+Speicherort, Backups und Anhänge (ARCHITECTURE.md 6.11, F21–F23). Einstellungen als eigene
+Seite (UI.md 7d), dabei der Agenten-Port in der Oberfläche (bisher offener Punkt „Agenten-Port in der
+Oberfläche ändern“).
 Die vier geplanten Phasen (siehe [ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 10) sind
 umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht geprüft wurde.
 
@@ -17,7 +19,6 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 | F11 | **Vom Handy übertragen** (verschoben) | Widerspricht bisher dem Nicht-Ziel „Mobile/Sync“ (ARCHITECTURE.md 1). Vorher klären: nur Text oder auch Fotos/Sprachnotizen (dafür fehlen Anhänge ganz), welches Handy, welcher Sync-Dienst. Anhänge siehe F23. Die Ankerzeit muss die Aufnahmezeit am Handy sein, nicht die Importzeit. Favorit: Eingangsordner über einen vorhandenen Sync-Dienst (Datei mit Zeitstempel → Dokument). Alternative: Weile als LocalSend-Empfänger im WLAN (offenes Protokoll, Port 53317). Eigene Handy-App mit Sync erst, wenn beides nicht reicht. |
 | F24 | **Englische Oberfläche** | Folge der internationalen Weitergabe (F12). Alle Texte sind bisher deutsch und stehen direkt im Code; nötig wären Übersetzungsdateien, Sprachwahl nach System, BlockNote-Wörterbuch `en`, englische Datumserkennung („yesterday 3pm“) neben der deutschen. |
 | F13 | **Agenten bearbeiten bestehende Notizen** | Bewusst nicht gebaut (ARCHITECTURE.md 6.9): Der Editor speichert immer seinen ganzen Stand und würde Änderungen des Agenten wieder entfernen. Nötig wären eine Versionsprüfung beim Speichern (z. B. über `updated_at`) und ein Nachladen im offenen Editor bei `documents-changed`. Erst angehen, wenn „nur anlegen“ im Alltag nicht reicht. |
-| F14 | **Agenten-Port in der Oberfläche ändern** | Port 47321 ist fest; belegt ihn ein anderes Programm, zeigt die App einen Fehler. Ändern geht derzeit nur über die Einstellung `agentPort` in der Datenbank. |
 | F15 | **Personen: fachliches Gültigkeitsdatum** | Der Verlauf kennt nur den Zeitpunkt der Bearbeitung. „Wechselt ab 1.11. in den Vertrieb“, nachträglich eingetragen, wird für Notizen davor falsch zugeordnet. Lösung wäre ein optionales „gilt ab“ je Änderung (bitemporal); erst bauen, wenn es im Alltag stört. |
 | F16 | **Personen: Fassung wiederherstellen** | Der Verlauf zeigt Änderungen, ein „Diesen Stand wiederherstellen“ fehlt. |
 | F17 | **Personen zusammenführen** | Doppelte Einträge (z. B. nach Import mit abweichender Schreibweise) lassen sich nicht zusammenlegen; Erwähnungen müssten dabei umgehängt werden. |
@@ -281,7 +282,7 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Datenbanken könnte eine Suche die Oberfläche kurz blockieren; nicht gemessen.
 ## 4c. Autostart (F9, umgesetzt)
 
-- Standard **aus**; einschalten in der Übersicht (`Strg/⌘ + /`). Der Eintrag liegt beim
+- Standard **aus**; einschalten in den Einstellungen (`Strg/⌘ + ,`). Der Eintrag liegt beim
   Betriebssystem (`tauri-plugin-autostart` 2.7.0): Linux `~/.config/autostart/Weile.desktop`,
   macOS ein LaunchAgent, Windows Registry (Run-Schlüssel); benannt nach dem Produktnamen
   (`package_info().name`), nicht nach der Programmdatei.

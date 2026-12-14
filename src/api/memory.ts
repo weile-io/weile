@@ -506,6 +506,9 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
     async renewAgentToken() {
       throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
     },
+    async setAgentPort() {
+      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+    },
     onDocumentsChanged: (h) => subscribe('documents-changed', () => h('')),
     async chooseExportDir() {
       calls.push('chooseExportDir');

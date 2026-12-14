@@ -32,8 +32,8 @@ export function CloseQuestion({ onAnswer }: Props) {
             durch erneutes Starten der App.
           </p>
           <p className="ctx-hint">
-            Beenden geht jederzeit mit <kbd>{keyLabel('Mod+Q')}</kbd>. Die Einstellung lässt sich in der Übersicht{' '}
-            <kbd>{keyLabel('Mod+/')}</kbd> ändern.
+            Beenden geht jederzeit mit <kbd>{keyLabel('Mod+Q')}</kbd>. Die Einstellung lässt sich unter „Einstellungen“{' '}
+            (<kbd>{keyLabel('Mod+,')}</kbd>) ändern.
           </p>
         </div>
         <div className="ctx-close-question__actions">

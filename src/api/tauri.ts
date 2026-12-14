@@ -86,6 +86,7 @@ export const tauriApi: ContextApi = {
   setAgentAllowWrite: (allowed) => invoke('set_agent_allow_write', { allowed }),
   setAgentPeopleDetails: (allowed) => invoke('set_agent_people_details', { allowed }),
   renewAgentToken: () => invoke('renew_agent_token'),
+  setAgentPort: (port) => invoke('set_agent_port', { port }),
   onDocumentsChanged: (handler) => on<string>('documents-changed', handler),
   discardIfEmpty: (id) => invoke('discard_if_empty', { id }),
   windowsSupported: true,

@@ -21,7 +21,7 @@ function desktopApi(initial: AutostartStatus = { enabled: false, note: null }) {
 }
 
 async function openSection() {
-  fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+  fireEvent.keyDown(window, { key: ',', ctrlKey: true });
   return screen.findByRole('region', { name: 'Autostart' });
 }
 
@@ -69,8 +69,8 @@ describe('Autostart', () => {
     expect(await api.autostartStatus()).toBeNull();
     await expect(api.setAutostart(true)).rejects.toThrow(/Desktop-App/);
     render(<App api={api} now={() => BASE} />);
-    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
-    await screen.findByRole('dialog', { name: 'Tastenkürzel' });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await screen.findByRole('main', { name: 'Einstellungen' });
     expect(screen.queryByRole('region', { name: 'Autostart' })).toBeNull();
   });
 });
