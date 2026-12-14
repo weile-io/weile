@@ -28,18 +28,18 @@ export function DuePicker({ value, now, onApply, onRemove, onCancel }: Props) {
 
   return (
     <div
-      className="ctx-popover ctx-popover--due"
+      className="wl-popover wl-popover--due"
       role="dialog"
       aria-label="Fälligkeit"
       // Klicks im Popover sollen den Editor nicht erreichen (sonst springt dort die Auswahl).
       onMouseDown={(e) => e.stopPropagation()}
     >
-      <label htmlFor={inputId} className="ctx-label">
+      <label htmlFor={inputId} className="wl-label">
         Fällig – als Text eingeben
       </label>
       <input
         id={inputId}
-        className="ctx-input"
+        className="wl-input"
         autoFocus
         value={text}
         placeholder="z. B. morgen · Fr 14 Uhr · nächste Woche · 3.1."
@@ -56,27 +56,27 @@ export function DuePicker({ value, now, onApply, onRemove, onCancel }: Props) {
           }
         }}
       />
-      <div className={text && parsed === null ? 'ctx-hint ctx-hint--error' : 'ctx-hint'} aria-live="polite">
+      <div className={text && parsed === null ? 'wl-hint wl-hint--error' : 'wl-hint'} aria-live="polite">
         {!text ? (value ? `Aktuell: ${describe(value)}` : 'Ohne Uhrzeit gilt der ganze Tag.') : parsed ? `→ ${describe(parsed)}` : 'Nicht erkannt'}
       </div>
-      <div className="ctx-chips">
+      <div className="wl-chips">
         {QUICK.map(([label, t]) => (
-          <button key={t} type="button" className="ctx-chip" onClick={() => apply(parseDue(t, now()))}>
+          <button key={t} type="button" className="wl-chip" onClick={() => apply(parseDue(t, now()))}>
             {label}
           </button>
         ))}
       </div>
-      <div className="ctx-actions">
+      <div className="wl-actions">
         {onRemove && (
-          <button type="button" className="ctx-btn ctx-btn--quiet" onClick={onRemove}>
+          <button type="button" className="wl-btn wl-btn--quiet" onClick={onRemove}>
             Entfernen
           </button>
         )}
-        <span className="ctx-spacer" />
-        <button type="button" className="ctx-btn" onClick={onCancel}>
+        <span className="wl-spacer" />
+        <button type="button" className="wl-btn" onClick={onCancel}>
           Abbrechen
         </button>
-        <button type="button" className="ctx-btn ctx-btn--primary" disabled={parsed === null} onClick={() => apply(parsed)}>
+        <button type="button" className="wl-btn wl-btn--primary" disabled={parsed === null} onClick={() => apply(parsed)}>
           Übernehmen
         </button>
       </div>

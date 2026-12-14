@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
-use context_core::backup::Reason;
-use context_core::library;
-use context_core::*;
+use weile_core::backup::Reason;
+use weile_core::library;
+use weile_core::*;
 
 const T0: i64 = 1_765_627_501_000;
 
@@ -16,7 +16,7 @@ impl Drop for Dir {
 }
 fn tmp(name: &str) -> Dir {
     let d = std::env::temp_dir().join(format!(
-        "context-lib-{name}-{}-{:?}",
+        "weile-lib-{name}-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -54,9 +54,7 @@ fn copy_takes_database_attachments_and_backups_along() {
     let (_, path) = moved.attachment_path(&att.attachment.hash).unwrap();
     assert!(path.starts_with(&b));
     assert_eq!(
-        context_core::backup::list(&b.join("backups"))
-            .unwrap()
-            .len(),
+        weile_core::backup::list(&b.join("backups")).unwrap().len(),
         1
     );
     // Das Original ist unverändert da.

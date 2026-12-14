@@ -3,7 +3,7 @@
 //! - Sichern mit `VACUUM INTO`: konsistenter Schnappschuss auch der laufenden Datenbank, ohne die
 //!   WAL-Datei getrennt mitkopieren zu müssen. Jede Sicherung wird danach mit
 //!   `PRAGMA integrity_check` geprüft; eine fehlerhafte wird gelöscht und gemeldet.
-//! - Dateiname `context-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC), damit die Liste ohne Datenbank
+//! - Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC), damit die Liste ohne Datenbank
 //!   auskommt und sich nach Namen sortieren lässt.
 //! - Aufbewahrung: je Tag, Woche und Monat der jüngste Stand (7/4/12). Sicherungen vor einer
 //!   Migration, vor einer Wiederherstellung und von Hand bleiben zusätzlich 30 Tage.
@@ -22,7 +22,7 @@ use crate::{Error, Result};
 pub const DIR_SETTING: &str = "backupDir";
 
 const DAY: i64 = 86_400_000;
-const PREFIX: &str = "context-";
+const PREFIX: &str = "weile-";
 const KEEP_DAYS: usize = 7;
 const KEEP_WEEKS: usize = 4;
 const KEEP_MONTHS: usize = 12;
@@ -220,7 +220,7 @@ fn info(path: &Path) -> Option<BackupInfo> {
     })
 }
 
-/// `context-2026-12-13_120501Z-taeglich(-2).db` → (Zeitpunkt, Anlass).
+/// `weile-2026-12-13_120501Z-taeglich(-2).db` → (Zeitpunkt, Anlass).
 fn parse_name(name: &str) -> Option<(i64, Reason)> {
     let rest = name.strip_prefix(PREFIX)?.strip_suffix(".db")?;
     let (st, tail) = rest.split_once("Z-")?;
@@ -427,19 +427,16 @@ mod tests {
     #[test]
     fn names_are_parsed_strictly() {
         assert_eq!(
-            parse_name("context-2025-12-13_120501Z-taeglich.db"),
+            parse_name("weile-2025-12-13_120501Z-taeglich.db"),
             Some((T, Reason::Daily))
         );
         assert_eq!(
-            parse_name("context-2025-12-13_120501Z-vor-migration-2.db"),
+            parse_name("weile-2025-12-13_120501Z-vor-migration-2.db"),
             Some((T, Reason::BeforeMigration))
         );
-        assert_eq!(parse_name("context-2025-12-13_120501Z-sonstwas.db"), None);
-        assert_eq!(parse_name("context.db"), None);
-        assert_eq!(
-            parse_name("context-2025-12-13_120501Z-taeglich.db-wal"),
-            None
-        );
+        assert_eq!(parse_name("weile-2025-12-13_120501Z-sonstwas.db"), None);
+        assert_eq!(parse_name("weile.db"), None);
+        assert_eq!(parse_name("weile-2025-12-13_120501Z-taeglich.db-wal"), None);
     }
 
     fn b(at: i64, reason: Reason) -> BackupInfo {

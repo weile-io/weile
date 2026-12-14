@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ContextApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
+import type { WeileApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { registerFlusher } from '../lib/pendingSaves';
@@ -9,7 +9,7 @@ import { formatDay, formatTime } from '../lib/time';
 export const PERSON_SAVE_DELAY_MS = 500;
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   id: string;
   /** Frisch angelegt: Cursor in den Vornamen. */
   autoFocus?: boolean;
@@ -104,7 +104,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   );
   useEffect(() => registerFlusher(flush), [flush]);
 
-  if (!person || !data) return <main className="ctx-person-page" aria-busy="true" />;
+  if (!person || !data) return <main className="wl-person-page" aria-busy="true" />;
 
   const trashed = person.deletedAt !== null;
   const change = (next: PersonData) => {
@@ -116,10 +116,10 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const set = <K extends keyof PersonData>(key: K, value: PersonData[K]) => change({ ...data, [key]: value });
 
   const text = (key: 'prefix' | 'firstName' | 'lastName' | 'nickname' | 'company' | 'department' | 'jobTitle', label: string, list?: string) => (
-    <label className="ctx-field">
-      <span className="ctx-label">{label}</span>
+    <label className="wl-field">
+      <span className="wl-label">{label}</span>
       <input
-        className="ctx-input"
+        className="wl-input"
         value={data[key]}
         readOnly={trashed}
         list={list}
@@ -134,27 +134,27 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     const items = data[key];
     const update = (i: number, patch: Partial<LabeledValue>) => set(key, items.map((x, j) => (j === i ? { ...x, ...patch } : x)));
     return (
-      <fieldset className="ctx-fieldset">
-        <legend className="ctx-label">{title}</legend>
-        <datalist id={`ctx-labels-${key}`}>
+      <fieldset className="wl-fieldset">
+        <legend className="wl-label">{title}</legend>
+        <datalist id={`wl-labels-${key}`}>
           {labels.map((l) => (
             <option key={l} value={l} />
           ))}
         </datalist>
         {items.map((x, i) => (
-          <div key={i} className="ctx-field-row">
+          <div key={i} className="wl-field-row">
             <input
-              className="ctx-input ctx-input--label"
+              className="wl-input wl-input--label"
               aria-label={`${title} ${i + 1}: Bezeichnung`}
               placeholder="Bezeichnung"
-              list={`ctx-labels-${key}`}
+              list={`wl-labels-${key}`}
               value={x.label}
               readOnly={trashed}
               onChange={(e) => update(i, { label: e.target.value })}
               onBlur={() => void flush()}
             />
             <input
-              className="ctx-input ctx-input--grow"
+              className="wl-input wl-input--grow"
               type={type}
               aria-label={`${title} ${i + 1}`}
               value={x.value}
@@ -164,14 +164,14 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
               onBlur={() => void flush()}
             />
             {!trashed && (
-              <button type="button" className="ctx-btn ctx-btn--quiet" aria-label={`${title} ${i + 1} entfernen`} onClick={() => set(key, items.filter((_, j) => j !== i))}>
+              <button type="button" className="wl-btn wl-btn--quiet" aria-label={`${title} ${i + 1} entfernen`} onClick={() => set(key, items.filter((_, j) => j !== i))}>
                 ×
               </button>
             )}
           </div>
         ))}
         {!trashed && (
-          <button type="button" className="ctx-btn ctx-btn--small" onClick={() => set(key, [...items, { label: labels[0], value: '' }])}>
+          <button type="button" className="wl-btn wl-btn--small" onClick={() => set(key, [...items, { label: labels[0], value: '' }])}>
             + {add}
           </button>
         )}
@@ -183,10 +183,10 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     set('addresses', data.addresses.map((a, j) => (j === i ? { ...a, ...patch } : a)));
   const addressField = (i: number, key: keyof PostalAddress, label: string, cls = '') => (
     <input
-      className={`ctx-input ${cls}`}
+      className={`wl-input ${cls}`}
       aria-label={`Adresse ${i + 1}: ${label}`}
       placeholder={label}
-      list={key === 'label' ? 'ctx-labels-addresses' : undefined}
+      list={key === 'label' ? 'wl-labels-addresses' : undefined}
       value={data.addresses[i][key]}
       readOnly={trashed}
       onChange={(e) => updateAddress(i, { [key]: e.target.value })}
@@ -215,85 +215,85 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     );
 
   return (
-    <div className="ctx-docwrap">
-      <main className="ctx-person-page">
-        <div className="ctx-doc__head">
-          <h1 className="ctx-person-page__name">{person.displayName}</h1>
+    <div className="wl-docwrap">
+      <main className="wl-person-page">
+        <div className="wl-doc__head">
+          <h1 className="wl-person-page__name">{person.displayName}</h1>
           {!trashed && (
-            <button type="button" className="ctx-btn" title="In den Papierkorb verschieben" onClick={() => void moveToTrash()}>
+            <button type="button" className="wl-btn" title="In den Papierkorb verschieben" onClick={() => void moveToTrash()}>
               Löschen
             </button>
           )}
         </div>
         {trashed && (
-          <div className="ctx-notice" role="status">
+          <div className="wl-notice" role="status">
             <span>Diese Person liegt im Papierkorb und ist schreibgeschützt.</span>
-            <button type="button" className="ctx-btn" onClick={() => void restore()}>
+            <button type="button" className="wl-btn" onClick={() => void restore()}>
               Wiederherstellen
             </button>
           </div>
         )}
-        <fieldset className="ctx-fieldset">
-          <legend className="ctx-label">Name</legend>
-          <div className="ctx-field-grid">
+        <fieldset className="wl-fieldset">
+          <legend className="wl-label">Name</legend>
+          <div className="wl-field-grid">
             {text('prefix', 'Anrede/Titel')}
             {text('firstName', 'Vorname')}
             {text('lastName', 'Nachname')}
             {text('nickname', 'Spitzname')}
           </div>
         </fieldset>
-        <fieldset className="ctx-fieldset">
-          <legend className="ctx-label">Organisation</legend>
-          <datalist id="ctx-companies">
+        <fieldset className="wl-fieldset">
+          <legend className="wl-label">Organisation</legend>
+          <datalist id="wl-companies">
             {companies.map((c) => (
               <option key={c} value={c} />
             ))}
           </datalist>
-          <datalist id="ctx-departments">
+          <datalist id="wl-departments">
             {departments.map((d) => (
               <option key={d} value={d} />
             ))}
           </datalist>
-          <div className="ctx-field-grid">
-            {text('company', 'Firma', 'ctx-companies')}
-            {text('department', 'Abteilung', 'ctx-departments')}
+          <div className="wl-field-grid">
+            {text('company', 'Firma', 'wl-companies')}
+            {text('department', 'Abteilung', 'wl-departments')}
             {text('jobTitle', 'Position')}
           </div>
         </fieldset>
         {valueList('emails', 'E-Mail', EMAIL_LABELS, 'email', 'E-Mail')}
         {valueList('phones', 'Telefon', PHONE_LABELS, 'tel', 'Telefon')}
-        <fieldset className="ctx-fieldset">
-          <legend className="ctx-label">Adresse</legend>
-          <datalist id="ctx-labels-addresses">
+        <fieldset className="wl-fieldset">
+          <legend className="wl-label">Adresse</legend>
+          <datalist id="wl-labels-addresses">
             {ADDRESS_LABELS.map((l) => (
               <option key={l} value={l} />
             ))}
           </datalist>
           {data.addresses.map((_, i) => (
-            <div key={i} className="ctx-address">
-              <div className="ctx-field-row">
-                {addressField(i, 'label', 'Bezeichnung', 'ctx-input--label')}
-                {addressField(i, 'street', 'Straße', 'ctx-input--grow')}
+            <div key={i} className="wl-address">
+              <div className="wl-field-row">
+                {addressField(i, 'label', 'Bezeichnung', 'wl-input--label')}
+                {addressField(i, 'street', 'Straße', 'wl-input--grow')}
                 {!trashed && (
-                  <button type="button" className="ctx-btn ctx-btn--quiet" aria-label={`Adresse ${i + 1} entfernen`} onClick={() => set('addresses', data.addresses.filter((_, j) => j !== i))}>
+                  <button type="button" className="wl-btn wl-btn--quiet" aria-label={`Adresse ${i + 1} entfernen`} onClick={() => set('addresses', data.addresses.filter((_, j) => j !== i))}>
                     ×
                   </button>
                 )}
               </div>
-              <div className="ctx-field-row">
-                {addressField(i, 'postalCode', 'PLZ', 'ctx-input--label')}
-                {addressField(i, 'city', 'Ort', 'ctx-input--grow')}
+              <div className="wl-field-row">
+                {addressField(i, 'postalCode', 'PLZ', 'wl-input--label')}
+                {addressField(i, 'city', 'Ort', 'wl-input--grow')}
               </div>
-              <div className="ctx-field-row">
-                {addressField(i, 'region', 'Bundesland/Region', 'ctx-input--grow')}
-                {addressField(i, 'country', 'Land', 'ctx-input--grow')}
+              <div className="wl-field-row">
+                {addressField(i, 'region', 'Bundesland/Region', 'wl-input--grow')}
+                {addressField(i, 'country', 'Land', 'wl-input--grow')}
               </div>
             </div>
           ))}
           {!trashed && (
             <button
               type="button"
-              className="ctx-btn ctx-btn--small"
+              className="wl-btn wl-btn--small"
               onClick={() => set('addresses', [...data.addresses, { label: 'Arbeit', street: '', postalCode: '', city: '', region: '', country: '' }])}
             >
               + Adresse
@@ -301,17 +301,17 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           )}
         </fieldset>
         {valueList('urls', 'Web', URL_LABELS, 'url', 'Link')}
-        <fieldset className="ctx-fieldset">
-          <legend className="ctx-label">Weiteres</legend>
-          <label className="ctx-field">
-            <span className="ctx-label">Geburtstag</span>
+        <fieldset className="wl-fieldset">
+          <legend className="wl-label">Weiteres</legend>
+          <label className="wl-field">
+            <span className="wl-label">Geburtstag</span>
             <input
-              className="ctx-input"
+              className="wl-input"
               placeholder="TT.MM.JJJJ oder TT.MM."
               value={birthday}
               readOnly={trashed}
               aria-invalid={parsedBirthday === null}
-              aria-describedby={parsedBirthday === null ? 'ctx-birthday-error' : undefined}
+              aria-describedby={parsedBirthday === null ? 'wl-birthday-error' : undefined}
               onChange={(e) => {
                 setBirthday(e.target.value);
                 const b = parseBirthday(e.target.value);
@@ -323,15 +323,15 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
               }}
             />
             {parsedBirthday === null && (
-              <span id="ctx-birthday-error" className="ctx-hint ctx-hint--error">
+              <span id="wl-birthday-error" className="wl-hint wl-hint--error">
                 Datum nicht erkannt, z. B. 6.12.1980 oder 6.12. – gespeichert bleibt {data.birthday ? formatBirthday(data.birthday) : 'kein Geburtstag'}.
               </span>
             )}
           </label>
-          <label className="ctx-field">
-            <span className="ctx-label">Notiz</span>
+          <label className="wl-field">
+            <span className="wl-label">Notiz</span>
             <textarea
-              className="ctx-input ctx-textarea"
+              className="wl-input wl-textarea"
               value={data.note}
               readOnly={trashed}
               rows={4}
@@ -341,35 +341,35 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           </label>
         </fieldset>
       </main>
-      <aside className="ctx-sidebar" aria-label="Zur Person">
+      <aside className="wl-sidebar" aria-label="Zur Person">
         <section>
-          <h2 className="ctx-sidebar__h">Notizen mit {person.displayName}</h2>
-          <ul className="ctx-cards">
+          <h2 className="wl-sidebar__h">Notizen mit {person.displayName}</h2>
+          <ul className="wl-cards">
             {docs.map((d) => (
-              <li key={d.id} className="ctx-card">
-                <button type="button" className="ctx-card__head" onClick={() => onOpenDocument(d.id)}>
-                  <span className="ctx-card__meta">{when(d.anchorAt)}</span>
-                  <span className="ctx-card__title">{cardTitle(d)}</span>
+              <li key={d.id} className="wl-card">
+                <button type="button" className="wl-card__head" onClick={() => onOpenDocument(d.id)}>
+                  <span className="wl-card__meta">{when(d.anchorAt)}</span>
+                  <span className="wl-card__title">{cardTitle(d)}</span>
                 </button>
               </li>
             ))}
           </ul>
-          {docs.length === 0 && <p className="ctx-hint">Noch in keiner Notiz erwähnt. Im Text mit @ eine Person erwähnen.</p>}
+          {docs.length === 0 && <p className="wl-hint">Noch in keiner Notiz erwähnt. Im Text mit @ eine Person erwähnen.</p>}
         </section>
         <section>
-          <h2 className="ctx-sidebar__h">Verlauf</h2>
-          <ol className="ctx-versions">
+          <h2 className="wl-sidebar__h">Verlauf</h2>
+          <ol className="wl-versions">
             {[...history]
               .map((v, i) => ({ v, text: describe(v, history[i - 1]) }))
               .reverse()
               .map(({ v, text }, i) => (
-                <li key={`${v.validFrom}-${i}`} className="ctx-version">
-                  <span className="ctx-card__meta">{when(v.lastEdit)}</span>
+                <li key={`${v.validFrom}-${i}`} className="wl-version">
+                  <span className="wl-card__meta">{when(v.lastEdit)}</span>
                   <span>{text}</span>
                 </li>
               ))}
           </ol>
-          <p className="ctx-hint">Zeitpunkte sind die der Bearbeitung in Weile, nicht des Wechsels selbst.</p>
+          <p className="wl-hint">Zeitpunkte sind die der Bearbeitung in Weile, nicht des Wechsels selbst.</p>
         </section>
       </aside>
     </div>

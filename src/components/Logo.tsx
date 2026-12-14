@@ -14,7 +14,7 @@ export function Logo({ size = 24, title }: { size?: number; title?: string }) {
       role={title ? 'img' : undefined}
       aria-label={title}
       aria-hidden={title ? undefined : true}
-      className="ctx-logo"
+      className="wl-logo"
     >
       <defs>
         <linearGradient id={`${id}-bg`} x1="0" y1="0" x2="0" y2="1">

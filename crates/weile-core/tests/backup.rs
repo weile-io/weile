@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use context_core::backup::{self, Reason};
-use context_core::*;
 use serde_json::json;
+use weile_core::backup::{self, Reason};
+use weile_core::*;
 
 const TZ: &str = "Europe/Berlin";
 const T0: i64 = 1_765_627_501_000;
@@ -17,7 +17,7 @@ impl Drop for Dir {
     }
 }
 fn tmp(name: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("context-backup-{name}-{}", uuid_like()));
+    let d = std::env::temp_dir().join(format!("weile-backup-{name}-{}", uuid_like()));
     std::fs::create_dir_all(&d).unwrap();
     Dir(d)
 }
@@ -86,10 +86,10 @@ fn restore_rejects_foreign_or_broken_files() {
     let d = tmp("reject");
     let bdir = d.0.join("backups");
     let (mut s, _) = Store::open_with_backups(&d.0.join("c.db"), &bdir, T0).unwrap();
-    for bad in ["../c.db", "c.db", "context-2024-01-01_000000Z-taeglich.db"] {
+    for bad in ["../c.db", "c.db", "weile-2024-01-01_000000Z-taeglich.db"] {
         assert!(s.restore_backup(&bdir, bad, T0).is_err(), "{bad}");
     }
-    let broken = "context-2025-12-13_130000Z-manuell.db";
+    let broken = "weile-2025-12-13_130000Z-manuell.db";
     std::fs::write(bdir.join(broken), b"kein SQLite").unwrap();
     assert!(s.restore_backup(&bdir, broken, T0).is_err());
     // Nichts zurückgespielt, nichts kaputt.

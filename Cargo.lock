@@ -576,55 +576,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
-name = "context-app"
-version = "0.1.0"
-dependencies = [
- "context-core",
- "context-mcp",
- "libloading",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
-]
-
-[[package]]
-name = "context-core"
-version = "0.1.0"
-dependencies = [
- "kamadak-exif",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "context-mcp"
-version = "0.1.0"
-dependencies = [
- "axum",
- "context-core",
- "getrandom 0.4.4",
- "jiff 1.1.1",
- "reqwest",
- "rmcp",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "uuid",
-]
-
-[[package]]
 name = "cookie"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4953,6 +4904,55 @@ dependencies = [
  "thiserror 2.0.21",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "weile-app"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "weile-core",
+ "weile-mcp",
+]
+
+[[package]]
+name = "weile-core"
+version = "0.1.0"
+dependencies = [
+ "kamadak-exif",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "weile-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "getrandom 0.4.4",
+ "jiff 1.1.1",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "weile-core",
 ]
 
 [[package]]

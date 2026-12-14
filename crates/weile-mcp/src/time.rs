@@ -1,7 +1,7 @@
 //! Zeitangaben für Agenten: ISO 8601 lesen, Unix-ms lesbar ausgeben.
 //!
 //! Agenten kommen mit ISO 8601 deutlich besser zurecht als mit Unix-Millisekunden. Angaben ohne
-//! Offset gelten in der lokalen Zeitzone des Rechners, auf dem context läuft.
+//! Offset gelten in der lokalen Zeitzone des Rechners, auf dem Weile läuft.
 
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;

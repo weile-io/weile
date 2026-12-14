@@ -1,5 +1,5 @@
 //! Backups in der Desktop-App (F21): Standardordner, stündliche Prüfung im Hintergrund und die
-//! Befehle für die Einstellungen. Die eigentliche Arbeit macht `context_core::backup`.
+//! Befehle für die Einstellungen. Die eigentliche Arbeit macht `weile_core::backup`.
 //!
 //! Der Zielordner wird wie beim Export nur über den nativen Ordnerdialog gewählt; `set_setting`
 //! lehnt den Schlüssel ab (siehe `is_protected` in lib.rs).
@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use context_core::backup::{self, BackupInfo, Reason};
-use context_core::Store;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+use weile_core::backup::{self, BackupInfo, Reason};
+use weile_core::Store;
 
 /// Wie oft geprüft wird, ob die tägliche Sicherung fällig ist (die App läuft oft tagelang).
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);

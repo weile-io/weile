@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use context_core::Store;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
+use weile_core::Store;
 
 use crate::people::{self, CreatePersonArgs, PeopleArgs, PersonArgs};
 use crate::time;
@@ -32,12 +32,12 @@ pub struct Shared {
 }
 
 const INSTRUCTIONS: &str = "\
-context ist eine Notiz-App, in der jedes Dokument an einem Zeitpunkt hängt (Ankerzeit). \
+Weile ist eine Notiz-App, in der jedes Dokument an einem Zeitpunkt hängt (Ankerzeit). \
 Zeitlicher Zusammenhang ist das wichtigste Ordnungsprinzip: Was wurde um denselben Zeitpunkt \
 notiert oder gleichzeitig bearbeitet? Dazu kommen Tags (#tag) und Links zwischen Dokumenten.\n\
 Vorgehen: Mit `search_notes` oder `list_notes` Dokumente finden, mit `read_note` lesen, mit \
 `context_around` den zeitlichen Zusammenhang eines Dokuments oder Zeitpunkts holen. Links im \
-Text haben die Form [[Titel]](context:ID); die ID lässt sich mit `read_note` öffnen. \
+Text haben die Form [[Titel]](weile:ID); die ID lässt sich mit `read_note` öffnen. \
 Zeitangaben sind ISO 8601; ohne Offset gilt die lokale Zeitzone des Nutzers. \
 Dokumente im Papierkorb und mit dem Tag #privat sind nicht sichtbar.\n\
 Personen: In Notizen erscheinen erwähnte Personen als [@Name](person:ID). `read_person` zeigt \
@@ -46,12 +46,12 @@ der Ankerzeit einer Notiz) den damaligen Stand. Kontaktdaten nur, wenn der Nutze
 freigegeben hat. `search_people` findet Personen nach Name, Firma und Abteilung.";
 
 #[derive(Clone)]
-pub struct ContextServer {
+pub struct WeileServer {
     shared: Shared,
     tool_router: ToolRouter<Self>,
 }
 
-impl ContextServer {
+impl WeileServer {
     pub fn new(shared: Shared) -> Self {
         Self {
             shared,
@@ -89,7 +89,7 @@ fn now() -> i64 {
 }
 
 #[tool_router]
-impl ContextServer {
+impl WeileServer {
     #[tool(
         description = "Volltextsuche über alle Notizen (Titel und Text). Liefert Titel, Ankerzeit, \
                        Tags, ID und einen Textausschnitt mit markierten Treffern.",
@@ -197,7 +197,7 @@ impl ContextServer {
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for ContextServer {
+impl ServerHandler for WeileServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("weile", env!("CARGO_PKG_VERSION")))

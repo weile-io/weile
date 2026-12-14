@@ -21,7 +21,7 @@ interface Props {
  * Knopf mit aufklappendem Menü. Pfeiltasten wählen, Enter führt aus, Esc und Klick außerhalb schließen;
  * danach steht der Fokus wieder auf dem Knopf.
  */
-export function Menu({ label, items, children = '…', className = 'ctx-btn ctx-btn--quiet' }: Props) {
+export function Menu({ label, items, children = '…', className = 'wl-btn wl-btn--quiet' }: Props) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -69,7 +69,7 @@ export function Menu({ label, items, children = '…', className = 'ctx-btn ctx-
   };
 
   return (
-    <span className="ctx-menu">
+    <span className="wl-menu">
       <button
         ref={button}
         type="button"
@@ -84,14 +84,14 @@ export function Menu({ label, items, children = '…', className = 'ctx-btn ctx-
         {children}
       </button>
       {open && (
-        <div ref={list} id={id} role="menu" aria-label={label} className="ctx-menu__list" onKeyDown={onKeyDown}>
+        <div ref={list} id={id} role="menu" aria-label={label} className="wl-menu__list" onKeyDown={onKeyDown}>
           {items.map((item) => (
             <button
               key={item.label}
               type="button"
               role="menuitem"
               tabIndex={-1}
-              className={item.danger ? 'ctx-menu__item ctx-menu__item--danger' : 'ctx-menu__item'}
+              className={item.danger ? 'wl-menu__item wl-menu__item--danger' : 'wl-menu__item'}
               onClick={() => {
                 close();
                 item.run();

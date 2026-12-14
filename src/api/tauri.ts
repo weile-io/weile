@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import type { ContextApi } from './types';
+import type { WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
 function on<T>(event: string, handler: (payload: T) => void): () => void {
@@ -17,7 +17,7 @@ function on<T>(event: string, handler: (payload: T) => void): () => void {
 }
 
 /** Echte Umsetzung: ruft die Commands in src-tauri/src/lib.rs auf. */
-export const tauriApi: ContextApi = {
+export const tauriApi: WeileApi = {
   createDocument: (tz, anchorAt) => invoke('create_document', { tz, anchorAt: anchorAt ?? null }),
   getDocument: (id) => invoke('get_document', { id }),
   saveDocument: (id, blocks) => invoke('save_document', { id, blocks }),
@@ -100,7 +100,7 @@ export const tauriApi: ContextApi = {
     invoke('add_attachment', new Uint8Array(await file.arrayBuffer()), {
       headers: { 'x-name': encodeURIComponent(file.name), 'x-mime': encodeURIComponent(file.type) },
     }),
-  attachmentUrl: (url) => (url.startsWith('attachment:') ? convertFileSrc(url.slice('attachment:'.length), 'context-file') : url),
+  attachmentUrl: (url) => (url.startsWith('attachment:') ? convertFileSrc(url.slice('attachment:'.length), 'weile-file') : url),
   openAttachment: (hash) => invoke('open_attachment', { hash }),
   libraryStatus: () => invoke('library_status'),
   moveLibrary: () => invoke('move_library'),

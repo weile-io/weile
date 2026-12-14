@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ContextApi, DocumentMeta, SearchHit } from '../api/types';
+import type { WeileApi, DocumentMeta, SearchHit } from '../api/types';
 import { useContextMenu } from '../components/ContextMenu';
 import { Excerpt } from '../components/Excerpt';
 import { TaskBadge } from '../components/TaskBadge';
@@ -13,7 +13,7 @@ export const SEARCH_DELAY_MS = 200;
 const GOTO_NOTICE = 'goto-notice';
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   now: () => number;
   onOpen: (id: string) => void;
   onCreate: (anchorAt?: number) => void;
@@ -111,7 +111,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     const measure = () => {
       frame = 0;
       const items = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])];
-      const top = document.querySelector('.ctx-topbar')?.getBoundingClientRect().bottom ?? 0;
+      const top = document.querySelector('.wl-topbar')?.getBoundingClientRect().bottom ?? 0;
       const span = visibleSpan(
         items.map((el) => {
           const r = el.getBoundingClientRect();
@@ -135,39 +135,39 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     };
   }, [docs, hits]);
 
-  if (docs === null) return <main className="ctx-timeline" aria-busy="true" />;
+  if (docs === null) return <main className="wl-timeline" aria-busy="true" />;
 
   const t = now();
   const excerpts = new Map(hits?.map((h) => [h.id, h.excerpt]));
   const rows = buildTimelineRows(hits ?? docs, t);
   const notice =
     goTo !== undefined && jump && !jump.exact && !hits ? (
-      <li key={GOTO_NOTICE} className="ctx-notice ctx-timeline__goto" data-row={GOTO_NOTICE} tabIndex={-1} role="status">
+      <li key={GOTO_NOTICE} className="wl-notice wl-timeline__goto" data-row={GOTO_NOTICE} tabIndex={-1} role="status">
         <span>Am {formatDay(goTo)} gibt es keine Einträge. Hier läge er.</span>
-        <button type="button" className="ctx-btn" onClick={() => onCreate(goTo)}>
+        <button type="button" className="wl-btn" onClick={() => onCreate(goTo)}>
           Dokument für diesen Tag anlegen
         </button>
       </li>
     ) : null;
 
   return (
-    <main className="ctx-timeline">
+    <main className="wl-timeline">
       {menu.element}
       {docs.length === 0 ? (
-        <div className="ctx-empty">
+        <div className="wl-empty">
           <p>Noch keine Dokumente.</p>
-          <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => onCreate()}>
+          <button type="button" className="wl-btn wl-btn--primary" onClick={() => onCreate()}>
             Erstes Dokument anlegen
           </button>
-          <p className="ctx-hint">oder {keyLabel('Mod+N')}</p>
+          <p className="wl-hint">oder {keyLabel('Mod+N')}</p>
         </div>
       ) : (
         <>
-          <div className="ctx-search">
+          <div className="wl-search">
             <input
               ref={searchRef}
               type="search"
-              className="ctx-search__input"
+              className="wl-search__input"
               aria-label="Suchen"
               placeholder="Suchen … (Wörter, #tag)  –  Taste /"
               value={query}
@@ -179,36 +179,36 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
                 }
               }}
             />
-            <span className="ctx-search__status" role="status">
+            <span className="wl-search__status" role="status">
               {hits && (hits.length === 1 ? '1 Treffer' : `${hits.length} Treffer`)}
             </span>
           </div>
-          <div className="ctx-timeline__body">
+          <div className="wl-timeline__body">
             <TimeAxis docs={docs} now={t} onPick={(ms) => onCreate(ms)} highlight={hitIds} visible={visible} />
             {hits && hits.length === 0 ? (
-              <p className="ctx-hint ctx-timeline__list">Keine Treffer für „{query.trim()}“.</p>
+              <p className="wl-hint wl-timeline__list">Keine Treffer für „{query.trim()}“.</p>
             ) : (
-              <ol className="ctx-timeline__list" ref={listRef}>
+              <ol className="wl-timeline__list" ref={listRef}>
                 {rows.flatMap((r) => [
                   ...(notice && !jump!.after && r.key === jump!.key ? [notice] : []),
                   r.kind === 'day' ? (
                     <li
                       key={r.key}
-                      className={jump?.exact && jump.key === r.key ? 'ctx-day ctx-day--target' : 'ctx-day'}
+                      className={jump?.exact && jump.key === r.key ? 'wl-day wl-day--target' : 'wl-day'}
                       data-row={r.key}
                       tabIndex={-1}
                     >
                       {r.label}
                     </li>
                   ) : r.kind === 'gap' ? (
-                    <li key={r.key} className="ctx-gap">
+                    <li key={r.key} className="wl-gap">
                       <span>{r.label}</span>
                     </li>
                   ) : (
                     <li key={r.key} data-anchor={r.doc.anchorAt}>
                       <button
                         type="button"
-                        className="ctx-entry"
+                        className="wl-entry"
                         onClick={() => onOpen(r.doc.id)}
                         onContextMenu={(e) =>
                           onOpenWindow &&
@@ -218,12 +218,12 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
                           ])
                         }
                       >
-                        <span className="ctx-entry__time">{formatTime(r.doc.anchorAt)}</span>
+                        <span className="wl-entry__time">{formatTime(r.doc.anchorAt)}</span>
                         <EntryText doc={r.doc} excerpt={excerpts.get(r.doc.id)} />
-                        <span className="ctx-entry__tags">
+                        <span className="wl-entry__tags">
                           <TaskBadge meta={r.doc} now={now} />
                           {r.doc.tags.map((tag) => (
-                            <span key={tag} className="ctx-tag">
+                            <span key={tag} className="wl-tag">
                               #{tag}
                             </span>
                           ))}
@@ -251,15 +251,15 @@ function EntryText({ doc, excerpt }: { doc: DocumentMeta; excerpt?: string }) {
   const text = excerpt !== undefined ? <Excerpt text={excerpt} /> : snippetWithoutTags(doc.snippet, doc.tags) || null;
   if (!doc.title.trim()) {
     return (
-      <span className="ctx-entry__main">
-        <span className={text ? 'ctx-entry__lead' : 'ctx-entry__lead ctx-entry__lead--empty'}>{text ?? 'Leer'}</span>
+      <span className="wl-entry__main">
+        <span className={text ? 'wl-entry__lead' : 'wl-entry__lead wl-entry__lead--empty'}>{text ?? 'Leer'}</span>
       </span>
     );
   }
   return (
-    <span className="ctx-entry__main">
-      <span className="ctx-entry__title">{doc.title.trim()}</span>
-      {text && <span className="ctx-entry__snippet">{text}</span>}
+    <span className="wl-entry__main">
+      <span className="wl-entry__title">{doc.title.trim()}</span>
+      {text && <span className="wl-entry__snippet">{text}</span>}
     </span>
   );
 }

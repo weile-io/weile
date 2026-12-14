@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ContextApi, Task } from '../api/types';
+import type { WeileApi, Task } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { DuePicker } from '../components/DuePicker';
 import { useMinuteTick } from '../lib/clock';
@@ -7,7 +7,7 @@ import { flushAll } from '../lib/pendingSaves';
 import { dueStatus, formatDay, formatDue, formatTime, localTimeZone, type Due } from '../lib/time';
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   now: () => number;
   /** Dokument öffnen; mit `blockId` direkt zur Aufgabe springen. */
   onOpen: (documentId: string, blockId?: string) => void;
@@ -92,7 +92,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
     }
   };
 
-  if (rows === null) return <main className="ctx-tasks" aria-busy="true" />;
+  if (rows === null) return <main className="wl-tasks" aria-busy="true" />;
 
   const t = now();
   const open = rows.filter((r) => !r.wasDone);
@@ -106,7 +106,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
     return (
       <button
         type="button"
-        className={due ? `ctx-due ctx-due--${r.checked ? 'done' : dueStatus(due, t)}` : 'ctx-due ctx-due--add'}
+        className={due ? `wl-due wl-due--${r.checked ? 'done' : dueStatus(due, t)}` : 'wl-due wl-due--add'}
         aria-label={due ? `Fällig ${formatDue(due, t)} – ändern` : `Fälligkeit setzen für „${r.text}“`}
         aria-expanded={editing === key(r)}
         disabled={busy === key(r)}
@@ -118,8 +118,8 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
   };
 
   const item = (r: Row, withDocument: boolean) => (
-    <li key={key(r)} className={r.checked ? 'ctx-task ctx-task--done' : 'ctx-task'}>
-      <span className="ctx-task__label">
+    <li key={key(r)} className={r.checked ? 'wl-task wl-task--done' : 'wl-task'}>
+      <span className="wl-task__label">
         <input
           type="checkbox"
           aria-label={r.text || '(leere Aufgabe)'}
@@ -127,13 +127,13 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
           disabled={busy === key(r)}
           onChange={() => void toggle(r)}
         />
-        <button type="button" className="ctx-task__text" title="Im Dokument zeigen" onClick={() => onOpen(r.documentId, r.blockId)}>
-          {r.text || <em className="ctx-hint">(leere Aufgabe)</em>}
+        <button type="button" className="wl-task__text" title="Im Dokument zeigen" onClick={() => onOpen(r.documentId, r.blockId)}>
+          {r.text || <em className="wl-hint">(leere Aufgabe)</em>}
         </button>
       </span>
       {!r.wasDone && dueButton(r)}
       {editing === key(r) && (
-        <div className="ctx-task__picker">
+        <div className="wl-task__picker">
           <DuePicker
             value={dueOf(r)}
             now={now}
@@ -144,7 +144,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
         </div>
       )}
       {withDocument && (
-        <button type="button" className="ctx-task__doc" onClick={() => onOpen(r.documentId)}>
+        <button type="button" className="wl-task__doc" onClick={() => onOpen(r.documentId)}>
           {cardTitle(r.document)}
           {r.checkedAt !== null && ` · erledigt ${formatDay(r.checkedAt)} ${formatTime(r.checkedAt)}`}
         </button>
@@ -153,10 +153,10 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
   );
 
   return (
-    <main className="ctx-tasks">
-      <div className="ctx-trash__head">
-        <h1 className="ctx-trash__title">Aufgaben</h1>
-        <span className="ctx-hint" role="status">
+    <main className="wl-tasks">
+      <div className="wl-trash__head">
+        <h1 className="wl-trash__title">Aufgaben</h1>
+        <span className="wl-hint" role="status">
           {remaining === 1 ? '1 offen' : `${remaining} offen`}
         </span>
       </div>
@@ -164,16 +164,16 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
         const list = withDue.filter((r) => dueStatus(dueOf(r)!, t) === status);
         return (
           list.length > 0 && (
-            <section key={status} className={`ctx-tasks__group ctx-tasks__group--${status}`} aria-label={label}>
-              <h2 className="ctx-tasks__heading">{label}</h2>
-              <ul className="ctx-tasks__list">{list.map((r) => item(r, true))}</ul>
+            <section key={status} className={`wl-tasks__group wl-tasks__group--${status}`} aria-label={label}>
+              <h2 className="wl-tasks__heading">{label}</h2>
+              <ul className="wl-tasks__list">{list.map((r) => item(r, true))}</ul>
             </section>
           )
         );
       })}
-      {withDue.length > 0 && withoutDue.length > 0 && <h2 className="ctx-tasks__heading ctx-tasks__heading--plain">Ohne Fälligkeit</h2>}
+      {withDue.length > 0 && withoutDue.length > 0 && <h2 className="wl-tasks__heading wl-tasks__heading--plain">Ohne Fälligkeit</h2>}
       {open.length === 0 ? (
-        <p className="ctx-hint">
+        <p className="wl-hint">
           Keine offenen Aufgaben. Aufgaben entstehen als Checkliste in einem Dokument: im Editor <kbd>/</kbd> tippen und
           „Checkliste“ wählen.
         </p>
@@ -181,24 +181,24 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
         byDocument(withoutDue).map((group) => {
           const doc = group[0].document;
           return (
-            <section key={group[0].documentId} className="ctx-tasks__group" aria-label={cardTitle(doc)}>
-              <button type="button" className="ctx-tasks__doc" onClick={() => onOpen(doc.id)} title="Dokument öffnen">
-                <span className="ctx-entry__title">{cardTitle(doc)}</span>
-                <span className="ctx-entry__snippet">
+            <section key={group[0].documentId} className="wl-tasks__group" aria-label={cardTitle(doc)}>
+              <button type="button" className="wl-tasks__doc" onClick={() => onOpen(doc.id)} title="Dokument öffnen">
+                <span className="wl-entry__title">{cardTitle(doc)}</span>
+                <span className="wl-entry__snippet">
                   {formatDay(doc.anchorAt)} · {formatTime(doc.anchorAt)}
                 </span>
               </button>
-              <ul className="ctx-tasks__list">{group.map((r) => item(r, false))}</ul>
+              <ul className="wl-tasks__list">{group.map((r) => item(r, false))}</ul>
             </section>
           );
         })
       )}
       {done.length > 0 && (
-        <section className="ctx-tasks__done">
-          <button type="button" className="ctx-btn ctx-btn--quiet" aria-expanded={showDone} onClick={() => setShowDone((s) => !s)}>
+        <section className="wl-tasks__done">
+          <button type="button" className="wl-btn wl-btn--quiet" aria-expanded={showDone} onClick={() => setShowDone((s) => !s)}>
             {showDone ? '▾' : '▸'} Erledigt ({done.length})
           </button>
-          {showDone && <ul className="ctx-tasks__list">{done.map((r) => item(r, true))}</ul>}
+          {showDone && <ul className="wl-tasks__list">{done.map((r) => item(r, true))}</ul>}
         </section>
       )}
     </main>

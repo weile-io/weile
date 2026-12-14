@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { BlockJson, ContextApi, DocumentData, DocumentMeta, HistoryPoint } from '../api/types';
+import type { BlockJson, WeileApi, DocumentData, DocumentMeta, HistoryPoint } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
@@ -19,7 +19,7 @@ const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.E
 export const TITLE_SAVE_DELAY_MS = 500;
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   id: string;
   now: () => number;
   theme: 'light' | 'dark';
@@ -155,24 +155,24 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const paneLabel = side ? 'Zweites Dokument' : undefined;
   if (missing)
     return (
-      <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
-        <Pane className="ctx-doc" aria-label={paneLabel}>
-          <div className="ctx-doc__toolbar" role="toolbar" aria-label="Notiz">
+      <div className={side ? 'wl-docwrap wl-docwrap--side' : 'wl-docwrap'}>
+        <Pane className="wl-doc" aria-label={paneLabel}>
+          <div className="wl-doc__toolbar" role="toolbar" aria-label="Notiz">
             {onBack && !side && (
-              <button type="button" className="ctx-btn ctx-btn--quiet ctx-tool" title="Zurück zur vorigen Ansicht (Strg/⌘ + [)" onClick={onBack}>
+              <button type="button" className="wl-btn wl-btn--quiet wl-tool" title="Zurück zur vorigen Ansicht (Strg/⌘ + [)" onClick={onBack}>
                 <BackIcon />
                 <span>Zurück</span>
               </button>
             )}
-            <span className="ctx-spacer" />
+            <span className="wl-spacer" />
             {(side?.onClose ?? onClose) && (
-              <button type="button" className="ctx-btn ctx-btn--quiet ctx-tool" title="Schließen" onClick={side?.onClose ?? onClose}>
+              <button type="button" className="wl-btn wl-btn--quiet wl-tool" title="Schließen" onClick={side?.onClose ?? onClose}>
                 <CloseIcon />
                 <span>Schließen</span>
               </button>
             )}
           </div>
-          <div className="ctx-notice" role="status">
+          <div className="wl-notice" role="status">
             <span>Dieses Dokument wurde endgültig gelöscht und lässt sich nicht mehr öffnen.</span>
           </div>
         </Pane>
@@ -180,8 +180,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     );
   if (!doc || !meta)
     return (
-      <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
-        <Pane className="ctx-doc" aria-label={paneLabel} aria-busy="true" />
+      <div className={side ? 'wl-docwrap wl-docwrap--side' : 'wl-docwrap'}>
+        <Pane className="wl-doc" aria-label={paneLabel} aria-busy="true" />
       </div>
     );
 
@@ -292,9 +292,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const shown = past && points && index < points.length - 1 && points[index].at === past.at ? past : null;
 
   return (
-    <div className={side ? 'ctx-docwrap ctx-docwrap--side' : 'ctx-docwrap'}>
+    <div className={side ? 'wl-docwrap wl-docwrap--side' : 'wl-docwrap'}>
       <Pane
-        className="ctx-doc"
+        className="wl-doc"
         aria-label={paneLabel}
         onDragOver={(e: React.DragEvent) => {
           if (!trashed && hasFiles(e)) e.preventDefault();
@@ -306,18 +306,18 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           void filesRef.current?.(Array.from(e.dataTransfer.files));
         }}
       >
-        <div className="ctx-doc__toolbar" role="toolbar" aria-label="Notiz">
+        <div className="wl-doc__toolbar" role="toolbar" aria-label="Notiz">
           {onBack && !side && (
-            <button type="button" className="ctx-btn ctx-btn--quiet ctx-tool" title="Zurück zur vorigen Ansicht (Strg/⌘ + [)" onClick={onBack}>
+            <button type="button" className="wl-btn wl-btn--quiet wl-tool" title="Zurück zur vorigen Ansicht (Strg/⌘ + [)" onClick={onBack}>
               <BackIcon />
               <span>Zurück</span>
             </button>
           )}
-          <span className="ctx-spacer" />
+          <span className="wl-spacer" />
           {!trashed && <SaveButton />}
           <button
             type="button"
-            className="ctx-btn ctx-btn--quiet ctx-tool"
+            className="wl-btn wl-btn--quiet wl-tool"
             aria-pressed={points !== null}
             title="Frühere Stände ansehen und wiederherstellen"
             onClick={() => void toggleHistory()}
@@ -328,7 +328,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           {onOpenWindow && windowButton && !side && (
             <button
               type="button"
-              className="ctx-btn ctx-btn--quiet ctx-btn--icon"
+              className="wl-btn wl-btn--quiet wl-btn--icon"
               title="In neuem Fenster öffnen"
               aria-label="In neuem Fenster öffnen"
               onClick={() => onOpenWindow(id)}
@@ -346,41 +346,41 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             />
           )}
           {side && (
-            <span className="ctx-doc__pane">
-              <button type="button" className="ctx-btn ctx-btn--quiet" title="Seiten tauschen" aria-label="Seiten tauschen" onClick={side.onSwap}>
+            <span className="wl-doc__pane">
+              <button type="button" className="wl-btn wl-btn--quiet" title="Seiten tauschen" aria-label="Seiten tauschen" onClick={side.onSwap}>
                 ⇄
               </button>
-              <button type="button" className="ctx-btn ctx-btn--quiet" title="Allein öffnen (mit Kontext)" onClick={side.onPromote}>
+              <button type="button" className="wl-btn wl-btn--quiet" title="Allein öffnen (mit Kontext)" onClick={side.onPromote}>
                 Allein öffnen
               </button>
-              <button type="button" className="ctx-btn ctx-btn--quiet ctx-btn--icon" aria-label="Zweites Dokument schließen" title="Schließen" onClick={side.onClose}>
+              <button type="button" className="wl-btn wl-btn--quiet wl-btn--icon" aria-label="Zweites Dokument schließen" title="Schließen" onClick={side.onClose}>
                 <CloseIcon />
               </button>
             </span>
           )}
           {onClose && !side && (
-            <button type="button" className="ctx-btn ctx-btn--quiet ctx-tool" title="Notiz schließen" onClick={onClose}>
+            <button type="button" className="wl-btn wl-btn--quiet wl-tool" title="Notiz schließen" onClick={onClose}>
               <CloseIcon />
               <span>Schließen</span>
             </button>
           )}
         </div>
-        <div className="ctx-doc__head">
+        <div className="wl-doc__head">
           <button
             type="button"
-            className="ctx-anchor"
+            className="wl-anchor"
             aria-expanded={picking}
             title="Ankerzeit ändern"
             onClick={() => setPicking((p) => !p)}
           >
             {formatLong(meta.anchorAt)}
-            {otherZone && <span className="ctx-anchor__tz"> ({meta.anchorTz})</span>}
+            {otherZone && <span className="wl-anchor__tz"> ({meta.anchorTz})</span>}
           </button>
         </div>
         {trashed && (
-          <div className="ctx-notice" role="status">
+          <div className="wl-notice" role="status">
             <span>Dieses Dokument liegt im Papierkorb und ist schreibgeschützt.</span>
-            <button type="button" className="ctx-btn" onClick={() => void restoreFromTrash()}>
+            <button type="button" className="wl-btn" onClick={() => void restoreFromTrash()}>
               Wiederherstellen
             </button>
           </div>
@@ -388,12 +388,12 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         {picking && (
           <AnchorTimePicker value={meta.anchorAt} now={now} onApply={applyAnchor} onCancel={() => setPicking(false)} />
         )}
-        <label htmlFor={titleId} className="ctx-visually-hidden">
+        <label htmlFor={titleId} className="wl-visually-hidden">
           Titel
         </label>
         <input
           id={titleId}
-          className="ctx-title"
+          className="wl-title"
           placeholder="Titel (optional)"
           value={title}
           readOnly={trashed}
@@ -407,9 +407,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           onBlur={flushTitle}
         />
         {meta.tags.length > 0 && (
-          <div className="ctx-doc__tags">
+          <div className="wl-doc__tags">
             {meta.tags.map((t) => (
-              <span key={t} className="ctx-tag">
+              <span key={t} className="wl-tag">
                 #{t}
               </span>
             ))}
@@ -426,7 +426,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             counts={shown ? { changed: shown.changed.length, removed: shown.removed.length } : undefined}
           />
         )}
-        <Suspense fallback={<div className="ctx-hint">Editor wird geladen …</div>}>
+        <Suspense fallback={<div className="wl-hint">Editor wird geladen …</div>}>
           {shown ? (
             <Editor
               key={`past-${shown.at}`}

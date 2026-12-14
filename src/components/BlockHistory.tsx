@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import type { BlockVersion, ContextApi } from '../api/types';
+import type { BlockVersion, WeileApi } from '../api/types';
 import { docLinkStore } from '../editor/docLinkStore';
 import { blockText, blockTypeLabel } from '../lib/blocks';
 import { wordDiff } from '../lib/diff';
 import { formatDay, formatDue, formatTime } from '../lib/time';
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   documentId: string;
   blockId: string;
   /** Ohne Wiederherstellen (z. B. Dokument im Papierkorb). */
@@ -63,9 +63,9 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
   rows.reverse();
 
   return (
-    <div className="ctx-palette__backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="wl-palette__backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
-        className="ctx-palette ctx-help ctx-blockhistory"
+        className="wl-palette wl-help wl-blockhistory"
         role="dialog"
         aria-modal="true"
         aria-label="Verlauf dieses Blocks"
@@ -76,39 +76,39 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
           }
         }}
       >
-        <div className="ctx-help__head">
-          <h2 className="ctx-help__title">Verlauf dieses Blocks</h2>
-          <button type="button" className="ctx-btn ctx-btn--quiet" autoFocus onClick={onClose}>
+        <div className="wl-help__head">
+          <h2 className="wl-help__title">Verlauf dieses Blocks</h2>
+          <button type="button" className="wl-btn wl-btn--quiet" autoFocus onClick={onClose}>
             Schließen
           </button>
         </div>
         {failure && (
-          <p className="ctx-blockhistory__error" role="alert">
+          <p className="wl-blockhistory__error" role="alert">
             {failure}
           </p>
         )}
-        {versions === null && !failure && <p className="ctx-hint ctx-blockhistory__msg">Lädt …</p>}
-        {versions?.length === 0 && <p className="ctx-hint ctx-blockhistory__msg">Noch keine gespeicherte Fassung.</p>}
+        {versions === null && !failure && <p className="wl-hint wl-blockhistory__msg">Lädt …</p>}
+        {versions?.length === 0 && <p className="wl-hint wl-blockhistory__msg">Noch keine gespeicherte Fassung.</p>}
         {versions && versions.length > 0 && (
-          <ol className="ctx-blockhistory__list" aria-label="Fassungen">
+          <ol className="wl-blockhistory__list" aria-label="Fassungen">
             {rows.map(({ v, prev, current }) => {
               const typeChanged = prev?.block && v.block && blockTypeLabel(prev.block) !== blockTypeLabel(v.block);
               const state = v.deleted ? 'Entfernt' : !prev ? 'Angelegt' : current ? 'Aktuell' : 'Geändert';
               return (
-                <li key={v.versionId} className="ctx-blockhistory__item" aria-label={`${state}, ${when(v)}`}>
-                  <div className="ctx-blockhistory__meta">
-                    <span className="ctx-blockhistory__when">{when(v)}</span>
-                    <span className={`ctx-blockhistory__state ctx-blockhistory__state--${v.deleted ? 'deleted' : current ? 'current' : 'old'}`}>
+                <li key={v.versionId} className="wl-blockhistory__item" aria-label={`${state}, ${when(v)}`}>
+                  <div className="wl-blockhistory__meta">
+                    <span className="wl-blockhistory__when">{when(v)}</span>
+                    <span className={`wl-blockhistory__state wl-blockhistory__state--${v.deleted ? 'deleted' : current ? 'current' : 'old'}`}>
                       {state}
                     </span>
                     {v.block && (
-                      <span className="ctx-blockhistory__type">
+                      <span className="wl-blockhistory__type">
                         {typeChanged ? `${blockTypeLabel(prev!.block!)} → ${blockTypeLabel(v.block)}` : blockTypeLabel(v.block)}
                       </span>
                     )}
                   </div>
                   {!v.deleted && (
-                    <p className="ctx-blockhistory__text">
+                    <p className="wl-blockhistory__text">
                       {prev
                         ? wordDiff(textOf(prev), textOf(v)).map((part, k) =>
                             part.kind === 'same' ? (
@@ -119,13 +119,13 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
                               <del key={k}>{part.text}</del>
                             ),
                           )
-                        : textOf(v) || <span className="ctx-hint">(leer)</span>}
+                        : textOf(v) || <span className="wl-hint">(leer)</span>}
                     </p>
                   )}
                   {!readOnly && !current && !v.deleted && (
                     <button
                       type="button"
-                      className="ctx-btn ctx-btn--small"
+                      className="wl-btn wl-btn--small"
                       disabled={busy !== null}
                       onClick={() => void restore(v.versionId)}
                     >
@@ -137,7 +137,7 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
             })}
           </ol>
         )}
-        <p className="ctx-hint ctx-blockhistory__msg">
+        <p className="wl-hint wl-blockhistory__msg">
           Änderungen innerhalb von 30 Sekunden sind zu einer Fassung zusammengefasst. Wiederherstellen ändert nur diesen
           Block (nicht eingerückte Blöcke darunter) und legt eine neue Fassung an.
         </p>

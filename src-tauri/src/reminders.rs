@@ -10,10 +10,10 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use context_core::{blocks::truncate, Store, Task};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
+use weile_core::{blocks::truncate, Store, Task};
 
 pub const SETTING: &str = "reminders";
 /// Frontend soll die Aufgabenansicht öffnen (Klick auf eine Meldung).
@@ -176,7 +176,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use context_core::DocumentMeta;
+    use weile_core::DocumentMeta;
 
     fn task(text: &str, title: &str) -> Task {
         Task {

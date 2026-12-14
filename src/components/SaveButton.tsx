@@ -31,7 +31,7 @@ export function SaveButton() {
   return (
     <button
       type="button"
-      className={`ctx-btn ctx-btn--quiet ctx-save ctx-save--${state}`}
+      className={`wl-btn wl-btn--quiet wl-save wl-save--${state}`}
       title={state === 'saved' ? 'Alles gespeichert (Weile speichert automatisch)' : `Jetzt speichern (${keyLabel('Mod+S')})`}
       aria-live="polite"
       disabled={state === 'saved' || state === 'saving'}

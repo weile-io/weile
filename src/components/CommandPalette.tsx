@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ContextApi, DocumentMeta, Person, SearchHit } from '../api/types';
+import type { WeileApi, DocumentMeta, Person, SearchHit } from '../api/types';
 import { documentLabel } from '../editor/docLinkStore';
 import { keyLabel } from '../lib/keys';
 import { personSubtitle } from '../lib/people';
@@ -28,7 +28,7 @@ export function dateQuery(q: string): string {
 const longDay = (ms: number) => new Date(ms).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   commands: Command[];
   onOpenDocument: (id: string) => void;
   /** Mod+Enter / Mod+Klick: neben dem aktuellen Dokument öffnen; ohne → wie Enter. */
@@ -146,55 +146,55 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
     i === firstDoc ? docHeading : i === firstPerson ? 'Personen' : i === 0 && item.kind === 'command' ? 'Befehle' : undefined;
 
   return (
-    <div className="ctx-palette__backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="ctx-palette" role="dialog" aria-modal="true" aria-label="Befehlspalette">
+    <div className="wl-palette__backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="wl-palette" role="dialog" aria-modal="true" aria-label="Befehlspalette">
         <input
           ref={inputRef}
           autoFocus
-          className="ctx-palette__input"
+          className="wl-palette__input"
           role="combobox"
           aria-expanded="true"
-          aria-controls="ctx-palette-list"
-          aria-activedescendant={items[current] ? `ctx-opt-${items[current].key}` : undefined}
+          aria-controls="wl-palette-list"
+          aria-activedescendant={items[current] ? `wl-opt-${items[current].key}` : undefined}
           aria-label="Suchen oder Befehl"
           placeholder="Suchen oder Befehl …"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKeyDown}
         />
-        <ul id="ctx-palette-list" ref={listRef} className="ctx-palette__list" role="listbox" aria-label="Ergebnisse">
+        <ul id="wl-palette-list" ref={listRef} className="wl-palette__list" role="listbox" aria-label="Ergebnisse">
           {items.map((item, i) => (
             <li
               key={item.key}
-              id={`ctx-opt-${item.key}`}
+              id={`wl-opt-${item.key}`}
               role="option"
               aria-selected={i === current}
-              className="ctx-palette__item"
+              className="wl-palette__item"
               data-heading={heading(i, item)}
               onMouseMove={() => i !== current && setActive(i)}
               onClick={(e) => run(item, e.ctrlKey || e.metaKey)}
             >
               {item.kind === 'command' ? (
                 <>
-                  <span className="ctx-palette__label">{item.command.label}</span>
-                  {item.command.hint && <kbd className="ctx-palette__hint">{item.command.hint}</kbd>}
+                  <span className="wl-palette__label">{item.command.label}</span>
+                  {item.command.hint && <kbd className="wl-palette__hint">{item.command.hint}</kbd>}
                 </>
               ) : item.kind === 'person' ? (
                 <>
-                  <span className="ctx-palette__label">@{item.person.displayName}</span>
-                  <span className="ctx-palette__hint">{personSubtitle(item.person)}</span>
+                  <span className="wl-palette__label">@{item.person.displayName}</span>
+                  <span className="wl-palette__hint">{personSubtitle(item.person)}</span>
                 </>
               ) : (
                 <>
-                  <span className="ctx-palette__label">
+                  <span className="wl-palette__label">
                     {documentLabel(item.doc)}
                     {item.excerpt && (
-                      <span className="ctx-palette__excerpt">
+                      <span className="wl-palette__excerpt">
                         <Excerpt text={item.excerpt} />
                       </span>
                     )}
                   </span>
-                  <span className="ctx-palette__hint">
+                  <span className="wl-palette__hint">
                     {formatDay(item.doc.anchorAt)} · {formatTime(item.doc.anchorAt)}
                   </span>
                 </>
@@ -202,9 +202,9 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
             </li>
           ))}
         </ul>
-        {items.length === 0 && <p className="ctx-hint ctx-palette__empty">Nichts gefunden.</p>}
+        {items.length === 0 && <p className="wl-hint wl-palette__empty">Nichts gefunden.</p>}
         {onOpenDocumentSide && firstDoc >= 0 && (
-          <p className="ctx-palette__foot">
+          <p className="wl-palette__foot">
             <kbd>{keyLabel('Mod+Enter')}</kbd> öffnet ein Dokument neben dem aktuellen
           </p>
         )}

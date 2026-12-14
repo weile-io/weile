@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
-import type { ContextApi } from '../api/types';
+import type { WeileApi } from '../api/types';
 import { App } from '../App';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { formatLong } from '../lib/time';
@@ -17,7 +17,7 @@ vi.mock('../editor/Editor', () => ({
 const NOW = new Date(2026, 11, 6, 15, 10).getTime();
 const now = () => NOW;
 
-async function seeded(): Promise<{ api: ContextApi; ids: string[] }> {
+async function seeded(): Promise<{ api: WeileApi; ids: string[] }> {
   const api = createMemoryApi(now);
   const a = await api.createDocument('Europe/Berlin', new Date(2026, 11, 6, 14, 32).getTime());
   await api.setTitle(a.id, 'Architektur');

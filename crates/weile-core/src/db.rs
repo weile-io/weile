@@ -60,7 +60,7 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
     let version = schema_version(conn)?;
     if version > SCHEMA_VERSION {
         return Err(crate::Error::Invalid(format!(
-            "Die Datenbank stammt aus einer neueren Version von context (Schema {version}, diese Version kennt {SCHEMA_VERSION})"
+            "Die Datenbank stammt aus einer neueren Version von Weile (Schema {version}, diese Version kennt {SCHEMA_VERSION})"
         )));
     }
     let current = version as usize;
@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn migrates_once_and_is_idempotent() {
-        let dir = std::env::temp_dir().join(format!("context-db-test-{}", uuid::Uuid::now_v7()));
+        let dir = std::env::temp_dir().join(format!("weile-db-test-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.db");
         {

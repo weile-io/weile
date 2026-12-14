@@ -1,6 +1,6 @@
 import { emptyPerson } from '../lib/people';
 import { DAY, HOUR, MINUTE, startOfDay } from '../lib/time';
-import type { BlockJson, ContextApi } from './types';
+import type { BlockJson, WeileApi } from './types';
 
 let n = 0;
 const id = () => `demo-block-${++n}`;
@@ -21,7 +21,7 @@ const link = (documentId: string) => ({ type: 'docLink', props: { documentId } }
 const who = (personId: string) => ({ type: 'personMention', props: { personId } });
 
 /** Beispieldaten für die Browser-Vorschau (nicht in der Desktop-App). */
-export async function seedDemo(api: ContextApi, now: number, setClock: (t: number | null) => void = () => {}): Promise<void> {
+export async function seedDemo(api: WeileApi, now: number, setClock: (t: number | null) => void = () => {}): Promise<void> {
   const today = startOfDay(now);
   const tz = 'Europe/Berlin';
   const mk = async (at: number, title: string, blocks: BlockJson[]) => {

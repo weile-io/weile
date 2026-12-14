@@ -2,8 +2,8 @@
 //!
 //! - Annehmen: Der Dateiinhalt kommt als Rohdaten über `invoke`, Name und Typ als Kopfzeilen.
 //!   Das Frontend bekommt damit keinen Dateizugriff und kann keine Pfade vorgeben.
-//! - Anzeigen: eigenes Protokoll `context-file://localhost/<sha256>` (unter Windows
-//!   `http://context-file.localhost/<sha256>`). Es liefert nur bekannte Anhänge, mit
+//! - Anzeigen: eigenes Protokoll `weile-file://localhost/<sha256>` (unter Windows
+//!   `http://weile-file.localhost/<sha256>`). Es liefert nur bekannte Anhänge, mit
 //!   Teilbereichen (`Range`), damit Audio und Video spulen können.
 //! - Öffnen im zugehörigen Programm: über eine Kopie im Temp-Ordner, damit ein fremdes Programm
 //!   die unveränderliche Ablage nicht verändert.
@@ -64,7 +64,7 @@ fn empty(status: StatusCode) -> Response<Vec<u8>> {
         .expect("Antwort")
 }
 
-/// Antwort des Protokolls `context-file`.
+/// Antwort des Protokolls `weile-file`.
 pub fn serve<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let hash = req.uri().path().trim_start_matches('/');
     let found = {

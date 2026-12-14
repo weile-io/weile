@@ -8,11 +8,11 @@ interface Props {
 export function ShortcutHelp({ onClose }: Props) {
   return (
     <div
-      className="ctx-palette__backdrop"
+      className="wl-palette__backdrop"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
-        className="ctx-palette ctx-help"
+        className="wl-palette wl-help"
         role="dialog"
         aria-modal="true"
         aria-label="Tastenkürzel"
@@ -23,20 +23,20 @@ export function ShortcutHelp({ onClose }: Props) {
           }
         }}
       >
-        <div className="ctx-help__head">
-          <h2 className="ctx-help__title">Tastenkürzel</h2>
+        <div className="wl-help__head">
+          <h2 className="wl-help__title">Tastenkürzel</h2>
           <button
             type="button"
-            className="ctx-btn ctx-btn--quiet"
+            className="wl-btn wl-btn--quiet"
             autoFocus
             onClick={onClose}
           >
             Schließen
           </button>
         </div>
-        <dl className="ctx-help__list">
+        <dl className="wl-help__list">
           {SHORTCUTS.map((s) => (
-            <div key={s.combo + s.label} className="ctx-help__row">
+            <div key={s.combo + s.label} className="wl-help__row">
               <dt>
                 <kbd>{keyLabel(s.combo)}</kbd>
               </dt>
@@ -44,7 +44,7 @@ export function ShortcutHelp({ onClose }: Props) {
             </div>
           ))}
         </dl>
-        <p className="ctx-hint">
+        <p className="wl-hint">
           Schnellnotiz-Kürzel, Hintergrund, Autostart, Erinnerungen und den
           Zugang für KI-Agenten stehen unter „Einstellungen“ (
           <kbd>{keyLabel("Mod+,")}</kbd>).

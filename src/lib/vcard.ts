@@ -296,7 +296,7 @@ function fold(line: string): string {
 
 const LABEL_TYPES: Record<string, string> = { arbeit: 'WORK', privat: 'HOME', mobil: 'CELL', fax: 'FAX', pager: 'PAGER' };
 
-/** Eine Person als vCard 3.0. `uid` z. B. die ID in context. */
+/** Eine Person als vCard 3.0. `uid` z. B. die ID in Weile. */
 export function personToVcard(p: PersonData, uid?: string): string {
   const lines: string[] = ['BEGIN:VCARD', 'VERSION:3.0'];
   let item = 0;

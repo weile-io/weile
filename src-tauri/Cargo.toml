@@ -1,16 +1,16 @@
 [package]
-name = "context-app"
+name = "weile-app"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Weile – Desktop-App (Tauri-Hülle um context-core)"
+description = "Weile – Desktop-App (Tauri-Hülle um weile-core)"
 
 [lib]
-name = "context_app_lib"
+name = "weile_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 # Programmdatei heißt nach dem Produkt (Absender der Linux-Benachrichtigungen, Name in
-# Prozesslisten). Die Crate bleibt `context-app` (ARCHITECTURE.md 6.12).
+# Prozesslisten).
 [[bin]]
 name = "weile"
 path = "src/main.rs"
@@ -19,8 +19,8 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-context-core = { path = "../crates/context-core" }
-context-mcp = { path = "../crates/context-mcp" }
+weile-core = { path = "../crates/weile-core" }
+weile-mcp = { path = "../crates/weile-mcp" }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }

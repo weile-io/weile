@@ -26,13 +26,13 @@ export function AnchorTimePicker({ value, now, onApply, onCancel }: Props) {
   };
 
   return (
-    <div className="ctx-popover" role="dialog" aria-label="Ankerzeit ändern">
-      <label htmlFor={inputId} className="ctx-label">
+    <div className="wl-popover" role="dialog" aria-label="Ankerzeit ändern">
+      <label htmlFor={inputId} className="wl-label">
         Ankerzeit – als Text eingeben
       </label>
       <input
         id={inputId}
-        className="ctx-input"
+        className="wl-input"
         autoFocus
         value={text}
         placeholder="z. B. gestern 15 Uhr · Mo 9:00 · vor 2 Stunden · 3.12. 14:00"
@@ -45,21 +45,21 @@ export function AnchorTimePicker({ value, now, onApply, onCancel }: Props) {
           }
         }}
       />
-      <div className={text && parsed === null ? 'ctx-hint ctx-hint--error' : 'ctx-hint'} aria-live="polite">
+      <div className={text && parsed === null ? 'wl-hint wl-hint--error' : 'wl-hint'} aria-live="polite">
         {!text ? `Aktuell: ${formatLong(value)}` : parsed !== null ? `→ ${formatLong(parsed)}` : 'Nicht erkannt'}
       </div>
-      <div className="ctx-chips">
+      <div className="wl-chips">
         {QUICK.map(([label, t]) => (
-          <button key={t} type="button" className="ctx-chip" onClick={() => setText(t)}>
+          <button key={t} type="button" className="wl-chip" onClick={() => setText(t)}>
             {label}
           </button>
         ))}
       </div>
-      <div className="ctx-actions">
-        <button type="button" className="ctx-btn" onClick={onCancel}>
+      <div className="wl-actions">
+        <button type="button" className="wl-btn" onClick={onCancel}>
           Abbrechen
         </button>
-        <button type="button" className="ctx-btn ctx-btn--primary" disabled={parsed === null} onClick={apply}>
+        <button type="button" className="wl-btn wl-btn--primary" disabled={parsed === null} onClick={apply}>
           Übernehmen
         </button>
       </div>

@@ -3,9 +3,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use context_core::Store;
-use context_mcp::{new_token, start, Shared};
 use serde_json::{json, Value};
+use weile_core::Store;
+use weile_mcp::{new_token, start, Shared};
 
 const ACCEPT: &str = "application/json, text/event-stream";
 
@@ -16,7 +16,7 @@ struct Fixture {
     allow_write: Arc<AtomicBool>,
     people_details: Arc<AtomicBool>,
     changed: Arc<Mutex<Vec<String>>>,
-    _server: context_mcp::Running,
+    _server: weile_mcp::Running,
 }
 
 async fn fixture() -> Fixture {
@@ -238,11 +238,11 @@ async fn people_with_contact_details_only_when_released() {
         let mut store = f.store.lock().unwrap();
         let p = store
             .create_person(
-                &context_core::PersonData {
+                &weile_core::PersonData {
                     first_name: "Anna".into(),
                     last_name: "Berger".into(),
                     company: "Brauerei Seewald".into(),
-                    emails: vec![context_core::LabeledValue {
+                    emails: vec![weile_core::LabeledValue {
                         label: String::new(),
                         value: "anna@seewald.example".into(),
                     }],

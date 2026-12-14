@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloseAnswer, ContextApi, DocumentMeta, Person } from './api/types';
+import type { CloseAnswer, WeileApi, DocumentMeta, Person } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { Logo } from './components/Logo';
@@ -52,7 +52,7 @@ export function useColorScheme(): 'light' | 'dark' {
 
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   now?: () => number;
 }
 
@@ -417,7 +417,7 @@ export function App({ api, now = Date.now }: Props) {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       // Beim Aufnehmen eines neuen Schnellnotiz-Kürzels gehört der Tastendruck dem Aufnahmefeld.
-      if (e.target instanceof Element && e.target.closest('.ctx-help__recorder')) return;
+      if (e.target instanceof Element && e.target.closest('.wl-help__recorder')) return;
       if (desktop && e.key.toLowerCase() === 'q') {
         e.preventDefault();
         e.stopPropagation();
@@ -497,16 +497,16 @@ export function App({ api, now = Date.now }: Props) {
   }, [create, back, forward, go, route.view, overlay]);
 
   return (
-    <div className={`ctx-app ctx-app--${theme}`}>
-      <header className="ctx-topbar">
-        <span className="ctx-brand">
+    <div className={`wl-app wl-app--${theme}`}>
+      <header className="wl-topbar">
+        <span className="wl-brand">
           <Logo size={26} />
           Weile
         </span>
-        <nav className="ctx-nav" aria-label="Bereiche">
+        <nav className="wl-nav" aria-label="Bereiche">
           <button
             type="button"
-            className="ctx-nav__item"
+            className="wl-nav__item"
             aria-current={route.view === 'timeline' || route.view === 'doc' ? 'page' : undefined}
             title="Timeline (Esc)"
             onClick={() => go({ view: 'timeline' })}
@@ -515,7 +515,7 @@ export function App({ api, now = Date.now }: Props) {
           </button>
           <button
             type="button"
-            className="ctx-nav__item"
+            className="wl-nav__item"
             aria-current={route.view === 'tasks' ? 'page' : undefined}
             onClick={() => go({ view: 'tasks' })}
           >
@@ -523,22 +523,22 @@ export function App({ api, now = Date.now }: Props) {
           </button>
           <button
             type="button"
-            className="ctx-nav__item"
+            className="wl-nav__item"
             aria-current={route.view === 'people' || route.view === 'person' ? 'page' : undefined}
             onClick={() => go({ view: 'people' })}
           >
             Personen
           </button>
           {(route.view === 'trash' || route.view === 'backups' || route.view === 'library' || route.view === 'settings') && (
-            <span className="ctx-nav__item" aria-current="page">
+            <span className="wl-nav__item" aria-current="page">
               {{ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort', settings: 'Einstellungen' }[route.view]}
             </span>
           )}
         </nav>
-        <span className="ctx-spacer" />
+        <span className="wl-spacer" />
         {/* Auf der Timeline gibt es ein eigenes Suchfeld; die Palette bleibt dort über Strg/⌘ + K erreichbar. */}
         {route.view !== 'timeline' && (
-          <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
+          <button type="button" className="wl-btn wl-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
             Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
           </button>
         )}
@@ -553,33 +553,33 @@ export function App({ api, now = Date.now }: Props) {
             { label: 'Tastenkürzel', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
           ]}
         />
-        <button type="button" className="ctx-btn ctx-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
+        <button type="button" className="wl-btn wl-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
           + Neu
         </button>
       </header>
       {dropping && (
-        <div className="ctx-dropzone" aria-hidden="true">
+        <div className="wl-dropzone" aria-hidden="true">
           <p>Loslassen: neue Notiz mit diesen Dateien</p>
-          <p className="ctx-hint">Zeitpunkt der Notiz ist das Datum der Datei (bei Fotos die Aufnahme).</p>
+          <p className="wl-hint">Zeitpunkt der Notiz ist das Datum der Datei (bei Fotos die Aufnahme).</p>
         </div>
       )}
       {error && (
-        <div className="ctx-error" role="alert">
+        <div className="wl-error" role="alert">
           <span>{error}</span>
-          <button type="button" className="ctx-btn" onClick={() => setError(null)}>
+          <button type="button" className="wl-btn" onClick={() => setError(null)}>
             Schließen
           </button>
         </div>
       )}
       {notice && (
-        <div className="ctx-notice ctx-notice--app" role="status">
+        <div className="wl-notice wl-notice--app" role="status">
           <span>{notice.text}</span>
           {notice.action && (
-            <button type="button" className="ctx-btn" onClick={notice.action.run}>
+            <button type="button" className="wl-btn" onClick={notice.action.run}>
               {notice.action.label}
             </button>
           )}
-          <button type="button" className="ctx-btn ctx-btn--quiet" aria-label="Hinweis schließen" onClick={() => setNotice(null)}>
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label="Hinweis schließen" onClick={() => setNotice(null)}>
             ×
           </button>
         </div>
@@ -625,7 +625,7 @@ export function App({ api, now = Date.now }: Props) {
           onError={onError}
         />
       ) : (
-        <div className={route.side ? 'ctx-split ctx-split--two' : 'ctx-split'}>
+        <div className={route.side ? 'wl-split wl-split--two' : 'wl-split'}>
           <DocumentView
             key={route.id}
             api={api}

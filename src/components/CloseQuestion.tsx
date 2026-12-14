@@ -9,13 +9,13 @@ interface Props {
 export function CloseQuestion({ onAnswer }: Props) {
   const back = isMac() ? 'über das Dock oder das Symbol in der Menüleiste' : 'über das Tray-Symbol';
   return (
-    <div className="ctx-palette__backdrop">
+    <div className="wl-palette__backdrop">
       <div
-        className="ctx-palette ctx-help ctx-close-question"
+        className="wl-palette wl-help wl-close-question"
         role="alertdialog"
         aria-modal="true"
-        aria-labelledby="ctx-close-question-title"
-        aria-describedby="ctx-close-question-text"
+        aria-labelledby="wl-close-question-title"
+        aria-describedby="wl-close-question-text"
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation();
@@ -23,27 +23,27 @@ export function CloseQuestion({ onAnswer }: Props) {
           }
         }}
       >
-        <h2 id="ctx-close-question-title" className="ctx-help__title">
+        <h2 id="wl-close-question-title" className="wl-help__title">
           Im Hintergrund weiterlaufen?
         </h2>
-        <div id="ctx-close-question-text">
-          <p className="ctx-hint">
+        <div id="wl-close-question-text">
+          <p className="wl-hint">
             Dann bleibt die Schnellnotiz verfügbar, auch wenn das Fenster geschlossen ist. Zurück kommt das Fenster {back} oder
             durch erneutes Starten der App.
           </p>
-          <p className="ctx-hint">
+          <p className="wl-hint">
             Beenden geht jederzeit mit <kbd>{keyLabel('Mod+Q')}</kbd>. Die Einstellung lässt sich unter „Einstellungen“{' '}
             (<kbd>{keyLabel('Mod+,')}</kbd>) ändern.
           </p>
         </div>
-        <div className="ctx-close-question__actions">
-          <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => onAnswer('cancel')}>
+        <div className="wl-close-question__actions">
+          <button type="button" className="wl-btn wl-btn--quiet" onClick={() => onAnswer('cancel')}>
             Abbrechen
           </button>
-          <button type="button" className="ctx-btn" onClick={() => onAnswer('quit')}>
+          <button type="button" className="wl-btn" onClick={() => onAnswer('quit')}>
             Beenden
           </button>
-          <button type="button" className="ctx-btn ctx-btn--primary" autoFocus onClick={() => onAnswer('background')}>
+          <button type="button" className="wl-btn wl-btn--primary" autoFocus onClick={() => onAnswer('background')}>
             Im Hintergrund weiterlaufen
           </button>
         </div>

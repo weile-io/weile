@@ -87,7 +87,7 @@ function ContextMenuList({ x, y, items, onClose }: Open & { onClose: () => void 
       ref={ref}
       role="menu"
       aria-label="Kontextmenü"
-      className="ctx-menu__list ctx-contextmenu"
+      className="wl-menu__list wl-contextmenu"
       style={{ left: pos.left, top: pos.top }}
       onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}
@@ -98,7 +98,7 @@ function ContextMenuList({ x, y, items, onClose }: Open & { onClose: () => void 
           type="button"
           role="menuitem"
           tabIndex={-1}
-          className={item.danger ? 'ctx-menu__item ctx-menu__item--danger' : 'ctx-menu__item'}
+          className={item.danger ? 'wl-menu__item wl-menu__item--danger' : 'wl-menu__item'}
           onClick={() => {
             onClose();
             item.run();

@@ -22,8 +22,8 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring, coun
   const inputId = useId();
   if (points.length < 2) {
     return (
-      <div className="ctx-popover ctx-history">
-        <p className="ctx-hint">Noch keine früheren Stände.</p>
+      <div className="wl-popover wl-history">
+        <p className="wl-hint">Noch keine früheren Stände.</p>
       </div>
     );
   }
@@ -31,25 +31,25 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring, coun
   const at = points[index].at;
   const isPast = index < last;
   return (
-    <div className="ctx-popover ctx-history">
-      <div className="ctx-history__row">
-        <label htmlFor={inputId} className="ctx-label">
+    <div className="wl-popover wl-history">
+      <div className="wl-history__row">
+        <label htmlFor={inputId} className="wl-label">
           Stand vom
         </label>
-        <strong className="ctx-history__when">
+        <strong className="wl-history__when">
           {formatDay(at)} · {formatTime(at)}
         </strong>
         {isPast ? (
-          <span className="ctx-history__legends" role="status">
-            <span className="ctx-history__legend">
+          <span className="wl-history__legends" role="status">
+            <span className="wl-history__legend">
               {counts ? plural(counts.changed, 'Block', 'Blöcke') + ' neu oder geändert' : 'geändert gegenüber dem Stand davor'}
             </span>
             {counts && counts.removed > 0 && (
-              <span className="ctx-history__legend ctx-history__legend--removed">{plural(counts.removed, 'Block', 'Blöcke')} entfernt</span>
+              <span className="wl-history__legend wl-history__legend--removed">{plural(counts.removed, 'Block', 'Blöcke')} entfernt</span>
             )}
           </span>
         ) : (
-          <span className="ctx-hint">{readOnly ? 'aktueller Stand' : 'aktueller Stand – bearbeitbar'}</span>
+          <span className="wl-hint">{readOnly ? 'aktueller Stand' : 'aktueller Stand – bearbeitbar'}</span>
         )}
       </div>
       <input
@@ -62,21 +62,21 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring, coun
         aria-valuetext={`${formatDay(at)} ${formatTime(at)}`}
         onChange={(e) => onChange(Number(e.target.value))}
       />
-      <div className="ctx-history__ends">
+      <div className="wl-history__ends">
         <span>
           {formatDay(points[0].at)} · {formatTime(points[0].at)}
         </span>
         <span>jetzt</span>
       </div>
       {isPast && (
-        <div className="ctx-actions">
-          <button type="button" className="ctx-btn" onClick={() => onChange(last)}>
+        <div className="wl-actions">
+          <button type="button" className="wl-btn" onClick={() => onChange(last)}>
             Zum aktuellen Stand
           </button>
           {readOnly ? (
-            <span className="ctx-hint">Zum Wiederherstellen eines Stands erst das Dokument aus dem Papierkorb holen.</span>
+            <span className="wl-hint">Zum Wiederherstellen eines Stands erst das Dokument aus dem Papierkorb holen.</span>
           ) : (
-            <button type="button" className="ctx-btn ctx-btn--primary" disabled={restoring} onClick={onRestore}>
+            <button type="button" className="wl-btn wl-btn--primary" disabled={restoring} onClick={onRestore}>
               Diesen Stand wiederherstellen
             </button>
           )}

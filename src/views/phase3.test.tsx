@@ -53,8 +53,8 @@ describe('Suche in der Timeline', () => {
     expect(await screen.findByText('1 Treffer')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Telefonat/ })).toBeNull();
     expect(screen.getByText('Planung', { selector: 'mark' })).toBeInTheDocument();
-    expect(document.querySelectorAll('.ctx-axis__dot--hit')).toHaveLength(1);
-    expect(document.querySelectorAll('.ctx-axis__dot--dim')).toHaveLength(1);
+    expect(document.querySelectorAll('.wl-axis__dot--hit')).toHaveLength(1);
+    expect(document.querySelectorAll('.wl-axis__dot--dim')).toHaveLength(1);
 
     fireEvent.change(field, { target: { value: 'gibtsnicht' } });
     expect(await screen.findByText('Keine Treffer für „gibtsnicht“.')).toBeInTheDocument();
@@ -63,7 +63,7 @@ describe('Suche in der Timeline', () => {
     fireEvent.keyDown(field, { key: 'Escape' });
     expect(field).toHaveValue('');
     expect(await screen.findByRole('button', { name: /Telefonat/ })).toBeInTheDocument();
-    expect(document.querySelectorAll('.ctx-axis__dot--dim')).toHaveLength(0);
+    expect(document.querySelectorAll('.wl-axis__dot--dim')).toHaveLength(0);
   });
 
   it('meldet Fehler der Suche', async () => {
@@ -149,7 +149,7 @@ describe('Befehlspalette', () => {
     expect(screen.queryByRole('button', { name: /Suchen …/ })).toBeNull();
     await appMenu('Papierkorb');
     fireEvent.click(await screen.findByRole('button', { name: /Suchen …/ }));
-    fireEvent.mouseDown(document.querySelector('.ctx-palette__backdrop')!);
+    fireEvent.mouseDown(document.querySelector('.wl-palette__backdrop')!);
     expect(screen.queryByRole('dialog')).toBeNull();
     ctrl('k');
     fireEvent.mouseDown(screen.getByRole('dialog')); // innen: bleibt offen

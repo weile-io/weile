@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ContextApi, DocumentMeta } from './api/types';
+import type { WeileApi, DocumentMeta } from './api/types';
 import { useColorScheme } from './App';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
@@ -7,7 +7,7 @@ import { flushAll } from './lib/pendingSaves';
 import { DocumentView } from './views/DocumentView';
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   id: string;
   now?: () => number;
   /** Fenster schließen (Desktop: `getCurrentWindow().close()`). */
@@ -26,10 +26,10 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const [title, setTitle] = useState<string>('');
 
   // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
-  const api = useMemo<ContextApi>(() => {
+  const api = useMemo<WeileApi>(() => {
     const notify = <T,>(p: Promise<T>) => p.then((r) => (void base.notifyDocumentsChanged(id), r));
-    return Object.assign(Object.create(base) as ContextApi, {
-      saveDocument: (doc: string, blocks: Parameters<ContextApi['saveDocument']>[1]) => notify(base.saveDocument(doc, blocks)),
+    return Object.assign(Object.create(base) as WeileApi, {
+      saveDocument: (doc: string, blocks: Parameters<WeileApi['saveDocument']>[1]) => notify(base.saveDocument(doc, blocks)),
       setAnchor: (doc: string, at: number, tz: string) => notify(base.setAnchor(doc, at, tz)),
       setTitle: (doc: string, t: string) =>
         notify(base.setTitle(doc, t)).then((m: DocumentMeta) => {
@@ -81,21 +81,21 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   }, [base, id, onClose]);
 
   return (
-    <div className={`ctx-app ctx-app--${theme} ctx-docwindow`}>
-      <header className="ctx-topbar">
-        <span className="ctx-brand">
+    <div className={`wl-app wl-app--${theme} wl-docwindow`}>
+      <header className="wl-topbar">
+        <span className="wl-brand">
           <Logo size={22} />
         </span>
-        <span className="ctx-docwindow__title">{title}</span>
-        <span className="ctx-spacer" />
-        <button type="button" className="ctx-btn ctx-btn--quiet" onClick={() => void toMain()}>
+        <span className="wl-docwindow__title">{title}</span>
+        <span className="wl-spacer" />
+        <button type="button" className="wl-btn wl-btn--quiet" onClick={() => void toMain()}>
           Im Hauptfenster öffnen
         </button>
       </header>
       {error && (
-        <div className="ctx-error" role="alert">
+        <div className="wl-error" role="alert">
           <span>{error}</span>
-          <button type="button" className="ctx-btn" onClick={() => setError(null)}>
+          <button type="button" className="wl-btn" onClick={() => setError(null)}>
             Schließen
           </button>
         </div>

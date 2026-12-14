@@ -5,7 +5,7 @@
 //!   man ohne den Pfad nicht findet). Fehlt sie, gilt der bisherige Ordner.
 //! - Verschieben kopiert die Datenbank mit `VACUUM INTO` (konsistent auch im laufenden Betrieb),
 //!   prüft die Kopie und kopiert Anhänge und Backups dazu. Der alte Ordner bleibt liegen.
-//! - Eine Sperrdatei (`context.lock`) zeigt, auf welchem Rechner die Bibliothek offen ist.
+//! - Eine Sperrdatei (`weile.lock`) zeigt, auf welchem Rechner die Bibliothek offen ist.
 //! - Sync-Ordner (Dropbox, iCloud Drive, OneDrive, Google Drive) werden erkannt, damit die App
 //!   warnen kann: WAL verträgt es nicht, wenn Datenbank und `-wal` getrennt übertragen werden.
 
@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{backup, Error, Result};
 
-pub const DB_FILE: &str = "context.db";
-pub const LOCK_FILE: &str = "context.lock";
+pub const DB_FILE: &str = "weile.db";
+pub const LOCK_FILE: &str = "weile.lock";
 pub const LOCATION_FILE: &str = "location.json";
 const ATTACHMENTS: &str = "attachments";
 const BACKUPS: &str = "backups";
@@ -52,7 +52,7 @@ pub fn has_library(dir: &Path) -> bool {
     dir.join(DB_FILE).is_file()
 }
 
-/// Prüft eine vorhandene Bibliothek gründlich (beim Wechseln): lesbar, unbeschädigt, context.
+/// Prüft eine vorhandene Bibliothek gründlich (beim Wechseln): lesbar, unbeschädigt, eine Weile-Datenbank.
 pub fn verify_library(dir: &Path) -> Result<()> {
     if !has_library(dir) {
         return Err(Error::Invalid(format!(
@@ -267,36 +267,6 @@ pub fn resolve(config_dir: &Path, default_dir: &Path) -> (PathBuf, bool) {
     }
 }
 
-/// Übernahme nach einer Umbenennung der App (andere Kennung = andere Ordner): Hat die neue App
-/// noch keinen Ort gewählt und im eigenen Standardordner keine Bibliothek, wird die Bibliothek der
-/// alten App übernommen – ihr gewählter Ort, sonst ihr Standardordner. Es wird nichts kopiert; der
-/// neue `location.json` zeigt auf die vorhandenen Daten. Gibt den übernommenen Ordner zurück.
-pub fn adopt_previous_app(
-    config_dir: &Path,
-    default_dir: &Path,
-    old_config_dir: &Path,
-    old_default_dir: &Path,
-) -> Result<Option<PathBuf>> {
-    if config_dir.join(LOCATION_FILE).exists() || has_library(default_dir) {
-        return Ok(None);
-    }
-    let old = match load_location(old_config_dir).dir {
-        Some(d) if !d.trim().is_empty() => PathBuf::from(d),
-        _ => old_default_dir.to_path_buf(),
-    };
-    if !has_library(&old) {
-        return Ok(None);
-    }
-    save_location(
-        config_dir,
-        &Location {
-            dir: Some(path_string(&old)?),
-            previous: None,
-        },
-    )?;
-    Ok(Some(old))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,7 +275,7 @@ mod tests {
     fn sync_folders_are_recognized() {
         let s = |p: &str| sync_service(Path::new(p));
         assert_eq!(
-            s("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/context"),
+            s("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/Weile"),
             Some("iCloud Drive")
         );
         assert_eq!(s("/Users/a/Dropbox/Notizen"), Some("Dropbox"));
@@ -313,8 +283,8 @@ mod tests {
             s("/Users/a/Library/CloudStorage/Dropbox/Notizen"),
             Some("Dropbox")
         );
-        assert_eq!(s("/Users/a/OneDrive - Firma/context"), Some("OneDrive"));
-        assert_eq!(s("/Users/a/OneDrive/context"), Some("OneDrive"));
+        assert_eq!(s("/Users/a/OneDrive - Firma/Weile"), Some("OneDrive"));
+        assert_eq!(s("/Users/a/OneDrive/Weile"), Some("OneDrive"));
         assert_eq!(
             s("/Users/a/Library/CloudStorage/GoogleDrive-a@b.de/Meine Ablage/x"),
             Some("Google Drive")
@@ -323,14 +293,14 @@ mod tests {
             s("/Users/a/Library/CloudStorage/Box-Box/x"),
             Some("einem Cloud-Speicher")
         );
-        assert_eq!(s("/Volumes/Daten/context"), None);
+        assert_eq!(s("/Volumes/Daten/Weile"), None);
         assert_eq!(s("/Users/a/Documents/dropboxer"), None);
     }
 
     #[test]
     fn format_and_location_round_trip() {
         assert_eq!(format_utc(1_765_627_501_000), "13.12.2025, 12:05 UTC");
-        let d = std::env::temp_dir().join(format!("context-loc-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weile-loc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(load_location(&d), Location::default());
         assert_eq!(
@@ -351,61 +321,8 @@ mod tests {
     }
 
     #[test]
-    fn adopts_the_library_of_the_renamed_app_once() {
-        let root = std::env::temp_dir().join(format!("context-adopt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (cfg, data) = (root.join("neu-cfg"), root.join("neu-data"));
-        let (old_cfg, old_data) = (root.join("alt-cfg"), root.join("alt-data"));
-        // Ohne alte Bibliothek: nichts.
-        assert_eq!(
-            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
-            None
-        );
-        assert!(!cfg.join(LOCATION_FILE).exists());
-        // Alte App im Standardordner: übernommen.
-        std::fs::create_dir_all(&old_data).unwrap();
-        std::fs::write(old_data.join(DB_FILE), b"").unwrap();
-        assert_eq!(
-            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
-            Some(old_data.clone())
-        );
-        assert_eq!(resolve(&cfg, &data), (old_data.clone(), false));
-        // Nur einmal: Danach gibt es eine eigene location.json.
-        assert_eq!(
-            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
-            None
-        );
-        // Alte App mit gewähltem Ort: dieser zählt.
-        std::fs::remove_dir_all(&cfg).unwrap();
-        let moved = root.join("extern");
-        std::fs::create_dir_all(&moved).unwrap();
-        std::fs::write(moved.join(DB_FILE), b"").unwrap();
-        save_location(
-            &old_cfg,
-            &Location {
-                dir: Some(path_string(&moved).unwrap()),
-                previous: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
-            Some(moved)
-        );
-        // Hat die neue App schon eine eigene Bibliothek, bleibt alles, wie es ist.
-        std::fs::remove_dir_all(&cfg).unwrap();
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join(DB_FILE), b"").unwrap();
-        assert_eq!(
-            adopt_previous_app(&cfg, &data, &old_cfg, &old_data).unwrap(),
-            None
-        );
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn locks_of_other_hosts_count_own_do_not() {
-        let d = std::env::temp_dir().join(format!("context-lock-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weile-lock-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(foreign_lock(&d, "hier"), None);
         write_lock(&d, "dort", 5).unwrap();

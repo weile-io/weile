@@ -15,7 +15,7 @@ export function TaskBadge({ meta, now: clock }: { meta: Pick<DocumentMeta, 'open
   const count = meta.openTasks === 1 ? '1 offene Aufgabe' : `${meta.openTasks} offene Aufgaben`;
   const label = due ? `${count}, nächste fällig ${formatDue(due, now)}` : count;
   return (
-    <span className={`ctx-taskbadge ctx-taskbadge--${status}`} title={label} aria-label={label} role="img">
+    <span className={`wl-taskbadge wl-taskbadge--${status}`} title={label} aria-label={label} role="img">
       ☐ {meta.openTasks}
       {due && ` · ${formatDue(due, now)}`}
     </span>
