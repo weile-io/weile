@@ -1,25 +1,17 @@
 name: CI
 
+# Nur für Pull Requests (auch bei jedem weiteren Push in einen offenen PR), nicht für jeden Push.
 on:
-  push:
   pull_request:
 
 jobs:
-  # Tests und Installer je Betriebssystem in einem Job: Fällt eine Plattform aus (z. B. kein
-  # macOS-Runner verfügbar), werden die Installer der anderen trotzdem gebaut. Ein eigener
-  # Bundle-Job könnte nur auf alle Tests gemeinsam warten.
-  ci:
-    name: Tests und Bundle (${{ matrix.os }})
+  # Nur Tests. Installer baut der Workflow „Bundle“ (bundle.yml), von Hand gestartet.
+  test:
+    name: Tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            bundle: --bundles deb,appimage
-          - os: macos-26
-            bundle: --target universal-apple-darwin --bundles dmg
-          - os: windows-2022
-            bundle: --bundles msi,nsis
+        os: [ubuntu-24.04, macos-26, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +23,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -49,20 +40,3 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-
-      # Installer nur bei Push (nicht doppelt im Pull-Request-Lauf) und nur nach grünen Tests
-      # dieser Plattform. Unsigniert (Eigengebrauch); Signierung siehe docs/ARCHITECTURE.md, Abschnitt 7.
-      - name: Installer bauen
-        if: github.event_name == 'push'
-        run: npx tauri build ${{ matrix.bundle }}
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
-        with:
-          name: weile-${{ runner.os }}
-          path: |
-            target/**/release/bundle/**/*.deb
-            target/**/release/bundle/**/*.AppImage
-            target/**/release/bundle/**/*.dmg
-            target/**/release/bundle/**/*.msi
-            target/**/release/bundle/**/*.exe
-          if-no-files-found: error

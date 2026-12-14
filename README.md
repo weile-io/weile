@@ -137,10 +137,10 @@ npm run test:e2e                           # Layout im Browser (Playwright, Demo
 npm run tauri build                        # Installer für das aktuelle System
 ```
 
-Die CI (`.github/workflows/ci.yml`) testet auf Linux, macOS und Windows und baut bei jedem Push
-unsignierte Installer (`.deb`/`.AppImage`, `.dmg`, `.msi`/`.exe`) als Artefakte, je Plattform
-direkt nach deren Tests. Bekommt GitHub für eine Plattform keinen Runner, kommen die anderen
-Installer trotzdem.
+Die CI (`.github/workflows/ci.yml`) testet Pull Requests auf Linux, macOS und Windows (nicht jeden
+Push). Unsignierte Installer (`.deb`/`.AppImage`, `.dmg`, `.msi`/`.exe`) baut ein eigener
+Workflow (`.github/workflows/bundle.yml`), nur von Hand: *Actions → Bundle → Run workflow*, Branch
+wählbar. Jede Plattform baut für sich; fehlt ein Runner, kommen die anderen Installer trotzdem.
 
 ### Installieren der CI-Builds (unsigniert)
 
