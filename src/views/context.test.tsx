@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
-import type { BlockJson, ContextApi } from '../api/types';
+import type { BlockJson, WeileApi } from '../api/types';
 import { App } from '../App';
 import { cardTitle, DEFAULT_WINDOW_HOURS, WINDOW_SETTING } from '../components/ContextSidebar';
 import { changedBlockIds } from '../lib/blocks';
@@ -50,7 +50,7 @@ async function world() {
   return { api, ids: { me, close, day }, now: () => BASE + 21 * HOUR };
 }
 
-async function openMain(api: ContextApi, now: () => number) {
+async function openMain(api: WeileApi, now: () => number) {
   render(<App api={api} now={now} />);
   fireEvent.click(await screen.findByRole('button', { name: /Hauptdokument/ }));
   return screen.findByRole('complementary', { name: 'Kontext' });

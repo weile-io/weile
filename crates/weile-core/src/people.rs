@@ -391,7 +391,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Angaben, wie sie zum Zeitpunkt `at` in context erfasst waren; `None`, wenn die Person
+    /// Angaben, wie sie zum Zeitpunkt `at` in Weile erfasst waren; `None`, wenn die Person
     /// damals noch nicht angelegt war. Maßgeblich ist der Zeitpunkt der Bearbeitung.
     pub fn person_at(&self, id: &str, at: i64) -> Result<Option<PersonData>> {
         load_person(&self.conn, id)?;

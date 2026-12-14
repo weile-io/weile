@@ -48,7 +48,7 @@ describe('Tastenkürzel', () => {
     plus.focus();
     fireEvent.keyDown(window, { key: '/', ctrlKey: true });
     const dialog = screen.getByRole('dialog', { name: 'Tastenkürzel' });
-    expect(dialog.querySelectorAll('.ctx-help__row')).toHaveLength(SHORTCUTS.length);
+    expect(dialog.querySelectorAll('.wl-help__row')).toHaveLength(SHORTCUTS.length);
     expect(screen.getByText('Neues Dokument')).toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole('button', { name: 'Schließen' }), { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -71,7 +71,7 @@ describe('Tastenkürzel', () => {
     expect(screen.getByRole('dialog', { name: 'Tastenkürzel' })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole('dialog'));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    fireEvent.mouseDown(document.querySelector('.ctx-palette__backdrop')!);
+    fireEvent.mouseDown(document.querySelector('.wl-palette__backdrop')!);
     expect(screen.queryByRole('dialog')).toBeNull();
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });

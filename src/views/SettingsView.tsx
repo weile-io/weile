@@ -4,7 +4,7 @@ import type {
   AgentStatus,
   BackgroundStatus,
   BackupStatus,
-  ContextApi,
+  WeileApi,
   LibraryStatus,
   QuickNoteStatus,
   ReminderSettings,
@@ -12,7 +12,7 @@ import type {
 import { acceleratorFromEvent, acceleratorLabel, keyLabel } from "../lib/keys";
 
 /** Systemweites Kürzel für die Schnellnotiz: Anzeige, Status und Ändern per Aufzeichnen. */
-function QuickNoteSettings({ api }: { api: ContextApi }) {
+function QuickNoteSettings({ api }: { api: WeileApi }) {
   const [status, setStatus] = useState<QuickNoteStatus | null | undefined>(
     undefined,
   ); // undefined = lädt
@@ -43,31 +43,31 @@ function QuickNoteSettings({ api }: { api: ContextApi }) {
   if (status === undefined) return null;
 
   return (
-    <section className="ctx-help__quick" aria-label="Schnellnotiz">
-      <h3 className="ctx-help__subtitle">Schnellnotiz (systemweit)</h3>
+    <section className="wl-help__quick" aria-label="Schnellnotiz">
+      <h3 className="wl-help__subtitle">Schnellnotiz (systemweit)</h3>
       {status === null ? (
-        <p className="ctx-hint">
+        <p className="wl-hint">
           Nur in der Desktop-App verfügbar.{failure && ` (${failure})`}
         </p>
       ) : (
         <>
-          <p className="ctx-hint">
+          <p className="wl-hint">
             Legt von überall ein neues Dokument mit dem Zeitpunkt des
             Tastendrucks an und holt Weile nach vorn – solange die App läuft
             (auch minimiert oder im Hintergrund).
           </p>
-          <dl className="ctx-help__list">
-            <div className="ctx-help__row">
+          <dl className="wl-help__list">
+            <div className="wl-help__row">
               <dt>
                 <kbd>{acceleratorLabel(status.shortcut)}</kbd>
               </dt>
-              <dd className="ctx-help__quickstate">
+              <dd className="wl-help__quickstate">
                 <span>{status.active ? "aktiv" : "nicht aktiv"}</span>
                 {recording ? (
                   <input
                     autoFocus
                     readOnly
-                    className="ctx-help__recorder"
+                    className="wl-help__recorder"
                     aria-label="Neue Tastenkombination drücken"
                     placeholder="Kombination drücken … (Esc: abbrechen)"
                     onBlur={() => setRecording(false)}
@@ -85,7 +85,7 @@ function QuickNoteSettings({ api }: { api: ContextApi }) {
                 ) : (
                   <button
                     type="button"
-                    className="ctx-btn ctx-btn--small"
+                    className="wl-btn wl-btn--small"
                     disabled={busy}
                     onClick={() => setRecording(true)}
                   >
@@ -96,10 +96,10 @@ function QuickNoteSettings({ api }: { api: ContextApi }) {
             </div>
           </dl>
           {status.error && (
-            <p className="ctx-hint ctx-hint--error">{status.error}</p>
+            <p className="wl-hint wl-hint--error">{status.error}</p>
           )}
-          {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
-          {status.note && <p className="ctx-hint">{status.note}</p>}
+          {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
+          {status.note && <p className="wl-hint">{status.note}</p>}
         </>
       )}
     </section>
@@ -107,7 +107,7 @@ function QuickNoteSettings({ api }: { api: ContextApi }) {
 }
 
 /** Einstellung: Schließen des Fensters versteckt nur (App läuft weiter) oder beendet. */
-function BackgroundSettings({ api }: { api: ContextApi }) {
+function BackgroundSettings({ api }: { api: WeileApi }) {
   const [status, setStatus] = useState<BackgroundStatus | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -127,10 +127,10 @@ function BackgroundSettings({ api }: { api: ContextApi }) {
   };
 
   return (
-    <section className="ctx-help__quick" aria-label="Im Hintergrund">
-      <h3 className="ctx-help__subtitle">Im Hintergrund</h3>
+    <section className="wl-help__quick" aria-label="Im Hintergrund">
+      <h3 className="wl-help__subtitle">Im Hintergrund</h3>
       {status && (
-        <label className="ctx-help__check">
+        <label className="wl-help__check">
           <input
             type="checkbox"
             checked={status.enabled}
@@ -139,12 +139,12 @@ function BackgroundSettings({ api }: { api: ContextApi }) {
           Beim Schließen des Fensters im Hintergrund weiterlaufen
         </label>
       )}
-      <p className="ctx-hint">
+      <p className="wl-hint">
         Das Fenster kommt über das Tray-Symbol (macOS: Dock oder Menüleiste)
         oder durch erneutes Starten zurück. Beenden mit{" "}
         <kbd>{keyLabel("Mod+Q")}</kbd>.
       </p>
-      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
     </section>
   );
 }
@@ -155,7 +155,7 @@ export function claudeCodeCommand(url: string, token: string): string {
 }
 
 /** Zugang für KI-Agenten über MCP: ein/aus, Schreibrecht, Adresse und Token. */
-function AgentSettings({ api }: { api: ContextApi }) {
+function AgentSettings({ api }: { api: WeileApi }) {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [showToken, setShowToken] = useState(false);
@@ -205,11 +205,11 @@ function AgentSettings({ api }: { api: ContextApi }) {
   };
 
   return (
-    <section className="ctx-help__quick" aria-label="Zugang für KI-Agenten">
-      <h3 className="ctx-help__subtitle">Zugang für KI-Agenten (MCP)</h3>
+    <section className="wl-help__quick" aria-label="Zugang für KI-Agenten">
+      <h3 className="wl-help__subtitle">Zugang für KI-Agenten (MCP)</h3>
       {status && (
         <>
-          <label className="ctx-help__check">
+          <label className="wl-help__check">
             <input
               type="checkbox"
               checked={status.enabled}
@@ -217,14 +217,14 @@ function AgentSettings({ api }: { api: ContextApi }) {
             />
             KI-Agenten dürfen meine Notizen durchsuchen und lesen
           </label>
-          <p className="ctx-hint">
+          <p className="wl-hint">
             Über das Model Context Protocol, solange Weile läuft. Nur von diesem Rechner aus
             erreichbar und mit einem Token geschützt. Was ein Agent liest, geht an den Anbieter
             seines Sprachmodells. Dokumente mit <code>#{"privat"}</code> und im Papierkorb bleiben
             verborgen. Von Personen sieht ein Agent Name, Firma, Abteilung und Position.
           </p>
           {status.enabled && (
-            <label className="ctx-help__check">
+            <label className="wl-help__check">
               <input
                 type="checkbox"
                 checked={status.allowWrite}
@@ -234,7 +234,7 @@ function AgentSettings({ api }: { api: ContextApi }) {
             </label>
           )}
           {status.enabled && (
-            <label className="ctx-help__check">
+            <label className="wl-help__check">
               <input
                 type="checkbox"
                 checked={status.peopleDetails}
@@ -245,50 +245,50 @@ function AgentSettings({ api }: { api: ContextApi }) {
           )}
           {status.enabled && (
             <form
-              className="ctx-help__check"
+              className="wl-help__check"
               onSubmit={(e) => {
                 e.preventDefault();
                 applyPort();
               }}
             >
-              <label htmlFor="ctx-agent-port">Port</label>
+              <label htmlFor="wl-agent-port">Port</label>
               <input
-                id="ctx-agent-port"
+                id="wl-agent-port"
                 inputMode="numeric"
-                className="ctx-input ctx-input--port"
+                className="wl-input wl-input--port"
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
               />
               <button
                 type="submit"
-                className="ctx-btn ctx-btn--small"
+                className="wl-btn wl-btn--small"
                 disabled={port === String(status.port)}
               >
                 Übernehmen
               </button>
-              <span className="ctx-hint">Standard 47321; nur ändern, wenn ein anderes Programm ihn belegt.</span>
+              <span className="wl-hint">Standard 47321; nur ändern, wenn ein anderes Programm ihn belegt.</span>
             </form>
           )}
           {status.enabled && status.running && status.url && (
-            <dl className="ctx-help__list">
-              <div className="ctx-help__row">
+            <dl className="wl-help__list">
+              <div className="wl-help__row">
                 <dt>Adresse</dt>
                 <dd>
                   <code>{status.url}</code>
                 </dd>
               </div>
-              <div className="ctx-help__row">
+              <div className="wl-help__row">
                 <dt>Token</dt>
-                <dd className="ctx-help__quickstate">
-                  <code className="ctx-help__token">
+                <dd className="wl-help__quickstate">
+                  <code className="wl-help__token">
                     {showToken ? status.token : "•".repeat(12)}
                   </code>
-                  <button type="button" className="ctx-btn ctx-btn--small" onClick={() => setShowToken((v) => !v)}>
+                  <button type="button" className="wl-btn wl-btn--small" onClick={() => setShowToken((v) => !v)}>
                     {showToken ? "Verbergen" : "Anzeigen"}
                   </button>
                   <button
                     type="button"
-                    className="ctx-btn ctx-btn--small"
+                    className="wl-btn wl-btn--small"
                     onClick={() => void run(() => api.renewAgentToken())}
                   >
                     Neu erzeugen
@@ -298,37 +298,37 @@ function AgentSettings({ api }: { api: ContextApi }) {
             </dl>
           )}
           {command && (
-            <div className="ctx-help__command">
-              <label htmlFor="ctx-agent-command" className="ctx-hint">
+            <div className="wl-help__command">
+              <label htmlFor="wl-agent-command" className="wl-hint">
                 Für Claude Code (im Terminal ausführen):
               </label>
-              <div className="ctx-help__quickstate">
+              <div className="wl-help__quickstate">
                 <input
-                  id="ctx-agent-command"
+                  id="wl-agent-command"
                   readOnly
-                  className="ctx-help__commandfield"
+                  className="wl-help__commandfield"
                   value={showToken ? command : claudeCodeCommand(status!.url!, "•".repeat(12))}
                   onFocus={(e) => {
                     setShowToken(true);
                     e.currentTarget.select();
                   }}
                 />
-                <button type="button" className="ctx-btn ctx-btn--small" onClick={() => void copy()}>
+                <button type="button" className="wl-btn wl-btn--small" onClick={() => void copy()}>
                   {copied ? "Kopiert" : "Kopieren"}
                 </button>
               </div>
             </div>
           )}
-          {status.error && <p className="ctx-hint ctx-hint--error">{status.error}</p>}
+          {status.error && <p className="wl-hint wl-hint--error">{status.error}</p>}
         </>
       )}
-      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
     </section>
   );
 }
 
 /** Autostart beim Anmelden (nur Desktop). */
-function AutostartSettings({ api }: { api: ContextApi }) {
+function AutostartSettings({ api }: { api: WeileApi }) {
   const [status, setStatus] = useState<AutostartStatus | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -352,10 +352,10 @@ function AutostartSettings({ api }: { api: ContextApi }) {
   };
 
   return (
-    <section className="ctx-help__quick" aria-label="Autostart">
-      <h3 className="ctx-help__subtitle">Autostart</h3>
+    <section className="wl-help__quick" aria-label="Autostart">
+      <h3 className="wl-help__subtitle">Autostart</h3>
       {status && (
-        <label className="ctx-help__check">
+        <label className="wl-help__check">
           <input
             type="checkbox"
             checked={status.enabled}
@@ -365,18 +365,18 @@ function AutostartSettings({ api }: { api: ContextApi }) {
           Beim Anmelden starten (versteckt, nur Tray-Symbol)
         </label>
       )}
-      <p className="ctx-hint">
+      <p className="wl-hint">
         Damit wirken Schnellnotiz und Erinnerungen ab der Anmeldung, ohne dass
         du Weile erst öffnen musst.
       </p>
-      {status?.note && <p className="ctx-hint">{status.note}</p>}
-      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+      {status?.note && <p className="wl-hint">{status.note}</p>}
+      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
     </section>
   );
 }
 
 /** Erinnerungen an fällige Aufgaben (nur Desktop). */
-function ReminderSection({ api }: { api: ContextApi }) {
+function ReminderSection({ api }: { api: WeileApi }) {
   const [settings, setSettings] = useState<ReminderSettings | null>(null);
   const [time, setTime] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
@@ -417,11 +417,11 @@ function ReminderSection({ api }: { api: ContextApi }) {
   };
 
   return (
-    <section className="ctx-help__quick" aria-label="Erinnerungen">
-      <h3 className="ctx-help__subtitle">Erinnerungen</h3>
+    <section className="wl-help__quick" aria-label="Erinnerungen">
+      <h3 className="wl-help__subtitle">Erinnerungen</h3>
       {settings && (
         <>
-          <label className="ctx-help__check">
+          <label className="wl-help__check">
             <input
               type="checkbox"
               checked={settings.enabled}
@@ -431,11 +431,11 @@ function ReminderSection({ api }: { api: ContextApi }) {
             />
             Bei Fälligkeit einer Aufgabe benachrichtigen
           </label>
-          <label className="ctx-help__check">
+          <label className="wl-help__check">
             Ganztägige Aufgaben um
             <input
               type="time"
-              className="ctx-input ctx-input--time"
+              className="wl-input wl-input--time"
               aria-label="Uhrzeit für ganztägige Aufgaben"
               value={time}
               disabled={!settings.enabled}
@@ -446,12 +446,12 @@ function ReminderSection({ api }: { api: ContextApi }) {
               }
             />
           </label>
-          <p className="ctx-hint">
+          <p className="wl-hint">
             Wirkt nur, solange Weile läuft (auch im Hintergrund). Ein Klick
             auf die Meldung öffnet die Aufgaben.{" "}
             <button
               type="button"
-              className="ctx-btn ctx-btn--small"
+              className="wl-btn wl-btn--small"
               onClick={() => void test()}
             >
               Probemeldung
@@ -460,7 +460,7 @@ function ReminderSection({ api }: { api: ContextApi }) {
           </p>
         </>
       )}
-      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
     </section>
   );
 }
@@ -471,7 +471,7 @@ function DataSettings({
   api,
   onOpen,
 }: {
-  api: ContextApi;
+  api: WeileApi;
   onOpen: (view: "library" | "backups") => void;
 }) {
   const [library, setLibrary] = useState<LibraryStatus | null>(null);
@@ -486,15 +486,15 @@ function DataSettings({
   return (
     <>
       {library && (
-        <section className="ctx-help__quick" aria-label="Speicherort">
-          <h3 className="ctx-help__subtitle">Speicherort der Bibliothek</h3>
-          <p className="ctx-help__quickstate">
-            <code className="ctx-help__token">{library.dir}</code>
-            {library.isDefault && <span className="ctx-hint">(Standard)</span>}
+        <section className="wl-help__quick" aria-label="Speicherort">
+          <h3 className="wl-help__subtitle">Speicherort der Bibliothek</h3>
+          <p className="wl-help__quickstate">
+            <code className="wl-help__token">{library.dir}</code>
+            {library.isDefault && <span className="wl-hint">(Standard)</span>}
           </p>
           <button
             type="button"
-            className="ctx-btn ctx-btn--small"
+            className="wl-btn wl-btn--small"
             onClick={() => onOpen("library")}
           >
             Speicherort ändern …
@@ -502,13 +502,13 @@ function DataSettings({
         </section>
       )}
       {backups && (
-        <section className="ctx-help__quick" aria-label="Backups">
-          <h3 className="ctx-help__subtitle">Backups</h3>
-          <p className="ctx-help__quickstate">
-            <code className="ctx-help__token">{backups.dir}</code>
-            {backups.isDefault && <span className="ctx-hint">(Standard)</span>}
+        <section className="wl-help__quick" aria-label="Backups">
+          <h3 className="wl-help__subtitle">Backups</h3>
+          <p className="wl-help__quickstate">
+            <code className="wl-help__token">{backups.dir}</code>
+            {backups.isDefault && <span className="wl-hint">(Standard)</span>}
           </p>
-          <p className="ctx-hint">
+          <p className="wl-hint">
             Täglich und vor jeder Aktualisierung, aufbewahrt 7 Tage, 4 Wochen und 12 Monate.{" "}
             {backups.backups.length === 1
               ? "1 Backup vorhanden."
@@ -516,20 +516,20 @@ function DataSettings({
           </p>
           <button
             type="button"
-            className="ctx-btn ctx-btn--small"
+            className="wl-btn wl-btn--small"
             onClick={() => onOpen("backups")}
           >
             Backups und Zielordner …
           </button>
         </section>
       )}
-      {failure && <p className="ctx-hint ctx-hint--error">{failure}</p>}
+      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
     </>
   );
 }
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   /** Zu Speicherort oder Backups wechseln (eigene Ansichten mit folgenreichen Aktionen). */
   onOpen: (view: "library" | "backups") => void;
 }
@@ -546,30 +546,30 @@ export function SettingsView({ api, onOpen }: Props) {
   }, [api]);
 
   return (
-    <main className="ctx-trash ctx-settings" aria-label="Einstellungen">
-      <h1 className="ctx-trash__title">Einstellungen</h1>
+    <main className="wl-trash wl-settings" aria-label="Einstellungen">
+      <h1 className="wl-trash__title">Einstellungen</h1>
       {preview && (
-        <p className="ctx-hint">Die meisten Einstellungen gibt es nur in der Desktop-App.</p>
+        <p className="wl-hint">Die meisten Einstellungen gibt es nur in der Desktop-App.</p>
       )}
-      <section className="ctx-settings__group" aria-labelledby="ctx-settings-general">
-        <h2 id="ctx-settings-general" className="ctx-tasks__heading">Allgemein</h2>
+      <section className="wl-settings__group" aria-labelledby="wl-settings-general">
+        <h2 id="wl-settings-general" className="wl-tasks__heading">Allgemein</h2>
         <BackgroundSettings api={api} />
         <AutostartSettings api={api} />
         <QuickNoteSettings api={api} />
       </section>
-      <section className="ctx-settings__group" aria-labelledby="ctx-settings-reminders">
-        <h2 id="ctx-settings-reminders" className="ctx-tasks__heading">Aufgaben</h2>
+      <section className="wl-settings__group" aria-labelledby="wl-settings-reminders">
+        <h2 id="wl-settings-reminders" className="wl-tasks__heading">Aufgaben</h2>
         <ReminderSection api={api} />
       </section>
-      <section className="ctx-settings__group" aria-labelledby="ctx-settings-data">
-        <h2 id="ctx-settings-data" className="ctx-tasks__heading">Daten</h2>
+      <section className="wl-settings__group" aria-labelledby="wl-settings-data">
+        <h2 id="wl-settings-data" className="wl-tasks__heading">Daten</h2>
         <DataSettings api={api} onOpen={onOpen} />
       </section>
-      <section className="ctx-settings__group" aria-labelledby="ctx-settings-agents">
-        <h2 id="ctx-settings-agents" className="ctx-tasks__heading">KI-Agenten</h2>
+      <section className="wl-settings__group" aria-labelledby="wl-settings-agents">
+        <h2 id="wl-settings-agents" className="wl-tasks__heading">KI-Agenten</h2>
         <AgentSettings api={api} />
       </section>
-      <p className="ctx-hint">
+      <p className="wl-hint">
         Tastenkürzel: <kbd>{keyLabel("Mod+/")}</kbd>
       </p>
     </main>

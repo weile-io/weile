@@ -225,11 +225,11 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   Textsatzsystem ConTeXt. Seit der Umbenennung (F12) heißt es nach dem Produktnamen `weile`; ein
   Debian-Paket dieses Namens gibt es nicht (geprüft auf sources.debian.org, 13.12.2026). Das neue
   Paket wurde noch nicht gebaut.
-- **Kennung `io.weile.desktop`** (14.12.2026, ARCHITECTURE.md 6.13): Die Übernahme der Bibliothek
-  von `io.github.pwoehrl.weile` bzw. `io.github.pwoehrl.context` ist nur durch die Unit-Tests von
-  `adopt_previous_app` abgedeckt, nicht in der echten App mit vorhandenen Ordnern geprüft. Ob
-  Herausgeber und Homepage im `.deb`/Windows-Installer richtig ankommen, ebenfalls ungeprüft.
-  Die alten Ordner bleiben liegen (es wird nichts gelöscht).
+- **Kennung `io.weile.desktop`** (14.12.2026, ARCHITECTURE.md 6.13): Ob Herausgeber und Homepage
+  im `.deb`/Windows-Installer richtig ankommen, ist ungeprüft. Die vollständige Umbenennung ist
+  mit Unit-, Komponenten- und Browser-Tests geprüft, nicht in der gestarteten Desktop-App
+  (Anhänge über `weile-file://` daher nicht von Hand angesehen).
+- **Repository** `pwoehrl/context` wird umgezogen; danach Verweise (Clone-URL, Badges) prüfen.
 - **Größe:** Der Editor-Chunk ist rund 1 MB; das Linux-Artefakt (vor allem das AppImage) ist
   119 MiB groß.
 

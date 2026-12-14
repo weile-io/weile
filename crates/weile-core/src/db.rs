@@ -60,7 +60,7 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
     let version = schema_version(conn)?;
     if version > SCHEMA_VERSION {
         return Err(crate::Error::Invalid(format!(
-            "Die Datenbank stammt aus einer neueren Version von context (Schema {version}, diese Version kennt {SCHEMA_VERSION})"
+            "Die Datenbank stammt aus einer neueren Version von Weile (Schema {version}, diese Version kennt {SCHEMA_VERSION})"
         )));
     }
     let current = version as usize;

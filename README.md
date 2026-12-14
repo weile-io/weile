@@ -1,8 +1,6 @@
 # Weile
 
-*[weile.io](https://weile.io) · Früher „context“ – umbenannt am 13.12.2026, Kennung seit 14.12.2026
-`io.weile.desktop`. Beim ersten Start übernimmt Weile die Bibliothek der früheren Version (ohne zu
-kopieren; der Ort steht danach in Weiles `location.json`).*
+*[weile.io](https://weile.io)*
 
 Desktop-App für Notizen, bei der der **Zeitpunkt** der Bezugspunkt ist: Dokumente hängen an einer
 Ankerzeit, die Timeline ist die Startansicht, und jedes Dokument zeigt, was zeitlich drumherum
@@ -116,7 +114,7 @@ npm run tauri dev        # Desktop-App mit Hot Reload
 npm run dev              # nur Oberfläche im Browser, mit Beispieldaten im Speicher (ohne Rust)
 ```
 
-Die Bibliothek (`context.db`, `attachments/`, `backups/`) liegt standardmäßig im
+Die Bibliothek (`weile.db`, `attachments/`, `backups/`) liegt standardmäßig im
 App-Datenverzeichnis des Systems; unter „…“ → Speicherort lässt sie sich in einen anderen Ordner
 verschieben oder eine vorhandene Bibliothek öffnen. Der gewählte Ort steht in `location.json` im
 Konfigurationsordner der App.
@@ -151,7 +149,7 @@ Die Installer liegen unter *Actions → Lauf → Artifacts*.
   (laut Tauri-Doku auch bei ad-hoc signierten Apps nötig).
 - **Windows:** SmartScreen warnt bei unsignierten Installern. Über *Weitere Informationen →
   Trotzdem ausführen* geht es weiter. Das ist Erfahrungswissen und nicht eigens geprüft.
-- **Linux:** `.deb` mit `sudo apt install ./context_*.deb` installieren, oder das `.AppImage`
+- **Linux:** `.deb` mit `sudo apt install ./weile_*.deb` installieren, oder das `.AppImage`
   mit `chmod +x` ausführbar machen.
 
 ## Aufbau

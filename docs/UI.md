@@ -18,7 +18,7 @@ Startansicht:                      Dokument offen:
 ┌──────────────────────────────┐   ┌──────────────────────┬──────────┐
 │  [+ Neu]           Suche     │   │ ← Timeline           │ Kontext  │
 │ ┃ Heute · Sa 6. Dez          │   │ Titel                │          │
-│ ┃  14:32 Architektur context │   │ Editor …             │          │
+│ ┃  14:32 Architektur Weile   │   │ Editor …             │          │
 │ ┃  11:05 Telefonat Verein    │   │                      │          │
 │ ┊  — 3 Tage —                │   │                      │          │
 └──────────────────────────────┘   └──────────────────────┴──────────┘
@@ -202,7 +202,7 @@ Entschieden am 06.12.2026, für alle drei Plattformen gleich:
 
 - „…“ → „Alles exportieren …“ in der Kopfleiste bzw. Palette öffnet zuerst den Ordnerdialog des Systems,
   beginnend im zuletzt gewählten Ordner (anfangs Downloads). Darin entsteht ein neuer Ordner
-  `context-export-JJJJ-MM-TT_HHmm`; der Pfad erscheint danach als Hinweis. Abbrechen →
+  `weile-export-JJJJ-MM-TT_HHmm`; der Pfad erscheint danach als Hinweis. Abbrechen →
   „Export abgebrochen.“, es wird nichts geschrieben. „Personen als vCard exportieren“ schreibt ohne
   Rückfrage in denselben Zielordner.
 

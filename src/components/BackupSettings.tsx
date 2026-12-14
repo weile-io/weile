@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { BackupInfo, BackupReason, BackupStatus, ContextApi } from '../api/types';
+import type { BackupInfo, BackupReason, BackupStatus, WeileApi } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
 
 const REASON: Record<BackupReason, string> = {
@@ -19,7 +19,7 @@ export function formatSize(bytes: number): string {
 const when = (b: BackupInfo) => `${formatDay(b.createdAt)}, ${formatTime(b.createdAt)}`;
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   /** Als eigene Ansicht (Überschrift h1, Hinweis in der Browser-Vorschau) statt als Abschnitt. */
   page?: boolean;
   /** Nach dem Wiederherstellen: Oberfläche neu laden (Standard: Seite neu laden). */
@@ -49,9 +49,9 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
 
   if (!status && !failure) {
     return page && loaded ? (
-      <main className="ctx-trash ctx-backups">
-        <h1 className="ctx-trash__title">Backups</h1>
-        <p className="ctx-hint">Backups gibt es nur in der Desktop-App.</p>
+      <main className="wl-trash wl-backups">
+        <h1 className="wl-trash__title">Backups</h1>
+        <p className="wl-hint">Backups gibt es nur in der Desktop-App.</p>
       </main>
     ) : null;
   }
@@ -87,7 +87,7 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
     <Wrapper page={page}>
       {status && (
         <>
-          <p className="ctx-help__backupline">
+          <p className="wl-help__backupline">
             {latest ? (
               <>
                 Letztes Backup: <strong>{when(latest)}</strong> ({REASON[latest.reason]}, geprüft)
@@ -95,62 +95,62 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
             ) : (
               'Noch kein Backup.'
             )}{' '}
-            <button type="button" className="ctx-btn ctx-btn--small" disabled={busy} onClick={() => void run(() => api.backupNow())}>
+            <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.backupNow())}>
               Jetzt sichern
             </button>
           </p>
-          <div className="ctx-help__quickstate">
-            <span className="ctx-hint">Ort:</span>
-            <code className="ctx-help__token">{status.dir}</code>
-            <button type="button" className="ctx-btn ctx-btn--small" disabled={busy} onClick={() => void run(() => api.chooseBackupDir())}>
+          <div className="wl-help__quickstate">
+            <span className="wl-hint">Ort:</span>
+            <code className="wl-help__token">{status.dir}</code>
+            <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.chooseBackupDir())}>
               Ordner wählen …
             </button>
             {!status.isDefault && (
-              <button type="button" className="ctx-btn ctx-btn--small" disabled={busy} onClick={() => void run(() => api.resetBackupDir())}>
+              <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.resetBackupDir())}>
                 Standard
               </button>
             )}
           </div>
-          <p className="ctx-hint">
+          <p className="wl-hint">
             Automatisch einmal am Tag und vor jeder Aktualisierung der Datenbank. Aufbewahrt werden die letzten 7 Tage, 4 Wochen und
             12 Monate. Ein Backup auf derselben Festplatte schützt nicht vor deren Ausfall. Endgültig Gelöschtes steckt noch in
             älteren Backups, bis diese wegfallen.
           </p>
           {status.warnings.map((w, i) => (
-            <p key={i} className="ctx-hint ctx-hint--error" role="alert">
+            <p key={i} className="wl-hint wl-hint--error" role="alert">
               {w}
             </p>
           ))}
           {status.warnings.length > 0 && (
             <button
               type="button"
-              className="ctx-btn ctx-btn--small"
+              className="wl-btn wl-btn--small"
               onClick={() => void api.clearBackupWarnings().then(() => setStatus({ ...status, warnings: [] }))}
             >
               Meldungen ausblenden
             </button>
           )}
           {status.backups.length > 0 && (
-            <details className="ctx-help__backups" open={page}>
+            <details className="wl-help__backups" open={page}>
               <summary>Alle Backups ({status.backups.length})</summary>
-              <ul className="ctx-help__backuplist">
+              <ul className="wl-help__backuplist">
                 {status.backups.map((b) => (
                   <li key={b.fileName}>
                     <span>
                       {when(b)} · {REASON[b.reason]} · {formatSize(b.size)}
                     </span>
                     {confirm === b.fileName ? (
-                      <span className="ctx-confirm" role="group" aria-label="Wiederherstellen bestätigen">
-                        <span className="ctx-hint">Aktuellen Stand vorher sichern und diesen zurückholen?</span>
-                        <button type="button" className="ctx-btn ctx-btn--small ctx-btn--danger" disabled={busy} onClick={() => void restore(b.fileName)}>
+                      <span className="wl-confirm" role="group" aria-label="Wiederherstellen bestätigen">
+                        <span className="wl-hint">Aktuellen Stand vorher sichern und diesen zurückholen?</span>
+                        <button type="button" className="wl-btn wl-btn--small wl-btn--danger" disabled={busy} onClick={() => void restore(b.fileName)}>
                           Ja, wiederherstellen
                         </button>
-                        <button type="button" className="ctx-btn ctx-btn--small" onClick={() => setConfirm(null)}>
+                        <button type="button" className="wl-btn wl-btn--small" onClick={() => setConfirm(null)}>
                           Abbrechen
                         </button>
                       </span>
                     ) : (
-                      <button type="button" className="ctx-btn ctx-btn--small" disabled={busy} onClick={() => setConfirm(b.fileName)}>
+                      <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => setConfirm(b.fileName)}>
                         Wiederherstellen …
                       </button>
                     )}
@@ -162,7 +162,7 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
         </>
       )}
       {failure && (
-        <p className="ctx-hint ctx-hint--error" role="alert">
+        <p className="wl-hint wl-hint--error" role="alert">
           {failure}
         </p>
       )}
@@ -172,13 +172,13 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
 
 function Wrapper({ page, children }: { page: boolean; children: React.ReactNode }) {
   return page ? (
-    <main className="ctx-trash ctx-backups" aria-label="Backups">
-      <h1 className="ctx-trash__title">Backups</h1>
+    <main className="wl-trash wl-backups" aria-label="Backups">
+      <h1 className="wl-trash__title">Backups</h1>
       {children}
     </main>
   ) : (
-    <section className="ctx-help__quick" aria-label="Backups">
-      <h3 className="ctx-help__subtitle">Backups</h3>
+    <section className="wl-help__quick" aria-label="Backups">
+      <h3 className="wl-help__subtitle">Backups</h3>
       {children}
     </section>
   );

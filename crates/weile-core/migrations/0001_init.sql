@@ -1,4 +1,4 @@
--- context: initiales Schema. Zeitpunkte = Unix-Millisekunden UTC.
+-- Weile: initiales Schema. Zeitpunkte = Unix-Millisekunden UTC.
 
 -- Aktueller Stand -------------------------------------------------------------
 

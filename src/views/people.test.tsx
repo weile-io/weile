@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
-import type { BlockJson, ContextApi } from '../api/types';
+import type { BlockJson, WeileApi } from '../api/types';
 import { App } from '../App';
 import { thenHint } from '../components/ContextSidebar';
 import { buildExportFiles } from '../lib/export';
@@ -47,7 +47,7 @@ async function world() {
   return { api, set, ids: { anna: anna.id, bernd: bernd.id, clara: clara.id, meeting: meeting.id, call: call.id }, now: () => BASE + 3 * HOUR };
 }
 
-async function openPeople(api: ContextApi, now: () => number) {
+async function openPeople(api: WeileApi, now: () => number) {
   render(<App api={api} now={now} />);
   await screen.findByRole('button', { name: /Meeting/ });
   fireEvent.click(screen.getByRole('button', { name: 'Personen' }));
@@ -210,9 +210,9 @@ describe('Personenseite', () => {
     expect(within(side).getAllByRole('button').map((b) => b.textContent)).toEqual([expect.stringContaining('Anruf'), expect.stringContaining('Meeting')]);
     expect(within(side).getByText('Abteilung: Einkauf → Vertrieb')).toBeInTheDocument();
     expect(within(side).getByText('angelegt')).toBeInTheDocument();
-    expect(document.querySelector('#ctx-companies option')).toHaveAttribute('value', 'ACME');
-    await waitFor(() => expect(document.querySelectorAll('#ctx-departments option')).toHaveLength(1));
-    expect(document.querySelector('#ctx-departments option')).toHaveAttribute('value', 'Vertrieb');
+    expect(document.querySelector('#wl-companies option')).toHaveAttribute('value', 'ACME');
+    await waitFor(() => expect(document.querySelectorAll('#wl-departments option')).toHaveLength(1));
+    expect(document.querySelector('#wl-departments option')).toHaveAttribute('value', 'Vertrieb');
 
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

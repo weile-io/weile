@@ -86,10 +86,10 @@ fn restore_rejects_foreign_or_broken_files() {
     let d = tmp("reject");
     let bdir = d.0.join("backups");
     let (mut s, _) = Store::open_with_backups(&d.0.join("c.db"), &bdir, T0).unwrap();
-    for bad in ["../c.db", "c.db", "context-2024-01-01_000000Z-taeglich.db"] {
+    for bad in ["../c.db", "c.db", "weile-2024-01-01_000000Z-taeglich.db"] {
         assert!(s.restore_backup(&bdir, bad, T0).is_err(), "{bad}");
     }
-    let broken = "context-2025-12-13_130000Z-manuell.db";
+    let broken = "weile-2025-12-13_130000Z-manuell.db";
     std::fs::write(bdir.join(broken), b"kein SQLite").unwrap();
     assert!(s.restore_backup(&bdir, broken, T0).is_err());
     // Nichts zurückgespielt, nichts kaputt.

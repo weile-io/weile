@@ -286,7 +286,7 @@ export interface AgentStatus {
 }
 
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
-export interface ContextApi {
+export interface WeileApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
   getDocument(id: string): Promise<DocumentData>;
   saveDocument(id: string, blocks: BlockJson[]): Promise<SaveResult>;

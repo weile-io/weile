@@ -33,7 +33,7 @@ async function palette(text?: string) {
   return input;
 }
 
-const dayRow = (label: RegExp) => screen.getByText(label, { selector: 'li.ctx-day' });
+const dayRow = (label: RegExp) => screen.getByText(label, { selector: 'li.wl-day' });
 
 describe('Gehe zu Datum (F5)', () => {
   it('dateQuery: „gehe zu“, „zu“, „springe nach“ werden abgeschnitten', () => {
@@ -50,7 +50,7 @@ describe('Gehe zu Datum (F5)', () => {
     fireEvent.click(await screen.findByRole('option', { name: /Gehe zu gestern/ }));
     expect(input).not.toBeInTheDocument();
     await waitFor(() => expect(dayRow(/^Gestern/)).toHaveFocus());
-    expect(dayRow(/^Gestern/)).toHaveClass('ctx-day--target');
+    expect(dayRow(/^Gestern/)).toHaveClass('wl-day--target');
     expect(screen.queryByText(/keine Einträge/)).toBeNull();
   });
 
@@ -90,7 +90,7 @@ describe('Gehe zu Datum (F5)', () => {
     await waitFor(() => expect(screen.queryByRole('option', { name: /^Gehe zu \w+, / })).toBeNull());
     fireEvent.change(input, { target: { value: 'gehe zu 1.12.' } });
     fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(screen.getByText(/^Di\., 1\. Dez\./, { selector: 'li.ctx-day' })).toHaveFocus());
+    await waitFor(() => expect(screen.getByText(/^Di\., 1\. Dez\./, { selector: 'li.wl-day' })).toHaveFocus());
   });
 
   it('älter als alle Einträge: Hinweis am Ende der Liste; neuer als alle: am Anfang', async () => {

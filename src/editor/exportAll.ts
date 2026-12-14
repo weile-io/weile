@@ -1,5 +1,5 @@
 import { BlockNoteEditor } from '@blocknote/core';
-import type { BlockJson, ContextApi } from '../api/types';
+import type { BlockJson, WeileApi } from '../api/types';
 import { buildExportFiles, exportFolderName } from '../lib/export';
 import { peopleToVcards } from '../lib/vcard';
 
@@ -12,7 +12,7 @@ export function toMarkdown(blocks: BlockJson[]): string {
 }
 
 /** Alle Dokumente und Personen außerhalb des Papierkorbs exportieren; gibt den Zielordner zurück. Wird lazy geladen (BlockNote). */
-export async function exportAll(api: ContextApi, now: number): Promise<string> {
+export async function exportAll(api: WeileApi, now: number): Promise<string> {
   const [metas, people] = await Promise.all([api.listDocuments(), api.listPeople()]);
   const docs = await Promise.all(metas.map((m) => api.getDocument(m.id)));
   const names = new Map(people.map((p) => [p.id, p.displayName]));

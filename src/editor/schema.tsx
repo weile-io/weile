@@ -14,7 +14,7 @@ function DocLinkChip({ id }: { id: string }) {
   return (
     <a
       href="#"
-      className={missing ? 'ctx-doclink ctx-doclink--missing' : 'ctx-doclink'}
+      className={missing ? 'wl-doclink wl-doclink--missing' : 'wl-doclink'}
       title={missing ? 'Dokument existiert nicht mehr' : 'Dokument öffnen'}
       onClick={(e) => {
         e.preventDefault();
@@ -38,7 +38,7 @@ function PersonChip({ id }: { id: string }) {
   return (
     <a
       href="#"
-      className={missing ? 'ctx-person ctx-person--missing' : 'ctx-person'}
+      className={missing ? 'wl-person wl-person--missing' : 'wl-person'}
       title={missing ? 'Person existiert nicht mehr' : 'Person öffnen'}
       onClick={(e) => {
         e.preventDefault();
@@ -59,7 +59,7 @@ export const PersonMention = createReactInlineContentSpec(
 /** Tag im Text, z. B. #verein. */
 export const Tag = createReactInlineContentSpec(
   { type: 'tag', propSchema: { name: { default: '' } }, content: 'none' },
-  { render: ({ inlineContent }) => <span className="ctx-tag">#{inlineContent.props.name}</span> },
+  { render: ({ inlineContent }) => <span className="wl-tag">#{inlineContent.props.name}</span> },
 );
 
 /** Position eines Popovers unter einem Element bzw. Bereich (Fensterkoordinaten). */
@@ -75,7 +75,7 @@ function DueChip({ due, editable, onChange }: { due: DueValue; editable: boolean
     <>
       <button
         type="button"
-        className={`ctx-due ctx-due--${status}`}
+        className={`wl-due wl-due--${status}`}
         title={editable ? 'Fälligkeit ändern (zum Entfernen löschen)' : 'Fällig'}
         disabled={!editable}
         onClick={(e) => setAnchor(e.currentTarget.getBoundingClientRect())}

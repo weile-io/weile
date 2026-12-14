@@ -880,7 +880,7 @@ fn set_autostart(app: tauri::AppHandle, enabled: bool) -> CmdResult<autostart::S
     autostart::set(&app, enabled)
 }
 
-/// Probemeldung, um zu sehen, ob das System Benachrichtigungen von context zeigt.
+/// Probemeldung, um zu sehen, ob das System Benachrichtigungen von Weile zeigt.
 #[cfg(desktop)]
 #[tauri::command]
 fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {

@@ -46,7 +46,7 @@ for (const width of widths) {
 
     test('Dokument mit Seitenleiste', async ({ page }) => {
       await page.getByText('Architektur Weile').first().click();
-      await expect(page.locator('.ctx-editor .bn-editor')).toBeVisible();
+      await expect(page.locator('.wl-editor .bn-editor')).toBeVisible();
       await expectNoOverflow(page);
     });
 
@@ -76,14 +76,14 @@ for (const width of widths) {
 test('@ erwähnt eine Person im Editor; Klick öffnet die Personenseite', async ({ page }) => {
   await page.goto('/');
   await page.getByText('Einkauf').first().click();
-  const editor = page.locator('.ctx-editor .bn-editor');
+  const editor = page.locator('.wl-editor .bn-editor');
   await expect(editor).toBeVisible();
   await editor.locator('li, p').last().click();
   await page.keyboard.press('End');
   await page.keyboard.type(' @Sepp');
   await expect(page.getByText('Schützenverein · Vorstand · Kassier')).toBeVisible();
   await page.keyboard.press('Enter');
-  const chip = editor.locator('.ctx-person', { hasText: 'Sepp Huber' });
+  const chip = editor.locator('.wl-person', { hasText: 'Sepp Huber' });
   await expect(chip).toBeVisible();
   const side = page.getByRole('complementary', { name: 'Kontext' });
   await expect(side.getByRole('button', { name: /^Sepp Huber Schützenverein/ })).toBeVisible();

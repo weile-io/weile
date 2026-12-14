@@ -61,7 +61,7 @@ TypeScript). **Bewusste Abweichungen** von Tolaria:
 │  db/         Verbindung, Migrationen, Repositories (SQL)                        │
 └───────────────────────────────┬─────────────────────────────────────────────────┘
                                 │
-                       SQLite (WAL) – context.db
+                       SQLite (WAL) – weile.db
 ```
 
 **Grundsatz:** Die Logik (Diff, Versionierung, Kontext-Abfragen) liegt **in Rust**, nicht im
@@ -443,7 +443,7 @@ Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
   Frontend, weil sie BlockNote braucht, und wird an Rust übergeben.
 - Kein PDF/DOCX in v1 (die BlockNote-Exporter dafür sind `xl-*`/GPL).
 - **Umsetzung (Phase 3), Abweichungen vom Plan:**
-  - Ordner statt ZIP: `<Zielordner>/context-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
+  - Ordner statt ZIP: `<Zielordner>/weile-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
     schon, wird `-2`, `-3` … angehängt; es wird nichts überschrieben.
   - Zielordner (F4): Vor jedem Export öffnet das Backend selbst den nativen Ordnerdialog
     (`choose_export_dir`, Tauri-Dialog-Plugin, als `async`-Kommando, damit er nicht den
@@ -524,7 +524,7 @@ Agenten (z. B. Claude Code) greifen über das Model Context Protocol auf die Not
   `search_notes`, `list_notes`, `read_note` (optional `at` = früherer Stand), `context_around`
   (zu einem Dokument: `near`, `parallel`, `backlinks`; zu einem Zeitpunkt: Dokumente im Fenster
   nach Abstand), `note_history`, `create_note`, dazu für Personen (6.10) `search_people`,
-  `read_person`, `create_person`. Links erscheinen als `[[Titel]](context:ID)`, Erwähnungen als
+  `read_person`, `create_person`. Links erscheinen als `[[Titel]](weile:ID)`, Erwähnungen als
   `[@Name](person:ID)`.
 - **Schreiben nur als Anlegen.** `save_document` ersetzt immer den ganzen Stand; ein offener Editor
   würde eine Änderung des Agenten beim nächsten Speichern wieder entfernen. Neue Dokumente kann
@@ -606,7 +606,7 @@ Freitext-Notiz und **vCard-Import/-Export**.
 
 ### 6.11 Speicherort, Backups und Anhänge (Entscheidung 10.12.2026, umgesetzt 13.12.2026)
 
-Ausgangslage: Alles liegt in `context.db` (+ `-wal`, `-shm`) im App-Datenverzeichnis
+Ausgangslage: Alles liegt in `weile.db` (+ `-wal`, `-shm`) im App-Datenverzeichnis
 (damals `io.github.pwoehrl.context`). Es gibt keine automatische Sicherung, und der JSON-Export lässt
 sich nicht zurückspielen (6.7). Das größte reale Risiko ist Datenverlust, nicht Datendiebstahl.
 
@@ -625,12 +625,12 @@ sich nicht zurückspielen (6.7). Das größte reale Risiko ist Datenverlust, nic
   `previous`. Der Store bleibt während der Kopie gesperrt, damit nichts verloren geht. Der alte
   Ordner bleibt; die Ansicht bietet „Alten Ordner löschen …“ an (nur Datenbank samt WAL, Sperre,
   `attachments/`, `backups/`; fremde Dateien bleiben).
-- **Vorhandene Bibliothek öffnen:** gründlich geprüft (`integrity_check`, context-Datenbank, nicht
+- **Vorhandene Bibliothek öffnen:** gründlich geprüft (`integrity_check`, Weile-Datenbank, nicht
   neuer), vorher Backup der aktuellen; die bisherige bleibt unverändert.
-- **Sperrdatei** `context.lock` (Rechnername, PID, Zeit). Eine Sperre dieses Rechners zählt nicht
+- **Sperrdatei** `weile.lock` (Rechnername, PID, Zeit). Eine Sperre dieses Rechners zählt nicht
   (es läuft nur eine Instanz). Fremde Sperre: beim Start Dialog „Trotzdem öffnen / Anderen Ort
   wählen … / Beenden“, beim Wechseln Rückfrage in der Ansicht. Freigegeben beim Beenden.
-- **Ort nicht erreichbar** (gewählter Ordner ohne `context.db`): Dialog „Erneut versuchen / Anderen
+- **Ort nicht erreichbar** (gewählter Ordner ohne `weile.db`): Dialog „Erneut versuchen / Anderen
   Ort wählen … / Beenden“ in einem eigenen Thread; die Oberfläche lädt nach der Klärung neu. Der
   Standardordner ohne Datenbank gilt als erste Nutzung.
 - Rechnername über `COMPUTERNAME` bzw. das Programm `hostname`.
@@ -642,7 +642,7 @@ Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zwei
 
 ```
 <Bibliothek>/
-├─ context.db              Notizen, Historie, Personen, Metadaten der Anhänge
+├─ weile.db                Notizen, Historie, Personen, Metadaten der Anhänge
 ├─ attachments/            unveränderliche Dateien, Name = SHA-256 (ab Schritt 3)
 │  └─ 3f/3fa9…e1.pdf
 └─ backups/                Standardziel der Backups, verlegbar
@@ -654,7 +654,7 @@ Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zwei
 - **Verschieben:** Kopie über die Backup-API, `PRAGMA integrity_check` auf der Kopie, dann
   umschalten. Der alte Ordner bleibt, bis der neue einmal erfolgreich geöffnet wurde. Vorher
   läuft ein Backup.
-- **Vorhandene Bibliothek öffnen:** prüfen, dass es eine context-Datenbank ist; vor einer
+- **Vorhandene Bibliothek öffnen:** prüfen, dass es eine Weile-Datenbank ist; vor einer
   Migration ein Backup.
 - **Ort nicht erreichbar** (Platte abgezogen, Netz weg): Dialog „Erneut versuchen / Anderen
   Ort wählen / Beenden“. **Nie still eine neue, leere Datenbank anlegen** – sonst wirkt alles
@@ -665,7 +665,7 @@ Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zwei
     gemeinsamen Speicher brauchen (wal.html).
   - Wird die Datenbankdatei von ihrer WAL-Datei getrennt, können bestätigte Transaktionen
     verloren gehen oder die Datei kaputtgehen (wal.html, Abschnitt 4; howtocorrupt.html 1.4).
-  - Sync-Dienste übertragen `context.db`, `-wal` und `-shm` einzeln und zeitversetzt. Dass das
+  - Sync-Dienste übertragen `weile.db`, `-wal` und `-shm` einzeln und zeitversetzt. Dass das
     genau diese Trennung bewirkt, ist **unsere Schlussfolgerung**; die SQLite-Doku erwähnt
     Cloud-Sync-Dienste nicht.
   - Unter Windows kann „Dokumente“ von OneDrive umgeleitet sein (Erfahrungswissen, nicht geprüft).
@@ -677,8 +677,8 @@ Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zwei
 
 **Stand der Umsetzung** (`crates/weile-core/src/backup.rs`, `src-tauri/src/backups.rs`):
 `VACUUM INTO` statt Backup-API zum Sichern (eine Datei, keine WAL-Reste), Prüfung mit
-`integrity_check` und „ist eine context-Datenbank“; fehlerhafte Kopien werden gelöscht und
-gemeldet. Dateiname `context-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC). Beim Start: vor einer
+`integrity_check` und „ist eine Weile-Datenbank“; fehlerhafte Kopien werden gelöscht und
+gemeldet. Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC). Beim Start: vor einer
 Migration sichern (scheitert das, wird nicht migriert und die App meldet es und beendet sich),
 danach täglich, wenn das letzte älter als 24 h ist; solange die App läuft, wird stündlich
 nachgesehen. Wiederherstellen über die Backup-API in die laufende Verbindung, vorher Sicherung
@@ -762,7 +762,7 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   entfernt ein Aufräumlauf; ein fehlender Anhang wird als solcher angezeigt.
 - **Löschen:** Eine Datei darf erst weg, wenn keine Fassung mehr auf sie verweist (auch nicht im
   Papierkorb). Auf SSDs ist physisches Entfernen nicht garantiert (wie bei `secure_delete`).
-- **Anzeige:** eigenes Protokoll (z. B. `context-file://<hash>`), das Rust auflöst; das Frontend
+- **Anzeige:** eigenes Protokoll (z. B. `weile-file://<hash>`), das Rust auflöst; das Frontend
   bekommt keinen freien Dateizugriff. Hash-Namen schließen Pfadangriffe über Dateinamen aus.
 - **Später:** Vorschaubilder als Cache (nicht im Backup), PDF-Text für FTS5, Export nach
   `attachments/` mit relativen Links im Markdown, MCP zeigt zunächst nur Name und Typ.
@@ -780,13 +780,10 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
 - Produktname und Kennung: `Weile`, `io.github.pwoehrl.weile` (vorher `context`,
   `io.github.pwoehrl.context`). Grund: Weitergabe ist geplant, „context“ ist generisch und
   kollidiert unter Linux mit ConTeXt. Weitergabe international → englische Oberfläche (F24).
-- Die Kennung bestimmt die Ordner der App. **Übernahme beim ersten Start**
-  (`library::adopt_previous_app`): Hat Weile noch keine `location.json` und im eigenen
-  Standardordner keine Bibliothek, wird die Bibliothek der früheren App übernommen – ihr
-  gewählter Ort, sonst ihr Standardordner. Es wird nichts kopiert; Weiles `location.json` zeigt
-  auf die vorhandenen Daten. Verschieben in Weiles eigenen Ordner geht danach über „Speicherort“.
-- **Unverändert** (Datenverträglichkeit): `context.db`, `context.lock`, Präfix der Backup-Dateien
-  `context-…`. Protokoll und Crates wurden am 14.12.2026 nachgezogen (6.13).
+- Die Kennung bestimmt die Ordner der App. Bis 14.12.2026 übernahm Weile beim ersten Start die
+  Bibliothek der früheren App (`library::adopt_previous_app`); entfernt mit 6.13.
+- Damals bewusst unverändert, mit 6.13 nachgezogen: Datenbank-, Sperr- und Backup-Dateinamen,
+  Anhang-Protokoll, Rust-Crates.
 - **Programmdatei** heißt seit dem 13.12.2026 `weile` (`[[bin]]` in `src-tauri/Cargo.toml`,
   `mainBinaryName` in `tauri.conf.json`), vorher `context-app`. Unter Linux ist das der Absender
   der Benachrichtigungen und der Befehl im `.deb` (`/usr/bin/weile`). Autostart-Einträge zeigen
@@ -794,8 +791,6 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
 - **Neu benannt:** Fenster, Tray, Dialoge, Meldungen, Exportordner (`weile-export-…`),
   vCard-Datei (`weile-personen-…`), MCP-Servername (`weile`; ein schon eingetragener Agent mit
   dem Namen `context` funktioniert weiter, der Name ist nur ein lokaler Alias).
-- Folgen auf dem Rechner: Benachrichtigungen müssen für „Weile“ neu erlaubt werden (an die Kennung
-  gebunden); ein Autostart-Eintrag der früheren App bleibt liegen.
 - **Logo** (F12): Punkt auf einer Zeitlinie mit zwei Ringen („zeitlich nah“), weiß auf der
   Akzentfarbe, der Punkt warm gelb („der Moment“). Quelle `src-tauri/icons/source.svg`, alle
   Größen per `npx tauri icon src-tauri/icons/source.svg -o src-tauri/icons` (ohne android/ios).
@@ -803,7 +798,9 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   gerendert als 44×44-PNG `tray-template.png` (Linie, ein Ring, Punkt); macOS färbt es hell/dunkel.
   Windows und Linux zeigen im Tray das farbige App-Symbol.
 
-### 6.13 Domain weile.io (14.12.2026)
+### 6.13 Domain weile.io, vollständige Umbenennung (14.12.2026)
+
+Es gab noch keine produktive Installation; deshalb ist alles umbenannt, ohne Übernahme alter Daten.
 
 - **Kennung** `io.weile.desktop` (vorher `io.github.pwoehrl.weile`), umgekehrt gebildet aus der
   Domain. Nicht `io.weile.app`: Die Tauri-CLI warnt bei Kennungen auf `.app`, weil das unter macOS
@@ -812,17 +809,18 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
 - **Herausgeber** `Weile`, **Homepage** `https://weile.io` (`bundle` in `tauri.conf.json`). Ohne
   Angabe nimmt Tauri das zweite Glied der Kennung als Herausgeber (Hersteller im Windows-Installer,
   Maintainer im `.deb`, laut Doku-Kommentar in `tauri-utils` 2.11.0) – bisher also „github“.
-- **Übernahme beim ersten Start** wie in 6.12, jetzt für beide früheren Kennungen, neueste zuerst
-  (`OLD_IDENTIFIERS` in `src-tauri/src/library.rs`). Die erste gefundene Bibliothek gewinnt; bei
-  einem Fehler wird nicht auf die ältere ausgewichen. Folgen wie in 6.12: Benachrichtigungen neu
-  erlauben, Autostart-Eintrag (heißt weiter „Weile“) zeigt nach einem Start wieder richtig.
-- **Interne Namen nachgezogen** (ohne Datenfolgen): Crates `weile-core`, `weile-mcp`, `weile-app`
-  (Ordner `crates/weile-*`), npm-Paket `weile`, CI-Artefakte `weile-<OS>`, Anhang-Protokoll
-  `weile-file://` (gespeichert wird `attachment:<hash>`, das Protokoll entsteht erst beim Anzeigen).
-- **Bewusst unverändert:** `context.db`, `context.lock`, Backup-Präfix `context-…` (Dateien in
-  vorhandenen Bibliotheken; Umbenennen bräuchte eine Migration mit eigenem Fehlerrisiko), der
-  fachliche Begriff „Kontext“ (`ContextSidebar`, `context_around`, `contextWindow`) und das
-  GitHub-Repository `pwoehrl/context`.
+- **Dateien der Bibliothek:** `weile.db`, `weile.lock`, Backups `weile-JJJJ-MM-TT_hhmmssZ-….db`.
+- **Code:** Crates `weile-core`, `weile-mcp`, `weile-app` (Ordner `crates/weile-*`), npm-Paket
+  `weile`, CI-Artefakte `weile-<OS>`, Anhang-Protokoll `weile-file://`, Frontend-Schnittstelle
+  `WeileApi`, MCP-Server `WeileServer`, CSS-Präfix `wl-` (vorher `ctx-`), Dokument-Links im
+  Markdown der Agenten `[[Titel]](weile:ID)`.
+- **Keine Übernahme** alter Ordner mehr (`adopt_previous_app` entfernt). Wer eine Entwicklungs-
+  Bibliothek weiter nutzen will: über „Speicherort“ → „Andere Bibliothek öffnen“ geht das nicht,
+  weil dort `weile.db` erwartet wird; `context.db` (+ `-wal`/`-shm`) von Hand in `weile.db`
+  umbenennen und den Ordner dann öffnen.
+- **Bleibt:** der fachliche Begriff „Kontext“ (`ContextSidebar`, `context_around`,
+  `contextWindow`), Kontextmenü (`ContextMenu`), „Model Context Protocol“.
+- **Noch offen:** das GitHub-Repository heißt `pwoehrl/context` und wird später umgezogen.
 
 ## 7. Projektstruktur & Werkzeuge
 
@@ -833,7 +831,7 @@ weile/
 ├─ crates/weile-mcp/        MCP-Server für KI-Agenten (Werkzeuge, Markdown, HTTP + Token)
 ├─ src-tauri/                 Tauri-Hülle: dünne Commands → weile-core, App-Datenverzeichnis
 ├─ src/                       React-App
-│  ├─ api/                    ContextApi (Tauri) + In-Memory-Variante für Browser und Tests
+│  ├─ api/                    WeileApi (Tauri) + In-Memory-Variante für Browser und Tests
 │  ├─ editor/                 EditorAdapter: BlockNote-Schema (docLink, tag), Speichern
 │  ├─ views/ components/ lib/
 ├─ docs/                      ARCHITECTURE.md, UI.md, spikes/

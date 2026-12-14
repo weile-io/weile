@@ -20,7 +20,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::server::{ContextServer, Shared};
+use crate::server::{Shared, WeileServer};
 
 pub const PATH: &str = "/mcp";
 
@@ -96,9 +96,9 @@ pub async fn start(shared: Shared, port: u16, token: String) -> std::io::Result<
     let config = StreamableHttpServerConfig::default()
         .with_cancellation_token(cancel.child_token())
         .enforce_origin_validation();
-    let service: StreamableHttpService<ContextServer, LocalSessionManager> =
+    let service: StreamableHttpService<WeileServer, LocalSessionManager> =
         StreamableHttpService::new(
-            move || Ok(ContextServer::new(shared.clone())),
+            move || Ok(WeileServer::new(shared.clone())),
             Default::default(),
             config,
         );

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ContextApi, DocumentMeta, MentionedPerson, NearDocument, ParallelDocument } from '../api/types';
+import type { WeileApi, DocumentMeta, MentionedPerson, NearDocument, ParallelDocument } from '../api/types';
 import { docLinkStore, documentLabel, personStore } from '../editor/docLinkStore';
 import { useContextMenu } from './ContextMenu';
 import { personSubtitle } from '../lib/people';
@@ -19,7 +19,7 @@ export const WINDOWS: { hours: number; label: string }[] = [
 export const DEFAULT_WINDOW_HOURS = 12;
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   doc: Pick<DocumentMeta, 'id' | 'anchorAt'>;
   /** Ändert sich nach Speichern/Umdatieren, damit die Abschnitte neu geladen werden. */
   refreshKey: number;
@@ -91,10 +91,10 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const card = (m: DocumentMeta, meta: string, extra?: string, key = m.id, badges: string[] = []) => {
     const open = preview === key;
     return (
-      <li key={key} className={extra ? 'ctx-card ctx-card--shared' : 'ctx-card'}>
+      <li key={key} className={extra ? 'wl-card wl-card--shared' : 'wl-card'}>
         <button
           type="button"
-          className="ctx-card__head"
+          className="wl-card__head"
           aria-expanded={open}
           title={onOpenSide ? 'Klick: Vorschau · Doppelklick: öffnen · Strg/⌘+Klick: daneben öffnen' : 'Klick: Vorschau · Doppelklick: öffnen'}
           onClick={(e) => {
@@ -110,29 +110,29 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
             ])
           }
         >
-          <span className="ctx-card__meta">{meta}</span>
-          <span className="ctx-card__title">{cardTitle(m)}</span>
+          <span className="wl-card__meta">{meta}</span>
+          <span className="wl-card__title">{cardTitle(m)}</span>
           <TaskBadge meta={m} now={Date.now} />
           {badges.length > 0 && (
-            <span className="ctx-card__badges">
+            <span className="wl-card__badges">
               {badges.map((b) => (
-                <span key={b} className="ctx-badge">
+                <span key={b} className="wl-badge">
                   {b}
                 </span>
               ))}
             </span>
           )}
-          {extra && <span className="ctx-card__shared">{extra}</span>}
+          {extra && <span className="wl-card__shared">{extra}</span>}
         </button>
         {open && (
-          <div className="ctx-card__preview">
+          <div className="wl-card__preview">
             <p>{m.snippet || 'Leer'}</p>
-            <div className="ctx-card__actions">
-              <button type="button" className="ctx-btn ctx-btn--small" onClick={() => onOpen(m.id)}>
+            <div className="wl-card__actions">
+              <button type="button" className="wl-btn wl-btn--small" onClick={() => onOpen(m.id)}>
                 Öffnen
               </button>
               {onOpenSide && (
-                <button type="button" className="ctx-btn ctx-btn--small" title="Neben dem aktuellen Dokument öffnen" onClick={() => onOpenSide(m.id)}>
+                <button type="button" className="wl-btn wl-btn--small" title="Neben dem aktuellen Dokument öffnen" onClick={() => onOpenSide(m.id)}>
                   Daneben öffnen
                 </button>
               )}
@@ -151,13 +151,13 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const backlinkRest = backlinks.filter((b) => !nearIds.has(b.id) && !parallelIds.has(b.id));
 
   return (
-    <aside className="ctx-sidebar" aria-label="Kontext">
+    <aside className="wl-sidebar" aria-label="Kontext">
       {menu.element}
       <section>
-        <div className="ctx-sidebar__row">
-          <h2 className="ctx-sidebar__h">Zeitlich nah</h2>
+        <div className="wl-sidebar__row">
+          <h2 className="wl-sidebar__h">Zeitlich nah</h2>
           <select
-            className="ctx-window-select"
+            className="wl-window-select"
             aria-label="Zeitfenster"
             value={hours ?? DEFAULT_WINDOW_HOURS}
             onChange={(e) => pickWindow(Number(e.target.value))}
@@ -169,7 +169,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
             ))}
           </select>
         </div>
-        <ul className="ctx-cards">
+        <ul className="wl-cards">
           {near.map((n) =>
             card(
               n,
@@ -182,11 +182,11 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
             ),
           )}
         </ul>
-        {near.length === 0 && <p className="ctx-hint">Nichts in diesem Zeitfenster.</p>}
+        {near.length === 0 && <p className="wl-hint">Nichts in diesem Zeitfenster.</p>}
       </section>
       <section>
-        <h2 className="ctx-sidebar__h">Parallel bearbeitet</h2>
-        <ul className="ctx-cards">
+        <h2 className="wl-sidebar__h">Parallel bearbeitet</h2>
+        <ul className="wl-cards">
           {parallelRest.map((p) =>
             card(
               p,
@@ -198,31 +198,31 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
           )}
         </ul>
         {parallelRest.length === 0 && (
-          <p className="ctx-hint">{parallel.length ? 'Steht schon unter „Zeitlich nah“.' : 'Nichts gleichzeitig bearbeitet.'}</p>
+          <p className="wl-hint">{parallel.length ? 'Steht schon unter „Zeitlich nah“.' : 'Nichts gleichzeitig bearbeitet.'}</p>
         )}
       </section>
       <section>
-        <h2 className="ctx-sidebar__h">Backlinks</h2>
-        <ul className="ctx-cards">{backlinkRest.map((b) => card(b, when(b), undefined, `bl-${b.id}`))}</ul>
-        {backlinkRest.length === 0 && <p className="ctx-hint">{backlinks.length ? 'Steht schon weiter oben.' : 'Noch keine Backlinks.'}</p>}
+        <h2 className="wl-sidebar__h">Backlinks</h2>
+        <ul className="wl-cards">{backlinkRest.map((b) => card(b, when(b), undefined, `bl-${b.id}`))}</ul>
+        {backlinkRest.length === 0 && <p className="wl-hint">{backlinks.length ? 'Steht schon weiter oben.' : 'Noch keine Backlinks.'}</p>}
       </section>
       <section>
-        <h2 className="ctx-sidebar__h">Personen</h2>
-        <ul className="ctx-cards">
+        <h2 className="wl-sidebar__h">Personen</h2>
+        <ul className="wl-cards">
           {people.map((m) => {
             const hint = thenHint(m);
             return (
-              <li key={m.person.id} className="ctx-card">
-                <button type="button" className="ctx-card__head" title="Person öffnen" onClick={() => onOpenPerson(m.person.id)}>
-                  <span className="ctx-card__title">{m.person.displayName}</span>
-                  {personSubtitle(m.person) && <span className="ctx-card__meta">{personSubtitle(m.person)}</span>}
-                  {hint && <span className="ctx-card__shared">{hint}</span>}
+              <li key={m.person.id} className="wl-card">
+                <button type="button" className="wl-card__head" title="Person öffnen" onClick={() => onOpenPerson(m.person.id)}>
+                  <span className="wl-card__title">{m.person.displayName}</span>
+                  {personSubtitle(m.person) && <span className="wl-card__meta">{personSubtitle(m.person)}</span>}
+                  {hint && <span className="wl-card__shared">{hint}</span>}
                 </button>
               </li>
             );
           })}
         </ul>
-        {people.length === 0 && <p className="ctx-hint">Niemand erwähnt. Mit @ eine Person erwähnen.</p>}
+        {people.length === 0 && <p className="wl-hint">Niemand erwähnt. Mit @ eine Person erwähnen.</p>}
       </section>
     </aside>
   );

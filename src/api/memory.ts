@@ -6,7 +6,7 @@ import {
   type BlockJson,
   type Attachment,
   type BlockVersion,
-  type ContextApi,
+  type WeileApi,
   type DocumentData,
   type DocumentMeta,
   type ExportFile,
@@ -96,7 +96,7 @@ export interface MemoryApiExtras {
   calls: string[];
 }
 
-export function createMemoryApi(clock: () => number = Date.now): ContextApi & MemoryApiExtras {
+export function createMemoryApi(clock: () => number = Date.now): WeileApi & MemoryApiExtras {
   const docs = new Map<string, Entry>();
   const people = new Map<string, PersonEntry>();
   const settings = new Map<string, unknown>();
@@ -167,7 +167,7 @@ export function createMemoryApi(clock: () => number = Date.now): ContextApi & Me
   const live = () => [...docs.values()].filter((e) => e.meta.deletedAt === null).map(metaOf);
   const byAnchorDesc = (a: DocumentMeta, b: DocumentMeta) => b.anchorAt - a.anchorAt || b.id.localeCompare(a.id);
 
-  const api: ContextApi = {
+  const api: WeileApi = {
     async createDocument(tz, anchorAt) {
       if (!tz.trim()) throw new Error('Ungültig: Zeitzone fehlt');
       const now = clock();

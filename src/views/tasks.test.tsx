@@ -146,7 +146,7 @@ describe('Aufgabenansicht', () => {
     fireEvent.click(box);
     await waitFor(() => expect(screen.getByText('2 offen')).toBeInTheDocument());
     expect(box).toBeChecked();
-    expect(box.closest('li')).toHaveClass('ctx-task--done');
+    expect(box.closest('li')).toHaveClass('wl-task--done');
     const doc = await api.getDocument(plan);
     expect(doc.blocks[1].props.checked).toBe(true);
     expect(await api.history(plan)).toHaveLength(2);
@@ -221,7 +221,7 @@ describe('Aufgabenansicht: Fälligkeit', () => {
     expect(names('Demnächst')).toEqual(['Später']);
     expect(screen.getByRole('heading', { name: 'Ohne Fälligkeit' })).toBeInTheDocument();
     expect(names('Wattturnier')).toEqual(['Ohne']);
-    expect(screen.getByRole('button', { name: 'Fällig gestern – ändern' })).toHaveClass('ctx-due--overdue');
+    expect(screen.getByRole('button', { name: 'Fällig gestern – ändern' })).toHaveClass('wl-due--overdue');
   });
 
   it('setzt, ändert und entfernt die Fälligkeit aus der Liste', async () => {
@@ -260,7 +260,7 @@ describe('Aufgabenansicht: Fälligkeit', () => {
       let t = BASE + HOUR;
       render(<App api={api} now={() => t} />);
       const badge = await screen.findByRole('img', { name: '1 offene Aufgabe, nächste fällig heute' });
-      expect(badge).toHaveClass('ctx-taskbadge--today');
+      expect(badge).toHaveClass('wl-taskbadge--today');
       fireEvent.click(screen.getByRole('button', { name: 'Aufgaben' }));
       await screen.findByRole('heading', { name: 'Aufgaben' });
       expect(screen.getByRole('region', { name: 'Heute' })).toBeInTheDocument();
@@ -269,7 +269,7 @@ describe('Aufgabenansicht: Fälligkeit', () => {
       act(() => vi.advanceTimersByTime(TICK_MS));
       expect(screen.getByRole('region', { name: 'Überfällig' })).toBeInTheDocument();
       expect(screen.queryByRole('region', { name: 'Heute' })).toBeNull();
-      expect(screen.getByRole('button', { name: 'Fällig gestern – ändern' })).toHaveClass('ctx-due--overdue');
+      expect(screen.getByRole('button', { name: 'Fällig gestern – ändern' })).toHaveClass('wl-due--overdue');
     } finally {
       vi.useRealTimers();
     }
@@ -306,7 +306,7 @@ describe('F15: Aufgaben an Dokumentkarten und Sprung zum Block', () => {
     await api.setTitle(c.id, 'Keine');
     render(<App api={api} now={() => BASE + HOUR} />);
     const badgeA = await screen.findByRole('img', { name: '2 offene Aufgaben, nächste fällig gestern' });
-    expect(badgeA).toHaveClass('ctx-taskbadge--overdue');
+    expect(badgeA).toHaveClass('wl-taskbadge--overdue');
     expect(badgeA).toHaveTextContent('☐ 2 · gestern');
     expect(screen.getByRole('img', { name: '1 offene Aufgabe' })).toHaveTextContent('☐ 1');
     expect(within(screen.getByRole('button', { name: /Keine/ })).queryByRole('img')).toBeNull();

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { createMemoryApi } from '../api/memory';
-import type { ContextApi } from '../api/types';
+import type { WeileApi } from '../api/types';
 import { App } from '../App';
 import { DocWindow } from '../DocWindow';
 import { appMenu, docMenu } from '../test/menu';
@@ -74,7 +74,7 @@ describe('Notiz in eigenem Fenster', () => {
 
 describe('DocWindow', () => {
   function setup() {
-    const api: ContextApi = createMemoryApi(() => NOW);
+    const api: WeileApi = createMemoryApi(() => NOW);
     api.setWindowTitle = vi.fn(async () => {});
     api.showInMain = vi.fn(async () => {});
     api.notifyDocumentsChanged = vi.fn(async () => {});

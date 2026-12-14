@@ -21,7 +21,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
-import type { BlockJson, ContextApi } from '../api/types';
+import type { BlockJson, WeileApi } from '../api/types';
 import { normalizeTag } from '../lib/blocks';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
 import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
@@ -33,7 +33,7 @@ import { popoverPosition, schema } from './schema';
 export const SAVE_DELAY_MS = 800;
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   documentId: string;
   anchorAt: number;
   initialBlocks: BlockJson[];
@@ -73,7 +73,7 @@ function HistoryButton({ onOpen }: { onOpen: (blockId: string) => void }) {
   if (!block) return null;
   return (
     <Components.SideMenu.Button
-      className="bn-button ctx-sidemenu-history"
+      className="bn-button wl-sidemenu-history"
       label="Verlauf dieses Blocks"
       icon={<ClockIcon />}
       onClick={() => onOpen(block.id)}
@@ -271,7 +271,7 @@ export function Editor({
     if (!focusBlockId || !editor.getBlock(focusBlockId)) return;
     editor.setTextCursorPosition(focusBlockId, 'end');
     editor.focus();
-    const el = document.querySelector(`.ctx-editor [data-id="${CSS.escape(focusBlockId)}"]`);
+    const el = document.querySelector(`.wl-editor [data-id="${CSS.escape(focusBlockId)}"]`);
     el?.scrollIntoView?.({ block: 'center' });
     setFlash(focusBlockId);
     const timer = setTimeout(() => setFlash(null), 2500);
@@ -280,9 +280,9 @@ export function Editor({
 
   // Hervorhebung über die data-id-Attribute, die BlockNote an jeden Block schreibt.
   const highlightCss = highlight
-    .map((id) => `.ctx-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
+    .map((id) => `.wl-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
     .join(',\n');
-  const removedCss = removed.map((id) => `.ctx-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`).join(',\n');
+  const removedCss = removed.map((id) => `.wl-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`).join(',\n');
 
   return (
     <BlockNoteView
@@ -292,7 +292,7 @@ export function Editor({
       onChange={onChange}
       slashMenu={false}
       sideMenu={!onBlockHistory}
-      className={editable ? 'ctx-editor' : 'ctx-editor ctx-editor--readonly'}
+      className={editable ? 'wl-editor' : 'wl-editor wl-editor--readonly'}
       onKeyDownCapture={(e) => {
         // Strg/⌘+Umschalt+H: Verlauf des Blocks, in dem der Cursor steht.
         if (onBlockHistory && editable && (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
@@ -314,7 +314,7 @@ export function Editor({
         />
       )}
       {flash && (
-        <style>{`.ctx-editor [data-id="${CSS.escape(flash)}"] > .bn-block-content { animation: ctx-flash 2.5s ease-out; border-radius: 6px; }`}</style>
+        <style>{`.wl-editor [data-id="${CSS.escape(flash)}"] > .bn-block-content { animation: wl-flash 2.5s ease-out; border-radius: 6px; }`}</style>
       )}
       {highlightCss && <style>{`${highlightCss} { background: var(--changed-bg); border-radius: 6px; }`}</style>}
       {removedCss && (

@@ -50,7 +50,7 @@ describe('Einstellungen', () => {
     for (const group of ['Allgemein', 'Daten', 'KI-Agenten']) {
       expect(within(page).getByRole('heading', { name: group })).toBeInTheDocument();
     }
-    expect(screen.getByText('Einstellungen', { selector: '.ctx-nav__item' })).toBeInTheDocument();
+    expect(screen.getByText('Einstellungen', { selector: '.wl-nav__item' })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('main', { name: 'Einstellungen' })).toBeNull());

@@ -20,7 +20,7 @@ pub struct Names<'a> {
     pub person: &'a dyn Fn(&str) -> Option<String>,
 }
 
-/// Rendert Blöcke als Markdown. Links: `[[Titel]](context:ID)`, Personen: `[@Name](person:ID)`.
+/// Rendert Blöcke als Markdown. Links: `[[Titel]](weile:ID)`, Personen: `[@Name](person:ID)`.
 pub fn to_markdown(blocks: &[Block], names: &Names) -> String {
     let mut out = Vec::new();
     render_blocks(blocks, 0, names, &mut out);
@@ -111,7 +111,7 @@ fn inline(content: Option<&Value>, names: &Names) -> String {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let title = (names.document)(id).unwrap_or_else(|| "(Dokument)".into());
-                s.push_str(&format!("[[{title}]](context:{id})"));
+                s.push_str(&format!("[[{title}]](weile:{id})"));
             }
             "personMention" => {
                 let id = props
@@ -505,7 +505,7 @@ mod tests {
         ];
         assert_eq!(
             to_markdown(&blocks, &NAMES),
-            "## Ziel\nSiehe [[Planung]](context:d1) #projekt**wichtig**\n- oben\n  - [x] erledigt\n1. eins\n2. zwei\n```rust\nfn main() {}\n```"
+            "## Ziel\nSiehe [[Planung]](weile:d1) #projekt**wichtig**\n- oben\n  - [x] erledigt\n1. eins\n2. zwei\n```rust\nfn main() {}\n```"
         );
     }
 

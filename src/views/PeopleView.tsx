@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ContextApi, Person } from '../api/types';
+import type { WeileApi, Person } from '../api/types';
 import { Menu } from '../components/Menu';
 import { personStore } from '../editor/docLinkStore';
 import { isTyping } from '../lib/keys';
@@ -11,7 +11,7 @@ export const PEOPLE_SEARCH_DELAY_MS = 150;
 const NO_COMPANY = ' ';
 
 interface Props {
-  api: ContextApi;
+  api: WeileApi;
   now: () => number;
   onOpen: (id: string, fresh?: boolean) => void;
   onError: (message: string) => void;
@@ -28,7 +28,7 @@ export function vcardFileName(now: number): string {
 }
 
 /** Alle Personen als .vcf in den Download-Ordner; gibt den Pfad und die Anzahl zurück. */
-export async function exportVcards(api: ContextApi, now: number): Promise<{ path: string; count: number }> {
+export async function exportVcards(api: WeileApi, now: number): Promise<{ path: string; count: number }> {
   const people = await api.listPeople();
   if (!people.length) return { path: '', count: 0 };
   return { path: await api.saveDownload(vcardFileName(now), peopleToVcards(people)), count: people.length };
@@ -158,9 +158,9 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
     .forEach((p) => groups.set(p.company, [...(groups.get(p.company) ?? []), p]));
 
   return (
-    <main className="ctx-people" aria-busy={people === null}>
-      <div className="ctx-people__head">
-        <h1 className="ctx-trash__title">Personen</h1>
+    <main className="wl-people" aria-busy={people === null}>
+      <div className="wl-people__head">
+        <h1 className="wl-trash__title">Personen</h1>
         <Menu
           label="Weitere Aktionen für Personen"
           items={[
@@ -178,13 +178,13 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
           onChange={(e) => void importFiles(e.target.files)}
         />
       </div>
-      <div className="ctx-search">
+      <div className="wl-search">
         <input
           ref={searchRef}
           type="search"
-          className="ctx-search__input"
+          className="wl-search__input"
           aria-label="Personen suchen"
-          aria-describedby="ctx-people-hint"
+          aria-describedby="wl-people-hint"
           placeholder="Suchen oder neue Person anlegen …  –  Taste /"
           autoFocus={focusNew}
           value={query}
@@ -199,7 +199,7 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
             }
           }}
         />
-        <select className="ctx-select" aria-label="Firma" value={company} onChange={(e) => setCompany(e.target.value)}>
+        <select className="wl-select" aria-label="Firma" value={company} onChange={(e) => setCompany(e.target.value)}>
           <option value="">Alle Firmen</option>
           {companies.map(([c, n]) => (
             <option key={c} value={c}>
@@ -210,18 +210,18 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
         </select>
       </div>
       {status && (
-        <div className="ctx-notice" role="status">
+        <div className="wl-notice" role="status">
           <span>{status}</span>
-          <button type="button" className="ctx-btn ctx-btn--quiet" aria-label="Hinweis schließen" onClick={() => setStatus(null)}>
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label="Hinweis schließen" onClick={() => setStatus(null)}>
             ×
           </button>
         </div>
       )}
-      <p id="ctx-people-hint" className="ctx-visually-hidden">
+      <p id="wl-people-hint" className="wl-visually-hidden">
         Enter öffnet die passende Person oder legt eine neue an.
       </p>
       {offerCreate && (
-        <button type="button" className="ctx-people__create" onClick={() => void create()}>
+        <button type="button" className="wl-people__create" onClick={() => void create()}>
           <span>
             Neue Person „{typed}“ anlegen
           </span>
@@ -229,22 +229,22 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
         </button>
       )}
       {people !== null && people.length === 0 && !offerCreate && (
-        <p className="ctx-hint">
+        <p className="wl-hint">
           {query || company ? 'Keine passenden Personen.' : 'Noch keine Personen. Oben einen Namen eingeben oder über „…“ eine vCard importieren.'}
         </p>
       )}
       {[...groups.entries()].map(([c, list]) => (
         <section key={c || NO_COMPANY} aria-label={c || 'Ohne Firma'}>
-          <h2 className="ctx-day">{c || 'Ohne Firma'}</h2>
-          <ul className="ctx-people__list">
+          <h2 className="wl-day">{c || 'Ohne Firma'}</h2>
+          <ul className="wl-people__list">
             {list.map((p) => (
               <li key={p.id}>
-                <button type="button" className="ctx-entry" onClick={() => onOpen(p.id)}>
-                  <span className="ctx-entry__main">
-                    <span className="ctx-entry__title">{p.displayName}</span>
-                    <span className="ctx-entry__snippet">{[p.department, p.jobTitle].filter(Boolean).join(' · ') || ' '}</span>
+                <button type="button" className="wl-entry" onClick={() => onOpen(p.id)}>
+                  <span className="wl-entry__main">
+                    <span className="wl-entry__title">{p.displayName}</span>
+                    <span className="wl-entry__snippet">{[p.department, p.jobTitle].filter(Boolean).join(' · ') || ' '}</span>
                   </span>
-                  <span className="ctx-people__contact">{p.emails[0]?.value ?? p.phones[0]?.value ?? ''}</span>
+                  <span className="wl-people__contact">{p.emails[0]?.value ?? p.phones[0]?.value ?? ''}</span>
                 </button>
               </li>
             ))}

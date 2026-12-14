@@ -15,11 +15,6 @@ use weile_core::backup::Reason;
 use weile_core::library::{self, Location, Lock};
 use weile_core::Store;
 
-/// Frühere Kennungen der App, neueste zuerst; die Bibliothek der ersten gefundenen wird beim ersten
-/// Start übernommen. `io.github.pwoehrl.weile` bis zur Domain weile.io (14.12.2026),
-/// `io.github.pwoehrl.context` bis zur Umbenennung in „Weile“ (13.12.2026).
-const OLD_IDENTIFIERS: [&str; 2] = ["io.github.pwoehrl.weile", "io.github.pwoehrl.context"];
-
 pub struct State {
     dir: Mutex<PathBuf>,
     default_dir: PathBuf,
@@ -34,28 +29,6 @@ impl State {
         let p = app.path();
         let default_dir = p.app_data_dir().map_err(|e| e.to_string())?;
         let config_dir = p.app_config_dir().map_err(|e| e.to_string())?;
-        // Jede frühere Kennung hatte eigene Ordner. Nach der ersten Übernahme gibt es eine
-        // `location.json`, dann tut `adopt_previous_app` nichts mehr.
-        for id in OLD_IDENTIFIERS {
-            let old = |d: &Path| d.with_file_name(id);
-            match library::adopt_previous_app(
-                &config_dir,
-                &default_dir,
-                &old(&config_dir),
-                &old(&default_dir),
-            ) {
-                Ok(Some(d)) => {
-                    eprintln!("weile: Bibliothek von {id} übernommen: {}", d.display());
-                    break;
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    // Nicht auf eine ältere Kennung ausweichen: Die hätte veraltete Daten.
-                    eprintln!("weile: Übernahme der Bibliothek von {id} fehlgeschlagen: {e}");
-                    break;
-                }
-            }
-        }
         let (dir, _) = library::resolve(&config_dir, &default_dir);
         Ok(Self {
             dir: Mutex::new(dir),

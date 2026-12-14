@@ -278,7 +278,7 @@ pub fn read_person(store: &Store, a: PersonArgs, details: bool, tz: &TimeZone) -
     }
     if changes.len() > 1 {
         out.push_str(
-            "\n## Firma/Abteilung/Position im Verlauf (Zeitpunkt der Erfassung in context)\n",
+            "\n## Firma/Abteilung/Position im Verlauf (Zeitpunkt der Erfassung in Weile)\n",
         );
         out.push_str(&changes.join("\n"));
         out.push('\n');

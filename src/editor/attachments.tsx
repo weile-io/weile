@@ -19,26 +19,26 @@ function OpenButton({ url, label = 'Öffnen' }: { url: string; label?: string })
     <>
       <button
         type="button"
-        className="ctx-btn ctx-btn--small"
+        className="wl-btn wl-btn--small"
         contentEditable={false}
         onClick={() => attachmentHost.open(hash).then(() => setFailure(null), (e) => setFailure(String(e)))}
       >
         {label}
       </button>
-      {failure && <span className="ctx-hint ctx-hint--error">{failure}</span>}
+      {failure && <span className="wl-hint wl-hint--error">{failure}</span>}
     </>
   );
 }
 
 function Pending({ name }: { name: string }) {
-  return <div className="ctx-file ctx-file--pending">{name ? `„${name}“ wird gespeichert …` : 'Datei wird gespeichert …'}</div>;
+  return <div className="wl-file wl-file--pending">{name ? `„${name}“ wird gespeichert …` : 'Datei wird gespeichert …'}</div>;
 }
 
 function FileHead({ icon, name, url }: { icon: string; name: string; url: string }) {
   return (
-    <div className="ctx-file__head">
+    <div className="wl-file__head">
       <span aria-hidden="true">{icon}</span>
-      <span className="ctx-file__name">{name || 'Datei'}</span>
+      <span className="wl-file__name">{name || 'Datei'}</span>
       <OpenButton url={url} />
     </div>
   );
@@ -53,9 +53,9 @@ export const PdfBlock = createReactBlockSpec(
       const { url, name } = block.props;
       if (!url) return <Pending name={name} />;
       return (
-        <div className="ctx-file ctx-file--pdf" contentEditable={false}>
+        <div className="wl-file wl-file--pdf" contentEditable={false}>
           <FileHead icon="📄" name={name} url={url} />
-          <iframe className="ctx-file__pdf" src={attachmentHost.url(url)} title={name || 'PDF'} />
+          <iframe className="wl-file__pdf" src={attachmentHost.url(url)} title={name || 'PDF'} />
         </div>
       );
     },
@@ -77,14 +77,14 @@ function TextPreview({ url }: { url: string }) {
       alive = false;
     };
   }, [url]);
-  if (failed) return <p className="ctx-hint">Vorschau nicht verfügbar.</p>;
-  if (text === null) return <p className="ctx-hint">Lade Vorschau …</p>;
+  if (failed) return <p className="wl-hint">Vorschau nicht verfügbar.</p>;
+  if (text === null) return <p className="wl-hint">Lade Vorschau …</p>;
   const lines = text.split('\n');
   const cut = lines.length > PREVIEW_LINES || text.length >= PREVIEW_BYTES;
   return (
     <>
-      <pre className="ctx-file__text">{lines.slice(0, PREVIEW_LINES).join('\n')}</pre>
-      {cut && <p className="ctx-hint">Gekürzt – vollständig mit „Öffnen“.</p>}
+      <pre className="wl-file__text">{lines.slice(0, PREVIEW_LINES).join('\n')}</pre>
+      {cut && <p className="wl-hint">Gekürzt – vollständig mit „Öffnen“.</p>}
     </>
   );
 }
@@ -100,7 +100,7 @@ export const TextFileBlock = createReactBlockSpec(
       const { url, name } = block.props;
       if (!url) return <Pending name={name} />;
       return (
-        <div className="ctx-file ctx-file--text" contentEditable={false}>
+        <div className="wl-file wl-file--text" contentEditable={false}>
           <FileHead icon="📝" name={name} url={url} />
           <TextPreview url={url} />
         </div>
@@ -118,7 +118,7 @@ export const FileCardBlock = createReactBlockSpec(
       const { url, name } = block.props;
       if (!url) return <Pending name={name} />;
       return (
-        <div className="ctx-file ctx-file--card" contentEditable={false}>
+        <div className="wl-file wl-file--card" contentEditable={false}>
           <FileHead icon="📎" name={name} url={url} />
         </div>
       );

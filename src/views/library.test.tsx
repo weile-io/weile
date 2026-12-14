@@ -21,8 +21,8 @@ function desktop(initial: Partial<LibraryStatus> = {}) {
     ...initial,
   };
   api.libraryStatus = vi.fn(async () => status);
-  api.moveLibrary = vi.fn(async () => (status = { ...status, dir: '/Volumes/Daten/context', isDefault: false }));
-  api.openLibrary = vi.fn(async () => ({ kind: 'locked' as const, dir: '/Volumes/X/context', host: 'buero-pc', since: '13.12.2026, 08:00 UTC' }));
+  api.moveLibrary = vi.fn(async () => (status = { ...status, dir: '/Volumes/Daten/Weile', isDefault: false }));
+  api.openLibrary = vi.fn(async () => ({ kind: 'locked' as const, dir: '/Volumes/X/Weile', host: 'buero-pc', since: '13.12.2026, 08:00 UTC' }));
   api.confirmOpenLibrary = vi.fn(async () => ({ kind: 'opened' as const, status }));
   api.deletePreviousLibrary = vi.fn(async () => (status = { ...status, previous: null }));
   api.revealLibrary = vi.fn(async () => {});
