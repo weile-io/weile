@@ -1,10 +1,10 @@
 //! Die Werkzeuge als einfache, synchrone Funktionen auf dem Store (ohne MCP), damit sie direkt
 //! testbar sind. Ergebnis ist immer Text (Markdown), den ein Sprachmodell gut lesen kann.
 
-use context_core::{DocumentMeta, Store};
 use jiff::tz::TimeZone;
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
+use weile_core::{DocumentMeta, Store};
 
 use crate::{markdown, time};
 
@@ -15,7 +15,7 @@ const MAX_DOC_CHARS: usize = 40_000;
 
 pub type ToolResult = std::result::Result<String, String>;
 
-pub(crate) fn err(e: context_core::Error) -> String {
+pub(crate) fn err(e: weile_core::Error) -> String {
     e.to_string()
 }
 
@@ -150,7 +150,7 @@ pub fn search(store: &Store, a: SearchArgs) -> ToolResult {
         .map(|h| {
             let excerpt = h
                 .excerpt
-                .replace([context_core::HIT_START, context_core::HIT_END], "**");
+                .replace([weile_core::HIT_START, weile_core::HIT_END], "**");
             let mut m = h.meta;
             m.snippet = excerpt;
             (m, String::new())
@@ -222,7 +222,7 @@ pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
     };
     let mut body = markdown::to_markdown(&blocks, &names);
     if body.chars().count() > MAX_DOC_CHARS {
-        body = context_core::blocks::truncate(&body, MAX_DOC_CHARS);
+        body = weile_core::blocks::truncate(&body, MAX_DOC_CHARS);
         body.push_str("\n\n(gekürzt)");
     }
     let tags = if meta.tags.is_empty() {
@@ -390,8 +390,8 @@ pub fn create_note(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use context_core::Block;
     use serde_json::json;
+    use weile_core::Block;
 
     const H: i64 = 3_600_000;
     const T0: i64 = 1_796_823_000_000; // 2026-12-09 14:30 Europe/Berlin

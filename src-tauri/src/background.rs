@@ -8,10 +8,10 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use context_core::Store;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+use weile_core::Store;
 
 pub const SETTING_ENABLED: &str = "runInBackground";
 pub const SETTING_ASKED: &str = "backgroundAsked";

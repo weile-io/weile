@@ -1,7 +1,7 @@
 //! Verhaltenstests für Personen: Anlegen, Historie, Suche, Erwähnungen, Papierkorb, Import, Export.
 
-use context_core::*;
 use serde_json::{json, Value};
+use weile_core::*;
 
 const TZ: &str = "Europe/Berlin";
 const MIN: i64 = 60_000;
@@ -390,7 +390,7 @@ fn import_skips_duplicates() {
 
 #[test]
 fn export_writes_people_json_and_vcard() {
-    use context_core::export::{write_export, write_file};
+    use weile_core::export::{write_export, write_file};
     let mut s = store();
     let p = s
         .create_person(&person("Anna", "Müller", "ACME", ""), T0)
@@ -400,7 +400,7 @@ fn export_writes_people_json_and_vcard() {
         .unwrap();
     s.trash_person(&gone.id, T0 + MIN).unwrap();
 
-    let base = std::env::temp_dir().join(format!("context-people-{}", uuid_like()));
+    let base = std::env::temp_dir().join(format!("weile-people-{}", uuid_like()));
     let dir = write_export(
         &s,
         &base,

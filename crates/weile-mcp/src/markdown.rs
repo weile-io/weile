@@ -7,8 +7,8 @@
 //! Zitat, Code) und `#tag` im Text. Mehr braucht ein Agent für eine neue Notiz nicht; alles
 //! andere bleibt als Text erhalten.
 
-use context_core::Block;
 use serde_json::{json, Map, Value};
+use weile_core::Block;
 
 // ------------------------------------------------------------------------- Blöcke → Markdown
 
@@ -129,7 +129,7 @@ fn inline(content: Option<&Value>, names: &Names) -> String {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 s.push('#');
-                s.push_str(&context_core::blocks::normalize_tag(name));
+                s.push_str(&weile_core::blocks::normalize_tag(name));
             }
             _ => {
                 if let Some(t) = item.get("text").and_then(Value::as_str) {
@@ -372,7 +372,7 @@ fn inline_from_text(text: &str, person_ok: &dyn Fn(&str) -> bool) -> Vec<Value> 
                     out.push(text_node(&std::mem::take(&mut buf)));
                 }
                 let name: String = chars[i + 1..i + 1 + len].iter().collect();
-                out.push(json!({ "type": "tag", "props": { "name": context_core::blocks::normalize_tag(&name) } }));
+                out.push(json!({ "type": "tag", "props": { "name": weile_core::blocks::normalize_tag(&name) } }));
                 i += 1 + len;
                 continue;
             }
@@ -558,7 +558,7 @@ mod tests {
         assert_eq!(blocks[5].props["language"], "js");
         assert_eq!(blocks[5].content.as_ref().unwrap()[0]["text"], "let a = 1;");
         // Alle IDs eindeutig.
-        let (flat, _) = context_core::blocks::flatten(&blocks);
+        let (flat, _) = weile_core::blocks::flatten(&blocks);
         let ids: std::collections::HashSet<_> = flat.iter().map(|f| f.id.clone()).collect();
         assert_eq!(ids.len(), flat.len());
     }

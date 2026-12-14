@@ -100,7 +100,7 @@ export const tauriApi: ContextApi = {
     invoke('add_attachment', new Uint8Array(await file.arrayBuffer()), {
       headers: { 'x-name': encodeURIComponent(file.name), 'x-mime': encodeURIComponent(file.type) },
     }),
-  attachmentUrl: (url) => (url.startsWith('attachment:') ? convertFileSrc(url.slice('attachment:'.length), 'context-file') : url),
+  attachmentUrl: (url) => (url.startsWith('attachment:') ? convertFileSrc(url.slice('attachment:'.length), 'weile-file') : url),
   openAttachment: (hash) => invoke('open_attachment', { hash }),
   libraryStatus: () => invoke('library_status'),
   moveLibrary: () => invoke('move_library'),

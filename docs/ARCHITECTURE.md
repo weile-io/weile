@@ -505,7 +505,7 @@ Umsetzung in `src-tauri/src/background.rs`:
 ### 6.9 Zugang für KI-Agenten (MCP)
 
 Agenten (z. B. Claude Code) greifen über das Model Context Protocol auf die Notizen zu. Crate
-`crates/context-mcp` (ohne Tauri, mit `cargo test` geprüft), eingebunden in `src-tauri/src/agent.rs`.
+`crates/weile-mcp` (ohne Tauri, mit `cargo test` geprüft), eingebunden in `src-tauri/src/agent.rs`.
 
 - **Transport: Streamable HTTP im App-Prozess** statt eines eigenen stdio-Programms. Entschieden,
   weil die App ohnehin im Hintergrund läuft und so der `Store` (jetzt `Arc<Mutex<Store>>`) mit der
@@ -586,7 +586,7 @@ Freitext-Notiz und **vCard-Import/-Export**.
     `BDAY;X-APPLE-OMIT-YEAR=1604:1604-MM-TT` (Apple-Konvention, nicht standardisiert).
 - **Export:** Der Gesamtexport schreibt zusätzlich `json/personen/<id>.json` (mit Historie) und
   `personen.vcf`; im Markdown werden Erwähnungen zu `@Name`, das Frontmatter bekommt `people`.
-- **KI-Agenten (MCP, 6.9):** `crates/context-mcp/src/people.rs`.
+- **KI-Agenten (MCP, 6.9):** `crates/weile-mcp/src/people.rs`.
   - In `read_note` erscheint eine Erwähnung als `[@Name](person:ID)` (Person im Papierkorb:
     `@(gelöschte Person)`). `create_note` macht daraus wieder eine Erwähnung, wenn die ID zu einer
     vorhandenen Person gehört, sonst bleibt `@Name` als Text. `context_around` nennt gemeinsam
@@ -607,7 +607,7 @@ Freitext-Notiz und **vCard-Import/-Export**.
 ### 6.11 Speicherort, Backups und Anhänge (Entscheidung 10.12.2026, umgesetzt 13.12.2026)
 
 Ausgangslage: Alles liegt in `context.db` (+ `-wal`, `-shm`) im App-Datenverzeichnis
-(`io.github.pwoehrl.context`). Es gibt keine automatische Sicherung, und der JSON-Export lässt
+(damals `io.github.pwoehrl.context`). Es gibt keine automatische Sicherung, und der JSON-Export lässt
 sich nicht zurückspielen (6.7). Das größte reale Risiko ist Datenverlust, nicht Datendiebstahl.
 
 **Reihenfolge:** (1) Backups mit Wiederherstellung → (2) wählbarer Bibliotheksordner →
@@ -615,7 +615,7 @@ sich nicht zurückspielen (6.7). Das größte reale Risiko ist Datenverlust, nic
 
 #### Bibliotheksordner statt Datenbankdatei (umgesetzt 13.12.2026, F22)
 
-**Stand der Umsetzung** (`crates/context-core/src/library.rs`, `src-tauri/src/library.rs`,
+**Stand der Umsetzung** (`crates/weile-core/src/library.rs`, `src-tauri/src/library.rs`,
 `src/views/LibraryView.tsx`), mit den Entscheidungen vom 13.12.:
 - Ansicht „Speicherort“ („…“-Menü, Befehlspalette): Pfad, „Im Finder/Explorer zeigen“, Warnung bei
   Sync-Ordnern, „Verschieben …“, „Andere Bibliothek öffnen …“, „Bibliothek im Standardordner öffnen“.
@@ -675,7 +675,7 @@ Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zwei
 
 #### Backups (umgesetzt 13.12.2026, F21)
 
-**Stand der Umsetzung** (`crates/context-core/src/backup.rs`, `src-tauri/src/backups.rs`):
+**Stand der Umsetzung** (`crates/weile-core/src/backup.rs`, `src-tauri/src/backups.rs`):
 `VACUUM INTO` statt Backup-API zum Sichern (eine Datei, keine WAL-Reste), Prüfung mit
 `integrity_check` und „ist eine context-Datenbank“; fehlerhafte Kopien werden gelöscht und
 gemeldet. Dateiname `context-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC). Beim Start: vor einer
@@ -713,7 +713,7 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
 
 #### Anhänge (umgesetzt 13.12.2026, F23)
 
-**Stand der Umsetzung** (`crates/context-core/src/attachments.rs`, `src-tauri/src/attachments.rs`,
+**Stand der Umsetzung** (`crates/weile-core/src/attachments.rs`, `src-tauri/src/attachments.rs`,
 `src/editor/attachments.tsx`, `src/lib/attachments.ts`):
 - Ablage wie unten geplant: `<app-daten>/attachments/<ab>/<sha256>.<endung>`, Tabelle
   `attachments` (Migration 0006). Endung aus dem ersten Dateinamen (für „Öffnen mit …“).
@@ -726,10 +726,10 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
 - **Blöcke:** BlockNotes `image`, `video`, `audio`; eigene `pdf` (eingebettete Ansicht des Systems),
   `textFile` (erste 20 KB/200 Zeilen) und `file` (Karte, ersetzt BlockNotes). Welcher Block, entscheidet
   `fileBlockAccept` (der letzte passende gewinnt) bzw. `fileKind` für neue Notizen.
-- **Anzeige:** Protokoll `context-file://localhost/<sha256>` (Windows: `http://context-file.localhost/…`),
+- **Anzeige:** Protokoll `weile-file://localhost/<sha256>` (Windows: `http://weile-file.localhost/…`),
   eigener Thread, `Range` für Audio/Video (offene Bereiche in 8-MB-Stücken), HTML nur als Text,
   Antwort mit eigener CSP (`sandbox`). In der App-CSP für `img`, `media`, `frame`, `connect` freigegeben.
-- **Öffnen im zugehörigen Programm:** Kopie im Temp-Ordner (`context-dateien/`), dann
+- **Öffnen im zugehörigen Programm:** Kopie im Temp-Ordner (`weile-dateien/`), dann
   `tauri-plugin-opener`; die Ablage selbst bleibt unverändert.
 - **Suche:** Dateiname und Bildunterschrift gehen in Suchindex und Textanfang.
 - **Löschen:** Nach dem endgültigen Löschen von Dokumenten entfernt `gc_attachments` Dateien, auf die
@@ -786,7 +786,7 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   gewählter Ort, sonst ihr Standardordner. Es wird nichts kopiert; Weiles `location.json` zeigt
   auf die vorhandenen Daten. Verschieben in Weiles eigenen Ordner geht danach über „Speicherort“.
 - **Unverändert** (Datenverträglichkeit): `context.db`, `context.lock`, Präfix der Backup-Dateien
-  `context-…`, Protokoll `context-file://`, die Rust-Crates `context-core`/`context-mcp`/`context-app`.
+  `context-…`. Protokoll und Crates wurden am 14.12.2026 nachgezogen (6.13).
 - **Programmdatei** heißt seit dem 13.12.2026 `weile` (`[[bin]]` in `src-tauri/Cargo.toml`,
   `mainBinaryName` in `tauri.conf.json`), vorher `context-app`. Unter Linux ist das der Absender
   der Benachrichtigungen und der Befehl im `.deb` (`/usr/bin/weile`). Autostart-Einträge zeigen
@@ -803,14 +803,35 @@ Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den
   gerendert als 44×44-PNG `tray-template.png` (Linie, ein Ring, Punkt); macOS färbt es hell/dunkel.
   Windows und Linux zeigen im Tray das farbige App-Symbol.
 
+### 6.13 Domain weile.io (14.12.2026)
+
+- **Kennung** `io.weile.desktop` (vorher `io.github.pwoehrl.weile`), umgekehrt gebildet aus der
+  Domain. Nicht `io.weile.app`: Die Tauri-CLI warnt bei Kennungen auf `.app`, weil das unter macOS
+  die Endung des App-Pakets ist (Trainingswissen, nicht im Quelltext nachgeprüft). `desktop` lässt
+  Platz für eine spätere Handy-App (F11) mit eigener Kennung.
+- **Herausgeber** `Weile`, **Homepage** `https://weile.io` (`bundle` in `tauri.conf.json`). Ohne
+  Angabe nimmt Tauri das zweite Glied der Kennung als Herausgeber (Hersteller im Windows-Installer,
+  Maintainer im `.deb`, laut Doku-Kommentar in `tauri-utils` 2.11.0) – bisher also „github“.
+- **Übernahme beim ersten Start** wie in 6.12, jetzt für beide früheren Kennungen, neueste zuerst
+  (`OLD_IDENTIFIERS` in `src-tauri/src/library.rs`). Die erste gefundene Bibliothek gewinnt; bei
+  einem Fehler wird nicht auf die ältere ausgewichen. Folgen wie in 6.12: Benachrichtigungen neu
+  erlauben, Autostart-Eintrag (heißt weiter „Weile“) zeigt nach einem Start wieder richtig.
+- **Interne Namen nachgezogen** (ohne Datenfolgen): Crates `weile-core`, `weile-mcp`, `weile-app`
+  (Ordner `crates/weile-*`), npm-Paket `weile`, CI-Artefakte `weile-<OS>`, Anhang-Protokoll
+  `weile-file://` (gespeichert wird `attachment:<hash>`, das Protokoll entsteht erst beim Anzeigen).
+- **Bewusst unverändert:** `context.db`, `context.lock`, Backup-Präfix `context-…` (Dateien in
+  vorhandenen Bibliotheken; Umbenennen bräuchte eine Migration mit eigenem Fehlerrisiko), der
+  fachliche Begriff „Kontext“ (`ContextSidebar`, `context_around`, `contextWindow`) und das
+  GitHub-Repository `pwoehrl/context`.
+
 ## 7. Projektstruktur & Werkzeuge
 
 ```
-context/
-├─ crates/context-core/       Rust-Kern ohne Tauri: Migrationen, Store (Diff, Historie, Kontext,
+weile/
+├─ crates/weile-core/       Rust-Kern ohne Tauri: Migrationen, Store (Diff, Historie, Kontext,
 │                             Links/Tags, Suche, Papierkorb), vollständig mit cargo test geprüft
-├─ crates/context-mcp/        MCP-Server für KI-Agenten (Werkzeuge, Markdown, HTTP + Token)
-├─ src-tauri/                 Tauri-Hülle: dünne Commands → context-core, App-Datenverzeichnis
+├─ crates/weile-mcp/        MCP-Server für KI-Agenten (Werkzeuge, Markdown, HTTP + Token)
+├─ src-tauri/                 Tauri-Hülle: dünne Commands → weile-core, App-Datenverzeichnis
 ├─ src/                       React-App
 │  ├─ api/                    ContextApi (Tauri) + In-Memory-Variante für Browser und Tests
 │  ├─ editor/                 EditorAdapter: BlockNote-Schema (docLink, tag), Speichern

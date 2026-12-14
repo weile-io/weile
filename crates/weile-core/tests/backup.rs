@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use context_core::backup::{self, Reason};
-use context_core::*;
 use serde_json::json;
+use weile_core::backup::{self, Reason};
+use weile_core::*;
 
 const TZ: &str = "Europe/Berlin";
 const T0: i64 = 1_765_627_501_000;
@@ -17,7 +17,7 @@ impl Drop for Dir {
     }
 }
 fn tmp(name: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("context-backup-{name}-{}", uuid_like()));
+    let d = std::env::temp_dir().join(format!("weile-backup-{name}-{}", uuid_like()));
     std::fs::create_dir_all(&d).unwrap();
     Dir(d)
 }

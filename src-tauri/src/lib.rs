@@ -1,6 +1,6 @@
-//! Tauri-Hülle: dünne Commands, die an `context_core::Store` delegieren.
+//! Tauri-Hülle: dünne Commands, die an `weile_core::Store` delegieren.
 //!
-//! Die gesamte Logik liegt in `context-core`; hier wird nur die Datenbank geöffnet,
+//! Die gesamte Logik liegt in `weile-core`; hier wird nur die Datenbank geöffnet,
 //! die aktuelle Zeit eingesetzt und Fehler in Strings übersetzt.
 
 #[cfg(desktop)]
@@ -19,9 +19,9 @@ mod windows;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use context_core::*;
 use serde_json::Value;
 use tauri::{Manager, State};
+use weile_core::*;
 
 /// Standard-Fenster (± ms) für die Suche nach "parallel bearbeitet".
 const PARALLEL_MARGIN_MS: i64 = 5 * 60_000;
@@ -278,7 +278,7 @@ fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
 
 #[tauri::command]
 fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
-    if export_dir::is_protected(&key) || key == context_core::backup::DIR_SETTING {
+    if export_dir::is_protected(&key) || key == weile_core::backup::DIR_SETTING {
         return Err(format!("Einstellung {key} lässt sich so nicht ändern"));
     }
     with(&db, |s| s.set_setting(&key, &value))
@@ -383,7 +383,7 @@ fn discard_if_empty(db: Db, id: String) -> CmdResult<bool> {
 async fn add_attachment(
     db: Db<'_>,
     request: tauri::ipc::Request<'_>,
-) -> CmdResult<context_core::attachments::Added> {
+) -> CmdResult<weile_core::attachments::Added> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("Erwartet: Dateiinhalt als Rohdaten".into());
     };
@@ -480,8 +480,8 @@ fn delete_previous_library(app: tauri::AppHandle) -> CmdResult<library::Status> 
 fn reveal_library(app: tauri::AppHandle) -> CmdResult<()> {
     use tauri_plugin_opener::OpenerExt;
     let d = library::dir(&app);
-    let target = if d.join(context_core::library::DB_FILE).is_file() {
-        d.join(context_core::library::DB_FILE)
+    let target = if d.join(weile_core::library::DB_FILE).is_file() {
+        d.join(weile_core::library::DB_FILE)
     } else {
         d
     };
@@ -565,7 +565,7 @@ async fn choose_backup_dir(
     store
         .backup_now(
             &backups::default_dir(&app)?,
-            context_core::backup::Reason::Manual,
+            weile_core::backup::Reason::Manual,
             now(),
         )
         .map_err(|e| e.to_string())?;
@@ -920,7 +920,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         // Anhänge anzeigen (F23); eigener Thread, damit große Dateien nichts blockieren.
-        .register_asynchronous_uri_scheme_protocol("context-file", |ctx, req, responder| {
+        .register_asynchronous_uri_scheme_protocol("weile-file", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
             std::thread::spawn(move || responder.respond(attachments::serve(&app, &req)));
         })

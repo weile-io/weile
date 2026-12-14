@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-use context_core::attachments;
-use context_core::backup::{self, Reason};
-use context_core::*;
 use serde_json::json;
+use weile_core::attachments;
+use weile_core::backup::{self, Reason};
+use weile_core::*;
 
 const TZ: &str = "Europe/Berlin";
 const T0: i64 = 1_765_627_501_000;
@@ -18,7 +18,7 @@ impl Drop for Dir {
 }
 fn tmp(name: &str) -> Dir {
     let d = std::env::temp_dir().join(format!(
-        "context-att-{name}-{}-{:?}",
+        "weile-att-{name}-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -200,7 +200,7 @@ fn jpeg_with_exif(date: &str, offset: &str) -> Vec<u8> {
 
 #[test]
 fn export_copies_referenced_files_and_links_them_in_markdown() {
-    use context_core::export::write_export;
+    use weile_core::export::write_export;
     let d = tmp("export");
     let mut s = store(&d);
     let a = s
@@ -247,7 +247,7 @@ fn export_copies_referenced_files_and_links_them_in_markdown() {
 
 #[test]
 fn export_without_attachments_has_no_folder() {
-    use context_core::export::write_export;
+    use weile_core::export::write_export;
     let d = tmp("export-none");
     let mut s = store(&d);
     let id = s.create_document(T0, TZ, None).unwrap().id;

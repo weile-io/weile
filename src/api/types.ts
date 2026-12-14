@@ -1,4 +1,4 @@
-// Spiegel der Rust-Typen aus crates/context-core/src/model.rs (serde camelCase).
+// Spiegel der Rust-Typen aus crates/weile-core/src/model.rs (serde camelCase).
 
 /** Ein Block im BlockNote-JSON-Format (`editor.document`). */
 export interface BlockJson {

@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn format_and_location_round_trip() {
         assert_eq!(format_utc(1_765_627_501_000), "13.12.2025, 12:05 UTC");
-        let d = std::env::temp_dir().join(format!("context-loc-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weile-loc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(load_location(&d), Location::default());
         assert_eq!(
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn adopts_the_library_of_the_renamed_app_once() {
-        let root = std::env::temp_dir().join(format!("context-adopt-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("weile-adopt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (cfg, data) = (root.join("neu-cfg"), root.join("neu-data"));
         let (old_cfg, old_data) = (root.join("alt-cfg"), root.join("alt-data"));
@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn locks_of_other_hosts_count_own_do_not() {
-        let d = std::env::temp_dir().join(format!("context-lock-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weile-lock-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(foreign_lock(&d, "hier"), None);
         write_lock(&d, "dort", 5).unwrap();

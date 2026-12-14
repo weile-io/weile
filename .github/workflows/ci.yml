@@ -75,7 +75,7 @@ jobs:
       - run: npx tauri build ${{ matrix.args }}
       - uses: actions/upload-artifact@v4
         with:
-          name: context-${{ runner.os }}
+          name: weile-${{ runner.os }}
           path: |
             target/**/release/bundle/**/*.deb
             target/**/release/bundle/**/*.AppImage

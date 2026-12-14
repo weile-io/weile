@@ -1,4 +1,4 @@
-//! Zugang für KI-Agenten (MCP über HTTP auf 127.0.0.1), siehe `context-mcp`.
+//! Zugang für KI-Agenten (MCP über HTTP auf 127.0.0.1), siehe `weile-mcp`.
 //!
 //! Standardmäßig aus. Eingeschaltet startet der Server mit der App und läuft, solange sie läuft
 //! (auch im Hintergrund). Einstellungen: `agentAccess`, `agentAllowWrite`,
@@ -8,10 +8,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use context_core::Store;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+use weile_core::Store;
 
 pub const DEFAULT_PORT: u16 = 47_321;
 pub const EVENT_CHANGED: &str = "documents-changed";
@@ -37,7 +37,7 @@ pub struct Status {
 
 #[derive(Default)]
 pub struct Agent {
-    running: Option<context_mcp::Running>,
+    running: Option<weile_mcp::Running>,
     allow_write: Arc<AtomicBool>,
     people_details: Arc<AtomicBool>,
     status: Status,
@@ -116,7 +116,7 @@ fn token(store: &SharedStore) -> Result<String, String> {
             return Ok(t);
         }
     }
-    let t = context_mcp::new_token();
+    let t = weile_mcp::new_token();
     save(store, KEY_TOKEN, Value::String(t.clone()))?;
     Ok(t)
 }
@@ -134,7 +134,7 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
     };
     let port = port(&store);
     let emitter = app.clone();
-    let shared = context_mcp::Shared {
+    let shared = weile_mcp::Shared {
         store,
         allow_write: agent.allow_write.clone(),
         people_details: agent.people_details.clone(),
@@ -145,12 +145,12 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
     // Nach einem Neustart (neues Token) gibt der alte Server den Port erst kurz danach frei;
     // deshalb bis zu 1 s erneut versuchen.
     let mut result =
-        tauri::async_runtime::block_on(context_mcp::start(shared.clone(), port, token.clone()));
+        tauri::async_runtime::block_on(weile_mcp::start(shared.clone(), port, token.clone()));
     for _ in 0..20 {
         match &result {
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                result = tauri::async_runtime::block_on(context_mcp::start(
+                result = tauri::async_runtime::block_on(weile_mcp::start(
                     shared.clone(),
                     port,
                     token.clone(),
@@ -247,7 +247,7 @@ fn validate_port(port: u16) -> Result<(), String> {
 /// Neues Token; ein laufender Server wird damit neu gestartet (alte Verbindungen enden).
 pub fn renew_token<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
     let store = store_of(app);
-    save(&store, KEY_TOKEN, Value::String(context_mcp::new_token()))?;
+    save(&store, KEY_TOKEN, Value::String(weile_mcp::new_token()))?;
     {
         let state = app.state::<State>();
         let mut agent = state.lock().map_err(|e| e.to_string())?;

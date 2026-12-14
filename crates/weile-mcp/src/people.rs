@@ -6,11 +6,11 @@
 //! sichtbar (`details`). Ohne Freigabe sucht `search_people` auch nur in den sichtbaren Feldern,
 //! damit sich Kontaktdaten nicht über Treffer erraten lassen.
 
-use context_core::people::{display_name, fold};
-use context_core::{Person, PersonData, Store};
 use jiff::tz::TimeZone;
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
+use weile_core::people::{display_name, fold};
+use weile_core::{Person, PersonData, Store};
 
 use crate::time;
 use crate::tools::{err, is_private, line, ToolResult};
@@ -299,7 +299,7 @@ pub fn create_person(
     let values = |v: Option<Vec<String>>| {
         v.unwrap_or_default()
             .into_iter()
-            .map(|value| context_core::LabeledValue {
+            .map(|value| weile_core::LabeledValue {
                 label: String::new(),
                 value,
             })
@@ -339,8 +339,8 @@ pub fn create_person(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use context_core::{Block, LabeledValue};
     use serde_json::json;
+    use weile_core::{Block, LabeledValue};
 
     const H: i64 = 3_600_000;
     const T0: i64 = 1_796_823_000_000; // 2026-12-09 14:30 Europe/Berlin

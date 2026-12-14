@@ -1,8 +1,8 @@
 //! Verhaltenstests für `Store` gegen eine In-Memory-Datenbank.
 #![allow(clippy::cloned_ref_to_slice_refs)] // `[id.clone()]` liest sich in Asserts klarer
 
-use context_core::*;
 use serde_json::{json, Value};
+use weile_core::*;
 
 const TZ: &str = "Europe/Berlin";
 const MIN: i64 = 60_000;
@@ -706,7 +706,7 @@ fn empty_trash_purges_all_deleted() {
 
 #[test]
 fn purged_data_is_gone_from_the_file() {
-    let dir = std::env::temp_dir().join(format!("context-purge-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("weile-purge-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("p.db");
     let secret = "Streng-Geheimes-Passwort-4711";
@@ -730,7 +730,7 @@ fn purged_data_is_gone_from_the_file() {
 
 #[test]
 fn reopening_rebuilds_outdated_snippets_once() {
-    let dir = std::env::temp_dir().join(format!("context-derived-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("weile-derived-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("d.db");
     let id = {
@@ -766,7 +766,7 @@ fn reopening_rebuilds_outdated_snippets_once() {
 #[test]
 fn database_with_people_schema_gets_tasks_on_open() {
     // Stand von main vor den Aufgaben: Schema-Version 2 (Personen), Checkliste schon im Dokument.
-    let dir = std::env::temp_dir().join(format!("context-v2-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("weile-v2-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("v2.db");
     {
@@ -867,7 +867,7 @@ fn export_document_contains_current_state_and_full_history() {
 
 #[test]
 fn file_names_are_validated() {
-    use context_core::export::is_safe_name;
+    use weile_core::export::is_safe_name;
     for ok in ["2026-12-06_1432_Plan", "Über & mehr (1)", "a.b"] {
         assert!(is_safe_name(ok), "{ok}");
     }
@@ -891,8 +891,8 @@ fn file_names_are_validated() {
 
 #[test]
 fn write_export_writes_json_for_live_documents_and_given_markdown() {
-    use context_core::export::write_export;
-    let base = std::env::temp_dir().join(format!("context-export-test-{}", std::process::id()));
+    use weile_core::export::write_export;
+    let base = std::env::temp_dir().join(format!("weile-export-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let mut s = store();
     let a = s.create_document(T0, TZ, Some(T0)).unwrap().id;

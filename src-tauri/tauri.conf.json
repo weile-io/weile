@@ -3,7 +3,7 @@
   "productName": "Weile",
   "mainBinaryName": "weile",
   "version": "0.1.0",
-  "identifier": "io.github.pwoehrl.weile",
+  "identifier": "io.weile.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -24,12 +24,14 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: data: blob: context-file: http://context-file.localhost; media-src 'self' blob: context-file: http://context-file.localhost; frame-src context-file: http://context-file.localhost; connect-src 'self' ipc: http://ipc.localhost blob: context-file: http://context-file.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+      "csp": "default-src 'self'; img-src 'self' asset: data: blob: weile-file: http://weile-file.localhost; media-src 'self' blob: weile-file: http://weile-file.localhost; frame-src weile-file: http://weile-file.localhost; connect-src 'self' ipc: http://ipc.localhost blob: weile-file: http://weile-file.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Weile",
+    "homepage": "https://weile.io",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn migrates_once_and_is_idempotent() {
-        let dir = std::env::temp_dir().join(format!("context-db-test-{}", uuid::Uuid::now_v7()));
+        let dir = std::env::temp_dir().join(format!("weile-db-test-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.db");
         {

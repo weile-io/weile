@@ -1,7 +1,8 @@
 # Weile
 
-*Früher „context“ – umbenannt am 13.12.2026. Beim ersten Start übernimmt Weile die Bibliothek der
-früheren App (ohne zu kopieren; der Ort steht danach in Weiles `location.json`).*
+*[weile.io](https://weile.io) · Früher „context“ – umbenannt am 13.12.2026, Kennung seit 14.12.2026
+`io.weile.desktop`. Beim ersten Start übernimmt Weile die Bibliothek der früheren Version (ohne zu
+kopieren; der Ort steht danach in Weiles `location.json`).*
 
 Desktop-App für Notizen, bei der der **Zeitpunkt** der Bezugspunkt ist: Dokumente hängen an einer
 Ankerzeit, die Timeline ist die Startansicht, und jedes Dokument zeigt, was zeitlich drumherum
@@ -22,7 +23,7 @@ Hintergrund und Entscheidungen: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Optionaler Titel, BlockNote-Editor mit automatischem Speichern.
 - `@` verlinkt ein anderes Dokument, `#` setzt ein Tag.
 - Navigation: `Esc` zurück zur Timeline, `Strg/⌘ + [` / `]` zurück/vor.
-- Backend (in `crates/context-core`, vollständig getestet): Block-Historie mit Rekonstruktion zu
+- Backend (in `crates/weile-core`, vollständig getestet): Block-Historie mit Rekonstruktion zu
   jedem Zeitpunkt, zeitlich nahe und parallel bearbeitete Dokumente, Backlinks, Volltextsuche,
   Papierkorb mit endgültigem Löschen.
 - Kontext-Seitenleiste im Dokument: „Zeitlich nah“ (Zeitfenster ±1 h … ±1 Monat, wird
@@ -101,7 +102,7 @@ Adresse, Geburtstag, Notiz) sieht er nur, wenn sie eigens freigegeben sind. Doku
 Papierkorb sieht er nicht. Was ein Agent liest, geht an den Anbieter seines Sprachmodells.
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), Abschnitt 6.9.
 
-Ohne App zum Ausprobieren: `cargo run -p context-mcp --example serve -- /pfad/zu/test.db`
+Ohne App zum Ausprobieren: `cargo run -p weile-mcp --example serve -- /pfad/zu/test.db`
 (gibt Adresse und Token aus; nicht auf die echte Datenbank richten, während die App läuft).
 
 ## Entwickeln
@@ -156,9 +157,9 @@ Die Installer liegen unter *Actions → Lauf → Artifacts*.
 ## Aufbau
 
 ```
-crates/context-core/   Rust-Kern ohne Tauri: Schema/Migrationen, Block-Diff, Historie, Kontext, Suche, Personen
-crates/context-mcp/    MCP-Server für KI-Agenten (Werkzeuge, Markdown-Umwandlung, HTTP mit Token)
-src-tauri/             Tauri-Hülle: dünne Commands → context-core
+crates/weile-core/   Rust-Kern ohne Tauri: Schema/Migrationen, Block-Diff, Historie, Kontext, Suche, Personen
+crates/weile-mcp/    MCP-Server für KI-Agenten (Werkzeuge, Markdown-Umwandlung, HTTP mit Token)
+src-tauri/             Tauri-Hülle: dünne Commands → weile-core
 src/                   React-Oberfläche
   api/                 Schnittstelle zum Backend (Tauri) + In-Memory-Variante für Browser/Tests
   editor/              BlockNote-Anbindung (einzige Stelle, die BlockNote kennt)

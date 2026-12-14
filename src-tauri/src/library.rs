@@ -1,4 +1,4 @@
-//! Bibliotheksordner in der Desktop-App (F22). Die Dateiarbeit macht `context_core::library`.
+//! Bibliotheksordner in der Desktop-App (F22). Die Dateiarbeit macht `weile_core::library`.
 //!
 //! - Beim Start: Ort aus `location.json`. Ist er nicht erreichbar oder von einem anderen Rechner
 //!   gesperrt, fragt ein Dialog (in einem eigenen Thread, damit er blockieren darf) – nie wird
@@ -9,14 +9,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use context_core::backup::Reason;
-use context_core::library::{self, Location, Lock};
-use context_core::Store;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
+use weile_core::backup::Reason;
+use weile_core::library::{self, Location, Lock};
+use weile_core::Store;
 
-/// Kennung der App vor der Umbenennung in „Weile“; ihre Bibliothek wird beim ersten Start übernommen.
-const OLD_IDENTIFIER: &str = "io.github.pwoehrl.context";
+/// Frühere Kennungen der App, neueste zuerst; die Bibliothek der ersten gefundenen wird beim ersten
+/// Start übernommen. `io.github.pwoehrl.weile` bis zur Domain weile.io (14.12.2026),
+/// `io.github.pwoehrl.context` bis zur Umbenennung in „Weile“ (13.12.2026).
+const OLD_IDENTIFIERS: [&str; 2] = ["io.github.pwoehrl.weile", "io.github.pwoehrl.context"];
 
 pub struct State {
     dir: Mutex<PathBuf>,
@@ -32,20 +34,27 @@ impl State {
         let p = app.path();
         let default_dir = p.app_data_dir().map_err(|e| e.to_string())?;
         let config_dir = p.app_config_dir().map_err(|e| e.to_string())?;
-        // Umbenennung context → Weile (13.12.2026): Die alte Kennung hatte eigene Ordner.
-        let old = |d: &Path| d.with_file_name(OLD_IDENTIFIER);
-        match library::adopt_previous_app(
-            &config_dir,
-            &default_dir,
-            &old(&config_dir),
-            &old(&default_dir),
-        ) {
-            Ok(Some(d)) => eprintln!(
-                "weile: Bibliothek der früheren App „context“ übernommen: {}",
-                d.display()
-            ),
-            Ok(None) => {}
-            Err(e) => eprintln!("weile: Übernahme der früheren Bibliothek fehlgeschlagen: {e}"),
+        // Jede frühere Kennung hatte eigene Ordner. Nach der ersten Übernahme gibt es eine
+        // `location.json`, dann tut `adopt_previous_app` nichts mehr.
+        for id in OLD_IDENTIFIERS {
+            let old = |d: &Path| d.with_file_name(id);
+            match library::adopt_previous_app(
+                &config_dir,
+                &default_dir,
+                &old(&config_dir),
+                &old(&default_dir),
+            ) {
+                Ok(Some(d)) => {
+                    eprintln!("weile: Bibliothek von {id} übernommen: {}", d.display());
+                    break;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // Nicht auf eine ältere Kennung ausweichen: Die hätte veraltete Daten.
+                    eprintln!("weile: Übernahme der Bibliothek von {id} fehlgeschlagen: {e}");
+                    break;
+                }
+            }
         }
         let (dir, _) = library::resolve(&config_dir, &default_dir);
         Ok(Self {

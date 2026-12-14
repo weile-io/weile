@@ -12,7 +12,7 @@ const NOW = new Date(2026, 11, 13, 12, 0).getTime();
 function desktop(initial: Partial<LibraryStatus> = {}) {
   const api = createMemoryApi(() => NOW);
   let status: LibraryStatus = {
-    dir: '/Users/a/Library/Application Support/io.github.pwoehrl.context',
+    dir: '/Users/a/Library/Application Support/io.weile.desktop',
     isDefault: true,
     syncService: null,
     previous: null,
