@@ -1,0 +1,50 @@
+name: Bundle
+
+# Installer bauen, nur von Hand: Actions → Bundle → „Run workflow“ (Branch wählbar).
+# Unsigniert (Eigengebrauch); Signierung siehe docs/ARCHITECTURE.md, Abschnitt 7.
+# Die Tests laufen getrennt in ci.yml.
+on:
+  workflow_dispatch:
+
+jobs:
+  bundle:
+    name: Bundle (${{ matrix.os }})
+    strategy:
+      # Jede Plattform für sich: Fehlt z. B. ein macOS-Runner, kommen die anderen Installer trotzdem.
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            args: --bundles deb,appimage
+          - os: macos-26
+            args: --target universal-apple-darwin --bundles dmg
+          - os: windows-2022
+            args: --bundles msi,nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux-Abhängigkeiten für Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tauri build ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weile-${{ runner.os }}
+          path: |
+            target/**/release/bundle/**/*.deb
+            target/**/release/bundle/**/*.AppImage
+            target/**/release/bundle/**/*.dmg
+            target/**/release/bundle/**/*.msi
+            target/**/release/bundle/**/*.exe
+          if-no-files-found: error
