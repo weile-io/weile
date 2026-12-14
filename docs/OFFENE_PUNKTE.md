@@ -156,8 +156,18 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
 
 - **Backups (F21):** Sichern, Prüfen,
   Aufbewahrung, Wiederherstellen und das Backup vor Migrationen haben Rust-Tests; die Oberfläche
-  hat Komponententests. **Nicht geprüft:** Ordnerdialog für den Zielordner in der echten App,
-  Wiederherstellen in der echten App (inkl. Neuladen), die stündliche Prüfung über Tage, die
+  hat Komponententests. **Geprüft (14.12.2026, Linux/Xvfb, Debug-Build, per `xdotool` bedient):**
+  „Jetzt sichern“, Wiederherstellen über „…“ → Backups mit Bestätigung, Neuladen der Oberfläche
+  (Timeline zeigt den alten Stand, später angelegte Notiz ist weg, Suche findet sie nicht mehr),
+  Backup „vor Wiederherstellung“ wird angelegt und lässt sich seinerseits zurückspielen
+  (Rückgängig), `integrity_check` danach `ok`, Stand bleibt nach Beenden und Neustart.
+  **Fehler gefunden:** Ein offenes Notizfenster wird beim Wiederherstellen nicht neu geladen. Es
+  zeigt weiter den alten Inhalt; tippt man dort, speichert sein Editor den ganzen alten Stand und
+  macht das Wiederherstellen für diese Notiz still rückgängig (geprüft: „Stand eins Alpha“
+  zurückgeholt, im Notizfenster „ Delta“ getippt → in der Datenbank „Stand eins Alpha zwei Beta
+  Delta“). Dasselbe droht mit einem ausstehenden Speichern (0,8 s) im Notizfenster. Noch nicht
+  behoben. **Nicht geprüft:** Ordnerdialog für den Zielordner in der echten App, Zurückholen von
+  Anhängen in der echten App, die stündliche Prüfung über Tage, die
   Fehlermeldung mit Beenden, wenn das Backup vor einer Migration scheitert. Ein Backup im selben
   Ordner wie die Datenbank schützt nicht vor Plattenausfall. Anhänge (F23) werden bei jedem Backup
   nach `<Backup-Ordner>/attachments/` gespiegelt und beim Wiederherstellen zurückgeholt.
