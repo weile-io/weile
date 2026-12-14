@@ -5,12 +5,21 @@ on:
   pull_request:
 
 jobs:
-  test:
-    name: Tests (${{ matrix.os }})
+  # Tests und Installer je Betriebssystem in einem Job: Fällt eine Plattform aus (z. B. kein
+  # macOS-Runner verfügbar), werden die Installer der anderen trotzdem gebaut. Ein eigener
+  # Bundle-Job könnte nur auf alle Tests gemeinsam warten.
+  ci:
+    name: Tests und Bundle (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2022]
+        include:
+          - os: ubuntu-24.04
+            bundle: --bundles deb,appimage
+          - os: macos-26
+            bundle: --target universal-apple-darwin --bundles dmg
+          - os: windows-2022
+            bundle: --bundles msi,nsis
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +31,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -40,40 +50,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  bundle:
-    name: Bundle (${{ matrix.os }})
-    needs: test
-    if: github.event_name == 'push'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            args: --bundles deb,appimage
-          - os: macos-26
-            args: --target universal-apple-darwin --bundles dmg
-          - os: windows-2022
-            args: --bundles msi,nsis
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Linux-Abhängigkeiten für Tauri
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      # Unsigniert (Eigengebrauch). Signierung/Notarisierung siehe docs/ARCHITECTURE.md, Abschnitt 7.
-      - run: npx tauri build ${{ matrix.args }}
+      # Installer nur bei Push (nicht doppelt im Pull-Request-Lauf) und nur nach grünen Tests
+      # dieser Plattform. Unsigniert (Eigengebrauch); Signierung siehe docs/ARCHITECTURE.md, Abschnitt 7.
+      - name: Installer bauen
+        if: github.event_name == 'push'
+        run: npx tauri build ${{ matrix.bundle }}
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: weile-${{ runner.os }}
           path: |
