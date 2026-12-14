@@ -138,7 +138,9 @@ npm run tauri build                        # Installer für das aktuelle System
 ```
 
 Die CI (`.github/workflows/ci.yml`) testet auf Linux, macOS und Windows und baut bei jedem Push
-unsignierte Installer (`.deb`/`.AppImage`, `.dmg`, `.msi`/`.exe`) als Artefakte.
+unsignierte Installer (`.deb`/`.AppImage`, `.dmg`, `.msi`/`.exe`) als Artefakte, je Plattform
+direkt nach deren Tests. Bekommt GitHub für eine Plattform keinen Runner, kommen die anderen
+Installer trotzdem.
 
 ### Installieren der CI-Builds (unsigniert)
 
