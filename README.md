@@ -84,6 +84,12 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   (`Ctrl/⌘ + ,`) → "AI agents". Agents can search, read (including earlier states) and query the
   temporal context, look up people and, if allowed, create new notes and people. See below.
 
+## Contributing
+
+Bug reports, ideas and feedback are welcome as issues. Pull requests cannot be accepted yet,
+because Weile has no license so far; see [CONTRIBUTING.md](CONTRIBUTING.md) for details and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for how we treat each other.
+
 ## Connecting AI agents (MCP)
 
 While Weile is running, an MCP server listens on `http://127.0.0.1:47321/mcp` (this machine
