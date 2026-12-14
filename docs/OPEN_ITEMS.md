@@ -223,8 +223,8 @@ document lists what is missing, what is deliberately simplified and what has not
   homepage come through correctly in the `.deb`/Windows installer is unverified. The complete
   rename is verified with unit, component and browser tests, not in the running desktop app
   (so attachments via `weile-file://` were not looked at by hand).
-- **Repository** `pwoehrl/context` is being moved; afterwards check references (clone URL,
-  badges).
+- **Repository** moved from `pwoehrl/context` to `weile-io/weile`. Checked 14.12.2026: the
+  repository contains no clone URLs or badges pointing to the old name.
 - **Size:** the editor chunk is about 1 MB; the Linux artifact (mainly the AppImage) is 119 MiB.
 
 ## 4. Quick note (system-wide shortcut)

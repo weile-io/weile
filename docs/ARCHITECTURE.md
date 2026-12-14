@@ -1,7 +1,9 @@
 # Weile – architecture & data model (draft v0.3)
 
-> Status: **draft for review.** No code yet. Everything here is negotiable; open points are at the
-> end under [Open questions](#9-open-questions) and [Risks](#8-risks).
+> Status: started as the design draft before any code was written; it has since been kept up to
+> date with the implementation. Sections marked "implemented" describe what was built and where it
+> deviates from the plan. Remaining risks are under [Risks](#8-risks), missing and unverified
+> things in [OPEN_ITEMS.md](OPEN_ITEMS.md).
 >
 > The app's UI is currently German only (see [OPEN_ITEMS.md](OPEN_ITEMS.md), F24). UI labels are
 > given in English here, with the German original in parentheses where it helps.
@@ -747,8 +749,8 @@ backups (so far only a notice in Settings).
 - **Anchor time** of new notes from files: EXIF `DateTimeOriginal` (with `OffsetTimeOriginal`,
   otherwise local time), otherwise the file's `lastModified`; the earliest. EXIF is read by
   `kamadak-exif` (JPEG, HEIF/HEIC, PNG, WebP, TIFF).
-- **Still open:** export of the files (Markdown references `attachment:<hash>`), thumbnails, PDF
-  full text, MCP (only sees the file name in the text).
+- **Export:** implemented since 13.12.2026, see 6.7.
+- **Still open:** thumbnails, PDF full text, MCP (only sees the file name in the text).
 
 #### Attachments – draft (images, PDFs)
 
@@ -830,7 +832,7 @@ data.
   folder.
 - **Kept:** the domain term "context" (`ContextSidebar`, `context_around`, `contextWindow`),
   context menu (`ContextMenu`), "Model Context Protocol".
-- **Still open:** the GitHub repository is called `pwoehrl/context` and will be moved later.
+- **Repository:** moved from `pwoehrl/context` to `weile-io/weile` (as of 14.12.2026).
 
 ## 7. Project structure & tools
 

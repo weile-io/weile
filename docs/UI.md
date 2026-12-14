@@ -7,8 +7,8 @@ Complements [ARCHITECTURE.md](ARCHITECTURE.md). Records the decisions about the 
 > original in parentheses where it helps to find it in the app or in the code. Date input
 > examples are German because the date parser is German.
 
-Clickable mock-up (dummy with sample data, confirmed as suitable by the project owner):
-<https://claude.ai/artifact/QK6raiqYPRZHpVD65vmJJn> (private, visible to the owner only).
+The decisions are based on a clickable mock-up with sample data that the project owner confirmed
+as suitable. The mock-up itself is not published.
 
 ## 1. Basic layout
 
