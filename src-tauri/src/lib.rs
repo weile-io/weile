@@ -433,6 +433,7 @@ async fn move_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<lib
     let Some(target) = pick_folder(&app, "Leeren Ordner für die Bibliothek wählen") else {
         return Ok(None);
     };
+    close_doc_windows(&app).await?;
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     library::move_to(&app, &mut store, &target)?;
     Ok(Some(library::status(&app)))
@@ -454,14 +455,16 @@ async fn open_library(
             None => return Ok(library::OpenResult::Cancelled),
         }
     };
+    close_doc_windows(&app).await?;
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     library::open_other(&app, &mut store, &target, false)
 }
 
 /// Nach der Rückfrage wegen einer fremden Sperre: trotzdem öffnen.
 #[tauri::command]
-fn confirm_open_library(app: tauri::AppHandle, db: Db) -> CmdResult<library::OpenResult> {
+async fn confirm_open_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<library::OpenResult> {
     let target = library::take_pending(&app)?;
+    close_doc_windows(&app).await?;
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     library::open_other(&app, &mut store, &target, true)
 }
@@ -501,9 +504,19 @@ fn backup_now(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
     backups::backup_now(&app, &store, now())
 }
 
-/// Spielt ein Backup zurück. Die Oberfläche lädt danach neu.
+/// Schließt alle Notizfenster und wartet, bis sie gespeichert haben und weg sind.
+async fn close_doc_windows(app: &tauri::AppHandle) -> CmdResult<()> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || windows::close_all_blocking(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Spielt ein Backup zurück. Die Oberfläche lädt danach neu. Notizfenster werden vorher
+/// geschlossen; was sie noch speichern, landet im Backup „vor Wiederherstellung“.
 #[tauri::command]
-fn restore_backup(app: tauri::AppHandle, db: Db, file_name: String) -> CmdResult<()> {
+async fn restore_backup(app: tauri::AppHandle, db: Db<'_>, file_name: String) -> CmdResult<()> {
+    close_doc_windows(&app).await?;
     let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
     backups::restore(&app, &mut store, &file_name, now())
 }
