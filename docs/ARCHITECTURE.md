@@ -809,6 +809,9 @@ Es gab noch keine produktive Installation; deshalb ist alles umbenannt, ohne Üb
 - **Herausgeber** `Weile`, **Homepage** `https://weile.io` (`bundle` in `tauri.conf.json`). Ohne
   Angabe nimmt Tauri das zweite Glied der Kennung als Herausgeber (Hersteller im Windows-Installer,
   Maintainer im `.deb`, laut Doku-Kommentar in `tauri-utils` 2.11.0) – bisher also „github“.
+- **Paketangaben** (`tauri.conf.json` → `bundle`): Kategorie `Productivity`, Kurz- und
+  Langbeschreibung auf Englisch (Weitergabe international, F24). Maintainer im `.deb` kommt aus
+  `authors` in `src-tauri/Cargo.toml`: `Weile <contact@weile.io>`.
 - **Dateien der Bibliothek:** `weile.db`, `weile.lock`, Backups `weile-JJJJ-MM-TT_hhmmssZ-….db`.
 - **Code:** Crates `weile-core`, `weile-mcp`, `weile-app` (Ordner `crates/weile-*`), npm-Paket
   `weile`, CI-Artefakte `weile-<OS>`, Anhang-Protokoll `weile-file://`, Frontend-Schnittstelle

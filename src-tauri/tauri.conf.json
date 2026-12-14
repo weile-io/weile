@@ -32,6 +32,9 @@
     "targets": "all",
     "publisher": "Weile",
     "homepage": "https://weile.io",
+    "category": "Productivity",
+    "shortDescription": "Notes anchored in time",
+    "longDescription": "Weile is a desktop notes app where time is the point of reference. Every note hangs on an anchor time, the timeline is the home view, and each note shows what else happened around that moment. Every block keeps its own version history.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
