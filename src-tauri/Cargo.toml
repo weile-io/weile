@@ -4,6 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 description = "Weile – Desktop-App (Tauri-Hülle um weile-core)"
+# Maintainer im .deb (ohne `authors` nähme Tauri den Herausgeber, ohne E-Mail).
+authors = ["Weile <contact@weile.io>"]
 
 [lib]
 name = "weile_app_lib"
