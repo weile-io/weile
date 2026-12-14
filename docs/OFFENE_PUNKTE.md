@@ -161,12 +161,17 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   (Timeline zeigt den alten Stand, später angelegte Notiz ist weg, Suche findet sie nicht mehr),
   Backup „vor Wiederherstellung“ wird angelegt und lässt sich seinerseits zurückspielen
   (Rückgängig), `integrity_check` danach `ok`, Stand bleibt nach Beenden und Neustart.
-  **Fehler gefunden:** Ein offenes Notizfenster wird beim Wiederherstellen nicht neu geladen. Es
-  zeigt weiter den alten Inhalt; tippt man dort, speichert sein Editor den ganzen alten Stand und
-  macht das Wiederherstellen für diese Notiz still rückgängig (geprüft: „Stand eins Alpha“
-  zurückgeholt, im Notizfenster „ Delta“ getippt → in der Datenbank „Stand eins Alpha zwei Beta
-  Delta“). Dasselbe droht mit einem ausstehenden Speichern (0,8 s) im Notizfenster. Noch nicht
-  behoben. **Nicht geprüft:** Ordnerdialog für den Zielordner in der echten App, Zurückholen von
+  **Behobener Fehler (14.12.2026):** Ein offenes Notizfenster wurde beim Wiederherstellen nicht
+  neu geladen; tippte man dort, speicherte sein Editor den ganzen alten Stand und machte das
+  Wiederherstellen für diese Notiz still rückgängig. Jetzt schließt die App vor dem
+  Wiederherstellen alle Notizfenster und wartet, bis sie gespeichert haben (höchstens 5 s, sonst
+  Abbruch mit Hinweis, nichts geändert). Was sie noch speichern, steht im Backup „vor
+  Wiederherstellung“. Geprüft in der echten App: im Notizfenster getippt und sofort
+  wiederhergestellt → Fenster zu, Wiederherstellung bleibt, der getippte Text steckt im Backup
+  davor. Dasselbe gilt beim Verschieben und Wechseln der Bibliothek (nur mit Rust-Tests
+  geprüft, nicht in der echten App). Ein Notizfenster, das von selbst nicht zugeht (hängendes
+  Frontend), wurde nicht ausprobiert.
+  **Nicht geprüft:** Ordnerdialog für den Zielordner in der echten App, Zurückholen von
   Anhängen in der echten App, die stündliche Prüfung über Tage, die
   Fehlermeldung mit Beenden, wenn das Backup vor einer Migration scheitert. Ein Backup im selben
   Ordner wie die Datenbank schützt nicht vor Plattenausfall. Anhänge (F23) werden bei jedem Backup
@@ -190,7 +195,9 @@ umgesetzt. Hier steht, was fehlt, was bewusst vereinfacht ist und was nicht gepr
   nur an bekannten Namen.
 - **Notizfenster:** Komponententests für Öffnen, Nach-vorn-Holen, Links ins Hauptfenster und
   Verwerfen beim Schließen. **Nicht geprüft:** mehrere Fenster in der echten App unter Windows und
-  Linux; Tastenkürzel im Notizfenster (Strg/⌘+K, Esc) haben dort keine Wirkung.
+  Linux; Tastenkürzel im Notizfenster (Strg/⌘+K, Esc) haben dort keine Wirkung. Beim
+  Wiederherstellen eines Backups und beim Wechsel der Bibliothek werden alle Notizfenster
+  geschlossen (siehe Backups).
 - **Kein Re-Import des JSON-Exports** (F7); wiederhergestellt wird über die Backups.
 - **Keine Verschlüsselung:** Notizen, Kontaktdaten Dritter und das MCP-Token (`agentToken`)
   stehen im Klartext in der Datenbank. Bewusst so (ARCHITECTURE.md 6.9, 6.11); setzt
