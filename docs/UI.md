@@ -2,10 +2,9 @@
 
 Complements [ARCHITECTURE.md](ARCHITECTURE.md). Records the decisions about the user interface.
 
-> The app's UI is currently **German only** (an English UI is planned, see
-> [OPEN_ITEMS.md](OPEN_ITEMS.md), F24). Labels below are given in English, with the German
-> original in parentheses where it helps to find it in the app or in the code. Date input
-> examples are German because the date parser is German.
+> The app's UI is available in English and German (F24, see "Language" below). Labels are given
+> in English, with the German original in parentheses where it helps to find it in the code: the
+> German text is the translation key there. Date input understands both languages.
 
 The decisions are based on a clickable mock-up with sample data that the project owner confirmed
 as suitable. The mock-up itself is not published.
@@ -146,9 +145,9 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Large timestamp above the title** (e.g. „Samstag, 6. Dezember 2026 · 14:32“), below it the
   optional title, below that the tags in small type. Without a title the time is the heading.
 - Clicking the timestamp opens a date/time picker with **text input** („gestern 15 Uhr“ =
-  yesterday 3 pm, „Mo 9:00“, „vor 2 Stunden“ = 2 hours ago). German date recognition: library
-  still to be chosen (to be checked), otherwise our own simple recognition for the most common
-  patterns.
+  yesterday 3 pm, „Mo 9:00“, „vor 2 Stunden“ = 2 hours ago; in English "yesterday 3pm",
+  "Mon 9:00", "2 hours ago"). Our own recognition for the most common patterns, German and English
+  in either UI language (`src/lib/time.ts`).
 - If the document's time zone differs from the current one, it is shown as well.
 
 ## 7. Search
@@ -270,3 +269,26 @@ Decided on 06.12.2026, the same on all three platforms:
 
 - Decided: style taken over from the prototype (light/dark following the system). Open items are
   collected in [OPEN_ITEMS.md](OPEN_ITEMS.md).
+
+## Language (F24, implemented 15.12.2026)
+
+- **Choice:** Settings → General → "Language · Sprache" with "Same as system", "Deutsch" and
+  "English". "Same as system" means German on German-language systems (`de-*`), English on all
+  others. The choice is stored per device (`language.json` next to `location.json` in the config
+  folder), not in the library: the startup dialogs need it before the database is open, and two
+  computers sharing one library may want different languages.
+- **Switching** takes effect at once in the main window, the tray menu and new dialogs and
+  notifications. Open note windows and an open editor switch when they are opened again (the
+  BlockNote dictionary is chosen when the editor is created).
+- **Date input** understands German and English in both languages ("yesterday 3pm", "last
+  Monday", "Dec 3", "3.12.", „gestern 15 Uhr“). Ambiguous: "15 am montag" stays German (15 o'clock
+  on Monday); English am/pm only applies to hours up to 12. Numeric dates are read day first
+  ("3.12." = 3 December) unless the month is written as a word.
+- **Formatting** of dates follows the UI language: German as before; English with the system's
+  English locale (e.g. `en-US`), otherwise `en-GB`.
+- **Not translated (data, not UI):** demo data in the browser preview, file and folder names of the
+  export (`anhaenge/`, …), backup file names, labels stored in people (e.g. "Arbeit"), and the
+  stored display name „Ohne Namen“ of a person without name, company and email.
+- **Agents (MCP)** always get English instructions, tool descriptions and output, whatever the UI
+  language. Notes themselves stay as written.
+

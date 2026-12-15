@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
-import { formatLong, parseGermanTime } from '../lib/time';
+import { t } from '../i18n';
+import { formatLong, parseTime } from '../lib/time';
 
 interface Props {
   value: number;
@@ -19,23 +20,23 @@ const QUICK: [string, string][] = [
 export function AnchorTimePicker({ value, now, onApply, onCancel }: Props) {
   const inputId = useId();
   const [text, setText] = useState('');
-  const parsed = text ? parseGermanTime(text, now()) : null;
+  const parsed = text ? parseTime(text, now()) : null;
 
   const apply = () => {
     if (parsed !== null) onApply(parsed);
   };
 
   return (
-    <div className="wl-popover" role="dialog" aria-label="Ankerzeit ändern">
+    <div className="wl-popover" role="dialog" aria-label={t('Ankerzeit ändern')}>
       <label htmlFor={inputId} className="wl-label">
-        Ankerzeit – als Text eingeben
+        {t('Ankerzeit – als Text eingeben')}
       </label>
       <input
         id={inputId}
         className="wl-input"
         autoFocus
         value={text}
-        placeholder="z. B. gestern 15 Uhr · Mo 9:00 · vor 2 Stunden · 3.12. 14:00"
+        placeholder={t('z. B. gestern 15 Uhr · Mo 9:00 · vor 2 Stunden · 3.12. 14:00')}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') apply();
@@ -46,21 +47,21 @@ export function AnchorTimePicker({ value, now, onApply, onCancel }: Props) {
         }}
       />
       <div className={text && parsed === null ? 'wl-hint wl-hint--error' : 'wl-hint'} aria-live="polite">
-        {!text ? `Aktuell: ${formatLong(value)}` : parsed !== null ? `→ ${formatLong(parsed)}` : 'Nicht erkannt'}
+        {!text ? t('Aktuell: {value}', { value: formatLong(value) }) : parsed !== null ? `→ ${formatLong(parsed)}` : t('Nicht erkannt')}
       </div>
       <div className="wl-chips">
-        {QUICK.map(([label, t]) => (
-          <button key={t} type="button" className="wl-chip" onClick={() => setText(t)}>
-            {label}
+        {QUICK.map(([label, input]) => (
+          <button key={input} type="button" className="wl-chip" onClick={() => setText(t(input))}>
+            {t(label)}
           </button>
         ))}
       </div>
       <div className="wl-actions">
         <button type="button" className="wl-btn" onClick={onCancel}>
-          Abbrechen
+          {t('Abbrechen')}
         </button>
         <button type="button" className="wl-btn wl-btn--primary" disabled={parsed === null} onClick={apply}>
-          Übernehmen
+          {t('Übernehmen')}
         </button>
       </div>
     </div>

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { flushAll } from '../lib/pendingSaves';
 import { useSaveState } from '../lib/useSaveState';
 import { keyLabel } from '../lib/keys';
+import { t } from '../i18n';
 import { CheckIcon, SaveIcon } from './icons';
 
 /**
@@ -22,17 +23,17 @@ export function SaveButton() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  const label = {
+  const label = t({
     saved: 'Gespeichert',
     pending: 'Speichern',
     saving: 'Speichert …',
     failed: 'Nicht gespeichert – erneut versuchen',
-  }[state];
+  }[state]);
   return (
     <button
       type="button"
       className={`wl-btn wl-btn--quiet wl-save wl-save--${state}`}
-      title={state === 'saved' ? 'Alles gespeichert (Weile speichert automatisch)' : `Jetzt speichern (${keyLabel('Mod+S')})`}
+      title={state === 'saved' ? t('Alles gespeichert (Weile speichert automatisch)') : t('Jetzt speichern ({key})', { key: keyLabel('Mod+S') })}
       aria-live="polite"
       disabled={state === 'saved' || state === 'saving'}
       onClick={() => void flushAll()}

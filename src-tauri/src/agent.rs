@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use weile_core::tr;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -57,7 +58,7 @@ fn setting(store: &SharedStore, key: &str) -> Option<Value> {
 fn save(store: &SharedStore, key: &str, value: Value) -> Result<(), String> {
     store
         .lock()
-        .map_err(|_| "Datenbank gesperrt".to_string())?
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?
         .set_setting(key, &value)
         .map_err(|e| e.to_string())
 }
@@ -163,9 +164,15 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
         Ok(running) => agent.running = Some(running),
         Err(e) => {
             agent.status.error = Some(if e.kind() == std::io::ErrorKind::AddrInUse {
-                format!("Port {port} ist schon belegt (anderes Programm?).")
+                tr!(
+                    "Port {port} ist schon belegt (anderes Programm?).",
+                    "Port {port} is already in use (another program?)."
+                )
             } else {
-                format!("Server konnte nicht starten: {e}")
+                tr!(
+                    "Server konnte nicht starten: {e}",
+                    "Server could not start: {e}"
+                )
             })
         }
     }
@@ -239,7 +246,10 @@ pub fn set_port<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<Status, Str
 
 fn validate_port(port: u16) -> Result<(), String> {
     if port < 1024 {
-        return Err("Der Port muss zwischen 1024 und 65535 liegen.".into());
+        return Err(tr!(
+            "Der Port muss zwischen 1024 und 65535 liegen.",
+            "The port must be between 1024 and 65535."
+        ));
     }
     Ok(())
 }

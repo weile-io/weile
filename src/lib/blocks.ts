@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { BlockJson, DueInput } from '../api/types';
 
 export interface Extracted {
@@ -188,23 +189,23 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
   const props = (b.props ?? {}) as Record<string, unknown>;
   switch (b.type) {
     case 'paragraph':
-      return 'Absatz';
+      return t('Absatz');
     case 'heading':
-      return `Überschrift ${typeof props.level === 'number' ? props.level : ''}`.trim();
+      return t('Überschrift {level}', { level: typeof props.level === 'number' ? props.level : '' }).trim();
     case 'bulletListItem':
-      return 'Aufzählung';
+      return t('Aufzählung');
     case 'numberedListItem':
-      return 'Nummerierte Liste';
+      return t('Nummerierte Liste');
     case TASK_TYPE:
-      return props.checked ? 'Aufgabe (erledigt)' : 'Aufgabe';
+      return props.checked ? t('Aufgabe (erledigt)') : t('Aufgabe');
     case 'quote':
-      return 'Zitat';
+      return t('Zitat');
     case 'codeBlock':
       return 'Code';
     case 'table':
-      return 'Tabelle';
+      return t('Tabelle');
     case 'image':
-      return 'Bild';
+      return t('Bild');
     default:
       return b.type;
   }

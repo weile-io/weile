@@ -1,6 +1,7 @@
 import type { DocumentMeta } from '../api/types';
 import { useMinuteTick } from '../lib/clock';
 import { dueStatus, formatDue } from '../lib/time';
+import { t, tn } from '../i18n';
 
 /**
  * Kleines Abzeichen an Dokumentkarten: Zahl offener Aufgaben und, falls vorhanden, die nächste
@@ -12,8 +13,8 @@ export function TaskBadge({ meta, now: clock }: { meta: Pick<DocumentMeta, 'open
   const now = clock();
   const due = meta.nextDueAt === null ? null : { at: meta.nextDueAt, allDay: meta.nextDueAllDay };
   const status = due ? dueStatus(due, now) : 'none';
-  const count = meta.openTasks === 1 ? '1 offene Aufgabe' : `${meta.openTasks} offene Aufgaben`;
-  const label = due ? `${count}, nächste fällig ${formatDue(due, now)}` : count;
+  const count = tn(meta.openTasks, '1 offene Aufgabe', '{n} offene Aufgaben');
+  const label = due ? t('{count}, nächste fällig {due}', { count, due: formatDue(due, now) }) : count;
   return (
     <span className={`wl-taskbadge wl-taskbadge--${status}`} title={label} aria-label={label} role="img">
       ☐ {meta.openTasks}

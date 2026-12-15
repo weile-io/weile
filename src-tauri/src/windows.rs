@@ -3,6 +3,7 @@
 //! ganzen Stand. Das Frontend erkennt ein Notizfenster an seiner Kennung.
 
 use std::time::{Duration, Instant};
+use weile_core::tr;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
@@ -16,7 +17,10 @@ pub const EVENT_OPEN_IN_MAIN: &str = "open-in-main";
 pub fn label(id: &str) -> Result<String, String> {
     if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     {
-        return Err(format!("Ungültige Dokument-ID: {id}"));
+        return Err(tr!(
+            "Ungültige Dokument-ID: {id}",
+            "Invalid document ID: {id}"
+        ));
     }
     Ok(format!("doc-{id}"))
 }
@@ -101,10 +105,17 @@ fn close_and_wait(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(format!(
-                "{left} Notizfenster ließ{} sich nicht schließen. Bitte von Hand schließen und noch einmal versuchen; geändert wurde nichts.",
-                if left == 1 { "" } else { "en" }
-            ));
+            return Err(if left == 1 {
+                tr!(
+                    "1 Notizfenster ließ sich nicht schließen. Bitte von Hand schließen und noch einmal versuchen; geändert wurde nichts.",
+                    "1 note window could not be closed. Please close it by hand and try again; nothing was changed."
+                )
+            } else {
+                tr!(
+                    "{left} Notizfenster ließen sich nicht schließen. Bitte von Hand schließen und noch einmal versuchen; geändert wurde nichts.",
+                    "{left} note windows could not be closed. Please close them by hand and try again; nothing was changed."
+                )
+            });
         }
         std::thread::sleep(step);
     }

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { extractBlocks, findTasks, normalizeTag, withTaskChecked, withTaskDue } from '../lib/blocks';
 import { displayName, fold, normalizePerson, searchText, sortKey } from '../lib/people';
 import {
@@ -15,6 +16,7 @@ import {
   type PersonData,
   type PersonVersion,
   type ProjectLink,
+  type LangChoice,
   type SaveResult,
   type Task,
 } from './types';
@@ -107,6 +109,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const quickNoteHandlers = new Set<(at: number) => void>();
   const handlers = new Map<string, Set<() => void>>();
   const calls: string[] = [];
+  let languageChoice: LangChoice = 'system';
   // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
   const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
   const fakeHash = async (bytes: ArrayBuffer) => {
@@ -358,7 +361,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     windowsSupported: false,
     async openDocWindow(): Promise<never> {
-      throw new Error('Eigene Fenster gibt es nur in der Desktop-App');
+      throw new Error(t('Eigene Fenster gibt es nur in der Desktop-App'));
     },
     async focusDocWindow() {
       return false;
@@ -395,7 +398,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return null;
     },
     async setQuickNoteShortcut() {
-      throw new Error('Systemweite Kürzel gibt es nur in der Desktop-App');
+      throw new Error(t('Systemweite Kürzel gibt es nur in der Desktop-App'));
     },
     onQuickNote(handler) {
       quickNoteHandlers.add(handler);
@@ -405,7 +408,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return null;
     },
     async setRunInBackground() {
-      throw new Error('Hintergrundbetrieb gibt es nur in der Desktop-App');
+      throw new Error(t('Hintergrundbetrieb gibt es nur in der Desktop-App'));
     },
     async answerClose(choice) {
       calls.push(`answerClose:${choice}`);
@@ -421,16 +424,16 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return null;
     },
     async setAutostart() {
-      throw new Error('Autostart gibt es nur in der Desktop-App');
+      throw new Error(t('Autostart gibt es nur in der Desktop-App'));
     },
     async reminderSettings() {
       return null;
     },
     async setReminderSettings() {
-      throw new Error('Erinnerungen gibt es nur in der Desktop-App');
+      throw new Error(t('Erinnerungen gibt es nur in der Desktop-App'));
     },
     async testNotification() {
-      throw new Error('Benachrichtigungen gibt es nur in der Desktop-App');
+      throw new Error(t('Benachrichtigungen gibt es nur in der Desktop-App'));
     },
     onOpenTasks: (h) => subscribe('open-tasks', h),
     onBackgroundAsk: (h) => subscribe('background-ask', h),
@@ -459,7 +462,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async openAttachment(hash: string) {
       const e = attachments.get(hash);
-      if (!e) throw new Error('Anhang nicht gefunden');
+      if (!e) throw new Error(t('Anhang nicht gefunden'));
       calls.push(`openAttachment:${e.attachment.name}`);
       window.open(api.attachmentUrl(`attachment:${hash}`), '_blank');
     },
@@ -467,53 +470,60 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       calls.push(`openProjectLink:${which}`);
       window.open(PROJECT_LINKS[which], '_blank', 'noopener');
     },
+    async language() {
+      return { choice: languageChoice, system: navigator.language || 'en' };
+    },
+    async setLanguage(choice: LangChoice) {
+      calls.push(`setLanguage:${choice}`);
+      languageChoice = choice;
+    },
     async libraryStatus() {
       return null;
     },
     async moveLibrary(): Promise<never> {
-      throw new Error('Den Speicherort gibt es nur in der Desktop-App');
+      throw new Error(t('Den Speicherort gibt es nur in der Desktop-App'));
     },
     async openLibrary(): Promise<never> {
-      throw new Error('Den Speicherort gibt es nur in der Desktop-App');
+      throw new Error(t('Den Speicherort gibt es nur in der Desktop-App'));
     },
     async confirmOpenLibrary(): Promise<never> {
-      throw new Error('Den Speicherort gibt es nur in der Desktop-App');
+      throw new Error(t('Den Speicherort gibt es nur in der Desktop-App'));
     },
     async deletePreviousLibrary(): Promise<never> {
-      throw new Error('Den Speicherort gibt es nur in der Desktop-App');
+      throw new Error(t('Den Speicherort gibt es nur in der Desktop-App'));
     },
     async revealLibrary() {},
     async backupStatus() {
       return null;
     },
     async backupNow(): Promise<never> {
-      throw new Error('Backups gibt es nur in der Desktop-App');
+      throw new Error(t('Backups gibt es nur in der Desktop-App'));
     },
     async restoreBackup(): Promise<never> {
-      throw new Error('Backups gibt es nur in der Desktop-App');
+      throw new Error(t('Backups gibt es nur in der Desktop-App'));
     },
     async chooseBackupDir(): Promise<never> {
-      throw new Error('Backups gibt es nur in der Desktop-App');
+      throw new Error(t('Backups gibt es nur in der Desktop-App'));
     },
     async resetBackupDir(): Promise<never> {
-      throw new Error('Backups gibt es nur in der Desktop-App');
+      throw new Error(t('Backups gibt es nur in der Desktop-App'));
     },
     async clearBackupWarnings() {},
     onBackupWarning: () => () => {},
     async setAgentAccess() {
-      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+      throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
     async setAgentAllowWrite() {
-      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+      throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
     async setAgentPeopleDetails() {
-      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+      throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
     async renewAgentToken() {
-      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+      throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
     async setAgentPort() {
-      throw new Error('Den Zugang für KI-Agenten gibt es nur in der Desktop-App');
+      throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
     onDocumentsChanged: (h) => subscribe('documents-changed', () => h('')),
     async chooseExportDir() {
@@ -522,12 +532,12 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async exportAll(folder: string, files: ExportFile[], vcard?: string) {
       exports.push({ folder, files: clone(files), vcard });
-      return `Browser-Vorschau – nichts geschrieben (${folder}, ${files.length} Markdown-Dateien)`;
+      return t('Browser-Vorschau – nichts geschrieben ({folder}, {n} Markdown-Dateien)', { folder, n: files.length });
     },
     async saveDownload(name, text) {
       if (!name || /[/\\:*?"<>|]/.test(name)) throw new Error(`Ungültig: Dateiname "${name}"`);
       downloads.push({ name, text });
-      return `Browser-Vorschau – nichts geschrieben (${name})`;
+      return t('Browser-Vorschau – nichts geschrieben ({name})', { name });
     },
     async createPerson(data) {
       const d = normalizePerson(data);
@@ -622,7 +632,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       for (const d of normalized) {
         const i = identity(d);
         const mail = i.emails.find((m) => emails.has(m));
-        const reason = i.name && names.has(i.name) ? 'gleicher Name schon vorhanden' : mail ? `E-Mail ${mail} schon vorhanden` : null;
+        const reason = i.name && names.has(i.name) ? t('gleicher Name schon vorhanden') : mail ? t('E-Mail {mail} schon vorhanden', { mail }) : null;
         if (reason) {
           result.skipped.push({ name: displayName(d), reason });
           continue;

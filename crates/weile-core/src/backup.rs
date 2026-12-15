@@ -10,6 +10,7 @@
 //! - Wiederherstellen über die Backup-API von SQLite in die laufende Verbindung; vorher wird der
 //!   aktuelle Stand selbst gesichert.
 
+use crate::tr;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -86,14 +87,24 @@ pub fn create(conn: &Connection, dir: &Path, reason: Reason, now: i64) -> Result
         n += 1;
     }
     let target = path.to_str().ok_or_else(|| {
-        Error::Invalid(format!("Pfad ist kein gültiges UTF-8: {}", path.display()))
+        Error::Invalid(tr!(
+            "Pfad ist kein gültiges UTF-8: {}",
+            "Path is not valid UTF-8: {}",
+            path.display()
+        ))
     })?;
     conn.execute("VACUUM INTO ?1", [target])?;
     if let Err(e) = verify(&path) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
-    info(&path).ok_or_else(|| Error::Invalid(format!("Backup nicht lesbar: {}", path.display())))
+    info(&path).ok_or_else(|| {
+        Error::Invalid(tr!(
+            "Backup nicht lesbar: {}",
+            "Backup not readable: {}",
+            path.display()
+        ))
+    })
 }
 
 /// Prüft eine Sicherung: `integrity_check` muss „ok“ melden, und es muss eine Weile-Datenbank
@@ -105,8 +116,9 @@ pub fn verify(path: &Path) -> Result<i64> {
     )?;
     let check: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if check != "ok" {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Invalid(tr!(
             "Backup {} ist beschädigt: {check}",
+            "Backup {} is damaged: {check}",
             path.display()
         )));
     }
@@ -116,8 +128,9 @@ pub fn verify(path: &Path) -> Result<i64> {
         |r| r.get(0),
     )?;
     if !has_documents {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Invalid(tr!(
             "{} ist keine Weile-Datenbank",
+            "{} is not a Weile database",
             path.display()
         )));
     }
@@ -154,7 +167,10 @@ pub fn due(dir: &Path, now: i64) -> Result<bool> {
 /// (kein Pfad, keine fremden Dateien).
 pub fn path_of(dir: &Path, file_name: &str) -> Result<PathBuf> {
     if file_name.contains(['/', '\\']) || parse_name(file_name).is_none() {
-        return Err(Error::Invalid(format!("Kein Backup: {file_name}")));
+        return Err(Error::Invalid(tr!(
+            "Kein Backup: {file_name}",
+            "Not a backup: {file_name}"
+        )));
     }
     let path = dir.join(file_name);
     if !path.is_file() {
@@ -300,8 +316,8 @@ impl crate::Store {
         if version > 0 && version < crate::db::SCHEMA_VERSION {
             let dir = configured_dir(&conn, default_dir);
             create(&conn, &dir, Reason::BeforeMigration, now).map_err(|e| {
-                Error::Invalid(format!(
-                    "Vor dem Aktualisieren der Datenbank ließ sich kein Backup anlegen, deshalb wurde nichts geändert. {e}"
+                Error::Invalid(tr!(
+                    "Vor dem Aktualisieren der Datenbank ließ sich kein Backup anlegen, deshalb wurde nichts geändert. {e}", "No backup could be made before updating the database, so nothing was changed. {e}"
                 ))
             })?;
         }
@@ -309,7 +325,10 @@ impl crate::Store {
         let store = Self::from_connection(conn)?;
         let mut warnings = Vec::new();
         if let Err(e) = store.daily_backup(default_dir, now) {
-            warnings.push(format!("Tägliches Backup fehlgeschlagen: {e}"));
+            warnings.push(tr!(
+                "Tägliches Backup fehlgeschlagen: {e}",
+                "Daily backup failed: {e}"
+            ));
         }
         Ok((store, warnings))
     }
@@ -374,9 +393,10 @@ impl crate::Store {
         let src = path_of(&dir, file_name)?;
         let version = verify(&src)?;
         if version > crate::db::SCHEMA_VERSION {
-            return Err(Error::Invalid(
-                "Das Backup stammt aus einer neueren Version von Weile".into(),
-            ));
+            return Err(Error::Invalid(tr!(
+                "Das Backup stammt aus einer neueren Version von Weile",
+                "The backup comes from a newer version of Weile"
+            )));
         }
         self.mirror_attachments(&dir)?;
         create(&self.conn, &dir, Reason::BeforeRestore, now)?;

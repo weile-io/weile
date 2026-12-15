@@ -1,15 +1,17 @@
 /** Tastenkürzel: eine Quelle für Anzeige (Hilfe, Palette, Tooltips) und Plattform-Beschriftung. */
 
+import { t } from '../i18n';
+
 export const isMac = (nav: Pick<Navigator, 'platform' | 'userAgent'> = navigator) =>
   /Mac|iPhone|iPad/i.test(nav.platform || nav.userAgent);
 
 /** `Mod+K` → „⌘K“ (macOS) bzw. „Strg+K“; `Shift` → „⇧“ bzw. „Umschalt“. */
 export function keyLabel(combo: string, mac = isMac()): string {
   const parts = combo.split('+').map((p) => {
-    if (p === 'Mod') return mac ? '⌘' : 'Strg';
-    if (p === 'Shift') return mac ? '⇧' : 'Umschalt';
+    if (p === 'Mod') return mac ? '⌘' : t('Strg');
+    if (p === 'Shift') return mac ? '⇧' : t('Umschalt');
     if (p === 'Alt') return mac ? '⌥' : 'Alt';
-    if (p === 'Ctrl') return mac ? '⌃' : 'Strg';
+    if (p === 'Ctrl') return mac ? '⌃' : t('Strg');
     if (p === 'Super') return mac ? '⌘' : 'Super';
     return p;
   });

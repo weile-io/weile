@@ -30,7 +30,7 @@ pub fn visible_name(store: &Store, id: &str) -> Option<String> {
 fn visible_person(store: &Store, id: &str) -> Result<Person, String> {
     match store.get_person(id) {
         Ok(p) if p.deleted_at.is_none() => Ok(p),
-        _ => Err(format!("Nicht gefunden: {id}")),
+        _ => Err(format!("Not found: {id}")),
     }
 }
 
@@ -75,21 +75,21 @@ fn person_line(p: &Person) -> String {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PeopleArgs {
-    /// Suchwörter (alle müssen vorkommen) in Name, Firma, Abteilung und Position; Groß-/
-    /// Kleinschreibung und Umlaute egal. Leer: alle Personen.
+    /// Search words (all must occur) in name, company, department and position; case and
+    /// umlauts do not matter. Empty: all people.
     pub query: Option<String>,
-    /// Nur Personen dieser Firma (genauer Name wie in der Ausgabe).
+    /// Only people at this company (exact name as in the output).
     pub company: Option<String>,
-    /// Höchstzahl (Standard 50, höchstens 200), nach Nachname sortiert.
+    /// Maximum number (default 50, at most 200), sorted by last name.
     pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PersonArgs {
-    /// ID der Person (aus `search_people` oder `[@Name](person:ID)` in einer Notiz).
+    /// ID of the person (from `search_people` or `[@Name](person:ID)` in a note).
     pub id: String,
-    /// Optional: Stand zu diesem Zeitpunkt (ISO 8601), z. B. die Ankerzeit einer Notiz, um zu
-    /// sehen, in welcher Firma/Abteilung die Person damals war.
+    /// Optional: the state at this point in time (ISO 8601), e.g. the anchor time of a note, to
+    /// see which company/department the person was in at the time.
     pub at: Option<String>,
 }
 
@@ -99,13 +99,13 @@ pub struct CreatePersonArgs {
     pub last_name: Option<String>,
     pub company: Option<String>,
     pub department: Option<String>,
-    /// Position bzw. Funktion.
+    /// Position or role.
     pub job_title: Option<String>,
-    /// E-Mail-Adressen.
+    /// Email addresses.
     pub emails: Option<Vec<String>>,
-    /// Telefonnummern.
+    /// Phone numbers.
     pub phones: Option<Vec<String>>,
-    /// Freitext-Notiz zur Person.
+    /// Free-text note about the person.
     pub note: Option<String>,
 }
 
@@ -135,11 +135,11 @@ pub fn search_people(store: &Store, a: PeopleArgs, details: bool) -> ToolResult 
                 .iter()
                 .map(|(c, n)| format!("{c} ({n})"))
                 .collect();
-            out.push_str(&format!("Firmen: {}\n\n", list.join(", ")));
+            out.push_str(&format!("Companies: {}\n\n", list.join(", ")));
         }
     }
     if people.is_empty() {
-        out.push_str("Keine Personen gefunden.");
+        out.push_str("No people found.");
         return Ok(out);
     }
     let total = people.len();
@@ -147,7 +147,7 @@ pub fn search_people(store: &Store, a: PeopleArgs, details: bool) -> ToolResult 
     out.push_str(&lines.join("\n"));
     if total > limit {
         out.push_str(&format!(
-            "\n\n({limit} von {total} angezeigt; mit `query` oder `company` eingrenzen.)"
+            "\n\n({limit} of {total} shown; narrow down with `query` or `company`.)"
         ));
     }
     Ok(out)
@@ -163,10 +163,10 @@ fn contact_details(d: &PersonData) -> Vec<String> {
     };
     let mut out = Vec::new();
     for e in &d.emails {
-        out.push(format!("- E-Mail: {}", labeled(&e.label, &e.value)));
+        out.push(format!("- Email: {}", labeled(&e.label, &e.value)));
     }
     for p in &d.phones {
-        out.push(format!("- Telefon: {}", labeled(&p.label, &p.value)));
+        out.push(format!("- Phone: {}", labeled(&p.label, &p.value)));
     }
     for a in &d.addresses {
         let place = [a.postal_code.as_str(), a.city.as_str()]
@@ -184,17 +184,17 @@ fn contact_details(d: &PersonData) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(", ");
-        out.push(format!("- Adresse: {}", labeled(&a.label, &text)));
+        out.push(format!("- Address: {}", labeled(&a.label, &text)));
     }
     for u in &d.urls {
         out.push(format!("- Web: {}", labeled(&u.label, &u.value)));
     }
     if !d.birthday.is_empty() {
         let b = d.birthday.strip_prefix("--").unwrap_or(&d.birthday);
-        out.push(format!("- Geburtstag: {b}"));
+        out.push(format!("- Birthday: {b}"));
     }
     if !d.note.is_empty() {
-        out.push(format!("- Notiz: {}", d.note.replace('\n', " / ")));
+        out.push(format!("- Note: {}", d.note.replace('\n', " / ")));
     }
     out
 }
@@ -206,8 +206,10 @@ pub fn read_person(store: &Store, a: PersonArgs, details: bool, tz: &TimeZone) -
         Some(at) => {
             let ms = time::parse(at, tz, false)?;
             match store.person_at(&p.id, ms).map_err(err)? {
-                Some(d) => (d, format!("\nStand: {}", time::format(ms, &tz_name))),
-                None => return Err("Zu diesem Zeitpunkt war die Person noch nicht erfasst.".into()),
+                Some(d) => (d, format!("\nState: {}", time::format(ms, &tz_name))),
+                None => {
+                    return Err("The person had not been added yet at that point in time.".into())
+                }
             }
         }
         None => (p.data.clone(), String::new()),
@@ -215,10 +217,10 @@ pub fn read_person(store: &Store, a: PersonArgs, details: bool, tz: &TimeZone) -
     let mut out = format!("# {}\nid: `{}`{state}\n", display_name(&data), p.id);
     let mut fields = Vec::new();
     for (label, value) in [
-        ("Anrede/Titel", &data.prefix),
-        ("Spitzname", &data.nickname),
-        ("Firma", &data.company),
-        ("Abteilung", &data.department),
+        ("Prefix/title", &data.prefix),
+        ("Nickname", &data.nickname),
+        ("Company", &data.company),
+        ("Department", &data.department),
         ("Position", &data.job_title),
     ] {
         if !value.is_empty() {
@@ -228,7 +230,7 @@ pub fn read_person(store: &Store, a: PersonArgs, details: bool, tz: &TimeZone) -
     if details {
         fields.extend(contact_details(&data));
     } else if !contact_details(&data).is_empty() {
-        fields.push("- Kontaktdaten: für Agenten nicht freigegeben".into());
+        fields.push("- Contact details: not shared with agents".into());
     }
     if !fields.is_empty() {
         out.push('\n');
@@ -243,19 +245,19 @@ pub fn read_person(store: &Store, a: PersonArgs, details: bool, tz: &TimeZone) -
         .filter(|m| !is_private(m))
         .collect();
     out.push_str(&format!(
-        "\n## Notizen mit {} ({})\n",
+        "\n## Notes with {} ({})\n",
         p.display_name,
         notes.len()
     ));
     if notes.is_empty() {
-        out.push_str("Keine.\n");
+        out.push_str("None.\n");
     } else {
         let lines: Vec<String> = notes.iter().take(MAX_NOTES).map(|m| line(m, "")).collect();
         out.push_str(&lines.join("\n"));
         out.push('\n');
         if notes.len() > MAX_NOTES {
             out.push_str(&format!(
-                "({MAX_NOTES} von {} angezeigt; mit `search_notes` und dem Namen gezielt suchen.)\n",
+                "({MAX_NOTES} of {} shown; search with `search_notes` and the name.)\n",
                 notes.len()
             ));
         }
@@ -268,18 +270,16 @@ pub fn read_person(store: &Store, a: PersonArgs, details: bool, tz: &TimeZone) -
     for v in &history {
         let r = role(&v.data);
         if last.as_deref() != Some(r.as_str()) {
-            let shown = if r.is_empty() { "(keine Angabe)" } else { &r };
+            let shown = if r.is_empty() { "(not given)" } else { &r };
             changes.push(format!(
-                "- ab {}: {shown}",
+                "- from {}: {shown}",
                 time::format(v.valid_from, &tz_name)
             ));
             last = Some(r);
         }
     }
     if changes.len() > 1 {
-        out.push_str(
-            "\n## Firma/Abteilung/Position im Verlauf (Zeitpunkt der Erfassung in Weile)\n",
-        );
+        out.push_str("\n## Company/department/position over time (when recorded in Weile)\n");
         out.push_str(&changes.join("\n"));
         out.push('\n');
     }
@@ -317,12 +317,12 @@ pub fn create_person(
         ..Default::default()
     };
     if data.first_name.is_empty() && data.last_name.is_empty() {
-        return Err("Vor- oder Nachname angeben.".into());
+        return Err("Give a first or last name.".into());
     }
     let result = store.import_people(&[data], now).map_err(err)?;
     if let Some(p) = result.created.into_iter().next() {
         return Ok((
-            format!("Angelegt: **{}** · id: `{}`", p.display_name, p.id),
+            format!("Created: **{}** · id: `{}`", p.display_name, p.id),
             p.id,
         ));
     }
@@ -332,7 +332,7 @@ pub fn create_person(
         .map(|s| format!("{}: {}", s.name, s.reason))
         .unwrap_or_default();
     Err(format!(
-        "Nicht angelegt ({reason}). Mit `search_people` die vorhandene Person suchen."
+        "Not created ({reason}). Find the existing person with `search_people`."
     ))
 }
 
@@ -407,15 +407,15 @@ mod tests {
         let (s, id) = sample();
         let hidden = read_person(&s, args(&id), false, &tz()).unwrap();
         assert!(hidden.starts_with("# Anna Berger\n"), "{hidden}");
-        assert!(hidden.contains("- Firma: Brauerei Seewald"), "{hidden}");
+        assert!(hidden.contains("- Company: Brauerei Seewald"), "{hidden}");
         assert!(!hidden.contains("anna@seewald"), "{hidden}");
-        assert!(hidden.contains("nicht freigegeben"), "{hidden}");
+        assert!(hidden.contains("not shared"), "{hidden}");
         let shown = read_person(&s, args(&id), true, &tz()).unwrap();
         assert!(
-            shown.contains("- E-Mail: anna@seewald.example (Arbeit)"),
+            shown.contains("- Email: anna@seewald.example (Arbeit)"),
             "{shown}"
         );
-        assert!(shown.contains("- Telefon: 0171 555"), "{shown}");
+        assert!(shown.contains("- Phone: 0171 555"), "{shown}");
     }
 
     #[test]
@@ -447,7 +447,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(all.starts_with("Firmen: Brauerei Seewald (1)"), "{all}");
+        assert!(all.starts_with("Companies: Brauerei Seewald (1)"), "{all}");
     }
 
     #[test]
@@ -460,7 +460,7 @@ mod tests {
         s.update_person(&id, &moved, T0 + 24 * H).unwrap();
 
         let out = read_person(&s, args(&id), false, &tz()).unwrap();
-        assert!(out.contains("## Notizen mit Anna Berger (1)"), "{out}");
+        assert!(out.contains("## Notes with Anna Berger (1)"), "{out}");
         assert!(out.contains(&visible) && !out.contains(&private), "{out}");
         assert!(out.contains("Einkauf, Brauerei Seewald"), "{out}");
         assert!(out.contains("Vertrieb, Brauerei Seewald"), "{out}");
@@ -475,7 +475,7 @@ mod tests {
             &tz(),
         )
         .unwrap();
-        assert!(then.contains("- Abteilung: Einkauf"), "{then}");
+        assert!(then.contains("- Department: Einkauf"), "{then}");
         let before = read_person(
             &s,
             PersonArgs {

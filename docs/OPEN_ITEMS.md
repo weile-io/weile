@@ -10,7 +10,8 @@ port in the UI (previously the open item "Change the agent port in the UI").
 The four planned phases (see [ARCHITECTURE.md](ARCHITECTURE.md), section 10) are done. This
 document lists what is missing, what is deliberately simplified and what has not been verified.
 
-> UI labels are given in English; the app itself is currently German only (F24).
+> UI labels are given in English; the app itself speaks English and German (F24, implemented
+> 15.12.2026).
 
 ## 1. Features (not yet implemented)
 
@@ -18,7 +19,6 @@ document lists what is missing, what is deliberately simplified and what has not
 |---|---|---|
 | F7 | **Re-import of the JSON export** | The format (version 1, with full history) is designed for it, but there is no import. That is why the export is not a backup. Not to be built for now: restoring goes through database backups (F21). |
 | F11 | **Transfer from a phone** (postponed) | So far contradicts the non-goal "mobile/sync" (ARCHITECTURE.md 1). To clarify first: text only, or photos/voice notes too (attachments were missing entirely), which phone, which sync service. For attachments see F23. The anchor time must be the capture time on the phone, not the import time. Favourite: an inbox folder via an existing sync service (file with timestamp → document). Alternative: Weile as a LocalSend receiver on the Wi-Fi (open protocol, port 53317). A dedicated phone app with sync only if neither is enough. |
-| F24 | **English UI** | Consequence of international distribution (F12). All strings are German so far and live directly in the code; it would need translation files, language selection from the system, the BlockNote dictionary `en`, and English date recognition ("yesterday 3pm") alongside the German one. |
 | F13 | **Agents edit existing notes** | Deliberately not built (ARCHITECTURE.md 6.9): the editor always saves its whole state and would remove the agent's changes again. It would need a version check on save (e.g. via `updated_at`) and a reload in the open editor on `documents-changed`. Only tackle if "create only" is not enough in daily use. |
 | F15 | **People: business validity date** | The history only knows the time of editing. "Moves to sales from 1 Nov", entered after the fact, is attributed wrongly for notes before that. The fix would be an optional "valid from" per change (bitemporal); only build it if it gets in the way in daily use. |
 | F16 | **People: restore a version** | The history shows changes; a "Restore this state" is missing. |
@@ -60,7 +60,8 @@ document lists what is missing, what is deliberately simplified and what has not
     dialog follows the system language (English in the test).
   - The browser preview has no dialog; export is only simulated there, as before.
 - **Go to date** (F5, implemented):
-  - The date recognition is our own and covers the usual German patterns: „gestern“ (yesterday),
+  - The date recognition is our own and covers the usual German and English patterns (English
+    since F24: "yesterday", "last Monday", "Dec 3", "2 weeks ago"): „gestern“ (yesterday),
     „Mo“, „letzten Montag“ (last Monday), „letzte Woche“ (last week), „3.11.“,
     „3. November 2025“, „vor 2 Wochen“ (2 weeks ago). Not recognised are e.g.
     „Anfang Dezember“ (early December), „Weihnachten“ (Christmas) or a month on its own
@@ -202,6 +203,19 @@ document lists what is missing, what is deliberately simplified and what has not
   so it is not affected. Check again when updating the crate.
 - **Not verified:** the concrete paths of `app_data_dir` per operating system, redirection of
   "Documents" by OneDrive, BlockNote's image/file blocks (all training knowledge).
+
+## 2c. Two UI languages (F24): not verified
+
+- Implemented on 15.12.2026 (UI.md "Language", ARCHITECTURE.md 6.14). Verified with tests: every
+  UI string has an English entry with matching placeholders, the app renders in English and
+  switches in Settings, English and German date input, English formatting, Rust messages in both
+  languages, MCP output in English, `#private` hides like `#privat`.
+- **Not verified in the real app:** the system language detection with `sys-locale` on macOS,
+  Windows and Linux; the tray menu and macOS app menu relabelling after a switch; startup dialogs
+  (library unreachable/locked) and reminders in English; the English BlockNote menus.
+- **Known gaps:** open note windows switch only when reopened; the stored display name „Ohne
+  Namen“ of a person without any name stays German; developer log lines (`eprintln!`) stay German.
+  English wording has not been reviewed by a native speaker.
 
 ## 3. Platforms and distribution
 

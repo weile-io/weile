@@ -1,10 +1,11 @@
-import { DAY, HOUR, MINUTE, daysBetween, dueStatus, formatDelta, formatDue, formatLong, formatTime, parseDue, parseGermanDay, parseGermanTime, startOfDay } from './time';
+import { DAY, HOUR, MINUTE, daysBetween, dueStatus, formatDelta, formatDue, formatLong, formatTime, parseDue, parseDay, parseTime, startOfDay } from './time';
+import { setLang } from '../i18n';
 
 // Samstag, 6. Dezember 2026, 15:10 Ortszeit
 const NOW = new Date(2026, 11, 6, 15, 10).getTime();
 const at = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
 
-describe('parseGermanTime', () => {
+describe('parseTime', () => {
   it.each([
     ['jetzt', NOW],
     ['vor 2 stunden', NOW - 2 * HOUR],
@@ -26,11 +27,11 @@ describe('parseGermanTime', () => {
     ['14:15', at(2026, 12, 6, 14, 15)],
     ['14 uhr', at(2026, 12, 6, 14)],
   ])('%s', (input, expected) => {
-    expect(parseGermanTime(input, NOW)).toBe(expected);
+    expect(parseTime(input, NOW)).toBe(expected);
   });
 
   it.each(['', '   ', 'irgendwann', '25:00', '12:61', '31.2.', 'gestern abend'])('erkennt "%s" nicht', (input) => {
-    expect(parseGermanTime(input, NOW)).toBeNull();
+    expect(parseTime(input, NOW)).toBeNull();
   });
 });
 
@@ -82,9 +83,9 @@ describe('parseDue (Fälligkeit, in die Zukunft gerichtet)', () => {
     expect(parseDue('', NOW)).toBeNull();
   });
 
-  it('Rückwärts-Sinn von parseGermanTime bleibt', () => {
-    expect(parseGermanTime('fr', NOW)).toBe(at(2026, 12, 4, 9));
-    expect(parseGermanTime('3.12.', NOW)).toBe(at(2026, 12, 3, 9));
+  it('Rückwärts-Sinn von parseTime bleibt', () => {
+    expect(parseTime('fr', NOW)).toBe(at(2026, 12, 4, 9));
+    expect(parseTime('3.12.', NOW)).toBe(at(2026, 12, 3, 9));
   });
 });
 
@@ -106,7 +107,7 @@ describe('dueStatus und formatDue', () => {
   });
 });
 
-describe('parseGermanDay (Gehe zu …)', () => {
+describe('parseDay (Gehe zu …)', () => {
   // NOW ist Sonntag, 6. Dezember 2026.
   it.each([
     ['gestern', at(2026, 12, 5, 9)],
@@ -122,18 +123,78 @@ describe('parseGermanDay (Gehe zu …)', () => {
     ['letzten Mo', at(2026, 11, 30, 9)],
     ['letzte woche', at(2026, 11, 23, 9)],
   ])('%s', (input, expected) => {
-    expect(parseGermanDay(input, NOW)).toBe(expected);
+    expect(parseDay(input, NOW)).toBe(expected);
   });
 
   it.each(['14', '2026', '14:15', 'vor 2 stunden', 'jetzt', 'verein', '31. feb', '3. foo', 'letzte', 'letzten verein', '3 tage'])(
     'kein Tag: "%s"',
     (input) => {
-      expect(parseGermanDay(input, NOW)).toBeNull();
+      expect(parseDay(input, NOW)).toBeNull();
     },
   );
 
   it('Monatsnamen auch für Fälligkeiten (in die Zukunft: ohne Jahr das nächste Mal)', () => {
     expect(parseDue('3. März', NOW)).toEqual({ at: at(2027, 3, 3), allDay: true });
     expect(parseDue('24. dezember 18 uhr', NOW)).toEqual({ at: at(2026, 12, 24, 18), allDay: false });
+  });
+});
+
+describe('Englische Eingaben (F24, unabhängig von der Oberflächensprache)', () => {
+  // NOW ist Sonntag, 6. Dezember 2026, 15:10.
+  it.each([
+    ['now', NOW],
+    ['2 hours ago', NOW - 2 * HOUR],
+    ['30 min ago', NOW - 30 * MINUTE],
+    ['in 1 week', NOW + 7 * DAY],
+    ['3 days ago', NOW - 3 * DAY],
+    ['yesterday 3pm', at(2026, 12, 5, 15)],
+    ['Yesterday at 3:30 PM', at(2026, 12, 5, 15, 30)],
+    ['today 9:00', at(2026, 12, 6, 9)],
+    ['day before yesterday', at(2026, 12, 4, 9)],
+    ['tomorrow 8:15', at(2026, 12, 7, 8, 15)],
+    ['day after tomorrow 7am', at(2026, 12, 8, 7)],
+    ['12 am', at(2026, 12, 6, 0)],
+    ['12:30 p.m.', at(2026, 12, 6, 12, 30)],
+    ['Mon 9:00', at(2026, 11, 30, 9)],
+    ['tuesday', at(2026, 12, 1, 9)],
+    ['sat 10', at(2026, 12, 5, 10)],
+    ['Dec 3 2:00 pm', at(2026, 12, 3, 14)],
+    ['December 3rd, 2025', at(2025, 12, 3, 9)],
+    ['3rd of March 2024', at(2024, 3, 1 + 2, 9)],
+    ['2026-12-03 14:00', at(2026, 12, 3, 14)],
+    ['on Dec 1', at(2026, 12, 1, 9)],
+    // Deutsch bleibt, auch wenn es wie Englisch aussieht: „am“ = an dem.
+    ['15 am montag', at(2026, 11, 30, 15)],
+  ])('%s', (input, expected) => {
+    expect(parseTime(input, NOW)).toBe(expected);
+  });
+
+  it.each(['someday', '13pm', 'last', 'Feb 31', '2026-02-30'])('erkennt "%s" nicht', (input) => {
+    expect(parseTime(input, NOW)).toBeNull();
+  });
+
+  it('Gehe zu und Fälligkeiten', () => {
+    expect(parseDay('last sunday', NOW)).toBe(at(2026, 11, 29, 9));
+    expect(parseDay('last week', NOW)).toBe(at(2026, 11, 23, 9));
+    expect(parseDay('2 weeks ago', NOW)).toBe(NOW - 14 * DAY);
+    expect(parseDay('3pm', NOW)).toBeNull();
+    expect(parseDue('next week', NOW)).toEqual({ at: at(2026, 12, 7), allDay: true });
+    expect(parseDue('fri 9:30am', NOW)).toEqual({ at: at(2026, 12, 11, 9, 30), allDay: false });
+    expect(parseDue('Dec 3', NOW)).toEqual({ at: at(2027, 12, 3), allDay: true });
+    expect(parseDue('march 3', NOW)).toEqual({ at: at(2027, 3, 3), allDay: true });
+  });
+});
+
+describe('Formatierung auf Englisch', () => {
+  afterEach(() => setLang('de'));
+
+  it('Datum, Abstand und Fälligkeit', () => {
+    setLang('en', 'en-US');
+    expect(formatLong(at(2026, 12, 6, 14, 32))).toBe('Sunday, December 6, 2026 · 14:32');
+    expect(formatDelta(DAY + 3 * HOUR)).toBe('+1 day 3 h');
+    expect(formatDelta(-3 * DAY)).toBe('−3 days');
+    expect(formatDue({ at: at(2026, 12, 7, 14), allDay: false }, NOW)).toBe('tomorrow 14:00');
+    setLang('en', 'fr-FR'); // weder deutsch noch englisch: britisches Format
+    expect(formatLong(at(2026, 12, 6, 14, 32))).toMatch(/^Sunday,? 6 December 2026 · 14:32$/); // Komma je nach ICU-Version
   });
 });

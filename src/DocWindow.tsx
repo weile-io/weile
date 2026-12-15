@@ -4,6 +4,7 @@ import { useColorScheme } from './App';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { flushAll } from './lib/pendingSaves';
+import { t, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
 
 interface Props {
@@ -22,6 +23,7 @@ interface Props {
  */
 export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseRequested }: Props) {
   const theme = useColorScheme();
+  useLang();
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState<string>('');
 
@@ -42,7 +44,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   useEffect(() => {
     base.getDocument(id).then(
       (d) => setTitle(documentLabel(d)),
-      (e) => setError(`Notiz konnte nicht geladen werden: ${String(e)}`),
+      (e) => setError(t('Notiz konnte nicht geladen werden: {e}', { e: String(e) })),
     );
   }, [base, id]);
   useEffect(() => {
@@ -89,14 +91,14 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
         <span className="wl-docwindow__title">{title}</span>
         <span className="wl-spacer" />
         <button type="button" className="wl-btn wl-btn--quiet" onClick={() => void toMain()}>
-          Im Hauptfenster öffnen
+          {t('Im Hauptfenster öffnen')}
         </button>
       </header>
       {error && (
         <div className="wl-error" role="alert">
           <span>{error}</span>
           <button type="button" className="wl-btn" onClick={() => setError(null)}>
-            Schließen
+            {t('Schließen')}
           </button>
         </div>
       )}

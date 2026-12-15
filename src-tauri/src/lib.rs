@@ -11,6 +11,7 @@ mod autostart;
 mod background;
 mod backups;
 mod export_dir;
+mod language;
 mod library;
 #[cfg(desktop)]
 mod reminders;
@@ -18,6 +19,7 @@ mod windows;
 
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use weile_core::tr;
 
 use serde_json::Value;
 use tauri::{Manager, State};
@@ -94,8 +96,9 @@ fn fatal(app: &tauri::AppHandle, message: &str) {
         use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
         let handle = app.clone();
         app.dialog()
-            .message(format!(
-                "Weile kann die Datenbank nicht öffnen.\n\n{message}"
+            .message(tr!(
+                "Weile kann die Datenbank nicht öffnen.\n\n{message}",
+                "Weile cannot open the database.\n\n{message}"
             ))
             .title("Weile")
             .kind(MessageDialogKind::Error)
@@ -113,7 +116,9 @@ pub(crate) fn now() -> i64 {
 }
 
 fn with<T>(db: &Db, f: impl FnOnce(&mut Store) -> Result<T>) -> CmdResult<T> {
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     f(&mut store).map_err(|e| e.to_string())
 }
 
@@ -279,7 +284,10 @@ fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
 #[tauri::command]
 fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
     if export_dir::is_protected(&key) || key == weile_core::backup::DIR_SETTING {
-        return Err(format!("Einstellung {key} lässt sich so nicht ändern"));
+        return Err(tr!(
+            "Einstellung {key} lässt sich so nicht ändern",
+            "Setting {key} cannot be changed this way"
+        ));
     }
     with(&db, |s| s.set_setting(&key, &value))
 }
@@ -292,9 +300,15 @@ fn export_base(app: &tauri::AppHandle, db: &Db) -> CmdResult<std::path::PathBuf>
         p.document_dir().ok(),
         p.home_dir().ok(),
     ];
-    let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
-    export_dir::base(&store, &defaults)
-        .ok_or_else(|| "Kein Zielordner für den Export gefunden".to_string())
+    let store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    export_dir::base(&store, &defaults).ok_or_else(|| {
+        tr!(
+            "Kein Zielordner für den Export gefunden",
+            "No target folder for the export found"
+        )
+    })
 }
 
 /// Export in einen neuen Unterordner `<folder>` des Zielordners; gibt den Ordnerpfad zurück.
@@ -320,14 +334,16 @@ fn export_all(
 async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     let start = {
-        let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        let store = db
+            .lock()
+            .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
         let p = app.path();
         export_dir::base(&store, &[p.download_dir().ok(), p.home_dir().ok()])
     };
-    let mut dialog = app
-        .dialog()
-        .file()
-        .set_title("Zielordner für den Export wählen");
+    let mut dialog = app.dialog().file().set_title(&tr!(
+        "Zielordner für den Export wählen",
+        "Choose target folder for the export"
+    ));
     if let Some(dir) = start {
         dialog = dialog.set_directory(dir);
     }
@@ -338,7 +354,9 @@ async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Optio
         return Ok(None);
     };
     let dir = picked.into_path().map_err(|e| e.to_string())?;
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     export_dir::remember(&mut store, &dir)?;
     Ok(Some(dir.display().to_string()))
 }
@@ -385,7 +403,10 @@ async fn add_attachment(
     request: tauri::ipc::Request<'_>,
 ) -> CmdResult<weile_core::attachments::Added> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("Erwartet: Dateiinhalt als Rohdaten".into());
+        return Err(tr!(
+            "Erwartet: Dateiinhalt als Rohdaten",
+            "Expected: file content as raw bytes"
+        ));
     };
     let header = |k: &str| {
         request
@@ -451,11 +472,19 @@ fn pick_folder(app: &tauri::AppHandle, title: &str) -> Option<std::path::PathBuf
 #[cfg(desktop)]
 #[tauri::command]
 async fn move_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<library::Status>> {
-    let Some(target) = pick_folder(&app, "Leeren Ordner für die Bibliothek wählen") else {
+    let Some(target) = pick_folder(
+        &app,
+        &tr!(
+            "Leeren Ordner für die Bibliothek wählen",
+            "Choose an empty folder for the library"
+        ),
+    ) else {
         return Ok(None);
     };
     close_doc_windows(&app).await?;
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     library::move_to(&app, &mut store, &target)?;
     Ok(Some(library::status(&app)))
 }
@@ -471,13 +500,21 @@ async fn open_library(
     let target = if default {
         library::default_dir(&app)
     } else {
-        match pick_folder(&app, "Ordner mit einer Weile-Bibliothek wählen") {
+        match pick_folder(
+            &app,
+            &tr!(
+                "Ordner mit einer Weile-Bibliothek wählen",
+                "Choose a folder with a Weile library"
+            ),
+        ) {
             Some(p) => p,
             None => return Ok(library::OpenResult::Cancelled),
         }
     };
     close_doc_windows(&app).await?;
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     library::open_other(&app, &mut store, &target, false)
 }
 
@@ -486,7 +523,9 @@ async fn open_library(
 async fn confirm_open_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<library::OpenResult> {
     let target = library::take_pending(&app)?;
     close_doc_windows(&app).await?;
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     library::open_other(&app, &mut store, &target, true)
 }
 
@@ -515,13 +554,17 @@ fn reveal_library(app: tauri::AppHandle) -> CmdResult<()> {
 
 #[tauri::command]
 fn backup_status(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
-    let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     backups::status(&app, &store)
 }
 
 #[tauri::command]
 fn backup_now(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
-    let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     backups::backup_now(&app, &store, now())
 }
 
@@ -538,7 +581,9 @@ async fn close_doc_windows(app: &tauri::AppHandle) -> CmdResult<()> {
 #[tauri::command]
 async fn restore_backup(app: tauri::AppHandle, db: Db<'_>, file_name: String) -> CmdResult<()> {
     close_doc_windows(&app).await?;
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     backups::restore(&app, &mut store, &file_name, now())
 }
 
@@ -549,7 +594,9 @@ fn clear_backup_warnings(app: tauri::AppHandle) {
 
 #[tauri::command]
 fn reset_backup_dir(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     backups::set_dir(&mut store, None)?;
     backups::status(&app, &store)
 }
@@ -563,13 +610,15 @@ async fn choose_backup_dir(
 ) -> CmdResult<Option<backups::Status>> {
     use tauri_plugin_dialog::DialogExt;
     let start = {
-        let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        let store = db
+            .lock()
+            .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
         store.backup_dir(&backups::default_dir(&app)?)
     };
-    let mut dialog = app
-        .dialog()
-        .file()
-        .set_title("Zielordner für Backups wählen");
+    let mut dialog = app.dialog().file().set_title(&tr!(
+        "Zielordner für Backups wählen",
+        "Choose target folder for backups"
+    ));
     if start.is_dir() {
         dialog = dialog.set_directory(start);
     }
@@ -580,7 +629,9 @@ async fn choose_backup_dir(
         return Ok(None);
     };
     let dir = picked.into_path().map_err(|e| e.to_string())?;
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     backups::set_dir(&mut store, Some(&dir))?;
     // Gleich in den neuen Ordner sichern: zeigt, dass er beschreibbar ist.
     store
@@ -686,6 +737,7 @@ mod quick_note {
     use serde::Serialize;
     use tauri::{AppHandle, Emitter, Manager, Runtime};
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    use weile_core::tr;
 
     pub const DEFAULT: &str = "CommandOrControl+Alt+N";
     pub const SETTING: &str = "quickNoteShortcut";
@@ -759,7 +811,10 @@ mod quick_note {
                 if !st.active {
                     st.shortcut = shortcut.to_string();
                 }
-                st.error = Some(format!("„{shortcut}“ ist nicht verfügbar: {e}"));
+                st.error = Some(tr!(
+                    "„{shortcut}“ ist nicht verfügbar: {e}",
+                    "“{shortcut}” is not available: {e}"
+                ));
                 st.note = current_note();
             }
         }
@@ -785,7 +840,7 @@ fn set_quick_note_shortcut(
 ) -> CmdResult<quick_note::Status> {
     let shortcut = shortcut.trim();
     if shortcut.is_empty() {
-        return Err("Kein Tastenkürzel angegeben".into());
+        return Err(tr!("Kein Tastenkürzel angegeben", "No shortcut given"));
     }
     let status = quick_note::register(&app, shortcut);
     if status.active && status.error.is_none() {
@@ -870,7 +925,10 @@ fn answer_close(app: tauri::AppHandle, choice: String) -> CmdResult<background::
             st.asking = false;
             Ok(*st)
         }
-        other => Err(format!("Unbekannte Antwort: {other}")),
+        other => Err(tr!(
+            "Unbekannte Antwort: {other}",
+            "Unknown answer: {other}"
+        )),
     }
 }
 
@@ -884,7 +942,9 @@ fn reminder_settings(db: Db) -> CmdResult<reminders::Settings> {
 #[cfg(desktop)]
 #[tauri::command]
 fn set_reminder_settings(db: Db, settings: reminders::Settings) -> CmdResult<reminders::Settings> {
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     reminders::save(&mut store, &settings)
 }
 
@@ -907,8 +967,11 @@ fn set_autostart(app: tauri::AppHandle, enabled: bool) -> CmdResult<autostart::S
 fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
     reminders::show(
         &app,
-        "Weile: Probe",
-        "So sehen Erinnerungen an fällige Aufgaben aus.",
+        &tr!("Weile: Probe", "Weile: test"),
+        &tr!(
+            "So sehen Erinnerungen an fällige Aufgaben aus.",
+            "This is what reminders for due tasks look like."
+        ),
     )
 }
 
@@ -958,6 +1021,8 @@ pub fn run() {
         .on_menu_event(|app, event| background::on_menu(app, event.id().as_ref()));
     let app = builder
         .setup(|app| {
+            // Sprache zuerst: Die Dialoge beim Start (Bibliothek, Datenbank) sprechen sie schon.
+            language::init(app.handle());
             app.manage(backups::State::default());
             app.manage(library::State::new(app.handle())?);
             // Bibliotheksordner prüfen (F22). Gibt es ein Problem, fragt ein Dialog in einem
@@ -988,6 +1053,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            language::get_language,
+            language::set_language,
             create_document,
             get_document,
             save_document,

@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
+use weile_core::tr;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -96,7 +97,13 @@ pub fn set_dir(store: &mut Store, dir: Option<&std::path::Path>) -> Result<(), S
     let value = match dir {
         Some(d) => Value::String(
             d.to_str()
-                .ok_or_else(|| format!("Ordnername ist kein gültiges UTF-8: {}", d.display()))?
+                .ok_or_else(|| {
+                    tr!(
+                        "Ordnername ist kein gültiges UTF-8: {}",
+                        "Folder name is not valid UTF-8: {}",
+                        d.display()
+                    )
+                })?
                 .to_string(),
         ),
         None => Value::String(String::new()),
@@ -119,7 +126,13 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             store.daily_backup(&default, crate::now())
         };
         if let Err(e) = result {
-            add_warning(&app, format!("Tägliches Backup fehlgeschlagen: {e}"));
+            add_warning(
+                &app,
+                tr!(
+                    "Tägliches Backup fehlgeschlagen: {e}",
+                    "Daily backup failed: {e}"
+                ),
+            );
         }
     });
 }

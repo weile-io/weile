@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BackupInfo, BackupReason, BackupStatus, WeileApi } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
+import { dateLocale, t } from '../i18n';
 
 const REASON: Record<BackupReason, string> = {
   daily: 'täglich',
@@ -13,7 +14,7 @@ const REASON: Record<BackupReason, string> = {
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB`;
+  return `${(bytes / 1024 / 1024).toLocaleString(dateLocale(), { maximumFractionDigits: 1 })} MB`;
 }
 
 const when = (b: BackupInfo) => `${formatDay(b.createdAt)}, ${formatTime(b.createdAt)}`;
@@ -51,7 +52,7 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
     return page && loaded ? (
       <main className="wl-trash wl-backups">
         <h1 className="wl-trash__title">Backups</h1>
-        <p className="wl-hint">Backups gibt es nur in der Desktop-App.</p>
+        <p className="wl-hint">{t('Backups gibt es nur in der Desktop-App.')}</p>
       </main>
     ) : null;
   }
@@ -90,31 +91,29 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
           <p className="wl-help__backupline">
             {latest ? (
               <>
-                Letztes Backup: <strong>{when(latest)}</strong> ({REASON[latest.reason]}, geprüft)
+                {t('Letztes Backup:')} <strong>{when(latest)}</strong> ({t('{reason}, geprüft', { reason: t(REASON[latest.reason]) })})
               </>
             ) : (
-              'Noch kein Backup.'
+              t('Noch kein Backup.')
             )}{' '}
             <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.backupNow())}>
-              Jetzt sichern
+              {t('Jetzt sichern')}
             </button>
           </p>
           <div className="wl-help__quickstate">
-            <span className="wl-hint">Ort:</span>
+            <span className="wl-hint">{t('Ort:')}</span>
             <code className="wl-help__token">{status.dir}</code>
             <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.chooseBackupDir())}>
-              Ordner wählen …
+              {t('Ordner wählen …')}
             </button>
             {!status.isDefault && (
               <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.resetBackupDir())}>
-                Standard
+                {t('Standard')}
               </button>
             )}
           </div>
           <p className="wl-hint">
-            Automatisch einmal am Tag und vor jeder Aktualisierung der Datenbank. Aufbewahrt werden die letzten 7 Tage, 4 Wochen und
-            12 Monate. Ein Backup auf derselben Festplatte schützt nicht vor deren Ausfall. Endgültig Gelöschtes steckt noch in
-            älteren Backups, bis diese wegfallen.
+            {t('Automatisch einmal am Tag und vor jeder Aktualisierung der Datenbank. Aufbewahrt werden die letzten 7 Tage, 4 Wochen und 12 Monate. Ein Backup auf derselben Festplatte schützt nicht vor deren Ausfall. Endgültig Gelöschtes steckt noch in älteren Backups, bis diese wegfallen.')}
           </p>
           {status.warnings.map((w, i) => (
             <p key={i} className="wl-hint wl-hint--error" role="alert">
@@ -127,31 +126,31 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
               className="wl-btn wl-btn--small"
               onClick={() => void api.clearBackupWarnings().then(() => setStatus({ ...status, warnings: [] }))}
             >
-              Meldungen ausblenden
+              {t('Meldungen ausblenden')}
             </button>
           )}
           {status.backups.length > 0 && (
             <details className="wl-help__backups" open={page}>
-              <summary>Alle Backups ({status.backups.length})</summary>
+              <summary>{t('Alle Backups ({n})', { n: status.backups.length })}</summary>
               <ul className="wl-help__backuplist">
                 {status.backups.map((b) => (
                   <li key={b.fileName}>
                     <span>
-                      {when(b)} · {REASON[b.reason]} · {formatSize(b.size)}
+                      {when(b)} · {t(REASON[b.reason])} · {formatSize(b.size)}
                     </span>
                     {confirm === b.fileName ? (
-                      <span className="wl-confirm" role="group" aria-label="Wiederherstellen bestätigen">
-                        <span className="wl-hint">Aktuellen Stand vorher sichern und diesen zurückholen?</span>
+                      <span className="wl-confirm" role="group" aria-label={t('Wiederherstellen bestätigen')}>
+                        <span className="wl-hint">{t('Aktuellen Stand vorher sichern und diesen zurückholen?')}</span>
                         <button type="button" className="wl-btn wl-btn--small wl-btn--danger" disabled={busy} onClick={() => void restore(b.fileName)}>
-                          Ja, wiederherstellen
+                          {t('Ja, wiederherstellen')}
                         </button>
                         <button type="button" className="wl-btn wl-btn--small" onClick={() => setConfirm(null)}>
-                          Abbrechen
+                          {t('Abbrechen')}
                         </button>
                       </span>
                     ) : (
                       <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => setConfirm(b.fileName)}>
-                        Wiederherstellen …
+                        {t('Wiederherstellen …')}
                       </button>
                     )}
                   </li>

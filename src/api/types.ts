@@ -1,3 +1,4 @@
+import type { LangChoice } from '../i18n';
 // Spiegel der Rust-Typen aus crates/weile-core/src/model.rs (serde camelCase).
 
 /** Ein Block im BlockNote-JSON-Format (`editor.document`). */
@@ -416,6 +417,13 @@ export interface WeileApi {
   openAttachment(hash: string): Promise<void>;
   /** Feste Projektadresse im Standardbrowser öffnen (Website, Quellcode, Lizenz). */
   openProjectLink(which: ProjectLink): Promise<void>;
+  /**
+   * Sprache der Oberfläche (F24): gespeicherte Wahl und Sprache des Systems (BCP 47, z. B. `de-AT`).
+   * Gilt für das Gerät, nicht für die Bibliothek.
+   */
+  language(): Promise<{ choice: LangChoice; system: string }>;
+  /** Wahl speichern; die App (Tray, Meldungen, Dialoge) folgt sofort. */
+  setLanguage(choice: LangChoice): Promise<void>;
   /** `null` in der Browser-Vorschau. */
   libraryStatus(): Promise<LibraryStatus | null>;
   /** In einen leeren Ordner verschieben (Ordnerdialog); `null` bei Abbruch. Danach neu laden. */
@@ -441,6 +449,7 @@ export interface WeileApi {
 
 /** Feste Adressen des Projekts für „Über Weile“. */
 export type ProjectLink = 'website' | 'source' | 'license';
+export type { LangChoice };
 
 export const PROJECT_LINKS: Record<ProjectLink, string> = {
   website: 'https://weile.io',

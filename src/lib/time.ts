@@ -1,4 +1,7 @@
-// Zeit-Hilfen: Formatierung (deutsch) und Erkennung von Zeitangaben aus Text.
+// Zeit-Hilfen: Formatierung (in der Oberflächensprache) und Erkennung von Zeitangaben aus Text.
+// Die Erkennung versteht Deutsch und Englisch, unabhängig von der Oberflächensprache (F24).
+
+import { dateLocale, t, tn } from '../i18n';
 
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
@@ -15,15 +18,19 @@ export function formatTime(ms: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** "Sa., 6. Dez." */
+/** "Sa., 6. Dez." bzw. "Sat, Dec 6" */
 export function formatDay(ms: number): string {
-  return new Date(ms).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short' });
+  return new Date(ms).toLocaleDateString(dateLocale(), { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+/** "Samstag, 6. Dezember 2026" bzw. "Saturday, December 6, 2026" */
+export function formatLongDay(ms: number): string {
+  return new Date(ms).toLocaleDateString(dateLocale(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
 
 /** "Samstag, 6. Dezember 2026 · 14:32" */
 export function formatLong(ms: number): string {
-  const day = new Date(ms).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  return `${day} · ${formatTime(ms)}`;
+  return `${formatLongDay(ms)} · ${formatTime(ms)}`;
 }
 
 /** Beginn des lokalen Kalendertags. */
@@ -47,29 +54,46 @@ export function formatDelta(ms: number): string {
   const h = Math.floor(m / 60);
   m -= h * 60;
   const parts: string[] = [];
-  if (days) parts.push(days === 1 ? '1 Tag' : `${days} Tage`);
+  if (days) parts.push(tn(days, '1 Tag', '{n} Tage'));
   if (h) parts.push(`${h} h`);
   if (!days && m) parts.push(`${m} min`);
   return sign + parts.join(' ');
 }
 
-const WEEKDAYS = ['so', 'mo', 'di', 'mi', 'do', 'fr', 'sa'];
+/** Wochentage, deutsch und englisch, als ganze Wörter (sonst wäre „someday“ ein Sonntag). */
+const WEEKDAY_WORDS: string[][] = [
+  ['so', 'son', 'sonntag', 'sun', 'sunday'],
+  ['mo', 'mon', 'montag', 'monday'],
+  ['di', 'dienstag', 'tue', 'tues', 'tuesday'],
+  ['mi', 'mittwoch', 'wed', 'wednesday'],
+  ['do', 'don', 'donnerstag', 'thu', 'thur', 'thurs', 'thursday'],
+  ['fr', 'fre', 'freitag', 'fri', 'friday'],
+  ['sa', 'sam', 'samstag', 'sat', 'saturday'],
+];
+const WEEKDAY = new Map(WEEKDAY_WORDS.flatMap((words, day) => words.map((w): [string, number] => [w, day])));
+// Längere Wendungen zuerst („day after tomorrow“ enthält „tomorrow“).
 const RELATIVE_DAYS: [string, number][] = [
+  ['day before yesterday', -2],
+  ['day after tomorrow', 2],
   ['vorgestern', -2],
   ['übermorgen', 2],
+  ['yesterday', -1],
+  ['tomorrow', 1],
   ['gestern', -1],
   ['heute', 0],
+  ['today', 0],
   ['morgen', 1],
 ];
 
 /**
- * Erkennt deutsche Zeitangaben relativ zu `now`:
+ * Erkennt Zeitangaben relativ zu `now`, deutsch und englisch:
  * "jetzt", "vor 2 Stunden", "in 30 min", "gestern 15 Uhr", "heute 9:30", "Mo 9:00",
- * "3.12. 14:00", "03.12.2026", "14:15". Ohne Uhrzeit gilt 9:00; ohne Tag gilt heute.
+ * "3.12. 14:00", "03.12.2026", "14:15", "now", "2 hours ago", "yesterday 3pm", "Mon 9:00",
+ * "Dec 3 2:30 pm", "3 December 2025", "2026-12-03". Ohne Uhrzeit gilt 9:00; ohne Tag gilt heute.
  * Wochentage meinen den letzten solchen Tag (heute eingeschlossen). Gibt `null` zurück,
  * wenn nichts erkannt wird.
  */
-export function parseGermanTime(raw: string, now: number): number | null {
+export function parseTime(raw: string, now: number): number | null {
   return parseParts(raw, now, false)?.at ?? null;
 }
 
@@ -80,9 +104,9 @@ export interface Due {
 }
 
 /**
- * Wie `parseGermanTime`, aber in die Zukunft gerichtet: "Fr" ist der nächste Freitag (heute
- * eingeschlossen), "3.1." ohne Jahr der nächste 3. Januar, dazu "nächste Woche" (= Montag).
- * Ohne Uhrzeit ist die Fälligkeit ganztägig.
+ * Wie `parseTime`, aber in die Zukunft gerichtet: "Fr" ist der nächste Freitag (heute
+ * eingeschlossen), "3.1." ohne Jahr der nächste 3. Januar, dazu "nächste Woche"/"next week"
+ * (= Montag). Ohne Uhrzeit ist die Fälligkeit ganztägig.
  */
 export function parseDue(raw: string, now: number): Due | null {
   const p = parseParts(raw, now, true);
@@ -100,53 +124,86 @@ export function dueStatus(due: Due, now: number): 'overdue' | 'today' | 'later' 
 /** Kurz, für Chips: "heute", "morgen 14:00", "gestern", "Fr., 12. Dez.", mit Jahr, wenn nicht dieses Jahr. */
 export function formatDue(due: Due, now: number): string {
   const diff = daysBetween(now, due.at);
-  const names: Record<number, string> = { [-1]: 'gestern', 0: 'heute', 1: 'morgen' };
+  const names: Record<number, string> = { [-1]: t('gestern'), 0: t('heute'), 1: t('morgen') };
   const sameYear = new Date(due.at).getFullYear() === new Date(now).getFullYear();
   const day =
     names[diff] ??
-    new Date(due.at).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) });
+    new Date(due.at).toLocaleDateString(dateLocale(), { weekday: 'short', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) });
   return due.allDay ? day : `${day} ${formatTime(due.at)}`;
 }
 
 /**
- * Ein Tag zum Hinspringen (Befehlspalette „Gehe zu …“): wie `parseGermanTime`, aber nur, wenn ein
- * Tag erkannt wurde („gestern“, „Mo“, „3.11.“, „3. November 2025“, „vor 2 Wochen“). Eine bloße
- * Uhrzeit („14“, „2026“ = 20:26) zählt nicht, sonst würde fast jede Zahl als Ziel vorgeschlagen.
+ * Ein Tag zum Hinspringen (Befehlspalette „Gehe zu …“): wie `parseTime`, aber nur, wenn ein
+ * Tag erkannt wurde („gestern“, „Mo“, „3.11.“, „3. November 2025“, „vor 2 Wochen“, „last Monday“).
+ * Eine bloße Uhrzeit („14“, „2026“ = 20:26) zählt nicht, sonst würde fast jede Zahl als Ziel
+ * vorgeschlagen.
  */
-export function parseGermanDay(raw: string, now: number): number | null {
+export function parseDay(raw: string, now: number): number | null {
   const p = parseParts(raw, now, false);
   return p && p.hasDay ? p.at : null;
 }
 
-const MONTHS = ['jan', 'feb', 'mär', 'apr', 'mai', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dez'];
+/** Monatsanfänge, deutsch und englisch („mär“ und „mar“, „okt“ und „oct“ …). */
+const MONTHS: Record<string, number> = {
+  jan: 0, feb: 1, mär: 2, mar: 2, apr: 3, mai: 4, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, okt: 9, oct: 9, nov: 10, dez: 11, dec: 11,
+};
+const month = (word: string): number => MONTHS[word.slice(0, 3)] ?? -1;
+
+const UNITS =
+  'min|mins|minute|minuten|minutes|h|hr|hrs|std|stunde|stunden|hour|hours|tag|tage|tagen|day|days|woche|wochen|week|weeks';
+
+/**
+ * Englische 12-Stunden-Zeit („3pm“, „3:30 p.m.“, „12 am“) in 24 Stunden umschreiben. Stunden über
+ * 12 bleiben stehen: „15 am Montag“ ist deutsch (am = an dem).
+ */
+function from12h(s: string): string {
+  return s.replace(/(^| )(\d{1,2})(?::(\d{2}))? ?([ap])\.?m\.?(?= |$)/g, (all, pre: string, h: string, m: string | undefined, ap: string) => {
+    const hours = Number(h);
+    if (hours < 1 || hours > 12) return all;
+    return `${pre}${(hours % 12) + (ap === 'p' ? 12 : 0)}:${m ?? '00'}`;
+  });
+}
+
+/** Datum aus Tag, Monat (0–11) und Jahr; `null`, wenn es den Tag nicht gibt (31.2.). */
+function makeDay(year: number, monthIndex: number, date: number, future: boolean, hasYear: boolean, now: number): Date | null {
+  let y = year;
+  if (future && !hasYear && new Date(y, monthIndex, date).getTime() < startOfDay(now)) y += 1;
+  const d = new Date(y, monthIndex, date);
+  return d.getMonth() === monthIndex && d.getDate() === date ? d : null;
+}
 
 function parseParts(raw: string, now: number, future: boolean): { at: number; hasTime: boolean; hasDay: boolean } | null {
-  const s = raw.trim().toLowerCase().replace(/\s+/g, ' ').replace(/maerz|märz/g, 'mär');
-  if (!s) return null;
+  const lower = raw.trim().toLowerCase().replace(/\s+/g, ' ').replace(/maerz|märz/g, 'mär');
+  const s = from12h(lower);
   if (s === 'jetzt' || s === 'now') return { at: now, hasTime: true, hasDay: false };
 
-  const rel = s.match(/^(vor|in) (\d+) ?(min|minute|minuten|h|std|stunde|stunden|tag|tage|tagen|woche|wochen)$/);
+  const rel = s.match(new RegExp(`^(?:(vor|in) (\\d+) ?(${UNITS})|(\\d+) ?(${UNITS}) ago)$`));
   if (rel) {
-    const n = Number(rel[2]);
-    const byDay = rel[3].startsWith('t') || rel[3].startsWith('w');
-    const unit = rel[3].startsWith('m') ? MINUTE : rel[3].startsWith('t') ? DAY : rel[3].startsWith('w') ? 7 * DAY : HOUR;
-    return { at: now + (rel[1] === 'vor' ? -1 : 1) * n * unit, hasTime: !byDay, hasDay: byDay };
+    const n = Number(rel[2] ?? rel[4]);
+    const word = rel[3] ?? rel[5];
+    const back = rel[1] === 'vor' || rel[4] !== undefined;
+    const c = word[0];
+    const byDay = c === 't' || c === 'd' || c === 'w';
+    const unit = c === 'm' ? MINUTE : c === 't' || c === 'd' ? DAY : c === 'w' ? 7 * DAY : HOUR;
+    return { at: now + (back ? -1 : 1) * n * unit, hasTime: !byDay, hasDay: byDay };
   }
 
   const today = new Date(now);
   let day: Date | null = null;
-  let rest = ` ${s} `.replace(/ am /g, ' ');
-  // „letzten Montag“: der Montag davor, auch wenn heute Montag ist. „letzte Woche“: deren Montag.
-  const last = / letzte[nrs]? /.test(rest);
-  rest = rest.replace(/ letzte[nrs]? /g, ' ');
-  if (!future && last && rest.includes(' woche ')) {
+  let rest = ` ${s} `.replace(/ (?:am|on) /g, ' ');
+  // „letzten Montag“/„last Monday“: der Montag davor, auch wenn heute Montag ist.
+  // „letzte Woche“/„last week“: deren Montag.
+  const last = / (?:letzte[nrs]?|last) /.test(rest);
+  rest = rest.replace(/ (?:letzte[nrs]?|last) /g, ' ');
+  if (!future && last && / (?:woche|week) /.test(rest)) {
     day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7) - 7);
-    rest = rest.replace(' woche ', ' ');
+    rest = rest.replace(/ (?:woche|week) /, ' ');
   }
 
-  if (future && rest.includes(' nächste woche ')) {
+  if (future && / (?:nächste woche|next week) /.test(rest)) {
     day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + ((8 - today.getDay()) % 7 || 7));
-    rest = rest.replace(' nächste woche ', ' ');
+    rest = rest.replace(/ (?:nächste woche|next week) /, ' ');
   }
   if (!day) {
     for (const [word, offset] of RELATIVE_DAYS) {
@@ -158,43 +215,48 @@ function parseParts(raw: string, now: number, future: boolean): { at: number; ha
     }
   }
   if (!day) {
-    const wd = rest.match(/ (so|mo|di|mi|do|fr|sa)[a-z]*\.? /);
+    const wd = [...rest.matchAll(/ ([a-z]+)\.?(?= )/g)].find((m) => WEEKDAY.has(m[1]));
     if (wd) {
-      const target = WEEKDAYS.indexOf(wd[1]);
+      const target = WEEKDAY.get(wd[1])!;
       let diff = future ? (target - today.getDay() + 7) % 7 : -((today.getDay() - target + 7) % 7);
       if (!future && last && diff === 0) diff = -7;
       day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + diff);
-      rest = rest.replace(wd[0], ' ');
+      rest = rest.replace(`${wd[0]} `, ' ');
+    }
+  }
+  if (!day) {
+    // 2026-12-03
+    const iso = rest.match(/ (\d{4})-(\d{1,2})-(\d{1,2}) /);
+    if (iso) {
+      day = makeDay(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), future, true, now);
+      if (!day) return null;
+      rest = rest.replace(iso[0], ' ');
     }
   }
   if (!day) {
     const dm = rest.match(/ (\d{1,2})\.(\d{1,2})\.(\d{2,4})? /);
     if (dm) {
-      let year = dm[3] ? (dm[3].length === 2 ? 2000 + Number(dm[3]) : Number(dm[3])) : today.getFullYear();
-      const month = Number(dm[2]) - 1;
-      const date = Number(dm[1]);
-      if (future && !dm[3] && new Date(year, month, date).getTime() < startOfDay(now)) year += 1;
-      day = new Date(year, month, date);
-      if (day.getMonth() !== month || day.getDate() !== date) return null;
+      const year = dm[3] ? (dm[3].length === 2 ? 2000 + Number(dm[3]) : Number(dm[3])) : today.getFullYear();
+      day = makeDay(year, Number(dm[2]) - 1, Number(dm[1]), future, !!dm[3], now);
+      if (!day) return null;
       rest = rest.replace(dm[0], ' ');
     }
   }
   if (!day) {
-    // „3. Dezember“, „3 dez 2025“, „3. Dez.“
-    const mn = rest.match(/ (\d{1,2})\.? ([a-zä]{3})[a-zä]*\.?(?: (\d{4}))? /);
-    const month = mn ? MONTHS.indexOf(mn[2]) : -1;
-    if (mn && month >= 0) {
-      let year = mn[3] ? Number(mn[3]) : today.getFullYear();
-      const date = Number(mn[1]);
-      if (!mn[3] && future && new Date(year, month, date).getTime() < startOfDay(now)) year += 1;
-      day = new Date(year, month, date);
-      if (day.getMonth() !== month || day.getDate() !== date) return null;
-      rest = rest.replace(mn[0], ' ');
+    // „3. Dezember“, „3 dez 2025“, „3. Dez.“, „3rd of December 2025“
+    const mn = rest.match(/ (\d{1,2})(?:\.|st|nd|rd|th)? (?:of )?([a-zä]{3})[a-zä]*\.?,?(?: (\d{4}))? /);
+    // „Dec 3“, „December 3rd, 2025“
+    const nm = mn && month(mn[2]) >= 0 ? null : rest.match(/ ([a-zä]{3})[a-zä]*\.? (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}))? /);
+    const hit = mn && month(mn[2]) >= 0 ? { all: mn[0], date: mn[1], m: mn[2], year: mn[3] } : nm && month(nm[1]) >= 0 ? { all: nm[0], date: nm[2], m: nm[1], year: nm[3] } : null;
+    if (hit) {
+      day = makeDay(hit.year ? Number(hit.year) : today.getFullYear(), month(hit.m), Number(hit.date), future, !!hit.year, now);
+      if (!day) return null;
+      rest = rest.replace(hit.all, ' ');
     }
   }
   if (last && !day) return null; // „letzte“ ohne erkannten Tag
 
-  rest = rest.replace(/ um /g, ' ').replace(/ uhr /g, ' ').trim();
+  rest = rest.replace(/ (?:um|at) /g, ' ').replace(/ uhr /g, ' ').trim();
   let hours = 9;
   let minutes = 0;
   if (rest) {

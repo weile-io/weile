@@ -9,7 +9,8 @@ import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore'
 import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
 import { anchorFromFiles, attachmentBlock, attachmentHost, hasFiles } from './lib/attachments';
-import { localTimeZone, parseGermanDay } from './lib/time';
+import { localTimeZone, parseDay } from './lib/time';
+import { t, tn, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
 import { exportVcards, PeopleView } from './views/PeopleView';
 import { PersonView } from './views/PersonView';
@@ -60,6 +61,7 @@ interface Props {
 
 export function App({ api, now = Date.now }: Props) {
   const theme = useColorScheme();
+  useLang(); // Sprachwechsel (Einstellungen): alles neu rendern
   // Verlauf wie im Browser: back/forward-Stapel. Stapel und Position in *einem* Zustand, damit jede
   // Änderung beide aus demselben Stand berechnet. Getrennt konnte `go` mit einer veralteten
   // Position den Stapel kürzen, während die Position weiterzählte: Sie zeigte dann hinter das
@@ -132,7 +134,7 @@ export function App({ api, now = Date.now }: Props) {
         } else inWindow.current.delete(id);
       } catch (e) {
         inWindow.current.delete(id);
-        setError(`Fenster konnte nicht geöffnet werden: ${String(e)}`);
+        setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) }));
       }
     },
     [api, go],
@@ -205,7 +207,7 @@ export function App({ api, now = Date.now }: Props) {
         const m = await api.createDocument(localTimeZone(), anchorAt);
         go({ view: 'doc', id: m.id, fresh: true });
       } catch (e) {
-        setError(`Dokument konnte nicht angelegt werden: ${String(e)}`);
+        setError(t('Dokument konnte nicht angelegt werden: {e}', { e: String(e) }));
       }
     },
     [api, go],
@@ -227,10 +229,10 @@ export function App({ api, now = Date.now }: Props) {
         try {
           added.push({ file, ...(await api.addAttachment(file)) });
         } catch (e) {
-          failed.push(`„${file.name}“: ${String(e)}`);
+          failed.push(t('„{name}“: {e}', { name: file.name, e: String(e) }));
         }
       }
-      if (failed.length) setError(`Nicht gespeichert: ${failed.join('; ')}`);
+      if (failed.length) setError(t('Nicht gespeichert: {list}', { list: failed.join('; ') }));
       if (!added.length) return;
       try {
         const m = await api.createDocument(localTimeZone(), anchorFromFiles(added, now()));
@@ -241,7 +243,7 @@ export function App({ api, now = Date.now }: Props) {
         await api.saveDocument(m.id, blocks);
         go({ view: 'doc', id: m.id });
       } catch (e) {
-        setError(`Notiz konnte nicht angelegt werden: ${String(e)}`);
+        setError(t('Notiz konnte nicht angelegt werden: {e}', { e: String(e) }));
       }
     },
     [api, go, now],
@@ -281,19 +283,19 @@ export function App({ api, now = Date.now }: Props) {
   const runExport = useCallback(async () => {
     try {
       // Erst den Ordner wählen: Die Markdown-Erzeugung danach kann bei vielen Dokumenten dauern.
-      setNotice({ text: 'Zielordner wählen …' });
+      setNotice({ text: t('Zielordner wählen …') });
       const dir = await api.chooseExportDir();
       if (dir === null) {
-        setNotice({ text: 'Export abgebrochen.' });
+        setNotice({ text: t('Export abgebrochen.') });
         return;
       }
-      setNotice({ text: 'Exportiere …' });
+      setNotice({ text: t('Exportiere …') });
       const { exportAll } = await import('./editor/exportAll');
       const path = await exportAll(api, now());
-      setNotice({ text: `Exportiert (JSON mit Historie + Markdown) nach ${path}` });
+      setNotice({ text: t('Exportiert (JSON mit Historie + Markdown) nach {path}', { path }) });
     } catch (e) {
       setNotice(null);
-      setError(`Export fehlgeschlagen: ${String(e)}`);
+      setError(t('Export fehlgeschlagen: {e}', { e: String(e) }));
     }
   }, [api, now]);
 
@@ -301,16 +303,16 @@ export function App({ api, now = Date.now }: Props) {
     (m: DocumentMeta) => {
       go({ view: 'timeline' });
       setNotice({
-        text: `„${documentLabel(m)}“ liegt jetzt im Papierkorb.`,
+        text: t('„{name}“ liegt jetzt im Papierkorb.', { name: documentLabel(m) }),
         action: {
-          label: 'Rückgängig',
+          label: t('Rückgängig'),
           run: () =>
             api.restore(m.id).then(
               () => {
                 setNotice(null);
                 setReload((r) => r + 1);
               },
-              (e) => setError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
+              (e) => setError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) })),
             ),
         },
       });
@@ -325,9 +327,13 @@ export function App({ api, now = Date.now }: Props) {
   const runVcardExport = useCallback(async () => {
     try {
       const { path, count } = await exportVcards(api, now());
-      setNotice({ text: count ? `${count === 1 ? '1 Person' : `${count} Personen`} als vCard exportiert nach ${path}` : 'Keine Personen zum Exportieren.' });
+      setNotice({
+        text: count
+          ? tn(count, '1 Person als vCard exportiert nach {path}', '{n} Personen als vCard exportiert nach {path}', { path })
+          : t('Keine Personen zum Exportieren.'),
+      });
     } catch (e) {
-      setError(`vCard-Export fehlgeschlagen: ${String(e)}`);
+      setError(t('vCard-Export fehlgeschlagen: {e}', { e: String(e) }));
     }
   }, [api, now]);
 
@@ -335,9 +341,9 @@ export function App({ api, now = Date.now }: Props) {
     (p: Person) => {
       go({ view: 'people' });
       setNotice({
-        text: `„${p.displayName}“ liegt jetzt im Papierkorb.`,
+        text: t('„{name}“ liegt jetzt im Papierkorb.', { name: p.displayName }),
         action: {
-          label: 'Rückgängig',
+          label: t('Rückgängig'),
           run: () =>
             api.restorePerson(p.id).then(
               (r) => {
@@ -345,7 +351,7 @@ export function App({ api, now = Date.now }: Props) {
                 setNotice(null);
                 setReload((n) => n + 1);
               },
-              (e) => setError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
+              (e) => setError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) })),
             ),
         },
       });
@@ -387,36 +393,36 @@ export function App({ api, now = Date.now }: Props) {
     return () => offs.forEach((off) => off());
   }, [api, toggleOverlay]);
   const quit = useCallback(() => {
-    api.requestQuit().catch((e) => setError(`Beenden fehlgeschlagen: ${String(e)}`));
+    api.requestQuit().catch((e) => setError(t('Beenden fehlgeschlagen: {e}', { e: String(e) })));
   }, [api]);
   const answerClose = useCallback(
     (choice: CloseAnswer) => {
       setAsking(false);
-      api.answerClose(choice).catch((e) => setError(`Einstellung nicht gespeichert: ${String(e)}`));
+      api.answerClose(choice).catch((e) => setError(t('Einstellung nicht gespeichert: {e}', { e: String(e) })));
     },
     [api],
   );
 
   const commands: Command[] = [
-    { id: 'new', label: 'Neues Dokument', hint: keyLabel('Mod+N'), run: () => void create() },
+    { id: 'new', label: t('Neues Dokument'), hint: keyLabel('Mod+N'), run: () => void create() },
     ...(api.windowsSupported && route.view === 'doc'
-      ? [{ id: 'window', label: 'Notiz in neuem Fenster öffnen', run: () => void openInWindow(route.id) }]
+      ? [{ id: 'window', label: t('Notiz in neuem Fenster öffnen'), run: () => void openInWindow(route.id) }]
       : []),
-    { id: 'timeline', label: 'Zur Timeline', hint: 'Esc', run: () => go({ view: 'timeline' }) },
-    { id: 'goto-yesterday', label: 'Gehe zu gestern', run: () => go({ view: 'timeline', at: parseGermanDay('gestern', now())! }) },
-    { id: 'goto-date', label: 'Gehe zu Datum …', hint: 'z. B. 3.11.', fill: 'gehe zu ' },
-    { id: 'tasks', label: 'Aufgaben anzeigen', run: () => go({ view: 'tasks' }) },
-    { id: 'people', label: 'Personen öffnen', run: () => go({ view: 'people' }) },
-    { id: 'new-person', label: 'Neue Person', run: () => go({ view: 'people', focusNew: true }) },
-    { id: 'trash', label: 'Papierkorb öffnen', run: () => go({ view: 'trash' }) },
-    { id: 'backups', label: 'Backups öffnen', run: () => go({ view: 'backups' }) },
-    { id: 'library', label: 'Speicherort der Bibliothek', run: () => go({ view: 'library' }) },
-    { id: 'export', label: 'Alles exportieren (JSON + Markdown + vCard) …', run: () => void runExport() },
-    { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
-    { id: 'settings', label: 'Einstellungen', hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
-    { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
-    { id: 'about', label: 'Über Weile (Version, Lizenz)', run: () => go({ view: 'about' }) },
-    ...(desktop ? [{ id: 'quit', label: 'Weile beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
+    { id: 'timeline', label: t('Zur Timeline'), hint: 'Esc', run: () => go({ view: 'timeline' }) },
+    { id: 'goto-yesterday', label: t('Gehe zu gestern'), run: () => go({ view: 'timeline', at: parseDay('gestern', now())! }) },
+    { id: 'goto-date', label: t('Gehe zu Datum …'), hint: t('z. B. 3.11.'), fill: t('gehe zu ') },
+    { id: 'tasks', label: t('Aufgaben anzeigen'), run: () => go({ view: 'tasks' }) },
+    { id: 'people', label: t('Personen öffnen'), run: () => go({ view: 'people' }) },
+    { id: 'new-person', label: t('Neue Person'), run: () => go({ view: 'people', focusNew: true }) },
+    { id: 'trash', label: t('Papierkorb öffnen'), run: () => go({ view: 'trash' }) },
+    { id: 'backups', label: t('Backups öffnen'), run: () => go({ view: 'backups' }) },
+    { id: 'library', label: t('Speicherort der Bibliothek'), run: () => go({ view: 'library' }) },
+    { id: 'export', label: t('Alles exportieren (JSON + Markdown + vCard) …'), run: () => void runExport() },
+    { id: 'export-vcard', label: t('Personen als vCard exportieren'), run: () => void runVcardExport() },
+    { id: 'settings', label: t('Einstellungen'), hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
+    { id: 'help', label: t('Tastenkürzel anzeigen'), hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+    { id: 'about', label: t('Über Weile (Version, Lizenz)'), run: () => go({ view: 'about' }) },
+    ...(desktop ? [{ id: 'quit', label: t('Weile beenden'), hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
 
   // Strg/⌘ + K, Strg/⌘ + /, Strg/⌘ + , und Strg/⌘ + Q in der Capture-Phase, damit der Editor sie nicht
@@ -469,7 +475,7 @@ export function App({ api, now = Date.now }: Props) {
       api.backupStatus().then(
         (s) => {
           if (s?.warnings.length)
-            setNotice({ text: s.warnings.join(' '), action: { label: 'Backups öffnen', run: () => goRef.current({ view: 'backups' }) } });
+            setNotice({ text: s.warnings.join(' '), action: { label: t('Backups öffnen'), run: () => goRef.current({ view: 'backups' }) } });
         },
         () => {},
       );
@@ -511,15 +517,15 @@ export function App({ api, now = Date.now }: Props) {
           <Logo size={26} />
           Weile
         </span>
-        <nav className="wl-nav" aria-label="Bereiche">
+        <nav className="wl-nav" aria-label={t('Bereiche')}>
           <button
             type="button"
             className="wl-nav__item"
             aria-current={route.view === 'timeline' || route.view === 'doc' ? 'page' : undefined}
-            title="Timeline (Esc)"
+            title={t('Timeline (Esc)')}
             onClick={() => go({ view: 'timeline' })}
           >
-            Timeline
+            {t('Timeline')}
           </button>
           <button
             type="button"
@@ -527,7 +533,7 @@ export function App({ api, now = Date.now }: Props) {
             aria-current={route.view === 'tasks' ? 'page' : undefined}
             onClick={() => go({ view: 'tasks' })}
           >
-            Aufgaben
+            {t('Aufgaben')}
           </button>
           <button
             type="button"
@@ -535,7 +541,7 @@ export function App({ api, now = Date.now }: Props) {
             aria-current={route.view === 'people' || route.view === 'person' ? 'page' : undefined}
             onClick={() => go({ view: 'people' })}
           >
-            Personen
+            {t('Personen')}
           </button>
           {(route.view === 'trash' ||
             route.view === 'backups' ||
@@ -543,44 +549,44 @@ export function App({ api, now = Date.now }: Props) {
             route.view === 'settings' ||
             route.view === 'about') && (
             <span className="wl-nav__item" aria-current="page">
-              {{ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort', settings: 'Einstellungen', about: 'Über Weile' }[route.view]}
+              {t({ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort', settings: 'Einstellungen', about: 'Über Weile' }[route.view])}
             </span>
           )}
         </nav>
         <span className="wl-spacer" />
         {/* Auf der Timeline gibt es ein eigenes Suchfeld; die Palette bleibt dort über Strg/⌘ + K erreichbar. */}
         {route.view !== 'timeline' && (
-          <button type="button" className="wl-btn wl-btn--quiet" onClick={() => toggleOverlay('palette')} title={`Suchen und Befehle (${keyLabel('Mod+K')})`}>
-            Suchen … <kbd>{keyLabel('Mod+K')}</kbd>
+          <button type="button" className="wl-btn wl-btn--quiet" onClick={() => toggleOverlay('palette')} title={t('Suchen und Befehle ({key})', { key: keyLabel('Mod+K') })}>
+            {t('Suchen …')} <kbd>{keyLabel('Mod+K')}</kbd>
           </button>
         )}
         <Menu
-          label="Weitere Aktionen"
+          label={t('Weitere Aktionen')}
           items={[
-            { label: 'Papierkorb', run: () => go({ view: 'trash' }) },
-            { label: 'Backups', run: () => go({ view: 'backups' }) },
-            { label: 'Speicherort', run: () => go({ view: 'library' }) },
-            { label: 'Alles exportieren …', run: () => void runExport() },
-            { label: 'Einstellungen', hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
-            { label: 'Tastenkürzel', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
-            { label: 'Über Weile', run: () => go({ view: 'about' }) },
+            { label: t('Papierkorb'), run: () => go({ view: 'trash' }) },
+            { label: t('Backups'), run: () => go({ view: 'backups' }) },
+            { label: t('Speicherort'), run: () => go({ view: 'library' }) },
+            { label: t('Alles exportieren …'), run: () => void runExport() },
+            { label: t('Einstellungen'), hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
+            { label: t('Tastenkürzel'), hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+            { label: t('Über Weile'), run: () => go({ view: 'about' }) },
           ]}
         />
-        <button type="button" className="wl-btn wl-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
-          + Neu
+        <button type="button" className="wl-btn wl-btn--primary" onClick={() => void create()} title={t('Neues Dokument ({key})', { key: keyLabel('Mod+N') })}>
+          {t('+ Neu')}
         </button>
       </header>
       {dropping && (
         <div className="wl-dropzone" aria-hidden="true">
-          <p>Loslassen: neue Notiz mit diesen Dateien</p>
-          <p className="wl-hint">Zeitpunkt der Notiz ist das Datum der Datei (bei Fotos die Aufnahme).</p>
+          <p>{t('Loslassen: neue Notiz mit diesen Dateien')}</p>
+          <p className="wl-hint">{t('Zeitpunkt der Notiz ist das Datum der Datei (bei Fotos die Aufnahme).')}</p>
         </div>
       )}
       {error && (
         <div className="wl-error" role="alert">
           <span>{error}</span>
           <button type="button" className="wl-btn" onClick={() => setError(null)}>
-            Schließen
+            {t('Schließen')}
           </button>
         </div>
       )}
@@ -592,7 +598,7 @@ export function App({ api, now = Date.now }: Props) {
               {notice.action.label}
             </button>
           )}
-          <button type="button" className="wl-btn wl-btn--quiet" aria-label="Hinweis schließen" onClick={() => setNotice(null)}>
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setNotice(null)}>
             ×
           </button>
         </div>

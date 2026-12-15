@@ -8,8 +8,8 @@ use weile_core::{DocumentMeta, Store};
 
 use crate::{markdown, time};
 
-/// Dokumente mit diesem Tag sind für Agenten unsichtbar.
-pub const PRIVATE_TAG: &str = "privat";
+/// Dokumente mit einem dieser Tags sind für Agenten unsichtbar (deutsch und englisch).
+pub const PRIVATE_TAGS: [&str; 2] = ["privat", "private"];
 /// Ausgabe eines Dokuments wird nach so vielen Zeichen abgeschnitten.
 const MAX_DOC_CHARS: usize = 40_000;
 
@@ -20,21 +20,21 @@ pub(crate) fn err(e: weile_core::Error) -> String {
 }
 
 pub fn is_private(meta: &DocumentMeta) -> bool {
-    meta.tags.iter().any(|t| t == PRIVATE_TAG)
+    meta.tags.iter().any(|t| PRIVATE_TAGS.contains(&t.as_str()))
 }
 
 /// Lädt die Metadaten und weist gelöschte oder private Dokumente ab (wie „nicht gefunden“).
 fn visible_meta(store: &Store, id: &str) -> Result<DocumentMeta, String> {
     let meta = store.get_meta(id).map_err(err)?;
     if meta.deleted_at.is_some() || is_private(&meta) {
-        return Err(format!("Nicht gefunden: {id}"));
+        return Err(format!("Not found: {id}"));
     }
     Ok(meta)
 }
 
 pub(crate) fn title(meta: &DocumentMeta) -> String {
     if meta.title.trim().is_empty() {
-        "(ohne Titel)".into()
+        "(untitled)".into()
     } else {
         meta.title.clone()
     }
@@ -80,60 +80,60 @@ pub(crate) fn list(metas: impl Iterator<Item = (DocumentMeta, String)>, empty: &
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SearchArgs {
-    /// Suchwörter (als Wortanfang gesucht, alle müssen im selben Absatz oder im Titel stehen).
-    /// `#tag` filtert nach Tag.
+    /// Search words (matched as word prefixes; all must be in the same paragraph or in the
+    /// title). `#tag` filters by tag.
     pub query: String,
-    /// Höchstzahl der Treffer (Standard 20, höchstens 100).
+    /// Maximum number of hits (default 20, at most 100).
     pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListArgs {
-    /// Frühester Ankerzeitpunkt, ISO 8601 (z. B. `2026-12-01` oder `2026-12-01T09:00`).
-    /// Ohne Offset gilt die lokale Zeitzone.
+    /// Earliest anchor time, ISO 8601 (e.g. `2026-12-01` or `2026-12-01T09:00`).
+    /// Without an offset, the local time zone applies.
     pub from: Option<String>,
-    /// Spätester Ankerzeitpunkt, ISO 8601. Ein reines Datum zählt bis Tagesende.
+    /// Latest anchor time, ISO 8601. A plain date counts until the end of that day.
     pub to: Option<String>,
-    /// Nur Dokumente mit diesem Tag (ohne `#`).
+    /// Only documents with this tag (without `#`).
     pub tag: Option<String>,
-    /// Höchstzahl (Standard 30, höchstens 200). Neueste Ankerzeit zuerst.
+    /// Maximum number (default 30, at most 200). Newest anchor time first.
     pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadArgs {
-    /// ID des Dokuments.
+    /// ID of the document.
     pub id: String,
-    /// Optional: Stand zu diesem Zeitpunkt (ISO 8601) statt des aktuellen Stands.
+    /// Optional: the state at this point in time (ISO 8601) instead of the current state.
     pub at: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AroundArgs {
-    /// Bezugsdokument. Entweder `id` oder `time` angeben.
+    /// Reference document. Give either `id` or `time`.
     pub id: Option<String>,
-    /// Bezugszeitpunkt, ISO 8601. Entweder `id` oder `time` angeben.
+    /// Reference point in time, ISO 8601. Give either `id` or `time`.
     pub time: Option<String>,
-    /// Fenster in Stunden vor und nach dem Bezugspunkt (Standard 24, höchstens 744 = 31 Tage).
+    /// Window in hours before and after the reference (default 24, at most 744 = 31 days).
     pub window_hours: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HistoryArgs {
-    /// ID des Dokuments.
+    /// ID of the document.
     pub id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateArgs {
-    /// Inhalt als einfaches Markdown: Absätze, `#`-Überschriften, Listen (`-`, `1.`),
-    /// Aufgaben (`- [ ]`), Zitate (`>`), Codeblöcke. `#wort` im Text wird zum Tag,
-    /// `[@Name](person:ID)` zur Erwähnung einer Person (ID aus `search_people`).
+    /// Content as simple Markdown: paragraphs, `#` headings, lists (`-`, `1.`),
+    /// tasks (`- [ ]`), quotes (`>`), code blocks. `#word` in the text becomes a tag,
+    /// `[@Name](person:ID)` a mention of a person (ID from `search_people`).
     pub text: String,
-    /// Optionaler Titel.
+    /// Optional title.
     pub title: Option<String>,
-    /// Ankerzeitpunkt, ISO 8601 (Standard: jetzt). Der Zeitpunkt, auf den sich die Notiz bezieht,
-    /// z. B. der Beginn eines Termins.
+    /// Anchor time, ISO 8601 (default: now). The point in time the note refers to, e.g. the
+    /// start of a meeting.
     pub anchor: Option<String>,
 }
 
@@ -155,7 +155,7 @@ pub fn search(store: &Store, a: SearchArgs) -> ToolResult {
             m.snippet = excerpt;
             (m, String::new())
         });
-    Ok(list(out, "Keine Treffer."))
+    Ok(list(out, "No hits."))
 }
 
 pub fn list_notes(store: &Store, a: ListArgs, tz: &TimeZone) -> ToolResult {
@@ -176,11 +176,11 @@ pub fn list_notes(store: &Store, a: ListArgs, tz: &TimeZone) -> ToolResult {
     let total = visible.len();
     let mut out = list(
         visible.into_iter().take(limit).map(|m| (m, String::new())),
-        "Keine Dokumente in diesem Zeitraum.",
+        "No documents in this time range.",
     );
     if total > limit {
         out.push_str(&format!(
-            "\n\n({limit} von {total} angezeigt; Zeitraum mit `from`/`to` eingrenzen.)"
+            "\n\n({limit} of {total} shown; narrow the range with `from`/`to`.)"
         ));
     }
     Ok(out)
@@ -192,13 +192,13 @@ pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
         Some(at) => {
             let ms = time::parse(at, tz, false)?;
             if ms < meta.created_at {
-                return Err("Zu diesem Zeitpunkt gab es das Dokument noch nicht.".into());
+                return Err("The document did not exist yet at that point in time.".into());
             }
             let blocks = store.document_at(&a.id, ms).map_err(err)?;
             (
                 blocks,
                 format!(
-                    "\nStand: {} (frühere Fassung)",
+                    "\nState: {} (earlier version)",
                     time::format(ms, &meta.anchor_tz)
                 ),
             )
@@ -223,7 +223,7 @@ pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
     let mut body = markdown::to_markdown(&blocks, &names);
     if body.chars().count() > MAX_DOC_CHARS {
         body = weile_core::blocks::truncate(&body, MAX_DOC_CHARS);
-        body.push_str("\n\n(gekürzt)");
+        body.push_str("\n\n(truncated)");
     }
     let tags = if meta.tags.is_empty() {
         "–".to_string()
@@ -235,13 +235,13 @@ pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
             .join(" ")
     };
     Ok(format!(
-        "# {}\nid: `{}`\nAnkerzeit: {}\nTags: {tags}\nZuletzt geändert: {}{state}\n\n---\n\n{}",
+        "# {}\nid: `{}`\nAnchor time: {}\nTags: {tags}\nLast changed: {}{state}\n\n---\n\n{}",
         title(&meta),
         meta.id,
         time::format(meta.anchor_at, &meta.anchor_tz),
         time::format(meta.updated_at, &meta.anchor_tz),
         if body.is_empty() {
-            "(leer)".into()
+            "(empty)".into()
         } else {
             body
         }
@@ -259,18 +259,15 @@ pub fn context_around(store: &Store, a: AroundArgs, tz: &TimeZone) -> ToolResult
                 near.into_iter().filter(|n| !is_private(&n.meta)).map(|n| {
                     let mut shared = String::new();
                     if !n.shared_tags.is_empty() {
-                        shared
-                            .push_str(&format!(" · gemeinsame Tags: {}", n.shared_tags.join(", ")));
+                        shared.push_str(&format!(" · shared tags: {}", n.shared_tags.join(", ")));
                     }
                     if !n.shared_people.is_empty() {
-                        shared.push_str(&format!(
-                            " · gemeinsame Personen: {}",
-                            n.shared_people.join(", ")
-                        ));
+                        shared
+                            .push_str(&format!(" · shared people: {}", n.shared_people.join(", ")));
                     }
                     (n.meta, format!(" · {}{shared}", time::delta(n.delta_ms)))
                 }),
-                "Keine.",
+                "None.",
             );
             let parallel = store.parallel(id, 5 * 60_000, 20).map_err(err)?;
             let parallel = list(
@@ -279,25 +276,25 @@ pub fn context_around(store: &Store, a: AroundArgs, tz: &TimeZone) -> ToolResult
                     .filter(|p| !is_private(&p.meta))
                     .map(|p| {
                         let when = format!(
-                            " · bearbeitet {} bis {}",
+                            " · edited {} to {}",
                             time::format(p.from, &p.meta.anchor_tz),
                             time::format(p.to, &p.meta.anchor_tz)
                         );
                         (p.meta, when)
                     }),
-                "Keine.",
+                "None.",
             );
             let back = store.backlinks(id).map_err(err)?;
             let back = list(
                 back.into_iter()
                     .filter(|m| !is_private(m))
                     .map(|m| (m, String::new())),
-                "Keine.",
+                "None.",
             );
             Ok(format!(
-                "Bezug: **{}** · {}\n\n## Zeitlich nah (±{hours} h, nach Abstand)\n{near}\n\n\
-                 ## Parallel bearbeitet (in denselben Zeiträumen geändert)\n{parallel}\n\n\
-                 ## Verweisen auf dieses Dokument (Backlinks)\n{back}",
+                "Reference: **{}** · {}\n\n## Close in time (±{hours} h, by distance)\n{near}\n\n\
+                 ## Edited in parallel (changed in the same periods)\n{parallel}\n\n\
+                 ## Linking to this document (backlinks)\n{back}",
                 title(&me),
                 time::format(me.anchor_at, &me.anchor_tz)
             ))
@@ -314,18 +311,18 @@ pub fn context_around(store: &Store, a: AroundArgs, tz: &TimeZone) -> ToolResult
             docs.truncate(50);
             let tz_name = tz.iana_name().unwrap_or("UTC").to_string();
             Ok(format!(
-                "Bezug: {} · ±{hours} h, nach Abstand\n\n{}",
+                "Reference: {} · ±{hours} h, by distance\n\n{}",
                 time::format(at, &tz_name),
                 list(
                     docs.into_iter().map(|m| {
                         let d = format!(" · {}", time::delta(m.anchor_at - at));
                         (m, d)
                     }),
-                    "Keine Dokumente in diesem Zeitraum."
+                    "No documents in this time range."
                 )
             ))
         }
-        (None, None) => Err("Entweder `id` oder `time` angeben.".into()),
+        (None, None) => Err("Give either `id` or `time`.".into()),
     }
 }
 
@@ -333,14 +330,14 @@ pub fn history(store: &Store, a: HistoryArgs) -> ToolResult {
     let meta = visible_meta(store, &a.id)?;
     let points = store.history(&a.id).map_err(err)?;
     if points.is_empty() {
-        return Ok("Noch keine Bearbeitungen.".into());
+        return Ok("No edits yet.".into());
     }
     let lines: Vec<String> = points
         .iter()
         .map(|p| format!("- {}", time::format(p.at, &meta.anchor_tz)))
         .collect();
     Ok(format!(
-        "{} Bearbeitungsstände von **{}** (älteste zuerst). Einen Stand mit `read_note` und `at` lesen.\n{}",
+        "{} saved states of **{}** (oldest first). Read a state with `read_note` and `at`.\n{}",
         points.len(),
         title(&meta),
         lines.join("\n")
@@ -357,7 +354,7 @@ pub fn create_note(
     now: i64,
 ) -> Result<(String, String), String> {
     if a.text.trim().is_empty() && a.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
-        return Err("Text oder Titel angeben.".into());
+        return Err("Give a text or a title.".into());
     }
     let anchor = a
         .anchor
@@ -378,7 +375,7 @@ pub fn create_note(
     let meta = store.get_meta(&meta.id).map_err(err)?;
     Ok((
         format!(
-            "Angelegt: **{}** · {} · id: `{}`",
+            "Created: **{}** · {} · id: `{}`",
             title(&meta),
             time::format(meta.anchor_at, &meta.anchor_tz),
             meta.id
@@ -463,6 +460,22 @@ mod tests {
     }
 
     #[test]
+    fn english_private_tag_hides_too() {
+        let (mut s, ..) = sample();
+        let q = doc(&mut s, T0, "Diary", "Turnier ", &["private"]);
+        let out = search(
+            &s,
+            SearchArgs {
+                query: "turnier".into(),
+                limit: None,
+            },
+        )
+        .unwrap();
+        assert!(!out.contains(&q), "{out}");
+        assert!(read_note(&s, ReadArgs { id: q, at: None }, &tz()).is_err());
+    }
+
+    #[test]
     fn list_filters_by_time_and_tag() {
         let (s, a, b, p) = sample();
         let out = list_notes(
@@ -492,7 +505,7 @@ mod tests {
         )
         .unwrap();
         assert!(out.contains(&b), "{out}");
-        assert!(out.contains("1 von 2 angezeigt"), "{out}");
+        assert!(out.contains("1 of 2 shown"), "{out}");
         assert!(list_notes(
             &s,
             ListArgs {
@@ -540,7 +553,7 @@ mod tests {
         )
         .unwrap();
         assert!(before.contains("Preise besorgen #verein"), "{before}");
-        assert!(before.contains("frühere Fassung"), "{before}");
+        assert!(before.contains("earlier version"), "{before}");
         assert!(read_note(&s, ReadArgs { id: p, at: None }, &tz()).is_err());
         s.trash(&a, T0 + 4 * H).unwrap();
         assert!(read_note(&s, ReadArgs { id: a, at: None }, &tz()).is_err());
@@ -561,7 +574,7 @@ mod tests {
         .unwrap();
         assert!(out.contains(&b) && !out.contains(&p), "{out}");
         assert!(out.contains("+2 h 0 min"), "{out}");
-        assert!(out.contains("gemeinsame Tags: verein"), "{out}");
+        assert!(out.contains("shared tags: verein"), "{out}");
         let out = context_around(
             &s,
             AroundArgs {
@@ -599,7 +612,7 @@ mod tests {
     fn history_lists_states() {
         let (s, a, _, _) = sample();
         let out = history(&s, HistoryArgs { id: a }).unwrap();
-        assert!(out.starts_with("1 Bearbeitungsstände"), "{out}");
+        assert!(out.starts_with("1 saved states"), "{out}");
     }
 
     #[test]

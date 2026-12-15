@@ -2,6 +2,7 @@
 // Grundlage: RFC 2426 (3.0) und RFC 6350 (4.0) aus Trainingswissen; die Apple-Erweiterungen
 // (`itemN.X-ABLabel`, `X-APPLE-OMIT-YEAR`) sind übliche Praxis, aber nicht standardisiert.
 
+import { t } from '../i18n';
 import type { LabeledValue, PersonData, PostalAddress } from '../api/types';
 import { completePerson, displayName, emptyPerson, parseBirthday, splitName } from './people';
 
@@ -147,7 +148,7 @@ function labelOf(l: Line, groupLabels: Map<string, string>): string {
   if (custom) return custom;
   const types = [...(l.params.get('TYPE') ?? []), ...l.bare].map((t) => t.toUpperCase());
   // Mobil/Fax vor Arbeit/Privat: „TEL;TYPE=WORK,CELL“ ist ein Diensthandy, „Mobil“ sagt mehr.
-  for (const t of ['CELL', 'MOBILE', 'FAX', 'PAGER', 'WORK', 'HOME', 'OTHER']) if (types.includes(t)) return TYPE_LABELS[t];
+  for (const type of ['CELL', 'MOBILE', 'FAX', 'PAGER', 'WORK', 'HOME', 'OTHER']) if (types.includes(type)) return t(TYPE_LABELS[type]);
   return '';
 }
 
@@ -192,7 +193,7 @@ function cardToPerson(lines: Line[]): { person: PersonData | null; warning?: str
     if (l.name === 'X-ABLABEL' && l.group) {
       const v = unescape(rawValue(l)).trim();
       const apple = v.match(/^_\$!<(.+)>!\$_$/);
-      groupLabels.set(l.group, apple ? (APPLE_LABELS[apple[1].toLowerCase()] ?? apple[1]) : v);
+      groupLabels.set(l.group, apple ? (APPLE_LABELS[apple[1].toLowerCase()] ? t(APPLE_LABELS[apple[1].toLowerCase()]) : apple[1]) : v);
     }
   }
   let fn = '';
@@ -240,7 +241,7 @@ function cardToPerson(lines: Line[]): { person: PersonData | null; warning?: str
         const [pobox = '', ext = '', street = '', city = '', region = '', postalCode = '', country = ''] = components(value);
         const a: PostalAddress = {
           label: labelOf(l, groupLabels),
-          street: [street, ext, pobox && `Postfach ${pobox}`].filter(Boolean).join(', '),
+          street: [street, ext, pobox && t('Postfach {n}', { n: pobox })].filter(Boolean).join(', '),
           postalCode,
           city,
           region,
@@ -252,7 +253,7 @@ function cardToPerson(lines: Line[]): { person: PersonData | null; warning?: str
       case 'BDAY': {
         const b = parseBday(l);
         if (b) p.birthday = b;
-        else warning = `Geburtstag „${text()}“ nicht erkannt`;
+        else warning = t('Geburtstag „{value}“ nicht erkannt', { value: text() });
         break;
       }
       case 'NOTE':
@@ -263,7 +264,7 @@ function cardToPerson(lines: Line[]): { person: PersonData | null; warning?: str
   if (!p.jobTitle) p.jobTitle = role;
   if (!p.firstName && !p.lastName && fn && fn !== p.company) Object.assign(p, splitName(fn));
   const name = displayName(p);
-  if (name === 'Ohne Namen' && !p.phones.length && !p.note) return { person: null, warning: 'Leere Karte übersprungen' };
+  if (name === t('Ohne Namen') && !p.phones.length && !p.note) return { person: null, warning: t('Leere Karte übersprungen') };
   return { person: completePerson(p), warning: warning && `${name}: ${warning}` };
 }
 
@@ -294,7 +295,17 @@ function fold(line: string): string {
   return out.join('\r\n ');
 }
 
-const LABEL_TYPES: Record<string, string> = { arbeit: 'WORK', privat: 'HOME', mobil: 'CELL', fax: 'FAX', pager: 'PAGER' };
+// Beide Sprachen: Bezeichnungen hängen von der Oberflächensprache beim Anlegen ab (F24).
+const LABEL_TYPES: Record<string, string> = {
+  arbeit: 'WORK',
+  work: 'WORK',
+  privat: 'HOME',
+  home: 'HOME',
+  mobil: 'CELL',
+  mobile: 'CELL',
+  fax: 'FAX',
+  pager: 'PAGER',
+};
 
 /** Eine Person als vCard 3.0. `uid` z. B. die ID in Weile. */
 export function personToVcard(p: PersonData, uid?: string): string {
@@ -317,7 +328,7 @@ export function personToVcard(p: PersonData, uid?: string): string {
   if (p.company || p.department) lines.push(`ORG:${[p.company, p.department].filter((x, i) => x || i === 0).map(escapeText).join(';')}`);
   if (p.jobTitle) lines.push(`TITLE:${escapeText(p.jobTitle)}`);
   p.emails.forEach((e) => typed('EMAIL', e.label, escapeText(e.value), 'INTERNET'));
-  p.phones.forEach((t) => typed('TEL', t.label, escapeText(t.value)));
+  p.phones.forEach((ph) => typed('TEL', ph.label, escapeText(ph.value)));
   p.addresses.forEach((a) =>
     typed('ADR', a.label, ['', '', a.street, a.city, a.region, a.postalCode, a.country].map(escapeText).join(';')),
   );

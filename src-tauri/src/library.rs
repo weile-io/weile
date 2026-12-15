@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use weile_core::tr;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
@@ -160,7 +161,9 @@ fn set_location<R: Runtime>(
             .map_err(|e| e.to_string())?,
     };
     library::save_location(&st.config_dir, &loc).map_err(|e| e.to_string())?;
-    *st.dir.lock().map_err(|_| "Zustand gesperrt".to_string())? = d.to_path_buf();
+    *st.dir
+        .lock()
+        .map_err(|_| tr!("Zustand gesperrt", "State locked"))? = d.to_path_buf();
     Ok(())
 }
 
@@ -193,10 +196,13 @@ pub fn move_to<R: Runtime>(
 ) -> Result<(), String> {
     let old = dir(app);
     if target == old || target.starts_with(&old) {
-        return Err("Bitte einen Ordner außerhalb der jetzigen Bibliothek wählen.".into());
+        return Err(tr!(
+            "Bitte einen Ordner außerhalb der jetzigen Bibliothek wählen.",
+            "Please choose a folder outside the current library."
+        ));
     }
     if library::has_library(target) {
-        return Err("Dort liegt schon eine Bibliothek. Zum Wechseln „Andere Bibliothek öffnen …“ verwenden.".into());
+        return Err(tr!("Dort liegt schon eine Bibliothek. Zum Wechseln „Andere Bibliothek öffnen …“ verwenden.", "There is already a library there. Use “Open another library …” to switch."));
     }
     store
         .backup_now(
@@ -204,7 +210,12 @@ pub fn move_to<R: Runtime>(
             Reason::BeforeMove,
             crate::now(),
         )
-        .map_err(|e| format!("Backup vor dem Verschieben fehlgeschlagen: {e}"))?;
+        .map_err(|e| {
+            tr!(
+                "Backup vor dem Verschieben fehlgeschlagen: {e}",
+                "Backup before moving failed: {e}"
+            )
+        })?;
     store
         .copy_library(&old, target)
         .map_err(|e| e.to_string())?;
@@ -219,7 +230,10 @@ pub fn open_other<R: Runtime>(
     force: bool,
 ) -> Result<OpenResult, String> {
     if target == dir(app) {
-        return Err("Diese Bibliothek ist schon geöffnet.".into());
+        return Err(tr!(
+            "Diese Bibliothek ist schon geöffnet.",
+            "This library is already open."
+        ));
     }
     library::verify_library(target).map_err(|e| e.to_string())?;
     let st = app.state::<State>();
@@ -227,7 +241,7 @@ pub fn open_other<R: Runtime>(
         if let Some(l) = library::foreign_lock(target, &st.host) {
             *st.pending
                 .lock()
-                .map_err(|_| "Zustand gesperrt".to_string())? = Some(target.to_path_buf());
+                .map_err(|_| tr!("Zustand gesperrt", "State locked"))? = Some(target.to_path_buf());
             return Ok(OpenResult::Locked {
                 dir: target.display().to_string(),
                 host: l.host,
@@ -241,7 +255,12 @@ pub fn open_other<R: Runtime>(
             Reason::BeforeMove,
             crate::now(),
         )
-        .map_err(|e| format!("Backup vor dem Wechsel fehlgeschlagen: {e}"))?;
+        .map_err(|e| {
+            tr!(
+                "Backup vor dem Wechsel fehlgeschlagen: {e}",
+                "Backup before switching failed: {e}"
+            )
+        })?;
     switch(app, store, target, None)?;
     Ok(OpenResult::Opened {
         status: status(app),
@@ -253,9 +272,14 @@ pub fn take_pending<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     app.state::<State>()
         .pending
         .lock()
-        .map_err(|_| "Zustand gesperrt".to_string())?
+        .map_err(|_| tr!("Zustand gesperrt", "State locked"))?
         .take()
-        .ok_or_else(|| "Keine Bibliothek zum Öffnen vorgemerkt".into())
+        .ok_or_else(|| {
+            tr!(
+                "Keine Bibliothek zum Öffnen vorgemerkt",
+                "No library queued for opening"
+            )
+        })
 }
 
 pub fn default_dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
@@ -267,13 +291,22 @@ pub fn delete_previous<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String>
     let st = app.state::<State>();
     let mut loc = library::load_location(&st.config_dir);
     let Some(prev) = loc.previous.clone().map(PathBuf::from) else {
-        return Err("Kein alter Ordner vorgemerkt".into());
+        return Err(tr!(
+            "Kein alter Ordner vorgemerkt",
+            "No previous folder remembered"
+        ));
     };
     if prev == dir(app) {
-        return Err("Das ist die geöffnete Bibliothek".into());
+        return Err(tr!(
+            "Das ist die geöffnete Bibliothek",
+            "That is the open library"
+        ));
     }
     if library::foreign_lock(&prev, &st.host).is_some() {
-        return Err("Der alte Ordner ist auf einem anderen Rechner geöffnet".into());
+        return Err(tr!(
+            "Der alte Ordner ist auf einem anderen Rechner geöffnet",
+            "The previous folder is open on another computer"
+        ));
     }
     library::remove_library_files(&prev).map_err(|e| e.to_string())?;
     loc.previous = None;
@@ -330,23 +363,27 @@ pub fn resolve_blocking<R: Runtime>(app: &AppHandle<R>, mut problem: Problem) ->
     loop {
         let (text, first) = match &problem {
             Problem::Unreachable(d) => (
-                format!(
-                    "Die Bibliothek unter\n{}\nist nicht erreichbar (Platte abgezogen, Netzwerk weg?).\n\nWeile legt dort keine neue, leere Bibliothek an.",
+                tr!(
+                    "Die Bibliothek unter\n{}\nist nicht erreichbar (Platte abgezogen, Netzwerk weg?).\n\nWeile legt dort keine neue, leere Bibliothek an.", "The library at\n{}\nis not reachable (disk unplugged, network gone?).\n\nWeile will not create a new, empty library there.",
                     d.display()
                 ),
-                "Erneut versuchen",
+                tr!("Erneut versuchen", "Try again"),
             ),
             Problem::Locked(d, l) => (
-                format!(
-                    "Die Bibliothek unter\n{}\nist auf „{}“ geöffnet (seit {}).\n\nWird sie auf zwei Rechnern gleichzeitig benutzt, können Daten verloren gehen. Wurde Weile dort nicht sauber beendet, kann man sie trotzdem öffnen.",
+                tr!(
+                    "Die Bibliothek unter\n{}\nist auf „{}“ geöffnet (seit {}).\n\nWird sie auf zwei Rechnern gleichzeitig benutzt, können Daten verloren gehen. Wurde Weile dort nicht sauber beendet, kann man sie trotzdem öffnen.", "The library at\n{}\nis open on “{}” (since {}).\n\nUsing it on two computers at the same time can lose data. If Weile did not quit cleanly there, you can open it anyway.",
                     d.display(),
                     l.host,
                     library::format_utc(l.since)
                 ),
-                "Trotzdem öffnen",
+                tr!("Trotzdem öffnen", "Open anyway"),
             ),
         };
-        match ask(app, &text, [first, "Anderen Ort wählen …", "Beenden"]) {
+        let (other, quit) = (
+            tr!("Anderen Ort wählen …", "Choose another location …"),
+            tr!("Beenden", "Quit"),
+        );
+        match ask(app, &text, [&first, &other, &quit]) {
             Answer::First => {
                 if matches!(problem, Problem::Locked(..)) {
                     return true;
@@ -356,7 +393,10 @@ pub fn resolve_blocking<R: Runtime>(app: &AppHandle<R>, mut problem: Problem) ->
                 let picked = app
                     .dialog()
                     .file()
-                    .set_title("Ordner mit einer Weile-Bibliothek wählen")
+                    .set_title(&tr!(
+                        "Ordner mit einer Weile-Bibliothek wählen",
+                        "Choose a folder with a Weile library"
+                    ))
                     .blocking_pick_folder()
                     .and_then(|p| p.into_path().ok());
                 if let Some(p) = picked {

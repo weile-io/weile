@@ -5,8 +5,8 @@
 > deviates from the plan. Remaining risks are under [Risks](#8-risks), missing and unverified
 > things in [OPEN_ITEMS.md](OPEN_ITEMS.md).
 >
-> The app's UI is currently German only (see [OPEN_ITEMS.md](OPEN_ITEMS.md), F24). UI labels are
-> given in English here, with the German original in parentheses where it helps.
+> The app's UI is available in English and German (section 6.14, F24). UI labels are given in
+> English here, with the German original in parentheses where it helps.
 
 ## 1. Goal
 
@@ -538,8 +538,10 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
   would remove an agent's change on its next save. The editor cannot overwrite new documents.
   Editing existing documents would need a version check and a reload in the editor (see
   OPEN_ITEMS.md, F13).
-- **`#privat`:** documents with this tag (German for "private") are invisible to agents (lists,
-  search, context, reading, link titles). Likewise the trash.
+- **`#privat` / `#private`:** documents with either tag are invisible to agents (lists, search,
+  context, reading, link titles). Likewise the trash.
+- **Language:** instructions, tool descriptions and output are always English (6.14), including
+  error texts from `weile-core`, which the server produces with `i18n::with_lang(Lang::En, …)`.
 - **Markdown → blocks** when creating: line formats (headings 1–6, lists with indentation, tasks,
   quote, code) and `#tag`; bold and similar stay as text. New blocks carry BlockNote's default
   props, so that the first opening does not create an edit.
@@ -837,6 +839,25 @@ data.
 - **Kept:** the domain term "context" (`ContextSidebar`, `context_around`, `contextWindow`),
   context menu (`ContextMenu`), "Model Context Protocol".
 - **Repository** `weile-io/weile` (previously `pwoehrl/context`, moved on 14.12.2026).
+
+### 6.14 Two UI languages (15.12.2026, F24)
+
+- **Approach (gettext style):** the German text in the code stays the key. Frontend: `t(key,
+  params)`, `tn(n, one, many)` for plurals and `tj(key, parts)` for React elements as placeholders
+  (`src/i18n/index.ts`); English in `src/i18n/en.ts`. German needs no table, so a missing English
+  entry falls back to German. A test scans all `t`/`tn`/`tj` calls in `src/` and fails on missing
+  entries or mismatched placeholders. Rust: `weile_core::tr!("Deutsch {x}", "English {x}")`, like
+  `format!`, next to each other in the code.
+- **Why no translation library:** two languages, no translators, and a key that is the readable
+  German text keeps the code as readable as before. Switch to a library (with ICU plurals) once a
+  third language comes.
+- **Language state:** the frontend keeps it in a module variable with `useSyncExternalStore`
+  (`App` and `DocWindow` re-render on change). Rust keeps it in a process-wide atomic
+  (`i18n::set_lang`), set at startup from `language.json` before the first dialog and on every
+  change; `i18n::with_lang` overrides it for one thread (MCP, tests).
+- **System language:** `sys-locale` in Rust, `navigator.language` in the browser preview.
+- **Agents stay English** so tool descriptions can remain fixed `rmcp` attributes and agents get
+  the same text on every machine.
 
 ## 7. Project structure & tools
 

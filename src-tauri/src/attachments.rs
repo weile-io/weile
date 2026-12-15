@@ -9,6 +9,7 @@
 //!   die unveränderliche Ablage nicht verändert.
 
 use std::io::{Read, Seek, SeekFrom};
+use weile_core::tr;
 
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, Runtime};
@@ -169,7 +170,9 @@ pub fn open_with_system<R: Runtime>(app: &AppHandle<R>, hash: &str) -> Result<()
     use tauri_plugin_opener::OpenerExt;
     let (att, src) = {
         let db = app.state::<crate::SharedStore>();
-        let store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        let store = db
+            .lock()
+            .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
         store.attachment_path(hash).map_err(|e| e.to_string())?
     };
     let dir = std::env::temp_dir().join("weile-dateien").join(&hash[..12]);

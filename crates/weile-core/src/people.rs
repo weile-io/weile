@@ -3,6 +3,7 @@
 //! Firma und Abteilung sind bewusst einfache Textfelder an der Person (keine eigenen
 //! Einträge); Vorschläge kommen aus den vorhandenen Werten (`companies`, `departments`).
 
+use crate::tr;
 use std::collections::{BTreeSet, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
@@ -158,7 +159,10 @@ pub fn normalize(d: &PersonData) -> Result<PersonData> {
     };
     let birthday = t(&d.birthday);
     if !is_valid_birthday(&birthday) {
-        return Err(Error::Invalid(format!("Geburtstag {birthday:?}")));
+        return Err(Error::Invalid(tr!(
+            "Geburtstag {birthday:?}",
+            "Birthday {birthday:?}"
+        )));
     }
     Ok(PersonData {
         prefix: t(&d.prefix),
@@ -310,7 +314,10 @@ impl Store {
         let tx = self.conn.transaction()?;
         let old = load_person(&tx, id)?;
         if old.deleted_at.is_some() {
-            return Err(Error::Invalid(format!("Person {id} liegt im Papierkorb")));
+            return Err(Error::Invalid(tr!(
+                "Person {id} liegt im Papierkorb",
+                "Person {id} is in the trash"
+            )));
         }
         if old.data == d {
             return Ok(old);
@@ -479,8 +486,9 @@ impl Store {
     /// bleiben stehen und werden als „gelöschte Person“ angezeigt.
     pub fn purge_person(&mut self, id: &str) -> Result<()> {
         if load_person(&self.conn, id)?.deleted_at.is_none() {
-            return Err(Error::Invalid(format!(
-                "Person {id} ist nicht im Papierkorb"
+            return Err(Error::Invalid(tr!(
+                "Person {id} ist nicht im Papierkorb",
+                "Person {id} is not in the trash"
             )));
         }
         let tx = self.conn.transaction()?;
@@ -510,12 +518,15 @@ impl Store {
         for d in &list {
             let (name, mails) = identity(d);
             let reason = if name.as_ref().is_some_and(|n| names.contains(n)) {
-                Some("gleicher Name schon vorhanden".to_string())
+                Some(tr!(
+                    "gleicher Name schon vorhanden",
+                    "same name already exists"
+                ))
             } else {
                 mails
                     .iter()
                     .find(|m| emails.contains(*m))
-                    .map(|m| format!("E-Mail {m} schon vorhanden"))
+                    .map(|m| tr!("E-Mail {m} schon vorhanden", "email {m} already exists"))
             };
             if let Some(reason) = reason {
                 result.skipped.push(ImportSkip {

@@ -7,6 +7,7 @@
 
 use std::sync::Mutex;
 use std::time::Duration;
+use weile_core::tr;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -98,7 +99,9 @@ pub fn load(store: &Store) -> Status {
 
 fn save<R: Runtime>(app: &AppHandle<R>, st: &Status) -> Result<(), String> {
     let db = app.state::<crate::SharedStore>();
-    let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     store
         .set_setting(SETTING_ENABLED, &Value::Bool(st.enabled))
         .and_then(|_| store.set_setting(SETTING_ASKED, &Value::Bool(st.asked)))
@@ -204,28 +207,20 @@ fn appindicator_available() -> bool {
 /// ist. Deshalb wird vorher geprüft, ob sie ladbar ist; der Panic bleibt zusätzlich abgefangen.
 /// Die App läuft dann ohne Tray-Symbol weiter.
 pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::TrayIconBuilder;
 
     #[cfg(target_os = "linux")]
     if !appindicator_available() {
-        return Err(
+        return Err(tr!(
             "Tray-Symbol nicht verfügbar: AppIndicator-Bibliothek fehlt \
-                    (Paket libayatana-appindicator3-1)"
-                .into(),
-        );
+                    (Paket libayatana-appindicator3-1)",
+            "Tray icon not available: AppIndicator library missing \
+                    (package libayatana-appindicator3-1)"
+        ));
     }
 
     let build = || -> tauri::Result<()> {
-        let menu = Menu::with_items(
-            app,
-            &[
-                &MenuItem::with_id(app, MENU_SHOW, "Weile öffnen", true, None::<&str>)?,
-                &MenuItem::with_id(app, MENU_NEW_NOTE, "Neue Notiz", true, None::<&str>)?,
-                &PredefinedMenuItem::separator(app)?,
-                &MenuItem::with_id(app, MENU_QUIT, "Beenden", true, None::<&str>)?,
-            ],
-        )?;
+        let menu = tray_menu(app)?;
         let mut tray = TrayIconBuilder::with_id("main")
             .menu(&menu)
             .tooltip("Weile");
@@ -264,7 +259,52 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
         Ok(r) => r.map_err(|e| e.to_string()),
-        Err(_) => Err("Tray-Symbol nicht verfügbar (AppIndicator-Bibliothek fehlt?)".into()),
+        Err(_) => Err(tr!(
+            "Tray-Symbol nicht verfügbar (AppIndicator-Bibliothek fehlt?)",
+            "Tray icon not available (AppIndicator library missing?)"
+        )),
+    }
+}
+
+/// Menü des Tray-Symbols in der aktuellen Sprache.
+fn tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    Menu::with_items(
+        app,
+        &[
+            &MenuItem::with_id(
+                app,
+                MENU_SHOW,
+                tr!("Weile öffnen", "Open Weile"),
+                true,
+                None::<&str>,
+            )?,
+            &MenuItem::with_id(
+                app,
+                MENU_NEW_NOTE,
+                tr!("Neue Notiz", "New note"),
+                true,
+                None::<&str>,
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, MENU_QUIT, tr!("Beenden", "Quit"), true, None::<&str>)?,
+        ],
+    )
+}
+
+/// Nach einem Sprachwechsel: Tray- und (macOS) App-Menü neu beschriften.
+pub fn relabel<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(tray) = app.tray_by_id("main") {
+        match tray_menu(app) {
+            Ok(menu) => {
+                let _ = tray.set_menu(Some(menu));
+            }
+            Err(e) => eprintln!("weile: {e}"),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(e) = install_macos_menu(app) {
+        eprintln!("weile: {e}");
     }
 }
 
@@ -283,7 +323,7 @@ pub fn install_macos_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         app_menu.append(&MenuItem::with_id(
             app,
             MENU_QUIT,
-            "Weile beenden",
+            &tr!("Weile beenden", "Quit Weile"),
             true,
             Some("CmdOrCtrl+Q"),
         )?)?;

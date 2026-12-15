@@ -1,4 +1,5 @@
 import type { LabeledValue, PersonData, PostalAddress } from '../api/types';
+import { getLang, t } from '../i18n';
 
 export function emptyPerson(): PersonData {
   return {
@@ -38,7 +39,7 @@ export function fold(s: string): string {
 /** Wie `people::display_name` im Rust-Kern. */
 export function displayName(d: PersonData): string {
   if (d.firstName.trim() || d.lastName.trim()) return collapse(`${d.prefix} ${d.firstName} ${d.lastName}`);
-  return [d.nickname, d.company, ...d.emails.map((e) => e.value)].map((s) => s.trim()).find(Boolean) ?? 'Ohne Namen';
+  return [d.nickname, d.company, ...d.emails.map((e) => e.value)].map((s) => s.trim()).find(Boolean) ?? t('Ohne Namen');
 }
 
 /** „Firma · Abteilung · Position“ ohne leere Teile. */
@@ -88,10 +89,10 @@ export function parseBirthday(raw: string, thisYear = new Date().getFullYear()):
   return `${y === null ? '-' : y}-${two(m)}-${two(d)}`;
 }
 
-/** `'1980-12-06'` → „6.12.1980“, `'--12-06'` → „6.12.“ */
+/** `'1980-12-06'` → „6.12.1980“, `'--12-06'` → „6.12.“; auf Englisch bleibt es bei ISO 8601. */
 export function formatBirthday(b: string): string {
   const m = b.match(/^(\d{4}|-)-(\d{2})-(\d{2})$/);
-  if (!m) return b;
+  if (!m || getLang() === 'en') return b;
   return `${Number(m[3])}.${Number(m[2])}.${m[1] === '-' ? '' : m[1]}`;
 }
 
@@ -138,32 +139,32 @@ export function diffPerson(before: PersonData, after: PersonData): FieldChange[]
 
 /** Wie `people::normalize` im Rust-Kern (für die In-Memory-API). Wirft bei ungültigem Geburtstag. */
 export function normalizePerson(d: PersonData): PersonData {
-  const t = (s: string) => (s ?? '').trim();
-  const values = (v: LabeledValue[]) => v.map((x) => ({ label: t(x.label), value: t(x.value) })).filter((x) => x.value);
-  const birthday = t(d.birthday);
-  if (birthday && parseBirthday(birthday) !== birthday) throw new Error(`Ungültig: Geburtstag "${birthday}"`);
+  const tr = (s: string) => (s ?? '').trim();
+  const values = (v: LabeledValue[]) => v.map((x) => ({ label: tr(x.label), value: tr(x.value) })).filter((x) => x.value);
+  const birthday = tr(d.birthday);
+  if (birthday && parseBirthday(birthday) !== birthday) throw new Error(t('Ungültig: Geburtstag „{value}“', { value: birthday }));
   const addr = (a: PostalAddress): PostalAddress => ({
-    label: t(a.label),
-    street: t(a.street),
-    postalCode: t(a.postalCode),
-    city: t(a.city),
-    region: t(a.region),
-    country: t(a.country),
+    label: tr(a.label),
+    street: tr(a.street),
+    postalCode: tr(a.postalCode),
+    city: tr(a.city),
+    region: tr(a.region),
+    country: tr(a.country),
   });
   return {
-    prefix: t(d.prefix),
-    firstName: t(d.firstName),
-    lastName: t(d.lastName),
-    nickname: t(d.nickname),
-    company: t(d.company),
-    department: t(d.department),
-    jobTitle: t(d.jobTitle),
+    prefix: tr(d.prefix),
+    firstName: tr(d.firstName),
+    lastName: tr(d.lastName),
+    nickname: tr(d.nickname),
+    company: tr(d.company),
+    department: tr(d.department),
+    jobTitle: tr(d.jobTitle),
     emails: values(d.emails),
     phones: values(d.phones),
     addresses: d.addresses.map(addr).filter((a) => a.street || a.postalCode || a.city || a.region || a.country),
     urls: values(d.urls),
     birthday,
-    note: t(d.note),
+    note: tr(d.note),
   };
 }
 

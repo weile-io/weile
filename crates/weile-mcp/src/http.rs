@@ -63,7 +63,7 @@ async fn auth(token: Arc<String>, req: Request, next: Next) -> Response {
     if req.headers().contains_key(header::ORIGIN) {
         return (
             StatusCode::FORBIDDEN,
-            "Zugriff aus dem Browser ist nicht erlaubt",
+            "Access from a browser is not allowed",
         )
             .into_response();
     }
@@ -77,7 +77,7 @@ async fn auth(token: Arc<String>, req: Request, next: Next) -> Response {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
-            "Token fehlt oder ist falsch",
+            "Token missing or wrong",
         )
             .into_response();
     }
@@ -88,7 +88,7 @@ async fn auth(token: Arc<String>, req: Request, next: Next) -> Response {
 /// aufgerufen werden.
 pub async fn start(shared: Shared, port: u16, token: String) -> std::io::Result<Running> {
     if token.len() < 32 {
-        return Err(std::io::Error::other("Token zu kurz"));
+        return Err(std::io::Error::other("Token too short"));
     }
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let addr = listener.local_addr()?;

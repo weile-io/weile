@@ -1,3 +1,4 @@
+import { getLang, t, tn } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { WeileApi, Person } from '../api/types';
 import { Menu } from '../components/Menu';
@@ -63,7 +64,7 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
   useEffect(() => api.onDocumentsChanged(() => setReload((r) => r + 1)), [api]);
 
   useEffect(() => {
-    api.companies().then(setCompanies, (e) => onError(`Firmen konnten nicht geladen werden: ${String(e)}`));
+    api.companies().then(setCompanies, (e) => onError(t('Firmen konnten nicht geladen werden: {e}', { e: String(e) })));
   }, [api, onError, reload]);
 
   useEffect(() => {
@@ -78,7 +79,7 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
             setPeople(p);
             setLoadedFor(`${company}\n${query.trim()}`);
           },
-          (e) => onError(`Personen konnten nicht geladen werden: ${String(e)}`),
+          (e) => onError(t('Personen konnten nicht geladen werden: {e}', { e: String(e) })),
         ),
       query ? PEOPLE_SEARCH_DELAY_MS : 0,
     );
@@ -103,11 +104,11 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
     try {
       // Noch nicht geladen (schnell getippt): erst das passende Ergebnis holen, nicht das alte nehmen.
       const list = fresh && people ? people : await api.listPeople(typed, company === '' ? undefined : company === NO_COMPANY ? '' : company);
-      const t = targetIn(list);
-      if (t === 'create') void create();
-      else onOpen(t.id);
+      const target = targetIn(list);
+      if (target === 'create') void create();
+      else onOpen(target.id);
     } catch (err) {
-      onError(`Personen konnten nicht geladen werden: ${String(err)}`);
+      onError(t('Personen konnten nicht geladen werden: {e}', { e: String(err) }));
     }
   };
 
@@ -118,7 +119,7 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
       setQuery('');
       onOpen(p.id, true);
     } catch (err) {
-      onError(`Person konnte nicht angelegt werden: ${String(err)}`);
+      onError(t('Person konnte nicht angelegt werden: {e}', { e: String(err) }));
     }
   };
 
@@ -130,13 +131,14 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
       const list = parsed.flatMap((p) => p.people);
       const warnings = parsed.flatMap((p) => p.warnings);
       const r = await api.importPeople(list);
-      const parts = [r.created.length === 1 ? '1 Person importiert' : `${r.created.length} Personen importiert`];
-      if (r.skipped.length) parts.push(`${r.skipped.length} übersprungen (${r.skipped.map((s) => `${s.name}: ${s.reason}`).join('; ')})`);
-      if (warnings.length) parts.push(`Hinweise: ${warnings.join('; ')}`);
+      const parts = [tn(r.created.length, '1 Person importiert', '{n} Personen importiert')];
+      if (r.skipped.length)
+        parts.push(t('{n} übersprungen ({list})', { n: r.skipped.length, list: r.skipped.map((s) => `${s.name}: ${s.reason}`).join('; ') }));
+      if (warnings.length) parts.push(t('Hinweise: {list}', { list: warnings.join('; ') }));
       setStatus(parts.join(' · '));
       setReload((n) => n + 1);
     } catch (err) {
-      onError(`Import fehlgeschlagen: ${String(err)}`);
+      onError(t('Import fehlgeschlagen: {e}', { e: String(err) }));
     } finally {
       if (fileRef.current) fileRef.current.value = '';
     }
@@ -145,27 +147,31 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
   const runExport = async () => {
     try {
       const { path, count } = await exportVcards(api, now());
-      setStatus(count ? `${count === 1 ? '1 Person' : `${count} Personen`} als vCard exportiert nach ${path}` : 'Keine Personen zum Exportieren.');
+      setStatus(
+        count
+          ? tn(count, '1 Person als vCard exportiert nach {path}', '{n} Personen als vCard exportiert nach {path}', { path })
+          : t('Keine Personen zum Exportieren.'),
+      );
     } catch (err) {
-      onError(`vCard-Export fehlgeschlagen: ${String(err)}`);
+      onError(t('vCard-Export fehlgeschlagen: {e}', { e: String(err) }));
     }
   };
 
   // Nach Firma gruppiert (Firmen alphabetisch, „Ohne Firma“ zuletzt), innerhalb nach Name.
   const groups = new Map<string, Person[]>();
   [...(people ?? [])]
-    .sort((a, b) => (a.company ? 0 : 1) - (b.company ? 0 : 1) || a.company.localeCompare(b.company, 'de'))
+    .sort((a, b) => (a.company ? 0 : 1) - (b.company ? 0 : 1) || a.company.localeCompare(b.company, getLang()))
     .forEach((p) => groups.set(p.company, [...(groups.get(p.company) ?? []), p]));
 
   return (
     <main className="wl-people" aria-busy={people === null}>
       <div className="wl-people__head">
-        <h1 className="wl-trash__title">Personen</h1>
+        <h1 className="wl-trash__title">{t('Personen')}</h1>
         <Menu
-          label="Weitere Aktionen für Personen"
+          label={t('Weitere Aktionen für Personen')}
           items={[
-            { label: 'vCard importieren …', run: () => fileRef.current?.click() },
-            { label: 'Alle als vCard exportieren', run: () => void runExport() },
+            { label: t('vCard importieren …'), run: () => fileRef.current?.click() },
+            { label: t('Alle als vCard exportieren'), run: () => void runExport() },
           ]}
         />
         <input
@@ -183,9 +189,9 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
           ref={searchRef}
           type="search"
           className="wl-search__input"
-          aria-label="Personen suchen"
+          aria-label={t('Personen suchen')}
           aria-describedby="wl-people-hint"
-          placeholder="Suchen oder neue Person anlegen …  –  Taste /"
+          placeholder={t('Suchen oder neue Person anlegen …  –  Taste /')}
           autoFocus={focusNew}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -199,43 +205,45 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
             }
           }}
         />
-        <select className="wl-select" aria-label="Firma" value={company} onChange={(e) => setCompany(e.target.value)}>
-          <option value="">Alle Firmen</option>
+        <select className="wl-select" aria-label={t('Firma')} value={company} onChange={(e) => setCompany(e.target.value)}>
+          <option value="">{t('Alle Firmen')}</option>
           {companies.map(([c, n]) => (
             <option key={c} value={c}>
               {c} ({n})
             </option>
           ))}
-          <option value={NO_COMPANY}>Ohne Firma</option>
+          <option value={NO_COMPANY}>{t('Ohne Firma')}</option>
         </select>
       </div>
       {status && (
         <div className="wl-notice" role="status">
           <span>{status}</span>
-          <button type="button" className="wl-btn wl-btn--quiet" aria-label="Hinweis schließen" onClick={() => setStatus(null)}>
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setStatus(null)}>
             ×
           </button>
         </div>
       )}
       <p id="wl-people-hint" className="wl-visually-hidden">
-        Enter öffnet die passende Person oder legt eine neue an.
+        {t('Enter öffnet die passende Person oder legt eine neue an.')}
       </p>
       {offerCreate && (
         <button type="button" className="wl-people__create" onClick={() => void create()}>
           <span>
-            Neue Person „{typed}“ anlegen
+            {t('Neue Person „{name}“ anlegen', { name: typed })}
           </span>
           {enterTarget === 'create' && <kbd>Enter</kbd>}
         </button>
       )}
       {people !== null && people.length === 0 && !offerCreate && (
         <p className="wl-hint">
-          {query || company ? 'Keine passenden Personen.' : 'Noch keine Personen. Oben einen Namen eingeben oder über „…“ eine vCard importieren.'}
+          {query || company
+            ? t('Keine passenden Personen.')
+            : t('Noch keine Personen. Oben einen Namen eingeben oder über „…“ eine vCard importieren.')}
         </p>
       )}
       {[...groups.entries()].map(([c, list]) => (
-        <section key={c || NO_COMPANY} aria-label={c || 'Ohne Firma'}>
-          <h2 className="wl-day">{c || 'Ohne Firma'}</h2>
+        <section key={c || NO_COMPANY} aria-label={c || t('Ohne Firma')}>
+          <h2 className="wl-day">{c || t('Ohne Firma')}</h2>
           <ul className="wl-people__list">
             {list.map((p) => (
               <li key={p.id}>

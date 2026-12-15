@@ -5,6 +5,7 @@ import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { registerFlusher } from '../lib/pendingSaves';
 import { diffPerson, formatBirthday, parseBirthday, personData } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
+import { t } from '../i18n';
 
 export const PERSON_SAVE_DELAY_MS = 500;
 
@@ -30,13 +31,13 @@ const when = (ms: number) => `${formatDay(ms)} · ${formatTime(ms)}`;
 
 /** Eine Zeile des Verlaufs: was sich gegenüber der Fassung davor geändert hat. */
 function describe(v: PersonVersion, prev: PersonVersion | undefined): string {
-  if (!prev) return 'angelegt';
-  if (v.deletedAt !== null && prev.deletedAt === null) return 'in den Papierkorb verschoben';
-  if (v.deletedAt === null && prev.deletedAt !== null) return 'wiederhergestellt';
+  if (!prev) return t('angelegt');
+  if (v.deletedAt !== null && prev.deletedAt === null) return t('in den Papierkorb verschoben');
+  if (v.deletedAt === null && prev.deletedAt !== null) return t('wiederhergestellt');
   const changes = diffPerson(prev.data, v.data);
-  if (!changes.length) return 'gespeichert';
+  if (!changes.length) return t('gespeichert');
   return changes
-    .map((c) => (c.from !== undefined ? `${c.label}: ${c.from || '–'} → ${c.to || '–'}` : `${c.label} geändert`))
+    .map((c) => (c.from !== undefined ? `${t(c.label)}: ${c.from || '–'} → ${c.to || '–'}` : t('{field} geändert', { field: t(c.label) })))
     .join(' · ');
 }
 
@@ -65,7 +66,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         setHistory(h);
         setCompanies(c.map(([name]) => name));
       })
-      .catch((e) => onError(`Person konnte nicht geladen werden: ${String(e)}`));
+      .catch((e) => onError(t('Person konnte nicht geladen werden: {e}', { e: String(e) })));
     return () => {
       alive = false;
     };
@@ -93,7 +94,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         setPerson(p);
         return api.personHistory(id).then(setHistory);
       })
-      .catch((e) => onError(`Person nicht gespeichert: ${String(e)}`));
+      .catch((e) => onError(t('Person nicht gespeichert: {e}', { e: String(e) })));
   }, [api, id, onError]);
 
   useEffect(
@@ -117,7 +118,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
 
   const text = (key: 'prefix' | 'firstName' | 'lastName' | 'nickname' | 'company' | 'department' | 'jobTitle', label: string, list?: string) => (
     <label className="wl-field">
-      <span className="wl-label">{label}</span>
+      <span className="wl-label">{t(label)}</span>
       <input
         className="wl-input"
         value={data[key]}
@@ -135,18 +136,18 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     const update = (i: number, patch: Partial<LabeledValue>) => set(key, items.map((x, j) => (j === i ? { ...x, ...patch } : x)));
     return (
       <fieldset className="wl-fieldset">
-        <legend className="wl-label">{title}</legend>
+        <legend className="wl-label">{t(title)}</legend>
         <datalist id={`wl-labels-${key}`}>
           {labels.map((l) => (
-            <option key={l} value={l} />
+            <option key={l} value={t(l)} />
           ))}
         </datalist>
         {items.map((x, i) => (
           <div key={i} className="wl-field-row">
             <input
               className="wl-input wl-input--label"
-              aria-label={`${title} ${i + 1}: Bezeichnung`}
-              placeholder="Bezeichnung"
+              aria-label={`${t(title)} ${i + 1}: ${t('Bezeichnung')}`}
+              placeholder={t('Bezeichnung')}
               list={`wl-labels-${key}`}
               value={x.label}
               readOnly={trashed}
@@ -156,7 +157,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
             <input
               className="wl-input wl-input--grow"
               type={type}
-              aria-label={`${title} ${i + 1}`}
+              aria-label={`${t(title)} ${i + 1}`}
               value={x.value}
               readOnly={trashed}
               autoFocus={x.value === '' && i === items.length - 1 && !trashed}
@@ -164,15 +165,15 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
               onBlur={() => void flush()}
             />
             {!trashed && (
-              <button type="button" className="wl-btn wl-btn--quiet" aria-label={`${title} ${i + 1} entfernen`} onClick={() => set(key, items.filter((_, j) => j !== i))}>
+              <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('{field} {n} entfernen', { field: t(title), n: i + 1 })} onClick={() => set(key, items.filter((_, j) => j !== i))}>
                 ×
               </button>
             )}
           </div>
         ))}
         {!trashed && (
-          <button type="button" className="wl-btn wl-btn--small" onClick={() => set(key, [...items, { label: labels[0], value: '' }])}>
-            + {add}
+          <button type="button" className="wl-btn wl-btn--small" onClick={() => set(key, [...items, { label: t(labels[0]), value: '' }])}>
+            + {t(add)}
           </button>
         )}
       </fieldset>
@@ -184,8 +185,8 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const addressField = (i: number, key: keyof PostalAddress, label: string, cls = '') => (
     <input
       className={`wl-input ${cls}`}
-      aria-label={`Adresse ${i + 1}: ${label}`}
-      placeholder={label}
+      aria-label={`${t('Adresse')} ${i + 1}: ${t(label)}`}
+      placeholder={t(label)}
       list={key === 'label' ? 'wl-labels-addresses' : undefined}
       value={data.addresses[i][key]}
       readOnly={trashed}
@@ -201,7 +202,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
       await flush();
       onTrashed(await api.trashPerson(id));
     } catch (e) {
-      onError(`Verschieben in den Papierkorb fehlgeschlagen: ${String(e)}`);
+      onError(t('Verschieben in den Papierkorb fehlgeschlagen: {e}', { e: String(e) }));
     }
   };
   const restore = () =>
@@ -211,7 +212,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         setPerson(p);
         return api.personHistory(id).then(setHistory);
       },
-      (e) => onError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
+      (e) => onError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) })),
     );
 
   return (
@@ -220,21 +221,21 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         <div className="wl-doc__head">
           <h1 className="wl-person-page__name">{person.displayName}</h1>
           {!trashed && (
-            <button type="button" className="wl-btn" title="In den Papierkorb verschieben" onClick={() => void moveToTrash()}>
-              Löschen
+            <button type="button" className="wl-btn" title={t('In den Papierkorb verschieben')} onClick={() => void moveToTrash()}>
+              {t('Löschen')}
             </button>
           )}
         </div>
         {trashed && (
           <div className="wl-notice" role="status">
-            <span>Diese Person liegt im Papierkorb und ist schreibgeschützt.</span>
+            <span>{t('Diese Person liegt im Papierkorb und ist schreibgeschützt.')}</span>
             <button type="button" className="wl-btn" onClick={() => void restore()}>
-              Wiederherstellen
+              {t('Wiederherstellen')}
             </button>
           </div>
         )}
         <fieldset className="wl-fieldset">
-          <legend className="wl-label">Name</legend>
+          <legend className="wl-label">{t('Name')}</legend>
           <div className="wl-field-grid">
             {text('prefix', 'Anrede/Titel')}
             {text('firstName', 'Vorname')}
@@ -243,7 +244,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           </div>
         </fieldset>
         <fieldset className="wl-fieldset">
-          <legend className="wl-label">Organisation</legend>
+          <legend className="wl-label">{t('Organisation')}</legend>
           <datalist id="wl-companies">
             {companies.map((c) => (
               <option key={c} value={c} />
@@ -263,10 +264,10 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         {valueList('emails', 'E-Mail', EMAIL_LABELS, 'email', 'E-Mail')}
         {valueList('phones', 'Telefon', PHONE_LABELS, 'tel', 'Telefon')}
         <fieldset className="wl-fieldset">
-          <legend className="wl-label">Adresse</legend>
+          <legend className="wl-label">{t('Adresse')}</legend>
           <datalist id="wl-labels-addresses">
             {ADDRESS_LABELS.map((l) => (
-              <option key={l} value={l} />
+              <option key={l} value={t(l)} />
             ))}
           </datalist>
           {data.addresses.map((_, i) => (
@@ -275,7 +276,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
                 {addressField(i, 'label', 'Bezeichnung', 'wl-input--label')}
                 {addressField(i, 'street', 'Straße', 'wl-input--grow')}
                 {!trashed && (
-                  <button type="button" className="wl-btn wl-btn--quiet" aria-label={`Adresse ${i + 1} entfernen`} onClick={() => set('addresses', data.addresses.filter((_, j) => j !== i))}>
+                  <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('{field} {n} entfernen', { field: t('Adresse'), n: i + 1 })} onClick={() => set('addresses', data.addresses.filter((_, j) => j !== i))}>
                     ×
                   </button>
                 )}
@@ -294,20 +295,20 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
             <button
               type="button"
               className="wl-btn wl-btn--small"
-              onClick={() => set('addresses', [...data.addresses, { label: 'Arbeit', street: '', postalCode: '', city: '', region: '', country: '' }])}
+              onClick={() => set('addresses', [...data.addresses, { label: t('Arbeit'), street: '', postalCode: '', city: '', region: '', country: '' }])}
             >
-              + Adresse
+              + {t('Adresse')}
             </button>
           )}
         </fieldset>
         {valueList('urls', 'Web', URL_LABELS, 'url', 'Link')}
         <fieldset className="wl-fieldset">
-          <legend className="wl-label">Weiteres</legend>
+          <legend className="wl-label">{t('Weiteres')}</legend>
           <label className="wl-field">
-            <span className="wl-label">Geburtstag</span>
+            <span className="wl-label">{t('Geburtstag')}</span>
             <input
               className="wl-input"
-              placeholder="TT.MM.JJJJ oder TT.MM."
+              placeholder={t('TT.MM.JJJJ oder TT.MM.')}
               value={birthday}
               readOnly={trashed}
               aria-invalid={parsedBirthday === null}
@@ -324,12 +325,14 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
             />
             {parsedBirthday === null && (
               <span id="wl-birthday-error" className="wl-hint wl-hint--error">
-                Datum nicht erkannt, z. B. 6.12.1980 oder 6.12. – gespeichert bleibt {data.birthday ? formatBirthday(data.birthday) : 'kein Geburtstag'}.
+                {t('Datum nicht erkannt, z. B. 6.12.1980 oder 6.12. – gespeichert bleibt {value}.', {
+                  value: data.birthday ? formatBirthday(data.birthday) : t('kein Geburtstag'),
+                })}
               </span>
             )}
           </label>
           <label className="wl-field">
-            <span className="wl-label">Notiz</span>
+            <span className="wl-label">{t('Notiz')}</span>
             <textarea
               className="wl-input wl-textarea"
               value={data.note}
@@ -341,9 +344,9 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           </label>
         </fieldset>
       </main>
-      <aside className="wl-sidebar" aria-label="Zur Person">
+      <aside className="wl-sidebar" aria-label={t('Zur Person')}>
         <section>
-          <h2 className="wl-sidebar__h">Notizen mit {person.displayName}</h2>
+          <h2 className="wl-sidebar__h">{t('Notizen mit {name}', { name: person.displayName })}</h2>
           <ul className="wl-cards">
             {docs.map((d) => (
               <li key={d.id} className="wl-card">
@@ -354,10 +357,10 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
               </li>
             ))}
           </ul>
-          {docs.length === 0 && <p className="wl-hint">Noch in keiner Notiz erwähnt. Im Text mit @ eine Person erwähnen.</p>}
+          {docs.length === 0 && <p className="wl-hint">{t('Noch in keiner Notiz erwähnt. Im Text mit @ eine Person erwähnen.')}</p>}
         </section>
         <section>
-          <h2 className="wl-sidebar__h">Verlauf</h2>
+          <h2 className="wl-sidebar__h">{t('Verlauf')}</h2>
           <ol className="wl-versions">
             {[...history]
               .map((v, i) => ({ v, text: describe(v, history[i - 1]) }))
@@ -369,7 +372,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
                 </li>
               ))}
           </ol>
-          <p className="wl-hint">Zeitpunkte sind die der Bearbeitung in Weile, nicht des Wechsels selbst.</p>
+          <p className="wl-hint">{t('Zeitpunkte sind die der Bearbeitung in Weile, nicht des Wechsels selbst.')}</p>
         </section>
       </aside>
     </div>

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { DocumentMeta } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
 import { axisLabels, axisPosition, axisRange, axisTime } from '../lib/timeline';
@@ -25,8 +26,8 @@ export function TimeAxis({ docs, now, onPick, highlight = null, visible = null }
       <button
         type="button"
         className="wl-axis__track"
-        aria-label="Zeitachse – Klick legt ein Dokument zu diesem Zeitpunkt an"
-        title="Klicken: Dokument zu diesem Zeitpunkt anlegen"
+        aria-label={t('Zeitachse – Klick legt ein Dokument zu diesem Zeitpunkt an')}
+        title={t('Klicken: Dokument zu diesem Zeitpunkt anlegen')}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           const at = axisTime((e.clientY - r.top) / (r.height || 1), range);

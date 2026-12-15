@@ -1,4 +1,5 @@
 import { keyLabel, SHORTCUTS } from "../lib/keys";
+import { t } from "../i18n";
 
 interface Props {
   onClose: () => void;
@@ -15,7 +16,7 @@ export function ShortcutHelp({ onClose }: Props) {
         className="wl-palette wl-help"
         role="dialog"
         aria-modal="true"
-        aria-label="Tastenkürzel"
+        aria-label={t('Tastenkürzel')}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.stopPropagation();
@@ -24,14 +25,14 @@ export function ShortcutHelp({ onClose }: Props) {
         }}
       >
         <div className="wl-help__head">
-          <h2 className="wl-help__title">Tastenkürzel</h2>
+          <h2 className="wl-help__title">{t('Tastenkürzel')}</h2>
           <button
             type="button"
             className="wl-btn wl-btn--quiet"
             autoFocus
             onClick={onClose}
           >
-            Schließen
+            {t('Schließen')}
           </button>
         </div>
         <dl className="wl-help__list">
@@ -40,13 +41,12 @@ export function ShortcutHelp({ onClose }: Props) {
               <dt>
                 <kbd>{keyLabel(s.combo)}</kbd>
               </dt>
-              <dd>{s.label}</dd>
+              <dd>{t(s.label)}</dd>
             </div>
           ))}
         </dl>
         <p className="wl-hint">
-          Schnellnotiz-Kürzel, Hintergrund, Autostart, Erinnerungen und den
-          Zugang für KI-Agenten stehen unter „Einstellungen“ (
+          {t('Schnellnotiz-Kürzel, Hintergrund, Autostart, Erinnerungen und den Zugang für KI-Agenten stehen unter „Einstellungen“')} (
           <kbd>{keyLabel("Mod+,")}</kbd>).
         </p>
       </div>

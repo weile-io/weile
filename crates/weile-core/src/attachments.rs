@@ -8,6 +8,7 @@
 //! - Eine Datei wird erst gelöscht, wenn kein Block und keine Fassung mehr auf sie verweist
 //!   (nach dem endgültigen Löschen von Dokumenten, siehe [`crate::Store::gc_attachments`]).
 
+use crate::tr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -154,9 +155,12 @@ impl crate::Store {
     }
 
     pub fn attachments_dir(&self) -> Result<&Path> {
-        self.attachments_dir
-            .as_deref()
-            .ok_or_else(|| Error::Invalid("Kein Ordner für Anhänge eingerichtet".into()))
+        self.attachments_dir.as_deref().ok_or_else(|| {
+            Error::Invalid(tr!(
+                "Kein Ordner für Anhänge eingerichtet",
+                "No folder for attachments set up"
+            ))
+        })
     }
 
     /// Speichert eine Datei als Anhang (oder findet die vorhandene mit gleichem Inhalt).
@@ -168,8 +172,9 @@ impl crate::Store {
         now: i64,
     ) -> Result<Added> {
         if bytes.len() > MAX_SIZE {
-            return Err(Error::Invalid(format!(
+            return Err(Error::Invalid(tr!(
                 "„{name}“ ist zu groß (höchstens {} MB)",
+                "“{name}” is too large (at most {} MB)",
                 MAX_SIZE / 1024 / 1024
             )));
         }
@@ -216,7 +221,10 @@ impl crate::Store {
 
     pub fn attachment(&self, hash: &str) -> Result<Attachment> {
         if !is_hash(hash) {
-            return Err(Error::Invalid(format!("Kein Anhang: {hash}")));
+            return Err(Error::Invalid(tr!(
+                "Kein Anhang: {hash}",
+                "Not an attachment: {hash}"
+            )));
         }
         self.conn
             .query_row(
@@ -233,7 +241,7 @@ impl crate::Store {
                 },
             )
             .optional()?
-            .ok_or_else(|| Error::NotFound(format!("Anhang {hash}")))
+            .ok_or_else(|| Error::NotFound(tr!("Anhang {hash}", "Attachment {hash}")))
     }
 
     fn attachment_ext(&self, hash: &str) -> Result<String> {
@@ -249,7 +257,11 @@ impl crate::Store {
         let a = self.attachment(hash)?;
         let path = file_path(self.attachments_dir()?, hash, &self.attachment_ext(hash)?);
         if !path.is_file() {
-            return Err(Error::NotFound(format!("Datei zu „{}“", a.name)));
+            return Err(Error::NotFound(tr!(
+                "Datei zu „{}“",
+                "File for “{}”",
+                a.name
+            )));
         }
         Ok((a, path))
     }

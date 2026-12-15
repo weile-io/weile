@@ -1,8 +1,26 @@
 import { expect, test, type Page } from '@playwright/test';
 
-// Kein horizontaler Überlauf in schmalen Fenstern.
+// Kein horizontaler Überlauf in schmalen Fenstern, in beiden Sprachen (englische Texte sind
+// anders lang). Die Vorschau folgt der Browsersprache (F24).
 // 400 und 680 px: Topbar brach nicht um. 720 px: Editor-Rand (-54 px) ragte über den Dokument-Rand hinaus.
 const widths = [400, 680, 720];
+
+const labels = {
+  'de-DE': {
+    more: 'Weitere Aktionen',
+    trash: 'Papierkorb',
+    people: 'Personen',
+    addAddress: '+ Adresse',
+    street: 'Adresse 1: Straße',
+  },
+  'en-US': {
+    more: 'More actions',
+    trash: 'Trash',
+    people: 'People',
+    addAddress: '+ Address',
+    street: 'Address 1: Street',
+  },
+};
 
 /** Breite der Seite und – falls sie überläuft – die Elemente, die über den rechten Rand ragen. */
 async function overflow(page: Page) {
@@ -25,9 +43,9 @@ async function expectNoOverflow(page: Page) {
   expect(r.scrollWidth, `überläuft: ${r.culprits.join(', ')}`).toBeLessThanOrEqual(r.clientWidth);
 }
 
-for (const width of widths) {
-  test.describe(`${width} px`, () => {
-    test.use({ viewport: { width, height: 800 } });
+for (const [locale, l] of Object.entries(labels)) for (const width of widths) {
+  test.describe(`${locale} ${width} px`, () => {
+    test.use({ viewport: { width, height: 800 }, locale });
 
     test.beforeEach(async ({ page }) => {
       await page.goto('/');
@@ -39,7 +57,7 @@ for (const width of widths) {
     });
 
     test('Menü der Kopfleiste', async ({ page }) => {
-      await page.getByRole('button', { name: 'Weitere Aktionen', exact: true }).click();
+      await page.getByRole('button', { name: l.more, exact: true }).click();
       await expect(page.getByRole('menu')).toBeVisible();
       await expectNoOverflow(page);
     });
@@ -51,45 +69,49 @@ for (const width of widths) {
     });
 
     test('Papierkorb', async ({ page }) => {
-      await page.getByRole('button', { name: 'Weitere Aktionen', exact: true }).click();
-      await page.getByRole('menuitem', { name: 'Papierkorb' }).click();
-      await expect(page.getByRole('heading', { name: 'Papierkorb' })).toBeVisible();
+      await page.getByRole('button', { name: l.more, exact: true }).click();
+      await page.getByRole('menuitem', { name: l.trash }).click();
+      await expect(page.getByRole('heading', { name: l.trash })).toBeVisible();
       await expectNoOverflow(page);
     });
 
     test('Personenliste', async ({ page }) => {
-      await page.getByRole('button', { name: 'Personen', exact: true }).click();
+      await page.getByRole('button', { name: l.people, exact: true }).click();
       await expect(page.getByText('Anna Berger')).toBeVisible();
       await expectNoOverflow(page);
     });
 
     test('Personenseite mit Adresse', async ({ page }) => {
-      await page.getByRole('button', { name: 'Personen', exact: true }).click();
+      await page.getByRole('button', { name: l.people, exact: true }).click();
       await page.getByText('Anna Berger').click();
-      await page.getByRole('button', { name: '+ Adresse' }).click();
-      await expect(page.getByLabel('Adresse 1: Straße')).toBeVisible();
+      await page.getByRole('button', { name: l.addAddress }).click();
+      await expect(page.getByLabel(l.street)).toBeVisible();
       await expectNoOverflow(page);
     });
   });
 }
 
-test('@ erwähnt eine Person im Editor; Klick öffnet die Personenseite', async ({ page }) => {
-  await page.goto('/');
-  await page.getByText('Einkauf').first().click();
-  const editor = page.locator('.wl-editor .bn-editor');
-  await expect(editor).toBeVisible();
-  await editor.locator('li, p').last().click();
-  await page.keyboard.press('End');
-  await page.keyboard.type(' @Sepp');
-  await expect(page.getByText('Schützenverein · Vorstand · Kassier')).toBeVisible();
-  await page.keyboard.press('Enter');
-  const chip = editor.locator('.wl-person', { hasText: 'Sepp Huber' });
-  await expect(chip).toBeVisible();
-  const side = page.getByRole('complementary', { name: 'Kontext' });
-  await expect(side.getByRole('button', { name: /^Sepp Huber Schützenverein/ })).toBeVisible();
-  // Zeitlich nah: das Dokument vom selben Tag erwähnt Sepp ebenfalls.
-  await expect(side.getByText('gemeinsam: @Sepp Huber')).toBeVisible();
-  await chip.click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Sepp Huber' })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Zur Person' }).getByText('Einkauf')).toBeVisible();
+test.describe('Editor', () => {
+  test.use({ locale: 'de-DE' });
+
+  test('@ erwähnt eine Person im Editor; Klick öffnet die Personenseite', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor).toBeVisible();
+    await editor.locator('li, p').last().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' @Sepp');
+    await expect(page.getByText('Schützenverein · Vorstand · Kassier')).toBeVisible();
+    await page.keyboard.press('Enter');
+    const chip = editor.locator('.wl-person', { hasText: 'Sepp Huber' });
+    await expect(chip).toBeVisible();
+    const side = page.getByRole('complementary', { name: 'Kontext' });
+    await expect(side.getByRole('button', { name: /^Sepp Huber Schützenverein/ })).toBeVisible();
+    // Zeitlich nah: das Dokument vom selben Tag erwähnt Sepp ebenfalls.
+    await expect(side.getByText('gemeinsam: @Sepp Huber')).toBeVisible();
+    await chip.click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Sepp Huber' })).toBeVisible();
+    await expect(page.getByRole('complementary', { name: 'Zur Person' }).getByText('Einkauf')).toBeVisible();
+  });
 });

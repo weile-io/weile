@@ -5,6 +5,7 @@ import { useContextMenu } from './ContextMenu';
 import { personSubtitle } from '../lib/people';
 import { formatDay, formatDelta, formatTime, HOUR } from '../lib/time';
 import { TaskBadge } from './TaskBadge';
+import { t } from '../i18n';
 
 export const WINDOW_SETTING = 'contextWindowHours';
 export const WINDOWS: { hours: number; label: string }[] = [
@@ -37,7 +38,7 @@ export function thenHint(m: MentionedPerson): string | null {
   if (!m.then) return null;
   const now = personSubtitle(m.person);
   const before = personSubtitle(m.then);
-  return before !== now ? `damals: ${before || 'ohne Firma'}` : null;
+  return before !== now ? t('damals: {before}', { before: before || t('ohne Firma') }) : null;
 }
 
 /** Ohne Titel steht die Zeit schon in der Meta-Zeile – dann lieber den Textanfang zeigen. */
@@ -76,7 +77,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
         setBacklinks(b);
         setPeople(m);
       })
-      .catch((e) => onError(`Kontext konnte nicht geladen werden: ${String(e)}`));
+      .catch((e) => onError(t('Kontext konnte nicht geladen werden: {e}', { e: String(e) })));
     return () => {
       alive = false;
     };
@@ -96,7 +97,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
           type="button"
           className="wl-card__head"
           aria-expanded={open}
-          title={onOpenSide ? 'Klick: Vorschau · Doppelklick: öffnen · Strg/⌘+Klick: daneben öffnen' : 'Klick: Vorschau · Doppelklick: öffnen'}
+          title={onOpenSide ? t('Klick: Vorschau · Doppelklick: öffnen · Strg/⌘+Klick: daneben öffnen') : t('Klick: Vorschau · Doppelklick: öffnen')}
           onClick={(e) => {
             if (onOpenSide && (e.ctrlKey || e.metaKey)) onOpenSide(m.id);
             else setPreview(open ? null : key);
@@ -104,9 +105,9 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
           onDoubleClick={() => onOpen(m.id)}
           onContextMenu={(e) =>
             menu.open(e, [
-              { label: 'Öffnen', run: () => onOpen(m.id) },
-              ...(onOpenSide ? [{ label: 'Daneben öffnen', run: () => onOpenSide(m.id) }] : []),
-              ...(onOpenWindow ? [{ label: 'In neuem Fenster öffnen', run: () => onOpenWindow(m.id) }] : []),
+              { label: t('Öffnen'), run: () => onOpen(m.id) },
+              ...(onOpenSide ? [{ label: t('Daneben öffnen'), run: () => onOpenSide(m.id) }] : []),
+              ...(onOpenWindow ? [{ label: t('In neuem Fenster öffnen'), run: () => onOpenWindow(m.id) }] : []),
             ])
           }
         >
@@ -126,14 +127,14 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
         </button>
         {open && (
           <div className="wl-card__preview">
-            <p>{m.snippet || 'Leer'}</p>
+            <p>{m.snippet || t('Leer')}</p>
             <div className="wl-card__actions">
               <button type="button" className="wl-btn wl-btn--small" onClick={() => onOpen(m.id)}>
-                Öffnen
+                {t('Öffnen')}
               </button>
               {onOpenSide && (
-                <button type="button" className="wl-btn wl-btn--small" title="Neben dem aktuellen Dokument öffnen" onClick={() => onOpenSide(m.id)}>
-                  Daneben öffnen
+                <button type="button" className="wl-btn wl-btn--small" title={t('Neben dem aktuellen Dokument öffnen')} onClick={() => onOpenSide(m.id)}>
+                  {t('Daneben öffnen')}
                 </button>
               )}
             </div>
@@ -151,20 +152,20 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const backlinkRest = backlinks.filter((b) => !nearIds.has(b.id) && !parallelIds.has(b.id));
 
   return (
-    <aside className="wl-sidebar" aria-label="Kontext">
+    <aside className="wl-sidebar" aria-label={t('Kontext')}>
       {menu.element}
       <section>
         <div className="wl-sidebar__row">
-          <h2 className="wl-sidebar__h">Zeitlich nah</h2>
+          <h2 className="wl-sidebar__h">{t('Zeitlich nah')}</h2>
           <select
             className="wl-window-select"
-            aria-label="Zeitfenster"
+            aria-label={t('Zeitfenster')}
             value={hours ?? DEFAULT_WINDOW_HOURS}
             onChange={(e) => pickWindow(Number(e.target.value))}
           >
             {WINDOWS.map((w) => (
               <option key={w.hours} value={w.hours}>
-                {w.label}
+                {t(w.label)}
               </option>
             ))}
           </select>
@@ -175,45 +176,45 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
               n,
               `${when(n)} · ${formatDelta(n.deltaMs)}`,
               n.sharedTags.length || n.sharedPeople.length
-                ? `gemeinsam: ${[...n.sharedPeople.map((x) => '@' + x), ...n.sharedTags.map((t) => '#' + t)].join(' ')}`
+                ? t('gemeinsam: {list}', { list: [...n.sharedPeople.map((x) => '@' + x), ...n.sharedTags.map((tag) => '#' + tag)].join(' ') })
                 : undefined,
               `near-${n.id}`,
-              [...(parallelIds.has(n.id) ? ['parallel bearbeitet'] : []), ...(backlinkIds.has(n.id) ? ['verlinkt hierher'] : [])],
+              [...(parallelIds.has(n.id) ? [t('parallel bearbeitet')] : []), ...(backlinkIds.has(n.id) ? [t('verlinkt hierher')] : [])],
             ),
           )}
         </ul>
-        {near.length === 0 && <p className="wl-hint">Nichts in diesem Zeitfenster.</p>}
+        {near.length === 0 && <p className="wl-hint">{t('Nichts in diesem Zeitfenster.')}</p>}
       </section>
       <section>
-        <h2 className="wl-sidebar__h">Parallel bearbeitet</h2>
+        <h2 className="wl-sidebar__h">{t('Parallel bearbeitet')}</h2>
         <ul className="wl-cards">
           {parallelRest.map((p) =>
             card(
               p,
-              `bearbeitet ${formatTime(p.from)}${p.to - p.from >= 60_000 ? `–${formatTime(p.to)}` : ''} · ${formatDay(p.from)}`,
+              `${t('bearbeitet {time}', { time: `${formatTime(p.from)}${p.to - p.from >= 60_000 ? `–${formatTime(p.to)}` : ''}` })} · ${formatDay(p.from)}`,
               undefined,
               `par-${p.id}`,
-              backlinkIds.has(p.id) ? ['verlinkt hierher'] : [],
+              backlinkIds.has(p.id) ? [t('verlinkt hierher')] : [],
             ),
           )}
         </ul>
         {parallelRest.length === 0 && (
-          <p className="wl-hint">{parallel.length ? 'Steht schon unter „Zeitlich nah“.' : 'Nichts gleichzeitig bearbeitet.'}</p>
+          <p className="wl-hint">{parallel.length ? t('Steht schon unter „Zeitlich nah“.') : t('Nichts gleichzeitig bearbeitet.')}</p>
         )}
       </section>
       <section>
-        <h2 className="wl-sidebar__h">Backlinks</h2>
+        <h2 className="wl-sidebar__h">{t('Backlinks')}</h2>
         <ul className="wl-cards">{backlinkRest.map((b) => card(b, when(b), undefined, `bl-${b.id}`))}</ul>
-        {backlinkRest.length === 0 && <p className="wl-hint">{backlinks.length ? 'Steht schon weiter oben.' : 'Noch keine Backlinks.'}</p>}
+        {backlinkRest.length === 0 && <p className="wl-hint">{backlinks.length ? t('Steht schon weiter oben.') : t('Noch keine Backlinks.')}</p>}
       </section>
       <section>
-        <h2 className="wl-sidebar__h">Personen</h2>
+        <h2 className="wl-sidebar__h">{t('Personen')}</h2>
         <ul className="wl-cards">
           {people.map((m) => {
             const hint = thenHint(m);
             return (
               <li key={m.person.id} className="wl-card">
-                <button type="button" className="wl-card__head" title="Person öffnen" onClick={() => onOpenPerson(m.person.id)}>
+                <button type="button" className="wl-card__head" title={t('Person öffnen')} onClick={() => onOpenPerson(m.person.id)}>
                   <span className="wl-card__title">{m.person.displayName}</span>
                   {personSubtitle(m.person) && <span className="wl-card__meta">{personSubtitle(m.person)}</span>}
                   {hint && <span className="wl-card__shared">{hint}</span>}
@@ -222,7 +223,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
             );
           })}
         </ul>
-        {people.length === 0 && <p className="wl-hint">Niemand erwähnt. Mit @ eine Person erwähnen.</p>}
+        {people.length === 0 && <p className="wl-hint">{t('Niemand erwähnt. Mit @ eine Person erwähnen.')}</p>}
       </section>
     </aside>
   );
