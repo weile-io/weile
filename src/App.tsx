@@ -58,9 +58,15 @@ interface Props {
 
 export function App({ api, now = Date.now }: Props) {
   const theme = useColorScheme();
-  // Verlauf wie im Browser: back/forward-Stapel.
-  const [stack, setStack] = useState<Route[]>([{ view: 'timeline' }]);
-  const [pos, setPos] = useState(0);
+  // Verlauf wie im Browser: back/forward-Stapel. Stapel und Position in *einem* Zustand, damit jede
+  // Änderung beide aus demselben Stand berechnet. Getrennt konnte `go` mit einer veralteten
+  // Position den Stapel kürzen, während die Position weiterzählte: Sie zeigte dann hinter das
+  // Ende, `route` war `undefined` und die Oberfläche stürzte ab.
+  const [history, setHistory] = useState<{ stack: Route[]; pos: number }>({
+    stack: [{ view: 'timeline' }],
+    pos: 0,
+  });
+  const { stack, pos } = history;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   // Überlagerung (Palette oder Tastenkürzel-Hilfe). Beim Schließen kehrt der Fokus dorthin zurück,
@@ -85,13 +91,9 @@ export function App({ api, now = Date.now }: Props) {
   const [reload, setReload] = useState(0);
   const route = stack[pos];
 
-  const go = useCallback(
-    (r: Route) => {
-      setStack((s) => [...s.slice(0, pos + 1), r]);
-      setPos((p) => p + 1);
-    },
-    [pos],
-  );
+  const go = useCallback((r: Route) => {
+    setHistory((h) => ({ stack: [...h.stack.slice(0, h.pos + 1), r], pos: h.pos + 1 }));
+  }, []);
   // Hauptdokument wechseln; ein daneben offenes Dokument bleibt (außer es wird selbst geöffnet).
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -123,7 +125,7 @@ export function App({ api, now = Date.now }: Props) {
         const r = s[p];
         if (r.view === 'doc' && r.side === id) go({ view: 'doc', id: r.id });
         else if (r.view === 'doc' && r.id === id) {
-          if (p > 0) setPos(p - 1);
+          if (p > 0) setHistory((h) => ({ ...h, pos: Math.max(0, h.pos - 1) }));
           else go({ view: 'timeline' });
         } else inWindow.current.delete(id);
       } catch (e) {
@@ -175,21 +177,24 @@ export function App({ api, now = Date.now }: Props) {
           // nicht verworfen ist kein Fehler für den Nutzer
         }
         if (!gone) continue;
-        const { stack: s, pos: p } = nav.current;
-        const current = s[p];
-        const next = s
-          .map((r) => (r.view === 'doc' && r.side === id ? { ...r, side: undefined } : r))
-          .filter((r) => !(r.view === 'doc' && r.id === id));
-        const at = next.findIndex((r) => r === current || (r.view === current.view && JSON.stringify(r) === JSON.stringify(current)));
-        setStack(next.length ? next : [{ view: 'timeline' }]);
-        setPos(Math.max(0, at));
+        setHistory(({ stack: s, pos: p }) => {
+          const current = s[p];
+          const next = s
+            .map((r) => (r.view === 'doc' && r.side === id ? { ...r, side: undefined } : r))
+            .filter((r) => !(r.view === 'doc' && r.id === id));
+          const at = next.findIndex((r) => r === current || (r.view === current.view && JSON.stringify(r) === JSON.stringify(current)));
+          return next.length ? { stack: next, pos: Math.max(0, at) } : { stack: [{ view: 'timeline' }], pos: 0 };
+        });
         setReload((n) => n + 1);
       }
     })();
   }, [route, api]);
 
-  const back = useCallback(() => setPos((p) => Math.max(0, p - 1)), []);
-  const forward = useCallback(() => setPos((p) => Math.min(stack.length - 1, p + 1)), [stack.length]);
+  const back = useCallback(() => setHistory((h) => ({ ...h, pos: Math.max(0, h.pos - 1) })), []);
+  const forward = useCallback(
+    () => setHistory((h) => ({ ...h, pos: Math.min(h.stack.length - 1, h.pos + 1) })),
+    [],
+  );
   const onError = useCallback((m: string) => setError(m), []);
 
   const create = useCallback(

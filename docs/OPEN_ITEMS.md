@@ -223,8 +223,6 @@ document lists what is missing, what is deliberately simplified and what has not
   homepage come through correctly in the `.deb`/Windows installer is unverified. The complete
   rename is verified with unit, component and browser tests, not in the running desktop app
   (so attachments via `weile-file://` were not looked at by hand).
-- **Repository** moved from `pwoehrl/context` to `weile-io/weile`. Checked 14.12.2026: the
-  repository contains no clone URLs or badges pointing to the old name.
 - **License (15.12.2026):** AGPL-3.0-or-later (`LICENSE`, `Cargo.toml`, `package.json`). All
   dependency licenses were checked for compatibility (Rust via `cargo metadata`, npm via
   `package-lock.json`): only permissive licenses and MPL-2.0 (BlockNote, standard text without

@@ -817,6 +817,8 @@ fn database_with_people_schema_gets_tasks_on_open() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(v, db::SCHEMA_VERSION);
+    // Unter Windows lässt sich eine offene Datenbank nicht löschen.
+    drop(c);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

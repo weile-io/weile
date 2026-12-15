@@ -821,6 +821,10 @@ data.
   this, Tauri uses the second segment of the identifier as publisher (manufacturer in the Windows
   installer, maintainer in the `.deb`, according to a doc comment in `tauri-utils` 2.11.0) – so far
   "github".
+- **Package metadata** (`tauri.conf.json` → `bundle`): copyright `© 2026 Weile`, category
+  `Productivity`, short and long description in English (international distribution, F24). The
+  maintainer in the `.deb` comes from `authors` in `src-tauri/Cargo.toml`:
+  `Weile <contact@weile.io>`.
 - **Library files:** `weile.db`, `weile.lock`, backups `weile-YYYY-MM-DD_hhmmssZ-….db`.
 - **Code:** crates `weile-core`, `weile-mcp`, `weile-app` (folders `crates/weile-*`), npm package
   `weile`, CI artifacts `weile-<OS>`, attachment protocol `weile-file://`, frontend interface
@@ -832,7 +836,7 @@ data.
   folder.
 - **Kept:** the domain term "context" (`ContextSidebar`, `context_around`, `contextWindow`),
   context menu (`ContextMenu`), "Model Context Protocol".
-- **Repository:** moved from `pwoehrl/context` to `weile-io/weile` (as of 14.12.2026).
+- **Repository** `weile-io/weile` (previously `pwoehrl/context`, moved on 14.12.2026).
 
 ## 7. Project structure & tools
 

@@ -146,12 +146,15 @@ npm run test:e2e                           # layout in the browser (Playwright, 
 npm run tauri build                        # installer for the current system
 ```
 
-CI (`.github/workflows/ci.yml`) tests on Linux, macOS and Windows and builds unsigned installers
-(`.deb`/`.AppImage`, `.dmg`, `.msi`/`.exe`) as artifacts on every push.
+CI (`.github/workflows/ci.yml`) tests pull requests on Linux, macOS and Windows (not every
+push). Unsigned installers (`.deb`/`.AppImage`, `.dmg`, `.msi`/`.exe`) are built by a separate
+workflow (`.github/workflows/bundle.yml`), only by hand: *Actions → Bundle → Run workflow*, with
+a selectable branch. Each platform builds on its own; if one runner is unavailable, the other
+installers are still produced.
 
 ### Installing the CI builds (unsigned)
 
-The installers are under *Actions → run → Artifacts*.
+The installers are under *Actions → Bundle → run → Artifacts*.
 
 - **macOS:** The `.dmg` is only ad-hoc signed and not notarized. After the first launch attempt,
   allow the app under *System Settings → Privacy & Security* (according to the Tauri docs this is
