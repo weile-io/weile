@@ -7,10 +7,13 @@ Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT
 
 ## Current status: issues yes, pull requests not yet
 
-Weile is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE). The
-**terms for contributions** (for example a Developer Certificate of Origin or a contributor
-license agreement) are not settled yet, so **pull requests cannot be accepted for now**. Please
-don't spend time on a pull request yet; it will be closed with a pointer to this section.
+Weile is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE).
+Contributions require signing the [Contributor License Agreement](CLA.md) (CLA). You keep the
+copyright to your work; the CLA lets the maintainer also offer it under other licenses, for
+example in a commercial edition, and guarantees that it always stays available under the
+license Weile uses when you contribute. The way to sign it is not set up yet, so **pull requests
+cannot be accepted for now**. Please don't spend time on a pull request yet; it will be closed
+with a pointer to this section.
 
 What helps a lot already:
 
@@ -20,7 +23,7 @@ What helps a lot already:
 - **Testing on platforms we could not test.** Many things are only verified on Linux; see
   [docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md) for what is unverified on macOS and Windows.
 
-This section will be updated once the terms for contributions are decided.
+This section will be updated once signing the CLA is set up.
 
 ## Language
 

@@ -86,8 +86,8 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 
 ## Contributing
 
-Bug reports, ideas and feedback are welcome as issues. Pull requests are paused until the terms
-for contributions are settled; see [CONTRIBUTING.md](CONTRIBUTING.md) for details and
+Bug reports, ideas and feedback are welcome as issues. Pull requests are paused until signing
+the [Contributor License Agreement](CLA.md) is set up; see [CONTRIBUTING.md](CONTRIBUTING.md) for details and
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for how we treat each other.
 
 ## Connecting AI agents (MCP)

@@ -231,8 +231,10 @@ document lists what is missing, what is deliberately simplified and what has not
   the "Incompatible With Secondary Licenses" notice). Still open: the app has no "About" view
   showing the license and copyright (the AGPL asks interactive programs to show "Appropriate
   Legal Notices"); the installers do not include the license file (`bundle.licenseFile` is not
-  set, because the Windows installer would then show it as a page to accept, untested); terms for
-  contributions (DCO or CLA) are not decided, so pull requests are paused (CONTRIBUTING.md);
+  set, because the Windows installer would then show it as a page to accept, untested); contributions
+  need the CLA (`CLA.md`, Harmony HA-CLA-I 1.0, outbound option five, German law), but there is
+  no way to sign it yet, so pull requests are paused (CONTRIBUTING.md). CLA Assistant Lite was
+  considered but its repository is archived and no longer maintained (README, 15.12.2026);
   the documentation has no separate license and therefore falls under the AGPL as well.
 - **Size:** the editor chunk is about 1 MB; the Linux artifact (mainly the AppImage) is 119 MiB.
 
