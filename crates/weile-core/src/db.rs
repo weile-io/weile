@@ -1,5 +1,6 @@
 //! Verbindung öffnen, Pragmas setzen, Migrationen anwenden.
 
+use crate::tr;
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -59,8 +60,8 @@ fn pragmas(conn: &Connection) -> Result<()> {
 pub fn migrate(conn: &mut Connection) -> Result<()> {
     let version = schema_version(conn)?;
     if version > SCHEMA_VERSION {
-        return Err(crate::Error::Invalid(format!(
-            "Die Datenbank stammt aus einer neueren Version von Weile (Schema {version}, diese Version kennt {SCHEMA_VERSION})"
+        return Err(crate::Error::Invalid(tr!(
+            "Die Datenbank stammt aus einer neueren Version von Weile (Schema {version}, diese Version kennt {SCHEMA_VERSION})", "The database comes from a newer version of Weile (schema {version}, this version knows {SCHEMA_VERSION})"
         )));
     }
     let current = version as usize;

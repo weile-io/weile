@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { BlockJson, DocumentData, ExportFile } from '../api/types';
 import { extractBlocks } from './blocks';
 
@@ -93,8 +94,8 @@ export function prepareBlocks(
     if (v && typeof v === 'object') {
       const o = v as { type?: unknown; props?: Record<string, unknown> };
       if (o.type === 'docLink') {
-        const t = target(String(o.props?.documentId ?? ''));
-        return text(t ? `[[${t.name}|${linkSafe(t.label) || t.name}]]` : '(gelöschtes Dokument)');
+        const tg = target(String(o.props?.documentId ?? ''));
+        return text(tg ? `[[${tg.name}|${linkSafe(tg.label) || tg.name}]]` : t('(gelöschtes Dokument)'));
       }
       if (o.type === 'tag') return text(`#${String(o.props?.name ?? '')}`);
       if (o.type === 'due') {
@@ -103,7 +104,7 @@ export function prepareBlocks(
         const z = zonedParts(at, String(o.props?.tz || 'UTC'));
         return text(`📅 ${z.y}-${two(z.mo)}-${two(z.d)}${o.props?.allDay === false ? ` ${two(z.h)}:${two(z.mi)}` : ''}`);
       }
-      if (o.type === 'personMention') return text(`@${personName(String(o.props?.personId ?? '')) ?? '(gelöschte Person)'}`);
+      if (o.type === 'personMention') return text(`@${personName(String(o.props?.personId ?? '')) ?? t('(gelöschte Person)')}`);
       return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
     }
     return v;

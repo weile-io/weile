@@ -9,6 +9,7 @@
 //! Meldung holt das Fenster nach vorn und öffnet die Aufgabenansicht.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use weile_core::tr;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -62,8 +63,13 @@ pub fn load(store: &Store) -> Settings {
 }
 
 pub fn save(store: &mut Store, settings: &Settings) -> Result<Settings, String> {
-    let ms = parse_time(&settings.all_day_time)
-        .ok_or_else(|| format!("Ungültige Uhrzeit: {}", settings.all_day_time))?;
+    let ms = parse_time(&settings.all_day_time).ok_or_else(|| {
+        tr!(
+            "Ungültige Uhrzeit: {}",
+            "Invalid time: {}",
+            settings.all_day_time
+        )
+    })?;
     let clean = Settings {
         enabled: settings.enabled,
         all_day_time: format!("{:02}:{:02}", ms / 3_600_000, ms / 60_000 % 60),
@@ -77,7 +83,7 @@ pub fn save(store: &mut Store, settings: &Settings) -> Result<Settings, String> 
 
 fn label(t: &Task) -> String {
     if t.text.is_empty() {
-        "(leere Aufgabe)".into()
+        tr!("(leere Aufgabe)", "(empty task)")
     } else {
         truncate(&t.text, TEXT_CHARS)
     }
@@ -90,7 +96,7 @@ fn document_label(t: &Task) -> String {
     } else if !d.snippet.is_empty() {
         truncate(&d.snippet, TEXT_CHARS)
     } else {
-        "Dokument ohne Titel".into()
+        tr!("Dokument ohne Titel", "Untitled document")
     }
 }
 
@@ -99,8 +105,8 @@ pub fn compose(tasks: &[Task]) -> Option<(String, String)> {
     match tasks {
         [] => None,
         [t] => Some((
-            format!("Fällig: {}", label(t)),
-            format!("in „{}“", document_label(t)),
+            tr!("Fällig: {}", "Due: {}", label(t)),
+            tr!("in „{}“", "in “{}”", document_label(t)),
         )),
         _ => {
             let mut lines: Vec<String> = tasks
@@ -109,9 +115,16 @@ pub fn compose(tasks: &[Task]) -> Option<(String, String)> {
                 .map(|t| format!("• {}", label(t)))
                 .collect();
             if tasks.len() > LISTED {
-                lines.push(format!("… und {} weitere", tasks.len() - LISTED));
+                lines.push(tr!(
+                    "… und {} weitere",
+                    "… and {} more",
+                    tasks.len() - LISTED
+                ));
             }
-            Some((format!("{} Aufgaben fällig", tasks.len()), lines.join("\n")))
+            Some((
+                tr!("{} Aufgaben fällig", "{} tasks due", tasks.len()),
+                lines.join("\n"),
+            ))
         }
     }
 }
@@ -128,7 +141,9 @@ fn now() -> i64 {
 pub fn tick<R: Runtime>(app: &AppHandle<R>, at: i64) -> Result<(), String> {
     let tasks = {
         let db = app.state::<crate::SharedStore>();
-        let mut store = db.lock().map_err(|_| "Datenbank gesperrt".to_string())?;
+        let mut store = db
+            .lock()
+            .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
         let settings = load(&store);
         if !settings.enabled {
             return Ok(());
@@ -152,7 +167,12 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, title: &str, body: &str) -> Result<(
         .title(title)
         .body(body)
         .show()
-        .map_err(|e| format!("Benachrichtigung nicht gezeigt: {e}"))
+        .map_err(|e| {
+            tr!(
+                "Benachrichtigung nicht gezeigt: {e}",
+                "Notification not shown: {e}"
+            )
+        })
 }
 
 /// Startet den Zeitgeber und meldet Klicks auf Meldungen an das Frontend.

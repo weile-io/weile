@@ -6,9 +6,10 @@ A desktop app for notes where **time** is the point of reference: every document
 anchor time, the timeline is the home view, and each document shows what happened around it in
 time. Every block has its own version history.
 
-> **Language:** The app's user interface is currently **German only**. An English UI is planned
-> (see [docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md), F24). UI labels below are given in English, with
-> the German original in parentheses where you may need it to find something in the app.
+> **Language:** The app speaks **English and German**. It follows the system language (German on
+> German-language systems, English everywhere else); Settings → General → Language changes it.
+> Dates can be typed in either language, whatever the UI language. UI labels below are given in
+> English, with the German original in parentheses where it helps.
 
 Stack: **Tauri 2 · Rust · SQLite · React + TypeScript · BlockNote**.
 Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
@@ -20,8 +21,8 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Timeline grouped by day with a time axis drawn to scale; clicking the axis creates a document at
   that point in time.
 - New document with "+ New" („+ Neu“) or `Ctrl/⌘ + N`; the cursor is placed in the editor right away.
-- The anchor time is shown as a large heading; change it by typing (German input:
-  „gestern 15 Uhr“ = yesterday 3 pm, „Mo 9:00“, „vor 2 Stunden“ = 2 hours ago, „3.12. 14:00“).
+- The anchor time is shown as a large heading; change it by typing in English or German
+  ("yesterday 3pm", "Mon 9:00", "2 hours ago", "Dec 3 14:00"; „gestern 15 Uhr“, „vor 2 Stunden“).
 - Optional title, BlockNote editor with autosave.
 - `@` links to another document, `#` sets a tag.
 - Navigation: `Esc` back to the timeline, `Ctrl/⌘ + [` / `]` back/forward.
@@ -108,7 +109,7 @@ Tools: `search_notes`, `list_notes`, `read_note` (Markdown; earlier states with 
 changes over time, the state at a point in time with `at`) and, only if allowed, `create_note`
 and `create_person`. An agent never changes existing notes or people. It sees people's contact
 details (email, phone, address, birthday, note) only if they have been explicitly shared.
-Documents tagged `#privat` and documents in the trash are hidden from it. Whatever an agent reads
+Documents tagged `#privat` or `#private` and documents in the trash are hidden from it. Whatever an agent reads
 is sent to the provider of its language model.
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 6.9.
 

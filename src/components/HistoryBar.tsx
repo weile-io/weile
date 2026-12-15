@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import type { HistoryPoint } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
+import { t, tn } from '../i18n';
 
 interface Props {
   points: HistoryPoint[];
@@ -15,15 +16,13 @@ interface Props {
   readOnly?: boolean;
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
 /** Zeitschieberegler über dem Dokument. */
 export function HistoryBar({ points, index, onChange, onRestore, restoring, counts, readOnly = false }: Props) {
   const inputId = useId();
   if (points.length < 2) {
     return (
       <div className="wl-popover wl-history">
-        <p className="wl-hint">Noch keine früheren Stände.</p>
+        <p className="wl-hint">{t('Noch keine früheren Stände.')}</p>
       </div>
     );
   }
@@ -34,7 +33,7 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring, coun
     <div className="wl-popover wl-history">
       <div className="wl-history__row">
         <label htmlFor={inputId} className="wl-label">
-          Stand vom
+          {t('Stand vom')}
         </label>
         <strong className="wl-history__when">
           {formatDay(at)} · {formatTime(at)}
@@ -42,14 +41,16 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring, coun
         {isPast ? (
           <span className="wl-history__legends" role="status">
             <span className="wl-history__legend">
-              {counts ? plural(counts.changed, 'Block', 'Blöcke') + ' neu oder geändert' : 'geändert gegenüber dem Stand davor'}
+              {counts
+                ? tn(counts.changed, '1 Block neu oder geändert', '{n} Blöcke neu oder geändert')
+                : t('geändert gegenüber dem Stand davor')}
             </span>
             {counts && counts.removed > 0 && (
-              <span className="wl-history__legend wl-history__legend--removed">{plural(counts.removed, 'Block', 'Blöcke')} entfernt</span>
+              <span className="wl-history__legend wl-history__legend--removed">{tn(counts.removed, '1 Block entfernt', '{n} Blöcke entfernt')}</span>
             )}
           </span>
         ) : (
-          <span className="wl-hint">{readOnly ? 'aktueller Stand' : 'aktueller Stand – bearbeitbar'}</span>
+          <span className="wl-hint">{readOnly ? t('aktueller Stand') : t('aktueller Stand – bearbeitbar')}</span>
         )}
       </div>
       <input
@@ -66,18 +67,18 @@ export function HistoryBar({ points, index, onChange, onRestore, restoring, coun
         <span>
           {formatDay(points[0].at)} · {formatTime(points[0].at)}
         </span>
-        <span>jetzt</span>
+        <span>{t('jetzt')}</span>
       </div>
       {isPast && (
         <div className="wl-actions">
           <button type="button" className="wl-btn" onClick={() => onChange(last)}>
-            Zum aktuellen Stand
+            {t('Zum aktuellen Stand')}
           </button>
           {readOnly ? (
-            <span className="wl-hint">Zum Wiederherstellen eines Stands erst das Dokument aus dem Papierkorb holen.</span>
+            <span className="wl-hint">{t('Zum Wiederherstellen eines Stands erst das Dokument aus dem Papierkorb holen.')}</span>
           ) : (
             <button type="button" className="wl-btn wl-btn--primary" disabled={restoring} onClick={onRestore}>
-              Diesen Stand wiederherstellen
+              {t('Diesen Stand wiederherstellen')}
             </button>
           )}
         </div>

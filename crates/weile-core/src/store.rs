@@ -1,5 +1,6 @@
 //! `Store`: alle Operationen auf der Datenbank.
 
+use crate::tr;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -129,7 +130,7 @@ impl Store {
         anchor_at: Option<i64>,
     ) -> Result<DocumentMeta> {
         if tz.trim().is_empty() {
-            return Err(Error::Invalid("Zeitzone fehlt".into()));
+            return Err(Error::Invalid(tr!("Zeitzone fehlt", "Time zone missing")));
         }
         let id = uuid::Uuid::now_v7().to_string();
         let tx = self.conn.transaction()?;
@@ -191,12 +192,19 @@ impl Store {
         let tx = self.conn.transaction()?;
         let meta = load_meta(&tx, id)?;
         if meta.deleted_at.is_some() {
-            return Err(Error::Invalid(format!("Dokument {id} liegt im Papierkorb")));
+            return Err(Error::Invalid(tr!(
+                "Dokument {id} liegt im Papierkorb",
+                "Document {id} is in the trash"
+            )));
         }
         let (flat, structure) = flatten(new_blocks);
         let mut seen = HashSet::new();
         if let Some(dup) = flat.iter().find(|f| !seen.insert(f.id.as_str())) {
-            return Err(Error::Invalid(format!("Block-ID doppelt: {}", dup.id)));
+            return Err(Error::Invalid(tr!(
+                "Block-ID doppelt: {}",
+                "Duplicate block ID: {}",
+                dup.id
+            )));
         }
 
         let current = load_blocks(&tx, id)?;
@@ -297,7 +305,7 @@ impl Store {
         now: i64,
     ) -> Result<DocumentMeta> {
         if tz.trim().is_empty() {
-            return Err(Error::Invalid("Zeitzone fehlt".into()));
+            return Err(Error::Invalid(tr!("Zeitzone fehlt", "Time zone missing")));
         }
         let tx = self.conn.transaction()?;
         load_meta(&tx, id)?;
@@ -458,20 +466,25 @@ impl Store {
             )
             .optional()?;
         let Some((op, fb)) = version else {
-            return Err(Error::NotFound(format!(
-                "Fassung {version_id} in Dokument {id}"
+            return Err(Error::NotFound(tr!(
+                "Fassung {version_id} in Dokument {id}",
+                "Version {version_id} in document {id}"
             )));
         };
         if op == "delete" {
-            return Err(Error::Invalid(
-                "Eine Löschung lässt sich nicht wiederherstellen".into(),
-            ));
+            return Err(Error::Invalid(tr!(
+                "Eine Löschung lässt sich nicht wiederherstellen",
+                "A deletion cannot be restored"
+            )));
         }
         let block_id = fb.id.clone();
         let old = flat_to_block(&fb);
         let mut doc = self.get_document(id)?;
         let block = blocks::find_mut(&mut doc.blocks, &block_id).ok_or_else(|| {
-            Error::NotFound(format!("Block {block_id} ist nicht mehr im Dokument"))
+            Error::NotFound(tr!(
+                "Block {block_id} ist nicht mehr im Dokument",
+                "Block {block_id} is no longer in the document"
+            ))
         })?;
         block.kind = old.kind;
         block.props = old.props;
@@ -803,11 +816,15 @@ impl Store {
     ) -> Result<SaveResult> {
         let mut doc = self.get_document(document_id)?;
         let block = blocks::find_mut(&mut doc.blocks, block_id).ok_or_else(|| {
-            Error::NotFound(format!("Block {block_id} in Dokument {document_id}"))
+            Error::NotFound(tr!(
+                "Block {block_id} in Dokument {document_id}",
+                "Block {block_id} in document {document_id}"
+            ))
         })?;
         if block.kind != blocks::TASK_TYPE {
-            return Err(Error::Invalid(format!(
-                "Block {block_id} ist keine Aufgabe"
+            return Err(Error::Invalid(tr!(
+                "Block {block_id} ist keine Aufgabe",
+                "Block {block_id} is not a task"
             )));
         }
         match block.props.as_object_mut() {
@@ -830,18 +847,23 @@ impl Store {
     ) -> Result<SaveResult> {
         if let Some(d) = due {
             if d.at <= 0 || d.tz.trim().is_empty() {
-                return Err(Error::Invalid(
-                    "Fälligkeit ohne Zeitpunkt oder Zeitzone".into(),
-                ));
+                return Err(Error::Invalid(tr!(
+                    "Fälligkeit ohne Zeitpunkt oder Zeitzone",
+                    "Due date without time or time zone"
+                )));
             }
         }
         let mut doc = self.get_document(document_id)?;
         let block = blocks::find_mut(&mut doc.blocks, block_id).ok_or_else(|| {
-            Error::NotFound(format!("Block {block_id} in Dokument {document_id}"))
+            Error::NotFound(tr!(
+                "Block {block_id} in Dokument {document_id}",
+                "Block {block_id} in document {document_id}"
+            ))
         })?;
         if block.kind != blocks::TASK_TYPE {
-            return Err(Error::Invalid(format!(
-                "Block {block_id} ist keine Aufgabe"
+            return Err(Error::Invalid(tr!(
+                "Block {block_id} ist keine Aufgabe",
+                "Block {block_id} is not a task"
             )));
         }
         let element = due.map(|d| {
@@ -942,8 +964,9 @@ impl Store {
     pub fn purge(&mut self, id: &str) -> Result<()> {
         let meta = load_meta(&self.conn, id)?;
         if meta.deleted_at.is_none() {
-            return Err(Error::Invalid(format!(
-                "Dokument {id} ist nicht im Papierkorb"
+            return Err(Error::Invalid(tr!(
+                "Dokument {id} ist nicht im Papierkorb",
+                "Document {id} is not in the trash"
             )));
         }
         let tx = self.conn.transaction()?;
@@ -1030,7 +1053,7 @@ pub(crate) fn load_meta(conn: &Connection, id: &str) -> Result<DocumentMeta> {
     let sql = format!("SELECT {META_COLS} FROM documents d WHERE d.id = ?1");
     conn.query_row(&sql, [id], meta_from_row)
         .optional()?
-        .ok_or_else(|| Error::NotFound(format!("Dokument {id}")))
+        .ok_or_else(|| Error::NotFound(tr!("Dokument {id}", "Document {id}")))
 }
 
 pub(crate) fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, FlatBlock>> {

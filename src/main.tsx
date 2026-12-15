@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { createApi } from './api';
 import { App } from './App';
 import { DocWindow } from './DocWindow';
+import { resolveLang, setLang } from './i18n';
 import './styles.css';
 
 /** Notizfenster (Kennung `doc-<id>`, siehe src-tauri/src/windows.rs) oder Hauptfenster. */
@@ -14,6 +15,13 @@ async function windowKind(): Promise<{ docId: string } | null> {
 }
 
 Promise.all([createApi(), windowKind()]).then(async ([api, kind]) => {
+  // Sprache vor dem ersten Rendern setzen (F24); scheitert das, bleibt es bei Deutsch.
+  try {
+    const { choice, system } = await api.language();
+    setLang(resolveLang(choice, system), system);
+  } catch (e) {
+    console.error('Sprache:', e);
+  }
   const root = createRoot(document.getElementById('root')!);
   if (kind) {
     const { getCurrentWindow } = await import('@tauri-apps/api/window');

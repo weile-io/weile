@@ -1,3 +1,4 @@
+import { t, tn } from '../i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { WeileApi, DocumentMeta, SearchHit } from '../api/types';
 import { useContextMenu } from '../components/ContextMenu';
@@ -57,7 +58,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
         docLinkStore.remember(d);
         setDocs(d);
       })
-      .catch((e) => onError(`Timeline konnte nicht geladen werden: ${String(e)}`));
+      .catch((e) => onError(t('Timeline konnte nicht geladen werden: {e}', { e: String(e) })));
     return () => {
       alive = false;
     };
@@ -73,7 +74,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     const timer = setTimeout(() => {
       api.search(q).then(
         (h) => alive && setHits(h),
-        (e) => onError(`Suche fehlgeschlagen: ${String(e)}`),
+        (e) => onError(t('Suche fehlgeschlagen: {e}', { e: String(e) })),
       );
     }, SEARCH_DELAY_MS);
     return () => {
@@ -137,15 +138,15 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
 
   if (docs === null) return <main className="wl-timeline" aria-busy="true" />;
 
-  const t = now();
+  const nowMs = now();
   const excerpts = new Map(hits?.map((h) => [h.id, h.excerpt]));
-  const rows = buildTimelineRows(hits ?? docs, t);
+  const rows = buildTimelineRows(hits ?? docs, nowMs);
   const notice =
     goTo !== undefined && jump && !jump.exact && !hits ? (
       <li key={GOTO_NOTICE} className="wl-notice wl-timeline__goto" data-row={GOTO_NOTICE} tabIndex={-1} role="status">
-        <span>Am {formatDay(goTo)} gibt es keine Einträge. Hier läge er.</span>
+        <span>{t('Am {day} gibt es keine Einträge. Hier läge er.', { day: formatDay(goTo) })}</span>
         <button type="button" className="wl-btn" onClick={() => onCreate(goTo)}>
-          Dokument für diesen Tag anlegen
+          {t('Dokument für diesen Tag anlegen')}
         </button>
       </li>
     ) : null;
@@ -155,11 +156,11 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
       {menu.element}
       {docs.length === 0 ? (
         <div className="wl-empty">
-          <p>Noch keine Dokumente.</p>
+          <p>{t('Noch keine Dokumente.')}</p>
           <button type="button" className="wl-btn wl-btn--primary" onClick={() => onCreate()}>
-            Erstes Dokument anlegen
+            {t('Erstes Dokument anlegen')}
           </button>
-          <p className="wl-hint">oder {keyLabel('Mod+N')}</p>
+          <p className="wl-hint">{t('oder {key}', { key: keyLabel('Mod+N') })}</p>
         </div>
       ) : (
         <>
@@ -168,8 +169,8 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
               ref={searchRef}
               type="search"
               className="wl-search__input"
-              aria-label="Suchen"
-              placeholder="Suchen … (Wörter, #tag)  –  Taste /"
+              aria-label={t('Suchen')}
+              placeholder={t('Suchen … (Wörter, #tag)  –  Taste /')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -180,13 +181,13 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
               }}
             />
             <span className="wl-search__status" role="status">
-              {hits && (hits.length === 1 ? '1 Treffer' : `${hits.length} Treffer`)}
+              {hits && tn(hits.length, '1 Treffer', '{n} Treffer')}
             </span>
           </div>
           <div className="wl-timeline__body">
-            <TimeAxis docs={docs} now={t} onPick={(ms) => onCreate(ms)} highlight={hitIds} visible={visible} />
+            <TimeAxis docs={docs} now={nowMs} onPick={(ms) => onCreate(ms)} highlight={hitIds} visible={visible} />
             {hits && hits.length === 0 ? (
-              <p className="wl-hint wl-timeline__list">Keine Treffer für „{query.trim()}“.</p>
+              <p className="wl-hint wl-timeline__list">{t('Keine Treffer für „{query}“.', { query: query.trim() })}</p>
             ) : (
               <ol className="wl-timeline__list" ref={listRef}>
                 {rows.flatMap((r) => [
@@ -213,8 +214,8 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
                         onContextMenu={(e) =>
                           onOpenWindow &&
                           menu.open(e, [
-                            { label: 'Öffnen', run: () => onOpen(r.doc.id) },
-                            { label: 'In neuem Fenster öffnen', run: () => onOpenWindow(r.doc.id) },
+                            { label: t('Öffnen'), run: () => onOpen(r.doc.id) },
+                            { label: t('In neuem Fenster öffnen'), run: () => onOpenWindow(r.doc.id) },
                           ])
                         }
                       >
@@ -252,7 +253,7 @@ function EntryText({ doc, excerpt }: { doc: DocumentMeta; excerpt?: string }) {
   if (!doc.title.trim()) {
     return (
       <span className="wl-entry__main">
-        <span className={text ? 'wl-entry__lead' : 'wl-entry__lead wl-entry__lead--empty'}>{text ?? 'Leer'}</span>
+        <span className={text ? 'wl-entry__lead' : 'wl-entry__lead wl-entry__lead--empty'}>{text ?? t('Leer')}</span>
       </span>
     );
   }

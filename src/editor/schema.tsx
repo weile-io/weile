@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { BlockNoteSchema, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
 import { createReactInlineContentSpec } from '@blocknote/react';
 import { useState } from 'react';
@@ -15,13 +16,13 @@ function DocLinkChip({ id }: { id: string }) {
     <a
       href="#"
       className={missing ? 'wl-doclink wl-doclink--missing' : 'wl-doclink'}
-      title={missing ? 'Dokument existiert nicht mehr' : 'Dokument öffnen'}
+      title={missing ? t('Dokument existiert nicht mehr') : t('Dokument öffnen')}
       onClick={(e) => {
         e.preventDefault();
         if (!missing) docLinkStore.open(id);
       }}
     >
-      @{missing ? 'gelöschtes Dokument' : (label ?? '…')}
+      @{missing ? t('gelöschtes Dokument') : (label ?? '…')}
     </a>
   );
 }
@@ -39,13 +40,13 @@ function PersonChip({ id }: { id: string }) {
     <a
       href="#"
       className={missing ? 'wl-person wl-person--missing' : 'wl-person'}
-      title={missing ? 'Person existiert nicht mehr' : 'Person öffnen'}
+      title={missing ? t('Person existiert nicht mehr') : t('Person öffnen')}
       onClick={(e) => {
         e.preventDefault();
         if (!missing) personStore.open(id);
       }}
     >
-      @{missing ? 'gelöschte Person' : (label ?? '…')}
+      @{missing ? t('gelöschte Person') : (label ?? '…')}
     </a>
   );
 }
@@ -76,7 +77,7 @@ function DueChip({ due, editable, onChange }: { due: DueValue; editable: boolean
       <button
         type="button"
         className={`wl-due wl-due--${status}`}
-        title={editable ? 'Fälligkeit ändern (zum Entfernen löschen)' : 'Fällig'}
+        title={editable ? t('Fälligkeit ändern (zum Entfernen löschen)') : t('Fällig')}
         disabled={!editable}
         onClick={(e) => setAnchor(e.currentTarget.getBoundingClientRect())}
       >

@@ -75,15 +75,15 @@ pub fn format(ms: i64, tz_name: &str) -> String {
     .replace(" )", ")")
 }
 
-/// Dauer in ms als kurze Angabe mit Vorzeichen, z. B. `-2 h 5 min` oder `+3 Tage`.
+/// Dauer in ms als kurze Angabe mit Vorzeichen, z. B. `-2 h 5 min` or `+3 days`.
 pub fn delta(ms: i64) -> String {
     let sign = if ms < 0 { "-" } else { "+" };
     let min = ms.unsigned_abs() / 60_000;
     let (d, h, m) = (min / 1440, (min / 60) % 24, min % 60);
     let text = if d >= 2 {
-        format!("{d} Tage")
+        format!("{d} days")
     } else if d == 1 {
-        format!("1 Tag {h} h")
+        format!("1 day {h} h")
     } else if h > 0 {
         format!("{h} h {m} min")
     } else {
@@ -135,8 +135,8 @@ mod tests {
     #[test]
     fn formats_deltas() {
         assert_eq!(delta(-125 * 60_000), "-2 h 5 min");
-        assert_eq!(delta(3 * 86_400_000), "+3 Tage");
+        assert_eq!(delta(3 * 86_400_000), "+3 days");
         assert_eq!(delta(30 * 60_000), "+30 min");
-        assert_eq!(delta(26 * 3_600_000), "+1 Tag 2 h");
+        assert_eq!(delta(26 * 3_600_000), "+1 day 2 h");
     }
 }

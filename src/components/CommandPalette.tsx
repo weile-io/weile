@@ -3,7 +3,8 @@ import type { WeileApi, DocumentMeta, Person, SearchHit } from '../api/types';
 import { documentLabel } from '../editor/docLinkStore';
 import { keyLabel } from '../lib/keys';
 import { personSubtitle } from '../lib/people';
-import { formatDay, formatTime, parseGermanDay } from '../lib/time';
+import { formatDay, formatLongDay, formatTime, parseDay } from '../lib/time';
+import { t } from '../i18n';
 import { Excerpt } from './Excerpt';
 
 export const PALETTE_SEARCH_DELAY_MS = 150;
@@ -19,13 +20,16 @@ export interface Command {
   fill?: string;
 }
 
-/** „gehe zu 3.11.“, „zu gestern“, „springe zu Mo“ → der Datumsteil; sonst die ganze Eingabe. */
+/**
+ * „gehe zu 3.11.“, „zu gestern“, „springe zu Mo“, „go to yesterday“, „jump to Mon“ → der
+ * Datumsteil; sonst die ganze Eingabe. Beide Sprachen, unabhängig von der Oberfläche.
+ */
 export function dateQuery(q: string): string {
-  return q.trim().replace(/^(?:(?:gehe?|springe?)\s+)?(?:zu|zum|nach)\s+/i, '');
+  return q
+    .trim()
+    .replace(/^(?:(?:gehe?|springe?)\s+)?(?:zu|zum|nach)\s+/i, '')
+    .replace(/^(?:go|jump)\s+to\s+/i, '');
 }
-
-/** Langes Datum für den Sprungbefehl: „Montag, 3. November 2025“. */
-const longDay = (ms: number) => new Date(ms).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
 interface Props {
   api: WeileApi;
@@ -61,7 +65,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
   useEffect(() => {
     api.listDocuments().then(
       (d) => setRecent([...d].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT)),
-      (e) => onError(`Dokumente konnten nicht geladen werden: ${String(e)}`),
+      (e) => onError(t('Dokumente konnten nicht geladen werden: {e}', { e: String(e) })),
     );
   }, [api, onError]);
 
@@ -80,7 +84,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
           setHits(h);
           setPeople(p.slice(0, PEOPLE));
         },
-        (e) => onError(`Suche fehlgeschlagen: ${String(e)}`),
+        (e) => onError(t('Suche fehlgeschlagen: {e}', { e: String(e) })),
       );
     }, PALETTE_SEARCH_DELAY_MS);
     return () => {
@@ -91,9 +95,9 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
 
   const items = useMemo<Item[]>(() => {
     const q = query.trim().toLowerCase();
-    const at = onGoTo && q ? parseGermanDay(dateQuery(q), now()) : null;
+    const at = onGoTo && q ? parseDay(dateQuery(q), now()) : null;
     const jump: Item[] =
-      at === null ? [] : [{ kind: 'command', key: 'cmd-goto-day', command: { id: 'goto-day', label: `Gehe zu ${longDay(at)}`, run: () => onGoTo!(at) } }];
+      at === null ? [] : [{ kind: 'command', key: 'cmd-goto-day', command: { id: 'goto-day', label: t('Gehe zu {day}', { day: formatLongDay(at) }), run: () => onGoTo!(at) } }];
     const cmds = commands
       // Ist schon ein Tag erkannt, sind die festen „Gehe zu …“-Befehle überflüssig.
       .filter((c) => (!q || c.label.toLowerCase().includes(q)) && !(jump.length && c.id.startsWith('goto')))
@@ -141,13 +145,13 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
 
   const firstDoc = items.findIndex((i) => i.kind === 'doc');
   const firstPerson = items.findIndex((i) => i.kind === 'person');
-  const docHeading = query.trim() ? 'Dokumente' : 'Zuletzt bearbeitet';
+  const docHeading = query.trim() ? t('Dokumente') : t('Zuletzt bearbeitet');
   const heading = (i: number, item: Item) =>
-    i === firstDoc ? docHeading : i === firstPerson ? 'Personen' : i === 0 && item.kind === 'command' ? 'Befehle' : undefined;
+    i === firstDoc ? docHeading : i === firstPerson ? t('Personen') : i === 0 && item.kind === 'command' ? t('Befehle') : undefined;
 
   return (
     <div className="wl-palette__backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="wl-palette" role="dialog" aria-modal="true" aria-label="Befehlspalette">
+      <div className="wl-palette" role="dialog" aria-modal="true" aria-label={t('Befehlspalette')}>
         <input
           ref={inputRef}
           autoFocus
@@ -156,13 +160,13 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
           aria-expanded="true"
           aria-controls="wl-palette-list"
           aria-activedescendant={items[current] ? `wl-opt-${items[current].key}` : undefined}
-          aria-label="Suchen oder Befehl"
-          placeholder="Suchen oder Befehl …"
+          aria-label={t('Suchen oder Befehl')}
+          placeholder={t('Suchen oder Befehl …')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKeyDown}
         />
-        <ul id="wl-palette-list" ref={listRef} className="wl-palette__list" role="listbox" aria-label="Ergebnisse">
+        <ul id="wl-palette-list" ref={listRef} className="wl-palette__list" role="listbox" aria-label={t('Ergebnisse')}>
           {items.map((item, i) => (
             <li
               key={item.key}
@@ -202,10 +206,10 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
             </li>
           ))}
         </ul>
-        {items.length === 0 && <p className="wl-hint wl-palette__empty">Nichts gefunden.</p>}
+        {items.length === 0 && <p className="wl-hint wl-palette__empty">{t('Nichts gefunden.')}</p>}
         {onOpenDocumentSide && firstDoc >= 0 && (
           <p className="wl-palette__foot">
-            <kbd>{keyLabel('Mod+Enter')}</kbd> öffnet ein Dokument neben dem aktuellen
+            <kbd>{keyLabel('Mod+Enter')}</kbd> {t('öffnet ein Dokument neben dem aktuellen')}
           </p>
         )}
       </div>

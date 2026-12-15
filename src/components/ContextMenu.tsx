@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MenuItem } from './Menu';
 
@@ -86,7 +87,7 @@ function ContextMenuList({ x, y, items, onClose }: Open & { onClose: () => void 
     <div
       ref={ref}
       role="menu"
-      aria-label="Kontextmenü"
+      aria-label={t('Kontextmenü')}
       className="wl-menu__list wl-contextmenu"
       style={{ left: pos.left, top: pos.top }}
       onKeyDown={onKeyDown}

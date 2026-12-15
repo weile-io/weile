@@ -2,6 +2,7 @@
 //! `markdown/` (lesbar), `anhaenge/` (Dateien, auf die JSON oder Markdown verweisen) und
 //! `personen.vcf` (vCard, vom Frontend erzeugt).
 
+use crate::tr;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,15 +86,26 @@ pub fn write_export(
     vcard: Option<&str>,
 ) -> Result<PathBuf> {
     if !is_safe_name(folder) {
-        return Err(Error::Invalid(format!("Ordnername {folder:?}")));
+        return Err(Error::Invalid(tr!(
+            "Ordnername {folder:?}",
+            "Folder name {folder:?}"
+        )));
     }
     let mut seen = HashSet::new();
     for f in files {
         if !is_safe_name(&f.name) {
-            return Err(Error::Invalid(format!("Dateiname {:?}", f.name)));
+            return Err(Error::Invalid(tr!(
+                "Dateiname {:?}",
+                "File name {:?}",
+                f.name
+            )));
         }
         if !seen.insert(f.name.to_lowercase()) {
-            return Err(Error::Invalid(format!("Dateiname doppelt: {:?}", f.name)));
+            return Err(Error::Invalid(tr!(
+                "Dateiname doppelt: {:?}",
+                "Duplicate file name: {:?}",
+                f.name
+            )));
         }
     }
     let names: HashMap<&str, &str> = files
@@ -154,7 +166,10 @@ pub fn write_export(
 /// Gibt den Pfad zurück.
 pub fn write_file(base: &Path, name: &str, text: &str) -> Result<PathBuf> {
     if !is_safe_name(name) {
-        return Err(Error::Invalid(format!("Dateiname {name:?}")));
+        return Err(Error::Invalid(tr!(
+            "Dateiname {name:?}",
+            "File name {name:?}"
+        )));
     }
     fs::create_dir_all(base)?;
     let (stem, ext) = match name.rsplit_once('.') {

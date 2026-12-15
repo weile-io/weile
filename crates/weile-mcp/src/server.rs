@@ -31,19 +31,23 @@ pub struct Shared {
     pub on_change: OnChange,
 }
 
+/// Anweisungen und Ausgaben für Agenten sind immer Englisch (F24), unabhängig von der Sprache
+/// der Oberfläche: Sprachmodelle verstehen beides, und Werkzeugbeschreibungen stehen als
+/// Attribute fest im Code. Notizinhalte bleiben, wie der Nutzer sie geschrieben hat.
 const INSTRUCTIONS: &str = "\
-Weile ist eine Notiz-App, in der jedes Dokument an einem Zeitpunkt hängt (Ankerzeit). \
-Zeitlicher Zusammenhang ist das wichtigste Ordnungsprinzip: Was wurde um denselben Zeitpunkt \
-notiert oder gleichzeitig bearbeitet? Dazu kommen Tags (#tag) und Links zwischen Dokumenten.\n\
-Vorgehen: Mit `search_notes` oder `list_notes` Dokumente finden, mit `read_note` lesen, mit \
-`context_around` den zeitlichen Zusammenhang eines Dokuments oder Zeitpunkts holen. Links im \
-Text haben die Form [[Titel]](weile:ID); die ID lässt sich mit `read_note` öffnen. \
-Zeitangaben sind ISO 8601; ohne Offset gilt die lokale Zeitzone des Nutzers. \
-Dokumente im Papierkorb und mit dem Tag #privat sind nicht sichtbar.\n\
-Personen: In Notizen erscheinen erwähnte Personen als [@Name](person:ID). `read_person` zeigt \
-Firma, Abteilung, Position, die Notizen mit der Person und Wechsel im Verlauf; mit `at` (z. B. \
-der Ankerzeit einer Notiz) den damaligen Stand. Kontaktdaten nur, wenn der Nutzer sie \
-freigegeben hat. `search_people` findet Personen nach Name, Firma und Abteilung.";
+Weile is a notes app in which every document is pinned to a point in time (its anchor time). \
+Temporal context is the main organizing principle: what was written around the same time, or \
+edited at the same time? On top of that come tags (#tag) and links between documents. \
+Notes are usually written in the user's language (often German).\n\
+How to work: find documents with `search_notes` or `list_notes`, read them with `read_note`, and \
+get the temporal context of a document or a point in time with `context_around`. Links in the \
+text look like [[Title]](weile:ID); open the ID with `read_note`. \
+Times are ISO 8601; without an offset, the user's local time zone applies. \
+Documents in the trash and documents tagged #privat or #private are not visible.\n\
+People: mentioned people appear in notes as [@Name](person:ID). `read_person` shows company, \
+department, position, the notes that mention the person and changes over time; with `at` (for \
+example the anchor time of a note) the state at that time. Contact details only if the user has \
+allowed them. `search_people` finds people by name, company and department.";
 
 #[derive(Clone)]
 pub struct WeileServer {
@@ -65,18 +69,16 @@ impl WeileServer {
             .shared
             .store
             .lock()
-            .map_err(|_| "Datenbank gesperrt".to_string())?;
-        f(&mut store)
+            .map_err(|_| "Database locked".to_string())?;
+        // Fehlertexte aus weile-core auf Englisch, wie alle Ausgaben für Agenten.
+        weile_core::i18n::with_lang(weile_core::i18n::Lang::En, || f(&mut store))
     }
 
     fn check_write(&self) -> Result<(), String> {
         if self.shared.allow_write.load(Ordering::Relaxed) {
             Ok(())
         } else {
-            Err(
-                "Anlegen ist in Weile nicht erlaubt (Einstellungen → Zugang für KI-Agenten)."
-                    .into(),
-            )
+            Err("Creating is not allowed in Weile (Settings → Access for AI agents).".into())
         }
     }
 }
@@ -91,8 +93,8 @@ fn now() -> i64 {
 #[tool_router]
 impl WeileServer {
     #[tool(
-        description = "Volltextsuche über alle Notizen (Titel und Text). Liefert Titel, Ankerzeit, \
-                       Tags, ID und einen Textausschnitt mit markierten Treffern.",
+        description = "Full-text search across all notes (title and text). Returns title, anchor \
+                       time, tags, ID and a text snippet with the matches marked.",
         annotations(read_only_hint = true)
     )]
     fn search_notes(&self, Parameters(a): Parameters<SearchArgs>) -> ToolResult {
@@ -100,8 +102,8 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Notizen in einem Zeitraum (nach Ankerzeit), neueste zuerst, optional nach Tag \
-                       gefiltert. Gut für Fragen wie „was habe ich letzte Woche notiert?“.",
+        description = "Notes in a time range (by anchor time), newest first, optionally filtered by \
+                       tag. Good for questions like “what did I write down last week?”.",
         annotations(read_only_hint = true)
     )]
     fn list_notes(&self, Parameters(a): Parameters<ListArgs>) -> ToolResult {
@@ -110,8 +112,8 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Eine Notiz als Markdown lesen, mit Titel, Ankerzeit und Tags. Mit `at` den \
-                       Stand zu einem früheren Zeitpunkt (jede Änderung ist versioniert).",
+        description = "Read a note as Markdown, with title, anchor time and tags. With `at`, the \
+                       state at an earlier point in time (every change is versioned).",
         annotations(read_only_hint = true)
     )]
     fn read_note(&self, Parameters(a): Parameters<ReadArgs>) -> ToolResult {
@@ -120,9 +122,9 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Zeitlicher Zusammenhang: zu einem Dokument (`id`) die Notizen mit naher \
-                       Ankerzeit, die in denselben Zeiträumen bearbeiteten und die verlinkenden \
-                       Dokumente; zu einem Zeitpunkt (`time`) die Notizen im Fenster darum.",
+        description = "Temporal context: for a document (`id`), the notes with a nearby anchor \
+                       time, the notes edited in the same periods and the documents linking to \
+                       it; for a point in time (`time`), the notes in the window around it.",
         annotations(read_only_hint = true)
     )]
     fn context_around(&self, Parameters(a): Parameters<AroundArgs>) -> ToolResult {
@@ -131,8 +133,9 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Personen suchen (Name, Firma, Abteilung, Position) oder ohne `query` alle \
-                       auflisten, mit den vorhandenen Firmen. Liefert Name, Rolle und ID.",
+        description = "Search people (name, company, department, position) or, without `query`, \
+                       list all of them along with the existing companies. Returns name, role \
+                       and ID.",
         annotations(read_only_hint = true)
     )]
     fn search_people(&self, Parameters(a): Parameters<PeopleArgs>) -> ToolResult {
@@ -141,9 +144,9 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Eine Person lesen: Firma, Abteilung, Position, die Notizen, in denen sie \
-                       erwähnt ist, und Wechsel im Verlauf. Mit `at` der Stand zu einem früheren \
-                       Zeitpunkt. Kontaktdaten nur, wenn der Nutzer sie freigegeben hat.",
+        description = "Read a person: company, department, position, the notes that mention them \
+                       and changes over time. With `at`, the state at an earlier point in time. \
+                       Contact details only if the user has allowed them.",
         annotations(read_only_hint = true)
     )]
     fn read_person(&self, Parameters(a): Parameters<PersonArgs>) -> ToolResult {
@@ -153,9 +156,9 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Neue Person anlegen (bestehende werden nie verändert; gibt es schon eine \
-                       mit gleichem Namen oder gleicher E-Mail, wird nichts angelegt). Nur möglich, \
-                       wenn der Nutzer Anlegen in Weile erlaubt hat.",
+        description = "Create a new person (existing people are never changed; if one with the \
+                       same name or email already exists, nothing is created). Only possible if \
+                       the user has allowed creating in Weile.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -170,8 +173,8 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Zeitpunkte, zu denen eine Notiz bearbeitet wurde. Frühere Stände mit \
-                       `read_note` und `at` lesen.",
+        description = "Points in time at which a note was edited. Read earlier states with \
+                       `read_note` and `at`.",
         annotations(read_only_hint = true)
     )]
     fn note_history(&self, Parameters(a): Parameters<HistoryArgs>) -> ToolResult {
@@ -179,8 +182,8 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Neue Notiz anlegen (bestehende werden nie verändert). Nur möglich, wenn der \
-                       Nutzer das in Weile erlaubt hat.",
+        description = "Create a new note (existing notes are never changed). Only possible if the \
+                       user has allowed it in Weile.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

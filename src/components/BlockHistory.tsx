@@ -4,6 +4,7 @@ import { docLinkStore } from '../editor/docLinkStore';
 import { blockText, blockTypeLabel } from '../lib/blocks';
 import { wordDiff } from '../lib/diff';
 import { formatDay, formatDue, formatTime } from '../lib/time';
+import { t } from '../i18n';
 
 interface Props {
   api: WeileApi;
@@ -15,7 +16,7 @@ interface Props {
   onClose: () => void;
 }
 
-const label = (id: string) => docLinkStore.label(id) ?? 'Dokument';
+const label = (id: string) => docLinkStore.label(id) ?? t('Dokument');
 const textOf = (v: BlockVersion) =>
   v.block ? blockText(v.block, label, (at, allDay) => formatDue({ at, allDay }, Date.now())) : '';
 
@@ -34,7 +35,7 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
     let alive = true;
     api.blockHistory(documentId, blockId).then(
       (v) => alive && setVersions(v),
-      (e) => alive && setFailure(`Verlauf konnte nicht geladen werden: ${String(e)}`),
+      (e) => alive && setFailure(t('Verlauf konnte nicht geladen werden: {e}', { e: String(e) })),
     );
     return () => {
       alive = false;
@@ -47,7 +48,7 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
     try {
       await onRestore(versionId);
     } catch (e) {
-      setFailure(`Wiederherstellen fehlgeschlagen: ${String(e)}`);
+      setFailure(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) }));
       setBusy(null);
     }
   };
@@ -68,7 +69,7 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
         className="wl-palette wl-help wl-blockhistory"
         role="dialog"
         aria-modal="true"
-        aria-label="Verlauf dieses Blocks"
+        aria-label={t('Verlauf dieses Blocks')}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation();
@@ -77,9 +78,9 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
         }}
       >
         <div className="wl-help__head">
-          <h2 className="wl-help__title">Verlauf dieses Blocks</h2>
+          <h2 className="wl-help__title">{t('Verlauf dieses Blocks')}</h2>
           <button type="button" className="wl-btn wl-btn--quiet" autoFocus onClick={onClose}>
-            Schließen
+            {t('Schließen')}
           </button>
         </div>
         {failure && (
@@ -87,13 +88,13 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
             {failure}
           </p>
         )}
-        {versions === null && !failure && <p className="wl-hint wl-blockhistory__msg">Lädt …</p>}
-        {versions?.length === 0 && <p className="wl-hint wl-blockhistory__msg">Noch keine gespeicherte Fassung.</p>}
+        {versions === null && !failure && <p className="wl-hint wl-blockhistory__msg">{t('Lädt …')}</p>}
+        {versions?.length === 0 && <p className="wl-hint wl-blockhistory__msg">{t('Noch keine gespeicherte Fassung.')}</p>}
         {versions && versions.length > 0 && (
-          <ol className="wl-blockhistory__list" aria-label="Fassungen">
+          <ol className="wl-blockhistory__list" aria-label={t('Fassungen')}>
             {rows.map(({ v, prev, current }) => {
               const typeChanged = prev?.block && v.block && blockTypeLabel(prev.block) !== blockTypeLabel(v.block);
-              const state = v.deleted ? 'Entfernt' : !prev ? 'Angelegt' : current ? 'Aktuell' : 'Geändert';
+              const state = t(v.deleted ? 'Entfernt' : !prev ? 'Angelegt' : current ? 'Aktuell' : 'Geändert');
               return (
                 <li key={v.versionId} className="wl-blockhistory__item" aria-label={`${state}, ${when(v)}`}>
                   <div className="wl-blockhistory__meta">
@@ -119,7 +120,7 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
                               <del key={k}>{part.text}</del>
                             ),
                           )
-                        : textOf(v) || <span className="wl-hint">(leer)</span>}
+                        : textOf(v) || <span className="wl-hint">{t('(leer)')}</span>}
                     </p>
                   )}
                   {!readOnly && !current && !v.deleted && (
@@ -129,7 +130,7 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
                       disabled={busy !== null}
                       onClick={() => void restore(v.versionId)}
                     >
-                      {busy === v.versionId ? 'Stelle wieder her …' : 'Diese Fassung wiederherstellen'}
+                      {busy === v.versionId ? t('Stelle wieder her …') : t('Diese Fassung wiederherstellen')}
                     </button>
                   )}
                 </li>
@@ -138,8 +139,7 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
           </ol>
         )}
         <p className="wl-hint wl-blockhistory__msg">
-          Änderungen innerhalb von 30 Sekunden sind zu einer Fassung zusammengefasst. Wiederherstellen ändert nur diesen
-          Block (nicht eingerückte Blöcke darunter) und legt eine neue Fassung an.
+          {t('Änderungen innerhalb von 30 Sekunden sind zu einer Fassung zusammengefasst. Wiederherstellen ändert nur diesen Block (nicht eingerückte Blöcke darunter) und legt eine neue Fassung an.')}
         </p>
       </div>
     </div>

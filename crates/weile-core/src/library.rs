@@ -9,6 +9,7 @@
 //! - Sync-Ordner (Dropbox, iCloud Drive, OneDrive, Google Drive) werden erkannt, damit die App
 //!   warnen kann: WAL verträgt es nicht, wenn Datenbank und `-wal` getrennt übertragen werden.
 
+use crate::tr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -55,16 +56,18 @@ pub fn has_library(dir: &Path) -> bool {
 /// Prüft eine vorhandene Bibliothek gründlich (beim Wechseln): lesbar, unbeschädigt, eine Weile-Datenbank.
 pub fn verify_library(dir: &Path) -> Result<()> {
     if !has_library(dir) {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Invalid(tr!(
             "In {} liegt keine Weile-Bibliothek",
+            "There is no Weile library in {}",
             dir.display()
         )));
     }
     let version = backup::verify(&dir.join(DB_FILE))?;
     if version > crate::db::SCHEMA_VERSION {
-        return Err(Error::Invalid(
-            "Die Bibliothek stammt aus einer neueren Version von Weile".into(),
-        ));
+        return Err(Error::Invalid(tr!(
+            "Die Bibliothek stammt aus einer neueren Version von Weile",
+            "The library comes from a newer version of Weile"
+        )));
     }
     Ok(())
 }
@@ -202,15 +205,19 @@ impl crate::Store {
     pub fn copy_library(&self, from_dir: &Path, to_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(to_dir)?;
         if !is_empty_dir(to_dir)? {
-            return Err(Error::Invalid(format!(
-                "{} ist nicht leer. Bitte einen leeren Ordner wählen (oder dort eine vorhandene Bibliothek öffnen).",
+            return Err(Error::Invalid(tr!(
+                "{} ist nicht leer. Bitte einen leeren Ordner wählen (oder dort eine vorhandene Bibliothek öffnen).", "{} is not empty. Please choose an empty folder (or open an existing library there).",
                 to_dir.display()
             )));
         }
         let result = (|| {
             let db = to_dir.join(DB_FILE);
             let target = db.to_str().ok_or_else(|| {
-                Error::Invalid(format!("Pfad ist kein gültiges UTF-8: {}", db.display()))
+                Error::Invalid(tr!(
+                    "Pfad ist kein gültiges UTF-8: {}",
+                    "Path is not valid UTF-8: {}",
+                    db.display()
+                ))
             })?;
             self.conn.execute("VACUUM INTO ?1", [target])?;
             backup::verify(&db)?;
@@ -254,9 +261,13 @@ pub fn remove_library_files(dir: &Path) -> Result<()> {
 
 /// Pfad als Text (für Oberfläche und `location.json`).
 pub fn path_string(p: &Path) -> Result<String> {
-    p.to_str()
-        .map(str::to_string)
-        .ok_or_else(|| Error::Invalid(format!("Pfad ist kein gültiges UTF-8: {}", p.display())))
+    p.to_str().map(str::to_string).ok_or_else(|| {
+        Error::Invalid(tr!(
+            "Pfad ist kein gültiges UTF-8: {}",
+            "Path is not valid UTF-8: {}",
+            p.display()
+        ))
+    })
 }
 
 /// Bibliotheksordner aus `location.json`, sonst `default_dir`.

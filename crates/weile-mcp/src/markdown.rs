@@ -82,10 +82,10 @@ fn render_blocks(blocks: &[Block], depth: usize, names: &Names, out: &mut Vec<St
 
 fn media_label(kind: &str) -> &'static str {
     match kind {
-        "image" => "Bild",
+        "image" => "Image",
         "video" => "Video",
         "audio" => "Audio",
-        _ => "Datei",
+        _ => "File",
     }
 }
 
@@ -110,7 +110,7 @@ fn inline(content: Option<&Value>, names: &Names) -> String {
                     .and_then(|p| p.get("documentId"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let title = (names.document)(id).unwrap_or_else(|| "(Dokument)".into());
+                let title = (names.document)(id).unwrap_or_else(|| "(document)".into());
                 s.push_str(&format!("[[{title}]](weile:{id})"));
             }
             "personMention" => {
@@ -120,7 +120,7 @@ fn inline(content: Option<&Value>, names: &Names) -> String {
                     .unwrap_or("");
                 match (names.person)(id) {
                     Some(name) => s.push_str(&format!("[@{name}](person:{id})")),
-                    None => s.push_str("@(gelöschte Person)"),
+                    None => s.push_str("@(deleted person)"),
                 }
             }
             "tag" => {
@@ -207,7 +207,7 @@ fn table(content: Option<&Value>, indent: &str, names: &Names) -> String {
         })
         .unwrap_or_default();
     if rows.is_empty() {
-        return "[Tabelle]".into();
+        return "[Table]".into();
     }
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
     let line = |cells: &[String]| {
@@ -604,6 +604,6 @@ mod tests {
             json!([{ "type": "personMention", "props": { "personId": "p2" } }]),
             vec![],
         )];
-        assert_eq!(to_markdown(&blocks, &NAMES), "@(gelöschte Person)");
+        assert_eq!(to_markdown(&blocks, &NAMES), "@(deleted person)");
     }
 }

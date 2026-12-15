@@ -9,6 +9,7 @@
 use serde::Serialize;
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_autostart::ManagerExt;
+use weile_core::tr;
 
 /// Kommandozeilen-Argument des Autostart-Eintrags.
 pub const ARG: &str = "--autostart";
@@ -28,8 +29,7 @@ pub fn is_login_start<I: IntoIterator<Item = S>, S: AsRef<str>>(args: I) -> bool
 
 fn note() -> Option<String> {
     tauri::is_dev().then(|| {
-        "Entwicklungsversion: Ein Autostart-Eintrag würde auf diese Debug-Programmdatei zeigen."
-            .to_string()
+        tr!("Entwicklungsversion: Ein Autostart-Eintrag würde auf diese Debug-Programmdatei zeigen.", "Development build: an autostart entry would point to this debug executable.")
     })
 }
 
@@ -48,7 +48,12 @@ pub fn set<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<Status, Stri
     } else {
         manager.disable()
     }
-    .map_err(|e| format!("Autostart nicht geändert: {e}"))?;
+    .map_err(|e| {
+        tr!(
+            "Autostart nicht geändert: {e}",
+            "Autostart not changed: {e}"
+        )
+    })?;
     status(app)
 }
 

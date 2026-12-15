@@ -3,6 +3,7 @@
 //! angenommen: `set_setting` lehnt diesen Schlüssel ab (siehe [`is_protected`]).
 
 use std::path::{Path, PathBuf};
+use weile_core::tr;
 
 use serde_json::Value;
 use weile_core::Store;
@@ -27,9 +28,13 @@ pub fn base(store: &Store, defaults: &[Option<PathBuf>]) -> Option<PathBuf> {
 }
 
 pub fn remember(store: &mut Store, dir: &Path) -> Result<(), String> {
-    let s = dir
-        .to_str()
-        .ok_or_else(|| format!("Ordnername ist kein gültiges UTF-8: {}", dir.display()))?;
+    let s = dir.to_str().ok_or_else(|| {
+        tr!(
+            "Ordnername ist kein gültiges UTF-8: {}",
+            "Folder name is not valid UTF-8: {}",
+            dir.display()
+        )
+    })?;
     store
         .set_setting(SETTING, &Value::String(s.to_string()))
         .map_err(|e| e.to_string())

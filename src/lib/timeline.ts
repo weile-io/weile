@@ -1,3 +1,4 @@
+import { t, tn } from '../i18n';
 import type { DocumentMeta } from '../api/types';
 import { DAY, daysBetween, formatDay, startOfDay } from './time';
 
@@ -28,10 +29,10 @@ export function buildTimelineRows(docs: DocumentMeta[], now: number): TimelineRo
             days: gap,
             older: day,
             newer: lastDay,
-            label: gap === 1 ? '1 Tag ohne Einträge' : `${gap} Tage ohne Einträge`,
+            label: tn(gap, '1 Tag ohne Einträge', '{n} Tage ohne Einträge'),
           });
       }
-      const rel = day === today ? 'Heute · ' : daysBetween(day, today) === 1 ? 'Gestern · ' : day > today ? 'Zukunft · ' : '';
+      const rel = day === today ? t('Heute · ') : daysBetween(day, today) === 1 ? t('Gestern · ') : day > today ? t('Zukunft · ') : '';
       rows.push({ kind: 'day', key: `day-${day}`, day, label: rel + formatDay(doc.anchorAt) });
       lastDay = day;
     }

@@ -10,6 +10,7 @@ import type {
   ReminderSettings,
 } from "../api/types";
 import { acceleratorFromEvent, acceleratorLabel, keyLabel } from "../lib/keys";
+import { getLang, resolveLang, setLang, t, tj, tn, type LangChoice } from "../i18n";
 
 /** Systemweites Kürzel für die Schnellnotiz: Anzeige, Status und Ändern per Aufzeichnen. */
 function QuickNoteSettings({ api }: { api: WeileApi }) {
@@ -43,18 +44,19 @@ function QuickNoteSettings({ api }: { api: WeileApi }) {
   if (status === undefined) return null;
 
   return (
-    <section className="wl-help__quick" aria-label="Schnellnotiz">
-      <h3 className="wl-help__subtitle">Schnellnotiz (systemweit)</h3>
+    <section className="wl-help__quick" aria-label={t('Schnellnotiz')}>
+      <h3 className="wl-help__subtitle">{t('Schnellnotiz (systemweit)')}</h3>
       {status === null ? (
         <p className="wl-hint">
-          Nur in der Desktop-App verfügbar.{failure && ` (${failure})`}
+          {t('Nur in der Desktop-App verfügbar.')}
+          {failure && ` (${failure})`}
         </p>
       ) : (
         <>
           <p className="wl-hint">
-            Legt von überall ein neues Dokument mit dem Zeitpunkt des
-            Tastendrucks an und holt Weile nach vorn – solange die App läuft
-            (auch minimiert oder im Hintergrund).
+            {t(
+              'Legt von überall ein neues Dokument mit dem Zeitpunkt des Tastendrucks an und holt Weile nach vorn – solange die App läuft (auch minimiert oder im Hintergrund).',
+            )}
           </p>
           <dl className="wl-help__list">
             <div className="wl-help__row">
@@ -62,14 +64,14 @@ function QuickNoteSettings({ api }: { api: WeileApi }) {
                 <kbd>{acceleratorLabel(status.shortcut)}</kbd>
               </dt>
               <dd className="wl-help__quickstate">
-                <span>{status.active ? "aktiv" : "nicht aktiv"}</span>
+                <span>{status.active ? t('aktiv') : t('nicht aktiv')}</span>
                 {recording ? (
                   <input
                     autoFocus
                     readOnly
                     className="wl-help__recorder"
-                    aria-label="Neue Tastenkombination drücken"
-                    placeholder="Kombination drücken … (Esc: abbrechen)"
+                    aria-label={t('Neue Tastenkombination drücken')}
+                    placeholder={t('Kombination drücken … (Esc: abbrechen)')}
                     onBlur={() => setRecording(false)}
                     onKeyDown={(e) => {
                       e.preventDefault();
@@ -89,7 +91,7 @@ function QuickNoteSettings({ api }: { api: WeileApi }) {
                     disabled={busy}
                     onClick={() => setRecording(true)}
                   >
-                    Ändern …
+                    {t('Ändern …')}
                   </button>
                 )}
               </dd>
@@ -102,6 +104,52 @@ function QuickNoteSettings({ api }: { api: WeileApi }) {
           {status.note && <p className="wl-hint">{status.note}</p>}
         </>
       )}
+    </section>
+  );
+}
+
+/**
+ * Sprache der Oberfläche (F24): wie das System (Deutsch auf deutschen Systemen, sonst Englisch) oder
+ * fest. Die Überschrift ist zweisprachig, damit man die Einstellung auch in der falschen Sprache findet.
+ */
+function LanguageSettings({ api }: { api: WeileApi }) {
+  const [state, setState] = useState<{ choice: LangChoice; system: string } | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.language().then(setState, (e) => setFailure(String(e)));
+  }, [api]);
+
+  const change = async (choice: LangChoice) => {
+    if (!state) return;
+    setFailure(null);
+    try {
+      await api.setLanguage(choice);
+      setState({ ...state, choice });
+      setLang(resolveLang(choice, state.system), state.system);
+    } catch (e) {
+      setFailure(String(e));
+    }
+  };
+  const systemName = state && resolveLang('system', state.system) === 'de' ? 'Deutsch' : 'English';
+
+  return (
+    <section className="wl-help__quick" aria-label={t('Sprache')}>
+      <h3 className="wl-help__subtitle">{getLang() === 'de' ? 'Sprache · Language' : 'Language · Sprache'}</h3>
+      {state && (
+        <label className="wl-help__check">
+          {t('Oberfläche')}
+          <select className="wl-window-select" value={state.choice} onChange={(e) => void change(e.target.value as LangChoice)}>
+            <option value="system">{t('Wie das System ({name})', { name: systemName })}</option>
+            <option value="de">Deutsch</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+      )}
+      <p className="wl-hint">
+        {t('Zeitangaben wie „gestern 15 Uhr“ oder „yesterday 3pm“ versteht Weile in beiden Sprachen.')}
+      </p>
+      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
     </section>
   );
 }
@@ -127,8 +175,8 @@ function BackgroundSettings({ api }: { api: WeileApi }) {
   };
 
   return (
-    <section className="wl-help__quick" aria-label="Im Hintergrund">
-      <h3 className="wl-help__subtitle">Im Hintergrund</h3>
+    <section className="wl-help__quick" aria-label={t('Im Hintergrund')}>
+      <h3 className="wl-help__subtitle">{t('Im Hintergrund')}</h3>
       {status && (
         <label className="wl-help__check">
           <input
@@ -136,12 +184,11 @@ function BackgroundSettings({ api }: { api: WeileApi }) {
             checked={status.enabled}
             onChange={(e) => void change(e.target.checked)}
           />
-          Beim Schließen des Fensters im Hintergrund weiterlaufen
+          {t('Beim Schließen des Fensters im Hintergrund weiterlaufen')}
         </label>
       )}
       <p className="wl-hint">
-        Das Fenster kommt über das Tray-Symbol (macOS: Dock oder Menüleiste)
-        oder durch erneutes Starten zurück. Beenden mit{" "}
+        {t('Das Fenster kommt über das Tray-Symbol (macOS: Dock oder Menüleiste) oder durch erneutes Starten zurück. Beenden mit')}{" "}
         <kbd>{keyLabel("Mod+Q")}</kbd>.
       </p>
       {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
@@ -188,7 +235,7 @@ function AgentSettings({ api }: { api: WeileApi }) {
   const applyPort = () => {
     const n = Number(port);
     if (!Number.isInteger(n) || n < 1024 || n > 65535) {
-      setFailure("Der Port muss eine ganze Zahl zwischen 1024 und 65535 sein.");
+      setFailure(t('Der Port muss eine ganze Zahl zwischen 1024 und 65535 sein.'));
       return;
     }
     if (status && n !== status.port) void run(() => api.setAgentPort(n));
@@ -200,13 +247,13 @@ function AgentSettings({ api }: { api: WeileApi }) {
       await navigator.clipboard.writeText(command);
       setCopied(true);
     } catch {
-      setFailure("Kopieren nicht möglich – den Befehl bitte im Feld markieren.");
+      setFailure(t('Kopieren nicht möglich – den Befehl bitte im Feld markieren.'));
     }
   };
 
   return (
-    <section className="wl-help__quick" aria-label="Zugang für KI-Agenten">
-      <h3 className="wl-help__subtitle">Zugang für KI-Agenten (MCP)</h3>
+    <section className="wl-help__quick" aria-label={t('Zugang für KI-Agenten')}>
+      <h3 className="wl-help__subtitle">{t('Zugang für KI-Agenten (MCP)')}</h3>
       {status && (
         <>
           <label className="wl-help__check">
@@ -215,13 +262,13 @@ function AgentSettings({ api }: { api: WeileApi }) {
               checked={status.enabled}
               onChange={(e) => void run(() => api.setAgentAccess(e.target.checked))}
             />
-            KI-Agenten dürfen meine Notizen durchsuchen und lesen
+            {t('KI-Agenten dürfen meine Notizen durchsuchen und lesen')}
           </label>
           <p className="wl-hint">
-            Über das Model Context Protocol, solange Weile läuft. Nur von diesem Rechner aus
-            erreichbar und mit einem Token geschützt. Was ein Agent liest, geht an den Anbieter
-            seines Sprachmodells. Dokumente mit <code>#{"privat"}</code> und im Papierkorb bleiben
-            verborgen. Von Personen sieht ein Agent Name, Firma, Abteilung und Position.
+            {tj(
+              'Über das Model Context Protocol, solange Weile läuft. Nur von diesem Rechner aus erreichbar und mit einem Token geschützt. Was ein Agent liest, geht an den Anbieter seines Sprachmodells. Dokumente mit {tag} oder {tag2} und im Papierkorb bleiben verborgen. Von Personen sieht ein Agent Name, Firma, Abteilung und Position.',
+              { tag: <code>#privat</code>, tag2: <code>#private</code> },
+            )}
           </p>
           {status.enabled && (
             <label className="wl-help__check">
@@ -230,7 +277,7 @@ function AgentSettings({ api }: { api: WeileApi }) {
                 checked={status.allowWrite}
                 onChange={(e) => void run(() => api.setAgentAllowWrite(e.target.checked))}
               />
-              Neue Notizen und Personen anlegen erlauben (bestehende werden nie geändert)
+              {t('Neue Notizen und Personen anlegen erlauben (bestehende werden nie geändert)')}
             </label>
           )}
           {status.enabled && (
@@ -240,7 +287,7 @@ function AgentSettings({ api }: { api: WeileApi }) {
                 checked={status.peopleDetails}
                 onChange={(e) => void run(() => api.setAgentPeopleDetails(e.target.checked))}
               />
-              Kontaktdaten von Personen lesen lassen (E-Mail, Telefon, Adresse, Geburtstag, Notiz)
+              {t('Kontaktdaten von Personen lesen lassen (E-Mail, Telefon, Adresse, Geburtstag, Notiz)')}
             </label>
           )}
           {status.enabled && (
@@ -264,15 +311,15 @@ function AgentSettings({ api }: { api: WeileApi }) {
                 className="wl-btn wl-btn--small"
                 disabled={port === String(status.port)}
               >
-                Übernehmen
+                {t('Übernehmen')}
               </button>
-              <span className="wl-hint">Standard 47321; nur ändern, wenn ein anderes Programm ihn belegt.</span>
+              <span className="wl-hint">{t('Standard 47321; nur ändern, wenn ein anderes Programm ihn belegt.')}</span>
             </form>
           )}
           {status.enabled && status.running && status.url && (
             <dl className="wl-help__list">
               <div className="wl-help__row">
-                <dt>Adresse</dt>
+                <dt>{t('Adresse')}</dt>
                 <dd>
                   <code>{status.url}</code>
                 </dd>
@@ -284,14 +331,14 @@ function AgentSettings({ api }: { api: WeileApi }) {
                     {showToken ? status.token : "•".repeat(12)}
                   </code>
                   <button type="button" className="wl-btn wl-btn--small" onClick={() => setShowToken((v) => !v)}>
-                    {showToken ? "Verbergen" : "Anzeigen"}
+                    {showToken ? t('Verbergen') : t('Anzeigen')}
                   </button>
                   <button
                     type="button"
                     className="wl-btn wl-btn--small"
                     onClick={() => void run(() => api.renewAgentToken())}
                   >
-                    Neu erzeugen
+                    {t('Neu erzeugen')}
                   </button>
                 </dd>
               </div>
@@ -300,7 +347,7 @@ function AgentSettings({ api }: { api: WeileApi }) {
           {command && (
             <div className="wl-help__command">
               <label htmlFor="wl-agent-command" className="wl-hint">
-                Für Claude Code (im Terminal ausführen):
+                {t('Für Claude Code (im Terminal ausführen):')}
               </label>
               <div className="wl-help__quickstate">
                 <input
@@ -314,7 +361,7 @@ function AgentSettings({ api }: { api: WeileApi }) {
                   }}
                 />
                 <button type="button" className="wl-btn wl-btn--small" onClick={() => void copy()}>
-                  {copied ? "Kopiert" : "Kopieren"}
+                  {copied ? t('Kopiert') : t('Kopieren')}
                 </button>
               </div>
             </div>
@@ -362,12 +409,11 @@ function AutostartSettings({ api }: { api: WeileApi }) {
             disabled={busy}
             onChange={(e) => void change(e.target.checked)}
           />
-          Beim Anmelden starten (versteckt, nur Tray-Symbol)
+          {t('Beim Anmelden starten (versteckt, nur Tray-Symbol)')}
         </label>
       )}
       <p className="wl-hint">
-        Damit wirken Schnellnotiz und Erinnerungen ab der Anmeldung, ohne dass
-        du Weile erst öffnen musst.
+        {t('Damit wirken Schnellnotiz und Erinnerungen ab der Anmeldung, ohne dass du Weile erst öffnen musst.')}
       </p>
       {status?.note && <p className="wl-hint">{status.note}</p>}
       {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
@@ -417,8 +463,8 @@ function ReminderSection({ api }: { api: WeileApi }) {
   };
 
   return (
-    <section className="wl-help__quick" aria-label="Erinnerungen">
-      <h3 className="wl-help__subtitle">Erinnerungen</h3>
+    <section className="wl-help__quick" aria-label={t('Erinnerungen')}>
+      <h3 className="wl-help__subtitle">{t('Erinnerungen')}</h3>
       {settings && (
         <>
           <label className="wl-help__check">
@@ -429,14 +475,14 @@ function ReminderSection({ api }: { api: WeileApi }) {
                 void change({ ...settings, enabled: e.target.checked })
               }
             />
-            Bei Fälligkeit einer Aufgabe benachrichtigen
+            {t('Bei Fälligkeit einer Aufgabe benachrichtigen')}
           </label>
           <label className="wl-help__check">
-            Ganztägige Aufgaben um
+            {t('Ganztägige Aufgaben um')}
             <input
               type="time"
               className="wl-input wl-input--time"
-              aria-label="Uhrzeit für ganztägige Aufgaben"
+              aria-label={t('Uhrzeit für ganztägige Aufgaben')}
               value={time}
               disabled={!settings.enabled}
               onChange={(e) => setTime(e.target.value)}
@@ -447,16 +493,15 @@ function ReminderSection({ api }: { api: WeileApi }) {
             />
           </label>
           <p className="wl-hint">
-            Wirkt nur, solange Weile läuft (auch im Hintergrund). Ein Klick
-            auf die Meldung öffnet die Aufgaben.{" "}
+            {t('Wirkt nur, solange Weile läuft (auch im Hintergrund). Ein Klick auf die Meldung öffnet die Aufgaben.')}{" "}
             <button
               type="button"
               className="wl-btn wl-btn--small"
               onClick={() => void test()}
             >
-              Probemeldung
+              {t('Probemeldung')}
             </button>
-            {tested && " Gesendet – keine Meldung zu sehen? Dann in den Systemeinstellungen Benachrichtigungen für Weile erlauben."}
+            {tested && ` ${t('Gesendet – keine Meldung zu sehen? Dann in den Systemeinstellungen Benachrichtigungen für Weile erlauben.')}`}
           </p>
         </>
       )}
@@ -486,40 +531,38 @@ function DataSettings({
   return (
     <>
       {library && (
-        <section className="wl-help__quick" aria-label="Speicherort">
-          <h3 className="wl-help__subtitle">Speicherort der Bibliothek</h3>
+        <section className="wl-help__quick" aria-label={t('Speicherort')}>
+          <h3 className="wl-help__subtitle">{t('Speicherort der Bibliothek')}</h3>
           <p className="wl-help__quickstate">
             <code className="wl-help__token">{library.dir}</code>
-            {library.isDefault && <span className="wl-hint">(Standard)</span>}
+            {library.isDefault && <span className="wl-hint">{t('(Standard)')}</span>}
           </p>
           <button
             type="button"
             className="wl-btn wl-btn--small"
             onClick={() => onOpen("library")}
           >
-            Speicherort ändern …
+            {t('Speicherort ändern …')}
           </button>
         </section>
       )}
       {backups && (
-        <section className="wl-help__quick" aria-label="Backups">
-          <h3 className="wl-help__subtitle">Backups</h3>
+        <section className="wl-help__quick" aria-label={t('Backups')}>
+          <h3 className="wl-help__subtitle">{t('Backups')}</h3>
           <p className="wl-help__quickstate">
             <code className="wl-help__token">{backups.dir}</code>
-            {backups.isDefault && <span className="wl-hint">(Standard)</span>}
+            {backups.isDefault && <span className="wl-hint">{t('(Standard)')}</span>}
           </p>
           <p className="wl-hint">
-            Täglich und vor jeder Aktualisierung, aufbewahrt 7 Tage, 4 Wochen und 12 Monate.{" "}
-            {backups.backups.length === 1
-              ? "1 Backup vorhanden."
-              : `${backups.backups.length} Backups vorhanden.`}
+            {t('Täglich und vor jeder Aktualisierung, aufbewahrt 7 Tage, 4 Wochen und 12 Monate.')}{" "}
+            {tn(backups.backups.length, '1 Backup vorhanden.', '{n} Backups vorhanden.')}
           </p>
           <button
             type="button"
             className="wl-btn wl-btn--small"
             onClick={() => onOpen("backups")}
           >
-            Backups und Zielordner …
+            {t('Backups und Zielordner …')}
           </button>
         </section>
       )}
@@ -546,31 +589,40 @@ export function SettingsView({ api, onOpen }: Props) {
   }, [api]);
 
   return (
-    <main className="wl-trash wl-settings" aria-label="Einstellungen">
-      <h1 className="wl-trash__title">Einstellungen</h1>
+    <main className="wl-trash wl-settings" aria-label={t('Einstellungen')}>
+      <h1 className="wl-trash__title">{t('Einstellungen')}</h1>
       {preview && (
-        <p className="wl-hint">Die meisten Einstellungen gibt es nur in der Desktop-App.</p>
+        <p className="wl-hint">{t('Die meisten Einstellungen gibt es nur in der Desktop-App.')}</p>
       )}
       <section className="wl-settings__group" aria-labelledby="wl-settings-general">
-        <h2 id="wl-settings-general" className="wl-tasks__heading">Allgemein</h2>
+        <h2 id="wl-settings-general" className="wl-tasks__heading">
+          {t('Allgemein')}
+        </h2>
+        <LanguageSettings api={api} />
         <BackgroundSettings api={api} />
         <AutostartSettings api={api} />
         <QuickNoteSettings api={api} />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-reminders">
-        <h2 id="wl-settings-reminders" className="wl-tasks__heading">Aufgaben</h2>
+        <h2 id="wl-settings-reminders" className="wl-tasks__heading">
+          {t('Aufgaben')}
+        </h2>
         <ReminderSection api={api} />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-data">
-        <h2 id="wl-settings-data" className="wl-tasks__heading">Daten</h2>
+        <h2 id="wl-settings-data" className="wl-tasks__heading">
+          {t('Daten')}
+        </h2>
         <DataSettings api={api} onOpen={onOpen} />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-agents">
-        <h2 id="wl-settings-agents" className="wl-tasks__heading">KI-Agenten</h2>
+        <h2 id="wl-settings-agents" className="wl-tasks__heading">
+          {t('KI-Agenten')}
+        </h2>
         <AgentSettings api={api} />
       </section>
       <p className="wl-hint">
-        Tastenkürzel: <kbd>{keyLabel("Mod+/")}</kbd>
+        {t('Tastenkürzel:')} <kbd>{keyLabel("Mod+/")}</kbd>
       </p>
     </main>
   );

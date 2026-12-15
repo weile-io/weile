@@ -10,6 +10,7 @@ pub mod backup;
 pub mod blocks;
 pub mod db;
 pub mod export;
+pub mod i18n;
 pub mod library;
 pub mod model;
 pub mod people;
@@ -20,15 +21,15 @@ pub use store::{Store, DEFAULT_COALESCE_MS, HIT_END, HIT_START};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("Datenbankfehler: {0}")]
+    #[error("{}", tr!("Datenbankfehler: {0}", "Database error: {0}", .0))]
     Db(#[from] rusqlite::Error),
-    #[error("JSON-Fehler: {0}")]
+    #[error("{}", tr!("JSON-Fehler: {0}", "JSON error: {0}", .0))]
     Json(#[from] serde_json::Error),
-    #[error("Nicht gefunden: {0}")]
+    #[error("{}", tr!("Nicht gefunden: {0}", "Not found: {0}", .0))]
     NotFound(String),
-    #[error("Dateifehler: {0}")]
+    #[error("{}", tr!("Dateifehler: {0}", "File error: {0}", .0))]
     Io(#[from] std::io::Error),
-    #[error("Ungültig: {0}")]
+    #[error("{}", tr!("Ungültig: {0}", "Invalid: {0}", .0))]
     Invalid(String),
 }
 

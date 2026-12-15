@@ -11,6 +11,7 @@ import { hasFiles } from '../lib/attachments';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
+import { t } from '../i18n';
 import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
@@ -93,7 +94,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       .catch((e) => {
         if (!alive) return;
         if (/Nicht gefunden: Dokument/.test(String(e))) setMissing(true);
-        else onError(`Dokument konnte nicht geladen werden: ${String(e)}`);
+        else onError(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
       });
     return () => {
       alive = false;
@@ -103,10 +104,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const flushTitle = useCallback((): Promise<void> => {
     if (titleTimer.current) clearTimeout(titleTimer.current);
     titleTimer.current = null;
-    const t = pendingTitle.current;
+    const next = pendingTitle.current;
     pendingTitle.current = null;
-    if (t === null) return Promise.resolve();
-    return trackSave(api.setTitle(id, t))
+    if (next === null) return Promise.resolve();
+    return trackSave(api.setTitle(id, next))
       .then((m) => {
         docLinkStore.remember([m]);
         setMeta(m);
@@ -114,7 +115,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       })
       .catch((e) => {
         markFailed(`title:${id}`);
-        onError(`Titel nicht gespeichert: ${String(e)}`);
+        onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
       });
   }, [api, id, onError]);
 
@@ -145,35 +146,35 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         const merged = withRemovedBlocks(before, blocks);
         setPast({ at, blocks: merged.blocks, changed: changedBlockIds(before, blocks), removed: merged.removed });
       })
-      .catch((e) => onError(`Stand konnte nicht geladen werden: ${String(e)}`));
+      .catch((e) => onError(t('Stand konnte nicht geladen werden: {e}', { e: String(e) })));
     return () => {
       alive = false;
     };
   }, [api, id, points, index, onError]);
 
   const Pane = side ? 'section' : 'main';
-  const paneLabel = side ? 'Zweites Dokument' : undefined;
+  const paneLabel = side ? t('Zweites Dokument') : undefined;
   if (missing)
     return (
       <div className={side ? 'wl-docwrap wl-docwrap--side' : 'wl-docwrap'}>
         <Pane className="wl-doc" aria-label={paneLabel}>
-          <div className="wl-doc__toolbar" role="toolbar" aria-label="Notiz">
+          <div className="wl-doc__toolbar" role="toolbar" aria-label={t('Notiz')}>
             {onBack && !side && (
-              <button type="button" className="wl-btn wl-btn--quiet wl-tool" title="Zurück zur vorigen Ansicht (Strg/⌘ + [)" onClick={onBack}>
+              <button type="button" className="wl-btn wl-btn--quiet wl-tool" title={t('Zurück zur vorigen Ansicht (Strg/⌘ + [)')} onClick={onBack}>
                 <BackIcon />
-                <span>Zurück</span>
+                <span>{t('Zurück')}</span>
               </button>
             )}
             <span className="wl-spacer" />
             {(side?.onClose ?? onClose) && (
-              <button type="button" className="wl-btn wl-btn--quiet wl-tool" title="Schließen" onClick={side?.onClose ?? onClose}>
+              <button type="button" className="wl-btn wl-btn--quiet wl-tool" title={t('Schließen')} onClick={side?.onClose ?? onClose}>
                 <CloseIcon />
-                <span>Schließen</span>
+                <span>{t('Schließen')}</span>
               </button>
             )}
           </div>
           <div className="wl-notice" role="status">
-            <span>Dieses Dokument wurde endgültig gelöscht und lässt sich nicht mehr öffnen.</span>
+            <span>{t('Dieses Dokument wurde endgültig gelöscht und lässt sich nicht mehr öffnen.')}</span>
           </div>
         </Pane>
       </div>
@@ -193,7 +194,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         docLinkStore.remember([m]);
         setMeta(m);
       })
-      .catch((e) => onError(`Ankerzeit nicht gespeichert: ${String(e)}`));
+      .catch((e) => onError(t('Ankerzeit nicht gespeichert: {e}', { e: String(e) })));
   };
 
   const toggleHistory = async () => {
@@ -208,7 +209,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       setPoints(p);
       setIndex(Math.max(0, p.length - 1));
     } catch (e) {
-      onError(`Historie konnte nicht geladen werden: ${String(e)}`);
+      onError(t('Historie konnte nicht geladen werden: {e}', { e: String(e) }));
     }
   };
 
@@ -221,7 +222,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         setDoc(await api.getDocument(id));
         setPoints(await api.history(id));
       } catch (e) {
-        onError(`Historie konnte nicht geladen werden: ${String(e)}`);
+        onError(t('Historie konnte nicht geladen werden: {e}', { e: String(e) }));
         return;
       }
     }
@@ -242,7 +243,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       setEditorKey((k) => k + 1);
       setRefreshKey((k) => k + 1);
     } catch (e) {
-      onError(`Wiederherstellen fehlgeschlagen: ${String(e)}`);
+      onError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) }));
     } finally {
       setRestoring(false);
     }
@@ -254,7 +255,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       flushTitle();
       onTrashed(await api.trash(id));
     } catch (e) {
-      onError(`Verschieben in den Papierkorb fehlgeschlagen: ${String(e)}`);
+      onError(t('Verschieben in den Papierkorb fehlgeschlagen: {e}', { e: String(e) }));
     }
   };
 
@@ -264,7 +265,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         setMeta(m);
         setRefreshKey((k) => k + 1);
       },
-      (e) => onError(`Wiederherstellen fehlgeschlagen: ${String(e)}`),
+      (e) => onError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) })),
     );
 
   const openBlockHistory = async (blockId: string) => {
@@ -306,11 +307,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           void filesRef.current?.(Array.from(e.dataTransfer.files));
         }}
       >
-        <div className="wl-doc__toolbar" role="toolbar" aria-label="Notiz">
+        <div className="wl-doc__toolbar" role="toolbar" aria-label={t('Notiz')}>
           {onBack && !side && (
-            <button type="button" className="wl-btn wl-btn--quiet wl-tool" title="Zurück zur vorigen Ansicht (Strg/⌘ + [)" onClick={onBack}>
+            <button type="button" className="wl-btn wl-btn--quiet wl-tool" title={t('Zurück zur vorigen Ansicht (Strg/⌘ + [)')} onClick={onBack}>
               <BackIcon />
-              <span>Zurück</span>
+              <span>{t('Zurück')}</span>
             </button>
           )}
           <span className="wl-spacer" />
@@ -319,18 +320,18 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             type="button"
             className="wl-btn wl-btn--quiet wl-tool"
             aria-pressed={points !== null}
-            title="Frühere Stände ansehen und wiederherstellen"
+            title={t('Frühere Stände ansehen und wiederherstellen')}
             onClick={() => void toggleHistory()}
           >
             <ClockIcon />
-            <span>Historie</span>
+            <span>{t('Historie')}</span>
           </button>
           {onOpenWindow && windowButton && !side && (
             <button
               type="button"
               className="wl-btn wl-btn--quiet wl-btn--icon"
-              title="In neuem Fenster öffnen"
-              aria-label="In neuem Fenster öffnen"
+              title={t('In neuem Fenster öffnen')}
+              aria-label={t('In neuem Fenster öffnen')}
               onClick={() => onOpenWindow(id)}
             >
               <NewWindowIcon />
@@ -338,30 +339,30 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           )}
           {!trashed && !side && (
             <Menu
-              label="Weitere Aktionen für dieses Dokument"
+              label={t('Weitere Aktionen für dieses Dokument')}
               items={[
-                ...(onOpenWindow && windowButton ? [{ label: 'In neuem Fenster öffnen', run: () => onOpenWindow(id) }] : []),
-                { label: 'In den Papierkorb', danger: true, run: () => void moveToTrash() },
+                ...(onOpenWindow && windowButton ? [{ label: t('In neuem Fenster öffnen'), run: () => onOpenWindow(id) }] : []),
+                { label: t('In den Papierkorb'), danger: true, run: () => void moveToTrash() },
               ]}
             />
           )}
           {side && (
             <span className="wl-doc__pane">
-              <button type="button" className="wl-btn wl-btn--quiet" title="Seiten tauschen" aria-label="Seiten tauschen" onClick={side.onSwap}>
+              <button type="button" className="wl-btn wl-btn--quiet" title={t('Seiten tauschen')} aria-label={t('Seiten tauschen')} onClick={side.onSwap}>
                 ⇄
               </button>
-              <button type="button" className="wl-btn wl-btn--quiet" title="Allein öffnen (mit Kontext)" onClick={side.onPromote}>
-                Allein öffnen
+              <button type="button" className="wl-btn wl-btn--quiet" title={t('Allein öffnen (mit Kontext)')} onClick={side.onPromote}>
+                {t('Allein öffnen')}
               </button>
-              <button type="button" className="wl-btn wl-btn--quiet wl-btn--icon" aria-label="Zweites Dokument schließen" title="Schließen" onClick={side.onClose}>
+              <button type="button" className="wl-btn wl-btn--quiet wl-btn--icon" aria-label={t('Zweites Dokument schließen')} title={t('Schließen')} onClick={side.onClose}>
                 <CloseIcon />
               </button>
             </span>
           )}
           {onClose && !side && (
-            <button type="button" className="wl-btn wl-btn--quiet wl-tool" title="Notiz schließen" onClick={onClose}>
+            <button type="button" className="wl-btn wl-btn--quiet wl-tool" title={t('Notiz schließen')} onClick={onClose}>
               <CloseIcon />
-              <span>Schließen</span>
+              <span>{t('Schließen')}</span>
             </button>
           )}
         </div>
@@ -370,7 +371,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             type="button"
             className="wl-anchor"
             aria-expanded={picking}
-            title="Ankerzeit ändern"
+            title={t('Ankerzeit ändern')}
             onClick={() => setPicking((p) => !p)}
           >
             {formatLong(meta.anchorAt)}
@@ -379,9 +380,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         </div>
         {trashed && (
           <div className="wl-notice" role="status">
-            <span>Dieses Dokument liegt im Papierkorb und ist schreibgeschützt.</span>
+            <span>{t('Dieses Dokument liegt im Papierkorb und ist schreibgeschützt.')}</span>
             <button type="button" className="wl-btn" onClick={() => void restoreFromTrash()}>
-              Wiederherstellen
+              {t('Wiederherstellen')}
             </button>
           </div>
         )}
@@ -389,12 +390,12 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           <AnchorTimePicker value={meta.anchorAt} now={now} onApply={applyAnchor} onCancel={() => setPicking(false)} />
         )}
         <label htmlFor={titleId} className="wl-visually-hidden">
-          Titel
+          {t('Titel')}
         </label>
         <input
           id={titleId}
           className="wl-title"
-          placeholder="Titel (optional)"
+          placeholder={t('Titel (optional)')}
           value={title}
           readOnly={trashed}
           onChange={(e) => {
@@ -426,7 +427,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             counts={shown ? { changed: shown.changed.length, removed: shown.removed.length } : undefined}
           />
         )}
-        <Suspense fallback={<div className="wl-hint">Editor wird geladen …</div>}>
+        <Suspense fallback={<div className="wl-hint">{t('Editor wird geladen …')}</div>}>
           {shown ? (
             <Editor
               key={`past-${shown.at}`}

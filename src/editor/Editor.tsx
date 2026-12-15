@@ -1,6 +1,7 @@
 import '@blocknote/core/fonts/inter.css';
 import '@blocknote/mantine/style.css';
-import { de } from '@blocknote/core/locales';
+import { de, en } from '@blocknote/core/locales';
+import { getLang, t, tn } from '../i18n';
 import { BlockNoteView } from '@blocknote/mantine';
 import { filterSuggestionItems } from '@blocknote/core';
 import { SideMenuExtension } from '@blocknote/core/extensions';
@@ -74,7 +75,7 @@ function HistoryButton({ onOpen }: { onOpen: (blockId: string) => void }) {
   return (
     <Components.SideMenu.Button
       className="bn-button wl-sidemenu-history"
-      label="Verlauf dieses Blocks"
+      label={t('Verlauf dieses Blocks')}
       icon={<ClockIcon />}
       onClick={() => onOpen(block.id)}
     />
@@ -105,14 +106,15 @@ export function Editor({
   const editor = useCreateBlockNote(
     {
       schema,
-      dictionary: de,
+      // Sprache wird beim Anlegen festgelegt; nach einem Wechsel gilt sie ab dem nächsten Öffnen.
+      dictionary: getLang() === 'de' ? de : en,
       // Anhänge (F23): Reinziehen und Einfügen von Dateien speichert sie über die API.
       uploadFile: async (file: File, blockId?: string) => {
         try {
           const added = await api.addAttachment(file);
           return { props: { url: added.url, name: file.name } };
         } catch (e) {
-          cbs.current.onError?.(`„${file.name}“ konnte nicht gespeichert werden: ${String(e)}`);
+          cbs.current.onError?.(t('„{name}“ konnte nicht gespeichert werden: {e}', { name: file.name, e: String(e) }));
           if (blockId) setTimeout(() => editor.getBlock(blockId) && editor.removeBlocks([blockId]));
           throw e;
         }
@@ -142,7 +144,7 @@ export function Editor({
     } catch (e) {
       dirty.current = true;
       markFailed(`doc:${documentId}`);
-      cbs.current.onError?.(`Speichern fehlgeschlagen: ${String(e)}`);
+      cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
     }
   };
 
@@ -166,7 +168,7 @@ export function Editor({
           const emptyLast = last?.type === 'paragraph' && Array.isArray(last.content) && last.content.length === 0;
           editor.insertBlocks([block as never], last, emptyLast ? 'before' : 'after');
         } catch (e) {
-          cbs.current.onError?.(`„${file.name}“ konnte nicht gespeichert werden: ${String(e)}`);
+          cbs.current.onError?.(t('„{name}“ konnte nicht gespeichert werden: {e}', { name: file.name, e: String(e) }));
         }
       }
     };
@@ -207,22 +209,22 @@ export function Editor({
     const personItems: DefaultReactSuggestionItem[] = people.slice(0, 6).map((p) => ({
       title: p.displayName,
       subtext: personSubtitle(p) || undefined,
-      group: 'Personen',
+      group: t('Personen'),
       onItemClick: () => mention(p.id),
     }));
     const name = query.trim();
     if (name && !people.some((p) => p.displayName.toLowerCase() === name.toLowerCase())) {
       personItems.push({
-        title: `Neue Person „${name}“`,
-        subtext: 'anlegen und erwähnen',
-        group: 'Personen',
+        title: t('Neue Person „{name}“', { name }),
+        subtext: t('anlegen und erwähnen'),
+        group: t('Personen'),
         onItemClick: () => {
           api.createPerson({ ...emptyPerson(), ...splitName(name) }).then(
             (p) => {
               personStore.remember([p]);
               mention(p.id);
             },
-            (e) => cbs.current.onError?.(`Person konnte nicht angelegt werden: ${String(e)}`),
+            (e) => cbs.current.onError?.(t('Person konnte nicht angelegt werden: {e}', { e: String(e) })),
           );
         },
       });
@@ -230,7 +232,7 @@ export function Editor({
     const docItems: DefaultReactSuggestionItem[] = docs.map((d) => ({
       title: documentLabel(d),
       subtext: d.title ? formatDay(d.anchorAt) : d.snippet.slice(0, 60),
-      group: 'Dokumente',
+      group: t('Dokumente'),
       onItemClick: () => editor.insertInlineContent([{ type: 'docLink', props: { documentId: d.id } }, ' ']),
     }));
     return [...personItems, ...docItems];
@@ -239,13 +241,13 @@ export function Editor({
   const tagItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {
     const q = normalizeTag(query);
     const insert = (name: string) => () => editor.insertInlineContent([{ type: 'tag', props: { name } }, ' ']);
-    const known = (await api.allTags()).filter(([t]) => t.includes(q)).slice(0, 8);
-    const items: DefaultReactSuggestionItem[] = known.map(([t, n]) => ({
-      title: `#${t}`,
-      subtext: n === 1 ? '1 Dokument' : `${n} Dokumente`,
-      onItemClick: insert(t),
+    const known = (await api.allTags()).filter(([tag]) => tag.includes(q)).slice(0, 8);
+    const items: DefaultReactSuggestionItem[] = known.map(([tag, n]) => ({
+      title: `#${tag}`,
+      subtext: tn(n, '1 Dokument', '{n} Dokumente'),
+      onItemClick: insert(tag),
     }));
-    if (q && !known.some(([t]) => t === q)) items.unshift({ title: `#${q}`, subtext: 'Neues Tag', onItemClick: insert(q) });
+    if (q && !known.some(([tag]) => tag === q)) items.unshift({ title: `#${q}`, subtext: t('Neues Tag'), onItemClick: insert(q) });
     return items;
   };
 
@@ -253,10 +255,10 @@ export function Editor({
   const [duePrompt, setDuePrompt] = useState<{ left: number; bottom: number } | null>(null);
   const slashItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {
     const due: DefaultReactSuggestionItem = {
-      title: 'Fälligkeit',
-      subtext: 'Datum für eine Aufgabe, z. B. morgen oder Fr 14 Uhr',
-      aliases: ['fällig', 'faellig', 'due', 'datum', 'termin', 'deadline', 'bis'],
-      group: 'Aufgaben',
+      title: t('Fälligkeit'),
+      subtext: t('Datum für eine Aufgabe, z. B. morgen oder Fr 14 Uhr'),
+      aliases: ['fällig', 'faellig', 'due', 'datum', 'date', 'termin', 'deadline', 'bis', 'until'],
+      group: t('Aufgaben'),
       onItemClick: () => {
         const r = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0).getBoundingClientRect() : null;
         setDuePrompt(r && (r.left || r.bottom) ? { left: r.left, bottom: r.bottom } : { left: 120, bottom: 160 });
