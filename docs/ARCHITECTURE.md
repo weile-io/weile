@@ -1,137 +1,142 @@
-# Weile – Architektur & Datenmodell (Entwurf v0.3)
+# Weile – architecture & data model (draft v0.3)
 
-> Status: **Entwurf zur Prüfung.** Noch kein Code. Alles hier ist verhandelbar; offene Punkte stehen
-> am Ende unter [Offene Fragen](#9-offene-fragen) und [Risiken](#8-risiken).
+> Status: started as the design draft before any code was written; it has since been kept up to
+> date with the implementation. Sections marked "implemented" describe what was built and where it
+> deviates from the plan. Remaining risks are under [Risks](#8-risks), missing and unverified
+> things in [OPEN_ITEMS.md](OPEN_ITEMS.md).
+>
+> The app's UI is currently German only (see [OPEN_ITEMS.md](OPEN_ITEMS.md), F24). UI labels are
+> given in English here, with the German original in parentheses where it helps.
 
-## 1. Ziel
+## 1. Goal
 
-Eine lokale Desktop-App für Notizen/Dokumente, bei der der **Zeitpunkt** der primäre Bezugspunkt ist.
+A local desktop app for notes/documents where the **point in time** is the primary reference.
 
-- Mit **einem Klick** ein neues Dokument anlegen (Ankerzeitpunkt = jetzt).
-- Bearbeiten in einem **block-basierten Editor** ([BlockNote](https://www.blocknotejs.org/)).
-- **Zeitlicher Kontext steht im Vordergrund:** Timeline als Startansicht, im Dokument eine
-  Seitenleiste mit dem, was zeitlich drumherum passiert ist.
-- **Zusätzlich** explizite Verknüpfungen: Links zwischen Dokumenten und Backlinks.
-- **Vollständige Historie pro Block:** Für jeden Zeitpunkt lässt sich rekonstruieren, wie ein
-  Dokument aussah.
+- Create a new document with **one click** (anchor time = now).
+- Editing in a **block-based editor** ([BlockNote](https://www.blocknotejs.org/)).
+- **Temporal context comes first:** timeline as the home view; in a document, a sidebar with what
+  happened around it in time.
+- **In addition,** explicit connections: links between documents and backlinks.
+- **Full history per block:** for any point in time, it can be reconstructed what a document
+  looked like.
 
-Nicht-Ziele für v1: Mehrbenutzerbetrieb, Sync zwischen Geräten, Server, Mobile.
+Non-goals for v1: multiple users, sync between devices, server, mobile.
 
-## 2. Getroffene Entscheidungen
+## 2. Decisions made
 
-| Thema          | Entscheidung                                                                  |
+| Topic          | Decision                                                                       |
 |----------------|--------------------------------------------------------------------------------|
-| Plattform      | Desktop-App, **Tauri v2**                                                      |
-| Backend        | **Rust** (Tauri-Core)                                                          |
-| Speicher       | **SQLite** (eine Datei im App-Datenverzeichnis), FTS5 für Volltextsuche. Geplant: wählbarer Bibliotheksordner mit Backups und Anhängen (6.11) |
+| Platform       | Desktop app, **Tauri v2**                                                      |
+| Backend        | **Rust** (Tauri core)                                                          |
+| Storage        | **SQLite** (one file in the app data directory), FTS5 for full-text search. Planned: selectable library folder with backups and attachments (6.11) |
 | Frontend       | **React + TypeScript + Vite**                                                  |
-| Editor         | **BlockNote** (`@blocknote/core`, `@blocknote/react`, `@blocknote/mantine`; MPL-2.0) – **keine `@blocknote/xl-*`-Pakete** (GPL-3.0/kommerziell) |
-| Zeitmodell     | Ankerzeitpunkt pro Dokument (Default „jetzt“, editierbar) **+** Block-Historie  |
-| Hauptansicht   | Timeline + zeitliche Kontext-Seitenleiste; Links/Backlinks ergänzend           |
+| Editor         | **BlockNote** (`@blocknote/core`, `@blocknote/react`, `@blocknote/mantine`; MPL-2.0) – **no `@blocknote/xl-*` packages** (GPL-3.0/commercial) |
+| Time model     | Anchor time per document (default "now", editable) **+** block history         |
+| Main view      | Timeline + temporal context sidebar; links/backlinks as a complement           |
 
-Referenz für den Stack ist [Tolaria](https://github.com/refactoringhq/tolaria) (Tauri v2, React,
-TypeScript). **Bewusste Abweichungen** von Tolaria:
+The reference for the stack is [Tolaria](https://github.com/refactoringhq/tolaria) (Tauri v2,
+React, TypeScript). **Deliberate deviations** from Tolaria:
 
-- Tolaria speichert Markdown-Dateien (Dateisystem = Quelle der Wahrheit) mit einem JSON-Cache.
-  Wir speichern in **SQLite**, weil zeitliche Abfragen und Block-Historie der Kern sind und BlockNote
-  JSON als einzig verlustfreies Format empfiehlt (Markdown-Export ist laut Doku „lossy“).
-- Editor wie bei Tolaria: BlockNote (Blok wurde geprüft und wegen geringer Verbreitung verworfen,
-  siehe [Abschnitt 11](#11-editor-entscheidung-blocknote-statt-blok)).
-- Tolaria ist AGPL-3.0 – **wir übernehmen keinen Code**, nur Ideen zum Stack.
+- Tolaria stores Markdown files (file system = source of truth) with a JSON cache. We store in
+  **SQLite**, because temporal queries and block history are the core, and BlockNote recommends
+  JSON as the only lossless format (according to its docs the Markdown export is "lossy").
+- Editor as in Tolaria: BlockNote (Blok was evaluated and rejected because of low adoption, see
+  [section 11](#11-editor-decision-blocknote-instead-of-blok)).
+- Tolaria is AGPL-3.0 – **we do not take any code**, only ideas about the stack.
 
-## 3. Systemübersicht
+## 3. System overview
 
 ```
-┌──────────────────────────── Tauri-Fenster (WebView) ────────────────────────────┐
-│ React-App                                                                       │
-│  ├─ TimelineView        (Startansicht, Dokumente nach Ankerzeit)                │
+┌──────────────────────────── Tauri window (WebView) ─────────────────────────────┐
+│ React app                                                                       │
+│  ├─ TimelineView        (home view, documents by anchor time)                   │
 │  ├─ DocumentView                                                                │
 │  │   ├─ AnchorTimePicker                                                        │
 │  │   ├─ EditorAdapter ── BlockNote (useCreateBlockNote, onChange)               │
-│  │   └─ ContextSidebar  (zeitlich nah · gleichzeitig bearbeitet · Backlinks)    │
-│  ├─ HistoryView         (Dokument zum Zeitpunkt X, Zeitschieberegler)           │
-│  └─ api/  typisierte Wrapper um Tauri invoke()                                  │
+│  │   └─ ContextSidebar  (close in time · edited at the same time · backlinks)   │
+│  ├─ HistoryView         (document at time X, time slider)                       │
+│  └─ api/  typed wrappers around Tauri invoke()                                  │
 └───────────────────────────────┬─────────────────────────────────────────────────┘
                                 │ invoke (JSON, serde)
 ┌───────────────────────────────▼─────────────────────────────────────────────────┐
 │ Rust (src-tauri)                                                                │
-│  commands/   dünne Tauri-Commands, nur Validierung + Delegation                 │
-│  service/    documents, save (Diff), history (Rekonstruktion), context, links   │
-│  model/      Document, Block (serde-Typen für BlockNotes JSON)                   │
-│  db/         Verbindung, Migrationen, Repositories (SQL)                        │
+│  commands/   thin Tauri commands, validation + delegation only                  │
+│  service/    documents, save (diff), history (reconstruction), context, links   │
+│  model/      Document, Block (serde types for BlockNote's JSON)                  │
+│  db/         connection, migrations, repositories (SQL)                         │
 └───────────────────────────────┬─────────────────────────────────────────────────┘
                                 │
                        SQLite (WAL) – weile.db
 ```
 
-**Grundsatz:** Die Logik (Diff, Versionierung, Kontext-Abfragen) liegt **in Rust**, nicht im
-Frontend. Das Frontend schickt beim Speichern den kompletten Editor-Stand; Rust entscheidet, was
-sich geändert hat. Das hält die Historie konsistent, egal welche Editor-Events es gibt, und ist ohne
-UI testbar.
+**Principle:** the logic (diff, versioning, context queries) lives **in Rust**, not in the
+frontend. On save, the frontend sends the complete editor state; Rust decides what has changed.
+That keeps the history consistent regardless of which editor events occur, and it is testable
+without a UI.
 
-## 4. Zeitmodell
+## 4. Time model
 
-- **Speicherung:** Alle Zeitpunkte als `INTEGER` = Unix-Millisekunden **UTC**.
-- **Anzeige-Zeitzone:** Zum Ankerzeitpunkt wird zusätzlich die IANA-Zeitzone gespeichert
-  (`anchor_tz`, z. B. `Europe/Berlin`), damit „Meeting um 14:00“ auch nach einer Reise korrekt
-  angezeigt wird.
-- **Drei Zeitarten, klar getrennt:**
-  1. `anchor_at` – fachlicher Bezugspunkt des Dokuments (editierbar, Default = Erstellzeit).
-  2. `created_at` / `updated_at` – technische Zeiten (nicht editierbar).
-  3. `valid_from` in den Versionstabellen – ab wann ein Stand galt (Historie).
-- Änderungen am Ankerzeitpunkt und am Titel werden selbst auch versioniert
-  (`document_versions`), damit „wann wurde das Meeting umdatiert?“ beantwortbar bleibt.
+- **Storage:** all points in time as `INTEGER` = Unix milliseconds **UTC**.
+- **Display time zone:** the IANA time zone is stored alongside the anchor time (`anchor_tz`,
+  e.g. `Europe/Berlin`), so that "meeting at 14:00" is still shown correctly after travelling.
+- **Three kinds of time, clearly separated:**
+  1. `anchor_at` – the document's business point of reference (editable, default = creation
+     time).
+  2. `created_at` / `updated_at` – technical times (not editable).
+  3. `valid_from` in the version tables – from when a state applied (history).
+- Changes to the anchor time and the title are versioned too (`document_versions`), so that
+  "when was the meeting rescheduled?" remains answerable.
 
-## 5. Datenmodell (SQLite)
+## 5. Data model (SQLite)
 
-IDs sind **UUIDv7** als `TEXT` (zeitlich sortierbar, global eindeutig). Block-IDs kommen von BlockNote
-und sind nur innerhalb eines Dokuments sicher eindeutig → Blöcke werden über
-`(document_id, block_id)` adressiert.
+IDs are **UUIDv7** as `TEXT` (sortable by time, globally unique). Block IDs come from BlockNote
+and are only reliably unique within one document → blocks are addressed by
+`(document_id, block_id)`.
 
 ```sql
--- Aktueller Stand ----------------------------------------------------------------
+-- Current state ---------------------------------------------------------------
 
 CREATE TABLE documents (
   id          TEXT PRIMARY KEY,           -- UUIDv7
   title       TEXT NOT NULL DEFAULT '',
   anchor_at   INTEGER NOT NULL,           -- ms UTC
-  anchor_tz   TEXT NOT NULL,              -- IANA-Zone
+  anchor_tz   TEXT NOT NULL,              -- IANA zone
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL,
-  deleted_at  INTEGER                     -- Soft Delete (Historie bleibt erhalten)
+  deleted_at  INTEGER                     -- soft delete (history is kept)
 );
 CREATE INDEX idx_documents_anchor ON documents(anchor_at) WHERE deleted_at IS NULL;
 
 CREATE TABLE blocks (
   document_id TEXT NOT NULL REFERENCES documents(id),
-  block_id    TEXT NOT NULL,              -- ID aus BlockNote
+  block_id    TEXT NOT NULL,              -- ID from BlockNote
   type        TEXT NOT NULL,              -- 'paragraph', 'header', 'list', ...
   props       TEXT NOT NULL,              -- JSON (BlockNote block.props)
-  content     TEXT,                       -- JSON (Inline-Content / TableContent; NULL z. B. bei Bildern)
+  content     TEXT,                       -- JSON (inline content / TableContent; NULL e.g. for images)
   updated_at  INTEGER NOT NULL,
   PRIMARY KEY (document_id, block_id)
 );
 
--- Struktur (Reihenfolge + Verschachtelung) eines Dokuments als ein JSON-Objekt:
--- Baum nur aus IDs: [{ "id": "...", "children": [ ... ] }, ...] in Dokument-Reihenfolge.
+-- Structure (order + nesting) of a document as one JSON object:
+-- tree of IDs only: [{ "id": "...", "children": [ ... ] }, ...] in document order.
 CREATE TABLE document_structure (
   document_id TEXT PRIMARY KEY REFERENCES documents(id),
   structure   TEXT NOT NULL,              -- JSON
   updated_at  INTEGER NOT NULL
 );
 
--- Historie ---------------------------------------------------------------------
+-- History ---------------------------------------------------------------------
 
 CREATE TABLE block_versions (
-  version_id  INTEGER PRIMARY KEY,        -- monoton
+  version_id  INTEGER PRIMARY KEY,        -- monotonic
   document_id TEXT NOT NULL,
   block_id    TEXT NOT NULL,
   op          TEXT NOT NULL CHECK (op IN ('create','update','delete')),
-  type        TEXT,                       -- vollständiger Stand (Snapshot), kein Delta
+  type        TEXT,                       -- complete state (snapshot), not a delta
   props       TEXT,
   content     TEXT,
   valid_from  INTEGER NOT NULL,           -- ms UTC
-  last_edit   INTEGER NOT NULL            -- für das Zusammenfassen (Coalescing)
+  last_edit   INTEGER NOT NULL            -- for coalescing
 );
 CREATE INDEX idx_bv_block ON block_versions(document_id, block_id, valid_from);
 CREATE INDEX idx_bv_time  ON block_versions(valid_from);
@@ -139,13 +144,13 @@ CREATE INDEX idx_bv_time  ON block_versions(valid_from);
 CREATE TABLE structure_versions (
   version_id  INTEGER PRIMARY KEY,
   document_id TEXT NOT NULL,
-  structure   TEXT NOT NULL,              -- JSON wie document_structure.structure
+  structure   TEXT NOT NULL,              -- JSON like document_structure.structure
   valid_from  INTEGER NOT NULL,
   last_edit   INTEGER NOT NULL
 );
 CREATE INDEX idx_sv_doc ON structure_versions(document_id, valid_from);
 
-CREATE TABLE document_versions (           -- Titel / Ankerzeit / Löschung
+CREATE TABLE document_versions (           -- title / anchor time / deletion
   version_id  INTEGER PRIMARY KEY,
   document_id TEXT NOT NULL,
   title       TEXT NOT NULL,
@@ -155,12 +160,12 @@ CREATE TABLE document_versions (           -- Titel / Ankerzeit / Löschung
   valid_from  INTEGER NOT NULL
 );
 
-CREATE TABLE settings (                    -- einfache Schlüssel/Wert-Einstellungen
+CREATE TABLE settings (                    -- simple key/value settings
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL                       -- JSON
 );
 
--- Abgeleitete Daten (bei jedem Speichern aus `blocks` neu berechnet) -------------
+-- Derived data (recalculated from `blocks` on every save) ----------------------
 
 CREATE TABLE links (
   source_document_id TEXT NOT NULL,
@@ -170,25 +175,25 @@ CREATE TABLE links (
 );
 CREATE INDEX idx_links_target ON links(target_document_id);
 
-CREATE TABLE tags (                       -- aus `tag`-Inline-Elementen abgeleitet
+CREATE TABLE tags (                       -- derived from `tag` inline elements
   document_id TEXT NOT NULL,
   block_id    TEXT NOT NULL,
-  tag         TEXT NOT NULL,                -- normalisiert: klein, ohne '#'
+  tag         TEXT NOT NULL,                -- normalised: lower case, without '#'
   PRIMARY KEY (document_id, block_id, tag)
 );
 CREATE INDEX idx_tags_tag ON tags(tag);
 
-CREATE TABLE tasks (                      -- aus `checkListItem`-Blöcken abgeleitet (Migration 0002)
+CREATE TABLE tasks (                      -- derived from `checkListItem` blocks (migration 0002)
   document_id TEXT NOT NULL,
   block_id    TEXT NOT NULL,
   checked     INTEGER NOT NULL,             -- props.checked
-  text        TEXT NOT NULL,                -- Klartext des Blocks ohne Kinder
-  checked_at  INTEGER,                      -- seit wann abgehakt; NULL wenn offen
-  due_at      INTEGER,                      -- Fälligkeit (Migration 0003); ganztägig: Tagesbeginn
+  text        TEXT NOT NULL,                -- plain text of the block without children
+  checked_at  INTEGER,                      -- since when checked; NULL if open
+  due_at      INTEGER,                      -- due date (migration 0003); all-day: start of day
   due_all_day INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (document_id, block_id)
 );
-CREATE TABLE reminders_sent (              -- verschickte Erinnerungen (Migration 0004), nicht abgeleitet
+CREATE TABLE reminders_sent (              -- reminders sent (migration 0004), not derived
   document_id TEXT NOT NULL,
   block_id    TEXT NOT NULL,
   due_at      INTEGER NOT NULL,
@@ -203,763 +208,775 @@ CREATE VIRTUAL TABLE blocks_fts USING fts5(
 );
 ```
 
-### Warum Inhalt pro Block, Struktur pro Dokument?
+### Why content per block, structure per document?
 
-Wäre die Position Teil jeder Block-Version, würde das Einfügen eines Absatzes oben eine neue
-„move“-Version für **jeden** folgenden Block erzeugen – die Historie wäre voller Rauschen. Deshalb:
+If the position were part of every block version, inserting a paragraph at the top would create a
+new "move" version for **every** following block – the history would be full of noise. Therefore:
 
-- **Inhalt** eines Blocks → `block_versions` (echte Block-Historie, wie gewünscht).
-- **Reihenfolge/Verschachtelung** → ein kleines Strukturobjekt pro Dokument (nur IDs), das als
-  Ganzes versioniert wird. Es ist auch bei großen Dokumenten nur wenige KB groß.
+- A block's **content** → `block_versions` (real block history, as intended).
+- **Order/nesting** → a small structure object per document (IDs only), versioned as a whole.
+  Even for large documents it is only a few KB.
 
-Snapshots statt Deltas: Jede Version enthält den vollen Block-Inhalt. Blöcke sind klein, das macht
-die Rekonstruktion trivial und robust. (Kompression/Deltas sind eine spätere Optimierung, falls die
-DB-Größe je relevant wird.)
+Snapshots instead of deltas: every version contains the full block content. Blocks are small;
+this makes reconstruction trivial and robust. (Compression/deltas are a later optimisation, should
+the DB size ever matter.)
 
-## 6. Kernabläufe
+## 6. Core flows
 
-### 6.1 Dokument anlegen (ein Klick)
+### 6.1 Creating a document (one click)
 
-`create_document()` → neue UUIDv7, `anchor_at = now`, `anchor_tz` = Systemzone, leerer Titel,
-eine leere Struktur, erste `document_versions`-Zeile. Frontend navigiert direkt in den Editor,
-Fokus im ersten Block.
+`create_document()` → new UUIDv7, `anchor_at = now`, `anchor_tz` = system zone, empty title, an
+empty structure, first `document_versions` row. The frontend navigates straight into the editor,
+focus in the first block.
 
-### 6.1a Titel
+### 6.1a Title
 
-Eigenes, optionales Titelfeld über dem Editor (`documents.title`, versioniert über
-`document_versions`). Ist es leer, zeigen Timeline, Seitenleiste und `docLink`-Elemente die
-formatierte Ankerzeit (z. B. „Do, 6. Dez. 14:32“). Der Titel gehört nicht zum BlockNote-Inhalt.
+A separate, optional title field above the editor (`documents.title`, versioned via
+`document_versions`). If it is empty, the timeline, sidebar and `docLink` elements show the
+formatted anchor time (e.g. „Do, 6. Dez. 14:32“). The title is not part of the BlockNote
+content.
 
-### 6.2 Speichern & Block-Diff
+### 6.2 Saving & block diff
 
-1. BlockNote meldet Änderungen über `editor.onChange`. Das Frontend **entprellt** (≈ 1 s nach der
-   letzten Eingabe sowie beim Verlassen des Dokuments) und schickt den vollständigen Stand
-   `editor.document` (Block-Baum) per `save_document(document_id, blocks)` an Rust.
-   - BlockNote liefert über `getChanges()` zusätzlich typisierte Änderungen pro Block
-     (`insert`/`delete`/`update`/`move`, mit Block-ID und `source` wie `local`/`paste`/`undo`).
-     Diese nutzen wir **nicht als Quelle der Wahrheit**, sondern höchstens als Metadaten
-     (z. B. „eingefügt per Paste“). Grund: Ein Diff in Rust gegen den gespeicherten Stand ist
-     robust gegen verlorene Events, App-Abstürze und Editor-Updates.
-2. Rust flacht den Baum ab (Inhalt pro Block + ID-Struktur) und in **einer Transaktion**:
-   - Für jeden Block: Vergleich mit `blocks` (über `type`/`props`/`content`, JSON kanonisch serialisiert).
-     - neu → `create`, geändert → `update`, fehlt → `delete`.
-   - ID-Struktur (Reihenfolge + `children`) mit `document_structure` vergleichen.
-   - `blocks`, `document_structure`, `links`, `blocks_fts` aktualisieren.
-3. **Coalescing:** Ist die letzte Version desselben Blocks ein `update`/`create` mit
-   `now - last_edit < 30 s`, wird **diese Zeile überschrieben** (`props`/`content`, `last_edit`),
-   statt eine neue anzulegen. `valid_from` bleibt der Beginn der Bearbeitungsphase. Gleiches für die
-   Struktur. Das Fenster (30 s) ist eine Einstellung.
+1. BlockNote reports changes via `editor.onChange`. The frontend **debounces** (≈ 1 s after the
+   last input, and when leaving the document) and sends the complete state `editor.document`
+   (block tree) to Rust via `save_document(document_id, blocks)`.
+   - Via `getChanges()` BlockNote also provides typed changes per block
+     (`insert`/`delete`/`update`/`move`, with block ID and a `source` such as
+     `local`/`paste`/`undo`). We do **not use these as the source of truth**, at most as metadata
+     (e.g. "inserted by paste"). Reason: a diff in Rust against the stored state is robust against
+     lost events, app crashes and editor updates.
+2. Rust flattens the tree (content per block + ID structure) and, in **one transaction**:
+   - For each block: compare with `blocks` (by `type`/`props`/`content`, JSON serialised
+     canonically).
+     - new → `create`, changed → `update`, missing → `delete`.
+   - Compare the ID structure (order + `children`) with `document_structure`.
+   - Update `blocks`, `document_structure`, `links`, `blocks_fts`.
+3. **Coalescing:** if the last version of the same block is an `update`/`create` with
+   `now - last_edit < 30 s`, **that row is overwritten** (`props`/`content`, `last_edit`) instead
+   of creating a new one. `valid_from` stays the start of the editing phase. The same for the
+   structure. The window (30 s) is a setting.
 
-### 6.3 Stand zum Zeitpunkt T rekonstruieren
+### 6.3 Reconstructing the state at time T
 
-1. Struktur: letzte `structure_versions`-Zeile mit `valid_from <= T`.
-2. Für jede Block-ID darin: letzte `block_versions`-Zeile mit `valid_from <= T` und `op != 'delete'`.
-3. Daraus den BlockNote-Block-Baum zusammensetzen → BlockNote mit `editable={false}` anzeigen.
+1. Structure: last `structure_versions` row with `valid_from <= T`.
+2. For each block ID in it: last `block_versions` row with `valid_from <= T` and
+   `op != 'delete'`.
+3. Assemble the BlockNote block tree from that → show BlockNote with `editable={false}`.
 
-Bekannte Unschärfe: Durch Coalescing sind Zwischenstände innerhalb eines 30-s-Fensters nicht
-abrufbar. Das ist gewollt.
+Known imprecision: because of coalescing, intermediate states within a 30 s window cannot be
+retrieved. That is intended.
 
-Historienpunkte (für den Regler) sind die `last_edit`-Zeitpunkte aller Versionen; Punkte, die mitten
-in einer anderen (zusammengefassten) Bearbeitungsphase liegen, entfallen, weil die Rekonstruktion
-dort ohnehin schon das Ende dieser Phase zeigt. Ein `delete` wird nie zusammengefasst; folgt danach
-wieder eine Version derselben ID (BlockNote-Undo, siehe `docs/spikes/blocknote-ids.md`), wird sie als
-neues `create` geführt.
+History points (for the slider) are the `last_edit` times of all versions; points that fall in the
+middle of another (coalesced) editing phase are dropped, because reconstruction there already
+shows the end of that phase. A `delete` is never coalesced; if another version of the same ID
+follows (BlockNote undo, see `docs/spikes/blocknote-ids.md`), it is recorded as a new `create`.
 
-Beim Anzeigen eines früheren Stands vergleicht das Frontend mit dem Stand davor:
-`changedBlockIds` markiert neue/geänderte Blöcke, `withRemovedBlocks` (`src/lib/blocks.ts`) setzt
-die in diesem Schritt entfernten Blöcke als „Geister“ an ihre alte Stelle (hinter den letzten noch
-vorhandenen Vorgänger unter demselben Elternblock; verschobene Kinder werden nicht verdoppelt).
-Das betrifft nur die Anzeige; „Diesen Stand wiederherstellen“ arbeitet weiter auf dem Backend-Stand.
+When showing an earlier state, the frontend compares it with the state before:
+`changedBlockIds` marks new/changed blocks, `withRemovedBlocks` (`src/lib/blocks.ts`) places the
+blocks removed in that step as "ghosts" at their old position (after the last predecessor that
+still exists under the same parent block; moved children are not duplicated). This only affects
+the display; "Restore this state" keeps working on the backend state.
 
-### 6.3a Historie pro Block
+### 6.3a Per-block history
 
-`block_history(dokument, block)` liefert alle `block_versions`-Zeilen eines Blocks, älteste zuerst,
-jeweils als Block ohne Kinder (Kinder haben ihre eigene Historie) mit `at` (= `valid_from`),
-`until` (= `last_edit`) und `deleted`. Die Oberfläche (Uhr im Seitenmenü eines Blocks oder
-`Strg/⌘ + Umschalt + H`) zeigt sie neueste zuerst mit einem Wort-Diff zur Fassung davor
-(`src/lib/diff.ts`, längste gemeinsame Teilfolge über Wörter; bei sehr langen Blöcken nur
-„alt raus, neu rein“).
+`block_history(document, block)` returns all `block_versions` rows of a block, oldest first, each
+as a block without children (children have their own history) with `at` (= `valid_from`),
+`until` (= `last_edit`) and `deleted`. The UI (clock in a block's side menu or
+`Ctrl/⌘ + Shift + H`) shows them newest first with a word diff against the previous version
+(`src/lib/diff.ts`, longest common subsequence over words; for very long blocks just "old out,
+new in").
 
-`restore_block(dokument, version_id)` setzt Typ, Eigenschaften und Inhalt des Blocks auf die
-Fassung zurück; Kinder und Position bleiben. Es läuft über `save_document`, aber **ohne
-Zusammenfassen**: Sonst überschriebe ein Zurücksetzen innerhalb von 30 s nach dem letzten Tippen
-genau diese letzte Fassung, und sie wäre aus der Historie verschwunden. Vor dem Öffnen und vor dem
-Zurücksetzen speichert der Editor ausstehende Änderungen; danach wird er neu geladen und springt zum
-Block. Gelöschte Blöcke lassen sich so nicht zurückholen (sie haben keinen Ort mehr im Editor),
-dafür bleibt die Historie des ganzen Dokuments.
+`restore_block(document, version_id)` resets the block's type, properties and content to that
+version; children and position stay. It goes through `save_document`, but **without
+coalescing**: otherwise a reset within 30 s of the last keystroke would overwrite exactly that
+last version, and it would vanish from the history. Before opening and before resetting, the
+editor saves pending changes; afterwards it is reloaded and jumps to the block. Deleted blocks
+cannot be brought back this way (they no longer have a place in the editor); the history of the
+whole document remains for that.
 
-### 6.4 Zeitlicher Kontext (Seitenleiste)
+### 6.4 Temporal context (sidebar)
 
-Drei Abschnitte, alle aus Indizes beantwortbar:
+Three sections, all answerable from indexes:
 
-1. **Zeitlich nah:** Dokumente mit `anchor_at` im Fenster ±N, sortiert nach
-   `|anchor_at − mein anchor_at|`. N ist über einen **Regler** in der Seitenleiste einstellbar, in
-   Stufen: ±1 h · ±3 h · ±12 h · ±1 Tag · ±3 Tage · ±1 Woche · ±1 Monat. Default ±12 h. Die gewählte
-   Stufe wird global gespeichert (Tabelle `settings`), nicht pro Dokument.
-2. **Gleichzeitig bearbeitet:** Dokumente, die `block_versions` mit `valid_from` innerhalb der
-   Bearbeitungszeiträume des aktuellen Dokuments haben („woran habe ich parallel gearbeitet?“).
-   Dieser Kontext fällt aus der Block-Historie quasi gratis ab.
+1. **Close in time:** documents with `anchor_at` in the window ±N, sorted by
+   `|anchor_at − my anchor_at|`. N is adjustable via a **selector** in the sidebar, in steps:
+   ±1 h · ±3 h · ±12 h · ±1 day · ±3 days · ±1 week · ±1 month. Default ±12 h. The chosen step is
+   stored globally (table `settings`), not per document.
+2. **Edited at the same time:** documents that have `block_versions` with `valid_from` within the
+   editing periods of the current document ("what was I working on in parallel?"). This context
+   comes almost for free from the block history.
 3. **Backlinks:** `links WHERE target_document_id = ?`.
 
-### 6.4a Zwei Dokumente nebeneinander
+### 6.4a Two documents side by side
 
-Reine Frontend-Sache, das Backend weiß davon nichts. Die Route eines Dokuments trägt optional ein
-zweites (`{ view: 'doc', id, side }`). Dann rendert `App` zwei `DocumentView`s nebeneinander. Das
-zweite hat eine eigene Kopfzeile (Tauschen, Allein öffnen, Schließen) statt „Löschen“, und
-die Kontext-Seitenleiste fällt in dieser Zeit weg, weil drei Spalten zu schmal würden.
+Purely a frontend matter; the backend knows nothing about it. A document's route optionally
+carries a second one (`{ view: 'doc', id, side }`). `App` then renders two `DocumentView`s side by
+side. The second has its own header (Swap, Open alone, Close) instead of "Delete", and the context
+sidebar is dropped for that time, because three columns would get too narrow.
 
-- **Nie dasselbe Dokument zweimal:** Zwei Editoren desselben Dokuments würden sich beim Speichern
-  gegenseitig überschreiben. `openSide` lehnt das Hauptdokument ab. Wird das zweite Dokument zum
-  Hauptdokument (Link, Palette, „Allein öffnen“), schließt sich die zweite Spalte.
-- **Navigation:** Wechselt das Hauptdokument (Dokument-Link, Palette), bleibt das zweite offen.
-  Timeline, Aufgaben und Papierkorb heben die Teilung auf. Jede Änderung der Teilung ist ein
-  eigener Eintrag im Verlauf, `Strg/⌘ + [` stellt sie wieder her.
-- **Speichern:** Jeder Editor speichert für sich und meldet sich bei `pendingSaves` an. Beim
-  Tauschen werden beide neu aufgebaut und speichern beim Abbauen.
-- **Eindeutige IDs:** Titel-, Ankerzeit-, Fälligkeits- und Historienfeld holen ihre `id` über
-  `useId`, damit Labels in beiden Spalten das richtige Feld treffen.
+- **Never the same document twice:** two editors of the same document would overwrite each other
+  on save. `openSide` rejects the main document. If the second document becomes the main document
+  (link, palette, "Open alone"), the second column closes.
+- **Navigation:** if the main document changes (document link, palette), the second stays open.
+  Timeline, Tasks and Trash end the split. Every change of the split is its own history entry;
+  `Ctrl/⌘ + [` restores it.
+- **Saving:** each editor saves on its own and registers with `pendingSaves`. When swapping, both
+  are rebuilt and save when they are torn down.
+- **Unique IDs:** the title, anchor time, due date and history fields get their `id` via `useId`,
+  so that labels in both columns hit the right field.
 
-### 6.5 Links zwischen Dokumenten
+### 6.5 Links between documents
 
-- Eigener **Inline-Content-Typ `docLink`** (BlockNote `createReactInlineContentSpec`,
-  `content: "none"`, `props: { documentId }`), analog zum offiziellen Mentions-Beispiel.
-  Angezeigt wird der **aktuelle Titel** des Ziels (live aufgelöst), gespeichert nur die ID – so
-  brechen Links bei Umbenennung nicht.
-- Einfügen über ein **Vorschlagsmenü** (`SuggestionMenuController`) mit Trigger `@` (ggf. zusätzlich
-  `[[`), das Dokumente per Titel-Suche **und** zeitlicher Nähe vorschlägt.
-- Beim Speichern sammelt Rust alle `docLink`-Elemente aus `content` → Tabelle `links`.
-- Normale Web-Links bleiben BlockNotes eingebaute `link`-Inline-Elemente (`href`).
+- A custom **inline content type `docLink`** (BlockNote `createReactInlineContentSpec`,
+  `content: "none"`, `props: { documentId }`), analogous to the official mentions example.
+  The **current title** of the target is displayed (resolved live); only the ID is stored – so
+  links do not break on rename.
+- Inserted via a **suggestion menu** (`SuggestionMenuController`) with the trigger `@` (possibly
+  also `[[`), which suggests documents by title search **and** temporal proximity.
+- On save, Rust collects all `docLink` elements from `content` → table `links`.
+- Normal web links remain BlockNote's built-in `link` inline elements (`href`).
 
 ### 6.5a Tags
 
-- Eigener **Inline-Content-Typ `tag`** (`props: { name }`), gleiche Technik wie `docLink`. Eingabe
-  über ein Vorschlagsmenü mit Trigger `#`, das vorhandene Tags vorschlägt oder ein neues anlegt.
-- Beim Speichern sammelt Rust alle `tag`-Elemente → Tabelle `tags` (pro Block). Da Tags im
-  Block-Inhalt stehen, ist über `block_versions` nachvollziehbar, **wann** ein Tag gesetzt wurde.
-- Normalisierung: Kleinschreibung, Unicode-NFC, kein `#`; Anzeige in der ursprünglichen Schreibweise
-  des Inline-Elements.
-- Kontext: In der Seitenleiste werden zeitlich nahe Dokumente mit gemeinsamem Tag hervorgehoben;
-  zusätzlich eine Tag-Ansicht = Timeline gefiltert auf ein Tag.
+- A custom **inline content type `tag`** (`props: { name }`), same technique as `docLink`. Input
+  via a suggestion menu with the trigger `#`, which suggests existing tags or creates a new one.
+- On save, Rust collects all `tag` elements → table `tags` (per block). Since tags are part of the
+  block content, `block_versions` shows **when** a tag was set.
+- Normalisation: lower case, Unicode NFC, no `#`; displayed in the original spelling of the
+  inline element.
+- Context: in the sidebar, documents close in time that share a tag are highlighted; in addition
+  a tag view = timeline filtered to one tag.
 
-### 6.5b Löschen
+### 6.5b Deleting
 
-- **Papierkorb (Soft Delete):** `documents.deleted_at` wird gesetzt (und in `document_versions`
-  versioniert). Das Dokument verschwindet aus Timeline, Kontext, Suche und Vorschlagsmenüs; Links
-  darauf werden als „gelöscht“ angezeigt. Wiederherstellen setzt `deleted_at` zurück.
-- **Endgültig löschen** (einzeln im Papierkorb oder „Papierkorb leeren“, mit Bestätigung):
-  in einer Transaktion alle Zeilen des Dokuments aus `documents`, `blocks`, `document_structure`,
-  `block_versions`, `structure_versions`, `document_versions`, `links` (als Quelle), `tags`,
-  `blocks_fts` entfernen. Eingehende `links` bleiben als „Ziel existiert nicht mehr“ sichtbar.
-- Danach `PRAGMA secure_delete = ON` (dauerhaft gesetzt) **und** `VACUUM`, damit die Inhalte auch
-  physisch aus der Datei und dem WAL verschwinden. Hinweis an den Nutzer: Backups/Kopien der
-  DB-Datei sind davon nicht betroffen.
-- Kein automatisches Leeren des Papierkorbs in v1.
+- **Trash (soft delete):** `documents.deleted_at` is set (and versioned in `document_versions`).
+  The document disappears from the timeline, context, search and suggestion menus; links to it are
+  shown as "deleted". Restoring resets `deleted_at`.
+- **Delete permanently** (individually in the trash or "Empty trash", with confirmation): in one
+  transaction remove all rows of the document from `documents`, `blocks`, `document_structure`,
+  `block_versions`, `structure_versions`, `document_versions`, `links` (as source), `tags`,
+  `blocks_fts`. Incoming `links` remain visible as "target no longer exists".
+- Then `PRAGMA secure_delete = ON` (set permanently) **and** `VACUUM`, so that the content also
+  disappears physically from the file and the WAL. Notice to the user: backups/copies of the DB
+  file are not affected.
+- No automatic emptying of the trash in v1.
 
-### 6.5c Aufgaben
+### 6.5c Tasks
 
-- **Eine Aufgabe ist ein Block**, und zwar BlockNotes eingebauter Checklisten-Block
-  (`checkListItem`, `props.checked`). Es gibt kein eigenes Aufgabenobjekt. Damit funktionieren
-  Historie, Kontext-Seitenleiste, Suche, Export und Papierkorb ohne Zusatzarbeit, und eine Aufgabe
-  steht immer dort, wo sie entstanden ist.
-- Beim Speichern leitet Rust daraus die Tabelle `tasks` ab, genau wie `links` und `tags`.
-  `checked_at` wird beim Abhaken auf den Speicherzeitpunkt gesetzt und bleibt bei späteren
-  Textänderungen erhalten; wird die Aufgabe wieder geöffnet, fällt es weg. Wegen des
-  Zusammenfassens (6.2) ist der Zeitpunkt auf etwa 30 s genau.
-- Bestehende Datenbanken übernimmt die Migration `0003_tasks.sql` (nach `0002_people.sql`): Text aus `blocks_fts`, als
-  `checked_at` mangels besserer Angabe `blocks.updated_at`.
-- `list_tasks`: offene Aufgaben nach Ankerzeit des Dokuments (neueste zuerst), innerhalb eines
-  Dokuments in Dokument-Reihenfolge (aus `document_structure`); danach höchstens 100 erledigte,
-  zuletzt abgehakte zuerst. Dokumente im Papierkorb fehlen.
-- `set_task_checked` ändert `props.checked` im gespeicherten Stand und ruft `save_document` auf.
-  Abhaken aus der Aufgabenliste ist damit eine normale Bearbeitung mit Historie.
-- **Fälligkeit** ist ein eigener Inline-Content-Typ `due` (`props: { at, allDay, tz }`) im Text
-  der Aufgabe, gebaut wie `tag`. `at` in ms UTC, bei `allDay` der Beginn des lokalen Tags; `tz`
-  ist die Zone, in der die Fälligkeit gemeint ist (für den Export). Rust leitet daraus
-  `tasks.due_at`/`due_all_day` ab; stehen mehrere `due` im Block, gilt die früheste. Ein `due` in
-  einem normalen Absatz wird angezeigt, macht ihn aber nicht zur Aufgabe.
-  - Eingabe über das Slash-Menü („Fälligkeit“), nicht über ein eigenes Auslösezeichen: BlockNote
-    öffnet ein Vorschlagsmenü bei jedem Vorkommen des Zeichens, und mit `!` würde „Achtung!“ plus
-    Enter ein Datum einfügen.
-  - Die Texteingabe nutzt denselben Parser wie die Ankerzeit, aber in die Zukunft gerichtet
-    (`parseDue`: „Fr“ = nächster Freitag, „3.1.“ = nächster 3. Januar, „nächste Woche“ = Montag).
-    Ohne Uhrzeit ist die Fälligkeit ganztägig und gilt erst ab dem Folgetag als überfällig.
-  - `set_task_due` ersetzt alle `due`-Elemente des Blocks durch eines am Ende (oder entfernt sie)
-    und speichert über `save_document`, also mit Historie.
-  - Fälligkeiten erscheinen **nicht in der Timeline**: Die Timeline ordnet nach Ankerzeit (wann
-    etwas war), Fälligkeit ist eine zweite, in die Zukunft gerichtete Zeitachse. Sie stehen in der
-    Aufgabenansicht und als Chip im Dokument.
-  - Markdown-Export: `📅 JJJJ-MM-TT`, mit Uhrzeit `📅 JJJJ-MM-TT HH:MM` (Schreibweise des
-    Obsidian-Plugins „Tasks“, das nur das Datum auswertet).
-- **An Dokumentkarten:** `DocumentMeta` trägt `openTasks`, `nextDueAt` und `nextDueAllDay`
-  (Unterabfragen auf `tasks` in `META_COLS`, über den Primärschlüssel nach `document_id`
-  indiziert). Timeline und Seitenleiste zeigen daraus „☐ 2 · gestern“, rot bei Überfälligem.
-  Im JSON-Export stehen die Felder mit; sie sind abgeleitet und werden beim Lesen ignoriert bzw.
-  mit Standardwerten ergänzt.
-- **Sprung zur Aufgabe:** Die Route ins Dokument kann einen Block tragen (`block`); der Editor
-  setzt den Cursor an dessen Ende, scrollt ihn in die Mitte und lässt ihn 2,5 s aufleuchten.
-- **Erinnerungen** (nur Desktop, `src-tauri/src/reminders.rs`): Ein Thread fragt alle 30 s
-  `Store::pending_reminders` nach offenen Aufgaben, deren Erinnerungszeit erreicht ist: die
-  Fälligkeit, bei ganztägigen die eingestellte Uhrzeit (Standard 9:00) an diesem Tag. Verschickte
-  Erinnerungen stehen in `reminders_sent` (Migration 0004), Schlüssel ist Dokument, Block **und**
-  Fälligkeit; eine geänderte Fälligkeit erinnert also erneut. Die Tabelle ist nicht abgeleitet und
-  übersteht deshalb das Neuschreiben von `tasks` beim Speichern.
-  - Mehrere fällige Aufgaben auf einmal (etwa nach dem Start der App) ergeben **eine**
-    Sammelmeldung („5 Aufgaben fällig“, die ersten drei mit Namen).
-  - Gemerkt wird vor dem Zeigen: lieber eine verlorene Meldung als dieselbe alle 30 s.
-  - Meldungen über `tauri-plugin-notification` (2.8.1). Ein Klick (`tap`) holt das Fenster nach
-    vorn und schickt `open-tasks` an das Frontend, das die Aufgabenansicht öffnet.
-  - Einstellungen in `settings` unter `reminders`: `{ enabled, allDayTime: "HH:MM" }`, Standard an.
-  - Wirkt nur, solange die App läuft (auch versteckt im Hintergrund).
-- Bewusst **nicht** in v1: Prioritäten, Wiederholungen, „Später erinnern“.
+- **A task is a block**, namely BlockNote's built-in checklist block (`checkListItem`,
+  `props.checked`). There is no separate task object. That way history, context sidebar, search,
+  export and trash work without extra effort, and a task always stays where it was created.
+- On save, Rust derives the table `tasks` from it, just like `links` and `tags`. `checked_at` is
+  set to the save time when the task is checked and is kept through later text changes; if the
+  task is reopened, it is cleared. Because of coalescing (6.2), the time is accurate to about
+  30 s.
+- Existing databases are taken over by the migration `0003_tasks.sql` (after `0002_people.sql`):
+  text from `blocks_fts`, and for lack of better data `blocks.updated_at` as `checked_at`.
+- `list_tasks`: open tasks by the document's anchor time (newest first), within a document in
+  document order (from `document_structure`); then at most 100 completed ones, most recently
+  checked first. Documents in the trash are left out.
+- `set_task_checked` changes `props.checked` in the stored state and calls `save_document`.
+  Checking off from the task list is therefore a normal edit with history.
+- **Due date** is a custom inline content type `due` (`props: { at, allDay, tz }`) in the task's
+  text, built like `tag`. `at` in ms UTC, for `allDay` the start of the local day; `tz` is the
+  zone in which the due date is meant (for the export). Rust derives `tasks.due_at`/`due_all_day`
+  from it; if there are several `due` elements in the block, the earliest applies. A `due` in a
+  normal paragraph is displayed but does not make it a task.
+  - Input via the slash menu ("Due date", „Fälligkeit“), not via a trigger character of its own:
+    BlockNote opens a suggestion menu at every occurrence of the character, and with `!`
+    „Achtung!“ plus Enter would insert a date.
+  - The text input uses the same parser as the anchor time, but directed into the future
+    (`parseDue`: „Fr“ = next Friday, „3.1.“ = next 3 January, „nächste Woche“ = Monday). Without a
+    time, the due date is all-day and only counts as overdue from the following day.
+  - `set_task_due` replaces all `due` elements of the block with one at the end (or removes them)
+    and saves via `save_document`, i.e. with history.
+  - Due dates do **not appear in the timeline**: the timeline is ordered by anchor time (when
+    something happened); the due date is a second time axis pointing into the future. They appear
+    in the task view and as a chip in the document.
+  - Markdown export: `📅 YYYY-MM-DD`, with time `📅 YYYY-MM-DD HH:MM` (the notation of the
+    Obsidian plugin "Tasks", which only evaluates the date).
+- **On document cards:** `DocumentMeta` carries `openTasks`, `nextDueAt` and `nextDueAllDay`
+  (subqueries on `tasks` in `META_COLS`, indexed by `document_id` via the primary key). From these
+  the timeline and sidebar show "☐ 2 · yesterday", red when overdue. The fields are included in
+  the JSON export; they are derived and are ignored or filled with defaults when reading.
+- **Jumping to a task:** the route into the document can carry a block (`block`); the editor puts
+  the cursor at its end, scrolls it into the middle and highlights it for 2.5 s.
+- **Reminders** (desktop only, `src-tauri/src/reminders.rs`): every 30 s a thread asks
+  `Store::pending_reminders` for open tasks whose reminder time has been reached: the due time,
+  for all-day tasks the configured time (default 9:00) on that day. Sent reminders are recorded
+  in `reminders_sent` (migration 0004), keyed by document, block **and** due date; a changed due
+  date therefore reminds again. The table is not derived and so survives the rewriting of `tasks`
+  on save.
+  - Several due tasks at once (e.g. after starting the app) produce **one** combined notification
+    ("5 tasks due", the first three by name).
+  - Recorded before showing: better a lost notification than the same one every 30 s.
+  - Notifications via `tauri-plugin-notification` (2.8.1). A click (`tap`) brings the window to
+    the front and sends `open-tasks` to the frontend, which opens the task view.
+  - Settings in `settings` under `reminders`: `{ enabled, allDayTime: "HH:MM" }`, on by default.
+  - Only works while the app is running (also hidden in the background).
+- Deliberately **not** in v1: priorities, recurrence, "remind me later".
 
-### 6.6 Suche
+### 6.6 Search
 
-FTS5 über den Klartext der Blöcke (aus BlockNotes `text`-Elementen extrahiert, Tags als `#tag`)
-plus den Titel (eigene Zeile mit `block_id = ''`). Suchwörter werden als Präfix gesucht; mehrere
-Wörter müssen derzeit **im selben Block** (bzw. im Titel) vorkommen – bewusste Vereinfachung für v1. Ergebnisse werden standardmäßig **nach Ankerzeit** gruppiert/sortiert, nicht nur nach
-Relevanz.
-Der Auszug (`snippet()`) markiert Treffer mit den Steuerzeichen U+0002/U+0003. Die sind nicht von
-Eingaben zu verwechseln, anders als `[`/`]`. Das Frontend macht daraus `<mark>`.
+FTS5 over the plain text of the blocks (extracted from BlockNote's `text` elements, tags as
+`#tag`) plus the title (its own row with `block_id = ''`). Search words are matched as prefixes;
+several words must currently occur **in the same block** (or in the title) – a deliberate
+simplification for v1. Results are grouped/sorted **by anchor time** by default, not just by
+relevance.
+The excerpt (`snippet()`) marks hits with the control characters U+0002/U+0003. Unlike `[`/`]`,
+these cannot be confused with input. The frontend turns them into `<mark>`.
 
 ### 6.7 Export (v1)
 
-- **JSON (verlustfrei):** ein Ordner bzw. ZIP mit einer Datei pro Dokument (Metadaten, aktueller
-  Block-Baum) plus optional der vollständigen Historie (`block_versions`, `structure_versions`,
-  `document_versions`). Dient als Ausstiegspfad; das Format ist für einen Re-Import ausgelegt,
-  ein Import ist aber **nicht gebaut** (OFFENE_PUNKTE.md, F7). Der Export ist deshalb **kein
-  Backup**: Wiederhergestellt wurde daraus nie etwas. Backups siehe 6.11.
-- **Markdown (verlustbehaftet, lesbar):** eine `.md`-Datei pro Dokument, Dateiname
-  `YYYY-MM-DD_HHmm_<titel>.md` (nach Ankerzeit sortierbar), YAML-Frontmatter mit `id`, `title`,
-  `anchor_at` (ISO 8601 mit Offset), `anchor_tz`, `tags`. Inhalt über BlockNotes
-  `blocksToMarkdownLossy`; vorher werden `docLink` → `[[Titel]]` und `tag` → `#tag` umgesetzt.
-  Damit ist der Export in Obsidian u. ä. nutzbar.
-- **Anhänge (seit 13.12.2026):** Rust sucht in JSON (samt Historie) und Markdown alle Verweise
-  `attachment:<sha256>` und kopiert diese Dateien nach `anhaenge/<sha256>.<endung>`. Im Markdown
-  wird der Verweis zu `../anhaenge/<sha256>.<endung>`; im JSON bleibt `attachment:<sha256>`
-  stehen, der Dateiname im Ordner ergibt sich daraus. Eigene Blöcke (`pdf`, `textFile`) gehen als
-  `file`-Block in BlockNotes Markdown, damit der Verweis `[Name](…)` erhalten bleibt. Dokumente im
-  Papierkorb werden nicht exportiert, ihre Anhänge daher auch nicht.
-- Export läuft in Rust (Dateien schreiben, ZIP); die Markdown-Umwandlung selbst passiert im
-  Frontend, weil sie BlockNote braucht, und wird an Rust übergeben.
-- Kein PDF/DOCX in v1 (die BlockNote-Exporter dafür sind `xl-*`/GPL).
-- **Umsetzung (Phase 3), Abweichungen vom Plan:**
-  - Ordner statt ZIP: `<Zielordner>/weile-export-JJJJ-MM-TT_HHmm/{json,markdown}/`. Existiert er
-    schon, wird `-2`, `-3` … angehängt; es wird nichts überschrieben.
-  - Zielordner (F4): Vor jedem Export öffnet das Backend selbst den nativen Ordnerdialog
-    (`choose_export_dir`, Tauri-Dialog-Plugin, als `async`-Kommando, damit er nicht den
-    Hauptthread blockiert). Er beginnt im zuletzt gewählten Ordner; die Wahl steht in `settings`
-    unter `exportDir`. `export_all` schreibt immer dorthin, ohne Wahl (oder wenn der Ordner
-    nicht mehr existiert) in Downloads, sonst „Dokumente“, sonst Home. Ein Pfad aus der
-    Webansicht wird nie angenommen: `set_setting` lehnt `exportDir` ab, und der Dialog braucht
-    keine JS-Rechte (`capabilities` unverändert).
-  - Die JSON-Dateien enthalten **immer** die vollständige Historie (Format 1: Dokument + `history`
-    mit `blockVersions`, `structureVersions`, `documentVersions`). Exportiert werden nur
-    Dokumente außerhalb des Papierkorbs.
-  - Dateinamen und `anchor_at` richten sich nach der **Zeitzone der Ankerzeit**, nicht nach der
-    lokalen. Doppelte Namen (ohne Rücksicht auf Groß-/Kleinschreibung) bekommen `_2`, `_3` ….
-  - `docLink` wird zu `[[Dateiname|Titel]]`, also zum Obsidian-Wikilink auf die exportierte Datei.
-    Ein bloßes `[[Titel]]` würde wegen des Datumspräfixes im Dateinamen nicht aufgelöst. Links auf
-    gelöschte Dokumente werden zu „(gelöschtes Dokument)“.
-  - Rust prüft die Datei- und Ordnernamen (keine Pfadtrenner, keine unter Windows verbotenen
-    Zeichen) und schreibt erst, wenn alle gültig sind.
-  - Bekannter Verlust: BlockNotes Markdown-Export rückt verschachtelte Kindblöcke nicht ein
-    (getestet mit BlockNote 0.57.1). Das JSON ist davon nicht betroffen.
+- **JSON (lossless):** a folder or ZIP with one file per document (metadata, current block tree)
+  plus, optionally, the full history (`block_versions`, `structure_versions`,
+  `document_versions`). Serves as an exit path; the format is designed for re-import, but an
+  import is **not built** (OPEN_ITEMS.md, F7). The export is therefore **not a backup**: nothing
+  has ever been restored from it. For backups see 6.11.
+- **Markdown (lossy, readable):** one `.md` file per document, file name
+  `YYYY-MM-DD_HHmm_<title>.md` (sortable by anchor time), YAML front matter with `id`, `title`,
+  `anchor_at` (ISO 8601 with offset), `anchor_tz`, `tags`. Content via BlockNote's
+  `blocksToMarkdownLossy`; beforehand `docLink` → `[[Title]]` and `tag` → `#tag` are converted.
+  This makes the export usable in Obsidian and similar tools.
+- **Attachments (since 13.12.2026):** Rust searches JSON (including history) and Markdown for all
+  references `attachment:<sha256>` and copies those files to `anhaenge/<sha256>.<extension>`. In
+  the Markdown the reference becomes `../anhaenge/<sha256>.<extension>`; in the JSON
+  `attachment:<sha256>` stays, and the file name in the folder follows from it. Custom blocks
+  (`pdf`, `textFile`) go into BlockNote's Markdown as a `file` block, so that the reference
+  `[Name](…)` is kept. Documents in the trash are not exported, and so neither are their
+  attachments.
+- Export runs in Rust (writing files, ZIP); the Markdown conversion itself happens in the
+  frontend, because it needs BlockNote, and is handed to Rust.
+- No PDF/DOCX in v1 (the BlockNote exporters for that are `xl-*`/GPL).
+- **Implementation (phase 3), deviations from the plan:**
+  - Folder instead of ZIP: `<target folder>/weile-export-YYYY-MM-DD_HHmm/{json,markdown}/`. If it
+    already exists, `-2`, `-3` … is appended; nothing is overwritten.
+  - Target folder (F4): before every export, the backend itself opens the native folder dialog
+    (`choose_export_dir`, Tauri dialog plugin, as an `async` command so that it does not block the
+    main thread). It starts in the last chosen folder; the choice is stored in `settings` under
+    `exportDir`. `export_all` always writes there; without a choice (or if the folder no longer
+    exists) to Downloads, otherwise "Documents", otherwise home. A path from the web view is never
+    accepted: `set_setting` rejects `exportDir`, and the dialog needs no JS permissions
+    (`capabilities` unchanged).
+  - The JSON files **always** contain the full history (format 1: document + `history` with
+    `blockVersions`, `structureVersions`, `documentVersions`). Only documents outside the trash
+    are exported.
+  - File names and `anchor_at` follow the **time zone of the anchor time**, not the local one.
+    Duplicate names (case-insensitive) get `_2`, `_3` ….
+  - `docLink` becomes `[[file name|Title]]`, i.e. an Obsidian wikilink to the exported file. A
+    bare `[[Title]]` would not resolve because of the date prefix in the file name. Links to
+    deleted documents become „(gelöschtes Dokument)“ ("deleted document").
+  - Rust checks the file and folder names (no path separators, no characters forbidden on
+    Windows) and only writes once all are valid.
+  - Known loss: BlockNote's Markdown export does not indent nested child blocks (tested with
+    BlockNote 0.57.1). The JSON is not affected.
 
-### 6.8 Hintergrundbetrieb, Tray und Beenden
+### 6.8 Background mode, tray and quitting
 
-**Autostart** (`src-tauri/src/autostart.rs`): optional über `tauri-plugin-autostart`; der Eintrag
-startet die App mit `--autostart`, dann bleibt das (in `tauri.conf.json` unsichtbar angelegte)
-Fenster versteckt. Ein vorhandener Eintrag wird bei jedem Start außerhalb der
-Entwicklungsversion auf die aktuelle Programmdatei aktualisiert. Details in OFFENE_PUNKTE.md, 4b.
+**Autostart** (`src-tauri/src/autostart.rs`): optional via `tauri-plugin-autostart`; the entry
+starts the app with `--autostart`, and then the window (created invisible in `tauri.conf.json`)
+stays hidden. An existing entry is updated to the current executable on every start outside the
+development build. Details in OPEN_ITEMS.md, 4c.
 
 
-Damit die systemweite Schnellnotiz auch bei geschlossenem Fenster wirkt, läuft die App weiter.
-Umsetzung in `src-tauri/src/background.rs`:
+So that the system-wide quick note works even with the window closed, the app keeps running.
+Implementation in `src-tauri/src/background.rs`:
 
-- **Schließen** (`WindowEvent::CloseRequested`, abgefangen mit `prevent_close`): Ist
-  `runInBackground` an (Standard), wird das Fenster nur versteckt. Beim allerersten Schließen fragt
-  das Frontend einmal nach (`background-ask`): „Im Hintergrund weiterlaufen“, „Beenden“ oder
-  „Abbrechen“. Die Antwort steht in den Einstellungen (`runInBackground`, `backgroundAsked`). Kommt
-  ein zweites Schließen, solange die Frage offen ist, wird versteckt, ohne sie als beantwortet zu
-  merken (Schutz gegen ein hängendes Frontend). Ist die Einstellung aus, beendet Schließen die App.
-- **Beenden** (Tray-Menü, `Strg/⌘ + Q`, Befehlspalette, Schließen bei abgeschalteter Einstellung)
-  läuft immer über `request_quit`: Rust meldet `quit-requested`, das Frontend schreibt alle
-  ausstehenden Änderungen (Editor speichert sonst erst nach 800 ms, Titel nach 500 ms;
-  `src/lib/pendingSaves.ts`) und ruft dann `quit_app`. Antwortet es nicht, beendet ein Zeitgeber
-  nach 3 s. Ein zweites Beenden in dieser Zeit beendet sofort.
-- **macOS:** Das Standardmenü von Tauri beendet mit ⌘Q über `terminate:` sofort, ohne
-  `ExitRequested` (im Quellcode von tao 0.38 nachgesehen: `applicationWillTerminate` →
-  `LoopDestroyed`). Deshalb ersetzt ein eigener Eintrag „Weile beenden“ mit ⌘Q den letzten
-  Eintrag des App-Menüs. Der Klick aufs Dock-Symbol (`RunEvent::Reopen`) holt das Fenster zurück.
-  Das Dock-Symbol bleibt immer sichtbar (Activation Policy unverändert).
-- **Tray-Symbol** (Tauri-Feature `tray-icon`) mit Menü „Weile öffnen“, „Neue Notiz“, „Beenden“.
-  Windows: Linksklick öffnet das Fenster, Rechtsklick das Menü. macOS: Menü bei Klick. Linux:
-  nur das Menü, weil Tauri dort keine Klick-Ereignisse meldet („Linux: Unsupported“, Tauri-Leitfaden
-  *System Tray*). Fehlt unter Linux die AppIndicator-Bibliothek, bricht `libappindicator-sys` mit
-  einem Panic ab; der wird abgefangen, die App läuft ohne Tray weiter.
-- **Einzelinstanz** (`tauri-plugin-single-instance`, als erstes Plugin registriert): Ein zweiter
-  Start holt das vorhandene Fenster nach vorn, statt einen zweiten Prozess auf derselben
-  Datenbank zu starten. Unter Linux läuft das über D-Bus; Snap/Flatpak bräuchten zusätzliche
-  Freigaben (Plugin-Doku).
+- **Closing** (`WindowEvent::CloseRequested`, intercepted with `prevent_close`): if
+  `runInBackground` is on (default), the window is only hidden. On the very first close the
+  frontend asks once (`background-ask`): "Keep running in the background", "Quit" or "Cancel".
+  The answer is stored in the settings (`runInBackground`, `backgroundAsked`). If a second close
+  arrives while the question is still open, the window is hidden without recording the question as
+  answered (protection against a hung frontend). If the setting is off, closing quits the app.
+- **Quitting** (tray menu, `Ctrl/⌘ + Q`, command palette, closing with the setting turned off)
+  always goes through `request_quit`: Rust emits `quit-requested`, the frontend writes all
+  pending changes (otherwise the editor only saves after 800 ms, the title after 500 ms;
+  `src/lib/pendingSaves.ts`) and then calls `quit_app`. If it does not respond, a timer quits after
+  3 s. A second quit within that time quits immediately.
+- **macOS:** Tauri's default menu quits with ⌘Q via `terminate:` immediately, without
+  `ExitRequested` (checked in the source of tao 0.38: `applicationWillTerminate` →
+  `LoopDestroyed`). Therefore a custom entry "Quit Weile" with ⌘Q replaces the last entry of the
+  app menu. Clicking the Dock icon (`RunEvent::Reopen`) brings the window back. The Dock icon is
+  always visible (activation policy unchanged).
+- **Tray icon** (Tauri feature `tray-icon`) with the menu "Open Weile", "New note", "Quit".
+  Windows: left click opens the window, right click the menu. macOS: menu on click. Linux: only
+  the menu, because Tauri reports no click events there ("Linux: Unsupported", Tauri guide
+  *System Tray*). If the AppIndicator library is missing on Linux, `libappindicator-sys` aborts
+  with a panic; it is caught, and the app keeps running without a tray.
+- **Single instance** (`tauri-plugin-single-instance`, registered as the first plugin): a second
+  start brings the existing window to the front instead of starting a second process on the same
+  database. On Linux this goes through D-Bus; Snap/Flatpak would need additional permissions
+  (plugin docs).
 
-### 6.9 Zugang für KI-Agenten (MCP)
+### 6.9 Access for AI agents (MCP)
 
-Agenten (z. B. Claude Code) greifen über das Model Context Protocol auf die Notizen zu. Crate
-`crates/weile-mcp` (ohne Tauri, mit `cargo test` geprüft), eingebunden in `src-tauri/src/agent.rs`.
+Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
+`crates/weile-mcp` (without Tauri, verified with `cargo test`), integrated in
+`src-tauri/src/agent.rs`.
 
-- **Transport: Streamable HTTP im App-Prozess** statt eines eigenen stdio-Programms. Entschieden,
-  weil die App ohnehin im Hintergrund läuft und so der `Store` (jetzt `Arc<Mutex<Store>>`) mit der
-  Oberfläche geteilt wird: keine zweite Verbindung auf dieselbe Datei, und Änderungen eines
-  Agenten kann die App sofort melden (`documents-changed` → Timeline lädt neu). Preis: Ohne
-  laufende App kein Zugang. Bibliothek: `rmcp` 3.12 (offizielles Rust-SDK), mit `axum`.
-- **Standardmäßig aus.** Einstellungen `agentAccess`, `agentAllowWrite`, `agentPort` (Standard
-  47321, 1024–65535, in den Einstellungen änderbar; ein laufender Server startet darauf neu, ist
-  der Port belegt, bleibt die Wahl gespeichert und der Fehler steht im Status), `agentToken` (32 Zufallsbyte, beim ersten Einschalten
-  erzeugt, „Neu erzeugen“ startet den Server neu).
-- **Schutz:** Bindung an `127.0.0.1`; `Host`-Prüfung von rmcp (nur Loopback-Namen, gegen
-  DNS-Rebinding); jede Anfrage mit `Origin`-Header wird abgewiesen (Webseiten im Browser);
-  Bearer-Token, Vergleich in konstanter Zeit. Das Token liegt im Klartext in `settings` – wer die
-  Datenbankdatei lesen kann, kann ohnehin alle Notizen lesen.
-- **Werkzeuge** (Ausgabe als Markdown, Zeiten als ISO 8601 ein, lesbar mit Zone aus):
-  `search_notes`, `list_notes`, `read_note` (optional `at` = früherer Stand), `context_around`
-  (zu einem Dokument: `near`, `parallel`, `backlinks`; zu einem Zeitpunkt: Dokumente im Fenster
-  nach Abstand), `note_history`, `create_note`, dazu für Personen (6.10) `search_people`,
-  `read_person`, `create_person`. Links erscheinen als `[[Titel]](weile:ID)`, Erwähnungen als
+- **Transport: Streamable HTTP in the app process** instead of a separate stdio program. Decided
+  because the app runs in the background anyway, and this way the `Store` (now
+  `Arc<Mutex<Store>>`) is shared with the UI: no second connection to the same file, and the app
+  can report an agent's changes immediately (`documents-changed` → timeline reloads). The price:
+  no access without the app running. Library: `rmcp` 3.12 (official Rust SDK), with `axum`.
+- **Off by default.** Settings `agentAccess`, `agentAllowWrite`, `agentPort` (default 47321,
+  1024–65535, changeable in Settings; a running server restarts on it; if the port is taken, the
+  choice is kept and the error is shown in the status), `agentToken` (32 random bytes, generated
+  when first turned on; "Regenerate" restarts the server).
+- **Protection:** bound to `127.0.0.1`; `Host` check by rmcp (loopback names only, against DNS
+  rebinding); every request with an `Origin` header is rejected (web pages in the browser);
+  bearer token, compared in constant time. The token is stored in plain text in `settings` –
+  anyone who can read the database file can read all notes anyway.
+- **Tools** (output as Markdown, times as ISO 8601 in, readable with zone out):
+  `search_notes`, `list_notes`, `read_note` (optional `at` = earlier state), `context_around`
+  (for a document: `near`, `parallel`, `backlinks`; for a point in time: documents in the window
+  by distance), `note_history`, `create_note`, plus for people (6.10) `search_people`,
+  `read_person`, `create_person`. Links appear as `[[Title]](weile:ID)`, mentions as
   `[@Name](person:ID)`.
-- **Schreiben nur als Anlegen.** `save_document` ersetzt immer den ganzen Stand; ein offener Editor
-  würde eine Änderung des Agenten beim nächsten Speichern wieder entfernen. Neue Dokumente kann
-  der Editor nicht überschreiben. Bearbeiten bestehender Dokumente bräuchte eine Versionsprüfung
-  und ein Nachladen im Editor (siehe OFFENE_PUNKTE.md, F13).
-- **`#privat`:** Dokumente mit diesem Tag sind für Agenten unsichtbar (Listen, Suche, Kontext,
-  Lesen, Linktitel). Papierkorb ebenso.
-- **Markdown → Blöcke** beim Anlegen: Zeilenformate (Überschrift 1–6, Listen mit Einrückung,
-  Aufgaben, Zitat, Code) und `#tag`; Fettdruck u. ä. bleibt als Text stehen. Neue Blöcke tragen die
-  Standard-Props von BlockNote, damit das erste Öffnen keinen Bearbeitungsstand erzeugt.
+- **Writing only as creating.** `save_document` always replaces the whole state; an open editor
+  would remove an agent's change on its next save. The editor cannot overwrite new documents.
+  Editing existing documents would need a version check and a reload in the editor (see
+  OPEN_ITEMS.md, F13).
+- **`#privat`:** documents with this tag (German for "private") are invisible to agents (lists,
+  search, context, reading, link titles). Likewise the trash.
+- **Markdown → blocks** when creating: line formats (headings 1–6, lists with indentation, tasks,
+  quote, code) and `#tag`; bold and similar stay as text. New blocks carry BlockNote's default
+  props, so that the first opening does not create an edit.
 
-### 6.10 Personen (Dezember 2026)
+### 6.10 People (December 2026)
 
-Entschieden am 09.12.2026: Personen sind **mit Notizen verknüpft**, **Firma und Abteilung sind
-Textfelder** an der Person (mit Vorschlägen aus vorhandenen Werten, keine eigenen Firmen-Einträge),
-Änderungen werden **mit Historie** gespeichert, dazu Adresse, Geburtstag, Web-Links, eine
-Freitext-Notiz und **vCard-Import/-Export**.
+Decided on 09.12.2026: people are **linked to notes**, **company and department are text fields**
+on the person (with suggestions from existing values, no separate company entries), changes are
+stored **with history**, plus address, birthday, web links, a free-text note and
+**vCard import/export**.
 
-- **Tabellen** (Migration `0002_people.sql`): `people` (Angaben als JSON in `data`, daneben
-  abgeleitete Spalten `display_name`, `sort_key`, `company`, `department`, `search_text`; Papierkorb
-  über `deleted_at`), `person_versions` (vollständiger Stand je Fassung, zusammengefasst wie
-  `document_versions`), `mentions` (abgeleitet pro Block, wie `links`/`tags`).
-- **Angaben** (`PersonData`): Anrede/Titel, Vor-, Nachname, Spitzname, Firma, Abteilung, Position,
-  beliebig viele E-Mails, Telefonnummern, Adressen und Web-Links (je mit Bezeichnung), Geburtstag
-  (`JJJJ-MM-TT` oder `--MM-TT` ohne Jahr), Notiz. Rust bereinigt beim Speichern (Leerzeichen am
-  Rand, leere Listeneinträge weg) und lehnt ungültige Geburtstage ab.
-- **Erwähnung im Text:** Inline-Element `personMention` (`props: { personId }`), eingefügt über
-  dasselbe `@`-Menü wie Dokument-Links (Gruppen „Personen“ und „Dokumente“, dazu „Neue Person …
-  anlegen“). Gespeichert wird nur die ID, angezeigt der aktuelle Name.
-- **Name im Text:** Beim Speichern setzt Rust `@Name` in Textanfang und Suchindex. Ändert sich der
-  Anzeigename (oder landet die Person im Papierkorb), werden Textanfang und Suchindex aller
-  erwähnenden Dokumente nachgezogen (`reindex_mentions`). So findet die Suche Notizen auch über den
-  Namen der Person.
-- **Kontext:** Seitenleiste im Dokument mit Abschnitt „Personen“; bei „Zeitlich nah“ werden
-  gemeinsam erwähnte Personen wie gemeinsame Tags genannt. Die Personenseite zeigt alle Notizen mit
-  der Person (nach Ankerzeit) und den Verlauf.
-- **Stand zur Ankerzeit:** `document_people` liefert zu jeder erwähnten Person zusätzlich den Stand
-  zur Ankerzeit des Dokuments (`person_at`). Weichen Firma/Abteilung/Position ab, zeigt die
-  Seitenleiste „damals: …“. **Einschränkung:** Maßgeblich ist der Zeitpunkt der *Bearbeitung* in
-  Weile, nicht der fachliche Zeitpunkt des Wechsels (keine bitemporale Historie). Wer einen
-  Abteilungswechsel erst Wochen später einträgt, sieht für Notizen dazwischen den alten Stand.
-  War die Person zur Ankerzeit noch nicht erfasst, gibt es kein „damals“.
-- **Suche:** Personenliste und Befehlspalette suchen in `search_text` (alle Wörter, Groß-/
-  Kleinschreibung und gängige Umlaute/Akzente gefaltet, Telefonnummern auch als reine Ziffern).
-  Sortiert wird nach Nachname, Vorname (ebenfalls gefaltet: „Öztürk“ steht bei O).
-- **Papierkorb:** wie bei Dokumenten; endgültiges Löschen entfernt Person und Historie (mit
-  `VACUUM`). Erwähnungen in Dokumenten bleiben und erscheinen als „gelöschte Person“.
-- **vCard** (`src/lib/vcard.ts`): Abweichung vom Grundsatz „Logik in Rust“. Lesen und Schreiben
-  passiert im Frontend, damit es in Desktop-App und Browser-Vorschau gleich funktioniert und mit
-  Vitest geprüft ist. Rust übernimmt die Duplikatprüfung beim Import (`import_people`: gleicher
-  Vor- und Nachname, gefaltet, oder gemeinsame E-Mail, auch innerhalb einer Datei; alles in einer
-  Transaktion) und schreibt die Datei (`save_download`).
-  - Lesen: vCard 2.1, 3.0, 4.0; gefaltete Zeilen, Escaping, Quoted-Printable (2.1), Typen mit und
-    ohne `TYPE=`, Apple-Bezeichnungen (`itemN.X-ABLabel`), `ORG` → Firma + Abteilung(en),
-    `ROLE` als Ersatz für `TITLE`, `BDAY` in mehreren Schreibweisen. Fotos und Kategorien werden
-    übergangen.
-  - Schreiben: vCard 3.0 (verbreiteter als 4.0), Zeilen nach 75 Bytes gefaltet, eigene
-    Bezeichnungen als `X-ABLabel`, Geburtstag ohne Jahr als
-    `BDAY;X-APPLE-OMIT-YEAR=1604:1604-MM-TT` (Apple-Konvention, nicht standardisiert).
-- **Export:** Der Gesamtexport schreibt zusätzlich `json/personen/<id>.json` (mit Historie) und
-  `personen.vcf`; im Markdown werden Erwähnungen zu `@Name`, das Frontmatter bekommt `people`.
-- **KI-Agenten (MCP, 6.9):** `crates/weile-mcp/src/people.rs`.
-  - In `read_note` erscheint eine Erwähnung als `[@Name](person:ID)` (Person im Papierkorb:
-    `@(gelöschte Person)`). `create_note` macht daraus wieder eine Erwähnung, wenn die ID zu einer
-    vorhandenen Person gehört, sonst bleibt `@Name` als Text. `context_around` nennt gemeinsam
-    erwähnte Personen.
-  - `search_people` (ohne Suchwort: alle, dazu die Firmen mit Anzahl), `read_person` (Rolle,
-    Notizen mit der Person ohne `#privat`, Wechsel von Firma/Abteilung/Position im Verlauf, mit
-    `at` der Stand zu einem Zeitpunkt), `create_person` (nur mit Schreibrecht, dieselbe
-    Duplikatprüfung wie der vCard-Import).
-  - **Kontaktdaten sind eine eigene Freigabe** (`agentPeopleDetails`, standardmäßig aus):
-    E-Mail, Telefon, Adresse, Web, Geburtstag und Notiz sind Daten Dritter, die mit dem Lesen an
-    den Anbieter des Sprachmodells gehen. Name, Firma, Abteilung und Position sieht ein Agent
-    immer; die Namen stehen ohnehin in den Notizen. Ohne Freigabe sucht `search_people` nur in
-    diesen Feldern, damit sich z. B. eine Telefonnummer nicht über Treffer erraten lässt.
-  - **Nur Anlegen, kein Ändern** – aus demselben Grund wie bei Dokumenten: Die offene
-    Personenseite speichert ihren ganzen Stand und würde eine Änderung des Agenten beim nächsten
-    Tippen überschreiben (OFFENE_PUNKTE.md, F20).
+- **Tables** (migration `0002_people.sql`): `people` (details as JSON in `data`, next to derived
+  columns `display_name`, `sort_key`, `company`, `department`, `search_text`; trash via
+  `deleted_at`), `person_versions` (complete state per version, coalesced like
+  `document_versions`), `mentions` (derived per block, like `links`/`tags`).
+- **Details** (`PersonData`): salutation/title, first name, last name, nickname, company,
+  department, position, any number of emails, phone numbers, addresses and web links (each with a
+  label), birthday (`YYYY-MM-DD` or `--MM-DD` without year), note. Rust cleans up on save
+  (whitespace at the edges, empty list entries removed) and rejects invalid birthdays.
+- **Mention in text:** inline element `personMention` (`props: { personId }`), inserted via the
+  same `@` menu as document links (groups "People" and "Documents", plus "Create new person …").
+  Only the ID is stored, the current name is displayed.
+- **Name in text:** on save, Rust puts `@Name` into the start of the text and the search index.
+  If the display name changes (or the person goes to the trash), the start of text and search
+  index of all mentioning documents are updated (`reindex_mentions`). That way search also finds
+  notes by the person's name.
+- **Context:** document sidebar with a "People" section; under "Close in time", people mentioned
+  in both documents are named like shared tags. The person page shows all notes mentioning the
+  person (by anchor time) and the history.
+- **State at the anchor time:** `document_people` additionally returns, for each mentioned
+  person, their state at the document's anchor time (`person_at`). If company/department/position
+  differ, the sidebar shows "then: …". **Limitation:** what counts is the time of *editing* in
+  Weile, not the business date of the change (no bitemporal history). If you record a department
+  change only weeks later, notes in between show the old state. If the person had not yet been
+  recorded at the anchor time, there is no "then".
+- **Search:** the people list and command palette search `search_text` (all words, case and
+  common umlauts/accents folded, phone numbers also as digits only). Sorted by last name, first
+  name (also folded: "Öztürk" sorts under O).
+- **Trash:** as for documents; permanent deletion removes the person and history (with `VACUUM`).
+  Mentions in documents remain and appear as "deleted person".
+- **vCard** (`src/lib/vcard.ts`): a deviation from the principle "logic in Rust". Reading and
+  writing happen in the frontend, so that it works the same in the desktop app and the browser
+  preview and is tested with Vitest. Rust does the duplicate check on import (`import_people`:
+  same first and last name, folded, or a shared email, also within one file; all in one
+  transaction) and writes the file (`save_download`).
+  - Reading: vCard 2.1, 3.0, 4.0; folded lines, escaping, quoted-printable (2.1), types with and
+    without `TYPE=`, Apple labels (`itemN.X-ABLabel`), `ORG` → company + department(s), `ROLE` as
+    a substitute for `TITLE`, `BDAY` in several notations. Photos and categories are skipped.
+  - Writing: vCard 3.0 (more widespread than 4.0), lines folded after 75 bytes, custom labels as
+    `X-ABLabel`, birthday without year as `BDAY;X-APPLE-OMIT-YEAR=1604:1604-MM-DD` (Apple
+    convention, not standardised).
+- **Export:** the full export additionally writes `json/personen/<id>.json` (with history) and
+  `personen.vcf`; in the Markdown, mentions become `@Name`, and the front matter gets `people`.
+- **AI agents (MCP, 6.9):** `crates/weile-mcp/src/people.rs`.
+  - In `read_note` a mention appears as `[@Name](person:ID)` (person in the trash:
+    `@(gelöschte Person)`). `create_note` turns it back into a mention if the ID belongs to an
+    existing person, otherwise `@Name` stays as text. `context_around` names people mentioned in
+    both.
+  - `search_people` (without a search term: all, plus the companies with counts), `read_person`
+    (role, notes mentioning the person excluding `#privat`, changes of company/department/position
+    in the history, with `at` the state at a point in time), `create_person` (only with write
+    permission, the same duplicate check as the vCard import).
+  - **Contact details are a separate permission** (`agentPeopleDetails`, off by default): email,
+    phone, address, web, birthday and note are third-party data that go to the language model's
+    provider when read. An agent always sees name, company, department and position; the names
+    are in the notes anyway. Without the permission `search_people` only searches these fields,
+    so that e.g. a phone number cannot be guessed from hits.
+  - **Create only, no changes** – for the same reason as with documents: the open person page
+    saves its whole state and would overwrite an agent's change at the next keystroke
+    (OPEN_ITEMS.md, F20).
 
-### 6.11 Speicherort, Backups und Anhänge (Entscheidung 10.12.2026, umgesetzt 13.12.2026)
+### 6.11 Library location, backups and attachments (decided 10.12.2026, implemented 13.12.2026)
 
-Ausgangslage: Alles liegt in `weile.db` (+ `-wal`, `-shm`) im App-Datenverzeichnis
-(damals `io.github.pwoehrl.context`). Es gibt keine automatische Sicherung, und der JSON-Export lässt
-sich nicht zurückspielen (6.7). Das größte reale Risiko ist Datenverlust, nicht Datendiebstahl.
+Starting point: everything lives in `weile.db` (+ `-wal`, `-shm`) in the app data directory
+(at the time `io.github.pwoehrl.context`). There is no automatic backup, and the JSON export
+cannot be restored (6.7). The biggest real risk is data loss, not data theft.
 
-**Reihenfolge:** (1) Backups mit Wiederherstellung → (2) wählbarer Bibliotheksordner →
-(3) Anhänge. Erst das Sicherheitsnetz, dann Umzug und neue Datenarten.
+**Order:** (1) backups with restore → (2) selectable library folder → (3) attachments. First the
+safety net, then moving and new kinds of data.
 
-#### Bibliotheksordner statt Datenbankdatei (umgesetzt 13.12.2026, F22)
+#### Library folder instead of a database file (implemented 13.12.2026, F22)
 
-**Stand der Umsetzung** (`crates/weile-core/src/library.rs`, `src-tauri/src/library.rs`,
-`src/views/LibraryView.tsx`), mit den Entscheidungen vom 13.12.:
-- Ansicht „Speicherort“ („…“-Menü, Befehlspalette): Pfad, „Im Finder/Explorer zeigen“, Warnung bei
-  Sync-Ordnern, „Verschieben …“, „Andere Bibliothek öffnen …“, „Bibliothek im Standardordner öffnen“.
-- **Verschieben** nur in einen leeren Ordner (Systemdateien wie `.DS_Store` zählen nicht): Backup
-  „vor Umzug“, dann `VACUUM INTO` + Prüfung, Anhänge und Backups kopieren, Store im geteilten
-  Mutex austauschen (Oberfläche und MCP arbeiten ohne Neustart weiter), `location.json` mit
-  `previous`. Der Store bleibt während der Kopie gesperrt, damit nichts verloren geht. Der alte
-  Ordner bleibt; die Ansicht bietet „Alten Ordner löschen …“ an (nur Datenbank samt WAL, Sperre,
-  `attachments/`, `backups/`; fremde Dateien bleiben).
-- **Vorhandene Bibliothek öffnen:** gründlich geprüft (`integrity_check`, Weile-Datenbank, nicht
-  neuer), vorher Backup der aktuellen; die bisherige bleibt unverändert.
-- **Sperrdatei** `weile.lock` (Rechnername, PID, Zeit). Eine Sperre dieses Rechners zählt nicht
-  (es läuft nur eine Instanz). Fremde Sperre: beim Start Dialog „Trotzdem öffnen / Anderen Ort
-  wählen … / Beenden“, beim Wechseln Rückfrage in der Ansicht. Freigegeben beim Beenden.
-- **Ort nicht erreichbar** (gewählter Ordner ohne `weile.db`): Dialog „Erneut versuchen / Anderen
-  Ort wählen … / Beenden“ in einem eigenen Thread; die Oberfläche lädt nach der Klärung neu. Der
-  Standardordner ohne Datenbank gilt als erste Nutzung.
-- Rechnername über `COMPUTERNAME` bzw. das Programm `hostname`.
+**Implementation status** (`crates/weile-core/src/library.rs`, `src-tauri/src/library.rs`,
+`src/views/LibraryView.tsx`), with the decisions of 13.12.:
+- View "Library location" (Speicherort) ("…" menu, command palette): path, "Show in
+  Finder/Explorer", warning for sync folders, "Move …", "Open another library …", "Open library
+  in default folder".
+- **Moving** only into an empty folder (system files such as `.DS_Store` do not count): backup
+  "before move", then `VACUUM INTO` + verification, copy attachments and backups, swap the store in
+  the shared mutex (UI and MCP keep working without a restart), `location.json` with `previous`.
+  The store stays locked during the copy so that nothing is lost. The old folder remains; the view
+  offers "Delete old folder …" (only the database including WAL, lock, `attachments/`,
+  `backups/`; other files stay).
+- **Opening an existing library:** thoroughly checked (`integrity_check`, a Weile database, not
+  newer), with a backup of the current one first; the previous one stays unchanged.
+- **Lock file** `weile.lock` (host name, PID, time). A lock from this machine does not count
+  (only one instance runs). Foreign lock: on start a dialog "Open anyway / Choose another
+  location … / Quit"; when switching, a confirmation in the view. Released on quit.
+- **Location unreachable** (chosen folder without `weile.db`): dialog "Try again / Choose another
+  location … / Quit" in its own thread; the UI reloads once it is resolved. The default folder
+  without a database counts as first use.
+- Host name via `COMPUTERNAME` or the `hostname` program.
 
 
-Der Nutzer wählt einen **Ordner**, nicht eine Datei (wie ein Obsidian-Vault oder ein
-Lightroom-Katalog). Grund: Sobald Anhänge kommen, gehören Datenbank und Dateien zusammen.
-Bauten wir jetzt „Datei wählen“, müssten wir es mit den Anhängen ein zweites Mal bauen.
+The user chooses a **folder**, not a file (like an Obsidian vault or a Lightroom catalogue).
+Reason: once attachments arrive, database and files belong together. If we built "choose file"
+now, we would have to build it a second time with attachments.
 
 ```
-<Bibliothek>/
-├─ weile.db                Notizen, Historie, Personen, Metadaten der Anhänge
-├─ attachments/            unveränderliche Dateien, Name = SHA-256 (ab Schritt 3)
+<library>/
+├─ weile.db                notes, history, people, attachment metadata
+├─ attachments/            immutable files, name = SHA-256 (from step 3)
 │  └─ 3f/3fa9…e1.pdf
-└─ backups/                Standardziel der Backups, verlegbar
+└─ backups/                default target for backups, relocatable
 ```
 
-- **Wo die Wahl steht:** in einer kleinen Datei (`location.json`) im Konfigurationsordner der
-  App, nicht in der Datenbank (die man ohne den Pfad nicht findet). Fehlt sie, gilt der heutige
-  Pfad; bestehende Installationen ändern sich nicht.
-- **Verschieben:** Kopie über die Backup-API, `PRAGMA integrity_check` auf der Kopie, dann
-  umschalten. Der alte Ordner bleibt, bis der neue einmal erfolgreich geöffnet wurde. Vorher
-  läuft ein Backup.
-- **Vorhandene Bibliothek öffnen:** prüfen, dass es eine Weile-Datenbank ist; vor einer
-  Migration ein Backup.
-- **Ort nicht erreichbar** (Platte abgezogen, Netz weg): Dialog „Erneut versuchen / Anderen
-  Ort wählen / Beenden“. **Nie still eine neue, leere Datenbank anlegen** – sonst wirkt alles
-  verloren, und es wird in die falsche Datei weitergeschrieben.
-- **Sync- und Netzwerkordner:** Pfade von Dropbox, iCloud Drive (`Mobile Documents`), OneDrive
-  und Google Drive erkennen und deutlich warnen, aber nicht verbieten. Begründung:
-  - WAL funktioniert laut SQLite nicht über Netzwerkdateisysteme, weil alle Prozesse
-    gemeinsamen Speicher brauchen (wal.html).
-  - Wird die Datenbankdatei von ihrer WAL-Datei getrennt, können bestätigte Transaktionen
-    verloren gehen oder die Datei kaputtgehen (wal.html, Abschnitt 4; howtocorrupt.html 1.4).
-  - Sync-Dienste übertragen `weile.db`, `-wal` und `-shm` einzeln und zeitversetzt. Dass das
-    genau diese Trennung bewirkt, ist **unsere Schlussfolgerung**; die SQLite-Doku erwähnt
-    Cloud-Sync-Dienste nicht.
-  - Unter Windows kann „Dokumente“ von OneDrive umgeleitet sein (Erfahrungswissen, nicht geprüft).
-- **Zwei Rechner, eine Bibliothek:** Sperrdatei neben der Datenbank mit Rechnername und Zeit.
-  Ist sie von einem anderen Rechner gesetzt, warnen statt weiterschreiben. Die Einzelinstanz
-  (6.8) schützt nur auf demselben Rechner. Sync zwischen Geräten bleibt Nicht-Ziel (1).
+- **Where the choice is stored:** in a small file (`location.json`) in the app's config folder,
+  not in the database (which cannot be found without the path). If it is missing, today's path
+  applies; existing installations do not change.
+- **Moving:** copy via the backup API, `PRAGMA integrity_check` on the copy, then switch. The old
+  folder stays until the new one has been opened successfully once. A backup runs beforehand.
+- **Opening an existing library:** check that it is a Weile database; back up before a
+  migration.
+- **Location unreachable** (disk unplugged, network gone): dialog "Try again / Choose another
+  location / Quit". **Never silently create a new, empty database** – otherwise everything looks
+  lost, and writes continue to the wrong file.
+- **Sync and network folders:** detect paths of Dropbox, iCloud Drive (`Mobile Documents`),
+  OneDrive and Google Drive and warn clearly, but do not forbid. Rationale:
+  - According to SQLite, WAL does not work over network file systems, because all processes need
+    shared memory (wal.html).
+  - If the database file is separated from its WAL file, committed transactions can be lost or the
+    file can be corrupted (wal.html, section 4; howtocorrupt.html 1.4).
+  - Sync services transfer `weile.db`, `-wal` and `-shm` individually and with delays. That this
+    causes exactly that separation is **our conclusion**; the SQLite docs do not mention cloud
+    sync services.
+  - On Windows "Documents" may be redirected by OneDrive (experience, not verified).
+- **Two machines, one library:** a lock file next to the database with host name and time. If it
+  was set by another machine, warn instead of continuing to write. Single instance (6.8) only
+  protects on the same machine. Sync between devices remains a non-goal (1).
 
-#### Backups (umgesetzt 13.12.2026, F21)
+#### Backups (implemented 13.12.2026, F21)
 
-**Stand der Umsetzung** (`crates/weile-core/src/backup.rs`, `src-tauri/src/backups.rs`):
-`VACUUM INTO` statt Backup-API zum Sichern (eine Datei, keine WAL-Reste), Prüfung mit
-`integrity_check` und „ist eine Weile-Datenbank“; fehlerhafte Kopien werden gelöscht und
-gemeldet. Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC). Beim Start: vor einer
-Migration sichern (scheitert das, wird nicht migriert und die App meldet es und beendet sich),
-danach täglich, wenn das letzte älter als 24 h ist; solange die App läuft, wird stündlich
-nachgesehen. Wiederherstellen über die Backup-API in die laufende Verbindung, vorher Sicherung
-„vor Wiederherstellung“, danach Migrationen und Neuberechnung der abgeleiteten Daten; die
-Oberfläche lädt neu. Bedienung in einer eigenen Ansicht „Backups“ („…“-Menü, Befehlspalette). Ein Backup aus einer neueren Version wird abgelehnt. Sicherungen vor
-Migration/Wiederherstellung und von Hand bleiben zusätzlich 30 Tage. Ziel wählbar über den
-Ordnerdialog (Einstellung `backupDir`, nur vom Backend schreibbar). Offen: beim endgültigen
-Löschen das Bereinigen älterer Backups anbieten (bisher nur ein Hinweis in den Einstellungen).
+**Implementation status** (`crates/weile-core/src/backup.rs`, `src-tauri/src/backups.rs`):
+`VACUUM INTO` instead of the backup API for backing up (one file, no WAL leftovers), verification
+with `integrity_check` and "is a Weile database"; faulty copies are deleted and reported. File
+name `weile-YYYY-MM-DD_hhmmssZ-<reason>.db` (UTC). On start: back up before a migration (if that
+fails, no migration happens, and the app reports it and quits), then daily if the last one is
+older than 24 h; while the app is running, it checks hourly. Restoring via the backup API into
+the running connection, with a backup "before restore" first, then migrations and recalculation
+of the derived data; the UI reloads. Operated in a view of its own, "Backups" ("…" menu, command
+palette). A backup from a newer version is rejected. Backups before migration/restore and manual
+ones are additionally kept for 30 days. Target selectable via the folder dialog (setting
+`backupDir`, writable by the backend only). Open: on permanent deletion, offer to clean up older
+backups (so far only a notice in Settings).
 
 
-- **Verfahren:** SQLite-Online-Backup-API (rusqlite-Feature `backup`) oder `VACUUM INTO`. Beide
-  liefern laut SQLite einen konsistenten Schnappschuss einer laufenden Datenbank (backup.html,
-  lang_vacuum.html, howtocorrupt.html 1.2). Kein einfaches Kopieren der Datei: Ein Kopieren
-  mitten in einer Transaktion kann eine kaputte Kopie ergeben (howtocorrupt.html 1.2).
-- **Wann:** beim Start, wenn das letzte Backup älter als 24 h ist, und **immer vor einer
-  Schema-Migration** und vor einem Umzug.
-- **Aufbewahrung:** 7 tägliche, 4 wöchentliche, 12 monatliche Stände (Vorschlag).
-- **Prüfung:** `PRAGMA integrity_check` auf jedem Backup; ein Fehler wird in der App angezeigt.
-- **Ziel:** Standard `<Bibliothek>/backups/`, frei wählbar mit Hinweis, dass ein Backup auf
-  derselben Platte nicht gegen Plattenausfall schützt. Anders als die Datenbank selbst darf ein
-  Backup in einem Sync-Ordner liegen (fertige, geschlossene Datei).
-- **Anhänge:** Da sie unveränderlich sind, werden sie nur ergänzt, nie neu kopiert. Ein Backup
-  der Datenbank ohne ihre Anhänge ist unvollständig.
-- **Wiederherstellen in der App:** Liste der Backups, „Diesen Stand wiederherstellen“; der
-  aktuelle Stand wird vorher selbst gesichert. Ein automatischer Test spielt ein Backup zurück.
-- **Löschen und Datenschutz:** Backups enthalten endgültig gelöschte Dokumente und Personen
-  (Daten Dritter). Beim endgültigen Löschen darauf hinweisen und anbieten, ältere Backups zu
-  bereinigen; die Aufbewahrung ist damit zugleich die Frist, nach der Gelöschtes wirklich weg ist.
-- **Verschlüsselung:** vorerst nicht für die Datenbank (SQLCipher). Bei eingeschalteter
-  Festplattenverschlüsselung bringt das wenig, und ein verlorener Schlüssel heißt alle Daten
-  verloren. Später optional für Backups in fremden Ordnern (Cloud).
+- **Method:** SQLite online backup API (rusqlite feature `backup`) or `VACUUM INTO`. According to
+  SQLite both produce a consistent snapshot of a running database (backup.html,
+  lang_vacuum.html, howtocorrupt.html 1.2). No plain file copy: copying in the middle of a
+  transaction can produce a corrupt copy (howtocorrupt.html 1.2).
+- **When:** on start, if the last backup is older than 24 h, and **always before a schema
+  migration** and before a move.
+- **Retention:** 7 daily, 4 weekly, 12 monthly states (proposal).
+- **Verification:** `PRAGMA integrity_check` on every backup; an error is shown in the app.
+- **Target:** default `<library>/backups/`, freely selectable, with a notice that a backup on the
+  same disk does not protect against disk failure. Unlike the database itself, a backup may live
+  in a sync folder (a finished, closed file).
+- **Attachments:** since they are immutable, they are only added, never copied again. A database
+  backup without its attachments is incomplete.
+- **Restoring in the app:** list of backups, "Restore this state"; the current state is backed up
+  first. An automated test restores a backup.
+- **Deletion and privacy:** backups contain permanently deleted documents and people (third-party
+  data). Point this out on permanent deletion and offer to clean up older backups; the retention
+  period is thus also the period after which deleted data is really gone.
+- **Encryption:** not for the database for now (SQLCipher). With disk encryption turned on it
+  adds little, and a lost key means all data is lost. Later optionally for backups in third-party
+  folders (cloud).
 
-#### Anhänge (umgesetzt 13.12.2026, F23)
+#### Attachments (implemented 13.12.2026, F23)
 
-**Stand der Umsetzung** (`crates/weile-core/src/attachments.rs`, `src-tauri/src/attachments.rs`,
+**Implementation status** (`crates/weile-core/src/attachments.rs`, `src-tauri/src/attachments.rs`,
 `src/editor/attachments.tsx`, `src/lib/attachments.ts`):
-- Ablage wie unten geplant: `<app-daten>/attachments/<ab>/<sha256>.<endung>`, Tabelle
-  `attachments` (Migration 0006). Endung aus dem ersten Dateinamen (für „Öffnen mit …“).
-- **Annehmen:** Das Frontend schickt den Inhalt als Rohdaten (`invoke` mit `Uint8Array`), Name und
-  Typ als Kopfzeilen. Es gibt keinen Befehl, der einen Pfad annimmt. Größte Datei 512 MB (geht als
-  Ganzes durch den Speicher).
-- **Reinziehen:** `dragDropEnabled: false` im Fenster, damit HTML5-Drop im Webview ankommt. Im
-  Text erledigt das BlockNote (`uploadFile`), neben dem Text die Dokumentansicht (ans Ende),
-  außerhalb einer Notiz die App (neue Notiz). Einfügen aus der Zwischenablage geht im Editor auch.
-- **Blöcke:** BlockNotes `image`, `video`, `audio`; eigene `pdf` (eingebettete Ansicht des Systems),
-  `textFile` (erste 20 KB/200 Zeilen) und `file` (Karte, ersetzt BlockNotes). Welcher Block, entscheidet
-  `fileBlockAccept` (der letzte passende gewinnt) bzw. `fileKind` für neue Notizen.
-- **Anzeige:** Protokoll `weile-file://localhost/<sha256>` (Windows: `http://weile-file.localhost/…`),
-  eigener Thread, `Range` für Audio/Video (offene Bereiche in 8-MB-Stücken), HTML nur als Text,
-  Antwort mit eigener CSP (`sandbox`). In der App-CSP für `img`, `media`, `frame`, `connect` freigegeben.
-- **Öffnen im zugehörigen Programm:** Kopie im Temp-Ordner (`weile-dateien/`), dann
-  `tauri-plugin-opener`; die Ablage selbst bleibt unverändert.
-- **Suche:** Dateiname und Bildunterschrift gehen in Suchindex und Textanfang.
-- **Löschen:** Nach dem endgültigen Löschen von Dokumenten entfernt `gc_attachments` Dateien, auf die
-  kein Block und keine Fassung mehr verweist (Suche nach `attachment:<hash>` in `blocks.props` und
+- Storage as planned below: `<app-data>/attachments/<ab>/<sha256>.<extension>`, table
+  `attachments` (migration 0006). Extension from the first file name (for "Open with …").
+- **Accepting:** the frontend sends the content as raw bytes (`invoke` with `Uint8Array`), name
+  and type as headers. There is no command that accepts a path. Largest file 512 MB (goes through
+  memory as a whole).
+- **Dropping:** `dragDropEnabled: false` on the window, so that HTML5 drop reaches the webview.
+  In the text BlockNote handles it (`uploadFile`), next to the text the document view (at the
+  end), outside a note the app (new note). Pasting from the clipboard also works in the editor.
+- **Blocks:** BlockNote's `image`, `video`, `audio`; custom `pdf` (the system's embedded viewer),
+  `textFile` (first 20 KB/200 lines) and `file` (card, replaces BlockNote's). Which block is
+  decided by `fileBlockAccept` (the last match wins) or `fileKind` for new notes.
+- **Display:** protocol `weile-file://localhost/<sha256>` (Windows:
+  `http://weile-file.localhost/…`), its own thread, `Range` for audio/video (open ranges in 8 MB
+  chunks), HTML only as text, response with its own CSP (`sandbox`). Allowed in the app CSP for
+  `img`, `media`, `frame`, `connect`.
+- **Opening in the associated program:** a copy in the temp folder (`weile-dateien/`), then
+  `tauri-plugin-opener`; the storage itself stays unchanged.
+- **Search:** file name and caption go into the search index and the start of text.
+- **Deletion:** after documents are permanently deleted, `gc_attachments` removes files that no
+  block and no version references any more (search for `attachment:<hash>` in `blocks.props` and
   `block_versions.props`).
-- **Backups:** Anhänge werden nach `<backups>/attachments/` gespiegelt (nur ergänzt). Beim
-  Wiederherstellen werden fehlende Dateien von dort zurückgeholt. Die Spiegelung wird nie
-  aufgeräumt: Endgültig Gelöschtes bleibt dort liegen (offen).
-- **Ankerzeit** neuer Notizen aus Dateien: EXIF `DateTimeOriginal` (mit `OffsetTimeOriginal`, sonst
-  Ortszeit), sonst `lastModified` der Datei; das früheste. EXIF liest `kamadak-exif` (JPEG, HEIF/HEIC,
-  PNG, WebP, TIFF).
-- **Noch offen:** Export der Dateien (Markdown verweist auf `attachment:<hash>`), Vorschaubilder,
-  PDF-Volltext, MCP (sieht nur den Dateinamen im Text).
+- **Backups:** attachments are mirrored to `<backups>/attachments/` (only added). On restore,
+  missing files are recovered from there. The mirror is never cleaned up: permanently deleted
+  files stay there (open).
+- **Anchor time** of new notes from files: EXIF `DateTimeOriginal` (with `OffsetTimeOriginal`,
+  otherwise local time), otherwise the file's `lastModified`; the earliest. EXIF is read by
+  `kamadak-exif` (JPEG, HEIF/HEIC, PNG, WebP, TIFF).
+- **Export:** implemented since 13.12.2026, see 6.7.
+- **Still open:** thumbnails, PDF full text, MCP (only sees the file name in the text).
 
-#### Anhänge – Entwurf (Bilder, PDFs)
+#### Attachments – draft (images, PDFs)
 
-- **Ablage:** als Dateien unter `attachments/`, benannt nach SHA-256 des Inhalts, nicht als BLOB
-  in SQLite. Tabelle `attachments` (Hash, ursprünglicher Name, MIME-Typ, Größe, Importzeit);
-  Blöcke speichern nur den Hash.
-- **Warum Dateien:**
-  - Unveränderliche, inhaltsadressierte Dateien passen zur Block-Historie: Alte Fassungen
-    verweisen dauerhaft auf den richtigen Inhalt, Doppeltes liegt nur einmal da.
-  - Die Datenbank bleibt klein; Backups bleiben schnell (siehe oben).
-  - Ab etwa 100 KB liest SQLite BLOBs aus eigenen Dateien schneller als aus der Datenbank
-    (intern-v-extern-blob.html). Achtung: Messung von 2011 mit SQLite 3.7.8, nur Lesen; Fotos und
-    PDFs liegen meist darüber.
-  - Ohne die App lesbar; ein Ordner mit unveränderlichen Dateien verträgt Sync-Dienste.
-- **Einbinden heißt kopieren,** nicht auf die Originaldatei verweisen (die verschoben werden kann).
-- **Reihenfolge beim Speichern:** erst Datei schreiben, dann Datenbankeintrag. Verwaiste Dateien
-  entfernt ein Aufräumlauf; ein fehlender Anhang wird als solcher angezeigt.
-- **Löschen:** Eine Datei darf erst weg, wenn keine Fassung mehr auf sie verweist (auch nicht im
-  Papierkorb). Auf SSDs ist physisches Entfernen nicht garantiert (wie bei `secure_delete`).
-- **Anzeige:** eigenes Protokoll (z. B. `weile-file://<hash>`), das Rust auflöst; das Frontend
-  bekommt keinen freien Dateizugriff. Hash-Namen schließen Pfadangriffe über Dateinamen aus.
-- **Später:** Vorschaubilder als Cache (nicht im Backup), PDF-Text für FTS5, Export nach
-  `attachments/` mit relativen Links im Markdown, MCP zeigt zunächst nur Name und Typ.
-- **Ungeprüft:** BlockNote bringt Bild-/Dateiblöcke mit Upload-Callback mit (Trainingswissen).
-- **Entscheidungen zur Bedienung (13.12.2026):**
-  - Dateien in die Timeline ziehen legt eine neue Notiz an; in eine Notiz ziehen fügt sie dort ein.
-  - Ankerzeit der neuen Notiz: Datum der Datei – bei Fotos das Aufnahmedatum (EXIF), sonst das
-    Änderungsdatum.
-  - Mehrere Dateien auf einmal in die Timeline: eine Notiz mit allen, Ankerzeit das früheste Datum.
-  - Direkt dargestellt: Bilder, PDF, Audio und Video, Text und Code (gekürzte Vorschau). Alles
-    andere als Dateikarte (Name, Größe), Klick öffnet die Datei im zugehörigen Programm.
+- **Storage:** as files under `attachments/`, named after the SHA-256 of the content, not as a
+  BLOB in SQLite. Table `attachments` (hash, original name, MIME type, size, import time); blocks
+  only store the hash.
+- **Why files:**
+  - Immutable, content-addressed files fit the block history: old versions permanently reference
+    the right content, and duplicates are stored only once.
+  - The database stays small; backups stay fast (see above).
+  - From about 100 KB, SQLite reads BLOBs from separate files faster than from the database
+    (intern-v-extern-blob.html). Caution: measurement from 2011 with SQLite 3.7.8, reading only;
+    photos and PDFs are usually above that.
+  - Readable without the app; a folder of immutable files copes with sync services.
+- **Attaching means copying,** not referencing the original file (which may be moved).
+- **Order when saving:** write the file first, then the database entry. Orphaned files are
+  removed by a clean-up run; a missing attachment is shown as such.
+- **Deletion:** a file may only go once no version references it any more (not in the trash
+  either). On SSDs physical removal is not guaranteed (as with `secure_delete`).
+- **Display:** a custom protocol (e.g. `weile-file://<hash>`) that Rust resolves; the frontend
+  gets no free file access. Hash names rule out path attacks via file names.
+- **Later:** thumbnails as a cache (not in the backup), PDF text for FTS5, export to
+  `attachments/` with relative links in the Markdown, MCP initially only shows name and type.
+- **Unverified:** BlockNote ships image/file blocks with an upload callback (training knowledge).
+- **Decisions on interaction (13.12.2026):**
+  - Dropping files onto the timeline creates a new note; dropping into a note inserts them there.
+  - Anchor time of the new note: the file's date – for photos the capture date (EXIF), otherwise
+    the modification date.
+  - Several files at once onto the timeline: one note with all of them, anchor time the earliest
+    date.
+  - Displayed directly: images, PDF, audio and video, text and code (shortened preview).
+    Everything else as a file card (name, size); clicking opens the file in the associated
+    program.
 
-### 6.12 Umbenennung in „Weile“ (13.12.2026, F12)
+### 6.12 Rename to "Weile" (13.12.2026, F12)
 
-- Produktname und Kennung: `Weile`, `io.github.pwoehrl.weile` (vorher `context`,
-  `io.github.pwoehrl.context`). Grund: Weitergabe ist geplant, „context“ ist generisch und
-  kollidiert unter Linux mit ConTeXt. Weitergabe international → englische Oberfläche (F24).
-- Die Kennung bestimmt die Ordner der App. Bis 14.12.2026 übernahm Weile beim ersten Start die
-  Bibliothek der früheren App (`library::adopt_previous_app`); entfernt mit 6.13.
-- Damals bewusst unverändert, mit 6.13 nachgezogen: Datenbank-, Sperr- und Backup-Dateinamen,
-  Anhang-Protokoll, Rust-Crates.
-- **Programmdatei** heißt seit dem 13.12.2026 `weile` (`[[bin]]` in `src-tauri/Cargo.toml`,
-  `mainBinaryName` in `tauri.conf.json`), vorher `context-app`. Unter Linux ist das der Absender
-  der Benachrichtigungen und der Befehl im `.deb` (`/usr/bin/weile`). Autostart-Einträge zeigen
-  nach einem Start wieder auf die aktuelle Programmdatei (siehe OFFENE_PUNKTE.md 4c).
-- **Neu benannt:** Fenster, Tray, Dialoge, Meldungen, Exportordner (`weile-export-…`),
-  vCard-Datei (`weile-personen-…`), MCP-Servername (`weile`; ein schon eingetragener Agent mit
-  dem Namen `context` funktioniert weiter, der Name ist nur ein lokaler Alias).
-- **Logo** (F12): Punkt auf einer Zeitlinie mit zwei Ringen („zeitlich nah“), weiß auf der
-  Akzentfarbe, der Punkt warm gelb („der Moment“). Quelle `src-tauri/icons/source.svg`, alle
-  Größen per `npx tauri icon src-tauri/icons/source.svg -o src-tauri/icons` (ohne android/ios).
-- **Menüleiste macOS** (F10): einfarbiges Template-Symbol `src-tauri/icons/tray-template.svg`,
-  gerendert als 44×44-PNG `tray-template.png` (Linie, ein Ring, Punkt); macOS färbt es hell/dunkel.
-  Windows und Linux zeigen im Tray das farbige App-Symbol.
+- Product name and identifier: `Weile`, `io.github.pwoehrl.weile` (previously `context`,
+  `io.github.pwoehrl.context`). Reason: distribution is planned, "context" is generic and
+  collides with ConTeXt on Linux. International distribution → English UI (F24).
+- The identifier determines the app's folders. Until 14.12.2026 Weile took over the library of
+  the former app on first start (`library::adopt_previous_app`); removed with 6.13.
+- Deliberately unchanged at the time, followed up with 6.13: database, lock and backup file
+  names, attachment protocol, Rust crates.
+- **Executable** is called `weile` since 13.12.2026 (`[[bin]]` in `src-tauri/Cargo.toml`,
+  `mainBinaryName` in `tauri.conf.json`), previously `context-app`. On Linux this is the sender of
+  notifications and the command in the `.deb` (`/usr/bin/weile`). Autostart entries point to the
+  current executable again after a start (see OPEN_ITEMS.md 4c).
+- **Renamed:** window, tray, dialogs, notifications, export folder (`weile-export-…`), vCard file
+  (`weile-personen-…`), MCP server name (`weile`; an agent already registered under the name
+  `context` keeps working, the name is only a local alias).
+- **Logo** (F12): a dot on a time line with two rings ("close in time"), white on the accent
+  colour, the dot warm yellow ("the moment"). Source `src-tauri/icons/source.svg`, all sizes via
+  `npx tauri icon src-tauri/icons/source.svg -o src-tauri/icons` (without android/ios).
+- **macOS menu bar** (F10): monochrome template icon `src-tauri/icons/tray-template.svg`,
+  rendered as a 44×44 PNG `tray-template.png` (line, one ring, dot); macOS tints it light/dark.
+  Windows and Linux show the coloured app icon in the tray.
 
-### 6.13 Domain weile.io, vollständige Umbenennung (14.12.2026)
+### 6.13 Domain weile.io, complete rename (14.12.2026)
 
-Es gab noch keine produktive Installation; deshalb ist alles umbenannt, ohne Übernahme alter Daten.
+There was no production installation yet; so everything was renamed, without taking over old
+data.
 
-- **Kennung** `io.weile.desktop` (vorher `io.github.pwoehrl.weile`), umgekehrt gebildet aus der
-  Domain. Nicht `io.weile.app`: Die Tauri-CLI warnt bei Kennungen auf `.app`, weil das unter macOS
-  die Endung des App-Pakets ist (Trainingswissen, nicht im Quelltext nachgeprüft). `desktop` lässt
-  Platz für eine spätere Handy-App (F11) mit eigener Kennung.
-- **Herausgeber** `Weile`, **Homepage** `https://weile.io` (`bundle` in `tauri.conf.json`). Ohne
-  Angabe nimmt Tauri das zweite Glied der Kennung als Herausgeber (Hersteller im Windows-Installer,
-  Maintainer im `.deb`, laut Doku-Kommentar in `tauri-utils` 2.11.0) – bisher also „github“.
-- **Paketangaben** (`tauri.conf.json` → `bundle`): Copyright `© 2026 Weile`, Kategorie `Productivity`, Kurz- und
-  Langbeschreibung auf Englisch (Weitergabe international, F24). Maintainer im `.deb` kommt aus
-  `authors` in `src-tauri/Cargo.toml`: `Weile <contact@weile.io>`.
-- **Dateien der Bibliothek:** `weile.db`, `weile.lock`, Backups `weile-JJJJ-MM-TT_hhmmssZ-….db`.
-- **Code:** Crates `weile-core`, `weile-mcp`, `weile-app` (Ordner `crates/weile-*`), npm-Paket
-  `weile`, CI-Artefakte `weile-<OS>`, Anhang-Protokoll `weile-file://`, Frontend-Schnittstelle
-  `WeileApi`, MCP-Server `WeileServer`, CSS-Präfix `wl-` (vorher `ctx-`), Dokument-Links im
-  Markdown der Agenten `[[Titel]](weile:ID)`.
-- **Keine Übernahme** alter Ordner mehr (`adopt_previous_app` entfernt). Wer eine Entwicklungs-
-  Bibliothek weiter nutzen will: über „Speicherort“ → „Andere Bibliothek öffnen“ geht das nicht,
-  weil dort `weile.db` erwartet wird; `context.db` (+ `-wal`/`-shm`) von Hand in `weile.db`
-  umbenennen und den Ordner dann öffnen.
-- **Bleibt:** der fachliche Begriff „Kontext“ (`ContextSidebar`, `context_around`,
-  `contextWindow`), Kontextmenü (`ContextMenu`), „Model Context Protocol“.
-- **Repository** `weile-io/weile` (vorher `pwoehrl/context`, umgezogen am 14.12.2026).
+- **Identifier** `io.weile.desktop` (previously `io.github.pwoehrl.weile`), formed from the
+  reversed domain. Not `io.weile.app`: the Tauri CLI warns about identifiers ending in `.app`,
+  because on macOS that is the extension of the app bundle (training knowledge, not checked in the
+  source). `desktop` leaves room for a later phone app (F11) with its own identifier.
+- **Publisher** `Weile`, **homepage** `https://weile.io` (`bundle` in `tauri.conf.json`). Without
+  this, Tauri uses the second segment of the identifier as publisher (manufacturer in the Windows
+  installer, maintainer in the `.deb`, according to a doc comment in `tauri-utils` 2.11.0) – so far
+  "github".
+- **Package metadata** (`tauri.conf.json` → `bundle`): copyright `© 2026 Weile`, category
+  `Productivity`, short and long description in English (international distribution, F24). The
+  maintainer in the `.deb` comes from `authors` in `src-tauri/Cargo.toml`:
+  `Weile <contact@weile.io>`.
+- **Library files:** `weile.db`, `weile.lock`, backups `weile-YYYY-MM-DD_hhmmssZ-….db`.
+- **Code:** crates `weile-core`, `weile-mcp`, `weile-app` (folders `crates/weile-*`), npm package
+  `weile`, CI artifacts `weile-<OS>`, attachment protocol `weile-file://`, frontend interface
+  `WeileApi`, MCP server `WeileServer`, CSS prefix `wl-` (previously `ctx-`), document links in
+  the agents' Markdown `[[Title]](weile:ID)`.
+- **No more takeover** of old folders (`adopt_previous_app` removed). To keep using a development
+  library: "Library location" → "Open another library" does not work, because `weile.db` is
+  expected there; rename `context.db` (+ `-wal`/`-shm`) to `weile.db` by hand and then open the
+  folder.
+- **Kept:** the domain term "context" (`ContextSidebar`, `context_around`, `contextWindow`),
+  context menu (`ContextMenu`), "Model Context Protocol".
+- **Repository** `weile-io/weile` (previously `pwoehrl/context`, moved on 14.12.2026).
 
-## 7. Projektstruktur & Werkzeuge
+## 7. Project structure & tools
 
 ```
 weile/
-├─ crates/weile-core/       Rust-Kern ohne Tauri: Migrationen, Store (Diff, Historie, Kontext,
-│                             Links/Tags, Suche, Papierkorb), vollständig mit cargo test geprüft
-├─ crates/weile-mcp/        MCP-Server für KI-Agenten (Werkzeuge, Markdown, HTTP + Token)
-├─ src-tauri/                 Tauri-Hülle: dünne Commands → weile-core, App-Datenverzeichnis
-├─ src/                       React-App
-│  ├─ api/                    WeileApi (Tauri) + In-Memory-Variante für Browser und Tests
-│  ├─ editor/                 EditorAdapter: BlockNote-Schema (docLink, tag), Speichern
+├─ crates/weile-core/       Rust core without Tauri: migrations, store (diff, history, context,
+│                             links/tags, search, trash), fully verified with cargo test
+├─ crates/weile-mcp/        MCP server for AI agents (tools, Markdown, HTTP + token)
+├─ src-tauri/               Tauri shell: thin commands → weile-core, app data directory
+├─ src/                     React app
+│  ├─ api/                  WeileApi (Tauri) + in-memory variant for browser and tests
+│  ├─ editor/               EditorAdapter: BlockNote schema (docLink, tag), saving
 │  ├─ views/ components/ lib/
-├─ docs/                      ARCHITECTURE.md, UI.md, spikes/
-└─ spikes/                    Wegwerf-Experimente
+├─ docs/                    ARCHITECTURE.md, UI.md, OPEN_ITEMS.md, spikes/
+└─ spikes/                  throwaway experiments
 ```
 
-Abweichung vom ersten Entwurf: Der Kern ist ein **eigenes Crate ohne Tauri-Abhängigkeit**. So
-lassen sich Logik und Tests ohne WebView-Bibliotheken bauen, und die Tauri-Schicht bleibt dünn.
+Deviation from the first draft: the core is a **separate crate without a Tauri dependency**. That
+way logic and tests can be built without WebView libraries, and the Tauri layer stays thin.
 
-- **SQLite-Zugriff:** Vorschlag `rusqlite` (Feature `bundled` → eigene SQLite-Version mit FTS5,
-  unabhängig vom System) + `rusqlite_migration`. Synchron hinter einem `Mutex<Connection>`; für eine
-  Einzelnutzer-App reicht das. Alternative `sqlx` (async, Compile-Time-Checks) bringt hier wenig und
-  verkompliziert den Build. **Nicht** `tauri-plugin-sql`, weil dort das Frontend SQL ausführt – das
-  widerspricht dem Grundsatz „Logik in Rust“.
+- **SQLite access:** proposal `rusqlite` (feature `bundled` → its own SQLite version with FTS5,
+  independent of the system) + `rusqlite_migration`. Synchronous behind a `Mutex<Connection>`;
+  for a single-user app that is enough. The alternative `sqlx` (async, compile-time checks) brings
+  little here and complicates the build. **Not** `tauri-plugin-sql`, because there the frontend
+  executes SQL – that contradicts the principle "logic in Rust".
 - `PRAGMA journal_mode = WAL`, `foreign_keys = ON`, `secure_delete = ON`.
-- Typen zwischen Rust und TS: Vorschlag `specta`/`tauri-specta`, um TS-Typen aus Rust zu generieren
-  (verhindert Drift). Alternativ von Hand gepflegt.
-- **Tests:** Rust-Unit-Tests gegen In-Memory-SQLite für Diff, Coalescing, Rekonstruktion und
-  Kontext-Abfragen (Kernlogik → hohe Abdeckung). Frontend: Vitest + Testing Library.
-  Wichtigster Test: **Round-Trip** „Folge von Speicherständen → Rekonstruktion zu jedem Zeitpunkt
-  liefert exakt den damaligen Stand“.
-- **Zielplattformen: macOS, Windows, Linux.** CI (GitHub Actions) mit `cargo test`, `cargo clippy`,
-  `npm test` auf allen drei; Builds per Matrix mit je einem nativen Runner (Tauri baut nicht
-  plattformübergreifend). Artefakte: `.dmg` (macOS, Universal), `.msi`/NSIS (Windows),
+- Types between Rust and TS: proposal `specta`/`tauri-specta` to generate TS types from Rust
+  (prevents drift). Alternatively maintained by hand.
+- **Tests:** Rust unit tests against in-memory SQLite for diff, coalescing, reconstruction and
+  context queries (core logic → high coverage). Frontend: Vitest + Testing Library.
+  The most important test: **round trip** "sequence of saved states → reconstruction at every
+  point in time returns exactly the state at that time".
+- **Target platforms: macOS, Windows, Linux.** CI (GitHub Actions) with `cargo test`,
+  `cargo clippy`, `npm test` on all three; builds via a matrix with one native runner each (Tauri
+  does not cross-compile). Artifacts: `.dmg` (macOS, universal), `.msi`/NSIS (Windows),
   `.AppImage`/`.deb` (Linux).
-- **Signierung:** Für den Eigengebrauch zunächst unsigniert (Gatekeeper/SmartScreen-Warnung muss
-  einmal bestätigt werden). Für Weitergabe später: Apple Developer ID + Notarisierung, Windows
-  Code-Signing-Zertifikat. Kosten/Verfahren vor Umsetzung prüfen (Stand hier: Trainingswissen).
-  *Umsetzung (Phase 4):* Unter macOS **ad-hoc signiert** (`bundle.macOS.signingIdentity = "-"`).
-  Laut Tauri-Doku ist das auf Apple Silicon nötig, weil dort jede App aus dem Internet signiert
-  sein muss. Es erspart aber nicht die Freigabe unter „Datenschutz & Sicherheit“
-  (<https://v2.tauri.app/distribute/sign/macos/>, Stand 17.05.2026). macOS-Runner ist `macos-26`:
-  `macos-14` lehnte GitHub ab („configuration … is not supported“), und die Runner-Liste
-  (<https://github.com/actions/runner-images>, Dezember 2026) führt nur noch 15 und 26.
-- **Pfade:** SQLite-Datei im plattformüblichen App-Datenverzeichnis (Tauri `app_data_dir`).
-  Geplant: frei wählbarer Bibliotheksordner (6.11).
+- **Signing:** initially unsigned for personal use (the Gatekeeper/SmartScreen warning has to be
+  confirmed once). For distribution later: Apple Developer ID + notarization, Windows code signing
+  certificate. Check costs/procedures before implementing (state here: training knowledge).
+  *Implementation (phase 4):* on macOS **ad-hoc signed** (`bundle.macOS.signingIdentity = "-"`).
+  According to the Tauri docs this is necessary on Apple Silicon, because every app from the
+  internet must be signed there. It does not, however, spare the approval under "Privacy &
+  Security" (<https://v2.tauri.app/distribute/sign/macos/>, as of 17.05.2026). The macOS runner is
+  `macos-26`: GitHub rejected `macos-14` ("configuration … is not supported"), and the runner list
+  (<https://github.com/actions/runner-images>, December 2026) only lists 15 and 26.
+- **Paths:** SQLite file in the platform's usual app data directory (Tauri `app_data_dir`).
+  Planned: freely selectable library folder (6.11).
 
-## 8. Risiken
+## 8. Risks
 
-1. **BlockNote ist vor 1.0 und bricht APIs regelmäßig** (laut Changelog Breaking Changes in 0.56.0
-   und 0.57.0, z. B. ESM-only ab 0.57.0).
-   *Gegenmaßnahme:* exakte Version pinnen (kein `^`), Updates bewusst und mit Tests; BlockNote nur
-   hinter einem `EditorAdapter` im Frontend. Das Backend kennt nur das Blockformat
+1. **BlockNote is pre-1.0 and breaks APIs regularly** (according to the changelog, breaking
+   changes in 0.56.0 and 0.57.0, e.g. ESM-only from 0.57.0).
+   *Mitigation:* pin the exact version (no `^`), update deliberately and with tests; BlockNote
+   only behind an `EditorAdapter` in the frontend. The backend only knows the block format
    `{id, type, props, content, children}`.
-2. **Lizenz:** Kern MPL-2.0 (kommerziell/closed-source nutzbar, Änderungen *an BlockNote-Dateien*
-   bleiben MPL). Die `@blocknote/xl-*`-Pakete (u. a. PDF/DOCX/ODT-Export) sind GPL-3.0 oder
-   kostenpflichtig → **nicht verwenden**, Export selbst bauen. Quelle für die Aufteilung ist nur das
-   README; die LICENSE-Dateien sind noch zu prüfen.
-3. **Block-IDs bei Teilen/Zusammenführen/Einfügen:** Die Doku sagt „a block will keep the same ID from
-   when it's created until it's removed“, aber nicht, *welcher* Block beim Teilen (Enter mitten im
-   Text) bzw. Zusammenführen (Backspace am Anfang) die alte ID behält. → **Prototyp-Test als erster
-   Schritt von Phase 1.** Schlimmstenfalls wirkt ein Split wie „update + create“ – die Historie
-   bleibt korrekt, nur die Zuordnung „dieser Absatz stammt von jenem ab“ fehlt.
-4. **Wachstum der Historie:** Unkritisch bei Snapshots kleiner Blöcke; große Blöcke (Tabellen,
-   Code) könnten auffallen. Messen statt vorab optimieren.
-5. **Keine Klartextdateien:** Inhalte sind nicht mit anderen Editoren/Git bearbeitbar. Export
-   (Markdown verlustbehaftet, JSON verlustfrei) sollte früh kommen, damit keine Datenfalle entsteht.
-6. **Ich kann die Desktop-App nicht selbst bedienen:** Entwicklung/Tests laufen in einem
-   Linux-Container; das Frontend lässt sich im Browser prüfen, das native Fenster nicht.
+2. **Licence:** core MPL-2.0 (usable commercially/closed-source; changes *to BlockNote files*
+   remain MPL). The `@blocknote/xl-*` packages (among others PDF/DOCX/ODT export) are GPL-3.0 or
+   paid → **do not use**, build export ourselves. The only source for this split is the README;
+   the LICENSE files still need to be checked.
+3. **Block IDs on split/merge/paste:** the docs say "a block will keep the same ID from when it's
+   created until it's removed", but not *which* block keeps the old ID on a split (Enter in the
+   middle of the text) or merge (Backspace at the start). → **Prototype test as the first step of
+   phase 1.** In the worst case a split looks like "update + create" – the history stays correct,
+   only the lineage "this paragraph descends from that one" is missing.
+4. **Growth of the history:** uncritical with snapshots of small blocks; large blocks (tables,
+   code) could become noticeable. Measure rather than optimise up front.
+5. **No plain-text files:** content cannot be edited with other editors/Git. Export (Markdown
+   lossy, JSON lossless) should come early, so that there is no data trap.
+6. **The AI assistant developing the app cannot operate the desktop app itself:** development and
+   tests run in a Linux container; the frontend can be checked in the browser, the native window
+   cannot.
 
-## 9. Offene Fragen
+## 9. Open questions
 
-Derzeit keine. (Geklärt: Titel → 6.1a, Kontextfenster → 6.4, Tags → 6.5a, Löschen → 6.5b,
-Export → 6.7, Plattformen → 7.)
+None at the moment. (Resolved: title → 6.1a, context window → 6.4, tags → 6.5a, deletion → 6.5b,
+export → 6.7, platforms → 7.)
 
-## 10. Vorgeschlagene Phasen
+## 10. Proposed phases
 
-1. **Grundgerüst:**
-   0. *Spike:* BlockNote-ID-Verhalten bei Teilen, Zusammenführen, Einfügen, Verschieben und
-      Undo/Redo automatisiert prüfen (Playwright im Browser) und dokumentieren.
-   1. Tauri + React + BlockNote, Migrationen, Dokument anlegen/bearbeiten/speichern, Ankerzeit,
-      einfache Timeline. Block-Diff + Historie im Backend mit Tests.
-2. **Kontext:** Seitenleiste (zeitlich nah, gleichzeitig bearbeitet), Historienansicht mit
-   Zeitschieberegler.
-3. **Verknüpfungen & Suche:** `docLink` + `tag` mit Vorschlagsmenüs, Backlinks, FTS5-Suche, Export.
-4. **Feinschliff:** Tastenkürzel, Packaging/Signierung für macOS, Windows, Linux.
+1. **Foundation:**
+   0. *Spike:* check BlockNote's ID behaviour on split, merge, paste, move and undo/redo
+      automatically (Playwright in the browser) and document it.
+   1. Tauri + React + BlockNote, migrations, create/edit/save documents, anchor time, simple
+      timeline. Block diff + history in the backend with tests.
+2. **Context:** sidebar (close in time, edited at the same time), history view with time slider.
+3. **Connections & search:** `docLink` + `tag` with suggestion menus, backlinks, FTS5 search,
+   export.
+4. **Polish:** keyboard shortcuts, packaging/signing for macOS, Windows, Linux.
 
-## 11. Editor-Entscheidung: BlockNote statt Blok
+## 11. Editor decision: BlockNote instead of Blok
 
 | | BlockNote | Blok |
 |---|---|---|
-| Basis | ProseMirror + Tiptap | Fork von Editor.js (seit 11/2025) |
-| Verbreitung (06.12.2026) | ~10,4k Sterne, 800 Forks; Editor von Tolaria | ~60 Sterne, 1 Fork |
-| Finanzierung | NLnet, EU „Open Internet Stack“, Feature-Sponsoren (XWiki, DINUM) | nicht gefunden |
-| Version | 0.57.1 (vor 1.0) | 3.0.0 |
-| Lizenz | MPL-2.0 (Kern), `xl-*` GPL-3.0/kommerziell | Apache-2.0 |
-| Stabile Block-IDs | dokumentiert | nicht dokumentiert gefunden |
-| Änderungen pro Block | `getChanges()` mit Block, Vorstand, Quelle | `onChange`; Block-ID im Event nicht verifiziert |
-| Erwähnungen / eigene Inline-Elemente | offizielles Beispiel + Vorschlagsmenü | kein Mention-Tool; Inline-API nicht verifiziert |
+| Basis | ProseMirror + Tiptap | Fork of Editor.js (since 11/2025) |
+| Adoption (06.12.2026) | ~10.4k stars, 800 forks; Tolaria's editor | ~60 stars, 1 fork |
+| Funding | NLnet, EU "Open Internet Stack", feature sponsors (XWiki, DINUM) | none found |
+| Version | 0.57.1 (pre-1.0) | 3.0.0 |
+| Licence | MPL-2.0 (core), `xl-*` GPL-3.0/commercial | Apache-2.0 |
+| Stable block IDs | documented | not found documented |
+| Changes per block | `getChanges()` with block, previous state, source | `onChange`; block ID in the event not verified |
+| Mentions / custom inline elements | official example + suggestion menu | no mention tool; inline API not verified |
 
-Ausschlaggebend: Verbreitung/Finanzierung (Bus-Faktor), dokumentierte ID-Stabilität und die fertige
-Grundlage für `docLink`. Preis: Pre-1.0-Instabilität und größere Abhängigkeiten.
+Decisive: adoption/funding (bus factor), documented ID stability and the ready-made basis for
+`docLink`. The price: pre-1.0 instability and larger dependencies.
 
-## Quellen
+## Sources
 
-- Tolaria-Stack/Speicher: README und `docs/ARCHITECTURE.md` in
-  <https://github.com/refactoringhq/tolaria> (gelesen am 06.12.2026).
-- BlockNote: <https://github.com/TypeCellOS/BlockNote> (README, Releases) und
-  <https://www.blocknotejs.org/docs/> (document-structure, supported-formats, manipulating-content,
-  collaboration, reference/editor/events, extensions, Beispiel suggestion-menus-mentions), gelesen am
-  06.12.2026. Fast alles stammt aus Projektquellen; unabhängiges Indiz für Praxistauglichkeit ist der
-  Einsatz in Tolaria.
-- Blok: <https://blokeditor.com/docs/> und <https://github.com/JackUait/blok>, gelesen am 06.12.2026.
-- SQLite/FTS5, rusqlite, Tauri-Interna: aus Trainingswissen, nicht gesondert verifiziert.
-- Speicherort, Backups, Anhänge (6.11): sqlite.org, gelesen am 10.12.2026 –
+- Tolaria stack/storage: README and `docs/ARCHITECTURE.md` in
+  <https://github.com/refactoringhq/tolaria> (read on 06.12.2026).
+- BlockNote: <https://github.com/TypeCellOS/BlockNote> (README, releases) and
+  <https://www.blocknotejs.org/docs/> (document-structure, supported-formats,
+  manipulating-content, collaboration, reference/editor/events, extensions, example
+  suggestion-menus-mentions), read on 06.12.2026. Almost everything comes from project sources;
+  an independent indication of practical suitability is its use in Tolaria.
+- Blok: <https://blokeditor.com/docs/> and <https://github.com/JackUait/blok>, read on
+  06.12.2026.
+- SQLite/FTS5, rusqlite, Tauri internals: from training knowledge, not separately verified.
+- Library location, backups, attachments (6.11): sqlite.org, read on 10.12.2026 –
   <https://www.sqlite.org/wal.html>, <https://www.sqlite.org/howtocorrupt.html>,
   <https://www.sqlite.org/backup.html>, <https://www.sqlite.org/lang_vacuum.html>,
   <https://www.sqlite.org/intern-v-extern-blob.html>, <https://www.sqlite.org/useovernet.html>.
-  Alles aus dem SQLite-Projekt selbst, also keine unabhängige Bestätigung. Zu Cloud-Sync-Diensten
-  sagt keine der Seiten etwas; die Warnung dazu ist abgeleitet. Die Pfade von `app_data_dir` je
-  Betriebssystem und der OneDrive-Hinweis: Trainingswissen, nicht geprüft.
-- vCard (6.10): RFC 2426 (3.0), RFC 6350 (4.0) und die Apple-Erweiterungen aus Trainingswissen,
-  nicht gegen die Texte geprüft. Nicht ausprobiert: Import der erzeugten Datei in Apple Kontakte,
-  Google Kontakte oder Outlook.
-- Hintergrundbetrieb (6.8): Tauri-Leitfaden <https://v2.tauri.app/learn/system-tray/>, docs.rs zu
-  `tauri` 2.13.0 (`TrayIconBuilder`, `WindowEvent`, `CloseRequestApi`, `RunEvent`), Plugin-Doku
-  <https://v2.tauri.app/plugin/single-instance/>, gelesen am 06.12.2026. `RunEvent::Reopen` fehlt in
-  der Linux-Ansicht auf docs.rs und wurde im Quellcode von tauri 2.13.0 nachgesehen, ebenso das
-  ⌘Q-Verhalten in tao 0.38.0 und das Panic in `libappindicator-sys` 0.10.0. GNOME zeigt ohne
-  AppIndicator-Erweiterung keine Tray-Symbole: Red-Hat-Bug 1709401, GNOME-Issue
-  gnome-shell#1014 (beide älter; aktueller Stand der Distributionen nicht geprüft).
-- MCP (6.9): Spezifikation <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports>
-  (Streamable HTTP, Origin-Prüfung, Anmeldung), Quellcode und README von `rmcp` 3.12.1
-  (`StreamableHttpServerConfig`: Host-Prüfung standardmäßig nur Loopback, Origin-Prüfung abschaltbar),
-  gelesen am 09.12.2026. Beides stammt aus dem MCP-Projekt, ist also keine unabhängige Bestätigung.
-  Befehl für Claude Code laut <https://code.claude.com/docs/en/mcp>; geprüft mit Claude Code
-  2.1.340 (`claude mcp list` → verbunden, ein Agentenlauf mit `list_notes`/`context_around`).
-  Heading-Ebenen 1–6 und Standard-Props im Quellcode von `@blocknote/core` 0.57 nachgesehen.
+  All from the SQLite project itself, so no independent confirmation. None of the pages says
+  anything about cloud sync services; the warning about them is derived. The paths of
+  `app_data_dir` per operating system and the OneDrive note: training knowledge, not verified.
+- vCard (6.10): RFC 2426 (3.0), RFC 6350 (4.0) and the Apple extensions from training knowledge,
+  not checked against the texts. Not tried: importing the generated file into Apple Contacts,
+  Google Contacts or Outlook.
+- Background mode (6.8): Tauri guide <https://v2.tauri.app/learn/system-tray/>, docs.rs for
+  `tauri` 2.13.0 (`TrayIconBuilder`, `WindowEvent`, `CloseRequestApi`, `RunEvent`), plugin docs
+  <https://v2.tauri.app/plugin/single-instance/>, read on 06.12.2026. `RunEvent::Reopen` is
+  missing from the Linux view on docs.rs and was checked in the source of tauri 2.13.0, as were
+  the ⌘Q behaviour in tao 0.38.0 and the panic in `libappindicator-sys` 0.10.0. GNOME shows no
+  tray icons without the AppIndicator extension: Red Hat bug 1709401, GNOME issue
+  gnome-shell#1014 (both older; current state of the distributions not checked).
+- MCP (6.9): specification
+  <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports> (Streamable HTTP,
+  origin check, authentication), source and README of `rmcp` 3.12.1
+  (`StreamableHttpServerConfig`: host check loopback-only by default, origin check can be turned
+  off), read on 09.12.2026. Both come from the MCP project, so no independent confirmation.
+  Command for Claude Code according to <https://code.claude.com/docs/en/mcp>; verified with
+  Claude Code 2.1.340 (`claude mcp list` → connected, an agent run with
+  `list_notes`/`context_around`).
+  Heading levels 1–6 and default props checked in the source of `@blocknote/core` 0.57.
