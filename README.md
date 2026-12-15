@@ -86,8 +86,8 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 
 ## Contributing
 
-Bug reports, ideas and feedback are welcome as issues. Pull requests cannot be accepted yet,
-because Weile has no license so far; see [CONTRIBUTING.md](CONTRIBUTING.md) for details and
+Bug reports, ideas and feedback are welcome as issues. Pull requests are paused until the terms
+for contributions are settled; see [CONTRIBUTING.md](CONTRIBUTING.md) for details and
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for how we treat each other.
 
 ## Connecting AI agents (MCP)
@@ -174,3 +174,19 @@ src/                 React UI
 docs/                architecture, UI, spike results
 spikes/              throwaway experiments (e.g. BlockNote block ID behaviour)
 ```
+
+## License
+
+Copyright (C) 2026 Philipp Wöhrl
+
+Weile is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version. See [LICENSE](LICENSE) for the full text.
+
+Weile is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+In short: you may use Weile for any purpose, including commercially, and share or sell copies.
+If you distribute a modified version, or let others use a modified version over a network, you
+must make its complete source code available under the same license. The license text is
+authoritative; this summary is not legal advice.

@@ -225,6 +225,15 @@ document lists what is missing, what is deliberately simplified and what has not
   (so attachments via `weile-file://` were not looked at by hand).
 - **Repository** moved from `pwoehrl/context` to `weile-io/weile`. Checked 14.12.2026: the
   repository contains no clone URLs or badges pointing to the old name.
+- **License (15.12.2026):** AGPL-3.0-or-later (`LICENSE`, `Cargo.toml`, `package.json`). All
+  dependency licenses were checked for compatibility (Rust via `cargo metadata`, npm via
+  `package-lock.json`): only permissive licenses and MPL-2.0 (BlockNote, standard text without
+  the "Incompatible With Secondary Licenses" notice). Still open: the app has no "About" view
+  showing the license and copyright (the AGPL asks interactive programs to show "Appropriate
+  Legal Notices"); the installers do not include the license file (`bundle.licenseFile` is not
+  set, because the Windows installer would then show it as a page to accept, untested); terms for
+  contributions (DCO or CLA) are not decided, so pull requests are paused (CONTRIBUTING.md);
+  the documentation has no separate license and therefore falls under the AGPL as well.
 - **Size:** the editor chunk is about 1 MB; the Linux artifact (mainly the AppImage) is 119 MiB.
 
 ## 4. Quick note (system-wide shortcut)
