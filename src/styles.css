@@ -418,3 +418,13 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-save--failed { color: var(--danger); }
 .wl-save:disabled { cursor: default; background: transparent; }
 @media (max-width: 700px) { .wl-tool span, .wl-save span { display: none; } }
+
+/* Über Weile */
+.wl-about { display: flex; flex-direction: column; gap: 16px; }
+.wl-about__head { display: flex; align-items: center; gap: 16px; }
+.wl-about__head p { margin: 2px 0; }
+.wl-about__name { font-size: 20px; font-weight: 600; }
+.wl-about__group { padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.wl-about__group p { margin: 6px 0; }
+.wl-about__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.wl-about__license { max-height: 320px; overflow: auto; margin: 12px 0 0; padding: 12px; font-size: 12px; line-height: 1.45; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }

@@ -102,6 +102,7 @@ export const tauriApi: WeileApi = {
     }),
   attachmentUrl: (url) => (url.startsWith('attachment:') ? convertFileSrc(url.slice('attachment:'.length), 'weile-file') : url),
   openAttachment: (hash) => invoke('open_attachment', { hash }),
+  openProjectLink: (which) => invoke('open_project_link', { which }),
   libraryStatus: () => invoke('library_status'),
   moveLibrary: () => invoke('move_library'),
   openLibrary: (useDefault) => invoke('open_library', { default: useDefault }),

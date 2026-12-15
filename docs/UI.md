@@ -253,6 +253,19 @@ Decided on 06.12.2026, the same on all three platforms:
 - While recording a new quick-note shortcut, app shortcuts (`Ctrl/⌘ + K`, `/`, `,`, `Q`) do
   nothing; the key press belongs to the recording field.
 
+## 7e. About Weile (15.12.2026)
+
+- A view of its own, "About Weile" (Über Weile): last entry in the "…" menu and "About Weile
+  (version, license)" in the command palette; the header bar then shows it as the active tab.
+- Shows logo, name, version (from `package.json`), the copyright "© 2026 Philipp Wöhrl", the
+  license notice (AGPL-3.0-or-later, no warranty) in German, with a note that the English license
+  text is authoritative and that name and logo are not covered by the license.
+- "Show license text" (Lizenztext anzeigen) expands the full English text, embedded in the app so
+  that it is readable offline. Buttons open the license on gnu.org, the source code on GitHub and
+  weile.io in the default browser.
+- Reason: the AGPL asks programs with an interactive user interface to show "Appropriate Legal
+  Notices" (copyright, no warranty, the license and how to view it).
+
 ## 8. Visual style
 
 - Decided: style taken over from the prototype (light/dark following the system). Open items are

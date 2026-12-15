@@ -406,6 +406,27 @@ async fn open_attachment(app: tauri::AppHandle, hash: String) -> CmdResult<()> {
     attachments::open_with_system(&app, &hash)
 }
 
+/// Feste Adressen für „Über Weile“. Die Oberfläche nennt nur einen Schlüssel, nie eine URL: So
+/// kann die Webansicht keine beliebigen Adressen im Browser öffnen lassen.
+fn project_link(which: &str) -> Option<&'static str> {
+    match which {
+        "website" => Some("https://weile.io"),
+        "source" => Some("https://github.com/weile-io/weile"),
+        "license" => Some("https://www.gnu.org/licenses/agpl-3.0.html"),
+        _ => None,
+    }
+}
+
+/// Öffnet eine der festen Projektadressen (`project_link`) im Standardbrowser.
+#[tauri::command]
+fn open_project_link(app: tauri::AppHandle, which: String) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = project_link(&which).ok_or_else(|| format!("Unbekannter Link: {which}"))?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------- Bibliotheksordner (F22)
 
 #[tauri::command]
@@ -1019,6 +1040,7 @@ pub fn run() {
             set_window_title,
             add_attachment,
             open_attachment,
+            open_project_link,
             library_status,
             move_library,
             open_library,
@@ -1115,5 +1137,26 @@ mod tests {
         );
         assert!(quick_note::platform_note(Some("x11"), false).is_none());
         assert!(quick_note::platform_note(None, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::project_link;
+
+    #[test]
+    fn project_links_are_fixed() {
+        assert_eq!(project_link("website"), Some("https://weile.io"));
+        assert_eq!(
+            project_link("source"),
+            Some("https://github.com/weile-io/weile")
+        );
+        assert_eq!(
+            project_link("license"),
+            Some("https://www.gnu.org/licenses/agpl-3.0.html")
+        );
+        // Keine freien Adressen aus der Webansicht.
+        assert_eq!(project_link("https://example.com"), None);
+        assert_eq!(project_link(""), None);
     }
 }
