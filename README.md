@@ -86,9 +86,9 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 
 ## Contributing
 
-Bug reports, ideas and feedback are welcome as issues. Pull requests are paused until signing
-the [Contributor License Agreement](CLA.md) is set up; see [CONTRIBUTING.md](CONTRIBUTING.md) for details and
-[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for how we treat each other.
+Bug reports, ideas and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Please
+follow the [Code of Conduct](CODE_OF_CONDUCT.md), and report security problems privately as
+described in [SECURITY.md](SECURITY.md).
 
 ## Connecting AI agents (MCP)
 
@@ -190,3 +190,7 @@ In short: you may use Weile for any purpose, including commercially, and share o
 If you distribute a modified version, or let others use a modified version over a network, you
 must make its complete source code available under the same license. The license text is
 authoritative; this summary is not legal advice.
+
+The name "Weile" and the Weile logo are not licensed under the AGPL. You may use them to refer to
+this project, but please do not use them for modified versions or other products in a way that
+suggests they come from or are endorsed by the Weile project.

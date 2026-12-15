@@ -1,35 +1,24 @@
 # Contributing to Weile
 
-Thanks for your interest in Weile! This document explains how you can help right now and what
-is not possible yet.
+Thanks for your interest in Weile! Bug reports, ideas and pull requests all help shape the app.
 
 Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Current status: issues yes, pull requests not yet
+## Where to share what
 
-Weile is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE).
-Contributions require signing the [Contributor License Agreement](CLA.md) (CLA). You keep the
-copyright to your work; the CLA lets the maintainer also offer it under other licenses, for
-example in a commercial edition, and guarantees that it always stays available under the
-license Weile uses when you contribute. The way to sign it is not set up yet, so **pull requests
-cannot be accepted for now**. Please don't spend time on a pull request yet; it will be closed
-with a pointer to this section.
+- **Bugs** → GitHub Issues
+- **Ideas and feature requests** → GitHub Issues
+- **Security problems** → privately, see [SECURITY.md](SECURITY.md); never in a public issue
 
-What helps a lot already:
-
-- **Bug reports**
-- **Ideas and feature requests**
-- **Feedback on the documentation**, including the English translation
-- **Testing on platforms we could not test.** Many things are only verified on Linux; see
-  [docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md) for what is unverified on macOS and Windows.
-
-This section will be updated once signing the CLA is set up.
+Also welcome: feedback on the documentation (including the English translation) and testing on
+platforms we could not test. Many things are only verified on Linux; see
+[docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md) for what is unverified on macOS and Windows.
 
 ## Language
 
-Please write issues in **English**. The app's user interface is currently German only; an
-English UI is planned ([docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md), F24). When you refer to
-something in the app, quoting the German label is fine and helps us find it.
+Please write issues and pull requests in **English**. The app's user interface is currently
+German only; an English UI is planned ([docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md), F24). When you
+refer to something in the app, quoting the German label is fine and helps us find it.
 
 ## Reporting a bug
 
@@ -39,7 +28,7 @@ Before opening an issue, please check whether it is already listed in the existi
 A good bug report contains:
 
 - **What you did**, step by step, and **what you expected**.
-- **What happened instead**, with error messages or screenshots if there are any.
+- **What happened instead**, with error messages, screenshots or screen recordings if useful.
 - **Your system:** operating system and version (on Linux also the desktop environment and
   whether you use X11 or Wayland), and the Weile version or the CI build you installed.
 - Whether it happens **every time** or only sometimes.
@@ -47,14 +36,6 @@ A good bug report contains:
 Please **do not attach your database** (`weile.db`) or exports: they contain your notes and the
 contact details of other people. If the problem depends on specific content, try to reproduce it
 with a fresh library and made-up notes.
-
-## Security issues
-
-Please **do not report security problems in a public issue.** Use *Report a vulnerability* on
-the repository's **Security** tab, which sends a private report to the maintainer.
-
-Relevant areas include the local MCP server for AI agents (see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), 6.9) and the handling of attachments (6.11).
 
 ## Suggesting a feature
 
@@ -64,22 +45,39 @@ and there is no sync or multi-user mode in the current scope
 ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 1). Suggestions that change that focus are
 welcome as a discussion, but may be declined.
 
-## Building and running locally
+## Pull requests are welcome
 
-You are welcome to build Weile and try changes for yourself. Requirements, commands and tests are
-described in the [README](README.md#development).
+A few things to keep in mind before opening one:
 
-## For when pull requests open up
+- Bug fixes are always great, and small improvements are great too.
+- For bigger features, please **open an issue first** and wait for a reply before building, so
+  that your work fits the direction of the app.
+- Keep pull requests small, focused and easy to review; avoid bundling unrelated refactors.
+- Include a short explanation of the problem and your solution, and how you tested it.
 
-So that you know what to expect later, this is how the project works today:
+How the project works:
 
 - Logic belongs in the Rust core (`crates/weile-core`) and is covered by tests there; the
   frontend stays thin ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 3).
 - BlockNote is only used inside `src/editor/`. The `@blocknote/xl-*` packages (GPL or paid) are
   not used.
-- Every change keeps the checks of the README and CI green: `cargo test --workspace`, `cargo clippy`,
-  `cargo fmt`, `npm test`, `npm run typecheck`.
+- Every change keeps the checks of the README and CI green: `cargo test --workspace`,
+  `cargo clippy`, `cargo fmt`, `npm test`, `npm run typecheck`.
 - Commit messages are in English and follow the existing style, e.g. `fix(backups): …`,
   `docs: …`.
 - Documentation is part of a change: decisions go into `docs/ARCHITECTURE.md` or `docs/UI.md`,
   and anything missing or not verified goes into `docs/OPEN_ITEMS.md`.
+
+Requirements, commands and tests for building locally are described in the
+[README](README.md#development).
+
+## License of contributions
+
+Weile is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE). By
+submitting a pull request, you agree that your contribution is licensed under the same license.
+You keep the copyright to your work; there is no separate contributor agreement to sign.
+
+## Thank you
+
+Weile gets better because people try it, report what's broken, suggest what's missing and
+contribute improvements. Thanks for helping build it.

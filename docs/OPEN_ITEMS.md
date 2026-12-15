@@ -232,9 +232,11 @@ document lists what is missing, what is deliberately simplified and what has not
   showing the license and copyright (the AGPL asks interactive programs to show "Appropriate
   Legal Notices"); the installers do not include the license file (`bundle.licenseFile` is not
   set, because the Windows installer would then show it as a page to accept, untested); contributions
-  need the CLA (`CLA.md`, Harmony HA-CLA-I 1.0, outbound option five, German law), but there is
-  no way to sign it yet, so pull requests are paused (CONTRIBUTING.md). CLA Assistant Lite was
-  considered but its repository is archived and no longer maintained (README, 15.12.2026);
+  follow Tolaria's model: no CLA or DCO, contributions are licensed under the AGPL like the rest
+  (inbound = outbound, stated in CONTRIBUTING.md). Consequence: code from other contributors
+  cannot be offered under a different (e.g. commercial) license without their consent. The name
+  and logo are excluded from the license by a note in the README; whether "Weile" is a
+  registered trademark is not known here;
   the documentation has no separate license and therefore falls under the AGPL as well.
 - **Size:** the editor chunk is about 1 MB; the Linux artifact (mainly the AppImage) is 119 MiB.
 
