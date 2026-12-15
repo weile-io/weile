@@ -821,7 +821,7 @@ data.
   this, Tauri uses the second segment of the identifier as publisher (manufacturer in the Windows
   installer, maintainer in the `.deb`, according to a doc comment in `tauri-utils` 2.11.0) – so far
   "github".
-- **Package metadata** (`tauri.conf.json` → `bundle`): copyright `© 2026 Weile`, category
+- **Package metadata** (`tauri.conf.json` → `bundle`): copyright `© 2026 Philipp Wöhrl` (the copyright holder, as in the README), category
   `Productivity`, short and long description in English (international distribution, F24). The
   maintainer in the `.deb` comes from `authors` in `src-tauri/Cargo.toml`:
   `Weile <contact@weile.io>`.
