@@ -414,6 +414,8 @@ export interface WeileApi {
   attachmentUrl(url: string): string;
   /** Anhang im zugehörigen Programm öffnen. */
   openAttachment(hash: string): Promise<void>;
+  /** Feste Projektadresse im Standardbrowser öffnen (Website, Quellcode, Lizenz). */
+  openProjectLink(which: ProjectLink): Promise<void>;
   /** `null` in der Browser-Vorschau. */
   libraryStatus(): Promise<LibraryStatus | null>;
   /** In einen leeren Ordner verschieben (Ordnerdialog); `null` bei Abbruch. Danach neu laden. */
@@ -436,3 +438,12 @@ export interface WeileApi {
   /** Ein Backup ist fehlgeschlagen (Details in `backupStatus().warnings`). */
   onBackupWarning(handler: () => void): () => void;
 }
+
+/** Feste Adressen des Projekts für „Über Weile“. */
+export type ProjectLink = 'website' | 'source' | 'license';
+
+export const PROJECT_LINKS: Record<ProjectLink, string> = {
+  website: 'https://weile.io',
+  source: 'https://github.com/weile-io/weile',
+  license: 'https://www.gnu.org/licenses/agpl-3.0.html',
+};

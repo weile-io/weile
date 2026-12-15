@@ -19,6 +19,7 @@ import { TrashView } from './views/TrashView';
 import { LibraryView } from './views/LibraryView';
 import { BackupSettings } from './components/BackupSettings';
 import { SettingsView } from './views/SettingsView';
+import { AboutView } from './views/AboutView';
 
 type Route =
   | { view: 'timeline'; at?: number }
@@ -27,6 +28,7 @@ type Route =
   | { view: 'backups' }
   | { view: 'library' }
   | { view: 'settings' }
+  | { view: 'about' }
   | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
   | { view: 'people'; focusNew?: boolean }
   | { view: 'person'; id: string; fresh?: boolean };
@@ -413,6 +415,7 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'export-vcard', label: 'Personen als vCard exportieren', run: () => void runVcardExport() },
     { id: 'settings', label: 'Einstellungen', hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
     { id: 'help', label: 'Tastenkürzel anzeigen', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+    { id: 'about', label: 'Über Weile (Version, Lizenz)', run: () => go({ view: 'about' }) },
     ...(desktop ? [{ id: 'quit', label: 'Weile beenden', hint: keyLabel('Mod+Q'), run: quit }] : []),
   ];
 
@@ -534,9 +537,13 @@ export function App({ api, now = Date.now }: Props) {
           >
             Personen
           </button>
-          {(route.view === 'trash' || route.view === 'backups' || route.view === 'library' || route.view === 'settings') && (
+          {(route.view === 'trash' ||
+            route.view === 'backups' ||
+            route.view === 'library' ||
+            route.view === 'settings' ||
+            route.view === 'about') && (
             <span className="wl-nav__item" aria-current="page">
-              {{ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort', settings: 'Einstellungen' }[route.view]}
+              {{ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort', settings: 'Einstellungen', about: 'Über Weile' }[route.view]}
             </span>
           )}
         </nav>
@@ -556,6 +563,7 @@ export function App({ api, now = Date.now }: Props) {
             { label: 'Alles exportieren …', run: () => void runExport() },
             { label: 'Einstellungen', hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
             { label: 'Tastenkürzel', hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
+            { label: 'Über Weile', run: () => go({ view: 'about' }) },
           ]}
         />
         <button type="button" className="wl-btn wl-btn--primary" onClick={() => void create()} title={`Neues Dokument (${keyLabel('Mod+N')})`}>
@@ -608,6 +616,8 @@ export function App({ api, now = Date.now }: Props) {
         <LibraryView key={`library-${pos}`} api={api} />
       ) : route.view === 'settings' ? (
         <SettingsView key={`settings-${pos}`} api={api} onOpen={(view) => go({ view })} />
+      ) : route.view === 'about' ? (
+        <AboutView key={`about-${pos}`} api={api} onError={onError} />
       ) : route.view === 'backups' ? (
         <BackupSettings key={`backups-${pos}`} api={api} page />
       ) : route.view === 'people' ? (

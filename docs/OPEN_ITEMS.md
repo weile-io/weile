@@ -226,9 +226,12 @@ document lists what is missing, what is deliberately simplified and what has not
 - **License (15.12.2026):** AGPL-3.0-or-later (`LICENSE`, `Cargo.toml`, `package.json`). All
   dependency licenses were checked for compatibility (Rust via `cargo metadata`, npm via
   `package-lock.json`): only permissive licenses and MPL-2.0 (BlockNote, standard text without
-  the "Incompatible With Secondary Licenses" notice). Still open: the app has no "About" view
-  showing the license and copyright (the AGPL asks interactive programs to show "Appropriate
-  Legal Notices"); the installers do not include the license file (`bundle.licenseFile` is not
+  the "Incompatible With Secondary Licenses" notice). The "About Weile" view (UI.md 7e) shows
+  copyright and license; it has component tests, a Rust test for the fixed links and was looked
+  at in the browser preview. **Not verified:** opening the links in the real app (Rust command
+  `open_project_link` via `tauri-plugin-opener`), and the native "About Weile" entry of the macOS
+  app menu, which Tauri adds by default and which does not show the license. The view does not
+  list the licenses of all bundled third-party software. Still open: the installers do not include the license file (`bundle.licenseFile` is not
   set, because the Windows installer would then show it as a page to accept, untested); contributions
   follow Tolaria's model: no CLA or DCO, contributions are licensed under the AGPL like the rest
   (inbound = outbound, stated in CONTRIBUTING.md). Consequence: code from other contributors

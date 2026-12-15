@@ -3,6 +3,7 @@ import { displayName, fold, normalizePerson, searchText, sortKey } from '../lib/
 import {
   HIT_END,
   HIT_START,
+  PROJECT_LINKS,
   type BlockJson,
   type Attachment,
   type BlockVersion,
@@ -13,6 +14,7 @@ import {
   type Person,
   type PersonData,
   type PersonVersion,
+  type ProjectLink,
   type SaveResult,
   type Task,
 } from './types';
@@ -460,6 +462,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       if (!e) throw new Error('Anhang nicht gefunden');
       calls.push(`openAttachment:${e.attachment.name}`);
       window.open(api.attachmentUrl(`attachment:${hash}`), '_blank');
+    },
+    async openProjectLink(which: ProjectLink) {
+      calls.push(`openProjectLink:${which}`);
+      window.open(PROJECT_LINKS[which], '_blank', 'noopener');
     },
     async libraryStatus() {
       return null;

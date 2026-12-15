@@ -80,6 +80,8 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Keeps running in the background: closing hides the window (can be turned off; you are asked the
   first time). Tray icon with "Open Weile", "New note", "Quit"; quit also with `Ctrl/⌘ + Q`.
   Starting the app a second time brings the running window to the front.
+- "About Weile" (Über Weile) in the "…" menu: version, copyright, license (full text readable in
+  the app) and links to the source code.
 - Access for AI agents via MCP (Model Context Protocol), off by default: turn it on under Settings
   (`Ctrl/⌘ + ,`) → "AI agents". Agents can search, read (including earlier states) and query the
   temporal context, look up people and, if allowed, create new notes and people. See below.
