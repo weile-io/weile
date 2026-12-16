@@ -34,6 +34,25 @@ order; details in the sections named.
    - `macos-26` runner is hard-coded in both workflows (section 3).
 5. **Open language gaps** (section 2c): system language detection on Windows/Linux, macOS app menu
    after a switch, open note windows switch only when reopened, stored „Ohne Namen“.
+6. **Next release (proposed 0.2.0):** `[Unreleased]` in CHANGELOG.md holds the Kanban board and
+   topics, and with them database schemas 7 and 8. A library opened by such a build can no longer
+   be opened by 0.1.0 (a backup is made first), so the release notes must say so plainly. Before
+   tagging: try both features in the real app (sections 2d, 2e) and the update from 0.1.0 with an
+   existing library (migration 6 → 8, backup created).
+7. **Build script for macOS** (`scripts/macos-build-from-source.sh`, section 3): run it once on a
+   real Mac, first without and then with `--ref v0.1.0`, and fix what fails.
+8. **Mentioning people is still cumbersome** (feedback 16.12.2026). So far only the `@` menu was
+   regrouped (People, Topics, Documents, then "Create"). Not yet clarified what exactly is
+   cumbersome (finding the person, typing the name, creating new ones, or the trigger character);
+   ask before building more. Ideas: match on first-name initials and company, recently mentioned
+   people first, people suggested from the document's context (sidebar).
+
+## 0a. Done since 0.1.0 (16.12.2026, not yet released)
+
+- Kanban board for tasks (PR #36; section 2d).
+- Topics, pages without a point in time (PR #37; section 2e).
+- Script to build, install and start Weile from source on macOS, including release tags and a
+  check that the library is not newer than the source (PRs #38, #39; section 3).
 
 ## 1. Features (not yet implemented)
 
@@ -267,7 +286,7 @@ order; details in the sections named.
   preview).
 - **Not verified in the real app** (Tauri web views on macOS, Windows, Linux).
 - **Known gaps:**
-  - The MCP server cannot create topics or convert notes (it cannot create documents at all).
+  - The MCP server cannot create topics or convert notes; `create_note` always creates a note.
   - "New topic "…"" in the `@` menu is offered unless a name matches exactly, so "@watt" offers a
     new topic although "Wattturnier" exists (shown above it). Deliberate, as for people.
   - A topic's sidebar lists only notes that link to it with `@`; a note that merely mentions the
@@ -325,6 +344,22 @@ order; details in the sections named.
   and logo are excluded from the license by a note in the README; whether "Weile" is a
   registered trademark is not known here;
   the documentation has no separate license and therefore falls under the AGPL as well.
+- **Building from source on macOS** (`scripts/macos-build-from-source.sh`, 16.12.2026; README
+  "Building from source on a Mac"): a substitute for the unsigned `.dmg` where downloads must be
+  signed but Rust and Node are available. Its logic is tested on Linux with stand-ins for the
+  macOS commands (clone, update, tags, refusing local changes and diverged branches, refusing to
+  install while Weile keeps running, the schema check). **Not verified on a real Mac:**
+  - the path of the built app (`target/release/bundle/macos/Weile.app`) and whether
+    `tauri build --bundles app` produces a launchable, ad-hoc signed app on Apple Silicon;
+  - whether Weile quits on the Apple Event "quit" (the script never kills it);
+  - the library path `~/Library/Application Support/io.weile.desktop` (derived from Tauri, not
+    looked at), and whether `sqlite3` is present (without it the schema check is skipped silently);
+  - whether a managed Mac's policy (e.g. an allowlist such as Santa) allows the self-built app at
+    all; it only avoids Gatekeeper's check of downloads. Whether that is permitted is for the
+    machine's administrator to decide.
+  - Known gaps: the schema of the source is the number of migrations in `db.rs` (holds while
+    `SCHEMA_VERSION = MIGRATIONS.len()`); no script for Windows or Linux; the first build needs
+    several GB (estimate) and a few minutes.
 - **Size:** the editor chunk is about 1 MB; the Linux artifact (mainly the AppImage) is 119 MiB.
 
 ## 4. Quick note (system-wide shortcut)
