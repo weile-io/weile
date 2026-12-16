@@ -9,7 +9,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-First public preview (planned as 0.1.0). Installers are not signed yet.
+## [0.1.0] - 2026-12-16
+
+First public preview. Installers are not signed yet.
 
 ### Added
 
@@ -44,5 +46,6 @@ First public preview (planned as 0.1.0). Installers are not signed yet.
 
 - Installers are unsigned: macOS asks for approval under *Privacy & Security*, Windows
   SmartScreen warns.
-- Not yet tested on real devices for every platform; see
+- Tested on a real device on **macOS** only; the Windows and Linux installers are built and
+  their tests pass in CI, but they have not been tried on real machines yet. See
   [OPEN_ITEMS.md](https://github.com/weile-io/weile/blob/main/docs/OPEN_ITEMS.md) for what is missing or unverified.
