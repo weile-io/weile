@@ -16,6 +16,7 @@ const todo = (t: string, checked = false, ...extra: unknown[]): BlockJson => ({
   children: [],
 });
 const due = (at: number, allDay = true) => ({ type: 'due', props: { at, allDay, tz: 'Europe/Berlin' } });
+const status = (value: string) => ({ type: 'status', props: { value } });
 const tag = (name: string) => ({ type: 'tag', props: { name } });
 const link = (documentId: string) => ({ type: 'docLink', props: { documentId } });
 const who = (personId: string) => ({ type: 'personMention', props: { personId } });
@@ -58,7 +59,7 @@ export async function seedDemo(api: WeileApi, now: number, setClock: (t: number 
   const plan = await mk(today - DAY + 19 * HOUR + 40 * MINUTE, 'Wattturnier Planung', [
     h('Offene Punkte'),
     todo('Preise besorgen ', false, due(today + DAY)),
-    todo('Spielplan drucken ', false, due(today - DAY)),
+    todo('Spielplan drucken ', false, due(today - DAY), text(' '), status('inProgress')),
     todo('Halle reservieren', true),
     p(tag('verein')),
   ]);
@@ -87,7 +88,7 @@ export async function seedDemo(api: WeileApi, now: number, setClock: (t: number 
     { ...editorItem, content: [text('BlockNote als Editor')] },
     li('Timeline als Startansicht, Kontext-Seitenleiste im Dokument'),
   ]);
-  await mk(today - DAY + 8 * HOUR + 10 * MINUTE, 'Einkauf', [todo('Kaffee ', false, due(today + 17 * HOUR, false)), todo('Spielkarten')]);
+  await mk(today - DAY + 8 * HOUR + 10 * MINUTE, 'Einkauf', [todo('Kaffee ', false, due(today + 17 * HOUR, false)), todo('Spielkarten ', false, status('pending'))]);
   await mk(today - 4 * DAY + 10 * HOUR, 'Meeting Team', [p(text('Prioritäten für Dezember besprochen mit '), who(anna.id), text('. '), tag('projekt'))]);
   await mk(today - DAY + 16 * HOUR, 'Preise Wattturnier', [p(who(sepp.id), text(' fragt bei '), who(anna.id), text(' nach Freibier.'))]);
   // Firmenwechsel nach den Notizen: Seitenleiste zeigt „damals: …“.

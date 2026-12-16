@@ -12,6 +12,9 @@ const labels = {
     people: 'Personen',
     addAddress: '+ Adresse',
     street: 'Adresse 1: Straße',
+    tasks: 'Aufgaben',
+    board: 'Board',
+    open: 'Offen',
   },
   'en-US': {
     more: 'More actions',
@@ -19,6 +22,9 @@ const labels = {
     people: 'People',
     addAddress: '+ Address',
     street: 'Address 1: Street',
+    tasks: 'Tasks',
+    board: 'Board',
+    open: 'Open',
   },
 };
 
@@ -81,6 +87,14 @@ for (const [locale, l] of Object.entries(labels)) for (const width of widths) {
       await expectNoOverflow(page);
     });
 
+    test('Aufgaben als Board', async ({ page }) => {
+      await page.getByRole('button', { name: l.tasks, exact: true }).click();
+      await page.getByRole('button', { name: l.board, exact: true }).click();
+      await expect(page.getByRole('region', { name: l.open, exact: true })).toBeVisible();
+      // Schmal stehen die Spalten unter- statt nebeneinander.
+      await expectNoOverflow(page);
+    });
+
     test('Personenseite mit Adresse', async ({ page }) => {
       await page.getByRole('button', { name: l.people, exact: true }).click();
       await page.getByText('Anna Berger').click();
@@ -113,5 +127,53 @@ test.describe('Editor', () => {
     await chip.click();
     await expect(page.getByRole('heading', { level: 1, name: 'Sepp Huber' })).toBeVisible();
     await expect(page.getByRole('complementary', { name: 'Zur Person' }).getByText('Einkauf')).toBeVisible();
+  });
+});
+
+test.describe('Board', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('Karte ziehen ändert die Phase; der Chip im Dokument folgt', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Aufgaben', exact: true }).click();
+    await page.getByRole('button', { name: 'Board', exact: true }).click();
+    const open = page.getByRole('region', { name: 'Offen', exact: true });
+    const pending = page.getByRole('region', { name: 'Wartet', exact: true });
+    await expect(page.getByRole('region', { name: 'In Arbeit', exact: true }).getByText('Spielplan drucken')).toBeVisible();
+    await expect(pending.getByText('Spielkarten')).toBeVisible();
+    await open.getByRole('listitem').filter({ hasText: 'Preise besorgen' }).dragTo(pending);
+    await expect(pending.getByText('Preise besorgen')).toBeVisible();
+    await expect(open.getByText('Preise besorgen')).toHaveCount(0);
+
+    await pending.getByRole('button', { name: 'Preise besorgen', exact: true }).click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    const block = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Preise besorgen' });
+    await expect(block.locator('.wl-status--pending')).toHaveText('Wartet');
+  });
+
+  test('Chip im Editor: Menü setzt die Phase samt Haken', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Wattturnier Planung').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    const block = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Spielplan drucken' });
+    await block.getByRole('button', { name: 'Status: In Arbeit – ändern' }).click();
+    await page.getByRole('menuitem', { name: 'Erledigt' }).click();
+    await expect(block.locator('input[type=checkbox]')).toBeChecked();
+    await expect(block.locator('.wl-status')).toHaveCount(0);
+  });
+
+  test('Slash-Menü „Wartet“ macht den Absatz zur wartenden Aufgabe', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor).toBeVisible();
+    await editor.locator('li, p').last().click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Milch ');
+    await page.keyboard.type('/wartet');
+    await page.getByRole('option', { name: /Wartet/ }).click();
+    const block = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Milch' });
+    await expect(block.locator('.wl-status--pending')).toBeVisible();
   });
 });

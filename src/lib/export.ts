@@ -1,6 +1,7 @@
 import { t } from '../i18n';
 import type { BlockJson, DocumentData, ExportFile } from '../api/types';
-import { extractBlocks } from './blocks';
+import { extractBlocks, statusChipOf } from './blocks';
+import { statusLabel } from './taskStatus';
 
 /** Datum/Uhrzeit-Teile eines Zeitpunkts in einer IANA-Zeitzone (ungültige Zone → UTC). */
 export function zonedParts(ms: number, tz: string) {
@@ -103,6 +104,10 @@ export function prepareBlocks(
         if (!(at > 0)) return text('');
         const z = zonedParts(at, String(o.props?.tz || 'UTC'));
         return text(`📅 ${z.y}-${two(z.mo)}-${two(z.d)}${o.props?.allDay === false ? ` ${two(z.h)}:${two(z.mi)}` : ''}`);
+      }
+      if (o.type === 'status') {
+        const chip = statusChipOf([o]);
+        return text(chip ? `[${statusLabel(chip)}]` : '');
       }
       if (o.type === 'personMention') return text(`@${personName(String(o.props?.personId ?? '')) ?? t('(gelöschte Person)')}`);
       return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));

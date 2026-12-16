@@ -23,7 +23,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
 import type { BlockJson, WeileApi } from '../api/types';
-import { normalizeTag } from '../lib/blocks';
+import { normalizeTag, replaceStatus, TASK_TYPE } from '../lib/blocks';
+import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
 import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
@@ -264,7 +265,24 @@ export function Editor({
         setDuePrompt(r && (r.left || r.bottom) ? { left: r.left, bottom: r.bottom } : { left: 120, bottom: 160 });
       },
     };
-    return filterSuggestionItems([...getDefaultReactSlashMenuItems(editor), due], query);
+    // Phase für das Board: macht den Block zur Aufgabe (falls nötig) und setzt den Chip.
+    const phase = (status: 'inProgress' | 'pending', aliases: string[]): DefaultReactSuggestionItem => ({
+      title: statusLabel(status),
+      subtext: status === 'inProgress' ? t('Aufgabe als „in Arbeit“ markieren') : t('Aufgabe wartet auf jemanden oder etwas'),
+      aliases: ['status', 'kanban', 'board', ...aliases],
+      group: t('Aufgaben'),
+      onItemClick: () => {
+        const block = editor.getTextCursorPosition().block;
+        if (!Array.isArray(block.content)) return; // Tabellen, Bilder usw. werden keine Aufgabe
+        editor.updateBlock(block, {
+          type: TASK_TYPE,
+          props: { checked: false },
+          content: replaceStatus(block.content, status),
+        } as never);
+      },
+    });
+    const phases = [phase('inProgress', ['in arbeit', 'arbeit', 'doing', 'progress', 'wip']), phase('pending', ['wartet', 'warten', 'waiting', 'pending', 'blocked'])];
+    return filterSuggestionItems([...getDefaultReactSlashMenuItems(editor), due, ...phases], query);
   };
 
   // Sprung zu einem Block (aus der Aufgabenliste): Cursor ans Ende, sichtbar machen, kurz aufleuchten.

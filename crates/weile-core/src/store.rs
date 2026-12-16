@@ -25,6 +25,46 @@ pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.s
      (SELECT count(*) FROM tasks WHERE document_id = d.id AND checked = 0), \
      (SELECT due_at FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
      (SELECT due_all_day FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1)";
+/// Spalten einer Aufgabe vor `META_COLS` (Tabelle `tasks` als `t`), gelesen von [`task_from_row`].
+const TASK_COLS: &str =
+    "t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, t.status";
+
+fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
+    let status: String = r.get(7)?;
+    Ok(Task {
+        document_id: r.get(0)?,
+        block_id: r.get(1)?,
+        text: r.get(2)?,
+        checked: r.get(3)?,
+        checked_at: r.get(4)?,
+        due_at: r.get(5)?,
+        due_all_day: r.get(6)?,
+        status: TaskStatus::parse(&status).unwrap_or(TaskStatus::Open),
+        document: meta_from_row_at(r, 8)?,
+    })
+}
+
+/// Sucht eine Aufgabe (Checklisten-Block) im Baum eines Dokuments.
+fn find_task<'a>(
+    blocks: &'a mut [Block],
+    document_id: &str,
+    block_id: &str,
+) -> Result<&'a mut Block> {
+    let block = blocks::find_mut(blocks, block_id).ok_or_else(|| {
+        Error::NotFound(tr!(
+            "Block {block_id} in Dokument {document_id}",
+            "Block {block_id} in document {document_id}"
+        ))
+    })?;
+    if block.kind != blocks::TASK_TYPE {
+        return Err(Error::Invalid(tr!(
+            "Block {block_id} ist keine Aufgabe",
+            "Block {block_id} is not a task"
+        )));
+    }
+    Ok(block)
+}
+
 /// Anzahl der Spalten in `META_COLS` (für Abfragen mit Spalten dahinter).
 const META_COL_COUNT: usize = 12;
 
@@ -744,32 +784,21 @@ impl Store {
 
     // ------------------------------------------------------------------ Aufgaben
 
-    /// Aufgaben (Checklisten-Blöcke) aller Dokumente außerhalb des Papierkorbs.
+    /// Aufgaben (Checklisten-Blöcke) aller Dokumente außerhalb des Papierkorbs, ohne archivierte.
     ///
     /// Offene Aufgaben kommen zuerst, nach Ankerzeit des Dokuments (neueste zuerst) und innerhalb
     /// eines Dokuments in Dokument-Reihenfolge. Mit `include_done` folgen höchstens `done_limit`
     /// erledigte Aufgaben, zuletzt abgehakte zuerst.
     pub fn list_tasks(&self, include_done: bool, done_limit: usize) -> Result<Vec<Task>> {
         let sql = format!(
-            "SELECT t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, {META_COLS} \
+            "SELECT {TASK_COLS}, {META_COLS} \
              FROM tasks t JOIN documents d ON d.id = t.document_id \
-             WHERE d.deleted_at IS NULL AND t.checked = ?1 \
+             WHERE d.deleted_at IS NULL AND t.checked = ?1 AND t.status != 'archived' \
              ORDER BY t.checked_at DESC, d.anchor_at DESC, d.id LIMIT ?2"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let mut query = |checked: bool, limit: i64| -> Result<Vec<Task>> {
-            let rows = stmt.query_map(params![checked, limit], |r| {
-                Ok(Task {
-                    document_id: r.get(0)?,
-                    block_id: r.get(1)?,
-                    text: r.get(2)?,
-                    checked: r.get(3)?,
-                    checked_at: r.get(4)?,
-                    due_at: r.get(5)?,
-                    due_all_day: r.get(6)?,
-                    document: meta_from_row_at(r, 7)?,
-                })
-            })?;
+            let rows = stmt.query_map(params![checked, limit], task_from_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
         let mut open = query(false, -1)?;
@@ -805,8 +834,8 @@ impl Store {
         Ok(open)
     }
 
-    /// Hakt eine Aufgabe ab oder öffnet sie wieder. Läuft über `save_document`, damit die Änderung
-    /// wie jede Bearbeitung in der Historie landet.
+    /// Hakt eine Aufgabe ab oder öffnet sie wieder (Phase erledigt bzw. offen; ein Status-Chip fällt
+    /// weg). Läuft über `save_document`, damit die Änderung wie jede Bearbeitung in der Historie landet.
     pub fn set_task_checked(
         &mut self,
         document_id: &str,
@@ -814,26 +843,12 @@ impl Store {
         checked: bool,
         now: i64,
     ) -> Result<SaveResult> {
-        let mut doc = self.get_document(document_id)?;
-        let block = blocks::find_mut(&mut doc.blocks, block_id).ok_or_else(|| {
-            Error::NotFound(tr!(
-                "Block {block_id} in Dokument {document_id}",
-                "Block {block_id} in document {document_id}"
-            ))
-        })?;
-        if block.kind != blocks::TASK_TYPE {
-            return Err(Error::Invalid(tr!(
-                "Block {block_id} ist keine Aufgabe",
-                "Block {block_id} is not a task"
-            )));
-        }
-        match block.props.as_object_mut() {
-            Some(props) => {
-                props.insert("checked".into(), Value::Bool(checked));
-            }
-            None => block.props = serde_json::json!({ "checked": checked }),
-        }
-        self.save_document(document_id, &doc.blocks, now)
+        let status = if checked {
+            TaskStatus::Closed
+        } else {
+            TaskStatus::Open
+        };
+        self.set_task_status(document_id, block_id, status, now)
     }
 
     /// Setzt die Fälligkeit einer Aufgabe (ersetzt vorhandene `due`-Elemente im Block) oder
@@ -854,18 +869,7 @@ impl Store {
             }
         }
         let mut doc = self.get_document(document_id)?;
-        let block = blocks::find_mut(&mut doc.blocks, block_id).ok_or_else(|| {
-            Error::NotFound(tr!(
-                "Block {block_id} in Dokument {document_id}",
-                "Block {block_id} in document {document_id}"
-            ))
-        })?;
-        if block.kind != blocks::TASK_TYPE {
-            return Err(Error::Invalid(tr!(
-                "Block {block_id} ist keine Aufgabe",
-                "Block {block_id} is not a task"
-            )));
-        }
+        let block = find_task(&mut doc.blocks, document_id, block_id)?;
         let element = due.map(|d| {
             serde_json::json!({
                 "type": "due",
@@ -876,12 +880,81 @@ impl Store {
         self.save_document(document_id, &doc.blocks, now)
     }
 
+    /// Archivierte Aufgaben, zuletzt abgehakte zuerst, höchstens `limit`.
+    pub fn list_archived_tasks(&self, limit: usize) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {TASK_COLS}, {META_COLS} \
+             FROM tasks t JOIN documents d ON d.id = t.document_id \
+             WHERE d.deleted_at IS NULL AND t.status = 'archived' \
+             ORDER BY t.checked_at DESC, d.anchor_at DESC, d.id, t.block_id LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![limit as i64], task_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Setzt die Phase einer Aufgabe: Haken (`props.checked`) und Status-Chip im Block. Läuft wie
+    /// `set_task_checked` über `save_document`, landet also in der Historie. Eine Fälligkeit bleibt.
+    pub fn set_task_status(
+        &mut self,
+        document_id: &str,
+        block_id: &str,
+        status: TaskStatus,
+        now: i64,
+    ) -> Result<SaveResult> {
+        let mut doc = self.get_document(document_id)?;
+        let block = find_task(&mut doc.blocks, document_id, block_id)?;
+        let checked = status.checked();
+        match block.props.as_object_mut() {
+            Some(props) => {
+                props.insert("checked".into(), Value::Bool(checked));
+            }
+            None => block.props = serde_json::json!({ "checked": checked }),
+        }
+        block.content = Some(blocks::replace_status(block.content.take(), status.chip()));
+        self.save_document(document_id, &doc.blocks, now)
+    }
+
+    /// Archiviert alle erledigten (nicht archivierten) Aufgaben; gibt ihre Anzahl zurück.
+    pub fn archive_closed_tasks(&mut self, now: i64) -> Result<usize> {
+        let closed: Vec<(String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT t.document_id, t.block_id FROM tasks t JOIN documents d ON d.id = t.document_id \
+                 WHERE d.deleted_at IS NULL AND t.status = 'closed' ORDER BY t.document_id",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut by_doc: Vec<(String, Vec<String>)> = Vec::new();
+        for (doc, block) in closed {
+            match by_doc.last_mut() {
+                Some((d, bs)) if *d == doc => bs.push(block),
+                _ => by_doc.push((doc, vec![block])),
+            }
+        }
+        let mut count = 0;
+        for (doc_id, block_ids) in by_doc {
+            let mut doc = self.get_document(&doc_id)?;
+            for id in &block_ids {
+                if let Some(b) = blocks::find_mut(&mut doc.blocks, id) {
+                    b.content = Some(blocks::replace_status(
+                        b.content.take(),
+                        Some(blocks::StatusChip::Archived),
+                    ));
+                    count += 1;
+                }
+            }
+            self.save_document(&doc_id, &doc.blocks, now)?;
+        }
+        Ok(count)
+    }
+
     /// Offene Aufgaben, an die jetzt erinnert werden soll und noch nicht erinnert wurde,
     /// früheste zuerst. Erinnert wird zur Fälligkeit, bei ganztägigen `all_day_offset_ms` nach
     /// Tagesbeginn (z. B. 9 h). Dokumente im Papierkorb zählen nicht.
     pub fn pending_reminders(&self, now: i64, all_day_offset_ms: i64) -> Result<Vec<Task>> {
         let sql = format!(
-            "SELECT t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, {META_COLS} \
+            "SELECT {TASK_COLS}, {META_COLS} \
              FROM tasks t JOIN documents d ON d.id = t.document_id \
              WHERE d.deleted_at IS NULL AND t.checked = 0 AND t.due_at IS NOT NULL \
              AND t.due_at + CASE WHEN t.due_all_day THEN ?2 ELSE 0 END <= ?1 \
@@ -890,18 +963,7 @@ impl Store {
              ORDER BY t.due_at + CASE WHEN t.due_all_day THEN ?2 ELSE 0 END, d.id, t.block_id"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![now, all_day_offset_ms], |r| {
-            Ok(Task {
-                document_id: r.get(0)?,
-                block_id: r.get(1)?,
-                text: r.get(2)?,
-                checked: r.get(3)?,
-                checked_at: r.get(4)?,
-                due_at: r.get(5)?,
-                due_all_day: r.get(6)?,
-                document: meta_from_row_at(r, 7)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![now, all_day_offset_ms], task_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1339,7 +1401,7 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) 
                 .optional()?,
         };
         tx.execute(
-            "INSERT INTO tasks (document_id, block_id, checked, text, checked_at, due_at, due_all_day) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO tasks (document_id, block_id, checked, text, checked_at, due_at, due_all_day, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 doc,
                 fb.id,
@@ -1347,7 +1409,8 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) 
                 ex.text,
                 checked_at,
                 ex.due.map(|d| d.at),
-                ex.due.is_some_and(|d| d.all_day)
+                ex.due.is_some_and(|d| d.all_day),
+                blocks::task_status(checked, ex.status).as_str()
             ],
         )?;
     }

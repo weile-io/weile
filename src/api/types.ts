@@ -65,6 +65,12 @@ export interface ParallelDocument extends DocumentMeta {
   to: number;
 }
 
+/**
+ * Phase einer Aufgabe auf dem Board, abgeleitet aus Haken und Status-Chip im Block:
+ * offen, in Arbeit, wartet (auf jemanden/etwas), erledigt, archiviert.
+ */
+export type TaskStatus = 'open' | 'inProgress' | 'pending' | 'closed' | 'archived';
+
 /** Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument. */
 export interface Task {
   documentId: string;
@@ -76,6 +82,7 @@ export interface Task {
   /** Fälligkeit (ms UTC); bei ganztägig der Beginn des lokalen Tags. */
   dueAt: number | null;
   dueAllDay: boolean;
+  status: TaskStatus;
   document: DocumentMeta;
 }
 
@@ -312,10 +319,17 @@ export interface WeileApi {
   /**
    * Aufgaben aller Dokumente außerhalb des Papierkorbs: zuerst die offenen (Dokument nach Ankerzeit,
    * neueste zuerst; darin in Dokument-Reihenfolge), mit `includeDone` danach die zuletzt erledigten.
+   * Archivierte fehlen (siehe `listArchivedTasks`).
    */
   listTasks(includeDone: boolean): Promise<Task[]>;
-  /** Hakt eine Aufgabe ab oder öffnet sie wieder; landet wie jede Bearbeitung in der Historie. */
+  /** Archivierte Aufgaben, zuletzt abgehakte zuerst. */
+  listArchivedTasks(): Promise<Task[]>;
+  /** Hakt eine Aufgabe ab oder öffnet sie wieder (ein Status-Chip fällt weg); landet wie jede Bearbeitung in der Historie. */
   setTaskChecked(documentId: string, blockId: string, checked: boolean): Promise<SaveResult>;
+  /** Setzt die Phase (Haken + Status-Chip im Block); landet in der Historie. */
+  setTaskStatus(documentId: string, blockId: string, status: TaskStatus): Promise<SaveResult>;
+  /** Archiviert alle erledigten Aufgaben; gibt ihre Anzahl zurück. */
+  archiveClosedTasks(): Promise<number>;
   /** Setzt die Fälligkeit (ersetzt ein vorhandenes `due`-Element im Block) oder entfernt sie mit `null`. */
   setTaskDue(documentId: string, blockId: string, due: DueInput | null): Promise<SaveResult>;
   trash(id: string): Promise<DocumentMeta>;

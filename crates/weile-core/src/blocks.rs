@@ -70,6 +70,100 @@ pub struct Extracted {
     pub people: BTreeSet<String>,
     /// Früheste Fälligkeit (`due`-Inline-Element) im Block.
     pub due: Option<Due>,
+    /// Erster gültiger Status-Chip (`status`-Inline-Element) im Block.
+    pub status: Option<StatusChip>,
+}
+
+/// Wert eines `status`-Inline-Elements (`props: { value }`). Zusammen mit `props.checked` des
+/// Checklisten-Blocks ergibt er die Phase der Aufgabe, siehe [`task_status`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusChip {
+    InProgress,
+    Pending,
+    Archived,
+}
+
+impl StatusChip {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "inProgress" => Some(Self::InProgress),
+            "pending" => Some(Self::Pending),
+            "archived" => Some(Self::Archived),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InProgress => "inProgress",
+            Self::Pending => "pending",
+            Self::Archived => "archived",
+        }
+    }
+}
+
+/// Phase einer Aufgabe auf dem Board. Gespeichert wird sie nicht, sondern aus Haken und Chip abgeleitet:
+/// offen = kein Haken, kein Chip; in Arbeit / wartet = kein Haken + Chip; erledigt = Haken;
+/// archiviert = Haken + Chip „archiviert“. Ein Chip, der nicht zum Haken passt (z. B. „in Arbeit“ an
+/// einer abgehakten Aufgabe), zählt nicht: der Haken im Editor bleibt maßgeblich.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskStatus {
+    Open,
+    InProgress,
+    Pending,
+    Closed,
+    Archived,
+}
+
+impl TaskStatus {
+    pub const ALL: [TaskStatus; 5] = [
+        Self::Open,
+        Self::InProgress,
+        Self::Pending,
+        Self::Closed,
+        Self::Archived,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::InProgress => "inProgress",
+            Self::Pending => "pending",
+            Self::Closed => "closed",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == value)
+    }
+
+    /// Ob die Aufgabe in dieser Phase abgehakt ist.
+    pub fn checked(self) -> bool {
+        matches!(self, Self::Closed | Self::Archived)
+    }
+
+    /// Chip, der diese Phase (zusammen mit [`checked`](Self::checked)) im Block ausdrückt.
+    pub fn chip(self) -> Option<StatusChip> {
+        match self {
+            Self::Open | Self::Closed => None,
+            Self::InProgress => Some(StatusChip::InProgress),
+            Self::Pending => Some(StatusChip::Pending),
+            Self::Archived => Some(StatusChip::Archived),
+        }
+    }
+}
+
+/// Phase einer Aufgabe aus Haken und Status-Chip.
+pub fn task_status(checked: bool, chip: Option<StatusChip>) -> TaskStatus {
+    match (checked, chip) {
+        (true, Some(StatusChip::Archived)) => TaskStatus::Archived,
+        (true, _) => TaskStatus::Closed,
+        (false, Some(StatusChip::InProgress)) => TaskStatus::InProgress,
+        (false, Some(StatusChip::Pending)) => TaskStatus::Pending,
+        (false, _) => TaskStatus::Open,
+    }
 }
 
 /// Fälligkeit aus einem `due`-Inline-Element (`props: { at, allDay, tz }`).
@@ -185,6 +279,16 @@ fn walk(
                     }
                 }
             }
+            Some("status") => {
+                let chip = map
+                    .get("props")
+                    .and_then(|p| p.get("value"))
+                    .and_then(Value::as_str)
+                    .and_then(StatusChip::parse);
+                if ex.status.is_none() {
+                    ex.status = chip;
+                }
+            }
             Some("personMention") => {
                 if let Some(id) = map
                     .get("props")
@@ -230,11 +334,23 @@ pub fn order(structure: &[StructureNode]) -> Vec<String> {
 
 /// Ersetzt alle `due`-Elemente im Inhalt eines Blocks durch `due` (am Ende) bzw. entfernt sie.
 pub fn replace_due(content: Option<Value>, due: Option<Value>) -> Value {
+    replace_inline(content, "due", due)
+}
+
+/// Ersetzt alle `status`-Elemente im Inhalt eines Blocks durch einen Chip (am Ende) bzw. entfernt sie.
+pub fn replace_status(content: Option<Value>, chip: Option<StatusChip>) -> Value {
+    let element =
+        chip.map(|c| serde_json::json!({ "type": "status", "props": { "value": c.as_str() } }));
+    replace_inline(content, "status", element)
+}
+
+/// Entfernt alle Inline-Elemente vom Typ `kind` und hängt `element` (falls gegeben) hinten an.
+fn replace_inline(content: Option<Value>, kind: &str, element: Option<Value>) -> Value {
     let mut items: Vec<Value> = match content {
         Some(Value::Array(items)) => items,
         _ => Vec::new(),
     };
-    items.retain(|i| i.get("type").and_then(Value::as_str) != Some("due"));
+    items.retain(|i| i.get("type").and_then(Value::as_str) != Some(kind));
     // Leerzeichen vor dem Element wieder entfernen.
     while let Some(last) = items.last_mut() {
         let Some(text) = last.get("text").and_then(Value::as_str) else {
@@ -248,11 +364,11 @@ pub fn replace_due(content: Option<Value>, due: Option<Value>) -> Value {
             break;
         }
     }
-    if let Some(due) = due {
+    if let Some(element) = element {
         if !items.is_empty() {
             items.push(serde_json::json!({ "type": "text", "text": " ", "styles": {} }));
         }
-        items.push(due);
+        items.push(element);
     }
     Value::Array(items)
 }
@@ -411,6 +527,57 @@ mod tests {
         ]}]});
         assert_eq!(extract(Some(&content)).text, "Zelle Zwei");
         assert_eq!(extract(None), Extracted::default());
+    }
+
+    #[test]
+    fn extract_reads_first_valid_status_chip() {
+        let content = json!([
+            { "type": "text", "text": "Bericht", "styles": {} },
+            { "type": "status", "props": { "value": "quatsch" } },
+            { "type": "status", "props": { "value": "pending" } },
+            { "type": "status", "props": { "value": "inProgress" } }
+        ]);
+        let ex = extract(Some(&content));
+        assert_eq!(ex.text, "Bericht");
+        assert_eq!(ex.status, Some(StatusChip::Pending));
+    }
+
+    #[test]
+    fn task_status_combines_check_and_chip() {
+        use StatusChip::*;
+        assert_eq!(task_status(false, None), TaskStatus::Open);
+        assert_eq!(task_status(false, Some(InProgress)), TaskStatus::InProgress);
+        assert_eq!(task_status(false, Some(Pending)), TaskStatus::Pending);
+        assert_eq!(task_status(false, Some(Archived)), TaskStatus::Open);
+        assert_eq!(task_status(true, None), TaskStatus::Closed);
+        assert_eq!(task_status(true, Some(InProgress)), TaskStatus::Closed);
+        assert_eq!(task_status(true, Some(Archived)), TaskStatus::Archived);
+        for s in TaskStatus::ALL {
+            assert_eq!(TaskStatus::parse(s.as_str()), Some(s));
+            assert_eq!(task_status(s.checked(), s.chip()), s);
+        }
+    }
+
+    #[test]
+    fn replace_status_keeps_due_and_text() {
+        let content = json!([
+            { "type": "text", "text": "Bericht ", "styles": {} },
+            { "type": "status", "props": { "value": "pending" } },
+            { "type": "text", "text": " ", "styles": {} },
+            { "type": "due", "props": { "at": 5, "allDay": true, "tz": "UTC" } }
+        ]);
+        let next = replace_status(Some(content), Some(StatusChip::InProgress));
+        let types: Vec<_> = next
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["text", "text", "due", "text", "status"]);
+        assert_eq!(next[4]["props"]["value"], "inProgress");
+        let cleared = replace_status(Some(next), None);
+        assert_eq!(cleared.as_array().unwrap().len(), 3);
+        assert_eq!(cleared[2]["type"], "due");
     }
 
     #[test]

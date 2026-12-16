@@ -241,6 +241,23 @@ order; details in the sections named.
   Namen“ of a person without any name stays German; developer log lines (`eprintln!`) stay German.
   English wording has not been reviewed by a native speaker.
 
+## 2d. Task board (Kanban): not verified
+
+- Implemented on 16.12.2026 (UI.md 7a1, ARCHITECTURE.md 6.5c "Phases / board"). Verified with
+  tests: phase derivation in Rust and TypeScript, migration 0007, `set_task_status` with history
+  and kept due date, archiving and restoring, board via drag and drop and via the card menu,
+  layout remembered; in the browser preview (Chromium): dragging a card, the chip menu in the
+  editor, `/` → "Waiting", no overflow at 400/680/720 px in German and English.
+- **Not verified in the real app:** drag and drop in the Tauri web views (WebKit on macOS and
+  Linux, WebView2 on Windows); HTML5 drag and drop in WebKitGTK has had quirks before. The card
+  menu works without dragging in any case. Not tried with a screen reader.
+- **Known gaps:**
+  - Ticking a task in the editor leaves an "In progress"/"Waiting" chip in place (shown faded,
+    ignored); it disappears only when the phase is changed via the chip, list or board.
+  - No order within a column (cards follow the documents); no custom columns or WIP limits.
+  - The MCP tools neither show nor set phases (nor due dates).
+  - The board loads at most 100 done tasks, the archive at most 200.
+
 ## 3. Platforms and distribution
 
 - **Installers on real devices:** **macOS verified (16.12.2026)** by the project owner with the

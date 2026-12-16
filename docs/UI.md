@@ -197,6 +197,19 @@ Decided on 06.12.2026, the same on all three platforms:
 - In the task view, tasks with a due date are at the top in "Overdue", "Today", "Upcoming" (by
   date, with document name), below them "No due date" by document. The due date can be set,
   changed or removed on every open task.
+- **List / Board** switch in the header of the task view; the choice is remembered (setting
+  `tasks.layout`).
+  - Board: columns Open, In progress, Waiting, Done (side by side; in narrow windows two per row
+    or stacked). Cards show text, document, due date and a "…" menu ("Move to …", "Archive").
+    Drag a card into another column to change its phase; the menu does the same without a mouse.
+    "Done" has "Archive all".
+  - In the list, "In progress" and "Waiting" appear as a chip next to the task text.
+  - "Archive" (collapsed, below list and board) lists archived tasks with "Restore" (back to Done).
+- **Phase in the document:** a chip after the task text ("In progress", "Waiting", "Archived").
+  Set it via `/` → "In progress" / "Waiting" (turns the block into a task if needed) or the board.
+  Clicking the chip opens a menu with all phases and "Remove status"; choosing "Done" or
+  "Archived" also ticks the checkbox. A chip that does not match the checkbox is drawn faded and
+  struck through (the checkbox wins).
 - **Reminders** (desktop): system notification "Due: Get prices – in "Wattturnier"" at the due
   time, for all-day tasks at the configured time; several at once as a combined notification.
   Clicking opens the task view. Settings (`Ctrl/⌘ + ,`, group "Tasks"): on/off, time for all-day

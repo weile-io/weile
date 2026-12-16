@@ -207,6 +207,7 @@ mod tests {
             checked_at: None,
             due_at: Some(1),
             due_all_day: true,
+            status: weile_core::TaskStatus::Open,
             document: DocumentMeta {
                 id: "d".into(),
                 title: title.into(),

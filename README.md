@@ -67,6 +67,9 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Due dates: `/` → "Due date" inserts a date („morgen“ = tomorrow, „Fr 14 Uhr“ = Fri 2 pm,
   „nächste Woche“ = next week) as a chip in the task; clicking it changes it. The task view groups
   into Overdue, Today, Upcoming and No due date, and can set due dates itself.
+- Kanban board for tasks: switch the task view between List and Board with the columns Open,
+  In progress, Waiting and Done; drag cards or use their menu. Done tasks can be archived by
+  hand (and restored). The phase is a chip in the task text (`/` → "In progress" / "Waiting").
 - Two documents side by side: "Open beside" (or `Ctrl/⌘ + click`) in the context sidebar,
   `Ctrl/⌘ + Enter` in the command palette. Both are editable; ⇄ swaps them.
 - Autostart at login (optional, off by default, in Settings): starts hidden with a tray icon so

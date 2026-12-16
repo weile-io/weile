@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { extractBlocks, findTasks, normalizeTag, withTaskChecked, withTaskDue } from '../lib/blocks';
+import { extractBlocks, findTasks, normalizeTag, withTaskChecked, withTaskStatus, withTaskDue } from '../lib/blocks';
 import { displayName, fold, normalizePerson, searchText, sortKey } from '../lib/people';
 import {
   HIT_END,
@@ -170,6 +170,14 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     return { ...e.meta, snippet, tags: ex.tags, openTasks: open.length, nextDueAt: next?.dueAt ?? null, nextDueAllDay: next?.dueAllDay ?? false };
   };
   const live = () => [...docs.values()].filter((e) => e.meta.deletedAt === null).map(metaOf);
+  const allTasks = (): Task[] =>
+    [...docs.values()]
+      .filter((e) => e.meta.deletedAt === null)
+      .flatMap((e) => {
+        const document = metaOf(e);
+        return findTasks(e.blocks).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
+      });
+  const byCheckedDesc = (a: Task, b: Task) => (b.checkedAt ?? 0) - (a.checkedAt ?? 0);
   const byAnchorDesc = (a: DocumentMeta, b: DocumentMeta) => b.anchorAt - a.anchorAt || b.id.localeCompare(a.id);
 
   const api: WeileApi = {
@@ -321,16 +329,25 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     },
     async listTasks(includeDone) {
-      const all: Task[] = [...docs.values()]
-        .filter((e) => e.meta.deletedAt === null)
-        .flatMap((e) => {
-          const document = metaOf(e);
-          return findTasks(e.blocks).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
-        });
+      const all = allTasks();
       // Stabil sortiert: innerhalb eines Dokuments bleibt die Dokument-Reihenfolge erhalten.
       const open = all.filter((t) => !t.checked).sort((a, b) => byAnchorDesc(a.document, b.document));
-      const done = all.filter((t) => t.checked).sort((a, b) => (b.checkedAt ?? 0) - (a.checkedAt ?? 0)).slice(0, 100);
+      const done = all.filter((t) => t.status === 'closed').sort(byCheckedDesc).slice(0, 100);
       return includeDone ? [...open, ...done] : open;
+    },
+    async listArchivedTasks() {
+      return allTasks().filter((t) => t.status === 'archived').sort(byCheckedDesc).slice(0, 200);
+    },
+    async setTaskStatus(documentId, blockId, status) {
+      const e = get(documentId);
+      const next = withTaskStatus(e.blocks, blockId, status);
+      if (!next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
+      return api.saveDocument(documentId, next);
+    },
+    async archiveClosedTasks() {
+      const closed = allTasks().filter((t) => t.status === 'closed');
+      for (const t of closed) await api.setTaskStatus(t.documentId, t.blockId, 'archived');
+      return closed.length;
     },
     async setTaskChecked(documentId, blockId, checked) {
       const e = get(documentId);

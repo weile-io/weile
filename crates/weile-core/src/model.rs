@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::blocks::TaskStatus;
+
 /// Ein Block im BlockNote-Format (`editor.document`).
 ///
 /// `props` und `content` werden nicht weiter typisiert: Der Kern speichert sie verlustfrei
@@ -196,6 +198,8 @@ pub struct Task {
     /// Fälligkeit (ms UTC); bei ganztägig der Beginn des lokalen Tags.
     pub due_at: Option<i64>,
     pub due_all_day: bool,
+    /// Phase auf dem Board, abgeleitet aus Haken und Status-Chip (siehe `blocks::task_status`).
+    pub status: TaskStatus,
     /// Das Dokument, in dem die Aufgabe steht.
     pub document: DocumentMeta,
 }

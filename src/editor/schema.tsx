@@ -1,9 +1,13 @@
 import { t } from '../i18n';
 import { BlockNoteSchema, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
 import { createReactInlineContentSpec } from '@blocknote/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
+import { Menu } from '../components/Menu';
+import type { TaskStatus } from '../api/types';
+import { replaceStatus, statusChipOf, statusParts, TASK_TYPE, type StatusChip } from '../lib/blocks';
+import { statusLabel, TASK_STATUSES } from '../lib/taskStatus';
 import { useMinuteTick } from '../lib/clock';
 import { dueStatus, formatDue, localTimeZone, type Due as DueValue } from '../lib/time';
 import { FileCardBlock, PdfBlock, TextFileBlock } from './attachments';
@@ -61,6 +65,52 @@ export const PersonMention = createReactInlineContentSpec(
 export const Tag = createReactInlineContentSpec(
   { type: 'tag', propSchema: { name: { default: '' } }, content: 'none' },
   { render: ({ inlineContent }) => <span className="wl-tag">#{inlineContent.props.name}</span> },
+);
+
+type AnyEditor = {
+  isEditable: boolean;
+  getBlock: (id: string) => { id: string; type: string; props: Record<string, unknown>; content?: unknown } | undefined;
+  updateBlock: (id: string, update: Record<string, unknown>) => unknown;
+};
+
+/** Setzt die Phase der Aufgabe, in deren Block `el` steht: Haken und Chip in einem Schritt. */
+export function applyStatus(editor: AnyEditor, el: Element, status: TaskStatus) {
+  const id = el.closest('[data-node-type="blockOuter"]')?.getAttribute('data-id');
+  const block = id ? editor.getBlock(id) : undefined;
+  if (!block) return;
+  const { checked, chip } = statusParts(status);
+  if (block.type === TASK_TYPE) editor.updateBlock(block.id, { props: { checked }, content: replaceStatus(block.content, chip) });
+  else editor.updateBlock(block.id, { content: replaceStatus(block.content, chip) });
+}
+
+function StatusChipView({ value, editor }: { value: string; editor: AnyEditor }) {
+  const chip = (statusChipOf([{ type: 'status', props: { value } }]) ?? 'inProgress') as StatusChip;
+  const label = statusLabel(chip);
+  const ref = useRef<HTMLSpanElement>(null);
+  if (!editor.isEditable) return <span className={`wl-status wl-status--${chip}`}>{label}</span>;
+  return (
+    <span ref={ref} className="wl-status-wrap">
+      <Menu
+        label={t('Status: {status} – ändern', { status: label })}
+        className={`wl-status wl-status--${chip}`}
+        items={[
+          ...TASK_STATUSES.map((s) => ({ label: statusLabel(s), run: () => ref.current && applyStatus(editor, ref.current, s) })),
+          { label: t('Status entfernen'), run: () => ref.current && applyStatus(editor, ref.current, 'open') },
+        ]}
+      >
+        {label}
+      </Menu>
+    </span>
+  );
+}
+
+/**
+ * Phase einer Aufgabe für das Board, z. B. „In Arbeit“. Zusammen mit dem Haken des Checklisten-Blocks
+ * ergibt sie die Phase (Rust: `blocks::task_status`); ein Chip, der nicht zum Haken passt, erscheint blass.
+ */
+export const Status = createReactInlineContentSpec(
+  { type: 'status', propSchema: { value: { default: 'inProgress' } }, content: 'none' },
+  { render: ({ inlineContent, editor }) => <StatusChipView value={inlineContent.props.value} editor={editor as unknown as AnyEditor} /> },
 );
 
 /** Position eines Popovers unter einem Element bzw. Bereich (Fensterkoordinaten). */
@@ -123,5 +173,6 @@ export const schema = BlockNoteSchema.create({
   // Anhänge (F23): Bild, Video, Audio wie BlockNote; PDF und Text mit Vorschau; der Rest als Karte.
   // Beim Reinziehen gewinnt der letzte Block, dessen `fileBlockAccept` passt – daher PDF/Text am Ende.
   blockSpecs: { ...defaultBlockSpecs, file: FileCardBlock(), pdf: PdfBlock(), textFile: TextFileBlock() },
-  inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, due: Due, personMention: PersonMention },
+  inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, due: Due,
+    status: Status, personMention: PersonMention },
 });
