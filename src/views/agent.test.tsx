@@ -20,6 +20,7 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     allowWrite: false,
     peopleDetails: false,
     port: 47321,
+    defaultPort: 47321,
     url: null,
     token: null,
     error: null,

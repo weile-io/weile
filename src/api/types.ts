@@ -280,6 +280,8 @@ export interface AgentStatus {
   /** Agenten dürfen Kontaktdaten von Personen lesen (E-Mail, Telefon, Adresse, Geburtstag, Notiz). */
   peopleDetails: boolean;
   port: number;
+  /** Standardport dieser Umgebung: 47321 (PROD), 47322 (TEST), 47323 (DEV). */
+  defaultPort: number;
   /** z. B. `http://127.0.0.1:47321/mcp`, solange der Server läuft. */
   url: string | null;
   token: string | null;

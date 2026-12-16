@@ -18,6 +18,7 @@ function desktopApi() {
     allowWrite: false,
     peopleDetails: false,
     port: 47321,
+    defaultPort: 47323,
     url: 'http://127.0.0.1:47321/mcp',
     token: 'a'.repeat(64),
     error: null,
@@ -92,6 +93,8 @@ describe('Einstellungen', () => {
     fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     const field = (await screen.findByLabelText('Port')) as HTMLInputElement;
     expect(field.value).toBe('47321');
+    // Der Hinweis nennt den Standardport der Umgebung (hier DEV), nicht fest 47321.
+    expect(screen.getByText(/^Standard 47323;/)).toBeInTheDocument();
     const apply = screen.getByRole('button', { name: 'Übernehmen' });
     expect(apply).toBeDisabled();
 

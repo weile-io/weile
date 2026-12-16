@@ -14,7 +14,6 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use weile_core::Store;
 
-pub const DEFAULT_PORT: u16 = 47_321;
 pub const EVENT_CHANGED: &str = "documents-changed";
 
 const KEY_ACCESS: &str = "agentAccess";
@@ -31,6 +30,8 @@ pub struct Status {
     pub allow_write: bool,
     pub people_details: bool,
     pub port: u16,
+    /// Standardport dieser Umgebung (PROD 47321, TEST 47322, DEV 47323, siehe `env`).
+    pub default_port: u16,
     pub url: Option<String>,
     pub token: Option<String>,
     pub error: Option<String>,
@@ -85,6 +86,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     );
     agent.status = Status {
         enabled,
+        default_port: crate::env::Env::of(app.config()).default_agent_port(),
         ..Default::default()
     };
     if enabled {
@@ -95,7 +97,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 
 /// Übernimmt Port, Token und Schreibrecht in den Status.
 fn refresh(store: &SharedStore, agent: &mut Agent) {
-    agent.status.port = port(store);
+    agent.status.port = port(store, agent.status.default_port);
     agent.status.token = setting(store, KEY_TOKEN).and_then(|v| v.as_str().map(String::from));
     agent.status.allow_write = agent.allow_write.load(Ordering::Relaxed);
     agent.status.people_details = agent.people_details.load(Ordering::Relaxed);
@@ -103,12 +105,12 @@ fn refresh(store: &SharedStore, agent: &mut Agent) {
     agent.status.url = agent.running.as_ref().map(|r| r.url());
 }
 
-fn port(store: &SharedStore) -> u16 {
+fn port(store: &SharedStore, default: u16) -> u16 {
     setting(store, KEY_PORT)
         .and_then(|v| v.as_u64())
         .and_then(|p| u16::try_from(p).ok())
         .filter(|p| *p >= 1024)
-        .unwrap_or(DEFAULT_PORT)
+        .unwrap_or(default)
 }
 
 fn token(store: &SharedStore) -> Result<String, String> {
@@ -133,7 +135,7 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
             return;
         }
     };
-    let port = port(&store);
+    let port = port(&store, agent.status.default_port);
     let emitter = app.clone();
     let shared = weile_mcp::Shared {
         store,

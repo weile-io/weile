@@ -313,7 +313,7 @@ function AgentSettings({ api }: { api: WeileApi }) {
               >
                 {t('Übernehmen')}
               </button>
-              <span className="wl-hint">{t('Standard 47321; nur ändern, wenn ein anderes Programm ihn belegt.')}</span>
+              <span className="wl-hint">{t('Standard {port}; nur ändern, wenn ein anderes Programm ihn belegt.', { port: status.defaultPort })}</span>
             </form>
           )}
           {status.enabled && status.running && status.url && (

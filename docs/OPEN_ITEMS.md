@@ -227,6 +227,12 @@ document lists what is missing, what is deliberately simplified and what has not
   costs and procedures before implementing.
 - **Windows:** the text of the SmartScreen warning and how to get past it is only experience,
   not verified.
+- **Environments (ARCHITECTURE.md 6.15):** DEV/TEST/PROD identifiers have Rust tests. Verified
+  on Linux (16.12.2026): a debug build creates only `~/.local/share/io.weile.desktop.dev`; a
+  TEST `.deb` is package `weile-test` with `/usr/bin/weile-test` and identifier
+  `io.weile.desktop.test`. **Not verified:** TEST and PROD side by side on macOS and Windows
+  (separate folders, both in the tray, both autostart entries), and the Windows installer of
+  "Weile Test" next to "Weile".
 - **CI runners:** `macos-26` is hard-coded and must be changed as soon as GitHub retires it
   (`macos-14` was already gone).
 - **Package name on Linux:** the `.deb` used to be called `context` and collided with the ConTeXt
