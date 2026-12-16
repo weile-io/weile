@@ -180,8 +180,14 @@ The installers are under *Actions → Bundle → run → Artifacts*.
   needed for ad-hoc signed apps too).
 - **Windows:** SmartScreen warns about unsigned installers. Continue via *More info → Run anyway*.
   This is from experience and has not been verified specifically.
-- **Linux:** Install the `.deb` with `sudo apt install ./weile_*.deb`, or make the `.AppImage`
-  executable with `chmod +x`.
+- **Linux:** Install the `.deb` with `sudo apt install ./Weile_*.deb` (TEST builds:
+  `./Weile\ Test_*.deb`), or make the `.AppImage` executable with `chmod +x`.
+
+### Releases
+
+Releases are built from a version tag by `.github/workflows/release.yml`, which creates a draft
+on GitHub's *Releases* page with the PROD installers and checksums; it is published by hand. Steps
+in [docs/RELEASING.md](docs/RELEASING.md), changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Layout
 

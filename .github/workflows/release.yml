@@ -1,0 +1,127 @@
+name: Release
+
+# Release aus einem Tag `vX.Y.Z` (Ablauf: docs/RELEASING.md):
+# 1. prüfen: Tag = Version in allen Dateien, CHANGELOG.md hat einen datierten Abschnitt dafür;
+# 2. PROD-Installer für Linux, macOS und Windows bauen (tauri.prod.conf.json);
+# 3. einen ENTWURF des GitHub-Releases mit Installern, SHA256SUMS.txt und Changelog-Text anlegen.
+# Veröffentlicht wird von Hand (Releases → Entwurf → „Publish release“), nie automatisch.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Prüfen
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: version
+        run: |
+          node scripts/release.mjs check "$GITHUB_REF_NAME"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  bundle:
+    name: Bundle (${{ matrix.os }})
+    needs: check
+    strategy:
+      # Jede Plattform für sich: Fehlt ein Runner, kommen die anderen Installer trotzdem.
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            args: --bundles deb,appimage
+          - os: macos-26
+            args: --target universal-apple-darwin --bundles dmg
+          - os: windows-2022
+            args: --bundles msi,nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux-Abhängigkeiten für Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Ohne Cache: Release-Installer aus einem frischen Build.
+      - run: npx tauri build --config src-tauri/tauri.prod.conf.json ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weile-prod-${{ runner.os }}
+          path: |
+            target/**/release/bundle/**/*.deb
+            target/**/release/bundle/**/*.AppImage
+            target/**/release/bundle/**/*.dmg
+            target/**/release/bundle/**/*.msi
+            target/**/release/bundle/**/*.exe
+          if-no-files-found: error
+
+  draft:
+    name: Release-Entwurf
+    needs: [check, bundle]
+    # Auch wenn eine Plattform fehlt (z. B. kein macOS-Runner): Der Entwurf zeigt, was da ist,
+    # und nennt, was fehlt. Veröffentlicht wird ohnehin von Hand.
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: weile-prod-*
+      - name: Dateien und Prüfsummen
+        run: |
+          mkdir -p dist
+          find artifacts -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) \
+            -exec cp {} dist/ \;
+          if [ -z "$(ls -A dist)" ]; then echo "Keine Installer gebaut" >&2; exit 1; fi
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+      - name: Release-Text
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          BUNDLE_RESULT: ${{ needs.bundle.result }}
+        run: |
+          node scripts/release.mjs notes "$VERSION" > notes.md
+          {
+            echo
+            echo '## Installation'
+            echo
+            echo 'The installers are not signed yet. **macOS:** open the `.dmg`, move Weile to Applications, then allow it under *System Settings → Privacy & Security* after the first launch attempt. **Windows:** SmartScreen warns about the unsigned installer; continue via *More info → Run anyway*. **Linux:** `sudo apt install ./Weile_*.deb`, or make the `.AppImage` executable.'
+            echo
+            echo 'Check a download with `sha256sum -c SHA256SUMS.txt --ignore-missing`.'
+            if [ "$BUNDLE_RESULT" != "success" ]; then
+              echo
+              echo '> **Note:** not every platform was built for this draft; see the attached files.'
+            fi
+          } >> notes.md
+          cat notes.md
+      - name: Entwurf anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          prerelease=""
+          case "$VERSION" in 0.*|*-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft $prerelease \
+            --title "Weile $VERSION" \
+            --notes-file notes.md \
+            --verify-tag
