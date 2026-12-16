@@ -259,6 +259,41 @@ kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6p
 .wl-tasks__heading--plain { margin: 24px 0 0; }
 .wl-tasks__group--overdue .wl-tasks__heading { color: #c62828; }
 .wl-input--time { width: auto; padding: 2px 6px; margin-left: 6px; }
+/* Phase einer Aufgabe (Chip im Editor, Liste) und Board */
+.wl-status { display: inline-flex; align-items: center; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: 0.85em; line-height: 1.5; white-space: nowrap; cursor: pointer; }
+.wl-status--inProgress { color: var(--accent-ink); border-color: var(--accent); background: var(--accent-soft); }
+.wl-status--pending { color: #8a5a00; border-color: #e0b04a; background: rgba(224, 176, 74, 0.14); }
+.wl-status--archived { color: var(--muted); border-style: dashed; }
+@media (prefers-color-scheme: dark) { .wl-status--pending { color: #f0c66b; } }
+span.wl-status { cursor: default; }
+.wl-status-wrap .wl-menu__list { left: 0; right: auto; font-size: 14px; }
+/* Chip passt nicht zum Haken: zählt nicht, daher blass. */
+.bn-block-content[data-checked=true] .wl-status--inProgress, .bn-block-content[data-checked=true] .wl-status--pending,
+.bn-block-content:not([data-checked=true]) .wl-status--archived { opacity: 0.5; text-decoration: line-through; }
+.wl-segmented { display: inline-flex; gap: 0; margin-left: auto; }
+.wl-segmented__btn { min-height: 32px; padding: 0 12px; font-size: 13px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.wl-segmented__btn:first-child { border-radius: 6px 0 0 6px; }
+.wl-segmented__btn:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.wl-segmented__btn[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: #fff; }
+@media (prefers-color-scheme: dark) { .wl-segmented__btn[aria-pressed='true'] { color: #0d1324; } }
+.wl-tasks--board { max-width: 1280px; }
+.wl-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 16px; align-items: start; }
+.wl-board__col { display: flex; flex-direction: column; gap: 8px; min-height: 120px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
+.wl-board__col--drop { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.wl-board__heading { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.wl-board__count { padding: 0 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); font-size: 11px; }
+.wl-board__archive { align-self: flex-start; font-size: 12px; padding: 0 4px; }
+.wl-board__cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.wl-bcard { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; cursor: grab; }
+.wl-bcard:active { cursor: grabbing; }
+.wl-bcard__text { padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; color: inherit; overflow-wrap: anywhere; }
+.wl-bcard__text:hover { color: var(--accent); text-decoration: underline; }
+.wl-bcard--done .wl-bcard__text { text-decoration: line-through; color: var(--muted); }
+.wl-bcard__meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.wl-bcard__meta .wl-task__doc { font-size: 12px; overflow-wrap: anywhere; text-align: left; }
+.wl-bcard__meta .wl-menu { margin-left: auto; }
+.wl-bcard__meta .wl-menu > .wl-btn--quiet { min-width: 28px; min-height: 24px; padding: 0; font-size: 16px; }
+.wl-task__label .wl-status { align-self: center; }
 .wl-taskbadge { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; align-self: flex-start; }
 .wl-taskbadge--today { color: var(--accent); border-color: var(--accent); }
 .wl-taskbadge--overdue { color: #c62828; border-color: #e57373; background: rgba(229, 115, 115, 0.12); }

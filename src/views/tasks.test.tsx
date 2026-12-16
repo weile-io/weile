@@ -31,9 +31,9 @@ describe('Aufgaben-Hilfsfunktionen', () => {
   it('findet Checklisten-Blöcke in Dokument-Reihenfolge, auch verschachtelt', () => {
     const blocks = [p('a', 'Absatz', [todo('b', 'Kind')]), todo('c', 'Oben', true, [todo('d', 'Unter')])];
     expect(findTasks(blocks)).toEqual([
-      { blockId: 'b', text: 'Kind', checked: false, dueAt: null, dueAllDay: false },
-      { blockId: 'c', text: 'Oben', checked: true, dueAt: null, dueAllDay: false },
-      { blockId: 'd', text: 'Unter', checked: false, dueAt: null, dueAllDay: false },
+      { blockId: 'b', text: 'Kind', checked: false, dueAt: null, dueAllDay: false, status: 'open' },
+      { blockId: 'c', text: 'Oben', checked: true, dueAt: null, dueAllDay: false, status: 'closed' },
+      { blockId: 'd', text: 'Unter', checked: false, dueAt: null, dueAllDay: false, status: 'open' },
     ]);
   });
 

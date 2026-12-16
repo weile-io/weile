@@ -13,6 +13,28 @@ document lists what is missing, what is deliberately simplified and what has not
 > UI labels are given in English; the app itself speaks English and German (F24, implemented
 > 15.12.2026).
 
+## 0. Next after the 0.1.0 release (16.12.2026)
+
+Weile 0.1.0 is published as a pre-release (unsigned). Still to do around releases, in suggested
+order; details in the sections named.
+
+1. **Test Windows and Linux on real machines** with a TEST build (Bundle workflow, environment
+   "test"): install, first start (SmartScreen on Windows), tray, quick note, reminders, backup and
+   restore, attachments, language switch. So far only macOS was tested (section 3).
+2. **Signing** (section 3): Windows via the SignPath Foundation (free for open source; the
+   foundation appears as publisher; needs a published release, which now exists, and a code
+   signing policy page in the repository), macOS via the Apple Developer Program (99 USD/year)
+   with notarization. Then sign in `release.yml`.
+3. **Native-speaker review of the English texts** (`src/i18n/en.ts`, `tr!` in Rust, MCP output).
+4. **Smaller release items:**
+   - `SHA256SUMS.txt` of 0.1.0 still lists the two removed `linuxdeploy-…` files (harmless with
+     `--ignore-missing`); fixed for later releases.
+   - License file in the installers (`bundle.licenseFile`, section 3).
+   - No in-app updater; users download new versions themselves.
+   - `macos-26` runner is hard-coded in both workflows (section 3).
+5. **Open language gaps** (section 2c): system language detection on Windows/Linux, macOS app menu
+   after a switch, open note windows switch only when reopened, stored „Ohne Namen“.
+
 ## 1. Features (not yet implemented)
 
 | # | Item | Notes |
@@ -218,6 +240,23 @@ document lists what is missing, what is deliberately simplified and what has not
 - **Known gaps:** open note windows switch only when reopened; the stored display name „Ohne
   Namen“ of a person without any name stays German; developer log lines (`eprintln!`) stay German.
   English wording has not been reviewed by a native speaker.
+
+## 2d. Task board (Kanban): not verified
+
+- Implemented on 16.12.2026 (UI.md 7a1, ARCHITECTURE.md 6.5c "Phases / board"). Verified with
+  tests: phase derivation in Rust and TypeScript, migration 0007, `set_task_status` with history
+  and kept due date, archiving and restoring, board via drag and drop and via the card menu,
+  layout remembered; in the browser preview (Chromium): dragging a card, the chip menu in the
+  editor, `/` → "Waiting", no overflow at 400/680/720 px in German and English.
+- **Not verified in the real app:** drag and drop in the Tauri web views (WebKit on macOS and
+  Linux, WebView2 on Windows); HTML5 drag and drop in WebKitGTK has had quirks before. The card
+  menu works without dragging in any case. Not tried with a screen reader.
+- **Known gaps:**
+  - Ticking a task in the editor leaves an "In progress"/"Waiting" chip in place (shown faded,
+    ignored); it disappears only when the phase is changed via the chip, list or board.
+  - No order within a column (cards follow the documents); no custom columns or WIP limits.
+  - The MCP tools neither show nor set phases (nor due dates).
+  - The board loads at most 100 done tasks, the archive at most 200.
 
 ## 3. Platforms and distribution
 

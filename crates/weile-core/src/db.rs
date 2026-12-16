@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_task_due.sql"),
     include_str!("../migrations/0005_reminders.sql"),
     include_str!("../migrations/0006_attachments.sql"),
+    include_str!("../migrations/0007_task_status.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.
@@ -132,6 +133,15 @@ mod tests {
                 ("b".to_string(), false, String::new(), None),
             ]
         );
+        // 0007: Phase folgt aus dem Haken.
+        let status: Vec<String> = conn
+            .prepare("SELECT status FROM tasks ORDER BY block_id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(status, ["closed", "open"]);
     }
 
     #[test]

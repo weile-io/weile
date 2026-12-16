@@ -415,7 +415,35 @@ sidebar is dropped for that time, because three columns would get too narrow.
     the front and sends `open-tasks` to the frontend, which opens the task view.
   - Settings in `settings` under `reminders`: `{ enabled, allDayTime: "HH:MM" }`, on by default.
   - Only works while the app is running (also hidden in the background).
-- Deliberately **not** in v1: priorities, recurrence, "remind me later".
+- **Phases / board** (16.12.2026): every task has one of five phases: `open`, `inProgress`,
+  `pending` (waiting for someone or something), `closed`, `archived`. Like the due date, the
+  phase lives in the block, not in a separate object:
+  - Custom inline content type `status` (`props: { value: "inProgress" | "pending" | "archived" }`),
+    shown as a chip after the text. The phase is **derived from the checkbox plus the chip**
+    (`blocks::task_status`): unchecked without chip = open, unchecked + `inProgress`/`pending`
+    chip = that phase, checked = closed, checked + `archived` chip = archived. The first valid
+    chip in the block counts; the chip adds no text.
+  - The checkbox stays authoritative. A chip that does not fit it (e.g. "In progress" on a task
+    ticked in the editor) is ignored and drawn faded and struck through. Deliberately no
+    automatic clean-up on ticking: that would be a second, hidden edit of the block. Ticking from
+    the task list or board (`set_task_checked`) removes the chip.
+  - Why a chip and not a block prop: BlockNote's `checkListItem` has a fixed `propSchema`;
+    unknown props would be dropped by the editor. A chip is visible in the text, survives copy and
+    paste, and the Markdown export shows it (`[In Arbeit]`).
+  - Migration `0007_task_status.sql` adds `tasks.status` (derived like the rest of `tasks`;
+    existing rows: checked → `closed`, else `open`). A database migrated to 0007 cannot be opened
+    by 0.1.0 (it refuses newer schema versions); the backup before migrating (6.11) covers that.
+  - `set_task_status` sets `props.checked` and replaces the chip (`blocks::replace_status`, same
+    mechanics as `replace_due`) and saves via `save_document`, i.e. with history; a due date stays.
+    `set_task_checked` is now `set_task_status(closed | open)`.
+  - `list_tasks` leaves archived tasks out; `list_archived_tasks` (at most 200, most recently
+    checked first) and `archive_closed_tasks` (archives every closed task, one save per document)
+    serve the archive. Archiving is manual only, never automatic.
+  - Not shown in the MCP Markdown (like the due date): the agent's Markdown is also read back, and a
+    chip rendered as text would turn into plain text on the next write.
+- Deliberately **not** in v1: priorities, recurrence, "remind me later", custom board columns,
+  manual card order within a column (cards keep document order; "Done" is sorted by time of
+  checking).
 
 ### 6.6 Search
 

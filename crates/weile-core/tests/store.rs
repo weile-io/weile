@@ -1465,3 +1465,169 @@ fn startup_sweep_removes_only_never_filled_documents() {
         .collect();
     assert_eq!(left, [keep]);
 }
+
+// ---------------------------------------------------------------------- Phase (Board)
+
+fn status_chip(value: &str) -> Value {
+    json!({"type": "status", "props": {"value": value}})
+}
+
+#[test]
+fn status_is_derived_from_check_and_chip() {
+    let mut s = store();
+    let d = s.create_document(T0, TZ, None).unwrap();
+    let mut archived = task_with(
+        "e",
+        json!([{"type": "text", "text": "Alt", "styles": {}}, status_chip("archived")]),
+    );
+    archived.props = json!({"checked": true});
+    let mut done_in_progress = task_with(
+        "d",
+        json!([{"type": "text", "text": "Fertig", "styles": {}}, status_chip("inProgress")]),
+    );
+    done_in_progress.props = json!({"checked": true});
+    s.save_document(
+        &d.id,
+        &[
+            task("a", "Neu", false),
+            task_with(
+                "b",
+                json!([{"type": "text", "text": "Dran ", "styles": {}}, status_chip("inProgress")]),
+            ),
+            task_with(
+                "c",
+                json!([{"type": "text", "text": "Warte", "styles": {}}, status_chip("pending")]),
+            ),
+            done_in_progress,
+            archived,
+        ],
+        T0,
+    )
+    .unwrap();
+    let tasks = s.list_tasks(true, 10).unwrap();
+    let got: Vec<(&str, TaskStatus, &str)> = tasks
+        .iter()
+        .map(|t| (t.block_id.as_str(), t.status, t.text.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("a", TaskStatus::Open, "Neu"),
+            ("b", TaskStatus::InProgress, "Dran"),
+            ("c", TaskStatus::Pending, "Warte"),
+            ("d", TaskStatus::Closed, "Fertig"),
+        ],
+        "archivierte fehlen, der Chip gehört nicht zum Text"
+    );
+    let archived = s.list_archived_tasks(10).unwrap();
+    assert_eq!(archived.len(), 1);
+    assert_eq!(
+        (archived[0].block_id.as_str(), archived[0].status),
+        ("e", TaskStatus::Archived)
+    );
+    // Archivierte zählen nicht als offen.
+    assert_eq!(s.get_document(&d.id).unwrap().meta.open_tasks, 3);
+}
+
+#[test]
+fn set_task_status_moves_through_phases_with_history() {
+    let mut s = store().with_coalesce_ms(0);
+    let d = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(
+        &d.id,
+        &[task_with(
+            "a",
+            json!([{"type": "text", "text": "Bericht ", "styles": {}}, due(T0 + 60 * MIN, false)]),
+        )],
+        T0,
+    )
+    .unwrap();
+    let status_of = |s: &Store| {
+        let all = [
+            s.list_tasks(true, 10).unwrap(),
+            s.list_archived_tasks(10).unwrap(),
+        ]
+        .concat();
+        all[0].status
+    };
+    let mut at = T0;
+    for status in [
+        TaskStatus::InProgress,
+        TaskStatus::Pending,
+        TaskStatus::Closed,
+        TaskStatus::Archived,
+        TaskStatus::Open,
+    ] {
+        at += MIN;
+        s.set_task_status(&d.id, "a", status, at).unwrap();
+        assert_eq!(status_of(&s), status);
+        let block = &s.get_document(&d.id).unwrap().blocks[0];
+        assert_eq!(block.props["checked"], json!(status.checked()));
+        let items = block.content.as_ref().unwrap().as_array().unwrap();
+        let chips: Vec<&Value> = items.iter().filter(|i| i["type"] == "status").collect();
+        assert_eq!(chips.len(), usize::from(status.chip().is_some()));
+        assert_eq!(
+            items.iter().filter(|i| i["type"] == "due").count(),
+            1,
+            "Fälligkeit bleibt"
+        );
+    }
+    // Jede Phase ist eine Version.
+    let pending = s.document_at(&d.id, T0 + 2 * MIN).unwrap();
+    let chip = pending[0]
+        .content
+        .as_ref()
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(chip, status_chip("pending"));
+
+    // Abhaken aus der Liste nimmt den Chip mit.
+    s.set_task_status(&d.id, "a", TaskStatus::Pending, at + MIN)
+        .unwrap();
+    s.set_task_checked(&d.id, "a", true, at + 2 * MIN).unwrap();
+    assert_eq!(status_of(&s), TaskStatus::Closed);
+    let block = &s.get_document(&d.id).unwrap().blocks[0];
+    assert!(!block
+        .content
+        .as_ref()
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["type"] == "status"));
+}
+
+#[test]
+fn archive_closed_tasks_archives_only_closed_ones() {
+    let mut s = store().with_coalesce_ms(0);
+    let d1 = s.create_document(T0, TZ, None).unwrap();
+    let d2 = s.create_document(T0 + MIN, TZ, None).unwrap();
+    let trashed = s.create_document(T0 + 2 * MIN, TZ, None).unwrap();
+    s.save_document(
+        &d1.id,
+        &[task("a", "offen", false), task("b", "fertig", true)],
+        T0,
+    )
+    .unwrap();
+    s.save_document(
+        &d2.id,
+        &[task("c", "fertig", true), task("d", "auch", true)],
+        T0,
+    )
+    .unwrap();
+    s.save_document(&trashed.id, &[task("e", "weg", true)], T0)
+        .unwrap();
+    s.trash(&trashed.id, T0 + MIN).unwrap();
+
+    assert_eq!(s.archive_closed_tasks(T0 + 2 * MIN).unwrap(), 3);
+    let ids = |ts: Vec<Task>| ts.into_iter().map(|t| t.block_id).collect::<Vec<_>>();
+    assert_eq!(ids(s.list_tasks(true, 10).unwrap()), ["a"]);
+    let mut archived = ids(s.list_archived_tasks(10).unwrap());
+    archived.sort();
+    assert_eq!(archived, ["b", "c", "d"]);
+    assert_eq!(s.archive_closed_tasks(T0 + 3 * MIN).unwrap(), 0);
+}

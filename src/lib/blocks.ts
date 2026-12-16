@@ -1,5 +1,6 @@
 import { t } from '../i18n';
-import type { BlockJson, DueInput } from '../api/types';
+import { statusLabel } from './taskStatus';
+import type { BlockJson, DueInput, TaskStatus } from '../api/types';
 
 export interface Extracted {
   text: string;
@@ -60,7 +61,7 @@ export function extractBlocks(blocks: BlockJson[], personName: (id: string) => s
           const n = personName(props.personId);
           if (n?.trim()) parts.push('@' + n);
         }
-      } else if (o.type !== 'due') Object.values(o).forEach(walk);
+      } else if (o.type !== 'due' && o.type !== 'status') Object.values(o).forEach(walk);
     }
   };
   const visit = (bs: BlockJson[]) =>
@@ -88,6 +89,44 @@ export interface TaskBlock {
   checked: boolean;
   dueAt: number | null;
   dueAllDay: boolean;
+  status: TaskStatus;
+}
+
+/** Werte des `status`-Inline-Elements (Chip im Text der Aufgabe). */
+export type StatusChip = 'inProgress' | 'pending' | 'archived';
+const CHIPS: readonly string[] = ['inProgress', 'pending', 'archived'];
+
+/** Erster gültiger Status-Chip im Inhalt eines Blocks. Rust: `blocks::extract` (`Extracted::status`). */
+export function statusChipOf(content: unknown): StatusChip | null {
+  if (!Array.isArray(content)) return null;
+  for (const item of content as { type?: string; props?: Record<string, unknown> }[]) {
+    const v = item?.props?.value;
+    if (item?.type === 'status' && typeof v === 'string' && CHIPS.includes(v)) return v as StatusChip;
+  }
+  return null;
+}
+
+/**
+ * Phase aus Haken und Chip (Rust: `blocks::task_status`). Ein Chip, der nicht zum Haken passt,
+ * zählt nicht: der Haken im Editor bleibt maßgeblich.
+ */
+export function taskStatus(checked: boolean, chip: StatusChip | null): TaskStatus {
+  if (checked) return chip === 'archived' ? 'archived' : 'closed';
+  return chip === 'inProgress' || chip === 'pending' ? chip : 'open';
+}
+
+/** Haken und Chip, die eine Phase im Block ausdrücken (Umkehrung von `taskStatus`). */
+export function statusParts(status: TaskStatus): { checked: boolean; chip: StatusChip | null } {
+  switch (status) {
+    case 'open':
+      return { checked: false, chip: null };
+    case 'closed':
+      return { checked: true, chip: null };
+    case 'archived':
+      return { checked: true, chip: 'archived' };
+    default:
+      return { checked: false, chip: status };
+  }
 }
 
 /** Früheste Fälligkeit (`due`-Element mit `props.at > 0`) im Inhalt eines Blocks. Rust: `blocks::extract`. */
@@ -112,6 +151,7 @@ export function findTasks(blocks: BlockJson[], out: TaskBlock[] = []): TaskBlock
         checked: b.props?.checked === true,
         dueAt: due?.at ?? null,
         dueAllDay: due?.allDay ?? false,
+        status: taskStatus(b.props?.checked === true, statusChipOf(b.content)),
       });
     }
     findTasks(b.children ?? [], out);
@@ -119,14 +159,20 @@ export function findTasks(blocks: BlockJson[], out: TaskBlock[] = []): TaskBlock
   return out;
 }
 
-/** Kopie der Blöcke, in der die Aufgabe `blockId` abgehakt bzw. wieder geöffnet ist; `null`, wenn es sie nicht gibt. */
+/** Kopie der Blöcke, in der die Aufgabe `blockId` abgehakt bzw. wieder geöffnet ist (ohne Chip); `null`, wenn es sie nicht gibt. */
 export function withTaskChecked(blocks: BlockJson[], blockId: string, checked: boolean): BlockJson[] | null {
+  return withTaskStatus(blocks, blockId, checked ? 'closed' : 'open');
+}
+
+/** Kopie der Blöcke mit neuer Phase (Haken + Chip) für die Aufgabe `blockId`; `null`, wenn es sie nicht gibt. */
+export function withTaskStatus(blocks: BlockJson[], blockId: string, status: TaskStatus): BlockJson[] | null {
+  const { checked, chip } = statusParts(status);
   let found = false;
   const map = (bs: BlockJson[]): BlockJson[] =>
     bs.map((b) => {
       if (b.id === blockId && b.type === TASK_TYPE) {
         found = true;
-        return { ...b, props: { ...b.props, checked } };
+        return { ...b, props: { ...b.props, checked }, content: replaceStatus(b.content, chip) };
       }
       return { ...b, children: map(b.children ?? []) };
     });
@@ -134,9 +180,9 @@ export function withTaskChecked(blocks: BlockJson[], blockId: string, checked: b
   return found ? next : null;
 }
 
-/** Inhalt mit ersetzter bzw. entfernter Fälligkeit (Rust: `blocks::replace_due`). */
-export function replaceDue(content: unknown, due: DueInput | null): unknown[] {
-  const items = (Array.isArray(content) ? [...content] : []).filter((i) => (i as { type?: string })?.type !== 'due') as Record<string, unknown>[];
+/** Entfernt alle Inline-Elemente vom Typ `kind` und hängt `element` (falls gegeben) hinten an (Rust: `blocks::replace_inline`). */
+function replaceInline(content: unknown, kind: string, element: Record<string, unknown> | null): unknown[] {
+  const items = (Array.isArray(content) ? [...content] : []).filter((i) => (i as { type?: string })?.type !== kind) as Record<string, unknown>[];
   while (items.length && typeof items[items.length - 1].text === 'string') {
     const last = items[items.length - 1];
     const trimmed = (last.text as string).trimEnd();
@@ -146,11 +192,21 @@ export function replaceDue(content: unknown, due: DueInput | null): unknown[] {
     }
     items.pop();
   }
-  if (due) {
+  if (element) {
     if (items.length) items.push({ type: 'text', text: ' ', styles: {} });
-    items.push({ type: 'due', props: { at: due.at, allDay: due.allDay, tz: due.tz } });
+    items.push(element);
   }
   return items;
+}
+
+/** Inhalt mit ersetztem bzw. entferntem Status-Chip (Rust: `blocks::replace_status`). */
+export function replaceStatus(content: unknown, chip: StatusChip | null): unknown[] {
+  return replaceInline(content, 'status', chip ? { type: 'status', props: { value: chip } } : null);
+}
+
+/** Inhalt mit ersetzter bzw. entfernter Fälligkeit (Rust: `blocks::replace_due`). */
+export function replaceDue(content: unknown, due: DueInput | null): unknown[] {
+  return replaceInline(content, 'due', due ? { type: 'due', props: { at: due.at, allDay: due.allDay, tz: due.tz } } : null);
 }
 
 /** Kopie der Blöcke mit neuer Fälligkeit für die Aufgabe `blockId`; `null`, wenn es sie nicht gibt. */
@@ -212,7 +268,7 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
 }
 
 /**
- * Lesbarer Text eines einzelnen Blocks (ohne Kinder): Text, `#tag`, `@Dokument`, `📅 Datum`.
+ * Lesbarer Text eines einzelnen Blocks (ohne Kinder): Text, `#tag`, `@Dokument`, `📅 Datum`, `[Phase]`.
  * `label` liefert den Namen eines verlinkten Dokuments, `due` formatiert eine Fälligkeit.
  */
 export function blockText(
@@ -237,6 +293,10 @@ export function blockText(
     else if (o.type === 'docLink') parts.push('@' + label(String(props.documentId ?? '')));
     else if (o.type === 'tag') parts.push('#' + normalizeTag(String(props.name ?? '')));
     else if (o.type === 'due') parts.push('📅 ' + due(Number(props.at), Boolean(props.allDay)));
+    else if (o.type === 'status') {
+      const chip = statusChipOf([o]);
+      if (chip) parts.push(`[${statusLabel(chip)}]`);
+    }
     else if (o.type === 'tableContent') walk(o.rows, '\n');
     else if (Array.isArray(o.cells)) walk(o.cells, ' | ');
     else if (Array.isArray(o.content)) walk(o.content, '');

@@ -253,6 +253,31 @@ fn set_task_checked(
 }
 
 #[tauri::command]
+fn set_task_status(
+    db: Db,
+    document_id: String,
+    block_id: String,
+    status: TaskStatus,
+) -> CmdResult<SaveResult> {
+    with(&db, |s| {
+        s.set_task_status(&document_id, &block_id, status, now())
+    })
+}
+
+/// Höchstens so viele archivierte Aufgaben liefert `list_archived_tasks`.
+const ARCHIVED_TASKS_LIMIT: usize = 200;
+
+#[tauri::command]
+fn list_archived_tasks(db: Db) -> CmdResult<Vec<Task>> {
+    with(&db, |s| s.list_archived_tasks(ARCHIVED_TASKS_LIMIT))
+}
+
+#[tauri::command]
+fn archive_closed_tasks(db: Db) -> CmdResult<usize> {
+    with(&db, |s| s.archive_closed_tasks(now()))
+}
+
+#[tauri::command]
 fn trash(db: Db, id: String) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.trash(&id, now()))
 }
@@ -1085,6 +1110,9 @@ pub fn run() {
             list_tasks,
             set_task_checked,
             set_task_due,
+            set_task_status,
+            list_archived_tasks,
+            archive_closed_tasks,
             trash,
             restore,
             list_trash,

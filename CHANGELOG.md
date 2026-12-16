@@ -9,6 +9,20 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Kanban board for tasks.** The task view switches between List and Board (remembered). Tasks
+  have five phases: Open, In progress, Waiting, Done and Archived. Drag cards between columns or
+  use their menu; archive done tasks by hand and restore them from the archive.
+- Phase chip in the document („In Arbeit“ / "In progress", „Wartet“ / "Waiting", „Archiviert“ /
+  "Archived") via the slash menu; clicking it changes the phase. Changes are kept in the history.
+
+### Changed
+
+- Database schema 7 (`tasks.status`). Weile 0.1.0 cannot open a library once a newer version has
+  opened it; a backup is made before the update.
+- Ticking a task in the task list removes its phase chip.
+
 ## [0.1.0] - 2026-12-16
 
 First public preview. Installers are not signed yet.
