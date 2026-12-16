@@ -867,12 +867,15 @@ data.
 - **Separated by identifier**, not by a sub-folder: Tauri derives `app_data_dir` and
   `app_config_dir` from it, and the single-instance plugin its lock (D-Bus name on Linux, socket
   name on macOS; checked in the sources of `tauri` 2.13.0 and `tauri-plugin-single-instance`
-  2.5.5). PROD `io.weile.desktop` (`tauri.conf.json`), TEST `io.weile.desktop.test`
-  (`tauri.test.conf.json`, name "Weile Test", executable `weile-test`, so the `.deb` packages do
-  not collide), DEV `io.weile.desktop.dev`.
+  2.5.5). TEST `io.weile.desktop.test` (`tauri.conf.json`, name "Weile Test", executable
+  `weile-test`, so the `.deb` packages do not collide), PROD `io.weile.desktop`
+  (`tauri.prod.conf.json`, merged with `--config`), DEV `io.weile.desktop.dev`.
+- **PROD only when asked for:** the base configuration is TEST, so a local `tauri build` and the
+  binary it produces never use the real folders; only the release path passes the PROD file.
 - **DEV is automatic:** every debug build rewrites the identifier at startup
   (`env::configure` on `tauri::Context`, before the builder), so a forgotten flag can never reach
   the real library. TEST and PROD are chosen at build time (Bundle workflow input, default TEST).
+- **Identifier in 6.13** (`io.weile.desktop`) is the PROD identifier.
 - **Visible:** window title and tray tooltip "Weile (DEV)" / "Weile (TEST)"; the library path in
   the settings shows the folder.
 - **Agent port** defaults to 47321 / 47322 / 47323 (PROD / TEST / DEV), so the MCP servers can run

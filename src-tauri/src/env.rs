@@ -4,10 +4,11 @@
 //!
 //! Unterschieden wird über den Identifier, denn an ihm hängen in Tauri die App-Ordner
 //! (`app_data_dir`, `app_config_dir`) und die Sperre des Einzelinstanz-Plugins:
-//! - **PROD** `io.weile.desktop`: `tauri.conf.json`, für Releases.
-//! - **TEST** `io.weile.desktop.test`: `tauri.test.conf.json`, für Installer zum Ausprobieren
-//!   (Bundle-Workflow, Standard).
-//! - **DEV** `io.weile.desktop.dev`: jede Debug-Build (`tauri dev`), automatisch per [`configure`].
+//! - **PROD** `io.weile.desktop`: nur ausdrücklich mit `--config src-tauri/tauri.prod.conf.json`
+//!   (Bundle-Workflow mit Umgebung „prod“, für Releases).
+//! - **TEST** `io.weile.desktop.test`: `tauri.conf.json`, also jeder Release-Build ohne Angabe,
+//!   auch ein lokaler `tauri build`.
+//! - **DEV** `io.weile.desktop.dev`: jeder Debug-Build (`tauri dev`), automatisch per [`configure`].
 
 use tauri::{Config, Runtime};
 
@@ -70,9 +71,8 @@ fn dev_config(config: &mut Config) {
         .to_string();
     config.identifier = format!("{base}{DEV_SUFFIX}");
     if let Some(name) = config.product_name.as_mut() {
-        if !name.ends_with(" Dev") {
-            name.push_str(" Dev");
-        }
+        let base = name.strip_suffix(" Test").unwrap_or(name);
+        *name = format!("{base} Dev");
     }
 }
 
@@ -121,7 +121,7 @@ mod tests {
             let mut c = config(id, name);
             dev_config(&mut c);
             assert_eq!(c.identifier, "io.weile.desktop.dev", "{id}");
-            assert!(c.product_name.as_deref().unwrap().ends_with(" Dev"), "{id}");
+            assert_eq!(c.product_name.as_deref(), Some("Weile Dev"), "{id}");
         }
     }
 

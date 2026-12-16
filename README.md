@@ -140,11 +140,11 @@ each other's data:
 | Environment | Identifier | Name | Agent port | Used by |
 |---|---|---|---|---|
 | DEV | `io.weile.desktop.dev` | Weile Dev | 47323 | every debug build (`npm run tauri dev`), automatically |
-| TEST | `io.weile.desktop.test` | Weile Test | 47322 | installers from the Bundle workflow (default) |
-| PROD | `io.weile.desktop` | Weile | 47321 | releases |
+| TEST | `io.weile.desktop.test` | Weile Test | 47322 | every release build without a flag (`npm run tauri build`), Bundle workflow by default |
+| PROD | `io.weile.desktop` | Weile | 47321 | only explicitly: `--config src-tauri/tauri.prod.conf.json`, for releases |
 
-The window title and tray tooltip show "(DEV)" or "(TEST)". Build a TEST installer locally with
-`npm run tauri build -- --config src-tauri/tauri.test.conf.json`.
+PROD has to be asked for, so nothing built or started from a local checkout touches the installed
+app or its data by accident. The window title and tray tooltip show "(DEV)" or "(TEST)".
 
 ## Tests
 
@@ -161,8 +161,8 @@ npm run test:e2e                           # layout in the browser (Playwright, 
 ## Building
 
 ```bash
-npm run tauri build                        # PROD installer for the current system
-npm run tauri build -- --config src-tauri/tauri.test.conf.json   # TEST installer
+npm run tauri build                        # TEST installer ("Weile Test") for the current system
+npm run tauri build -- --config src-tauri/tauri.prod.conf.json   # PROD installer, for releases
 ```
 
 CI (`.github/workflows/ci.yml`) tests pull requests on Linux, macOS and Windows (not every

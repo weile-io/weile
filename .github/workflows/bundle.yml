@@ -1,8 +1,9 @@
 name: Bundle
 
 # Installer bauen, nur von Hand: Actions → Bundle → „Run workflow“ (Branch und Umgebung wählbar).
-# TEST (Standard): „Weile Test“, eigener Identifier und eigene Ordner, läuft neben der echten App.
-# PROD: „Weile“ mit den echten Ordnern, nur für Releases. Siehe src-tauri/src/env.rs.
+# TEST (Standard, tauri.conf.json): „Weile Test“, eigene Ordner, läuft neben der echten App.
+# PROD (tauri.prod.conf.json): „Weile“ mit den echten Ordnern, nur für Releases.
+# Siehe src-tauri/src/env.rs.
 # Unsigniert (Eigengebrauch); Signierung siehe docs/ARCHITECTURE.md, Abschnitt 7.
 # Die Tests laufen getrennt in ci.yml.
 on:
@@ -49,7 +50,7 @@ jobs:
         shell: bash
         run: |
           config=""
-          if [ "${{ inputs.environment }}" = "test" ]; then config="--config src-tauri/tauri.test.conf.json"; fi
+          if [ "${{ inputs.environment }}" = "prod" ]; then config="--config src-tauri/tauri.prod.conf.json"; fi
           npx tauri build $config ${{ matrix.args }}
       - uses: actions/upload-artifact@v4
         with:
