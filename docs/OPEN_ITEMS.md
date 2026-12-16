@@ -210,8 +210,10 @@ document lists what is missing, what is deliberately simplified and what has not
   UI string has an English entry with matching placeholders, the app renders in English and
   switches in Settings, English and German date input, English formatting, Rust messages in both
   languages, MCP output in English, `#private` hides like `#privat`.
-- **Not verified in the real app:** the system language detection with `sys-locale` on macOS,
-  Windows and Linux; the tray menu and macOS app menu relabelling after a switch; startup dialogs
+- **Verified on macOS (16.12.2026, TEST build):** switching the language in Settings, including
+  the tray menu.
+- **Not verified in the real app:** the system language detection with `sys-locale` on Windows
+  and Linux; the macOS app menu relabelling after a switch; startup dialogs
   (library unreachable/locked) and reminders in English; the English BlockNote menus.
 - **Known gaps:** open note windows switch only when reopened; the stored display name „Ohne
   Namen“ of a person without any name stays German; developer log lines (`eprintln!`) stay German.
@@ -219,8 +221,12 @@ document lists what is missing, what is deliberately simplified and what has not
 
 ## 3. Platforms and distribution
 
-- **Installers not tested on real devices.** CI builds `.dmg`, `.msi`/`.exe`, `.deb` and
-  `.AppImage`. Only the Linux app was launched (in Xvfb).
+- **Installers on real devices:** **macOS verified (16.12.2026)** by the project owner with the
+  TEST build from the Bundle workflow (`Weile Test_0.1.0_universal.dmg`): installing, approval
+  under "Privacy & Security", "Weile (TEST)" in title and tray, quick note, tray, reminders,
+  backup and restore, attachments, switching between German and English including the tray
+  menu. **Windows and Linux installers not tested on real devices**; the Linux app was only
+  launched in Xvfb.
 - **macOS:** ad-hoc signing is configured (`signingIdentity "-"`), but not checked on the
   finished `.dmg`. The first launch needs approval under "Privacy & Security".
 - **Signing for distribution:** Apple Developer ID + notarization, Windows code signing. Check
