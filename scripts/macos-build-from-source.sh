@@ -5,11 +5,13 @@
 # Rust, Node und die Xcode Command Line Tools da sind. Selbst gebaute Programme tragen kein
 # Quarantäne-Attribut, deshalb prüft Gatekeeper sie beim Start nicht wie einen Download.
 #
-#   1. holt den neuesten Stand von main (beim ersten Mal: git clone)
+#   1. holt den neuesten Stand von main oder einen Release-Tag (beim ersten Mal: git clone)
 #   2. baut Weile als PROD (io.weile.desktop – die echte Bibliothek, wie der Installer)
 #   3. beendet ein laufendes Weile, ersetzt ~/Applications/Weile.app und startet es
 #
-# Aufruf:  bash macos-build-from-source.sh [--dir PFAD] [--ref ZWEIG] [--no-start]
+# Aufruf:  bash macos-build-from-source.sh [--dir PFAD] [--ref ZWEIG|TAG] [--no-start]
+#
+#   --ref v0.1.0   baut genau dieses Release statt main (Tags siehe git tag bzw. GitHub Releases)
 #
 # Das Script kann für sich allein liegen (z. B. heruntergeladen); den Quellcode legt es in
 # ~/weile-src ab. Läuft es aus einem Weile-Checkout heraus, nimmt es diesen.
@@ -31,11 +33,11 @@ else
 fi
 
 usage() {
-  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   echo
   echo "Optionen:"
   echo "  --dir PFAD   Quellcode-Ordner (jetzt: $SRC_DIR; auch WEILE_SRC_DIR)"
-  echo "  --ref ZWEIG  Zweig statt main (auch WEILE_REF)"
+  echo "  --ref REF    Zweig oder Release-Tag statt main, z. B. --ref v0.1.0 (auch WEILE_REF)"
   echo "  --no-start   nur bauen und installieren, nicht starten"
   echo "  Zielordner der App: $APPS_DIR (WEILE_APPS_DIR)"
 }
@@ -43,7 +45,7 @@ usage() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) SRC_DIR="${2:?--dir braucht einen Pfad}"; shift 2 ;;
-    --ref) REF="${2:?--ref braucht einen Zweig}"; shift 2 ;;
+    --ref) REF="${2:?--ref braucht einen Zweig oder Tag}"; shift 2 ;;
     --no-start) START=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unbekannte Option: $1" >&2; usage >&2; exit 2 ;;
@@ -77,26 +79,59 @@ if [ -d "$SRC_DIR/.git" ]; then
     die "Im Quellcode-Ordner gibt es lokale Änderungen. Bitte sichern oder verwerfen (git stash)."
   fi
   before="$(git rev-parse --short HEAD)"
-  git fetch --quiet origin "$REF"
-  if git show-ref --verify --quiet "refs/heads/$REF"; then
-    git checkout --quiet "$REF"
+  if [ -n "$(git ls-remote --tags origin "refs/tags/$REF")" ]; then
+    # Release-Tag: genau dieser Stand, ohne Zweig (detached HEAD). Tags ändern sich nicht; weicht
+    # ein lokaler Tag gleichen Namens ab, bricht fetch ab statt ihn zu überschreiben.
+    git fetch --quiet origin "refs/tags/$REF:refs/tags/$REF" \
+      || die "Der lokale Tag $REF weicht vom Tag auf GitHub ab. Bitte von Hand prüfen (git tag -d $REF)."
+    git checkout --quiet --detach "refs/tags/$REF"
+  elif [ -n "$(git ls-remote --heads origin "refs/heads/$REF")" ]; then
+    git fetch --quiet origin "$REF"
+    if git show-ref --verify --quiet "refs/heads/$REF"; then
+      git checkout --quiet "$REF"
+    else
+      git checkout --quiet -b "$REF" "origin/$REF"
+    fi
+    # Nur vorspulen: eigene Commits auf dem Zweig werden nie überschrieben.
+    git merge --ff-only --quiet "origin/$REF" \
+      || die "Der lokale Zweig $REF weicht von origin/$REF ab. Bitte von Hand zusammenführen."
   else
-    git checkout --quiet -b "$REF" "origin/$REF"
+    die "$REF ist weder ein Zweig noch ein Tag auf GitHub. Releases: git ls-remote --tags $REPO_URL"
   fi
-  # Nur vorspulen: eigene Commits auf dem Zweig werden nie überschrieben.
-  git merge --ff-only --quiet "origin/$REF" \
-    || die "Der lokale Zweig $REF weicht von origin/$REF ab. Bitte von Hand zusammenführen."
   after="$(git rev-parse --short HEAD)"
   if [ "$before" = "$after" ]; then echo "Schon aktuell: $after"; else echo "$before → $after"; fi
 else
   [ ! -e "$SRC_DIR" ] || [ -z "$(ls -A "$SRC_DIR")" ] || die "$SRC_DIR existiert, ist aber kein Git-Checkout."
   step "Quellcode holen ($REPO_URL → $SRC_DIR)"
-  git clone --quiet --branch "$REF" "$REPO_URL" "$SRC_DIR"
+  # --branch nimmt auch Tags (dann ohne Zweig, detached HEAD).
+  git clone --quiet --branch "$REF" "$REPO_URL" "$SRC_DIR" 2>/dev/null \
+    || die "Klonen fehlgeschlagen: Gibt es den Zweig oder Tag $REF? (git ls-remote $REPO_URL)"
   cd "$SRC_DIR"
 fi
 version="$(node -p 'require("./package.json").version')"
 commit="$(git rev-parse --short HEAD)"
 echo "Weile $version, Commit $commit ($(git log -1 --format=%cd --date=short))"
+
+# --- Bibliothek nicht neuer als dieser Stand? ---------------------------------------------------
+# Eine Bibliothek, die eine neuere Weile schon geöffnet hat, kann eine ältere nicht öffnen (sie
+# meldet dann einen Fehler). Das vor dem Bauen prüfen, statt Minuten umsonst zu bauen.
+# Schema = Zahl der Migrationen (db.rs: SCHEMA_VERSION = MIGRATIONS.len()).
+code_schema="$(grep -c 'include_str!("../migrations/' crates/weile-core/src/db.rs || true)"
+support="$HOME/Library/Application Support/$APP_ID"
+lib_dir="$(node -e '
+  try { const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).dir; if (d) console.log(d); } catch {}
+' "$support/location.json")"
+lib_dir="${lib_dir:-$support}"
+if [ -f "$lib_dir/weile.db" ] && command -v sqlite3 >/dev/null && [ "$code_schema" -gt 0 ]; then
+  lib_schema="$(sqlite3 -readonly "$lib_dir/weile.db" 'PRAGMA user_version' 2>/dev/null || echo "")"
+  if [ -n "$lib_schema" ] && [ "$lib_schema" -gt "$code_schema" ]; then
+    die "Die Bibliothek ($lib_dir) hat Schema $lib_schema, $REF kennt nur Schema $code_schema.
+       Eine neuere Weile hat sie schon geöffnet; $REF könnte sie nicht öffnen.
+       Entweder einen neueren Stand bauen (z. B. ohne --ref) oder eine Sicherung aus
+       $lib_dir/backups zurückspielen (Daten seit der Sicherung gingen verloren)."
+  fi
+  echo "Bibliothek: Schema ${lib_schema:-?}, dieser Stand: Schema $code_schema"
+fi
 
 # --- 3. Bauen -----------------------------------------------------------------------------------
 step "Abhängigkeiten installieren (npm ci)"
