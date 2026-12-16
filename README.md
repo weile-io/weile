@@ -189,6 +189,24 @@ The installers are under *Actions → Bundle → run → Artifacts*.
 - **Linux:** Install the `.deb` with `sudo apt install ./Weile_*.deb` (TEST builds:
   `./Weile\ Test_*.deb`), or make the `.AppImage` executable with `chmod +x`.
 
+### Building from source on a Mac (instead of the installer)
+
+Where unsigned downloads may not be opened but Rust, Node.js 22 and the Xcode Command Line Tools
+are available, [`scripts/macos-build-from-source.sh`](scripts/macos-build-from-source.sh) updates
+to the latest `main`, builds Weile as PROD, replaces `~/Applications/Weile.app` and starts it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/weile-io/weile/main/scripts/macos-build-from-source.sh
+bash macos-build-from-source.sh            # source in ~/weile-src; run again to update
+```
+
+It refuses to touch a checkout with local changes, only fast-forwards, quits a running Weile
+gracefully (never kills it) and keeps the previous app in `~/weile-src/.previous-app`. PROD means
+the real library, as with the installer: `main` may contain a newer database schema than the last
+release, after which older versions cannot open the library (a backup is made first). Code built
+locally carries no quarantine flag, so Gatekeeper does not check it like a download; whether that
+satisfies a managed Mac's policy is for its administrator to say.
+
 ### Releases
 
 Releases are built from a version tag by `.github/workflows/release.yml`, which creates a draft
