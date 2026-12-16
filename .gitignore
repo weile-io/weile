@@ -9,3 +9,4 @@ src-tauri/gen/
 *.tsbuildinfo
 test-results/
 playwright-report/
+.previous-app/
