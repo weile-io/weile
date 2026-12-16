@@ -29,6 +29,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Versionen gleich (package.json, tauri.conf.json, Cargo.toml)
+        run: node scripts/release.mjs check
       - run: npm run typecheck
       - run: npm run test:coverage
       - run: npm run build

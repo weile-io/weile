@@ -233,6 +233,10 @@ document lists what is missing, what is deliberately simplified and what has not
   `io.weile.desktop.test`. **Not verified:** TEST and PROD side by side on macOS and Windows
   (separate folders, both in the tray, both autostart entries), and the Windows installer of
   "Weile Test" next to "Weile".
+- **Release workflow** (`release.yml`, docs/RELEASING.md): the version/changelog check has tests
+  and the draft step (collecting files, checksums, release text) was run locally with placeholder
+  files; the workflow passes `actionlint`. **Not verified:** a real run from a tag (building
+  without cache on all three runners, `gh release create --draft` with the files).
 - **CI runners:** `macos-26` is hard-coded and must be changed as soon as GitHub retires it
   (`macos-14` was already gone).
 - **Package name on Linux:** the `.deb` used to be called `context` and collided with the ConTeXt
