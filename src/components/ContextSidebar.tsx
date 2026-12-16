@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { WeileApi, DocumentMeta, MentionedPerson, NearDocument, ParallelDocument } from '../api/types';
-import { docLinkStore, documentLabel, personStore } from '../editor/docLinkStore';
+import { docLinkStore, documentLabel, documentWhen, personStore } from '../editor/docLinkStore';
 import { useContextMenu } from './ContextMenu';
 import { personSubtitle } from '../lib/people';
 import { formatDay, formatDelta, formatTime, HOUR } from '../lib/time';
@@ -21,7 +21,7 @@ export const DEFAULT_WINDOW_HOURS = 12;
 
 interface Props {
   api: WeileApi;
-  doc: Pick<DocumentMeta, 'id' | 'anchorAt'>;
+  doc: Pick<DocumentMeta, 'id' | 'anchorAt'> & { kind?: DocumentMeta['kind'] };
   /** Ändert sich nach Speichern/Umdatieren, damit die Abschnitte neu geladen werden. */
   refreshKey: number;
   onOpen: (id: string) => void;
@@ -45,9 +45,12 @@ export function thenHint(m: MentionedPerson): string | null {
 export const cardTitle = (m: DocumentMeta) =>
   m.title.trim() || (m.snippet ? (m.snippet.length > 60 ? m.snippet.slice(0, 60) + '…' : m.snippet) : documentLabel(m));
 
-const when = (m: DocumentMeta) => `${formatDay(m.anchorAt)} · ${formatTime(m.anchorAt)}`;
+const when = (m: DocumentMeta) => documentWhen(m);
 
-/** Seitenleiste im Dokument: zeitlich nah, parallel bearbeitet, Backlinks, erwähnte Personen. */
+/**
+ * Seitenleiste im Dokument: zeitlich nah, parallel bearbeitet, Backlinks, erwähnte Personen.
+ * Bei einem Thema (ohne Zeitpunkt) stattdessen die Notizen, die darauf verweisen, nach Zeit.
+ */
 export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpenWindow, onOpenPerson, onError }: Props) {
   const menu = useContextMenu();
   const [hours, setHours] = useState<number | null>(null);
@@ -81,7 +84,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
     return () => {
       alive = false;
     };
-  }, [api, doc.id, doc.anchorAt, hours, refreshKey, onError]);
+  }, [api, doc.id, doc.anchorAt, doc.kind, hours, refreshKey, onError]);
 
   const pickWindow = (h: number) => {
     setHours(h);
@@ -151,6 +154,49 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const parallelRest = parallel.filter((p) => !nearIds.has(p.id));
   const backlinkRest = backlinks.filter((b) => !nearIds.has(b.id) && !parallelIds.has(b.id));
 
+  const peopleSection = (
+    <section>
+      <h2 className="wl-sidebar__h">{t('Personen')}</h2>
+      <ul className="wl-cards">
+        {people.map((m) => {
+          const hint = thenHint(m);
+          return (
+            <li key={m.person.id} className="wl-card">
+              <button type="button" className="wl-card__head" title={t('Person öffnen')} onClick={() => onOpenPerson(m.person.id)}>
+                <span className="wl-card__title">{m.person.displayName}</span>
+                {personSubtitle(m.person) && <span className="wl-card__meta">{personSubtitle(m.person)}</span>}
+                {hint && <span className="wl-card__shared">{hint}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {people.length === 0 && <p className="wl-hint">{t('Niemand erwähnt. Mit @ eine Person erwähnen.')}</p>}
+    </section>
+  );
+
+  if (doc.kind === 'topic') {
+    const notes = backlinks.filter((b) => b.kind !== 'topic');
+    const topics = backlinks.filter((b) => b.kind === 'topic');
+    return (
+      <aside className="wl-sidebar" aria-label={t('Kontext')}>
+        {menu.element}
+        <section>
+          <h2 className="wl-sidebar__h">{t('Notizen zum Thema')}</h2>
+          <ul className="wl-cards">{notes.map((b) => card(b, when(b), undefined, `bl-${b.id}`))}</ul>
+          {notes.length === 0 && <p className="wl-hint">{t('Noch keine Notiz verweist hierher. In einer Notiz mit @ das Thema erwähnen.')}</p>}
+        </section>
+        {topics.length > 0 && (
+          <section>
+            <h2 className="wl-sidebar__h">{t('Verwandte Themen')}</h2>
+            <ul className="wl-cards">{topics.map((b) => card(b, when(b), undefined, `tp-${b.id}`))}</ul>
+          </section>
+        )}
+        {peopleSection}
+      </aside>
+    );
+  }
+
   return (
     <aside className="wl-sidebar" aria-label={t('Kontext')}>
       {menu.element}
@@ -207,24 +253,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
         <ul className="wl-cards">{backlinkRest.map((b) => card(b, when(b), undefined, `bl-${b.id}`))}</ul>
         {backlinkRest.length === 0 && <p className="wl-hint">{backlinks.length ? t('Steht schon weiter oben.') : t('Noch keine Backlinks.')}</p>}
       </section>
-      <section>
-        <h2 className="wl-sidebar__h">{t('Personen')}</h2>
-        <ul className="wl-cards">
-          {people.map((m) => {
-            const hint = thenHint(m);
-            return (
-              <li key={m.person.id} className="wl-card">
-                <button type="button" className="wl-card__head" title={t('Person öffnen')} onClick={() => onOpenPerson(m.person.id)}>
-                  <span className="wl-card__title">{m.person.displayName}</span>
-                  {personSubtitle(m.person) && <span className="wl-card__meta">{personSubtitle(m.person)}</span>}
-                  {hint && <span className="wl-card__shared">{hint}</span>}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        {people.length === 0 && <p className="wl-hint">{t('Niemand erwähnt. Mit @ eine Person erwähnen.')}</p>}
-      </section>
+      {peopleSection}
     </aside>
   );
 }

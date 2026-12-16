@@ -125,7 +125,7 @@ pub fn write_export(
 
     // Anhänge: alles, worauf das JSON (auch frühere Fassungen) oder das Markdown verweist.
     let mut hashes = BTreeSet::new();
-    for meta in store.list_documents(None, None, None)? {
+    for meta in store.list_all_documents()? {
         let name = names
             .get(meta.id.as_str())
             .copied()

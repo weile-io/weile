@@ -46,11 +46,15 @@ export function fileSafe(title: string): string {
     .replace(/[. ]+$/, '');
 }
 
-/** `YYYY-MM-DD_HHmm[_Titel]` in der Zeitzone der Ankerzeit – sortiert nach Ankerzeit. */
-export function baseName(doc: Pick<DocumentData, 'anchorAt' | 'anchorTz' | 'title'>): string {
+/**
+ * `YYYY-MM-DD_HHmm[_Titel]` in der Zeitzone der Ankerzeit – sortiert nach Ankerzeit. Themen haben
+ * keinen Zeitpunkt: `Thema_Titel` (englisch `Topic_Titel`), damit sie beieinander stehen.
+ */
+export function baseName(doc: Pick<DocumentData, 'anchorAt' | 'anchorTz' | 'title'> & { kind?: DocumentData['kind'] }): string {
+  const name = fileSafe(doc.title);
+  if (doc.kind === 'topic') return `${fileSafe(t('Thema'))}${name ? '_' + name : ''}`;
   const z = zonedParts(doc.anchorAt, doc.anchorTz);
-  const t = fileSafe(doc.title);
-  return `${z.y}-${two(z.mo)}-${two(z.d)}_${two(z.h)}${two(z.mi)}${t ? '_' + t : ''}`;
+  return `${z.y}-${two(z.mo)}-${two(z.d)}_${two(z.h)}${two(z.mi)}${name ? '_' + name : ''}`;
 }
 
 /** Ordnername des Exports, lokale Zeit. */
@@ -132,6 +136,7 @@ export function frontmatter(doc: DocumentData, people: string[] = []): string {
     `title: ${JSON.stringify(doc.title)}`,
     `anchor_at: ${isoWithOffset(doc.anchorAt, doc.anchorTz)}`,
     `anchor_tz: ${JSON.stringify(doc.anchorTz)}`,
+    ...(doc.kind === 'topic' ? ['kind: "topic"'] : []),
     `tags: ${JSON.stringify(doc.tags)}`,
     ...(people.length ? [`people: ${JSON.stringify(people)}`] : []),
     '---',

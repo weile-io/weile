@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { BlockJson, WeileApi, DocumentData, DocumentMeta, HistoryPoint } from '../api/types';
+import type { BlockJson, WeileApi, DocumentData, DocumentKind, DocumentMeta, HistoryPoint } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
@@ -46,6 +46,8 @@ interface Props {
   hideSidebar?: boolean;
   /** Zweites Dokument daneben: eigene Kopfzeile statt „Löschen“, keine Seitenleiste. */
   side?: { onClose: () => void; onSwap: () => void; onPromote: () => void };
+  /** Meldet die Art des Dokuments (Notiz/Thema), sobald sie bekannt ist oder sich ändert. */
+  onKind?: (kind: DocumentKind) => void;
 }
 
 interface PastState {
@@ -57,7 +59,7 @@ interface PastState {
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side, onKind }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
@@ -152,6 +154,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     };
   }, [api, id, points, index, onError]);
 
+  const kind = meta?.kind;
+  useEffect(() => {
+    if (kind) onKind?.(kind);
+  }, [kind, onKind]);
+
   const Pane = side ? 'section' : 'main';
   const paneLabel = side ? t('Zweites Dokument') : undefined;
   if (missing)
@@ -185,6 +192,18 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         <Pane className="wl-doc" aria-label={paneLabel} aria-busy="true" />
       </div>
     );
+
+  const changeKind = (kind: DocumentKind) => {
+    api
+      .setKind(id, kind)
+      .then((m) => {
+        docLinkStore.remember([m]);
+        setMeta(m);
+        setPicking(false);
+        setRefreshKey((k) => k + 1);
+      })
+      .catch((e) => onError(t('Nicht umgewandelt: {e}', { e: String(e) })));
+  };
 
   const applyAnchor = (ms: number) => {
     setPicking(false);
@@ -342,6 +361,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               label={t('Weitere Aktionen für dieses Dokument')}
               items={[
                 ...(onOpenWindow && windowButton ? [{ label: t('In neuem Fenster öffnen'), run: () => onOpenWindow(id) }] : []),
+                meta.kind === 'topic'
+                  ? { label: t('In Notiz umwandeln (mit Zeitpunkt)'), run: () => changeKind('note') }
+                  : { label: t('In Thema umwandeln (ohne Zeitpunkt)'), run: () => changeKind('topic') },
                 { label: t('In den Papierkorb'), danger: true, run: () => void moveToTrash() },
               ]}
             />
@@ -367,16 +389,22 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           )}
         </div>
         <div className="wl-doc__head">
-          <button
-            type="button"
-            className="wl-anchor"
-            aria-expanded={picking}
-            title={t('Ankerzeit ändern')}
-            onClick={() => setPicking((p) => !p)}
-          >
-            {formatLong(meta.anchorAt)}
-            {otherZone && <span className="wl-anchor__tz"> ({meta.anchorTz})</span>}
-          </button>
+          {meta.kind === 'topic' ? (
+            <span className="wl-kind" title={t('Ein Thema hat keinen Zeitpunkt und steht nicht in der Timeline. Notizen verweisen mit @ darauf.')}>
+              {t('Thema')}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="wl-anchor"
+              aria-expanded={picking}
+              title={t('Ankerzeit ändern')}
+              onClick={() => setPicking((p) => !p)}
+            >
+              {formatLong(meta.anchorAt)}
+              {otherZone && <span className="wl-anchor__tz"> ({meta.anchorTz})</span>}
+            </button>
+          )}
         </div>
         {trashed && (
           <div className="wl-notice" role="status">
@@ -386,7 +414,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             </button>
           </div>
         )}
-        {picking && (
+        {picking && meta.kind !== 'topic' && (
           <AnchorTimePicker value={meta.anchorAt} now={now} onApply={applyAnchor} onCancel={() => setPicking(false)} />
         )}
         <label htmlFor={titleId} className="wl-visually-hidden">
@@ -395,7 +423,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         <input
           id={titleId}
           className="wl-title"
-          placeholder={t('Titel (optional)')}
+          placeholder={meta.kind === 'topic' ? t('Name des Themas') : t('Titel (optional)')}
           value={title}
           readOnly={trashed}
           onChange={(e) => {

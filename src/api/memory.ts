@@ -178,6 +178,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         return findTasks(e.blocks).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
       });
   const byCheckedDesc = (a: Task, b: Task) => (b.checkedAt ?? 0) - (a.checkedAt ?? 0);
+  const topicsFirst = (a: DocumentMeta, b: DocumentMeta) => Number(b.kind === 'topic') - Number(a.kind === 'topic');
   const byAnchorDesc = (a: DocumentMeta, b: DocumentMeta) => b.anchorAt - a.anchorAt || b.id.localeCompare(a.id);
 
   const api: WeileApi = {
@@ -186,7 +187,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const now = clock();
       const id = `doc-${String(++seq).padStart(4, '0')}`;
       const e: Entry = {
-        meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null },
+        meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null, kind: 'note' },
         blocks: [],
         versions: [],
         checkedAt: new Map(),
@@ -233,9 +234,35 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       Object.assign(e.meta, { anchorAt, anchorTz: tz, updatedAt: clock() });
       return metaOf(e);
     },
+    async createTopic(tz, title) {
+      const m = await api.createDocument(tz);
+      const e = get(m.id);
+      e.meta.kind = 'topic';
+      e.meta.title = title.trim();
+      e.everTitled = e.meta.title !== '';
+      return metaOf(e);
+    },
+    async setKind(id, kind) {
+      const e = get(id);
+      if (e.meta.deletedAt !== null) throw new Error(`Ungültig: Dokument ${id} liegt im Papierkorb`);
+      if (e.meta.kind !== kind) Object.assign(e.meta, { kind, updatedAt: clock() });
+      return metaOf(e);
+    },
+    async listTopics() {
+      const notes = live().filter((m) => m.kind === 'note');
+      return live()
+        .filter((m) => m.kind === 'topic')
+        .map((m) => {
+          const from = notes.filter((n) => extractBlocks(get(n.id).blocks).links.includes(m.id));
+          const lastMentionAt = from.length ? Math.max(...from.map((n) => n.anchorAt)) : null;
+          return { ...m, mentions: from.length, lastMentionAt };
+        })
+        .sort((a, b) => Math.max(b.updatedAt, b.lastMentionAt ?? 0) - Math.max(a.updatedAt, a.lastMentionAt ?? 0) || a.id.localeCompare(b.id));
+    },
     async listDocuments(opts = {}) {
       const tag = opts.tag ? normalizeTag(opts.tag) : null;
       return live()
+        .filter((m) => m.kind === 'note')
         .filter((m) => (opts.from === undefined || m.anchorAt >= opts.from) && (opts.to === undefined || m.anchorAt <= opts.to))
         .filter((m) => !tag || m.tags.includes(tag))
         .sort(byAnchorDesc);
@@ -279,8 +306,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async near(id, windowMs) {
       const me = metaOf(get(id));
+      if (me.kind === 'topic') return [];
       return live()
-        .filter((m) => m.id !== id && Math.abs(m.anchorAt - me.anchorAt) <= windowMs)
+        .filter((m) => m.id !== id && m.kind === 'note' && Math.abs(m.anchorAt - me.anchorAt) <= windowMs)
         .sort((a, b) => Math.abs(a.anchorAt - me.anchorAt) - Math.abs(b.anchorAt - me.anchorAt))
         .map((m) => {
           const mine = extractBlocks(get(id).blocks).people;
@@ -313,14 +341,14 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return live()
         .filter((m) => tags.every((t) => m.tags.includes(t)))
         .filter((m) => terms.every((t) => `${m.title} ${m.snippet}`.toLowerCase().includes(t)))
-        .sort(byAnchorDesc)
+        .sort((a, b) => topicsFirst(a, b) || byAnchorDesc(a, b))
         .map((m) => ({ ...m, excerpt: markFirst(m.snippet, terms) }));
     },
     async suggestDocuments(query, around, exclude) {
       const q = query.trim().toLowerCase();
       return live()
         .filter((m) => m.id !== exclude && `${m.title} ${m.snippet}`.toLowerCase().includes(q))
-        .sort((a, b) => Math.abs(a.anchorAt - around) - Math.abs(b.anchorAt - around))
+        .sort((a, b) => topicsFirst(a, b) || Math.abs(a.anchorAt - around) - Math.abs(b.anchorAt - around))
         .slice(0, 10);
     },
     async allTags() {

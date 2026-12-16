@@ -4,7 +4,7 @@
 use jiff::tz::TimeZone;
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
-use weile_core::{DocumentMeta, Store};
+use weile_core::{DocumentKind, DocumentMeta, Store};
 
 use crate::{markdown, time};
 
@@ -62,9 +62,17 @@ pub(crate) fn line(meta: &DocumentMeta, extra: &str) -> String {
     format!(
         "- **{}** · {}{tags}{extra} · id: `{}`{snippet}",
         title(meta),
-        time::format(meta.anchor_at, &meta.anchor_tz),
+        when(meta),
         meta.id
     )
+}
+
+/// Zeitpunkt einer Notiz bzw. „topic“ (Themen haben keinen).
+pub(crate) fn when(meta: &DocumentMeta) -> String {
+    match meta.kind {
+        DocumentKind::Topic => "topic".into(),
+        DocumentKind::Note => time::format(meta.anchor_at, &meta.anchor_tz),
+    }
 }
 
 pub(crate) fn list(metas: impl Iterator<Item = (DocumentMeta, String)>, empty: &str) -> String {
@@ -98,6 +106,12 @@ pub struct ListArgs {
     pub tag: Option<String>,
     /// Maximum number (default 30, at most 200). Newest anchor time first.
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TopicsArgs {
+    /// Only topics whose title or beginning contains this text (case-insensitive).
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -186,6 +200,36 @@ pub fn list_notes(store: &Store, a: ListArgs, tz: &TimeZone) -> ToolResult {
     Ok(out)
 }
 
+pub fn list_topics(store: &Store, a: TopicsArgs) -> ToolResult {
+    let q = a
+        .query
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_lowercase();
+    let topics = store.list_topics().map_err(err)?;
+    let out = topics
+        .into_iter()
+        .filter(|t| !is_private(&t.meta))
+        .filter(|t| {
+            q.is_empty()
+                || t.meta.title.to_lowercase().contains(&q)
+                || t.meta.snippet.to_lowercase().contains(&q)
+        })
+        .map(|t| {
+            let extra = match (t.mentions, t.last_mention_at) {
+                (0, _) | (_, None) => " · not linked from any note".to_string(),
+                (n, Some(last)) => format!(
+                    " · linked from {n} note{} (latest {})",
+                    if n == 1 { "" } else { "s" },
+                    time::format(last, &t.meta.anchor_tz)
+                ),
+            };
+            (t.meta, extra)
+        });
+    Ok(list(out, "No topics."))
+}
+
 pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
     let meta = visible_meta(store, &a.id)?;
     let (blocks, state) = match a.at.as_deref() {
@@ -234,11 +278,19 @@ pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
             .collect::<Vec<_>>()
             .join(" ")
     };
+    let kind = match meta.kind {
+        DocumentKind::Topic => {
+            "Kind: topic (no anchor time; notes linking to it: `context_around`)".to_string()
+        }
+        DocumentKind::Note => format!(
+            "Anchor time: {}",
+            time::format(meta.anchor_at, &meta.anchor_tz)
+        ),
+    };
     Ok(format!(
-        "# {}\nid: `{}`\nAnchor time: {}\nTags: {tags}\nLast changed: {}{state}\n\n---\n\n{}",
+        "# {}\nid: `{}`\n{kind}\nTags: {tags}\nLast changed: {}{state}\n\n---\n\n{}",
         title(&meta),
         meta.id,
-        time::format(meta.anchor_at, &meta.anchor_tz),
         time::format(meta.updated_at, &meta.anchor_tz),
         if body.is_empty() {
             "(empty)".into()
@@ -291,12 +343,20 @@ pub fn context_around(store: &Store, a: AroundArgs, tz: &TimeZone) -> ToolResult
                     .map(|m| (m, String::new())),
                 "None.",
             );
+            if me.kind == DocumentKind::Topic {
+                return Ok(format!(
+                    "Reference: **{}** · topic (no anchor time)\n\n\
+                     ## Notes and topics linking to this topic (newest first)\n{back}\n\n\
+                     ## Edited in parallel (changed in the same periods)\n{parallel}",
+                    title(&me)
+                ));
+            }
             Ok(format!(
                 "Reference: **{}** · {}\n\n## Close in time (±{hours} h, by distance)\n{near}\n\n\
                  ## Edited in parallel (changed in the same periods)\n{parallel}\n\n\
                  ## Linking to this document (backlinks)\n{back}",
                 title(&me),
-                time::format(me.anchor_at, &me.anchor_tz)
+                when(&me)
             ))
         }
         (None, Some(t)) => {
@@ -648,5 +708,104 @@ mod tests {
             T0
         )
         .is_err());
+    }
+
+    #[test]
+    fn topics_are_listed_read_and_kept_out_of_the_timeline() {
+        let (mut s, a, _, _) = sample();
+        let topic = s
+            .create_topic(T0, "Europe/Berlin", "Projekt Halle")
+            .unwrap();
+        s.save_document(
+            &topic.id,
+            &[para(
+                "t1",
+                json!([{ "type": "text", "text": "Ziel: Mai", "styles": {} }]),
+            )],
+            T0,
+        )
+        .unwrap();
+        s.save_document(
+            &a,
+            &[para(
+                "b1",
+                json!([{ "type": "docLink", "props": { "documentId": topic.id } }]),
+            )],
+            T0 + H,
+        )
+        .unwrap();
+        let private = s.create_topic(T0, "Europe/Berlin", "Geheim").unwrap();
+        s.save_document(
+            &private.id,
+            &[para(
+                "p1",
+                json!([{ "type": "tag", "props": { "name": "privat" } }]),
+            )],
+            T0,
+        )
+        .unwrap();
+
+        let out = list_topics(&s, TopicsArgs { query: None }).unwrap();
+        assert!(out.contains("**Projekt Halle** · topic"), "{out}");
+        assert!(out.contains("linked from 1 note"), "{out}");
+        assert!(!out.contains("Geheim"), "{out}");
+        assert_eq!(
+            list_topics(
+                &s,
+                TopicsArgs {
+                    query: Some("mai".into())
+                }
+            )
+            .unwrap(),
+            out
+        );
+        assert_eq!(
+            list_topics(
+                &s,
+                TopicsArgs {
+                    query: Some("nichts".into())
+                }
+            )
+            .unwrap(),
+            "No topics."
+        );
+
+        let listed = list_notes(
+            &s,
+            ListArgs {
+                from: None,
+                to: None,
+                tag: None,
+                limit: None,
+            },
+            &tz(),
+        )
+        .unwrap();
+        assert!(!listed.contains("Projekt Halle"), "{listed}");
+
+        let read = read_note(
+            &s,
+            ReadArgs {
+                id: topic.id.clone(),
+                at: None,
+            },
+            &tz(),
+        )
+        .unwrap();
+        assert!(read.contains("Kind: topic"), "{read}");
+        assert!(!read.contains("Anchor time"), "{read}");
+
+        let ctx = context_around(
+            &s,
+            AroundArgs {
+                id: Some(topic.id),
+                time: None,
+                window_hours: None,
+            },
+            &tz(),
+        )
+        .unwrap();
+        assert!(ctx.contains("· topic (no anchor time)"), "{ctx}");
+        assert!(ctx.contains("Planung Turnier"), "{ctx}");
     }
 }

@@ -1631,3 +1631,153 @@ fn archive_closed_tasks_archives_only_closed_ones() {
     assert_eq!(archived, ["b", "c", "d"]);
     assert_eq!(s.archive_closed_tasks(T0 + 3 * MIN).unwrap(), 0);
 }
+
+// ---------------------------------------------------------------------- Themen
+
+#[test]
+fn topics_stay_out_of_the_timeline_but_not_out_of_search() {
+    let mut s = store().with_coalesce_ms(0);
+    let topic = s.create_topic(T0, TZ, "  Projekt Halle ").unwrap();
+    assert_eq!(topic.kind, DocumentKind::Topic);
+    assert_eq!(topic.title, "Projekt Halle");
+    s.save_document(&topic.id, &[p("a", "Ziel: neue Halle bis Mai")], T0)
+        .unwrap();
+    let note = s.create_document(T0 + MIN, TZ, None).unwrap();
+    s.save_document(
+        &note.id,
+        &[rich(
+            "b",
+            json!([{"type": "text", "text": "Halle besprochen mit ", "styles": {}}, doc_link(&topic.id)]),
+        )],
+        T0 + MIN,
+    )
+    .unwrap();
+
+    let timeline: Vec<String> = s
+        .list_documents(None, None, None)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(timeline, [note.id.clone()]);
+    assert_eq!(s.list_all_documents().unwrap().len(), 2);
+
+    // Suche und @-Vorschläge: das Thema zuerst.
+    let hits = s.search("halle", 10).unwrap();
+    assert_eq!(hits[0].meta.id, topic.id);
+    assert_eq!(hits.len(), 2);
+    let suggested = s.suggest_documents("halle", T0 + MIN, None, 10).unwrap();
+    assert_eq!(suggested[0].id, topic.id);
+
+    // Zeitlich nah: Themen weder als Bezug noch als Treffer.
+    assert!(s.near(&topic.id, 60 * MIN, 10).unwrap().is_empty());
+    assert!(s.near(&note.id, 60 * MIN, 10).unwrap().is_empty());
+
+    // Backlinks: die Notiz verweist auf das Thema.
+    let back = s.backlinks(&topic.id).unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].id, note.id);
+}
+
+#[test]
+fn list_topics_counts_mentions_and_sorts_by_activity() {
+    let mut s = store().with_coalesce_ms(0);
+    let old = s.create_topic(T0, TZ, "Alt").unwrap();
+    let busy = s.create_topic(T0 + MIN, TZ, "Verein").unwrap();
+    let quiet = s.create_topic(T0 + 2 * MIN, TZ, "Ruhig").unwrap();
+    for (i, at) in [T0 + 60 * MIN, T0 + 120 * MIN].into_iter().enumerate() {
+        let n = s.create_document(at, TZ, Some(at)).unwrap();
+        s.save_document(
+            &n.id,
+            &[rich(
+                &format!("b{i}"),
+                json!([doc_link(&busy.id), doc_link(&busy.id)]),
+            )],
+            at,
+        )
+        .unwrap();
+    }
+    // Ein Verweis aus einem anderen Thema zählt nicht als Erwähnung in einer Notiz.
+    s.save_document(
+        &old.id,
+        &[rich("x", json!([doc_link(&quiet.id)]))],
+        T0 + 3 * MIN,
+    )
+    .unwrap();
+    // Ein Verweis aus dem Papierkorb auch nicht.
+    let gone = s.create_document(T0, TZ, None).unwrap();
+    s.save_document(&gone.id, &[rich("g", json!([doc_link(&quiet.id)]))], T0)
+        .unwrap();
+    s.trash(&gone.id, T0 + MIN).unwrap();
+
+    let topics = s.list_topics().unwrap();
+    let got: Vec<(&str, i64, Option<i64>)> = topics
+        .iter()
+        .map(|t| (t.meta.title.as_str(), t.mentions, t.last_mention_at))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Verein", 2, Some(T0 + 120 * MIN)),
+            ("Alt", 0, None),
+            ("Ruhig", 0, None),
+        ]
+    );
+}
+
+#[test]
+fn set_kind_converts_and_keeps_anchor_with_history() {
+    let mut s = store().with_coalesce_ms(0);
+    let d = s.create_document(T0, TZ, Some(T0 - 60 * MIN)).unwrap();
+    s.save_document(&d.id, &[p("a", "Allgemeines zum Projekt")], T0)
+        .unwrap();
+    let topic = s.set_kind(&d.id, DocumentKind::Topic, T0 + MIN).unwrap();
+    assert_eq!(topic.kind, DocumentKind::Topic);
+    assert_eq!(topic.anchor_at, T0 - 60 * MIN);
+    assert!(s.list_documents(None, None, None).unwrap().is_empty());
+    assert_eq!(s.list_topics().unwrap().len(), 1);
+    // Gleiche Art nochmal: nichts passiert.
+    assert_eq!(
+        s.set_kind(&d.id, DocumentKind::Topic, T0 + 2 * MIN)
+            .unwrap()
+            .updated_at,
+        T0 + MIN
+    );
+
+    let note = s.set_kind(&d.id, DocumentKind::Note, T0 + 3 * MIN).unwrap();
+    assert_eq!(note.kind, DocumentKind::Note);
+    assert_eq!(s.list_documents(None, None, None).unwrap().len(), 1);
+
+    let export = s.export_document(&d.id).unwrap();
+    let kinds: Vec<&str> = export
+        .history
+        .document_versions
+        .iter()
+        .map(|v| v["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["note", "topic", "note"]);
+    let json = serde_json::to_value(&export.document).unwrap();
+    assert_eq!(json["kind"], "note");
+
+    s.trash(&d.id, T0 + 4 * MIN).unwrap();
+    assert!(matches!(
+        s.set_kind(&d.id, DocumentKind::Topic, T0 + 5 * MIN),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn empty_topic_is_discarded_but_a_named_one_stays() {
+    let mut s = store();
+    let empty = s.create_topic(T0, TZ, "").unwrap();
+    let named = s.create_topic(T0, TZ, "Projekt").unwrap();
+    assert!(s.discard_if_empty(&empty.id).unwrap());
+    assert!(!s.discard_if_empty(&named.id).unwrap());
+    let kinds: Vec<DocumentKind> = s
+        .list_topics()
+        .unwrap()
+        .iter()
+        .map(|t| t.meta.kind)
+        .collect();
+    assert_eq!(kinds, [DocumentKind::Topic]);
+}

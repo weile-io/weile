@@ -140,7 +140,9 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
 
   const nowMs = now();
   const excerpts = new Map(hits?.map((h) => [h.id, h.excerpt]));
-  const rows = buildTimelineRows(hits ?? docs, nowMs);
+  // Themen haben keinen Zeitpunkt: als Treffer über der Zeitleiste statt an ihrem Anlagetag.
+  const topicHits = hits?.filter((h) => h.kind === 'topic') ?? [];
+  const rows = buildTimelineRows(hits ? hits.filter((h) => h.kind !== 'topic') : docs, nowMs);
   const notice =
     goTo !== undefined && jump && !jump.exact && !hits ? (
       <li key={GOTO_NOTICE} className="wl-notice wl-timeline__goto" data-row={GOTO_NOTICE} tabIndex={-1} role="status">
@@ -190,6 +192,22 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
               <p className="wl-hint wl-timeline__list">{t('Keine Treffer für „{query}“.', { query: query.trim() })}</p>
             ) : (
               <ol className="wl-timeline__list" ref={listRef}>
+                {topicHits.length > 0 && (
+                  <li key="topics" className="wl-day">
+                    {t('Themen')}
+                  </li>
+                )}
+                {topicHits.map((h) => (
+                  <li key={`topic-${h.id}`}>
+                    <button type="button" className="wl-entry" onClick={() => onOpen(h.id)}>
+                      <span className="wl-entry__time">{t('Thema')}</span>
+                      <EntryText doc={h} excerpt={h.excerpt} />
+                      <span className="wl-entry__tags">
+                        <TaskBadge meta={h} now={now} />
+                      </span>
+                    </button>
+                  </li>
+                ))}
                 {rows.flatMap((r) => [
                   ...(notice && !jump!.after && r.key === jump!.key ? [notice] : []),
                   r.kind === 'day' ? (

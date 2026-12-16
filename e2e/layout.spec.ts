@@ -10,6 +10,7 @@ const labels = {
     more: 'Weitere Aktionen',
     trash: 'Papierkorb',
     people: 'Personen',
+    topics: 'Themen',
     addAddress: '+ Adresse',
     street: 'Adresse 1: Straße',
     tasks: 'Aufgaben',
@@ -20,6 +21,7 @@ const labels = {
     more: 'More actions',
     trash: 'Trash',
     people: 'People',
+    topics: 'Topics',
     addAddress: '+ Address',
     street: 'Address 1: Street',
     tasks: 'Tasks',
@@ -87,6 +89,16 @@ for (const [locale, l] of Object.entries(labels)) for (const width of widths) {
       await expectNoOverflow(page);
     });
 
+    test('Themenliste und Thema mit Seitenleiste', async ({ page }) => {
+      await page.getByRole('button', { name: l.topics, exact: true }).click();
+      await expect(page.getByRole('heading', { name: l.topics })).toBeVisible();
+      await expectNoOverflow(page);
+      await page.getByText('Wattturnier', { exact: true }).click();
+      await expect(page.locator('.wl-kind')).toBeVisible();
+      await expect(page.locator('.wl-editor .bn-editor')).toBeVisible();
+      await expectNoOverflow(page);
+    });
+
     test('Aufgaben als Board', async ({ page }) => {
       await page.getByRole('button', { name: l.tasks, exact: true }).click();
       await page.getByRole('button', { name: l.board, exact: true }).click();
@@ -127,6 +139,54 @@ test.describe('Editor', () => {
     await chip.click();
     await expect(page.getByRole('heading', { level: 1, name: 'Sepp Huber' })).toBeVisible();
     await expect(page.getByRole('complementary', { name: 'Zur Person' }).getByText('Einkauf')).toBeVisible();
+  });
+});
+
+test.describe('Themen', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('@ legt ein neues Thema an und verlinkt es; die Seitenleiste des Themas zeigt die Notiz', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor).toBeVisible();
+    await editor.locator('li, p').last().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' @Vereinsheim');
+    await page.getByRole('option', { name: /Neues Thema „Vereinsheim“/ }).click();
+    const link = editor.locator('.wl-doclink', { hasText: 'Vereinsheim' });
+    await expect(link).toBeVisible();
+    await link.click();
+    await expect(page.locator('.wl-kind')).toHaveText('Thema');
+    await expect(page.getByRole('button', { name: 'Themen', exact: true })).toHaveAttribute('aria-current', 'page');
+    const side = page.getByRole('complementary', { name: 'Kontext' });
+    await expect(side.getByRole('heading', { name: 'Notizen zum Thema' })).toBeVisible();
+    await expect(side.getByText('Einkauf')).toBeVisible();
+  });
+
+  test('@ zeigt vorhandene Themen vor Dokumenten', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await editor.locator('li, p').last().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' @Wattturnier');
+    const options = page.getByRole('option');
+    await expect(options.first()).toContainText('Jährliches Turnier');
+    await expect(page.getByRole('option', { name: /Wattturnier Planung/ })).toBeVisible();
+    await expect(page.getByRole('option', { name: /Neues Thema/ })).toHaveCount(0);
+  });
+
+  test('Notiz in Thema umwandeln und zurück', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    await page.getByRole('button', { name: 'Weitere Aktionen für dieses Dokument' }).click();
+    await page.getByRole('menuitem', { name: 'In Thema umwandeln (ohne Zeitpunkt)' }).click();
+    await expect(page.locator('.wl-kind')).toBeVisible();
+    await page.getByRole('button', { name: 'Weitere Aktionen für dieses Dokument' }).click();
+    await page.getByRole('menuitem', { name: 'In Notiz umwandeln (mit Zeitpunkt)' }).click();
+    await expect(page.locator('.wl-kind')).toHaveCount(0);
+    await expect(page.locator('.wl-anchor')).toBeVisible();
   });
 });
 

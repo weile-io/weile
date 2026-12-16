@@ -17,8 +17,17 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - Phase chip in the document („In Arbeit“ / "In progress", „Wartet“ / "Waiting", „Archiviert“ /
   "Archived") via the slash menu; clicking it changes the phase. Changes are kept in the history.
 
+- **Topics** („Themen“): pages without a point in time for things that hold in general, such as a
+  project, a club or a recurring event. They have their own tab, stay out of the timeline, and are
+  linked from notes with `@`; a topic's sidebar lists the notes that mention it, by time. Tasks in
+  topics work as usual. A note converts into a topic and back via the "…" menu.
+- The `@` menu is grouped into People, Topics and Documents; "Create new person/topic" comes last
+  and only when no name matches exactly.
+- MCP tool `list_topics`; `read_note` and `context_around` say when a document is a topic.
+
 ### Changed
 
+- Database schema 8 (`documents.kind`).
 - Database schema 7 (`tasks.status`). Weile 0.1.0 cannot open a library once a newer version has
   opened it; a backup is made before the update.
 - Ticking a task in the task list removes its phase chip.

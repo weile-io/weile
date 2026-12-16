@@ -11,10 +11,10 @@ export function toMarkdown(blocks: BlockJson[]): string {
   return editor.blocksToMarkdownLossy(blocks as never);
 }
 
-/** Alle Dokumente und Personen außerhalb des Papierkorbs exportieren; gibt den Zielordner zurück. Wird lazy geladen (BlockNote). */
+/** Alle Dokumente (Notizen und Themen) und Personen außerhalb des Papierkorbs exportieren; gibt den Zielordner zurück. Wird lazy geladen (BlockNote). */
 export async function exportAll(api: WeileApi, now: number): Promise<string> {
-  const [metas, people] = await Promise.all([api.listDocuments(), api.listPeople()]);
-  const docs = await Promise.all(metas.map((m) => api.getDocument(m.id)));
+  const [notes, topics, people] = await Promise.all([api.listDocuments(), api.listTopics(), api.listPeople()]);
+  const docs = await Promise.all([...notes, ...topics].map((m) => api.getDocument(m.id)));
   const names = new Map(people.map((p) => [p.id, p.displayName]));
   return api.exportAll(exportFolderName(now), buildExportFiles(docs, toMarkdown, names), people.length ? peopleToVcards(people) : undefined);
 }

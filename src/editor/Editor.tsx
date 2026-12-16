@@ -201,7 +201,7 @@ export function Editor({
     timer.current = setTimeout(() => void flush.current(), SAVE_DELAY_MS);
   };
 
-  // `@`: Personen und Dokumente; dazu „Neue Person“, wenn kein Name genau passt.
+  // `@`: Personen, Themen und Dokumente; am Ende „Neue Person“/„Neues Thema“, wenn kein Name genau passt.
   const linkItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {
     const [people, docs] = await Promise.all([api.listPeople(query.trim() || undefined), api.suggestDocuments(query, anchorAt, documentId)]);
     docLinkStore.remember(docs);
@@ -214,11 +214,12 @@ export function Editor({
       onItemClick: () => mention(p.id),
     }));
     const name = query.trim();
+    const createItems: DefaultReactSuggestionItem[] = [];
     if (name && !people.some((p) => p.displayName.toLowerCase() === name.toLowerCase())) {
-      personItems.push({
+      createItems.push({
         title: t('Neue Person „{name}“', { name }),
         subtext: t('anlegen und erwähnen'),
-        group: t('Personen'),
+        group: t('Neu anlegen'),
         onItemClick: () => {
           api.createPerson({ ...emptyPerson(), ...splitName(name) }).then(
             (p) => {
@@ -230,13 +231,41 @@ export function Editor({
         },
       });
     }
-    const docItems: DefaultReactSuggestionItem[] = docs.map((d) => ({
+    const link = (id: string) => editor.insertInlineContent([{ type: 'docLink', props: { documentId: id } }, ' ']);
+    const topics = docs.filter((d) => d.kind === 'topic');
+    const topicItems: DefaultReactSuggestionItem[] = topics.map((d) => ({
       title: documentLabel(d),
-      subtext: d.title ? formatDay(d.anchorAt) : d.snippet.slice(0, 60),
-      group: t('Dokumente'),
-      onItemClick: () => editor.insertInlineContent([{ type: 'docLink', props: { documentId: d.id } }, ' ']),
+      subtext: d.snippet.slice(0, 60) || undefined,
+      group: t('Themen'),
+      onItemClick: () => link(d.id),
     }));
-    return [...personItems, ...docItems];
+    // „Neues Thema“ nur, wenn weder ein Thema noch eine Person genau so heißt.
+    if (name && !topics.some((d) => d.title.trim().toLowerCase() === name.toLowerCase()) && !people.some((p) => p.displayName.toLowerCase() === name.toLowerCase())) {
+      createItems.push({
+        title: t('Neues Thema „{name}“', { name }),
+        subtext: t('anlegen und verlinken'),
+        group: t('Neu anlegen'),
+        onItemClick: () => {
+          api.createTopic(localTimeZone(), name).then(
+            (m) => {
+              docLinkStore.remember([m]);
+              link(m.id);
+            },
+            (e) => cbs.current.onError?.(t('Thema konnte nicht angelegt werden: {e}', { e: String(e) })),
+          );
+        },
+      });
+    }
+    const docItems: DefaultReactSuggestionItem[] = docs
+      .filter((d) => d.kind !== 'topic')
+      .map((d) => ({
+        title: documentLabel(d),
+        subtext: d.title ? formatDay(d.anchorAt) : d.snippet.slice(0, 60),
+        group: t('Dokumente'),
+        onItemClick: () => link(d.id),
+      }));
+    // Treffer zuerst; Anlegen steht am Ende, damit Enter nicht versehentlich ein Duplikat anlegt.
+    return [...personItems, ...topicItems, ...docItems, ...createItems];
   };
 
   const tagItems = async (query: string): Promise<DefaultReactSuggestionItem[]> => {

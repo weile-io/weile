@@ -1,3 +1,4 @@
+import { documentWhen } from '../editor/docLinkStore';
 import { useCallback, useEffect, useState } from 'react';
 import type { WeileApi, DocumentMeta, Person } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
@@ -92,7 +93,7 @@ export function TrashView({ api, onError }: Props) {
               <span className="wl-trash__main">
                 <span className="wl-entry__title">{cardTitle(m)}</span>
                 <span className="wl-entry__snippet">
-                  {formatDay(m.anchorAt)} · {formatTime(m.anchorAt)}
+                  {documentWhen(m)}
                   {m.deletedAt !== null && ` · ${t('gelöscht {when}', { when: `${formatDay(m.deletedAt)} ${formatTime(m.deletedAt)}` })}`}
                 </span>
               </span>

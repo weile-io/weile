@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { WeileApi, DocumentMeta, Person, SearchHit } from '../api/types';
-import { documentLabel } from '../editor/docLinkStore';
+import { documentLabel, documentWhen } from '../editor/docLinkStore';
 import { keyLabel } from '../lib/keys';
 import { personSubtitle } from '../lib/people';
-import { formatDay, formatLongDay, formatTime, parseDay } from '../lib/time';
+import { formatLongDay, parseDay } from '../lib/time';
 import { t } from '../i18n';
 import { Excerpt } from './Excerpt';
 
@@ -63,8 +63,8 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    api.listDocuments().then(
-      (d) => setRecent([...d].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT)),
+    Promise.all([api.listDocuments(), api.listTopics()]).then(
+      ([d, topics]) => setRecent([...d, ...topics].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT)),
       (e) => onError(t('Dokumente konnten nicht geladen werden: {e}', { e: String(e) })),
     );
   }, [api, onError]);
@@ -199,7 +199,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
                     )}
                   </span>
                   <span className="wl-palette__hint">
-                    {formatDay(item.doc.anchorAt)} · {formatTime(item.doc.anchorAt)}
+                    {documentWhen(item.doc)}
                   </span>
                 </>
               )}

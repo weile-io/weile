@@ -56,7 +56,18 @@ export async function seedDemo(api: WeileApi, now: number, setClock: (t: number 
   const ideas = await mk(today + 9 * HOUR + 20 * MINUTE, '', [
     p(text('Kontext = was war zur gleichen Zeit? Zeit als Ordnung statt Ordner. '), tag('weile'), text(' '), tag('idee')),
   ]);
+  // Thema (ohne Zeitpunkt): was allgemein zum Turnier gilt; Notizen verweisen darauf.
+  setClock(today - 20 * DAY);
+  const turnier = (await api.createTopic(tz, 'Wattturnier')).id;
+  await api.saveDocument(turnier, [
+    p(text('Jährliches Turnier des Schützenvereins, immer am letzten Samstag im Januar. '), tag('verein')),
+    h('Ablauf'),
+    li('Anmeldung bis 10. Januar, Startgeld 10 €'),
+    li('Preise stiftet der Verein, Freibier die Brauerei'),
+    todo('Sponsoren für nächstes Jahr anfragen'),
+  ]);
   const plan = await mk(today - DAY + 19 * HOUR + 40 * MINUTE, 'Wattturnier Planung', [
+    p(text('Zu '), link(turnier)),
     h('Offene Punkte'),
     todo('Preise besorgen ', false, due(today + DAY)),
     todo('Spielplan drucken ', false, due(today - DAY), text(' '), status('inProgress')),
@@ -90,7 +101,7 @@ export async function seedDemo(api: WeileApi, now: number, setClock: (t: number 
   ]);
   await mk(today - DAY + 8 * HOUR + 10 * MINUTE, 'Einkauf', [todo('Kaffee ', false, due(today + 17 * HOUR, false)), todo('Spielkarten ', false, status('pending'))]);
   await mk(today - 4 * DAY + 10 * HOUR, 'Meeting Team', [p(text('Prioritäten für Dezember besprochen mit '), who(anna.id), text('. '), tag('projekt'))]);
-  await mk(today - DAY + 16 * HOUR, 'Preise Wattturnier', [p(who(sepp.id), text(' fragt bei '), who(anna.id), text(' nach Freibier.'))]);
+  await mk(today - DAY + 16 * HOUR, 'Preise Wattturnier', [p(who(sepp.id), text(' fragt bei '), who(anna.id), text(' nach Freibier für '), link(turnier), text('.'))]);
   // Firmenwechsel nach den Notizen: Seitenleiste zeigt „damals: …“.
   setClock(today - DAY + 18 * HOUR);
   await api.updatePerson(anna.id, { ...(await api.getPerson(anna.id)), department: 'Vertrieb' });
