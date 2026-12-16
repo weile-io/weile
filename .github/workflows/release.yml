@@ -64,11 +64,11 @@ jobs:
         with:
           name: weile-prod-${{ runner.os }}
           path: |
-            target/**/release/bundle/**/*.deb
-            target/**/release/bundle/**/*.AppImage
-            target/**/release/bundle/**/*.dmg
-            target/**/release/bundle/**/*.msi
-            target/**/release/bundle/**/*.exe
+            target/**/release/bundle/**/Weile*.deb
+            target/**/release/bundle/**/Weile*.AppImage
+            target/**/release/bundle/**/Weile*.dmg
+            target/**/release/bundle/**/Weile*.msi
+            target/**/release/bundle/**/Weile*.exe
           if-no-files-found: error
 
   draft:
@@ -89,7 +89,9 @@ jobs:
       - name: Dateien und Prüfsummen
         run: |
           mkdir -p dist
-          find artifacts -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) \
+          # Nur die Installer selbst (Weile_…); Tauri legt im Bundle-Ordner auch Werkzeuge wie
+          # linuxdeploy-*.AppImage ab, die nicht ins Release gehören.
+          find artifacts -type f -name 'Weile*' \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) \
             -exec cp {} dist/ \;
           if [ -z "$(ls -A dist)" ]; then echo "Keine Installer gebaut" >&2; exit 1; fi
           (cd dist && sha256sum * > SHA256SUMS.txt)
