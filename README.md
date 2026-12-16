@@ -198,7 +198,13 @@ to the latest `main`, builds Weile as PROD, replaces `~/Applications/Weile.app` 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/weile-io/weile/main/scripts/macos-build-from-source.sh
 bash macos-build-from-source.sh            # source in ~/weile-src; run again to update
+bash macos-build-from-source.sh --ref v0.1.0   # exactly this release instead of main
 ```
+
+With `--ref` it builds a release tag (or another branch); running it again without `--ref` returns
+to `main`. Before building it compares the library's schema with the one of the chosen source and
+stops if the library is newer: a library opened by a newer Weile (e.g. built from `main`) cannot
+be opened by an older release.
 
 It refuses to touch a checkout with local changes, only fast-forwards, quits a running Weile
 gracefully (never kills it) and keeps the previous app in `~/weile-src/.previous-app`. PROD means
