@@ -56,9 +56,9 @@ jobs:
         with:
           name: weile-${{ inputs.environment }}-${{ runner.os }}
           path: |
-            target/**/release/bundle/**/*.deb
-            target/**/release/bundle/**/*.AppImage
-            target/**/release/bundle/**/*.dmg
-            target/**/release/bundle/**/*.msi
-            target/**/release/bundle/**/*.exe
+            target/**/release/bundle/**/Weile*.deb
+            target/**/release/bundle/**/Weile*.AppImage
+            target/**/release/bundle/**/Weile*.dmg
+            target/**/release/bundle/**/Weile*.msi
+            target/**/release/bundle/**/Weile*.exe
           if-no-files-found: error
