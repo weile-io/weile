@@ -13,6 +13,28 @@ document lists what is missing, what is deliberately simplified and what has not
 > UI labels are given in English; the app itself speaks English and German (F24, implemented
 > 15.12.2026).
 
+## 0. Next after the 0.1.0 release (16.12.2026)
+
+Weile 0.1.0 is published as a pre-release (unsigned). Still to do around releases, in suggested
+order; details in the sections named.
+
+1. **Test Windows and Linux on real machines** with a TEST build (Bundle workflow, environment
+   "test"): install, first start (SmartScreen on Windows), tray, quick note, reminders, backup and
+   restore, attachments, language switch. So far only macOS was tested (section 3).
+2. **Signing** (section 3): Windows via the SignPath Foundation (free for open source; the
+   foundation appears as publisher; needs a published release, which now exists, and a code
+   signing policy page in the repository), macOS via the Apple Developer Program (99 USD/year)
+   with notarization. Then sign in `release.yml`.
+3. **Native-speaker review of the English texts** (`src/i18n/en.ts`, `tr!` in Rust, MCP output).
+4. **Smaller release items:**
+   - `SHA256SUMS.txt` of 0.1.0 still lists the two removed `linuxdeploy-…` files (harmless with
+     `--ignore-missing`); fixed for later releases.
+   - License file in the installers (`bundle.licenseFile`, section 3).
+   - No in-app updater; users download new versions themselves.
+   - `macos-26` runner is hard-coded in both workflows (section 3).
+5. **Open language gaps** (section 2c): system language detection on Windows/Linux, macOS app menu
+   after a switch, open note windows switch only when reopened, stored „Ohne Namen“.
+
 ## 1. Features (not yet implemented)
 
 | # | Item | Notes |
