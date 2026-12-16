@@ -25,6 +25,9 @@ export const tauriApi: WeileApi = {
   setAnchor: (id, anchorAt, tz) => invoke('set_anchor', { id, anchorAt, tz }),
   listDocuments: (opts = {}) =>
     invoke('list_documents', { from: opts.from ?? null, to: opts.to ?? null, tag: opts.tag ?? null }),
+  createTopic: (tz, title) => invoke('create_topic', { tz, title }),
+  setKind: (id, kind) => invoke('set_kind', { id, kind }),
+  listTopics: () => invoke('list_topics'),
   history: (id) => invoke('history', { id }),
   documentAt: (id, at) => invoke('document_at', { id, at }),
   restoreVersion: (id, at) => invoke('restore_version', { id, at }),

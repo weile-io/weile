@@ -258,6 +258,23 @@ order; details in the sections named.
   - The MCP tools neither show nor set phases (nor due dates).
   - The board loads at most 100 done tasks, the archive at most 200.
 
+## 2e. Topics: not verified
+
+- Implemented on 16.12.2026 (UI.md 7c1, ARCHITECTURE.md 6.16). Verified with tests: migration
+  0008, timeline/near/search/suggest ordering, mention counts, conversion with history and kept
+  anchor time, MCP output, the Topics tab, `@` creation and linking, the topic sidebar,
+  conversion in both directions; no overflow at 400/680/720 px in German and English (Chromium
+  preview).
+- **Not verified in the real app** (Tauri web views on macOS, Windows, Linux).
+- **Known gaps:**
+  - The MCP server cannot create topics or convert notes (it cannot create documents at all).
+  - "New topic "…"" in the `@` menu is offered unless a name matches exactly, so "@watt" offers a
+    new topic although "Wattturnier" exists (shown above it). Deliberate, as for people.
+  - A topic's sidebar lists only notes that link to it with `@`; a note that merely mentions the
+    word does not count. Tags are a separate mechanism.
+  - The quick note (`Ctrl/⌘+Alt+N`) always creates a note, never a topic.
+  - No sub-topics, folders or manual order.
+
 ## 3. Platforms and distribution
 
 - **Installers on real devices:** **macOS verified (16.12.2026)** by the project owner with the

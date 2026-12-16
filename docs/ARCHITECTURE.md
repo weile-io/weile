@@ -913,6 +913,24 @@ data.
 - **Existing data:** libraries created with earlier development builds live under the PROD
   identifier and are opened by the PROD app; DEV starts with an empty library.
 
+### 6.16 Topics (16.12.2026)
+
+- **Model:** `documents.kind` (`note` | `topic`, migration 0008, also in `document_versions`, so
+  the history shows conversions). A topic is an ordinary document: blocks, history, tasks,
+  links, tags and export work unchanged. `anchor_at` stays set but is not shown and not used for
+  ordering; converting back restores the note at its old time.
+- **Kept out of the timeline:** `list_documents` and `near` return notes only;
+  `list_all_documents` (export) returns both. `search` and `suggest_documents` put topics first.
+- **`list_topics`:** topics with the number of distinct non-deleted *notes* linking to them and
+  the latest of their anchor times; ordered by max(updated_at, latest mention). The sidebar of a
+  topic is built from backlinks, split by kind.
+- **Creating:** `create_topic(title)` (title trimmed). The rule "an empty new document is
+  discarded" applies to topics too; a named topic stays even without content, because creating one
+  from `@` must leave a link target.
+- **`set_kind`:** refused for trashed documents, no-op for the same kind, otherwise a new version.
+- **MCP:** `list_topics` (private topics hidden like private notes); `read_note` and
+  `context_around` print "topic (no anchor time)" instead of a time.
+
 ## 7. Project structure & tools
 
 ```

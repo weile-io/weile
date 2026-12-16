@@ -28,6 +28,7 @@ const doc = (over: Partial<DocumentData>): DocumentData => ({
   openTasks: 0,
   nextDueAt: null,
   nextDueAllDay: false,
+  kind: 'note',
   blocks: [],
   ...over,
 });

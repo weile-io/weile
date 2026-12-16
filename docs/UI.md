@@ -246,6 +246,28 @@ Decided on 06.12.2026, the same on all three platforms:
   "then: …" (state at the anchor time, see ARCHITECTURE.md 6.10).
 - **Deleting** as for documents: trash with "Undo"; the trash has its own "People" section.
 
+## 7c1. Topics (16.12.2026)
+
+- **Why:** some notes have no meaningful point in time: what holds for a project, a club, a
+  recurring event. Pinned to the day they were written, they sink in the timeline. A topic is a
+  document **without anchor time**. Name: „Themen“ / "Topics" (the user doubted "glossary").
+- **"Topics" tab** after Timeline (command palette: "Open topics", "New topic"). One field (`/`)
+  for searching and creating, as for people: Enter opens the exact match, otherwise the first hit,
+  otherwise creates "…". Each entry shows open tasks and "N notes, latest {day}" or "not linked
+  from any note". Sorted by the latest edit or mention. Narrow windows stack the line below.
+- **Topic page:** a "Topic" chip instead of the anchor time (tooltip explains it), placeholder
+  "Name of the topic". Sidebar: "Notes on this topic" (notes linking here, newest first),
+  "Related topics" (topics linking here) and People; no "Close in time" / "Edited in parallel".
+  Back/Close/Esc return to the topic list; the Topics tab stays highlighted.
+- **Converting:** "…" menu → "Convert to topic (no point in time)" / "Convert to note (with point in
+  time)". The anchor time is kept, so a note converted back lands where it was.
+- **`@` menu** in groups: People, Topics, Documents, then "Create": "New person "…"" and "New
+  topic "…"" only when no person or topic name matches exactly. Topics come before documents.
+- **Search:** topic hits stand in a "Topics" section above the timeline hits; in the palette
+  topics are labelled "Topic" instead of a date.
+- **Export:** `Thema_<title>.md` (English UI: `Topic_<title>.md`) with `kind: "topic"` in the front matter.
+- No sub-topics or folders: relations are links (`@`) between topics.
+
 ## 7d. Settings (13.12.2026)
 
 - A view of its own instead of sections in the keyboard shortcut overview, where they were hard

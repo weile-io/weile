@@ -129,6 +129,21 @@ fn create_document(db: Db, tz: String, anchor_at: Option<i64>) -> CmdResult<Docu
 }
 
 #[tauri::command]
+fn create_topic(db: Db, tz: String, title: String) -> CmdResult<DocumentMeta> {
+    with(&db, |s| s.create_topic(now(), &tz, &title))
+}
+
+#[tauri::command]
+fn set_kind(db: Db, id: String, kind: DocumentKind) -> CmdResult<DocumentMeta> {
+    with(&db, |s| s.set_kind(&id, kind, now()))
+}
+
+#[tauri::command]
+fn list_topics(db: Db) -> CmdResult<Vec<TopicSummary>> {
+    with(&db, |s| s.list_topics())
+}
+
+#[tauri::command]
 fn get_document(db: Db, id: String) -> CmdResult<Document> {
     with(&db, |s| s.get_document(&id))
 }
@@ -1096,6 +1111,9 @@ pub fn run() {
             set_title,
             set_anchor,
             list_documents,
+            create_topic,
+            set_kind,
+            list_topics,
             history,
             document_at,
             restore_version,

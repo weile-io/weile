@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloseAnswer, WeileApi, DocumentMeta, Person } from './api/types';
+import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, Person } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { Logo } from './components/Logo';
@@ -21,10 +21,12 @@ import { LibraryView } from './views/LibraryView';
 import { BackupSettings } from './components/BackupSettings';
 import { SettingsView } from './views/SettingsView';
 import { AboutView } from './views/AboutView';
+import { TopicsView } from './views/TopicsView';
 
 type Route =
   | { view: 'timeline'; at?: number }
   | { view: 'tasks' }
+  | { view: 'topics'; focusNew?: boolean }
   | { view: 'trash' }
   | { view: 'backups' }
   | { view: 'library' }
@@ -94,6 +96,9 @@ export function App({ api, now = Date.now }: Props) {
   // Erzwingt ein Neuladen der Ansicht (z. B. Timeline nach „Rückgängig“).
   const [reload, setReload] = useState(0);
   const route = stack[pos];
+  // Art des geöffneten Dokuments (meldet DocumentView): bestimmt den aktiven Reiter und wohin „Schließen“ führt.
+  const [openKind, setOpenKind] = useState<{ id: string; kind: DocumentKind } | null>(null);
+  const openIsTopic = route.view === 'doc' && openKind?.id === route.id && openKind.kind === 'topic';
 
   const go = useCallback((r: Route) => {
     setHistory((h) => ({ stack: [...h.stack.slice(0, h.pos + 1), r], pos: h.pos + 1 }));
@@ -412,6 +417,8 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'goto-yesterday', label: t('Gehe zu gestern'), run: () => go({ view: 'timeline', at: parseDay('gestern', now())! }) },
     { id: 'goto-date', label: t('Gehe zu Datum …'), hint: t('z. B. 3.11.'), fill: t('gehe zu ') },
     { id: 'tasks', label: t('Aufgaben anzeigen'), run: () => go({ view: 'tasks' }) },
+    { id: 'topics', label: t('Themen öffnen'), run: () => go({ view: 'topics' }) },
+    { id: 'new-topic', label: t('Neues Thema'), run: () => go({ view: 'topics', focusNew: true }) },
     { id: 'people', label: t('Personen öffnen'), run: () => go({ view: 'people' }) },
     { id: 'new-person', label: t('Neue Person'), run: () => go({ view: 'people', focusNew: true }) },
     { id: 'trash', label: t('Papierkorb öffnen'), run: () => go({ view: 'trash' }) },
@@ -503,12 +510,13 @@ export function App({ api, now = Date.now }: Props) {
         e.preventDefault();
         forward();
       } else if (e.key === 'Escape' && route.view !== 'timeline' && !overlay && !isTyping(e.target)) {
-        go({ view: 'timeline' });
+        // Aus einem Thema zurück zur Themenliste, sonst zur Timeline.
+        go({ view: route.view === 'doc' && openIsTopic ? 'topics' : 'timeline' });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [create, back, forward, go, route.view, overlay]);
+  }, [create, back, forward, go, route.view, overlay, openIsTopic]);
 
   return (
     <div className={`wl-app wl-app--${theme}`}>
@@ -521,11 +529,19 @@ export function App({ api, now = Date.now }: Props) {
           <button
             type="button"
             className="wl-nav__item"
-            aria-current={route.view === 'timeline' || route.view === 'doc' ? 'page' : undefined}
+            aria-current={route.view === 'timeline' || (route.view === 'doc' && !openIsTopic) ? 'page' : undefined}
             title={t('Timeline (Esc)')}
             onClick={() => go({ view: 'timeline' })}
           >
             {t('Timeline')}
+          </button>
+          <button
+            type="button"
+            className="wl-nav__item"
+            aria-current={route.view === 'topics' || (route.view === 'doc' && openIsTopic) ? 'page' : undefined}
+            onClick={() => go({ view: 'topics' })}
+          >
+            {t('Themen')}
           </button>
           <button
             type="button"
@@ -614,6 +630,14 @@ export function App({ api, now = Date.now }: Props) {
           onCreate={(at) => void create(at)}
           onError={onError}
         />
+      ) : route.view === 'topics' ? (
+        <TopicsView
+          key={`topics-${pos}-${reload}`}
+          api={api}
+          focusNew={route.focusNew}
+          onOpen={(id, fresh) => go({ view: 'doc', id, fresh })}
+          onError={onError}
+        />
       ) : route.view === 'tasks' ? (
         <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => openDoc(id, block)} onError={onError} />
       ) : route.view === 'trash' ? (
@@ -659,8 +683,9 @@ export function App({ api, now = Date.now }: Props) {
             onOpenPerson={(personId) => go({ view: 'person', id: personId })}
             onOpenSide={openSide}
             onOpenWindow={api.windowsSupported ? (docId) => void openInWindow(docId) : undefined}
-            onBack={() => (pos > 0 ? back() : go({ view: 'timeline' }))}
-            onClose={() => go({ view: 'timeline' })}
+            onBack={() => (pos > 0 ? back() : go({ view: openIsTopic ? 'topics' : 'timeline' }))}
+            onClose={() => go({ view: openIsTopic ? 'topics' : 'timeline' })}
+            onKind={(kind) => setOpenKind((p) => (p?.id === route.id && p.kind === kind ? p : { id: route.id, kind }))}
             hideSidebar={route.side !== undefined}
             onTrashed={onTrashed}
             onError={onError}

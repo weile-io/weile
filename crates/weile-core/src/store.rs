@@ -24,7 +24,8 @@ pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.s
      (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag)), \
      (SELECT count(*) FROM tasks WHERE document_id = d.id AND checked = 0), \
      (SELECT due_at FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
-     (SELECT due_all_day FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1)";
+     (SELECT due_all_day FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
+     d.kind";
 /// Spalten einer Aufgabe vor `META_COLS` (Tabelle `tasks` als `t`), gelesen von [`task_from_row`].
 const TASK_COLS: &str =
     "t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, t.status";
@@ -66,7 +67,7 @@ fn find_task<'a>(
 }
 
 /// Anzahl der Spalten in `META_COLS` (für Abfragen mit Spalten dahinter).
-const META_COL_COUNT: usize = 12;
+const META_COL_COUNT: usize = 13;
 
 pub(crate) fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
     meta_from_row_at(r, 0)
@@ -90,6 +91,7 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
         open_tasks: r.get(o + 9)?,
         next_due_at: r.get(o + 10)?,
         next_due_all_day: r.get::<_, Option<bool>>(o + 11)?.unwrap_or(false),
+        kind: DocumentKind::parse(&r.get::<_, String>(o + 12)?).unwrap_or_default(),
     })
 }
 
@@ -183,6 +185,49 @@ impl Store {
             params![id, now],
         )?;
         let meta = load_meta(&tx, &id)?;
+        write_document_version(&tx, &meta, now, 0)?;
+        tx.commit()?;
+        Ok(meta)
+    }
+
+    /// Legt ein leeres Thema an (Dokument ohne Zeitpunkt, nicht in der Timeline). Ankerzeit und Zone
+    /// werden trotzdem gesetzt (`now`), damit es sich später in eine Notiz umwandeln lässt.
+    pub fn create_topic(&mut self, now: i64, tz: &str, title: &str) -> Result<DocumentMeta> {
+        let meta = self.create_document(now, tz, None)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE documents SET kind = 'topic', title = ?2 WHERE id = ?1",
+            params![meta.id, title.trim()],
+        )?;
+        let meta = load_meta(&tx, &meta.id)?;
+        // Die eben angelegte Fassung (Notiz ohne Titel) gilt nicht: gleich als Thema festhalten.
+        tx.execute(
+            "UPDATE document_versions SET kind = 'topic', title = ?2 WHERE document_id = ?1",
+            params![meta.id, meta.title],
+        )?;
+        tx.commit()?;
+        Ok(meta)
+    }
+
+    /// Macht aus einer Notiz ein Thema oder umgekehrt. Ankerzeit und Inhalt bleiben; die Änderung
+    /// steht in der Historie des Dokuments.
+    pub fn set_kind(&mut self, id: &str, kind: DocumentKind, now: i64) -> Result<DocumentMeta> {
+        let tx = self.conn.transaction()?;
+        let before = load_meta(&tx, id)?;
+        if before.deleted_at.is_some() {
+            return Err(Error::Invalid(tr!(
+                "Dokument {id} liegt im Papierkorb",
+                "Document {id} is in the trash"
+            )));
+        }
+        if before.kind == kind {
+            return Ok(before);
+        }
+        tx.execute(
+            "UPDATE documents SET kind = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, kind.as_str(), now],
+        )?;
+        let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, 0)?;
         tx.commit()?;
         Ok(meta)
@@ -359,22 +404,62 @@ impl Store {
         Ok(meta)
     }
 
-    /// Timeline: nicht gelöschte Dokumente, neueste Ankerzeit zuerst, optional begrenzt.
+    /// Timeline: nicht gelöschte Notizen (ohne Themen), neueste Ankerzeit zuerst, optional begrenzt.
     pub fn list_documents(
         &self,
         from: Option<i64>,
         to: Option<i64>,
         tag: Option<&str>,
     ) -> Result<Vec<DocumentMeta>> {
+        self.list_metas(Some(DocumentKind::Note), from, to, tag)
+    }
+
+    /// Alle nicht gelöschten Dokumente, Notizen und Themen (z. B. für den Export).
+    pub fn list_all_documents(&self) -> Result<Vec<DocumentMeta>> {
+        self.list_metas(None, None, None, None)
+    }
+
+    fn list_metas(
+        &self,
+        kind: Option<DocumentKind>,
+        from: Option<i64>,
+        to: Option<i64>,
+        tag: Option<&str>,
+    ) -> Result<Vec<DocumentMeta>> {
         let sql = format!(
-            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL \
+            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND (?4 IS NULL OR d.kind = ?4) \
              AND (?1 IS NULL OR d.anchor_at >= ?1) AND (?2 IS NULL OR d.anchor_at <= ?2) \
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM tags t WHERE t.document_id = d.id AND t.tag = ?3)) \
              ORDER BY d.anchor_at DESC, d.id DESC"
         );
         let tag = tag.map(normalize_tag);
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![from, to, tag], meta_from_row)?;
+        let rows = stmt.query_map(
+            params![from, to, tag, kind.map(DocumentKind::as_str)],
+            meta_from_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Themen mit der Zahl der Notizen, die sie verlinken; zuletzt aktive zuerst (bearbeitet oder
+    /// in einer Notiz erwähnt, je nachdem, was später war).
+    pub fn list_topics(&self) -> Result<Vec<TopicSummary>> {
+        let sql = format!(
+            "SELECT {META_COLS}, m.n, m.last FROM documents d LEFT JOIN ( \
+               SELECT l.target_document_id AS doc, count(DISTINCT s.id) AS n, max(s.anchor_at) AS last \
+               FROM links l JOIN documents s ON s.id = l.source_document_id \
+               WHERE s.deleted_at IS NULL AND s.kind = 'note' GROUP BY l.target_document_id) m ON m.doc = d.id \
+             WHERE d.deleted_at IS NULL AND d.kind = 'topic' \
+             ORDER BY max(d.updated_at, coalesce(m.last, 0)) DESC, d.id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TopicSummary {
+                meta: meta_from_row(r)?,
+                mentions: r.get::<_, Option<i64>>(META_COL_COUNT)?.unwrap_or(0),
+                last_mention_at: r.get(META_COL_COUNT + 1)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -541,8 +626,12 @@ impl Store {
     /// nach Abstand sortiert.
     pub fn near(&self, id: &str, window_ms: i64, limit: usize) -> Result<Vec<NearDocument>> {
         let me = load_meta(&self.conn, id)?;
+        // Themen haben keinen Zeitpunkt: weder Bezug noch Treffer.
+        if me.kind == DocumentKind::Topic {
+            return Ok(Vec::new());
+        }
         let sql = format!(
-            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND d.id <> ?1 \
+            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND d.id <> ?1 AND d.kind = 'note' \
              AND d.anchor_at BETWEEN ?2 - ?3 AND ?2 + ?3 ORDER BY abs(d.anchor_at - ?2), d.anchor_at LIMIT ?4"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -658,7 +747,7 @@ impl Store {
             }));
         }
         let mut stmt = self.conn.prepare(
-            "SELECT title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit FROM document_versions \
+            "SELECT title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind FROM document_versions \
              WHERE document_id = ?1 ORDER BY version_id",
         )?;
         let mut rows = stmt.query([id])?;
@@ -670,6 +759,7 @@ impl Store {
                 "deletedAt": r.get::<_, Option<i64>>(3)?,
                 "validFrom": r.get::<_, i64>(4)?,
                 "lastEdit": r.get::<_, i64>(5)?,
+                "kind": r.get::<_, String>(6)?,
             }));
         }
         Ok(ExportDocument {
@@ -682,7 +772,7 @@ impl Store {
     // ------------------------------------------------------------------ Suche & Vorschläge
 
     /// Volltextsuche. Wörter werden als Präfix gesucht (UND innerhalb eines Blocks bzw. Titels),
-    /// `#tag` filtert zusätzlich nach Tags. Ergebnis nach Ankerzeit absteigend.
+    /// `#tag` filtert zusätzlich nach Tags. Ergebnis: Themen zuerst, dann nach Ankerzeit absteigend.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         let mut tags = Vec::new();
         let mut terms = Vec::new();
@@ -701,7 +791,7 @@ impl Store {
         }
         let mut hits: Vec<SearchHit> = Vec::new();
         if terms.is_empty() {
-            for meta in self.list_documents(None, None, Some(&tags[0]))? {
+            for meta in self.list_metas(None, None, None, Some(&tags[0]))? {
                 hits.push(SearchHit {
                     excerpt: meta.snippet.clone(),
                     meta,
@@ -733,17 +823,19 @@ impl Store {
             }
         }
         hits.retain(|h| tags.iter().all(|t| h.meta.tags.contains(t)));
+        // Themen zuerst (sie sind die Nachschlage-Seiten), dann nach Ankerzeit.
         hits.sort_by(|a, b| {
-            b.meta
-                .anchor_at
-                .cmp(&a.meta.anchor_at)
+            (b.meta.kind == DocumentKind::Topic)
+                .cmp(&(a.meta.kind == DocumentKind::Topic))
+                .then_with(|| b.meta.anchor_at.cmp(&a.meta.anchor_at))
                 .then_with(|| b.meta.id.cmp(&a.meta.id))
         });
         hits.truncate(limit);
         Ok(hits)
     }
 
-    /// Vorschläge für das `@`-Menü: Titel/Textanfang enthält `query`, nach zeitlicher Nähe zu `around`.
+    /// Vorschläge für das `@`-Menü: Titel/Textanfang enthält `query`; Themen zuerst, dann nach
+    /// zeitlicher Nähe zu `around`.
     pub fn suggest_documents(
         &self,
         query: &str,
@@ -762,7 +854,7 @@ impl Store {
         let sql = format!(
             "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND (?4 IS NULL OR d.id <> ?4) \
              AND (d.title LIKE ?1 ESCAPE '\\' OR d.snippet LIKE ?1 ESCAPE '\\') \
-             ORDER BY abs(d.anchor_at - ?2) LIMIT ?3"
+             ORDER BY d.kind = 'topic' DESC, abs(d.anchor_at - ?2) LIMIT ?3"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(
@@ -1232,15 +1324,15 @@ fn write_document_version(tx: &Transaction, m: &DocumentMeta, now: i64, window: 
     match last {
         Some((vid, last_edit, deleted)) if now - last_edit < window && deleted == m.deleted_at => {
             tx.execute(
-                "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5 WHERE version_id = ?1",
-                params![vid, m.title, m.anchor_at, m.anchor_tz, now],
+                "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5, kind = ?6 WHERE version_id = ?1",
+                params![vid, m.title, m.anchor_at, m.anchor_tz, now, m.kind.as_str()],
             )?;
         }
         _ => {
             tx.execute(
-                "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now],
+                "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+                params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now, m.kind.as_str()],
             )?;
         }
     }

@@ -221,6 +221,7 @@ mod tests {
                 open_tasks: 1,
                 next_due_at: Some(1),
                 next_due_all_day: true,
+                kind: weile_core::DocumentKind::Note,
             },
         }
     }

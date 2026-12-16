@@ -70,6 +70,9 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Kanban board for tasks: switch the task view between List and Board with the columns Open,
   In progress, Waiting and Done; drag cards or use their menu. Done tasks can be archived by
   hand (and restored). The phase is a chip in the task text (`/` → "In progress" / "Waiting").
+- Topics: pages without a point in time for things that hold in general (a project, a club). Own
+  tab "Topics", not in the timeline; link them from a note with `@`, and the topic's sidebar lists
+  the notes that mention it. A note converts into a topic and back ("…" menu).
 - Two documents side by side: "Open beside" (or `Ctrl/⌘ + click`) in the context sidebar,
   `Ctrl/⌘ + Enter` in the command palette. Both are editable; ⇄ swaps them.
 - Autostart at login (optional, off by default, in Settings): starts hidden with a tray icon so

@@ -10,6 +10,9 @@ export interface BlockJson {
   children: BlockJson[];
 }
 
+/** Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema (allgemein gültig, ohne Zeitpunkt). */
+export type DocumentKind = 'note' | 'topic';
+
 export interface DocumentMeta {
   id: string;
   title: string;
@@ -27,6 +30,15 @@ export interface DocumentMeta {
   /** Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn). */
   nextDueAt: number | null;
   nextDueAllDay: boolean;
+  kind: DocumentKind;
+}
+
+/** Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen. */
+export interface TopicSummary extends DocumentMeta {
+  /** Anzahl der Notizen (nicht im Papierkorb), die das Thema per `@` verlinken. */
+  mentions: number;
+  /** Späteste Ankerzeit dieser Notizen. */
+  lastMentionAt: number | null;
 }
 
 export interface DocumentData extends DocumentMeta {
@@ -302,7 +314,14 @@ export interface WeileApi {
   saveDocument(id: string, blocks: BlockJson[]): Promise<SaveResult>;
   setTitle(id: string, title: string): Promise<DocumentMeta>;
   setAnchor(id: string, anchorAt: number, tz: string): Promise<DocumentMeta>;
+  /** Notizen für die Timeline (ohne Themen), neueste Ankerzeit zuerst. */
   listDocuments(opts?: ListOptions): Promise<DocumentMeta[]>;
+  /** Legt ein Thema an (Dokument ohne Zeitpunkt, nicht in der Timeline). */
+  createTopic(tz: string, title: string): Promise<DocumentMeta>;
+  /** Notiz in Thema umwandeln oder umgekehrt; Ankerzeit und Inhalt bleiben. */
+  setKind(id: string, kind: DocumentKind): Promise<DocumentMeta>;
+  /** Themen, zuletzt aktive zuerst (bearbeitet oder in einer Notiz verlinkt). */
+  listTopics(): Promise<TopicSummary[]>;
   history(id: string): Promise<HistoryPoint[]>;
   documentAt(id: string, at: number): Promise<BlockJson[]>;
   restoreVersion(id: string, at: number): Promise<SaveResult>;

@@ -45,6 +45,33 @@ pub struct FlatBlock {
     pub content: Option<String>,
 }
 
+/// Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema
+/// (allgemein gültig, z. B. zu einem Projekt; ohne Zeitpunkt, nicht in der Timeline).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentKind {
+    #[default]
+    Note,
+    Topic,
+}
+
+impl DocumentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Topic => "topic",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "note" => Some(Self::Note),
+            "topic" => Some(Self::Topic),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentMeta {
@@ -65,6 +92,21 @@ pub struct DocumentMeta {
     pub next_due_at: Option<i64>,
     #[serde(default)]
     pub next_due_all_day: bool,
+    /// Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+    #[serde(default)]
+    pub kind: DocumentKind,
+}
+
+/// Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicSummary {
+    #[serde(flatten)]
+    pub meta: DocumentMeta,
+    /// Anzahl der Notizen (nicht im Papierkorb), die das Thema per `@` verlinken.
+    pub mentions: i64,
+    /// Späteste Ankerzeit dieser Notizen.
+    pub last_mention_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

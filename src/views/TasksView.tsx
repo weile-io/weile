@@ -1,3 +1,4 @@
+import { documentWhen } from '../editor/docLinkStore';
 import { useEffect, useState } from 'react';
 import type { WeileApi, Task, TaskStatus } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
@@ -256,7 +257,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
               <button type="button" className="wl-tasks__doc" onClick={() => onOpen(doc.id)} title={t('Dokument öffnen')}>
                 <span className="wl-entry__title">{cardTitle(doc)}</span>
                 <span className="wl-entry__snippet">
-                  {formatDay(doc.anchorAt)} · {formatTime(doc.anchorAt)}
+                  {documentWhen(doc)}
                 </span>
               </button>
               <ul className="wl-tasks__list">{group.map((r) => item(r, false))}</ul>

@@ -14,6 +14,7 @@ use crate::people::{self, CreatePersonArgs, PeopleArgs, PersonArgs};
 use crate::time;
 use crate::tools::{
     self, AroundArgs, CreateArgs, HistoryArgs, ListArgs, ReadArgs, SearchArgs, ToolResult,
+    TopicsArgs,
 };
 
 /// Wird nach jeder Änderung durch einen Agenten mit der ID des neuen Dokuments bzw. der neuen
@@ -35,9 +36,12 @@ pub struct Shared {
 /// der Oberfläche: Sprachmodelle verstehen beides, und Werkzeugbeschreibungen stehen als
 /// Attribute fest im Code. Notizinhalte bleiben, wie der Nutzer sie geschrieben hat.
 const INSTRUCTIONS: &str = "\
-Weile is a notes app in which every document is pinned to a point in time (its anchor time). \
+Weile is a notes app in which every note is pinned to a point in time (its anchor time). \
 Temporal context is the main organizing principle: what was written around the same time, or \
 edited at the same time? On top of that come tags (#tag) and links between documents. \
+Topics are documents without a point in time that hold what is generally true, for example about \
+a project; notes link to them. `list_topics` lists them, `context_around` with a topic's ID shows \
+the notes that mention it. \
 Notes are usually written in the user's language (often German).\n\
 How to work: find documents with `search_notes` or `list_notes`, read them with `read_note`, and \
 get the temporal context of a document or a point in time with `context_around`. Links in the \
@@ -112,7 +116,17 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Read a note as Markdown, with title, anchor time and tags. With `at`, the \
+        description = "Topics: documents without a point in time (e.g. general notes on a \
+                       project), most recently active first, with the number of notes linking \
+                       to each. Read one with `read_note`.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_topics(&self, Parameters(a): Parameters<TopicsArgs>) -> ToolResult {
+        self.with(|s| tools::list_topics(s, a))
+    }
+
+    #[tool(
+        description = "Read a note or topic as Markdown, with title, anchor time and tags. With `at`, the \
                        state at an earlier point in time (every change is versioned).",
         annotations(read_only_hint = true)
     )]
