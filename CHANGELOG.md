@@ -9,6 +9,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
+> **Before updating:** this version upgrades the library to database schema 8. Weile 0.1.0 cannot
+> open it afterwards (it says so and changes nothing). A backup is made automatically before the
+> upgrade, in the library's `backups` folder.
+
 ### Added
 
 - **Kanban board for tasks.** The task view switches between List and Board (remembered). Tasks
@@ -16,21 +22,32 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   use their menu; archive done tasks by hand and restore them from the archive.
 - Phase chip in the document („In Arbeit“ / "In progress", „Wartet“ / "Waiting", „Archiviert“ /
   "Archived") via the slash menu; clicking it changes the phase. Changes are kept in the history.
-
 - **Topics** („Themen“): pages without a point in time for things that hold in general, such as a
   project, a club or a recurring event. They have their own tab, stay out of the timeline, and are
   linked from notes with `@`; a topic's sidebar lists the notes that mention it, by time. Tasks in
   topics work as usual. A note converts into a topic and back via the "…" menu.
-- The `@` menu is grouped into People, Topics and Documents; "Create new person/topic" comes last
-  and only when no name matches exactly.
 - MCP tool `list_topics`; `read_note` and `context_around` say when a document is a topic.
+- [`scripts/macos-build-from-source.sh`](https://github.com/weile-io/weile/blob/main/scripts/macos-build-from-source.sh)
+  builds, installs and starts Weile from source on a Mac where unsigned downloads may not be
+  opened, either from `main` or from a release tag (`--ref v0.2.0`). Not yet tried on a real Mac.
 
 ### Changed
 
-- Database schema 8 (`documents.kind`).
-- Database schema 7 (`tasks.status`). Weile 0.1.0 cannot open a library once a newer version has
-  opened it; a backup is made before the update.
+- Database schema 8: `tasks.status` (schema 7) and `documents.kind` (schema 8). Upgrading a 0.1.0
+  library keeps notes, tasks and history; tested with a library created by 0.1.0.
+- The `@` menu is grouped into People, Topics and Documents; "Create new person/topic" comes last
+  and only when no name matches exactly.
 - Ticking a task in the task list removes its phase chip.
+- Release downloads contain only the Weile installers, no longer Tauri's AppImage build tools.
+
+### Known limitations
+
+- Installers are still unsigned: macOS asks for approval under *Privacy & Security*, Windows
+  SmartScreen warns.
+- The board and topics are tested in CI and in a browser, not yet in the installed app on every
+  platform; drag and drop in the system web views is unverified. Windows and Linux installers
+  have still not been tried on real machines. See
+  [OPEN_ITEMS.md](https://github.com/weile-io/weile/blob/main/docs/OPEN_ITEMS.md).
 
 ## [0.1.0] - 2026-12-16
 

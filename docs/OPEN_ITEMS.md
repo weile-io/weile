@@ -34,20 +34,23 @@ order; details in the sections named.
    - `macos-26` runner is hard-coded in both workflows (section 3).
 5. **Open language gaps** (section 2c): system language detection on Windows/Linux, macOS app menu
    after a switch, open note windows switch only when reopened, stored „Ohne Namen“.
-6. **Next release (proposed 0.2.0):** `[Unreleased]` in CHANGELOG.md holds the Kanban board and
-   topics, and with them database schemas 7 and 8. A library opened by such a build can no longer
-   be opened by 0.1.0 (a backup is made first), so the release notes must say so plainly. Before
-   tagging: try both features in the real app (sections 2d, 2e) and the update from 0.1.0 with an
-   existing library (migration 6 → 8, backup created).
+6. **Release 0.2.0** (prepared 16.12.2026: versions, dated changelog with an upgrade warning at
+   the top). The update from 0.1.0 is verified on the core level: a library created by the 0.1.0
+   code opens with 0.2.0, is migrated from schema 6 to 8 with a backup
+   (`backups/…-vor-migration.db`), and notes, tasks, their states and history are kept; 0.1.0
+   then refuses the library with "schema 8, this version knows 6" and leaves it unchanged. **Not
+   verified:** the same in the installed app, and Kanban and topics in the real app (sections 2d,
+   2e). After the merge: tag `v0.2.0` (docs/RELEASING.md step 4), check the draft, publish.
+   Known detail: the backup file name is German (`vor-migration`) in either UI language.
 7. **Build script for macOS** (`scripts/macos-build-from-source.sh`, section 3): run it once on a
-   real Mac, first without and then with `--ref v0.1.0`, and fix what fails.
+   real Mac, first without and then with `--ref v0.2.0` (after the tag), and fix what fails.
 8. **Mentioning people is still cumbersome** (feedback 16.12.2026). So far only the `@` menu was
    regrouped (People, Topics, Documents, then "Create"). Not yet clarified what exactly is
    cumbersome (finding the person, typing the name, creating new ones, or the trigger character);
    ask before building more. Ideas: match on first-name initials and company, recently mentioned
    people first, people suggested from the document's context (sidebar).
 
-## 0a. Done since 0.1.0 (16.12.2026, not yet released)
+## 0a. Done since 0.1.0 (16.12.2026, in 0.2.0)
 
 - Kanban board for tasks (PR #36; section 2d).
 - Topics, pages without a point in time (PR #37; section 2e).

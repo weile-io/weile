@@ -198,7 +198,7 @@ to the latest `main`, builds Weile as PROD, replaces `~/Applications/Weile.app` 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/weile-io/weile/main/scripts/macos-build-from-source.sh
 bash macos-build-from-source.sh            # source in ~/weile-src; run again to update
-bash macos-build-from-source.sh --ref v0.1.0   # exactly this release instead of main
+bash macos-build-from-source.sh --ref v0.2.0   # exactly this release instead of main
 ```
 
 With `--ref` it builds a release tag (or another branch); running it again without `--ref` returns
