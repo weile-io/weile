@@ -223,7 +223,7 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         let menu = tray_menu(app)?;
         let mut tray = TrayIconBuilder::with_id("main")
             .menu(&menu)
-            .tooltip("Weile");
+            .tooltip(crate::env::title(crate::env::Env::of(app.config())));
         // macOS: einfarbiges „Template“-Symbol (F10), das die Menüleiste hell/dunkel einfärbt.
         // Sonst das farbige App-Symbol.
         #[cfg(target_os = "macos")]

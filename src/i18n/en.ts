@@ -373,7 +373,7 @@ export const en: Record<string, string> = {
   'Über das Model Context Protocol, solange Weile läuft. Nur von diesem Rechner aus erreichbar und mit einem Token geschützt. Was ein Agent liest, geht an den Anbieter seines Sprachmodells. Dokumente mit {tag} oder {tag2} und im Papierkorb bleiben verborgen. Von Personen sieht ein Agent Name, Firma, Abteilung und Position.': 'Via the Model Context Protocol, as long as Weile is running. Only reachable from this computer and protected by a token. Whatever an agent reads goes to the provider of its language model. Documents tagged {tag} or {tag2} and those in the trash stay hidden. For people, an agent sees name, company, department and position.',
   'Neue Notizen und Personen anlegen erlauben (bestehende werden nie geändert)': 'Allow creating new notes and people (existing ones are never changed)',
   'Kontaktdaten von Personen lesen lassen (E-Mail, Telefon, Adresse, Geburtstag, Notiz)': 'Allow reading people\'s contact details (email, phone, address, birthday, note)',
-  'Standard 47321; nur ändern, wenn ein anderes Programm ihn belegt.': 'Default 47321; change only if another program uses it.',
+  'Standard {port}; nur ändern, wenn ein anderes Programm ihn belegt.': 'Default {port}; change only if another program uses it.',
   'Verbergen': 'Hide',
   'Anzeigen': 'Show',
   'Neu erzeugen': 'Regenerate',

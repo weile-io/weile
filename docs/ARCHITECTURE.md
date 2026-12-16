@@ -829,7 +829,7 @@ data.
   `Weile <contact@weile.io>`.
 - **Library files:** `weile.db`, `weile.lock`, backups `weile-YYYY-MM-DD_hhmmssZ-….db`.
 - **Code:** crates `weile-core`, `weile-mcp`, `weile-app` (folders `crates/weile-*`), npm package
-  `weile`, CI artifacts `weile-<OS>`, attachment protocol `weile-file://`, frontend interface
+  `weile`, CI artifacts `weile-<environment>-<OS>`, attachment protocol `weile-file://`, frontend interface
   `WeileApi`, MCP server `WeileServer`, CSS prefix `wl-` (previously `ctx-`), document links in
   the agents' Markdown `[[Title]](weile:ID)`.
 - **No more takeover** of old folders (`adopt_previous_app` removed). To keep using a development
@@ -858,6 +858,32 @@ data.
 - **System language:** `sys-locale` in Rust, `navigator.language` in the browser preview.
 - **Agents stay English** so tool descriptions can remain fixed `rmcp` attributes and agents get
   the same text on every machine.
+
+### 6.15 Environments DEV, TEST, PROD (16.12.2026)
+
+- **Why:** until now a development build and an installed app used the same identifier, so the
+  same library, settings and single-instance lock: `tauri dev` worked on the real notes, and while
+  the installed app ran, a second start only brought that app to the front.
+- **Separated by identifier**, not by a sub-folder: Tauri derives `app_data_dir` and
+  `app_config_dir` from it, and the single-instance plugin its lock (D-Bus name on Linux, socket
+  name on macOS; checked in the sources of `tauri` 2.13.0 and `tauri-plugin-single-instance`
+  2.5.5). TEST `io.weile.desktop.test` (`tauri.conf.json`, name "Weile Test", executable
+  `weile-test`, so the `.deb` packages do not collide), PROD `io.weile.desktop`
+  (`tauri.prod.conf.json`, merged with `--config`), DEV `io.weile.desktop.dev`.
+- **PROD only when asked for:** the base configuration is TEST, so a local `tauri build` and the
+  binary it produces never use the real folders; only the release path passes the PROD file.
+- **DEV is automatic:** every debug build rewrites the identifier at startup
+  (`env::configure` on `tauri::Context`, before the builder), so a forgotten flag can never reach
+  the real library. TEST and PROD are chosen at build time (Bundle workflow input, default TEST).
+- **Identifier in 6.13** (`io.weile.desktop`) is the PROD identifier.
+- **Visible:** window title and tray tooltip "Weile (DEV)" / "Weile (TEST)"; the library path in
+  the settings shows the folder.
+- **Agent port** defaults to 47321 / 47322 / 47323 (PROD / TEST / DEV), so the MCP servers can run
+  side by side; the settings hint shows the default of the running environment.
+- **Not separated:** the system-wide quick-note shortcut (`Ctrl/⌘+Alt+N`) can only belong to one
+  running app; the second shows "not available" in the settings and can be given another shortcut.
+- **Existing data:** libraries created with earlier development builds live under the PROD
+  identifier and are opened by the PROD app; DEV starts with an empty library.
 
 ## 7. Project structure & tools
 

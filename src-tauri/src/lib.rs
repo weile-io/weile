@@ -10,6 +10,7 @@ mod autostart;
 #[cfg(desktop)]
 mod background;
 mod backups;
+mod env;
 mod export_dir;
 mod language;
 mod library;
@@ -991,6 +992,9 @@ fn quit_app(app: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Umgebung zuerst: Der Identifier bestimmt Ordner und Einzelinstanz (env.rs).
+    let mut context = tauri::generate_context!();
+    env::configure(&mut context);
     let builder = tauri::Builder::default();
     // Einzelinstanz zuerst registrieren (Plugin-Doku). Ein zweiter Start holt das vorhandene
     // Fenster nach vorn, statt einen zweiten Prozess auf derselben Datenbank zu starten.
@@ -1023,6 +1027,12 @@ pub fn run() {
         .setup(|app| {
             // Sprache zuerst: Die Dialoge beim Start (Bibliothek, Datenbank) sprechen sie schon.
             language::init(app.handle());
+            let environment = env::Env::of(app.config());
+            if environment != env::Env::Prod {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_title(&env::title(environment));
+                }
+            }
             app.manage(backups::State::default());
             app.manage(library::State::new(app.handle())?);
             // Bibliotheksordner prüfen (F22). Gibt es ein Problem, fragt ein Dialog in einem
@@ -1157,7 +1167,7 @@ pub fn run() {
             #[cfg(desktop)]
             set_agent_port
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Fehler beim Start von Weile");
     app.run(|_app, _event| {
         // Sperre der Bibliothek freigeben (F22).

@@ -96,7 +96,7 @@ described in [SECURITY.md](SECURITY.md).
 ## Connecting AI agents (MCP)
 
 While Weile is running, an MCP server listens on `http://127.0.0.1:47321/mcp` (this machine
-only, bearer token; port configurable in Settings). Settings show the address, the token and the
+only, bearer token; port configurable in Settings; TEST and DEV builds default to 47322 and 47323). Settings show the address, the token and the
 ready-made command for Claude Code:
 
 ```bash
@@ -131,6 +131,21 @@ By default the library (`weile.db`, `attachments/`, `backups/`) lives in the sys
 directory; "…" → Library location (Speicherort) lets you move it to another folder or open an
 existing library. The chosen location is stored in `location.json` in the app's config folder.
 
+### Environments (DEV, TEST, PROD)
+
+Each environment has its own identifier, and with it its own folders (library, settings), its own
+single-instance lock and its own default agent port, so they can run side by side without touching
+each other's data:
+
+| Environment | Identifier | Name | Agent port | Used by |
+|---|---|---|---|---|
+| DEV | `io.weile.desktop.dev` | Weile Dev | 47323 | every debug build (`npm run tauri dev`), automatically |
+| TEST | `io.weile.desktop.test` | Weile Test | 47322 | every release build without a flag (`npm run tauri build`), Bundle workflow by default |
+| PROD | `io.weile.desktop` | Weile | 47321 | only explicitly: `--config src-tauri/tauri.prod.conf.json`, for releases |
+
+PROD has to be asked for, so nothing built or started from a local checkout touches the installed
+app or its data by accident. The window title and tray tooltip show "(DEV)" or "(TEST)".
+
 ## Tests
 
 ```bash
@@ -146,13 +161,14 @@ npm run test:e2e                           # layout in the browser (Playwright, 
 ## Building
 
 ```bash
-npm run tauri build                        # installer for the current system
+npm run tauri build                        # TEST installer ("Weile Test") for the current system
+npm run tauri build -- --config src-tauri/tauri.prod.conf.json   # PROD installer, for releases
 ```
 
 CI (`.github/workflows/ci.yml`) tests pull requests on Linux, macOS and Windows (not every
 push). Unsigned installers (`.deb`/`.AppImage`, `.dmg`, `.msi`/`.exe`) are built by a separate
 workflow (`.github/workflows/bundle.yml`), only by hand: *Actions → Bundle → Run workflow*, with
-a selectable branch. Each platform builds on its own; if one runner is unavailable, the other
+a selectable branch and environment (TEST by default, PROD only for releases). Each platform builds on its own; if one runner is unavailable, the other
 installers are still produced.
 
 ### Installing the CI builds (unsigned)
