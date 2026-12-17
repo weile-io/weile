@@ -52,7 +52,7 @@ async function world() {
 
 async function openMain(api: WeileApi, now: () => number) {
   render(<App api={api} now={now} />);
-  fireEvent.click(await screen.findByRole('button', { name: /Hauptdokument/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /(?<!@)Hauptdokument/ }));
   return screen.findByRole('complementary', { name: 'Kontext' });
 }
 
@@ -106,14 +106,14 @@ describe('Kontext-Seitenleiste', () => {
     const head = (await within(side).findAllByRole('button', { name: /Zwei Stunden vorher/ }))[0];
     fireEvent.click(head);
     expect(head).toHaveAttribute('aria-expanded', 'true');
-    expect(within(side).getByText('Parallel geschrieben')).toBeInTheDocument();
+    expect(within(side).getByText(/^Parallel geschrieben/)).toBeInTheDocument();
     fireEvent.click(head);
     expect(head).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(head);
     fireEvent.click(within(side).getByRole('button', { name: 'Öffnen' }));
     expect(await screen.findByDisplayValue('Zwei Stunden vorher')).toBeInTheDocument();
     const back = await screen.findByRole('complementary', { name: 'Kontext' });
-    fireEvent.doubleClick((await within(back).findAllByRole('button', { name: /Hauptdokument/ }))[0]);
+    fireEvent.doubleClick((await within(back).findAllByRole('button', { name: /(?<!@)Hauptdokument/ }))[0]);
     expect(await screen.findByDisplayValue('Hauptdokument')).toBeInTheDocument();
   });
 

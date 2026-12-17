@@ -28,6 +28,26 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   time. The sidebar of a note or topic can show its local graph (one or two steps; collapsed
   until you open it) with a button to open it in the full graph.
 
+- **Unlinked mentions.** When a person's name is in a note as plain text, the sidebar suggests
+  linking it: "Link" turns it into a mention, "Hide" stops the suggestion for that note. The
+  person page lists notes that contain the name without mentioning the person.
+
+- **Calendar subscriptions.** Add a calendar by its ICS address (Google, Outlook, Apple,
+  Nextcloud; `webcal://` works) in Settings. Weile fetches it at start and every 30 minutes and
+  shows the events faintly in the timeline and in a note's sidebar. Clicking an event creates a
+  note with its title, time, location and attendees: known people are mentioned, unknown ones
+  can be created as people. Weile never writes to the calendar. Upgrades the library to schema 11.
+
+- **Sorting tasks.** The task view can sort by due date (as before), newest or oldest document
+  first, or by phase (In progress, Waiting, Open). The choice is remembered and also orders the
+  board columns.
+
+### Fixed
+
+- Links to notes or topics inserted with `@` were missing from task texts, from the heading of
+  notes without a title (which shows the start of the text) and from search. They now appear
+  as `@Title` and follow renames; the library is re-indexed once on first start.
+
 ## [0.2.0] - 2026-12-16
 
 > **Before updating:** this version upgrades the library to database schema 10. Weile 0.1.0 cannot

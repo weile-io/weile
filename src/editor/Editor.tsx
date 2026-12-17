@@ -58,7 +58,14 @@ interface Props {
   onBlockHistory?: (blockId: string) => void;
   /** Wird mit einer Funktion belegt, die Dateien als Anhänge ans Ende des Dokuments setzt. */
   filesRef?: { current: ((files: File[]) => Promise<void>) | null };
+  /**
+   * Wird mit einer Funktion belegt, die den Inhalt eines Blocks umformt und sofort speichert
+   * (z. B. einen Namen zur Erwähnung machen); `false`, wenn Block oder Treffer fehlen.
+   */
+  editRef?: { current: EditBlock | null };
 }
+
+export type EditBlock = (blockId: string, transform: (content: unknown) => unknown | null) => Promise<boolean>;
 
 const ClockIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -103,6 +110,7 @@ export function Editor({
   flushRef,
   onBlockHistory,
   filesRef,
+  editRef,
 }: Props) {
   const editor = useCreateBlockNote(
     {
@@ -177,6 +185,24 @@ export function Editor({
       filesRef.current = null;
     };
   }, [filesRef, api, editor]);
+
+  useEffect(() => {
+    if (!editRef) return;
+    editRef.current = async (blockId, transform) => {
+      const block = editor.getBlock(blockId);
+      if (!block) return false;
+      const content = transform(block.content);
+      if (content === null) return false;
+      editor.updateBlock(blockId, { content: content as never });
+      // onChange von BlockNote hat `dirty` gesetzt; gleich speichern statt nach der Pause.
+      dirty.current = true;
+      await flush.current();
+      return true;
+    };
+    return () => {
+      editRef.current = null;
+    };
+  }, [editRef, editor]);
 
   // Vor dem Beenden der App bzw. Verstecken des Fensters sofort speichern (lib/pendingSaves).
   useEffect(() => registerFlusher(() => flush.current()), []);

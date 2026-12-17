@@ -197,6 +197,14 @@ Decided on 06.12.2026, the same on all three platforms:
 - In the task view, tasks with a due date are at the top in "Overdue", "Today", "Upcoming" (by
   date, with document name), below them "No due date" by document. The due date can be set,
   changed or removed on every open task.
+- **Sort order** (selection in the header, remembered in the setting `tasks.sort`, 17.12.2026):
+  - "By due date" (default): as described above.
+  - "Newest documents first" / "Oldest documents first": all open tasks grouped by document,
+    without the due-date sections; due chips stay visible.
+  - "By phase": sections In progress, Waiting, Open, each grouped by document (newest first). A
+    task checked off here stays in its section until the view is opened again.
+  - The board uses the same order within its columns ("By phase" there sorts like "Newest
+    documents first"); "Done" stays sorted by when tasks were checked off.
 - **List / Board** switch in the header of the task view; the choice is remembered (setting
   `tasks.layout`).
   - Board: columns Open, In progress, Waiting, Done (side by side; in narrow windows two per row
@@ -285,6 +293,32 @@ Decided on 06.12.2026, the same on all three platforms:
   clicking "Graph" is it loaded and drawn (saves work on every document switch and save).
   Open or collapsed is remembered. "Show in the full graph" opens the
   Graph tab with the document highlighted. Without connections: a hint how to make some.
+
+## 7c3. Unlinked mentions (17.12.2026, unreleased)
+
+- **Document sidebar,** section "People": below the mentioned people, "In the text, but not
+  linked" lists people whose name appears in the text (dashed cards): name, the text found,
+  "2× in the text", "first name only" for the weaker match. Buttons **Link** (the first
+  occurrence becomes a mention) and **Hide** (no longer suggested for this document).
+- **Person page:** "Name in the text, not linked" lists notes that contain the name without
+  mentioning the person; clicking opens the note, where the sidebar offers "Link".
+
+## 7c4. Calendar subscriptions (17.12.2026, unreleased)
+
+- **Settings → Calendar:** list of subscriptions (name, shortened address, number of events,
+  last fetch, error or warnings) with **Rename** and **Remove** (asks once more). "Fetch now"
+  updates all. Below: name (optional) and ICS address, **Add calendar** fetches first and only
+  adds the calendar if that worked. A hint says the address is secret.
+- **Timeline:** past events and those of the next 7 days appear as faint rows (time, title,
+  location, number of attendees) between the notes; a checkbox "Show events" above the list
+  (only when there are calendars, remembered). Hidden during a search. Events that already have
+  a note are not shown; the note stands in for them.
+- **Clicking an event** opens a dialog: date and time, location, attendees with checkboxes —
+  known people ticked („known“), unknown ones unticked („create new“). "Create note" creates the note,
+  ticked unknown attendees as people, and opens the note.
+- **Sidebar of a note:** "Events" lists events within the sidebar's time window (±12 h by default) around the note's point in time;
+  the note's own event is marked „Event of this note“, others offer "Open note" or "Create
+  note".
 
 ## 7d. Settings (13.12.2026)
 

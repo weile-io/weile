@@ -1,24 +1,33 @@
 import { t, tn } from '../i18n';
-import type { DocumentMeta } from '../api/types';
+import type { CalendarEvent, DocumentMeta } from '../api/types';
+import { eventKey } from './calendar';
 import { DAY, daysBetween, formatDay, startOfDay } from './time';
 
 export type TimelineRow =
   | { kind: 'day'; key: string; label: string; day: number }
   /** Leere Tage zwischen `older` und `newer` (beide Tagesanfänge, ausschließlich). */
   | { kind: 'gap'; key: string; label: string; days: number; older: number; newer: number }
-  | { kind: 'doc'; key: string; doc: DocumentMeta };
+  | { kind: 'doc'; key: string; doc: DocumentMeta }
+  /** Termin aus einem Kalender-Abo, zu dem es noch keine Notiz gibt. */
+  | { kind: 'event'; key: string; event: CalendarEvent };
 
 /**
- * Gruppiert Dokumente (absteigend nach Ankerzeit) nach Kalendertag und fügt Lücken ein,
- * wenn zwischen zwei Tagen mit Einträgen leere Tage liegen.
+ * Gruppiert Dokumente und Termine (absteigend nach Zeit; bei Gleichstand das Dokument zuerst)
+ * nach Kalendertag und fügt Lücken ein, wenn zwischen zwei Tagen mit Einträgen leere Tage liegen.
+ * Termine mit Notiz fehlen (die Notiz steht ja da).
  */
-export function buildTimelineRows(docs: DocumentMeta[], now: number): TimelineRow[] {
-  const sorted = [...docs].sort((a, b) => b.anchorAt - a.anchorAt);
+export function buildTimelineRows(docs: DocumentMeta[], now: number, events: CalendarEvent[] = []): TimelineRow[] {
+  type Item = { at: number; doc: DocumentMeta; event?: undefined } | { at: number; event: CalendarEvent; doc?: undefined };
+  const items: Item[] = [
+    ...docs.map((doc) => ({ at: doc.anchorAt, doc })),
+    ...events.filter((e) => !e.noteId).map((event) => ({ at: event.startAt, event })),
+  ];
+  const sorted = items.sort((a, b) => b.at - a.at || Number(!!a.event) - Number(!!b.event));
   const rows: TimelineRow[] = [];
   const today = startOfDay(now);
   let lastDay: number | null = null;
-  for (const doc of sorted) {
-    const day = startOfDay(doc.anchorAt);
+  for (const item of sorted) {
+    const day = startOfDay(item.at);
     if (day !== lastDay) {
       if (lastDay !== null) {
         const gap = daysBetween(day, lastDay) - 1;
@@ -33,10 +42,11 @@ export function buildTimelineRows(docs: DocumentMeta[], now: number): TimelineRo
           });
       }
       const rel = day === today ? t('Heute · ') : daysBetween(day, today) === 1 ? t('Gestern · ') : day > today ? t('Zukunft · ') : '';
-      rows.push({ kind: 'day', key: `day-${day}`, day, label: rel + formatDay(doc.anchorAt) });
+      rows.push({ kind: 'day', key: `day-${day}`, day, label: rel + formatDay(item.at) });
       lastDay = day;
     }
-    rows.push({ kind: 'doc', key: doc.id, doc });
+    if (item.doc) rows.push({ kind: 'doc', key: item.doc.id, doc: item.doc });
+    else rows.push({ kind: 'event', key: `event-${eventKey(item.event)}`, event: item.event });
   }
   return rows;
 }

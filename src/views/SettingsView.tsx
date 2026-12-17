@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CalendarSettings } from "../components/CalendarSettings";
 import type {
   AutostartStatus,
   AgentLogRef,
@@ -700,6 +701,12 @@ export function SettingsView({ api, onOpen, onOpenRef }: Props) {
           {t('Aufgaben')}
         </h2>
         <ReminderSection api={api} />
+      </section>
+      <section className="wl-settings__group" aria-labelledby="wl-settings-calendars">
+        <h2 id="wl-settings-calendars" className="wl-tasks__heading">
+          {t('Kalender')}
+        </h2>
+        <CalendarSettings api={api} />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-data">
         <h2 id="wl-settings-data" className="wl-tasks__heading">

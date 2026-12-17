@@ -100,7 +100,8 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
 /// Version der Berechnung abgeleiteter Daten. Erhöhen, wenn sich z. B. die Textextraktion
 /// ändert; beim nächsten Öffnen werden dann alle Dokumente neu indiziert.
 /// 1: Satzzeichen nach Erwähnungen und Formatierungen ohne Leerzeichen.
-const DERIVED_VERSION: i64 = 1;
+/// 2: Titel verlinkter Dokumente (`docLink`) als `@Titel` im Text (Aufgaben, Textanfang, Suche).
+const DERIVED_VERSION: i64 = 2;
 const DERIVED_VERSION_KEY: &str = "derived_version";
 
 pub struct Store {
@@ -404,6 +405,7 @@ impl Store {
                 params![id, title],
             )?;
         }
+        reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, window)?;
         tx.commit()?;
@@ -1158,6 +1160,7 @@ impl Store {
             params![id, deleted_at, now],
         )?;
         mark_agent(&tx, id, agent, now)?;
+        reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, 0)?;
         tx.commit()?;
@@ -1445,9 +1448,13 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Text eines Blocks samt `@Name` erwähnter Personen (Namen aus der Datenbank).
+/// Text eines Blocks samt `@Name` erwähnter Personen und `@Titel` verlinkter Dokumente
+/// (aus der Datenbank).
 fn extract_block(conn: &Connection, fb: &FlatBlock) -> blocks::Extracted {
-    let mut ex = extract_with(parse_content(fb).as_ref(), &|pid| person_name(conn, pid));
+    let mut ex = extract_with(parse_content(fb).as_ref(), &|r| match r {
+        blocks::Ref::Person(id) => person_name(conn, id),
+        blocks::Ref::Document(id) => document_title(conn, id),
+    });
     // Dateiblöcke haben keinen Inhalt: Dateiname und Bildunterschrift suchbar machen.
     if let Ok(props) = serde_json::from_str::<Value>(&fb.props) {
         let is_file = props
@@ -1482,6 +1489,34 @@ pub(crate) fn person_name(conn: &Connection, id: &str) -> Option<String> {
         |r| r.get(0),
     )
     .ok()
+}
+
+/// Titel eines Dokuments, das nicht im Papierkorb liegt; ohne Titel `None` (der Chip zeigt dann
+/// die Zeit in der Sprache der Oberfläche, die der Kern nicht kennt).
+pub(crate) fn document_title(conn: &Connection, id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT title FROM documents WHERE id = ?1 AND deleted_at IS NULL",
+        [id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|t| !t.trim().is_empty())
+}
+
+/// Suchindex und Textanfang der Dokumente neu schreiben, die auf `target` verweisen
+/// (nach Umbenennen, Papierkorb oder Wiederherstellen des Ziels).
+pub(crate) fn reindex_linking(tx: &Transaction, target: &str) -> Result<()> {
+    let docs: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT source_document_id FROM links WHERE target_document_id = ?1 AND source_document_id <> ?1",
+        )?;
+        let rows = stmt.query_map([target], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for doc in docs {
+        reindex_document(tx, &doc)?;
+    }
+    Ok(())
 }
 
 /// Textanfang für die Timeline aus den Blöcken in Dokument-Reihenfolge.

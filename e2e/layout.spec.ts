@@ -150,6 +150,49 @@ test.describe('Editor', () => {
   });
 });
 
+test.describe('Nicht verlinkte Erwähnungen', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('getippter Name wird vorgeschlagen; „Verknüpfen“ macht ihn im Editor zur Erwähnung', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor).toBeVisible();
+    await editor.locator('li, p').last().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Rückfrage an Sepp Huber.');
+    const side = page.getByRole('complementary', { name: 'Kontext' });
+    const card = side.locator('.wl-card--unlinked', { hasText: 'Sepp Huber' });
+    await expect(card).toBeVisible();
+    await card.getByRole('button', { name: 'Verknüpfen' }).click();
+    await expect(editor.locator('.wl-person', { hasText: 'Sepp Huber' })).toBeVisible();
+    await expect(editor).toContainText('Rückfrage an');
+    await expect(card).toHaveCount(0);
+    await expect(side.getByRole('button', { name: /^Sepp Huber Schützenverein/ })).toBeVisible();
+  });
+});
+
+test.describe('Kalender-Abos', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('Termin in der Timeline → Notiz mit bekannter Person als Erwähnung', async ({ page }) => {
+    await page.goto('/');
+    const entry = page.locator('.wl-entry--event', { hasText: 'Jour fixe Vertrieb' });
+    await expect(entry).toBeVisible();
+    await entry.click();
+    const dialog = page.getByRole('dialog', { name: 'Jour fixe Vertrieb' });
+    await expect(dialog.getByRole('checkbox', { name: /Anna Berger/ })).toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: /Max Muster/ })).not.toBeChecked();
+    await dialog.getByRole('button', { name: 'Notiz anlegen' }).click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor.locator('.wl-person', { hasText: 'Anna Berger' })).toBeVisible();
+    const side = page.getByRole('complementary', { name: 'Kontext' });
+    await expect(side.getByText('Termin dieser Notiz', { exact: false })).toBeVisible();
+    await page.getByRole('button', { name: 'Timeline', exact: true }).click();
+    await expect(page.locator('.wl-entry--event', { hasText: 'Jour fixe Vertrieb' })).toHaveCount(0);
+  });
+});
+
 test.describe('Themen', () => {
   test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
 
@@ -221,7 +264,7 @@ test.describe('Board', () => {
 
   test('Chip im Editor: Menü setzt die Phase samt Haken', async ({ page }) => {
     await page.goto('/');
-    await page.getByText('Wattturnier Planung').first().click();
+    await page.locator('.wl-entry__title', { hasText: /^Wattturnier Planung$/ }).first().click();
     const editor = page.locator('.wl-editor .bn-editor');
     const block = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Spielplan drucken' });
     await block.getByRole('button', { name: 'Status: In Arbeit – ändern' }).click();

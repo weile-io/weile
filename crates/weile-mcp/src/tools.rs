@@ -883,7 +883,9 @@ mod tests {
             &tz(),
         )
         .unwrap();
-        assert!(!listed.contains("Projekt Halle"), "{listed}");
+        // Das Thema selbst ist kein Eintrag; die Notiz, die es verlinkt, zeigt den Link als Text.
+        assert!(!listed.contains("**Projekt Halle**"), "{listed}");
+        assert!(listed.contains("  @Projekt Halle"), "{listed}");
 
         let read = read_note(
             &s,

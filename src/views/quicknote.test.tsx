@@ -82,11 +82,11 @@ describe('Schnellnotiz', () => {
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Neue Tastenkombination drücken' }), { key: 'Escape', code: 'Escape' });
     expect(screen.getByRole('main', { name: 'Einstellungen' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Ändern …' }));
-    fireEvent.blur(screen.getByRole('textbox'));
-    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.blur(screen.getByRole('textbox', { name: 'Neue Tastenkombination drücken' }));
+    expect(screen.queryByRole('textbox', { name: 'Neue Tastenkombination drücken' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Ändern …' }));
-    const rec = screen.getByRole('textbox');
+    const rec = screen.getByRole('textbox', { name: 'Neue Tastenkombination drücken' });
     fireEvent.keyDown(rec, { key: 'j', code: 'KeyJ' }); // ohne Modifier: ignoriert
     expect(set).not.toHaveBeenCalled();
     fireEvent.keyDown(rec, { key: 'j', code: 'KeyJ', ctrlKey: true, altKey: true });
@@ -95,12 +95,12 @@ describe('Schnellnotiz', () => {
     expect(screen.queryByText('Wayland-Hinweis')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Ändern …' }));
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'x', code: 'KeyX', ctrlKey: true });
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Neue Tastenkombination drücken' }), { key: 'x', code: 'KeyX', ctrlKey: true });
     expect(await screen.findByText('„Control+KeyX“ ist nicht verfügbar: belegt')).toBeInTheDocument();
 
     api.setQuickNoteShortcut = () => Promise.reject(new Error('kaputt'));
     fireEvent.click(screen.getByRole('button', { name: 'Ändern …' }));
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'y', code: 'KeyY', ctrlKey: true });
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Neue Tastenkombination drücken' }), { key: 'y', code: 'KeyY', ctrlKey: true });
     expect(await screen.findByText('Error: kaputt')).toBeInTheDocument();
   });
 

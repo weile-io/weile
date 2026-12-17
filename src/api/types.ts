@@ -145,6 +145,49 @@ export interface ListOptions {
   tag?: string;
 }
 
+// ---------------------------------------------------------------- Kalender-Abos
+
+export interface Attendee {
+  name: string;
+  /** Kleingeschrieben; leer ohne Adresse. */
+  email: string;
+}
+
+/** Ein Kalender-Abo (ICS-URL). */
+export interface Calendar {
+  id: string;
+  name: string;
+  /** Enthält oft ein Geheimnis (privater Link): nur gekürzt anzeigen. */
+  url: string;
+  createdAt: number;
+  /** Letzter erfolgreicher Abruf. */
+  fetchedAt: number | null;
+  /** Fehler des letzten Abrufs, leer wenn er geklappt hat. */
+  error: string;
+  warnings: string[];
+  /** Gespeicherte Termine. */
+  events: number;
+}
+
+/** Ein Termin (bei Serien: ein Vorkommen). `calendarId` + `uid` + `instance` ist der Schlüssel. */
+export interface CalendarEvent {
+  calendarId: string;
+  calendarName: string;
+  uid: string;
+  /** Ursprünglicher Beginn bei Serien, sonst 0. */
+  instance: number;
+  startAt: number;
+  endAt: number;
+  allDay: boolean;
+  tz: string;
+  summary: string;
+  location: string;
+  description: string;
+  attendees: Attendee[];
+  /** Notiz zu diesem Termin, falls angelegt (nicht im Papierkorb). */
+  noteId: string | null;
+}
+
 // ---------------------------------------------------------------- Personen
 
 export interface LabeledValue {
@@ -508,6 +551,20 @@ export interface WeileApi {
   clearAgentLog(): Promise<void>;
   /** Ein Agent hat ein Werkzeug aufgerufen (Protokoll neu laden). */
   onAgentActivity(handler: () => void): () => void;
+  /** Kalender-Abos (ICS-URL). `addCalendar` ruft die Adresse ab und legt das Abo nur an, wenn das klappt. */
+  listCalendars(): Promise<Calendar[]>;
+  addCalendar(name: string, url: string): Promise<Calendar>;
+  renameCalendar(id: string, name: string): Promise<Calendar>;
+  /** Entfernt das Abo und seine Termine; angelegte Notizen bleiben. */
+  removeCalendar(id: string): Promise<void>;
+  /** Alle Abos jetzt abrufen (sonst beim Start und alle 30 Minuten). */
+  refreshCalendars(): Promise<Calendar[]>;
+  /** Termine, die `[from, to)` berühren, nach Beginn. */
+  calendarEvents(from: number, to: number): Promise<CalendarEvent[]>;
+  /** Merkt, dass `documentId` die Notiz zu diesem Termin ist. */
+  linkEventNote(calendarId: string, uid: string, instance: number, documentId: string): Promise<void>;
+  /** Termine haben sich geändert (Abruf, Abo entfernt, Notiz verknüpft). */
+  onCalendarChanged(handler: () => void): () => void;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
   /** Können Notizen in eigenen Fenstern geöffnet werden (nur Desktop)? */

@@ -1,5 +1,5 @@
 import { createMemoryApi } from './memory';
-import { seedDemo } from './demo';
+import { seedDemo, seedDemoCalendar } from './demo';
 import { tauriApi } from './tauri';
 import type { WeileApi } from './types';
 
@@ -9,5 +9,6 @@ export async function createApi(): Promise<WeileApi> {
   let fake: number | null = null; // während des Befüllens: simulierte Uhrzeit
   const api = createMemoryApi(() => fake ?? Date.now());
   await seedDemo(api, Date.now(), (t) => (fake = t));
+  seedDemoCalendar(api, Date.now());
   return api;
 }

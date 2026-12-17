@@ -1,5 +1,6 @@
 import { emptyPerson } from '../lib/people';
 import { DAY, HOUR, MINUTE, startOfDay } from '../lib/time';
+import type { MemoryApiExtras } from './memory';
 import type { BlockJson, WeileApi } from './types';
 
 let n = 0;
@@ -106,4 +107,30 @@ export async function seedDemo(api: WeileApi, now: number, setClock: (t: number 
   setClock(today - DAY + 18 * HOUR);
   await api.updatePerson(anna.id, { ...(await api.getPerson(anna.id)), department: 'Vertrieb' });
   setClock(null);
+}
+
+/** Beispiel-Kalender für die Browser-Vorschau (dort lässt sich keine ICS-Adresse abrufen). */
+export function seedDemoCalendar(api: Pick<MemoryApiExtras, 'putCalendar'>, now: number): void {
+  const today = startOfDay(now);
+  const ev = (uid: string, start: number, minutes: number, summary: string, location = '', attendees: { name: string; email: string }[] = []) => ({
+    uid,
+    instance: 0,
+    startAt: start,
+    endAt: start + minutes * MINUTE,
+    allDay: false,
+    tz: 'Europe/Berlin',
+    summary,
+    location,
+    description: '',
+    attendees,
+  });
+  api.putCalendar('Arbeit', [
+    ev('demo-jourfixe', today + 14 * HOUR, 45, 'Jour fixe Vertrieb', 'Raum 2', [
+      { name: 'Anna Berger', email: 'anna.berger@example.org' },
+      { name: 'Max Muster', email: 'max.muster@example.org' },
+    ]),
+    ev('demo-vorstand', today + DAY + 19 * HOUR, 90, 'Vorstandssitzung Schützenverein', 'Vereinsheim', [{ name: 'Huber, Sepp', email: 'sepp@example.org' }]),
+    ev('demo-review', today - 2 * DAY + 11 * HOUR, 60, 'Review Prototyp'),
+    { ...ev('demo-urlaub', today + 3 * DAY, 0, 'Brückentag'), allDay: true, endAt: today + 4 * DAY, tz: '' },
+  ]);
 }

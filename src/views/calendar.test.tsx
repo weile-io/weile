@@ -1,0 +1,131 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryApi } from '../api/memory';
+import type { CalendarEvent } from '../api/types';
+import { App } from '../App';
+import { maskUrl } from '../components/CalendarSettings';
+import { TIMELINE_EVENTS_SETTING } from '../lib/calendar';
+import { emptyPerson } from '../lib/people';
+
+vi.mock('../editor/Editor', () => ({ Editor: () => <div data-testid="editor" /> }));
+
+const H = 3_600_000;
+const BASE = new Date(2026, 11, 17, 8, 0).getTime();
+
+type Ev = Omit<CalendarEvent, 'calendarId' | 'calendarName' | 'noteId'>;
+const ev = (uid: string, startAt: number, extra: Partial<Ev> = {}): Ev => ({
+  uid,
+  instance: 0,
+  startAt,
+  endAt: startAt + H,
+  allDay: false,
+  tz: 'Europe/Berlin',
+  summary: uid,
+  location: '',
+  description: '',
+  attendees: [],
+  ...extra,
+});
+
+async function world() {
+  const api = createMemoryApi(() => BASE);
+  const anna = await api.createPerson({ ...emptyPerson(), firstName: 'Anna', lastName: 'Berger', emails: [{ label: 'Arbeit', value: 'anna@example.org' }] });
+  const doc = (await api.createDocument('Europe/Berlin', BASE - H)).id;
+  await api.setTitle(doc, 'Vorbereitung');
+  api.putCalendar('Arbeit', [
+    ev('Jour fixe', BASE + 2 * H, {
+      location: 'Raum 2',
+      attendees: [
+        { name: 'Anna Berger', email: 'anna@example.org' },
+        { name: 'Max Muster', email: 'max@example.org' },
+        { name: 'Ich', email: 'ich@example.org' },
+      ],
+    }),
+    ev('Zu weit voraus', BASE + 10 * 24 * H),
+  ]);
+  return { api, anna, doc };
+}
+
+describe('Kalender-Abos', () => {
+  it('Timeline zeigt Termine blass; der Schalter blendet sie aus und merkt es sich', async () => {
+    const { api } = await world();
+    render(<App api={api} now={() => BASE} />);
+    const entry = await screen.findByRole('button', { name: /Jour fixe/ });
+    expect(entry).toHaveClass('wl-entry--event');
+    expect(entry).toHaveTextContent('Raum 2 · 3 Teilnehmer');
+    // Nur bis 7 Tage voraus.
+    expect(screen.queryByText('Zu weit voraus')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Termine zeigen' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Jour fixe/ })).toBeNull());
+    expect(await api.getSetting(TIMELINE_EVENTS_SETTING)).toBe(false);
+  });
+
+  it('Klick auf einen Termin legt eine Notiz mit Erwähnungen an; angekreuzte Unbekannte werden Personen', async () => {
+    const { api, anna } = await world();
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Jour fixe/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Jour fixe' });
+    const known = await within(dialog).findByRole('checkbox', { name: /Anna Berger/ });
+    expect(known).toBeChecked();
+    const max = within(dialog).getByRole('checkbox', { name: /Max Muster/ });
+    expect(max).not.toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: /Ich/ })).not.toBeChecked();
+    fireEvent.click(max);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Notiz anlegen' }));
+
+    expect(await screen.findByDisplayValue('Jour fixe')).toBeInTheDocument();
+    const notes = await api.listDocuments();
+    const note = notes.find((d) => d.title === 'Jour fixe')!;
+    expect(note.anchorAt).toBe(BASE + 2 * H);
+    const people = await api.listPeople();
+    const created = people.find((p) => p.displayName === 'Max Muster')!;
+    expect(created.emails).toEqual([{ label: 'Arbeit', value: 'max@example.org' }]);
+    expect(people.some((p) => p.displayName === 'Ich')).toBe(false);
+    expect((await api.documentPeople(note.id)).map((m) => m.person.id).sort()).toEqual([anna.id, created.id].sort());
+    const [event] = await api.calendarEvents(BASE, BASE + 3 * H);
+    expect(event.noteId).toBe(note.id);
+    // Seitenleiste der Notiz: ihr Termin.
+    const side = await screen.findByRole('complementary', { name: 'Kontext' });
+    expect(await within(side).findByText('Termin dieser Notiz', { exact: false })).toBeInTheDocument();
+  });
+
+  it('Seitenleiste einer nahen Notiz bietet „Notiz anlegen“ an', async () => {
+    const { api } = await world();
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Vorbereitung/ }));
+    const side = await screen.findByRole('complementary', { name: 'Kontext' });
+    const card = (await within(side).findByText('Jour fixe')).closest('li')!;
+    fireEvent.click(within(card).getByRole('button', { name: 'Notiz anlegen' }));
+    expect(await screen.findByRole('dialog', { name: 'Jour fixe' })).toBeInTheDocument();
+  });
+
+  it('Einstellungen: Abo mit gekürzter Adresse, umbenennen, entfernen mit Rückfrage; Hinzufügen meldet Fehler', async () => {
+    const { api } = await world();
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByRole('button', { name: /Jour fixe/ });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    const section = await screen.findByRole('region', { name: 'Kalender-Abos' });
+    expect(await within(section).findByText('Arbeit')).toBeInTheDocument();
+    expect(within(section).getByText('https://example.org/…')).toBeInTheDocument();
+    expect(within(section).getByText(/2 Termine/)).toBeInTheDocument();
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Umbenennen' }));
+    const input = within(section).getByRole('textbox', { name: 'Name des Kalenders' });
+    fireEvent.change(input, { target: { value: 'Büro' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await within(section).findByText('Büro')).toBeInTheDocument();
+
+    fireEvent.change(within(section).getByRole('textbox', { name: 'ICS-Adresse' }), { target: { value: 'https://example.org/b.ics' } });
+    fireEvent.click(within(section).getByRole('button', { name: 'Kalender hinzufügen' }));
+    expect(await within(section).findByText(/nur in der Desktop-App/)).toBeInTheDocument();
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Entfernen' }));
+    fireEvent.click(within(section).getByRole('button', { name: 'Wirklich entfernen' }));
+    await waitFor(() => expect(within(section).queryByText('Büro')).toBeNull());
+    expect(await api.calendarEvents(0, Number.MAX_SAFE_INTEGER)).toEqual([]);
+  });
+
+  it('maskUrl zeigt nur Schema und Host', () => {
+    expect(maskUrl('https://calendar.example.org/private-abc123/basic.ics')).toBe('https://calendar.example.org/…');
+    expect(maskUrl('kaputt')).toBe('…');
+  });
+});

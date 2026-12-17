@@ -6,6 +6,7 @@ import { registerFlusher } from '../lib/pendingSaves';
 import { diffPerson, formatBirthday, parseBirthday, personData } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
+import { findUnlinkedDocuments, type UnlinkedDocument } from '../lib/unlinked';
 
 export const PERSON_SAVE_DELAY_MS = 500;
 
@@ -47,6 +48,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const [data, setData] = useState<PersonData | null>(null);
   const [birthday, setBirthday] = useState('');
   const [docs, setDocs] = useState<DocumentMeta[]>([]);
+  const [unlinked, setUnlinked] = useState<UnlinkedDocument[]>([]);
   const [history, setHistory] = useState<PersonVersion[]>([]);
   const [companies, setCompanies] = useState<string[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
@@ -81,6 +83,20 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         .catch(() => {});
     };
   }, [api, id, onError]);
+
+  // Notizen, in denen der Name steht, ohne Erwähnung (nach Namensänderungen neu).
+  const nameKey = person ? `${person.firstName}|${person.lastName}|${person.nickname}` : '';
+  useEffect(() => {
+    if (!nameKey) return;
+    let alive = true;
+    findUnlinkedDocuments(api, id).then(
+      (u) => alive && setUnlinked(u),
+      () => alive && setUnlinked([]),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, id, nameKey]);
 
   // Abteilungen passend zur eingetragenen Firma vorschlagen.
   const company = data?.company.trim() ?? '';
@@ -381,6 +397,28 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           </ul>
           {docs.length === 0 && <p className="wl-hint">{t('Noch in keiner Notiz erwähnt. Im Text mit @ eine Person erwähnen.')}</p>}
         </section>
+        {unlinked.length > 0 && (
+          <section>
+            <h2 className="wl-sidebar__h">{t('Name im Text, nicht verknüpft')}</h2>
+            <ul className="wl-cards">
+              {unlinked.map((u) => (
+                <li key={u.doc.id} className="wl-card wl-card--unlinked">
+                  <button
+                    type="button"
+                    className="wl-card__head"
+                    title={t('Öffnen; in der Seitenleiste lässt sich der Name verknüpfen')}
+                    onClick={() => onOpenDocument(u.doc.id)}
+                  >
+                    <span className="wl-card__meta">
+                      {[when(u.doc.anchorAt), `„${u.found}“`, u.weak ? t('nur Vorname') : ''].filter(Boolean).join(' · ')}
+                    </span>
+                    <span className="wl-card__title">{cardTitle(u.doc)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         <section>
           <h2 className="wl-sidebar__h">{t('Verlauf')}</h2>
           <ol className="wl-versions">

@@ -10,6 +10,7 @@ mod autostart;
 #[cfg(desktop)]
 mod background;
 mod backups;
+mod calendar;
 mod env;
 mod export_dir;
 mod language;
@@ -88,6 +89,7 @@ fn open_and_start(app: &tauri::AppHandle) {
         reminders::start(app);
         backups::start(app.clone());
         autostart::refresh(app);
+        calendar::start(app);
     }
 }
 
@@ -1183,6 +1185,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            calendar::add_calendar,
+            calendar::refresh_calendars,
+            calendar::list_calendars,
+            calendar::rename_calendar,
+            calendar::remove_calendar,
+            calendar::calendar_events,
+            calendar::link_event_note,
             language::get_language,
             language::set_language,
             create_document,

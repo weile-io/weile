@@ -69,6 +69,8 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   into Overdue, Today, Upcoming and No due date, and can set due dates itself.
 - Graph of notes, topics, tags and people (tab "Graph"), with filters, search and an optional time
   axis; a local graph of the open document at the top of its sidebar.
+- Calendar subscriptions by ICS address (Google, Outlook, Apple, Nextcloud): events appear
+  faintly in the timeline; a click creates a note with the attendees as mentions.
 - Kanban board for tasks: switch the task view between List and Board with the columns Open,
   In progress, Waiting and Done; drag cards or use their menu. Done tasks can be archived by
   hand (and restored). The phase is a chip in the task text (`/` → "In progress" / "Waiting").

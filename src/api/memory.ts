@@ -8,6 +8,8 @@ import {
   type AgentLogEntry,
   type BlockJson,
   type Attachment,
+  type Calendar,
+  type CalendarEvent,
   type BlockVersion,
   type WeileApi,
   type DocumentData,
@@ -96,13 +98,18 @@ export interface MemoryApiExtras {
   downloads: { name: string; text: string }[];
   triggerQuickNote: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed') => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
   recordAgentCall: (entry: Omit<AgentLogEntry, 'id'>) => void;
   /** Dokumente, die gerade ein Editor offen hat (`documentOpened` ohne `documentClosed`), mit Anzahl. */
   openDocuments: Map<string, number>;
+  /**
+   * Kalender mit Terminen anlegen, als wäre er abgerufen worden (die Vorschau kann keine URL
+   * abrufen). `noteId` und Kalenderangaben der Termine werden ergänzt.
+   */
+  putCalendar: (name: string, events: Omit<CalendarEvent, 'calendarId' | 'calendarName' | 'noteId'>[]) => Calendar;
 }
 
 export function createMemoryApi(clock: () => number = Date.now): WeileApi & MemoryApiExtras {
@@ -116,6 +123,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const calls: string[] = [];
   const agentLog: AgentLogEntry[] = [];
   const openDocuments = new Map<string, number>();
+  const calendars: Calendar[] = [];
+  const calendarEventList: Omit<CalendarEvent, 'noteId'>[] = [];
+  const eventNotes = new Map<string, string>();
+  const eventKey = (c: string, uid: string, instance: number) => `${c}|${uid}|${instance}`;
   let languageChoice: LangChoice = 'system';
   // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
   const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
@@ -169,8 +180,12 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     if (!e) throw new Error(`Nicht gefunden: Dokument ${id}`);
     return e;
   };
+  const docTitle = (id: string) => {
+    const m = docs.get(id)?.meta;
+    return m && m.deletedAt === null && m.title.trim() ? m.title : null;
+  };
   const metaOf = (e: Entry): DocumentMeta => {
-    const ex = extractBlocks(e.blocks, personName);
+    const ex = extractBlocks(e.blocks, personName, docTitle);
     const snippet = ex.text.length > 200 ? ex.text.slice(0, 200) + '…' : ex.text;
     const open = findTasks(e.blocks).filter((t) => !t.checked);
     const next = open.filter((t) => t.dueAt !== null).sort((a, b) => a.dueAt! - b.dueAt!)[0];
@@ -182,7 +197,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       .filter((e) => e.meta.deletedAt === null)
       .flatMap((e) => {
         const document = metaOf(e);
-        return findTasks(e.blocks).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
+        return findTasks(e.blocks, [], personName, docTitle).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
       });
   const byCheckedDesc = (a: Task, b: Task) => (b.checkedAt ?? 0) - (a.checkedAt ?? 0);
   const topicsFirst = (a: DocumentMeta, b: DocumentMeta) => Number(b.kind === 'topic') - Number(a.kind === 'topic');
@@ -631,6 +646,49 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
     onDocumentsChanged: (h) => subscribe('documents-changed', () => h('')),
+    async listCalendars() {
+      return clone(calendars.map((c) => ({ ...c, events: calendarEventList.filter((e) => e.calendarId === c.id).length })));
+    },
+    async addCalendar() {
+      throw new Error(t('Kalender-Abos gibt es nur in der Desktop-App'));
+    },
+    async renameCalendar(id, name) {
+      const c = calendars.find((x) => x.id === id);
+      if (!c) throw new Error(`Nicht gefunden: Kalender ${id}`);
+      if (!name.trim()) throw new Error('Ungültig: Name fehlt');
+      c.name = name.trim();
+      calendarEventList.filter((e) => e.calendarId === id).forEach((e) => (e.calendarName = c.name));
+      emit('calendar-changed');
+      return clone(c);
+    },
+    async removeCalendar(id) {
+      const i = calendars.findIndex((x) => x.id === id);
+      if (i >= 0) calendars.splice(i, 1);
+      for (let j = calendarEventList.length - 1; j >= 0; j--) if (calendarEventList[j].calendarId === id) calendarEventList.splice(j, 1);
+      for (const k of [...eventNotes.keys()]) if (k.startsWith(`${id}|`)) eventNotes.delete(k);
+      emit('calendar-changed');
+    },
+    async refreshCalendars() {
+      return api.listCalendars();
+    },
+    async calendarEvents(from, to) {
+      return clone(
+        calendarEventList
+          .filter((e) => e.startAt < to && (e.endAt > from || (e.endAt === e.startAt && e.startAt >= from)))
+          .sort((a, b) => a.startAt - b.startAt || a.summary.localeCompare(b.summary))
+          .map((e) => {
+            const note = eventNotes.get(eventKey(e.calendarId, e.uid, e.instance));
+            const live = note !== undefined && docs.get(note)?.meta.deletedAt === null;
+            return { ...e, noteId: live ? note! : null };
+          }),
+      );
+    },
+    async linkEventNote(calendarId, uid, instance, documentId) {
+      if (!docs.has(documentId)) throw new Error(`Nicht gefunden: Dokument ${documentId}`);
+      eventNotes.set(eventKey(calendarId, uid, instance), documentId);
+      emit('calendar-changed');
+    },
+    onCalendarChanged: (h) => subscribe('calendar-changed', h),
     async chooseExportDir() {
       calls.push('chooseExportDir');
       return 'Browser-Vorschau';
@@ -756,5 +814,13 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     agentLog.unshift({ ...clone(entry), id: agentLog.length + 1 });
     emit('agent-activity');
   };
-  return Object.assign(api, { exports, downloads, triggerQuickNote, emit, calls, recordAgentCall, openDocuments });
+  const putCalendar: MemoryApiExtras['putCalendar'] = (name, events) => {
+    const now = clock();
+    const c: Calendar = { id: `cal-${calendars.length + 1}`, name, url: 'https://example.org/kalender.ics', createdAt: now, fetchedAt: now, error: '', warnings: [], events: events.length };
+    calendars.push(c);
+    calendarEventList.push(...events.map((e) => ({ ...clone(e), calendarId: c.id, calendarName: name })));
+    emit('calendar-changed');
+    return clone(c);
+  };
+  return Object.assign(api, { exports, downloads, triggerQuickNote, emit, calls, recordAgentCall, openDocuments, putCalendar });
 }
