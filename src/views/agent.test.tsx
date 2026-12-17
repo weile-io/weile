@@ -22,6 +22,11 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     allowPeople: false,
     allowEdit: false,
     peopleDetails: false,
+    allowTrash: false,
+    allowPeopleEdit: false,
+    allowFilesRead: false,
+    allowFiles: false,
+    importDir: null,
     port: 47321,
     defaultPort: 47321,
     url: null,
@@ -42,6 +47,10 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
   api.setAgentAllowEdit = vi.fn(async (allowEdit: boolean) => on({ allowEdit }));
   api.setAgentPeopleDetails = vi.fn(async (peopleDetails: boolean) => on({ peopleDetails }));
   api.renewAgentToken = vi.fn(async () => on({ token: 'b'.repeat(64) }));
+  const keys = { trash: 'allowTrash', peopleEdit: 'allowPeopleEdit', filesRead: 'allowFilesRead', files: 'allowFiles' } as const;
+  api.setAgentPermission = vi.fn(async (name: keyof typeof keys, allowed: boolean) => on({ [keys[name]]: allowed }));
+  api.chooseAgentImportDir = vi.fn(async () => on({ importDir: '/home/x/Für Agenten' }));
+  api.clearAgentImportDir = vi.fn(async () => on({ importDir: null }));
   return api;
 }
 
@@ -92,12 +101,13 @@ describe('Zugang für KI-Agenten', () => {
     const people = screen.getByRole('checkbox', { name: 'Neue Personen anlegen erlauben' });
     const edit = screen.getByRole('checkbox', { name: /Bestehende Notizen und Themen ändern/ });
     for (const box of [write, people, edit]) expect(box).not.toBeChecked();
-    expect(screen.queryByText(/Agenten löschen und überschreiben nichts/)).toBeNull();
+    expect(screen.queryByText(/Agenten löschen nichts endgültig/)).toBeNull();
 
     fireEvent.click(edit);
     await waitFor(() => expect(edit).toBeChecked());
     expect(api.setAgentAllowEdit).toHaveBeenCalledWith(true);
-    expect(screen.getByText(/Ein Dokument, das in Weile offen ist, ändern sie nicht/)).toBeInTheDocument();
+    expect(screen.getByText(/Ein Dokument oder eine Person, die in Weile offen ist, ändern sie nicht/)).toBeInTheDocument();
+    expect(screen.getByText(/Ein Agent folgt auch Anweisungen/)).toBeInTheDocument();
     expect(write).not.toBeChecked();
     expect(people).not.toBeChecked();
 
@@ -108,6 +118,41 @@ describe('Zugang für KI-Agenten', () => {
     fireEvent.click(people);
     await waitFor(() => expect(people).toBeChecked());
     expect(api.setAgentAllowPeople).toHaveBeenCalledWith(true);
+  });
+
+  it('Papierkorb, Personen ändern, Anhänge lesen und Dateien anhängen sind eigene Schalter, standardmäßig aus', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    const trash = await screen.findByRole('checkbox', { name: 'Notizen und Themen in den Papierkorb legen erlauben' });
+    const people = screen.getByRole('checkbox', { name: 'Bestehende Personen ändern erlauben' });
+    const read = screen.getByRole('checkbox', { name: /Anhänge lesen lassen/ });
+    const files = screen.getByRole('checkbox', { name: 'Dateien an Notizen und Themen anhängen erlauben' });
+    for (const box of [trash, people, read, files]) expect(box).not.toBeChecked();
+    expect(screen.queryByText(/Ordner für größere Dateien/)).toBeNull();
+
+    for (const [box, name] of [
+      [trash, 'trash'],
+      [people, 'peopleEdit'],
+      [read, 'filesRead'],
+    ] as const) {
+      fireEvent.click(box);
+      await waitFor(() => expect(box).toBeChecked());
+      expect(api.setAgentPermission).toHaveBeenLastCalledWith(name, true);
+    }
+    expect(files).not.toBeChecked();
+
+    // Dateien anhängen: Ordner für größere Dateien wählen und wieder entfernen.
+    fireEvent.click(files);
+    await waitFor(() => expect(files).toBeChecked());
+    expect(api.setAgentPermission).toHaveBeenLastCalledWith('files', true);
+    expect(screen.getByText(/Ordner für größere Dateien/)).toHaveTextContent('keiner');
+    expect(screen.getByText(/nie von anderswo auf dem Rechner/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Ordner wählen …' }));
+    expect(await screen.findByText('/home/x/Für Agenten')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Keinen Ordner' }));
+    await waitFor(() => expect(screen.queryByText('/home/x/Für Agenten')).toBeNull());
+    expect(api.clearAgentImportDir).toHaveBeenCalled();
   });
 
   it('Kontaktdaten von Personen sind getrennt freizugeben und standardmäßig aus', async () => {
@@ -283,5 +328,28 @@ describe('Änderungen durch KI-Agenten', () => {
     const mark = screen.getByText('KI').parentElement!;
     expect(mark).toHaveAttribute('title', expect.stringMatching(/^Von einem KI-Agenten angelegt\. Zuletzt von einem KI-Agenten geändert: /));
     expect(mark).toHaveTextContent(/Von einem KI-Agenten angelegt\./);
+  });
+});
+
+describe('Offene Personen sind für Agenten gesperrt', () => {
+  it('die Personenseite meldet die Person an und nach dem letzten Speichern ab', async () => {
+    const api = createMemoryApi(() => BASE);
+    const anna = await api.createPerson(completePerson({ firstName: 'Anna', lastName: 'Berger' }));
+    const opened = vi.spyOn(api, 'documentOpened');
+    const closed = vi.spyOn(api, 'documentClosed');
+    const update = vi.spyOn(api, 'updatePerson');
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Personen' }));
+    fireEvent.click(await screen.findByText('Anna Berger'));
+    const first = await screen.findByDisplayValue('Anna');
+    expect(opened).toHaveBeenCalledWith(anna.id);
+    expect(closed).not.toHaveBeenCalled();
+    // Eine Eingabe, dann weg: erst speichern, dann abmelden.
+    fireEvent.change(first, { target: { value: 'Annemarie' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(anna.id));
+    expect(update).toHaveBeenCalled();
+    expect(update.mock.invocationCallOrder[0]).toBeLessThan(closed.mock.invocationCallOrder[0]);
+    expect((await api.getPerson(anna.id)).firstName).toBe('Annemarie');
   });
 });

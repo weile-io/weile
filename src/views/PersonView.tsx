@@ -52,10 +52,15 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const [departments, setDepartments] = useState<string[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<PersonData | null>(null);
+  const saving = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     let alive = true;
-    Promise.all([api.getPerson(id), api.personDocuments(id), api.personHistory(id), api.companies()])
+    // Wie bei Dokumenten: Solange die Seite offen ist, ändern KI-Agenten die Person nicht (sonst
+    // überschriebe die nächste Eingabe hier ihre Änderung).
+    const opened = api.documentOpened(id).catch(() => {});
+    opened
+      .then(() => Promise.all([api.getPerson(id), api.personDocuments(id), api.personHistory(id), api.companies()]))
       .then(([p, d, h, c]) => {
         if (!alive) return;
         setPerson(p);
@@ -69,6 +74,11 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
       .catch((e) => onError(t('Person konnte nicht geladen werden: {e}', { e: String(e) })));
     return () => {
       alive = false;
+      // Abmelden, wenn das letzte Speichern (beim Schließen ausgelöst) durch ist.
+      void opened
+        .then(() => saving.current)
+        .then(() => api.documentClosed(id))
+        .catch(() => {});
     };
   }, [api, id, onError]);
 
@@ -86,8 +96,8 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     timer.current = null;
     const d = pending.current;
     pending.current = null;
-    if (!d) return Promise.resolve();
-    return api
+    if (!d) return saving.current;
+    saving.current = api
       .updatePerson(id, d)
       .then((p) => {
         personStore.remember([p]);
@@ -95,6 +105,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         return api.personHistory(id).then(setHistory);
       })
       .catch((e) => onError(t('Person nicht gespeichert: {e}', { e: String(e) })));
+    return saving.current;
   }, [api, id, onError]);
 
   useEffect(

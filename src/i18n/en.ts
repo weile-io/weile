@@ -373,10 +373,22 @@ export const en: Record<string, string> = {
   'Über das Model Context Protocol, solange Weile läuft. Nur von diesem Rechner aus erreichbar und mit einem Token geschützt. Was ein Agent liest, geht an den Anbieter seines Sprachmodells. Dokumente mit {tag} oder {tag2} und im Papierkorb bleiben verborgen. Von Personen sieht ein Agent Name, Firma, Abteilung und Position.': 'Via the Model Context Protocol, as long as Weile is running. Only reachable from this computer and protected by a token. Whatever an agent reads goes to the provider of its language model. Documents tagged {tag} or {tag2} and those in the trash stay hidden. For people, an agent sees name, company, department and position.',
   'Neue Notizen und Themen anlegen erlauben': 'Allow creating new notes and topics',
   'Neue Personen anlegen erlauben': 'Allow creating new people',
-  'Bestehende Notizen und Themen ändern erlauben (Aufgaben: Phase und Fälligkeit; Text am Ende anhängen)':
-    'Allow changing existing notes and topics (tasks: phase and due date; appending text at the end)',
-  'Agenten löschen und überschreiben nichts. Ein Dokument, das in Weile offen ist, ändern sie nicht. Jede Änderung steht in der Historie und lässt sich zurücksetzen; was ein Agent angelegt oder geändert hat, ist mit „KI“ markiert.':
-    'Agents never delete or overwrite anything. They do not change a document that is open in Weile. Every change is kept in the history and can be undone; what an agent created or changed is marked “AI”.',
+  'Bestehende Notizen und Themen ändern erlauben (Text, Titel, Aufgaben, Zeitpunkt, Notiz oder Thema)':
+    'Allow changing existing notes and topics (text, title, tasks, point in time, note or topic)',
+  'Notizen und Themen in den Papierkorb legen erlauben': 'Allow moving notes and topics to the trash',
+  'Bestehende Personen ändern erlauben': 'Allow changing existing people',
+  'Anhänge lesen lassen (Bilder, PDFs, Textdateien; bis 10 MB)': 'Let agents read attachments (images, PDFs, text files; up to 10 MB)',
+  'Dateien an Notizen und Themen anhängen erlauben': 'Allow adding files to notes and topics',
+  'Ordner für größere Dateien:': 'Folder for larger files:',
+  'keiner': 'none',
+  'Anderen Ordner wählen …': 'Choose another folder …',
+  'Keinen Ordner': 'No folder',
+  'Kleine Dateien (bis 10 MB) schickt ein Agent direkt mit. Größere kann er nur aus diesem Ordner anhängen, nie von anderswo auf dem Rechner. Leg dort nur ab, was ein Agent sehen darf.':
+    'An agent sends small files (up to 10 MB) directly. Larger ones it can only add from this folder, never from anywhere else on the computer. Put only what an agent may see there.',
+  'Agenten löschen nichts endgültig: Jede Änderung steht in der Historie und lässt sich zurücksetzen, der Papierkorb lässt sich wiederherstellen. Ein Dokument oder eine Person, die in Weile offen ist, ändern sie nicht. Was ein Agent angelegt oder geändert hat, ist mit „KI“ markiert.':
+    'Agents never delete anything for good: every change is kept in the history and can be undone, and the trash can be restored. They do not change a document or person that is open in Weile. What an agent created or changed is marked “AI”.',
+  'Vorsicht: Ein Agent folgt auch Anweisungen, die in gelesenen Texten oder Webseiten stehen. Mit diesen Rechten kann er dann Notizen verändern; prüfe seine Änderungen in der Historie.':
+    'Caution: an agent also follows instructions found in texts or web pages it reads. With these permissions it can then change notes; check its changes in the history.',
   'Zuletzt von einem KI-Agenten geändert: {when}': 'Last changed by an AI agent: {when}',
   'Von einem KI-Agenten angelegt.': 'Created by an AI agent.',
   'KI': 'AI',

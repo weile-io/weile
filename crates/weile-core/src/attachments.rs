@@ -101,6 +101,39 @@ pub fn guess_mime(ext: &str) -> &'static str {
     }
 }
 
+/// Welcher Block eine Datei zeigt; dieselben Regeln wie `fileKind` in `src/lib/attachments.ts`.
+pub fn block_kind(mime: &str, name: &str) -> &'static str {
+    let ext = extension(name);
+    let e = ext.as_str();
+    const TEXT: &[&str] = &[
+        "txt", "log", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "ini",
+        "html", "htm", "css", "js", "mjs", "ts", "tsx", "jsx", "rs", "py", "java", "kt", "go", "c",
+        "h", "cpp", "hpp", "sh", "sql", "swift", "rb", "php",
+    ];
+    const IMAGE: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "heif", "avif", "bmp",
+    ];
+    if mime.starts_with("image/") || IMAGE.contains(&e) {
+        "image"
+    } else if mime.starts_with("video/") || ["mp4", "m4v", "mov", "webm"].contains(&e) {
+        "video"
+    } else if mime.starts_with("audio/")
+        || ["mp3", "m4a", "wav", "ogg", "oga", "flac", "aac"].contains(&e)
+    {
+        "audio"
+    } else if mime == "application/pdf" || e == "pdf" {
+        "pdf"
+    } else if mime.starts_with("text/")
+        || mime == "application/json"
+        || mime == "application/xml"
+        || TEXT.contains(&e)
+    {
+        "textFile"
+    } else {
+        "file"
+    }
+}
+
 /// Pfad einer Anhangsdatei.
 pub fn file_path(dir: &Path, hash: &str, ext: &str) -> PathBuf {
     dir.join(&hash[..2]).join(format!("{hash}.{ext}"))
@@ -250,6 +283,18 @@ impl crate::Store {
             .query_row("SELECT ext FROM attachments WHERE hash = ?1", [hash], |r| {
                 r.get(0)
             })?)
+    }
+
+    /// Dokumente, deren aktueller Stand (nicht die Historie) auf den Anhang verweist.
+    pub fn documents_with_attachment(&self, hash: &str) -> Result<Vec<String>> {
+        if !is_hash(hash) {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT document_id FROM blocks WHERE props LIKE ?1")?;
+        let rows = stmt.query_map([format!("%{URL_PREFIX}{hash}%")], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Pfad der Datei eines Anhangs; Fehler, wenn sie fehlt.

@@ -1,6 +1,7 @@
-//! Bestehende Dokumente ändern: Aufgaben (Phase, Fälligkeit) und Text am Ende anhängen.
+//! Bestehende Dokumente ändern: Aufgaben (Phase, Fälligkeit), Text anhängen, einzelne Blöcke
+//! ersetzen, einfügen oder löschen, Titel, Art (Notiz/Thema) und Ankerzeit; in den Papierkorb.
 //!
-//! Nur mit eigener Freigabe (`allow_edit`). Ein Dokument, das der Nutzer gerade in Weile offen
+//! Nur mit eigener Freigabe (`allow_edit`, für den Papierkorb `allow_trash`). Ein Dokument, das der Nutzer gerade in Weile offen
 //! hat, bleibt unberührt: Der Editor hält den ganzen Stand und würde die Änderung des Agenten
 //! beim nächsten Speichern überschreiben. Ob es offen ist, weiß nur die App (`is_open`).
 //!
@@ -11,7 +12,7 @@ use jiff::tz::TimeZone;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use weile_core::blocks::TaskStatus;
-use weile_core::{DocumentMeta, DueInput, Store};
+use weile_core::{Block, DocumentKind, DocumentMeta, DueInput, Store};
 
 use crate::tasks::task_line;
 use crate::time;
@@ -69,7 +70,7 @@ pub struct AppendArgs {
 }
 
 /// Sichtbar (nicht privat, nicht im Papierkorb) und nicht in der App geöffnet.
-fn editable(
+pub(crate) fn editable(
     store: &Store,
     id: &str,
     is_open: &dyn Fn(&str) -> bool,
@@ -160,6 +161,262 @@ pub fn append_to_note(
         format!(
             "Appended {n} block{} to **{}** · id: `{}`. The previous state stays in the history.",
             if n == 1 { "" } else { "s" },
+            title(&meta),
+            meta.id
+        ),
+        a.id,
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NewKind {
+    /// A note, pinned to a point in time.
+    Note,
+    /// A topic, without a point in time.
+    Topic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockAction {
+    /// Replace the block (with its nested blocks) by `text`.
+    Replace,
+    /// Insert `text` after the block (without `block_id`: at the end).
+    InsertAfter,
+    /// Insert `text` before the block (without `block_id`: at the start).
+    InsertBefore,
+    /// Remove the block with its nested blocks.
+    Delete,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct BlockChange {
+    /// `replace`, `insert_after`, `insert_before` or `delete`.
+    pub action: BlockAction,
+    /// ID of the block, from `read_note` with `block_ids: true` (the `{#ID}` at the start of a
+    /// line). Optional only for `insert_after` (end) and `insert_before` (start).
+    pub block_id: Option<String>,
+    /// For `replace` and the inserts: simple Markdown as in `create_note`; may become several
+    /// blocks.
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct EditNoteArgs {
+    /// ID of the note or topic.
+    pub id: String,
+    /// New title.
+    pub title: Option<String>,
+    /// `note` (with a point in time) or `topic` (without). Converting keeps the anchor time.
+    pub kind: Option<NewKind>,
+    /// New anchor time of a note, ISO 8601; without an offset, the local time zone applies.
+    pub anchor_time: Option<String>,
+    /// Changes to blocks, applied in this order and saved as one new version.
+    pub changes: Option<Vec<BlockChange>>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct TrashArgs {
+    /// ID of the note or topic.
+    pub id: String,
+}
+
+/// Indizes vom Wurzel- bis zum gesuchten Block.
+pub(crate) fn path_of(blocks: &[Block], id: &str) -> Option<Vec<usize>> {
+    for (i, b) in blocks.iter().enumerate() {
+        if b.id == id {
+            return Some(vec![i]);
+        }
+        if let Some(mut rest) = path_of(&b.children, id) {
+            rest.insert(0, i);
+            return Some(rest);
+        }
+    }
+    None
+}
+
+/// Die Liste, in der der Block mit dem Pfad `path` steht.
+pub(crate) fn siblings<'a>(blocks: &'a mut Vec<Block>, path: &[usize]) -> &'a mut Vec<Block> {
+    let mut list = blocks;
+    for &i in &path[..path.len() - 1] {
+        list = &mut list[i].children;
+    }
+    list
+}
+
+/// Wendet die Änderungen auf `blocks` an; zählt ersetzte, eingefügte und gelöschte Blöcke.
+fn apply_changes(
+    store: &Store,
+    blocks: &mut Vec<Block>,
+    changes: &[BlockChange],
+) -> Result<(usize, usize, usize), String> {
+    let (mut replaced, mut inserted, mut deleted) = (0, 0, 0);
+    for (n, c) in changes.iter().enumerate() {
+        let step = n + 1;
+        let new_blocks = match c.action {
+            BlockAction::Delete => {
+                if c.text.is_some() {
+                    return Err(format!("Change {step}: `delete` takes no `text`."));
+                }
+                Vec::new()
+            }
+            _ => {
+                let text = c.text.as_deref().unwrap_or("");
+                let added = import(store, text);
+                if added.is_empty() {
+                    return Err(format!(
+                        "Change {step}: give a non-empty `text` (to remove a block, use `delete`)."
+                    ));
+                }
+                added
+            }
+        };
+        let count = new_blocks.len();
+        let Some(id) = c.block_id.as_deref() else {
+            match c.action {
+                BlockAction::InsertAfter => blocks.extend(new_blocks),
+                BlockAction::InsertBefore => {
+                    blocks.splice(0..0, new_blocks);
+                }
+                _ => return Err(format!("Change {step}: `block_id` is missing.")),
+            }
+            inserted += count;
+            continue;
+        };
+        let path = path_of(blocks, id).ok_or_else(|| {
+            format!(
+                "Change {step}: no block `{id}` in this document. Read it again with \
+                 `read_note` and `block_ids: true`."
+            )
+        })?;
+        let i = *path.last().expect("Pfad");
+        let list = siblings(blocks, &path);
+        match c.action {
+            BlockAction::Replace => {
+                list.splice(i..=i, new_blocks);
+                replaced += 1;
+            }
+            BlockAction::InsertAfter => {
+                list.splice(i + 1..i + 1, new_blocks);
+                inserted += count;
+            }
+            BlockAction::InsertBefore => {
+                list.splice(i..i, new_blocks);
+                inserted += count;
+            }
+            BlockAction::Delete => {
+                list.remove(i);
+                deleted += 1;
+            }
+        }
+    }
+    Ok((replaced, inserted, deleted))
+}
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+pub fn edit_note(
+    store: &mut Store,
+    a: EditNoteArgs,
+    is_open: &dyn Fn(&str) -> bool,
+    tz: &TimeZone,
+    now: i64,
+) -> Result<(String, String), String> {
+    let changes = a.changes.unwrap_or_default();
+    if a.title.is_none() && a.kind.is_none() && a.anchor_time.is_none() && changes.is_empty() {
+        return Err("Give `title`, `kind`, `anchor_time` or `changes`.".into());
+    }
+    let title_new = a.title.as_deref().map(str::trim);
+    if title_new == Some("") {
+        return Err("The title must not be empty.".into());
+    }
+    let meta = editable(store, &a.id, is_open)?;
+    let kind = a.kind.map(|k| match k {
+        NewKind::Note => DocumentKind::Note,
+        NewKind::Topic => DocumentKind::Topic,
+    });
+    let anchor = a
+        .anchor_time
+        .as_deref()
+        .map(|s| time::parse(s, tz, false))
+        .transpose()?;
+    if anchor.is_some() && kind.unwrap_or(meta.kind) == DocumentKind::Topic {
+        return Err("Topics have no anchor time. Convert it with `kind: \"note\"` first.".into());
+    }
+    // Erst alles im Speicher prüfen, dann schreiben.
+    let mut blocks = store.get_document(&a.id).map_err(err)?.blocks;
+    let counts = apply_changes(store, &mut blocks, &changes)?;
+    let tz_name = tz.iana_name().unwrap_or("UTC").to_string();
+    store
+        .as_agent(|s| {
+            if !changes.is_empty() {
+                s.save_document(&a.id, &blocks, now)?;
+            }
+            if let Some(t) = title_new {
+                s.set_title(&a.id, t, now)?;
+            }
+            if let Some(k) = kind {
+                s.set_kind(&a.id, k, now)?;
+            }
+            if let Some(at) = anchor {
+                s.set_anchor(&a.id, at, &tz_name, now)?;
+            }
+            Ok(())
+        })
+        .map_err(err)?;
+    let after = store.get_meta(&a.id).map_err(err)?;
+    let mut done = Vec::new();
+    let (replaced, inserted, deleted) = counts;
+    if replaced > 0 {
+        done.push(format!("replaced {}", plural(replaced, "block")));
+    }
+    if inserted > 0 {
+        done.push(format!("inserted {}", plural(inserted, "block")));
+    }
+    if deleted > 0 {
+        done.push(format!("deleted {}", plural(deleted, "block")));
+    }
+    if title_new.is_some() {
+        done.push("title".into());
+    }
+    if kind.is_some() {
+        done.push(match after.kind {
+            DocumentKind::Topic => "now a topic".into(),
+            DocumentKind::Note => "now a note".into(),
+        });
+    }
+    if anchor.is_some() {
+        done.push(format!(
+            "anchor time {}",
+            time::format(after.anchor_at, &after.anchor_tz)
+        ));
+    }
+    Ok((
+        format!(
+            "Changed **{}** · id: `{}`: {}. The previous state stays in the history.",
+            title(&after),
+            after.id,
+            done.join(", ")
+        ),
+        a.id,
+    ))
+}
+
+pub fn move_to_trash(
+    store: &mut Store,
+    a: TrashArgs,
+    is_open: &dyn Fn(&str) -> bool,
+    now: i64,
+) -> Result<(String, String), String> {
+    let meta = editable(store, &a.id, is_open)?;
+    store.as_agent(|s| s.trash(&a.id, now)).map_err(err)?;
+    Ok((
+        format!(
+            "Moved **{}** · id: `{}` to the trash. The user can restore it in Weile; agents \
+             cannot see it any more.",
             title(&meta),
             meta.id
         ),
@@ -347,5 +604,213 @@ mod tests {
             T0
         )
         .is_err());
+    }
+
+    fn para(id: &str, text: &str, children: Vec<Block>) -> Block {
+        Block {
+            id: id.into(),
+            kind: "paragraph".into(),
+            props: json!({}),
+            content: Some(json!([{ "type": "text", "text": text, "styles": {} }])),
+            children,
+        }
+    }
+
+    fn text_of(b: &Block) -> String {
+        b.content.as_ref().unwrap()[0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// Dokument mit „Planung“: a, b (mit Kind b1), c.
+    fn tree() -> (Store, String) {
+        let mut s = Store::open_in_memory().unwrap();
+        let m = s.create_document(T0, "Europe/Berlin", Some(T0)).unwrap();
+        s.set_title(&m.id, "Planung", T0).unwrap();
+        let blocks = vec![
+            para("a", "Erstens", vec![]),
+            para("b", "Zweitens", vec![para("b1", "Unterpunkt", vec![])]),
+            para("c", "Drittens", vec![]),
+        ];
+        s.save_document(&m.id, &blocks, T0).unwrap();
+        (s, m.id)
+    }
+
+    fn change(action: &str, block: Option<&str>, text: Option<&str>) -> BlockChange {
+        serde_json::from_value(json!({ "action": action, "block_id": block, "text": text }))
+            .unwrap()
+    }
+
+    fn edit(id: &str, v: serde_json::Value) -> EditNoteArgs {
+        let mut v = v;
+        v["id"] = json!(id);
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn edit_note_replaces_inserts_and_deletes_blocks_as_one_agent_version() {
+        let (mut s, doc) = tree();
+        let a = EditNoteArgs {
+            id: doc.clone(),
+            title: None,
+            kind: None,
+            anchor_time: None,
+            changes: Some(vec![
+                change("replace", Some("a"), Some("Erstens, neu #verein")),
+                change("delete", Some("b1"), None),
+                change("insert_after", Some("b"), Some("- [ ] Halle buchen")),
+                change("insert_before", None, Some("# Oben")),
+                change("insert_after", None, Some("Ende")),
+                change("delete", Some("c"), None),
+            ]),
+        };
+        let (out, id) = edit_note(&mut s, a, &closed, &tz(), T0 + S).unwrap();
+        assert_eq!(id, doc);
+        assert!(
+            out.contains("replaced 1 block, inserted 3 blocks, deleted 2 blocks"),
+            "{out}"
+        );
+        let d = s.get_document(&doc).unwrap();
+        let kinds: Vec<(&str, String)> = d
+            .blocks
+            .iter()
+            .map(|b| (b.kind.as_str(), text_of(b)))
+            .collect();
+        assert_eq!(kinds.len(), 5, "{kinds:?}");
+        assert_eq!(kinds[0].0, "heading");
+        assert_eq!(kinds[1].1, "Erstens, neu ");
+        assert_eq!((kinds[2].0, kinds[2].1.as_str()), ("paragraph", "Zweitens"));
+        assert!(d.blocks[2].children.is_empty());
+        assert_eq!(kinds[3].0, "checkListItem");
+        assert_eq!(kinds[4].1, "Ende");
+        // Unveränderte Blöcke behalten ihre ID (Historie je Block).
+        assert_eq!(d.blocks[2].id, "b");
+        assert!(d.meta.tags.contains(&"verein".to_string()));
+        assert_eq!(d.meta.agent_changed_at, Some(T0 + S));
+        // Der alte Stand ist in der Historie.
+        let before = s.document_at(&doc, T0).unwrap();
+        assert_eq!(before.len(), 3);
+        assert_eq!(before[1].children[0].id, "b1");
+    }
+
+    #[test]
+    fn edit_note_checks_everything_before_writing() {
+        let (mut s, doc) = tree();
+        let a = EditNoteArgs {
+            id: doc.clone(),
+            title: Some("Neu".into()),
+            kind: None,
+            anchor_time: None,
+            changes: Some(vec![
+                change("delete", Some("a"), None),
+                change("replace", Some("fehlt"), Some("x")),
+            ]),
+        };
+        let e = edit_note(&mut s, a, &closed, &tz(), T0 + S).unwrap_err();
+        assert!(e.starts_with("Change 2: no block `fehlt`"), "{e}");
+        let d = s.get_document(&doc).unwrap();
+        assert_eq!(d.blocks.len(), 3);
+        assert_eq!(d.meta.title, "Planung");
+        for (v, want) in [
+            (json!({}), "Give `title`"),
+            (json!({ "title": "  " }), "The title must not be empty"),
+            (
+                json!({ "changes": [{ "action": "replace", "block_id": "a", "text": " " }] }),
+                "Change 1: give a non-empty `text`",
+            ),
+            (
+                json!({ "changes": [{ "action": "replace" , "text": "x"}] }),
+                "Change 1: `block_id` is missing",
+            ),
+            (
+                json!({ "changes": [{ "action": "delete", "block_id": "a", "text": "x" }] }),
+                "Change 1: `delete` takes no `text`",
+            ),
+            (
+                json!({ "kind": "topic", "anchor_time": "2026-12-01T10:00" }),
+                "Topics have no anchor time",
+            ),
+        ] {
+            let e = edit_note(&mut s, edit(&doc, v), &closed, &tz(), T0 + S).unwrap_err();
+            assert!(e.starts_with(want), "{e}");
+        }
+        let open = |id: &str| id == doc;
+        let e = edit_note(
+            &mut s,
+            edit(&doc, json!({ "title": "X" })),
+            &open,
+            &tz(),
+            T0,
+        )
+        .unwrap_err();
+        assert_eq!(e, OPEN_IN_APP);
+    }
+
+    #[test]
+    fn edit_note_sets_title_kind_and_anchor_time() {
+        let (mut s, doc) = tree();
+        let (out, _) = edit_note(
+            &mut s,
+            edit(
+                &doc,
+                json!({ "title": " Planung 2027 ", "anchor_time": "2026-12-01T10:00" }),
+            ),
+            &closed,
+            &tz(),
+            T0 + S,
+        )
+        .unwrap();
+        assert!(out.contains("title, anchor time 2026-12-01 10:00"), "{out}");
+        let m = s.get_meta(&doc).unwrap();
+        assert_eq!(m.title, "Planung 2027");
+        assert_eq!(m.anchor_tz, "Europe/Berlin");
+        assert_eq!(m.agent_changed_at, Some(T0 + S));
+        let (out, _) = edit_note(
+            &mut s,
+            edit(&doc, json!({ "kind": "topic" })),
+            &closed,
+            &tz(),
+            T0 + 2 * S,
+        )
+        .unwrap();
+        assert!(out.contains("now a topic"), "{out}");
+        assert_eq!(s.get_meta(&doc).unwrap().kind, DocumentKind::Topic);
+        // Zurück zur Notiz und gleich eine Zeit: geht in einem Aufruf.
+        edit_note(
+            &mut s,
+            edit(
+                &doc,
+                json!({ "kind": "note", "anchor_time": "2026-12-02T09:00" }),
+            ),
+            &closed,
+            &tz(),
+            T0 + 3 * S,
+        )
+        .unwrap();
+        assert_eq!(s.get_meta(&doc).unwrap().kind, DocumentKind::Note);
+    }
+
+    #[test]
+    fn move_to_trash_hides_the_document_and_is_reversible() {
+        let (mut s, doc) = tree();
+        let open = |id: &str| id == doc;
+        assert_eq!(
+            move_to_trash(&mut s, TrashArgs { id: doc.clone() }, &open, T0).unwrap_err(),
+            OPEN_IN_APP
+        );
+        let (out, _) =
+            move_to_trash(&mut s, TrashArgs { id: doc.clone() }, &closed, T0 + S).unwrap();
+        assert!(out.starts_with("Moved **Planung**"), "{out}");
+        let m = s.get_meta(&doc).unwrap();
+        assert_eq!(m.deleted_at, Some(T0 + S));
+        assert_eq!(m.agent_changed_at, Some(T0 + S));
+        // Im Papierkorb ist es für Agenten nicht mehr da.
+        assert_eq!(
+            move_to_trash(&mut s, TrashArgs { id: doc.clone() }, &closed, T0 + 2 * S).unwrap_err(),
+            format!("Not found: {doc}")
+        );
+        s.restore(&doc, T0 + 3 * S).unwrap();
+        assert_eq!(s.get_document(&doc).unwrap().blocks.len(), 3);
     }
 }

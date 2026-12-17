@@ -8,10 +8,12 @@
 //! Aufgaben, Tags, Personen (Kontaktdaten nur mit eigener Freigabe).
 //! Jeder Aufruf landet im Zugriffsprotokoll (`weile_core::agent_log`), das die App anzeigt.
 //! Schreiben, jeweils nur mit eigener Freigabe: Notizen und Themen anlegen, Personen anlegen,
-//! bestehende Dokumente ändern (Aufgaben, Text anhängen; siehe `edit`). Was ein Agent schreibt, ist
+//! bestehende Dokumente ändern (Blöcke, Titel, Zeit, Art, Aufgaben, Text anhängen; siehe `edit`),
+//! in den Papierkorb legen, Personen ändern, Anhänge lesen und Dateien anhängen (siehe `files`). Was ein Agent schreibt, ist
 //! markiert und steht als eigene Fassung in der Historie (`Store::as_agent`).
 
 pub mod edit;
+pub mod files;
 pub mod http;
 pub mod markdown;
 pub mod people;

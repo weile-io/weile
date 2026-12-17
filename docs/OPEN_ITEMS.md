@@ -490,6 +490,30 @@ order; details in the sections named.
 - **Lock:** tools briefly hold the store's `Mutex` on a Tokio thread. With very large databases a
   search could briefly block the UI; not measured.
 
+- **MCP editing, trash, people and files (17.12.2026, unreleased):** `edit_note`,
+  `move_to_trash`, `update_person`, `read_attachment`, `attach_file`, four new permissions and the
+  shared folder (ARCHITECTURE.md 6.9). Verified with MCP unit tests (block replace/insert/delete
+  incl. nested blocks, everything checked before writing, title/kind/anchor, trash and restore;
+  person fields, contact details only with their permission, labels kept, open person refused;
+  attachments as image, text and PDF resource, hidden behind `#privat`; inline and path uploads,
+  refusals for `..`, absolute paths and a symbolic link out of the shared folder), an HTTP test
+  (image over the wire, the source document in the access log, all new tools refused without
+  permission) and component tests (switches, folder choice, person page registers as open).
+  **Not verified:** with a real agent (Claude Code, Copilot) and in the real app; whether clients
+  pass a PDF resource or images on to their model (support differs between clients); the folder
+  dialog.
+  **Known gaps:**
+  - Prompt injection: an agent that reads a manipulated page or note can be told to change or
+    trash notes. Only the permissions, the history and the „KI“ marks protect against it.
+  - Replaced blocks lose formatting that the Markdown cannot express (colours, alignment, bold
+    inside the block); untouched blocks keep theirs.
+  - Changes of title, anchor time, kind and trash are versions of the document, but document
+    versions have no `by_agent` flag: a user change of the title within the merge window right
+    after an agent's change merges into it. Block versions are not affected.
+  - Reading a 10 MB file as Base64 takes about 13 MB in the tool result; some clients limit the
+    size of tool results.
+  - No restore from the trash and no permanent deletion for agents (deliberate).
+
 ## 4c. Autostart (F9, implemented)
 
 - Default **off**; turn it on in Settings (`Ctrl/⌘ + ,`). The entry lives with the operating
