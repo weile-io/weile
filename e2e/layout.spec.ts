@@ -150,6 +150,28 @@ test.describe('Editor', () => {
   });
 });
 
+test.describe('Nicht verlinkte Erwähnungen', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('getippter Name wird vorgeschlagen; „Verknüpfen“ macht ihn im Editor zur Erwähnung', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor).toBeVisible();
+    await editor.locator('li, p').last().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Rückfrage an Sepp Huber.');
+    const side = page.getByRole('complementary', { name: 'Kontext' });
+    const card = side.locator('.wl-card--unlinked', { hasText: 'Sepp Huber' });
+    await expect(card).toBeVisible();
+    await card.getByRole('button', { name: 'Verknüpfen' }).click();
+    await expect(editor.locator('.wl-person', { hasText: 'Sepp Huber' })).toBeVisible();
+    await expect(editor).toContainText('Rückfrage an');
+    await expect(card).toHaveCount(0);
+    await expect(side.getByRole('button', { name: /^Sepp Huber Schützenverein/ })).toBeVisible();
+  });
+});
+
 test.describe('Themen', () => {
   test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
 

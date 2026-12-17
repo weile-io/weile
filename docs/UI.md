@@ -286,6 +286,15 @@ Decided on 06.12.2026, the same on all three platforms:
   Open or collapsed is remembered. "Show in the full graph" opens the
   Graph tab with the document highlighted. Without connections: a hint how to make some.
 
+## 7c3. Unlinked mentions (17.12.2026, unreleased)
+
+- **Document sidebar,** section "People": below the mentioned people, "In the text, but not
+  linked" lists people whose name appears in the text (dashed cards): name, the text found,
+  "2× in the text", "first name only" for the weaker match. Buttons **Link** (the first
+  occurrence becomes a mention) and **Hide** (no longer suggested for this document).
+- **Person page:** "Name in the text, not linked" lists notes that contain the name without
+  mentioning the person; clicking opens the note, where the sidebar offers "Link".
+
 ## 7d. Settings (13.12.2026)
 
 - A view of its own instead of sections in the keyboard shortcut overview, where they were hard

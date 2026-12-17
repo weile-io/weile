@@ -679,4 +679,16 @@ export const en: Record<string, string> = {
   'Zwei Schritte': 'Two steps',
   'Im großen Graphen zeigen': 'Show in the full graph',
   'Noch keine Verbindungen. Mit @ verlinken oder einen #Tag setzen.': 'No connections yet. Link with @ or add a #tag.',
+
+  // Nicht verlinkte Erwähnungen
+  '„{name}“ steht dort nicht mehr im Text.': '“{name}” is no longer in the text there.',
+  'Im Text, aber nicht verknüpft': 'In the text, but not linked',
+  '{n}× im Text': '{n}× in the text',
+  'nur Vorname': 'first name only',
+  'Die erste Stelle im Text wird zur Erwähnung von {name}.': 'The first occurrence in the text becomes a mention of {name}.',
+  'Verknüpfen': 'Link',
+  'Für dieses Dokument nicht mehr vorschlagen': 'Stop suggesting for this document',
+  'Ausblenden': 'Hide',
+  'Name im Text, nicht verknüpft': 'Name in the text, not linked',
+  'Öffnen; in der Seitenleiste lässt sich der Name verknüpfen': 'Open; the name can be linked from the sidebar',
 };

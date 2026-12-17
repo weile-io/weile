@@ -51,7 +51,8 @@ order; details in the sections named.
 8. **Mentioning people is still cumbersome** (feedback 16.12.2026). So far only the `@` menu was
    regrouped (People, Topics, Documents, then "Create"). Not yet clarified what exactly is
    cumbersome (finding the person, typing the name, creating new ones, or the trigger character);
-   ask before building more. Ideas: match on first-name initials and company, recently mentioned
+   ask before building more. Since 17.12.2026 names typed as plain text are suggested for linking
+   (section 2g). Ideas: match on first-name initials and company, recently mentioned
    people first, people suggested from the document's context (sidebar).
 
 ## 0a. Done since 0.1.0 (16.12.2026, in 0.2.0)
@@ -77,7 +78,7 @@ order; details in the sections named.
 | F17 | **Merge people** | Duplicate entries (e.g. after an import with different spelling) cannot be merged; mentions would have to be re-pointed in the process. |
 | F18 | **Rename companies** | Company/department are text fields; "ACME" and "Acme GmbH" count as two companies. A "rename for all people" is missing. |
 | F19 | **Person photo** | vCard photos are skipped on import; Weile has no images yet at all. Needs attachments (F23). |
-| F20 | **Agents change people** | Like F13: an agent cannot record "Anna is now in sales", only create a new person. Needs the same version check and a reload of the open person page. |
+| F20 | **Agents change people** | Done on 17.12.2026 (PR #43): `update_person`, refused while the person page is open (section 4b). |
 | F8 | **Separate quick-note window** (optional) | Deliberately not built: the note opens in the main window so that it has its context sidebar right away. Reconsider if this gets in the way in daily use. |
 
 ## 2. Deliberate simplifications / known weaknesses
@@ -322,6 +323,22 @@ order; details in the sections named.
   - The side-by-side column and note windows have no "Show in the full graph".
   - Positions are not saved; the layout differs a little each time.
   - No filter by time range, no colour groups by tag (Obsidian has both).
+
+## 2g. Unlinked mentions: not verified
+
+- Implemented on 17.12.2026 (ARCHITECTURE.md 6.18, UI.md 7c3), not part of 0.2.0. Verified with
+  tests: matching (full name, nickname, unique first name, word boundaries, links, code, tables,
+  overlapping names), linking in text and table cells with formatting kept, hiding, the person
+  page; in Chromium with the real editor: a typed name is suggested and "Link" turns it into a
+  mention chip.
+- **Not verified in the real app** (Tauri web views).
+- **Known gaps:**
+  - A name split by formatting („Anna **Berger**“) is not found; neither are inflected forms („Annas Idee“), last names alone („Frau Berger“) or
+    spellings without accents („Muller“ for „Müller“).
+  - The first name alone can still be a false hit (e.g. „Mark“, „Rose“); "Hide" is per document.
+  - The person page checks at most 40 search hits and loads each of those documents; with many
+    hits, older documents can be missing. Performance with large libraries not measured.
+  - The sidebar loads the document and all people again after every save.
 
 ## 3. Platforms and distribution
 

@@ -28,6 +28,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   time. The sidebar of a note or topic can show its local graph (one or two steps; collapsed
   until you open it) with a button to open it in the full graph.
 
+- **Unlinked mentions.** When a person's name is in a note as plain text, the sidebar suggests
+  linking it: "Link" turns it into a mention, "Hide" stops the suggestion for that note. The
+  person page lists notes that contain the name without mentioning the person.
+
 ## [0.2.0] - 2026-12-16
 
 > **Before updating:** this version upgrades the library to database schema 10. Weile 0.1.0 cannot

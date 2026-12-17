@@ -7,6 +7,8 @@ import { formatDay, formatDelta, formatTime, HOUR } from '../lib/time';
 import { TaskBadge } from './TaskBadge';
 import { LocalGraph } from './LocalGraph';
 import { t } from '../i18n';
+import { findUnlinked, HIDDEN_UNLINKED_SETTING, linkFirst, type HiddenMap, type UnlinkedMention } from '../lib/unlinked';
+import type { EditBlock } from '../editor/Editor';
 
 export const WINDOW_SETTING = 'contextWindowHours';
 export const WINDOWS: { hours: number; label: string }[] = [
@@ -34,6 +36,8 @@ interface Props {
   /** Großen Graphen öffnen, mit diesem Knoten hervorgehoben; ohne → kein Knopf. */
   onOpenGraph?: (focus: string) => void;
   onError: (message: string) => void;
+  /** Blockinhalt im offenen Editor ändern; ohne → keine Vorschläge für nicht verlinkte Namen. */
+  onEditBlock?: EditBlock;
 }
 
 /** Was sich an Firma/Abteilung/Position seit der Ankerzeit geändert hat, z. B. „damals: ACME · Einkauf“. */
@@ -54,7 +58,7 @@ const when = (m: DocumentMeta) => documentWhen(m);
  * Seitenleiste im Dokument: zeitlich nah, parallel bearbeitet, Backlinks, erwähnte Personen.
  * Bei einem Thema (ohne Zeitpunkt) stattdessen die Notizen, die darauf verweisen, nach Zeit.
  */
-export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpenWindow, onOpenPerson, onOpenGraph, onError }: Props) {
+export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpenWindow, onOpenPerson, onOpenGraph, onError, onEditBlock }: Props) {
   const menu = useContextMenu();
   const [hours, setHours] = useState<number | null>(null);
   const [near, setNear] = useState<NearDocument[]>([]);
@@ -62,6 +66,10 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const [backlinks, setBacklinks] = useState<DocumentMeta[]>([]);
   const [people, setPeople] = useState<MentionedPerson[]>([]);
   const [preview, setPreview] = useState<string | null>(null);
+  const [unlinked, setUnlinked] = useState<UnlinkedMention[]>([]);
+  const [hiddenMap, setHiddenMap] = useState<HiddenMap | null>(null);
+  const [linking, setLinking] = useState<string | null>(null);
+  const canLink = !!onEditBlock;
 
   useEffect(() => {
     api.getSetting<number>(WINDOW_SETTING).then(
@@ -88,6 +96,50 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
       alive = false;
     };
   }, [api, doc.id, doc.anchorAt, doc.kind, hours, refreshKey, onError]);
+
+  useEffect(() => {
+    api.getSetting<HiddenMap>(HIDDEN_UNLINKED_SETTING).then(
+      (m) => setHiddenMap(m && typeof m === 'object' ? m : {}),
+      () => setHiddenMap({}),
+    );
+  }, [api]);
+
+  // Namen im Text, die (noch) keine Erwähnung sind: aus dem gespeicherten Stand, nach jedem Speichern neu.
+  useEffect(() => {
+    if (!canLink || hiddenMap === null) {
+      setUnlinked([]);
+      return;
+    }
+    let alive = true;
+    Promise.all([api.getDocument(doc.id), api.listPeople(), api.documentPeople(doc.id)])
+      .then(([d, all, m]) => {
+        if (!alive) return;
+        const mentioned = new Set(m.map((x) => x.person.id));
+        setUnlinked(findUnlinked(d.blocks, all, mentioned, new Set(hiddenMap[doc.id] ?? [])));
+      })
+      .catch(() => alive && setUnlinked([]));
+    return () => {
+      alive = false;
+    };
+  }, [api, doc.id, refreshKey, canLink, hiddenMap]);
+
+  const link = async (u: UnlinkedMention) => {
+    if (!onEditBlock) return;
+    setLinking(u.person.id);
+    try {
+      personStore.remember([u.person]);
+      const ok = await onEditBlock(u.blockId, (content) => linkFirst(content, u.pattern));
+      if (!ok) onError(t('„{name}“ steht dort nicht mehr im Text.', { name: u.found }));
+    } finally {
+      setLinking(null);
+    }
+  };
+
+  const hide = (u: UnlinkedMention) => {
+    const next: HiddenMap = { ...(hiddenMap ?? {}), [doc.id]: [...(hiddenMap?.[doc.id] ?? []), u.person.id] };
+    setHiddenMap(next);
+    api.setSetting(HIDDEN_UNLINKED_SETTING, next).catch(() => {});
+  };
 
   const pickWindow = (h: number) => {
     setHours(h);
@@ -174,7 +226,43 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
           );
         })}
       </ul>
-      {people.length === 0 && <p className="wl-hint">{t('Niemand erwähnt. Mit @ eine Person erwähnen.')}</p>}
+      {people.length === 0 && unlinked.length === 0 && <p className="wl-hint">{t('Niemand erwähnt. Mit @ eine Person erwähnen.')}</p>}
+      {unlinked.length > 0 && (
+        <>
+          <h3 className="wl-sidebar__sub">{t('Im Text, aber nicht verknüpft')}</h3>
+          <ul className="wl-cards wl-unlinked">
+            {unlinked.map((u) => (
+              <li key={u.person.id} className="wl-card wl-card--unlinked">
+                <div className="wl-card__head wl-card__head--static">
+                  <span className="wl-card__title">{u.person.displayName}</span>
+                  <span className="wl-card__meta">
+                    {[`„${u.found}“`, u.count > 1 ? t('{n}× im Text', { n: u.count }) : '', u.weak ? t('nur Vorname') : ''].filter(Boolean).join(' · ')}
+                  </span>
+                </div>
+                <div className="wl-card__actions">
+                  <button
+                    type="button"
+                    className="wl-btn wl-btn--small"
+                    disabled={linking !== null}
+                    title={t('Die erste Stelle im Text wird zur Erwähnung von {name}.', { name: u.person.displayName })}
+                    onClick={() => void link(u)}
+                  >
+                    {t('Verknüpfen')}
+                  </button>
+                  <button
+                    type="button"
+                    className="wl-btn wl-btn--small wl-btn--quiet"
+                    title={t('Für dieses Dokument nicht mehr vorschlagen')}
+                    onClick={() => hide(u)}
+                  >
+                    {t('Ausblenden')}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 

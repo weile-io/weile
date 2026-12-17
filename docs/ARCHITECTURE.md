@@ -731,7 +731,9 @@ stored **with history**, plus address, birthday, web links, a free-text note and
     so that e.g. a phone number cannot be guessed from hits.
   - **Create only, no changes** – for the same reason as with documents: the open person page
     saves its whole state and would overwrite an agent's change at the next keystroke
-    (OPEN_ITEMS.md, F20).
+    (OPEN_ITEMS.md, F20). *Superseded on 17.12.2026 (6.9):* `update_person` changes people with
+    a separate permission, and a person page that is open is registered like an open document,
+    so the agent is refused while it is open.
 
 ### 6.11 Library location, backups and attachments (decided 10.12.2026, implemented 13.12.2026)
 
@@ -1049,6 +1051,37 @@ data.
 - **Settings:** `graphView` (filters, time axis) and `graphLocal` (open, depth, time axis).
   The local graph starts collapsed; while collapsed it neither queries `graph` nor mounts the
   canvas or the simulation.
+
+### 6.18 Unlinked mentions (17.12.2026, unreleased)
+
+- **What:** names of people that appear as plain text in a document without an `@` mention,
+  similar to Obsidian's "unlinked mentions". Answers the feedback "mentioning people is
+  cumbersome" (OPEN_ITEMS.md 0.8) from the other side: write the name, link it afterwards.
+- **Matching** (`src/lib/unlinked.ts`, frontend only, no core change):
+  - full name `first last` without a prefix such as „Dr.“, case-insensitive, any whitespace
+    between the words;
+  - the nickname from the contact data (from 3 characters), case-insensitive;
+  - the first name alone (from 3 characters, case-sensitive) only if no other person has the
+    same first name (compared folded, like the people search); shown as "first name only".
+  - Whole words only (Unicode letters and digits as boundaries: „Annabell“ is not „Anna“).
+    Longer names claim their text first, so „Anna Berger“ does not also count as „Anna“, also
+    when Anna is already mentioned.
+  - Only within one text piece (not across a change of formatting), not in links, not in code
+    blocks; table cells are searched.
+- **One mention per document is enough:** the links between documents and people are per
+  document (`mentions`), so people already mentioned are not suggested again, even if their
+  name appears several more times.
+- **Sidebar of a note or topic** ("In the text, but not linked"): computed from the saved state
+  after every save. "Link" turns the *first* occurrence into a `personMention` through the open
+  editor (`Editor` `editRef`, then saved at once), so it is an ordinary user edit with history.
+  The mention then shows the display name: „Anna“ becomes „Anna Berger“ in the text. "Hide"
+  stores the person per document in the setting `unlinkedHidden`. Not offered in the trash, the
+  history view or the second column.
+- **Person page** ("Name in the text, not linked"): candidates from the full-text search for
+  each name form, at most 40 documents (newest first) loaded and checked with the same rules;
+  hidden pairs are left out. Clicking opens the document; linking happens in its sidebar. Not
+  linked from the person page itself, because that would change documents that are not open
+  (and could be open in another window).
 
 ## 7. Project structure & tools
 

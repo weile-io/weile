@@ -3,6 +3,7 @@ import type { BlockJson, WeileApi, DocumentData, DocumentKind, DocumentMeta, His
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
+import type { EditBlock } from '../editor/Editor';
 import { HistoryBar } from '../components/HistoryBar';
 import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon } from '../components/icons';
 import { Menu } from '../components/Menu';
@@ -99,6 +100,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const pendingTitle = useRef<string | null>(null);
   const flushRef = useRef<(() => Promise<void>) | null>(null);
   const filesRef = useRef<((files: File[]) => Promise<void>) | null>(null);
+  const editRef = useRef<EditBlock | null>(null);
+  const editBlock = useCallback<EditBlock>((blockId, transform) => editRef.current?.(blockId, transform) ?? Promise.resolve(false), []);
 
   useEffect(() => {
     let alive = true;
@@ -511,6 +514,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               onError={onError}
               flushRef={flushRef}
               filesRef={filesRef}
+              editRef={editRef}
               onBlockHistory={trashed ? undefined : (b) => void openBlockHistory(b)}
             />
           )}
@@ -527,7 +531,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         )}
       </Pane>
       {!side && !hideSidebar && (
-        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError} />
+        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError}
+          onEditBlock={trashed || points ? undefined : editBlock}
+        />
       )}
     </div>
   );

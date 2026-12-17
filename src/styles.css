@@ -165,6 +165,10 @@ button:disabled { cursor: default; opacity: 0.5; }
 .wl-card__preview { padding: 10px 12px; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.5; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .wl-card__preview p { margin: 0; color: var(--ink); }
 .wl-card__actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.wl-sidebar__sub { margin: 6px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.wl-card--unlinked { border-style: dashed; }
+.wl-card__head--static { cursor: default; }
+.wl-card--unlinked .wl-card__actions { padding: 0 12px 10px; background: var(--surface); }
 
 .wl-history { max-width: none; }
 .wl-history__row { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; }
