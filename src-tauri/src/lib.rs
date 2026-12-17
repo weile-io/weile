@@ -214,6 +214,12 @@ fn backlinks(db: Db, id: String) -> CmdResult<Vec<DocumentMeta>> {
     with(&db, |s| s.backlinks(&id))
 }
 
+/// Alles für die Graphansicht (Dokumente, Personen, Links, Tags, Erwähnungen).
+#[tauri::command]
+fn graph(db: Db) -> CmdResult<Graph> {
+    with(&db, |s| s.graph())
+}
+
 #[tauri::command]
 fn search(db: Db, query: String, limit: Option<usize>) -> CmdResult<Vec<SearchHit>> {
     with(&db, |s| s.search(&query, limit.unwrap_or(100)))
@@ -1164,6 +1170,7 @@ pub fn run() {
             near,
             parallel,
             backlinks,
+            graph,
             search,
             suggest_documents,
             all_tags,

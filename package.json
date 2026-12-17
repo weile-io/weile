@@ -21,6 +21,7 @@
     "@mantine/core": "8.3.18",
     "@mantine/hooks": "8.3.18",
     "@tauri-apps/api": "2.13.0",
+    "d3-force": "3.0.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -30,6 +31,7 @@
     "@testing-library/dom": "10.4.2",
     "@testing-library/jest-dom": "6.9.1",
     "@testing-library/react": "16.3.3",
+    "@types/d3-force": "3.0.10",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",

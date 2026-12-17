@@ -5,6 +5,7 @@ import { useContextMenu } from './ContextMenu';
 import { personSubtitle } from '../lib/people';
 import { formatDay, formatDelta, formatTime, HOUR } from '../lib/time';
 import { TaskBadge } from './TaskBadge';
+import { LocalGraph } from './LocalGraph';
 import { t } from '../i18n';
 
 export const WINDOW_SETTING = 'contextWindowHours';
@@ -30,6 +31,8 @@ interface Props {
   onOpenPerson: (id: string) => void;
   /** Rechtsklick: in eigenem Fenster öffnen (nur Desktop). */
   onOpenWindow?: (id: string) => void;
+  /** Großen Graphen öffnen, mit diesem Knoten hervorgehoben; ohne → kein Knopf. */
+  onOpenGraph?: (focus: string) => void;
   onError: (message: string) => void;
 }
 
@@ -51,7 +54,7 @@ const when = (m: DocumentMeta) => documentWhen(m);
  * Seitenleiste im Dokument: zeitlich nah, parallel bearbeitet, Backlinks, erwähnte Personen.
  * Bei einem Thema (ohne Zeitpunkt) stattdessen die Notizen, die darauf verweisen, nach Zeit.
  */
-export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpenWindow, onOpenPerson, onError }: Props) {
+export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpenWindow, onOpenPerson, onOpenGraph, onError }: Props) {
   const menu = useContextMenu();
   const [hours, setHours] = useState<number | null>(null);
   const [near, setNear] = useState<NearDocument[]>([]);
@@ -175,12 +178,17 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
     </section>
   );
 
+  const localGraph = (
+    <LocalGraph api={api} docId={doc.id} refreshKey={refreshKey} onOpen={onOpen} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError} />
+  );
+
   if (doc.kind === 'topic') {
     const notes = backlinks.filter((b) => b.kind !== 'topic');
     const topics = backlinks.filter((b) => b.kind === 'topic');
     return (
       <aside className="wl-sidebar" aria-label={t('Kontext')}>
         {menu.element}
+        {localGraph}
         <section>
           <h2 className="wl-sidebar__h">{t('Notizen zum Thema')}</h2>
           <ul className="wl-cards">{notes.map((b) => card(b, when(b), undefined, `bl-${b.id}`))}</ul>
@@ -200,6 +208,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   return (
     <aside className="wl-sidebar" aria-label={t('Kontext')}>
       {menu.element}
+      {localGraph}
       <section>
         <div className="wl-sidebar__row">
           <h2 className="wl-sidebar__h">{t('Zeitlich nah')}</h2>

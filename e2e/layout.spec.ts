@@ -16,6 +16,7 @@ const labels = {
     tasks: 'Aufgaben',
     board: 'Board',
     open: 'Offen',
+    graph: 'Graph',
   },
   'en-US': {
     more: 'More actions',
@@ -27,6 +28,7 @@ const labels = {
     tasks: 'Tasks',
     board: 'Board',
     open: 'Open',
+    graph: 'Graph',
   },
 };
 
@@ -104,6 +106,12 @@ for (const [locale, l] of Object.entries(labels)) for (const width of widths) {
       await page.getByRole('button', { name: l.board, exact: true }).click();
       await expect(page.getByRole('region', { name: l.open, exact: true })).toBeVisible();
       // Schmal stehen die Spalten unter- statt nebeneinander.
+      await expectNoOverflow(page);
+    });
+
+    test('Graph', async ({ page }) => {
+      await page.getByRole('button', { name: l.graph, exact: true }).click();
+      await expect(page.locator('.wl-graphview canvas')).toBeVisible();
       await expectNoOverflow(page);
     });
 
@@ -235,5 +243,52 @@ test.describe('Board', () => {
     await page.getByRole('option', { name: /Wartet/ }).click();
     const block = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Milch' });
     await expect(block.locator('.wl-status--pending')).toBeVisible();
+  });
+});
+
+/** Mitte (CSS-Pixel, relativ zur Seite) des ersten Pixels in der Farbe `hex` auf der Leinwand. */
+async function findColor(page: Page, selector: string, hex: string) {
+  return page.locator(selector).evaluate((el, hex) => {
+    const c = el as HTMLCanvasElement;
+    const ctx = c.getContext('2d')!;
+    const want = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const { data, width, height } = ctx.getImageData(0, 0, c.width, c.height);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        if (data[i + 3] === 255 && want.every((v, k) => Math.abs(data[i + k] - v) <= 2)) {
+          const r = c.getBoundingClientRect();
+          return { x: r.left + (x / width) * r.width, y: r.top + (y / height) * r.height };
+        }
+      }
+    return null;
+  }, hex);
+}
+
+test.describe('Graph', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+
+  test('zeichnet Notizen und Personen; Klick auf eine Person öffnet sie', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Graph', exact: true }).click();
+    await expect(page.getByRole('img', { name: /^Graph: \d+ Punkte/ })).toBeVisible();
+    // Nach dem Einschwingen und Einpassen stehen Notizen (blau) und Personen (grün) auf der Leinwand.
+    await expect.poll(() => findColor(page, '.wl-graphview canvas', '#2557d6'), { timeout: 5000 }).not.toBeNull();
+    await page.waitForTimeout(1500);
+    const person = await findColor(page, '.wl-graphview canvas', '#18794e');
+    expect(person).not.toBeNull();
+    await page.mouse.move(person!.x, person!.y);
+    await expect(page.locator('.wl-graph__tip')).toHaveText(/Anna Berger|Sepp Huber/);
+    await page.mouse.click(person!.x, person!.y);
+    await expect(page.getByRole('heading', { level: 1, name: /Anna Berger|Sepp Huber/ })).toBeVisible();
+  });
+
+  test('Seitenleiste zeigt den lokalen Graphen; „Im großen Graphen zeigen“ hebt das Dokument hervor', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Architektur Weile').first().click();
+    const side = page.getByRole('complementary', { name: 'Kontext' });
+    await expect(side.getByRole('img', { name: /^Lokaler Graph:/ })).toBeVisible();
+    await side.getByRole('button', { name: 'Im großen Graphen zeigen' }).click();
+    await expect(page.getByText('Hervorgehoben: Architektur Weile und seine Verbindungen')).toBeVisible();
   });
 });
