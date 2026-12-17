@@ -8,6 +8,24 @@ export const TIMELINE_FUTURE_DAYS = 7;
 /** Setting: Termine in der Timeline zeigen (Standard: ja). */
 export const TIMELINE_EVENTS_SETTING = 'timelineEvents';
 
+/** Setting: eigene E-Mail-Adressen (Liste); solche Teilnehmer werden nicht vorgeschlagen. */
+export const MY_EMAILS_SETTING = 'calendar.myEmails';
+
+export const normalizeEmail = (s: string) => s.trim().toLowerCase();
+
+/** Grobe Prüfung: etwas vor und nach genau einem @, ohne Leerzeichen. */
+export const looksLikeEmail = (s: string) => /^[^\s@]+@[^\s@]+$/.test(s.trim());
+
+/** Gespeicherte eigene Adressen, bereinigt (klein, ohne Doppelte und Unsinn). */
+export function readMyEmails(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.filter((x): x is string => typeof x === 'string').map(normalizeEmail).filter(looksLikeEmail))];
+}
+
+/** Teilnehmer ohne die eigenen Adressen. */
+export const othersOf = (attendees: Attendee[], mine: readonly string[]) =>
+  attendees.filter((a) => !a.email || !mine.includes(normalizeEmail(a.email)));
+
 export const eventKey = (e: Pick<CalendarEvent, 'calendarId' | 'uid' | 'instance'>) => `${e.calendarId}|${e.uid}|${e.instance}`;
 
 /** „9:30–10:30“, „ganztägig“ oder „ganztägig · 3 Tage“. */

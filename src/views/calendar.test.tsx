@@ -124,6 +124,39 @@ describe('Kalender-Abos', () => {
     expect(await api.calendarEvents(0, Number.MAX_SAFE_INTEGER)).toEqual([]);
   });
 
+  it('eigene Adressen: mehrere eintragen, im Dialog ausgelassen, „Das bin ich“ merkt weitere', async () => {
+    const { api } = await world();
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByRole('button', { name: /Jour fixe/ });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    const section = await screen.findByRole('region', { name: 'Kalender-Abos' });
+    const input = await within(section).findByRole('textbox', { name: 'E-Mail-Adresse' });
+    fireEvent.change(input, { target: { value: 'kaputt' } });
+    fireEvent.click(within(section).getByRole('button', { name: 'Hinzufügen' }));
+    expect(await within(section).findByText('Keine E-Mail-Adresse: kaputt')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'Ich@Example.org; privat@example.net' } });
+    fireEvent.click(within(section).getByRole('button', { name: 'Hinzufügen' }));
+    expect(await within(section).findByText('ich@example.org')).toBeInTheDocument();
+    expect(within(section).getByText('privat@example.net')).toBeInTheDocument();
+    fireEvent.click(within(section).getByRole('button', { name: 'privat@example.net entfernen' }));
+    await waitFor(async () => expect(await api.getSetting('calendar.myEmails')).toEqual(['ich@example.org']));
+    expect(input).toHaveValue('');
+
+    // Zurück zur Timeline: „Ich“ zählt nicht mit, taucht im Dialog nicht auf.
+    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
+    const entry = await screen.findByRole('button', { name: /Jour fixe/ });
+    await waitFor(() => expect(entry).toHaveTextContent('Raum 2 · 2 Teilnehmer'));
+    fireEvent.click(entry);
+    const dialog = await screen.findByRole('dialog', { name: 'Jour fixe' });
+    await within(dialog).findByRole('checkbox', { name: /Anna Berger/ });
+    expect(within(dialog).queryByRole('checkbox', { name: /Ich/ })).toBeNull();
+    // Bekannte Personen haben kein „Das bin ich“.
+    expect(within(dialog).queryByRole('button', { name: 'anna@example.org ist meine Adresse' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'max@example.org ist meine Adresse' }));
+    expect(within(dialog).queryByRole('checkbox', { name: /Max Muster/ })).toBeNull();
+    await waitFor(async () => expect(await api.getSetting('calendar.myEmails')).toEqual(['ich@example.org', 'max@example.org']));
+  });
+
   it('maskUrl zeigt nur Schema und Host', () => {
     expect(maskUrl('https://calendar.example.org/private-abc123/basic.ics')).toBe('https://calendar.example.org/…');
     expect(maskUrl('kaputt')).toBe('…');

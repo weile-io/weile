@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { CalendarEvent, WeileApi } from '../api/types';
 import { personStore } from '../editor/docLinkStore';
-import { eventNoteBlocks, eventTime, matchAttendees, type AttendeeMatch } from '../lib/calendar';
+import { eventNoteBlocks, eventTime, matchAttendees, MY_EMAILS_SETTING, normalizeEmail, othersOf, readMyEmails, type AttendeeMatch } from '../lib/calendar';
 import { emptyPerson, splitName } from '../lib/people';
 import { formatDay, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
@@ -24,15 +24,18 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
   // Schlüssel je Teilnehmer (Index): bekannte → erwähnen, unbekannte → anlegen und erwähnen.
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [mine, setMine] = useState<string[]>([]);
 
   useEffect(() => {
     let alive = true;
-    api.listPeople().then(
-      (people) => {
+    Promise.all([api.listPeople(), api.getSetting(MY_EMAILS_SETTING).then(readMyEmails, () => [])]).then(
+      ([people, own]) => {
         if (!alive) return;
-        const m = matchAttendees(event.attendees, people);
+        setMine(own);
+        // Eigene Adressen tauchen nicht auf (man erwähnt sich nicht selbst).
+        const m = matchAttendees(othersOf(event.attendees, own), people);
         setMatches(m);
-        // Bekannte sind vorausgewählt, Unbekannte nicht (oft auch man selbst).
+        // Bekannte sind vorausgewählt, Unbekannte nicht.
         setPicked(new Set(m.flatMap((x, i) => (x.person ? [i] : []))));
       },
       () => alive && setMatches(matchAttendees(event.attendees, [])),
@@ -41,6 +44,17 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
       alive = false;
     };
   }, [api, event]);
+
+  /** „Das bin ich“: Adresse zu den eigenen nehmen und aus der Liste streichen. */
+  const markMine = (i: number) => {
+    const m = matches?.[i];
+    if (!m?.attendee.email) return;
+    const next = [...new Set([...mine, normalizeEmail(m.attendee.email)])];
+    setMine(next);
+    api.setSetting(MY_EMAILS_SETTING, next).catch((e) => onError(t('Einstellung nicht gespeichert: {e}', { e: String(e) })));
+    setMatches((ms) => ms && ms.filter((_, j) => j !== i));
+    setPicked((p) => new Set([...p].filter((j) => j !== i).map((j) => (j > i ? j - 1 : j))));
+  };
 
   const toggle = (i: number) =>
     setPicked((p) => {
@@ -111,16 +125,29 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
           <fieldset className="wl-event-dialog__people">
             <legend>{t('In der Notiz erwähnen')}</legend>
             {matches.map((m, i) => (
-              <label key={`${m.attendee.email}-${i}`} className="wl-event-dialog__person">
-                <input type="checkbox" checked={picked.has(i)} onChange={() => toggle(i)} />
-                <span>
-                  <span className="wl-event-dialog__name">{m.person ? m.person.displayName : m.name || m.attendee.email}</span>
-                  <span className="wl-card__meta">
-                    {m.person ? t('bekannt') : t('neu anlegen')}
-                    {m.attendee.email ? ` · ${m.attendee.email}` : ''}
+              <div key={`${m.attendee.email}-${i}`} className="wl-event-dialog__row">
+                <label className="wl-event-dialog__person">
+                  <input type="checkbox" checked={picked.has(i)} onChange={() => toggle(i)} />
+                  <span>
+                    <span className="wl-event-dialog__name">{m.person ? m.person.displayName : m.name || m.attendee.email}</span>
+                    <span className="wl-card__meta">
+                      {m.person ? t('bekannt') : t('neu anlegen')}
+                      {m.attendee.email ? ` · ${m.attendee.email}` : ''}
+                    </span>
                   </span>
-                </span>
-              </label>
+                </label>
+                {!m.person && m.attendee.email && (
+                  <button
+                    type="button"
+                    className="wl-btn wl-btn--small wl-btn--quiet"
+                    title={t('Adresse als eigene merken; sie wird bei Terminen nicht mehr vorgeschlagen (Einstellungen → Kalender)')}
+                    aria-label={t('{email} ist meine Adresse', { email: m.attendee.email })}
+                    onClick={() => markMine(i)}
+                  >
+                    {t('Das bin ich')}
+                  </button>
+                )}
+              </div>
             ))}
             {known.length < matches.length && <p className="wl-hint">{t('Unbekannte Teilnehmer werden nur angelegt, wenn sie angekreuzt sind.')}</p>}
           </fieldset>

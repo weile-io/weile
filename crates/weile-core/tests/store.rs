@@ -758,7 +758,7 @@ fn reopening_rebuilds_outdated_snippets_once() {
     }
     let s = Store::open(&path).unwrap();
     assert_eq!(s.get_meta(&id).unwrap().snippet, "Weiter in #verein.");
-    assert_eq!(s.get_setting("derived_version").unwrap(), Some(json!(2)));
+    assert_eq!(s.get_setting("derived_version").unwrap(), Some(json!(3)));
     drop(s);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1822,4 +1822,43 @@ fn linked_document_titles_appear_in_task_text_snippet_and_search() {
     assert_eq!(text(&s), "Schlüssel holen");
     s.restore(&target, T0 + 4 * MIN).unwrap();
     assert_eq!(text(&s), "Schlüssel @Clubhaus holen");
+}
+
+#[test]
+fn links_to_untitled_notes_show_their_time_and_follow_changes() {
+    let mut s = store();
+    // 2026-12-16 18:40 UTC = 19:40 in Berlin.
+    let at = 1_797_379_200_000 + 18 * 3_600_000 + 40 * MIN;
+    let target = s.create_document(T0, TZ, Some(at)).unwrap().id;
+    let topic = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.set_kind(&topic, DocumentKind::Topic, T0).unwrap();
+    let doc = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    let mut task = rich(
+        "t",
+        json!([{"type": "text", "text": "Nachbereiten", "styles": {}}, doc_link(&target), doc_link(&topic)]),
+    );
+    task.kind = "checkListItem".into();
+    task.props = json!({"checked": false});
+    s.save_document(&doc, &[task], T0 + MIN).unwrap();
+    let text = |s: &Store| {
+        s.list_tasks(false, 0)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.document_id == doc)
+            .unwrap()
+            .text
+    };
+    // Thema ohne Namen: kein Text.
+    assert_eq!(text(&s), "Nachbereiten @2026-12-16 19:40");
+    s.set_anchor(&target, at + 60 * MIN, "UTC", T0 + 2 * MIN)
+        .unwrap();
+    assert_eq!(text(&s), "Nachbereiten @2026-12-16 19:40");
+    s.set_anchor(&target, at + 60 * MIN, TZ, T0 + 3 * MIN)
+        .unwrap();
+    assert_eq!(text(&s), "Nachbereiten @2026-12-16 20:40");
+    s.set_kind(&target, DocumentKind::Topic, T0 + 4 * MIN)
+        .unwrap();
+    assert_eq!(text(&s), "Nachbereiten");
+    s.set_title(&topic, "Verein", T0 + 5 * MIN).unwrap();
+    assert_eq!(text(&s), "Nachbereiten @Verein");
 }

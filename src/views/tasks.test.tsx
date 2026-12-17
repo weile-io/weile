@@ -157,6 +157,15 @@ describe('Aufgabenansicht', () => {
     expect(within(group).getByRole('checkbox').parentElement?.textContent).toBe('Schlüssel für @Vereinsheim bei @Anna Berger');
   });
 
+  it('Link auf eine Notiz ohne Titel erscheint mit ihrem Zeitpunkt', async () => {
+    const api = createMemoryApi(() => BASE);
+    // 13:00 UTC = 14:00 in Berlin; gezeigt wird die Zeit in der Zone der Notiz.
+    const target = (await api.createDocument('Europe/Berlin', Date.UTC(2026, 11, 6, 13, 0))).id;
+    const doc = (await api.createDocument('Europe/Berlin', BASE)).id;
+    await api.saveDocument(doc, [{ id: 't', type: 'checkListItem', props: { checked: false }, content: [{ type: 'text', text: 'Nachbereiten ', styles: {} }, { type: 'docLink', props: { documentId: target } }], children: [] }]);
+    expect((await api.listTasks(false)).map((t) => t.text)).toEqual(['Nachbereiten @2026-12-06 14:00']);
+  });
+
   it('abhaken ändert den Block im Dokument und bleibt durchgestrichen stehen', async () => {
     const { api, plan } = await world();
     fireEvent.click(screen.getByRole('button', { name: 'Aufgaben' }));

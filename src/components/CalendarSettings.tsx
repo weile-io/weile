@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Calendar, WeileApi } from '../api/types';
+import { looksLikeEmail, MY_EMAILS_SETTING, normalizeEmail, readMyEmails } from '../lib/calendar';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
 
@@ -181,6 +182,101 @@ export function CalendarSettings({ api }: { api: WeileApi }) {
         {t('Die Adresse ist der private ICS- bzw. iCal-Link aus den Einstellungen des Kalenders (auch „webcal://“). Wer ihn kennt, kann den Kalender lesen: Weile speichert ihn unverschlüsselt in der Bibliothek, zeigt ihn nur gekürzt und nimmt ihn nicht in den Export auf.')}
       </p>
       {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
+      <MyEmails api={api} />
     </section>
+  );
+}
+
+/**
+ * Eigene E-Mail-Adressen (beliebig viele, z. B. Arbeit und privat): Teilnehmer mit diesen Adressen
+ * werden bei Terminen nicht zum Erwähnen oder Anlegen vorgeschlagen und nicht mitgezählt.
+ */
+function MyEmails({ api }: { api: WeileApi }) {
+  const [emails, setEmails] = useState<string[] | null>(null);
+  const [draft, setDraft] = useState('');
+  const [failure, setFailure] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api.getSetting(MY_EMAILS_SETTING).then(
+      (v) => alive && setEmails(readMyEmails(v)),
+      () => alive && setEmails([]),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+
+  const save = async (next: string[]) => {
+    setFailure(null);
+    try {
+      await api.setSetting(MY_EMAILS_SETTING, next);
+      setEmails(next);
+      return true;
+    } catch (e) {
+      setFailure(t('Einstellung nicht gespeichert: {e}', { e: String(e) }));
+      return false;
+    }
+  };
+
+  const add = async () => {
+    // Mehrere auf einmal: durch Komma, Semikolon oder Leerzeichen getrennt.
+    const parts = draft.split(/[\s,;]+/).map(normalizeEmail).filter(Boolean);
+    const bad = parts.filter((p) => !looksLikeEmail(p));
+    if (bad.length) {
+      setFailure(t('Keine E-Mail-Adresse: {text}', { text: bad.join(', ') }));
+      return;
+    }
+    if (!parts.length || !emails) return;
+    if (await save([...new Set([...emails, ...parts])])) setDraft('');
+  };
+
+  return (
+    <div className="wl-my-emails">
+      <h4 className="wl-help__subtitle">{t('Meine E-Mail-Adressen')}</h4>
+      <p className="wl-hint">{t('Bei Terminen wirst du mit diesen Adressen nicht als Teilnehmer vorgeschlagen. Trage alle ein, unter denen du eingeladen wirst (z. B. Arbeit und privat).')}</p>
+      {emails && emails.length > 0 && (
+        <ul className="wl-my-emails__list">
+          {emails.map((m) => (
+            <li key={m} className="wl-my-emails__item">
+              <span>{m}</span>
+              <button
+                type="button"
+                className="wl-btn wl-btn--small wl-btn--quiet"
+                aria-label={t('{email} entfernen', { email: m })}
+                onClick={() => void save(emails.filter((x) => x !== m))}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="wl-calendar-add"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}
+      >
+        <label>
+          {t('E-Mail-Adresse')}
+          <input
+            className="wl-input"
+            type="text"
+            inputMode="email"
+            autoComplete="email"
+            spellCheck={false}
+            placeholder={t('z. B. vorname@firma.de')}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+        </label>
+        <button type="submit" className="wl-btn" disabled={!draft.trim() || emails === null}>
+          {t('Hinzufügen')}
+        </button>
+      </form>
+      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
+    </div>
   );
 }

@@ -322,7 +322,12 @@ Decided on 06.12.2026, the same on all three platforms:
   a note are not shown; the note stands in for them.
 - **Clicking an event** opens a dialog: date and time, location, attendees with checkboxes —
   known people ticked („known“), unknown ones unticked („create new“). "Create note" creates the note,
-  ticked unknown attendees as people, and opens the note.
+  ticked unknown attendees as people, and opens the note. Unknown attendees with an email have
+  **That's me**: the address is added to your own addresses and the attendee disappears.
+- **My email addresses** (Settings → Calendar, below the subscriptions): any number of addresses
+  (work, personal …), several at once separated by comma, semicolon or space; each removable with
+  ×. Attendees with these addresses are left out of the dialog and of the attendee count in the
+  timeline. Stored in the setting `calendar.myEmails`.
 - **Sidebar of a note:** "Events" lists events within the sidebar's time window (±12 h by default) around the note's point in time;
   the note's own event is marked „Event of this note“, others offer "Open note" or "Create
   note".

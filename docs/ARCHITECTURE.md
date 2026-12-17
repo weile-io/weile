@@ -1025,6 +1025,13 @@ data.
 - **MCP:** `list_topics` (private topics hidden like private notes); `read_note` and
   `context_around` print "topic (no anchor time)" instead of a time.
 
+- **Text of `@` links (17.12.2026):** the core writes linked documents into the derived text
+  (task texts, start of text, search) as `@Title`, like people as `@Name`; a note without a title
+  as `@2026-12-16 19:40` (its point in time in its own zone, deliberately independent of the UI
+  language because the text is stored), a topic without a name not at all. Renaming, a new point
+  in time, switching note/topic, trash and restore of the target re-index the linking documents
+  (`reindex_linking`); `DERIVED_VERSION` 3 re-indexes existing libraries once.
+
 ### 6.17 Graph (17.12.2026, unreleased)
 
 - **What:** a graph of notes, topics, tags and people, similar to Obsidian's graph view: a global
@@ -1117,7 +1124,8 @@ data.
 - **Note from an event** (`src/components/EventNoteDialog.tsx`): title = event title, point in
   time = start, text = "Attendees: " with mentions, "Location: …". Attendees are matched to
   people by email first, then by name („Huber, Sepp“ is tried both ways). Unknown attendees are
-  offered unticked; ticked ones become people with their email (label "Work"). The event's
+  offered unticked; ticked ones become people with their email (label "Work"). Your own
+  addresses (setting `calendar.myEmails`, any number) are left out entirely. The event's
   description is **not** copied: it often holds dial-in links and PINs.
 - **Privacy:** the ICS address is a secret (whoever has it can read the calendar). It is stored
   in plain text in the library database (like everything else there) and shown shortened

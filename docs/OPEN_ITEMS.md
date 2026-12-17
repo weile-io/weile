@@ -355,8 +355,8 @@ order; details in the sections named.
   - The build of `aws-lc-rs` in the Windows and macOS CI jobs and installers.
   - The app in the real Tauri web views; the 30-minute refresh over hours and after sleep.
 - **Known gaps:**
-  - You appear among the attendees as an unknown person (Weile does not know your own email);
-    leaving the box unticked is enough, but it is noise. Idea: an "my email addresses" setting.
+  - Your own addresses must be entered once (Settings → Calendar, or "That's me" in the dialog);
+    until then you appear as an unknown attendee. Weile does not guess them from the calendar.
   - Not supported: `FREQ=HOURLY/MINUTELY`, `BYWEEKNO`, `BYYEARDAY`, `RANGE=THISANDFUTURE`,
     `VTIMEZONE` definitions of zones that have no IANA or known Windows name (shown as warnings).
   - The Windows time zone table is an excerpt; rare zones fall back to local time with a warning.
