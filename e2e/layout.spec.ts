@@ -287,6 +287,9 @@ test.describe('Graph', () => {
     await page.goto('/');
     await page.getByText('Architektur Weile').first().click();
     const side = page.getByRole('complementary', { name: 'Kontext' });
+    // Zugeklappt, bis man ihn einblendet.
+    await expect(side.getByRole('img', { name: /^Lokaler Graph:/ })).toHaveCount(0);
+    await side.getByRole('button', { name: 'Graph', exact: true }).click();
     await expect(side.getByRole('img', { name: /^Lokaler Graph:/ })).toBeVisible();
     await side.getByRole('button', { name: 'Im großen Graphen zeigen' }).click();
     await expect(page.getByText('Hervorgehoben: Architektur Weile und seine Verbindungen')).toBeVisible();

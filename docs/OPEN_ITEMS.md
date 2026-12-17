@@ -314,8 +314,9 @@ order; details in the sections named.
   drawing, hover and clicking a person, no overflow at 400/680/720 px in German and English.
 - **Not verified in the real app** (Tauri web views on macOS, Windows, Linux).
 - **Known gaps:**
-  - Performance with large libraries (thousands of notes) not measured. The sidebar loads the
-    whole graph again after each save and computes the neighbourhood in the browser.
+  - Performance with large libraries (thousands of notes) not measured. When expanded, the
+    sidebar loads the whole graph again after each save and computes the neighbourhood in the
+    browser (collapsed by default, then it loads nothing).
   - The canvas itself cannot be used with the keyboard; the search list is the accessible way.
   - Labels can overlap when points are close; they are hidden when zoomed out.
   - The side-by-side column and note windows have no "Show in the full graph".

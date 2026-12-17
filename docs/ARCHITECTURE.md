@@ -999,6 +999,8 @@ data.
   and screen readers is the search with its list of hits. Node kinds differ in **shape**, not only
   colour (circle, rounded square, diamond, ring).
 - **Settings:** `graphView` (filters, time axis) and `graphLocal` (open, depth, time axis).
+  The local graph starts collapsed; while collapsed it neither queries `graph` nor mounts the
+  canvas or the simulation.
 
 ## 7. Project structure & tools
 

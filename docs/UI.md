@@ -281,7 +281,9 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Mouse:** drag the background to pan, wheel to zoom, drag a point to move it, hover for name,
   kind and number of connections. + / − / ⤢ (show all) at the bottom right.
 - **Local graph** at the top of the context sidebar (notes and topics): the document and what is
-  directly connected to it, or "Two steps". Collapsible, remembered. "Show in the full graph" opens the
+  directly connected to it, or "Two steps". **Collapsed by default**: only after
+  clicking "Graph" is it loaded and drawn (saves work on every document switch and save).
+  Open or collapsed is remembered. "Show in the full graph" opens the
   Graph tab with the document highlighted. Without connections: a hint how to make some.
 
 ## 7d. Settings (13.12.2026)

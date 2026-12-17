@@ -107,13 +107,45 @@ describe('Graphansicht', () => {
 });
 
 describe('Lokaler Graph in der Seitenleiste', () => {
-  async function openPlan() {
+  async function openDoc(title: RegExp, expand = true) {
     const w = await world();
+    const graph = vi.spyOn(w.api, 'graph');
+    render(<App api={w.api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: title }));
+    const side = await screen.findByRole('complementary', { name: 'Kontext' });
+    if (expand) fireEvent.click(await within(side).findByRole('button', { name: 'Graph' }));
+    return { ...w, side, graph };
+  }
+  const openPlan = () => openDoc(/Planung/);
+
+  it('ist zunächst zugeklappt und lädt nichts; erst Einblenden lädt und zeichnet', async () => {
+    const { api, side, graph } = await openDoc(/Planung/, false);
+    const toggle = await within(side).findByRole('button', { name: 'Graph' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(side).queryByRole('img', { name: /^Lokaler Graph:/ })).toBeNull();
+    expect(within(side).queryByRole('combobox', { name: 'Tiefe' })).toBeNull();
+    expect(graph).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(await within(side).findByRole('img', { name: /^Lokaler Graph:/ })).toBeInTheDocument();
+    expect(graph).toHaveBeenCalledTimes(1);
+    await waitFor(async () => expect(await api.getSetting(LOCAL_GRAPH_SETTING)).toMatchObject({ open: true }));
+
+    fireEvent.click(toggle);
+    expect(within(side).queryByRole('img', { name: /^Lokaler Graph:/ })).toBeNull();
+    await waitFor(async () => expect(await api.getSetting(LOCAL_GRAPH_SETTING)).toMatchObject({ open: false }));
+  });
+
+  it('eingeblendet bleibt es beim nächsten Öffnen eingeblendet', async () => {
+    const w = await world();
+    await w.api.setSetting(LOCAL_GRAPH_SETTING, { open: true });
     render(<App api={w.api} now={() => BASE} />);
     fireEvent.click(await screen.findByRole('button', { name: /Planung/ }));
     const side = await screen.findByRole('complementary', { name: 'Kontext' });
-    return { ...w, side };
-  }
+    expect(await within(side).findByRole('img', { name: /^Lokaler Graph:/ })).toBeInTheDocument();
+    expect(within(side).getByRole('button', { name: 'Graph' })).toHaveAttribute('aria-expanded', 'true');
+  });
 
   it('zeigt das Dokument mit direkten Nachbarn; zwei Schritte erreichen Notizen über den Tag', async () => {
     const { api, side } = await openPlan();
@@ -125,22 +157,8 @@ describe('Lokaler Graph in der Seitenleiste', () => {
     await waitFor(async () => expect(await api.getSetting(LOCAL_GRAPH_SETTING)).toMatchObject({ open: true, depth: 2 }));
   });
 
-  it('lässt sich zuklappen; zugeklappt bleibt es beim nächsten Dokument', async () => {
-    const { api, side } = await openPlan();
-    const toggle = await within(side).findByRole('button', { name: 'Graph' });
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(within(side).queryByRole('img', { name: /^Lokaler Graph:/ })).toBeNull();
-    expect(within(side).queryByRole('combobox', { name: 'Tiefe' })).toBeNull();
-    await waitFor(async () => expect(await api.getSetting(LOCAL_GRAPH_SETTING)).toMatchObject({ open: false }));
-  });
-
   it('ohne Verbindungen ein Hinweis statt Graph', async () => {
-    const w = await world();
-    render(<App api={w.api} now={() => BASE} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Einkauf/ }));
-    const side = await screen.findByRole('complementary', { name: 'Kontext' });
+    const { side } = await openDoc(/Einkauf/);
     expect(await within(side).findByText('Noch keine Verbindungen. Mit @ verlinken oder einen #Tag setzen.')).toBeInTheDocument();
     expect(within(side).queryByRole('img', { name: /^Lokaler Graph:/ })).toBeNull();
   });

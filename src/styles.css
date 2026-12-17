@@ -530,8 +530,7 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-graph-legend__line--dashed { border-top-style: dashed; }
 .wl-localgraph { gap: 8px; }
 .wl-localgraph__toggle { border: none; background: none; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; display: inline-flex; align-items: center; gap: 4px; }
-.wl-localgraph__toggle::before { content: '▸'; font-size: 10px; }
-.wl-localgraph__toggle[aria-expanded='true']::before { content: '▾'; }
+.wl-localgraph__chevron { font-size: 10px; }
 .wl-localgraph__controls { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
 .wl-localgraph__axis { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
 .wl-localgraph__more { align-self: flex-start; }

@@ -12,7 +12,7 @@ interface LocalSettings {
   timeAxis: boolean;
 }
 
-const DEFAULTS: LocalSettings = { open: true, depth: 1, timeAxis: false };
+const DEFAULTS: LocalSettings = { open: false, depth: 1, timeAxis: false };
 
 interface Props {
   api: WeileApi;
@@ -75,6 +75,9 @@ export function LocalGraph({ api, docId, refreshKey, onOpen, onOpenPerson, onOpe
       <div className="wl-sidebar__row">
         <h2 className="wl-sidebar__h">
           <button type="button" className="wl-localgraph__toggle" aria-expanded={settings.open} onClick={() => change({ open: !settings.open })}>
+            <span className="wl-localgraph__chevron" aria-hidden="true">
+              {settings.open ? '▾' : '▸'}
+            </span>
             {t('Graph')}
           </button>
         </h2>
