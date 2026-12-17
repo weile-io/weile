@@ -319,7 +319,9 @@ pub fn create_person(
     if data.first_name.is_empty() && data.last_name.is_empty() {
         return Err("Give a first or last name.".into());
     }
-    let result = store.import_people(&[data], now).map_err(err)?;
+    let result = store
+        .as_agent(|s| s.import_people(&[data], now))
+        .map_err(err)?;
     if let Some(p) = result.created.into_iter().next() {
         return Ok((
             format!("Created: **{}** · id: `{}`", p.display_name, p.id),

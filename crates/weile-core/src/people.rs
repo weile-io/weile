@@ -13,7 +13,8 @@ use crate::model::*;
 use crate::store::{load_meta, meta_from_row, reindex_mentions, META_COLS};
 use crate::{Error, Result, Store};
 
-const PERSON_COLS: &str = "id, data, display_name, created_at, updated_at, deleted_at";
+const PERSON_COLS: &str =
+    "id, data, display_name, created_at, updated_at, deleted_at, agent_created";
 
 fn person_from_row(r: &Row) -> rusqlite::Result<Person> {
     let data: String = r.get(1)?;
@@ -24,6 +25,7 @@ fn person_from_row(r: &Row) -> rusqlite::Result<Person> {
         created_at: r.get(3)?,
         updated_at: r.get(4)?,
         deleted_at: r.get(5)?,
+        agent_created: r.get(6)?,
     })
 }
 
@@ -290,9 +292,9 @@ impl Store {
         let id = uuid::Uuid::now_v7().to_string();
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO people (id, data, display_name, sort_key, created_at, updated_at) \
-             VALUES (?1, '{}', '', '', ?2, ?2)",
-            params![id, now],
+            "INSERT INTO people (id, data, display_name, sort_key, created_at, updated_at, agent_created) \
+             VALUES (?1, '{}', '', '', ?2, ?2, ?3)",
+            params![id, now, self.agent_write],
         )?;
         write_row(&tx, &id, &d, now)?;
         let p = load_person(&tx, &id)?;
@@ -539,9 +541,9 @@ impl Store {
             emails.extend(mails);
             let id = uuid::Uuid::now_v7().to_string();
             tx.execute(
-                "INSERT INTO people (id, data, display_name, sort_key, created_at, updated_at) \
-                 VALUES (?1, '{}', '', '', ?2, ?2)",
-                params![id, now],
+                "INSERT INTO people (id, data, display_name, sort_key, created_at, updated_at, agent_created) \
+                 VALUES (?1, '{}', '', '', ?2, ?2, ?3)",
+                params![id, now, self.agent_write],
             )?;
             write_row(&tx, &id, d, now)?;
             let p = load_person(&tx, &id)?;
@@ -671,6 +673,7 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             deleted_at: None,
+            agent_created: false,
         };
         let v = serde_json::to_value(&p).unwrap();
         for key in [

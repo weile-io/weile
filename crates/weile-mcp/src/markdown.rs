@@ -4,8 +4,8 @@
 //! das Block-JSON. Verlustbehaftet (Farben, Ausrichtung u. ä. fallen weg).
 //!
 //! Schreiben: einfaches Markdown → Blöcke, nur Zeilenformate (Überschriften, Listen, Aufgaben,
-//! Zitat, Code) und `#tag` im Text. Mehr braucht ein Agent für eine neue Notiz nicht; alles
-//! andere bleibt als Text erhalten.
+//! Zitat, Code), `#tag`, Links auf Dokumente und Erwähnungen von Personen im Text. Mehr braucht ein
+//! Agent für eine neue Notiz nicht; alles andere bleibt als Text erhalten.
 
 use serde_json::{json, Map, Value};
 use weile_core::Block;
@@ -222,10 +222,19 @@ fn table(content: Option<&Value>, indent: &str, names: &Names) -> String {
 
 // ------------------------------------------------------------------------- Markdown → Blöcke
 
+/// Welche Verweise ein Agent setzen darf: nur auf Dokumente und Personen, die er sehen kann.
+pub struct Known<'a> {
+    /// Dokument existiert, ist nicht im Papierkorb und nicht privat.
+    pub document: &'a dyn Fn(&str) -> bool,
+    /// Person existiert und ist nicht im Papierkorb.
+    pub person: &'a dyn Fn(&str) -> bool,
+}
+
 /// Wandelt einfaches Markdown in BlockNote-Blöcke mit neuen IDs um. Jede nicht leere Zeile wird
 /// ein Block; Einrückung (2 Leerzeichen oder Tab) bei Listen ergibt Kindblöcke.
-/// `[@Name](person:ID)` wird zur Erwähnung, wenn `person_ok(ID)` zutrifft, sonst zu `@Name`.
-pub fn from_markdown(text: &str, person_ok: &dyn Fn(&str) -> bool) -> Vec<Block> {
+/// `[@Name](person:ID)` wird zur Erwähnung, wenn die Person bekannt ist, sonst zu `@Name`;
+/// `[[Titel]](weile:ID)` wird zum Link, wenn das Dokument bekannt ist, sonst zu `Titel`.
+pub fn from_markdown(text: &str, known: &Known) -> Vec<Block> {
     let mut roots: Vec<Block> = Vec::new();
     // Pfad der zuletzt angelegten Blöcke je Einrückungsebene, für Kindblöcke.
     let mut lines = text.lines().peekable();
@@ -260,7 +269,7 @@ pub fn from_markdown(text: &str, person_ok: &dyn Fn(&str) -> bool) -> Vec<Block>
         if kind == "divider" {
             continue; // Trennlinien gibt es im Standardschema nicht.
         }
-        let content = Some(Value::Array(inline_from_text(rest, person_ok)));
+        let content = Some(Value::Array(inline_from_text(rest, known)));
         props.extend(default_props());
         let list = matches!(
             kind,
@@ -340,16 +349,28 @@ fn classify(line: &str) -> (&'static str, Map<String, Value>, &str) {
     ("paragraph", props, line)
 }
 
-/// Text mit `#tag` und `[@Name](person:ID)` → Inline-Inhalt. Ein Tag beginnt am Zeilenanfang
-/// oder nach Leerraum.
-fn inline_from_text(text: &str, person_ok: &dyn Fn(&str) -> bool) -> Vec<Value> {
+/// Text mit `#tag`, `[[Titel]](weile:ID)` und `[@Name](person:ID)` → Inline-Inhalt. Ein Tag
+/// beginnt am Zeilenanfang oder nach Leerraum.
+fn inline_from_text(text: &str, known: &Known) -> Vec<Value> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
+        if let Some((title, id, len)) = doc_link(&chars[i..]) {
+            if (known.document)(&id) {
+                if !buf.is_empty() {
+                    out.push(text_node(&std::mem::take(&mut buf)));
+                }
+                out.push(json!({ "type": "docLink", "props": { "documentId": id } }));
+            } else {
+                buf.push_str(&title);
+            }
+            i += len;
+            continue;
+        }
         if let Some((name, id, len)) = person_link(&chars[i..]) {
-            if person_ok(&id) {
+            if (known.person)(&id) {
                 if !buf.is_empty() {
                     out.push(text_node(&std::mem::take(&mut buf)));
                 }
@@ -392,13 +413,32 @@ fn person_link(chars: &[char]) -> Option<(String, String, usize)> {
         return None;
     }
     let close = chars.iter().position(|c| *c == ']')?;
-    let name: String = chars[2..close].iter().collect();
-    const PREFIX: &str = "(person:";
-    let rest: String = chars[close + 1..].iter().take(PREFIX.len()).collect();
-    if rest != PREFIX || name.trim().is_empty() {
+    target(chars, 2, close, close + 1, "(person:")
+}
+
+/// Erkennt `[[Titel]](weile:ID)` am Anfang von `chars`: (Titel, ID, Länge in Zeichen).
+fn doc_link(chars: &[char]) -> Option<(String, String, usize)> {
+    if chars.len() < 2 || chars[0] != '[' || chars[1] != '[' {
         return None;
     }
-    let start = close + 1 + PREFIX.len();
+    let close = chars.windows(2).position(|w| w == [']', ']'])?;
+    target(chars, 2, close, close + 2, "(weile:")
+}
+
+/// Gemeinsamer Teil: Beschriftung `chars[from..to]`, danach ab `after` `prefix`, ID und `)`.
+fn target(
+    chars: &[char],
+    from: usize,
+    to: usize,
+    after: usize,
+    prefix: &str,
+) -> Option<(String, String, usize)> {
+    let name: String = chars[from..to].iter().collect();
+    let rest: String = chars[after..].iter().take(prefix.chars().count()).collect();
+    if rest != prefix || name.trim().is_empty() {
+        return None;
+    }
+    let start = after + prefix.chars().count();
     let end = start + chars[start..].iter().position(|c| *c == ')')?;
     let id: String = chars[start..end].iter().collect();
     if id.is_empty() || id.chars().any(char::is_whitespace) {
@@ -447,9 +487,18 @@ mod tests {
         person: &people,
     };
 
-    fn known(id: &str) -> bool {
+    fn known_person(id: &str) -> bool {
         id == "p1"
     }
+
+    fn known_document(id: &str) -> bool {
+        id == "d1"
+    }
+
+    const KNOWN: Known = Known {
+        document: &known_document,
+        person: &known_person,
+    };
 
     fn b(kind: &str, props: Value, content: Value, children: Vec<Block>) -> Block {
         Block {
@@ -531,7 +580,7 @@ mod tests {
     fn parses_markdown_into_blocks() {
         let blocks = from_markdown(
             "# Titel\n\nText mit #Idee und C# bleibt\n- eins\n  - [x] zwei\n3. drei\n> zitat\n```js\nlet a = 1;\n```",
-            &known,
+            &KNOWN,
         );
         let kinds: Vec<&str> = blocks.iter().map(|b| b.kind.as_str()).collect();
         assert_eq!(
@@ -566,13 +615,13 @@ mod tests {
     #[test]
     fn round_trip_keeps_text_and_tags() {
         let md = "## Plan\n- Preise #verein\n  - Spielplan\n- [ ] drucken";
-        assert_eq!(to_markdown(&from_markdown(md, &known), &NAMES), md);
+        assert_eq!(to_markdown(&from_markdown(md, &KNOWN), &NAMES), md);
     }
 
     #[test]
     fn person_mentions_round_trip() {
         let md = "Mit [@Anna Berger](person:p1) gesprochen #verein";
-        let blocks = from_markdown(md, &known);
+        let blocks = from_markdown(md, &KNOWN);
         let content = blocks[0].content.as_ref().unwrap();
         assert_eq!(
             content[1],
@@ -585,7 +634,7 @@ mod tests {
     fn unknown_or_malformed_person_links_stay_text() {
         let blocks = from_markdown(
             "[@Max](person:p9) und [@Eva](person: x) und [@](person:p1) und [@Anna](person:p1",
-            &known,
+            &KNOWN,
         );
         let content = blocks[0].content.as_ref().unwrap().as_array().unwrap();
         assert!(content.iter().all(|c| c["type"] == "text"), "{content:?}");
@@ -593,6 +642,26 @@ mod tests {
         assert_eq!(
             text,
             "@Max und [@Eva](person: x) und [@](person:p1) und [@Anna](person:p1"
+        );
+    }
+
+    #[test]
+    fn document_links_round_trip_and_unknown_ones_become_text() {
+        let md = "Siehe [[Planung]](weile:d1) und [[Arzt]](weile:d9) und [[x]](weile: d1)";
+        let blocks = from_markdown(md, &KNOWN);
+        let content = blocks[0].content.as_ref().unwrap().as_array().unwrap();
+        assert_eq!(
+            content[1],
+            json!({ "type": "docLink", "props": { "documentId": "d1" } })
+        );
+        assert_eq!(content[2]["text"], " und Arzt und [[x]](weile: d1)");
+        assert_eq!(content.len(), 3);
+        assert_eq!(
+            to_markdown(
+                &from_markdown("Siehe [[Planung]](weile:d1)", &KNOWN),
+                &NAMES
+            ),
+            "Siehe [[Planung]](weile:d1)"
         );
     }
 

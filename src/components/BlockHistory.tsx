@@ -96,7 +96,11 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
               const typeChanged = prev?.block && v.block && blockTypeLabel(prev.block) !== blockTypeLabel(v.block);
               const state = t(v.deleted ? 'Entfernt' : !prev ? 'Angelegt' : current ? 'Aktuell' : 'Geändert');
               return (
-                <li key={v.versionId} className="wl-blockhistory__item" aria-label={`${state}, ${when(v)}`}>
+                <li
+                  key={v.versionId}
+                  className="wl-blockhistory__item"
+                  aria-label={`${state}${v.byAgent ? `, ${t('von einem KI-Agenten')}` : ''}, ${when(v)}`}
+                >
                   <div className="wl-blockhistory__meta">
                     <span className="wl-blockhistory__when">{when(v)}</span>
                     <span className={`wl-blockhistory__state wl-blockhistory__state--${v.deleted ? 'deleted' : current ? 'current' : 'old'}`}>
@@ -105,6 +109,11 @@ export function BlockHistory({ api, documentId, blockId, readOnly, onRestore, on
                     {v.block && (
                       <span className="wl-blockhistory__type">
                         {typeChanged ? `${blockTypeLabel(prev!.block!)} → ${blockTypeLabel(v.block)}` : blockTypeLabel(v.block)}
+                      </span>
+                    )}
+                    {v.byAgent && (
+                      <span className="wl-agentmark" title={t('Von einem KI-Agenten geschrieben')}>
+                        {t('KI')}
                       </span>
                     )}
                   </div>

@@ -19,6 +19,8 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     enabled: false,
     running: false,
     allowWrite: false,
+    allowPeople: false,
+    allowEdit: false,
     peopleDetails: false,
     port: 47321,
     defaultPort: 47321,
@@ -36,6 +38,8 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     on(enabled ? { enabled, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN } : { enabled, running: false, url: null }),
   );
   api.setAgentAllowWrite = vi.fn(async (allowWrite: boolean) => on({ allowWrite }));
+  api.setAgentAllowPeople = vi.fn(async (allowPeople: boolean) => on({ allowPeople }));
+  api.setAgentAllowEdit = vi.fn(async (allowEdit: boolean) => on({ allowEdit }));
   api.setAgentPeopleDetails = vi.fn(async (peopleDetails: boolean) => on({ peopleDetails }));
   api.renewAgentToken = vi.fn(async () => on({ token: 'b'.repeat(64) }));
   return api;
@@ -80,15 +84,30 @@ describe('Zugang für KI-Agenten', () => {
     expect(await screen.findByText('b'.repeat(64))).toBeInTheDocument();
   });
 
-  it('Schreibrecht lässt sich getrennt erlauben', async () => {
+  it('Anlegen von Notizen, Anlegen von Personen und Ändern sind getrennt zu erlauben', async () => {
     const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
     render(<App api={api} now={() => BASE} />);
     openSettings();
-    const write = await screen.findByRole('checkbox', { name: /Neue Notizen und Personen anlegen/ });
+    const write = await screen.findByRole('checkbox', { name: 'Neue Notizen und Themen anlegen erlauben' });
+    const people = screen.getByRole('checkbox', { name: 'Neue Personen anlegen erlauben' });
+    const edit = screen.getByRole('checkbox', { name: /Bestehende Notizen und Themen ändern/ });
+    for (const box of [write, people, edit]) expect(box).not.toBeChecked();
+    expect(screen.queryByText(/Agenten löschen und überschreiben nichts/)).toBeNull();
+
+    fireEvent.click(edit);
+    await waitFor(() => expect(edit).toBeChecked());
+    expect(api.setAgentAllowEdit).toHaveBeenCalledWith(true);
+    expect(screen.getByText(/Ein Dokument, das in Weile offen ist, ändern sie nicht/)).toBeInTheDocument();
     expect(write).not.toBeChecked();
+    expect(people).not.toBeChecked();
+
     fireEvent.click(write);
     await waitFor(() => expect(write).toBeChecked());
     expect(api.setAgentAllowWrite).toHaveBeenCalledWith(true);
+    expect(api.setAgentAllowPeople).not.toHaveBeenCalled();
+    fireEvent.click(people);
+    await waitFor(() => expect(people).toBeChecked());
+    expect(api.setAgentAllowPeople).toHaveBeenCalledWith(true);
   });
 
   it('Kontaktdaten von Personen sind getrennt freizugeben und standardmäßig aus', async () => {
@@ -209,5 +228,60 @@ describe('Zugriffsprotokoll der KI-Agenten', () => {
     expect(argsText(JSON.stringify({ text: 'x'.repeat(80) }))).toBe(`text: „${'x'.repeat(60)}…“`);
     expect(argsText('{}')).toBe('');
     expect(argsText('kein json…')).toBe('kein json…');
+  });
+});
+
+describe('Änderungen durch KI-Agenten', () => {
+  it('ein offenes Dokument ist angemeldet, bis es zu ist und fertig gespeichert hat', async () => {
+    const api = agentApi();
+    const m = await api.createDocument('Europe/Berlin', BASE - 3_600_000);
+    await api.setTitle(m.id, 'Planung');
+    const order: string[] = [];
+    const opened = api.documentOpened.bind(api);
+    const load = api.getDocument.bind(api);
+    api.documentOpened = async (id) => {
+      order.push(`opened:${id === m.id}`);
+      return opened(id);
+    };
+    api.getDocument = async (id) => {
+      if (id === m.id) order.push('load');
+      return load(id);
+    };
+    // Das Speichern des Titels beim Schließen bleibt hängen, bis wir es freigeben.
+    let release: () => void = () => {};
+    const setTitle = api.setTitle.bind(api);
+    api.setTitle = (id, title) =>
+      new Promise((resolve, reject) => {
+        release = () => void setTitle(id, title).then(resolve, reject);
+      });
+
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Planung/ }));
+    const title = await screen.findByDisplayValue('Planung');
+    expect(order.slice(0, 2)).toEqual(['opened:true', 'load']);
+    expect(api.openDocuments.get(m.id)).toBe(1);
+
+    fireEvent.change(title, { target: { value: 'Planung neu' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Schließen' }));
+    await screen.findByRole('button', { name: /Planung/ }); // wieder in der Timeline
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.openDocuments.get(m.id)).toBe(1); // Titel noch nicht gespeichert
+    release();
+    await waitFor(() => expect(api.openDocuments.has(m.id)).toBe(false));
+    expect((await load(m.id)).title).toBe('Planung neu');
+  });
+
+  it('markiert Dokumente, die ein Agent angelegt oder geändert hat', async () => {
+    const api = agentApi();
+    const m = await api.createDocument('Europe/Berlin', BASE - 3_600_000);
+    await api.setTitle(m.id, 'Vom Agenten');
+    const load = api.getDocument.bind(api);
+    api.getDocument = async (id) => ({ ...(await load(id)), agentCreated: true, agentChangedAt: BASE + 2 * 3_600_000 });
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Vom Agenten/ }));
+    await screen.findByDisplayValue('Vom Agenten');
+    const mark = screen.getByText('KI').parentElement!;
+    expect(mark).toHaveAttribute('title', expect.stringMatching(/^Von einem KI-Agenten angelegt\. Zuletzt von einem KI-Agenten geändert: /));
+    expect(mark).toHaveTextContent(/Von einem KI-Agenten angelegt\./);
   });
 });

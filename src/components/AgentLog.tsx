@@ -10,6 +10,9 @@ const PAGE = 50;
 const REFS_SHOWN = 6;
 
 /** Lesbare Namen der Werkzeuge; der technische Name steht im Tooltip. */
+/** Werkzeuge, die etwas anlegen oder ändern. */
+const WRITES = new Set(['create_note', 'create_topic', 'create_person', 'update_task', 'append_to_note']);
+
 function toolLabel(tool: string): string {
   switch (tool) {
     case 'search_notes':
@@ -30,6 +33,12 @@ function toolLabel(tool: string): string {
       return t('Historie abgefragt');
     case 'create_note':
       return t('Notiz angelegt');
+    case 'create_topic':
+      return t('Thema angelegt');
+    case 'update_task':
+      return t('Aufgabe geändert');
+    case 'append_to_note':
+      return t('Text an Dokument angehängt');
     case 'search_people':
       return t('Personen gesucht');
     case 'read_person':
@@ -91,7 +100,11 @@ function Entry({ entry, onOpen }: { entry: AgentLogEntry; onOpen?: (ref: AgentLo
       {args && <div className="wl-agentlog__args">{args}</div>}
       {entry.refs.length > 0 && (
         <div className="wl-agentlog__refs">
-          <span className="wl-hint">{tn(entry.refs.length, 'Erhalten (1):', 'Erhalten ({n}):')}</span>
+          <span className="wl-hint">
+            {WRITES.has(entry.tool)
+              ? tn(entry.refs.length, 'Betrifft (1):', 'Betrifft ({n}):')
+              : tn(entry.refs.length, 'Erhalten (1):', 'Erhalten ({n}):')}
+          </span>
           {refs.map((r) => {
             const note = refNote(r);
             const label = (

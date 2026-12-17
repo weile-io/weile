@@ -219,7 +219,18 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     <div className="wl-docwrap">
       <main className="wl-person-page">
         <div className="wl-doc__head">
-          <h1 className="wl-person-page__name">{person.displayName}</h1>
+          <h1 className="wl-person-page__name">
+            {person.displayName}
+            {person.agentCreated && (
+              <>
+                {' '}
+                <span className="wl-agentmark" title={t('Von einem KI-Agenten angelegt.')}>
+                  <span aria-hidden="true">{t('KI')}</span>
+                  <span className="wl-visually-hidden">{t('Von einem KI-Agenten angelegt.')}</span>
+                </span>
+              </>
+            )}
+          </h1>
           {!trashed && (
             <button type="button" className="wl-btn" title={t('In den Papierkorb verschieben')} onClick={() => void moveToTrash()}>
               {t('Löschen')}

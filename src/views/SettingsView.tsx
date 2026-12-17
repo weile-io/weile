@@ -273,14 +273,39 @@ function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: Ag
             )}
           </p>
           {status.enabled && (
-            <label className="wl-help__check">
-              <input
-                type="checkbox"
-                checked={status.allowWrite}
-                onChange={(e) => void run(() => api.setAgentAllowWrite(e.target.checked))}
-              />
-              {t('Neue Notizen und Personen anlegen erlauben (bestehende werden nie geändert)')}
-            </label>
+            <>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowWrite}
+                  onChange={(e) => void run(() => api.setAgentAllowWrite(e.target.checked))}
+                />
+                {t('Neue Notizen und Themen anlegen erlauben')}
+              </label>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowPeople}
+                  onChange={(e) => void run(() => api.setAgentAllowPeople(e.target.checked))}
+                />
+                {t('Neue Personen anlegen erlauben')}
+              </label>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowEdit}
+                  onChange={(e) => void run(() => api.setAgentAllowEdit(e.target.checked))}
+                />
+                {t('Bestehende Notizen und Themen ändern erlauben (Aufgaben: Phase und Fälligkeit; Text am Ende anhängen)')}
+              </label>
+              {(status.allowWrite || status.allowPeople || status.allowEdit) && (
+                <p className="wl-hint">
+                  {t(
+                    'Agenten löschen und überschreiben nichts. Ein Dokument, das in Weile offen ist, ändern sie nicht. Jede Änderung steht in der Historie und lässt sich zurücksetzen; was ein Agent angelegt oder geändert hat, ist mit „KI“ markiert.',
+                  )}
+                </p>
+              )}
+            </>
           )}
           {status.enabled && (
             <label className="wl-help__check">

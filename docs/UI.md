@@ -276,13 +276,20 @@ Decided on 06.12.2026, the same on all three platforms:
   as the active tab.
 - One page with groups to scroll through, no tabs (there are too few for that):
   **General** (keep running in the background, autostart, quick-note shortcut), **Tasks**
-  (reminders), **Data**, **AI agents** (access, write permission, contact details, port, address,
-  token, command for Claude Code, access log).
+  (reminders), **Data**, **AI agents** (access; three write permissions: "create notes and
+  topics", "create people", "change existing notes and topics"; contact details, port, address,
+  token, command for Claude Code, access log). While any write permission is on, a hint says that
+  agents never delete or overwrite anything, leave open documents alone, and that their work is
+  in the history and marked „KI“.
+- **„KI“ mark** (17.12.2026): a small outlined chip ("AI" in English) in the document head next
+  to the anchor time, on a person's name, and on agent-written versions in a block's history. The
+  tooltip and screen-reader text say "Created by an AI agent." and/or "Last changed by an AI
+  agent: <time>" (a change within a minute of creating counts as part of creating).
 - **Access log** (17.12.2026), below the agent settings, shown whenever the desktop app runs:
   newest first, 50 at a time ("Show older"). Each entry: day · time, what happened in words
   ("Searched notes", "Listed tasks"; the tool name is the tooltip), the arguments in short
   (`query: „watt“ · phase: „waiting“`, empty ones left out), "refused or failed" in red, and
-  "Received (n):" with the documents and people as chips (first six, then "+n more"). A chip
+  "Received (n):" (for tools that write: "Affects (n):") with the documents and people as chips (first six, then "+n more"). A chip
   opens the document or person; chips note "Topic", "Person", "in the trash" (not clickable) or
   "private, ID only". "Clear log" asks once inline ("Yes, clear the log" / "Cancel"). New calls
   appear live. Narrow windows: address and token stand below their label, the port hint wraps.

@@ -24,7 +24,7 @@ pub fn is_private(meta: &DocumentMeta) -> bool {
 }
 
 /// Lädt die Metadaten und weist gelöschte oder private Dokumente ab (wie „nicht gefunden“).
-fn visible_meta(store: &Store, id: &str) -> Result<DocumentMeta, String> {
+pub(crate) fn visible_meta(store: &Store, id: &str) -> Result<DocumentMeta, String> {
     let meta = store.get_meta(id).map_err(err)?;
     if meta.deleted_at.is_some() || is_private(&meta) {
         return Err(format!("Not found: {id}"));
@@ -142,13 +142,22 @@ pub struct HistoryArgs {
 pub struct CreateArgs {
     /// Content as simple Markdown: paragraphs, `#` headings, lists (`-`, `1.`),
     /// tasks (`- [ ]`), quotes (`>`), code blocks. `#word` in the text becomes a tag,
-    /// `[@Name](person:ID)` a mention of a person (ID from `search_people`).
+    /// `[@Name](person:ID)` a mention of a person (ID from `search_people`),
+    /// `[[Title]](weile:ID)` a link to a note or topic (ID from `search_notes` or `list_topics`).
     pub text: String,
     /// Optional title.
     pub title: Option<String>,
     /// Anchor time, ISO 8601 (default: now). The point in time the note refers to, e.g. the
     /// start of a meeting.
     pub anchor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct CreateTopicArgs {
+    /// Title of the topic, e.g. the name of a project. Required.
+    pub title: String,
+    /// Optional content as simple Markdown (same format as in `create_note`).
+    pub text: Option<String>,
 }
 
 // ------------------------------------------------------------------------- Lesen
@@ -406,6 +415,19 @@ pub fn history(store: &Store, a: HistoryArgs) -> ToolResult {
 
 // ------------------------------------------------------------------------- Schreiben
 
+/// Markdown eines Agenten → Blöcke. Links und Erwähnungen nur auf Sichtbares (sonst bleibt Text).
+pub(crate) fn import(store: &Store, text: &str) -> Vec<weile_core::Block> {
+    let document = |id: &str| visible_meta(store, id).is_ok();
+    let person = |id: &str| crate::people::visible_name(store, id).is_some();
+    markdown::from_markdown(
+        text,
+        &markdown::Known {
+            document: &document,
+            person: &person,
+        },
+    )
+}
+
 /// Legt ein neues Dokument an und gibt dessen ID zurück (zweiter Wert für Ereignisse).
 pub fn create_note(
     store: &mut Store,
@@ -422,17 +444,19 @@ pub fn create_note(
         .map(|s| time::parse(s, tz, false))
         .transpose()?;
     let tz_name = tz.iana_name().unwrap_or("UTC").to_string();
-    let meta = store.create_document(now, &tz_name, anchor).map_err(err)?;
-    if let Some(t) = a.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        store.set_title(&meta.id, t, now).map_err(err)?;
-    }
-    let blocks = markdown::from_markdown(&a.text, &|id| {
-        crate::people::visible_name(store, id).is_some()
-    });
-    if !blocks.is_empty() {
-        store.save_document(&meta.id, &blocks, now).map_err(err)?;
-    }
-    let meta = store.get_meta(&meta.id).map_err(err)?;
+    let blocks = import(store, &a.text);
+    let meta = store
+        .as_agent(|s| {
+            let meta = s.create_document(now, &tz_name, anchor)?;
+            if let Some(t) = a.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                s.set_title(&meta.id, t, now)?;
+            }
+            if !blocks.is_empty() {
+                s.save_document(&meta.id, &blocks, now)?;
+            }
+            s.get_meta(&meta.id)
+        })
+        .map_err(err)?;
     Ok((
         format!(
             "Created: **{}** · {} · id: `{}`",
@@ -440,6 +464,47 @@ pub fn create_note(
             time::format(meta.anchor_at, &meta.anchor_tz),
             meta.id
         ),
+        meta.id,
+    ))
+}
+
+/// Legt ein neues Thema an. Gibt es schon ein sichtbares Thema mit diesem Titel, wird keins
+/// angelegt (Agenten legen sonst leicht Dubletten an).
+pub fn create_topic(
+    store: &mut Store,
+    a: CreateTopicArgs,
+    tz_name: &str,
+    now: i64,
+) -> Result<(String, String), String> {
+    let wanted = a.title.trim();
+    if wanted.is_empty() {
+        return Err("Give a title.".into());
+    }
+    let existing = store
+        .list_topics()
+        .map_err(err)?
+        .into_iter()
+        .map(|t| t.meta)
+        .find(|m| !is_private(m) && m.title.trim().to_lowercase() == wanted.to_lowercase());
+    if let Some(m) = existing {
+        return Err(format!(
+            "A topic with this title already exists: **{}** · id: `{}`. Nothing was created.",
+            title(&m),
+            m.id
+        ));
+    }
+    let blocks = import(store, a.text.as_deref().unwrap_or(""));
+    let meta = store
+        .as_agent(|s| {
+            let meta = s.create_topic(now, tz_name, wanted)?;
+            if !blocks.is_empty() {
+                s.save_document(&meta.id, &blocks, now)?;
+            }
+            s.get_meta(&meta.id)
+        })
+        .map_err(err)?;
+    Ok((
+        format!("Created topic: **{}** · id: `{}`", title(&meta), meta.id),
         meta.id,
     ))
 }

@@ -222,6 +222,8 @@ mod tests {
                 next_due_at: Some(1),
                 next_due_all_day: true,
                 kind: weile_core::DocumentKind::Note,
+                agent_created: false,
+                agent_changed_at: None,
             },
         }
     }

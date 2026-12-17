@@ -113,8 +113,12 @@ Tools: `search_notes`, `list_notes`, `read_note` (Markdown; earlier states with 
 `context_around` (close in time, edited in parallel, backlinks), `note_history`, `list_topics`,
 `list_tasks` (phase, due date, overdue; filter by phase, due date or text), `list_tags`,
 `search_people`, `read_person` (company, department, position, notes mentioning the person,
-changes over time, the state at a point in time with `at`) and, only if allowed, `create_note`
-and `create_person`. An agent never changes existing notes or people. It sees people's contact
+changes over time, the state at a point in time with `at`). Writing needs its own permission
+for each of three kinds: `create_note` and `create_topic`; `create_person`; and changing existing
+documents with `update_task` (phase, due date) and `append_to_note` (text at the end). Agents never
+delete or overwrite anything, never change people, and never touch a document that is open in
+Weile; their changes are separate versions in the history and are marked “KI” (“AI”) in the app.
+It sees people's contact
 details (email, phone, address, birthday, note) only if they have been explicitly shared.
 Documents tagged `#privat` or `#private` and documents in the trash are hidden from it. Whatever an agent reads
 is sent to the provider of its language model. Every call is recorded in an **access log** in

@@ -1,6 +1,6 @@
 //! Startet den MCP-Server ohne die App, für Tests mit echten Clients:
 //! `cargo run -p weile-mcp --example serve -- <datenbank> [port]`
-//! Gibt Adresse und Token aus; Schreiben ist erlaubt.
+//! Gibt Adresse und Token aus; Anlegen und Ändern sind erlaubt.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,9 @@ async fn main() {
     let shared = weile_mcp::Shared {
         store: Arc::new(Mutex::new(store)),
         allow_write: Arc::new(AtomicBool::new(true)),
+        allow_people: Arc::new(AtomicBool::new(true)),
+        allow_edit: Arc::new(AtomicBool::new(true)),
+        is_open: Arc::new(|_: &str| false),
         people_details: Arc::new(AtomicBool::new(true)),
         on_change: Arc::new(|id: &str| eprintln!("geändert: {id}")),
         on_access: Arc::new(|| {}),

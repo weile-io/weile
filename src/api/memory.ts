@@ -101,6 +101,8 @@ export interface MemoryApiExtras {
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
   recordAgentCall: (entry: Omit<AgentLogEntry, 'id'>) => void;
+  /** Dokumente, die gerade ein Editor offen hat (`documentOpened` ohne `documentClosed`), mit Anzahl. */
+  openDocuments: Map<string, number>;
 }
 
 export function createMemoryApi(clock: () => number = Date.now): WeileApi & MemoryApiExtras {
@@ -113,6 +115,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const handlers = new Map<string, Set<() => void>>();
   const calls: string[] = [];
   const agentLog: AgentLogEntry[] = [];
+  const openDocuments = new Map<string, number>();
   let languageChoice: LangChoice = 'system';
   // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
   const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
@@ -573,6 +576,20 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async setAgentAllowWrite() {
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
+    async setAgentAllowPeople() {
+      throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
+    },
+    async setAgentAllowEdit() {
+      throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
+    },
+    async documentOpened(id: string) {
+      openDocuments.set(id, (openDocuments.get(id) ?? 0) + 1);
+    },
+    async documentClosed(id: string) {
+      const n = (openDocuments.get(id) ?? 0) - 1;
+      if (n > 0) openDocuments.set(id, n);
+      else openDocuments.delete(id);
+    },
     async setAgentPeopleDetails() {
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
@@ -708,5 +725,5 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     agentLog.unshift({ ...clone(entry), id: agentLog.length + 1 });
     emit('agent-activity');
   };
-  return Object.assign(api, { exports, downloads, triggerQuickNote, emit, calls, recordAgentCall });
+  return Object.assign(api, { exports, downloads, triggerQuickNote, emit, calls, recordAgentCall, openDocuments });
 }

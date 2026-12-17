@@ -10,12 +10,13 @@ use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use weile_core::Store;
 
+use crate::edit::{self, AppendArgs, UpdateTaskArgs};
 use crate::people::{self, CreatePersonArgs, PeopleArgs, PersonArgs};
 use crate::tasks::{self, TagsArgs, TasksArgs};
 use crate::time;
 use crate::tools::{
-    self, AroundArgs, CreateArgs, HistoryArgs, ListArgs, ReadArgs, SearchArgs, ToolResult,
-    TopicsArgs,
+    self, AroundArgs, CreateArgs, CreateTopicArgs, HistoryArgs, ListArgs, ReadArgs, SearchArgs,
+    ToolResult, TopicsArgs,
 };
 
 /// Wird nach jeder Änderung durch einen Agenten mit der ID des neuen Dokuments bzw. der neuen
@@ -26,12 +27,21 @@ pub type OnChange = Arc<dyn Fn(&str) + Send + Sync>;
 /// Zugriffsprotokoll dann neu an).
 pub type OnAccess = Arc<dyn Fn() + Send + Sync>;
 
-/// Gemeinsamer Zustand aller Verbindungen.
+/// Hat der Nutzer das Dokument gerade in der App offen? Dann darf ein Agent es nicht ändern.
+/// Wird bei gesperrtem Store gefragt; die App meldet ein Dokument an, bevor sie es lädt.
+pub type IsOpen = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Gemeinsamer Zustand aller Verbindungen. Die Freigaben wirken sofort, ohne Neustart.
 #[derive(Clone)]
 pub struct Shared {
     pub store: Arc<Mutex<Store>>,
-    /// Darf der Agent neue Dokumente anlegen? Wirkt sofort, ohne Neustart des Servers.
+    /// Darf der Agent neue Notizen und Themen anlegen?
     pub allow_write: Arc<AtomicBool>,
+    /// Darf der Agent neue Personen anlegen?
+    pub allow_people: Arc<AtomicBool>,
+    /// Darf der Agent bestehende Dokumente ändern (Aufgaben, Text anhängen)?
+    pub allow_edit: Arc<AtomicBool>,
+    pub is_open: IsOpen,
     /// Darf der Agent Kontaktdaten von Personen lesen (E-Mail, Telefon, Adresse …)? Wirkt sofort.
     pub people_details: Arc<AtomicBool>,
     pub on_change: OnChange,
@@ -61,6 +71,12 @@ allowed them. `search_people` finds people by name, company and department.\n\
 Tasks are checklist items in notes and topics, with a phase (open, in progress, waiting, done, \
 archived) and an optional due date: `list_tasks` answers questions like “what is overdue?” or \
 “what am I waiting for?”. `list_tags` shows the tags in use.\n\
+Writing needs the user's permission in Weile, separately for creating notes and topics, creating \
+people and changing existing documents. Changes never delete anything: `update_task` sets a \
+task's phase or due date, `append_to_note` adds text at the end, and every change is kept in the \
+history. A document the user has open in Weile cannot be changed. Everything an agent writes is \
+marked as written by an agent. Link to existing documents with [[Title]](weile:ID) and to people \
+with [@Name](person:ID); don't create a topic or person that already exists.\n\
 Every tool call is recorded in an access log that the user can see in Weile.";
 
 #[derive(Clone)]
@@ -104,12 +120,42 @@ impl WeileServer {
         result
     }
 
-    fn check_write(&self) -> Result<(), String> {
-        if self.shared.allow_write.load(Ordering::Relaxed) {
+    fn check(flag: &AtomicBool, what: &str) -> Result<(), String> {
+        if flag.load(Ordering::Relaxed) {
             Ok(())
         } else {
-            Err("Creating is not allowed in Weile (Settings → Access for AI agents).".into())
+            Err(format!(
+                "{what} is not allowed in Weile (Settings → Access for AI agents)."
+            ))
         }
+    }
+
+    fn check_write(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_write, "Creating notes and topics")
+    }
+
+    fn check_people(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_people, "Creating people")
+    }
+
+    fn check_edit(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_edit, "Changing existing documents")
+    }
+
+    /// Schreibt mit `f`, meldet das geänderte Dokument bzw. die Person und protokolliert.
+    fn write(
+        &self,
+        tool: &str,
+        args: String,
+        allowed: Result<(), String>,
+        f: impl FnOnce(&mut Store) -> Result<(String, String), String>,
+    ) -> ToolResult {
+        let r = allowed.and_then(|_| {
+            let (msg, id) = self.with(f)?;
+            (self.shared.on_change)(&id);
+            Ok(msg)
+        });
+        self.logged(tool, args, r)
     }
 }
 
@@ -242,7 +288,7 @@ impl WeileServer {
     #[tool(
         description = "Create a new person (existing people are never changed; if one with the \
                        same name or email already exists, nothing is created). Only possible if \
-                       the user has allowed creating in Weile.",
+                       the user has allowed creating people in Weile.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -251,12 +297,9 @@ impl WeileServer {
     )]
     fn create_person(&self, Parameters(a): Parameters<CreatePersonArgs>) -> ToolResult {
         let args = summary(&a);
-        let r = self.check_write().and_then(|_| {
-            let (msg, id) = self.with(|s| people::create_person(s, a, now()))?;
-            (self.shared.on_change)(&id);
-            Ok(msg)
-        });
-        self.logged("create_person", args, r)
+        self.write("create_person", args, self.check_people(), |s| {
+            people::create_person(s, a, now())
+        })
     }
 
     #[tool(
@@ -271,8 +314,8 @@ impl WeileServer {
     }
 
     #[tool(
-        description = "Create a new note (existing notes are never changed). Only possible if the \
-                       user has allowed it in Weile.",
+        description = "Create a new note, pinned to a point in time. Only possible if the user \
+                       has allowed creating notes and topics in Weile.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -281,13 +324,67 @@ impl WeileServer {
     )]
     fn create_note(&self, Parameters(a): Parameters<CreateArgs>) -> ToolResult {
         let args = summary(&a);
-        let r = self.check_write().and_then(|_| {
-            let tz = time::local_tz();
-            let (msg, id) = self.with(|s| tools::create_note(s, a, &tz, now()))?;
-            (self.shared.on_change)(&id);
-            Ok(msg)
-        });
-        self.logged("create_note", args, r)
+        let tz = time::local_tz();
+        self.write("create_note", args, self.check_write(), |s| {
+            tools::create_note(s, a, &tz, now())
+        })
+    }
+
+    #[tool(
+        description = "Create a new topic: a document without a point in time for what is \
+                       generally true, e.g. about a project. If a topic with the same title \
+                       exists, nothing is created. Only possible if the user has allowed \
+                       creating notes and topics in Weile.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    fn create_topic(&self, Parameters(a): Parameters<CreateTopicArgs>) -> ToolResult {
+        let args = summary(&a);
+        self.write("create_topic", args, self.check_write(), |s| {
+            tools::create_topic(s, a, &time::local_tz_name(), now())
+        })
+    }
+
+    #[tool(
+        description = "Change a task: set its phase (e.g. done or waiting) and/or its due date. \
+                       Get the IDs from `list_tasks`. Not possible while the user has the \
+                       document open in Weile. Only possible if the user has allowed changing \
+                       existing documents in Weile; the previous state stays in the history.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true
+        )
+    )]
+    fn update_task(&self, Parameters(a): Parameters<UpdateTaskArgs>) -> ToolResult {
+        let args = summary(&a);
+        let tz = time::local_tz();
+        let is_open = self.shared.is_open.clone();
+        self.write("update_task", args, self.check_edit(), |s| {
+            edit::update_task(s, a, &*is_open, &tz, now())
+        })
+    }
+
+    #[tool(
+        description = "Append text (Markdown, e.g. new tasks) at the end of an existing note or \
+                       topic; nothing in it is changed or removed. Not possible while the user \
+                       has the document open in Weile. Only possible if the user has allowed \
+                       changing existing documents in Weile.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    fn append_to_note(&self, Parameters(a): Parameters<AppendArgs>) -> ToolResult {
+        let args = summary(&a);
+        let is_open = self.shared.is_open.clone();
+        self.write("append_to_note", args, self.check_edit(), |s| {
+            edit::append_to_note(s, a, &*is_open, now())
+        })
     }
 }
 

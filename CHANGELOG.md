@@ -11,7 +11,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [0.2.0] - 2026-12-16
 
-> **Before updating:** this version upgrades the library to database schema 9. Weile 0.1.0 cannot
+> **Before updating:** this version upgrades the library to database schema 10. Weile 0.1.0 cannot
 > open it afterwards (it says so and changes nothing). A backup is made automatically before the
 > upgrade, in the library's `backups` folder.
 
@@ -32,16 +32,29 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **Access log for AI agents** in Settings: every tool call with time, arguments and the documents
   and people the agent received (references only, kept for 90 days); entries open the document or
   person, and the log can be cleared.
+- MCP tool `create_topic` (refuses a title that already exists), and `[[Title]](weile:ID)` in text
+  from an agent becomes a link to that note or topic.
+- MCP tools that change existing documents, behind their own permission (off by default):
+  `update_task` sets a task's phase and/or due date (`list_tasks` now gives each task's ID), and
+  `append_to_note` adds Markdown at the end of a note or topic. A document that is open in Weile
+  (main window, second pane or its own window) is never changed; the agent is told to ask the user
+  to close it.
+- Whatever an agent creates or changes is marked “KI” (“AI”) on the document or person; in a
+  block's history, versions written by an agent are marked too and are never merged with the
+  user's own edits, so they can be undone separately.
 - [`scripts/macos-build-from-source.sh`](https://github.com/weile-io/weile/blob/main/scripts/macos-build-from-source.sh)
   builds, installs and starts Weile from source on a Mac where unsigned downloads may not be
   opened, either from `main` or from a release tag (`--ref v0.2.0`). Not yet tried on a real Mac.
 
 ### Changed
 
-- Database schema 9: `tasks.status` (schema 7), `documents.kind` (schema 8) and the agent access
-  log (schema 9). Upgrading a 0.1.0 library keeps notes, tasks and history; tested with a library
+- Database schema 10: `tasks.status` (schema 7), `documents.kind` (schema 8), the agent access
+  log (schema 9) and where agents wrote (schema 10). Upgrading a 0.1.0 library keeps notes, tasks and history; tested with a library
   created by 0.1.0.
 - MCP error messages about times are in English like all other agent output.
+- Permissions for AI agents are split: creating notes and topics, creating people, and changing
+  existing documents are allowed separately. Creating people keeps the earlier setting ("create
+  notes and people") until it is changed.
 - Settings in narrow windows: the agent address and token no longer break character by
   character.
 - The `@` menu is grouped into People, Topics and Documents; "Create new person/topic" comes last

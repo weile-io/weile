@@ -35,14 +35,16 @@ order; details in the sections named.
 5. **Open language gaps** (section 2c): system language detection on Windows/Linux, macOS app menu
    after a switch, open note windows switch only when reopened, stored „Ohne Namen“.
 6. **Release 0.2.0** (prepared 16.12.2026: versions, dated changelog with an upgrade warning at
-   the top; since 17.12.2026 it also contains `list_tasks`, `list_tags` and the access log, and
-   with them schema 9). The update from 0.1.0 is verified on the core level: a library created by the 0.1.0
+   the top; since 17.12.2026 it also contains `list_tasks`, `list_tags`, the access log and the
+   MCP write tools with separate permissions, and with them schema 10). The update from 0.1.0 is
+   verified on the core level: a library created by the 0.1.0
    code opens with 0.2.0, is migrated from schema 6 to 8 (now 9) with a backup
    (`backups/…-vor-migration.db`), and notes, tasks, their states and history are kept; 0.1.0
    then refuses the library with "schema 8, this version knows 6" and leaves it unchanged
-   (repeated on 17.12.2026 with schema 9: 6 → 9 with backup, data kept, the log works). **Not
-   verified:** the same in the installed app, and Kanban and topics in the real app (sections 2d,
-   2e). After the merge: tag `v0.2.0` (docs/RELEASING.md step 4), check the draft, publish.
+   (repeated on 17.12.2026 with schema 9: 6 → 9 with backup, data kept, the log works; schema 10
+   only through the migration tests, not yet with a 0.1.0 library). **Not verified:** the same in
+   the installed app, Kanban and topics in the real app (sections 2d, 2e), and the MCP write tools
+   with a real agent (section 4b). After the merge: tag `v0.2.0` (docs/RELEASING.md step 4), check the draft, publish.
    Known detail: the backup file name is German (`vor-migration`) in either UI language.
 7. **Build script for macOS** (`scripts/macos-build-from-source.sh`, section 3): run it once on a
    real Mac, first without and then with `--ref v0.2.0` (after the tag), and fix what fails.
@@ -59,6 +61,9 @@ order; details in the sections named.
 - Script to build, install and start Weile from source on macOS, including release tags and a
   check that the library is not newer than the source (PRs #38, #39; section 3).
 - MCP: `list_tasks`, `list_tags` and an access log in Settings (section 4b).
+- MCP writing (17.12.2026): `create_topic`, links in agent text, `update_task`, `append_to_note`;
+  three separate permissions; no edits to open documents; „KI“ marks and separate agent versions
+  in the history (section 4b, ARCHITECTURE.md 6.9).
 
 ## 1. Features (not yet implemented)
 
@@ -66,7 +71,7 @@ order; details in the sections named.
 |---|---|---|
 | F7 | **Re-import of the JSON export** | The format (version 1, with full history) is designed for it, but there is no import. That is why the export is not a backup. Not to be built for now: restoring goes through database backups (F21). |
 | F11 | **Transfer from a phone** (postponed) | So far contradicts the non-goal "mobile/sync" (ARCHITECTURE.md 1). To clarify first: text only, or photos/voice notes too (attachments were missing entirely), which phone, which sync service. For attachments see F23. The anchor time must be the capture time on the phone, not the import time. Favourite: an inbox folder via an existing sync service (file with timestamp → document). Alternative: Weile as a LocalSend receiver on the Wi-Fi (open protocol, port 53317). A dedicated phone app with sync only if neither is enough. |
-| F13 | **Agents edit existing notes** | Deliberately not built (ARCHITECTURE.md 6.9): the editor always saves its whole state and would remove the agent's changes again. It would need a version check on save (e.g. via `updated_at`) and a reload in the open editor on `documents-changed`. Only tackle if "create only" is not enough in daily use. |
+| F13 | **Agents edit open notes** | Since 17.12.2026 agents may change closed documents (`update_task`, `append_to_note`, ARCHITECTURE.md 6.9); an open one is refused. Editing an open document would need a version check on save (e.g. via `updated_at`) and a reload in the open editor on `documents-changed`. Only tackle if "close it first" gets in the way in daily use, e.g. because the main window always shows some note. |
 | F15 | **People: business validity date** | The history only knows the time of editing. "Moves to sales from 1 Nov", entered after the fact, is attributed wrongly for notes before that. The fix would be an optional "valid from" per change (bitemporal); only build it if it gets in the way in daily use. |
 | F16 | **People: restore a version** | The history shows changes; a "Restore this state" is missing. |
 | F17 | **Merge people** | Duplicate entries (e.g. after an import with different spelling) cannot be merged; mentions would have to be re-pointed in the process. |
@@ -292,7 +297,8 @@ order; details in the sections named.
   preview).
 - **Not verified in the real app** (Tauri web views on macOS, Windows, Linux).
 - **Known gaps:**
-  - The MCP server cannot create topics or convert notes; `create_note` always creates a note.
+  - The MCP server cannot convert notes into topics or back (it can create topics since
+    17.12.2026).
   - "New topic "…"" in the `@` menu is offered unless a name matches exactly, so "@watt" offers a
     new topic although "Wattturnier" exists (shown above it). Deliberate, as for people.
   - A topic's sidebar lists only notes that link to it with `@`; a note that merely mentions the
@@ -445,6 +451,25 @@ order; details in the sections named.
   **Known gaps:** search words stay in the log after the matching note is deleted; the log lists
   what was handed out, not what the agent did with it; no export of the log; the log records
   only calls that reached the server (a wrong token is refused before and not logged).
+- **MCP writing (17.12.2026):** `create_topic`, `[[Title]](weile:ID)` links in agent text,
+  `update_task`, `append_to_note`, separate permissions (notes/topics, people, changing), the
+  registry of open documents and provenance (migration 0010). Verified with core tests (agent
+  versions are never merged with the user's, `agent_changed_at`, marks on created documents and
+  people), MCP unit tests (phase/due changes, refusal for open, private, unknown and empty
+  requests, appending), an HTTP test through all three permissions and the open-document refusal,
+  and component tests (switches, the registry: registered before loading and released only after
+  the closing save, the „KI“ mark). **Not verified:** with a real agent and in the real app
+  (Tauri), in particular that every way of showing a document registers it (main view, second
+  pane, note window) and that closing a note window releases it. **Known gaps:**
+  - A document stays locked for agents as long as its view is mounted, also while the window is
+    hidden in the background. The agent gets a clear refusal and is told to ask the user.
+  - Several changes in one `update_task` call (phase and due date) become two versions at the same
+    time; harmless, but the history shows two entries.
+  - `read_note` does not show a task's phase or due date in its Markdown (only `list_tasks` does),
+    and the Markdown import knows no status or due chips: `- [ ] … due tomorrow` stays text.
+  - The „KI“ mark stays after the user edits the document; it says "last changed by an agent", not
+    "unreviewed".
+  - Person history (`personHistory`) does not mark agent-created people per version.
 - **Lock:** tools briefly hold the store's `Mutex` on a Tokio thread. With very large databases a
   search could briefly block the UI; not measured.
 

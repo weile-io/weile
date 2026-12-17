@@ -103,7 +103,7 @@ fn due_text(t: &Task, now: i64) -> String {
     )
 }
 
-fn task_line(t: &Task, now: i64) -> String {
+pub(crate) fn task_line(t: &Task, now: i64) -> String {
     let check = if t.checked { "x" } else { " " };
     let text = if t.text.trim().is_empty() {
         "(empty)"
@@ -111,12 +111,13 @@ fn task_line(t: &Task, now: i64) -> String {
         t.text.trim()
     };
     format!(
-        "- [{check}] {text} · {}{} · in **{}** ({}) · id: `{}`",
+        "- [{check}] {text} · {}{} · in **{}** ({}) · id: `{}` · task: `{}`",
         phase_name(t.status),
         due_text(t, now),
         title(&t.document),
         when(&t.document),
-        t.document_id
+        t.document_id,
+        t.block_id
     )
 }
 
@@ -291,7 +292,7 @@ mod tests {
             lines[2].starts_with("- [ ] Hallen anfragen · in progress · in **Planung**"),
             "{out}"
         );
-        assert!(lines[2].ends_with(&format!("id: `{plan}`")));
+        assert!(lines[2].ends_with(&format!("id: `{plan}` · task: `b`")));
         assert!(!out.contains("Befund"), "private task leaked: {out}");
         assert!(!out.contains("Plakat"));
     }
