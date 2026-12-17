@@ -38,6 +38,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   note with its title, time, location and attendees: known people are mentioned, unknown ones
   can be created as people. Weile never writes to the calendar. Upgrades the library to schema 11.
 
+- **Sorting tasks.** The task view can sort by due date (as before), newest or oldest document
+  first, or by phase (In progress, Waiting, Open). The choice is remembered and also orders the
+  board columns.
+
 ### Fixed
 
 - Links to notes or topics inserted with `@` were missing from task texts, from the heading of

@@ -6,6 +6,7 @@ import { DuePicker } from '../components/DuePicker';
 import { Menu } from '../components/Menu';
 import { statusParts } from '../lib/blocks';
 import { BOARD_COLUMNS, statusLabel, TASK_STATUSES } from '../lib/taskStatus';
+import { isTaskSort, PHASE_ORDER, sortTasks, TASK_SORT_SETTING, TASK_SORTS, taskComparator, type TaskSort } from '../lib/taskSort';
 import { useMinuteTick } from '../lib/clock';
 import { flushAll } from '../lib/pendingSaves';
 import { dueStatus, formatDay, formatDue, formatTime, localTimeZone, type Due } from '../lib/time';
@@ -22,7 +23,16 @@ interface Props {
 /** Eine Zeile der Liste. `wasDone` = Stand beim Laden; bestimmt den Abschnitt, damit nichts springt. */
 interface Row extends Task {
   wasDone: boolean;
+  /** Phase beim Laden; bestimmt den Abschnitt bei „Nach Phase“, damit Abhaken nichts springen lässt. */
+  wasStatus: TaskStatus;
 }
+
+const SORT_LABELS: Record<TaskSort, string> = {
+  due: 'Nach Fälligkeit',
+  newest: 'Neueste Dokumente zuerst',
+  oldest: 'Älteste Dokumente zuerst',
+  phase: 'Nach Phase',
+};
 
 const dueOf = (t: Task): Due | null => (t.dueAt === null ? null : { at: t.dueAt, allDay: t.dueAllDay });
 
@@ -67,6 +77,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
   const [archived, setArchived] = useState<Task[] | null>(null);
   const [showArchive, setShowArchive] = useState(false);
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
+  const [sort, setSort] = useState<TaskSort>('due');
 
   useEffect(() => {
     let alive = true;
@@ -74,10 +85,19 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
       (l) => alive && (l === 'board' || l === 'list') && setLayout(l),
       () => {},
     );
+    api.getSetting(TASK_SORT_SETTING).then(
+      (v) => alive && isTaskSort(v) && setSort(v),
+      () => {},
+    );
     return () => {
       alive = false;
     };
   }, [api]);
+
+  const chooseSort = (v: TaskSort) => {
+    setSort(v);
+    api.setSetting(TASK_SORT_SETTING, v).catch(() => {});
+  };
 
   const chooseLayout = (l: Layout) => {
     setLayout(l);
@@ -93,7 +113,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
     flushAll()
       .then(() => api.listTasks(true))
       .then(
-        (tasks) => alive && setRows(tasks.map((t) => ({ ...t, wasDone: t.checked }))),
+        (tasks) => alive && setRows(tasks.map((t) => ({ ...t, wasDone: t.checked, wasStatus: t.status }))),
         (e) => onError(t('Aufgaben konnten nicht geladen werden: {e}', { e: String(e) })),
       );
     return () => {
@@ -141,7 +161,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
         if (!rs) return rs;
         const rest = rs.filter((r) => key(r) !== key(task));
         if (status === 'archived') return rest;
-        const row: Row = { ...moved, wasDone: (task as Partial<Row>).wasDone ?? checked };
+        const row: Row = { ...moved, wasDone: (task as Partial<Row>).wasDone ?? checked, wasStatus: (task as Partial<Row>).wasStatus ?? status };
         return rs.some((r) => key(r) === key(task)) ? rs.map((r) => (key(r) === key(task) ? row : r)) : [...rest, row];
       });
       setArchived((as) => {
@@ -230,7 +250,63 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
     </li>
   );
 
-  const list = () => (
+  const byDocGroups = (rs: Row[]) =>
+    byDocument(rs).map((group) => {
+      const doc = group[0].document;
+      return (
+        <section key={group[0].documentId} className="wl-tasks__group" aria-label={cardTitle(doc)}>
+          <button type="button" className="wl-tasks__doc" onClick={() => onOpen(doc.id)} title={t('Dokument öffnen')}>
+            <span className="wl-entry__title">{cardTitle(doc)}</span>
+            <span className="wl-entry__snippet">{documentWhen(doc)}</span>
+          </button>
+          <ul className="wl-tasks__list">{group.map((r) => item(r, false))}</ul>
+        </section>
+      );
+    });
+
+  const emptyHint = (
+    <p className="wl-hint">
+      {t('Keine offenen Aufgaben. Aufgaben entstehen als Checkliste in einem Dokument: im Editor')} <kbd>/</kbd>{' '}
+      {t('tippen und „Checkliste“ wählen.')}
+    </p>
+  );
+
+  const doneSection = () =>
+    done.length > 0 && (
+      <section className="wl-tasks__done">
+        <button type="button" className="wl-btn wl-btn--quiet" aria-expanded={showDone} onClick={() => setShowDone((s) => !s)}>
+          {showDone ? '▾' : '▸'} {t('Erledigt ({n})', { n: done.length })}
+        </button>
+        {showDone && <ul className="wl-tasks__list">{done.map((r) => item(r, true))}</ul>}
+      </section>
+    );
+
+  /** Liste bei „Neueste/Älteste Dokumente zuerst“ und „Nach Phase“ (ohne Fälligkeits-Abschnitte). */
+  const sortedList = () => {
+    const sorted = sortTasks(open, sort === 'phase' ? 'newest' : sort);
+    return (
+      <>
+        {open.length === 0
+          ? emptyHint
+          : sort === 'phase'
+            ? PHASE_ORDER.map((phase) => {
+                const rs = sorted.filter((r) => r.wasStatus === phase);
+                return (
+                  rs.length > 0 && (
+                    <div key={phase} className={`wl-tasks__phase wl-tasks__phase--${phase}`}>
+                      <h2 className="wl-tasks__heading">{statusLabel(phase)}</h2>
+                      {byDocGroups(rs)}
+                    </div>
+                  )
+                );
+              })
+            : byDocGroups(sorted)}
+        {doneSection()}
+      </>
+    );
+  };
+
+  const dueList = () => (
     <>
       {SECTIONS.map(([status, label]) => {
         const group = withDue.filter((r) => dueStatus(dueOf(r)!, nowMs) === status);
@@ -244,37 +320,12 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
         );
       })}
       {withDue.length > 0 && withoutDue.length > 0 && <h2 className="wl-tasks__heading wl-tasks__heading--plain">{t('Ohne Fälligkeit')}</h2>}
-      {open.length === 0 ? (
-        <p className="wl-hint">
-          {t('Keine offenen Aufgaben. Aufgaben entstehen als Checkliste in einem Dokument: im Editor')} <kbd>/</kbd>{' '}
-          {t('tippen und „Checkliste“ wählen.')}
-        </p>
-      ) : (
-        byDocument(withoutDue).map((group) => {
-          const doc = group[0].document;
-          return (
-            <section key={group[0].documentId} className="wl-tasks__group" aria-label={cardTitle(doc)}>
-              <button type="button" className="wl-tasks__doc" onClick={() => onOpen(doc.id)} title={t('Dokument öffnen')}>
-                <span className="wl-entry__title">{cardTitle(doc)}</span>
-                <span className="wl-entry__snippet">
-                  {documentWhen(doc)}
-                </span>
-              </button>
-              <ul className="wl-tasks__list">{group.map((r) => item(r, false))}</ul>
-            </section>
-          );
-        })
-      )}
-      {done.length > 0 && (
-        <section className="wl-tasks__done">
-          <button type="button" className="wl-btn wl-btn--quiet" aria-expanded={showDone} onClick={() => setShowDone((s) => !s)}>
-            {showDone ? '▾' : '▸'} {t('Erledigt ({n})', { n: done.length })}
-          </button>
-          {showDone && <ul className="wl-tasks__list">{done.map((r) => item(r, true))}</ul>}
-        </section>
-      )}
+      {open.length === 0 ? emptyHint : byDocGroups(withoutDue)}
+      {doneSection()}
     </>
   );
+
+  const list = () => (sort === 'due' ? dueList() : sortedList());
 
   const card = (r: Row) => {
     const due = dueOf(r);
@@ -315,7 +366,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
     return (
       <div className="wl-board">
         {BOARD_COLUMNS.map((col) => {
-          const cards = col === 'closed' ? closed : rows.filter((r) => r.status === col);
+          const cards = col === 'closed' ? closed : rows.filter((r) => r.status === col).sort(taskComparator(sort));
           return (
             <section
               key={col}
@@ -360,6 +411,13 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
         <span className="wl-hint" role="status">
           {tn(remaining, '1 offen', '{n} offen')}
         </span>
+        <select className="wl-window-select wl-tasks__sort" aria-label={t('Sortierung')} value={sort} onChange={(e) => isTaskSort(e.target.value) && chooseSort(e.target.value)}>
+          {TASK_SORTS.map((v) => (
+            <option key={v} value={v}>
+              {t(SORT_LABELS[v])}
+            </option>
+          ))}
+        </select>
         <div className="wl-segmented" role="group" aria-label={t('Darstellung')}>
           {(
             [

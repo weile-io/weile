@@ -197,6 +197,14 @@ Decided on 06.12.2026, the same on all three platforms:
 - In the task view, tasks with a due date are at the top in "Overdue", "Today", "Upcoming" (by
   date, with document name), below them "No due date" by document. The due date can be set,
   changed or removed on every open task.
+- **Sort order** (selection in the header, remembered in the setting `tasks.sort`, 17.12.2026):
+  - "By due date" (default): as described above.
+  - "Newest documents first" / "Oldest documents first": all open tasks grouped by document,
+    without the due-date sections; due chips stay visible.
+  - "By phase": sections In progress, Waiting, Open, each grouped by document (newest first). A
+    task checked off here stays in its section until the view is opened again.
+  - The board uses the same order within its columns ("By phase" there sorts like "Newest
+    documents first"); "Done" stays sorted by when tasks were checked off.
 - **List / Board** switch in the header of the task view; the choice is remembered (setting
   `tasks.layout`).
   - Board: columns Open, In progress, Waiting, Done (side by side; in narrow windows two per row

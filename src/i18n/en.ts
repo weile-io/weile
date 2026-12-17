@@ -733,4 +733,9 @@ export const en: Record<string, string> = {
   'Termine zeigen': 'Show events',
   'Termin aus „{calendar}“ – Klick legt eine Notiz dazu an': 'Event from “{calendar}” – click to create a note for it',
   '{n} Teilnehmer': '{n} attendees',
+  Sortierung: 'Sort order',
+  'Nach Fälligkeit': 'By due date',
+  'Neueste Dokumente zuerst': 'Newest documents first',
+  'Älteste Dokumente zuerst': 'Oldest documents first',
+  'Nach Phase': 'By phase',
 };

@@ -302,6 +302,9 @@ span.wl-status { cursor: default; }
 .bn-block-content[data-checked=true] .wl-status--inProgress, .bn-block-content[data-checked=true] .wl-status--pending,
 .bn-block-content:not([data-checked=true]) .wl-status--archived { opacity: 0.5; text-decoration: line-through; }
 .wl-segmented { display: inline-flex; gap: 0; margin-left: auto; }
+.wl-tasks__sort { margin-left: auto; }
+.wl-tasks__sort + .wl-segmented { margin-left: 0; }
+.wl-tasks__phase { margin-top: 16px; }
 .wl-segmented__btn { min-height: 32px; padding: 0 12px; font-size: 13px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
 .wl-segmented__btn:first-child { border-radius: 6px 0 0 6px; }
 .wl-segmented__btn:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
