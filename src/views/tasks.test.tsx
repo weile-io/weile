@@ -237,7 +237,7 @@ describe('Aufgabenansicht: Fälligkeit', () => {
     expect(names('Überfällig')).toEqual(['Alt']);
     expect(names('Heute')).toEqual(['Heute']);
     expect(names('Demnächst')).toEqual(['Später']);
-    expect(screen.getByRole('heading', { name: 'Ohne Fälligkeit' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Ohne Fälligkeit 1' })).toBeInTheDocument();
     expect(names('Wattturnier')).toEqual(['Ohne']);
     expect(screen.getByRole('button', { name: 'Fällig gestern – ändern' })).toHaveClass('wl-due--overdue');
   });

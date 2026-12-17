@@ -1,5 +1,5 @@
 import { documentWhen } from '../editor/docLinkStore';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { WeileApi, Task, TaskStatus } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { DuePicker } from '../components/DuePicker';
@@ -47,6 +47,8 @@ const key = (t: Pick<Task, 'documentId' | 'blockId'>) => `${t.documentId}/${t.bl
 /** Ansicht der Aufgaben; gemerkt in den Einstellungen. */
 type Layout = 'list' | 'board';
 export const LAYOUT_SETTING = 'tasks.layout';
+/** Eingeklappte Abschnitte (`due:…`, `phase:…`) und Dokumente (`doc:<id>`) der Liste. */
+export const COLLAPSED_SETTING = 'tasks.collapsed';
 
 /** Typ der Drag-Daten einer Karte auf dem Board. */
 const DRAG_TYPE = 'application/x-weile-task';
@@ -78,6 +80,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
   const [showArchive, setShowArchive] = useState(false);
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
   const [sort, setSort] = useState<TaskSort>('due');
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     let alive = true;
@@ -89,10 +92,22 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
       (v) => alive && isTaskSort(v) && setSort(v),
       () => {},
     );
+    api.getSetting(COLLAPSED_SETTING).then(
+      (v) => alive && Array.isArray(v) && setCollapsed(new Set(v.filter((x): x is string => typeof x === 'string'))),
+      () => {},
+    );
     return () => {
       alive = false;
     };
   }, [api]);
+
+  const toggleCollapsed = (k: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(k)) next.add(k);
+      api.setSetting(COLLAPSED_SETTING, [...next]).catch(() => {});
+      return next;
+    });
 
   const chooseSort = (v: TaskSort) => {
     setSort(v);
@@ -227,7 +242,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
         <button type="button" className="wl-task__text" title={t('Im Dokument zeigen')} onClick={() => onOpen(r.documentId, r.blockId)}>
           {r.text || <em className="wl-hint">{t('(leere Aufgabe)')}</em>}
         </button>
-        {(r.status === 'inProgress' || r.status === 'pending') && <span className={`wl-status wl-status--${r.status}`}>{statusLabel(r.status)}</span>}
+        {sort !== 'phase' && (r.status === 'inProgress' || r.status === 'pending') && <span className={`wl-status wl-status--${r.status}`}>{statusLabel(r.status)}</span>}
       </span>
       {!r.wasDone && dueButton(r)}
       {editing === key(r) && (
@@ -250,19 +265,56 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
     </li>
   );
 
+  const isOpen = (k: string) => !collapsed.has(k);
+
+  /** Pfeil zum Ein-/Ausklappen; `label` benennt, was geklappt wird. */
+  const toggleButton = (k: string, label: string) => (
+    <button
+      type="button"
+      className="wl-tasks__toggle"
+      aria-expanded={isOpen(k)}
+      aria-label={isOpen(k) ? t('„{name}“ einklappen', { name: label }) : t('„{name}“ ausklappen', { name: label })}
+      onClick={() => toggleCollapsed(k)}
+    >
+      {isOpen(k) ? '▾' : '▸'}
+    </button>
+  );
+
+  /** Aufgaben je Dokument: schmale Kopfzeile (einklappbar, Anzahl), darunter die Aufgaben. */
   const byDocGroups = (rs: Row[]) =>
     byDocument(rs).map((group) => {
       const doc = group[0].document;
+      const k = `doc:${doc.id}`;
+      const title = cardTitle(doc);
       return (
-        <section key={group[0].documentId} className="wl-tasks__group" aria-label={cardTitle(doc)}>
-          <button type="button" className="wl-tasks__doc" onClick={() => onOpen(doc.id)} title={t('Dokument öffnen')}>
-            <span className="wl-entry__title">{cardTitle(doc)}</span>
-            <span className="wl-entry__snippet">{documentWhen(doc)}</span>
-          </button>
-          <ul className="wl-tasks__list">{group.map((r) => item(r, false))}</ul>
+        <section key={group[0].documentId} className="wl-tasks__group" aria-label={title}>
+          <div className="wl-tasks__grouphead">
+            {toggleButton(k, title)}
+            <button type="button" className="wl-tasks__doc" onClick={() => onOpen(doc.id)} title={t('Dokument öffnen')}>
+              <span className="wl-entry__title">{title}</span>
+              <span className="wl-entry__snippet">{documentWhen(doc)}</span>
+            </button>
+            {!isOpen(k) && <span className="wl-tasks__count">{tn(group.length, '1 Aufgabe', '{n} Aufgaben')}</span>}
+          </div>
+          {isOpen(k) && <ul className="wl-tasks__list">{group.map((r) => item(r, false))}</ul>}
         </section>
       );
     });
+
+  /** Abschnitt mit Überschrift, Anzahl und Einklappen; Inhalt in einer gemeinsamen Fläche. */
+  const section = (k: string, label: string, count: number, body: ReactNode, className = '') => (
+    <section key={k} className={`wl-tasks__section ${className}`.trim()} aria-label={label}>
+      <h2 className="wl-tasks__heading">
+        <button type="button" className="wl-tasks__headbtn" aria-expanded={isOpen(k)} onClick={() => toggleCollapsed(k)}>
+          <span className="wl-tasks__arrow" aria-hidden="true">
+            {isOpen(k) ? '▾' : '▸'}
+          </span>
+          {label} <span className="wl-tasks__count">{count}</span>
+        </button>
+      </h2>
+      {isOpen(k) && <div className="wl-tasks__card">{body}</div>}
+    </section>
+  );
 
   const emptyHint = (
     <p className="wl-hint">
@@ -291,16 +343,9 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
           : sort === 'phase'
             ? PHASE_ORDER.map((phase) => {
                 const rs = sorted.filter((r) => r.wasStatus === phase);
-                return (
-                  rs.length > 0 && (
-                    <div key={phase} className={`wl-tasks__phase wl-tasks__phase--${phase}`}>
-                      <h2 className="wl-tasks__heading">{statusLabel(phase)}</h2>
-                      {byDocGroups(rs)}
-                    </div>
-                  )
-                );
+                return rs.length > 0 && section(`phase:${phase}`, statusLabel(phase), rs.length, byDocGroups(rs), `wl-tasks__section--${phase}`);
               })
-            : byDocGroups(sorted)}
+            : <div className="wl-tasks__card">{byDocGroups(sorted)}</div>}
         {doneSection()}
       </>
     );
@@ -311,16 +356,16 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
       {SECTIONS.map(([status, label]) => {
         const group = withDue.filter((r) => dueStatus(dueOf(r)!, nowMs) === status);
         return (
-          group.length > 0 && (
-            <section key={status} className={`wl-tasks__group wl-tasks__group--${status}`} aria-label={t(label)}>
-              <h2 className="wl-tasks__heading">{t(label)}</h2>
-              <ul className="wl-tasks__list">{group.map((r) => item(r, true))}</ul>
-            </section>
-          )
+          group.length > 0 &&
+          section(`due:${status}`, t(label), group.length, <ul className="wl-tasks__list">{group.map((r) => item(r, true))}</ul>, `wl-tasks__section--${status}`)
         );
       })}
-      {withDue.length > 0 && withoutDue.length > 0 && <h2 className="wl-tasks__heading wl-tasks__heading--plain">{t('Ohne Fälligkeit')}</h2>}
-      {open.length === 0 ? emptyHint : byDocGroups(withoutDue)}
+      {open.length === 0
+        ? emptyHint
+        : withoutDue.length > 0 &&
+          (withDue.length > 0
+            ? section('due:none', t('Ohne Fälligkeit'), withoutDue.length, byDocGroups(withoutDue))
+            : <div className="wl-tasks__card">{byDocGroups(withoutDue)}</div>)}
       {doneSection()}
     </>
   );

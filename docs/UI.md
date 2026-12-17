@@ -197,6 +197,13 @@ Decided on 06.12.2026, the same on all three platforms:
 - In the task view, tasks with a due date are at the top in "Overdue", "Today", "Upcoming" (by
   date, with document name), below them "No due date" by document. The due date can be set,
   changed or removed on every open task.
+- **Layout of the list** (17.12.2026): sections (Overdue, Today, Upcoming, No due date; or the
+  phases) have a heading with the number of tasks and collapse when clicked. Within a section,
+  documents are slim header rows (title, time, ▾ to collapse; collapsed ones show "3 tasks") in
+  one shared card instead of a card per document. What is collapsed is remembered (setting
+  `tasks.collapsed`; a collapsed document stays collapsed in every section). The empty "📅 Due …"
+  button only appears when pointing at the task or focusing it with the keyboard (always on touch
+  screens). With "By phase" the phase chip next to the task is left out (the heading says it).
 - **Sort order** (selection in the header, remembered in the setting `tasks.sort`, 17.12.2026):
   - "By due date" (default): as described above.
   - "Newest documents first" / "Oldest documents first": all open tasks grouped by document,

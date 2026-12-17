@@ -62,8 +62,8 @@ describe('Sortierung der Aufgaben', () => {
   it('„Nach Phase“: In Arbeit, Wartet, Offen; Abhaken lässt die Aufgabe im Abschnitt', async () => {
     const api = await world('phase');
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Sortierung' })).toHaveValue('phase'));
-    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
-    expect(headings).toEqual(['In Arbeit', 'Wartet', 'Offen']);
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.replace(/^[▾▸]/, ''));
+    expect(headings).toEqual(['In Arbeit 1', 'Wartet 1', 'Offen 4']);
     expect(taskTexts()).toEqual(['Mitte in Arbeit', 'Alt wartet', 'Neu offen', 'Mitte fällig', 'Alt offen', 'Alt fällig']);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Mitte in Arbeit' }));
     await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Mitte in Arbeit' })).toBeChecked());
@@ -89,5 +89,37 @@ describe('Sortierung der Aufgaben', () => {
     ];
     expect(sortTasks(ts, 'oldest').map((t) => t.n)).toEqual([1, 3, 2]);
     expect(sortTasks(ts, 'newest').map((t) => t.n)).toEqual([2, 1, 3]);
+  });
+});
+
+describe('Übersicht der Aufgabenliste', () => {
+  it('Abschnitte und Dokumente zeigen ihre Anzahl, lassen sich einklappen und bleiben es', async () => {
+    const api = await world();
+    const none = screen.getByRole('region', { name: 'Ohne Fälligkeit' });
+    expect(within(none).getByRole('heading', { level: 2 })).toHaveTextContent('Ohne Fälligkeit 4');
+    // Dokument einklappen: Aufgaben weg, Anzahl sichtbar.
+    const alt = within(none).getByRole('region', { name: 'Alt' });
+    fireEvent.click(within(alt).getByRole('button', { name: '„Alt“ einklappen' }));
+    expect(within(alt).queryAllByRole('checkbox')).toHaveLength(0);
+    expect(within(alt).getByText('2 Aufgaben')).toBeInTheDocument();
+    // Abschnitt einklappen.
+    fireEvent.click(within(none).getByRole('button', { name: 'Ohne Fälligkeit 4', expanded: true }));
+    expect(within(none).queryByRole('region')).toBeNull();
+    await waitFor(async () => expect(await api.getSetting('tasks.collapsed')).toEqual(['doc:' + (await api.listDocuments()).find((d) => d.title === 'Alt')!.id, 'due:none']));
+  });
+
+  it('eingeklappte Abschnitte sind beim nächsten Öffnen noch zu; Phasen-Chip entfällt in „Nach Phase“', async () => {
+    const api = createMemoryApi(() => BASE);
+    await api.setSetting('tasks.collapsed', ['phase:open']);
+    await api.setSetting(TASK_SORT_SETTING, 'phase');
+    const d = (await api.createDocument('Europe/Berlin', BASE)).id;
+    await api.saveDocument(d, [todo('a', 'Läuft', [chip('inProgress')]), todo('b', 'Liegt')]);
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Aufgaben' }));
+    const open = await screen.findByRole('region', { name: 'Offen' });
+    await waitFor(() => expect(within(open).getByRole('button', { name: 'Offen 1', expanded: false })).toBeInTheDocument());
+    expect(screen.queryByRole('checkbox', { name: 'Liegt' })).toBeNull();
+    const running = screen.getByRole('checkbox', { name: 'Läuft' }).closest('li')!;
+    expect(running.querySelector('.wl-status')).toBeNull();
   });
 });
