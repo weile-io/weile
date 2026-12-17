@@ -6,6 +6,7 @@ import { dueOf, findTasks, replaceDue, withTaskChecked, withTaskDue } from '../l
 import { flushAll, trackSave } from '../lib/pendingSaves';
 import { TICK_MS } from '../lib/clock';
 import { HOUR, MINUTE } from '../lib/time';
+import { emptyPerson } from '../lib/people';
 
 vi.mock('../editor/Editor', () => ({
   Editor: (props: { documentId: string; focusBlockId?: string }) => (
@@ -137,6 +138,23 @@ describe('Aufgabenansicht', () => {
       'Spielplan drucken',
     ]);
     expect(screen.queryByText('Halle reservieren')).toBeNull();
+  });
+
+  it('zeigt verlinkte Dokumente und erwähnte Personen im Aufgabentext und in der Überschrift', async () => {
+    const api = createMemoryApi(() => BASE);
+    const topic = (await api.createDocument('Europe/Berlin', BASE)).id;
+    await api.setTitle(topic, 'Vereinsheim');
+    const anna = await api.createPerson({ ...emptyPerson(), firstName: 'Anna', lastName: 'Berger' });
+    const doc = (await api.createDocument('Europe/Berlin', BASE)).id;
+    const linked = [{ type: 'text', text: 'Schlüssel für ', styles: {} }, { type: 'docLink', props: { documentId: topic } }, { type: 'text', text: ' bei ', styles: {} }, { type: 'personMention', props: { personId: anna.id } }];
+    await api.saveDocument(doc, [
+      { id: 'h', type: 'paragraph', props: {}, content: linked, children: [] },
+      { id: 't', type: 'checkListItem', props: { checked: false }, content: linked, children: [] },
+    ]);
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Aufgaben' }));
+    const group = await screen.findByRole('region', { name: 'Schlüssel für @Vereinsheim bei @Anna Berger Schlüssel für @V…' });
+    expect(within(group).getByRole('checkbox').parentElement?.textContent).toBe('Schlüssel für @Vereinsheim bei @Anna Berger');
   });
 
   it('abhaken ändert den Block im Dokument und bleibt durchgestrichen stehen', async () => {

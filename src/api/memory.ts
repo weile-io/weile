@@ -180,8 +180,12 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     if (!e) throw new Error(`Nicht gefunden: Dokument ${id}`);
     return e;
   };
+  const docTitle = (id: string) => {
+    const m = docs.get(id)?.meta;
+    return m && m.deletedAt === null && m.title.trim() ? m.title : null;
+  };
   const metaOf = (e: Entry): DocumentMeta => {
-    const ex = extractBlocks(e.blocks, personName);
+    const ex = extractBlocks(e.blocks, personName, docTitle);
     const snippet = ex.text.length > 200 ? ex.text.slice(0, 200) + '…' : ex.text;
     const open = findTasks(e.blocks).filter((t) => !t.checked);
     const next = open.filter((t) => t.dueAt !== null).sort((a, b) => a.dueAt! - b.dueAt!)[0];
@@ -193,7 +197,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       .filter((e) => e.meta.deletedAt === null)
       .flatMap((e) => {
         const document = metaOf(e);
-        return findTasks(e.blocks).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
+        return findTasks(e.blocks, [], personName, docTitle).map((t) => ({ documentId: e.meta.id, ...t, checkedAt: t.checked ? (e.checkedAt.get(t.blockId) ?? null) : null, document }));
       });
   const byCheckedDesc = (a: Task, b: Task) => (b.checkedAt ?? 0) - (a.checkedAt ?? 0);
   const topicsFirst = (a: DocumentMeta, b: DocumentMeta) => Number(b.kind === 'topic') - Number(a.kind === 'topic');

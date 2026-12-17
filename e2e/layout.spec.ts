@@ -264,7 +264,7 @@ test.describe('Board', () => {
 
   test('Chip im Editor: Menü setzt die Phase samt Haken', async ({ page }) => {
     await page.goto('/');
-    await page.getByText('Wattturnier Planung').first().click();
+    await page.locator('.wl-entry__title', { hasText: /^Wattturnier Planung$/ }).first().click();
     const editor = page.locator('.wl-editor .bn-editor');
     const block = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Spielplan drucken' });
     await block.getByRole('button', { name: 'Status: In Arbeit – ändern' }).click();

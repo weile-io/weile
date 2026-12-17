@@ -201,8 +201,18 @@ pub fn extract(content: Option<&Value>) -> Extracted {
     extract_with(content, &|_| None)
 }
 
-/// Wie [`extract`], setzt aber für erwähnte Personen `@Name` in den Text, sofern `name` ihn kennt.
-pub fn extract_with(content: Option<&Value>, name: &dyn Fn(&str) -> Option<String>) -> Extracted {
+/// Worauf ein Inline-Element verweist, dessen Anzeigename [`extract_with`] nachschlägt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ref<'a> {
+    /// Erwähnte Person (`personMention`).
+    Person(&'a str),
+    /// Verlinktes Dokument oder Thema (`docLink`).
+    Document(&'a str),
+}
+
+/// Wie [`extract`], setzt aber für erwähnte Personen und verlinkte Dokumente `@Name` in den Text,
+/// sofern `name` ihn kennt (wie der Chip im Editor).
+pub fn extract_with(content: Option<&Value>, name: &dyn Fn(Ref) -> Option<String>) -> Extracted {
     let mut ex = Extracted::default();
     let mut parts: Vec<String> = Vec::new();
     if let Some(c) = content {
@@ -238,7 +248,7 @@ fn walk(
     v: &Value,
     ex: &mut Extracted,
     parts: &mut Vec<String>,
-    name: &dyn Fn(&str) -> Option<String>,
+    name: &dyn Fn(Ref) -> Option<String>,
 ) {
     match v {
         Value::Array(items) => items.iter().for_each(|i| walk(i, ex, parts, name)),
@@ -255,6 +265,9 @@ fn walk(
                     .and_then(Value::as_str)
                 {
                     if !id.is_empty() {
+                        if let Some(n) = name(Ref::Document(id)).filter(|n| !n.trim().is_empty()) {
+                            parts.push(format!("@{}", n.trim()));
+                        }
                         ex.links.insert(id.to_string());
                     }
                 }
@@ -296,7 +309,7 @@ fn walk(
                     .and_then(Value::as_str)
                     .filter(|id| !id.is_empty())
                 {
-                    if let Some(n) = name(id).filter(|n| !n.trim().is_empty()) {
+                    if let Some(n) = name(Ref::Person(id)).filter(|n| !n.trim().is_empty()) {
                         parts.push(format!("@{n}"));
                     }
                     ex.people.insert(id.to_string());
@@ -481,6 +494,11 @@ mod tests {
         assert_eq!(ex.text, "Siehe Web #projekt");
         assert_eq!(ex.links.into_iter().collect::<Vec<_>>(), ["doc-2"]);
         assert_eq!(ex.tags.into_iter().collect::<Vec<_>>(), ["projekt"]);
+        let named = extract_with(Some(&content), &|r| match r {
+            Ref::Document("doc-2") => Some("Vereinsheim".to_string()),
+            _ => None,
+        });
+        assert_eq!(named.text, "Siehe @Vereinsheim Web #projekt");
     }
 
     #[test]
@@ -494,8 +512,8 @@ mod tests {
         let ex = extract(Some(&content));
         assert_eq!(ex.text, "Mit");
         assert_eq!(ex.people.iter().collect::<Vec<_>>(), ["p1", "p2"]);
-        let named = extract_with(Some(&content), &|id| {
-            (id == "p1").then(|| "Anna Müller".to_string())
+        let named = extract_with(Some(&content), &|r| {
+            (r == Ref::Person("p1")).then(|| "Anna Müller".to_string())
         });
         assert_eq!(named.text, "Mit @Anna Müller");
         assert_eq!(named.people.len(), 2);

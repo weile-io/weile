@@ -758,7 +758,7 @@ fn reopening_rebuilds_outdated_snippets_once() {
     }
     let s = Store::open(&path).unwrap();
     assert_eq!(s.get_meta(&id).unwrap().snippet, "Weiter in #verein.");
-    assert_eq!(s.get_setting("derived_version").unwrap(), Some(json!(1)));
+    assert_eq!(s.get_setting("derived_version").unwrap(), Some(json!(2)));
     drop(s);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1780,4 +1780,46 @@ fn empty_topic_is_discarded_but_a_named_one_stays() {
         .map(|t| t.meta.kind)
         .collect();
     assert_eq!(kinds, [DocumentKind::Topic]);
+}
+
+#[test]
+fn linked_document_titles_appear_in_task_text_snippet_and_search() {
+    let mut s = store();
+    let target = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.set_title(&target, "Vereinsheim", T0).unwrap();
+    let doc = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    let mut task = rich(
+        "t",
+        json!([{"type": "text", "text": "Schlüssel", "styles": {}}, doc_link(&target), {"type": "text", "text": "holen", "styles": {}}]),
+    );
+    task.kind = "checkListItem".into();
+    task.props = json!({"checked": false});
+    s.save_document(&doc, &[task], T0 + MIN).unwrap();
+    let text = |s: &Store| {
+        s.list_tasks(false, 0)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.document_id == doc)
+            .unwrap()
+            .text
+    };
+    assert_eq!(text(&s), "Schlüssel @Vereinsheim holen");
+    assert_eq!(
+        s.get_meta(&doc).unwrap().snippet,
+        "Schlüssel @Vereinsheim holen"
+    );
+    assert!(s
+        .search("Vereinsheim", 10)
+        .unwrap()
+        .iter()
+        .any(|h| h.meta.id == doc));
+
+    // Umbenennen des Ziels schreibt den Text der verlinkenden Dokumente neu.
+    s.set_title(&target, "Clubhaus", T0 + 2 * MIN).unwrap();
+    assert_eq!(text(&s), "Schlüssel @Clubhaus holen");
+    // Im Papierkorb (oder ohne Titel) fällt der Name weg, der Link bleibt.
+    s.trash(&target, T0 + 3 * MIN).unwrap();
+    assert_eq!(text(&s), "Schlüssel holen");
+    s.restore(&target, T0 + 4 * MIN).unwrap();
+    assert_eq!(text(&s), "Schlüssel @Clubhaus holen");
 }

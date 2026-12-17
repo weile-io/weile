@@ -38,6 +38,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   note with its title, time, location and attendees: known people are mentioned, unknown ones
   can be created as people. Weile never writes to the calendar. Upgrades the library to schema 11.
 
+### Fixed
+
+- Links to notes or topics inserted with `@` were missing from task texts, from the heading of
+  notes without a title (which shows the start of the text) and from search. They now appear
+  as `@Title` and follow renames; the library is re-indexed once on first start.
+
 ## [0.2.0] - 2026-12-16
 
 > **Before updating:** this version upgrades the library to database schema 10. Weile 0.1.0 cannot

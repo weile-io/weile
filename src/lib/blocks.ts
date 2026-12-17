@@ -34,9 +34,14 @@ export function joinInline(parts: string[]): string {
 /**
  * Liest Text, Dokument-Links, Tags und erwähnte Personen aus Blöcken (inkl. Kindern).
  * Entspricht `blocks::extract_with` im Rust-Kern; wird von der In-Memory-API genutzt.
- * `personName` liefert den Namen für `@Name` im Text (sonst erscheint die Erwähnung nicht im Text).
+ * `personName` liefert den Namen für `@Name` im Text (sonst erscheint die Erwähnung nicht im Text),
+ * `docTitle` ebenso den Titel verlinkter Dokumente (`@Titel`, nur Dokumente mit Titel).
  */
-export function extractBlocks(blocks: BlockJson[], personName: (id: string) => string | null = () => null): Extracted {
+export function extractBlocks(
+  blocks: BlockJson[],
+  personName: (id: string) => string | null = () => null,
+  docTitle: (id: string) => string | null = () => null,
+): Extracted {
   const parts: string[] = [];
   const links = new Set<string>();
   const tags = new Set<string>();
@@ -48,7 +53,11 @@ export function extractBlocks(blocks: BlockJson[], personName: (id: string) => s
       const o = v as Record<string, unknown>;
       const props = (o.props ?? {}) as Record<string, unknown>;
       if (o.type === 'text' && typeof o.text === 'string') parts.push(o.text);
-      else if (o.type === 'docLink' && typeof props.documentId === 'string' && props.documentId) links.add(props.documentId);
+      else if (o.type === 'docLink' && typeof props.documentId === 'string' && props.documentId) {
+        links.add(props.documentId);
+        const n = docTitle(props.documentId);
+        if (n?.trim()) parts.push('@' + n.trim());
+      }
       else if (o.type === 'tag' && typeof props.name === 'string') {
         const t = normalizeTag(props.name);
         if (t) {
@@ -141,20 +150,25 @@ export function dueOf(content: unknown): { at: number; allDay: boolean } | null 
 }
 
 /** Alle Checklisten-Blöcke in Dokument-Reihenfolge (Text ohne Kinder). Entspricht der Tabelle `tasks` im Rust-Kern. */
-export function findTasks(blocks: BlockJson[], out: TaskBlock[] = []): TaskBlock[] {
+export function findTasks(
+  blocks: BlockJson[],
+  out: TaskBlock[] = [],
+  personName?: (id: string) => string | null,
+  docTitle?: (id: string) => string | null,
+): TaskBlock[] {
   blocks.forEach((b) => {
     if (b.type === TASK_TYPE) {
       const due = dueOf(b.content);
       out.push({
         blockId: b.id,
-        text: extractBlocks([{ ...b, children: [] }]).text,
+        text: extractBlocks([{ ...b, children: [] }], personName, docTitle).text,
         checked: b.props?.checked === true,
         dueAt: due?.at ?? null,
         dueAllDay: due?.allDay ?? false,
         status: taskStatus(b.props?.checked === true, statusChipOf(b.content)),
       });
     }
-    findTasks(b.children ?? [], out);
+    findTasks(b.children ?? [], out, personName, docTitle);
   });
   return out;
 }
