@@ -32,6 +32,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   linking it: "Link" turns it into a mention, "Hide" stops the suggestion for that note. The
   person page lists notes that contain the name without mentioning the person.
 
+- **Calendar subscriptions.** Add a calendar by its ICS address (Google, Outlook, Apple,
+  Nextcloud; `webcal://` works) in Settings. Weile fetches it at start and every 30 minutes and
+  shows the events faintly in the timeline and in a note's sidebar. Clicking an event creates a
+  note with its title, time, location and attendees: known people are mentioned, unknown ones
+  can be created as people. Weile never writes to the calendar. Upgrades the library to schema 11.
+
 ## [0.2.0] - 2026-12-16
 
 > **Before updating:** this version upgrades the library to database schema 10. Weile 0.1.0 cannot

@@ -1,13 +1,15 @@
 import { t, tn } from '../i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { WeileApi, DocumentMeta, SearchHit } from '../api/types';
+import type { WeileApi, CalendarEvent, DocumentMeta, SearchHit } from '../api/types';
+import { EventNoteDialog } from '../components/EventNoteDialog';
+import { eventTime, TIMELINE_EVENTS_SETTING, TIMELINE_FUTURE_DAYS } from '../lib/calendar';
 import { useContextMenu } from '../components/ContextMenu';
 import { Excerpt } from '../components/Excerpt';
 import { TaskBadge } from '../components/TaskBadge';
 import { TimeAxis } from '../components/TimeAxis';
 import { docLinkStore } from '../editor/docLinkStore';
 import { isTyping, keyLabel } from '../lib/keys';
-import { formatDay, formatTime, startOfDay } from '../lib/time';
+import { DAY, formatDay, formatTime, startOfDay } from '../lib/time';
 import { buildTimelineRows, rowForDay, snippetWithoutTags, visibleSpan } from '../lib/timeline';
 
 export const SEARCH_DELAY_MS = 200;
@@ -36,6 +38,38 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
   // Ansicht neu aufzubauen (Suchbegriff und Scrollposition bleiben).
   const [version, setVersion] = useState(0);
   useEffect(() => api.onDocumentsChanged(() => setVersion((v) => v + 1)), [api]);
+
+  // Termine aus Kalender-Abos: blass zwischen den Einträgen, bis TIMELINE_FUTURE_DAYS voraus.
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [hasCalendars, setHasCalendars] = useState(false);
+  const [showEvents, setShowEvents] = useState(true);
+  const [eventDialog, setEventDialog] = useState<CalendarEvent | null>(null);
+  const [calendarVersion, setCalendarVersion] = useState(0);
+  useEffect(() => api.onCalendarChanged(() => setCalendarVersion((v) => v + 1)), [api]);
+  useEffect(() => {
+    api.getSetting<boolean>(TIMELINE_EVENTS_SETTING).then(
+      (v) => setShowEvents(v !== false),
+      () => {},
+    );
+  }, [api]);
+  useEffect(() => {
+    let alive = true;
+    Promise.all([api.listCalendars(), api.calendarEvents(0, now() + TIMELINE_FUTURE_DAYS * DAY)])
+      .then(([cals, evs]) => {
+        if (!alive) return;
+        setHasCalendars(cals.length > 0);
+        setEvents(evs);
+      })
+      .catch(() => alive && setEvents([]));
+    return () => {
+      alive = false;
+    };
+  }, [api, now, version, calendarVersion]);
+  const toggleEvents = (on: boolean) => {
+    setShowEvents(on);
+    api.setSetting(TIMELINE_EVENTS_SETTING, on).catch(() => {});
+  };
+  const shownEvents = useMemo(() => (showEvents ? events : []), [showEvents, events]);
 
   // „/“ springt ins Suchfeld (wenn nicht gerade getippt wird).
   useEffect(() => {
@@ -89,13 +123,13 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
   const listRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
     if (goTo === undefined || docs === null || jump) return;
-    const rows = buildTimelineRows(docs, now());
+    const rows = buildTimelineRows(docs, now(), shownEvents);
     const target = rowForDay(rows, goTo);
     if (!target) return;
     const row = rows.find((r) => r.key === target.key);
     // Älter als alle Einträge: Hinweis ans Ende, sonst vor die Zielzeile.
     setJump({ ...target, after: row?.kind === 'day' && row.day > startOfDay(goTo) });
-  }, [goTo, docs, now, jump]);
+  }, [goTo, docs, now, jump, shownEvents]);
   useEffect(() => {
     if (!jump) return;
     const el = listRef.current?.querySelector<HTMLElement>(`[data-row="${jump.exact ? jump.key : GOTO_NOTICE}"]`);
@@ -142,7 +176,8 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
   const excerpts = new Map(hits?.map((h) => [h.id, h.excerpt]));
   // Themen haben keinen Zeitpunkt: als Treffer über der Zeitleiste statt an ihrem Anlagetag.
   const topicHits = hits?.filter((h) => h.kind === 'topic') ?? [];
-  const rows = buildTimelineRows(hits ? hits.filter((h) => h.kind !== 'topic') : docs, nowMs);
+  // Während einer Suche nur Treffer, keine Termine.
+  const rows = buildTimelineRows(hits ? hits.filter((h) => h.kind !== 'topic') : docs, nowMs, hits ? [] : shownEvents);
   const notice =
     goTo !== undefined && jump && !jump.exact && !hits ? (
       <li key={GOTO_NOTICE} className="wl-notice wl-timeline__goto" data-row={GOTO_NOTICE} tabIndex={-1} role="status">
@@ -156,6 +191,18 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
   return (
     <main className="wl-timeline">
       {menu.element}
+      {eventDialog && (
+        <EventNoteDialog
+          api={api}
+          event={eventDialog}
+          onClose={() => setEventDialog(null)}
+          onError={onError}
+          onCreated={(id) => {
+            setEventDialog(null);
+            onOpen(id);
+          }}
+        />
+      )}
       {docs.length === 0 ? (
         <div className="wl-empty">
           <p>{t('Noch keine Dokumente.')}</p>
@@ -186,6 +233,14 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
               {hits && tn(hits.length, '1 Treffer', '{n} Treffer')}
             </span>
           </div>
+          {hasCalendars && !hits && (
+            <div className="wl-timeline__filters">
+              <label title={t('Termine aus Kalender-Abos in der Timeline zeigen')}>
+                <input type="checkbox" checked={showEvents} onChange={(e) => toggleEvents(e.target.checked)} />
+                {t('Termine zeigen')}
+              </label>
+            </div>
+          )}
           <div className="wl-timeline__body">
             <TimeAxis docs={docs} now={nowMs} onPick={(ms) => onCreate(ms)} highlight={hitIds} visible={visible} />
             {hits && hits.length === 0 ? (
@@ -218,6 +273,32 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
                       tabIndex={-1}
                     >
                       {r.label}
+                    </li>
+                  ) : r.kind === 'event' ? (
+                    <li key={r.key} data-anchor={r.event.startAt}>
+                      <button
+                        type="button"
+                        className="wl-entry wl-entry--event"
+                        title={t('Termin aus „{calendar}“ – Klick legt eine Notiz dazu an', { calendar: r.event.calendarName })}
+                        onClick={() => setEventDialog(r.event)}
+                      >
+                        <span className="wl-entry__time">{r.event.allDay ? t('ganztägig') : formatTime(r.event.startAt)}</span>
+                        <span className="wl-entry__main">
+                          <span className="wl-entry__title">{r.event.summary.trim() || t('Termin ohne Titel')}</span>
+                          <span className="wl-entry__snippet">
+                            {[
+                              r.event.allDay ? '' : eventTime(r.event),
+                              r.event.location.trim(),
+                              r.event.attendees.length ? t('{n} Teilnehmer', { n: r.event.attendees.length }) : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </span>
+                        <span className="wl-entry__tags">
+                          <span className="wl-entry__action">{t('Notiz anlegen')}</span>
+                        </span>
+                      </button>
                     </li>
                   ) : r.kind === 'gap' ? (
                     <li key={r.key} className="wl-gap">

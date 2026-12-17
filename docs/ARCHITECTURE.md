@@ -1083,6 +1083,46 @@ data.
   linked from the person page itself, because that would change documents that are not open
   (and could be open in another window).
 
+### 6.19 Calendar subscriptions (17.12.2026, unreleased)
+
+- **What:** subscribe to calendars by their ICS address (Google "secret address in iCal format",
+  Outlook "publish calendar", Apple/Nextcloud CalDAV export links; `webcal://` becomes
+  `https://`). Read-only: Weile never writes to a calendar. Events appear faint in the timeline
+  and in a note's sidebar; a click creates a note for the event. Notes are never created
+  automatically.
+- **Fetching** (`src-tauri/src/calendar.rs`): `reqwest` with rustls, certificates from the
+  operating system (`rustls-platform-verifier`), system proxy, gzip. At start and then every
+  30 minutes in a background thread, plus "Fetch now" in Settings. 30 s timeout, at most 20 MB,
+  the body must start with `BEGIN:VCALENDAR` (otherwise the error says the address probably
+  leads to a sign-in page). Error messages never contain the address.
+  - **TLS backend:** `aws-lc-rs` (rustls' default), not `ring`: rustls marks `ring` as
+    deprecated from 0.23.48 on because it lacks post-quantum key exchange. `aws-lc-sys` is
+    built with its prebuilt NASM objects on Windows, so no extra tool is needed there. That
+    the Windows and macOS CI builds really work is not verified yet (OPEN_ITEMS 2h).
+- **Parsing** (`crates/weile-core/src/ical.rs`, own code, no crate): a deliberate subset of
+  RFC 5545 — see the module comment for the list. Recurrences are expanded into single events
+  within a window of 366 days back and 183 days ahead (at most 5000 per calendar).
+  Unsupported rules (`FREQ=HOURLY`, `BYWEEKNO`, …) keep only the first occurrence and add a
+  warning, which Settings shows.
+  - **Time zones:** IANA names directly; Windows names from Outlook („W. Europe Standard
+    Time“) through a table taken from the CLDR mapping (an excerpt of the common zones, from
+    training knowledge, not generated from the CLDR file); display names like „(UTC+01:00)
+    Amsterdam, Berlin, …“ through the city; `VTIMEZONE` blocks themselves are not evaluated.
+    Unknown zones count as local time and add a warning.
+- **Storage** (migration `0011_calendars.sql`, schema 11): `calendars` (name, URL, last fetch,
+  error, warnings), `calendar_events` (one row per occurrence, key calendar + UID + original
+  start; replaced as a whole on every successful fetch, kept on errors) and `event_notes`
+  (which note belongs to which occurrence; deleted with the note or the calendar).
+  A moved occurrence of a series keeps its key; a moved single event (same UID) too.
+- **Note from an event** (`src/components/EventNoteDialog.tsx`): title = event title, point in
+  time = start, text = "Attendees: " with mentions, "Location: …". Attendees are matched to
+  people by email first, then by name („Huber, Sepp“ is tried both ways). Unknown attendees are
+  offered unticked; ticked ones become people with their email (label "Work"). The event's
+  description is **not** copied: it often holds dial-in links and PINs.
+- **Privacy:** the ICS address is a secret (whoever has it can read the calendar). It is stored
+  in plain text in the library database (like everything else there) and shown shortened
+  (`https://host/…`). Event texts stay local; agents (MCP) have no access to calendars.
+
 ## 7. Project structure & tools
 
 ```

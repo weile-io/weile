@@ -11,7 +11,7 @@ const at = (d: number, h: number) => new Date(2026, 11, d, h).getTime();
 describe('buildTimelineRows', () => {
   it('gruppiert nach Tag, sortiert absteigend und fügt Lücken ein', () => {
     const rows = buildTimelineRows([doc('a', at(2, 10)), doc('b', at(6, 9)), doc('c', at(6, 14)), doc('d', at(5, 8))], NOW);
-    expect(rows.map((r) => (r.kind === 'doc' ? r.doc.id : `${r.kind}:${r.label}`))).toEqual([
+    expect(rows.map((r) => (r.kind === 'doc' ? r.doc.id : r.kind === 'event' ? r.event.uid : `${r.kind}:${r.label}`))).toEqual([
       expect.stringMatching(/^day:Heute · /),
       'c',
       'b',

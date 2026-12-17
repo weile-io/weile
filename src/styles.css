@@ -97,6 +97,23 @@ button:disabled { cursor: default; opacity: 0.5; }
 .wl-timeline > .wl-search .wl-search__input { padding-right: 110px; }
 .wl-timeline > .wl-search .wl-search__status { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); min-width: 0; pointer-events: none; }
 .wl-entry__tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+/* Termine aus Kalender-Abos: blass und gestrichelt, damit sie nicht wie Notizen wirken. */
+.wl-entry--event { background: transparent; border-style: dashed; color: var(--muted); }
+.wl-entry--event .wl-entry__time { color: var(--muted); font-weight: 500; }
+.wl-entry--event .wl-entry__title { font-weight: 500; }
+.wl-entry__action { font-size: 12px; color: var(--accent); opacity: 0; white-space: nowrap; }
+.wl-entry--event:hover .wl-entry__action, .wl-entry--event:focus-visible .wl-entry__action { opacity: 1; }
+.wl-timeline__filters { display: flex; justify-content: flex-end; margin: -8px 0 12px 84px; font-size: 13px; color: var(--muted); }
+.wl-timeline__filters label { display: inline-flex; gap: 6px; align-items: center; }
+@media (max-width: 700px) { .wl-timeline__filters { margin-left: 0; } }
+.wl-event-dialog { max-width: 520px; }
+.wl-event-dialog__meta { margin: 0 10px 12px; color: var(--muted); font-size: 14px; }
+.wl-event-dialog__people { border: none; margin: 0 10px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.wl-event-dialog__people legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+.wl-event-dialog__person { display: flex; gap: 10px; align-items: flex-start; }
+.wl-event-dialog__person > span { display: flex; flex-direction: column; }
+.wl-event-dialog__name { font-weight: 500; }
+.wl-event-dialog__actions { display: flex; gap: 8px; margin: 16px 10px 0; }
 
 .wl-axis { flex: 0 0 64px; display: flex; flex-direction: column; gap: 6px; position: sticky; top: 76px; }
 .wl-axis__end { font-size: 11px; color: var(--muted); text-align: center; }
@@ -546,3 +563,14 @@ form.wl-help__check { flex-wrap: wrap; }
 /* Einstellungen: Ordner, aus dem KI-Agenten Dateien anhängen dürfen */
 .wl-agent-import { flex-wrap: wrap; gap: 8px; }
 .wl-agent-import code { word-break: break-all; }
+
+/* Einstellungen → Kalender-Abos */
+.wl-calendars { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.wl-calendar { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.wl-calendar .wl-hint { margin: 0; }
+.wl-calendar__head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.wl-calendar__name { font-weight: 600; }
+.wl-calendar-add { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 8px 0; }
+.wl-calendar-add label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.wl-calendar-add label:nth-child(2) { flex: 1 1 260px; }
+.wl-calendar-add .wl-input { min-width: 0; width: 100%; }

@@ -295,6 +295,23 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Person page:** "Name in the text, not linked" lists notes that contain the name without
   mentioning the person; clicking opens the note, where the sidebar offers "Link".
 
+## 7c4. Calendar subscriptions (17.12.2026, unreleased)
+
+- **Settings → Calendar:** list of subscriptions (name, shortened address, number of events,
+  last fetch, error or warnings) with **Rename** and **Remove** (asks once more). "Fetch now"
+  updates all. Below: name (optional) and ICS address, **Add calendar** fetches first and only
+  adds the calendar if that worked. A hint says the address is secret.
+- **Timeline:** past events and those of the next 7 days appear as faint rows (time, title,
+  location, number of attendees) between the notes; a checkbox "Show events" above the list
+  (only when there are calendars, remembered). Hidden during a search. Events that already have
+  a note are not shown; the note stands in for them.
+- **Clicking an event** opens a dialog: date and time, location, attendees with checkboxes —
+  known people ticked („known“), unknown ones unticked („create new“). "Create note" creates the note,
+  ticked unknown attendees as people, and opens the note.
+- **Sidebar of a note:** "Events" lists events within the sidebar's time window (±12 h by default) around the note's point in time;
+  the note's own event is marked „Event of this note“, others offer "Open note" or "Create
+  note".
+
 ## 7d. Settings (13.12.2026)
 
 - A view of its own instead of sections in the keyboard shortcut overview, where they were hard

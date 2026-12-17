@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { WeileApi, DocumentMeta, MentionedPerson, NearDocument, ParallelDocument } from '../api/types';
+import type { WeileApi, CalendarEvent, DocumentMeta, MentionedPerson, NearDocument, ParallelDocument } from '../api/types';
+import { EventNoteDialog } from './EventNoteDialog';
+import { eventKey, eventTime } from '../lib/calendar';
 import { docLinkStore, documentLabel, documentWhen, personStore } from '../editor/docLinkStore';
 import { useContextMenu } from './ContextMenu';
 import { personSubtitle } from '../lib/people';
@@ -67,6 +69,10 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const [people, setPeople] = useState<MentionedPerson[]>([]);
   const [preview, setPreview] = useState<string | null>(null);
   const [unlinked, setUnlinked] = useState<UnlinkedMention[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [eventDialog, setEventDialog] = useState<CalendarEvent | null>(null);
+  const [calendarVersion, setCalendarVersion] = useState(0);
+  useEffect(() => api.onCalendarChanged(() => setCalendarVersion((v) => v + 1)), [api]);
   const [hiddenMap, setHiddenMap] = useState<HiddenMap | null>(null);
   const [linking, setLinking] = useState<string | null>(null);
   const canLink = !!onEditBlock;
@@ -140,6 +146,22 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
     setHiddenMap(next);
     api.setSetting(HIDDEN_UNLINKED_SETTING, next).catch(() => {});
   };
+
+  // Termine aus Kalender-Abos im selben Zeitfenster (nur bei Notizen; ohne Abos bleibt der Abschnitt weg).
+  useEffect(() => {
+    if (hours === null || doc.kind === 'topic') {
+      setEvents([]);
+      return;
+    }
+    let alive = true;
+    api.calendarEvents(doc.anchorAt - hours * HOUR, doc.anchorAt + hours * HOUR).then(
+      (e) => alive && setEvents(e),
+      () => alive && setEvents([]),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, doc.anchorAt, doc.kind, hours, calendarVersion, refreshKey]);
 
   const pickWindow = (h: number) => {
     setHours(h);
@@ -296,6 +318,18 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   return (
     <aside className="wl-sidebar" aria-label={t('Kontext')}>
       {menu.element}
+      {eventDialog && (
+        <EventNoteDialog
+          api={api}
+          event={eventDialog}
+          onClose={() => setEventDialog(null)}
+          onError={onError}
+          onCreated={(id) => {
+            setEventDialog(null);
+            onOpen(id);
+          }}
+        />
+      )}
       {localGraph}
       <section>
         <div className="wl-sidebar__row">
@@ -328,6 +362,40 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
         </ul>
         {near.length === 0 && <p className="wl-hint">{t('Nichts in diesem Zeitfenster.')}</p>}
       </section>
+      {events.length > 0 && (
+        <section>
+          <h2 className="wl-sidebar__h">{t('Termine')}</h2>
+          <ul className="wl-cards">
+            {events.map((e) => {
+              const own = e.noteId === doc.id;
+              return (
+                <li key={eventKey(e)} className={own ? 'wl-card' : 'wl-card wl-card--unlinked'}>
+                  <div className="wl-card__head wl-card__head--static">
+                    <span className="wl-card__meta">
+                      {[`${formatDay(e.startAt)} · ${eventTime(e)}`, own ? t('Termin dieser Notiz') : ''].filter(Boolean).join(' · ')}
+                    </span>
+                    <span className="wl-card__title">{e.summary.trim() || t('Termin ohne Titel')}</span>
+                    {e.location.trim() && <span className="wl-card__meta">{e.location.trim()}</span>}
+                  </div>
+                  {!own && (
+                    <div className="wl-card__actions">
+                      {e.noteId ? (
+                        <button type="button" className="wl-btn wl-btn--small" onClick={() => onOpen(e.noteId!)}>
+                          {t('Notiz öffnen')}
+                        </button>
+                      ) : (
+                        <button type="button" className="wl-btn wl-btn--small" onClick={() => setEventDialog(e)}>
+                          {t('Notiz anlegen')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
       <section>
         <h2 className="wl-sidebar__h">{t('Parallel bearbeitet')}</h2>
         <ul className="wl-cards">

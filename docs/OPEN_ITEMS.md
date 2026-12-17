@@ -52,7 +52,7 @@ order; details in the sections named.
    regrouped (People, Topics, Documents, then "Create"). Not yet clarified what exactly is
    cumbersome (finding the person, typing the name, creating new ones, or the trigger character);
    ask before building more. Since 17.12.2026 names typed as plain text are suggested for linking
-   (section 2g). Ideas: match on first-name initials and company, recently mentioned
+   (section 2g); since 17.12.2026 also attendees of calendar events (section 2h). Ideas: match on first-name initials and company, recently mentioned
    people first, people suggested from the document's context (sidebar).
 
 ## 0a. Done since 0.1.0 (16.12.2026, in 0.2.0)
@@ -339,6 +339,31 @@ order; details in the sections named.
   - The person page checks at most 40 search hits and loads each of those documents; with many
     hits, older documents can be missing. Performance with large libraries not measured.
   - The sidebar loads the document and all people again after every save.
+
+## 2h. Calendar subscriptions: not verified
+
+- Implemented on 17.12.2026 (ARCHITECTURE.md 6.19, UI.md 7c4), not part of 0.2.0. Verified with
+  tests: the parser (time zones incl. Windows names, recurrences with COUNT/UNTIL/BYDAY/
+  BYSETPOS, EXDATE, moved and cancelled occurrences, all-day events, folded lines), storage and
+  links to notes, the timeline rows, the dialog (known people mentioned, ticked unknown people
+  created), the sidebar and Settings; in Chromium the whole flow with the demo calendar. One real
+  fetch on Linux: Google's public German holiday calendar (69 events, no warnings); a page that
+  is not a calendar and an unknown Google address give readable errors.
+- **Not verified:**
+  - Real private calendars from Google, Outlook/Microsoft 365, iCloud and Nextcloud (secret
+    addresses, Outlook's time zone names, large calendars, events moved after the first fetch).
+  - The build of `aws-lc-rs` in the Windows and macOS CI jobs and installers.
+  - The app in the real Tauri web views; the 30-minute refresh over hours and after sleep.
+- **Known gaps:**
+  - You appear among the attendees as an unknown person (Weile does not know your own email);
+    leaving the box unticked is enough, but it is noise. Idea: an "my email addresses" setting.
+  - Not supported: `FREQ=HOURLY/MINUTELY`, `BYWEEKNO`, `BYYEARDAY`, `RANGE=THISANDFUTURE`,
+    `VTIMEZONE` definitions of zones that have no IANA or known Windows name (shown as warnings).
+  - The Windows time zone table is an excerpt; rare zones fall back to local time with a warning.
+  - The ICS address is stored unencrypted in the library (and therefore in backups).
+  - A cancelled event that already has a note disappears from the calendar list, the note stays.
+  - Many events can make the timeline busy; the checkbox hides them all, not per calendar.
+  - Agents (MCP) cannot read calendars.
 
 ## 3. Platforms and distribution
 

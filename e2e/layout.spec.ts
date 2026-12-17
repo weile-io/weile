@@ -172,6 +172,27 @@ test.describe('Nicht verlinkte Erwähnungen', () => {
   });
 });
 
+test.describe('Kalender-Abos', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('Termin in der Timeline → Notiz mit bekannter Person als Erwähnung', async ({ page }) => {
+    await page.goto('/');
+    const entry = page.locator('.wl-entry--event', { hasText: 'Jour fixe Vertrieb' });
+    await expect(entry).toBeVisible();
+    await entry.click();
+    const dialog = page.getByRole('dialog', { name: 'Jour fixe Vertrieb' });
+    await expect(dialog.getByRole('checkbox', { name: /Anna Berger/ })).toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: /Max Muster/ })).not.toBeChecked();
+    await dialog.getByRole('button', { name: 'Notiz anlegen' }).click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor.locator('.wl-person', { hasText: 'Anna Berger' })).toBeVisible();
+    const side = page.getByRole('complementary', { name: 'Kontext' });
+    await expect(side.getByText('Termin dieser Notiz', { exact: false })).toBeVisible();
+    await page.getByRole('button', { name: 'Timeline', exact: true }).click();
+    await expect(page.locator('.wl-entry--event', { hasText: 'Jour fixe Vertrieb' })).toHaveCount(0);
+  });
+});
+
 test.describe('Themen', () => {
   test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
 
