@@ -36,7 +36,9 @@ order; details in the sections named.
    after a switch, open note windows switch only when reopened, stored „Ohne Namen“.
 6. **Release 0.2.0** (prepared 16.12.2026: versions, dated changelog with an upgrade warning at
    the top; since 17.12.2026 it also contains `list_tasks`, `list_tags`, the access log and the
-   MCP write tools with separate permissions, and with them schema 10). The update from 0.1.0 is
+   MCP write tools with separate permissions, and with them schema 10; on 17.12.2026 the changelog
+   was redated and extended by everything since: graph, unlinked mentions, calendar subscriptions
+   (schema 11), task sorting and layout). The update from 0.1.0 is
    verified on the core level: a library created by the 0.1.0
    code opens with 0.2.0, is migrated from schema 6 to 8 (now 9) with a backup
    (`backups/…-vor-migration.db`), and notes, tasks, their states and history are kept; 0.1.0

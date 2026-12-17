@@ -9,6 +9,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+> **Before updating:** this version upgrades the library to database schema 11. Weile 0.1.0 cannot
+> open it afterwards (it says so and changes nothing). A backup is made automatically before the
+> upgrade, in the library's `backups` folder.
+
 ### Added
 
 - **AI agents can edit and exchange files** (MCP), each behind its own permission in Settings, all
@@ -45,28 +51,6 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **Your own email addresses** (Settings → Calendar, as many as you like, or "That's me" in the
   event dialog): you are no longer offered as an attendee of your own events.
 
-### Changed
-
-- **Calmer task list.** Sections and documents show how many tasks they hold and can be
-  collapsed (remembered); documents are slim rows in one card instead of a card each; the empty
-  "Due …" button only appears when you point at a task or reach it with the keyboard.
-
-### Fixed
-
-- Links to notes or topics inserted with `@` were missing from task texts, from the heading of
-  notes without a title (which shows the start of the text) and from search. They now appear
-  as `@Title` and follow renames; the library is re-indexed once on first start. Links to notes
-  without a title show their time (`@2026-12-16 19:40`).
-- Collapsed documents in the task list that no longer have tasks are forgotten.
-
-## [0.2.0] - 2026-12-16
-
-> **Before updating:** this version upgrades the library to database schema 10. Weile 0.1.0 cannot
-> open it afterwards (it says so and changes nothing). A backup is made automatically before the
-> upgrade, in the library's `backups` folder.
-
-### Added
-
 - **Kanban board for tasks.** The task view switches between List and Board (remembered). Tasks
   have five phases: Open, In progress, Waiting, Done and Archived. Drag cards between columns or
   use their menu; archive done tasks by hand and restore them from the archive.
@@ -98,9 +82,15 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Changed
 
-- Database schema 10: `tasks.status` (schema 7), `documents.kind` (schema 8), the agent access
-  log (schema 9) and where agents wrote (schema 10). Upgrading a 0.1.0 library keeps notes, tasks and history; tested with a library
-  created by 0.1.0.
+- **Calmer task list.** Sections and documents show how many tasks they hold and can be
+  collapsed (remembered); documents are slim rows in one card instead of a card each; the empty
+  "Due …" button only appears when you point at a task or reach it with the keyboard.
+
+- Database schema 11: `tasks.status` (schema 7), `documents.kind` (schema 8), the agent access
+  log (schema 9), where agents wrote (schema 10) and calendar subscriptions (schema 11). Upgrading
+  a 0.1.0 library keeps notes, tasks and history (tested with a library created by 0.1.0 up to
+  schema 9; schemas 10 and 11 through the migration tests). Search texts are rebuilt once on
+  first start.
 - MCP error messages about times are in English like all other agent output.
 - Permissions for AI agents are split: creating notes and topics, creating people, and changing
   existing documents are allowed separately. Creating people keeps the earlier setting ("create
@@ -112,6 +102,14 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - Ticking a task in the task list removes its phase chip.
 - Release downloads contain only the Weile installers, no longer Tauri's AppImage build tools.
 
+### Fixed
+
+- Links to notes or topics inserted with `@` were missing from task texts, from the heading of
+  notes without a title (which shows the start of the text) and from search. They now appear
+  as `@Title` and follow renames; the library is re-indexed once on first start. Links to notes
+  without a title show their time (`@2026-12-16 19:40`).
+- Collapsed documents in the task list that no longer have tasks are forgotten.
+
 ### Known limitations
 
 - Installers are still unsigned: macOS asks for approval under *Privacy & Security*, Windows
@@ -120,6 +118,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   platform; drag and drop in the system web views is unverified. Windows and Linux installers
   have still not been tried on real machines. See
   [OPEN_ITEMS.md](https://github.com/weile-io/weile/blob/main/docs/OPEN_ITEMS.md).
+- Calendar subscriptions are tested with a public holiday calendar, not yet with private
+  Google, Outlook, iCloud or Nextcloud calendars; the subscription address is stored
+  unencrypted in the library.
 
 ## [0.1.0] - 2026-12-16
 
