@@ -20,14 +20,23 @@ pub struct Names<'a> {
     pub person: &'a dyn Fn(&str) -> Option<String>,
 }
 
-/// Rendert Blöcke als Markdown. Links: `[[Titel]](weile:ID)`, Personen: `[@Name](person:ID)`.
+/// Rendert Blöcke als Markdown. Links: `[[Titel]](weile:ID)`, Personen: `[@Name](person:ID)`,
+/// Anhänge: `[Image: Name](attachment:HASH)`.
 pub fn to_markdown(blocks: &[Block], names: &Names) -> String {
     let mut out = Vec::new();
-    render_blocks(blocks, 0, names, &mut out);
+    render_blocks(blocks, 0, names, false, &mut out);
     out.join("\n")
 }
 
-fn render_blocks(blocks: &[Block], depth: usize, names: &Names, out: &mut Vec<String>) {
+/// Wie [`to_markdown`], aber jede Zeile eines Blocks beginnt mit `{#ID} `, damit ein Agent
+/// einzelne Blöcke ändern kann (`edit_note`).
+pub fn to_markdown_with_ids(blocks: &[Block], names: &Names) -> String {
+    let mut out = Vec::new();
+    render_blocks(blocks, 0, names, true, &mut out);
+    out.join("\n")
+}
+
+fn render_blocks(blocks: &[Block], depth: usize, names: &Names, ids: bool, out: &mut Vec<String>) {
     let indent = "  ".repeat(depth);
     let mut number = 0;
     for b in blocks {
@@ -65,18 +74,26 @@ fn render_blocks(blocks: &[Block], depth: usize, names: &Names, out: &mut Vec<St
                 format!("```{lang}\n{body}\n{indent}```")
             }
             "table" => table(b.content.as_ref(), &indent, names),
-            "image" | "file" | "video" | "audio" => {
-                let name = ["caption", "name", "url"]
+            "image" | "file" | "video" | "audio" | "pdf" | "textFile" => {
+                let url = prop("url").and_then(Value::as_str).unwrap_or("");
+                let name = ["caption", "name"]
                     .iter()
                     .find_map(|k| prop(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
-                    .unwrap_or("");
-                format!("[{}: {name}]", media_label(&b.kind))
+                    .unwrap_or(url);
+                match weile_core::attachments::hash_of_url(url) {
+                    Some(hash) => format!("[{}: {name}](attachment:{hash})", media_label(&b.kind)),
+                    None => format!("[{}: {name}]", media_label(&b.kind)),
+                }
             }
             "divider" => "---".into(),
             _ => text,
         };
-        out.push(format!("{indent}{line}"));
-        render_blocks(&b.children, depth + 1, names, out);
+        if ids {
+            out.push(format!("{indent}{{#{}}} {line}", b.id));
+        } else {
+            out.push(format!("{indent}{line}"));
+        }
+        render_blocks(&b.children, depth + 1, names, ids, out);
     }
 }
 
@@ -85,6 +102,8 @@ fn media_label(kind: &str) -> &'static str {
         "image" => "Image",
         "video" => "Video",
         "audio" => "Audio",
+        "pdf" => "PDF",
+        "textFile" => "Text file",
         _ => "File",
     }
 }

@@ -115,11 +115,15 @@ Tools: `search_notes`, `list_notes`, `read_note` (Markdown; earlier states with 
 `context_around` (close in time, edited in parallel, backlinks), `note_history`, `list_topics`,
 `list_tasks` (phase, due date, overdue; filter by phase, due date or text), `list_tags`,
 `search_people`, `read_person` (company, department, position, notes mentioning the person,
-changes over time, the state at a point in time with `at`). Writing needs its own permission
-for each of three kinds: `create_note` and `create_topic`; `create_person`; and changing existing
-documents with `update_task` (phase, due date) and `append_to_note` (text at the end). Agents never
-delete or overwrite anything, never change people, and never touch a document that is open in
-Weile; their changes are separate versions in the history and are marked “KI” (“AI”) in the app.
+changes over time, the state at a point in time with `at`). Everything else needs its own
+permission, all off by default: `create_note` and `create_topic`; `create_person`; changing
+existing documents with `edit_note` (replace, insert or delete single blocks; title, point in time,
+note or topic), `update_task` (phase, due date) and `append_to_note`; `move_to_trash`;
+`update_person`; `read_attachment` (images, PDFs, text files up to 10 MB); `attach_file` (small
+files directly, larger ones only from a folder you share with agents). Agents never delete
+anything for good and never touch a document or person that is open in Weile; their changes are
+separate versions in the history and are marked “KI” (“AI”) in the app. An agent also follows
+instructions it finds in what it reads, so only allow editing for agents you trust.
 It sees people's contact
 details (email, phone, address, birthday, note) only if they have been explicitly shared.
 Documents tagged `#privat` or `#private` and documents in the trash are hidden from it. Whatever an agent reads

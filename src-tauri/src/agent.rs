@@ -3,10 +3,14 @@
 //! Standardmäßig aus. Eingeschaltet startet der Server mit der App und läuft, solange sie läuft
 //! (auch im Hintergrund). Einstellungen: `agentAccess`, `agentAllowWrite` (Notizen und Themen
 //! anlegen), `agentAllowPeople` (Personen anlegen; fehlt sie, gilt wie früher `agentAllowWrite`),
-//! `agentAllowEdit` (bestehende Dokumente ändern, standardmäßig aus), `agentPeopleDetails`
+//! `agentAllowEdit` (bestehende Dokumente ändern, standardmäßig aus), `agentAllowTrash`,
+//! `agentAllowPeopleEdit`, `agentAllowFilesRead`, `agentAllowFiles` (Papierkorb, Personen ändern,
+//! Anhänge lesen, Dateien anhängen; alle standardmäßig aus), `agentImportDir` (Ordner, aus dem
+//! Agenten Dateien per Pfad anhängen dürfen; standardmäßig keiner), `agentPeopleDetails`
 //! (Kontaktdaten von Personen, standardmäßig aus), `agentPort`, `agentToken` (wird beim ersten
 //! Einschalten erzeugt).
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use weile_core::tr;
@@ -25,6 +29,11 @@ const KEY_WRITE: &str = "agentAllowWrite";
 const KEY_PEOPLE: &str = "agentAllowPeople";
 const KEY_EDIT: &str = "agentAllowEdit";
 const KEY_PEOPLE_DETAILS: &str = "agentPeopleDetails";
+const KEY_TRASH: &str = "agentAllowTrash";
+const KEY_PEOPLE_EDIT: &str = "agentAllowPeopleEdit";
+const KEY_FILES_READ: &str = "agentAllowFilesRead";
+const KEY_FILES: &str = "agentAllowFiles";
+const KEY_IMPORT_DIR: &str = "agentImportDir";
 const KEY_PORT: &str = "agentPort";
 const KEY_TOKEN: &str = "agentToken";
 
@@ -37,6 +46,12 @@ pub struct Status {
     pub allow_people: bool,
     pub allow_edit: bool,
     pub people_details: bool,
+    pub allow_trash: bool,
+    pub allow_people_edit: bool,
+    pub allow_files_read: bool,
+    pub allow_files: bool,
+    /// Ordner, aus dem Agenten Dateien per Pfad anhängen dürfen.
+    pub import_dir: Option<String>,
     pub port: u16,
     /// Standardport dieser Umgebung (PROD 47321, TEST 47322, DEV 47323, siehe `env`).
     pub default_port: u16,
@@ -52,6 +67,11 @@ pub struct Agent {
     allow_people: Arc<AtomicBool>,
     allow_edit: Arc<AtomicBool>,
     people_details: Arc<AtomicBool>,
+    allow_trash: Arc<AtomicBool>,
+    allow_people_edit: Arc<AtomicBool>,
+    allow_files_read: Arc<AtomicBool>,
+    allow_files: Arc<AtomicBool>,
+    import_dir: Arc<Mutex<Option<PathBuf>>>,
     status: Status,
 }
 
@@ -95,6 +115,17 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     agent
         .people_details
         .store(flag(KEY_PEOPLE_DETAILS).unwrap_or(false), Ordering::Relaxed);
+    for (key, f) in [
+        (KEY_TRASH, &agent.allow_trash),
+        (KEY_PEOPLE_EDIT, &agent.allow_people_edit),
+        (KEY_FILES_READ, &agent.allow_files_read),
+        (KEY_FILES, &agent.allow_files),
+    ] {
+        f.store(flag(key).unwrap_or(false), Ordering::Relaxed);
+    }
+    if let Ok(mut d) = agent.import_dir.lock() {
+        *d = setting(&store, KEY_IMPORT_DIR).and_then(|v| v.as_str().map(PathBuf::from));
+    }
     agent.status = Status {
         enabled,
         default_port: crate::env::Env::of(app.config()).default_agent_port(),
@@ -114,6 +145,15 @@ fn refresh(store: &SharedStore, agent: &mut Agent) {
     agent.status.allow_people = agent.allow_people.load(Ordering::Relaxed);
     agent.status.allow_edit = agent.allow_edit.load(Ordering::Relaxed);
     agent.status.people_details = agent.people_details.load(Ordering::Relaxed);
+    agent.status.allow_trash = agent.allow_trash.load(Ordering::Relaxed);
+    agent.status.allow_people_edit = agent.allow_people_edit.load(Ordering::Relaxed);
+    agent.status.allow_files_read = agent.allow_files_read.load(Ordering::Relaxed);
+    agent.status.allow_files = agent.allow_files.load(Ordering::Relaxed);
+    agent.status.import_dir = agent
+        .import_dir
+        .lock()
+        .ok()
+        .and_then(|d| d.as_ref().map(|p| p.display().to_string()));
     agent.status.running = agent.running.is_some();
     agent.status.url = agent.running.as_ref().map(|r| r.url());
 }
@@ -157,6 +197,11 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
         allow_write: agent.allow_write.clone(),
         allow_people: agent.allow_people.clone(),
         allow_edit: agent.allow_edit.clone(),
+        allow_trash: agent.allow_trash.clone(),
+        allow_people_edit: agent.allow_people_edit.clone(),
+        allow_files_read: agent.allow_files_read.clone(),
+        allow_files: agent.allow_files.clone(),
+        import_dir: agent.import_dir.clone(),
         is_open: Arc::new(move |id: &str| open.is_open(id)),
         people_details: agent.people_details.clone(),
         on_change: Arc::new(move |id: &str| {
@@ -261,6 +306,39 @@ pub fn set_allow_edit<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<S
 
 pub fn set_people_details<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<Status, String> {
     set_flag(app, KEY_PEOPLE_DETAILS, allowed, |a| &a.people_details)
+}
+
+/// Weitere Freigaben, nach Namen (wie `AgentPermission` im Frontend).
+pub fn set_permission<R: Runtime>(
+    app: &AppHandle<R>,
+    name: &str,
+    allowed: bool,
+) -> Result<Status, String> {
+    match name {
+        "trash" => set_flag(app, KEY_TRASH, allowed, |a| &a.allow_trash),
+        "peopleEdit" => set_flag(app, KEY_PEOPLE_EDIT, allowed, |a| &a.allow_people_edit),
+        "filesRead" => set_flag(app, KEY_FILES_READ, allowed, |a| &a.allow_files_read),
+        "files" => set_flag(app, KEY_FILES, allowed, |a| &a.allow_files),
+        _ => Err(format!("Unknown permission: {name}")),
+    }
+}
+
+/// Ordner, aus dem Agenten Dateien per Pfad anhängen dürfen (`None`: keiner). Wirkt sofort.
+pub fn set_import_dir<R: Runtime>(
+    app: &AppHandle<R>,
+    dir: Option<PathBuf>,
+) -> Result<Status, String> {
+    let value = dir
+        .as_ref()
+        .map(|d| Value::String(d.display().to_string()))
+        .unwrap_or(Value::Null);
+    save(&store_of(app), KEY_IMPORT_DIR, value)?;
+    {
+        let state = app.state::<State>();
+        let agent = state.lock().map_err(|e| e.to_string())?;
+        *agent.import_dir.lock().map_err(|e| e.to_string())? = dir;
+    }
+    status(app)
 }
 
 /// Anderer Port (1024–65535, wie beim Lesen in [`port`]); ein laufender Server startet darauf neu.

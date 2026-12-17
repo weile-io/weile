@@ -338,6 +338,177 @@ pub fn create_person(
     ))
 }
 
+// ------------------------------------------------------------------------- Ändern
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct AddressInput {
+    /// E.g. "Work" or "Home".
+    pub label: Option<String>,
+    pub street: Option<String>,
+    pub postal_code: Option<String>,
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub country: Option<String>,
+}
+
+/// Was nicht angegeben ist, bleibt; eine leere Zeichenkette leert ein Feld, eine Liste ersetzt die
+/// ganze Liste.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct UpdatePersonArgs {
+    /// ID of the person (from `search_people`).
+    pub id: String,
+    /// Title such as "Dr.".
+    pub prefix: Option<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub nickname: Option<String>,
+    pub company: Option<String>,
+    pub department: Option<String>,
+    /// Position or role.
+    pub job_title: Option<String>,
+    /// Contact detail: replaces all email addresses.
+    pub emails: Option<Vec<String>>,
+    /// Contact detail: replaces all phone numbers.
+    pub phones: Option<Vec<String>>,
+    /// Contact detail: replaces all web addresses.
+    pub urls: Option<Vec<String>>,
+    /// Contact detail: replaces all postal addresses.
+    pub addresses: Option<Vec<AddressInput>>,
+    /// Contact detail: `YYYY-MM-DD`, `--MM-DD` (year unknown) or empty.
+    pub birthday: Option<String>,
+    /// Contact detail: free-text note about the person.
+    pub note: Option<String>,
+}
+
+impl UpdatePersonArgs {
+    fn touches_contact_details(&self) -> bool {
+        self.emails.is_some()
+            || self.phones.is_some()
+            || self.urls.is_some()
+            || self.addresses.is_some()
+            || self.birthday.is_some()
+            || self.note.is_some()
+    }
+}
+
+/// Neue Werte; Bezeichnungen bleiben bei Werten, die es schon gab.
+fn relabel(old: &[weile_core::LabeledValue], new: Vec<String>) -> Vec<weile_core::LabeledValue> {
+    new.into_iter()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(|value| weile_core::LabeledValue {
+            label: old
+                .iter()
+                .find(|o| o.value == value)
+                .map(|o| o.label.clone())
+                .unwrap_or_default(),
+            value,
+        })
+        .collect()
+}
+
+pub fn update_person(
+    store: &mut Store,
+    a: UpdatePersonArgs,
+    details: bool,
+    is_open: &dyn Fn(&str) -> bool,
+    now: i64,
+) -> Result<(String, String), String> {
+    if a.touches_contact_details() && !details {
+        return Err(
+            "Changing contact details (email, phone, address, web, birthday, note) \
+                    needs the user's permission to read them in Weile (Settings → Access for \
+                    AI agents)."
+                .into(),
+        );
+    }
+    let p = visible_person(store, &a.id)?;
+    if is_open(&a.id) {
+        return Err(
+            "The user has this person open in Weile. While it is open, it cannot be \
+                    changed by an agent. Ask the user to close it, then try again."
+                .into(),
+        );
+    }
+    let mut d = p.data.clone();
+    let mut changed: Vec<&str> = Vec::new();
+    let mut text = |field: &mut String, v: Option<String>, name: &'static str| {
+        if let Some(v) = v {
+            let v = v.trim().to_string();
+            if *field != v {
+                *field = v;
+                changed.push(name);
+            }
+        }
+    };
+    text(&mut d.prefix, a.prefix, "prefix");
+    text(&mut d.first_name, a.first_name, "first name");
+    text(&mut d.last_name, a.last_name, "last name");
+    text(&mut d.nickname, a.nickname, "nickname");
+    text(&mut d.company, a.company, "company");
+    text(&mut d.department, a.department, "department");
+    text(&mut d.job_title, a.job_title, "position");
+    text(&mut d.birthday, a.birthday, "birthday");
+    text(&mut d.note, a.note, "note");
+    if let Some(v) = a.emails {
+        let v = relabel(&d.emails, v);
+        if v != d.emails {
+            d.emails = v;
+            changed.push("emails");
+        }
+    }
+    if let Some(v) = a.phones {
+        let v = relabel(&d.phones, v);
+        if v != d.phones {
+            d.phones = v;
+            changed.push("phones");
+        }
+    }
+    if let Some(v) = a.urls {
+        let v = relabel(&d.urls, v);
+        if v != d.urls {
+            d.urls = v;
+            changed.push("web addresses");
+        }
+    }
+    if let Some(v) = a.addresses {
+        let s = |v: Option<String>| v.unwrap_or_default().trim().to_string();
+        let v: Vec<weile_core::PostalAddress> = v
+            .into_iter()
+            .map(|x| weile_core::PostalAddress {
+                label: s(x.label),
+                street: s(x.street),
+                postal_code: s(x.postal_code),
+                city: s(x.city),
+                region: s(x.region),
+                country: s(x.country),
+            })
+            .collect();
+        if v != d.addresses {
+            d.addresses = v;
+            changed.push("addresses");
+        }
+    }
+    if changed.is_empty() {
+        return Err("Nothing to change: give at least one field with a new value.".into());
+    }
+    if d.first_name.is_empty() && d.last_name.is_empty() {
+        return Err("A person needs a first or last name.".into());
+    }
+    let after = store
+        .as_agent(|s| s.update_person(&a.id, &d, now))
+        .map_err(err)?;
+    Ok((
+        format!(
+            "Updated **{}** · id: `{}`: {}. The previous state stays in the history.",
+            after.display_name,
+            after.id,
+            changed.join(", ")
+        ),
+        a.id,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,5 +706,125 @@ mod tests {
         assert!(dup.contains("search_people"), "{dup}");
         assert_eq!(s.list_people(None, None).unwrap().len(), 2);
         let _ = id;
+    }
+
+    fn upd(id: &str, v: serde_json::Value) -> UpdatePersonArgs {
+        let mut v = v;
+        v["id"] = json!(id);
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn closed(_: &str) -> bool {
+        false
+    }
+
+    #[test]
+    fn update_person_changes_given_fields_as_agent_and_keeps_history() {
+        let (mut s, id) = sample();
+        let (out, changed) = update_person(
+            &mut s,
+            upd(
+                &id,
+                json!({ "company": "Brauerei Bergblick", "job_title": "Leitung", "department": "" }),
+            ),
+            false,
+            &closed,
+            T0 + H,
+        )
+        .unwrap();
+        assert_eq!(changed, id);
+        assert!(
+            out.contains("Updated **Anna Berger**")
+                && out.contains("company, department, position"),
+            "{out}"
+        );
+        let p = s.get_person(&id).unwrap();
+        assert_eq!(p.data.company, "Brauerei Bergblick");
+        assert_eq!(p.data.department, "");
+        assert_eq!(p.data.job_title, "Leitung");
+        // Kontaktdaten unverändert, alter Stand in der Historie.
+        assert_eq!(p.data.emails, anna().emails);
+        let at_start = s.person_at(&id, T0).unwrap().unwrap();
+        assert_eq!(at_start.company, "Brauerei Seewald");
+        assert!(s.person_history(&id).unwrap().len() >= 2);
+    }
+
+    #[test]
+    fn contact_details_only_with_permission_and_labels_are_kept() {
+        let (mut s, id) = sample();
+        let e = update_person(
+            &mut s,
+            upd(&id, json!({ "phones": ["0171 999"] })),
+            false,
+            &closed,
+            T0 + H,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("Changing contact details"), "{e}");
+        assert_eq!(s.get_person(&id).unwrap().data.phones, anna().phones);
+
+        update_person(
+            &mut s,
+            upd(
+                &id,
+                json!({
+                    "emails": ["anna@seewald.example", "anna@privat.example"],
+                    "birthday": "--07-14",
+                    "addresses": [{ "label": "Arbeit", "city": "Seewald" }]
+                }),
+            ),
+            true,
+            &closed,
+            T0 + H,
+        )
+        .unwrap();
+        let d = s.get_person(&id).unwrap().data;
+        assert_eq!(d.emails[0].label, "Arbeit");
+        assert_eq!(d.emails[1].value, "anna@privat.example");
+        assert_eq!(d.birthday, "--07-14");
+        assert_eq!(d.addresses[0].city, "Seewald");
+    }
+
+    #[test]
+    fn update_person_refuses_open_unknown_nameless_and_empty_changes() {
+        let (mut s, id) = sample();
+        let open = |x: &str| x == id;
+        let e = update_person(
+            &mut s,
+            upd(&id, json!({ "company": "X" })),
+            false,
+            &open,
+            T0,
+        )
+        .unwrap_err();
+        assert!(e.contains("open in Weile"), "{e}");
+        let e = update_person(
+            &mut s,
+            upd("fehlt", json!({ "company": "X" })),
+            false,
+            &closed,
+            T0,
+        )
+        .unwrap_err();
+        assert_eq!(e, "Not found: fehlt");
+        let e = update_person(
+            &mut s,
+            upd(&id, json!({ "first_name": "", "last_name": " " })),
+            false,
+            &closed,
+            T0,
+        )
+        .unwrap_err();
+        assert_eq!(e, "A person needs a first or last name.");
+        let e = update_person(
+            &mut s,
+            upd(&id, json!({ "company": "Brauerei Seewald" })),
+            false,
+            &closed,
+            T0,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("Nothing to change"), "{e}");
+        assert_eq!(s.get_person(&id).unwrap().data, anna());
     }
 }

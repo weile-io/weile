@@ -11,6 +11,16 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Added
 
+- **AI agents can edit and exchange files** (MCP), each behind its own permission in Settings, all
+  off by default:
+  - `edit_note`: replace, insert or delete single paragraphs, list items or tasks, and change
+    title, point in time and note/topic. `read_note` shows block IDs on request.
+  - `move_to_trash` (never a permanent delete) and `update_person`.
+  - `read_attachment`: images, PDFs and text files up to 10 MB.
+  - `attach_file`: small files directly, larger ones only from a folder you share with agents.
+  - Everything an agent changes is a separate version in the history and marked “AI”; open
+    documents and, new, open people pages are never changed by agents.
+
 - **Graph.** A new "Graph" tab shows notes, topics, tags and people as points and their links,
   tags and mentions as lines. Filters for topics, tags, people and unconnected notes, a search
   that highlights and lists hits, and an optional time axis that orders notes by their point in

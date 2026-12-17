@@ -562,8 +562,9 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
   `search_notes`, `list_notes`, `read_note` (optional `at` = earlier state), `context_around`
   (for a document: `near`, `parallel`, `backlinks`; for a point in time: documents in the window
   by distance), `note_history`, `create_note`, `list_topics` (6.16), `list_tasks` and
-  `list_tags` (17.12.2026), `create_topic`, `update_task` and `append_to_note` (17.12.2026), plus
-  for people (6.10) `search_people`, `read_person`, `create_person`.
+  `list_tags` (17.12.2026), `create_topic`, `update_task` and `append_to_note` (17.12.2026),
+  `edit_note`, `move_to_trash`, `update_person`, `read_attachment` and `attach_file` (17.12.2026,
+  unreleased), plus for people (6.10) `search_people`, `read_person`, `create_person`.
 - **`list_tasks`** (`crates/weile-mcp/src/tasks.rs`): tasks from `Store::list_tasks` /
   `list_archived_tasks` with phase, due date (all-day as a date; "overdue" from the day after) and
   document. `phase`: `active` (default: open, in progress, waiting), `open`, `in_progress`,
@@ -585,9 +586,47 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
   `[@Name](person:ID)`.
 - **Writing** (17.12.2026), each kind behind its own permission: creating (`create_note`,
   `create_topic`, `create_person`) and changing existing documents (`update_task`: phase and/or due
-  date of one task; `append_to_note`: Markdown appended at the end). Nothing is deleted or
-  replaced; people are never changed. `create_topic` refuses a title that a visible topic already
-  has (case-insensitive) and names that topic instead.
+  date of one task; `append_to_note`: Markdown appended at the end). `create_topic` refuses a
+  title that a visible topic already has (case-insensitive) and names that topic instead.
+- **Editing, trash, people and files** (17.12.2026, unreleased; the user asked that agents can
+  edit everything and transfer files). Four more permissions, all off by default:
+  `agentAllowTrash`, `agentAllowPeopleEdit`, `agentAllowFilesRead`, `agentAllowFiles`, plus
+  `agentImportDir` (a folder; none by default). Changing text falls under `agentAllowEdit`.
+  - **`edit_note`** (`edit.rs`): works on single blocks, not on the whole text. `read_note` with
+    `block_ids: true` starts every block's line with `{#ID}`; `changes` is a list of `replace`,
+    `insert_after`, `insert_before` (without `block_id`: end/start) and `delete`, applied in order
+    in memory, checked completely before anything is written, then saved as **one** agent version.
+    Untouched blocks keep their content, formatting and ID (so their block history continues);
+    replaced blocks are rebuilt from Markdown and lose formatting the Markdown cannot express.
+    Also `title`, `kind` (note/topic) and `anchor_time`. Alternative considered: search-and-replace
+    on the Markdown of the whole document, rejected because re-importing it would lose formatting,
+    media blocks and block IDs everywhere.
+  - **`move_to_trash`**: `Store::trash` as agent; never a permanent delete. Title, anchor time,
+    kind and trash changes by an agent now also set `agent_changed_at` (before, only content did).
+  - **`update_person`** (`people.rs`): given fields replace the stored ones, empty strings clear
+    them, lists replace whole lists (labels are kept for values that stay). Contact details can be
+    changed only when the agent may also read them (`agentPeopleDetails`): otherwise it would
+    overwrite values it cannot see. `PersonView` now registers in the open-documents registry like
+    `DocumentView`, because it also saves the complete state and would overwrite an agent's change.
+  - **`read_attachment`** (`files.rs`): only attachments referenced by the current state of a
+    document visible to agents (`Store::documents_with_attachment`, so files in `#privat` notes
+    stay hidden), at most 10 MB. PNG/JPEG/GIF/WebP go out as MCP image content, text files as text
+    (cut at 100,000 characters), everything else (PDF, HEIC, audio …) as an embedded resource
+    (Base64 blob). Whether a client passes a PDF resource on to its model is up to the client.
+    `read_note` shows attachments as `[Image: name](attachment:HASH)` (PDF and text-file blocks
+    were missing before).
+  - **`attach_file`**: a model cannot realistically produce a large binary file as Base64 in its
+    tool arguments, so there are two ways in: content directly (`content_base64` or `text`, at most
+    10 MB), or a `path`. A path is accepted **only inside the folder the user shared**
+    (`agentImportDir`): the path is resolved with `canonicalize` (symbolic links included) and must
+    still start with the resolved folder. Without it, a manipulated agent could pull any file the
+    user can read (e.g. SSH keys) into a note and so to itself. The file is read before the store
+    lock is taken; the block type follows the same rules as `fileKind` in the frontend
+    (`attachments::block_kind`). The log records name, path and size, never the content.
+  - **Risk that stays:** prompt injection. An agent that reads a manipulated web page or note can
+    be told to change or trash notes. Mitigations: separate permissions, everything versioned and
+    marked „KI“, no permanent deletion, no files from outside the shared folder; the settings warn
+    about it.
 - **No edits while a document is open.** `save_document` always replaces the whole state, so an
   open editor would remove an agent's change on its next save. Instead of a version check with a
   reload in the editor (F13), the app keeps a registry of open documents

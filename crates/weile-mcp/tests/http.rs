@@ -16,6 +16,7 @@ struct Fixture {
     allow_write: Arc<AtomicBool>,
     allow_people: Arc<AtomicBool>,
     allow_edit: Arc<AtomicBool>,
+    allow_files_read: Arc<AtomicBool>,
     people_details: Arc<AtomicBool>,
     /// Dokumente, die „in der App offen“ sind.
     open: Arc<Mutex<Vec<String>>>,
@@ -26,7 +27,8 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let mut store = Store::open_in_memory().unwrap();
+    let files = std::env::temp_dir().join(format!("weile-mcp-http-{}", uuid_v7()));
+    let mut store = Store::open_in_memory().unwrap().with_attachments_dir(files);
     let m = store.create_document(1_000, "Europe/Berlin", None).unwrap();
     store
         .set_title(&m.id, "Wattturnier Planung", 1_000)
@@ -35,6 +37,7 @@ async fn fixture() -> Fixture {
     let allow_write = Arc::new(AtomicBool::new(false));
     let allow_people = Arc::new(AtomicBool::new(false));
     let allow_edit = Arc::new(AtomicBool::new(false));
+    let allow_files_read = Arc::new(AtomicBool::new(false));
     let open = Arc::new(Mutex::new(Vec::<String>::new()));
     let open_docs = open.clone();
     let people_details = Arc::new(AtomicBool::new(false));
@@ -48,6 +51,11 @@ async fn fixture() -> Fixture {
         allow_write: allow_write.clone(),
         allow_people: allow_people.clone(),
         allow_edit: allow_edit.clone(),
+        allow_trash: Arc::new(AtomicBool::new(false)),
+        allow_people_edit: Arc::new(AtomicBool::new(false)),
+        allow_files_read: allow_files_read.clone(),
+        allow_files: Arc::new(AtomicBool::new(false)),
+        import_dir: Arc::new(Mutex::new(None)),
         is_open: Arc::new(move |id: &str| open_docs.lock().unwrap().iter().any(|d| d == id)),
         people_details: people_details.clone(),
         on_change: Arc::new(move |id: &str| log.lock().unwrap().push(id.to_string())),
@@ -64,6 +72,7 @@ async fn fixture() -> Fixture {
         allow_write,
         allow_people,
         allow_edit,
+        allow_files_read,
         people_details,
         open,
         changed,
@@ -71,6 +80,17 @@ async fn fixture() -> Fixture {
         doc_id,
         _server: server,
     }
+}
+
+fn uuid_v7() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )
 }
 
 /// Liest eine JSON- oder SSE-Antwort und gibt die JSON-RPC-Nachricht zurück.
@@ -233,6 +253,11 @@ async fn lists_tools_and_answers_queries() {
         "create_topic",
         "update_task",
         "append_to_note",
+        "edit_note",
+        "move_to_trash",
+        "update_person",
+        "read_attachment",
+        "attach_file",
     ] {
         assert!(names.contains(&n), "{n} fehlt in {names:?}");
     }
@@ -429,4 +454,95 @@ async fn topics_links_and_edits_with_their_own_permissions() {
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn attachments_are_read_as_images_only_when_allowed() {
+    let f = fixture().await;
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 13, 10, 26, 10, 7];
+    let hash = {
+        let mut store = f.store.lock().unwrap();
+        let added = store
+            .add_attachment("plan.png", "image/png", PNG, 2_000)
+            .unwrap();
+        let block = weile_core::Block {
+            id: "img".into(),
+            kind: "image".into(),
+            props: json!({ "url": added.url, "name": "plan.png", "caption": "" }),
+            content: None,
+            children: vec![],
+        };
+        store.save_document(&f.doc_id, &[block], 2_000).unwrap();
+        added.attachment.hash
+    };
+    let mut s = Session::open(&f).await;
+    let note = s
+        .call("read_note", json!({ "id": f.doc_id, "block_ids": true }))
+        .await;
+    assert!(
+        text(&note).contains(&format!("{{#img}} [Image: plan.png](attachment:{hash})")),
+        "{note}"
+    );
+    let denied = s.call("read_attachment", json!({ "id": hash })).await;
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert!(
+        text(&denied).contains("Reading attachments is not allowed"),
+        "{denied}"
+    );
+
+    f.allow_files_read.store(true, Ordering::Relaxed);
+    let r = s.call("read_attachment", json!({ "id": hash })).await;
+    assert_ne!(r["isError"], true, "{r}");
+    assert_eq!(r["content"][1]["type"], "image", "{r}");
+    assert_eq!(r["content"][1]["mimeType"], "image/png", "{r}");
+    // Im Protokoll steht das Dokument, aus dem die Datei kam.
+    let log = f.store.lock().unwrap().agent_log(10).unwrap();
+    let entry = log
+        .iter()
+        .find(|e| e.tool == "read_attachment" && e.ok)
+        .unwrap();
+    assert!(entry.refs.iter().any(|r| r.id == f.doc_id), "{entry:?}");
+
+    // Ändern, Papierkorb, Personen und Dateien anhängen sind ohne Freigabe gesperrt.
+    for (tool, args, why) in [
+        (
+            "edit_note",
+            json!({ "id": f.doc_id, "title": "X" }),
+            "Changing existing documents",
+        ),
+        (
+            "move_to_trash",
+            json!({ "id": f.doc_id }),
+            "Moving documents to the trash",
+        ),
+        (
+            "update_person",
+            json!({ "id": "p", "company": "X" }),
+            "Changing people",
+        ),
+        (
+            "attach_file",
+            json!({ "document_id": f.doc_id, "name": "a.txt", "text": "x" }),
+            "Adding files",
+        ),
+    ] {
+        let r = s.call(tool, args).await;
+        assert_eq!(r["isError"], true, "{tool}: {r}");
+        assert!(
+            text(&r).contains(&format!("{why} is not allowed")),
+            "{tool}: {r}"
+        );
+    }
+    assert_eq!(
+        f.store.lock().unwrap().get_meta(&f.doc_id).unwrap().title,
+        "Wattturnier Planung"
+    );
+    let dir = f
+        .store
+        .lock()
+        .unwrap()
+        .attachments_dir()
+        .unwrap()
+        .to_path_buf();
+    let _ = std::fs::remove_dir_all(dir);
 }

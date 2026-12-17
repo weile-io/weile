@@ -232,6 +232,7 @@ impl Store {
     /// Macht aus einer Notiz ein Thema oder umgekehrt. Ankerzeit und Inhalt bleiben; die Änderung
     /// steht in der Historie des Dokuments.
     pub fn set_kind(&mut self, id: &str, kind: DocumentKind, now: i64) -> Result<DocumentMeta> {
+        let agent = self.agent_write;
         let tx = self.conn.transaction()?;
         let before = load_meta(&tx, id)?;
         if before.deleted_at.is_some() {
@@ -247,6 +248,7 @@ impl Store {
             "UPDATE documents SET kind = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, kind.as_str(), now],
         )?;
+        mark_agent(&tx, id, agent, now)?;
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, 0)?;
         tx.commit()?;
@@ -384,12 +386,14 @@ impl Store {
 
     pub fn set_title(&mut self, id: &str, title: &str, now: i64) -> Result<DocumentMeta> {
         let window = self.coalesce_ms;
+        let agent = self.agent_write;
         let tx = self.conn.transaction()?;
         load_meta(&tx, id)?;
         tx.execute(
             "UPDATE documents SET title = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, title, now],
         )?;
+        mark_agent(&tx, id, agent, now)?;
         tx.execute(
             "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ''",
             [id],
@@ -416,12 +420,14 @@ impl Store {
         if tz.trim().is_empty() {
             return Err(Error::Invalid(tr!("Zeitzone fehlt", "Time zone missing")));
         }
+        let agent = self.agent_write;
         let tx = self.conn.transaction()?;
         load_meta(&tx, id)?;
         tx.execute(
             "UPDATE documents SET anchor_at = ?2, anchor_tz = ?3, updated_at = ?4 WHERE id = ?1",
             params![id, anchor_at, tz, now],
         )?;
+        mark_agent(&tx, id, agent, now)?;
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, 0)?;
         tx.commit()?;
@@ -1144,12 +1150,14 @@ impl Store {
     }
 
     fn set_deleted(&mut self, id: &str, deleted_at: Option<i64>, now: i64) -> Result<DocumentMeta> {
+        let agent = self.agent_write;
         let tx = self.conn.transaction()?;
         load_meta(&tx, id)?;
         tx.execute(
             "UPDATE documents SET deleted_at = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, deleted_at, now],
         )?;
+        mark_agent(&tx, id, agent, now)?;
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, 0)?;
         tx.commit()?;
@@ -1372,6 +1380,17 @@ fn write_structure_version(
                 params![doc, structure, now, window.agent],
             )?;
         }
+    }
+    Ok(())
+}
+
+/// Merkt an einem Dokument, dass ein Agent es gerade geändert hat (Titel, Zeit, Art, Papierkorb).
+fn mark_agent(tx: &Transaction, id: &str, agent: bool, now: i64) -> Result<()> {
+    if agent {
+        tx.execute(
+            "UPDATE documents SET agent_changed_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
     }
     Ok(())
 }

@@ -296,12 +296,74 @@ function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: Ag
                   checked={status.allowEdit}
                   onChange={(e) => void run(() => api.setAgentAllowEdit(e.target.checked))}
                 />
-                {t('Bestehende Notizen und Themen ändern erlauben (Aufgaben: Phase und Fälligkeit; Text am Ende anhängen)')}
+                {t('Bestehende Notizen und Themen ändern erlauben (Text, Titel, Aufgaben, Zeitpunkt, Notiz oder Thema)')}
               </label>
-              {(status.allowWrite || status.allowPeople || status.allowEdit) && (
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowTrash}
+                  onChange={(e) => void run(() => api.setAgentPermission('trash', e.target.checked))}
+                />
+                {t('Notizen und Themen in den Papierkorb legen erlauben')}
+              </label>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowPeopleEdit}
+                  onChange={(e) => void run(() => api.setAgentPermission('peopleEdit', e.target.checked))}
+                />
+                {t('Bestehende Personen ändern erlauben')}
+              </label>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowFilesRead}
+                  onChange={(e) => void run(() => api.setAgentPermission('filesRead', e.target.checked))}
+                />
+                {t('Anhänge lesen lassen (Bilder, PDFs, Textdateien; bis 10 MB)')}
+              </label>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowFiles}
+                  onChange={(e) => void run(() => api.setAgentPermission('files', e.target.checked))}
+                />
+                {t('Dateien an Notizen und Themen anhängen erlauben')}
+              </label>
+              {status.allowFiles && (
+                <div className="wl-help__check wl-agent-import">
+                  <span>
+                    {t('Ordner für größere Dateien:')}{' '}
+                    {status.importDir ? <code>{status.importDir}</code> : <em>{t('keiner')}</em>}
+                  </span>
+                  <button type="button" className="wl-btn wl-btn--small" onClick={() => void run(() => api.chooseAgentImportDir())}>
+                    {status.importDir ? t('Anderen Ordner wählen …') : t('Ordner wählen …')}
+                  </button>
+                  {status.importDir && (
+                    <button type="button" className="wl-btn wl-btn--small" onClick={() => void run(() => api.clearAgentImportDir())}>
+                      {t('Keinen Ordner')}
+                    </button>
+                  )}
+                </div>
+              )}
+              {status.allowFiles && (
                 <p className="wl-hint">
                   {t(
-                    'Agenten löschen und überschreiben nichts. Ein Dokument, das in Weile offen ist, ändern sie nicht. Jede Änderung steht in der Historie und lässt sich zurücksetzen; was ein Agent angelegt oder geändert hat, ist mit „KI“ markiert.',
+                    'Kleine Dateien (bis 10 MB) schickt ein Agent direkt mit. Größere kann er nur aus diesem Ordner anhängen, nie von anderswo auf dem Rechner. Leg dort nur ab, was ein Agent sehen darf.',
+                  )}
+                </p>
+              )}
+              {(status.allowWrite || status.allowPeople || status.allowEdit || status.allowTrash || status.allowPeopleEdit || status.allowFiles) && (
+                <p className="wl-hint">
+                  {t(
+                    'Agenten löschen nichts endgültig: Jede Änderung steht in der Historie und lässt sich zurücksetzen, der Papierkorb lässt sich wiederherstellen. Ein Dokument oder eine Person, die in Weile offen ist, ändern sie nicht. Was ein Agent angelegt oder geändert hat, ist mit „KI“ markiert.',
+                  )}
+                </p>
+              )}
+              {(status.allowEdit || status.allowTrash || status.allowPeopleEdit) && (
+                <p className="wl-hint">
+                  {t(
+                    'Vorsicht: Ein Agent folgt auch Anweisungen, die in gelesenen Texten oder Webseiten stehen. Mit diesen Rechten kann er dann Notizen verändern; prüfe seine Änderungen in der Historie.',
                   )}
                 </p>
               )}

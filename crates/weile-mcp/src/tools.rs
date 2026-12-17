@@ -120,6 +120,9 @@ pub struct ReadArgs {
     pub id: String,
     /// Optional: the state at this point in time (ISO 8601) instead of the current state.
     pub at: Option<String>,
+    /// `true` starts every block with `{#ID}`: the block IDs that `edit_note` needs.
+    #[serde(default)]
+    pub block_ids: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -273,7 +276,11 @@ pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
         document: &title_of,
         person: &person_of,
     };
-    let mut body = markdown::to_markdown(&blocks, &names);
+    let mut body = if a.block_ids.unwrap_or(false) {
+        markdown::to_markdown_with_ids(&blocks, &names)
+    } else {
+        markdown::to_markdown(&blocks, &names)
+    };
     if body.chars().count() > MAX_DOC_CHARS {
         body = weile_core::blocks::truncate(&body, MAX_DOC_CHARS);
         body.push_str("\n\n(truncated)");
@@ -597,7 +604,16 @@ mod tests {
         )
         .unwrap();
         assert!(!out.contains(&q), "{out}");
-        assert!(read_note(&s, ReadArgs { id: q, at: None }, &tz()).is_err());
+        assert!(read_note(
+            &s,
+            ReadArgs {
+                id: q,
+                at: None,
+                block_ids: None
+            },
+            &tz()
+        )
+        .is_err());
     }
 
     #[test]
@@ -661,6 +677,7 @@ mod tests {
             ReadArgs {
                 id: a.clone(),
                 at: None,
+                block_ids: None,
             },
             &tz(),
         )
@@ -673,15 +690,34 @@ mod tests {
             ReadArgs {
                 id: a.clone(),
                 at: Some("2026-12-09T15:00".into()),
+                block_ids: None,
             },
             &tz(),
         )
         .unwrap();
         assert!(before.contains("Preise besorgen #verein"), "{before}");
         assert!(before.contains("earlier version"), "{before}");
-        assert!(read_note(&s, ReadArgs { id: p, at: None }, &tz()).is_err());
+        assert!(read_note(
+            &s,
+            ReadArgs {
+                id: p,
+                at: None,
+                block_ids: None
+            },
+            &tz()
+        )
+        .is_err());
         s.trash(&a, T0 + 4 * H).unwrap();
-        assert!(read_note(&s, ReadArgs { id: a, at: None }, &tz()).is_err());
+        assert!(read_note(
+            &s,
+            ReadArgs {
+                id: a,
+                at: None,
+                block_ids: None
+            },
+            &tz()
+        )
+        .is_err());
     }
 
     #[test]
@@ -853,6 +889,7 @@ mod tests {
             ReadArgs {
                 id: topic.id.clone(),
                 at: None,
+                block_ids: None,
             },
             &tz(),
         )

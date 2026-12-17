@@ -945,6 +945,38 @@ fn document_closed(window: tauri::Window, open: State<open_docs::OpenDocs>, id: 
 
 #[cfg(desktop)]
 #[tauri::command]
+fn set_agent_permission(
+    app: tauri::AppHandle,
+    name: String,
+    allowed: bool,
+) -> CmdResult<agent::Status> {
+    agent::set_permission(&app, &name, allowed)
+}
+
+/// Ordner wählen, aus dem Agenten Dateien anhängen dürfen; bei Abbruch bleibt alles, wie es war.
+#[cfg(desktop)]
+#[tauri::command]
+async fn choose_agent_import_dir(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+    match pick_folder(
+        &app,
+        &tr!(
+            "Ordner für Dateien von KI-Agenten wählen",
+            "Choose a folder for files from AI agents"
+        ),
+    ) {
+        Some(dir) => agent::set_import_dir(&app, Some(dir)),
+        None => agent::status(&app),
+    }
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn clear_agent_import_dir(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+    agent::set_import_dir(&app, None)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
 fn set_agent_people_details(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
     agent::set_people_details(&app, allowed)
 }
@@ -1263,6 +1295,12 @@ pub fn run() {
             document_closed,
             #[cfg(desktop)]
             set_agent_people_details,
+            #[cfg(desktop)]
+            set_agent_permission,
+            #[cfg(desktop)]
+            choose_agent_import_dir,
+            #[cfg(desktop)]
+            clear_agent_import_dir,
             #[cfg(desktop)]
             renew_agent_token,
             #[cfg(desktop)]

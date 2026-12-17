@@ -1,17 +1,19 @@
 //! MCP-Server: verbindet die Werkzeuge aus `tools` mit `rmcp`.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use weile_core::Store;
 
-use crate::edit::{self, AppendArgs, UpdateTaskArgs};
-use crate::people::{self, CreatePersonArgs, PeopleArgs, PersonArgs};
+use crate::edit::{self, AppendArgs, EditNoteArgs, TrashArgs, UpdateTaskArgs};
+use crate::files::{self, AttachFileArgs, ReadAttachmentArgs};
+use crate::people::{self, CreatePersonArgs, PeopleArgs, PersonArgs, UpdatePersonArgs};
 use crate::tasks::{self, TagsArgs, TasksArgs};
 use crate::time;
 use crate::tools::{
@@ -39,8 +41,18 @@ pub struct Shared {
     pub allow_write: Arc<AtomicBool>,
     /// Darf der Agent neue Personen anlegen?
     pub allow_people: Arc<AtomicBool>,
-    /// Darf der Agent bestehende Dokumente ändern (Aufgaben, Text anhängen)?
+    /// Darf der Agent bestehende Dokumente ändern (Text, Titel, Aufgaben, Zeit, Notiz/Thema)?
     pub allow_edit: Arc<AtomicBool>,
+    /// Darf der Agent Dokumente in den Papierkorb legen?
+    pub allow_trash: Arc<AtomicBool>,
+    /// Darf der Agent bestehende Personen ändern?
+    pub allow_people_edit: Arc<AtomicBool>,
+    /// Darf der Agent den Inhalt von Anhängen lesen?
+    pub allow_files_read: Arc<AtomicBool>,
+    /// Darf der Agent Dateien an Dokumente hängen?
+    pub allow_files: Arc<AtomicBool>,
+    /// Ordner, aus dem der Agent Dateien per Pfad anhängen darf (sonst nur direkter Inhalt).
+    pub import_dir: Arc<Mutex<Option<PathBuf>>>,
     pub is_open: IsOpen,
     /// Darf der Agent Kontaktdaten von Personen lesen (E-Mail, Telefon, Adresse …)? Wirkt sofort.
     pub people_details: Arc<AtomicBool>,
@@ -71,12 +83,21 @@ allowed them. `search_people` finds people by name, company and department.\n\
 Tasks are checklist items in notes and topics, with a phase (open, in progress, waiting, done, \
 archived) and an optional due date: `list_tasks` answers questions like “what is overdue?” or \
 “what am I waiting for?”. `list_tags` shows the tags in use.\n\
-Writing needs the user's permission in Weile, separately for creating notes and topics, creating \
-people and changing existing documents. Changes never delete anything: `update_task` sets a \
-task's phase or due date, `append_to_note` adds text at the end, and every change is kept in the \
-history. A document the user has open in Weile cannot be changed. Everything an agent writes is \
-marked as written by an agent. Link to existing documents with [[Title]](weile:ID) and to people \
-with [@Name](person:ID); don't create a topic or person that already exists.\n\
+Writing needs the user's permission in Weile, separately for: creating notes and topics; \
+creating people; changing existing documents; moving documents to the trash; changing people; \
+reading attachments; adding files. A tool that is not allowed says so. \
+To change a document, read it with `read_note` and `block_ids: true`, then use `edit_note` to \
+replace, insert or delete single blocks (by their `{#ID}`) and to change title, kind or anchor \
+time; change only what you were asked to. `append_to_note` adds text at the end, `update_task` \
+sets a task's phase or due date, `update_person` changes a person. Nothing is ever deleted for \
+good: every change is a separate version in the history, and the trash can be restored by the \
+user. A document or person the user has open in Weile cannot be changed. Everything an agent \
+writes is marked as written by an agent. Link to existing documents with [[Title]](weile:ID) and \
+to people with [@Name](person:ID); don't create a topic or person that already exists.\n\
+Files: attachments appear in `read_note` as [Image: name](attachment:ID); `read_attachment` \
+returns the file (images as images, text files as text, others such as PDF as a resource). \
+`attach_file` adds a file to a document: small files directly (`content_base64` or `text`), \
+larger ones by `path`, but only from the folder the user has shared with agents.\n\
 Every tool call is recorded in an access log that the user can see in Weile.";
 
 #[derive(Clone)]
@@ -89,7 +110,7 @@ impl WeileServer {
     pub fn new(shared: Shared) -> Self {
         Self {
             shared,
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::tool_router_more(),
         }
     }
 
@@ -140,6 +161,46 @@ impl WeileServer {
 
     fn check_edit(&self) -> Result<(), String> {
         Self::check(&self.shared.allow_edit, "Changing existing documents")
+    }
+
+    fn check_trash(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_trash, "Moving documents to the trash")
+    }
+
+    fn check_people_edit(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_people_edit, "Changing people")
+    }
+
+    fn check_files_read(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_files_read, "Reading attachments")
+    }
+
+    fn check_files(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_files, "Adding files")
+    }
+
+    /// Wie [`Self::logged`] für Ergebnisse mit mehreren Inhalten (Dateien): Verweise aus den
+    /// Textteilen.
+    fn logged_result(
+        &self,
+        tool: &str,
+        args: String,
+        result: Result<CallToolResult, String>,
+    ) -> Result<CallToolResult, String> {
+        let refs = match &result {
+            Ok(r) => r
+                .content
+                .iter()
+                .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+                .flat_map(|t| weile_core::agent_log::ids_in(&t))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        if let Ok(mut store) = self.shared.store.lock() {
+            let _ = store.record_agent_call(now(), tool, &args, result.is_ok(), &refs);
+        }
+        (self.shared.on_access)();
+        result
     }
 
     /// Schreibt mit `f`, meldet das geänderte Dokument bzw. die Person und protokolliert.
@@ -385,6 +446,148 @@ impl WeileServer {
         self.write("append_to_note", args, self.check_edit(), |s| {
             edit::append_to_note(s, a, &*is_open, now())
         })
+    }
+}
+
+#[tool_router(router = tool_router_more, vis = "pub(crate)")]
+impl WeileServer {
+    #[tool(
+        description = "Change a note or topic: replace, insert or delete single blocks \
+                       (paragraphs, list items, tasks …) and/or set title, kind (note or topic) \
+                       and anchor time. First read it with `read_note` and `block_ids: true` to \
+                       get the block IDs. All changes are saved as one new version; the previous \
+                       state stays in the history. Not possible while the user has the document \
+                       open in Weile. Only possible if the user has allowed changing existing \
+                       documents.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false
+        )
+    )]
+    fn edit_note(&self, Parameters(a): Parameters<EditNoteArgs>) -> ToolResult {
+        let args = summary(&a);
+        let tz = time::local_tz();
+        let is_open = self.shared.is_open.clone();
+        self.write("edit_note", args, self.check_edit(), |s| {
+            edit::edit_note(s, a, &*is_open, &tz, now())
+        })
+    }
+
+    #[tool(
+        description = "Move a note or topic to the trash. The user can restore it in Weile; it \
+                       is never deleted for good by an agent. Not possible while the user has \
+                       the document open. Only possible if the user has allowed moving \
+                       documents to the trash.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true
+        )
+    )]
+    fn move_to_trash(&self, Parameters(a): Parameters<TrashArgs>) -> ToolResult {
+        let args = summary(&a);
+        let is_open = self.shared.is_open.clone();
+        self.write("move_to_trash", args, self.check_trash(), |s| {
+            edit::move_to_trash(s, a, &*is_open, now())
+        })
+    }
+
+    #[tool(
+        description = "Change a person: name, company, department, position and, if the user \
+                       allows agents to see contact details, emails, phones, web addresses, \
+                       postal addresses, birthday and note. Fields you leave out stay; an empty \
+                       string clears a field; a list replaces the whole list. The previous state \
+                       stays in the history. Not possible while the user has the person open. \
+                       Only possible if the user has allowed changing people.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true
+        )
+    )]
+    fn update_person(&self, Parameters(a): Parameters<UpdatePersonArgs>) -> ToolResult {
+        let args = summary(&a);
+        let details = self.shared.people_details.load(Ordering::Relaxed);
+        let is_open = self.shared.is_open.clone();
+        self.write("update_person", args, self.check_people_edit(), |s| {
+            people::update_person(s, a, details, &*is_open, now())
+        })
+    }
+
+    #[tool(
+        description = "Read an attachment of a note or topic (the ID from \
+                       `[Image: name](attachment:ID)` in `read_note`): images come back as \
+                       images, text files as text, other files (e.g. PDF) as an embedded \
+                       resource. At most 10 MB. Only possible if the user has allowed reading \
+                       attachments.",
+        annotations(read_only_hint = true)
+    )]
+    fn read_attachment(
+        &self,
+        Parameters(a): Parameters<ReadAttachmentArgs>,
+    ) -> Result<CallToolResult, String> {
+        let args = summary(&a);
+        let r = self
+            .check_files_read()
+            .and_then(|_| self.with(|s| files::read_attachment(s, a)));
+        self.logged_result("read_attachment", args, r)
+    }
+
+    #[tool(
+        description = "Add a file to a note or topic (as image, PDF, text file … block). Small \
+                       files directly as `content_base64` or `text` (at most 10 MB); larger \
+                       ones by `path`, which must be in the folder the user has shared with \
+                       agents in Weile. Not possible while the user has the document open. Only \
+                       possible if the user has allowed adding files.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    fn attach_file(&self, Parameters(a): Parameters<AttachFileArgs>) -> ToolResult {
+        let args = summary(&AttachSummary::of(&a));
+        let dir = self.shared.import_dir.lock().ok().and_then(|d| d.clone());
+        // Erst die Datei lesen (ohne Datenbanksperre), dann speichern.
+        let src = self
+            .check_files()
+            .and_then(|_| files::load_source(&a, dir.as_deref()));
+        let is_open = self.shared.is_open.clone();
+        self.write(
+            "attach_file",
+            args,
+            src.as_ref().map(|_| ()).map_err(Clone::clone),
+            |s| files::attach_file(s, a, src.expect("geprüft"), &*is_open, now()),
+        )
+    }
+}
+
+/// Angaben von `attach_file` fürs Protokoll, ohne den (großen) Inhalt.
+#[derive(serde::Serialize)]
+struct AttachSummary<'a> {
+    document_id: &'a str,
+    name: Option<&'a str>,
+    path: Option<&'a str>,
+    content_bytes: Option<usize>,
+    caption: Option<&'a str>,
+    after_block_id: Option<&'a str>,
+}
+
+impl<'a> AttachSummary<'a> {
+    fn of(a: &'a AttachFileArgs) -> Self {
+        Self {
+            document_id: &a.document_id,
+            name: a.name.as_deref(),
+            path: a.path.as_deref(),
+            content_bytes: a
+                .content_base64
+                .as_ref()
+                .map(|c| c.len() / 4 * 3)
+                .or(a.text.as_ref().map(String::len)),
+            caption: a.caption.as_deref(),
+            after_block_id: a.after_block_id.as_deref(),
+        }
     }
 }
 

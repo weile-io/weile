@@ -347,6 +347,16 @@ export interface AgentStatus {
   allowEdit: boolean;
   /** Agenten dürfen Kontaktdaten von Personen lesen (E-Mail, Telefon, Adresse, Geburtstag, Notiz). */
   peopleDetails: boolean;
+  /** Agenten dürfen Dokumente in den Papierkorb legen (nie endgültig löschen). */
+  allowTrash: boolean;
+  /** Agenten dürfen bestehende Personen ändern. */
+  allowPeopleEdit: boolean;
+  /** Agenten dürfen den Inhalt von Anhängen lesen (bis 10 MB). */
+  allowFilesRead: boolean;
+  /** Agenten dürfen Dateien an Dokumente hängen. */
+  allowFiles: boolean;
+  /** Ordner, aus dem Agenten Dateien per Pfad anhängen dürfen; sonst nur kleine Dateien direkt. */
+  importDir: string | null;
   port: number;
   /** Standardport dieser Umgebung: 47321 (PROD), 47322 (TEST), 47323 (DEV). */
   defaultPort: number;
@@ -355,6 +365,8 @@ export interface AgentStatus {
   token: string | null;
   error: string | null;
 }
+
+export type AgentPermission = 'trash' | 'peopleEdit' | 'filesRead' | 'files';
 
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
 export interface WeileApi {
@@ -483,6 +495,11 @@ export interface WeileApi {
   documentOpened(id: string): Promise<void>;
   documentClosed(id: string): Promise<void>;
   setAgentPeopleDetails(allowed: boolean): Promise<AgentStatus>;
+  /** Weitere Freigaben für Agenten (Papierkorb, Personen ändern, Anhänge lesen, Dateien anhängen). */
+  setAgentPermission(name: AgentPermission, allowed: boolean): Promise<AgentStatus>;
+  /** Ordnerdialog: Ordner, aus dem Agenten Dateien anhängen dürfen. Abbruch ändert nichts. */
+  chooseAgentImportDir(): Promise<AgentStatus>;
+  clearAgentImportDir(): Promise<AgentStatus>;
   renewAgentToken(): Promise<AgentStatus>;
   /** Port des MCP-Servers (1024–65535); ein laufender Server startet darauf neu. */
   setAgentPort(port: number): Promise<AgentStatus>;

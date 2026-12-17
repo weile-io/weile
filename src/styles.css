@@ -538,3 +538,7 @@ form.wl-help__check { flex-wrap: wrap; }
   .wl-graphview { padding: 12px; }
   .wl-graphview__search { flex: 1 1 100%; }
 }
+
+/* Einstellungen: Ordner, aus dem KI-Agenten Dateien anhängen dürfen */
+.wl-agent-import { flex-wrap: wrap; gap: 8px; }
+.wl-agent-import code { word-break: break-all; }

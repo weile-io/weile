@@ -6,6 +6,7 @@ license.workspace = true
 description = "MCP-Server (Streamable HTTP, nur localhost) für KI-Agenten auf weile-core"
 
 [dependencies]
+base64 = "0.23.1"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 weile-core = { path = "../weile-core" }
 getrandom = "0.4.4"
