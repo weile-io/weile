@@ -645,7 +645,12 @@ export function App({ api, now = Date.now }: Props) {
       ) : route.view === 'library' ? (
         <LibraryView key={`library-${pos}`} api={api} />
       ) : route.view === 'settings' ? (
-        <SettingsView key={`settings-${pos}`} api={api} onOpen={(view) => go({ view })} />
+        <SettingsView
+          key={`settings-${pos}`}
+          api={api}
+          onOpen={(view) => go({ view })}
+          onOpenRef={(ref) => go(ref.kind === 'person' ? { view: 'person', id: ref.id } : { view: 'doc', id: ref.id })}
+        />
       ) : route.view === 'about' ? (
         <AboutView key={`about-${pos}`} api={api} onError={onError} />
       ) : route.view === 'backups' ? (

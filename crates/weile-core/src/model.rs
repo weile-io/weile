@@ -95,6 +95,12 @@ pub struct DocumentMeta {
     /// Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
     #[serde(default)]
     pub kind: DocumentKind,
+    /// Von einem KI-Agenten angelegt (über MCP).
+    #[serde(default)]
+    pub agent_created: bool,
+    /// Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+    #[serde(default)]
+    pub agent_changed_at: Option<i64>,
 }
 
 /// Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen.
@@ -154,6 +160,9 @@ pub struct BlockVersion {
     pub deleted: bool,
     /// Der Block ohne Kinder (die haben ihre eigene Historie).
     pub block: Option<Block>,
+    /// Diese Fassung hat ein KI-Agent geschrieben.
+    #[serde(default)]
+    pub by_agent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -299,6 +308,9 @@ pub struct Person {
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
+    /// Von einem KI-Agenten angelegt (über MCP).
+    #[serde(default)]
+    pub agent_created: bool,
 }
 
 /// Ein Stand aus der Historie einer Person.

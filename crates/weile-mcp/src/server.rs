@@ -10,26 +10,42 @@ use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use weile_core::Store;
 
+use crate::edit::{self, AppendArgs, UpdateTaskArgs};
 use crate::people::{self, CreatePersonArgs, PeopleArgs, PersonArgs};
+use crate::tasks::{self, TagsArgs, TasksArgs};
 use crate::time;
 use crate::tools::{
-    self, AroundArgs, CreateArgs, HistoryArgs, ListArgs, ReadArgs, SearchArgs, ToolResult,
-    TopicsArgs,
+    self, AroundArgs, CreateArgs, CreateTopicArgs, HistoryArgs, ListArgs, ReadArgs, SearchArgs,
+    ToolResult, TopicsArgs,
 };
 
 /// Wird nach jeder Änderung durch einen Agenten mit der ID des neuen Dokuments bzw. der neuen
 /// Person aufgerufen (die App lädt daraufhin Timeline und Personenliste neu).
 pub type OnChange = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Gemeinsamer Zustand aller Verbindungen.
+/// Wird nach jedem Werkzeugaufruf aufgerufen, nachdem er protokolliert ist (die App zeigt das
+/// Zugriffsprotokoll dann neu an).
+pub type OnAccess = Arc<dyn Fn() + Send + Sync>;
+
+/// Hat der Nutzer das Dokument gerade in der App offen? Dann darf ein Agent es nicht ändern.
+/// Wird bei gesperrtem Store gefragt; die App meldet ein Dokument an, bevor sie es lädt.
+pub type IsOpen = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Gemeinsamer Zustand aller Verbindungen. Die Freigaben wirken sofort, ohne Neustart.
 #[derive(Clone)]
 pub struct Shared {
     pub store: Arc<Mutex<Store>>,
-    /// Darf der Agent neue Dokumente anlegen? Wirkt sofort, ohne Neustart des Servers.
+    /// Darf der Agent neue Notizen und Themen anlegen?
     pub allow_write: Arc<AtomicBool>,
+    /// Darf der Agent neue Personen anlegen?
+    pub allow_people: Arc<AtomicBool>,
+    /// Darf der Agent bestehende Dokumente ändern (Aufgaben, Text anhängen)?
+    pub allow_edit: Arc<AtomicBool>,
+    pub is_open: IsOpen,
     /// Darf der Agent Kontaktdaten von Personen lesen (E-Mail, Telefon, Adresse …)? Wirkt sofort.
     pub people_details: Arc<AtomicBool>,
     pub on_change: OnChange,
+    pub on_access: OnAccess,
 }
 
 /// Anweisungen und Ausgaben für Agenten sind immer Englisch (F24), unabhängig von der Sprache
@@ -51,7 +67,17 @@ Documents in the trash and documents tagged #privat or #private are not visible.
 People: mentioned people appear in notes as [@Name](person:ID). `read_person` shows company, \
 department, position, the notes that mention the person and changes over time; with `at` (for \
 example the anchor time of a note) the state at that time. Contact details only if the user has \
-allowed them. `search_people` finds people by name, company and department.";
+allowed them. `search_people` finds people by name, company and department.\n\
+Tasks are checklist items in notes and topics, with a phase (open, in progress, waiting, done, \
+archived) and an optional due date: `list_tasks` answers questions like “what is overdue?” or \
+“what am I waiting for?”. `list_tags` shows the tags in use.\n\
+Writing needs the user's permission in Weile, separately for creating notes and topics, creating \
+people and changing existing documents. Changes never delete anything: `update_task` sets a \
+task's phase or due date, `append_to_note` adds text at the end, and every change is kept in the \
+history. A document the user has open in Weile cannot be changed. Everything an agent writes is \
+marked as written by an agent. Link to existing documents with [[Title]](weile:ID) and to people \
+with [@Name](person:ID); don't create a topic or person that already exists.\n\
+Every tool call is recorded in an access log that the user can see in Weile.";
 
 #[derive(Clone)]
 pub struct WeileServer {
@@ -78,13 +104,64 @@ impl WeileServer {
         weile_core::i18n::with_lang(weile_core::i18n::Lang::En, || f(&mut store))
     }
 
-    fn check_write(&self) -> Result<(), String> {
-        if self.shared.allow_write.load(Ordering::Relaxed) {
+    /// Protokolliert einen Aufruf (Werkzeug, Angaben, und welche Dokumente und Personen die
+    /// Ausgabe enthielt) und gibt das Ergebnis unverändert zurück. Ein Fehler beim Protokollieren
+    /// lässt den Aufruf nicht scheitern.
+    fn logged(&self, tool: &str, args: String, result: ToolResult) -> ToolResult {
+        let refs = match &result {
+            Ok(out) => weile_core::agent_log::ids_in(out),
+            Err(_) => Vec::new(),
+        };
+        let ok = result.is_ok();
+        if let Ok(mut store) = self.shared.store.lock() {
+            let _ = store.record_agent_call(now(), tool, &args, ok, &refs);
+        }
+        (self.shared.on_access)();
+        result
+    }
+
+    fn check(flag: &AtomicBool, what: &str) -> Result<(), String> {
+        if flag.load(Ordering::Relaxed) {
             Ok(())
         } else {
-            Err("Creating is not allowed in Weile (Settings → Access for AI agents).".into())
+            Err(format!(
+                "{what} is not allowed in Weile (Settings → Access for AI agents)."
+            ))
         }
     }
+
+    fn check_write(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_write, "Creating notes and topics")
+    }
+
+    fn check_people(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_people, "Creating people")
+    }
+
+    fn check_edit(&self) -> Result<(), String> {
+        Self::check(&self.shared.allow_edit, "Changing existing documents")
+    }
+
+    /// Schreibt mit `f`, meldet das geänderte Dokument bzw. die Person und protokolliert.
+    fn write(
+        &self,
+        tool: &str,
+        args: String,
+        allowed: Result<(), String>,
+        f: impl FnOnce(&mut Store) -> Result<(String, String), String>,
+    ) -> ToolResult {
+        let r = allowed.and_then(|_| {
+            let (msg, id) = self.with(f)?;
+            (self.shared.on_change)(&id);
+            Ok(msg)
+        });
+        self.logged(tool, args, r)
+    }
+}
+
+/// Angaben eines Aufrufs für das Protokoll (JSON).
+fn summary<T: serde::Serialize>(args: &T) -> String {
+    serde_json::to_string(args).unwrap_or_default()
 }
 
 fn now() -> i64 {
@@ -102,7 +179,9 @@ impl WeileServer {
         annotations(read_only_hint = true)
     )]
     fn search_notes(&self, Parameters(a): Parameters<SearchArgs>) -> ToolResult {
-        self.with(|s| tools::search(s, a))
+        let args = summary(&a);
+        let r = self.with(|s| tools::search(s, a));
+        self.logged("search_notes", args, r)
     }
 
     #[tool(
@@ -111,8 +190,10 @@ impl WeileServer {
         annotations(read_only_hint = true)
     )]
     fn list_notes(&self, Parameters(a): Parameters<ListArgs>) -> ToolResult {
+        let args = summary(&a);
         let tz = time::local_tz();
-        self.with(|s| tools::list_notes(s, a, &tz))
+        let r = self.with(|s| tools::list_notes(s, a, &tz));
+        self.logged("list_notes", args, r)
     }
 
     #[tool(
@@ -122,7 +203,34 @@ impl WeileServer {
         annotations(read_only_hint = true)
     )]
     fn list_topics(&self, Parameters(a): Parameters<TopicsArgs>) -> ToolResult {
-        self.with(|s| tools::list_topics(s, a))
+        let args = summary(&a);
+        let r = self.with(|s| tools::list_topics(s, a));
+        self.logged("list_topics", args, r)
+    }
+
+    #[tool(
+        description = "Tasks (checklist items in notes and topics) with their phase, due date \
+                       and document. By default everything not done yet, due dates first \
+                       (overdue ones are marked); filter by phase, due date or text.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_tasks(&self, Parameters(a): Parameters<TasksArgs>) -> ToolResult {
+        let args = summary(&a);
+        let tz = time::local_tz();
+        let r = self.with(|s| tasks::list_tasks(s, a, &tz, now()));
+        self.logged("list_tasks", args, r)
+    }
+
+    #[tool(
+        description = "The tags in use, with the number of documents carrying each, most used \
+                       first. Filter notes by tag with `list_notes` (`tag`) or `search_notes` \
+                       (`#tag`).",
+        annotations(read_only_hint = true)
+    )]
+    fn list_tags(&self, Parameters(a): Parameters<TagsArgs>) -> ToolResult {
+        let args = summary(&a);
+        let r = self.with(|s| tasks::list_tags(s, a));
+        self.logged("list_tags", args, r)
     }
 
     #[tool(
@@ -131,8 +239,10 @@ impl WeileServer {
         annotations(read_only_hint = true)
     )]
     fn read_note(&self, Parameters(a): Parameters<ReadArgs>) -> ToolResult {
+        let args = summary(&a);
         let tz = time::local_tz();
-        self.with(|s| tools::read_note(s, a, &tz))
+        let r = self.with(|s| tools::read_note(s, a, &tz));
+        self.logged("read_note", args, r)
     }
 
     #[tool(
@@ -142,8 +252,10 @@ impl WeileServer {
         annotations(read_only_hint = true)
     )]
     fn context_around(&self, Parameters(a): Parameters<AroundArgs>) -> ToolResult {
+        let args = summary(&a);
         let tz = time::local_tz();
-        self.with(|s| tools::context_around(s, a, &tz))
+        let r = self.with(|s| tools::context_around(s, a, &tz));
+        self.logged("context_around", args, r)
     }
 
     #[tool(
@@ -153,8 +265,10 @@ impl WeileServer {
         annotations(read_only_hint = true)
     )]
     fn search_people(&self, Parameters(a): Parameters<PeopleArgs>) -> ToolResult {
+        let args = summary(&a);
         let details = self.shared.people_details.load(Ordering::Relaxed);
-        self.with(|s| people::search_people(s, a, details))
+        let r = self.with(|s| people::search_people(s, a, details));
+        self.logged("search_people", args, r)
     }
 
     #[tool(
@@ -164,15 +278,17 @@ impl WeileServer {
         annotations(read_only_hint = true)
     )]
     fn read_person(&self, Parameters(a): Parameters<PersonArgs>) -> ToolResult {
+        let args = summary(&a);
         let details = self.shared.people_details.load(Ordering::Relaxed);
         let tz = time::local_tz();
-        self.with(|s| people::read_person(s, a, details, &tz))
+        let r = self.with(|s| people::read_person(s, a, details, &tz));
+        self.logged("read_person", args, r)
     }
 
     #[tool(
         description = "Create a new person (existing people are never changed; if one with the \
                        same name or email already exists, nothing is created). Only possible if \
-                       the user has allowed creating in Weile.",
+                       the user has allowed creating people in Weile.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -180,10 +296,10 @@ impl WeileServer {
         )
     )]
     fn create_person(&self, Parameters(a): Parameters<CreatePersonArgs>) -> ToolResult {
-        self.check_write()?;
-        let (msg, id) = self.with(|s| people::create_person(s, a, now()))?;
-        (self.shared.on_change)(&id);
-        Ok(msg)
+        let args = summary(&a);
+        self.write("create_person", args, self.check_people(), |s| {
+            people::create_person(s, a, now())
+        })
     }
 
     #[tool(
@@ -192,12 +308,14 @@ impl WeileServer {
         annotations(read_only_hint = true)
     )]
     fn note_history(&self, Parameters(a): Parameters<HistoryArgs>) -> ToolResult {
-        self.with(|s| tools::history(s, a))
+        let args = summary(&a);
+        let r = self.with(|s| tools::history(s, a));
+        self.logged("note_history", args, r)
     }
 
     #[tool(
-        description = "Create a new note (existing notes are never changed). Only possible if the \
-                       user has allowed it in Weile.",
+        description = "Create a new note, pinned to a point in time. Only possible if the user \
+                       has allowed creating notes and topics in Weile.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -205,11 +323,68 @@ impl WeileServer {
         )
     )]
     fn create_note(&self, Parameters(a): Parameters<CreateArgs>) -> ToolResult {
-        self.check_write()?;
+        let args = summary(&a);
         let tz = time::local_tz();
-        let (msg, id) = self.with(|s| tools::create_note(s, a, &tz, now()))?;
-        (self.shared.on_change)(&id);
-        Ok(msg)
+        self.write("create_note", args, self.check_write(), |s| {
+            tools::create_note(s, a, &tz, now())
+        })
+    }
+
+    #[tool(
+        description = "Create a new topic: a document without a point in time for what is \
+                       generally true, e.g. about a project. If a topic with the same title \
+                       exists, nothing is created. Only possible if the user has allowed \
+                       creating notes and topics in Weile.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    fn create_topic(&self, Parameters(a): Parameters<CreateTopicArgs>) -> ToolResult {
+        let args = summary(&a);
+        self.write("create_topic", args, self.check_write(), |s| {
+            tools::create_topic(s, a, &time::local_tz_name(), now())
+        })
+    }
+
+    #[tool(
+        description = "Change a task: set its phase (e.g. done or waiting) and/or its due date. \
+                       Get the IDs from `list_tasks`. Not possible while the user has the \
+                       document open in Weile. Only possible if the user has allowed changing \
+                       existing documents in Weile; the previous state stays in the history.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true
+        )
+    )]
+    fn update_task(&self, Parameters(a): Parameters<UpdateTaskArgs>) -> ToolResult {
+        let args = summary(&a);
+        let tz = time::local_tz();
+        let is_open = self.shared.is_open.clone();
+        self.write("update_task", args, self.check_edit(), |s| {
+            edit::update_task(s, a, &*is_open, &tz, now())
+        })
+    }
+
+    #[tool(
+        description = "Append text (Markdown, e.g. new tasks) at the end of an existing note or \
+                       topic; nothing in it is changed or removed. Not possible while the user \
+                       has the document open in Weile. Only possible if the user has allowed \
+                       changing existing documents in Weile.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    fn append_to_note(&self, Parameters(a): Parameters<AppendArgs>) -> ToolResult {
+        let args = summary(&a);
+        let is_open = self.shared.is_open.clone();
+        self.write("append_to_note", args, self.check_edit(), |s| {
+            edit::append_to_note(s, a, &*is_open, now())
+        })
     }
 }
 

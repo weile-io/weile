@@ -4,17 +4,21 @@
 //! teilt sich den `Store` mit der Oberfläche. Transport ist Streamable HTTP auf 127.0.0.1 mit
 //! Bearer-Token; siehe `http` für die Schutzschichten.
 //!
-//! Lesen: Suche, Zeitraum, Dokument (auch frühere Stände), zeitlicher Kontext, Historie, Personen
-//! (Kontaktdaten nur mit eigener Freigabe).
-//! Schreiben: nur neue Dokumente und Personen anlegen, und nur wenn erlaubt. Bestehende Dokumente bleiben
-//! unberührt, weil der Editor sonst mit seinem Stand die Änderung des Agenten überschreiben würde.
+//! Lesen: Suche, Zeitraum, Dokument (auch frühere Stände), zeitlicher Kontext, Historie, Themen,
+//! Aufgaben, Tags, Personen (Kontaktdaten nur mit eigener Freigabe).
+//! Jeder Aufruf landet im Zugriffsprotokoll (`weile_core::agent_log`), das die App anzeigt.
+//! Schreiben, jeweils nur mit eigener Freigabe: Notizen und Themen anlegen, Personen anlegen,
+//! bestehende Dokumente ändern (Aufgaben, Text anhängen; siehe `edit`). Was ein Agent schreibt, ist
+//! markiert und steht als eigene Fassung in der Historie (`Store::as_agent`).
 
+pub mod edit;
 pub mod http;
 pub mod markdown;
 pub mod people;
 pub mod server;
+pub mod tasks;
 pub mod time;
 pub mod tools;
 
 pub use http::{new_token, start, Running};
-pub use server::{OnChange, Shared, WeileServer};
+pub use server::{IsOpen, OnAccess, OnChange, Shared, WeileServer};

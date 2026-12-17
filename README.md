@@ -110,13 +110,20 @@ claude mcp add --transport http weile http://127.0.0.1:47321/mcp --header "Autho
 ```
 
 Tools: `search_notes`, `list_notes`, `read_note` (Markdown; earlier states with `at`),
-`context_around` (close in time, edited in parallel, backlinks), `note_history`,
+`context_around` (close in time, edited in parallel, backlinks), `note_history`, `list_topics`,
+`list_tasks` (phase, due date, overdue; filter by phase, due date or text), `list_tags`,
 `search_people`, `read_person` (company, department, position, notes mentioning the person,
-changes over time, the state at a point in time with `at`) and, only if allowed, `create_note`
-and `create_person`. An agent never changes existing notes or people. It sees people's contact
+changes over time, the state at a point in time with `at`). Writing needs its own permission
+for each of three kinds: `create_note` and `create_topic`; `create_person`; and changing existing
+documents with `update_task` (phase, due date) and `append_to_note` (text at the end). Agents never
+delete or overwrite anything, never change people, and never touch a document that is open in
+Weile; their changes are separate versions in the history and are marked “KI” (“AI”) in the app.
+It sees people's contact
 details (email, phone, address, birthday, note) only if they have been explicitly shared.
 Documents tagged `#privat` or `#private` and documents in the trash are hidden from it. Whatever an agent reads
-is sent to the provider of its language model.
+is sent to the provider of its language model. Every call is recorded in an **access log** in
+Settings: which tool, with which arguments, and which documents and people the agent received
+(references only, kept for 90 days; clicking one opens it).
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 6.9.
 
 To try it without the app: `cargo run -p weile-mcp --example serve -- /path/to/test.db`
@@ -198,7 +205,7 @@ to the latest `main`, builds Weile as PROD, replaces `~/Applications/Weile.app` 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/weile-io/weile/main/scripts/macos-build-from-source.sh
 bash macos-build-from-source.sh            # source in ~/weile-src; run again to update
-bash macos-build-from-source.sh --ref v0.1.0   # exactly this release instead of main
+bash macos-build-from-source.sh --ref v0.2.0   # exactly this release instead of main
 ```
 
 With `--ref` it builds a release tag (or another branch); running it again without `--ref` returns

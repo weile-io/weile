@@ -1,9 +1,11 @@
 //! Zugang für KI-Agenten (MCP über HTTP auf 127.0.0.1), siehe `weile-mcp`.
 //!
 //! Standardmäßig aus. Eingeschaltet startet der Server mit der App und läuft, solange sie läuft
-//! (auch im Hintergrund). Einstellungen: `agentAccess`, `agentAllowWrite`,
-//! `agentPeopleDetails` (Kontaktdaten von Personen, standardmäßig aus), `agentPort`,
-//! `agentToken` (wird beim ersten Einschalten erzeugt).
+//! (auch im Hintergrund). Einstellungen: `agentAccess`, `agentAllowWrite` (Notizen und Themen
+//! anlegen), `agentAllowPeople` (Personen anlegen; fehlt sie, gilt wie früher `agentAllowWrite`),
+//! `agentAllowEdit` (bestehende Dokumente ändern, standardmäßig aus), `agentPeopleDetails`
+//! (Kontaktdaten von Personen, standardmäßig aus), `agentPort`, `agentToken` (wird beim ersten
+//! Einschalten erzeugt).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,9 +17,13 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use weile_core::Store;
 
 pub const EVENT_CHANGED: &str = "documents-changed";
+/// Ein Agent hat ein Werkzeug aufgerufen (Zugriffsprotokoll neu laden).
+pub const EVENT_ACCESS: &str = "agent-activity";
 
 const KEY_ACCESS: &str = "agentAccess";
 const KEY_WRITE: &str = "agentAllowWrite";
+const KEY_PEOPLE: &str = "agentAllowPeople";
+const KEY_EDIT: &str = "agentAllowEdit";
 const KEY_PEOPLE_DETAILS: &str = "agentPeopleDetails";
 const KEY_PORT: &str = "agentPort";
 const KEY_TOKEN: &str = "agentToken";
@@ -28,6 +34,8 @@ pub struct Status {
     pub enabled: bool,
     pub running: bool,
     pub allow_write: bool,
+    pub allow_people: bool,
+    pub allow_edit: bool,
     pub people_details: bool,
     pub port: u16,
     /// Standardport dieser Umgebung (PROD 47321, TEST 47322, DEV 47323, siehe `env`).
@@ -41,6 +49,8 @@ pub struct Status {
 pub struct Agent {
     running: Option<weile_mcp::Running>,
     allow_write: Arc<AtomicBool>,
+    allow_people: Arc<AtomicBool>,
+    allow_edit: Arc<AtomicBool>,
     people_details: Arc<AtomicBool>,
     status: Status,
 }
@@ -72,18 +82,19 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
         .unwrap_or(false);
     let state = app.state::<State>();
     let mut agent = state.lock().expect("Agent-Status");
-    agent.allow_write.store(
-        setting(&store, KEY_WRITE)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        Ordering::Relaxed,
-    );
-    agent.people_details.store(
-        setting(&store, KEY_PEOPLE_DETAILS)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        Ordering::Relaxed,
-    );
+    let flag = |key: &str| setting(&store, key).and_then(|v| v.as_bool());
+    let write = flag(KEY_WRITE).unwrap_or(false);
+    agent.allow_write.store(write, Ordering::Relaxed);
+    // Vor 0.2.0 galt eine Freigabe für Notizen und Personen.
+    agent
+        .allow_people
+        .store(flag(KEY_PEOPLE).unwrap_or(write), Ordering::Relaxed);
+    agent
+        .allow_edit
+        .store(flag(KEY_EDIT).unwrap_or(false), Ordering::Relaxed);
+    agent
+        .people_details
+        .store(flag(KEY_PEOPLE_DETAILS).unwrap_or(false), Ordering::Relaxed);
     agent.status = Status {
         enabled,
         default_port: crate::env::Env::of(app.config()).default_agent_port(),
@@ -100,6 +111,8 @@ fn refresh(store: &SharedStore, agent: &mut Agent) {
     agent.status.port = port(store, agent.status.default_port);
     agent.status.token = setting(store, KEY_TOKEN).and_then(|v| v.as_str().map(String::from));
     agent.status.allow_write = agent.allow_write.load(Ordering::Relaxed);
+    agent.status.allow_people = agent.allow_people.load(Ordering::Relaxed);
+    agent.status.allow_edit = agent.allow_edit.load(Ordering::Relaxed);
     agent.status.people_details = agent.people_details.load(Ordering::Relaxed);
     agent.status.running = agent.running.is_some();
     agent.status.url = agent.running.as_ref().map(|r| r.url());
@@ -137,12 +150,20 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
     };
     let port = port(&store, agent.status.default_port);
     let emitter = app.clone();
+    let access_emitter = app.clone();
+    let open = app.state::<crate::open_docs::OpenDocs>().inner().clone();
     let shared = weile_mcp::Shared {
         store,
         allow_write: agent.allow_write.clone(),
+        allow_people: agent.allow_people.clone(),
+        allow_edit: agent.allow_edit.clone(),
+        is_open: Arc::new(move |id: &str| open.is_open(id)),
         people_details: agent.people_details.clone(),
         on_change: Arc::new(move |id: &str| {
             let _ = emitter.emit(EVENT_CHANGED, id.to_string());
+        }),
+        on_access: Arc::new(move || {
+            let _ = access_emitter.emit(EVENT_ACCESS, ());
         }),
     };
     // Nach einem Neustart (neues Token) gibt der alte Server den Port erst kurz danach frei;
@@ -210,24 +231,36 @@ pub fn set_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<Stat
     status(app)
 }
 
-pub fn set_allow_write<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<Status, String> {
-    save(&store_of(app), KEY_WRITE, Value::Bool(allowed))?;
+/// Speichert eine Freigabe und setzt sie sofort (ohne Neustart des Servers).
+fn set_flag<R: Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    allowed: bool,
+    flag: fn(&Agent) -> &Arc<AtomicBool>,
+) -> Result<Status, String> {
+    save(&store_of(app), key, Value::Bool(allowed))?;
     {
         let state = app.state::<State>();
         let agent = state.lock().map_err(|e| e.to_string())?;
-        agent.allow_write.store(allowed, Ordering::Relaxed);
+        flag(&agent).store(allowed, Ordering::Relaxed);
     }
     status(app)
 }
 
+pub fn set_allow_write<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<Status, String> {
+    set_flag(app, KEY_WRITE, allowed, |a| &a.allow_write)
+}
+
+pub fn set_allow_people<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<Status, String> {
+    set_flag(app, KEY_PEOPLE, allowed, |a| &a.allow_people)
+}
+
+pub fn set_allow_edit<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<Status, String> {
+    set_flag(app, KEY_EDIT, allowed, |a| &a.allow_edit)
+}
+
 pub fn set_people_details<R: Runtime>(app: &AppHandle<R>, allowed: bool) -> Result<Status, String> {
-    save(&store_of(app), KEY_PEOPLE_DETAILS, Value::Bool(allowed))?;
-    {
-        let state = app.state::<State>();
-        let agent = state.lock().map_err(|e| e.to_string())?;
-        agent.people_details.store(allowed, Ordering::Relaxed);
-    }
-    status(app)
+    set_flag(app, KEY_PEOPLE_DETAILS, allowed, |a| &a.people_details)
 }
 
 /// Anderer Port (1024–65535, wie beim Lesen in [`port`]); ein laufender Server startet darauf neu.

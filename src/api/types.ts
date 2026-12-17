@@ -31,6 +31,10 @@ export interface DocumentMeta {
   nextDueAt: number | null;
   nextDueAllDay: boolean;
   kind: DocumentKind;
+  /** Von einem KI-Agenten angelegt (über MCP). */
+  agentCreated?: boolean;
+  /** Letzte Änderung durch einen KI-Agenten (ms UTC). */
+  agentChangedAt?: number | null;
 }
 
 /** Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen. */
@@ -59,6 +63,8 @@ export interface BlockVersion {
   until: number;
   deleted: boolean;
   block: BlockJson | null;
+  /** Diese Fassung hat ein KI-Agent geschrieben. */
+  byAgent?: boolean;
 }
 
 export interface HistoryPoint {
@@ -169,6 +175,8 @@ export interface Person extends PersonData {
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
+  /** Von einem KI-Agenten angelegt (über MCP). */
+  agentCreated?: boolean;
 }
 
 export interface PersonVersion {
@@ -290,12 +298,41 @@ export interface BackupStatus {
 }
 
 /** Zugang für KI-Agenten über MCP (nur Desktop). */
+/** Was ein Werkzeugaufruf an den Agenten gegeben hat (Titel bzw. Name wie jetzt). */
+export interface AgentLogRef {
+  id: string;
+  kind: 'note' | 'topic' | 'person';
+  label: string;
+  /** Ankerzeit (nur Dokumente): Notizen ohne Titel heißen nach ihrem Zeitpunkt. */
+  anchorAt: number | null;
+  /** Liegt im Papierkorb. */
+  deleted: boolean;
+  /** Privat markiert: Der Agent hat nur die ID gesehen (z. B. in einem Link), nicht den Inhalt. */
+  private: boolean;
+}
+
+/** Ein Eintrag im Zugriffsprotokoll der KI-Agenten. */
+export interface AgentLogEntry {
+  id: number;
+  at: number;
+  /** Werkzeug, z. B. `search_notes`. */
+  tool: string;
+  /** Angaben des Aufrufs als JSON (gekürzt). */
+  args: string;
+  ok: boolean;
+  refs: AgentLogRef[];
+}
+
 export interface AgentStatus {
   /** Eingeschaltet (Einstellung); `running` sagt, ob der Server tatsächlich läuft. */
   enabled: boolean;
   running: boolean;
-  /** Agenten dürfen neue Dokumente anlegen (bestehende nie ändern). */
+  /** Agenten dürfen neue Notizen und Themen anlegen. */
   allowWrite: boolean;
+  /** Agenten dürfen neue Personen anlegen. */
+  allowPeople: boolean;
+  /** Agenten dürfen bestehende Dokumente ändern (Aufgaben, Text anhängen), nicht aber offene. */
+  allowEdit: boolean;
   /** Agenten dürfen Kontaktdaten von Personen lesen (E-Mail, Telefon, Adresse, Geburtstag, Notiz). */
   peopleDetails: boolean;
   port: number;
@@ -423,10 +460,23 @@ export interface WeileApi {
   agentStatus(): Promise<AgentStatus | null>;
   setAgentAccess(enabled: boolean): Promise<AgentStatus>;
   setAgentAllowWrite(allowed: boolean): Promise<AgentStatus>;
+  setAgentAllowPeople(allowed: boolean): Promise<AgentStatus>;
+  setAgentAllowEdit(allowed: boolean): Promise<AgentStatus>;
+  /**
+   * Ein Editor lädt gleich dieses Dokument: Agenten dürfen es nicht ändern, bis `documentClosed`
+   * kommt (nach der letzten Speicherung). Vor `getDocument` aufrufen.
+   */
+  documentOpened(id: string): Promise<void>;
+  documentClosed(id: string): Promise<void>;
   setAgentPeopleDetails(allowed: boolean): Promise<AgentStatus>;
   renewAgentToken(): Promise<AgentStatus>;
   /** Port des MCP-Servers (1024–65535); ein laufender Server startet darauf neu. */
   setAgentPort(port: number): Promise<AgentStatus>;
+  /** Zugriffsprotokoll der KI-Agenten, neueste zuerst (bleibt 90 Tage, höchstens 2000 Einträge). */
+  agentLog(limit: number): Promise<AgentLogEntry[]>;
+  clearAgentLog(): Promise<void>;
+  /** Ein Agent hat ein Werkzeug aufgerufen (Protokoll neu laden). */
+  onAgentActivity(handler: () => void): () => void;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
   /** Können Notizen in eigenen Fenstern geöffnet werden (nur Desktop)? */

@@ -16,6 +16,8 @@ function desktopApi() {
     enabled: true,
     running: true,
     allowWrite: false,
+    allowPeople: false,
+    allowEdit: false,
     peopleDetails: false,
     port: 47321,
     defaultPort: 47323,

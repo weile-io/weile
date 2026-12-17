@@ -25,7 +25,7 @@ pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.s
      (SELECT count(*) FROM tasks WHERE document_id = d.id AND checked = 0), \
      (SELECT due_at FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
      (SELECT due_all_day FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
-     d.kind";
+     d.kind, d.agent_created, d.agent_changed_at";
 /// Spalten einer Aufgabe vor `META_COLS` (Tabelle `tasks` als `t`), gelesen von [`task_from_row`].
 const TASK_COLS: &str =
     "t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, t.status";
@@ -67,7 +67,7 @@ fn find_task<'a>(
 }
 
 /// Anzahl der Spalten in `META_COLS` (für Abfragen mit Spalten dahinter).
-const META_COL_COUNT: usize = 13;
+const META_COL_COUNT: usize = 15;
 
 pub(crate) fn meta_from_row(r: &Row) -> rusqlite::Result<DocumentMeta> {
     meta_from_row_at(r, 0)
@@ -92,6 +92,8 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
         next_due_at: r.get(o + 10)?,
         next_due_all_day: r.get::<_, Option<bool>>(o + 11)?.unwrap_or(false),
         kind: DocumentKind::parse(&r.get::<_, String>(o + 12)?).unwrap_or_default(),
+        agent_created: r.get(o + 13)?,
+        agent_changed_at: r.get(o + 14)?,
     })
 }
 
@@ -106,6 +108,8 @@ pub struct Store {
     pub(crate) coalesce_ms: i64,
     /// Ordner der Anhänge (F23); ohne ihn keine Anhänge.
     pub(crate) attachments_dir: Option<std::path::PathBuf>,
+    /// Schreibt gerade ein KI-Agent (siehe [`Store::as_agent`])?
+    pub(crate) agent_write: bool,
 }
 
 impl Store {
@@ -119,6 +123,7 @@ impl Store {
             conn,
             coalesce_ms: DEFAULT_COALESCE_MS,
             attachments_dir: None,
+            agent_write: false,
         };
         store.refresh_derived()?;
         Ok(store)
@@ -154,12 +159,26 @@ impl Store {
             conn: db::open_in_memory()?,
             coalesce_ms: DEFAULT_COALESCE_MS,
             attachments_dir: None,
+            agent_write: false,
         })
     }
 
     pub fn with_coalesce_ms(mut self, ms: i64) -> Self {
         self.coalesce_ms = ms;
         self
+    }
+
+    /// Führt `f` als Schreibzugriff eines KI-Agenten aus: Angelegte Dokumente und Personen werden
+    /// als solche markiert, geänderte Dokumente bekommen `agent_changed_at`, und jede Fassung in der
+    /// Historie ist eine eigene (`by_agent`), die auch spätere Bearbeitungen des Nutzers nicht
+    /// mit aufnehmen.
+    pub fn as_agent<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let window = std::mem::replace(&mut self.coalesce_ms, 0);
+        let before = std::mem::replace(&mut self.agent_write, true);
+        let result = f(self);
+        self.coalesce_ms = window;
+        self.agent_write = before;
+        result
     }
 
     // ------------------------------------------------------------------ Dokumente
@@ -177,8 +196,9 @@ impl Store {
         let id = uuid::Uuid::now_v7().to_string();
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at) VALUES (?1, '', ?2, ?3, ?4, ?4)",
-            params![id, anchor_at.unwrap_or(now), tz, now],
+            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at, agent_created, agent_changed_at) \
+             VALUES (?1, '', ?2, ?3, ?4, ?4, ?5, CASE WHEN ?5 THEN ?4 END)",
+            params![id, anchor_at.unwrap_or(now), tz, now, self.agent_write],
         )?;
         tx.execute(
             "INSERT INTO document_structure (document_id, structure, updated_at) VALUES (?1, '[]', ?2)",
@@ -273,7 +293,10 @@ impl Store {
         new_blocks: &[Block],
         now: i64,
     ) -> Result<SaveResult> {
-        let window = self.coalesce_ms;
+        let window = Window {
+            ms: self.coalesce_ms,
+            agent: self.agent_write,
+        };
         let tx = self.conn.transaction()?;
         let meta = load_meta(&tx, id)?;
         if meta.deleted_at.is_some() {
@@ -350,8 +373,9 @@ impl Store {
 
         if !result.is_empty() {
             tx.execute(
-                "UPDATE documents SET snippet = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, snippet_of(&tx, &flat), now],
+                "UPDATE documents SET snippet = ?2, updated_at = ?3, \
+                 agent_changed_at = CASE WHEN ?4 THEN ?3 ELSE agent_changed_at END WHERE id = ?1",
+                params![id, snippet_of(&tx, &flat), now, window.agent],
             )?;
         }
         tx.commit()?;
@@ -539,7 +563,7 @@ impl Store {
     pub fn block_history(&self, id: &str, block_id: &str) -> Result<Vec<BlockVersion>> {
         load_meta(&self.conn, id)?;
         let mut stmt = self.conn.prepare(
-            "SELECT version_id, op, type, props, content, valid_from, last_edit FROM block_versions \
+            "SELECT version_id, op, type, props, content, valid_from, last_edit, by_agent FROM block_versions \
              WHERE document_id = ?1 AND block_id = ?2 ORDER BY valid_from, version_id",
         )?;
         let rows = stmt.query_map(params![id, block_id], |r| {
@@ -552,17 +576,24 @@ impl Store {
                     content: r.get(4)?,
                 })
             });
-            Ok((r.get::<_, i64>(0)?, fb.transpose()?, r.get(5)?, r.get(6)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                fb.transpose()?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (version_id, fb, at, until) = row?;
+            let (version_id, fb, at, until, by_agent) = row?;
             out.push(BlockVersion {
                 version_id,
                 at,
                 until,
                 deleted: fb.is_none(),
                 block: fb.map(|fb| flat_to_block(&fb)),
+                by_agent,
             });
         }
         Ok(out)
@@ -972,6 +1003,24 @@ impl Store {
         self.save_document(document_id, &doc.blocks, now)
     }
 
+    /// Eine Aufgabe mit ihrem Dokument.
+    pub fn get_task(&self, document_id: &str, block_id: &str) -> Result<Task> {
+        let sql = format!(
+            "SELECT {TASK_COLS}, {META_COLS} \
+             FROM tasks t JOIN documents d ON d.id = t.document_id \
+             WHERE t.document_id = ?1 AND t.block_id = ?2"
+        );
+        self.conn
+            .query_row(&sql, params![document_id, block_id], task_from_row)
+            .optional()?
+            .ok_or_else(|| {
+                Error::NotFound(tr!(
+                    "Aufgabe {block_id} in Dokument {document_id}",
+                    "Task {block_id} in document {document_id}"
+                ))
+            })
+    }
+
     /// Archivierte Aufgaben, zuletzt abgehakte zuerst, höchstens `limit`.
     pub fn list_archived_tasks(&self, limit: usize) -> Result<Vec<Task>> {
         let sql = format!(
@@ -1245,6 +1294,20 @@ fn parse_content(fb: &FlatBlock) -> Option<Value> {
 
 /// Schreibt eine Block-Version. Folgt ein `create`/`update` auf eine `create`/`update`-Version
 /// desselben Blocks innerhalb von `window` ms, wird diese überschrieben (Zusammenfassen).
+/// Zusammenfassungsfenster einer Speicherung: Bearbeitungen innerhalb von `ms` nach der letzten
+/// Fassung ergänzen diese. Fassungen eines Agenten stehen immer für sich.
+#[derive(Clone, Copy)]
+struct Window {
+    ms: i64,
+    agent: bool,
+}
+
+impl Window {
+    fn joins(self, now: i64, last_edit: i64, last_by_agent: bool) -> bool {
+        !self.agent && !last_by_agent && now - last_edit < self.ms
+    }
+}
+
 fn write_block_version(
     tx: &Transaction,
     doc: &str,
@@ -1252,19 +1315,19 @@ fn write_block_version(
     op: &str,
     fb: Option<&FlatBlock>,
     now: i64,
-    window: i64,
+    window: Window,
 ) -> Result<()> {
     if op != "delete" {
-        let last: Option<(i64, String, i64)> = tx
+        let last: Option<(i64, String, i64, bool)> = tx
             .query_row(
-                "SELECT version_id, op, last_edit FROM block_versions WHERE document_id = ?1 AND block_id = ?2 \
+                "SELECT version_id, op, last_edit, by_agent FROM block_versions WHERE document_id = ?1 AND block_id = ?2 \
                  ORDER BY version_id DESC LIMIT 1",
                 params![doc, block_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        if let Some((vid, last_op, last_edit)) = last {
-            if last_op != "delete" && now - last_edit < window {
+        if let Some((vid, last_op, last_edit, last_agent)) = last {
+            if last_op != "delete" && window.joins(now, last_edit, last_agent) {
                 let fb = fb.expect("create/update hat immer Inhalt");
                 tx.execute(
                     "UPDATE block_versions SET type = ?2, props = ?3, content = ?4, last_edit = ?5 WHERE version_id = ?1",
@@ -1275,9 +1338,9 @@ fn write_block_version(
         }
     }
     tx.execute(
-        "INSERT INTO block_versions (document_id, block_id, op, type, props, content, valid_from, last_edit) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-        params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now],
+        "INSERT INTO block_versions (document_id, block_id, op, type, props, content, valid_from, last_edit, by_agent) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
+        params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, window.agent],
     )?;
     Ok(())
 }
@@ -1287,17 +1350,17 @@ fn write_structure_version(
     doc: &str,
     structure: &str,
     now: i64,
-    window: i64,
+    window: Window,
 ) -> Result<()> {
-    let last: Option<(i64, i64)> = tx
+    let last: Option<(i64, i64, bool)> = tx
         .query_row(
-            "SELECT version_id, last_edit FROM structure_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
+            "SELECT version_id, last_edit, by_agent FROM structure_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
             [doc],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     match last {
-        Some((vid, last_edit)) if now - last_edit < window => {
+        Some((vid, last_edit, last_agent)) if window.joins(now, last_edit, last_agent) => {
             tx.execute(
                 "UPDATE structure_versions SET structure = ?2, last_edit = ?3 WHERE version_id = ?1",
                 params![vid, structure, now],
@@ -1305,8 +1368,8 @@ fn write_structure_version(
         }
         _ => {
             tx.execute(
-                "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit) VALUES (?1, ?2, ?3, ?3)",
-                params![doc, structure, now],
+                "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit, by_agent) VALUES (?1, ?2, ?3, ?3, ?4)",
+                params![doc, structure, now, window.agent],
             )?;
         }
     }

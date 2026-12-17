@@ -14,6 +14,7 @@ mod env;
 mod export_dir;
 mod language;
 mod library;
+mod open_docs;
 #[cfg(desktop)]
 mod reminders;
 mod windows;
@@ -914,6 +915,30 @@ fn set_agent_allow_write(app: tauri::AppHandle, allowed: bool) -> CmdResult<agen
 
 #[cfg(desktop)]
 #[tauri::command]
+fn set_agent_allow_people(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+    agent::set_allow_people(&app, allowed)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_agent_allow_edit(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+    agent::set_allow_edit(&app, allowed)
+}
+
+/// Ein Editor lädt gleich ein Dokument (vorher melden, siehe `open_docs`).
+#[tauri::command]
+fn document_opened(window: tauri::Window, open: State<open_docs::OpenDocs>, id: String) {
+    open.open(window.label(), &id);
+}
+
+/// Der Editor ist zu und hat fertig gespeichert.
+#[tauri::command]
+fn document_closed(window: tauri::Window, open: State<open_docs::OpenDocs>, id: String) {
+    open.close(window.label(), &id);
+}
+
+#[cfg(desktop)]
+#[tauri::command]
 fn set_agent_people_details(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
     agent::set_people_details(&app, allowed)
 }
@@ -922,6 +947,17 @@ fn set_agent_people_details(app: tauri::AppHandle, allowed: bool) -> CmdResult<a
 #[tauri::command]
 fn renew_agent_token(app: tauri::AppHandle) -> CmdResult<agent::Status> {
     agent::renew_token(&app)
+}
+
+/// Zugriffsprotokoll der KI-Agenten, neueste Einträge zuerst.
+#[tauri::command]
+fn agent_log(db: Db, limit: usize) -> CmdResult<Vec<weile_core::AgentLogEntry>> {
+    with(&db, |s| s.agent_log(limit.min(2000)))
+}
+
+#[tauri::command]
+fn clear_agent_log(db: Db) -> CmdResult<()> {
+    with(&db, |s| s.clear_agent_log())
 }
 
 #[cfg(desktop)]
@@ -1061,6 +1097,11 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 background::on_close_requested(window, api);
             }
+            if let tauri::WindowEvent::Destroyed = event {
+                if let Some(open) = window.try_state::<open_docs::OpenDocs>() {
+                    open.close_window(window.label());
+                }
+            }
         })
         .on_menu_event(|app, event| background::on_menu(app, event.id().as_ref()));
     let app = builder
@@ -1074,6 +1115,7 @@ pub fn run() {
                 }
             }
             app.manage(backups::State::default());
+            app.manage(open_docs::OpenDocs::default());
             app.manage(library::State::new(app.handle())?);
             // Bibliotheksordner prüfen (F22). Gibt es ein Problem, fragt ein Dialog in einem
             // eigenen Thread; die App startet danach weiter.
@@ -1207,11 +1249,19 @@ pub fn run() {
             #[cfg(desktop)]
             set_agent_allow_write,
             #[cfg(desktop)]
+            set_agent_allow_people,
+            #[cfg(desktop)]
+            set_agent_allow_edit,
+            document_opened,
+            document_closed,
+            #[cfg(desktop)]
             set_agent_people_details,
             #[cfg(desktop)]
             renew_agent_token,
             #[cfg(desktop)]
-            set_agent_port
+            set_agent_port,
+            agent_log,
+            clear_agent_log
         ])
         .build(context)
         .expect("Fehler beim Start von Weile");

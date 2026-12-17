@@ -31,6 +31,15 @@ export function trackSave<T>(p: Promise<T>): Promise<T> {
   return p;
 }
 
+/**
+ * Wartet, bis die gerade laufenden Speichervorgänge durch sind (ohne neue anzustoßen). Erst nach
+ * dem aktuellen Durchlauf, damit Speichern aus Aufräumfunktionen (Editor schließt) mitzählt.
+ */
+export async function whenSaved(): Promise<void> {
+  await new Promise((r) => setTimeout(r, 0));
+  await Promise.allSettled([...inflight]);
+}
+
 /** Alles Ausstehende speichern. Fehler melden die Komponenten selbst; hier wird nur gewartet. */
 export async function flushAll(): Promise<void> {
   await Promise.allSettled([...flushers].map(async (f) => f()));

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type {
   AutostartStatus,
+  AgentLogRef,
   AgentStatus,
   BackgroundStatus,
   BackupStatus,
@@ -11,6 +12,7 @@ import type {
 } from "../api/types";
 import { acceleratorFromEvent, acceleratorLabel, keyLabel } from "../lib/keys";
 import { getLang, resolveLang, setLang, t, tj, tn, type LangChoice } from "../i18n";
+import { AgentLog } from "../components/AgentLog";
 
 /** Systemweites Kürzel für die Schnellnotiz: Anzeige, Status und Ändern per Aufzeichnen. */
 function QuickNoteSettings({ api }: { api: WeileApi }) {
@@ -202,7 +204,7 @@ export function claudeCodeCommand(url: string, token: string): string {
 }
 
 /** Zugang für KI-Agenten über MCP: ein/aus, Schreibrecht, Adresse und Token. */
-function AgentSettings({ api }: { api: WeileApi }) {
+function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: AgentLogRef) => void }) {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [showToken, setShowToken] = useState(false);
@@ -271,14 +273,39 @@ function AgentSettings({ api }: { api: WeileApi }) {
             )}
           </p>
           {status.enabled && (
-            <label className="wl-help__check">
-              <input
-                type="checkbox"
-                checked={status.allowWrite}
-                onChange={(e) => void run(() => api.setAgentAllowWrite(e.target.checked))}
-              />
-              {t('Neue Notizen und Personen anlegen erlauben (bestehende werden nie geändert)')}
-            </label>
+            <>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowWrite}
+                  onChange={(e) => void run(() => api.setAgentAllowWrite(e.target.checked))}
+                />
+                {t('Neue Notizen und Themen anlegen erlauben')}
+              </label>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowPeople}
+                  onChange={(e) => void run(() => api.setAgentAllowPeople(e.target.checked))}
+                />
+                {t('Neue Personen anlegen erlauben')}
+              </label>
+              <label className="wl-help__check">
+                <input
+                  type="checkbox"
+                  checked={status.allowEdit}
+                  onChange={(e) => void run(() => api.setAgentAllowEdit(e.target.checked))}
+                />
+                {t('Bestehende Notizen und Themen ändern erlauben (Aufgaben: Phase und Fälligkeit; Text am Ende anhängen)')}
+              </label>
+              {(status.allowWrite || status.allowPeople || status.allowEdit) && (
+                <p className="wl-hint">
+                  {t(
+                    'Agenten löschen und überschreiben nichts. Ein Dokument, das in Weile offen ist, ändern sie nicht. Jede Änderung steht in der Historie und lässt sich zurücksetzen; was ein Agent angelegt oder geändert hat, ist mit „KI“ markiert.',
+                  )}
+                </p>
+              )}
+            </>
           )}
           {status.enabled && (
             <label className="wl-help__check">
@@ -367,6 +394,7 @@ function AgentSettings({ api }: { api: WeileApi }) {
             </div>
           )}
           {status.error && <p className="wl-hint wl-hint--error">{status.error}</p>}
+          <AgentLog api={api} onOpen={onOpenRef} />
         </>
       )}
       {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
@@ -575,10 +603,12 @@ interface Props {
   api: WeileApi;
   /** Zu Speicherort oder Backups wechseln (eigene Ansichten mit folgenreichen Aktionen). */
   onOpen: (view: "library" | "backups") => void;
+  /** Ein Dokument oder eine Person aus dem Zugriffsprotokoll öffnen. */
+  onOpenRef?: (ref: AgentLogRef) => void;
 }
 
 /** Einstellungen (Strg/⌘ + ,): alles, was sich dauerhaft einstellen lässt, an einem Ort. */
-export function SettingsView({ api, onOpen }: Props) {
+export function SettingsView({ api, onOpen, onOpenRef }: Props) {
   // Browser-Vorschau: die Desktop-Abschnitte blenden sich selbst aus, leere Gruppen per CSS.
   const [preview, setPreview] = useState(false);
   useEffect(() => {
@@ -619,7 +649,7 @@ export function SettingsView({ api, onOpen }: Props) {
         <h2 id="wl-settings-agents" className="wl-tasks__heading">
           {t('KI-Agenten')}
         </h2>
-        <AgentSettings api={api} />
+        <AgentSettings api={api} onOpenRef={onOpenRef} />
       </section>
       <p className="wl-hint">
         {t('Tastenkürzel:')} <kbd>{keyLabel("Mod+/")}</kbd>

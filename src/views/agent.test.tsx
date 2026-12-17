@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import type { AgentStatus } from '../api/types';
 import { App } from '../App';
 import { claudeCodeCommand } from './SettingsView';
+import { argsText } from '../components/AgentLog';
 import { completePerson } from '../lib/people';
 
 vi.mock('../editor/Editor', () => ({
@@ -18,6 +19,8 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     enabled: false,
     running: false,
     allowWrite: false,
+    allowPeople: false,
+    allowEdit: false,
     peopleDetails: false,
     port: 47321,
     defaultPort: 47321,
@@ -35,6 +38,8 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     on(enabled ? { enabled, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN } : { enabled, running: false, url: null }),
   );
   api.setAgentAllowWrite = vi.fn(async (allowWrite: boolean) => on({ allowWrite }));
+  api.setAgentAllowPeople = vi.fn(async (allowPeople: boolean) => on({ allowPeople }));
+  api.setAgentAllowEdit = vi.fn(async (allowEdit: boolean) => on({ allowEdit }));
   api.setAgentPeopleDetails = vi.fn(async (peopleDetails: boolean) => on({ peopleDetails }));
   api.renewAgentToken = vi.fn(async () => on({ token: 'b'.repeat(64) }));
   return api;
@@ -79,15 +84,30 @@ describe('Zugang für KI-Agenten', () => {
     expect(await screen.findByText('b'.repeat(64))).toBeInTheDocument();
   });
 
-  it('Schreibrecht lässt sich getrennt erlauben', async () => {
+  it('Anlegen von Notizen, Anlegen von Personen und Ändern sind getrennt zu erlauben', async () => {
     const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
     render(<App api={api} now={() => BASE} />);
     openSettings();
-    const write = await screen.findByRole('checkbox', { name: /Neue Notizen und Personen anlegen/ });
+    const write = await screen.findByRole('checkbox', { name: 'Neue Notizen und Themen anlegen erlauben' });
+    const people = screen.getByRole('checkbox', { name: 'Neue Personen anlegen erlauben' });
+    const edit = screen.getByRole('checkbox', { name: /Bestehende Notizen und Themen ändern/ });
+    for (const box of [write, people, edit]) expect(box).not.toBeChecked();
+    expect(screen.queryByText(/Agenten löschen und überschreiben nichts/)).toBeNull();
+
+    fireEvent.click(edit);
+    await waitFor(() => expect(edit).toBeChecked());
+    expect(api.setAgentAllowEdit).toHaveBeenCalledWith(true);
+    expect(screen.getByText(/Ein Dokument, das in Weile offen ist, ändern sie nicht/)).toBeInTheDocument();
     expect(write).not.toBeChecked();
+    expect(people).not.toBeChecked();
+
     fireEvent.click(write);
     await waitFor(() => expect(write).toBeChecked());
     expect(api.setAgentAllowWrite).toHaveBeenCalledWith(true);
+    expect(api.setAgentAllowPeople).not.toHaveBeenCalled();
+    fireEvent.click(people);
+    await waitFor(() => expect(people).toBeChecked());
+    expect(api.setAgentAllowPeople).toHaveBeenCalledWith(true);
   });
 
   it('Kontaktdaten von Personen sind getrennt freizugeben und standardmäßig aus', async () => {
@@ -128,5 +148,140 @@ describe('Zugang für KI-Agenten', () => {
     await api.setTitle(m.id, 'Vom Agenten');
     act(() => api.emit('documents-changed'));
     expect(await screen.findByText('Vom Agenten')).toBeInTheDocument();
+  });
+});
+
+describe('Zugriffsprotokoll der KI-Agenten', () => {
+  const ref = (id: string, kind: 'note' | 'topic' | 'person', label: string, extra = {}) => ({
+    id,
+    kind,
+    label,
+    anchorAt: kind === 'person' ? null : BASE,
+    deleted: false,
+    private: false,
+    ...extra,
+  });
+
+  it('zeigt Aufrufe live mit Angaben und erhaltenen Dokumenten; Klick öffnet sie', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+    const m = await api.createDocument('Europe/Berlin', BASE - 3_600_000);
+    await api.setTitle(m.id, 'Wattturnier Planung');
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    const log = await screen.findByRole('region', { name: 'Zugriffsprotokoll' });
+    expect(await within(log).findByText('Noch keine Zugriffe.')).toBeInTheDocument();
+
+    act(() =>
+      api.recordAgentCall({
+        at: BASE,
+        tool: 'search_notes',
+        args: '{"query":"watt","limit":null}',
+        ok: true,
+        refs: [
+          ref(m.id, 'note', 'Wattturnier Planung'),
+          ref('t1', 'topic', ''),
+          ref('p1', 'person', 'Anna Berger'),
+          ref('x1', 'note', 'Tagebuch', { private: true }),
+          ref('d1', 'note', 'Alt', { deleted: true }),
+        ],
+      }),
+    );
+    act(() => api.recordAgentCall({ at: BASE + 1000, tool: 'create_note', args: '{"text":"x"}', ok: false, refs: [] }));
+    const items = await within(log).findAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('Notiz angelegt');
+    expect(items[0]).toHaveTextContent('abgelehnt oder fehlgeschlagen');
+    expect(items[1]).toHaveTextContent('Notizen durchsucht');
+    expect(items[1]).toHaveTextContent('query: „watt“');
+    expect(items[1]).not.toHaveTextContent('limit');
+    expect(items[1]).toHaveTextContent('Erhalten (5):');
+    expect(within(items[1]).getByRole('button', { name: 'Thema ohne Namen (Thema)' })).toBeInTheDocument();
+    expect(within(items[1]).getByRole('button', { name: 'Anna Berger (Person)' })).toBeInTheDocument();
+    expect(within(items[1]).getByRole('button', { name: 'Tagebuch (privat, nur die ID)' })).toBeInTheDocument();
+    // Gelöschtes lässt sich nicht öffnen.
+    expect(within(items[1]).queryByRole('button', { name: /Alt/ })).toBeNull();
+    expect(items[1]).toHaveTextContent('Alt (im Papierkorb)');
+
+    fireEvent.click(within(items[1]).getByRole('button', { name: 'Wattturnier Planung' }));
+    expect(await screen.findByDisplayValue('Wattturnier Planung')).toBeInTheDocument();
+  });
+
+  it('lässt sich nach Rückfrage leeren', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+    api.recordAgentCall({ at: BASE, tool: 'list_tags', args: '{}', ok: true, refs: [] });
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    const log = await screen.findByRole('region', { name: 'Zugriffsprotokoll' });
+    expect(await within(log).findByText('Tags aufgelistet')).toBeInTheDocument();
+    fireEvent.click(within(log).getByRole('button', { name: 'Protokoll leeren' }));
+    fireEvent.click(within(log).getByRole('button', { name: 'Abbrechen' }));
+    expect(within(log).getByText('Tags aufgelistet')).toBeInTheDocument();
+    fireEvent.click(within(log).getByRole('button', { name: 'Protokoll leeren' }));
+    fireEvent.click(within(log).getByRole('button', { name: 'Ja, Protokoll leeren' }));
+    expect(await within(log).findByText('Noch keine Zugriffe.')).toBeInTheDocument();
+    expect(await api.agentLog(10)).toEqual([]);
+  });
+
+  it('kürzt Angaben und lässt leere weg', () => {
+    expect(argsText('{"query":"a","limit":null,"tag":""}')).toBe('query: „a“');
+    expect(argsText('{"phase":"waiting","limit":5}')).toBe('phase: „waiting“ · limit: 5');
+    expect(argsText(JSON.stringify({ text: 'x'.repeat(80) }))).toBe(`text: „${'x'.repeat(60)}…“`);
+    expect(argsText('{}')).toBe('');
+    expect(argsText('kein json…')).toBe('kein json…');
+  });
+});
+
+describe('Änderungen durch KI-Agenten', () => {
+  it('ein offenes Dokument ist angemeldet, bis es zu ist und fertig gespeichert hat', async () => {
+    const api = agentApi();
+    const m = await api.createDocument('Europe/Berlin', BASE - 3_600_000);
+    await api.setTitle(m.id, 'Planung');
+    const order: string[] = [];
+    const opened = api.documentOpened.bind(api);
+    const load = api.getDocument.bind(api);
+    api.documentOpened = async (id) => {
+      order.push(`opened:${id === m.id}`);
+      return opened(id);
+    };
+    api.getDocument = async (id) => {
+      if (id === m.id) order.push('load');
+      return load(id);
+    };
+    // Das Speichern des Titels beim Schließen bleibt hängen, bis wir es freigeben.
+    let release: () => void = () => {};
+    const setTitle = api.setTitle.bind(api);
+    api.setTitle = (id, title) =>
+      new Promise((resolve, reject) => {
+        release = () => void setTitle(id, title).then(resolve, reject);
+      });
+
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Planung/ }));
+    const title = await screen.findByDisplayValue('Planung');
+    expect(order.slice(0, 2)).toEqual(['opened:true', 'load']);
+    expect(api.openDocuments.get(m.id)).toBe(1);
+
+    fireEvent.change(title, { target: { value: 'Planung neu' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Schließen' }));
+    await screen.findByRole('button', { name: /Planung/ }); // wieder in der Timeline
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.openDocuments.get(m.id)).toBe(1); // Titel noch nicht gespeichert
+    release();
+    await waitFor(() => expect(api.openDocuments.has(m.id)).toBe(false));
+    expect((await load(m.id)).title).toBe('Planung neu');
+  });
+
+  it('markiert Dokumente, die ein Agent angelegt oder geändert hat', async () => {
+    const api = agentApi();
+    const m = await api.createDocument('Europe/Berlin', BASE - 3_600_000);
+    await api.setTitle(m.id, 'Vom Agenten');
+    const load = api.getDocument.bind(api);
+    api.getDocument = async (id) => ({ ...(await load(id)), agentCreated: true, agentChangedAt: BASE + 2 * 3_600_000 });
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Vom Agenten/ }));
+    await screen.findByDisplayValue('Vom Agenten');
+    const mark = screen.getByText('KI').parentElement!;
+    expect(mark).toHaveAttribute('title', expect.stringMatching(/^Von einem KI-Agenten angelegt\. Zuletzt von einem KI-Agenten geändert: /));
+    expect(mark).toHaveTextContent(/Von einem KI-Agenten angelegt\./);
   });
 });

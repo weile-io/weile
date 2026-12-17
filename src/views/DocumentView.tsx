@@ -12,7 +12,7 @@ import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
-import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
+import { markFailed, markPending, markSaved, registerFlusher, trackSave, whenSaved } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -58,6 +58,23 @@ interface PastState {
   removed: string[];
 }
 
+/** „KI“, wenn ein Agent das Dokument angelegt oder geändert hat (Einzelheiten im Tooltip). */
+export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 'agentChangedAt' | 'createdAt'> }) {
+  if (!meta.agentCreated && !meta.agentChangedAt) return null;
+  const changed = meta.agentChangedAt ? t('Zuletzt von einem KI-Agenten geändert: {when}', { when: formatLong(meta.agentChangedAt) }) : '';
+  // Beim Anlegen setzt der Agent auch den Inhalt; als Änderung zählt erst, was später kam.
+  const laterChange = !!meta.agentChangedAt && meta.agentChangedAt - meta.createdAt > 60_000;
+  const text = meta.agentCreated
+    ? [t('Von einem KI-Agenten angelegt.'), laterChange ? changed : ''].filter(Boolean).join(' ')
+    : changed;
+  return (
+    <span className="wl-agentmark" title={text}>
+      <span aria-hidden="true">{t('KI')}</span>
+      <span className="wl-visually-hidden">{text}</span>
+    </span>
+  );
+}
+
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
 export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side, onKind }: Props) {
   const titleId = useId();
@@ -85,8 +102,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     let alive = true;
     setDoc(null);
     setMissing(false);
-    api
-      .getDocument(id)
+    // Vor dem Laden anmelden: Solange der Editor offen ist, ändern KI-Agenten das Dokument nicht
+    // (sonst überschriebe der Editor ihre Änderung beim nächsten Speichern).
+    const opened = api.documentOpened(id).catch(() => {});
+    opened
+      .then(() => api.getDocument(id))
       .then((d) => {
         if (!alive) return;
         setDoc(d);
@@ -100,6 +120,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       });
     return () => {
       alive = false;
+      // Erst abmelden, wenn das Speichern beim Schließen des Editors durch ist.
+      void opened
+        .then(whenSaved)
+        .then(() => api.documentClosed(id))
+        .catch(() => {});
     };
   }, [api, id, onError]);
 
@@ -405,6 +430,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               {otherZone && <span className="wl-anchor__tz"> ({meta.anchorTz})</span>}
             </button>
           )}
+          <AgentMark meta={meta} />
         </div>
         {trashed && (
           <div className="wl-notice" role="status">

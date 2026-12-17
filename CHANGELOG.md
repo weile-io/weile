@@ -9,6 +9,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
+> **Before updating:** this version upgrades the library to database schema 10. Weile 0.1.0 cannot
+> open it afterwards (it says so and changes nothing). A backup is made automatically before the
+> upgrade, in the library's `backups` folder.
+
 ### Added
 
 - **Kanban board for tasks.** The task view switches between List and Board (remembered). Tasks
@@ -16,21 +22,54 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   use their menu; archive done tasks by hand and restore them from the archive.
 - Phase chip in the document („In Arbeit“ / "In progress", „Wartet“ / "Waiting", „Archiviert“ /
   "Archived") via the slash menu; clicking it changes the phase. Changes are kept in the history.
-
 - **Topics** („Themen“): pages without a point in time for things that hold in general, such as a
   project, a club or a recurring event. They have their own tab, stay out of the timeline, and are
   linked from notes with `@`; a topic's sidebar lists the notes that mention it, by time. Tasks in
   topics work as usual. A note converts into a topic and back via the "…" menu.
-- The `@` menu is grouped into People, Topics and Documents; "Create new person/topic" comes last
-  and only when no name matches exactly.
 - MCP tool `list_topics`; `read_note` and `context_around` say when a document is a topic.
+- MCP tools `list_tasks` (phase, due date and overdue tasks; filter by phase, due date or text) and
+  `list_tags`.
+- **Access log for AI agents** in Settings: every tool call with time, arguments and the documents
+  and people the agent received (references only, kept for 90 days); entries open the document or
+  person, and the log can be cleared.
+- MCP tool `create_topic` (refuses a title that already exists), and `[[Title]](weile:ID)` in text
+  from an agent becomes a link to that note or topic.
+- MCP tools that change existing documents, behind their own permission (off by default):
+  `update_task` sets a task's phase and/or due date (`list_tasks` now gives each task's ID), and
+  `append_to_note` adds Markdown at the end of a note or topic. A document that is open in Weile
+  (main window, second pane or its own window) is never changed; the agent is told to ask the user
+  to close it.
+- Whatever an agent creates or changes is marked “KI” (“AI”) on the document or person; in a
+  block's history, versions written by an agent are marked too and are never merged with the
+  user's own edits, so they can be undone separately.
+- [`scripts/macos-build-from-source.sh`](https://github.com/weile-io/weile/blob/main/scripts/macos-build-from-source.sh)
+  builds, installs and starts Weile from source on a Mac where unsigned downloads may not be
+  opened, either from `main` or from a release tag (`--ref v0.2.0`). Not yet tried on a real Mac.
 
 ### Changed
 
-- Database schema 8 (`documents.kind`).
-- Database schema 7 (`tasks.status`). Weile 0.1.0 cannot open a library once a newer version has
-  opened it; a backup is made before the update.
+- Database schema 10: `tasks.status` (schema 7), `documents.kind` (schema 8), the agent access
+  log (schema 9) and where agents wrote (schema 10). Upgrading a 0.1.0 library keeps notes, tasks and history; tested with a library
+  created by 0.1.0.
+- MCP error messages about times are in English like all other agent output.
+- Permissions for AI agents are split: creating notes and topics, creating people, and changing
+  existing documents are allowed separately. Creating people keeps the earlier setting ("create
+  notes and people") until it is changed.
+- Settings in narrow windows: the agent address and token no longer break character by
+  character.
+- The `@` menu is grouped into People, Topics and Documents; "Create new person/topic" comes last
+  and only when no name matches exactly.
 - Ticking a task in the task list removes its phase chip.
+- Release downloads contain only the Weile installers, no longer Tauri's AppImage build tools.
+
+### Known limitations
+
+- Installers are still unsigned: macOS asks for approval under *Privacy & Security*, Windows
+  SmartScreen warns.
+- The board and topics are tested in CI and in a browser, not yet in the installed app on every
+  platform; drag and drop in the system web views is unverified. Windows and Linux installers
+  have still not been tried on real machines. See
+  [OPEN_ITEMS.md](https://github.com/weile-io/weile/blob/main/docs/OPEN_ITEMS.md).
 
 ## [0.1.0] - 2026-12-16
 
