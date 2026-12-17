@@ -92,6 +92,17 @@ function markFirst(text: string, terms: string[]): string {
  * Vereinfacht gegenüber dem Rust-Kern: Historie = ein Schnappschuss je Speichern (ohne Zusammenfassen).
  */
 /** Für Tests: Ereignisse, die sonst vom Desktop-Backend kommen. */
+/** Zeitpunkt als `JJJJ-MM-TT HH:MM` in der Zone `tz` (sprachneutral, wie im Rust-Kern). */
+function anchorLabel(ms: number, tz: string): string {
+  const fmt = (zone: string) =>
+    new Intl.DateTimeFormat('sv-SE', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ms);
+  try {
+    return fmt(tz);
+  } catch {
+    return fmt('UTC');
+  }
+}
+
 export interface MemoryApiExtras {
   exports: { folder: string; files: ExportFile[]; vcard?: string }[];
   /** Mit `saveDownload` „geschriebene“ Dateien. */
@@ -180,9 +191,12 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     if (!e) throw new Error(`Nicht gefunden: Dokument ${id}`);
     return e;
   };
+  /** Wie `store::document_title` im Kern: Titel, bei einer Notiz ohne Titel `2026-12-16 19:40`. */
   const docTitle = (id: string) => {
     const m = docs.get(id)?.meta;
-    return m && m.deletedAt === null && m.title.trim() ? m.title : null;
+    if (!m || m.deletedAt !== null) return null;
+    if (m.title.trim()) return m.title;
+    return m.kind === 'topic' ? null : anchorLabel(m.anchorAt, m.anchorTz);
   };
   const metaOf = (e: Entry): DocumentMeta => {
     const ex = extractBlocks(e.blocks, personName, docTitle);

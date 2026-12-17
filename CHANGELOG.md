@@ -42,6 +42,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   first, or by phase (In progress, Waiting, Open). The choice is remembered and also orders the
   board columns.
 
+- **Your own email addresses** (Settings → Calendar, as many as you like, or "That's me" in the
+  event dialog): you are no longer offered as an attendee of your own events.
+
 ### Changed
 
 - **Calmer task list.** Sections and documents show how many tasks they hold and can be
@@ -52,7 +55,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 - Links to notes or topics inserted with `@` were missing from task texts, from the heading of
   notes without a title (which shows the start of the text) and from search. They now appear
-  as `@Title` and follow renames; the library is re-indexed once on first start.
+  as `@Title` and follow renames; the library is re-indexed once on first start. Links to notes
+  without a title show their time (`@2026-12-16 19:40`).
+- Collapsed documents in the task list that no longer have tasks are forgotten.
 
 ## [0.2.0] - 2026-12-16
 

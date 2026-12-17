@@ -101,7 +101,8 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
 /// ändert; beim nächsten Öffnen werden dann alle Dokumente neu indiziert.
 /// 1: Satzzeichen nach Erwähnungen und Formatierungen ohne Leerzeichen.
 /// 2: Titel verlinkter Dokumente (`docLink`) als `@Titel` im Text (Aufgaben, Textanfang, Suche).
-const DERIVED_VERSION: i64 = 2;
+/// 3: Notizen ohne Titel dort mit ihrem Zeitpunkt (`@2026-12-16 19:40`).
+const DERIVED_VERSION: i64 = 3;
 const DERIVED_VERSION_KEY: &str = "derived_version";
 
 pub struct Store {
@@ -250,6 +251,7 @@ impl Store {
             params![id, kind.as_str(), now],
         )?;
         mark_agent(&tx, id, agent, now)?;
+        reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, 0)?;
         tx.commit()?;
@@ -430,6 +432,7 @@ impl Store {
             params![id, anchor_at, tz, now],
         )?;
         mark_agent(&tx, id, agent, now)?;
+        reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, 0)?;
         tx.commit()?;
@@ -1491,20 +1494,38 @@ pub(crate) fn person_name(conn: &Connection, id: &str) -> Option<String> {
     .ok()
 }
 
-/// Titel eines Dokuments, das nicht im Papierkorb liegt; ohne Titel `None` (der Chip zeigt dann
-/// die Zeit in der Sprache der Oberfläche, die der Kern nicht kennt).
+/// Name eines verlinkten Dokuments, das nicht im Papierkorb liegt: der Titel, bei einer Notiz
+/// ohne Titel ihr Zeitpunkt als `2026-12-16 19:40` in ihrer Zeitzone. Bewusst unabhängig von der
+/// Sprache der Oberfläche, weil der Text gespeichert wird (Aufgaben, Suche) und bei einem
+/// Sprachwechsel sonst veraltet wäre. Ein Thema ohne Namen hat keinen.
 pub(crate) fn document_title(conn: &Connection, id: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT title FROM documents WHERE id = ?1 AND deleted_at IS NULL",
-        [id],
-        |r| r.get::<_, String>(0),
-    )
-    .ok()
-    .filter(|t| !t.trim().is_empty())
+    let (title, anchor_at, tz, kind): (String, i64, String, String) = conn
+        .query_row(
+            "SELECT title, anchor_at, anchor_tz, kind FROM documents WHERE id = ?1 AND deleted_at IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .ok()?;
+    if !title.trim().is_empty() {
+        return Some(title);
+    }
+    if kind != DocumentKind::Note.as_str() {
+        return None;
+    }
+    anchor_label(anchor_at, &tz)
+}
+
+/// Zeitpunkt `ms` (UTC) als `JJJJ-MM-TT HH:MM` in der Zone `tz` (unbekannt: UTC).
+fn anchor_label(ms: i64, tz: &str) -> Option<String> {
+    let zone = jiff::tz::TimeZone::get(tz).unwrap_or(jiff::tz::TimeZone::UTC);
+    let at = jiff::Timestamp::from_millisecond(ms)
+        .ok()?
+        .to_zoned_datetime(zone);
+    Some(at.strftime("%Y-%m-%d %H:%M").to_string())
 }
 
 /// Suchindex und Textanfang der Dokumente neu schreiben, die auf `target` verweisen
-/// (nach Umbenennen, Papierkorb oder Wiederherstellen des Ziels).
+/// (nach Umbenennen, neuem Zeitpunkt, Wechsel Notiz/Thema, Papierkorb oder Wiederherstellen des Ziels).
 pub(crate) fn reindex_linking(tx: &Transaction, target: &str) -> Result<()> {
     let docs: Vec<String> = {
         let mut stmt = tx.prepare(

@@ -122,4 +122,14 @@ describe('Übersicht der Aufgabenliste', () => {
     const running = screen.getByRole('checkbox', { name: 'Läuft' }).closest('li')!;
     expect(running.querySelector('.wl-status')).toBeNull();
   });
+
+  it('vergisst eingeklappte Dokumente, die keine Aufgaben mehr haben', async () => {
+    const api = createMemoryApi(() => BASE);
+    const d = (await api.createDocument('Europe/Berlin', BASE)).id;
+    await api.saveDocument(d, [todo('a', 'Bleibt')]);
+    await api.setSetting('tasks.collapsed', ['doc:weg', `doc:${d}`, 'due:none']);
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Aufgaben' }));
+    await waitFor(async () => expect(await api.getSetting('tasks.collapsed')).toEqual([`doc:${d}`, 'due:none']));
+  });
 });

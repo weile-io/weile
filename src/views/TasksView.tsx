@@ -81,6 +81,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
   const [sort, setSort] = useState<TaskSort>('due');
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [collapsedLoaded, setCollapsedLoaded] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -93,13 +94,30 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
       () => {},
     );
     api.getSetting(COLLAPSED_SETTING).then(
-      (v) => alive && Array.isArray(v) && setCollapsed(new Set(v.filter((x): x is string => typeof x === 'string'))),
+      (v) => {
+        if (!alive) return;
+        if (Array.isArray(v)) setCollapsed(new Set(v.filter((x): x is string => typeof x === 'string')));
+        setCollapsedLoaded(true);
+      },
       () => {},
     );
     return () => {
       alive = false;
     };
   }, [api]);
+
+  // Aufräumen: eingeklappte Dokumente ohne Aufgaben (gelöscht, im Papierkorb oder alles erledigt
+  // und archiviert) vergessen, damit die Einstellung nicht wächst. Einmal je Öffnen der Ansicht.
+  const [pruned, setPruned] = useState(false);
+  useEffect(() => {
+    if (pruned || rows === null || !collapsedLoaded) return;
+    setPruned(true);
+    const docs = new Set(rows.map((r) => r.documentId));
+    const keep = [...collapsed].filter((k) => !k.startsWith('doc:') || docs.has(k.slice(4)));
+    if (keep.length === collapsed.size) return;
+    setCollapsed(new Set(keep));
+    api.setSetting(COLLAPSED_SETTING, keep).catch(() => {});
+  }, [api, pruned, rows, collapsed, collapsedLoaded]);
 
   const toggleCollapsed = (k: string) =>
     setCollapsed((prev) => {
