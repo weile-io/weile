@@ -738,4 +738,8 @@ export const en: Record<string, string> = {
   'Neueste Dokumente zuerst': 'Newest documents first',
   'Älteste Dokumente zuerst': 'Oldest documents first',
   'Nach Phase': 'By phase',
+  '„{name}“ einklappen': 'Collapse “{name}”',
+  '„{name}“ ausklappen': 'Expand “{name}”',
+  '1 Aufgabe': '1 task',
+  '{n} Aufgaben': '{n} tasks',
 };

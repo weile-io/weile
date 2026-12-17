@@ -42,6 +42,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   first, or by phase (In progress, Waiting, Open). The choice is remembered and also orders the
   board columns.
 
+### Changed
+
+- **Calmer task list.** Sections and documents show how many tasks they hold and can be
+  collapsed (remembered); documents are slim rows in one card instead of a card each; the empty
+  "Due …" button only appears when you point at a task or reach it with the keyboard.
+
 ### Fixed
 
 - Links to notes or topics inserted with `@` were missing from task texts, from the heading of

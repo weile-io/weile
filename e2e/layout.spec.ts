@@ -193,6 +193,23 @@ test.describe('Kalender-Abos', () => {
   });
 });
 
+test.describe('Aufgabenliste', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('leerer „Fällig …“-Knopf erscheint erst beim Zeigen oder per Tastatur', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Aufgaben', exact: true }).click();
+    const row = page.locator('.wl-task', { hasText: 'Spielkarten' });
+    const add = row.locator('.wl-due--add');
+    await expect(add).toHaveCSS('opacity', '0');
+    await row.hover();
+    await expect(add).toHaveCSS('opacity', '0.75');
+    await page.mouse.move(0, 0);
+    await row.getByRole('checkbox').focus();
+    await expect(add).toHaveCSS('opacity', '0.75');
+  });
+});
+
 test.describe('Themen', () => {
   test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
 
