@@ -507,6 +507,9 @@ order; details in the sections named.
     trash notes. Only the permissions, the history and the „KI“ marks protect against it.
   - Replaced blocks lose formatting that the Markdown cannot express (colours, alignment, bold
     inside the block); untouched blocks keep theirs.
+  - Tables (17.12.2026): agents write GFM tables as real table blocks (tested against BlockNote's
+    normalized form, not yet in the real app). A table is only replaced as a whole, so replacing
+    one loses its column widths, colours and merged cells; reading shows no alignment.
   - Changes of title, anchor time, kind and trash are versions of the document, but document
     versions have no `by_agent` flag: a user change of the title within the merge window right
     after an agent's change merges into it. Block versions are not affected.

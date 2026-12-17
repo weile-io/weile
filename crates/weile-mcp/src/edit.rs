@@ -695,6 +695,31 @@ mod tests {
     }
 
     #[test]
+    fn edit_note_writes_markdown_tables_as_table_blocks() {
+        let (mut s, doc) = tree();
+        let md = "| Wer | Was |\n| --- | --- |\n| Anna | Halle #verein |";
+        let a = EditNoteArgs {
+            id: doc.clone(),
+            title: None,
+            kind: None,
+            anchor_time: None,
+            changes: Some(vec![change("replace", Some("a"), Some(md))]),
+        };
+        edit_note(&mut s, a, &closed, &tz(), T0 + S).unwrap();
+        let d = s.get_document(&doc).unwrap();
+        assert_eq!(d.blocks[0].kind, "table");
+        // Tags in Zellen zählen wie überall sonst, und die Suche findet Zelltext.
+        assert!(d.meta.tags.contains(&"verein".to_string()));
+        assert!(!s.search("Halle", 10).unwrap().is_empty());
+        // Beim Lesen erscheint die Tabelle wieder als Markdown-Tabelle.
+        let names = crate::markdown::Names {
+            document: &|_| None,
+            person: &|_| None,
+        };
+        assert!(crate::markdown::to_markdown(&d.blocks, &names).starts_with(md));
+    }
+
+    #[test]
     fn edit_note_checks_everything_before_writing() {
         let (mut s, doc) = tree();
         let a = EditNoteArgs {
