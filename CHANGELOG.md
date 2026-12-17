@@ -11,7 +11,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [0.2.0] - 2026-12-16
 
-> **Before updating:** this version upgrades the library to database schema 8. Weile 0.1.0 cannot
+> **Before updating:** this version upgrades the library to database schema 9. Weile 0.1.0 cannot
 > open it afterwards (it says so and changes nothing). A backup is made automatically before the
 > upgrade, in the library's `backups` folder.
 
@@ -27,14 +27,23 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   linked from notes with `@`; a topic's sidebar lists the notes that mention it, by time. Tasks in
   topics work as usual. A note converts into a topic and back via the "…" menu.
 - MCP tool `list_topics`; `read_note` and `context_around` say when a document is a topic.
+- MCP tools `list_tasks` (phase, due date and overdue tasks; filter by phase, due date or text) and
+  `list_tags`.
+- **Access log for AI agents** in Settings: every tool call with time, arguments and the documents
+  and people the agent received (references only, kept for 90 days); entries open the document or
+  person, and the log can be cleared.
 - [`scripts/macos-build-from-source.sh`](https://github.com/weile-io/weile/blob/main/scripts/macos-build-from-source.sh)
   builds, installs and starts Weile from source on a Mac where unsigned downloads may not be
   opened, either from `main` or from a release tag (`--ref v0.2.0`). Not yet tried on a real Mac.
 
 ### Changed
 
-- Database schema 8: `tasks.status` (schema 7) and `documents.kind` (schema 8). Upgrading a 0.1.0
-  library keeps notes, tasks and history; tested with a library created by 0.1.0.
+- Database schema 9: `tasks.status` (schema 7), `documents.kind` (schema 8) and the agent access
+  log (schema 9). Upgrading a 0.1.0 library keeps notes, tasks and history; tested with a library
+  created by 0.1.0.
+- MCP error messages about times are in English like all other agent output.
+- Settings in narrow windows: the agent address and token no longer break character by
+  character.
 - The `@` menu is grouped into People, Topics and Documents; "Create new person/topic" comes last
   and only when no name matches exactly.
 - Ticking a task in the task list removes its phase chip.

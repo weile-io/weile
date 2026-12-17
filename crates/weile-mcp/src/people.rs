@@ -8,7 +8,7 @@
 
 use jiff::tz::TimeZone;
 use rmcp::schemars::{self, JsonSchema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use weile_core::people::{display_name, fold};
 use weile_core::{Person, PersonData, Store};
 
@@ -73,7 +73,7 @@ fn person_line(p: &Person) -> String {
 
 // ------------------------------------------------------------------------- Parameter
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PeopleArgs {
     /// Search words (all must occur) in name, company, department and position; case and
     /// umlauts do not matter. Empty: all people.
@@ -84,7 +84,7 @@ pub struct PeopleArgs {
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PersonArgs {
     /// ID of the person (from `search_people` or `[@Name](person:ID)` in a note).
     pub id: String,
@@ -93,7 +93,7 @@ pub struct PersonArgs {
     pub at: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct CreatePersonArgs {
     pub first_name: Option<String>,
     pub last_name: Option<String>,

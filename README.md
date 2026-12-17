@@ -110,13 +110,16 @@ claude mcp add --transport http weile http://127.0.0.1:47321/mcp --header "Autho
 ```
 
 Tools: `search_notes`, `list_notes`, `read_note` (Markdown; earlier states with `at`),
-`context_around` (close in time, edited in parallel, backlinks), `note_history`,
+`context_around` (close in time, edited in parallel, backlinks), `note_history`, `list_topics`,
+`list_tasks` (phase, due date, overdue; filter by phase, due date or text), `list_tags`,
 `search_people`, `read_person` (company, department, position, notes mentioning the person,
 changes over time, the state at a point in time with `at`) and, only if allowed, `create_note`
 and `create_person`. An agent never changes existing notes or people. It sees people's contact
 details (email, phone, address, birthday, note) only if they have been explicitly shared.
 Documents tagged `#privat` or `#private` and documents in the trash are hidden from it. Whatever an agent reads
-is sent to the provider of its language model.
+is sent to the provider of its language model. Every call is recorded in an **access log** in
+Settings: which tool, with which arguments, and which documents and people the agent received
+(references only, kept for 90 days; clicking one opens it).
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 6.9.
 
 To try it without the app: `cargo run -p weile-mcp --example serve -- /path/to/test.db`

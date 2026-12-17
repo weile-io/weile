@@ -15,6 +15,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use weile_core::Store;
 
 pub const EVENT_CHANGED: &str = "documents-changed";
+/// Ein Agent hat ein Werkzeug aufgerufen (Zugriffsprotokoll neu laden).
+pub const EVENT_ACCESS: &str = "agent-activity";
 
 const KEY_ACCESS: &str = "agentAccess";
 const KEY_WRITE: &str = "agentAllowWrite";
@@ -137,12 +139,16 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
     };
     let port = port(&store, agent.status.default_port);
     let emitter = app.clone();
+    let access_emitter = app.clone();
     let shared = weile_mcp::Shared {
         store,
         allow_write: agent.allow_write.clone(),
         people_details: agent.people_details.clone(),
         on_change: Arc::new(move |id: &str| {
             let _ = emitter.emit(EVENT_CHANGED, id.to_string());
+        }),
+        on_access: Arc::new(move || {
+            let _ = access_emitter.emit(EVENT_ACCESS, ());
         }),
     };
     // Nach einem Neustart (neues Token) gibt der alte Server den Port erst kurz danach frei;

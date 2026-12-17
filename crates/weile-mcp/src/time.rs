@@ -51,8 +51,8 @@ pub fn parse(input: &str, tz: &TimeZone, end_of_day: bool) -> Result<i64, String
         return Ok(if end_of_day { ms - 1 } else { ms });
     }
     Err(format!(
-        "Zeitangabe „{s}“ nicht verstanden. Erwartet ISO 8601, z. B. 2026-12-09, \
-         2026-12-09T14:30 (lokale Zeit) oder 2026-12-09T14:30:00+01:00."
+        "Time “{s}” not understood. Expected ISO 8601, e.g. 2026-12-09, \
+         2026-12-09T14:30 (local time) or 2026-12-09T14:30:00+01:00."
     ))
 }
 

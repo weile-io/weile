@@ -312,7 +312,7 @@ span.wl-status { cursor: default; }
 .wl-help__quick { border-top: 1px solid var(--line); margin: 12px 10px 0; padding-top: 8px; }
 .wl-help__quick .wl-help__list { padding: 0; }
 .wl-help__subtitle { font-size: 14px; margin: 4px 0; }
-.wl-help__quickstate { display: flex; align-items: center; gap: 12px; }
+.wl-help__quickstate { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
 .wl-help__check { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
 .wl-close-question { padding: 14px 18px; }
 .wl-close-question .wl-help__title { margin: 0 0 8px; }
@@ -469,3 +469,25 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-about__group p { margin: 6px 0; }
 .wl-about__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .wl-about__license { max-height: 320px; overflow: auto; margin: 12px 0 0; padding: 12px; font-size: 12px; line-height: 1.45; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
+
+/* Zugriffsprotokoll der KI-Agenten (Einstellungen) */
+.wl-agentlog { margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.wl-agentlog__list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; }
+.wl-agentlog__entry { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 13px; min-width: 0; }
+.wl-agentlog__head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.wl-agentlog__time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.wl-agentlog__tool { font-weight: 600; }
+.wl-agentlog__failed { color: var(--danger); }
+.wl-agentlog__args { color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; }
+.wl-agentlog__refs { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 4px; }
+.wl-agentlog__ref { border: 1px solid var(--line); border-radius: 999px; background: transparent; padding: 1px 8px; font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.wl-agentlog__ref:hover { border-color: var(--accent); color: var(--accent-ink); }
+.wl-agentlog__ref--plain { color: var(--muted); }
+.wl-agentlog__refnote { color: var(--muted); }
+
+/* Einstellungen in schmalen Fenstern: Port-Zeile umbrechen, Adresse/Token unter die Bezeichnung */
+form.wl-help__check { flex-wrap: wrap; }
+.wl-help__row code { overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .wl-help__quick .wl-help__row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}

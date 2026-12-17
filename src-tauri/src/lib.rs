@@ -924,6 +924,17 @@ fn renew_agent_token(app: tauri::AppHandle) -> CmdResult<agent::Status> {
     agent::renew_token(&app)
 }
 
+/// Zugriffsprotokoll der KI-Agenten, neueste Einträge zuerst.
+#[tauri::command]
+fn agent_log(db: Db, limit: usize) -> CmdResult<Vec<weile_core::AgentLogEntry>> {
+    with(&db, |s| s.agent_log(limit.min(2000)))
+}
+
+#[tauri::command]
+fn clear_agent_log(db: Db) -> CmdResult<()> {
+    with(&db, |s| s.clear_agent_log())
+}
+
 #[cfg(desktop)]
 #[tauri::command]
 fn set_agent_port(app: tauri::AppHandle, port: u16) -> CmdResult<agent::Status> {
@@ -1211,7 +1222,9 @@ pub fn run() {
             #[cfg(desktop)]
             renew_agent_token,
             #[cfg(desktop)]
-            set_agent_port
+            set_agent_port,
+            agent_log,
+            clear_agent_log
         ])
         .build(context)
         .expect("Fehler beim Start von Weile");

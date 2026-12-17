@@ -3,7 +3,7 @@
 
 use jiff::tz::TimeZone;
 use rmcp::schemars::{self, JsonSchema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use weile_core::{DocumentKind, DocumentMeta, Store};
 
 use crate::{markdown, time};
@@ -86,7 +86,7 @@ pub(crate) fn list(metas: impl Iterator<Item = (DocumentMeta, String)>, empty: &
 
 // ------------------------------------------------------------------------- Parameter
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct SearchArgs {
     /// Search words (matched as word prefixes; all must be in the same paragraph or in the
     /// title). `#tag` filters by tag.
@@ -95,7 +95,7 @@ pub struct SearchArgs {
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ListArgs {
     /// Earliest anchor time, ISO 8601 (e.g. `2026-12-01` or `2026-12-01T09:00`).
     /// Without an offset, the local time zone applies.
@@ -108,13 +108,13 @@ pub struct ListArgs {
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct TopicsArgs {
     /// Only topics whose title or beginning contains this text (case-insensitive).
     pub query: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ReadArgs {
     /// ID of the document.
     pub id: String,
@@ -122,7 +122,7 @@ pub struct ReadArgs {
     pub at: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct AroundArgs {
     /// Reference document. Give either `id` or `time`.
     pub id: Option<String>,
@@ -132,13 +132,13 @@ pub struct AroundArgs {
     pub window_hours: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct HistoryArgs {
     /// ID of the document.
     pub id: String,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct CreateArgs {
     /// Content as simple Markdown: paragraphs, `#` headings, lists (`-`, `1.`),
     /// tasks (`- [ ]`), quotes (`>`), code blocks. `#word` in the text becomes a tag,

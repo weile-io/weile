@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_attachments.sql"),
     include_str!("../migrations/0007_task_status.sql"),
     include_str!("../migrations/0008_topics.sql"),
+    include_str!("../migrations/0009_agent_log.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.

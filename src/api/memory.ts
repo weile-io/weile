@@ -5,6 +5,7 @@ import {
   HIT_END,
   HIT_START,
   PROJECT_LINKS,
+  type AgentLogEntry,
   type BlockJson,
   type Attachment,
   type BlockVersion,
@@ -98,6 +99,8 @@ export interface MemoryApiExtras {
   emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
+  /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
+  recordAgentCall: (entry: Omit<AgentLogEntry, 'id'>) => void;
 }
 
 export function createMemoryApi(clock: () => number = Date.now): WeileApi & MemoryApiExtras {
@@ -109,6 +112,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const quickNoteHandlers = new Set<(at: number) => void>();
   const handlers = new Map<string, Set<() => void>>();
   const calls: string[] = [];
+  const agentLog: AgentLogEntry[] = [];
   let languageChoice: LangChoice = 'system';
   // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
   const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
@@ -487,6 +491,14 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async agentStatus() {
       return null;
     },
+    // Die Vorschau hat keinen MCP-Server; Tests füllen das Protokoll über `recordAgentCall`.
+    async agentLog(limit: number) {
+      return clone(agentLog.slice(0, limit));
+    },
+    async clearAgentLog() {
+      agentLog.length = 0;
+    },
+    onAgentActivity: (h) => subscribe('agent-activity', h),
     async addAttachment(file: File) {
       const bytes = await file.arrayBuffer();
       const hash = await fakeHash(bytes);
@@ -692,5 +704,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   /** Für Tests: so tun, als wäre das systemweite Kürzel gedrückt worden. */
   const triggerQuickNote = (at: number) => quickNoteHandlers.forEach((h) => h(at));
   const emit = (event: string) => handlers.get(event)?.forEach((h) => h());
-  return Object.assign(api, { exports, downloads, triggerQuickNote, emit, calls });
+  const recordAgentCall = (entry: Omit<AgentLogEntry, 'id'>) => {
+    agentLog.unshift({ ...clone(entry), id: agentLog.length + 1 });
+    emit('agent-activity');
+  };
+  return Object.assign(api, { exports, downloads, triggerQuickNote, emit, calls, recordAgentCall });
 }

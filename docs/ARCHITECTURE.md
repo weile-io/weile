@@ -559,8 +559,27 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
 - **Tools** (output as Markdown, times as ISO 8601 in, readable with zone out):
   `search_notes`, `list_notes`, `read_note` (optional `at` = earlier state), `context_around`
   (for a document: `near`, `parallel`, `backlinks`; for a point in time: documents in the window
-  by distance), `note_history`, `create_note`, plus for people (6.10) `search_people`,
-  `read_person`, `create_person`. Links appear as `[[Title]](weile:ID)`, mentions as
+  by distance), `note_history`, `create_note`, `list_topics` (6.16), `list_tasks` and
+  `list_tags` (17.12.2026), plus for people (6.10) `search_people`, `read_person`,
+  `create_person`.
+- **`list_tasks`** (`crates/weile-mcp/src/tasks.rs`): tasks from `Store::list_tasks` /
+  `list_archived_tasks` with phase, due date (all-day as a date; "overdue" from the day after) and
+  document. `phase`: `active` (default: open, in progress, waiting), `open`, `in_progress`,
+  `waiting`, `done`, `archived`; `due_before` (ISO 8601, includes overdue, excludes tasks without a
+  due date); `query` (task text or document title). Active tasks with a due date first, earliest
+  on top. Tasks in `#privat` documents are left out. **`list_tags`**: tags of all visible documents
+  with counts; the private tags themselves are not listed.
+- **Access log** (migration 0009, `weile_core::agent_log`): every tool call writes time, tool,
+  arguments (JSON, cut at 500 characters), success, and the IDs found in the output (all UUIDs in
+  the text, so no tool has to report them itself). Only IDs, no contents; titles and names are
+  resolved when the log is read, so a permanently deleted document disappears from the log along
+  with its title. A document tagged `#privat` whose ID appeared (as a link target in another note)
+  is marked "private, ID only". Kept 90 days and at most 2000 entries (pruned on every write).
+  The app shows it under Settings → AI agents and reloads on the event `agent-activity`; a failed
+  log write never fails the tool call. **Limits:** arguments can contain search words, which stay
+  in the log even after the note they matched is deleted; the log is part of the database and so
+  of backups and a synced library folder; it records what the server handed out, not what the
+  agent did with it. Links appear as `[[Title]](weile:ID)`, mentions as
   `[@Name](person:ID)`.
 - **Writing only as creating.** `save_document` always replaces the whole state; an open editor
   would remove an agent's change on its next save. The editor cannot overwrite new documents.

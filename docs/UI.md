@@ -277,7 +277,15 @@ Decided on 06.12.2026, the same on all three platforms:
 - One page with groups to scroll through, no tabs (there are too few for that):
   **General** (keep running in the background, autostart, quick-note shortcut), **Tasks**
   (reminders), **Data**, **AI agents** (access, write permission, contact details, port, address,
-  token, command for Claude Code).
+  token, command for Claude Code, access log).
+- **Access log** (17.12.2026), below the agent settings, shown whenever the desktop app runs:
+  newest first, 50 at a time ("Show older"). Each entry: day · time, what happened in words
+  ("Searched notes", "Listed tasks"; the tool name is the tooltip), the arguments in short
+  (`query: „watt“ · phase: „waiting“`, empty ones left out), "refused or failed" in red, and
+  "Received (n):" with the documents and people as chips (first six, then "+n more"). A chip
+  opens the document or person; chips note "Topic", "Person", "in the trash" (not clickable) or
+  "private, ID only". "Clear log" asks once inline ("Yes, clear the log" / "Cancel"). New calls
+  appear live. Narrow windows: address and token stand below their label, the port hint wraps.
 - **Data** only shows where the library and backups are, and leads to their own views with
   "Change library location …" and "Backups and target folder …". Moving, switching and restoring
   are consequential actions and deliberately do not sit between simple toggles.

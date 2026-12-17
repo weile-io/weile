@@ -290,6 +290,31 @@ export interface BackupStatus {
 }
 
 /** Zugang für KI-Agenten über MCP (nur Desktop). */
+/** Was ein Werkzeugaufruf an den Agenten gegeben hat (Titel bzw. Name wie jetzt). */
+export interface AgentLogRef {
+  id: string;
+  kind: 'note' | 'topic' | 'person';
+  label: string;
+  /** Ankerzeit (nur Dokumente): Notizen ohne Titel heißen nach ihrem Zeitpunkt. */
+  anchorAt: number | null;
+  /** Liegt im Papierkorb. */
+  deleted: boolean;
+  /** Privat markiert: Der Agent hat nur die ID gesehen (z. B. in einem Link), nicht den Inhalt. */
+  private: boolean;
+}
+
+/** Ein Eintrag im Zugriffsprotokoll der KI-Agenten. */
+export interface AgentLogEntry {
+  id: number;
+  at: number;
+  /** Werkzeug, z. B. `search_notes`. */
+  tool: string;
+  /** Angaben des Aufrufs als JSON (gekürzt). */
+  args: string;
+  ok: boolean;
+  refs: AgentLogRef[];
+}
+
 export interface AgentStatus {
   /** Eingeschaltet (Einstellung); `running` sagt, ob der Server tatsächlich läuft. */
   enabled: boolean;
@@ -427,6 +452,11 @@ export interface WeileApi {
   renewAgentToken(): Promise<AgentStatus>;
   /** Port des MCP-Servers (1024–65535); ein laufender Server startet darauf neu. */
   setAgentPort(port: number): Promise<AgentStatus>;
+  /** Zugriffsprotokoll der KI-Agenten, neueste zuerst (bleibt 90 Tage, höchstens 2000 Einträge). */
+  agentLog(limit: number): Promise<AgentLogEntry[]>;
+  clearAgentLog(): Promise<void>;
+  /** Ein Agent hat ein Werkzeug aufgerufen (Protokoll neu laden). */
+  onAgentActivity(handler: () => void): () => void;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
   /** Können Notizen in eigenen Fenstern geöffnet werden (nur Desktop)? */

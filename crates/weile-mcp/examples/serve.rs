@@ -16,6 +16,7 @@ async fn main() {
         allow_write: Arc::new(AtomicBool::new(true)),
         people_details: Arc::new(AtomicBool::new(true)),
         on_change: Arc::new(|id: &str| eprintln!("geändert: {id}")),
+        on_access: Arc::new(|| {}),
     };
     let token = weile_mcp::new_token();
     let server = weile_mcp::start(shared, port, token.clone())

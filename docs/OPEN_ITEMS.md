@@ -35,10 +35,12 @@ order; details in the sections named.
 5. **Open language gaps** (section 2c): system language detection on Windows/Linux, macOS app menu
    after a switch, open note windows switch only when reopened, stored „Ohne Namen“.
 6. **Release 0.2.0** (prepared 16.12.2026: versions, dated changelog with an upgrade warning at
-   the top). The update from 0.1.0 is verified on the core level: a library created by the 0.1.0
-   code opens with 0.2.0, is migrated from schema 6 to 8 with a backup
+   the top; since 17.12.2026 it also contains `list_tasks`, `list_tags` and the access log, and
+   with them schema 9). The update from 0.1.0 is verified on the core level: a library created by the 0.1.0
+   code opens with 0.2.0, is migrated from schema 6 to 8 (now 9) with a backup
    (`backups/…-vor-migration.db`), and notes, tasks, their states and history are kept; 0.1.0
-   then refuses the library with "schema 8, this version knows 6" and leaves it unchanged. **Not
+   then refuses the library with "schema 8, this version knows 6" and leaves it unchanged
+   (repeated on 17.12.2026 with schema 9: 6 → 9 with backup, data kept, the log works). **Not
    verified:** the same in the installed app, and Kanban and topics in the real app (sections 2d,
    2e). After the merge: tag `v0.2.0` (docs/RELEASING.md step 4), check the draft, publish.
    Known detail: the backup file name is German (`vor-migration`) in either UI language.
@@ -56,6 +58,7 @@ order; details in the sections named.
 - Topics, pages without a point in time (PR #37; section 2e).
 - Script to build, install and start Weile from source on macOS, including release tags and a
   check that the library is not newer than the source (PRs #38, #39; section 3).
+- MCP: `list_tasks`, `list_tags` and an access log in Settings (section 4b).
 
 ## 1. Features (not yet implemented)
 
@@ -433,6 +436,15 @@ order; details in the sections named.
 - **"Edited in parallel"** looks like a connection for notes an agent creates in one go, but is
   only simultaneous creation. In the agent run the model classified it that way itself; the tool
   description does not explain it specifically.
+- **`list_tasks`, `list_tags`, access log (17.12.2026):** unit tests (phases, due dates incl.
+  all-day/overdue, filters, private documents, tag counts, UUID extraction, pruning after 90 days,
+  resolving and forgetting purged documents) and HTTP tests (every call logged, failed and refused
+  calls too, the documents a search returned). The log view has component tests and was looked at
+  in a browser at 1100 and 400 px with sample entries. **Not verified:** with a real agent (Claude
+  Code) and in the real app; how large the log gets in daily use (bounded at 2000 entries).
+  **Known gaps:** search words stay in the log after the matching note is deleted; the log lists
+  what was handed out, not what the agent did with it; no export of the log; the log records
+  only calls that reached the server (a wrong token is refused before and not logged).
 - **Lock:** tools briefly hold the store's `Mutex` on a Tokio thread. With very large databases a
   search could briefly block the UI; not measured.
 

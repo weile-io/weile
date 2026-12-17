@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import type { AgentStatus } from '../api/types';
 import { App } from '../App';
 import { claudeCodeCommand } from './SettingsView';
+import { argsText } from '../components/AgentLog';
 import { completePerson } from '../lib/people';
 
 vi.mock('../editor/Editor', () => ({
@@ -128,5 +129,85 @@ describe('Zugang für KI-Agenten', () => {
     await api.setTitle(m.id, 'Vom Agenten');
     act(() => api.emit('documents-changed'));
     expect(await screen.findByText('Vom Agenten')).toBeInTheDocument();
+  });
+});
+
+describe('Zugriffsprotokoll der KI-Agenten', () => {
+  const ref = (id: string, kind: 'note' | 'topic' | 'person', label: string, extra = {}) => ({
+    id,
+    kind,
+    label,
+    anchorAt: kind === 'person' ? null : BASE,
+    deleted: false,
+    private: false,
+    ...extra,
+  });
+
+  it('zeigt Aufrufe live mit Angaben und erhaltenen Dokumenten; Klick öffnet sie', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+    const m = await api.createDocument('Europe/Berlin', BASE - 3_600_000);
+    await api.setTitle(m.id, 'Wattturnier Planung');
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    const log = await screen.findByRole('region', { name: 'Zugriffsprotokoll' });
+    expect(await within(log).findByText('Noch keine Zugriffe.')).toBeInTheDocument();
+
+    act(() =>
+      api.recordAgentCall({
+        at: BASE,
+        tool: 'search_notes',
+        args: '{"query":"watt","limit":null}',
+        ok: true,
+        refs: [
+          ref(m.id, 'note', 'Wattturnier Planung'),
+          ref('t1', 'topic', ''),
+          ref('p1', 'person', 'Anna Berger'),
+          ref('x1', 'note', 'Tagebuch', { private: true }),
+          ref('d1', 'note', 'Alt', { deleted: true }),
+        ],
+      }),
+    );
+    act(() => api.recordAgentCall({ at: BASE + 1000, tool: 'create_note', args: '{"text":"x"}', ok: false, refs: [] }));
+    const items = await within(log).findAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('Notiz angelegt');
+    expect(items[0]).toHaveTextContent('abgelehnt oder fehlgeschlagen');
+    expect(items[1]).toHaveTextContent('Notizen durchsucht');
+    expect(items[1]).toHaveTextContent('query: „watt“');
+    expect(items[1]).not.toHaveTextContent('limit');
+    expect(items[1]).toHaveTextContent('Erhalten (5):');
+    expect(within(items[1]).getByRole('button', { name: 'Thema ohne Namen (Thema)' })).toBeInTheDocument();
+    expect(within(items[1]).getByRole('button', { name: 'Anna Berger (Person)' })).toBeInTheDocument();
+    expect(within(items[1]).getByRole('button', { name: 'Tagebuch (privat, nur die ID)' })).toBeInTheDocument();
+    // Gelöschtes lässt sich nicht öffnen.
+    expect(within(items[1]).queryByRole('button', { name: /Alt/ })).toBeNull();
+    expect(items[1]).toHaveTextContent('Alt (im Papierkorb)');
+
+    fireEvent.click(within(items[1]).getByRole('button', { name: 'Wattturnier Planung' }));
+    expect(await screen.findByDisplayValue('Wattturnier Planung')).toBeInTheDocument();
+  });
+
+  it('lässt sich nach Rückfrage leeren', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+    api.recordAgentCall({ at: BASE, tool: 'list_tags', args: '{}', ok: true, refs: [] });
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    const log = await screen.findByRole('region', { name: 'Zugriffsprotokoll' });
+    expect(await within(log).findByText('Tags aufgelistet')).toBeInTheDocument();
+    fireEvent.click(within(log).getByRole('button', { name: 'Protokoll leeren' }));
+    fireEvent.click(within(log).getByRole('button', { name: 'Abbrechen' }));
+    expect(within(log).getByText('Tags aufgelistet')).toBeInTheDocument();
+    fireEvent.click(within(log).getByRole('button', { name: 'Protokoll leeren' }));
+    fireEvent.click(within(log).getByRole('button', { name: 'Ja, Protokoll leeren' }));
+    expect(await within(log).findByText('Noch keine Zugriffe.')).toBeInTheDocument();
+    expect(await api.agentLog(10)).toEqual([]);
+  });
+
+  it('kürzt Angaben und lässt leere weg', () => {
+    expect(argsText('{"query":"a","limit":null,"tag":""}')).toBe('query: „a“');
+    expect(argsText('{"phase":"waiting","limit":5}')).toBe('phase: „waiting“ · limit: 5');
+    expect(argsText(JSON.stringify({ text: 'x'.repeat(80) }))).toBe(`text: „${'x'.repeat(60)}…“`);
+    expect(argsText('{}')).toBe('');
+    expect(argsText('kein json…')).toBe('kein json…');
   });
 });

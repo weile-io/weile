@@ -5,6 +5,7 @@
 //! Zeitpunkte sind immer Unix-Millisekunden (UTC) und werden explizit übergeben (`now`),
 //! damit Tests deterministisch sind.
 
+pub mod agent_log;
 pub mod attachments;
 pub mod backup;
 pub mod blocks;
@@ -16,6 +17,7 @@ pub mod model;
 pub mod people;
 mod store;
 
+pub use agent_log::{AgentLogEntry, AgentLogRef};
 pub use model::*;
 pub use store::{Store, DEFAULT_COALESCE_MS, HIT_END, HIT_START};
 
