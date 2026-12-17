@@ -20,6 +20,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   - `attach_file`: small files directly, larger ones only from a folder you share with agents.
   - Everything an agent changes is a separate version in the history and marked “AI”; open
     documents and, new, open people pages are never changed by agents.
+  - Agents can write tables: a Markdown table becomes a real table in the note.
 
 - **Graph.** A new "Graph" tab shows notes, topics, tags and people as points and their links,
   tags and mentions as lines. Filters for topics, tags, people and unconnected notes, a search

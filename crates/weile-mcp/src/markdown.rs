@@ -284,6 +284,24 @@ pub fn from_markdown(text: &str, known: &Known) -> Vec<Block> {
             push(&mut roots, 0, block("codeBlock", props, Some(content)));
             continue;
         }
+        if line.starts_with('|') {
+            if let Some(aligns) = lines.peek().and_then(|l| delimiter_row(l.trim())) {
+                let header = split_row(line);
+                if header.len() == aligns.len() {
+                    lines.next();
+                    let mut rows = vec![header];
+                    while let Some(l) = lines.peek().map(|l| l.trim()) {
+                        if !l.starts_with('|') {
+                            break;
+                        }
+                        rows.push(split_row(l));
+                        lines.next();
+                    }
+                    push(&mut roots, 0, table_block(&rows, &aligns, known));
+                    continue;
+                }
+            }
+        }
         let (kind, mut props, rest) = classify(line);
         if kind == "divider" {
             continue; // Trennlinien gibt es im Standardschema nicht.
@@ -301,6 +319,88 @@ pub fn from_markdown(text: &str, known: &Known) -> Vec<Block> {
         );
     }
     roots
+}
+
+/// Trennzeile einer GFM-Tabelle (`| --- | :-: |`): Ausrichtung je Spalte, sonst `None`.
+fn delimiter_row(line: &str) -> Option<Vec<&'static str>> {
+    if !line.starts_with('|') {
+        return None;
+    }
+    split_row(line)
+        .iter()
+        .map(|c| {
+            let dashes = c.trim_start_matches(':').trim_end_matches(':');
+            if dashes.is_empty() || !dashes.chars().all(|ch| ch == '-') {
+                return None;
+            }
+            Some(match (c.starts_with(':'), c.ends_with(':')) {
+                (true, true) => "center",
+                (false, true) => "right",
+                _ => "left",
+            })
+        })
+        .collect()
+}
+
+/// Zerlegt eine Tabellenzeile an nicht maskierten `|`; `\|` wird zu `|`.
+fn split_row(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                cur.push('|');
+                chars.next();
+            }
+            '|' => cells.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    // Ohne abschließendes `|` zählt der Rest als letzte Zelle.
+    if !cur.trim().is_empty() {
+        cells.push(cur);
+    }
+    cells.into_iter().map(|c| c.trim().to_string()).collect()
+}
+
+/// Baut einen BlockNote-Tabellenblock so, wie der Editor ihn normalisiert (0.57): ohne
+/// `headerRows`, wie eine im Editor neu angelegte Tabelle; die Kopfzeile der Markdown-Tabelle
+/// wird also eine normale erste Zeile (und beim Lesen wieder die Kopfzeile).
+fn table_block(rows: &[Vec<String>], aligns: &[&str], known: &Known) -> Block {
+    let cols = aligns.len();
+    let rows: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let cells: Vec<Value> = (0..cols)
+                .map(|i| {
+                    let text = r.get(i).map(String::as_str).unwrap_or("");
+                    json!({
+                        "type": "tableCell",
+                        "content": inline_from_text(text, known),
+                        "props": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "backgroundColor": "default",
+                            "textColor": "default",
+                            "textAlignment": aligns[i],
+                        },
+                    })
+                })
+                .collect();
+            json!({ "cells": cells })
+        })
+        .collect();
+    let mut props = Map::new();
+    props.insert("textColor".into(), json!("default"));
+    let content = json!({
+        "type": "tableContent",
+        "columnWidths": vec![Value::Null; cols],
+        "rows": rows,
+    });
+    block("table", props, Some(content))
 }
 
 fn indent_level(line: &str) -> usize {
@@ -593,6 +693,57 @@ mod tests {
             to_markdown(&blocks, &NAMES),
             "| A | B |\n| --- | --- |\n| 1\\|2 | 3 |"
         );
+    }
+
+    #[test]
+    fn parses_gfm_tables_into_table_blocks() {
+        let md = "Vorher\n| Datum | Wer \\| Was | Ort |\n| :--- | :-: | ---: |\n| 1.3. | [@Anna Berg](person:p1) | #verein |\n| 2.3. |\n| x | y | z | zu viel |\nNachher";
+        let blocks = from_markdown(md, &KNOWN);
+        let kinds: Vec<&str> = blocks.iter().map(|b| b.kind.as_str()).collect();
+        assert_eq!(kinds, ["paragraph", "table", "paragraph"]);
+        let t = &blocks[1];
+        assert_eq!(t.props, json!({ "textColor": "default" }));
+        let c = t.content.as_ref().unwrap();
+        assert_eq!(c["type"], "tableContent");
+        assert_eq!(c["columnWidths"], json!([null, null, null]));
+        assert!(c.get("headerRows").is_none());
+        let rows = c["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert!(rows
+            .iter()
+            .all(|r| r["cells"].as_array().unwrap().len() == 3));
+        let head = &rows[0]["cells"];
+        assert_eq!(head[1]["content"][0]["text"], "Wer | Was");
+        assert_eq!(head[0]["props"]["textAlignment"], "left");
+        assert_eq!(head[1]["props"]["textAlignment"], "center");
+        assert_eq!(head[2]["props"]["textAlignment"], "right");
+        assert_eq!(head[0]["props"]["colspan"], 1);
+        assert_eq!(rows[1]["cells"][1]["content"][0]["type"], "personMention");
+        assert_eq!(
+            rows[1]["cells"][2]["content"][0],
+            json!({ "type": "tag", "props": { "name": "verein" } })
+        );
+        // Fehlende Zellen werden leer aufgefüllt, überzählige fallen weg.
+        assert_eq!(rows[2]["cells"][1]["content"], json!([]));
+        assert_eq!(rows[3]["cells"][2]["content"][0]["text"], "z");
+    }
+
+    #[test]
+    fn pipe_lines_without_delimiter_row_stay_paragraphs() {
+        for md in [
+            "| nur eine Zeile |",
+            "| a | b |\n| c | d |",
+            "| a | b |\n| --- |",
+        ] {
+            let blocks = from_markdown(md, &KNOWN);
+            assert!(blocks.iter().all(|b| b.kind == "paragraph"), "{md}");
+        }
+    }
+
+    #[test]
+    fn tables_round_trip() {
+        let md = "| A | B |\n| --- | --- |\n| 1\\|2 | [[Planung]](weile:d1) |\n|  | x |";
+        assert_eq!(to_markdown(&from_markdown(md, &KNOWN), &NAMES), md);
     }
 
     #[test]

@@ -144,7 +144,8 @@ pub struct HistoryArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct CreateArgs {
     /// Content as simple Markdown: paragraphs, `#` headings, lists (`-`, `1.`),
-    /// tasks (`- [ ]`), quotes (`>`), code blocks. `#word` in the text becomes a tag,
+    /// tasks (`- [ ]`), quotes (`>`), code blocks, tables (`| A | B |` followed by a
+    /// `| --- | --- |` row; `\|` for a `|` inside a cell). `#word` in the text becomes a tag,
     /// `[@Name](person:ID)` a mention of a person (ID from `search_people`),
     /// `[[Title]](weile:ID)` a link to a note or topic (ID from `search_notes` or `list_topics`).
     pub text: String,

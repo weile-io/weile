@@ -652,10 +652,19 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
 - **Language:** instructions, tool descriptions and output are always English (6.14), including
   error texts from `weile-core`, which the server produces with `i18n::with_lang(Lang::En, …)`.
 - **Markdown → blocks** when creating or appending: line formats (headings 1–6, lists with
-  indentation, tasks, quote, code), `#tag`, `[@Name](person:ID)` and `[[Title]](weile:ID)`; a
+  indentation, tasks, quote, code, GFM tables), `#tag`, `[@Name](person:ID)` and `[[Title]](weile:ID)`; a
   mention or link only if the target is visible to agents (otherwise its text stays); bold and
   similar stay as text. New blocks carry BlockNote's default
   props, so that the first opening does not create an edit.
+- **Tables (17.12.2026):** a GFM table (header row, then a delimiter row such as `| --- | :-: |`)
+  becomes a `table` block; without the delimiter row, `|` lines stay paragraphs (as in GFM).
+  `\|` is a `|` in a cell; missing cells are filled with empty ones, surplus cells are dropped
+  (GFM: the header row fixes the column count). `:-:`/`--:` set the cells' alignment. The block
+  matches what BlockNote 0.57 normalizes (compared against the editor in a test run): no
+  `headerRows`, like a table inserted in the editor, so the Markdown header becomes an ordinary
+  first row and reads back as the header. Not supported: tables without a leading `|`, merged
+  cells, alignment on reading (the agent sees `| --- |` everywhere). An agent changes a table only
+  as a whole (`edit_note` `replace` of the table block).
 
 ### 6.10 People (December 2026)
 
