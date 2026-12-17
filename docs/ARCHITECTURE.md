@@ -975,6 +975,33 @@ data.
 - **MCP:** `list_topics` (private topics hidden like private notes); `read_note` and
   `context_around` print "topic (no anchor time)" instead of a time.
 
+### 6.17 Graph (17.12.2026, unreleased)
+
+- **What:** a graph of notes, topics, tags and people, similar to Obsidian's graph view: a global
+  "Graph" tab and a local graph at the top of the context sidebar.
+- **Core:** `Store::graph()` (`crates/weile-core/src/graph.rs`, command `graph`) returns in one
+  call the metadata of all non-deleted documents, the non-deleted people and three lists of pairs:
+  distinct links (no self-links, no links to or from the trash), tags per document and mentions per
+  document. No new table or migration: everything comes from `links`, `tags` and `mentions`.
+- **Frontend:** `src/lib/graph.ts` turns this into nodes and edges (`buildGraph`, filters for tags,
+  people, topics and unconnected documents; a link in both directions counts once),
+  `neighborhood` (BFS to depth 1 or 2, at most 120 nodes, the nearest in time first) and
+  `timeTicks`. `src/components/GraphCanvas.tsx` lays it out with **d3-force** 3.0.1 (ISC, with
+  d3-dispatch, d3-quadtree and d3-timer, all ISC) and draws on a `<canvas>`: pan, wheel zoom,
+  dragging nodes, hover, click to open.
+- **Time axis (optional):** a strong `forceX` pulls notes to the x position of their anchor time;
+  topics, tags and people have no time and are only held loosely. Date lines at the bottom.
+- **Why canvas and d3-force:** SVG with one element per node gets slow with thousands of nodes;
+  writing a force layout ourselves is not worth it. d3-force is small and has no dependencies
+  beyond the three d3 modules above. Alternatives considered: a graph library with its own
+  renderer (larger, more styling to fight). *Performance with large libraries is not measured.*
+- **Accessibility:** the canvas is one `role="img"` with a count; the actual way in for keyboards
+  and screen readers is the search with its list of hits. Node kinds differ in **shape**, not only
+  colour (circle, rounded square, diamond, ring).
+- **Settings:** `graphView` (filters, time axis) and `graphLocal` (open, depth, time axis).
+  The local graph starts collapsed; while collapsed it neither queries `graph` nor mounts the
+  canvas or the simulation.
+
 ## 7. Project structure & tools
 
 ```

@@ -306,6 +306,23 @@ order; details in the sections named.
   - The quick note (`Ctrl/⌘+Alt+N`) always creates a note, never a topic.
   - No sub-topics, folders or manual order.
 
+## 2f. Graph: not verified
+
+- Implemented on 17.12.2026 (UI.md 7c2, ARCHITECTURE.md 6.17), not part of 0.2.0. Verified with
+  tests: the core query (trash, duplicate and self-links), building, filtering, neighbourhood and
+  time ticks, the Graph tab with filters, search and highlighting, the sidebar graph; in Chromium:
+  drawing, hover and clicking a person, no overflow at 400/680/720 px in German and English.
+- **Not verified in the real app** (Tauri web views on macOS, Windows, Linux).
+- **Known gaps:**
+  - Performance with large libraries (thousands of notes) not measured. When expanded, the
+    sidebar loads the whole graph again after each save and computes the neighbourhood in the
+    browser (collapsed by default, then it loads nothing).
+  - The canvas itself cannot be used with the keyboard; the search list is the accessible way.
+  - Labels can overlap when points are close; they are hidden when zoomed out.
+  - The side-by-side column and note windows have no "Show in the full graph".
+  - Positions are not saved; the layout differs a little each time.
+  - No filter by time range, no colour groups by tag (Obsidian has both).
+
 ## 3. Platforms and distribution
 
 - **Installers on real devices:** **macOS verified (16.12.2026)** by the project owner with the

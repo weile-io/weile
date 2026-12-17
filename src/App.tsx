@@ -22,11 +22,13 @@ import { BackupSettings } from './components/BackupSettings';
 import { SettingsView } from './views/SettingsView';
 import { AboutView } from './views/AboutView';
 import { TopicsView } from './views/TopicsView';
+import { GraphView } from './views/GraphView';
 
 type Route =
   | { view: 'timeline'; at?: number }
   | { view: 'tasks' }
   | { view: 'topics'; focusNew?: boolean }
+  | { view: 'graph'; focus?: string }
   | { view: 'trash' }
   | { view: 'backups' }
   | { view: 'library' }
@@ -421,6 +423,7 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'new-topic', label: t('Neues Thema'), run: () => go({ view: 'topics', focusNew: true }) },
     { id: 'people', label: t('Personen öffnen'), run: () => go({ view: 'people' }) },
     { id: 'new-person', label: t('Neue Person'), run: () => go({ view: 'people', focusNew: true }) },
+    { id: 'graph', label: t('Graph öffnen'), run: () => go({ view: 'graph' }) },
     { id: 'trash', label: t('Papierkorb öffnen'), run: () => go({ view: 'trash' }) },
     { id: 'backups', label: t('Backups öffnen'), run: () => go({ view: 'backups' }) },
     { id: 'library', label: t('Speicherort der Bibliothek'), run: () => go({ view: 'library' }) },
@@ -559,6 +562,14 @@ export function App({ api, now = Date.now }: Props) {
           >
             {t('Personen')}
           </button>
+          <button
+            type="button"
+            className="wl-nav__item"
+            aria-current={route.view === 'graph' ? 'page' : undefined}
+            onClick={() => go({ view: 'graph' })}
+          >
+            {t('Graph')}
+          </button>
           {(route.view === 'trash' ||
             route.view === 'backups' ||
             route.view === 'library' ||
@@ -638,6 +649,15 @@ export function App({ api, now = Date.now }: Props) {
           onOpen={(id, fresh) => go({ view: 'doc', id, fresh })}
           onError={onError}
         />
+      ) : route.view === 'graph' ? (
+        <GraphView
+          key={`graph-${pos}-${reload}`}
+          api={api}
+          focus={route.focus}
+          onOpenDocument={(id) => openDoc(id)}
+          onOpenPerson={(id) => go({ view: 'person', id })}
+          onError={onError}
+        />
       ) : route.view === 'tasks' ? (
         <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => openDoc(id, block)} onError={onError} />
       ) : route.view === 'trash' ? (
@@ -692,6 +712,7 @@ export function App({ api, now = Date.now }: Props) {
             onClose={() => go({ view: openIsTopic ? 'topics' : 'timeline' })}
             onKind={(kind) => setOpenKind((p) => (p?.id === route.id && p.kind === kind ? p : { id: route.id, kind }))}
             hideSidebar={route.side !== undefined}
+            onOpenGraph={(focus) => go({ view: 'graph', focus })}
             onTrashed={onTrashed}
             onError={onError}
           />

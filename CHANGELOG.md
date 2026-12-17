@@ -9,6 +9,14 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Graph.** A new "Graph" tab shows notes, topics, tags and people as points and their links,
+  tags and mentions as lines. Filters for topics, tags, people and unconnected notes, a search
+  that highlights and lists hits, and an optional time axis that orders notes by their point in
+  time. The sidebar of a note or topic can show its local graph (one or two steps; collapsed
+  until you open it) with a button to open it in the full graph.
+
 ## [0.2.0] - 2026-12-16
 
 > **Before updating:** this version upgrades the library to database schema 10. Weile 0.1.0 cannot

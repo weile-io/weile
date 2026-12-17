@@ -48,6 +48,8 @@ interface Props {
   side?: { onClose: () => void; onSwap: () => void; onPromote: () => void };
   /** Meldet die Art des Dokuments (Notiz/Thema), sobald sie bekannt ist oder sich ändert. */
   onKind?: (kind: DocumentKind) => void;
+  /** Großen Graphen öffnen (Knoten hervorgehoben). */
+  onOpenGraph?: (focus: string) => void;
 }
 
 interface PastState {
@@ -76,7 +78,7 @@ export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side, onKind }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side, onKind, onOpenGraph }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<DocumentData | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
@@ -525,7 +527,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         )}
       </Pane>
       {!side && !hideSidebar && (
-        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onError={onError} />
+        <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError} />
       )}
     </div>
   );

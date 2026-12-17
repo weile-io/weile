@@ -36,6 +36,7 @@ export const tauriApi: WeileApi = {
   near: (id, windowMs) => invoke('near', { id, windowMs }),
   parallel: (id) => invoke('parallel', { id }),
   backlinks: (id) => invoke('backlinks', { id }),
+  graph: () => invoke('graph'),
   search: (query) => invoke('search', { query }),
   suggestDocuments: (query, around, exclude) =>
     invoke('suggest_documents', { query, around, exclude: exclude ?? null }),

@@ -11,6 +11,7 @@ pub mod backup;
 pub mod blocks;
 pub mod db;
 pub mod export;
+pub mod graph;
 pub mod i18n;
 pub mod library;
 pub mod model;
@@ -18,6 +19,7 @@ pub mod people;
 mod store;
 
 pub use agent_log::{AgentLogEntry, AgentLogRef};
+pub use graph::{Graph, GraphPerson};
 pub use model::*;
 pub use store::{Store, DEFAULT_COALESCE_MS, HIT_END, HIT_START};
 

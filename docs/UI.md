@@ -268,6 +268,24 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Export:** `Thema_<title>.md` (English UI: `Topic_<title>.md`) with `kind: "topic"` in the front matter.
 - No sub-topics or folders: relations are links (`@`) between topics.
 
+## 7c2. Graph (17.12.2026, unreleased)
+
+- **"Graph" tab** after People (command palette: "Open graph"). Notes (blue circle), topics
+  (purple square), tags (orange diamond) and people (green ring) as points; links as solid lines,
+  tags and mentions as dashed lines. Legend below the filters.
+- **Filters** (remembered): Topics, Tags, People, Unconnected, **Time axis**. With the axis,
+  notes are ordered left to right by their anchor time, with date lines.
+- **Search** "Search the graph …": highlights the hits and lists up to 20 of them as buttons
+  (keyboard access). Clicking a note, topic or person opens it; clicking a tag highlights its
+  notes ("Highlighted: #tag and its connections", "Clear").
+- **Mouse:** drag the background to pan, wheel to zoom, drag a point to move it, hover for name,
+  kind and number of connections. + / − / ⤢ (show all) at the bottom right.
+- **Local graph** at the top of the context sidebar (notes and topics): the document and what is
+  directly connected to it, or "Two steps". **Collapsed by default**: only after
+  clicking "Graph" is it loaded and drawn (saves work on every document switch and save).
+  Open or collapsed is remembered. "Show in the full graph" opens the
+  Graph tab with the document highlighted. Without connections: a hint how to make some.
+
 ## 7d. Settings (13.12.2026)
 
 - A view of its own instead of sections in the keyboard shortcut overview, where they were hard

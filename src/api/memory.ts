@@ -333,6 +333,28 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         .filter((x) => x.hits.length)
         .map((x) => ({ ...metaOf(x.e), from: Math.min(...x.hits), to: Math.max(...x.hits) }));
     },
+    async graph() {
+      const documents = live();
+      const visible = new Set(documents.map((m) => m.id));
+      const alive = [...people.values()].filter((p) => p.person.deletedAt === null);
+      const known = new Set(alive.map((p) => p.person.id));
+      const links: [string, string][] = [];
+      const tags: [string, string][] = [];
+      const mentions: [string, string][] = [];
+      for (const m of documents) {
+        const ex = extractBlocks(get(m.id).blocks);
+        for (const l of new Set(ex.links)) if (l !== m.id && visible.has(l)) links.push([m.id, l]);
+        for (const tg of new Set(ex.tags)) tags.push([m.id, tg]);
+        for (const p of new Set(ex.people)) if (known.has(p)) mentions.push([m.id, p]);
+      }
+      return {
+        documents,
+        people: alive.map((p) => ({ id: p.person.id, displayName: p.person.displayName })),
+        links,
+        tags,
+        mentions,
+      };
+    },
     async backlinks(id) {
       get(id);
       return [...docs.values()]

@@ -67,6 +67,18 @@ export interface BlockVersion {
   byAgent?: boolean;
 }
 
+/** Daten der Graphansicht: Dokumente und Personen mit ihren Verbindungen (je Paar einmal). */
+export interface GraphData {
+  documents: DocumentMeta[];
+  people: { id: string; displayName: string }[];
+  /** [Quelle, Ziel] */
+  links: [string, string][];
+  /** [Dokument, Tag] */
+  tags: [string, string][];
+  /** [Dokument, Person] */
+  mentions: [string, string][];
+}
+
 export interface HistoryPoint {
   at: number;
 }
@@ -369,6 +381,8 @@ export interface WeileApi {
   near(id: string, windowMs: number): Promise<NearDocument[]>;
   parallel(id: string): Promise<ParallelDocument[]>;
   backlinks(id: string): Promise<DocumentMeta[]>;
+  /** Alles für die Graphansicht; nichts aus dem Papierkorb. */
+  graph(): Promise<GraphData>;
   search(query: string): Promise<SearchHit[]>;
   suggestDocuments(query: string, around: number, exclude?: string): Promise<DocumentMeta[]>;
   allTags(): Promise<[string, number][]>;

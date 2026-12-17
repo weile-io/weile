@@ -12,6 +12,10 @@
   --tag-bg: #fdf1dc;
   --tag-ink: #7a4b00;
   --danger: #b3261e;
+  --graph-note: #2557d6;
+  --graph-topic: #8a3fc7;
+  --graph-tag: #a05e00;
+  --graph-person: #18794e;
   --radius: 10px;
   font-family: Inter, system-ui, sans-serif;
   color: var(--ink);
@@ -31,6 +35,10 @@
     --tag-bg: #3a2c12;
     --tag-ink: #f2c879;
     --danger: #ff8a80;
+    --graph-note: #7ea2ff;
+    --graph-topic: #c99bff;
+    --graph-tag: #f2c879;
+    --graph-person: #6fd3a3;
   }
 }
 
@@ -491,4 +499,42 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-help__row code { overflow-wrap: anywhere; }
 @media (max-width: 560px) {
   .wl-help__quick .wl-help__row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+
+/* Graph (17.12.2026): große Ansicht und lokaler Graph in der Seitenleiste. */
+.wl-graphview { flex: 1; min-height: 0; width: 100%; padding: 16px 24px 24px; display: flex; flex-direction: column; gap: 10px; }
+.wl-graphview__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+.wl-graphview__search { flex: 0 1 260px; min-width: 160px; }
+.wl-graphview__options { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; border: none; font-size: 14px; }
+.wl-graphview__option { display: inline-flex; align-items: center; gap: 6px; }
+.wl-graphview__selected { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.wl-graphview__results ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; max-height: 96px; overflow: auto; }
+.wl-graphview__results p { margin: 0; }
+.wl-graphview__empty { margin: 24px auto; }
+.wl-graphview .wl-graph { flex: 1; min-height: 360px; }
+.wl-graph { position: relative; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; touch-action: none; }
+.wl-graph--compact { height: 260px; }
+.wl-graph__canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.wl-graph__tip { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); padding: 4px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); font-size: 12px; color: var(--muted); pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-graph__tip strong { color: var(--ink); font-weight: 600; }
+.wl-graph__zoom { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 2px; background: color-mix(in srgb, var(--surface) 85%, transparent); border-radius: 8px; }
+.wl-graph__zoom .wl-btn--icon { min-width: 30px; min-height: 30px; padding: 0; font-size: 16px; }
+.wl-graph-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+.wl-graph-legend li { display: inline-flex; align-items: center; gap: 5px; }
+.wl-graph-legend__mark { width: 10px; height: 10px; display: inline-block; border-radius: 50%; }
+.wl-graph-legend__mark--note { background: var(--graph-note); }
+.wl-graph-legend__mark--topic { background: var(--graph-topic); border-radius: 3px; }
+.wl-graph-legend__mark--tag { background: var(--graph-tag); border-radius: 1px; transform: rotate(45deg) scale(0.85); }
+.wl-graph-legend__mark--person { border: 2px solid var(--graph-person); background: var(--surface); }
+.wl-graph-legend__line { width: 16px; border-top: 1.5px solid var(--muted); }
+.wl-graph-legend__line--dashed { border-top-style: dashed; }
+.wl-localgraph { gap: 8px; }
+.wl-localgraph__toggle { border: none; background: none; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; display: inline-flex; align-items: center; gap: 4px; }
+.wl-localgraph__chevron { font-size: 10px; }
+.wl-localgraph__controls { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
+.wl-localgraph__axis { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.wl-localgraph__more { align-self: flex-start; }
+@media (max-width: 560px) {
+  .wl-graphview { padding: 12px; }
+  .wl-graphview__search { flex: 1 1 100%; }
 }
