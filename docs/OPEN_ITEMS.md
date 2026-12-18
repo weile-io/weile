@@ -82,6 +82,7 @@ order; details in the sections named.
 | F19 | **Person photo** | vCard photos are skipped on import; Weile has no images yet at all. Needs attachments (F23). |
 | F20 | **Agents change people** | Done on 17.12.2026 (PR #43): `update_person`, refused while the person page is open (section 4b). |
 | F8 | **Separate quick-note window** (optional) | Deliberately not built: the note opens in the main window so that it has its context sidebar right away. Reconsider if this gets in the way in daily use. |
+| F25 | **Chat with Claude inside Weile** (analysed 18.12.2026, not decided) | Ask and edit notes from a chat panel in the app instead of an external agent via MCP. Options, effort and open questions in section 4d. Clarify first whether the chat only reads or also edits (edits to the open document need F13). |
 
 ## 2. Deliberate simplifications / known weaknesses
 
@@ -583,6 +584,65 @@ order; details in the sections named.
   executable is left behind.
 - Since the rename the entry is called "Weile". An autostart entry of the former app "context"
   stays behind and must be removed by hand (turn autostart off first).
+
+## 4d. In-app chat with Claude (F25): analysis only, not decided
+
+Analysis of 18.12.2026 on the question "how much work is it to build Claude in so that one can
+chat inside Weile?". Nothing is built. Effort figures are estimates, not measured.
+
+- **Premise.** Chatting with the notes already works today through MCP from Claude Code (section
+  4b). An in-app chat only pays off for what MCP cannot give: the open document as context,
+  clickable `weile:`/`person:` links, no setup. "GitHub CLI" (`gh`) cannot chat; meant is the
+  Claude Code CLI (`claude`) or the Claude API. (GitHub Copilot CLI as an alternative: training
+  knowledge only, not checked.)
+- **Blocker for editing.** Agents may not change an open document (6.9, F13). In a built-in chat
+  a note is almost always open, so "change this note" would be refused. Either the chat reads
+  only at first, or F13 (version check on save + reload in the editor) comes first, which is a
+  work package of several days of its own.
+- **Option A: the installed `claude` CLI as a subprocess.** `claude -p --input-format
+  stream-json --output-format stream-json --mcp-config <weile MCP with token>`, built-in tools
+  locked, only `mcp__weile__*` allowed. About 2–4 days for a prototype. Pros: no API key in
+  Weile, tools reused unchanged, the CLI does the loop, compaction and resume. Cons: Claude Code
+  must be installed; the stream format changes with CLI versions; seconds of startup; without
+  `--bare` the CLI loads the user's hooks, CLAUDE.md and MCP servers from `~/.claude`, with
+  `--bare` it no longer uses the subscription login and needs an API key after all (Anthropic
+  docs "Run Claude Code programmatically"); the MCP server must be on. **Terms unclear:** the
+  Agent SDK overview says "Unless previously approved, Anthropic does not allow third party
+  developers to offer claude.ai login or rate limits for their products". Whether starting the
+  user's own CLI counts as "offering" is not said there. Probably fine for own use; ask Anthropic
+  before distributing (assessment, not legal advice).
+- **Option B (recommended): Claude API directly from Rust.** The loop runs in the app process;
+  tool calls go straight to the functions in `weile-mcp`, without HTTP.
+
+  | Piece | Effort |
+  |---|---|
+  | Extract the tool dispatch from `server.rs` into `call_tool(name, args)` shared by MCP server and chat (permissions, `#privat` filter, access log and `as_agent` stay) | 1 day |
+  | API client: official `anthropic` crate (beta, 0.x, no tool runner, so an own loop) or `reqwest` (already in `src-tauri`), with streaming and prompt caching | 1–2 days |
+  | API key in the OS keychain (e.g. crate `keyring`), not in plain text in `settings` like `agentToken`: a key costs money | 0.5–1 day |
+  | Chat panel beside the document, Markdown rendering (no Markdown library in `package.json` yet), clickable `weile:`/`person:` links, DE/EN strings | 2–3 days |
+  | Confirmation by the user before write tools (an advantage over MCP: the person is right there) | 1 day |
+  | Optional: store chats (migration), show costs, choose the model | 1–2 days |
+  | Tests in the existing style (Vitest and Rust, API mocked) | 1–2 days |
+
+  About 5–8 days for a solid first release, 8–12 with storage and polish; F13 on top if open
+  documents are to be edited. Pros: nothing else to install, no CLI drift, full control over
+  permissions and confirmations, clean terms with the user's own API key. Cons: users need a
+  Claude Console account and pay per use (a Claude subscription does not cover it); compaction
+  and resume have to be built.
+- **Rejected:** Agent SDK (TypeScript/Python) would need a bundled Node or Python process next to
+  Tauri; Managed Agents would host the loop at Anthropic while the Weile tools still run locally,
+  and keep session histories there.
+- **In every case:** off by default with a notice in Settings, like MCP (whatever the chat reads
+  goes to Anthropic); prompt injection stays as with MCP, smaller with confirmation before every
+  write. Prices per million tokens input/output according to the Claude API skill's table (as of
+  3.11.2026, one source only): Opus 5.5 $4/$20, Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50. A chat
+  that reads several long notes quickly reaches tens of thousands of tokens per question.
+- **Suggested order:** (1) decide whether the chat reads only (then F13 is not needed);
+  (2) option B in two steps, read-only first (about 5 days), then writing with confirmation;
+  (3) option A only as a throwaway test of whether an in-app chat helps in daily use at all.
+- **Sources:** this repo (README, ARCHITECTURE.md 6.9, sections 4b and F13 here,
+  `crates/weile-mcp`) and Anthropic's docs ("Agent SDK overview", "Run Claude Code
+  programmatically", fetched 18.12.2026). Both docs pages are from Anthropic, so not independent.
 
 ## 5. Tests and quality
 
