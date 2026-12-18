@@ -126,47 +126,47 @@ fn with<T>(db: &Db, f: impl FnOnce(&mut Store) -> Result<T>) -> CmdResult<T> {
     f(&mut store).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_document(db: Db, tz: String, anchor_at: Option<i64>) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.create_document(now(), &tz, anchor_at))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_topic(db: Db, tz: String, title: String) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.create_topic(now(), &tz, &title))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_kind(db: Db, id: String, kind: DocumentKind) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.set_kind(&id, kind, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_topics(db: Db) -> CmdResult<Vec<TopicSummary>> {
     with(&db, |s| s.list_topics())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_document(db: Db, id: String) -> CmdResult<Document> {
     with(&db, |s| s.get_document(&id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_document(db: Db, id: String, blocks: Vec<Block>) -> CmdResult<SaveResult> {
     with(&db, |s| s.save_document(&id, &blocks, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_title(db: Db, id: String, title: String) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.set_title(&id, &title, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_anchor(db: Db, id: String, anchor_at: i64, tz: String) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.set_anchor(&id, anchor_at, &tz, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_documents(
     db: Db,
     from: Option<i64>,
@@ -176,58 +176,58 @@ fn list_documents(
     with(&db, |s| s.list_documents(from, to, tag.as_deref()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn history(db: Db, id: String) -> CmdResult<Vec<HistoryPoint>> {
     with(&db, |s| s.history(&id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn document_at(db: Db, id: String, at: i64) -> CmdResult<Vec<Block>> {
     with(&db, |s| s.document_at(&id, at))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn restore_version(db: Db, id: String, at: i64) -> CmdResult<SaveResult> {
     with(&db, |s| s.restore_version(&id, at, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn block_history(db: Db, id: String, block_id: String) -> CmdResult<Vec<BlockVersion>> {
     with(&db, |s| s.block_history(&id, &block_id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn restore_block(db: Db, id: String, version_id: i64) -> CmdResult<SaveResult> {
     with(&db, |s| s.restore_block(&id, version_id, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn near(db: Db, id: String, window_ms: i64, limit: Option<usize>) -> CmdResult<Vec<NearDocument>> {
     with(&db, |s| s.near(&id, window_ms, limit.unwrap_or(50)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn parallel(db: Db, id: String) -> CmdResult<Vec<ParallelDocument>> {
     with(&db, |s| s.parallel(&id, PARALLEL_MARGIN_MS, 20))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn backlinks(db: Db, id: String) -> CmdResult<Vec<DocumentMeta>> {
     with(&db, |s| s.backlinks(&id))
 }
 
 /// Alles für die Graphansicht (Dokumente, Personen, Links, Tags, Erwähnungen).
-#[tauri::command]
+#[tauri::command(async)]
 fn graph(db: Db) -> CmdResult<Graph> {
     with(&db, |s| s.graph())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search(db: Db, query: String, limit: Option<usize>) -> CmdResult<Vec<SearchHit>> {
     with(&db, |s| s.search(&query, limit.unwrap_or(100)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn suggest_documents(
     db: Db,
     query: String,
@@ -239,12 +239,12 @@ fn suggest_documents(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn all_tags(db: Db) -> CmdResult<Vec<(String, i64)>> {
     with(&db, |s| s.all_tags())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_task_due(
     db: Db,
     document_id: String,
@@ -259,12 +259,12 @@ fn set_task_due(
 /// Höchstens so viele erledigte Aufgaben liefert `list_tasks`.
 const DONE_TASKS_LIMIT: usize = 100;
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_tasks(db: Db, include_done: bool) -> CmdResult<Vec<Task>> {
     with(&db, |s| s.list_tasks(include_done, DONE_TASKS_LIMIT))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_task_checked(
     db: Db,
     document_id: String,
@@ -276,7 +276,7 @@ fn set_task_checked(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_task_status(
     db: Db,
     document_id: String,
@@ -291,47 +291,47 @@ fn set_task_status(
 /// Höchstens so viele archivierte Aufgaben liefert `list_archived_tasks`.
 const ARCHIVED_TASKS_LIMIT: usize = 200;
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_archived_tasks(db: Db) -> CmdResult<Vec<Task>> {
     with(&db, |s| s.list_archived_tasks(ARCHIVED_TASKS_LIMIT))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn archive_closed_tasks(db: Db) -> CmdResult<usize> {
     with(&db, |s| s.archive_closed_tasks(now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn trash(db: Db, id: String) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.trash(&id, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn restore(db: Db, id: String) -> CmdResult<DocumentMeta> {
     with(&db, |s| s.restore(&id, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_trash(db: Db) -> CmdResult<Vec<DocumentMeta>> {
     with(&db, |s| s.list_trash())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn purge(db: Db, id: String) -> CmdResult<()> {
     with(&db, |s| s.purge(&id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn empty_trash(db: Db) -> CmdResult<usize> {
     with(&db, |s| s.empty_trash())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
     with(&db, |s| s.get_setting(&key))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
     if export_dir::is_protected(&key) || key == weile_core::backup::DIR_SETTING {
         return Err(tr!(
@@ -438,7 +438,7 @@ fn set_window_title(window: tauri::Window, title: String) -> CmdResult<()> {
 }
 
 /// Verwirft ein Dokument, das nie Inhalt hatte (beim Verlassen nach „+ Neu“). `true`, wenn gelöscht.
-#[tauri::command]
+#[tauri::command(async)]
 fn discard_if_empty(db: Db, id: String) -> CmdResult<bool> {
     with(&db, |s| s.discard_if_empty(&id))
 }
@@ -705,72 +705,72 @@ fn save_download(app: tauri::AppHandle, db: Db, name: String, text: String) -> C
 
 // ---------------------------------------------------------------- Personen
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_person(db: Db, data: PersonData) -> CmdResult<Person> {
     with(&db, |s| s.create_person(&data, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_person(db: Db, id: String) -> CmdResult<Person> {
     with(&db, |s| s.get_person(&id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_person(db: Db, id: String, data: PersonData) -> CmdResult<Person> {
     with(&db, |s| s.update_person(&id, &data, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_people(db: Db, query: Option<String>, company: Option<String>) -> CmdResult<Vec<Person>> {
     with(&db, |s| s.list_people(query.as_deref(), company.as_deref()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn companies(db: Db) -> CmdResult<Vec<(String, i64)>> {
     with(&db, |s| s.companies())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn departments(db: Db, company: Option<String>) -> CmdResult<Vec<(String, i64)>> {
     with(&db, |s| s.departments(company.as_deref()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn person_history(db: Db, id: String) -> CmdResult<Vec<PersonVersion>> {
     with(&db, |s| s.person_history(&id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn person_documents(db: Db, id: String) -> CmdResult<Vec<DocumentMeta>> {
     with(&db, |s| s.person_documents(&id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn document_people(db: Db, id: String) -> CmdResult<Vec<MentionedPerson>> {
     with(&db, |s| s.document_people(&id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn trash_person(db: Db, id: String) -> CmdResult<Person> {
     with(&db, |s| s.trash_person(&id, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn restore_person(db: Db, id: String) -> CmdResult<Person> {
     with(&db, |s| s.restore_person(&id, now()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_trashed_people(db: Db) -> CmdResult<Vec<Person>> {
     with(&db, |s| s.list_trashed_people())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn purge_person(db: Db, id: String) -> CmdResult<()> {
     with(&db, |s| s.purge_person(&id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn import_people(db: Db, people: Vec<PersonData>) -> CmdResult<ImportResult> {
     with(&db, |s| s.import_people(&people, now()))
 }
@@ -990,12 +990,12 @@ fn renew_agent_token(app: tauri::AppHandle) -> CmdResult<agent::Status> {
 }
 
 /// Zugriffsprotokoll der KI-Agenten, neueste Einträge zuerst.
-#[tauri::command]
+#[tauri::command(async)]
 fn agent_log(db: Db, limit: usize) -> CmdResult<Vec<weile_core::AgentLogEntry>> {
     with(&db, |s| s.agent_log(limit.min(2000)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn clear_agent_log(db: Db) -> CmdResult<()> {
     with(&db, |s| s.clear_agent_log())
 }
@@ -1051,7 +1051,7 @@ fn answer_close(app: tauri::AppHandle, choice: String) -> CmdResult<background::
 
 /// Einstellungen für Erinnerungen an fällige Aufgaben.
 #[cfg(desktop)]
-#[tauri::command]
+#[tauri::command(async)]
 fn reminder_settings(db: Db) -> CmdResult<reminders::Settings> {
     with(&db, |s| Ok(reminders::load(s)))
 }

@@ -19,6 +19,11 @@ import { markFailed, markPending, markSaved, registerFlusher, trackSave, whenSav
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
 
 export const TITLE_SAVE_DELAY_MS = 500;
+/**
+ * Nach dem Speichern beim Tippen: so lange Ruhe, bevor Kopf (Tags) und Kontext-Seitenleiste neu
+ * geladen werden. Das Nachladen kostet mehrere Abfragen und Neuaufbau; mitten im Schreiben stört es.
+ */
+export const CONTEXT_REFRESH_DELAY_MS = 1500;
 
 interface Props {
   api: WeileApi;
@@ -159,10 +164,27 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   );
   useEffect(() => registerFlusher(flushTitle), [flushTitle]);
 
-  const onSaved = useCallback(() => {
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshAfterSave = useCallback(() => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    refreshTimer.current = null;
     api.getDocument(id).then(setMeta, () => {});
     setRefreshKey((k) => k + 1);
   }, [api, id]);
+  const onSaved = useCallback(
+    (deferred?: boolean) => {
+      if (!deferred) return refreshAfterSave();
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+      refreshTimer.current = setTimeout(refreshAfterSave, CONTEXT_REFRESH_DELAY_MS);
+    },
+    [refreshAfterSave],
+  );
+  useEffect(
+    () => () => {
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    },
+    [refreshAfterSave],
+  );
 
   // Stand zum gewählten Historienpunkt laden (letzter Punkt = aktueller, bearbeitbarer Stand).
   useEffect(() => {
