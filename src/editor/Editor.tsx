@@ -40,8 +40,11 @@ interface Props {
   anchorAt: number;
   initialBlocks: BlockJson[];
   theme: 'light' | 'dark';
-  /** Nach jedem erfolgreichen Speichern (z. B. um Tags neu zu laden). */
-  onSaved?: () => void;
+  /**
+   * Nach jedem Speichern, das etwas geändert hat (z. B. um Tags neu zu laden). `deferred`: Speichern
+   * nach einer Tipp-Pause; wer darauf teure Dinge neu lädt, sollte das selbst noch etwas aufschieben.
+   */
+  onSaved?: (deferred: boolean) => void;
   onError?: (message: string) => void;
   autoFocus?: boolean;
   /** `false`: schreibgeschützte Ansicht (Historie), speichert nichts. */
@@ -140,16 +143,18 @@ export function Editor({
   const cbs = useRef({ onSaved, onError });
   cbs.current = { onSaved, onError };
 
-  const flush = useRef(async () => {});
-  flush.current = async () => {
+  const flush = useRef(async (_deferred = true) => {});
+  flush.current = async (deferred = true) => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     if (!dirty.current) return;
     dirty.current = false;
     try {
-      await trackSave(api.saveDocument(documentId, editor.document as unknown as BlockJson[]));
+      const result = await trackSave(api.saveDocument(documentId, editor.document as unknown as BlockJson[]));
       if (!dirty.current) markSaved(`doc:${documentId}`);
-      cbs.current.onSaved?.();
+      // Nichts geändert (z. B. getippt und wieder gelöscht): nichts neu zu laden.
+      const changed = result.created.length + result.updated.length + result.deleted.length > 0 || result.structureChanged;
+      if (changed) cbs.current.onSaved?.(deferred);
     } catch (e) {
       dirty.current = true;
       markFailed(`doc:${documentId}`);
@@ -196,7 +201,7 @@ export function Editor({
       editor.updateBlock(blockId, { content: content as never });
       // onChange von BlockNote hat `dirty` gesetzt; gleich speichern statt nach der Pause.
       dirty.current = true;
-      await flush.current();
+      await flush.current(false);
       return true;
     };
     return () => {

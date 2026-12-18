@@ -9,6 +9,14 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Typing in notes no longer stutters.** Database commands (saving, loading, context) ran on the
+  app's main thread and held up keyboard input while they worked; they now run in the background,
+  still one after another in the order they were made. After a save while typing, the context
+  sidebar and tags refresh after a short pause instead of right away, and not at all when the save
+  changed nothing.
+
 ## [0.2.0] - 2026-12-17
 
 > **Before updating:** this version upgrades the library to database schema 11. Weile 0.1.0 cannot
