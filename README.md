@@ -187,6 +187,18 @@ npx playwright install chromium            # once: browser for the browser tests
 npm run test:e2e                           # layout in the browser (Playwright, demo data)
 ```
 
+`cargo test` includes a coarse speed check on a generated library of 2 000 notes
+(`crates/weile-mcp/tests/large_library.rs`). To measure properly with a large library:
+
+```bash
+cargo run --release -p weile-mcp --example bench_library -- gen /tmp/big.db   # 20 000 notes, ~25 min
+cp /tmp/big.db /tmp/run.db                                                   # opening migrates and writes
+cargo run --release -p weile-mcp --example bench_library -- run /tmp/run.db
+```
+
+`run` prints the time of every agent tool over HTTP and in-process, typical saves of the app, and
+how long the app waits while an agent keeps calling the slowest tool.
+
 ## Building
 
 ```bash
