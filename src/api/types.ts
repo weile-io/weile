@@ -169,6 +169,49 @@ export interface Calendar {
   events: number;
 }
 
+/** Mail-Eingang (F11): Einstellungen ohne Passwort (das liegt im Schlüsselbund des Systems). */
+export interface MailConfig {
+  enabled: boolean;
+  /** IMAP-Server, z. B. `imap.example.org`. */
+  host: string;
+  /** IMAP über TLS, meist 993. */
+  port: number;
+  username: string;
+  /** Nur Mails von diesen Adressen werden Notizen (kleingeschrieben). */
+  allowedSenders: string[];
+}
+
+/** Eine nicht importierte Mail des letzten Abrufs. */
+export interface MailRejected {
+  /** Laut `From` (kann gefälscht sein). */
+  sender: string;
+  reason: string;
+}
+
+export interface MailStatus {
+  /** Letzter Abruf, ob erfolgreich oder nicht. */
+  checkedAt: number | null;
+  /** Fehler des letzten Abrufs, leer wenn er geklappt hat. */
+  error: string;
+  /** Beim letzten Abruf angelegte Notizen. */
+  lastImported: number;
+  lastRejected: MailRejected[];
+}
+
+export interface MailInboxInfo {
+  config: MailConfig;
+  status: MailStatus;
+  /** Liegt für dieses Konto ein Passwort im Schlüsselbund? */
+  hasPassword: boolean;
+  /** Fehler beim Zugriff auf den Schlüsselbund. */
+  keyringError: string | null;
+  /** Bisher importierte Mails. */
+  importedTotal: number;
+  /** Ordner auf dem Server, in die Weile Mails nach dem Abruf verschiebt. */
+  importedFolder: string;
+  rejectedFolder: string;
+}
+
 /** Ein Termin (bei Serien: ein Vorkommen). `calendarId` + `uid` + `instance` ist der Schlüssel. */
 export interface CalendarEvent {
   calendarId: string;
@@ -565,6 +608,21 @@ export interface WeileApi {
   linkEventNote(calendarId: string, uid: string, instance: number, documentId: string): Promise<void>;
   /** Termine haben sich geändert (Abruf, Abo entfernt, Notiz verknüpft). */
   onCalendarChanged(handler: () => void): () => void;
+  /** Mail-Eingang: Einstellungen, Status des letzten Abrufs, gespeichertes Passwort. */
+  mailInboxInfo(): Promise<MailInboxInfo>;
+  /**
+   * Speichert die Einstellungen; `password` (nicht leer) kommt in den Schlüsselbund, `null` lässt
+   * das gespeicherte. Eingeschaltet folgt sofort ein Abruf im Hintergrund.
+   */
+  saveMailInbox(config: MailConfig, password: string | null): Promise<MailInboxInfo>;
+  /** Prüft Server und Anmeldung ohne Import; gibt die Zahl der Mails im Posteingang zurück. */
+  testMailInbox(config: MailConfig, password: string | null): Promise<number>;
+  /** Jetzt abrufen (sonst beim Start und alle 5 Minuten). Fehler stehen danach im Status. */
+  checkMailInbox(): Promise<MailInboxInfo>;
+  /** Einstellungen leeren und das Passwort löschen; angelegte Notizen bleiben. */
+  removeMailInbox(): Promise<MailInboxInfo>;
+  /** Einstellungen oder Status des Mail-Eingangs haben sich geändert. */
+  onMailInboxChanged(handler: () => void): () => void;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
   /** Können Notizen in eigenen Fenstern geöffnet werden (nur Desktop)? */

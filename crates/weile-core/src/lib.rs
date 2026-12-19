@@ -16,6 +16,7 @@ pub mod graph;
 pub mod i18n;
 pub mod ical;
 pub mod library;
+pub mod mail;
 pub mod model;
 pub mod people;
 mod store;

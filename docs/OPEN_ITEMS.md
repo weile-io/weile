@@ -73,7 +73,6 @@ order; details in the sections named.
 | # | Item | Notes |
 |---|---|---|
 | F7 | **Re-import of the JSON export** | The format (version 1, with full history) is designed for it, but there is no import. That is why the export is not a backup. Not to be built for now: restoring goes through database backups (F21). |
-| F11 | **Transfer from a phone** (postponed) | So far contradicts the non-goal "mobile/sync" (ARCHITECTURE.md 1). To clarify first: text only, or photos/voice notes too (attachments were missing entirely), which phone, which sync service. For attachments see F23. The anchor time must be the capture time on the phone, not the import time. Favourite: an inbox folder via an existing sync service (file with timestamp → document). Alternative: Weile as a LocalSend receiver on the Wi-Fi (open protocol, port 53317). A dedicated phone app with sync only if neither is enough. |
 | F13 | **Agents edit open notes** | Since 17.12.2026 agents may change closed documents (`update_task`, `append_to_note`, ARCHITECTURE.md 6.9); an open one is refused. Editing an open document would need a version check on save (e.g. via `updated_at`) and a reload in the open editor on `documents-changed`. Only tackle if "close it first" gets in the way in daily use, e.g. because the main window always shows some note. |
 | F15 | **People: business validity date** | The history only knows the time of editing. "Moves to sales from 1 Nov", entered after the fact, is attributed wrongly for notes before that. The fix would be an optional "valid from" per change (bitemporal); only build it if it gets in the way in daily use. |
 | F16 | **People: restore a version** | The history shows changes; a "Restore this state" is missing. |
@@ -366,6 +365,41 @@ order; details in the sections named.
   - A cancelled event that already has a note disappears from the calendar list, the note stays.
   - Many events can make the timeline busy; the checkbox hides them all, not per calendar.
   - Agents (MCP) cannot read calendars.
+
+## 2i. Mail inbox (F11): not verified
+
+- Implemented on 19.12.2026 (ARCHITECTURE.md 6.20), not part of a release. It replaces the open
+  item F11 "Transfer from a phone"; the inbox folder through a sync service and LocalSend, the
+  alternatives considered there, are not built. Verified with tests: settings and their checks,
+  parsing (text, HTML only, attachments with and without a name, signature and phone footers,
+  `dmarc=fail`), note creation (title, time, tasks and tags, attachments, closing paragraph, no
+  links into the library), the decisions (allowlist, size, forged sender, at most 50 per check),
+  no duplicate after a failed move, and the IMAP commands against a scripted server over an
+  in-memory pipe (login refused, `MOVE` and `COPY`/`STORE`/`UID EXPUNGE`, folders below
+  `INBOX.`). The keychain only with the `keyring` mock. Settings with Vitest; the layout in
+  Chromium (browser preview).
+- **Not verified:**
+  - A real IMAP server. The test environment blocks outgoing connections to port 993, so TLS,
+    the certificate check and real providers (Posteo, mailbox.org, Fastmail, GMX/Web.de, Gmail
+    and iCloud with app passwords) are untested.
+  - The system keychain on macOS, Windows and Linux. On macOS an unsigned build may ask for
+    keychain access again after every update; on Linux without a Secret Service provider
+    (GNOME Keyring, KWallet) the password cannot be stored and Settings say so.
+  - Real phone mails: iOS Mail and Gmail with photos (HEIC/JPEG), voice memos (M4A), shared web
+    pages; long HTML newsletters forwarded to the inbox.
+  - The app in the real Tauri web views; the 5-minute check over hours and after sleep.
+- **Known gaps:**
+  - No OAuth: Gmail and Outlook need an app password (Gmail only with two-step verification).
+    Whether Outlook.com still allows IMAP with an app password was not checked.
+  - No STARTTLS (port 143); only implicit TLS.
+  - No IMAP IDLE: a mail can take up to 5 minutes to appear.
+  - Text and attachments are not interleaved: all text first, then all attachments.
+  - The anchor time is when the mail was sent, not when a photo was taken (EXIF is not used).
+  - Note and `mail_imports` entry are written in two steps; if the app dies exactly between
+    them, the mail can come a second time.
+  - The status shows the sender addresses of mails not imported (third-party data in the
+    library's settings); the next check overwrites them.
+  - Forged senders, see ARCHITECTURE.md 6.20, "Risks that stay".
 
 ## 3. Platforms and distribution
 

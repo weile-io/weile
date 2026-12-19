@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_agent_log.sql"),
     include_str!("../migrations/0010_agent_provenance.sql"),
     include_str!("../migrations/0011_calendars.sql"),
+    include_str!("../migrations/0012_mail_inbox.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.

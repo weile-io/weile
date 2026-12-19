@@ -332,6 +332,24 @@ Decided on 06.12.2026, the same on all three platforms:
   the note's own event is marked „Event of this note“, others offer "Open note" or "Create
   note".
 
+## 7c5. Mail inbox (19.12.2026, unreleased)
+
+- **Settings → Mail inbox**, a group of its own after Calendar. Two hints first: what becomes of
+  a mail (subject → title, text with `#tags` and `- [ ]`, attachments, time of sending; checked at
+  startup, every 5 minutes and with "Check now"), and that the mailbox should be one just for
+  Weile, naming the two folders on the server.
+- Form: **IMAP server** and **IMAP port** (993) on one row, **Username**, **Password** (always
+  empty; the placeholder says „saved – leave empty to keep it“), **Allowed senders** (one address
+  per line; comma or semicolon work too), **Check for mail**. Buttons: **Save**, **Test
+  connection** (uses what is typed, saves nothing, answers „Connection works · n mails in the
+  inbox“), **Check now** (only while on), **Remove** (asks once more inline; notes stay).
+- Status after a check: „Checked <day>, <time> · n new notes“ or the error in red; below it
+  „Not imported:“ with sender and reason for each mail of that check; „n mails imported so far“.
+  Two closing hints: TLS only and app passwords for Gmail/iCloud/Outlook, the password is in the
+  system keychain; senders can be forged, DMARC, and the closing paragraph „By mail from …“ with
+  `#mail`.
+- In a note from mail, the last paragraph is in italics: „Per Mail von Name <address> #mail“.
+
 ## 7d. Settings (13.12.2026)
 
 - A view of its own instead of sections in the keyboard shortcut overview, where they were hard

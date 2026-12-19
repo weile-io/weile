@@ -9,6 +9,21 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+> **Before updating:** this version upgrades the library to database schema 12 (mail inbox).
+> Weile 0.2.0 cannot open it afterwards. A backup is made automatically before the upgrade.
+
+### Added
+
+- **Mail inbox** (Settings → Mail inbox, desktop, off by default): send notes from your phone by
+  mail. Weile fetches a mailbox of your own by IMAP over TLS (at startup, every 5 minutes and with
+  "Check now") and makes every mail from an allowed sender a note: the subject becomes the title,
+  the text the content (with `#tags` and `- [ ]` tasks), attachments such as photos and voice
+  memos come along, and the note sits at the time the mail was sent. It ends with "By mail from …"
+  and `#mail`. Afterwards the mail is moved to `Weile-Imported` on the server, mails from other
+  senders to `Weile-Rejected`; nothing is deleted. Mails whose sender check (DMARC) failed at the
+  mail server are not imported. The password is kept in the system keychain, not in the library.
+  Only username and password (no OAuth): Gmail, iCloud and Outlook need an app password.
+
 ### Fixed
 
 - **Typing in notes no longer stutters.** Database commands (saving, loading, context) ran on the
