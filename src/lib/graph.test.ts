@@ -18,6 +18,8 @@ function doc(id: string, title: string, anchorAt: number, kind: DocumentMeta['ki
     openTasks: 0,
     nextDueAt: null,
     nextDueAllDay: false,
+    agentCreated: false,
+    agentChangedAt: null,
     kind,
   };
 }

@@ -11,6 +11,7 @@ pub const STATUS_SETTING: &str = "mailInboxStatus";
 pub const DEFAULT_PORT: u16 = 993;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailConfig {
     /// Wird abgerufen? Aus, solange nichts eingerichtet ist.
@@ -37,6 +38,7 @@ impl Default for MailConfig {
 
 /// Ergebnis des letzten Abrufs, für die Einstellungen.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailStatus {
     /// Letzter Abruf (ms UTC), ob erfolgreich oder nicht.
@@ -53,6 +55,7 @@ pub struct MailStatus {
 pub const MAX_REJECTED: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "MailRejected"))]
 #[serde(rename_all = "camelCase")]
 pub struct Rejected {
     /// Absender laut `From` (kann gefälscht sein).

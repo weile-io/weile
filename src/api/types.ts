@@ -1,302 +1,54 @@
+// Typen, die über `invoke` aus Rust kommen, sind aus den Rust-Typen erzeugt (generated.ts, siehe
+// src-tauri/src/bindings.rs). Hier stehen nur Typen, die es allein im Frontend gibt, und die
+// Schnittstelle WeileApi.
 import type { LangChoice } from '../i18n';
-// Spiegel der Rust-Typen aus crates/weile-core/src/model.rs (serde camelCase).
-
-/** Ein Block im BlockNote-JSON-Format (`editor.document`). */
-export interface BlockJson {
-  id: string;
-  type: string;
-  props: Record<string, unknown>;
-  content?: unknown;
-  children: BlockJson[];
-}
-
-/** Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema (allgemein gültig, ohne Zeitpunkt). */
-export type DocumentKind = 'note' | 'topic';
-
-export interface DocumentMeta {
-  id: string;
-  title: string;
-  /** Unix-Millisekunden UTC. */
-  anchorAt: number;
-  /** IANA-Zeitzone, z. B. "Europe/Berlin". */
-  anchorTz: string;
-  snippet: string;
-  tags: string[];
-  createdAt: number;
-  updatedAt: number;
-  deletedAt: number | null;
-  /** Anzahl offener Aufgaben im Dokument. */
-  openTasks: number;
-  /** Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn). */
-  nextDueAt: number | null;
-  nextDueAllDay: boolean;
-  kind: DocumentKind;
-  /** Von einem KI-Agenten angelegt (über MCP). */
-  agentCreated?: boolean;
-  /** Letzte Änderung durch einen KI-Agenten (ms UTC). */
-  agentChangedAt?: number | null;
-}
-
-/** Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen. */
-export interface TopicSummary extends DocumentMeta {
-  /** Anzahl der Notizen (nicht im Papierkorb), die das Thema per `@` verlinken. */
-  mentions: number;
-  /** Späteste Ankerzeit dieser Notizen. */
-  lastMentionAt: number | null;
-}
-
-export interface DocumentData extends DocumentMeta {
-  blocks: BlockJson[];
-}
-
-export interface SaveResult {
-  created: string[];
-  updated: string[];
-  deleted: string[];
-  structureChanged: boolean;
-}
-
-/** Eine Fassung eines Blocks; `block` ohne Kinder, `null` bei einer Löschung. */
-export interface BlockVersion {
-  versionId: number;
-  at: number;
-  until: number;
-  deleted: boolean;
-  block: BlockJson | null;
-  /** Diese Fassung hat ein KI-Agent geschrieben. */
-  byAgent?: boolean;
-}
-
-/** Daten der Graphansicht: Dokumente und Personen mit ihren Verbindungen (je Paar einmal). */
-export interface GraphData {
-  documents: DocumentMeta[];
-  people: { id: string; displayName: string }[];
-  /** [Quelle, Ziel] */
-  links: [string, string][];
-  /** [Dokument, Tag] */
-  tags: [string, string][];
-  /** [Dokument, Person] */
-  mentions: [string, string][];
-}
-
-export interface HistoryPoint {
-  at: number;
-}
-
-export interface NearDocument extends DocumentMeta {
-  deltaMs: number;
-  sharedTags: string[];
-  /** Anzeigenamen der Personen, die in beiden Dokumenten erwähnt sind. */
-  sharedPeople: string[];
-}
-
-export interface ParallelDocument extends DocumentMeta {
-  from: number;
-  to: number;
-}
-
-/**
- * Phase einer Aufgabe auf dem Board, abgeleitet aus Haken und Status-Chip im Block:
- * offen, in Arbeit, wartet (auf jemanden/etwas), erledigt, archiviert.
- */
-export type TaskStatus = 'open' | 'inProgress' | 'pending' | 'closed' | 'archived';
-
-/** Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument. */
-export interface Task {
-  documentId: string;
-  blockId: string;
-  text: string;
-  checked: boolean;
-  /** Seit wann abgehakt (ms UTC); `null` bei offenen Aufgaben. */
-  checkedAt: number | null;
-  /** Fälligkeit (ms UTC); bei ganztägig der Beginn des lokalen Tags. */
-  dueAt: number | null;
-  dueAllDay: boolean;
-  status: TaskStatus;
-  document: DocumentMeta;
-}
-
-/** Neue Fälligkeit einer Aufgabe; `tz` = IANA-Zone, in der sie gemeint ist. */
-/** Änderung an einer Aufgabe außerhalb ihres Editors (Rust: `blocks::TaskEdit`). */
-export type TaskEdit = { kind: 'status'; status: TaskStatus } | { kind: 'due'; due: DueInput | null };
-
-export interface DueInput {
-  at: number;
-  allDay: boolean;
-  tz: string;
-}
+export type * from './generated';
+import type {
+  AddedAttachment,
+  AgentLogEntry,
+  AgentStatus,
+  AutostartStatus,
+  BackgroundStatus,
+  BackupStatus,
+  BlockJson,
+  BlockVersion,
+  Calendar,
+  CalendarEvent,
+  DocumentData,
+  DocumentKind,
+  DocumentMeta,
+  DueInput,
+  ExportFile,
+  GraphData,
+  HistoryPoint,
+  ImportResult,
+  LibraryOpenResult,
+  LibraryStatus,
+  MailConfig,
+  MailInboxInfo,
+  MentionedPerson,
+  NearDocument,
+  ParallelDocument,
+  Person,
+  PersonData,
+  PersonVersion,
+  ReminderSettings,
+  SaveResult,
+  SearchHit,
+  Task,
+  TaskEdit,
+  TaskStatus,
+  TopicSummary,
+} from './generated';
 
 /** Markierung der Treffer in `SearchHit.excerpt` (wie `HIT_START`/`HIT_END` im Rust-Kern). */
 export const HIT_START = '\u0002';
 export const HIT_END = '\u0003';
 
-export interface SearchHit extends DocumentMeta {
-  /** Auszug um den Treffer; Treffer sind mit HIT_START … HIT_END markiert. */
-  excerpt: string;
-}
-
-/** Eine Markdown-Datei des Exports (Name ohne Endung). */
-export interface ExportFile {
-  id: string;
-  name: string;
-  markdown: string;
-}
-
 export interface ListOptions {
   from?: number;
   to?: number;
   tag?: string;
-}
-
-// ---------------------------------------------------------------- Kalender-Abos
-
-export interface Attendee {
-  name: string;
-  /** Kleingeschrieben; leer ohne Adresse. */
-  email: string;
-}
-
-/** Ein Kalender-Abo (ICS-URL). */
-export interface Calendar {
-  id: string;
-  name: string;
-  /** Enthält oft ein Geheimnis (privater Link): nur gekürzt anzeigen. */
-  url: string;
-  createdAt: number;
-  /** Letzter erfolgreicher Abruf. */
-  fetchedAt: number | null;
-  /** Fehler des letzten Abrufs, leer wenn er geklappt hat. */
-  error: string;
-  warnings: string[];
-  /** Gespeicherte Termine. */
-  events: number;
-}
-
-/** Mail-Eingang (F11): Einstellungen ohne Passwort (das liegt im Schlüsselbund des Systems). */
-export interface MailConfig {
-  enabled: boolean;
-  /** IMAP-Server, z. B. `imap.example.org`. */
-  host: string;
-  /** IMAP über TLS, meist 993. */
-  port: number;
-  username: string;
-  /** Nur Mails von diesen Adressen werden Notizen (kleingeschrieben). */
-  allowedSenders: string[];
-}
-
-/** Eine nicht importierte Mail des letzten Abrufs. */
-export interface MailRejected {
-  /** Laut `From` (kann gefälscht sein). */
-  sender: string;
-  reason: string;
-}
-
-export interface MailStatus {
-  /** Letzter Abruf, ob erfolgreich oder nicht. */
-  checkedAt: number | null;
-  /** Fehler des letzten Abrufs, leer wenn er geklappt hat. */
-  error: string;
-  /** Beim letzten Abruf angelegte Notizen. */
-  lastImported: number;
-  lastRejected: MailRejected[];
-}
-
-export interface MailInboxInfo {
-  config: MailConfig;
-  status: MailStatus;
-  /** Liegt für dieses Konto ein Passwort im Schlüsselbund? */
-  hasPassword: boolean;
-  /** Fehler beim Zugriff auf den Schlüsselbund. */
-  keyringError: string | null;
-  /** Bisher importierte Mails. */
-  importedTotal: number;
-  /** Ordner auf dem Server, in die Weile Mails nach dem Abruf verschiebt. */
-  importedFolder: string;
-  rejectedFolder: string;
-}
-
-/** Ein Termin (bei Serien: ein Vorkommen). `calendarId` + `uid` + `instance` ist der Schlüssel. */
-export interface CalendarEvent {
-  calendarId: string;
-  calendarName: string;
-  uid: string;
-  /** Ursprünglicher Beginn bei Serien, sonst 0. */
-  instance: number;
-  startAt: number;
-  endAt: number;
-  allDay: boolean;
-  tz: string;
-  summary: string;
-  location: string;
-  description: string;
-  attendees: Attendee[];
-  /** Notiz zu diesem Termin, falls angelegt (nicht im Papierkorb). */
-  noteId: string | null;
-}
-
-// ---------------------------------------------------------------- Personen
-
-export interface LabeledValue {
-  label: string;
-  value: string;
-}
-
-export interface PostalAddress {
-  label: string;
-  street: string;
-  postalCode: string;
-  city: string;
-  region: string;
-  country: string;
-}
-
-/** Bearbeitbare Angaben zu einer Person (alle Felder optional = leer). */
-export interface PersonData {
-  /** Anrede bzw. akademischer Titel, z. B. „Dr.“. */
-  prefix: string;
-  firstName: string;
-  lastName: string;
-  nickname: string;
-  company: string;
-  department: string;
-  /** Position/Funktion. */
-  jobTitle: string;
-  emails: LabeledValue[];
-  phones: LabeledValue[];
-  addresses: PostalAddress[];
-  urls: LabeledValue[];
-  /** `''`, `'JJJJ-MM-TT'` oder `'--MM-TT'` (Jahr unbekannt). */
-  birthday: string;
-  note: string;
-}
-
-export interface Person extends PersonData {
-  id: string;
-  displayName: string;
-  createdAt: number;
-  updatedAt: number;
-  deletedAt: number | null;
-  /** Von einem KI-Agenten angelegt (über MCP). */
-  agentCreated?: boolean;
-}
-
-export interface PersonVersion {
-  /** Beginn der (ggf. zusammengefassten) Bearbeitung. */
-  validFrom: number;
-  lastEdit: number;
-  data: PersonData;
-  deletedAt: number | null;
-}
-
-export interface MentionedPerson {
-  person: Person;
-  /** Stand zur Ankerzeit des Dokuments (nach Bearbeitungszeit), falls damals schon erfasst. */
-  then: PersonData | null;
-}
-
-export interface ImportResult {
-  created: Person[];
-  skipped: { name: string; reason: string }[];
 }
 
 /** Systemweites Kürzel für die Schnellnotiz (nur Desktop). */
@@ -306,28 +58,6 @@ export interface QuickNoteStatus {
   active: boolean;
   error: string | null;
   note: string | null;
-}
-
-/** Verhalten beim Schließen des Fensters (nur Desktop). */
-export interface BackgroundStatus {
-  /** Schließen versteckt nur das Fenster, die App läuft im Hintergrund weiter. */
-  enabled: boolean;
-  /** Die einmalige Frage beim ersten Schließen ist beantwortet. */
-  asked: boolean;
-}
-
-/** Autostart beim Anmelden (nur Desktop). Der Eintrag liegt beim Betriebssystem. */
-export interface AutostartStatus {
-  enabled: boolean;
-  /** Hinweis, z. B. in der Entwicklungsversion. */
-  note: string | null;
-}
-
-/** Erinnerungen an fällige Aufgaben (nur Desktop). */
-export interface ReminderSettings {
-  enabled: boolean;
-  /** Uhrzeit für ganztägige Fälligkeiten, `HH:MM`. */
-  allDayTime: string;
 }
 
 export type CloseAnswer = 'background' | 'quit' | 'cancel';
@@ -340,119 +70,6 @@ export interface MainRoute {
   view: 'doc' | 'person';
   id: string;
   moved?: boolean;
-}
-
-/** Ein gespeicherter Anhang (F23). */
-export interface Attachment {
-  hash: string;
-  name: string;
-  mime: string;
-  size: number;
-  createdAt: number;
-}
-
-export interface AddedAttachment {
-  attachment: Attachment;
-  /** `attachment:<hash>` für die `url` des Blocks. */
-  url: string;
-  /** Aufnahmezeit aus EXIF: `2024-07-14T18:22:05` (Ortszeit) oder mit Versatz `…+02:00`. */
-  takenAt: string | null;
-}
-
-/** Bibliotheksordner (F22): Datenbank, Anhänge und Backups (nur Desktop). */
-export interface LibraryStatus {
-  dir: string;
-  isDefault: boolean;
-  /** z. B. „Dropbox“, wenn der Ordner in einem Sync-Dienst liegt (Warnung). */
-  syncService: string | null;
-  /** Alter Ordner nach einem Umzug, zum Löschen angeboten. */
-  previous: string | null;
-  /** Im Standardordner liegt (noch) eine Bibliothek. */
-  defaultHasLibrary: boolean;
-  host: string;
-}
-
-export type LibraryOpenResult =
-  | { kind: 'opened'; status: LibraryStatus }
-  | { kind: 'locked'; dir: string; host: string; since: string }
-  | { kind: 'cancelled' };
-
-/** Anlass eines Backups. */
-export type BackupReason = 'daily' | 'beforeMigration' | 'beforeRestore' | 'manual' | 'beforeMove';
-
-export interface BackupInfo {
-  fileName: string;
-  createdAt: number;
-  size: number;
-  reason: BackupReason;
-}
-
-/** Backups der Datenbank (nur Desktop). */
-export interface BackupStatus {
-  /** Zielordner (gewählt oder Standard `backups/` neben der Datenbank). */
-  dir: string;
-  isDefault: boolean;
-  /** Neueste zuerst; jedes ist beim Anlegen mit `integrity_check` geprüft. */
-  backups: BackupInfo[];
-  /** Fehler seit dem Start (z. B. tägliches Backup fehlgeschlagen). */
-  warnings: string[];
-}
-
-/** Zugang für KI-Agenten über MCP (nur Desktop). */
-/** Was ein Werkzeugaufruf an den Agenten gegeben hat (Titel bzw. Name wie jetzt). */
-export interface AgentLogRef {
-  id: string;
-  kind: 'note' | 'topic' | 'person';
-  label: string;
-  /** Ankerzeit (nur Dokumente): Notizen ohne Titel heißen nach ihrem Zeitpunkt. */
-  anchorAt: number | null;
-  /** Liegt im Papierkorb. */
-  deleted: boolean;
-  /** Privat markiert: Der Agent hat nur die ID gesehen (z. B. in einem Link), nicht den Inhalt. */
-  private: boolean;
-}
-
-/** Ein Eintrag im Zugriffsprotokoll der KI-Agenten. */
-export interface AgentLogEntry {
-  id: number;
-  at: number;
-  /** Werkzeug, z. B. `search_notes`. */
-  tool: string;
-  /** Angaben des Aufrufs als JSON (gekürzt). */
-  args: string;
-  ok: boolean;
-  refs: AgentLogRef[];
-}
-
-export interface AgentStatus {
-  /** Eingeschaltet (Einstellung); `running` sagt, ob der Server tatsächlich läuft. */
-  enabled: boolean;
-  running: boolean;
-  /** Agenten dürfen neue Notizen und Themen anlegen. */
-  allowWrite: boolean;
-  /** Agenten dürfen neue Personen anlegen. */
-  allowPeople: boolean;
-  /** Agenten dürfen bestehende Dokumente ändern (Aufgaben, Text anhängen), nicht aber offene. */
-  allowEdit: boolean;
-  /** Agenten dürfen Kontaktdaten von Personen lesen (E-Mail, Telefon, Adresse, Geburtstag, Notiz). */
-  peopleDetails: boolean;
-  /** Agenten dürfen Dokumente in den Papierkorb legen (nie endgültig löschen). */
-  allowTrash: boolean;
-  /** Agenten dürfen bestehende Personen ändern. */
-  allowPeopleEdit: boolean;
-  /** Agenten dürfen den Inhalt von Anhängen lesen (bis 10 MB). */
-  allowFilesRead: boolean;
-  /** Agenten dürfen Dateien an Dokumente hängen. */
-  allowFiles: boolean;
-  /** Ordner, aus dem Agenten Dateien per Pfad anhängen dürfen; sonst nur kleine Dateien direkt. */
-  importDir: string | null;
-  port: number;
-  /** Standardport dieser Umgebung: 47321 (PROD), 47322 (TEST), 47323 (DEV). */
-  defaultPort: number;
-  /** z. B. `http://127.0.0.1:47321/mcp`, solange der Server läuft. */
-  url: string | null;
-  token: string | null;
-  error: string | null;
 }
 
 export type AgentPermission = 'trash' | 'peopleEdit' | 'filesRead' | 'files';

@@ -25,6 +25,7 @@ pub struct State {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BackupStatus"))]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub dir: String,

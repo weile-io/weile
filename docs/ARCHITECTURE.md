@@ -1275,8 +1275,16 @@ way logic and tests can be built without WebView libraries, and the Tauri layer 
   little here and complicates the build. **Not** `tauri-plugin-sql`, because there the frontend
   executes SQL – that contradicts the principle "logic in Rust".
 - `PRAGMA journal_mode = WAL`, `foreign_keys = ON`, `secure_delete = ON`.
-- Types between Rust and TS: proposal `specta`/`tauri-specta` to generate TS types from Rust
-  (prevents drift). Alternatively maintained by hand.
+- Types between Rust and TS: the types that cross `invoke` are generated from Rust with `ts-rs`
+  into `src/api/generated.ts` (decided 19.12.2026). The derive sits behind a feature `ts` of
+  `weile-core`/`weile-mail` (and `cfg(test)` in `src-tauri`), so release builds do not contain
+  `ts-rs`. The test `bindings` in `src-tauri/src/bindings.rs` regenerates the file and fails if
+  the committed one differs; `WEILE_UPDATE_BINDINGS=1 cargo test -p weile-app bindings` updates
+  it. `src/api/types.ts` re-exports it and keeps only frontend-only types and `WeileApi`.
+  *Not covered:* command names and argument types (`invoke('…', {…})` in `tauri.ts`) and the few
+  results built with `json!` (e.g. `QuickNoteStatus`). `tauri-specta` would cover the commands
+  too, but was only available as a release candidate (`2.0.0-rc.30` on crates.io, December 2026).
+  `i64` becomes `number`: millisecond timestamps and counts stay far below 2^53.
 - **Tests:** Rust unit tests against in-memory SQLite for diff, coalescing, reconstruction and
   context queries (core logic → high coverage). Frontend: Vitest + Testing Library.
   The most important test: **round trip** "sequence of saved states → reconstruction at every

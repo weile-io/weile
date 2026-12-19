@@ -10,13 +10,16 @@ pub use crate::blocks::TaskStatus;
 /// `props` und `content` werden nicht weiter typisiert: Der Kern speichert sie verlustfrei
 /// und liest nur gezielt Text, Links (`docLink`) und Tags (`tag`) heraus.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "BlockJson"))]
 pub struct Block {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default = "empty_object")]
+    #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
     pub props: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "unknown"))]
     pub content: Option<Value>,
     #[serde(default)]
     pub children: Vec<Block>,
@@ -48,6 +51,7 @@ pub struct FlatBlock {
 /// Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema
 /// (allgemein gültig, z. B. zu einem Projekt; ohne Zeitpunkt, nicht in der Timeline).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum DocumentKind {
     #[default]
@@ -73,6 +77,7 @@ impl DocumentKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentMeta {
     pub id: String,
@@ -105,6 +110,7 @@ pub struct DocumentMeta {
 
 /// Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TopicSummary {
     #[serde(flatten)]
@@ -116,6 +122,7 @@ pub struct TopicSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "DocumentData"))]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
     #[serde(flatten)]
@@ -124,6 +131,7 @@ pub struct Document {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SaveResult {
     pub created: Vec<String>,
@@ -143,6 +151,7 @@ impl SaveResult {
 
 /// Ein Zeitpunkt, zu dem sich ein Dokument geändert hat (für den Historien-Regler).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPoint {
     pub at: i64,
@@ -151,6 +160,7 @@ pub struct HistoryPoint {
 /// Eine Fassung eines einzelnen Blocks (Historie pro Block). Bearbeitungen innerhalb des
 /// Zusammenfassungsfensters bilden eine Fassung von `at` bis `until`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BlockVersion {
     pub version_id: i64,
@@ -166,6 +176,7 @@ pub struct BlockVersion {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NearDocument {
     #[serde(flatten)]
@@ -178,6 +189,7 @@ pub struct NearDocument {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ParallelDocument {
     #[serde(flatten)]
@@ -188,6 +200,7 @@ pub struct ParallelDocument {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     #[serde(flatten)]
@@ -218,6 +231,7 @@ pub struct ExportHistory {
 
 /// Vom Frontend erzeugte Markdown-Datei (die Umwandlung braucht BlockNote).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ExportFile {
     pub id: String,
@@ -228,6 +242,7 @@ pub struct ExportFile {
 
 /// Neue Fälligkeit einer Aufgabe (für `Store::set_task_due`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DueInput {
     pub at: i64,
@@ -238,6 +253,7 @@ pub struct DueInput {
 
 /// Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     pub document_id: String,
@@ -259,6 +275,7 @@ pub struct Task {
 
 /// Ein Wert mit Bezeichnung, z. B. `{label: "Arbeit", value: "anna@firma.de"}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct LabeledValue {
     pub label: String,
@@ -266,6 +283,7 @@ pub struct LabeledValue {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct PostalAddress {
     pub label: String,
@@ -278,6 +296,7 @@ pub struct PostalAddress {
 
 /// Bearbeitbare Angaben zu einer Person. Alle Felder sind optional (leer).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct PersonData {
     /// Anrede bzw. akademischer Titel, z. B. „Dr.“.
@@ -299,6 +318,7 @@ pub struct PersonData {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Person {
     pub id: String,
@@ -315,6 +335,7 @@ pub struct Person {
 
 /// Ein Stand aus der Historie einer Person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PersonVersion {
     /// Beginn der (ggf. zusammengefassten) Bearbeitung.
@@ -326,6 +347,7 @@ pub struct PersonVersion {
 
 /// Eine in einem Dokument erwähnte Person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MentionedPerson {
     pub person: Person,
@@ -335,6 +357,7 @@ pub struct MentionedPerson {
 
 /// Ergebnis eines Imports (z. B. aus vCard).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportResult {
     pub created: Vec<Person>,
@@ -343,6 +366,7 @@ pub struct ImportResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSkip {
     pub name: String,

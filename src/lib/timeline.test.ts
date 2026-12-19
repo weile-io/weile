@@ -5,7 +5,7 @@ import { axisPosition, axisRange, axisScale, axisTime, axisUsesBars, axisWindow,
 
 const NOW = new Date(2026, 11, 6, 15, 0).getTime();
 const doc = (id: string, at: number): DocumentMeta => ({
-  id, title: id, anchorAt: at, anchorTz: 'Europe/Berlin', snippet: '', tags: [], createdAt: at, updatedAt: at, deletedAt: null, openTasks: 0, nextDueAt: null, nextDueAllDay: false, kind: 'note',
+  id, title: id, anchorAt: at, anchorTz: 'Europe/Berlin', snippet: '', tags: [], createdAt: at, updatedAt: at, deletedAt: null, openTasks: 0, nextDueAt: null, nextDueAllDay: false, kind: 'note', agentCreated: false, agentChangedAt: null,
 });
 const at = (d: number, h: number) => new Date(2026, 11, d, h).getTime();
 

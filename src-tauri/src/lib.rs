@@ -10,6 +10,8 @@ mod autostart;
 #[cfg(desktop)]
 mod background;
 mod backups;
+#[cfg(test)]
+mod bindings;
 mod calendar;
 mod env;
 mod export_dir;

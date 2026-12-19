@@ -22,10 +22,12 @@ const DAY: i64 = 86_400_000;
 
 /// Was ein Eintrag an den Agenten gegeben hat, für die Anzeige aufgelöst.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLogRef {
     pub id: String,
-    /// `note`, `topic` oder `person`.
+    /// `note`, `topic` oder `person` (`documents.kind` hat eine CHECK-Bedingung).
+    #[cfg_attr(feature = "ts", ts(type = "'note' | 'topic' | 'person'"))]
     pub kind: String,
     /// Titel bzw. Name, wie er jetzt heißt (leer bei Dokumenten ohne Titel).
     pub label: String,
@@ -39,6 +41,7 @@ pub struct AgentLogRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLogEntry {
     pub id: i64,

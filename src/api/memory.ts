@@ -307,7 +307,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const now = clock();
       const id = `doc-${String(++seq).padStart(4, '0')}`;
       const e: Entry = {
-        meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null, kind: 'note' },
+        meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null, kind: 'note', agentCreated: false, agentChangedAt: null },
         blocks: [],
         versions: [],
         checkedAt: new Map(),
@@ -428,7 +428,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         const versionId = ++versionSeq;
         const block = b ? { ...clone(b), children: [] } : null;
         blockVersions.set(versionId, { docId: id, blockId, block });
-        out.push({ versionId, at: v.at, until: v.at, deleted: block === null, block });
+        out.push({ versionId, at: v.at, until: v.at, deleted: block === null, block, byAgent: false });
       }
       return out;
     },
@@ -861,7 +861,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const d = normalizePerson(data);
       const now = clock();
       const id = `person-${String(++personSeq).padStart(4, '0')}`;
-      const e: PersonEntry = { person: { ...clone(d), id, displayName: displayName(d), createdAt: now, updatedAt: now, deletedAt: null }, versions: [] };
+      const e: PersonEntry = { person: { ...clone(d), id, displayName: displayName(d), createdAt: now, updatedAt: now, deletedAt: null, agentCreated: false }, versions: [] };
       addVersion(e, now);
       people.set(id, e);
       return clone(e.person);

@@ -30,6 +30,7 @@ pub const MENU_NEW_TASK: &str = "new-task";
 pub const MENU_QUIT: &str = "quit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BackgroundStatus"))]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     /// Schließen versteckt nur das Fenster (Standard: an).

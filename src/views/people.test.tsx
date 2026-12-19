@@ -365,7 +365,7 @@ describe('Personen im Dokument', () => {
   });
 
   it('thenHint nur bei Unterschied', () => {
-    const person = { ...completePerson({ company: 'A' }), id: 'p', displayName: 'X', createdAt: 0, updatedAt: 0, deletedAt: null };
+    const person = { ...completePerson({ company: 'A' }), id: 'p', displayName: 'X', createdAt: 0, updatedAt: 0, deletedAt: null, agentCreated: false };
     expect(thenHint({ person, then: null })).toBeNull();
     expect(thenHint({ person, then: completePerson({ company: 'A' }) })).toBeNull();
     expect(thenHint({ person, then: completePerson({}) })).toBe('damals: ohne Firma');

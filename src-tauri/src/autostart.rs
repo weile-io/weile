@@ -15,6 +15,7 @@ use weile_core::tr;
 pub const ARG: &str = "--autostart";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AutostartStatus"))]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub enabled: bool,

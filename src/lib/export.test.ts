@@ -29,6 +29,8 @@ const doc = (over: Partial<DocumentData>): DocumentData => ({
   nextDueAt: null,
   nextDueAllDay: false,
   kind: 'note',
+  agentCreated: false,
+  agentChangedAt: null,
   blocks: [],
   ...over,
 });

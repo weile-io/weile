@@ -107,6 +107,7 @@ impl StatusChip {
 /// archiviert = Haken + Chip „archiviert“. Ein Chip, der nicht zum Haken passt (z. B. „in Arbeit“ an
 /// einer abgehakten Aufgabe), zählt nicht: der Haken im Editor bleibt maßgeblich.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum TaskStatus {
     Open,
@@ -390,6 +391,7 @@ fn replace_inline(content: Option<Value>, kind: &str, element: Option<Value>) ->
 /// Als Änderung statt als fertiger Block, damit sie sich auf einen anderen Stand des Blocks
 /// anwenden lässt, ohne dessen Text zu überschreiben (`src-tauri/src/open_docs.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TaskEdit {
     /// Phase: Haken und Status-Chip.

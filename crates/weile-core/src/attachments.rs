@@ -24,6 +24,7 @@ pub const URL_PREFIX: &str = "attachment:";
 pub const MAX_SIZE: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
     pub hash: String,
@@ -35,6 +36,7 @@ pub struct Attachment {
 
 /// Ergebnis von [`crate::Store::add_attachment`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "AddedAttachment"))]
 #[serde(rename_all = "camelCase")]
 pub struct Added {
     pub attachment: Attachment,

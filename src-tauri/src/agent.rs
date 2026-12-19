@@ -38,6 +38,7 @@ const KEY_PORT: &str = "agentPort";
 const KEY_TOKEN: &str = "agentToken";
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentStatus"))]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub enabled: bool,

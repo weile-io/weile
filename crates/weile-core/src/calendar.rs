@@ -12,6 +12,7 @@ use crate::{tr, Error, Result, Store};
 
 /// Ein Kalender-Abo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Calendar {
     pub id: String,
@@ -30,6 +31,7 @@ pub struct Calendar {
 
 /// Ein Termin, wie ihn die Oberfläche bekommt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarEvent {
     pub calendar_id: String,
