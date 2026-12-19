@@ -53,5 +53,8 @@ describe('Fälligkeit im Text', () => {
     expect(splitDue('Kapitel 3', now)).toBeNull(); // bloße Zahl
     expect(splitDue('morgen', now)).toBeNull(); // es bliebe kein Text übrig
     expect(splitDue('Morgenrunde planen', now)).toBeNull(); // nur am Ende
+    expect(splitDue('Mach es so', now)).toBeNull(); // „so“ ist hier kein Sonntag
+    expect(splitDue('Mach es So', now)).toMatchObject({ text: 'Mach es', matched: 'So' });
+    expect(splitDue('Abgeben bis do', now)).toMatchObject({ text: 'Abgeben', matched: 'bis do' });
   });
 });

@@ -43,6 +43,8 @@ export function quickTaskBlocks(text: string, due: DueInput | null = null): Bloc
 /** Füllwörter vor einer Fälligkeit, die mit ihr wegfallen („bis morgen“, „by Friday“). */
 const FILLERS = new Set(['bis', 'am', 'um', 'ab', 'zum', 'spätestens', 'by', 'on', 'at', 'until', 'due']);
 
+const SHORT_DAYS = new Set(['so', 'mo', 'di', 'mi', 'do', 'fr', 'sa', 'son', 'mon', 'sun', 'sat', 'wed']);
+
 export interface SplitDue {
   /** Der Text ohne die erkannte Fälligkeit (Tags am Ende bleiben stehen). */
   text: string;
@@ -65,6 +67,9 @@ export function splitDue(text: string, now: number): SplitDue | null {
   for (let n = Math.min(5, end - 1); n >= 1; n--) {
     const suffix = words.slice(end - n, end).join(' ');
     if (!/[\p{L}.:]/u.test(suffix)) continue;
+    // „mach es so“, „was ich mi…“: kleingeschriebene Kurzformen von Wochentagen sind meist
+    // Wörter. Allein zählen sie nur großgeschrieben („Fr“) oder nach einem Füllwort („bis fr“).
+    if (n === 1 && SHORT_DAYS.has(suffix) && !FILLERS.has(words[end - 2].toLowerCase())) continue;
     const due = parseDue(suffix, now);
     if (!due) continue;
     let start = end - n;
