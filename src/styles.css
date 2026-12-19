@@ -73,7 +73,7 @@ input[type='checkbox'], input[type='radio'], input[type='range'] { accent-color:
 
 .wl-app { min-height: 100vh; display: flex; flex-direction: column; }
 .wl-topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 56px; padding: 10px 24px; background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: saturate(1.4) blur(10px); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 10; }
-.wl-brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 650; font-size: 16px; letter-spacing: -0.015em; padding-right: 16px; border-right: 1px solid var(--line); }
+.wl-brand { display: inline-flex; align-items: center; padding-right: 14px; border-right: 1px solid var(--line); }
 .wl-logo { flex: none; display: block; }
 .wl-spacer { flex: 1; }
 
