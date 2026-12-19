@@ -34,6 +34,16 @@ pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.s
      (SELECT due_at FROM tasks WHERE document_id = d.id AND +checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
      (SELECT due_all_day FROM tasks WHERE document_id = d.id AND +checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
      d.kind, d.agent_created, d.agent_changed_at";
+/// Tags mit der Zahl ihrer Dokumente (außerhalb des Papierkorbs), ohne Dokumente mit einem Tag
+/// aus der JSON-Liste `?1`. Von den Dokumenten aus über den Primärschlüssel von `tags`; `+t.tag`
+/// hält SQLite davon ab, über `idx_tags_tag` zu gruppieren und dabei für jede Tag-Zeile in die
+/// Tabelle zu springen (20 000 Notizen: 130 ms statt 30–40 ms). Test: `tag_counts_avoid_tag_index`.
+const TAG_COUNTS_SQL: &str = "SELECT t.tag, count(DISTINCT t.document_id) \
+     FROM documents d JOIN tags t ON t.document_id = d.id \
+     WHERE d.deleted_at IS NULL \
+       AND d.id NOT IN (SELECT document_id FROM tags WHERE tag IN (SELECT value FROM json_each(?1))) \
+     GROUP BY +t.tag ORDER BY 2 DESC, 1";
+
 /// Spalten einer Aufgabe vor `META_COLS` (Tabelle `tasks` als `t`), gelesen von [`task_from_row`].
 const TASK_COLS: &str =
     "t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, t.status";
@@ -499,19 +509,70 @@ impl Store {
         to: Option<i64>,
         tag: Option<&str>,
     ) -> Result<Vec<DocumentMeta>> {
-        let sql = format!(
-            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND (?4 IS NULL OR d.kind = ?4) \
+        Ok(self.list_metas_page(kind, from, to, tag, &[], None)?.0)
+    }
+
+    /// Notizen wie [`Self::list_documents`], aber ohne Dokumente mit einem der Tags in `exclude`
+    /// und höchstens `limit` (neueste zuerst). Dazu die Gesamtzahl ohne Limit. Für Agenten
+    /// (private Dokumente ausblenden), ohne erst alle Dokumente zu laden.
+    pub fn list_documents_page(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+        tag: Option<&str>,
+        exclude: &[&str],
+        limit: usize,
+    ) -> Result<(Vec<DocumentMeta>, usize)> {
+        let (docs, total) = self.list_metas_page(
+            Some(DocumentKind::Note),
+            from,
+            to,
+            tag,
+            exclude,
+            Some(limit),
+        )?;
+        Ok((docs, total.unwrap_or_default()))
+    }
+
+    /// Gemeinsame Abfrage der Dokumentlisten. Mit `limit` auch die Gesamtzahl.
+    fn list_metas_page(
+        &self,
+        kind: Option<DocumentKind>,
+        from: Option<i64>,
+        to: Option<i64>,
+        tag: Option<&str>,
+        exclude: &[&str],
+        limit: Option<usize>,
+    ) -> Result<(Vec<DocumentMeta>, Option<usize>)> {
+        let filter = "d.deleted_at IS NULL AND (?4 IS NULL OR d.kind = ?4) \
              AND (?1 IS NULL OR d.anchor_at >= ?1) AND (?2 IS NULL OR d.anchor_at <= ?2) \
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM tags t WHERE t.document_id = d.id AND t.tag = ?3)) \
-             ORDER BY d.anchor_at DESC, d.id DESC"
-        );
+             AND d.id NOT IN (SELECT document_id FROM tags WHERE tag IN (SELECT value FROM json_each(?5)))";
         let tag = tag.map(normalize_tag);
+        let exclude: Vec<String> = exclude.iter().map(|t| normalize_tag(t)).collect();
+        let exclude = serde_json::to_string(&exclude)?;
+        let kind = kind.map(DocumentKind::as_str);
+        let sql = format!(
+            "SELECT {META_COLS} FROM documents d WHERE {filter} \
+             ORDER BY d.anchor_at DESC, d.id DESC LIMIT ?6"
+        );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(
-            params![from, to, tag, kind.map(DocumentKind::as_str)],
-            meta_from_row,
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let max = limit.map_or(-1, |l| l as i64);
+        let rows = stmt.query_map(params![from, to, tag, kind, exclude, max], meta_from_row)?;
+        let docs: Vec<DocumentMeta> = rows.collect::<rusqlite::Result<_>>()?;
+        let total = match limit {
+            Some(l) if docs.len() >= l => {
+                let n: i64 = self.conn.query_row(
+                    &format!("SELECT count(*) FROM documents d WHERE {filter}"),
+                    params![from, to, tag, kind, exclude],
+                    |r| r.get(0),
+                )?;
+                Some(n as usize)
+            }
+            Some(_) => Some(docs.len()),
+            None => None,
+        };
+        Ok((docs, total))
     }
 
     /// Themen mit der Zahl der Notizen, die sie verlinken; zuletzt aktive zuerst (bearbeitet oder
@@ -965,11 +1026,17 @@ impl Store {
 
     /// Alle Tags nicht gelöschter Dokumente mit Anzahl Dokumente, häufigste zuerst.
     pub fn all_tags(&self) -> Result<Vec<(String, i64)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT t.tag, count(DISTINCT t.document_id) FROM tags t JOIN documents d ON d.id = t.document_id \
-             WHERE d.deleted_at IS NULL GROUP BY t.tag ORDER BY 2 DESC, 1",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        self.tag_counts(&[])
+    }
+
+    /// Wie [`Self::all_tags`], aber ohne Dokumente mit einem der Tags in `exclude` – und ohne
+    /// diese Tags selbst (für Agenten: private Dokumente bleiben unsichtbar).
+    pub fn tag_counts(&self, exclude: &[&str]) -> Result<Vec<(String, i64)>> {
+        let exclude: Vec<String> = exclude.iter().map(|t| normalize_tag(t)).collect();
+        let mut stmt = self.conn.prepare(TAG_COUNTS_SQL)?;
+        let rows = stmt.query_map([serde_json::to_string(&exclude)?], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1023,6 +1090,20 @@ impl Store {
             open.extend(query(true, done_limit as i64)?);
         }
         Ok(open)
+    }
+
+    /// Nur die erledigten Aufgaben aus [`Self::list_tasks`] (höchstens `limit`, zuletzt abgehakte
+    /// zuerst), ohne erst alle offenen zu laden.
+    pub fn list_done_tasks(&self, limit: usize) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {TASK_COLS}, {META_COLS} \
+             FROM tasks t JOIN documents d ON d.id = t.document_id \
+             WHERE d.deleted_at IS NULL AND t.checked = 1 AND t.status != 'archived' \
+             ORDER BY t.checked_at DESC, d.anchor_at DESC, d.id LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![limit as i64], task_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Hakt eine Aufgabe ab oder öffnet sie wieder (Phase erledigt bzw. offen; ein Status-Chip fällt
@@ -1977,5 +2058,27 @@ mod tests {
         );
         assert!(plan.iter().any(|d| d.contains("idx_bv_span")), "{plan:#?}");
         assert!(!plan.iter().any(|d| d.starts_with("SCAN o")), "{plan:#?}");
+    }
+
+    /// Regression: Tags werden nicht über `idx_tags_tag` gezählt (ein Tabellenzugriff je Tag-Zeile).
+    #[test]
+    fn tag_counts_avoid_tag_index() {
+        let conn = db::open_in_memory().unwrap();
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {TAG_COUNTS_SQL}"))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["[]"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        // Je nach Statistik liest SQLite `tags` sequenziell oder je Dokument über den
+        // Primärschlüssel (beides 30–40 ms bei 20 000 Notizen), nur nicht über `idx_tags_tag`.
+        assert!(
+            !plan
+                .iter()
+                .any(|d| d.contains("SCAN t USING INDEX idx_tags_tag")),
+            "{plan:#?}"
+        );
     }
 }

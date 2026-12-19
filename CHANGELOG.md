@@ -55,6 +55,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   the full timeline took minutes; now it takes about 0.1–1.5 seconds. Weile also keeps statistics
   for the database's query planner up to date (at startup and every hour).
 
+- **Faster lists for AI agents.** `list_tags`, `list_notes` and `list_tasks` with `phase: done`
+  now count, filter and limit in the database instead of loading every document first: with
+  20 000 notes about 3–30 ms instead of 100–200 ms. The tag list in the app uses the same query.
+
 - **Saving no longer slows down as the library grows.** Every saved paragraph had to go through
   the whole search index to remove its old text: with 20 000 notes about 50 ms per change while
   typing, and seconds to rename a note that others link to. The search text now has its own table
