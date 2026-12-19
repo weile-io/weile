@@ -805,27 +805,113 @@ fn empty_trash_purges_all_deleted() {
     assert_eq!(s.empty_trash().unwrap(), 0);
 }
 
+/// Datei und WAL einer Bibliothek, kleingeschrieben (der Suchindex speichert Wörter klein).
+fn file_bytes_lower(path: &std::path::Path) -> Vec<u8> {
+    let mut bytes = std::fs::read(path).unwrap();
+    if let Ok(wal) = std::fs::read(path.with_extension("db-wal")) {
+        bytes.extend(wal);
+    }
+    bytes.to_ascii_lowercase()
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+/// Endgültig Gelöschtes ist auch aus der Datei verschwunden – als Text und als Wort im
+/// Volltextindex (FTS5 behält gelöschte Wörter sonst in seinen Segmenten, auch nach `VACUUM`).
 #[test]
 fn purged_data_is_gone_from_the_file() {
     let dir = std::env::temp_dir().join(format!("weile-purge-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("p.db");
-    let secret = "Streng-Geheimes-Passwort-4711";
+    let secret = "Streng-Geheimes-Zauberwortqx-4711";
     {
         let mut s = Store::open(&path).unwrap();
+        // Anderer Inhalt, damit der Index mehrere Segmente hat.
+        for i in 0..20 {
+            let other = s.create_document(T0, TZ, None).unwrap().id;
+            s.save_document(&other, &[p("1", &format!("Kaffee {i}"))], T0)
+                .unwrap();
+        }
         let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.set_title(&id, "Titelwortqy", T0).unwrap();
         s.save_document(&id, &[p("1", secret)], T0).unwrap();
         s.trash(&id, T0).unwrap();
         s.purge(&id).unwrap();
     }
-    let mut bytes = std::fs::read(&path).unwrap();
-    if let Ok(wal) = std::fs::read(path.with_extension("db-wal")) {
-        bytes.extend(wal);
-    }
+    let bytes = file_bytes_lower(&path);
     assert!(
-        !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+        !contains(&bytes, &secret.to_ascii_lowercase()),
         "Klartext noch in Datei/WAL"
     );
+    assert!(!contains(&bytes, "zauberwortqx"), "Wort noch im Suchindex");
+    assert!(!contains(&bytes, "titelwortqy"), "Titel noch im Suchindex");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Wie oben für „Papierkorb leeren“.
+#[test]
+fn emptied_trash_is_gone_from_the_file() {
+    let dir = std::env::temp_dir().join(format!("weile-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.db");
+    {
+        let mut s = Store::open(&path).unwrap();
+        let keep = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&keep, &[p("1", "Kaffee bleibt")], T0)
+            .unwrap();
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[p("1", "Muellwortqz")], T0).unwrap();
+        s.trash(&id, T0).unwrap();
+        assert_eq!(s.empty_trash().unwrap(), 1);
+        assert_eq!(s.search("kaffee", 10).unwrap().len(), 1);
+    }
+    assert!(!contains(&file_bytes_lower(&path), "muellwortqz"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Eine endgültig gelöschte Person verschwindet auch aus dem Suchindex der Notizen, die sie
+/// erwähnten (dort stand ihr Name als `@Name` im Text).
+#[test]
+fn purged_person_is_gone_from_the_file() {
+    let dir = std::env::temp_dir().join(format!("weile-purge-person-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.db");
+    {
+        let mut s = Store::open(&path).unwrap();
+        let person = s
+            .create_person(
+                &PersonData {
+                    first_name: "Vornamexq".into(),
+                    last_name: "Nachnamexq".into(),
+                    ..Default::default()
+                },
+                T0,
+            )
+            .unwrap()
+            .id;
+        let doc = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(
+            &doc,
+            &[rich(
+                "1",
+                json!([{"type": "text", "text": "Treffen mit ", "styles": {}},
+                       {"type": "personMention", "props": {"personId": person}}]),
+            )],
+            T0,
+        )
+        .unwrap();
+        assert_eq!(s.search("nachnamexq", 10).unwrap().len(), 1);
+        s.trash_person(&person, T0).unwrap();
+        s.purge_person(&person).unwrap();
+        assert!(s.search("nachnamexq", 10).unwrap().is_empty());
+    }
+    let bytes = file_bytes_lower(&path);
+    assert!(!contains(&bytes, "vornamexq"), "Name noch in Datei/WAL");
+    assert!(!contains(&bytes, "nachnamexq"), "Name noch in Datei/WAL");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

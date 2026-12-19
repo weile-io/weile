@@ -61,6 +61,11 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   with an index (schema 13); saving a change takes about 1 ms, renaming about 15 ms. The first
   start after the update converts the index once (about 2 seconds for 20 000 notes).
 
+- **Permanently deleted notes and people leave no words behind in the library file.** Deleting
+  permanently (trash, "Empty trash", deleting a person) removed the text, but the words stayed
+  readable inside the file's search index until it happened to be reorganised. The search index
+  is now compacted before the file is cleaned up.
+
 - **New topics can be found by their name.** A topic created with a name ("+ New topic", or by an
   AI agent) was only found by the words in its text, not by its title, until it was renamed. The
   update adds the titles of existing topics to the search index.

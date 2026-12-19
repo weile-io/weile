@@ -498,7 +498,7 @@ impl Store {
         tx.execute("DELETE FROM people WHERE id = ?1", [id])?;
         reindex_mentions(&tx, id)?;
         tx.commit()?;
-        self.conn.execute_batch("VACUUM")?;
+        self.erase_deleted()?;
         Ok(())
     }
 

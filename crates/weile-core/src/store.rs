@@ -1264,7 +1264,7 @@ impl Store {
         tx.commit()?;
         // Anhänge, auf die jetzt nichts mehr verweist, sind mit weg.
         self.gc_attachments()?;
-        self.conn.execute_batch("VACUUM")?;
+        self.erase_deleted()?;
         Ok(())
     }
 
@@ -1309,8 +1309,22 @@ impl Store {
         }
         tx.commit()?;
         self.gc_attachments()?;
-        self.conn.execute_batch("VACUUM")?;
+        self.erase_deleted()?;
         Ok(ids.len())
+    }
+
+    /// Nach endgültigem Löschen: Gelöschtes auch physisch aus der Datei entfernen. FTS5 behält die
+    /// Wörter gelöschter Einträge in seinen Indexsegmenten, bis diese zusammengeführt werden –
+    /// `VACUUM` allein ändert daran nichts. `optimize` führt alle Segmente zusammen (kostet bei
+    /// großen Bibliotheken etwas, endgültiges Löschen ist aber selten), danach überschreibt
+    /// `VACUUM` mit `secure_delete` die freien Seiten.
+    pub(crate) fn erase_deleted(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO blocks_fts (blocks_fts) VALUES ('optimize')",
+            [],
+        )?;
+        self.conn.execute_batch("VACUUM")?;
+        Ok(())
     }
 
     // ------------------------------------------------------------------ Einstellungen
