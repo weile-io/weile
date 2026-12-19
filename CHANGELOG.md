@@ -34,6 +34,11 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Fixed
 
+- **Checked tasks could come back unchecked:** checking off a task (or changing its phase or due
+  date, or "Archive all") in the task list or on the board while its note was open in another
+  window was overwritten by that window's editor on its next save. The open editor now takes the
+  change over live; text typed into the same task meanwhile is kept.
+
 - **Typing in notes no longer stutters.** Database commands (saving, loading, context) ran on the
   app's main thread and held up keyboard input while they worked; they now run in the background,
   still one after another in the order they were made. After a save while typing, the context

@@ -185,13 +185,13 @@ fn append_blocks(
 ) -> CmdResult<SaveResult> {
     // Erst ausstehend vermerken, dann speichern: Eine Editor-Speicherung dazwischen bringt die
     // Blöcke sonst nicht zurück.
-    open.add_pending(&id, &blocks);
+    let pending = open.add_pending(&id, open_docs::Op::Append(blocks.clone()));
     let result = with(&db, |s| s.append_blocks(&id, &blocks, now()));
     match &result {
         Ok(_) => {
             let _ = tauri::Emitter::emit(&app, "blocks-appended", BlocksAppended { id, blocks });
         }
-        Err(_) => open.cancel_pending(&id, &blocks),
+        Err(_) => open.cancel_pending(&id, pending),
     }
     result
 }
@@ -284,16 +284,67 @@ fn all_tags(db: Db) -> CmdResult<Vec<(String, i64)>> {
     with(&db, |s| s.all_tags())
 }
 
+/// Payload von `task-edited`: Ein offener Editor übernimmt die Änderung selbst.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskEdited {
+    id: String,
+    block_id: String,
+    edit: weile_core::blocks::TaskEdit,
+}
+
+/// Phase oder Fälligkeit aus Aufgabenliste oder Board. Ist das Dokument in einem Editor offen,
+/// steht die Änderung dort aus (`open_docs`), bis sein Stand sie enthält – sonst würde seine
+/// nächste Speicherung sie zurückdrehen.
+fn edit_task(
+    app: &tauri::AppHandle,
+    db: &Db,
+    open: &open_docs::OpenDocs,
+    document_id: String,
+    block_id: String,
+    edit: weile_core::blocks::TaskEdit,
+) -> CmdResult<SaveResult> {
+    let pending = open.add_pending(
+        &document_id,
+        open_docs::Op::Task {
+            block_id: block_id.clone(),
+            edit: edit.clone(),
+        },
+    );
+    let result = with(db, |s| match &edit {
+        weile_core::blocks::TaskEdit::Due { due } => {
+            s.set_task_due(&document_id, &block_id, due.as_ref(), now())
+        }
+        weile_core::blocks::TaskEdit::Status { status } => {
+            s.set_task_status(&document_id, &block_id, *status, now())
+        }
+    });
+    match &result {
+        Ok(_) if pending.is_some() => {
+            let payload = TaskEdited {
+                id: document_id,
+                block_id,
+                edit,
+            };
+            let _ = tauri::Emitter::emit(app, "task-edited", payload);
+        }
+        Ok(_) => {}
+        Err(_) => open.cancel_pending(&document_id, pending),
+    }
+    result
+}
+
 #[tauri::command(async)]
 fn set_task_due(
+    app: tauri::AppHandle,
     db: Db,
+    open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     due: Option<DueInput>,
 ) -> CmdResult<SaveResult> {
-    with(&db, |s| {
-        s.set_task_due(&document_id, &block_id, due.as_ref(), now())
-    })
+    let edit = weile_core::blocks::TaskEdit::Due { due };
+    edit_task(&app, &db, &open, document_id, block_id, edit)
 }
 
 /// Höchstens so viele erledigte Aufgaben liefert `list_tasks`.
@@ -306,26 +357,33 @@ fn list_tasks(db: Db, include_done: bool) -> CmdResult<Vec<Task>> {
 
 #[tauri::command(async)]
 fn set_task_checked(
+    app: tauri::AppHandle,
     db: Db,
+    open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     checked: bool,
 ) -> CmdResult<SaveResult> {
-    with(&db, |s| {
-        s.set_task_checked(&document_id, &block_id, checked, now())
-    })
+    let status = if checked {
+        TaskStatus::Closed
+    } else {
+        TaskStatus::Open
+    };
+    let edit = weile_core::blocks::TaskEdit::Status { status };
+    edit_task(&app, &db, &open, document_id, block_id, edit)
 }
 
 #[tauri::command(async)]
 fn set_task_status(
+    app: tauri::AppHandle,
     db: Db,
+    open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     status: TaskStatus,
 ) -> CmdResult<SaveResult> {
-    with(&db, |s| {
-        s.set_task_status(&document_id, &block_id, status, now())
-    })
+    let edit = weile_core::blocks::TaskEdit::Status { status };
+    edit_task(&app, &db, &open, document_id, block_id, edit)
 }
 
 /// Höchstens so viele archivierte Aufgaben liefert `list_archived_tasks`.
@@ -337,8 +395,42 @@ fn list_archived_tasks(db: Db) -> CmdResult<Vec<Task>> {
 }
 
 #[tauri::command(async)]
-fn archive_closed_tasks(db: Db) -> CmdResult<usize> {
-    with(&db, |s| s.archive_closed_tasks(now()))
+fn archive_closed_tasks(
+    app: tauri::AppHandle,
+    db: Db,
+    open: State<open_docs::OpenDocs>,
+) -> CmdResult<usize> {
+    let archived = weile_core::blocks::TaskEdit::Status {
+        status: TaskStatus::Archived,
+    };
+    // Je Dokument vor dem Speichern vermerken (wie `edit_task`); gemeldet wird erst danach.
+    let mut noted: Vec<(String, String, Option<u64>)> = Vec::new();
+    let result = with(&db, |s| {
+        s.archive_closed_tasks_with(now(), &mut |doc, block_ids| {
+            for b in block_ids {
+                let op = open_docs::Op::Task {
+                    block_id: b.clone(),
+                    edit: archived.clone(),
+                };
+                noted.push((doc.into(), b.clone(), open.add_pending(doc, op)));
+            }
+        })
+    });
+    // Bei einem Fehler war das zuletzt vermerkte Dokument das, dessen Speichern scheiterte.
+    let failed = result.as_ref().err().and(noted.last().map(|n| n.0.clone()));
+    for (doc, block_id, pending) in noted {
+        if Some(&doc) == failed.as_ref() {
+            open.cancel_pending(&doc, pending);
+        } else if pending.is_some() {
+            let payload = TaskEdited {
+                id: doc,
+                block_id,
+                edit: archived.clone(),
+            };
+            let _ = tauri::Emitter::emit(&app, "task-edited", payload);
+        }
+    }
+    result
 }
 
 #[tauri::command(async)]

@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::Value;
 
-use crate::model::{Block, FlatBlock, StructureNode};
+use crate::model::{Block, DueInput, FlatBlock, StructureNode};
 
 /// Kanonisches JSON: `serde_json` (ohne `preserve_order`) sortiert Objektschlüssel,
 /// gleiche Werte ergeben also denselben String.
@@ -386,6 +386,66 @@ fn replace_inline(content: Option<Value>, kind: &str, element: Option<Value>) ->
     Value::Array(items)
 }
 
+/// Eine Änderung an einer Aufgabe außerhalb ihres Editors (Aufgabenliste, Board, Archivieren).
+/// Als Änderung statt als fertiger Block, damit sie sich auf einen anderen Stand des Blocks
+/// anwenden lässt, ohne dessen Text zu überschreiben (`src-tauri/src/open_docs.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TaskEdit {
+    /// Phase: Haken und Status-Chip.
+    Status { status: TaskStatus },
+    /// Fälligkeit setzen oder (`None`) entfernen.
+    Due { due: Option<DueInput> },
+}
+
+impl TaskEdit {
+    pub fn apply(&self, block: &mut Block) {
+        match self {
+            Self::Status { status } => {
+                let checked = Value::Bool(status.checked());
+                match block.props.as_object_mut() {
+                    Some(props) => {
+                        props.insert("checked".into(), checked);
+                    }
+                    None => block.props = serde_json::json!({ "checked": checked }),
+                }
+                block.content = Some(replace_status(block.content.take(), status.chip()));
+            }
+            Self::Due { due } => {
+                let element = due.as_ref().map(|d| {
+                    serde_json::json!({
+                        "type": "due",
+                        "props": { "at": d.at, "allDay": d.all_day, "tz": d.tz },
+                    })
+                });
+                block.content = Some(replace_due(block.content.take(), element));
+            }
+        }
+    }
+
+    /// Ob der Block schon so aussieht, wie die Änderung ihn haben will (Phase bzw. Fälligkeit).
+    pub fn is_applied(&self, block: &Block) -> bool {
+        let found = extract(block.content.as_ref());
+        match self {
+            Self::Status { status } => {
+                task_status(is_checked(&block.props), found.status) == *status
+            }
+            Self::Due { due } => {
+                found.due
+                    == due.as_ref().map(|d| Due {
+                        at: d.at,
+                        all_day: d.all_day,
+                    })
+            }
+        }
+    }
+
+    /// Ob zwei Änderungen dasselbe Merkmal betreffen (die spätere ersetzt dann die frühere).
+    pub fn same_field(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
 /// Sucht einen Block im Baum und gibt ihn veränderbar zurück.
 pub fn find_mut<'a>(blocks: &'a mut [Block], id: &str) -> Option<&'a mut Block> {
     for b in blocks {
@@ -602,5 +662,38 @@ mod tests {
     fn truncate_respects_char_boundaries() {
         assert_eq!(truncate("äöü", 5), "äöü");
         assert_eq!(truncate("äöüß", 2), "äö…");
+    }
+
+    #[test]
+    fn task_edit_due_and_status_round_trip() {
+        let mut b: Block = serde_json::from_value(serde_json::json!({
+            "id": "t", "type": "checkListItem", "props": {"checked": false},
+            "content": [{"type": "text", "text": "Anrufen", "styles": {}}],
+        }))
+        .unwrap();
+        let due = TaskEdit::Due {
+            due: Some(DueInput {
+                at: 1_000,
+                all_day: true,
+                tz: "Europe/Berlin".into(),
+            }),
+        };
+        assert!(!due.is_applied(&b));
+        due.apply(&mut b);
+        assert!(due.is_applied(&b));
+        assert!(!TaskEdit::Due { due: None }.is_applied(&b));
+        let waiting = TaskEdit::Status {
+            status: TaskStatus::Pending,
+        };
+        assert!(!waiting.is_applied(&b));
+        waiting.apply(&mut b);
+        assert!(waiting.is_applied(&b));
+        assert!(due.is_applied(&b), "Phase lässt die Fälligkeit stehen");
+        assert!(due.same_field(&TaskEdit::Due { due: None }));
+        assert!(!due.same_field(&waiting));
+        assert_eq!(
+            serde_json::to_value(&waiting).unwrap(),
+            serde_json::json!({"kind": "status", "status": "pending"})
+        );
     }
 }

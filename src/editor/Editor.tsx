@@ -23,7 +23,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
 import type { BlockJson, WeileApi } from '../api/types';
-import { normalizeTag, replaceStatus, TASK_TYPE } from '../lib/blocks';
+import { applyTaskEdit, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
 import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
@@ -221,6 +221,20 @@ export function Editor({
       const last = doc[doc.length - 1];
       const emptyLast = last?.type === 'paragraph' && Array.isArray(last.content) && last.content.length === 0;
       editor.insertBlocks(missing as never, last, emptyLast ? 'before' : 'after');
+      dirty.current = true;
+      void flush.current(false);
+    });
+  }, [api, editor, documentId, editable]);
+
+  // Phase oder Fälligkeit aus Aufgabenliste/Board, während das Dokument hier offen ist: übernehmen
+  // (Text im Block bleibt, wie er hier steht) und gleich speichern.
+  useEffect(() => {
+    if (!editable) return;
+    return api.onTaskEdited(({ id, blockId, edit }) => {
+      if (id !== documentId) return;
+      const block = editor.getBlock(blockId);
+      if (!block || taskEditApplied(block as unknown as BlockJson, edit)) return;
+      editor.updateBlock(blockId, applyTaskEdit(block as unknown as BlockJson, edit) as never);
       dirty.current = true;
       void flush.current(false);
     });

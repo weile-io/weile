@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import type { BlockJson, WeileApi } from './types';
+import type { BlockJson, TaskEdit, WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
 function on<T>(event: string, handler: (payload: T) => void): () => void {
@@ -97,6 +97,7 @@ export const tauriApi: WeileApi = {
   saveDocument: (id, blocks) => call('save_document', { id, blocks }),
   appendBlocks: (id, blocks) => call('append_blocks', { id, blocks }),
   onBlocksAppended: (handler) => on<{ id: string; blocks: BlockJson[] }>('blocks-appended', handler),
+  onTaskEdited: (handler) => on<{ id: string; blockId: string; edit: TaskEdit }>('task-edited', handler),
   setTitle: (id, title) => call('set_title', { id, title }),
   setAnchor: (id, anchorAt, tz) => call('set_anchor', { id, anchorAt, tz }),
   listDocuments: (opts = {}) =>

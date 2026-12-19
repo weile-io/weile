@@ -1018,16 +1018,12 @@ impl Store {
                 )));
             }
         }
-        let mut doc = self.get_document(document_id)?;
-        let block = find_task(&mut doc.blocks, document_id, block_id)?;
-        let element = due.map(|d| {
-            serde_json::json!({
-                "type": "due",
-                "props": { "at": d.at, "allDay": d.all_day, "tz": d.tz },
-            })
-        });
-        block.content = Some(blocks::replace_due(block.content.take(), element));
-        self.save_document(document_id, &doc.blocks, now)
+        self.edit_task(
+            document_id,
+            block_id,
+            &blocks::TaskEdit::Due { due: due.cloned() },
+            now,
+        )
     }
 
     /// Eine Aufgabe mit ihrem Dokument.
@@ -1070,21 +1066,40 @@ impl Store {
         status: TaskStatus,
         now: i64,
     ) -> Result<SaveResult> {
+        self.edit_task(
+            document_id,
+            block_id,
+            &blocks::TaskEdit::Status { status },
+            now,
+        )
+    }
+
+    /// Ändert Phase oder Fälligkeit einer Aufgabe über `save_document` (landet in der Historie).
+    pub fn edit_task(
+        &mut self,
+        document_id: &str,
+        block_id: &str,
+        edit: &blocks::TaskEdit,
+        now: i64,
+    ) -> Result<SaveResult> {
         let mut doc = self.get_document(document_id)?;
         let block = find_task(&mut doc.blocks, document_id, block_id)?;
-        let checked = status.checked();
-        match block.props.as_object_mut() {
-            Some(props) => {
-                props.insert("checked".into(), Value::Bool(checked));
-            }
-            None => block.props = serde_json::json!({ "checked": checked }),
-        }
-        block.content = Some(blocks::replace_status(block.content.take(), status.chip()));
+        edit.apply(block);
         self.save_document(document_id, &doc.blocks, now)
     }
 
     /// Archiviert alle erledigten (nicht archivierten) Aufgaben; gibt ihre Anzahl zurück.
     pub fn archive_closed_tasks(&mut self, now: i64) -> Result<usize> {
+        self.archive_closed_tasks_with(now, &mut |_, _| {})
+    }
+
+    /// Wie `archive_closed_tasks`; `before_save(Dokument, Aufgaben)` läuft vor jeder Speicherung
+    /// (die App vermerkt dort die Änderung für offene Editoren).
+    pub fn archive_closed_tasks_with(
+        &mut self,
+        now: i64,
+        before_save: &mut dyn FnMut(&str, &[String]),
+    ) -> Result<usize> {
         let closed: Vec<(String, String)> = {
             let mut stmt = self.conn.prepare(
                 "SELECT t.document_id, t.block_id FROM tasks t JOIN documents d ON d.id = t.document_id \
@@ -1105,13 +1120,14 @@ impl Store {
             let mut doc = self.get_document(&doc_id)?;
             for id in &block_ids {
                 if let Some(b) = blocks::find_mut(&mut doc.blocks, id) {
-                    b.content = Some(blocks::replace_status(
-                        b.content.take(),
-                        Some(blocks::StatusChip::Archived),
-                    ));
+                    blocks::TaskEdit::Status {
+                        status: TaskStatus::Archived,
+                    }
+                    .apply(b);
                     count += 1;
                 }
             }
+            before_save(&doc_id, &block_ids);
             self.save_document(&doc_id, &doc.blocks, now)?;
         }
         Ok(count)

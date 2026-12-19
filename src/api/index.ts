@@ -10,5 +10,8 @@ export async function createApi(): Promise<WeileApi> {
   const api = createMemoryApi(() => fake ?? Date.now());
   await seedDemo(api, Date.now(), (t) => (fake = t));
   seedDemoCalendar(api, Date.now());
+  // Nur in der Entwicklungs-Vorschau: e2e-Tests spielen damit ein zweites Fenster nach, das
+  // dasselbe Dokument ändert (z. B. eine Aufgabe abhakt), während es hier offen ist.
+  if (import.meta.env.DEV) (window as unknown as { __weileApi?: WeileApi }).__weileApi = api;
   return api;
 }

@@ -465,3 +465,38 @@ describe('Neue Aufgabe (Dialog)', () => {
     expect((await api.getDocument(target.id)).blocks.map((b) => b.id)).toEqual(['x']);
   });
 });
+
+describe('Aufgabe ändern, während ihre Notiz in einem Editor offen ist', () => {
+  it('meldet die Änderung; ein alter Editor-Stand dreht sie nicht zurück, getippter Text bleibt', async () => {
+    const api = createMemoryApi(() => BASE);
+    const doc = await api.createDocument('Europe/Berlin', BASE);
+    await api.saveDocument(doc.id, [todo('t', 'Milch')]);
+    api.openDocuments.set(doc.id, 1);
+    const seen: unknown[] = [];
+    api.onTaskEdited((e) => seen.push(e));
+    await api.setTaskChecked(doc.id, 't', true);
+    expect(seen).toEqual([{ id: doc.id, blockId: 't', edit: { kind: 'status', status: 'closed' } }]);
+    // Der Editor hatte inzwischen getippt, aber den Haken noch nicht übernommen.
+    await api.saveDocument(doc.id, [todo('t', 'Milch und Brot')]);
+    let [task] = await api.listTasks(true);
+    expect([task.text, task.checked]).toEqual(['Milch und Brot', true]);
+    // Übernommen und gespeichert: ab jetzt gilt der Editor, auch wenn man den Haken wieder löst.
+    await api.saveDocument(doc.id, [todo('t', 'Milch und Brot', true)]);
+    await api.saveDocument(doc.id, [todo('t', 'Milch und Brot', false)]);
+    [task] = await api.listTasks(true);
+    expect(task.checked).toBe(false);
+  });
+
+  it('ist die Notiz nicht offen, wird nichts gemeldet und nichts nachgetragen', async () => {
+    const api = createMemoryApi(() => BASE);
+    const doc = await api.createDocument('Europe/Berlin', BASE);
+    await api.saveDocument(doc.id, [todo('t', 'Milch')]);
+    const seen: unknown[] = [];
+    api.onTaskEdited((e) => seen.push(e));
+    await api.setTaskChecked(doc.id, 't', true);
+    await api.saveDocument(doc.id, [todo('t', 'Milch')]);
+    expect(seen).toEqual([]);
+    const [task] = await api.listTasks(true);
+    expect(task.checked).toBe(false);
+  });
+});

@@ -384,7 +384,15 @@ sidebar is dropped for that time, because three columns would get too narrow.
   Closing the document or the window ends the pending state. Registering before saving closes the
   gap in which a save could come in between. A save that never contains them (read-only history
   view) keeps them pending until the document is closed; that is harmless, because such views do
-  not save. The due date at the end of the text
+  not save.
+- **Task changes while open** work the same way, but are kept as a *change*, not a block:
+  `blocks::TaskEdit` (`Status` = tick + chip, `Due`). `merge_pending` re-applies it with
+  `TaskEdit::apply` to the block as the editor has it, so text typed into the same task at the
+  same time stays; it is done for a window once `TaskEdit::is_applied` holds for a save from it,
+  or once the task is no longer in its state (deleted there). A later change of the same field of
+  the same task replaces an earlier pending one, so "check, uncheck" does not leave the first
+  pending. The editor gets `task-edited` and applies it with the same functions
+  (`applyTaskEdit` in `lib/blocks.ts`). The due date at the end of the text
   is cut off with `splitDue` (suffixes of up to five words through `parseDue`, the parser of the
   due picker), so there is only one grammar for dates. The system-wide shortcut is a second
   instance of the quick-note mechanism (`quick_note::Kind::Task`, setting `quickTaskShortcut`,
@@ -664,10 +672,12 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
   the store lock; an editor's load needs that lock too and starts only after registering, so it
   either sees the agent's state or the agent sees the registration. **Price:** a document stays
   open (and locked for agents) while its view is mounted, including when the window is hidden in
-  the background. Task changes from the Kanban board or the task list go through
-  `set_task_status`/`set_task_due` on the stored state and are not affected. Appending blocks
-  from the "New task" dialog is allowed while open; the same registry keeps them pending per
-  window (6.5c).
+  the background. Two kinds of changes from the app itself are allowed while a document is open,
+  because the same registry keeps them *pending* per window until that window's editor has them
+  (6.5c): appending blocks from the "New task" dialog, and task changes from the task list, the
+  board and "Archive all" (`set_task_checked`/`set_task_status`/`set_task_due`/
+  `archive_closed_tasks`). Until 19.12.2026 the latter wrote the stored state only, so an editor
+  open in another window turned a checked task back on its next save.
 - **Provenance** (migration 0010, `Store::as_agent`): everything the MCP server writes runs inside
   `as_agent`, which sets `documents.agent_created` / `people.agent_created` on creation,
   `documents.agent_changed_at` on every content change, and `by_agent` on block and structure

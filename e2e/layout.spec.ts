@@ -183,6 +183,42 @@ test.describe('Neue Aufgabe in eine offene Notiz', () => {
   });
 });
 
+test.describe('Aufgabe von außen ändern, während die Notiz offen ist', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('Haken und Fälligkeit erscheinen im Editor; gleichzeitig Getipptes bleibt', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    const kaffee = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Kaffee' });
+    await expect(kaffee).toBeVisible();
+    // Im Editor in genau dieser Aufgabe tippen, noch nicht gespeichert …
+    // Unter Last geht Tippen direkt nach dem Öffnen gelegentlich verloren (auch ohne diese
+    // Übernahme, schon vorher): wiederholen, bis es im Editor steht.
+    await expect(async () => {
+      await kaffee.locator('.bn-inline-content').click({ position: { x: 3, y: 8 } }); // vor „Kaffee“, nicht auf den Chip
+      await page.keyboard.press('Home');
+      await page.keyboard.insertText('Bohnen-');
+      await expect(kaffee).toContainText('Bohnen-Kaffee', { timeout: 1000 });
+    }).toPass();
+    // … während ein anderes Fenster sie abhakt und die Fälligkeit entfernt (wie Aufgabenliste/Board).
+    await page.evaluate(async () => {
+      const api = (window as unknown as { __weileApi: import('../src/api/types').WeileApi }).__weileApi;
+      const task = (await api.listTasks(false)).find((t) => t.text.startsWith('Kaffee'))!;
+      await api.setTaskDue(task.documentId, task.blockId, null);
+      await api.setTaskChecked(task.documentId, task.blockId, true);
+    });
+    await expect(kaffee.locator('input[type="checkbox"]')).toBeChecked();
+    await expect(kaffee.locator('.wl-due')).toHaveCount(0);
+    await expect(kaffee).toContainText('Bohnen-Kaffee');
+    // Weg und wieder hin: gespeichert ist beides.
+    await page.getByRole('button', { name: 'Timeline' }).click();
+    await page.getByRole('button', { name: /^08:10 Einkauf/ }).click();
+    await expect(kaffee).toContainText('Bohnen-Kaffee');
+    await expect(kaffee.locator('input[type="checkbox"]')).toBeChecked();
+  });
+});
+
 test.describe('Nicht verlinkte Erwähnungen', () => {
   test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
 

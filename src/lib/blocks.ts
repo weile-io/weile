@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { statusLabel } from './taskStatus';
-import type { BlockJson, DueInput, TaskStatus } from '../api/types';
+import type { BlockJson, DueInput, TaskEdit, TaskStatus } from '../api/types';
 
 export interface Extracted {
   text: string;
@@ -236,6 +236,20 @@ export function withTaskDue(blocks: BlockJson[], blockId: string, due: DueInput 
     });
   const next = map(blocks);
   return found ? next : null;
+}
+
+/** Haken und Inhalt nach einer Aufgaben-Änderung; der übrige Text bleibt (Rust: `TaskEdit::apply`). */
+export function applyTaskEdit(b: Pick<BlockJson, 'props' | 'content'>, edit: TaskEdit): Pick<BlockJson, 'props' | 'content'> {
+  if (edit.kind === 'due') return { props: b.props, content: replaceDue(b.content, edit.due) };
+  const { checked, chip } = statusParts(edit.status);
+  return { props: { ...b.props, checked }, content: replaceStatus(b.content, chip) };
+}
+
+/** Ob der Block schon die Phase bzw. Fälligkeit der Änderung hat (Rust: `TaskEdit::is_applied`). */
+export function taskEditApplied(b: Pick<BlockJson, 'props' | 'content'>, edit: TaskEdit): boolean {
+  if (edit.kind === 'status') return taskStatus(b.props?.checked === true, statusChipOf(b.content)) === edit.status;
+  const due = dueOf(b.content);
+  return edit.due ? due?.at === edit.due.at && due.allDay === edit.due.allDay : due === null;
 }
 
 /** Inhalt je Block-ID (ohne Kinder), für Vergleiche zwischen zwei Ständen. */

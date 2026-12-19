@@ -117,6 +117,9 @@ export interface Task {
 }
 
 /** Neue Fälligkeit einer Aufgabe; `tz` = IANA-Zone, in der sie gemeint ist. */
+/** Änderung an einer Aufgabe außerhalb ihres Editors (Rust: `blocks::TaskEdit`). */
+export type TaskEdit = { kind: 'status'; status: TaskStatus } | { kind: 'due'; due: DueInput | null };
+
 export interface DueInput {
   at: number;
   allDay: boolean;
@@ -466,6 +469,12 @@ export interface WeileApi {
    */
   appendBlocks(id: string, blocks: BlockJson[]): Promise<SaveResult>;
   onBlocksAppended(handler: (e: { id: string; blocks: BlockJson[] }) => void): () => void;
+  /**
+   * Phase oder Fälligkeit wurde außerhalb des Editors geändert (Aufgabenliste, Board, Archivieren),
+   * während das Dokument offen war. Der Editor übernimmt sie; bis dahin trägt das Backend sie bei
+   * Speicherungen nach (wie bei `appendBlocks`).
+   */
+  onTaskEdited(handler: (e: { id: string; blockId: string; edit: TaskEdit }) => void): () => void;
   setTitle(id: string, title: string): Promise<DocumentMeta>;
   setAnchor(id: string, anchorAt: number, tz: string): Promise<DocumentMeta>;
   /** Notizen für die Timeline (ohne Themen), neueste Ankerzeit zuerst. */

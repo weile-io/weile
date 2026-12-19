@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { extractBlocks, findTasks, normalizeTag, withTaskChecked, withTaskStatus, withTaskDue } from '../lib/blocks';
+import { applyTaskEdit, extractBlocks, findTasks, normalizeTag, TASK_TYPE, taskEditApplied } from '../lib/blocks';
 import { displayName, fold, normalizePerson, searchText, sortKey } from '../lib/people';
 import {
   HIT_END,
@@ -7,6 +7,7 @@ import {
   PROJECT_LINKS,
   type AgentLogEntry,
   type BlockJson,
+  type TaskEdit,
   type Attachment,
   type Calendar,
   type CalendarEvent,
@@ -136,7 +137,67 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const quickNoteHandlers = new Set<(at: number) => void>();
   const quickTaskHandlers = new Set<(at: number) => void>();
   const appendHandlers = new Set<(e: { id: string; blocks: BlockJson[] }) => void>();
-  const pendingAppends = new Map<string, BlockJson[]>();
+  const taskEditHandlers = new Set<(e: { id: string; blockId: string; edit: TaskEdit }) => void>();
+  // Wie open_docs.rs, nur mit einem Fenster: Änderungen von außen an offenen Dokumenten, die eine
+  // Speicherung nachträgt, bis sie sie enthält.
+  type PendingOp = { kind: 'append'; blocks: BlockJson[] } | { kind: 'task'; blockId: string; edit: TaskEdit };
+  const pendingOps = new Map<string, PendingOp[]>();
+  const addPending = (id: string, op: PendingOp) => {
+    const list = (pendingOps.get(id) ?? []).filter(
+      (p) => !(op.kind === 'task' && p.kind === 'task' && p.blockId === op.blockId && p.edit.kind === op.edit.kind),
+    );
+    pendingOps.set(id, [...list, op]);
+  };
+  /** Trägt ausstehende Änderungen in `blocks` nach; erledigte fallen weg. */
+  const mergePending = (id: string, input: BlockJson[]): BlockJson[] => {
+    const list = pendingOps.get(id);
+    if (!list) return input;
+    let blocks = clone(input);
+    const left = list.filter((op) => {
+      if (op.kind === 'append') {
+        const have = flatIds(blocks);
+        const missing = op.blocks.filter((b) => !have.has(b.id));
+        blocks = [...blocks, ...clone(missing)];
+        return missing.length > 0;
+      }
+      let keep = false;
+      const visit = (bs: BlockJson[]): BlockJson[] =>
+        bs.map((b) => {
+          if (b.id === op.blockId) {
+            if (taskEditApplied(b, op.edit)) return b;
+            keep = true;
+            return { ...b, ...applyTaskEdit(b, op.edit) };
+          }
+          return { ...b, children: visit(b.children ?? []) };
+        });
+      blocks = visit(blocks);
+      return keep;
+    });
+    if (left.length) pendingOps.set(id, left);
+    else pendingOps.delete(id);
+    return blocks;
+  };
+  /** Aufgaben-Änderung von außen speichern; ist das Dokument offen, dem Editor melden. */
+  const editTask = async (documentId: string, blockId: string, edit: TaskEdit) => {
+    const e = get(documentId);
+    let found = false;
+    const visit = (bs: BlockJson[]): BlockJson[] =>
+      bs.map((b) => {
+        if (b.id === blockId && b.type === TASK_TYPE) {
+          found = true;
+          return { ...b, ...applyTaskEdit(b, edit) };
+        }
+        return { ...b, children: visit(b.children ?? []) };
+      });
+    const next = visit(e.blocks);
+    if (!found) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
+    const res = await api.saveDocument(documentId, next);
+    if (openDocuments.has(documentId)) {
+      addPending(documentId, { kind: 'task', blockId, edit });
+      taskEditHandlers.forEach((h) => h({ id: documentId, blockId, edit }));
+    }
+    return res;
+  };
   const handlers = new Map<string, Set<() => void>>();
   const calls: string[] = [];
   const agentLog: AgentLogEntry[] = [];
@@ -257,9 +318,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async appendBlocks(id, blocks) {
       if (get(id).meta.deletedAt !== null) throw new Error(`Ungültig: Dokument ${id} liegt im Papierkorb`);
       const res = await api.saveDocument(id, [...get(id).blocks, ...clone(blocks)]);
-      // Wie open_docs.rs, nur mit einem Fenster: ausstehend, bis eine Speicherung sie enthält.
       if (openDocuments.has(id)) {
-        pendingAppends.set(id, [...(pendingAppends.get(id) ?? []), ...clone(blocks)]);
+        addPending(id, { kind: 'append', blocks: clone(blocks) });
         appendHandlers.forEach((h) => h({ id, blocks: clone(blocks) }));
       }
       return res;
@@ -268,19 +328,16 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       appendHandlers.add(handler);
       return () => appendHandlers.delete(handler);
     },
+    onTaskEdited(handler) {
+      taskEditHandlers.add(handler);
+      return () => taskEditHandlers.delete(handler);
+    },
     async getDocument(id) {
       const e = get(id);
       return { ...metaOf(e), blocks: clone(e.blocks) } satisfies DocumentData;
     },
     async saveDocument(id, input) {
-      let blocks = input;
-      const pending = pendingAppends.get(id);
-      if (pending) {
-        const have = flatIds(blocks);
-        const missing = pending.filter((b) => !have.has(b.id));
-        if (missing.length) blocks = [...blocks, ...clone(missing)];
-        else pendingAppends.delete(id);
-      }
+      const blocks = mergePending(id, input);
       const e = get(id);
       if (e.meta.deletedAt !== null) throw new Error(`Ungültig: Dokument ${id} liegt im Papierkorb`);
       const before = flatIds(e.blocks);
@@ -470,10 +527,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return allTasks().filter((t) => t.status === 'archived').sort(byCheckedDesc).slice(0, 200);
     },
     async setTaskStatus(documentId, blockId, status) {
-      const e = get(documentId);
-      const next = withTaskStatus(e.blocks, blockId, status);
-      if (!next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
-      return api.saveDocument(documentId, next);
+      return editTask(documentId, blockId, { kind: 'status', status });
     },
     async archiveClosedTasks() {
       const closed = allTasks().filter((t) => t.status === 'closed');
@@ -481,18 +535,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return closed.length;
     },
     async setTaskChecked(documentId, blockId, checked) {
-      const e = get(documentId);
-      const exists = findTasks(e.blocks).some((t) => t.blockId === blockId);
-      const next = withTaskChecked(e.blocks, blockId, checked);
-      if (!exists || !next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
-      return api.saveDocument(documentId, next);
+      return editTask(documentId, blockId, { kind: 'status', status: checked ? 'closed' : 'open' });
     },
     async setTaskDue(documentId, blockId, due) {
       if (due && (!(due.at > 0) || !due.tz.trim())) throw new Error('Ungültig: Fälligkeit ohne Zeitpunkt oder Zeitzone');
-      const e = get(documentId);
-      const next = withTaskDue(e.blocks, blockId, due);
-      if (!next) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
-      return api.saveDocument(documentId, next);
+      return editTask(documentId, blockId, { kind: 'due', due });
     },
     async trash(id) {
       const e = get(id);
@@ -696,7 +743,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       if (n > 0) openDocuments.set(id, n);
       else {
         openDocuments.delete(id);
-        pendingAppends.delete(id);
+        pendingOps.delete(id);
       }
     },
     async setAgentPeopleDetails() {
