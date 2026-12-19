@@ -24,6 +24,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   mail server are not imported. The password is kept in the system keychain, not in the library.
   Only username and password (no OAuth): Gmail, iCloud and Outlook need an app password.
 
+- **New task without a note first:** the task view has a field "New task" above the list and the
+  board. Enter creates a small note at the current time that holds only this task; `#tags` in the
+  text work.
+
 ### Fixed
 
 - **Typing in notes no longer stutters.** Database commands (saving, loading, context) ran on the

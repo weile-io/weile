@@ -9,6 +9,7 @@ import { BOARD_COLUMNS, statusLabel, TASK_STATUSES } from '../lib/taskStatus';
 import { isTaskSort, PHASE_ORDER, sortTasks, TASK_SORT_SETTING, TASK_SORTS, taskComparator, type TaskSort } from '../lib/taskSort';
 import { useMinuteTick } from '../lib/clock';
 import { flushAll } from '../lib/pendingSaves';
+import { quickTaskBlocks } from '../lib/quickTask';
 import { dueStatus, formatDay, formatDue, formatTime, localTimeZone, type Due } from '../lib/time';
 import { t, tn } from '../i18n';
 
@@ -82,6 +83,8 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
   const [sort, setSort] = useState<TaskSort>('due');
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [collapsedLoaded, setCollapsedLoaded] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [adding, setAdding] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -153,6 +156,24 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
       alive = false;
     };
   }, [api, onError]);
+
+  /** Neue Aufgabe ohne eigene Notiz: eine kleine Notiz zum jetzigen Zeitpunkt mit nur dieser Aufgabe. */
+  const addTask = async () => {
+    const text = draft.trim();
+    if (!text || adding) return;
+    setAdding(true);
+    try {
+      const doc = await api.createDocument(localTimeZone(), now());
+      await api.saveDocument(doc.id, quickTaskBlocks(text));
+      const added = (await api.listTasks(false)).filter((x) => x.documentId === doc.id);
+      setRows((rs) => [...added.map((x) => ({ ...x, wasDone: false, wasStatus: x.status })), ...(rs ?? [])]);
+      setDraft('');
+    } catch (e) {
+      onError(t('Aufgabe nicht angelegt: {e}', { e: String(e) }));
+    } finally {
+      setAdding(false);
+    }
+  };
 
   const toggle = async (row: Row) => {
     const checked = !row.checked;
@@ -303,7 +324,10 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
     byDocument(rs).map((group) => {
       const doc = group[0].document;
       const k = `doc:${doc.id}`;
-      const title = cardTitle(doc);
+      // Notiz ohne Titel, die nur aus dieser Aufgabe besteht (z. B. über „Neue Aufgabe“): Der
+      // Textanfang wäre derselbe Text wie die Aufgabe darunter.
+      const same = !doc.title.trim() && group.length === 1 && cardTitle(doc).trim() === group[0].text.trim();
+      const title = same ? t('Notiz') : cardTitle(doc);
       return (
         <section key={group[0].documentId} className="wl-tasks__group" aria-label={title}>
           <div className="wl-tasks__grouphead">
@@ -336,7 +360,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
 
   const emptyHint = (
     <p className="wl-hint">
-      {t('Keine offenen Aufgaben. Aufgaben entstehen als Checkliste in einem Dokument: im Editor')} <kbd>/</kbd>{' '}
+      {t('Keine offenen Aufgaben. Oben eine eintippen, oder im Editor')} <kbd>/</kbd>{' '}
       {t('tippen und „Checkliste“ wählen.')}
     </p>
   );
@@ -494,6 +518,26 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
           ))}
         </div>
       </div>
+      <form
+        className="wl-tasks__new"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void addTask();
+        }}
+      >
+        <input
+          className="wl-input"
+          aria-label={t('Neue Aufgabe')}
+          placeholder={t('Neue Aufgabe … (#tag möglich)')}
+          title={t('Legt eine kleine Notiz zum jetzigen Zeitpunkt an, die nur diese Aufgabe enthält')}
+          value={draft}
+          disabled={adding}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <button type="submit" className="wl-btn wl-btn--small" disabled={adding || !draft.trim()}>
+          {t('Anlegen')}
+        </button>
+      </form>
       {layout === 'board' ? board() : list()}
       <section className="wl-tasks__done">
         <button

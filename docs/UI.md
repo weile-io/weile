@@ -178,8 +178,11 @@ Decided on 06.12.2026, the same on all three platforms:
 
 ## 7a1. Tasks
 
-- Tasks are written in the document as a checklist (`/` → "Checklist"). There is no separate
-  input for tasks.
+- Tasks are written in the document as a checklist (`/` → "Checklist"). In addition, the
+  "Tasks" view has a field **New task** above the list and the board (19.12.2026): Enter or
+  "Create" makes a small note at the current time that holds only this task (`#tag` in the text
+  becomes a tag). The note appears in the timeline like any other. In the task list, an untitled note whose
+  only task repeats its own text is headed „Note“ with its time instead.
 - "Tasks" view (tab in the header bar or palette): open tasks grouped by document, newest
   document first. Clicking the document header opens the document.
 - Check off directly in the list. The task stays struck through until the view is opened again,

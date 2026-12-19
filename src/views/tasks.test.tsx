@@ -359,3 +359,26 @@ describe('F15: Aufgaben an Dokumentkarten und Sprung zum Block', () => {
     expect(await screen.findByTestId('editor')).toHaveTextContent(`editor:${plan}:b`);
   });
 });
+
+describe('Aufgabe ohne Notiz anlegen', () => {
+  it('legt eine kleine Notiz zum jetzigen Zeitpunkt mit nur dieser Aufgabe an', async () => {
+    const api = createMemoryApi(() => BASE);
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Aufgaben' }));
+    const field = await screen.findByRole('textbox', { name: 'Neue Aufgabe' });
+    fireEvent.change(field, { target: { value: 'Milch kaufen #Einkauf' } });
+    fireEvent.submit(field.closest('form')!);
+    // Die Kopfzeile wiederholt den Text nicht, sie nennt nur „Notiz“ und den Zeitpunkt.
+    expect(await screen.findAllByText(/Milch kaufen/)).toHaveLength(1);
+    expect(screen.getByRole('region', { name: 'Notiz' })).toBeInTheDocument();
+    await waitFor(() => expect((field as HTMLInputElement).value).toBe(''));
+    const tasks = await api.listTasks(false);
+    expect(tasks).toHaveLength(1);
+    const meta = tasks[0].document;
+    expect(meta.anchorAt).toBe(BASE);
+    expect(meta.tags).toEqual(['einkauf']);
+    const doc = await api.getDocument(meta.id);
+    expect(doc.blocks).toHaveLength(1);
+    expect(doc.blocks[0].type).toBe('checkListItem');
+  });
+});

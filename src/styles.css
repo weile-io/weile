@@ -611,3 +611,5 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-my-emails__item { display: inline-flex; align-items: center; gap: 2px; padding: 0 0 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 13px; }
 .wl-event-dialog__row { display: flex; align-items: center; gap: 8px; }
 .wl-event-dialog__row .wl-event-dialog__person { flex: 1; }
+.wl-tasks__new { display: flex; gap: 8px; align-items: center; margin: 4px 0 12px; max-width: 640px; }
+.wl-tasks__new .wl-input { flex: 1 1 auto; min-width: 0; }

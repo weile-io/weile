@@ -369,6 +369,12 @@ sidebar is dropped for that time, because three columns would get too narrow.
 - **A task is a block**, namely BlockNote's built-in checklist block (`checkListItem`,
   `props.checked`). There is no separate task object. That way history, context sidebar, search,
   export and trash work without extra effort, and a task always stays where it was created.
+- **Without writing a note first** (19.12.2026): the task view creates a note at the current
+  time with one `checkListItem` (`src/lib/quickTask.ts`). Considered and rejected: tasks as
+  objects of their own, linked from notes. They would lose their point in time (the reason
+  Weile exists), and a task both standalone and linked needs either its own history, export and
+  trash next to the blocks, or a block that only shows it, with the question where it is checked
+  off. The need was faster capture, which this covers.
 - On save, Rust derives the table `tasks` from it, just like `links` and `tags`. `checked_at` is
   set to the save time when the task is checked and is kept through later text changes; if the
   task is reopened, it is cleared. Because of coalescing (6.2), the time is accurate to about

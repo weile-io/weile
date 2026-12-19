@@ -517,7 +517,6 @@ export const en: Record<string, string> = {
   '1 offen': '1 open',
   '{n} offen': '{n} open',
   'Ohne Fälligkeit': 'No due date',
-  'Keine offenen Aufgaben. Aufgaben entstehen als Checkliste in einem Dokument: im Editor': 'No open tasks. Tasks are checklists in a document: in the editor, type',
   'tippen und „Checkliste“ wählen.': 'and choose “Checklist”.',
   'Dokument öffnen': 'Open document',
   'Erledigt ({n})': 'Done ({n})',
@@ -780,4 +779,11 @@ export const en: Record<string, string> = {
   'Bisher {n} Mails importiert': '{n} mails imported so far',
   'Nur IMAP über TLS (meist Port 993) mit Benutzername und Passwort; bei Gmail, iCloud und Outlook braucht es ein App-Passwort. Das Passwort liegt im Schlüsselbund des Systems, nicht in der Bibliothek und nicht im Backup.': 'IMAP over TLS only (usually port 993) with username and password; Gmail, iCloud and Outlook need an app password. The password is kept in the system keychain, not in the library and not in backups.',
   'Absender lassen sich fälschen. Meldet der Mail-Server, dass die Prüfung des Absenders (DMARC) fehlschlug, importiert Weile die Mail nicht. Jede Notiz aus einer Mail endet mit „Per Mail von …“ und #mail – so sehen auch KI-Agenten, dass der Text von außen kommt.': 'Senders can be forged. If the mail server reports that the sender check (DMARC) failed, Weile does not import the mail. Every note from a mail ends with “By mail from …” and #mail – so AI agents can also see that the text comes from outside.',
+  // Aufgabe ohne Notiz anlegen
+  'Aufgabe nicht angelegt: {e}': 'Task not created: {e}',
+  'Neue Aufgabe': 'New task',
+  'Neue Aufgabe … (#tag möglich)': 'New task … (#tag works)',
+  'Legt eine kleine Notiz zum jetzigen Zeitpunkt an, die nur diese Aufgabe enthält': 'Creates a small note at the current time that holds just this task',
+  'Anlegen': 'Create',
+  'Keine offenen Aufgaben. Oben eine eintippen, oder im Editor': 'No open tasks. Type one above, or in the editor type',
 };
