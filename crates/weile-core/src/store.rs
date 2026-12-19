@@ -20,12 +20,30 @@ const TAG_SEP: char = '\u{1f}';
 pub const HIT_START: char = '\u{2}';
 pub const HIT_END: char = '\u{3}';
 
+/// Spalten von [`DocumentMeta`] (Tabelle `documents` als `d`), gelesen von [`meta_from_row`].
+///
+/// `+checked` in den Aufgaben-Unterabfragen ist Absicht: Das `+` hält SQLite davon ab,
+/// `idx_tasks_checked` zu nehmen. Ohne Statistiken (`ANALYZE`) wählte es sonst diesen Index und lief
+/// für jedes Dokument durch alle offenen Aufgaben der Bibliothek statt über den Primärschlüssel
+/// `(document_id, block_id)` – bei 20 000 Notizen und 15 000 offenen Aufgaben 11 ms statt 0,03 ms
+/// je Dokument, und das in jeder Dokumentliste (Timeline, Suche, Agenten-Werkzeuge).
+/// Test: `meta_query_uses_task_primary_key`.
 pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
      (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag)), \
-     (SELECT count(*) FROM tasks WHERE document_id = d.id AND checked = 0), \
-     (SELECT due_at FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
-     (SELECT due_all_day FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
+     (SELECT count(*) FROM tasks WHERE document_id = d.id AND +checked = 0), \
+     (SELECT due_at FROM tasks WHERE document_id = d.id AND +checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
+     (SELECT due_all_day FROM tasks WHERE document_id = d.id AND +checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
      d.kind, d.agent_created, d.agent_changed_at";
+/// Tags mit der Zahl ihrer Dokumente (außerhalb des Papierkorbs), ohne Dokumente mit einem Tag
+/// aus der JSON-Liste `?1`. Von den Dokumenten aus über den Primärschlüssel von `tags`; `+t.tag`
+/// hält SQLite davon ab, über `idx_tags_tag` zu gruppieren und dabei für jede Tag-Zeile in die
+/// Tabelle zu springen (20 000 Notizen: 130 ms statt 30–40 ms). Test: `tag_counts_avoid_tag_index`.
+const TAG_COUNTS_SQL: &str = "SELECT t.tag, count(DISTINCT t.document_id) \
+     FROM documents d JOIN tags t ON t.document_id = d.id \
+     WHERE d.deleted_at IS NULL \
+       AND d.id NOT IN (SELECT document_id FROM tags WHERE tag IN (SELECT value FROM json_each(?1))) \
+     GROUP BY +t.tag ORDER BY 2 DESC, 1";
+
 /// Spalten einer Aufgabe vor `META_COLS` (Tabelle `tasks` als `t`), gelesen von [`task_from_row`].
 const TASK_COLS: &str =
     "t.document_id, t.block_id, t.text, t.checked, t.checked_at, t.due_at, t.due_all_day, t.status";
@@ -128,6 +146,7 @@ impl Store {
             agent_write: false,
         };
         store.refresh_derived()?;
+        db::optimize_on_open(&store.conn);
         Ok(store)
     }
 
@@ -154,6 +173,12 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Statistiken für den Abfrageplaner auffrischen, wo nötig (`PRAGMA optimize`). Für lange
+    /// laufende Prozesse: die App ruft das stündlich auf (meist ohne Arbeit). Fehler werden ignoriert.
+    pub fn optimize(&self) {
+        db::optimize(&self.conn);
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -221,6 +246,13 @@ impl Store {
             "UPDATE documents SET kind = 'topic', title = ?2 WHERE id = ?1",
             params![meta.id, title.trim()],
         )?;
+        // Titel suchbar machen wie in `set_title`.
+        if !title.trim().is_empty() {
+            tx.execute(
+                "INSERT INTO search_text (document_id, block_id, text) VALUES (?1, '', ?2)",
+                params![meta.id, title.trim()],
+            )?;
+        }
         let meta = load_meta(&tx, &meta.id)?;
         // Die eben angelegte Fassung (Notiz ohne Titel) gilt nicht: gleich als Thema festhalten.
         tx.execute(
@@ -414,12 +446,12 @@ impl Store {
         )?;
         mark_agent(&tx, id, agent, now)?;
         tx.execute(
-            "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ''",
+            "DELETE FROM search_text WHERE document_id = ?1 AND block_id = ''",
             [id],
         )?;
         if !title.trim().is_empty() {
             tx.execute(
-                "INSERT INTO blocks_fts (document_id, block_id, text) VALUES (?1, '', ?2)",
+                "INSERT INTO search_text (document_id, block_id, text) VALUES (?1, '', ?2)",
                 params![id, title],
             )?;
         }
@@ -477,19 +509,70 @@ impl Store {
         to: Option<i64>,
         tag: Option<&str>,
     ) -> Result<Vec<DocumentMeta>> {
-        let sql = format!(
-            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND (?4 IS NULL OR d.kind = ?4) \
+        Ok(self.list_metas_page(kind, from, to, tag, &[], None)?.0)
+    }
+
+    /// Notizen wie [`Self::list_documents`], aber ohne Dokumente mit einem der Tags in `exclude`
+    /// und höchstens `limit` (neueste zuerst). Dazu die Gesamtzahl ohne Limit. Für Agenten
+    /// (private Dokumente ausblenden), ohne erst alle Dokumente zu laden.
+    pub fn list_documents_page(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+        tag: Option<&str>,
+        exclude: &[&str],
+        limit: usize,
+    ) -> Result<(Vec<DocumentMeta>, usize)> {
+        let (docs, total) = self.list_metas_page(
+            Some(DocumentKind::Note),
+            from,
+            to,
+            tag,
+            exclude,
+            Some(limit),
+        )?;
+        Ok((docs, total.unwrap_or_default()))
+    }
+
+    /// Gemeinsame Abfrage der Dokumentlisten. Mit `limit` auch die Gesamtzahl.
+    fn list_metas_page(
+        &self,
+        kind: Option<DocumentKind>,
+        from: Option<i64>,
+        to: Option<i64>,
+        tag: Option<&str>,
+        exclude: &[&str],
+        limit: Option<usize>,
+    ) -> Result<(Vec<DocumentMeta>, Option<usize>)> {
+        let filter = "d.deleted_at IS NULL AND (?4 IS NULL OR d.kind = ?4) \
              AND (?1 IS NULL OR d.anchor_at >= ?1) AND (?2 IS NULL OR d.anchor_at <= ?2) \
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM tags t WHERE t.document_id = d.id AND t.tag = ?3)) \
-             ORDER BY d.anchor_at DESC, d.id DESC"
-        );
+             AND d.id NOT IN (SELECT document_id FROM tags WHERE tag IN (SELECT value FROM json_each(?5)))";
         let tag = tag.map(normalize_tag);
+        let exclude: Vec<String> = exclude.iter().map(|t| normalize_tag(t)).collect();
+        let exclude = serde_json::to_string(&exclude)?;
+        let kind = kind.map(DocumentKind::as_str);
+        let sql = format!(
+            "SELECT {META_COLS} FROM documents d WHERE {filter} \
+             ORDER BY d.anchor_at DESC, d.id DESC LIMIT ?6"
+        );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(
-            params![from, to, tag, kind.map(DocumentKind::as_str)],
-            meta_from_row,
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let max = limit.map_or(-1, |l| l as i64);
+        let rows = stmt.query_map(params![from, to, tag, kind, exclude, max], meta_from_row)?;
+        let docs: Vec<DocumentMeta> = rows.collect::<rusqlite::Result<_>>()?;
+        let total = match limit {
+            Some(l) if docs.len() >= l => {
+                let n: i64 = self.conn.query_row(
+                    &format!("SELECT count(*) FROM documents d WHERE {filter}"),
+                    params![from, to, tag, kind, exclude],
+                    |r| r.get(0),
+                )?;
+                Some(n as usize)
+            }
+            Some(_) => Some(docs.len()),
+            None => None,
+        };
+        Ok((docs, total))
     }
 
     /// Themen mit der Zahl der Notizen, die sie verlinken; zuletzt aktive zuerst (bearbeitet oder
@@ -733,14 +816,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<ParallelDocument>> {
         load_meta(&self.conn, id)?;
-        let sql = format!(
-            "SELECT {META_COLS}, p.f, p.t FROM documents d JOIN ( \
-               SELECT o.document_id AS doc, min(o.valid_from) AS f, max(o.last_edit) AS t \
-               FROM block_versions o JOIN block_versions m ON m.document_id = ?1 \
-               WHERE o.document_id <> ?1 AND o.valid_from <= m.last_edit + ?2 AND o.last_edit >= m.valid_from - ?2 \
-               GROUP BY o.document_id) p ON p.doc = d.id \
-             WHERE d.deleted_at IS NULL ORDER BY p.t DESC LIMIT ?3"
-        );
+        let sql = parallel_sql();
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![id, margin_ms, limit as i64], |r| {
             Ok(ParallelDocument {
@@ -847,49 +923,75 @@ impl Store {
         if tags.is_empty() && terms.is_empty() {
             return Ok(Vec::new());
         }
-        let mut hits: Vec<SearchHit> = Vec::new();
         if terms.is_empty() {
-            for meta in self.list_metas(None, None, None, Some(&tags[0]))? {
-                hits.push(SearchHit {
+            let mut hits: Vec<SearchHit> = self
+                .list_metas(None, None, None, Some(&tags[0]))?
+                .into_iter()
+                .filter(|meta| tags.iter().all(|t| meta.tags.contains(t)))
+                .map(|meta| SearchHit {
                     excerpt: meta.snippet.clone(),
                     meta,
-                });
-            }
-        } else {
-            // Bester Treffer (nach FTS-Rang) je Dokument.
-            let mut stmt = self.conn.prepare(
-                "SELECT document_id, snippet(blocks_fts, 2, ?2, ?3, '…', 12) FROM blocks_fts \
-                 WHERE blocks_fts MATCH ?1 ORDER BY rank",
-            )?;
-            let mut seen = HashSet::new();
-            let mut rows = stmt.query(params![
-                terms.join(" "),
-                HIT_START.to_string(),
-                HIT_END.to_string()
-            ])?;
-            while let Some(r) = rows.next()? {
-                let doc: String = r.get(0)?;
-                if seen.insert(doc.clone()) {
-                    let meta = load_meta(&self.conn, &doc)?;
-                    if meta.deleted_at.is_none() {
-                        hits.push(SearchHit {
-                            meta,
-                            excerpt: r.get(1)?,
-                        });
-                    }
-                }
-            }
+                })
+                .collect();
+            hits.sort_by(|a, b| {
+                (b.meta.kind == DocumentKind::Topic)
+                    .cmp(&(a.meta.kind == DocumentKind::Topic))
+                    .then_with(|| b.meta.anchor_at.cmp(&a.meta.anchor_at))
+                    .then_with(|| b.meta.id.cmp(&a.meta.id))
+            });
+            hits.truncate(limit);
+            return Ok(hits);
         }
-        hits.retain(|h| tags.iter().all(|t| h.meta.tags.contains(t)));
-        // Themen zuerst (sie sind die Nachschlage-Seiten), dann nach Ankerzeit.
-        hits.sort_by(|a, b| {
-            (b.meta.kind == DocumentKind::Topic)
-                .cmp(&(a.meta.kind == DocumentKind::Topic))
-                .then_with(|| b.meta.anchor_at.cmp(&a.meta.anchor_at))
-                .then_with(|| b.meta.id.cmp(&a.meta.id))
-        });
-        hits.truncate(limit);
-        Ok(hits)
+        // Je Dokument der passendste Block (FTS-Rang). Themen zuerst (sie sind die
+        // Nachschlage-Seiten), dann nach Ankerzeit; sortiert und begrenzt wird in SQL, damit
+        // Metadaten und Auszug (`snippet`) nur für die angezeigten Treffer entstehen – vorher für
+        // jeden Treffer der ganzen Bibliothek. Test: `search_limit_keeps_order_filters_and_best_excerpt`.
+        let tag_filter: String = (0..tags.len())
+            .map(|i| {
+                format!(
+                    " AND EXISTS (SELECT 1 FROM tags t WHERE t.document_id = d.id AND t.tag = ?{})",
+                    i + 3
+                )
+            })
+            .collect();
+        let sql = format!(
+            "WITH best AS ( \
+               SELECT document_id, rid FROM ( \
+                 SELECT document_id, rowid AS rid, \
+                        row_number() OVER (PARTITION BY document_id ORDER BY rank, rowid) AS n \
+                 FROM blocks_fts WHERE blocks_fts MATCH ?1) \
+               WHERE n = 1), \
+             top AS ( \
+               SELECT d.id AS id, b.rid AS rid, d.kind = 'topic' AS topic, d.anchor_at AS at \
+               FROM best b JOIN documents d ON d.id = b.document_id \
+               WHERE d.deleted_at IS NULL{tag_filter} \
+               ORDER BY topic DESC, at DESC, d.id DESC LIMIT ?2) \
+             SELECT {META_COLS}, top.rid FROM top JOIN documents d ON d.id = top.id \
+             ORDER BY top.topic DESC, top.at DESC, d.id DESC"
+        );
+        let mut args: Vec<rusqlite::types::Value> =
+            vec![terms.join(" ").into(), (limit as i64).into()];
+        args.extend(tags.into_iter().map(Into::into));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let found: Vec<(DocumentMeta, i64)> = stmt
+            .query_map(rusqlite::params_from_iter(&args), |r| {
+                Ok((meta_from_row(r)?, r.get(META_COL_COUNT)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut excerpt = self.conn.prepare(
+            "SELECT snippet(blocks_fts, 2, ?2, ?3, '…', 12) FROM blocks_fts \
+             WHERE blocks_fts MATCH ?1 AND rowid = ?4",
+        )?;
+        found
+            .into_iter()
+            .map(|(meta, rid)| {
+                let excerpt = excerpt.query_row(
+                    params![args[0], HIT_START.to_string(), HIT_END.to_string(), rid],
+                    |r| r.get(0),
+                )?;
+                Ok(SearchHit { meta, excerpt })
+            })
+            .collect()
     }
 
     /// Vorschläge für das `@`-Menü: Titel/Textanfang enthält `query`; Themen zuerst, dann nach
@@ -924,11 +1026,17 @@ impl Store {
 
     /// Alle Tags nicht gelöschter Dokumente mit Anzahl Dokumente, häufigste zuerst.
     pub fn all_tags(&self) -> Result<Vec<(String, i64)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT t.tag, count(DISTINCT t.document_id) FROM tags t JOIN documents d ON d.id = t.document_id \
-             WHERE d.deleted_at IS NULL GROUP BY t.tag ORDER BY 2 DESC, 1",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        self.tag_counts(&[])
+    }
+
+    /// Wie [`Self::all_tags`], aber ohne Dokumente mit einem der Tags in `exclude` – und ohne
+    /// diese Tags selbst (für Agenten: private Dokumente bleiben unsichtbar).
+    pub fn tag_counts(&self, exclude: &[&str]) -> Result<Vec<(String, i64)>> {
+        let exclude: Vec<String> = exclude.iter().map(|t| normalize_tag(t)).collect();
+        let mut stmt = self.conn.prepare(TAG_COUNTS_SQL)?;
+        let rows = stmt.query_map([serde_json::to_string(&exclude)?], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -982,6 +1090,20 @@ impl Store {
             open.extend(query(true, done_limit as i64)?);
         }
         Ok(open)
+    }
+
+    /// Nur die erledigten Aufgaben aus [`Self::list_tasks`] (höchstens `limit`, zuletzt abgehakte
+    /// zuerst), ohne erst alle offenen zu laden.
+    pub fn list_done_tasks(&self, limit: usize) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {TASK_COLS}, {META_COLS} \
+             FROM tasks t JOIN documents d ON d.id = t.document_id \
+             WHERE d.deleted_at IS NULL AND t.checked = 1 AND t.status != 'archived' \
+             ORDER BY t.checked_at DESC, d.anchor_at DESC, d.id LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![limit as i64], task_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Hakt eine Aufgabe ab oder öffnet sie wieder (Phase erledigt bzw. offen; ein Status-Chip fällt
@@ -1223,7 +1345,7 @@ impl Store {
         tx.commit()?;
         // Anhänge, auf die jetzt nichts mehr verweist, sind mit weg.
         self.gc_attachments()?;
-        self.conn.execute_batch("VACUUM")?;
+        self.erase_deleted()?;
         Ok(())
     }
 
@@ -1268,8 +1390,22 @@ impl Store {
         }
         tx.commit()?;
         self.gc_attachments()?;
-        self.conn.execute_batch("VACUUM")?;
+        self.erase_deleted()?;
         Ok(ids.len())
+    }
+
+    /// Nach endgültigem Löschen: Gelöschtes auch physisch aus der Datei entfernen. FTS5 behält die
+    /// Wörter gelöschter Einträge in seinen Indexsegmenten, bis diese zusammengeführt werden –
+    /// `VACUUM` allein ändert daran nichts. `optimize` führt alle Segmente zusammen (kostet bei
+    /// großen Bibliotheken etwas, endgültiges Löschen ist aber selten), danach überschreibt
+    /// `VACUUM` mit `secure_delete` die freien Seiten.
+    pub(crate) fn erase_deleted(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO blocks_fts (blocks_fts) VALUES ('optimize')",
+            [],
+        )?;
+        self.conn.execute_batch("VACUUM")?;
+        Ok(())
     }
 
     // ------------------------------------------------------------------ Einstellungen
@@ -1319,6 +1455,27 @@ pub(crate) fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, 
     Ok(rows
         .map(|r| r.map(|fb| (fb.id.clone(), fb)))
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Abfrage für [`Store::parallel`] (Parameter: Dokument, Spielraum in ms, Höchstzahl).
+fn parallel_sql() -> String {
+    // Überschneidung zweier Fassungen: o beginnt vor dem Ende von m und endet nach dessen
+    // Beginn (je ± margin). Keine Fassung dauert länger als `span` (die längste, über
+    // `idx_bv_span` sofort bekannt), also beginnt jede passende Fassung o frühestens
+    // `span` vor dem Beginn von m. Diese Grenze ändert das Ergebnis nicht, lässt aber
+    // `idx_bv_time` greifen statt alle Fassungen der Bibliothek zu lesen.
+    // Test: `parallel_finds_long_coalesced_versions`, `parallel_uses_time_index`.
+    format!(
+        "SELECT {META_COLS}, p.f, p.t FROM documents d JOIN ( \
+           SELECT o.document_id AS doc, min(o.valid_from) AS f, max(o.last_edit) AS t \
+           FROM block_versions m \
+           JOIN (SELECT coalesce(max(last_edit - valid_from), 0) AS span FROM block_versions) s \
+           JOIN block_versions o \
+             ON o.valid_from BETWEEN m.valid_from - ?2 - s.span AND m.last_edit + ?2 \
+           WHERE m.document_id = ?1 AND o.document_id <> ?1 AND o.last_edit >= m.valid_from - ?2 \
+           GROUP BY o.document_id) p ON p.doc = d.id \
+         WHERE d.deleted_at IS NULL ORDER BY p.t DESC LIMIT ?3"
+    )
 }
 
 fn flat_to_block(fb: &FlatBlock) -> Block {
@@ -1473,7 +1630,7 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
         params![doc, block_id],
     )?;
     tx.execute(
-        "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ?2",
+        "DELETE FROM search_text WHERE document_id = ?1 AND block_id = ?2",
         params![doc, block_id],
     )?;
     tx.execute(
@@ -1696,7 +1853,7 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) 
     }
     if !ex.text.is_empty() {
         tx.execute(
-            "INSERT INTO blocks_fts (document_id, block_id, text) VALUES (?1, ?2, ?3)",
+            "INSERT INTO search_text (document_id, block_id, text) VALUES (?1, ?2, ?3)",
             params![doc, fb.id, ex.text],
         )?;
     }
@@ -1732,7 +1889,7 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM links WHERE source_document_id = ?1",
         "DELETE FROM tags WHERE document_id = ?1",
         "DELETE FROM mentions WHERE document_id = ?1",
-        "DELETE FROM blocks_fts WHERE document_id = ?1",
+        "DELETE FROM search_text WHERE document_id = ?1",
         "DELETE FROM tasks WHERE document_id = ?1",
         "DELETE FROM reminders_sent WHERE document_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
@@ -1740,4 +1897,188 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         tx.execute(sql, [id])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Schritte des Abfrageplans (`EXPLAIN QUERY PLAN`), die die Tabelle `tasks` lesen.
+    fn task_steps(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["x"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        plan.into_iter().filter(|d| d.contains("tasks")).collect()
+    }
+
+    fn assert_by_document(steps: &[String]) {
+        assert_eq!(
+            steps.len(),
+            3,
+            "drei Aufgaben-Unterabfragen erwartet: {steps:#?}"
+        );
+        for step in steps {
+            assert!(
+                step.contains("document_id=?") && !step.contains("idx_tasks_checked"),
+                "Aufgaben je Dokument müssen über den Primärschlüssel gelesen werden, nicht über \
+                 alle offenen Aufgaben der Bibliothek: {steps:#?}"
+            );
+        }
+    }
+
+    /// Regression: Ohne Statistiken nahm SQLite für `document_id = ? AND checked = 0` den Index
+    /// `idx_tasks_checked` und las so je Dokument alle offenen Aufgaben (Timeline und Suche bei
+    /// großen Bibliotheken: Minuten statt Millisekunden).
+    #[test]
+    fn meta_query_uses_task_primary_key() {
+        let sql = format!("SELECT {META_COLS} FROM documents d WHERE d.id = ?1");
+        // Frisch migriert, ohne Statistiken – so sah jede bestehende Bibliothek aus.
+        let conn = db::open_in_memory().unwrap();
+        let has_stats: bool = conn
+            .query_row(
+                "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'sqlite_stat1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!has_stats);
+        assert_by_document(&task_steps(&conn, &sql));
+
+        // Mit Statistiken: viele offene Aufgaben in wenigen Dokumenten (ungünstigster Fall).
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 2999) \
+             INSERT INTO tasks (document_id, block_id, checked, text, status) \
+             SELECT 'd' || (i % 3), 'b' || i, i % 5 = 0, '', 'open' FROM n; ANALYZE;",
+        )
+        .unwrap();
+        assert_by_document(&task_steps(&conn, &sql));
+    }
+
+    /// Regression: Löschen aus dem Suchindex (bei jedem gespeicherten Block) geht über einen Index,
+    /// nicht über die ganze Tabelle (vorher `blocks_fts` mit UNINDEXED-Spalten).
+    #[test]
+    fn search_text_delete_uses_index() {
+        let conn = db::open_in_memory().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN DELETE FROM search_text WHERE document_id = ?1 AND block_id = ?2",
+            )
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["d", "b"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|d| d.contains("idx_search_text_block")),
+            "{plan:#?}"
+        );
+    }
+
+    fn paragraph(id: &str, text: &str) -> Block {
+        Block {
+            id: id.into(),
+            kind: "paragraph".into(),
+            props: serde_json::json!({}),
+            content: Some(serde_json::json!([{ "type": "text", "text": text, "styles": {} }])),
+            children: vec![],
+        }
+    }
+
+    /// Volltextindex und Inhaltstabelle bleiben nach allen Schreibwegen gleich (FTS5
+    /// `integrity-check` mit Abgleich gegen `search_text`), und die Suche findet den neuen Stand.
+    #[test]
+    fn search_index_stays_in_sync_with_search_text() {
+        let mut s = Store::open_in_memory().unwrap();
+        let check = |s: &Store| {
+            s.conn
+                .execute(
+                    "INSERT INTO blocks_fts (blocks_fts, rank) VALUES ('integrity-check', 1)",
+                    [],
+                )
+                .unwrap();
+        };
+        let found = |s: &Store, q: &str| s.search(q, 10).unwrap().len();
+        let a = s.create_document(1_000, "Europe/Berlin", None).unwrap().id;
+        let b = s.create_document(2_000, "Europe/Berlin", None).unwrap().id;
+        s.set_title(&a, "Wattturnier", 3_000).unwrap();
+        s.save_document(
+            &a,
+            &[paragraph("x", "Preise besorgen"), paragraph("y", "Karten")],
+            4_000,
+        )
+        .unwrap();
+        s.save_document(&b, &[paragraph("x", "Preise vergleichen")], 4_000)
+            .unwrap();
+        check(&s);
+        assert_eq!(found(&s, "Preise"), 2);
+        // Ändern, Löschen eines Blocks, Umbenennen
+        s.save_document(&a, &[paragraph("x", "Pokale besorgen")], 5_000)
+            .unwrap();
+        s.set_title(&a, "Schafkopfturnier", 6_000).unwrap();
+        check(&s);
+        assert_eq!(found(&s, "Preise"), 1);
+        assert_eq!(found(&s, "Karten"), 0);
+        assert_eq!(found(&s, "Wattturnier"), 0);
+        assert_eq!(found(&s, "Schafkopf"), 1);
+        assert_eq!(found(&s, "Pokale"), 1);
+        // Titel leeren, endgültig löschen
+        s.set_title(&a, "", 7_000).unwrap();
+        s.trash(&b, 8_000).unwrap();
+        s.purge(&b).unwrap();
+        check(&s);
+        assert_eq!(found(&s, "Preise"), 0);
+        let rows: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM search_text", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "nur noch „Pokale besorgen“");
+    }
+
+    /// Regression: `parallel` liest die Fassungen anderer Dokumente über den Zeitindex (mit der
+    /// längsten Fassungsdauer aus `idx_bv_span`), nicht alle Fassungen der Bibliothek.
+    #[test]
+    fn parallel_uses_time_index() {
+        let conn = db::open_in_memory().unwrap();
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", parallel_sql()))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["d", 1, 10], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|d| d.contains("idx_bv_time (valid_from>? AND valid_from<?)")),
+            "{plan:#?}"
+        );
+        assert!(plan.iter().any(|d| d.contains("idx_bv_span")), "{plan:#?}");
+        assert!(!plan.iter().any(|d| d.starts_with("SCAN o")), "{plan:#?}");
+    }
+
+    /// Regression: Tags werden nicht über `idx_tags_tag` gezählt (ein Tabellenzugriff je Tag-Zeile).
+    #[test]
+    fn tag_counts_avoid_tag_index() {
+        let conn = db::open_in_memory().unwrap();
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {TAG_COUNTS_SQL}"))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["[]"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        // Je nach Statistik liest SQLite `tags` sequenziell oder je Dokument über den
+        // Primärschlüssel (beides 30–40 ms bei 20 000 Notizen), nur nicht über `idx_tags_tag`.
+        assert!(
+            !plan
+                .iter()
+                .any(|d| d.contains("SCAN t USING INDEX idx_tags_tag")),
+            "{plan:#?}"
+        );
+    }
 }

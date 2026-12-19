@@ -22,6 +22,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_agent_provenance.sql"),
     include_str!("../migrations/0011_calendars.sql"),
     include_str!("../migrations/0012_mail_inbox.sql"),
+    include_str!("../migrations/0013_search_text.sql"),
+    include_str!("../migrations/0014_version_span.sql"),
+    include_str!("../migrations/0015_topic_titles.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.
@@ -60,6 +63,21 @@ fn pragmas(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
     Ok(())
+}
+
+/// Statistiken für den Abfrageplaner (`sqlite_stat1`) beim Öffnen: analysiert Tabellen, die noch
+/// keine haben oder deren Größe sich stark geändert hat (`PRAGMA optimize=0x10002`, wie es die
+/// SQLite-Doku für lange offene Verbindungen empfiehlt). `analysis_limit` begrenzt die Arbeit
+/// auch bei großen Bibliotheken auf Millisekunden. Ohne Statistiken wählte SQLite bei manchen
+/// Abfragen Indexe, die mit der Bibliotheksgröße quadratisch langsamer wurden (siehe `META_COLS`).
+/// Fehler werden ignoriert: Statistiken sind eine Optimierung, kein Grund, nicht zu öffnen.
+pub fn optimize_on_open(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA analysis_limit = 400; PRAGMA optimize = 0x10002;");
+}
+
+/// Wie [`optimize_on_open`], für zwischendurch (`PRAGMA optimize` ohne Zusatz).
+pub fn optimize(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA analysis_limit = 400; PRAGMA optimize;");
 }
 
 /// Wendet fehlende Migrationen an. Eine Datenbank aus einer neueren Version wird abgelehnt.
@@ -102,6 +120,46 @@ mod tests {
         }
         // Zweites Öffnen darf nichts erneut anwenden (würde an CREATE TABLE scheitern).
         open(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Beim Öffnen entstehen Statistiken für den Abfrageplaner (`PRAGMA optimize`), auch für eine
+    /// bestehende Bibliothek, die noch nie analysiert wurde.
+    #[test]
+    fn opening_the_store_creates_planner_statistics() {
+        let dir = std::env::temp_dir().join(format!("weile-db-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 999) \
+                 INSERT INTO tasks (document_id, block_id, checked, text, status) \
+                 SELECT 'd' || (i % 50), 'b' || i, i % 2, '', 'open' FROM n;",
+            )
+            .unwrap();
+        }
+        let stats = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'",
+                [],
+                |r| r.get(0),
+            )
+            .and_then(|n: i64| {
+                if n == 0 {
+                    return Ok(0);
+                }
+                conn.query_row(
+                    "SELECT count(*) FROM sqlite_stat1 WHERE tbl = 'tasks'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap()
+        };
+        assert_eq!(stats(&Connection::open(&path).unwrap()), 0);
+        drop(crate::Store::open(&path).unwrap());
+        assert!(stats(&Connection::open(&path).unwrap()) > 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -149,11 +207,100 @@ mod tests {
         assert_eq!(status, ["closed", "open"]);
     }
 
+    /// 0013: Der bisherige Suchindex wird in `search_text` übernommen; Suche und Index stimmen.
+    #[test]
+    fn search_text_migration_takes_over_existing_index() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..12] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 12).unwrap();
+        conn.execute_batch(
+            "INSERT INTO blocks_fts (document_id, block_id, text) VALUES \
+               ('d', '', 'Wattturnier'), ('d', 'a', 'Preise besorgen'), ('e', 'a', 'Übermorgen');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let rows: Vec<(String, String, String)> = conn
+            .prepare("SELECT document_id, block_id, text FROM search_text ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], ("d".into(), "a".into(), "Preise besorgen".into()));
+        let hits = |q: &str| -> Vec<String> {
+            conn.prepare("SELECT document_id FROM blocks_fts WHERE blocks_fts MATCH ?1")
+                .unwrap()
+                .query_map([q], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(hits("preise"), ["d"]);
+        assert_eq!(hits("ubermorgen"), ["e"]);
+        conn.execute(
+            "INSERT INTO blocks_fts (blocks_fts, rank) VALUES ('integrity-check', 1)",
+            [],
+        )
+        .unwrap();
+        // Löschen über die Inhaltstabelle nimmt den Eintrag aus dem Index (Trigger).
+        conn.execute(
+            "DELETE FROM search_text WHERE document_id = 'd' AND block_id = 'a'",
+            [],
+        )
+        .unwrap();
+        assert!(hits("preise").is_empty());
+    }
+
+    /// 0015: Titel von Themen, die ohne Suchindex-Eintrag angelegt wurden, werden nachgetragen;
+    /// vorhandene Titel-Einträge bleiben einfach.
+    #[test]
+    fn topic_titles_migration_fills_in_missing_titles() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..14] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 14).unwrap();
+        conn.execute_batch(
+            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at, kind) VALUES \
+               ('t', 'Projekt Halle', 1, 'UTC', 1, 1, 'topic'), \
+               ('n', 'Notiz', 1, 'UTC', 1, 1, 'note'), \
+               ('e', '  ', 1, 'UTC', 1, 1, 'topic');
+             INSERT INTO search_text (document_id, block_id, text) VALUES ('n', '', 'Notiz');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT document_id, text FROM search_text WHERE block_id = '' ORDER BY document_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("n".into(), "Notiz".into()),
+                ("t".into(), "Projekt Halle".into())
+            ]
+        );
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM blocks_fts WHERE blocks_fts MATCH 'halle'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
     #[test]
     fn fts5_is_available() {
         let conn = open_in_memory().unwrap();
         conn.execute(
-            "INSERT INTO blocks_fts(document_id, block_id, text) VALUES ('d', 'b', 'Übermorgen')",
+            "INSERT INTO search_text (document_id, block_id, text) VALUES ('d', 'b', 'Übermorgen')",
             [],
         )
         .unwrap();

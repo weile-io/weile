@@ -196,13 +196,11 @@ pub fn list_notes(store: &Store, a: ListArgs, tz: &TimeZone) -> ToolResult {
             .map(|s| time::parse(s, tz, true))
             .transpose()?;
     let limit = a.limit.unwrap_or(30).clamp(1, 200);
-    let docs = store
-        .list_documents(from, to, a.tag.as_deref())
+    let (visible, total) = store
+        .list_documents_page(from, to, a.tag.as_deref(), &PRIVATE_TAGS, limit)
         .map_err(err)?;
-    let visible: Vec<DocumentMeta> = docs.into_iter().filter(|m| !is_private(m)).collect();
-    let total = visible.len();
     let mut out = list(
-        visible.into_iter().take(limit).map(|m| (m, String::new())),
+        visible.into_iter().map(|m| (m, String::new())),
         "No documents in this time range.",
     );
     if total > limit {
@@ -615,6 +613,28 @@ mod tests {
             &tz()
         )
         .is_err());
+    }
+
+    /// Begrenzt: die neuesten zuerst, und die Gesamtzahl zählt private Dokumente nicht mit.
+    #[test]
+    fn list_limit_counts_without_private_documents() {
+        let (mut s, _, b, p) = sample();
+        let trashed = doc(&mut s, T0 + 3 * H, "Weg", "x ", &[]);
+        s.trash(&trashed, T0 + 3 * H).unwrap();
+        let out = list_notes(
+            &s,
+            ListArgs {
+                from: None,
+                to: None,
+                tag: None,
+                limit: Some(1),
+            },
+            &tz(),
+        )
+        .unwrap();
+        assert!(out.contains(&b), "{out}");
+        assert!(!out.contains(&p) && !out.contains(&trashed), "{out}");
+        assert!(out.contains("(1 of 2 shown;"), "{out}");
     }
 
     #[test]

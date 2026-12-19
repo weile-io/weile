@@ -523,6 +523,30 @@ fn parallel_finds_documents_edited_at_the_same_time() {
     assert!(s.parallel(&me, 0, 10).unwrap().is_empty());
 }
 
+/// Eine Fassung, die durch Zusammenfassen lange gedauert hat (hier 10 Stunden), überschneidet sich
+/// mit einer Bearbeitung in ihrer Mitte, obwohl sie lange vorher begann. Schützt die Zeitgrenze,
+/// mit der `parallel` den Zeitindex nutzt: Sie muss sich nach der längsten Fassung richten.
+#[test]
+fn parallel_finds_long_coalesced_versions() {
+    let mut s = store().with_coalesce_ms(11 * 60 * MIN);
+    let long = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&long, &[p("a", "1")], T0).unwrap();
+    s.save_document(&long, &[p("a", "2")], T0 + 600 * MIN)
+        .unwrap();
+    let mut s = s.with_coalesce_ms(0);
+    let me = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&me, &[p("m", "x")], T0 + 300 * MIN)
+        .unwrap();
+    let par = s.parallel(&me, 5 * MIN, 10).unwrap();
+    assert_eq!(par.len(), 1, "{par:?}");
+    assert_eq!(par[0].meta.id, long);
+    assert_eq!((par[0].from, par[0].to), (T0, T0 + 600 * MIN));
+    // Und umgekehrt: von der langen Fassung aus gesehen.
+    let par = s.parallel(&long, 5 * MIN, 10).unwrap();
+    assert_eq!(par.len(), 1);
+    assert_eq!(par[0].meta.id, me);
+}
+
 #[test]
 fn backlinks_follow_doc_links_and_update_on_edit() {
     let mut s = store();
@@ -582,6 +606,83 @@ fn tags_are_derived_per_document() {
     );
     s.save_document(&a, &[], T0 + MIN).unwrap();
     assert!(s.get_meta(&a).unwrap().tags.is_empty());
+}
+
+/// Mehr Treffer als `limit`: Themen zuerst, dann die neuesten Notizen; der Papierkorb und
+/// Dokumente ohne alle gesuchten Tags fallen weg; der Auszug kommt aus dem passendsten Block.
+#[test]
+fn search_limit_keeps_order_filters_and_best_excerpt() {
+    let mut s = store();
+    let mut notes = Vec::new();
+    for i in 0..30 {
+        let id = s.create_document(T0, TZ, Some(T0 + i * MIN)).unwrap().id;
+        let mut blocks = vec![p(
+            "1",
+            &format!("Kaffee Nummer {i} und ein langer Satz ohne Bezug"),
+        )];
+        if i % 2 == 0 {
+            blocks.push(rich("2", json!([tag("verein")])));
+        }
+        s.save_document(&id, &blocks, T0).unwrap();
+        notes.push(id);
+    }
+    let topic = s.create_topic(T0, TZ, "Kaffeeküche").unwrap().id;
+    // Neueste Notiz im Papierkorb; die zweitneueste hat einen besser passenden zweiten Block.
+    s.trash(&notes[29], T0).unwrap();
+    s.save_document(
+        &notes[28],
+        &[
+            p("1", "Kaffee Nummer 28 und ein langer Satz ohne Bezug"),
+            p("3", "Kaffee Kaffee Kaffee"),
+            rich("2", json!([tag("verein")])),
+        ],
+        T0 + MIN,
+    )
+    .unwrap();
+    let ids = |v: &[SearchHit]| v.iter().map(|h| h.meta.id.clone()).collect::<Vec<_>>();
+
+    let hits = s.search("kaffee", 4).unwrap();
+    assert_eq!(
+        ids(&hits),
+        [
+            topic.clone(),
+            notes[28].clone(),
+            notes[27].clone(),
+            notes[26].clone()
+        ]
+    );
+    assert!(
+        hits[1]
+            .excerpt
+            .starts_with("\u{2}Kaffee\u{3} \u{2}Kaffee\u{3}"),
+        "Auszug aus dem passendsten Block: {}",
+        hits[1].excerpt
+    );
+    let hits = s.search("kaffee #verein", 3).unwrap();
+    assert_eq!(
+        ids(&hits),
+        [notes[28].clone(), notes[26].clone(), notes[24].clone()]
+    );
+    assert_eq!(
+        s.search("kaffee", 100).unwrap().len(),
+        30,
+        "29 Notizen + Thema"
+    );
+}
+
+/// Regression: Ein mit Namen angelegtes Thema ist über seinen Titel zu finden, auch ohne Inhalt
+/// und ohne Umbenennen (vorher stand der Titel nicht im Suchindex).
+#[test]
+fn new_topic_is_found_by_its_title() {
+    let mut s = store();
+    let topic = s.create_topic(T0, TZ, "  Kaffeeküche ").unwrap().id;
+    let hits = s.search("kaffeekuche", 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].meta.id, topic);
+    s.set_title(&topic, "Teeküche", T0 + MIN).unwrap();
+    assert!(s.search("kaffeekuche", 10).unwrap().is_empty());
+    assert_eq!(s.search("teekuche", 10).unwrap().len(), 1);
+    assert!(s.create_topic(T0, TZ, "   ").is_ok());
 }
 
 #[test]
@@ -704,27 +805,113 @@ fn empty_trash_purges_all_deleted() {
     assert_eq!(s.empty_trash().unwrap(), 0);
 }
 
+/// Datei und WAL einer Bibliothek, kleingeschrieben (der Suchindex speichert Wörter klein).
+fn file_bytes_lower(path: &std::path::Path) -> Vec<u8> {
+    let mut bytes = std::fs::read(path).unwrap();
+    if let Ok(wal) = std::fs::read(path.with_extension("db-wal")) {
+        bytes.extend(wal);
+    }
+    bytes.to_ascii_lowercase()
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+/// Endgültig Gelöschtes ist auch aus der Datei verschwunden – als Text und als Wort im
+/// Volltextindex (FTS5 behält gelöschte Wörter sonst in seinen Segmenten, auch nach `VACUUM`).
 #[test]
 fn purged_data_is_gone_from_the_file() {
     let dir = std::env::temp_dir().join(format!("weile-purge-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("p.db");
-    let secret = "Streng-Geheimes-Passwort-4711";
+    let secret = "Streng-Geheimes-Zauberwortqx-4711";
     {
         let mut s = Store::open(&path).unwrap();
+        // Anderer Inhalt, damit der Index mehrere Segmente hat.
+        for i in 0..20 {
+            let other = s.create_document(T0, TZ, None).unwrap().id;
+            s.save_document(&other, &[p("1", &format!("Kaffee {i}"))], T0)
+                .unwrap();
+        }
         let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.set_title(&id, "Titelwortqy", T0).unwrap();
         s.save_document(&id, &[p("1", secret)], T0).unwrap();
         s.trash(&id, T0).unwrap();
         s.purge(&id).unwrap();
     }
-    let mut bytes = std::fs::read(&path).unwrap();
-    if let Ok(wal) = std::fs::read(path.with_extension("db-wal")) {
-        bytes.extend(wal);
-    }
+    let bytes = file_bytes_lower(&path);
     assert!(
-        !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+        !contains(&bytes, &secret.to_ascii_lowercase()),
         "Klartext noch in Datei/WAL"
     );
+    assert!(!contains(&bytes, "zauberwortqx"), "Wort noch im Suchindex");
+    assert!(!contains(&bytes, "titelwortqy"), "Titel noch im Suchindex");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Wie oben für „Papierkorb leeren“.
+#[test]
+fn emptied_trash_is_gone_from_the_file() {
+    let dir = std::env::temp_dir().join(format!("weile-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.db");
+    {
+        let mut s = Store::open(&path).unwrap();
+        let keep = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&keep, &[p("1", "Kaffee bleibt")], T0)
+            .unwrap();
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[p("1", "Muellwortqz")], T0).unwrap();
+        s.trash(&id, T0).unwrap();
+        assert_eq!(s.empty_trash().unwrap(), 1);
+        assert_eq!(s.search("kaffee", 10).unwrap().len(), 1);
+    }
+    assert!(!contains(&file_bytes_lower(&path), "muellwortqz"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Eine endgültig gelöschte Person verschwindet auch aus dem Suchindex der Notizen, die sie
+/// erwähnten (dort stand ihr Name als `@Name` im Text).
+#[test]
+fn purged_person_is_gone_from_the_file() {
+    let dir = std::env::temp_dir().join(format!("weile-purge-person-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.db");
+    {
+        let mut s = Store::open(&path).unwrap();
+        let person = s
+            .create_person(
+                &PersonData {
+                    first_name: "Vornamexq".into(),
+                    last_name: "Nachnamexq".into(),
+                    ..Default::default()
+                },
+                T0,
+            )
+            .unwrap()
+            .id;
+        let doc = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(
+            &doc,
+            &[rich(
+                "1",
+                json!([{"type": "text", "text": "Treffen mit ", "styles": {}},
+                       {"type": "personMention", "props": {"personId": person}}]),
+            )],
+            T0,
+        )
+        .unwrap();
+        assert_eq!(s.search("nachnamexq", 10).unwrap().len(), 1);
+        s.trash_person(&person, T0).unwrap();
+        s.purge_person(&person).unwrap();
+        assert!(s.search("nachnamexq", 10).unwrap().is_empty());
+    }
+    let bytes = file_bytes_lower(&path);
+    assert!(!contains(&bytes, "vornamexq"), "Name noch in Datei/WAL");
+    assert!(!contains(&bytes, "nachnamexq"), "Name noch in Datei/WAL");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

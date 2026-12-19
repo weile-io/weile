@@ -142,6 +142,9 @@ CREATE TABLE block_versions (
 );
 CREATE INDEX idx_bv_block ON block_versions(document_id, block_id, valid_from);
 CREATE INDEX idx_bv_time  ON block_versions(valid_from);
+-- Duration of a version (migration 0014): its maximum bounds the "edited in parallel" query,
+-- so that idx_bv_time can be used despite versions of any length.
+CREATE INDEX idx_bv_span ON block_versions((last_edit - valid_from));
 
 CREATE TABLE structure_versions (
   version_id  INTEGER PRIMARY KEY,
@@ -204,8 +207,19 @@ CREATE TABLE reminders_sent (              -- reminders sent (migration 0004), n
 );
 CREATE INDEX idx_tasks_checked ON tasks(checked, checked_at);
 
+-- Search text per block ('' = title); blocks_fts is its full-text index (external content,
+-- kept in step by triggers). Written and deleted only via search_text (migration 0013: before,
+-- blocks_fts held the text itself, and deleting by document_id/block_id scanned the whole table).
+CREATE TABLE search_text (
+  id          INTEGER PRIMARY KEY,
+  document_id TEXT NOT NULL,
+  block_id    TEXT NOT NULL,
+  text        TEXT NOT NULL
+);
+CREATE INDEX idx_search_text_block ON search_text(document_id, block_id);
 CREATE VIRTUAL TABLE blocks_fts USING fts5(
   document_id UNINDEXED, block_id UNINDEXED, text,
+  content = 'search_text', content_rowid = 'id',
   tokenize = 'unicode61 remove_diacritics 2'
 );
 ```
@@ -253,7 +267,7 @@ content.
      canonically).
      - new → `create`, changed → `update`, missing → `delete`.
    - Compare the ID structure (order + `children`) with `document_structure`.
-   - Update `blocks`, `document_structure`, `links`, `blocks_fts`.
+   - Update `blocks`, `document_structure`, `links`, `search_text` (and with it `blocks_fts`).
 3. **Coalescing:** if the last version of the same block is an `update`/`create` with
    `now - last_edit < 30 s`, **that row is overwritten** (`props`/`content`, `last_edit`) instead
    of creating a new one. `valid_from` stays the start of the editing phase. The same for the
@@ -358,7 +372,7 @@ sidebar is dropped for that time, because three columns would get too narrow.
 - **Delete permanently** (individually in the trash or "Empty trash", with confirmation): in one
   transaction remove all rows of the document from `documents`, `blocks`, `document_structure`,
   `block_versions`, `structure_versions`, `document_versions`, `links` (as source), `tags`,
-  `blocks_fts`. Incoming `links` remain visible as "target no longer exists".
+  `search_text` (and with it `blocks_fts`). Incoming `links` remain visible as "target no longer exists".
 - Then `PRAGMA secure_delete = ON` (set permanently) **and** `VACUUM`, so that the content also
   disappears physically from the file and the WAL. Notice to the user: backups/copies of the DB
   file are not affected.

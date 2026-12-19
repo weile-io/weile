@@ -113,7 +113,8 @@ pub fn set_dir(store: &mut Store, dir: Option<&std::path::Path>) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
-/// Prüft stündlich, ob die tägliche Sicherung fällig ist.
+/// Prüft stündlich, ob die tägliche Sicherung fällig ist, und frischt dabei bei Bedarf die Statistiken des
+/// Abfrageplaners auf (die App läuft oft wochenlang im Hintergrund; beim Öffnen allein veralten sie).
 pub fn start<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(CHECK_EVERY);
@@ -123,6 +124,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
         let result = {
             let db = app.state::<crate::SharedStore>();
             let Ok(store) = db.lock() else { continue };
+            store.optimize();
             store.daily_backup(&default, crate::now())
         };
         if let Err(e) = result {

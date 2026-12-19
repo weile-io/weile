@@ -4,8 +4,6 @@
 //! kommen aus `weile-core`. Private (`#privat`) und gelöschte Dokumente bleiben unsichtbar, wie
 //! überall im MCP-Server.
 
-use std::collections::BTreeMap;
-
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use rmcp::schemars::{self, JsonSchema};
@@ -138,7 +136,7 @@ pub fn list_tasks(store: &Store, a: TasksArgs, tz: &TimeZone, now: i64) -> ToolR
 
     let mut tasks = match phase {
         Phase::Archived => store.list_archived_tasks(DONE_LOAD),
-        Phase::Done => store.list_tasks(true, DONE_LOAD),
+        Phase::Done => store.list_done_tasks(DONE_LOAD),
         _ => store.list_tasks(false, 0),
     }
     .map_err(err)?;
@@ -173,24 +171,11 @@ pub fn list_tasks(store: &Store, a: TasksArgs, tz: &TimeZone, now: i64) -> ToolR
 }
 
 pub fn list_tags(store: &Store, _a: TagsArgs) -> ToolResult {
-    let docs = store.list_all_documents().map_err(err)?;
-    let mut counts: BTreeMap<String, (usize, i64)> = BTreeMap::new();
-    for m in docs.iter().filter(|m| !is_private(m)) {
-        for t in &m.tags {
-            let e = counts.entry(t.clone()).or_insert((0, 0));
-            e.0 += 1;
-            e.1 = e.1.max(m.updated_at);
-        }
-    }
-    // Die Privat-Tags selbst nicht nennen; Dokumente mit ihnen sind oben schon herausgefallen.
-    for p in PRIVATE_TAGS {
-        counts.remove(p);
-    }
-    if counts.is_empty() {
+    // Private Dokumente zählen nicht, und die Privat-Tags selbst werden nicht genannt.
+    let list = store.tag_counts(&PRIVATE_TAGS).map_err(err)?;
+    if list.is_empty() {
         return Ok("No tags.".into());
     }
-    let mut list: Vec<(String, usize)> = counts.into_iter().map(|(t, (n, _))| (t, n)).collect();
-    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(list
         .into_iter()
         .map(|(t, n)| format!("- #{t} · {n} document{}", if n == 1 { "" } else { "s" }))

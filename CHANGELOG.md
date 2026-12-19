@@ -9,8 +9,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 12 (mail inbox).
-> Weile 0.2.0 cannot open it afterwards. A backup is made automatically before the upgrade.
+> **Before updating:** this version upgrades the library to database schema 15 (mail inbox, faster
+> search index, searchable topic titles). Weile 0.2.0 cannot open it afterwards. A backup is made
+> automatically before the upgrade.
 
 ### Added
 
@@ -47,6 +48,40 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   Light and dark mode; all text colours meet WCAG AA contrast.
 
 ### Fixed
+
+- **Large libraries are fast again.** Lists of documents (timeline, search, command palette, the
+  tools for AI agents) read the open tasks of every listed document in a way that went through all
+  open tasks of the whole library each time. With 20 000 notes and 15 000 open tasks a search or
+  the full timeline took minutes; now it takes about 0.1–1.5 seconds. Weile also keeps statistics
+  for the database's query planner up to date (at startup and every hour).
+
+- **Faster lists for AI agents.** `list_tags`, `list_notes` and `list_tasks` with `phase: done`
+  now count, filter and limit in the database instead of loading every document first: with
+  20 000 notes about 3–30 ms instead of 100–200 ms. The tag list in the app uses the same query.
+
+- **Saving no longer slows down as the library grows.** Every saved paragraph had to go through
+  the whole search index to remove its old text: with 20 000 notes about 50 ms per change while
+  typing, and seconds to rename a note that others link to. The search text now has its own table
+  with an index (schema 13); saving a change takes about 1 ms, renaming about 15 ms. The first
+  start after the update converts the index once (about 2 seconds for 20 000 notes).
+
+- **Permanently deleted notes and people leave no words behind in the library file.** Deleting
+  permanently (trash, "Empty trash", deleting a person) removed the text, but the words stayed
+  readable inside the file's search index until it happened to be reorganised. The search index
+  is now compacted before the file is cleaned up.
+
+- **New topics can be found by their name.** A topic created with a name ("+ New topic", or by an
+  AI agent) was only found by the words in its text, not by its title, until it was renamed. The
+  update adds the titles of existing topics to the search index.
+
+- **"Edited in parallel" and search stay fast in large libraries.** "Edited in parallel" (sidebar
+  and the agents' `context_around`) went through every saved version in the library (20 000
+  notes: about 0.6 s); it now takes a few milliseconds. Search sorted and prepared excerpts for
+  every hit before keeping the first ones; it now does that only for the hits it shows (a search
+  for a very common word in 20 000 notes: 0.3 s instead of 1.5 s).
+
+- **AI agents get answers about 40 ms sooner per call:** the agent server now sends replies
+  without waiting for the network acknowledgement of the previous packet.
 
 - **Checked tasks could come back unchecked:** checking off a task (or changing its phase or due
   date, or "Archive all") in the task list or on the board while its note was open in another
