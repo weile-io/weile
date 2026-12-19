@@ -198,7 +198,7 @@ belongs there.
 (`crates/weile-mcp/tests/large_library.rs`). To measure properly with a large library:
 
 ```bash
-cargo run --release -p weile-mcp --example bench_library -- gen /tmp/big.db   # 20 000 notes, ~25 min
+cargo run --release -p weile-mcp --example bench_library -- gen /tmp/big.db   # 20 000 notes, ~2 min
 cp /tmp/big.db /tmp/run.db                                                   # opening migrates and writes
 cargo run --release -p weile-mcp --example bench_library -- run /tmp/run.db
 ```

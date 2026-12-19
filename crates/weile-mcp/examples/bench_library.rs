@@ -6,8 +6,8 @@
 //! ```
 //!
 //! `gen` erzeugt eine neue Bibliothek (Standard: 20 000 Notizen, 1 000 Personen; Datei etwa
-//! 450 MB). Das dauert lange, auf einem Testrechner 24 Minuten, davon 18 Minuten Systemzeit: Jede
-//! Speicherung ist eine eigene Transaktion, und das Anlegen wird mit der Dateigröße langsamer.
+//! 450 MB), auf einem Testrechner in etwa 1,5 Minuten. Vor dem Auffrischen der Statistiken beim
+//! Schreiben (`Store::optimize_after_writes`) waren es 24 Minuten, fast alles Systemzeit.
 //!
 //! `run` misst auf einer Kopie, denn das Öffnen migriert und legt Statistiken an, und die
 //! Schreibwerkzeuge ändern die Bibliothek:

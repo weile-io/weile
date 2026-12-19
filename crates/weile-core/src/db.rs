@@ -65,19 +65,20 @@ fn pragmas(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Statistiken für den Abfrageplaner (`sqlite_stat1`) beim Öffnen: analysiert Tabellen, die noch
-/// keine haben oder deren Größe sich stark geändert hat (`PRAGMA optimize=0x10002`, wie es die
-/// SQLite-Doku für lange offene Verbindungen empfiehlt). `analysis_limit` begrenzt die Arbeit
-/// auch bei großen Bibliotheken auf Millisekunden. Ohne Statistiken wählte SQLite bei manchen
-/// Abfragen Indexe, die mit der Bibliotheksgröße quadratisch langsamer wurden (siehe `META_COLS`).
-/// Fehler werden ignoriert: Statistiken sind eine Optimierung, kein Grund, nicht zu öffnen.
-pub fn optimize_on_open(conn: &Connection) {
-    let _ = conn.execute_batch("PRAGMA analysis_limit = 400; PRAGMA optimize = 0x10002;");
-}
-
-/// Wie [`optimize_on_open`], für zwischendurch (`PRAGMA optimize` ohne Zusatz).
+/// Statistiken für den Abfrageplaner (`sqlite_stat1`) auffrischen: analysiert Tabellen, die noch
+/// keine haben oder deren Größe sich verzehnfacht hat. `analysis_limit` begrenzt die Arbeit auch
+/// bei großen Bibliotheken auf Millisekunden. Fehler werden ignoriert: Statistiken sind eine
+/// Optimierung, kein Grund, nicht zu öffnen oder zu speichern.
+///
+/// Immer mit `0x10002`, auch zwischendurch: Ein einfaches `PRAGMA optimize` prüft nur Tabellen,
+/// deren *Indexe* keine Statistik haben oder vom Planer benutzt wurden (Kommentar zu
+/// `PragTyp_OPTIMIZE` in sqlite3.c, Bedingungen 4b/4c). `blocks_fts_data` von FTS5 hat keinen
+/// Index; ihre Statistik aus der fast leeren Bibliothek („2 Zeilen“) blieb so bis zum nächsten
+/// Start stehen, und FTS5 löschte alte Segmente per Scan der ganzen Tabelle (siehe
+/// `Store::optimize_after_writes`). Ohne Statistiken wählte SQLite auch bei manchen Abfragen
+/// Indexe, die mit der Bibliotheksgröße quadratisch langsamer wurden (siehe `META_COLS`).
 pub fn optimize(conn: &Connection) {
-    let _ = conn.execute_batch("PRAGMA analysis_limit = 400; PRAGMA optimize;");
+    let _ = conn.execute_batch("PRAGMA analysis_limit = 400; PRAGMA optimize = 0x10002;");
 }
 
 /// Wendet fehlende Migrationen an. Eine Datenbank aus einer neueren Version wird abgelehnt.
