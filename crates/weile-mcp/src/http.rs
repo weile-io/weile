@@ -15,6 +15,7 @@ use axum::extract::Request;
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::serve::ListenerExt;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
@@ -109,6 +110,11 @@ pub async fn start(shared: Shared, port: u16, token: String) -> std::io::Result<
             auth(token.clone(), req, next)
         }));
     let stop = cancel.clone();
+    // TCP_NODELAY: Ohne sie wartet die zweite Schreiboperation einer Antwort (Nagle) auf das
+    // verzögerte ACK des Clients – jeder Aufruf kostete so rund 40 ms extra, auch `tools/list`.
+    let listener = listener.tap_io(|tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async move { stop.cancelled_owned().await })

@@ -48,6 +48,15 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Fixed
 
+- **Large libraries are fast again.** Lists of documents (timeline, search, command palette, the
+  tools for AI agents) read the open tasks of every listed document in a way that went through all
+  open tasks of the whole library each time. With 20 000 notes and 15 000 open tasks a search or
+  the full timeline took minutes; now it takes about 0.1–1.5 seconds. Weile also keeps statistics
+  for the database's query planner up to date (at startup and once a day).
+
+- **AI agents get answers about 40 ms sooner per call:** the agent server now sends replies
+  without waiting for the network acknowledgement of the previous packet.
+
 - **Checked tasks could come back unchecked:** checking off a task (or changing its phase or due
   date, or "Archive all") in the task list or on the board while its note was open in another
   window was overwritten by that window's editor on its next save. The open editor now takes the

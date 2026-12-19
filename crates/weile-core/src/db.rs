@@ -62,6 +62,21 @@ fn pragmas(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Statistiken für den Abfrageplaner (`sqlite_stat1`) beim Öffnen: analysiert Tabellen, die noch
+/// keine haben oder deren Größe sich stark geändert hat (`PRAGMA optimize=0x10002`, wie es die
+/// SQLite-Doku für lange offene Verbindungen empfiehlt). `analysis_limit` begrenzt die Arbeit
+/// auch bei großen Bibliotheken auf Millisekunden. Ohne Statistiken wählte SQLite bei manchen
+/// Abfragen Indexe, die mit der Bibliotheksgröße quadratisch langsamer wurden (siehe `META_COLS`).
+/// Fehler werden ignoriert: Statistiken sind eine Optimierung, kein Grund, nicht zu öffnen.
+pub fn optimize_on_open(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA analysis_limit = 400; PRAGMA optimize = 0x10002;");
+}
+
+/// Wie [`optimize_on_open`], für zwischendurch (`PRAGMA optimize` ohne Zusatz).
+pub fn optimize(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA analysis_limit = 400; PRAGMA optimize;");
+}
+
 /// Wendet fehlende Migrationen an. Eine Datenbank aus einer neueren Version wird abgelehnt.
 pub fn migrate(conn: &mut Connection) -> Result<()> {
     let version = schema_version(conn)?;
@@ -102,6 +117,46 @@ mod tests {
         }
         // Zweites Öffnen darf nichts erneut anwenden (würde an CREATE TABLE scheitern).
         open(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Beim Öffnen entstehen Statistiken für den Abfrageplaner (`PRAGMA optimize`), auch für eine
+    /// bestehende Bibliothek, die noch nie analysiert wurde.
+    #[test]
+    fn opening_the_store_creates_planner_statistics() {
+        let dir = std::env::temp_dir().join(format!("weile-db-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 999) \
+                 INSERT INTO tasks (document_id, block_id, checked, text, status) \
+                 SELECT 'd' || (i % 50), 'b' || i, i % 2, '', 'open' FROM n;",
+            )
+            .unwrap();
+        }
+        let stats = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'",
+                [],
+                |r| r.get(0),
+            )
+            .and_then(|n: i64| {
+                if n == 0 {
+                    return Ok(0);
+                }
+                conn.query_row(
+                    "SELECT count(*) FROM sqlite_stat1 WHERE tbl = 'tasks'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap()
+        };
+        assert_eq!(stats(&Connection::open(&path).unwrap()), 0);
+        drop(crate::Store::open(&path).unwrap());
+        assert!(stats(&Connection::open(&path).unwrap()) > 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

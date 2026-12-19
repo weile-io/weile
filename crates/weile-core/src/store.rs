@@ -20,11 +20,19 @@ const TAG_SEP: char = '\u{1f}';
 pub const HIT_START: char = '\u{2}';
 pub const HIT_END: char = '\u{3}';
 
+/// Spalten von [`DocumentMeta`] (Tabelle `documents` als `d`), gelesen von [`meta_from_row`].
+///
+/// `+checked` in den Aufgaben-Unterabfragen ist Absicht: Das `+` hält SQLite davon ab,
+/// `idx_tasks_checked` zu nehmen. Ohne Statistiken (`ANALYZE`) wählte es sonst diesen Index und lief
+/// für jedes Dokument durch alle offenen Aufgaben der Bibliothek statt über den Primärschlüssel
+/// `(document_id, block_id)` – bei 20 000 Notizen und 15 000 offenen Aufgaben 11 ms statt 0,03 ms
+/// je Dokument, und das in jeder Dokumentliste (Timeline, Suche, Agenten-Werkzeuge).
+/// Test: `meta_query_uses_task_primary_key`.
 pub(crate) const META_COLS: &str = "d.id, d.title, d.anchor_at, d.anchor_tz, d.snippet, d.created_at, d.updated_at, d.deleted_at, \
      (SELECT group_concat(tag, char(31)) FROM (SELECT DISTINCT tag FROM tags WHERE document_id = d.id ORDER BY tag)), \
-     (SELECT count(*) FROM tasks WHERE document_id = d.id AND checked = 0), \
-     (SELECT due_at FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
-     (SELECT due_all_day FROM tasks WHERE document_id = d.id AND checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
+     (SELECT count(*) FROM tasks WHERE document_id = d.id AND +checked = 0), \
+     (SELECT due_at FROM tasks WHERE document_id = d.id AND +checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
+     (SELECT due_all_day FROM tasks WHERE document_id = d.id AND +checked = 0 AND due_at IS NOT NULL ORDER BY due_at LIMIT 1), \
      d.kind, d.agent_created, d.agent_changed_at";
 /// Spalten einer Aufgabe vor `META_COLS` (Tabelle `tasks` als `t`), gelesen von [`task_from_row`].
 const TASK_COLS: &str =
@@ -128,6 +136,7 @@ impl Store {
             agent_write: false,
         };
         store.refresh_derived()?;
+        db::optimize_on_open(&store.conn);
         Ok(store)
     }
 
@@ -154,6 +163,12 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Statistiken für den Abfrageplaner auffrischen, wo nötig (`PRAGMA optimize`). Für lange
+    /// laufende Prozesse: die App ruft das einmal täglich auf. Fehler werden ignoriert.
+    pub fn optimize(&self) {
+        db::optimize(&self.conn);
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -1740,4 +1755,63 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         tx.execute(sql, [id])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Schritte des Abfrageplans (`EXPLAIN QUERY PLAN`), die die Tabelle `tasks` lesen.
+    fn task_steps(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["x"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        plan.into_iter().filter(|d| d.contains("tasks")).collect()
+    }
+
+    fn assert_by_document(steps: &[String]) {
+        assert_eq!(
+            steps.len(),
+            3,
+            "drei Aufgaben-Unterabfragen erwartet: {steps:#?}"
+        );
+        for step in steps {
+            assert!(
+                step.contains("document_id=?") && !step.contains("idx_tasks_checked"),
+                "Aufgaben je Dokument müssen über den Primärschlüssel gelesen werden, nicht über \
+                 alle offenen Aufgaben der Bibliothek: {steps:#?}"
+            );
+        }
+    }
+
+    /// Regression: Ohne Statistiken nahm SQLite für `document_id = ? AND checked = 0` den Index
+    /// `idx_tasks_checked` und las so je Dokument alle offenen Aufgaben (Timeline und Suche bei
+    /// großen Bibliotheken: Minuten statt Millisekunden).
+    #[test]
+    fn meta_query_uses_task_primary_key() {
+        let sql = format!("SELECT {META_COLS} FROM documents d WHERE d.id = ?1");
+        // Frisch migriert, ohne Statistiken – so sah jede bestehende Bibliothek aus.
+        let conn = db::open_in_memory().unwrap();
+        let has_stats: bool = conn
+            .query_row(
+                "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'sqlite_stat1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!has_stats);
+        assert_by_document(&task_steps(&conn, &sql));
+
+        // Mit Statistiken: viele offene Aufgaben in wenigen Dokumenten (ungünstigster Fall).
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 2999) \
+             INSERT INTO tasks (document_id, block_id, checked, text, status) \
+             SELECT 'd' || (i % 3), 'b' || i, i % 5 = 0, '', 'open' FROM n; ANALYZE;",
+        )
+        .unwrap();
+        assert_by_document(&task_steps(&conn, &sql));
+    }
 }
