@@ -154,26 +154,46 @@ fn get_document(db: Db, id: String) -> CmdResult<Document> {
 }
 
 #[tauri::command(async)]
-fn save_document(db: Db, id: String, blocks: Vec<Block>) -> CmdResult<SaveResult> {
+fn save_document(
+    window: tauri::Window,
+    db: Db,
+    open: State<open_docs::OpenDocs>,
+    id: String,
+    mut blocks: Vec<Block>,
+) -> CmdResult<SaveResult> {
+    // Angehängte Aufgaben, die der Editor dieses Fensters noch nicht kannte, nicht überschreiben.
+    open.merge_pending(window.label(), &id, &mut blocks);
     with(&db, |s| s.save_document(&id, &blocks, now()))
 }
 
-/// Aufgabe aus dem Dialog „Neue Aufgabe“ an eine bestehende Notiz hängen. Nicht, solange sie in
-/// einem Editor offen ist: Der hält den ganzen Stand und würde die Aufgabe überschreiben.
+/// Payload von `blocks-appended`: Ein offener Editor fügt die Blöcke selbst ein.
+#[derive(Clone, serde::Serialize)]
+struct BlocksAppended {
+    id: String,
+    blocks: Vec<Block>,
+}
+
+/// Blöcke ans Ende einer Notiz hängen (Dialog „Neue Aufgabe“), auch wenn sie in einem Editor
+/// offen ist: Dann sind die Blöcke dort ausstehend (`open_docs`), bis sein Stand sie enthält.
 #[tauri::command(async)]
 fn append_blocks(
+    app: tauri::AppHandle,
     db: Db,
     open: State<open_docs::OpenDocs>,
     id: String,
     blocks: Vec<Block>,
 ) -> CmdResult<SaveResult> {
-    if open.is_open(&id) {
-        return Err(tr!(
-            "Die Notiz ist gerade geöffnet – die Aufgabe bitte dort eintippen oder die Notiz erst schließen",
-            "The note is open right now – please type the task there or close the note first"
-        ));
+    // Erst ausstehend vermerken, dann speichern: Eine Editor-Speicherung dazwischen bringt die
+    // Blöcke sonst nicht zurück.
+    open.add_pending(&id, &blocks);
+    let result = with(&db, |s| s.append_blocks(&id, &blocks, now()));
+    match &result {
+        Ok(_) => {
+            let _ = tauri::Emitter::emit(&app, "blocks-appended", BlocksAppended { id, blocks });
+        }
+        Err(_) => open.cancel_pending(&id, &blocks),
     }
-    with(&db, |s| s.append_blocks(&id, &blocks, now()))
+    result
 }
 
 #[tauri::command(async)]

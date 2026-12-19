@@ -373,8 +373,18 @@ sidebar is dropped for that time, because three columns would get too narrow.
   7a1) creates a note at the moment it was opened with one `checkListItem` (`src/lib/quickTask.ts`),
   or appends that block to an existing note or topic via the command `append_blocks`
   (`Store::append_blocks`: same path as `save_document`, so history and derived tables follow).
-  `append_blocks` refuses documents registered in `OpenDocs` (6.9): an open editor holds its own
-  copy and would overwrite the appended block on its next save. The due date at the end of the text
+  Appending also works while the document is open in an editor (6.9 describes the general rule
+  that open documents are not changed from outside, because an editor holds its own copy and
+  saves it whole). `append_blocks` first registers the blocks in `OpenDocs` as *pending* for
+  every window that has the document open, then saves, then emits `blocks-appended`. The editor
+  inserts blocks it does not have yet and saves at once. Until a save from a window contains the
+  pending blocks (anywhere in the tree, also indented), `save_document` from that window appends
+  missing ones again, so a stale save from before the event cannot drop them. Once a save from
+  that window contains them, that window's state rules again (deleting them there is a deletion).
+  Closing the document or the window ends the pending state. Registering before saving closes the
+  gap in which a save could come in between. A save that never contains them (read-only history
+  view) keeps them pending until the document is closed; that is harmless, because such views do
+  not save. The due date at the end of the text
   is cut off with `splitDue` (suffixes of up to five words through `parseDue`, the parser of the
   due picker), so there is only one grammar for dates. The system-wide shortcut is a second
   instance of the quick-note mechanism (`quick_note::Kind::Task`, setting `quickTaskShortcut`,
@@ -655,7 +665,9 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
   either sees the agent's state or the agent sees the registration. **Price:** a document stays
   open (and locked for agents) while its view is mounted, including when the window is hidden in
   the background. Task changes from the Kanban board or the task list go through
-  `set_task_status`/`set_task_due` on the stored state and are not affected.
+  `set_task_status`/`set_task_due` on the stored state and are not affected. Appending blocks
+  from the "New task" dialog is allowed while open; the same registry keeps them pending per
+  window (6.5c).
 - **Provenance** (migration 0010, `Store::as_agent`): everything the MCP server writes runs inside
   `as_agent`, which sets `documents.agent_created` / `people.agent_created` on creation,
   `documents.agent_changed_at` on every content change, and `by_agent` on block and structure

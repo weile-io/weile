@@ -196,9 +196,9 @@ Decided on 06.12.2026, the same on all three platforms:
   sets the due date by hand with the due picker, which overrides the recognised one.
 - **Where it goes:** by default a new note at the moment the dialog was opened (for the global
   shortcut: the moment of the key press). "Choose note …" searches notes and topics (topics first,
-  then by closeness in time) and appends the task at the end of the chosen one. A note that is open
-  in an editor is refused with a message, because the editor would overwrite the change on its next
-  save; the dialog stays open. After creating: a notice "Task created." with "Open", and the task
+  then by closeness in time) and appends the task at the end of the chosen one. This also works for
+  a note that is open in an editor, in this or another window: the task appears there live
+  (before a trailing empty paragraph), and nothing typed in the meantime is lost. After creating: a notice "Task created." with "Open", and the task
   list reloads. In the task list, an untitled note whose only task repeats its own text is headed
   „Note“ with its time instead.
 - "Tasks" view (tab in the header bar or palette): open tasks grouped by document, newest

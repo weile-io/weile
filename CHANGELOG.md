@@ -27,7 +27,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **New task without a note first:** a "New task" dialog, opened from "+ Task" in the task view,
   `Ctrl/⌘ + Shift + N`, the palette (command or `Task: …`), the tray, or a system-wide shortcut
   (default `Ctrl/⌘ + Alt + Shift + N`, configurable). The task goes into a small note at that
-  moment or at the end of a chosen note or topic (not one that is open in an editor). A due date at
+  moment or at the end of a chosen note or topic, also one that is open in an editor: the task appears
+  there live, and nothing typed in the meantime is lost. A due date at
   the end of the text („… morgen 10 Uhr“, „… by Fri“) is recognised and can be dismissed; `#tags`
   work.
 

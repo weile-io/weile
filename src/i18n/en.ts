@@ -805,8 +805,6 @@ export const en: Record<string, string> = {
   'Notiz oder Thema suchen …': 'Search note or topic …',
   'Aufgabe an „{title}“ angehängt.': 'Task added to “{title}”.',
   'Aufgabe angelegt.': 'Task created.',
-  'Die Notiz ist gerade geöffnet – die Aufgabe bitte dort eintippen oder die Notiz erst schließen':
-    'The note is open right now – please type the task there or close the note first',
   'Anlegen': 'Create',
   'Keine offenen Aufgaben. Oben eine eintippen, oder im Editor': 'No open tasks. Type one above, or in the editor type',
 };

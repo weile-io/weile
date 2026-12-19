@@ -135,6 +135,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const downloads: { name: string; text: string }[] = [];
   const quickNoteHandlers = new Set<(at: number) => void>();
   const quickTaskHandlers = new Set<(at: number) => void>();
+  const appendHandlers = new Set<(e: { id: string; blocks: BlockJson[] }) => void>();
+  const pendingAppends = new Map<string, BlockJson[]>();
   const handlers = new Map<string, Set<() => void>>();
   const calls: string[] = [];
   const agentLog: AgentLogEntry[] = [];
@@ -253,15 +255,32 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return metaOf(e);
     },
     async appendBlocks(id, blocks) {
-      if (openDocuments.has(id))
-        throw new Error(t('Die Notiz ist gerade geöffnet – die Aufgabe bitte dort eintippen oder die Notiz erst schließen'));
-      return api.saveDocument(id, [...get(id).blocks, ...clone(blocks)]);
+      if (get(id).meta.deletedAt !== null) throw new Error(`Ungültig: Dokument ${id} liegt im Papierkorb`);
+      const res = await api.saveDocument(id, [...get(id).blocks, ...clone(blocks)]);
+      // Wie open_docs.rs, nur mit einem Fenster: ausstehend, bis eine Speicherung sie enthält.
+      if (openDocuments.has(id)) {
+        pendingAppends.set(id, [...(pendingAppends.get(id) ?? []), ...clone(blocks)]);
+        appendHandlers.forEach((h) => h({ id, blocks: clone(blocks) }));
+      }
+      return res;
+    },
+    onBlocksAppended(handler) {
+      appendHandlers.add(handler);
+      return () => appendHandlers.delete(handler);
     },
     async getDocument(id) {
       const e = get(id);
       return { ...metaOf(e), blocks: clone(e.blocks) } satisfies DocumentData;
     },
-    async saveDocument(id, blocks) {
+    async saveDocument(id, input) {
+      let blocks = input;
+      const pending = pendingAppends.get(id);
+      if (pending) {
+        const have = flatIds(blocks);
+        const missing = pending.filter((b) => !have.has(b.id));
+        if (missing.length) blocks = [...blocks, ...clone(missing)];
+        else pendingAppends.delete(id);
+      }
       const e = get(id);
       if (e.meta.deletedAt !== null) throw new Error(`Ungültig: Dokument ${id} liegt im Papierkorb`);
       const before = flatIds(e.blocks);
@@ -675,7 +694,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async documentClosed(id: string) {
       const n = (openDocuments.get(id) ?? 0) - 1;
       if (n > 0) openDocuments.set(id, n);
-      else openDocuments.delete(id);
+      else {
+        openDocuments.delete(id);
+        pendingAppends.delete(id);
+      }
     },
     async setAgentPeopleDetails() {
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));

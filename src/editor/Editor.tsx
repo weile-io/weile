@@ -209,6 +209,23 @@ export function Editor({
     };
   }, [editRef, editor]);
 
+  // Von außen angehängte Blöcke (Dialog „Neue Aufgabe“): einfügen und gleich speichern, damit
+  // das Backend sie nicht mehr nachträgt (open_docs.rs). Schon vorhandene nicht doppelt.
+  useEffect(() => {
+    if (!editable) return;
+    return api.onBlocksAppended(({ id, blocks }) => {
+      if (id !== documentId) return;
+      const missing = blocks.filter((b) => !editor.getBlock(b.id));
+      if (!missing.length) return;
+      const doc = editor.document;
+      const last = doc[doc.length - 1];
+      const emptyLast = last?.type === 'paragraph' && Array.isArray(last.content) && last.content.length === 0;
+      editor.insertBlocks(missing as never, last, emptyLast ? 'before' : 'after');
+      dirty.current = true;
+      void flush.current(false);
+    });
+  }, [api, editor, documentId, editable]);
+
   // Vor dem Beenden der App bzw. Verstecken des Fensters sofort speichern (lib/pendingSaves).
   useEffect(() => registerFlusher(() => flush.current()), []);
 

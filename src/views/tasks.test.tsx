@@ -436,11 +436,14 @@ describe('Neue Aufgabe (Dialog)', () => {
     expect(await api.listDocuments()).toHaveLength(1);
   });
 
-  it('verweigert das Anhängen an eine geöffnete Notiz und bleibt offen', async () => {
+  it('hängt auch an eine geöffnete Notiz an; ein alter Editor-Stand überschreibt die Aufgabe nicht', async () => {
     const api = createMemoryApi(() => BASE);
     const target = await api.createDocument('Europe/Berlin', BASE - HOUR);
     await api.setTitle(target.id, 'Offen');
+    await api.saveDocument(target.id, [p('x', 'Vorher')]);
     api.openDocuments.set(target.id, 1);
+    const seen: string[][] = [];
+    api.onBlocksAppended(({ id, blocks }) => id === target.id && seen.push(blocks.map((b) => b.id)));
     render(<App api={api} now={() => BASE} />);
     await screen.findByText('Offen');
     act(() => api.triggerQuickTask(BASE - 5 * MINUTE));
@@ -449,13 +452,16 @@ describe('Neue Aufgabe (Dialog)', () => {
     fireEvent.click(within(d).getByRole('button', { name: 'Notiz wählen …' }));
     fireEvent.click(await within(d).findByRole('button', { name: /Offen/ }));
     fireEvent.click(within(d).getByRole('button', { name: 'Anlegen' }));
-    expect(await within(d).findByRole('alert')).toHaveTextContent(/gerade geöffnet/);
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    // Zurück auf „Neue Notiz“: die Notiz bekommt den Zeitpunkt des Tastendrucks.
-    fireEvent.click(within(d).getByRole('button', { name: 'Neue Notiz' }));
-    fireEvent.click(within(d).getByRole('button', { name: 'Anlegen' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    const [task] = await api.listTasks(false);
-    expect(task.document.anchorAt).toBe(BASE - 5 * MINUTE);
+    expect(await screen.findByText('Aufgabe an „Offen“ angehängt.')).toBeInTheDocument();
+    // Der offene Editor bekommt die Aufgabe gemeldet …
+    expect(seen).toHaveLength(1);
+    const [taskId] = seen[0];
+    // … und speichert er vorher noch seinen alten Stand, bleibt sie trotzdem.
+    await api.saveDocument(target.id, [p('x', 'Vorher geändert')]);
+    expect((await api.getDocument(target.id)).blocks.map((b) => b.id)).toEqual(['x', taskId]);
+    // Hat er sie einmal gespeichert, gilt wieder sein Stand – auch Löschen.
+    await api.saveDocument(target.id, [p('x', 'Vorher geändert'), (await api.getDocument(target.id)).blocks[1]]);
+    await api.saveDocument(target.id, [p('x', 'Ohne Aufgabe')]);
+    expect((await api.getDocument(target.id)).blocks.map((b) => b.id)).toEqual(['x']);
   });
 });

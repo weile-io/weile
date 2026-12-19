@@ -150,6 +150,39 @@ test.describe('Editor', () => {
   });
 });
 
+test.describe('Neue Aufgabe in eine offene Notiz', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('landet live im Editor; ungespeichertes Tippen geht nicht verloren', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor).toBeVisible();
+    await editor.locator('li, p').last().click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Gerade getippt');
+    // Ohne zu warten (noch nicht gespeichert): Dialog per Kürzel, Ziel ist dieselbe Notiz.
+    await page.keyboard.press('Control+Shift+N');
+    const dialog = page.getByRole('dialog', { name: 'Neue Aufgabe' });
+    await dialog.getByRole('textbox', { name: 'Aufgabe' }).fill('Butter holen morgen');
+    await dialog.getByRole('button', { name: 'Notiz wählen …' }).click();
+    await dialog.getByRole('textbox', { name: 'Notiz oder Thema suchen' }).fill('Einkauf');
+    await dialog.getByRole('button', { name: /^Einkauf/ }).first().click();
+    await dialog.getByRole('button', { name: 'Anlegen' }).click();
+    await expect(page.getByText('Aufgabe an „Einkauf“ angehängt.')).toBeVisible();
+    const task = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Butter holen' });
+    await expect(task).toBeVisible();
+    await expect(task.locator('.wl-due')).toBeVisible();
+    await expect(editor.getByText('Gerade getippt')).toBeVisible();
+    // Weg und wieder hin: beides ist gespeichert, die Aufgabe genau einmal.
+    await page.getByRole('button', { name: 'Timeline' }).click();
+    await page.getByRole('button', { name: /^08:10 Einkauf/ }).click();
+    await expect(editor.getByText('Gerade getippt')).toBeVisible();
+    await expect(editor.locator('[data-content-type="checkListItem"]', { hasText: 'Butter holen' })).toHaveCount(1);
+  });
+});
+
 test.describe('Nicht verlinkte Erwähnungen', () => {
   test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
 

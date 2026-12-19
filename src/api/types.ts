@@ -459,8 +459,13 @@ export interface WeileApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
   getDocument(id: string): Promise<DocumentData>;
   saveDocument(id: string, blocks: BlockJson[]): Promise<SaveResult>;
-  /** Hängt Blöcke ans Ende eines gespeicherten Dokuments; verweigert, solange es in einem Editor offen ist. */
+  /**
+   * Hängt Blöcke ans Ende eines Dokuments, auch wenn es in einem Editor offen ist: Dann meldet
+   * `onBlocksAppended` sie dem Editor, und bis eine Speicherung eines Fensters sie enthält, bringt
+   * das Backend sie bei jeder Speicherung aus diesem Fenster wieder mit.
+   */
   appendBlocks(id: string, blocks: BlockJson[]): Promise<SaveResult>;
+  onBlocksAppended(handler: (e: { id: string; blocks: BlockJson[] }) => void): () => void;
   setTitle(id: string, title: string): Promise<DocumentMeta>;
   setAnchor(id: string, anchorAt: number, tz: string): Promise<DocumentMeta>;
   /** Notizen für die Timeline (ohne Themen), neueste Ankerzeit zuerst. */

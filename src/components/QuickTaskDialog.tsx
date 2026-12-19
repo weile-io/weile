@@ -30,7 +30,7 @@ const SEARCH_DELAY_MS = 150;
 /**
  * „Neue Aufgabe“: ein Satz, optional mit Fälligkeit am Ende („… bis Fr“) und `#tags`. Landet als
  * Checklisten-Block in einer neuen kleinen Notiz zum Zeitpunkt `at` oder am Ende einer vorhandenen
- * Notiz bzw. eines Themas (ARCHITECTURE.md 6.5c).
+ * Notiz bzw. eines Themas – auch einer, die gerade offen ist (ARCHITECTURE.md 6.5c).
  */
 export function QuickTaskDialog({ api, at, initialText = '', now, onCreated, onClose }: Props) {
   const titleId = useId();
