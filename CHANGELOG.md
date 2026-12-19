@@ -32,6 +32,14 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   the end of the text („… morgen 10 Uhr“, „… by Fri“) is recognised and can be dismissed; `#tags`
   work.
 
+### Changed
+
+- **Quieter, more business-like design:** cool neutral greys instead of warm ones, a more muted
+  blue as the only accent colour, fine lines and flat shadows instead of coloured areas. The active
+  tab, selected menu items and segmented controls are grey instead of blue; tags, due dates and
+  status chips are squarer and toned down; buttons, fields and section headings are more compact.
+  Light and dark mode; all text colours meet WCAG AA contrast.
+
 ### Fixed
 
 - **Checked tasks could come back unchecked:** checking off a task (or changing its phase or due

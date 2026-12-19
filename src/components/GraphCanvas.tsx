@@ -31,15 +31,15 @@ function colors(el: HTMLElement) {
   const css = getComputedStyle(el);
   const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
   return {
-    note: v('--graph-note', '#2557d6'),
-    topic: v('--graph-topic', '#8a3fc7'),
-    tag: v('--graph-tag', '#a05e00'),
-    person: v('--graph-person', '#18794e'),
-    edge: v('--line-strong', '#d6d6d1'),
-    ink: v('--ink', '#1c1c1e'),
-    muted: v('--muted', '#5f6368'),
+    note: v('--graph-note', '#2f54c8'),
+    topic: v('--graph-topic', '#7c4dc4'),
+    tag: v('--graph-tag', '#9a6410'),
+    person: v('--graph-person', '#1a7a50'),
+    edge: v('--line-strong', '#cfd4dc'),
+    ink: v('--ink', '#14171f'),
+    muted: v('--muted', '#646b7a'),
     surface: v('--surface', '#ffffff'),
-    bg: v('--bg', '#f7f7f5'),
+    bg: v('--bg', '#f5f6f8'),
   };
 }
 
