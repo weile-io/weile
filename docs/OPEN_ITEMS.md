@@ -125,6 +125,15 @@ order; details in the sections named.
     a time.
   - Clicking the time axis at the edge still does not jump; it creates a document there (as since
     phase 1). The UI draft intended jumping.
+- **Zoom levels of the time axis** (19.12.2026, implemented):
+  - Clicking still creates a document. Jumping to a point in time (single click, with "create" on
+    double click, or dragging the band) is the obvious next step now that the window can be
+    narrow; not decided yet.
+  - The window follows the band by re-centring once it leaves; there is no animation of the
+    window itself. Whether that feels calm enough with real data is unverified (only checked with
+    generated demo data in the browser preview).
+  - Bars are scaled to the busiest week in the window, so the same week can look longer or
+    shorter depending on the level.
 - **Removed blocks in the history** (F6, implemented):
   - Only visible for earlier states. The last point of the slider is the editable editor; so what
     was removed in the very last step is only visible via the per-block history or after a

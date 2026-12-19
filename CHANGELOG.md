@@ -32,6 +32,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   the end of the text („… morgen 10 Uhr“, „… by Fri“) is recognised and can be dismissed; `#tags`
   work.
 
+- **Zoom levels for the time axis** in the timeline: Week · Month · Year · All (remembered,
+  default Month). The axis shows a window of that length that follows the part of the list you
+  are looking at; the list itself is not filtered. From about two months on, the axis shows one
+  bar per week instead of a dot per note, so density stays readable after a year of notes.
+  "All" is the previous behaviour.
+
 ### Changed
 
 - **Quieter, more business-like design:** cool neutral greys instead of warm ones, a more muted

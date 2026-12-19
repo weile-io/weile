@@ -10,7 +10,7 @@ import { TimeAxis } from '../components/TimeAxis';
 import { docLinkStore } from '../editor/docLinkStore';
 import { isTyping, keyLabel } from '../lib/keys';
 import { DAY, formatDay, formatTime, startOfDay } from '../lib/time';
-import { buildTimelineRows, rowForDay, snippetWithoutTags, visibleSpan } from '../lib/timeline';
+import { AXIS_ZOOM_SETTING, type AxisZoom, buildTimelineRows, isAxisZoom, rowForDay, snippetWithoutTags, visibleSpan } from '../lib/timeline';
 
 export const SEARCH_DELAY_MS = 200;
 const GOTO_NOTICE = 'goto-notice';
@@ -26,6 +26,13 @@ interface Props {
   /** Zeitpunkt, zu dessen Tag beim Öffnen gesprungen wird („Gehe zu …“ in der Befehlspalette). */
   goTo?: number;
 }
+
+const ZOOM_LABELS: [AxisZoom, string][] = [
+  ['week', 'Woche'],
+  ['month', 'Monat'],
+  ['year', 'Jahr'],
+  ['all', 'Alles'],
+];
 
 /** Startansicht: Liste nach Tagen mit maßstabsgetreuer Zeitachse am Rand, darüber die Suche. */
 export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpenWindow }: Props) {
@@ -75,6 +82,19 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     api.setSetting(TIMELINE_EVENTS_SETTING, on).catch(() => {});
   };
   const shownEvents = useMemo(() => (showEvents ? events : []), [showEvents, events]);
+
+  // Zoomstufe der Zeitachse (gemerkt).
+  const [zoom, setZoom] = useState<AxisZoom>('month');
+  useEffect(() => {
+    api.getSetting<string>(AXIS_ZOOM_SETTING).then(
+      (v) => isAxisZoom(v) && setZoom(v),
+      () => {},
+    );
+  }, [api]);
+  const chooseZoom = (z: AxisZoom) => {
+    setZoom(z);
+    api.setSetting(AXIS_ZOOM_SETTING, z).catch(() => {});
+  };
 
   // „/“ springt ins Suchfeld (wenn nicht gerade getippt wird).
   useEffect(() => {
@@ -238,16 +258,28 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
               {hits && tn(hits.length, '1 Treffer', '{n} Treffer')}
             </span>
           </div>
-          {hasCalendars && !hits && (
-            <div className="wl-timeline__filters">
+          <div className="wl-timeline__filters">
+            <div className="wl-timeline__zoom" role="group" aria-label={t('Zeitachse')}>
+              <span className="wl-timeline__zoomlabel" aria-hidden="true">
+                {t('Zeitachse')}
+              </span>
+              <span className="wl-segmented">
+                {ZOOM_LABELS.map(([z, label]) => (
+                  <button key={z} type="button" className="wl-segmented__btn" aria-pressed={zoom === z} onClick={() => chooseZoom(z)}>
+                    {t(label)}
+                  </button>
+                ))}
+              </span>
+            </div>
+            {hasCalendars && !hits && (
               <label title={t('Termine aus Kalender-Abos in der Timeline zeigen')}>
                 <input type="checkbox" checked={showEvents} onChange={(e) => toggleEvents(e.target.checked)} />
                 {t('Termine zeigen')}
               </label>
-            </div>
-          )}
+            )}
+          </div>
           <div className="wl-timeline__body">
-            <TimeAxis docs={docs} now={nowMs} onPick={(ms) => onCreate(ms)} highlight={hitIds} visible={visible} />
+            <TimeAxis docs={docs} now={nowMs} onPick={(ms) => onCreate(ms)} highlight={hitIds} visible={visible} zoom={zoom} />
             {hits && hits.length === 0 ? (
               <p className="wl-hint wl-timeline__list">{t('Keine Treffer für „{query}“.', { query: query.trim() })}</p>
             ) : (

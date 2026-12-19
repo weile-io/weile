@@ -1,6 +1,7 @@
 import type { DocumentMeta } from '../api/types';
 import { DAY } from './time';
-import { axisLabels, axisPosition, axisRange, axisTime, buildTimelineRows, rowForDay, snippetWithoutTags, visibleSpan } from './timeline';
+import { setLang } from '../i18n';
+import { axisPosition, axisRange, axisScale, axisTime, axisUsesBars, axisWindow, buildTimelineRows, rowForDay, snippetWithoutTags, visibleSpan, weekCounts } from './timeline';
 
 const NOW = new Date(2026, 11, 6, 15, 0).getTime();
 const doc = (id: string, at: number): DocumentMeta => ({
@@ -84,20 +85,98 @@ describe('snippetWithoutTags', () => {
   });
 });
 
-describe('axisLabels', () => {
-  const day = (d: number) => new Date(2026, 11, d).getTime();
+describe('axisScale', () => {
+  const day = (d: number, m = 11) => new Date(2026, m, d).getTime();
+  afterEach(() => setLang('de'));
 
-  it('beschriftet jeden Tag in der Tagesmitte, von neu nach alt', () => {
-    const labels = axisLabels({ top: day(14), bottom: day(11) });
-    expect(labels.map((l) => l.text)).toEqual(['13.', '12.', '11.']);
-    expect(labels[0].day).toBe(day(13));
+  it('bis 10 Tage: jeder Tag mit Wochentag in der Tagesmitte, von neu nach alt', () => {
+    setLang('de');
+    const { labels, ticks } = axisScale({ top: day(14), bottom: day(11) });
+    expect(labels.map((l) => l.text)).toEqual(['So 13.', 'Sa 12.', 'Fr 11.']);
     expect(labels[0].at).toBe(day(13) + DAY / 2);
+    expect(ticks.map((k) => k.at)).toEqual([day(13), day(12)]);
   });
 
-  it('dünnt bei langen Zeiträumen aus', () => {
-    const labels = axisLabels({ top: day(31), bottom: new Date(2026, 9, 1).getTime() }, 10);
-    expect(labels.length).toBeLessThanOrEqual(10);
-    expect(labels[0].text).toBe('30.');
+  it('englisch ohne Punkt hinter der Zahl', () => {
+    setLang('en');
+    expect(axisScale({ top: day(15), bottom: day(14) }).labels[0].text).toBe('Mon 14');
+  });
+
+  it('bis 62 Tage: nur Montage und Monatsanfänge, Monatsanfang hervorgehoben', () => {
+    setLang('de');
+    const { labels, ticks } = axisScale({ top: day(20), bottom: day(20, 10) });
+    expect(labels.map((l) => l.text)).toEqual(['Mo 14.', 'Mo 7.', '1. Dez', 'Mo 23.']);
+    expect(labels.find((l) => l.text === '1. Dez')?.strong).toBe(true);
+    expect(ticks.filter((k) => k.major).map((k) => k.at)).toEqual([day(1)]);
+    expect(ticks).toHaveLength(29);
+  });
+
+  it('länger: Monate, Januar als Jahreszahl, nichts am Rand', () => {
+    setLang('de');
+    const { labels, ticks } = axisScale({ top: day(20), bottom: day(20, 0) });
+    const march = new Date(2026, 2, 1).toLocaleDateString('de-DE', { month: 'short' }).replace(/\.$/, ''); // „Mär“ oder „März“, je nach ICU
+    expect(labels.map((l) => l.text)).toEqual(['Nov', 'Okt', 'Sep', 'Aug', 'Jul', 'Jun', 'Mai', 'Apr', march, 'Feb']);
+    expect(labels.every((l) => l.at < day(20) && l.at > day(20, 0))).toBe(true);
+    expect(ticks.find((k) => k.at === day(1, 0))).toBeUndefined(); // 1. Januar liegt vor dem Ausschnitt
+    expect(axisScale({ top: day(20), bottom: new Date(2025, 9, 1).getTime() }).labels.find((l) => l.text === '2026')?.strong).toBe(true);
+  });
+});
+
+describe('axisWindow', () => {
+  const full = { top: new Date(2026, 11, 7).getTime(), bottom: new Date(2025, 11, 7).getTime() };
+  const vis = (newest: number, oldest = newest) => ({ newest, oldest });
+
+  it('„alles“ und kurze Bereiche zeigen den ganzen Bereich', () => {
+    expect(axisWindow('all', full, null)).toEqual(full);
+    const short = { top: full.top, bottom: full.top - 20 * DAY };
+    expect(axisWindow('month', short, null)).toEqual(short);
+  });
+
+  it('ohne Band und nahe heute oben angeschlagen', () => {
+    expect(axisWindow('week', full, null)).toEqual({ top: full.top, bottom: full.top - 7 * DAY });
+    expect(axisWindow('month', full, vis(full.top - 3 * DAY))).toEqual({ top: full.top, bottom: full.top - 31 * DAY });
+  });
+
+  it('zentriert weiter hinten um das Band, auf Tagesgrenzen', () => {
+    const w = axisWindow('week', full, vis(at(1, 12) - 180 * DAY, at(1, 8) - 180 * DAY));
+    expect(w.top - w.bottom).toBe(7 * DAY);
+    expect(new Date(w.top).getHours()).toBe(0);
+    expect(w.top).toBeGreaterThan(at(1, 12) - 180 * DAY);
+    expect(w.bottom).toBeLessThan(at(1, 8) - 180 * DAY);
+  });
+
+  it('bleibt stehen, solange das Band hineinpasst, und rückt sonst nach', () => {
+    const band = vis(full.top - 100 * DAY);
+    const w = axisWindow('month', full, band);
+    expect(axisWindow('month', full, vis(band.newest - 2 * DAY), w)).toBe(w);
+    const moved = axisWindow('month', full, vis(w.bottom + DAY), w);
+    expect(moved).not.toBe(w);
+    expect(moved.bottom).toBeLessThan(w.bottom);
+  });
+
+  it('am alten Ende nicht über den Bereich hinaus', () => {
+    const w = axisWindow('year', full, vis(full.bottom + 2 * DAY));
+    expect(w).toEqual(full); // ein Jahr = der ganze Bereich
+    const w2 = axisWindow('month', full, vis(full.bottom + DAY));
+    expect(w2.bottom).toBe(full.bottom);
+    expect(w2.top - w2.bottom).toBe(31 * DAY);
+  });
+});
+
+describe('axisUsesBars / weekCounts', () => {
+  it('Balken erst ab gut zwei Monaten', () => {
+    expect(axisUsesBars({ top: 62 * DAY, bottom: 0 })).toBe(false);
+    expect(axisUsesBars({ top: 63 * DAY, bottom: 0 })).toBe(true);
+  });
+
+  it('zählt je Woche ab Montag, nur im Ausschnitt', () => {
+    const r = { top: new Date(2026, 11, 14).getTime(), bottom: new Date(2026, 10, 25).getTime() };
+    // 7.–13. Dez: drei; 30. Nov–6. Dez: einer; 25.–29. Nov (Woche ab 23.): einer; davor/danach nicht.
+    const times = [at(13, 9), at(8, 9), at(7, 1), at(6, 22), new Date(2026, 10, 25, 10).getTime(), new Date(2026, 10, 20).getTime(), at(14, 9)];
+    const weeks = weekCounts(times, r);
+    expect(weeks.map((w) => w.count)).toEqual([3, 1, 1]);
+    expect(weeks[0]).toMatchObject({ start: new Date(2026, 11, 7).getTime(), end: r.top });
+    expect(weeks[2].start).toBe(r.bottom);
   });
 });
 
