@@ -52,7 +52,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   tools for AI agents) read the open tasks of every listed document in a way that went through all
   open tasks of the whole library each time. With 20 000 notes and 15 000 open tasks a search or
   the full timeline took minutes; now it takes about 0.1–1.5 seconds. Weile also keeps statistics
-  for the database's query planner up to date (at startup and once a day).
+  for the database's query planner up to date (at startup and every hour).
 
 - **AI agents get answers about 40 ms sooner per call:** the agent server now sends replies
   without waiting for the network acknowledgement of the previous packet.

@@ -166,7 +166,7 @@ impl Store {
     }
 
     /// Statistiken für den Abfrageplaner auffrischen, wo nötig (`PRAGMA optimize`). Für lange
-    /// laufende Prozesse: die App ruft das einmal täglich auf. Fehler werden ignoriert.
+    /// laufende Prozesse: die App ruft das stündlich auf (meist ohne Arbeit). Fehler werden ignoriert.
     pub fn optimize(&self) {
         db::optimize(&self.conn);
     }

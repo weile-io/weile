@@ -113,7 +113,7 @@ pub fn set_dir(store: &mut Store, dir: Option<&std::path::Path>) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
-/// Prüft stündlich, ob die tägliche Sicherung fällig ist, und frischt dabei die Statistiken des
+/// Prüft stündlich, ob die tägliche Sicherung fällig ist, und frischt dabei bei Bedarf die Statistiken des
 /// Abfrageplaners auf (die App läuft oft wochenlang im Hintergrund; beim Öffnen allein veralten sie).
 pub fn start<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || loop {
