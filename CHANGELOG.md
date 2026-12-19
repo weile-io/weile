@@ -24,7 +24,20 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   mail server are not imported. The password is kept in the system keychain, not in the library.
   Only username and password (no OAuth): Gmail, iCloud and Outlook need an app password.
 
+- **New task without a note first:** a "New task" dialog, opened from "+ Task" in the task view,
+  `Ctrl/⌘ + Shift + N`, the palette (command or `Task: …`), the tray, or a system-wide shortcut
+  (default `Ctrl/⌘ + Alt + Shift + N`, configurable). The task goes into a small note at that
+  moment or at the end of a chosen note or topic, also one that is open in an editor: the task appears
+  there live, and nothing typed in the meantime is lost. A due date at
+  the end of the text („… morgen 10 Uhr“, „… by Fri“) is recognised and can be dismissed; `#tags`
+  work.
+
 ### Fixed
+
+- **Checked tasks could come back unchecked:** checking off a task (or changing its phase or due
+  date, or "Archive all") in the task list or on the board while its note was open in another
+  window was overwritten by that window's editor on its next save. The open editor now takes the
+  change over live; text typed into the same task meanwhile is kept.
 
 - **Typing in notes no longer stutters.** Database commands (saving, loading, context) ran on the
   app's main thread and held up keyboard input while they worked; they now run in the background,

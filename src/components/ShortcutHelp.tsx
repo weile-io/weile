@@ -46,7 +46,7 @@ export function ShortcutHelp({ onClose }: Props) {
           ))}
         </dl>
         <p className="wl-hint">
-          {t('Schnellnotiz-Kürzel, Hintergrund, Autostart, Erinnerungen und den Zugang für KI-Agenten stehen unter „Einstellungen“')} (
+          {t('Systemweite Kürzel, Hintergrund, Autostart, Erinnerungen und den Zugang für KI-Agenten stehen unter „Einstellungen“')} (
           <kbd>{keyLabel("Mod+,")}</kbd>).
         </p>
       </div>

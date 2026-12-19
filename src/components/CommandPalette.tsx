@@ -42,7 +42,15 @@ interface Props {
   onError: (message: string) => void;
   /** Ist die Eingabe ein Tag („gestern“, „3.11.“, „gehe zu Mo“), wird „Gehe zu …“ angeboten. */
   onGoTo?: (at: number) => void;
+  /** „Aufgabe: …“, „Task: …“, „Todo: …“ → Dialog „Neue Aufgabe“ mit diesem Text. */
+  onNewTask?: (text: string) => void;
   now?: () => number;
+}
+
+/** Text nach „Aufgabe:“, „Task:“ oder „Todo:“ (beide Sprachen), sonst `null`. */
+export function taskQuery(q: string): string | null {
+  const m = /^\s*(?:aufgabe|task|todo|to-do)\s*:\s*(.*)$/i.exec(q);
+  return m ? m[1].trim() : null;
 }
 
 type Item =
@@ -53,7 +61,7 @@ type Item =
 const PEOPLE = 5;
 
 /** Strg+K bzw. ⌘K: Befehle, Personen und Dokumente (zuletzt bearbeitet bzw. Suchtreffer) per Tastatur. */
-export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSide, onOpenPerson, onClose, onError, onGoTo, now = Date.now }: Props) {
+export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSide, onOpenPerson, onClose, onError, onGoTo, onNewTask, now = Date.now }: Props) {
   const [query, setQuery] = useState('');
   const [recent, setRecent] = useState<DocumentMeta[]>([]);
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -98,6 +106,15 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
     const at = onGoTo && q ? parseDay(dateQuery(q), now()) : null;
     const jump: Item[] =
       at === null ? [] : [{ kind: 'command', key: 'cmd-goto-day', command: { id: 'goto-day', label: t('Gehe zu {day}', { day: formatLongDay(at) }), run: () => onGoTo!(at) } }];
+    const task = onNewTask ? taskQuery(query) : null;
+    if (task !== null)
+      return [
+        {
+          kind: 'command',
+          key: 'cmd-task-text',
+          command: { id: 'task-text', label: task ? t('Neue Aufgabe: {text}', { text: task }) : t('Neue Aufgabe'), run: () => onNewTask!(task) },
+        },
+      ];
     const cmds = commands
       // Ist schon ein Tag erkannt, sind die festen „Gehe zu …“-Befehle überflüssig.
       .filter((c) => (!q || c.label.toLowerCase().includes(q)) && !(jump.length && c.id.startsWith('goto')))
@@ -107,7 +124,7 @@ export function CommandPalette({ api, commands, onOpenDocument, onOpenDocumentSi
       ? hits.map((h): Item => ({ kind: 'doc', key: `doc-${h.id}`, doc: h, excerpt: h.excerpt }))
       : recent.map((d): Item => ({ kind: 'doc', key: `doc-${d.id}`, doc: d }));
     return [...jump, ...cmds, ...persons, ...docs];
-  }, [commands, hits, people, recent, query, onGoTo, now]);
+  }, [commands, hits, people, recent, query, onGoTo, onNewTask, now]);
 
   useEffect(() => setActive(0), [query]);
   const current = Math.min(active, Math.max(0, items.length - 1));

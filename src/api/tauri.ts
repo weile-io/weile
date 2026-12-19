@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import type { WeileApi } from './types';
+import type { BlockJson, TaskEdit, WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
 function on<T>(event: string, handler: (payload: T) => void): () => void {
@@ -27,6 +27,7 @@ export const ORDERED_COMMANDS: ReadonlySet<string> = new Set([
   'list_topics',
   'get_document',
   'save_document',
+  'append_blocks',
   'set_title',
   'set_anchor',
   'list_documents',
@@ -94,6 +95,9 @@ export const tauriApi: WeileApi = {
   createDocument: (tz, anchorAt) => call('create_document', { tz, anchorAt: anchorAt ?? null }),
   getDocument: (id) => call('get_document', { id }),
   saveDocument: (id, blocks) => call('save_document', { id, blocks }),
+  appendBlocks: (id, blocks) => call('append_blocks', { id, blocks }),
+  onBlocksAppended: (handler) => on<{ id: string; blocks: BlockJson[] }>('blocks-appended', handler),
+  onTaskEdited: (handler) => on<{ id: string; blockId: string; edit: TaskEdit }>('task-edited', handler),
   setTitle: (id, title) => call('set_title', { id, title }),
   setAnchor: (id, anchorAt, tz) => call('set_anchor', { id, anchorAt, tz }),
   listDocuments: (opts = {}) =>
@@ -147,6 +151,9 @@ export const tauriApi: WeileApi = {
   quickNoteStatus: () => call('quick_note_status'),
   setQuickNoteShortcut: (shortcut) => call('set_quick_note_shortcut', { shortcut }),
   onQuickNote: (handler) => on<number>('quick-note', handler),
+  quickTaskStatus: () => call('quick_task_status'),
+  setQuickTaskShortcut: (shortcut) => call('set_quick_task_shortcut', { shortcut }),
+  onQuickTask: (handler) => on<number>('quick-task', handler),
   backgroundStatus: () => call('background_status'),
   setRunInBackground: (enabled) => call('set_run_in_background', { enabled }),
   answerClose: (choice) => call('answer_close', { choice }),

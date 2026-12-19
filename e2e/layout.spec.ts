@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 // Kein horizontaler Überlauf in schmalen Fenstern, in beiden Sprachen (englische Texte sind
 // anders lang). Die Vorschau folgt der Browsersprache (F24).
@@ -45,6 +45,20 @@ async function overflow(page: Page) {
       .slice(0, 5)
       .map((e) => `${e.tagName.toLowerCase()}.${[...e.classList].join('.')} (right=${Math.round(e.getBoundingClientRect().right)})`);
     return { scrollWidth: de.scrollWidth, clientWidth: vw, culprits };
+  });
+}
+
+/**
+ * Klick in den Editor und warten, bis der Cursor dort steht. Am Zeilenanfang setzt ProseMirror ihn
+ * erst ~20–30 ms nach dem Klick (gemessen unter Last); Playwright tippt schneller, und Tasten ohne
+ * Cursor verwirft der Editor. Ein Mensch tippt so schnell nach einem Klick nicht.
+ */
+async function clickIntoEditor(page: Page, target: Locator, position?: { x: number; y: number }) {
+  await target.click(position ? { position } : undefined);
+  await page.waitForFunction(() => {
+    const a = getSelection()?.anchorNode;
+    const el = a?.nodeType === Node.TEXT_NODE ? a.parentElement : (a as Element | null | undefined);
+    return !!el?.closest('.bn-editor');
   });
 }
 
@@ -133,7 +147,7 @@ test.describe('Editor', () => {
     await page.getByText('Einkauf').first().click();
     const editor = page.locator('.wl-editor .bn-editor');
     await expect(editor).toBeVisible();
-    await editor.locator('li, p').last().click();
+    await clickIntoEditor(page, editor.locator('li, p').last());
     await page.keyboard.press('End');
     await page.keyboard.type(' @Sepp');
     await expect(page.getByText('Schützenverein · Vorstand · Kassier')).toBeVisible();
@@ -150,6 +164,70 @@ test.describe('Editor', () => {
   });
 });
 
+test.describe('Neue Aufgabe in eine offene Notiz', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('landet live im Editor; ungespeichertes Tippen geht nicht verloren', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    await expect(editor).toBeVisible();
+    await clickIntoEditor(page, editor.locator('li, p').last());
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Gerade getippt');
+    // Ohne zu warten (noch nicht gespeichert): Dialog per Kürzel, Ziel ist dieselbe Notiz.
+    await page.keyboard.press('Control+Shift+N');
+    const dialog = page.getByRole('dialog', { name: 'Neue Aufgabe' });
+    await dialog.getByRole('textbox', { name: 'Aufgabe' }).fill('Butter holen morgen');
+    await dialog.getByRole('button', { name: 'Notiz wählen …' }).click();
+    await dialog.getByRole('textbox', { name: 'Notiz oder Thema suchen' }).fill('Einkauf');
+    await dialog.getByRole('button', { name: /^Einkauf/ }).first().click();
+    await dialog.getByRole('button', { name: 'Anlegen' }).click();
+    await expect(page.getByText('Aufgabe an „Einkauf“ angehängt.')).toBeVisible();
+    const task = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Butter holen' });
+    await expect(task).toBeVisible();
+    await expect(task.locator('.wl-due')).toBeVisible();
+    await expect(editor.getByText('Gerade getippt')).toBeVisible();
+    // Weg und wieder hin: beides ist gespeichert, die Aufgabe genau einmal.
+    await page.getByRole('button', { name: 'Timeline' }).click();
+    await page.getByRole('button', { name: /^08:10 Einkauf/ }).click();
+    await expect(editor.getByText('Gerade getippt')).toBeVisible();
+    await expect(editor.locator('[data-content-type="checkListItem"]', { hasText: 'Butter holen' })).toHaveCount(1);
+  });
+});
+
+test.describe('Aufgabe von außen ändern, während die Notiz offen ist', () => {
+  test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
+
+  test('Haken und Fälligkeit erscheinen im Editor; gleichzeitig Getipptes bleibt', async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Einkauf').first().click();
+    const editor = page.locator('.wl-editor .bn-editor');
+    const kaffee = editor.locator('[data-content-type="checkListItem"]', { hasText: 'Kaffee' });
+    await expect(kaffee).toBeVisible();
+    // Im Editor in genau dieser Aufgabe tippen, noch nicht gespeichert …
+    await clickIntoEditor(page, kaffee.locator('.bn-inline-content'), { x: 3, y: 8 }); // vor „Kaffee“, nicht auf den Chip
+    await page.keyboard.type('Bohnen-');
+    await expect(kaffee).toContainText('Bohnen-Kaffee');
+    // … während ein anderes Fenster sie abhakt und die Fälligkeit entfernt (wie Aufgabenliste/Board).
+    await page.evaluate(async () => {
+      const api = (window as unknown as { __weileApi: import('../src/api/types').WeileApi }).__weileApi;
+      const task = (await api.listTasks(false)).find((t) => t.text.startsWith('Kaffee'))!;
+      await api.setTaskDue(task.documentId, task.blockId, null);
+      await api.setTaskChecked(task.documentId, task.blockId, true);
+    });
+    await expect(kaffee.locator('input[type="checkbox"]')).toBeChecked();
+    await expect(kaffee.locator('.wl-due')).toHaveCount(0);
+    await expect(kaffee).toContainText('Bohnen-Kaffee');
+    // Weg und wieder hin: gespeichert ist beides.
+    await page.getByRole('button', { name: 'Timeline' }).click();
+    await page.getByRole('button', { name: /^08:10 Einkauf/ }).click();
+    await expect(kaffee).toContainText('Bohnen-Kaffee');
+    await expect(kaffee.locator('input[type="checkbox"]')).toBeChecked();
+  });
+});
+
 test.describe('Nicht verlinkte Erwähnungen', () => {
   test.use({ locale: 'de-DE', viewport: { width: 1280, height: 800 } });
 
@@ -158,7 +236,7 @@ test.describe('Nicht verlinkte Erwähnungen', () => {
     await page.getByText('Einkauf').first().click();
     const editor = page.locator('.wl-editor .bn-editor');
     await expect(editor).toBeVisible();
-    await editor.locator('li, p').last().click();
+    await clickIntoEditor(page, editor.locator('li, p').last());
     await page.keyboard.press('End');
     await page.keyboard.type(' Rückfrage an Sepp Huber.');
     const side = page.getByRole('complementary', { name: 'Kontext' });
@@ -218,7 +296,7 @@ test.describe('Themen', () => {
     await page.getByText('Einkauf').first().click();
     const editor = page.locator('.wl-editor .bn-editor');
     await expect(editor).toBeVisible();
-    await editor.locator('li, p').last().click();
+    await clickIntoEditor(page, editor.locator('li, p').last());
     await page.keyboard.press('End');
     await page.keyboard.type(' @Vereinsheim');
     await page.getByRole('option', { name: /Neues Thema „Vereinsheim“/ }).click();
@@ -236,7 +314,7 @@ test.describe('Themen', () => {
     await page.goto('/');
     await page.getByText('Einkauf').first().click();
     const editor = page.locator('.wl-editor .bn-editor');
-    await editor.locator('li, p').last().click();
+    await clickIntoEditor(page, editor.locator('li, p').last());
     await page.keyboard.press('End');
     await page.keyboard.type(' @Wattturnier');
     const options = page.getByRole('option');
@@ -295,7 +373,7 @@ test.describe('Board', () => {
     await page.getByText('Einkauf').first().click();
     const editor = page.locator('.wl-editor .bn-editor');
     await expect(editor).toBeVisible();
-    await editor.locator('li, p').last().click();
+    await clickIntoEditor(page, editor.locator('li, p').last());
     await page.keyboard.press('End');
     await page.keyboard.press('Enter');
     await page.keyboard.type('Milch ');

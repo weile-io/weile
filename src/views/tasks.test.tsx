@@ -359,3 +359,144 @@ describe('F15: Aufgaben an Dokumentkarten und Sprung zum Block', () => {
     expect(await screen.findByTestId('editor')).toHaveTextContent(`editor:${plan}:b`);
   });
 });
+
+describe('Neue Aufgabe (Dialog)', () => {
+  const dialog = () => screen.findByRole('dialog', { name: 'Neue Aufgabe' });
+  const textField = (d: HTMLElement) => within(d).getByRole('textbox', { name: 'Aufgabe' });
+
+  it('legt aus der Aufgabenansicht eine kleine Notiz mit nur dieser Aufgabe an', async () => {
+    const api = createMemoryApi(() => BASE);
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Aufgaben' }));
+    fireEvent.click(await screen.findByRole('button', { name: '+ Aufgabe' }));
+    const d = await dialog();
+    fireEvent.change(textField(d), { target: { value: 'Milch kaufen #Einkauf' } });
+    fireEvent.submit(textField(d).closest('form')!);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // Die Liste lädt neu; die Kopfzeile wiederholt den Text nicht, sie nennt nur „Notiz“.
+    expect(await screen.findAllByText(/Milch kaufen/)).toHaveLength(1);
+    expect(screen.getByRole('region', { name: 'Notiz' })).toBeInTheDocument();
+    expect(screen.getByText('Aufgabe angelegt.')).toBeInTheDocument();
+    const tasks = await api.listTasks(false);
+    expect(tasks).toHaveLength(1);
+    const meta = tasks[0].document;
+    expect(meta.anchorAt).toBe(BASE);
+    expect(meta.tags).toEqual(['einkauf']);
+    const doc = await api.getDocument(meta.id);
+    expect(doc.blocks).toHaveLength(1);
+    expect(doc.blocks[0].type).toBe('checkListItem');
+  });
+
+  it('erkennt die Fälligkeit am Ende; verworfen bleibt sie Text', async () => {
+    const api = createMemoryApi(() => BASE);
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByText('Noch keine Dokumente.');
+    fireEvent.keyDown(window, { key: 'N', ctrlKey: true, shiftKey: true });
+    const d = await dialog();
+    fireEvent.change(textField(d), { target: { value: 'Steuer abgeben bis morgen 10 Uhr' } });
+    expect(within(d).getByText(/aus „bis morgen 10 Uhr“/)).toBeInTheDocument();
+    fireEvent.click(within(d).getByRole('button', { name: 'Anlegen' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    let [task] = await api.listTasks(false);
+    expect(task.text).toBe('Steuer abgeben');
+    expect(task.dueAt).toBe(BASE + 20 * HOUR); // morgen 10:00
+    expect(task.dueAllDay).toBe(false);
+
+    fireEvent.keyDown(window, { key: 'N', ctrlKey: true, shiftKey: true });
+    const d2 = await dialog();
+    fireEvent.change(textField(d2), { target: { value: 'Guten Morgen sagen heute' } });
+    fireEvent.click(within(d2).getByRole('button', { name: '„heute“ als Text behalten' }));
+    expect(within(d2).queryByText(/aus „heute“/)).toBeNull();
+    fireEvent.click(within(d2).getByRole('button', { name: 'Anlegen' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    [task] = (await api.listTasks(false)).filter((x) => x.text.startsWith('Guten'));
+    expect(task.text).toBe('Guten Morgen sagen heute');
+    expect(task.dueAt).toBeNull();
+  });
+
+  it('Befehlspalette: „Aufgabe: …“ öffnet den Dialog mit dem Text; hängt an eine gewählte Notiz an', async () => {
+    const api = createMemoryApi(() => BASE);
+    const target = await api.createDocument('Europe/Berlin', BASE - HOUR);
+    await api.setTitle(target.id, 'Projekt Garten');
+    await api.saveDocument(target.id, [p('x', 'Beete planen')]);
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByText('Projekt Garten');
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'Aufgabe: Erde kaufen' } });
+    fireEvent.click(await screen.findByText('Neue Aufgabe: Erde kaufen'));
+    const d = await dialog();
+    expect(textField(d)).toHaveValue('Erde kaufen');
+    fireEvent.click(within(d).getByRole('button', { name: 'Notiz wählen …' }));
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Notiz oder Thema suchen' }), { target: { value: 'Garten' } });
+    fireEvent.click(await within(d).findByRole('button', { name: /Projekt Garten/ }));
+    fireEvent.click(within(d).getByRole('button', { name: 'Anlegen' }));
+    expect(await screen.findByText('Aufgabe an „Projekt Garten“ angehängt.')).toBeInTheDocument();
+    const doc = await api.getDocument(target.id);
+    expect(doc.blocks.map((b) => b.type)).toEqual(['paragraph', 'checkListItem']);
+    expect(await api.listDocuments()).toHaveLength(1);
+  });
+
+  it('hängt auch an eine geöffnete Notiz an; ein alter Editor-Stand überschreibt die Aufgabe nicht', async () => {
+    const api = createMemoryApi(() => BASE);
+    const target = await api.createDocument('Europe/Berlin', BASE - HOUR);
+    await api.setTitle(target.id, 'Offen');
+    await api.saveDocument(target.id, [p('x', 'Vorher')]);
+    api.openDocuments.set(target.id, 1);
+    const seen: string[][] = [];
+    api.onBlocksAppended(({ id, blocks }) => id === target.id && seen.push(blocks.map((b) => b.id)));
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByText('Offen');
+    act(() => api.triggerQuickTask(BASE - 5 * MINUTE));
+    const d = await dialog();
+    fireEvent.change(textField(d), { target: { value: 'Etwas' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Notiz wählen …' }));
+    fireEvent.click(await within(d).findByRole('button', { name: /Offen/ }));
+    fireEvent.click(within(d).getByRole('button', { name: 'Anlegen' }));
+    expect(await screen.findByText('Aufgabe an „Offen“ angehängt.')).toBeInTheDocument();
+    // Der offene Editor bekommt die Aufgabe gemeldet …
+    expect(seen).toHaveLength(1);
+    const [taskId] = seen[0];
+    // … und speichert er vorher noch seinen alten Stand, bleibt sie trotzdem.
+    await api.saveDocument(target.id, [p('x', 'Vorher geändert')]);
+    expect((await api.getDocument(target.id)).blocks.map((b) => b.id)).toEqual(['x', taskId]);
+    // Hat er sie einmal gespeichert, gilt wieder sein Stand – auch Löschen.
+    await api.saveDocument(target.id, [p('x', 'Vorher geändert'), (await api.getDocument(target.id)).blocks[1]]);
+    await api.saveDocument(target.id, [p('x', 'Ohne Aufgabe')]);
+    expect((await api.getDocument(target.id)).blocks.map((b) => b.id)).toEqual(['x']);
+  });
+});
+
+describe('Aufgabe ändern, während ihre Notiz in einem Editor offen ist', () => {
+  it('meldet die Änderung; ein alter Editor-Stand dreht sie nicht zurück, getippter Text bleibt', async () => {
+    const api = createMemoryApi(() => BASE);
+    const doc = await api.createDocument('Europe/Berlin', BASE);
+    await api.saveDocument(doc.id, [todo('t', 'Milch')]);
+    api.openDocuments.set(doc.id, 1);
+    const seen: unknown[] = [];
+    api.onTaskEdited((e) => seen.push(e));
+    await api.setTaskChecked(doc.id, 't', true);
+    expect(seen).toEqual([{ id: doc.id, blockId: 't', edit: { kind: 'status', status: 'closed' } }]);
+    // Der Editor hatte inzwischen getippt, aber den Haken noch nicht übernommen.
+    await api.saveDocument(doc.id, [todo('t', 'Milch und Brot')]);
+    let [task] = await api.listTasks(true);
+    expect([task.text, task.checked]).toEqual(['Milch und Brot', true]);
+    // Übernommen und gespeichert: ab jetzt gilt der Editor, auch wenn man den Haken wieder löst.
+    await api.saveDocument(doc.id, [todo('t', 'Milch und Brot', true)]);
+    await api.saveDocument(doc.id, [todo('t', 'Milch und Brot', false)]);
+    [task] = await api.listTasks(true);
+    expect(task.checked).toBe(false);
+  });
+
+  it('ist die Notiz nicht offen, wird nichts gemeldet und nichts nachgetragen', async () => {
+    const api = createMemoryApi(() => BASE);
+    const doc = await api.createDocument('Europe/Berlin', BASE);
+    await api.saveDocument(doc.id, [todo('t', 'Milch')]);
+    const seen: unknown[] = [];
+    api.onTaskEdited((e) => seen.push(e));
+    await api.setTaskChecked(doc.id, 't', true);
+    await api.saveDocument(doc.id, [todo('t', 'Milch')]);
+    expect(seen).toEqual([]);
+    const [task] = await api.listTasks(true);
+    expect(task.checked).toBe(false);
+  });
+});

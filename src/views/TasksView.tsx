@@ -9,6 +9,7 @@ import { BOARD_COLUMNS, statusLabel, TASK_STATUSES } from '../lib/taskStatus';
 import { isTaskSort, PHASE_ORDER, sortTasks, TASK_SORT_SETTING, TASK_SORTS, taskComparator, type TaskSort } from '../lib/taskSort';
 import { useMinuteTick } from '../lib/clock';
 import { flushAll } from '../lib/pendingSaves';
+import { keyLabel } from '../lib/keys';
 import { dueStatus, formatDay, formatDue, formatTime, localTimeZone, type Due } from '../lib/time';
 import { t, tn } from '../i18n';
 
@@ -17,6 +18,8 @@ interface Props {
   now: () => number;
   /** Dokument öffnen; mit `blockId` direkt zur Aufgabe springen. */
   onOpen: (documentId: string, blockId?: string) => void;
+  /** Dialog „Neue Aufgabe“ öffnen. */
+  onNewTask: () => void;
   onError: (message: string) => void;
 }
 
@@ -69,7 +72,7 @@ function byDocument(rows: Row[]): Row[][] {
  * Block im Dokument (mit Historie). Abgehakte Aufgaben bleiben bis zum nächsten Öffnen der Ansicht
  * durchgestrichen stehen, damit ein Fehlklick sofort rückgängig gemacht werden kann.
  */
-export function TasksView({ api, now, onOpen, onError }: Props) {
+export function TasksView({ api, now, onOpen, onNewTask, onError }: Props) {
   const [rows, setRows] = useState<Row[] | null>(null);
   useMinuteTick(); // Gruppen (Überfällig/Heute/Demnächst) auch nach Mitternacht richtig
   const [showDone, setShowDone] = useState(false);
@@ -303,7 +306,10 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
     byDocument(rs).map((group) => {
       const doc = group[0].document;
       const k = `doc:${doc.id}`;
-      const title = cardTitle(doc);
+      // Notiz ohne Titel, die nur aus dieser Aufgabe besteht (z. B. über „Neue Aufgabe“): Der
+      // Textanfang wäre derselbe Text wie die Aufgabe darunter.
+      const same = !doc.title.trim() && group.length === 1 && cardTitle(doc).trim() === group[0].text.trim();
+      const title = same ? t('Notiz') : cardTitle(doc);
       return (
         <section key={group[0].documentId} className="wl-tasks__group" aria-label={title}>
           <div className="wl-tasks__grouphead">
@@ -336,7 +342,7 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
 
   const emptyHint = (
     <p className="wl-hint">
-      {t('Keine offenen Aufgaben. Aufgaben entstehen als Checkliste in einem Dokument: im Editor')} <kbd>/</kbd>{' '}
+      {t('Keine offenen Aufgaben. Oben eine eintippen, oder im Editor')} <kbd>/</kbd>{' '}
       {t('tippen und „Checkliste“ wählen.')}
     </p>
   );
@@ -493,6 +499,14 @@ export function TasksView({ api, now, onOpen, onError }: Props) {
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          className="wl-btn wl-btn--primary wl-btn--small"
+          onClick={onNewTask}
+          title={t('Neue Aufgabe ({key})', { key: keyLabel('Mod+Shift+N') })}
+        >
+          {t('+ Aufgabe')}
+        </button>
       </div>
       {layout === 'board' ? board() : list()}
       <section className="wl-tasks__done">

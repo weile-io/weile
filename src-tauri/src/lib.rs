@@ -65,12 +65,10 @@ fn open_and_start(app: &tauri::AppHandle) {
         let _ = w.show();
     }
     #[cfg(desktop)]
-    let shortcut = store
-        .get_setting(quick_note::SETTING)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| quick_note::DEFAULT.to_string());
+    let shortcuts = (
+        quick_note::stored(&store, quick_note::Kind::Note),
+        quick_note::stored(&store, quick_note::Kind::Task),
+    );
     #[cfg(desktop)]
     app.manage(background::State::new(background::load(&store)));
     // Arc: Der MCP-Server für Agenten (agent.rs) teilt sich den Store mit der Oberfläche.
@@ -80,7 +78,8 @@ fn open_and_start(app: &tauri::AppHandle) {
         app.manage(agent::State::default());
         agent::init(app);
         app.manage(quick_note::State::default());
-        quick_note::register(app, &shortcut);
+        quick_note::register(app, quick_note::Kind::Note, &shortcuts.0);
+        quick_note::register(app, quick_note::Kind::Task, &shortcuts.1);
         if let Err(e) = background::create_tray(app) {
             eprintln!("weile: {e}");
         }
@@ -155,8 +154,46 @@ fn get_document(db: Db, id: String) -> CmdResult<Document> {
 }
 
 #[tauri::command(async)]
-fn save_document(db: Db, id: String, blocks: Vec<Block>) -> CmdResult<SaveResult> {
+fn save_document(
+    window: tauri::Window,
+    db: Db,
+    open: State<open_docs::OpenDocs>,
+    id: String,
+    mut blocks: Vec<Block>,
+) -> CmdResult<SaveResult> {
+    // Angehängte Aufgaben, die der Editor dieses Fensters noch nicht kannte, nicht überschreiben.
+    open.merge_pending(window.label(), &id, &mut blocks);
     with(&db, |s| s.save_document(&id, &blocks, now()))
+}
+
+/// Payload von `blocks-appended`: Ein offener Editor fügt die Blöcke selbst ein.
+#[derive(Clone, serde::Serialize)]
+struct BlocksAppended {
+    id: String,
+    blocks: Vec<Block>,
+}
+
+/// Blöcke ans Ende einer Notiz hängen (Dialog „Neue Aufgabe“), auch wenn sie in einem Editor
+/// offen ist: Dann sind die Blöcke dort ausstehend (`open_docs`), bis sein Stand sie enthält.
+#[tauri::command(async)]
+fn append_blocks(
+    app: tauri::AppHandle,
+    db: Db,
+    open: State<open_docs::OpenDocs>,
+    id: String,
+    blocks: Vec<Block>,
+) -> CmdResult<SaveResult> {
+    // Erst ausstehend vermerken, dann speichern: Eine Editor-Speicherung dazwischen bringt die
+    // Blöcke sonst nicht zurück.
+    let pending = open.add_pending(&id, open_docs::Op::Append(blocks.clone()));
+    let result = with(&db, |s| s.append_blocks(&id, &blocks, now()));
+    match &result {
+        Ok(_) => {
+            let _ = tauri::Emitter::emit(&app, "blocks-appended", BlocksAppended { id, blocks });
+        }
+        Err(_) => open.cancel_pending(&id, pending),
+    }
+    result
 }
 
 #[tauri::command(async)]
@@ -247,16 +284,67 @@ fn all_tags(db: Db) -> CmdResult<Vec<(String, i64)>> {
     with(&db, |s| s.all_tags())
 }
 
+/// Payload von `task-edited`: Ein offener Editor übernimmt die Änderung selbst.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskEdited {
+    id: String,
+    block_id: String,
+    edit: weile_core::blocks::TaskEdit,
+}
+
+/// Phase oder Fälligkeit aus Aufgabenliste oder Board. Ist das Dokument in einem Editor offen,
+/// steht die Änderung dort aus (`open_docs`), bis sein Stand sie enthält – sonst würde seine
+/// nächste Speicherung sie zurückdrehen.
+fn edit_task(
+    app: &tauri::AppHandle,
+    db: &Db,
+    open: &open_docs::OpenDocs,
+    document_id: String,
+    block_id: String,
+    edit: weile_core::blocks::TaskEdit,
+) -> CmdResult<SaveResult> {
+    let pending = open.add_pending(
+        &document_id,
+        open_docs::Op::Task {
+            block_id: block_id.clone(),
+            edit: edit.clone(),
+        },
+    );
+    let result = with(db, |s| match &edit {
+        weile_core::blocks::TaskEdit::Due { due } => {
+            s.set_task_due(&document_id, &block_id, due.as_ref(), now())
+        }
+        weile_core::blocks::TaskEdit::Status { status } => {
+            s.set_task_status(&document_id, &block_id, *status, now())
+        }
+    });
+    match &result {
+        Ok(_) if pending.is_some() => {
+            let payload = TaskEdited {
+                id: document_id,
+                block_id,
+                edit,
+            };
+            let _ = tauri::Emitter::emit(app, "task-edited", payload);
+        }
+        Ok(_) => {}
+        Err(_) => open.cancel_pending(&document_id, pending),
+    }
+    result
+}
+
 #[tauri::command(async)]
 fn set_task_due(
+    app: tauri::AppHandle,
     db: Db,
+    open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     due: Option<DueInput>,
 ) -> CmdResult<SaveResult> {
-    with(&db, |s| {
-        s.set_task_due(&document_id, &block_id, due.as_ref(), now())
-    })
+    let edit = weile_core::blocks::TaskEdit::Due { due };
+    edit_task(&app, &db, &open, document_id, block_id, edit)
 }
 
 /// Höchstens so viele erledigte Aufgaben liefert `list_tasks`.
@@ -269,26 +357,33 @@ fn list_tasks(db: Db, include_done: bool) -> CmdResult<Vec<Task>> {
 
 #[tauri::command(async)]
 fn set_task_checked(
+    app: tauri::AppHandle,
     db: Db,
+    open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     checked: bool,
 ) -> CmdResult<SaveResult> {
-    with(&db, |s| {
-        s.set_task_checked(&document_id, &block_id, checked, now())
-    })
+    let status = if checked {
+        TaskStatus::Closed
+    } else {
+        TaskStatus::Open
+    };
+    let edit = weile_core::blocks::TaskEdit::Status { status };
+    edit_task(&app, &db, &open, document_id, block_id, edit)
 }
 
 #[tauri::command(async)]
 fn set_task_status(
+    app: tauri::AppHandle,
     db: Db,
+    open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     status: TaskStatus,
 ) -> CmdResult<SaveResult> {
-    with(&db, |s| {
-        s.set_task_status(&document_id, &block_id, status, now())
-    })
+    let edit = weile_core::blocks::TaskEdit::Status { status };
+    edit_task(&app, &db, &open, document_id, block_id, edit)
 }
 
 /// Höchstens so viele archivierte Aufgaben liefert `list_archived_tasks`.
@@ -300,8 +395,42 @@ fn list_archived_tasks(db: Db) -> CmdResult<Vec<Task>> {
 }
 
 #[tauri::command(async)]
-fn archive_closed_tasks(db: Db) -> CmdResult<usize> {
-    with(&db, |s| s.archive_closed_tasks(now()))
+fn archive_closed_tasks(
+    app: tauri::AppHandle,
+    db: Db,
+    open: State<open_docs::OpenDocs>,
+) -> CmdResult<usize> {
+    let archived = weile_core::blocks::TaskEdit::Status {
+        status: TaskStatus::Archived,
+    };
+    // Je Dokument vor dem Speichern vermerken (wie `edit_task`); gemeldet wird erst danach.
+    let mut noted: Vec<(String, String, Option<u64>)> = Vec::new();
+    let result = with(&db, |s| {
+        s.archive_closed_tasks_with(now(), &mut |doc, block_ids| {
+            for b in block_ids {
+                let op = open_docs::Op::Task {
+                    block_id: b.clone(),
+                    edit: archived.clone(),
+                };
+                noted.push((doc.into(), b.clone(), open.add_pending(doc, op)));
+            }
+        })
+    });
+    // Bei einem Fehler war das zuletzt vermerkte Dokument das, dessen Speichern scheiterte.
+    let failed = result.as_ref().err().and(noted.last().map(|n| n.0.clone()));
+    for (doc, block_id, pending) in noted {
+        if Some(&doc) == failed.as_ref() {
+            open.cancel_pending(&doc, pending);
+        } else if pending.is_some() {
+            let payload = TaskEdited {
+                id: doc,
+                block_id,
+                edit: archived.clone(),
+            };
+            let _ = tauri::Emitter::emit(&app, "task-edited", payload);
+        }
+    }
+    result
 }
 
 #[tauri::command(async)]
@@ -785,11 +914,11 @@ fn import_people(db: Db, people: Vec<PersonData>) -> CmdResult<ImportResult> {
     with(&db, |s| s.import_people(&people, now()))
 }
 
-// ---------------------------------------------------------------- Schnellnotiz (systemweit)
+// ---------------------------------------------------------------- Schnellnotiz und -aufgabe (systemweit)
 
-/// Systemweites Tastenkürzel: holt das Fenster nach vorn und meldet dem Frontend den Zeitpunkt
-/// des Tastendrucks (`quick-note`, Unix-ms). Das Frontend legt das Dokument an, weil nur es die
-/// lokale IANA-Zeitzone kennt.
+/// Systemweite Tastenkürzel: holen das Fenster nach vorn und melden dem Frontend den Zeitpunkt
+/// des Tastendrucks (`quick-note` bzw. `quick-task`, Unix-ms). Das Frontend legt das Dokument an
+/// bzw. zeigt den Aufgaben-Dialog, weil nur es die lokale IANA-Zeitzone kennt.
 #[cfg(desktop)]
 mod quick_note {
     use std::sync::Mutex;
@@ -799,9 +928,37 @@ mod quick_note {
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     use weile_core::tr;
 
-    pub const DEFAULT: &str = "CommandOrControl+Alt+N";
-    pub const SETTING: &str = "quickNoteShortcut";
-    pub const EVENT: &str = "quick-note";
+    /// Was das Kürzel auslöst.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        /// Neues Dokument zum Zeitpunkt des Tastendrucks.
+        Note,
+        /// Dialog „Neue Aufgabe“.
+        Task,
+    }
+
+    impl Kind {
+        pub fn default_shortcut(self) -> &'static str {
+            match self {
+                Self::Note => "CommandOrControl+Alt+N",
+                Self::Task => "CommandOrControl+Alt+Shift+N",
+            }
+        }
+
+        pub fn setting(self) -> &'static str {
+            match self {
+                Self::Note => "quickNoteShortcut",
+                Self::Task => "quickTaskShortcut",
+            }
+        }
+
+        pub fn event(self) -> &'static str {
+            match self {
+                Self::Note => "quick-note",
+                Self::Task => "quick-task",
+            }
+        }
+    }
 
     #[derive(Debug, Clone, Default, Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -832,28 +989,42 @@ mod quick_note {
         )
     }
 
-    pub type State = Mutex<Status>;
+    /// Status beider Kürzel.
+    #[derive(Default)]
+    pub struct State {
+        note: Mutex<Status>,
+        task: Mutex<Status>,
+    }
 
-    /// Auch aus dem Tray-Menü („Neue Notiz“) aufgerufen.
-    pub fn trigger<R: Runtime>(app: &AppHandle<R>) {
+    impl State {
+        pub fn get(&self, kind: Kind) -> &Mutex<Status> {
+            match kind {
+                Kind::Note => &self.note,
+                Kind::Task => &self.task,
+            }
+        }
+    }
+
+    /// Auch aus dem Tray-Menü („Neue Notiz“, „Neue Aufgabe“) aufgerufen.
+    pub fn trigger<R: Runtime>(app: &AppHandle<R>, kind: Kind) {
         let at = super::now();
         super::background::show_main(app);
-        let _ = app.emit(EVENT, at);
+        let _ = app.emit(kind.event(), at);
     }
 
     /// Kürzel registrieren; ein vorher aktives eigenes Kürzel wird erst danach freigegeben,
     /// damit bei einem Fehler das alte erhalten bleibt.
-    pub fn register<R: Runtime>(app: &AppHandle<R>, shortcut: &str) -> Status {
+    pub fn register<R: Runtime>(app: &AppHandle<R>, kind: Kind, shortcut: &str) -> Status {
         let state = app.state::<State>();
-        let mut st = state.lock().expect("Schnellnotiz-Status");
+        let mut st = state.get(kind).lock().expect("Kürzel-Status");
         let gs = app.global_shortcut();
         let same = st.active && st.shortcut.eq_ignore_ascii_case(shortcut);
         if same {
             return st.clone();
         }
-        match gs.on_shortcut(shortcut, |app, _sc, ev| {
+        match gs.on_shortcut(shortcut, move |app, _sc, ev| {
             if ev.state() == ShortcutState::Pressed {
-                trigger(app);
+                trigger(app, kind);
             }
         }) {
             Ok(()) => {
@@ -880,17 +1051,59 @@ mod quick_note {
         }
         st.clone()
     }
+
+    /// Gespeichertes Kürzel oder das Standardkürzel.
+    pub fn stored(store: &weile_core::Store, kind: Kind) -> String {
+        store
+            .get_setting(kind.setting())
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| kind.default_shortcut().to_string())
+    }
 }
 
-// Beide Commands sind bewusst synchron: Tauri führt sie auf dem Hauptthread aus, und unter macOS
+// Die Commands sind bewusst synchron: Tauri führt sie auf dem Hauptthread aus, und unter macOS
 // muss das Plugin dort registrieren (es leitet sonst dorthin um und blockiert).
 #[cfg(desktop)]
-#[tauri::command]
-fn quick_note_status(state: tauri::State<quick_note::State>) -> CmdResult<quick_note::Status> {
-    state.lock().map(|s| s.clone()).map_err(|e| e.to_string())
+fn shortcut_status(
+    state: &quick_note::State,
+    kind: quick_note::Kind,
+) -> CmdResult<quick_note::Status> {
+    state
+        .get(kind)
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|e| e.to_string())
 }
 
 /// Neues Kürzel setzen; gespeichert wird es nur, wenn die Registrierung klappt.
+#[cfg(desktop)]
+fn set_shortcut(
+    app: &tauri::AppHandle,
+    db: &Db,
+    kind: quick_note::Kind,
+    shortcut: &str,
+) -> CmdResult<quick_note::Status> {
+    let shortcut = shortcut.trim();
+    if shortcut.is_empty() {
+        return Err(tr!("Kein Tastenkürzel angegeben", "No shortcut given"));
+    }
+    let status = quick_note::register(app, kind, shortcut);
+    if status.active && status.error.is_none() {
+        with(db, |s| {
+            s.set_setting(kind.setting(), &Value::String(shortcut.into()))
+        })?;
+    }
+    Ok(status)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn quick_note_status(state: tauri::State<quick_note::State>) -> CmdResult<quick_note::Status> {
+    shortcut_status(&state, quick_note::Kind::Note)
+}
+
 #[cfg(desktop)]
 #[tauri::command]
 fn set_quick_note_shortcut(
@@ -898,17 +1111,23 @@ fn set_quick_note_shortcut(
     db: Db,
     shortcut: String,
 ) -> CmdResult<quick_note::Status> {
-    let shortcut = shortcut.trim();
-    if shortcut.is_empty() {
-        return Err(tr!("Kein Tastenkürzel angegeben", "No shortcut given"));
-    }
-    let status = quick_note::register(&app, shortcut);
-    if status.active && status.error.is_none() {
-        with(&db, |s| {
-            s.set_setting(quick_note::SETTING, &Value::String(shortcut.into()))
-        })?;
-    }
-    Ok(status)
+    set_shortcut(&app, &db, quick_note::Kind::Note, &shortcut)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn quick_task_status(state: tauri::State<quick_note::State>) -> CmdResult<quick_note::Status> {
+    shortcut_status(&state, quick_note::Kind::Task)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_quick_task_shortcut(
+    app: tauri::AppHandle,
+    db: Db,
+    shortcut: String,
+) -> CmdResult<quick_note::Status> {
+    set_shortcut(&app, &db, quick_note::Kind::Task, &shortcut)
 }
 
 // ---------------------------------------------------------------- Zugang für KI-Agenten (MCP)
@@ -1195,6 +1414,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            append_blocks,
             calendar::add_calendar,
             calendar::refresh_calendars,
             calendar::list_calendars,
@@ -1301,6 +1521,10 @@ pub fn run() {
             #[cfg(desktop)]
             set_quick_note_shortcut,
             #[cfg(desktop)]
+            quick_task_status,
+            #[cfg(desktop)]
+            set_quick_task_shortcut,
+            #[cfg(desktop)]
             background_status,
             #[cfg(desktop)]
             set_run_in_background,
@@ -1364,9 +1588,13 @@ mod tests {
 
     #[test]
     fn default_shortcut_parses() {
-        let s = Shortcut::from_str(quick_note::DEFAULT).unwrap();
+        let s = Shortcut::from_str(quick_note::Kind::Note.default_shortcut()).unwrap();
         assert_eq!(s.key, Code::KeyN);
         assert!(s.mods.contains(Modifiers::ALT));
+        let t = Shortcut::from_str(quick_note::Kind::Task.default_shortcut()).unwrap();
+        assert_eq!(t.key, Code::KeyN);
+        assert!(t.mods.contains(Modifiers::ALT | Modifiers::SHIFT));
+        assert_ne!(s, t, "zwei verschiedene Kürzel");
         // Vom Frontend aufgezeichnete Kombinationen nutzen KeyboardEvent.code.
         let r = Shortcut::from_str("Control+Shift+Digit1").unwrap();
         assert_eq!(r.key, Code::Digit1);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, Person } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
+import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
 import { Logo } from './components/Logo';
 import { Menu } from './components/Menu';
 import { ShortcutHelp } from './components/ShortcutHelp';
@@ -79,9 +80,11 @@ export function App({ api, now = Date.now }: Props) {
   const [notice, setNotice] = useState<Notice | null>(null);
   // Überlagerung (Palette oder Tastenkürzel-Hilfe). Beim Schließen kehrt der Fokus dorthin zurück,
   // wo er beim Öffnen war (z. B. in den Editor).
-  const [overlay, setOverlayState] = useState<'palette' | 'help' | null>(null);
+  const [overlay, setOverlayState] = useState<'palette' | 'help' | 'task' | null>(null);
+  // Dialog „Neue Aufgabe“: Zeitpunkt des Öffnens (für eine neue Notiz) und vorbelegter Text.
+  const [taskDialog, setTaskDialog] = useState<{ at: number; text: string }>({ at: 0, text: '' });
   const opener = useRef<Element | null>(null);
-  const toggleOverlay = useCallback((which: 'palette' | 'help' | null) => {
+  const toggleOverlay = useCallback((which: 'palette' | 'help' | 'task' | null) => {
     setOverlayState((cur) => {
       const next = which === null || cur === which ? null : which;
       if (next && !cur) opener.current = document.activeElement;
@@ -89,6 +92,12 @@ export function App({ api, now = Date.now }: Props) {
     });
   }, []);
   const palette = overlay === 'palette';
+  const openTaskDialog = useCallback((at: number, text = '') => {
+    setTaskDialog({ at, text });
+    // Aus der Palette heraus bleibt der ursprüngliche Fokus (z. B. der Editor) das Rücksprungziel.
+    if (!opener.current) opener.current = document.activeElement;
+    setOverlayState('task');
+  }, []);
   useEffect(() => {
     if (overlay) return;
     const el = opener.current;
@@ -412,6 +421,7 @@ export function App({ api, now = Date.now }: Props) {
 
   const commands: Command[] = [
     { id: 'new', label: t('Neues Dokument'), hint: keyLabel('Mod+N'), run: () => void create() },
+    { id: 'new-task', label: t('Neue Aufgabe'), hint: keyLabel('Mod+Shift+N'), run: () => openTaskDialog(now()) },
     ...(api.windowsSupported && route.view === 'doc'
       ? [{ id: 'window', label: t('Notiz in neuem Fenster öffnen'), run: () => void openInWindow(route.id) }]
       : []),
@@ -478,6 +488,19 @@ export function App({ api, now = Date.now }: Props) {
       }),
     [api, toggleOverlay],
   );
+  // Systemweites Kürzel bzw. Tray-Eintrag „Neue Aufgabe“.
+  useEffect(() => api.onQuickTask((at) => openTaskDialog(at)), [api, openTaskDialog]);
+  const taskCreated = useCallback(
+    ({ documentId, blockId, target }: QuickTaskCreated) => {
+      toggleOverlay(null);
+      setReload((r) => r + 1);
+      setNotice({
+        text: target ? t('Aufgabe an „{title}“ angehängt.', { title: target }) : t('Aufgabe angelegt.'),
+        action: { label: t('Öffnen'), run: () => openDoc(documentId, blockId) },
+      });
+    },
+    [toggleOverlay, openDoc],
+  );
 
   // Fehlgeschlagene Backups melden (beim Start und wenn die stündliche Prüfung scheitert).
   useEffect(() => {
@@ -503,7 +526,10 @@ export function App({ api, now = Date.now }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 'n') {
+      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        openTaskDialog(now());
+      } else if (mod && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         void create();
       } else if (mod && e.key === '[') {
@@ -519,7 +545,7 @@ export function App({ api, now = Date.now }: Props) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [create, back, forward, go, route.view, overlay, openIsTopic]);
+  }, [create, back, forward, go, route.view, overlay, openIsTopic, openTaskDialog, now]);
 
   return (
     <div className={`wl-app wl-app--${theme}`}>
@@ -659,7 +685,14 @@ export function App({ api, now = Date.now }: Props) {
           onError={onError}
         />
       ) : route.view === 'tasks' ? (
-        <TasksView key={`tasks-${pos}`} api={api} now={now} onOpen={(id, block) => openDoc(id, block)} onError={onError} />
+        <TasksView
+          key={`tasks-${pos}-${reload}`}
+          api={api}
+          now={now}
+          onOpen={(id, block) => openDoc(id, block)}
+          onNewTask={() => openTaskDialog(now())}
+          onError={onError}
+        />
       ) : route.view === 'trash' ? (
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
       ) : route.view === 'library' ? (
@@ -744,12 +777,16 @@ export function App({ api, now = Date.now }: Props) {
           onOpenPerson={(id) => go({ view: 'person', id })}
           onOpenDocumentSide={route.view === 'doc' ? openSide : undefined}
           onGoTo={(at) => go({ view: 'timeline', at })}
+          onNewTask={(text) => openTaskDialog(now(), text)}
           now={now}
           onClose={() => toggleOverlay(null)}
           onError={onError}
         />
       )}
       {overlay === 'help' && <ShortcutHelp onClose={() => toggleOverlay(null)} />}
+      {overlay === 'task' && (
+        <QuickTaskDialog api={api} at={taskDialog.at} initialText={taskDialog.text} now={now} onCreated={taskCreated} onClose={() => toggleOverlay(null)} />
+      )}
       {asking && <CloseQuestion onAnswer={answerClose} />}
     </div>
   );

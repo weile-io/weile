@@ -178,8 +178,29 @@ Decided on 06.12.2026, the same on all three platforms:
 
 ## 7a1. Tasks
 
-- Tasks are written in the document as a checklist (`/` → "Checklist"). There is no separate
-  input for tasks.
+- Tasks are written in the document as a checklist (`/` → "Checklist"). In addition there is a
+  **"New task" dialog** (19.12.2026) for capturing a task without writing a note first. It opens
+  from:
+  - the "+ Task" button in the "Tasks" view,
+  - `Ctrl/⌘ + Shift + N` inside the app,
+  - the command palette: the command "New task", or typing `Aufgabe: …` / `Task: …` / `Todo: …`,
+    which opens the dialog with that text,
+  - a system-wide shortcut, default `Ctrl/⌘ + Alt + Shift + N`, configurable under Settings →
+    General like the quick note (same limits: app must be running, Linux X11 only),
+  - the tray menu entry "New task".
+- In the dialog: one line of text; `#tag` becomes a tag. A **due date at the end of the text** is
+  recognised with the same parser as the due picker („… morgen 10 Uhr“, „… bis Fr“, „… by
+  tomorrow“). Filler words before it (bis, am, um, by, on, at, …) go with it. It is shown as a chip
+  „Fr., 25. Dez. 14:00 (aus „bis Fr 14 Uhr“)“; × keeps the words as text instead. Only the end of the
+  text counts, a bare number does not („Kapitel 3“), and at least one word must remain. "Choose …"
+  sets the due date by hand with the due picker, which overrides the recognised one.
+- **Where it goes:** by default a new note at the moment the dialog was opened (for the global
+  shortcut: the moment of the key press). "Choose note …" searches notes and topics (topics first,
+  then by closeness in time) and appends the task at the end of the chosen one. This also works for
+  a note that is open in an editor, in this or another window: the task appears there live
+  (before a trailing empty paragraph), and nothing typed in the meantime is lost. After creating: a notice "Task created." with "Open", and the task
+  list reloads. In the task list, an untitled note whose only task repeats its own text is headed
+  „Note“ with its time instead.
 - "Tasks" view (tab in the header bar or palette): open tasks grouped by document, newest
   document first. Clicking the document header opens the document.
 - Check off directly in the list. The task stays struck through until the view is opened again,
