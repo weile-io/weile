@@ -1,5 +1,6 @@
-import type { BlockJson } from '../api/types';
-import { normalizeTag, TASK_TYPE } from './blocks';
+import type { BlockJson, DueInput } from '../api/types';
+import { normalizeTag, replaceDue, TASK_TYPE } from './blocks';
+import { parseDue, type Due } from './time';
 
 /** `#tag` wie im Editor: Buchstaben, Ziffern, `_` und `-` nach dem `#`, davor Anfang oder Leerraum. */
 const TAG = /(^|\s)#([\p{L}\p{N}_-]+)/gu;
@@ -26,14 +27,50 @@ export function taskContent(text: string): unknown[] {
  * jetzigen Zeitpunkt mit genau diesem Checklisten-Block. So bleibt eine Aufgabe ein Block mit
  * Historie und Zeitpunkt (ARCHITECTURE.md 6.5c).
  */
-export function quickTaskBlocks(text: string): BlockJson[] {
+export function quickTaskBlocks(text: string, due: DueInput | null = null): BlockJson[] {
+  const content = taskContent(text.trim());
   return [
     {
       id: crypto.randomUUID(),
       type: TASK_TYPE,
       props: { checked: false, backgroundColor: 'default', textColor: 'default', textAlignment: 'left' },
-      content: taskContent(text.trim()),
+      content: due ? replaceDue(content, due) : content,
       children: [],
     },
   ];
+}
+
+/** Füllwörter vor einer Fälligkeit, die mit ihr wegfallen („bis morgen“, „by Friday“). */
+const FILLERS = new Set(['bis', 'am', 'um', 'ab', 'zum', 'spätestens', 'by', 'on', 'at', 'until', 'due']);
+
+export interface SplitDue {
+  /** Der Text ohne die erkannte Fälligkeit (Tags am Ende bleiben stehen). */
+  text: string;
+  due: Due;
+  /** Die erkannten Wörter, so wie sie getippt wurden – für den Hinweis im Dialog. */
+  matched: string;
+}
+
+/**
+ * Erkennt eine Fälligkeit am Ende des Textes: „Steuer abgeben bis Fr“, „Anrufen morgen 10 Uhr
+ * #arbeit“. Nur am Ende, damit „Morgenrunde planen“ oder „3 Äpfel“ Text bleiben; eine bloße Zahl
+ * zählt nicht („Kapitel 3“), und vor der Fälligkeit muss ein Wort übrig bleiben.
+ */
+export function splitDue(text: string, now: number): SplitDue | null {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  // `#tag`s am Ende beiseitelegen, sie gehören nicht zur Zeitangabe.
+  let end = words.length;
+  while (end > 0 && /^#[\p{L}\p{N}_-]+$/u.test(words[end - 1])) end--;
+  const tags = words.slice(end);
+  for (let n = Math.min(5, end - 1); n >= 1; n--) {
+    const suffix = words.slice(end - n, end).join(' ');
+    if (!/[\p{L}.:]/u.test(suffix)) continue;
+    const due = parseDue(suffix, now);
+    if (!due) continue;
+    let start = end - n;
+    while (start > 1 && FILLERS.has(words[start - 1].toLowerCase())) start--;
+    const rest = [...words.slice(0, start), ...tags].join(' ');
+    return { text: rest, due, matched: words.slice(start, end).join(' ') };
+  }
+  return null;
 }

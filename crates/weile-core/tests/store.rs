@@ -1862,3 +1862,27 @@ fn links_to_untitled_notes_show_their_time_and_follow_changes() {
     s.set_title(&topic, "Verein", T0 + 5 * MIN).unwrap();
     assert_eq!(text(&s), "Nachbereiten @Verein");
 }
+
+#[test]
+fn append_blocks_adds_at_the_end_with_history() {
+    let mut s = Store::open_in_memory().unwrap();
+    let doc = s.create_document(1_000, "UTC", None).unwrap();
+    s.save_document(&doc.id, &[p("a", "Erst")], 2_000).unwrap();
+    let task = Block {
+        id: "t".into(),
+        kind: "checkListItem".into(),
+        props: serde_json::json!({ "checked": false }),
+        content: Some(serde_json::json!([{ "type": "text", "text": "Neu", "styles": {} }])),
+        children: vec![],
+    };
+    s.append_blocks(&doc.id, &[task], 100_000).unwrap();
+    let blocks = s.get_document(&doc.id).unwrap().blocks;
+    assert_eq!(
+        blocks.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+        ["a", "t"]
+    );
+    assert_eq!(s.list_tasks(false, 0).unwrap().len(), 1);
+    assert_eq!(s.history(&doc.id).unwrap().len(), 2);
+    s.trash(&doc.id, 200_000).unwrap();
+    assert!(s.append_blocks(&doc.id, &[p("b", "x")], 300_000).is_err());
+}

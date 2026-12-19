@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import type { QuickNoteStatus } from '../api/types';
 import { App } from '../App';
@@ -102,6 +102,28 @@ describe('Schnellnotiz', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ändern …' }));
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Neue Tastenkombination drücken' }), { key: 'y', code: 'KeyY', ctrlKey: true });
     expect(await screen.findByText('Error: kaputt')).toBeInTheDocument();
+  });
+
+  it('Desktop: eigenes Kürzel für „Neue Aufgabe“', async () => {
+    const api = createMemoryApi(() => BASE);
+    api.quickNoteStatus = async () => ({ shortcut: 'CommandOrControl+Alt+N', active: true, error: null, note: null });
+    api.quickTaskStatus = async () => ({ shortcut: 'CommandOrControl+Alt+Shift+N', active: true, error: null, note: null });
+    const set = vi.fn(async (s: string) => ({ shortcut: s, active: true, error: null, note: null }));
+    api.setQuickTaskShortcut = set;
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    const section = await screen.findByRole('region', { name: 'Neue Aufgabe' });
+    fireEvent.click(within(section).getByRole('button', { name: 'Ändern …' }));
+    fireEvent.keyDown(within(section).getByRole('textbox', { name: 'Neue Tastenkombination drücken' }), { key: 't', code: 'KeyT', ctrlKey: true, altKey: true });
+    await waitFor(() => expect(set).toHaveBeenCalledWith('Control+Alt+KeyT'));
+  });
+
+  it('Tray oder systemweites Kürzel öffnet den Dialog „Neue Aufgabe“', async () => {
+    const api = createMemoryApi(() => BASE);
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByText('Noch keine Dokumente.');
+    act(() => api.triggerQuickTask(BASE));
+    expect(await screen.findByRole('dialog', { name: 'Neue Aufgabe' })).toBeInTheDocument();
   });
 
   it('inaktiver Status und Ladefehler', async () => {

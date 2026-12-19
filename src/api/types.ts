@@ -459,6 +459,8 @@ export interface WeileApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
   getDocument(id: string): Promise<DocumentData>;
   saveDocument(id: string, blocks: BlockJson[]): Promise<SaveResult>;
+  /** Hängt Blöcke ans Ende eines gespeicherten Dokuments; verweigert, solange es in einem Editor offen ist. */
+  appendBlocks(id: string, blocks: BlockJson[]): Promise<SaveResult>;
   setTitle(id: string, title: string): Promise<DocumentMeta>;
   setAnchor(id: string, anchorAt: number, tz: string): Promise<DocumentMeta>;
   /** Notizen für die Timeline (ohne Themen), neueste Ankerzeit zuerst. */
@@ -542,6 +544,11 @@ export interface WeileApi {
   setQuickNoteShortcut(shortcut: string): Promise<QuickNoteStatus>;
   /** Meldet jeden Druck des systemweiten Kürzels mit dessen Zeitpunkt; gibt eine Abmeldefunktion zurück. */
   onQuickNote(handler: (at: number) => void): () => void;
+  /** Wie `quickNoteStatus`, für das Kürzel „Neue Aufgabe“. */
+  quickTaskStatus(): Promise<QuickNoteStatus | null>;
+  setQuickTaskShortcut(shortcut: string): Promise<QuickNoteStatus>;
+  /** Meldet jeden Druck des systemweiten Aufgaben-Kürzels (und den Tray-Eintrag). */
+  onQuickTask(handler: (at: number) => void): () => void;
   /** `null` in der Browser-Vorschau (dort gibt es kein Fenster zu verstecken). */
   backgroundStatus(): Promise<BackgroundStatus | null>;
   setRunInBackground(enabled: boolean): Promise<BackgroundStatus>;

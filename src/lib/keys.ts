@@ -54,6 +54,7 @@ export interface Shortcut {
 
 export const SHORTCUTS: Shortcut[] = [
   { combo: 'Mod+N', label: 'Neues Dokument' },
+  { combo: 'Mod+Shift+N', label: 'Neue Aufgabe (Dialog)' },
   { combo: 'Mod+S', label: 'Notiz sofort speichern (geschieht sonst automatisch)' },
   { combo: 'Mod+K', label: 'Suchen und Befehle' },
   { combo: '/', label: 'Suche in der Timeline' },

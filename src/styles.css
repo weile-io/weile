@@ -611,5 +611,17 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-my-emails__item { display: inline-flex; align-items: center; gap: 2px; padding: 0 0 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 13px; }
 .wl-event-dialog__row { display: flex; align-items: center; gap: 8px; }
 .wl-event-dialog__row .wl-event-dialog__person { flex: 1; }
-.wl-tasks__new { display: flex; gap: 8px; align-items: center; margin: 4px 0 12px; max-width: 640px; }
-.wl-tasks__new .wl-input { flex: 1 1 auto; min-width: 0; }
+.wl-quick-task { max-width: 560px; overflow: visible; }
+.wl-quick-task__body { display: flex; flex-direction: column; gap: 10px; padding: 4px 10px; }
+.wl-quick-task__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 34px; }
+.wl-quick-task__label { width: 52px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.wl-quick-task__chip { display: inline-flex; align-items: center; gap: 6px; padding-right: 4px; }
+.wl-quick-task__from { color: var(--muted); }
+.wl-quick-task__x { border: none; background: none; width: 26px; height: 26px; border-radius: 999px; font-size: 16px; line-height: 1; color: var(--muted); }
+.wl-quick-task__x:hover { background: var(--accent-soft); }
+.wl-quick-task__target { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.wl-quick-task__choose { display: flex; flex-direction: column; gap: 6px; }
+.wl-quick-task__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-height: 220px; overflow-y: auto; }
+.wl-quick-task__option { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 10px; border: none; border-radius: 8px; background: none; text-align: left; }
+.wl-quick-task__option:hover, .wl-quick-task__option:focus-visible { background: var(--accent-soft); }
+.wl-quick-task .wl-popover--due { width: auto; box-shadow: none; }

@@ -111,6 +111,7 @@ export interface MemoryApiExtras {
   /** Mit `saveDownload` „geschriebene“ Dateien. */
   downloads: { name: string; text: string }[];
   triggerQuickNote: (at: number) => void;
+  triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
   emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
@@ -133,6 +134,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const exports: { folder: string; files: ExportFile[]; vcard?: string }[] = [];
   const downloads: { name: string; text: string }[] = [];
   const quickNoteHandlers = new Set<(at: number) => void>();
+  const quickTaskHandlers = new Set<(at: number) => void>();
   const handlers = new Map<string, Set<() => void>>();
   const calls: string[] = [];
   const agentLog: AgentLogEntry[] = [];
@@ -249,6 +251,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       };
       docs.set(id, e);
       return metaOf(e);
+    },
+    async appendBlocks(id, blocks) {
+      if (openDocuments.has(id))
+        throw new Error(t('Die Notiz ist gerade geöffnet – die Aufgabe bitte dort eintippen oder die Notiz erst schließen'));
+      return api.saveDocument(id, [...get(id).blocks, ...clone(blocks)]);
     },
     async getDocument(id) {
       const e = get(id);
@@ -525,6 +532,16 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     onQuickNote(handler) {
       quickNoteHandlers.add(handler);
       return () => quickNoteHandlers.delete(handler);
+    },
+    async quickTaskStatus() {
+      return null;
+    },
+    async setQuickTaskShortcut() {
+      throw new Error(t('Systemweite Kürzel gibt es nur in der Desktop-App'));
+    },
+    onQuickTask(handler) {
+      quickTaskHandlers.add(handler);
+      return () => quickTaskHandlers.delete(handler);
     },
     async backgroundStatus() {
       return null;
@@ -878,6 +895,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   };
   /** Für Tests: so tun, als wäre das systemweite Kürzel gedrückt worden. */
   const triggerQuickNote = (at: number) => quickNoteHandlers.forEach((h) => h(at));
+  const triggerQuickTask = (at: number) => quickTaskHandlers.forEach((h) => h(at));
   const emit = (event: string) => handlers.get(event)?.forEach((h) => h());
   const recordAgentCall = (entry: Omit<AgentLogEntry, 'id'>) => {
     agentLog.unshift({ ...clone(entry), id: agentLog.length + 1 });
@@ -891,5 +909,5 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     emit('calendar-changed');
     return clone(c);
   };
-  return Object.assign(api, { exports, downloads, triggerQuickNote, emit, calls, recordAgentCall, openDocuments, putCalendar });
+  return Object.assign(api, { exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar });
 }

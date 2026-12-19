@@ -26,6 +26,7 @@ pub const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub const MENU_SHOW: &str = "show";
 pub const MENU_NEW_NOTE: &str = "new-note";
+pub const MENU_NEW_TASK: &str = "new-task";
 pub const MENU_QUIT: &str = "quit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -181,7 +182,8 @@ pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::Cl
 pub fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     match id {
         MENU_SHOW => show_main(app),
-        MENU_NEW_NOTE => super::quick_note::trigger(app),
+        MENU_NEW_NOTE => super::quick_note::trigger(app, super::quick_note::Kind::Note),
+        MENU_NEW_TASK => super::quick_note::trigger(app, super::quick_note::Kind::Task),
         MENU_QUIT => request_quit(app),
         _ => {}
     }
@@ -283,6 +285,13 @@ fn tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<
                 app,
                 MENU_NEW_NOTE,
                 tr!("Neue Notiz", "New note"),
+                true,
+                None::<&str>,
+            )?,
+            &MenuItem::with_id(
+                app,
+                MENU_NEW_TASK,
+                tr!("Neue Aufgabe", "New task"),
                 true,
                 None::<&str>,
             )?,

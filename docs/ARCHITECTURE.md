@@ -369,8 +369,16 @@ sidebar is dropped for that time, because three columns would get too narrow.
 - **A task is a block**, namely BlockNote's built-in checklist block (`checkListItem`,
   `props.checked`). There is no separate task object. That way history, context sidebar, search,
   export and trash work without extra effort, and a task always stays where it was created.
-- **Without writing a note first** (19.12.2026): the task view creates a note at the current
-  time with one `checkListItem` (`src/lib/quickTask.ts`). Considered and rejected: tasks as
+- **Without writing a note first** (19.12.2026): the dialog "New task" (`QuickTaskDialog`, UI.md
+  7a1) creates a note at the moment it was opened with one `checkListItem` (`src/lib/quickTask.ts`),
+  or appends that block to an existing note or topic via the command `append_blocks`
+  (`Store::append_blocks`: same path as `save_document`, so history and derived tables follow).
+  `append_blocks` refuses documents registered in `OpenDocs` (6.9): an open editor holds its own
+  copy and would overwrite the appended block on its next save. The due date at the end of the text
+  is cut off with `splitDue` (suffixes of up to five words through `parseDue`, the parser of the
+  due picker), so there is only one grammar for dates. The system-wide shortcut is a second
+  instance of the quick-note mechanism (`quick_note::Kind::Task`, setting `quickTaskShortcut`,
+  event `quick-task`), also fired by the tray entry. Considered and rejected: tasks as
   objects of their own, linked from notes. They would lose their point in time (the reason
   Weile exists), and a task both standalone and linked needs either its own history, export and
   trash next to the blocks, or a block that only shows it, with the question where it is checked

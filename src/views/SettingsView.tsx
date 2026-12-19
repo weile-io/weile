@@ -16,8 +16,33 @@ import { acceleratorFromEvent, acceleratorLabel, keyLabel } from "../lib/keys";
 import { getLang, resolveLang, setLang, t, tj, tn, type LangChoice } from "../i18n";
 import { AgentLog } from "../components/AgentLog";
 
-/** Systemweites Kürzel für die Schnellnotiz: Anzeige, Status und Ändern per Aufzeichnen. */
-function QuickNoteSettings({ api }: { api: WeileApi }) {
+/** Die zwei systemweiten Kürzel: Schnellnotiz und Neue Aufgabe. */
+const SHORTCUTS = {
+  note: {
+    load: (api: WeileApi) => api.quickNoteStatus(),
+    save: (api: WeileApi, acc: string) => api.setQuickNoteShortcut(acc),
+    name: () => t('Schnellnotiz'),
+    title: () => t('Schnellnotiz (systemweit)'),
+    hint: () =>
+      t(
+        'Legt von überall ein neues Dokument mit dem Zeitpunkt des Tastendrucks an und holt Weile nach vorn – solange die App läuft (auch minimiert oder im Hintergrund).',
+      ),
+  },
+  task: {
+    load: (api: WeileApi) => api.quickTaskStatus(),
+    save: (api: WeileApi, acc: string) => api.setQuickTaskShortcut(acc),
+    name: () => t('Neue Aufgabe'),
+    title: () => t('Neue Aufgabe (systemweit)'),
+    hint: () =>
+      t(
+        'Öffnet von überall den Dialog „Neue Aufgabe“ und holt Weile nach vorn – solange die App läuft (auch minimiert oder im Hintergrund).',
+      ),
+  },
+} as const;
+
+/** Systemweites Kürzel: Anzeige, Status und Ändern per Aufzeichnen. */
+function QuickNoteSettings({ api, kind = 'note' }: { api: WeileApi; kind?: keyof typeof SHORTCUTS }) {
+  const spec = SHORTCUTS[kind];
   const [status, setStatus] = useState<QuickNoteStatus | null | undefined>(
     undefined,
   ); // undefined = lädt
@@ -26,18 +51,18 @@ function QuickNoteSettings({ api }: { api: WeileApi }) {
   const [failure, setFailure] = useState<string | null>(null);
 
   useEffect(() => {
-    api.quickNoteStatus().then(setStatus, (e) => {
+    spec.load(api).then(setStatus, (e) => {
       setStatus(null);
       setFailure(String(e));
     });
-  }, [api]);
+  }, [api, spec]);
 
   const apply = async (acc: string) => {
     setRecording(false);
     setBusy(true);
     setFailure(null);
     try {
-      setStatus(await api.setQuickNoteShortcut(acc));
+      setStatus(await spec.save(api, acc));
     } catch (e) {
       setFailure(String(e));
     } finally {
@@ -46,10 +71,12 @@ function QuickNoteSettings({ api }: { api: WeileApi }) {
   };
 
   if (status === undefined) return null;
+  // Den Hinweis „nur in der Desktop-App“ gibt schon der Abschnitt Schnellnotiz.
+  if (status === null && kind === 'task') return null;
 
   return (
-    <section className="wl-help__quick" aria-label={t('Schnellnotiz')}>
-      <h3 className="wl-help__subtitle">{t('Schnellnotiz (systemweit)')}</h3>
+    <section className="wl-help__quick" aria-label={spec.name()}>
+      <h3 className="wl-help__subtitle">{spec.title()}</h3>
       {status === null ? (
         <p className="wl-hint">
           {t('Nur in der Desktop-App verfügbar.')}
@@ -58,9 +85,7 @@ function QuickNoteSettings({ api }: { api: WeileApi }) {
       ) : (
         <>
           <p className="wl-hint">
-            {t(
-              'Legt von überall ein neues Dokument mit dem Zeitpunkt des Tastendrucks an und holt Weile nach vorn – solange die App läuft (auch minimiert oder im Hintergrund).',
-            )}
+            {spec.hint()}
           </p>
           <dl className="wl-help__list">
             <div className="wl-help__row">
@@ -696,6 +721,7 @@ export function SettingsView({ api, onOpen, onOpenRef }: Props) {
         <BackgroundSettings api={api} />
         <AutostartSettings api={api} />
         <QuickNoteSettings api={api} />
+        <QuickNoteSettings api={api} kind="task" />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-reminders">
         <h2 id="wl-settings-reminders" className="wl-tasks__heading">

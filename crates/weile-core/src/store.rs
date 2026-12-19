@@ -290,6 +290,22 @@ impl Store {
         })
     }
 
+    /// Hängt Blöcke ans Ende eines Dokuments an (Aufgabe in eine bestehende Notiz, F11-Dialog).
+    /// Nicht für Dokumente im Papierkorb. Ob das Dokument gerade in einem Editor offen ist, prüft
+    /// der Aufrufer: Der Editor würde die Änderung sonst beim nächsten Speichern überschreiben.
+    pub fn append_blocks(&mut self, id: &str, blocks: &[Block], now: i64) -> Result<SaveResult> {
+        let doc = self.get_document(id)?;
+        if doc.meta.deleted_at.is_some() {
+            return Err(Error::Invalid(tr!(
+                "Das Dokument liegt im Papierkorb",
+                "The document is in the trash"
+            )));
+        }
+        let mut all = doc.blocks;
+        all.extend_from_slice(blocks);
+        self.save_document(id, &all, now)
+    }
+
     /// Speichert den vollständigen Editor-Stand. Vergleicht Block für Block mit dem gespeicherten
     /// Stand und schreibt Historie, Links, Tags und Suchindex.
     pub fn save_document(

@@ -59,8 +59,10 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   `/` jumps to the timeline search field.
 - System-wide quick note with `Ctrl/⌘ + Alt + N` (configurable): a new document at the moment of
   the key press, as long as the app is running. On Linux X11 only, not Wayland.
-- Tasks: every checklist item (`/` → "Checklist") is a task; "New task" in the "Tasks" view
-  creates one in a small note of its own at the current time. The view lists all open tasks
+- Tasks: every checklist item (`/` → "Checklist") is a task. The "New task" dialog
+  (`Ctrl/⌘ + Shift + N`, palette `Task: …`, tray, or a configurable system-wide shortcut) creates
+  one in a small note of its own or appends it to a chosen note; a due date at the end of the text
+  („… bis Fr 14 Uhr“) is recognised. The view lists all open tasks
   by document; checking them off there is recorded in the document's history. Completed tasks can
   be expanded below.
 - Document cards in the timeline and sidebar show open tasks and the next due date; clicking a
