@@ -1,0 +1,554 @@
+// Erzeugt aus den Rust-Typen (src-tauri/src/bindings.rs). Nicht von Hand ändern, sondern neu
+// erzeugen: WEILE_UPDATE_BINDINGS=1 cargo test -p weile-app bindings
+
+/**
+ * Ergebnis von [`crate::Store::add_attachment`].
+ */
+export type AddedAttachment = { attachment: Attachment, 
+/**
+ * `attachment:<hash>`, für die `url` des Blocks.
+ */
+url: string, 
+/**
+ * Aufnahmezeit aus EXIF, z. B. `2024-07-14T18:22:05` (Ortszeit der Kamera) oder mit
+ * Versatz `2024-07-14T18:22:05+02:00`, falls die Kamera ihn mitschreibt.
+ */
+takenAt: string | null, };
+
+export type AgentLogEntry = { id: number, at: number, tool: string, 
+/**
+ * Angaben des Aufrufs (JSON, gekürzt).
+ */
+args: string, ok: boolean, refs: Array<AgentLogRef>, };
+
+/**
+ * Was ein Eintrag an den Agenten gegeben hat, für die Anzeige aufgelöst.
+ */
+export type AgentLogRef = { id: string, 
+/**
+ * `note`, `topic` oder `person` (`documents.kind` hat eine CHECK-Bedingung).
+ */
+kind: 'note' | 'topic' | 'person', 
+/**
+ * Titel bzw. Name, wie er jetzt heißt (leer bei Dokumenten ohne Titel).
+ */
+label: string, 
+/**
+ * Ankerzeit (Dokumente), damit Notizen ohne Titel wie überall nach ihrem Zeitpunkt heißen.
+ */
+anchorAt: number | null, 
+/**
+ * Liegt im Papierkorb.
+ */
+deleted: boolean, 
+/**
+ * Trägt `#privat`/`#private`: Der Agent hat nur die ID gesehen (z. B. in einem Link aus
+ * einer anderen Notiz), weder Titel noch Inhalt.
+ */
+private: boolean, };
+
+export type AgentStatus = { enabled: boolean, running: boolean, allowWrite: boolean, allowPeople: boolean, allowEdit: boolean, peopleDetails: boolean, allowTrash: boolean, allowPeopleEdit: boolean, allowFilesRead: boolean, allowFiles: boolean, 
+/**
+ * Ordner, aus dem Agenten Dateien per Pfad anhängen dürfen.
+ */
+importDir: string | null, port: number, 
+/**
+ * Standardport dieser Umgebung (PROD 47321, TEST 47322, DEV 47323, siehe `env`).
+ */
+defaultPort: number, url: string | null, token: string | null, error: string | null, };
+
+export type Attachment = { hash: string, name: string, mime: string, size: number, createdAt: number, };
+
+export type Attendee = { name: string, 
+/**
+ * Kleingeschrieben; leer, wenn keine `mailto:`-Adresse angegeben ist.
+ */
+email: string, };
+
+export type AutostartStatus = { enabled: boolean, 
+/**
+ * Hinweis für die Oberfläche, z. B. in der Entwicklungsversion.
+ */
+note: string | null, };
+
+export type BackgroundStatus = { 
+/**
+ * Schließen versteckt nur das Fenster (Standard: an).
+ */
+enabled: boolean, 
+/**
+ * Die einmalige Frage wurde beantwortet oder die Einstellung bewusst gesetzt.
+ */
+asked: boolean, };
+
+/**
+ * Eine vorhandene Sicherung.
+ */
+export type BackupInfo = { fileName: string, 
+/**
+ * Zeitpunkt der Sicherung (ms UTC, auf die Sekunde genau).
+ */
+createdAt: number, size: number, reason: BackupReason, };
+
+/**
+ * Anlass einer Sicherung; steht im Dateinamen.
+ */
+export type BackupReason = "daily" | "beforeMigration" | "beforeRestore" | "manual" | "beforeMove";
+
+export type BackupStatus = { dir: string, isDefault: boolean, 
+/**
+ * Neueste zuerst.
+ */
+backups: Array<BackupInfo>, warnings: Array<string>, };
+
+/**
+ * Ein Block im BlockNote-Format (`editor.document`).
+ *
+ * `props` und `content` werden nicht weiter typisiert: Der Kern speichert sie verlustfrei
+ * und liest nur gezielt Text, Links (`docLink`) und Tags (`tag`) heraus.
+ */
+export type BlockJson = { id: string, type: string, props: Record<string, unknown>, content?: unknown, children: Array<BlockJson>, };
+
+/**
+ * Eine Fassung eines einzelnen Blocks (Historie pro Block). Bearbeitungen innerhalb des
+ * Zusammenfassungsfensters bilden eine Fassung von `at` bis `until`.
+ */
+export type BlockVersion = { versionId: number, at: number, until: number, 
+/**
+ * Block wurde hier entfernt; dann ist `block` leer.
+ */
+deleted: boolean, 
+/**
+ * Der Block ohne Kinder (die haben ihre eigene Historie).
+ */
+block: BlockJson | null, 
+/**
+ * Diese Fassung hat ein KI-Agent geschrieben.
+ */
+byAgent: boolean, };
+
+/**
+ * Ein Kalender-Abo.
+ */
+export type Calendar = { id: string, name: string, url: string, createdAt: number, 
+/**
+ * Letzter erfolgreicher Abruf.
+ */
+fetchedAt: number | null, 
+/**
+ * Fehler des letzten Abrufs; leer, wenn er geklappt hat.
+ */
+error: string, 
+/**
+ * Hinweise des letzten erfolgreichen Abrufs (z. B. unbekannte Zeitzonen).
+ */
+warnings: Array<string>, 
+/**
+ * Gespeicherte Termine.
+ */
+events: number, };
+
+/**
+ * Ein Termin, wie ihn die Oberfläche bekommt.
+ */
+export type CalendarEvent = { calendarId: string, calendarName: string, uid: string, instance: number, startAt: number, endAt: number, allDay: boolean, tz: string, summary: string, location: string, description: string, attendees: Array<Attendee>, 
+/**
+ * Notiz zu diesem Termin (nicht im Papierkorb), falls schon angelegt.
+ */
+noteId: string | null, };
+
+export type DocumentData = { blocks: Array<BlockJson>, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
+
+/**
+ * Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema
+ * (allgemein gültig, z. B. zu einem Projekt; ohne Zeitpunkt, nicht in der Timeline).
+ */
+export type DocumentKind = "note" | "topic";
+
+export type DocumentMeta = { id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
+
+/**
+ * Neue Fälligkeit einer Aufgabe (für `Store::set_task_due`).
+ */
+export type DueInput = { at: number, allDay: boolean, 
+/**
+ * IANA-Zone, in der die Fälligkeit gemeint ist.
+ */
+tz: string, };
+
+/**
+ * Vom Frontend erzeugte Markdown-Datei (die Umwandlung braucht BlockNote).
+ */
+export type ExportFile = { id: string, 
+/**
+ * Dateiname ohne Endung, z. B. `2026-12-06_1432_Planung`.
+ */
+name: string, markdown: string, };
+
+export type GraphData = { documents: Array<DocumentMeta>, people: Array<GraphPerson>, 
+/**
+ * Links zwischen Dokumenten: (Quelle, Ziel), jedes Paar einmal.
+ */
+links: Array<[string, string]>, 
+/**
+ * (Dokument, Tag), jedes Paar einmal.
+ */
+tags: Array<[string, string]>, 
+/**
+ * (Dokument, Person), jedes Paar einmal.
+ */
+mentions: Array<[string, string]>, };
+
+export type GraphPerson = { id: string, displayName: string, };
+
+/**
+ * Ein Zeitpunkt, zu dem sich ein Dokument geändert hat (für den Historien-Regler).
+ */
+export type HistoryPoint = { at: number, };
+
+/**
+ * Ergebnis eines Imports (z. B. aus vCard).
+ */
+export type ImportResult = { created: Array<Person>, 
+/**
+ * Übersprungen, weil schon vorhanden: Anzeigename und Grund.
+ */
+skipped: Array<ImportSkip>, };
+
+export type ImportSkip = { name: string, reason: string, };
+
+/**
+ * Ein Wert mit Bezeichnung, z. B. `{label: "Arbeit", value: "anna@firma.de"}`.
+ */
+export type LabeledValue = { label: string, value: string, };
+
+/**
+ * Antwort auf „Andere Bibliothek öffnen“: geöffnet oder Rückfrage wegen fremder Sperre.
+ */
+export type LibraryOpenResult = { "kind": "opened", status: LibraryStatus, } | { "kind": "locked", dir: string, host: string, since: string, } | { "kind": "cancelled" };
+
+export type LibraryStatus = { dir: string, isDefault: boolean, 
+/**
+ * Name des Sync-Dienstes, wenn der Ordner in einem liegt (Warnung).
+ */
+syncService: string | null, 
+/**
+ * Alter Ordner nach einem Umzug (zum Löschen angeboten).
+ */
+previous: string | null, 
+/**
+ * Liegt im Standardordner eine Bibliothek (zum Zurückwechseln)?
+ */
+defaultHasLibrary: boolean, host: string, };
+
+export type MailConfig = { 
+/**
+ * Wird abgerufen? Aus, solange nichts eingerichtet ist.
+ */
+enabled: boolean, 
+/**
+ * IMAP-Server, z. B. `imap.example.org` (ohne Schema und Port).
+ */
+host: string, port: number, username: string, 
+/**
+ * Nur Mails von diesen Adressen werden Notizen (Kleinbuchstaben, ohne Dubletten).
+ */
+allowedSenders: Array<string>, };
+
+/**
+ * Was die Einstellungen anzeigen.
+ */
+export type MailInboxInfo = { config: MailConfig, status: MailStatus, 
+/**
+ * Liegt für dieses Konto ein Passwort im Schlüsselbund?
+ */
+hasPassword: boolean, 
+/**
+ * Fehler beim Zugriff auf den Schlüsselbund, falls einer auftrat.
+ */
+keyringError: string | null, 
+/**
+ * Bisher importierte Mails (alle Abrufe).
+ */
+importedTotal: number, importedFolder: string, rejectedFolder: string, };
+
+export type MailRejected = { 
+/**
+ * Absender laut `From` (kann gefälscht sein).
+ */
+sender: string, reason: string, };
+
+/**
+ * Ergebnis des letzten Abrufs, für die Einstellungen.
+ */
+export type MailStatus = { 
+/**
+ * Letzter Abruf (ms UTC), ob erfolgreich oder nicht.
+ */
+checkedAt: number | null, 
+/**
+ * Fehler des letzten Abrufs; leer, wenn er geklappt hat.
+ */
+error: string, 
+/**
+ * Beim letzten Abruf angelegte Notizen.
+ */
+lastImported: number, 
+/**
+ * Beim letzten Abruf nicht importierte Mails (Absender und Grund), höchstens [`MAX_REJECTED`].
+ */
+lastRejected: Array<MailRejected>, };
+
+/**
+ * Eine in einem Dokument erwähnte Person.
+ */
+export type MentionedPerson = { person: Person, 
+/**
+ * Stand zur Ankerzeit des Dokuments, falls die Person damals schon erfasst war.
+ */
+then: PersonData | null, };
+
+export type NearDocument = { 
+/**
+ * Abstand der Ankerzeit zum Bezugsdokument in ms (negativ = früher).
+ */
+deltaMs: number, sharedTags: Array<string>, 
+/**
+ * Anzeigenamen der Personen, die in beiden Dokumenten erwähnt sind.
+ */
+sharedPeople: Array<string>, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
+
+export type ParallelDocument = { 
+/**
+ * Zeitraum, in dem das andere Dokument parallel bearbeitet wurde.
+ */
+from: number, to: number, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
+
+export type Person = { id: string, displayName: string, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Anrede bzw. akademischer Titel, z. B. „Dr.“.
+ */
+prefix: string, firstName: string, lastName: string, nickname: string, company: string, department: string, 
+/**
+ * Position/Funktion.
+ */
+jobTitle: string, emails: Array<LabeledValue>, phones: Array<LabeledValue>, addresses: Array<PostalAddress>, urls: Array<LabeledValue>, 
+/**
+ * `""`, `"JJJJ-MM-TT"` oder `"--MM-TT"` (Jahr unbekannt, wie in vCard 4).
+ */
+birthday: string, note: string, };
+
+/**
+ * Bearbeitbare Angaben zu einer Person. Alle Felder sind optional (leer).
+ */
+export type PersonData = { 
+/**
+ * Anrede bzw. akademischer Titel, z. B. „Dr.“.
+ */
+prefix: string, firstName: string, lastName: string, nickname: string, company: string, department: string, 
+/**
+ * Position/Funktion.
+ */
+jobTitle: string, emails: Array<LabeledValue>, phones: Array<LabeledValue>, addresses: Array<PostalAddress>, urls: Array<LabeledValue>, 
+/**
+ * `""`, `"JJJJ-MM-TT"` oder `"--MM-TT"` (Jahr unbekannt, wie in vCard 4).
+ */
+birthday: string, note: string, };
+
+/**
+ * Ein Stand aus der Historie einer Person.
+ */
+export type PersonVersion = { 
+/**
+ * Beginn der (ggf. zusammengefassten) Bearbeitung.
+ */
+validFrom: number, lastEdit: number, data: PersonData, deletedAt: number | null, };
+
+export type PostalAddress = { label: string, street: string, postalCode: string, city: string, region: string, country: string, };
+
+export type ReminderSettings = { enabled: boolean, 
+/**
+ * Uhrzeit für ganztägige Fälligkeiten, `HH:MM`.
+ */
+allDayTime: string, };
+
+export type SaveResult = { created: Array<string>, updated: Array<string>, deleted: Array<string>, structureChanged: boolean, };
+
+export type SearchHit = { 
+/**
+ * Textausschnitt mit Treffer; Treffer sind mit `[` `]` markiert.
+ */
+excerpt: string, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
+
+/**
+ * Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument.
+ */
+export type Task = { documentId: string, blockId: string, text: string, checked: boolean, 
+/**
+ * Seit wann abgehakt (ms UTC); `None` bei offenen Aufgaben.
+ */
+checkedAt: number | null, 
+/**
+ * Fälligkeit (ms UTC); bei ganztägig der Beginn des lokalen Tags.
+ */
+dueAt: number | null, dueAllDay: boolean, 
+/**
+ * Phase auf dem Board, abgeleitet aus Haken und Status-Chip (siehe `blocks::task_status`).
+ */
+status: TaskStatus, 
+/**
+ * Das Dokument, in dem die Aufgabe steht.
+ */
+document: DocumentMeta, };
+
+/**
+ * Eine Änderung an einer Aufgabe außerhalb ihres Editors (Aufgabenliste, Board, Archivieren).
+ * Als Änderung statt als fertiger Block, damit sie sich auf einen anderen Stand des Blocks
+ * anwenden lässt, ohne dessen Text zu überschreiben (`src-tauri/src/open_docs.rs`).
+ */
+export type TaskEdit = { "kind": "status", status: TaskStatus, } | { "kind": "due", due: DueInput | null, };
+
+/**
+ * Phase einer Aufgabe auf dem Board. Gespeichert wird sie nicht, sondern aus Haken und Chip abgeleitet:
+ * offen = kein Haken, kein Chip; in Arbeit / wartet = kein Haken + Chip; erledigt = Haken;
+ * archiviert = Haken + Chip „archiviert“. Ein Chip, der nicht zum Haken passt (z. B. „in Arbeit“ an
+ * einer abgehakten Aufgabe), zählt nicht: der Haken im Editor bleibt maßgeblich.
+ */
+export type TaskStatus = "open" | "inProgress" | "pending" | "closed" | "archived";
+
+/**
+ * Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen.
+ */
+export type TopicSummary = { 
+/**
+ * Anzahl der Notizen (nicht im Papierkorb), die das Thema per `@` verlinken.
+ */
+mentions: number, 
+/**
+ * Späteste Ankerzeit dieser Notizen.
+ */
+lastMentionAt: number | null, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };

@@ -32,6 +32,7 @@ const KEEP_SPECIAL_MS: i64 = 30 * DAY;
 
 /// Anlass einer Sicherung; steht im Dateinamen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "BackupReason"))]
 #[serde(rename_all = "camelCase")]
 pub enum Reason {
     Daily,
@@ -67,6 +68,7 @@ impl Reason {
 
 /// Eine vorhandene Sicherung.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BackupInfo {
     pub file_name: String,

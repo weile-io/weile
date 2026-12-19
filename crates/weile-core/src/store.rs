@@ -130,7 +130,12 @@ pub struct Store {
     pub(crate) attachments_dir: Option<std::path::PathBuf>,
     /// Schreibt gerade ein KI-Agent (siehe [`Store::as_agent`])?
     pub(crate) agent_write: bool,
+    /// `total_changes()` beim letzten [`Store::optimize`] (siehe [`Store::optimize_after_writes`]).
+    optimized_at: u64,
 }
+
+/// Nach so vielen geänderten Zeilen frischt der Store die Planer-Statistiken selbst auf.
+const OPTIMIZE_EVERY_CHANGES: u64 = 5_000;
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -144,9 +149,10 @@ impl Store {
             coalesce_ms: DEFAULT_COALESCE_MS,
             attachments_dir: None,
             agent_write: false,
+            optimized_at: 0,
         };
         store.refresh_derived()?;
-        db::optimize_on_open(&store.conn);
+        db::optimize(&store.conn);
         Ok(store)
     }
 
@@ -175,10 +181,25 @@ impl Store {
         Ok(())
     }
 
-    /// Statistiken für den Abfrageplaner auffrischen, wo nötig (`PRAGMA optimize`). Für lange
-    /// laufende Prozesse: die App ruft das stündlich auf (meist ohne Arbeit). Fehler werden ignoriert.
+    /// Statistiken für den Abfrageplaner auffrischen, wo nötig (siehe [`db::optimize`]). Beim
+    /// Öffnen, nach vielen Änderungen ([`Store::optimize_after_writes`]) und in der App stündlich
+    /// (meist ohne Arbeit). Fehler werden ignoriert.
     pub fn optimize(&self) {
         db::optimize(&self.conn);
+    }
+
+    /// Frischt die Statistiken nach vielen Änderungen auch innerhalb einer Sitzung auf, ohne auf
+    /// die stündliche Runde der App zu warten. Nötig, weil eine Statistik aus einer fast leeren
+    /// Bibliothek gefährlich ist: Steht für `blocks_fts_data` „2 Zeilen“, löscht FTS5 alte
+    /// Segmente per Scan der ganzen Tabelle statt über den Primärschlüssel. Bei 4 000 Notizen,
+    /// in einem Zug angelegt (Massenimport, Agent), kostete eine Notiz so 20 statt 3 ms, bei
+    /// 20 000 über 100 ms. Test: `stale_statistics_are_refreshed_while_writing`.
+    fn optimize_after_writes(&mut self) {
+        let n = self.conn.total_changes();
+        if n.saturating_sub(self.optimized_at) >= OPTIMIZE_EVERY_CHANGES {
+            self.optimize();
+            self.optimized_at = self.conn.total_changes();
+        }
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -187,6 +208,7 @@ impl Store {
             coalesce_ms: DEFAULT_COALESCE_MS,
             attachments_dir: None,
             agent_write: false,
+            optimized_at: 0,
         })
     }
 
@@ -432,6 +454,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        self.optimize_after_writes();
         Ok(result)
     }
 
@@ -459,6 +482,7 @@ impl Store {
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &meta, now, window)?;
         tx.commit()?;
+        self.optimize_after_writes();
         Ok(meta)
     }
 
@@ -2080,5 +2104,81 @@ mod tests {
                 .any(|d| d.contains("SCAN t USING INDEX idx_tags_tag")),
             "{plan:#?}"
         );
+    }
+
+    /// Plan, mit dem FTS5 alte Segmente löscht (diese Anweisung schickt FTS5 selbst).
+    fn fts_segment_delete_plan(store: &Store) -> String {
+        store
+            .conn
+            .query_row(
+                "EXPLAIN QUERY PLAN DELETE FROM blocks_fts_data WHERE id >= ?1 AND id <= ?2",
+                [1, 2],
+                |r| r.get(3),
+            )
+            .unwrap()
+    }
+
+    /// Eine Notiz mit zwölf Absätzen anlegen.
+    fn add_note(store: &mut Store, i: i64) {
+        let id = store.create_document(i, "UTC", Some(i)).unwrap().id;
+        let blocks: Vec<Block> = (0..12)
+            .map(|k| {
+                paragraph(
+                    &format!("n{i}b{k}"),
+                    &format!("Absatz {k} der Notiz {i} Wort{i}x{k}"),
+                )
+            })
+            .collect();
+        store.save_document(&id, &blocks, i).unwrap();
+    }
+
+    /// Bibliothek, deren Statistik für `blocks_fts_data` aus der Zeit stammt, als sie fast leer
+    /// war (so legt sie das erste Öffnen einer neuen Bibliothek an): „2 Zeilen“.
+    fn store_with_stale_fts_statistics() -> Store {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut i = 0;
+        while store
+            .conn
+            .query_row("SELECT count(*) FROM blocks_fts_data", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            < 40
+        {
+            i += 1;
+            add_note(&mut store, i);
+        }
+        store
+            .conn
+            .execute_batch(
+                "ANALYZE; UPDATE sqlite_stat1 SET stat = '2' WHERE tbl = 'blocks_fts_data'; \
+                 ANALYZE sqlite_schema;",
+            )
+            .unwrap();
+        let plan = fts_segment_delete_plan(&store);
+        assert_eq!(plan, "SCAN blocks_fts_data", "Voraussetzung des Tests");
+        store
+    }
+
+    /// Regression: Das stündliche `optimize` der App frischt auch die Statistik von Tabellen ohne
+    /// Index auf (`PRAGMA optimize = 0x10002`; ohne `0x10000` blieb sie stehen).
+    #[test]
+    fn optimize_refreshes_statistics_of_tables_without_index() {
+        let store = store_with_stale_fts_statistics();
+        store.optimize();
+        let plan = fts_segment_delete_plan(&store);
+        assert!(plan.contains("USING INTEGER PRIMARY KEY"), "{plan}");
+    }
+
+    /// Regression: Wer in einer Sitzung viel schreibt (Massenimport, Agent), wartet nicht auf die
+    /// stündliche Runde der App; der Store frischt die Statistik nach vielen Änderungen selbst auf.
+    #[test]
+    fn stale_statistics_are_refreshed_while_writing() {
+        let mut store = store_with_stale_fts_statistics();
+        let fixed = (1_000..1_300).find(|&i| {
+            add_note(&mut store, i);
+            fts_segment_delete_plan(&store).contains("USING INTEGER PRIMARY KEY")
+        });
+        assert!(fixed.is_some(), "{}", fts_segment_delete_plan(&store));
     }
 }

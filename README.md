@@ -187,6 +187,25 @@ npx playwright install chromium            # once: browser for the browser tests
 npm run test:e2e                           # layout in the browser (Playwright, demo data)
 ```
 
+After changing a Rust type that the app sends to the frontend, regenerate the TypeScript types
+(`cargo test` fails until you do): `WEILE_UPDATE_BINDINGS=1 cargo test -p weile-app bindings`.
+
+The in-memory API that the UI tests use must behave like the Rust core: scenarios in
+`testdata/conformance.json` run against both. A new behaviour of the core that the UI relies on
+belongs there.
+
+`cargo test` includes a coarse speed check on a generated library of 2 000 notes
+(`crates/weile-mcp/tests/large_library.rs`). To measure properly with a large library:
+
+```bash
+cargo run --release -p weile-mcp --example bench_library -- gen /tmp/big.db   # 20 000 notes, ~2 min
+cp /tmp/big.db /tmp/run.db                                                   # opening migrates and writes
+cargo run --release -p weile-mcp --example bench_library -- run /tmp/run.db
+```
+
+`run` prints the time of every agent tool over HTTP and in-process, typical saves of the app, and
+how long the app waits while an agent keeps calling the slowest tool.
+
 ## Building
 
 ```bash

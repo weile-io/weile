@@ -79,14 +79,39 @@ function structureOf(blocks: BlockJson[]): string {
   return JSON.stringify(s(blocks));
 }
 
-/** Ersten Treffer eines Suchworts im Text markieren (Rust: FTS5 `snippet`). */
-function markFirst(text: string, terms: string[]): string {
-  const lower = text.toLowerCase();
-  for (const t of terms) {
-    const i = lower.indexOf(t);
-    if (i < 0) continue;
+/** Wie FTS5 `unicode61 remove_diacritics 2` im Kern: Wörter aus Buchstaben und Ziffern, klein, ohne Akzente. */
+function ftsFold(s: string): string {
+  return s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+}
+
+const WORD = /[\p{L}\p{N}]+/gu;
+
+function tokens(s: string): string[] {
+  return ftsFold(s).match(WORD) ?? [];
+}
+
+/**
+ * Trifft ein Suchwort wie im Kern (`"wort"*`)? Seine Tokens stehen hintereinander, das letzte nur
+ * als Wortanfang: `verein` trifft „vereinbaren“, `einbaren` nicht.
+ */
+function matchesTerm(unit: string[], term: string[]): boolean {
+  if (!term.length) return false;
+  for (let i = 0; i + term.length <= unit.length; i++) {
+    if (term.every((t, k) => (k === term.length - 1 ? unit[i + k].startsWith(t) : unit[i + k] === t))) return true;
+  }
+  return false;
+}
+
+/** Erstes Wort markieren, das ein Suchwort trifft (Rust: FTS5 `snippet`). */
+function markFirst(text: string, terms: string[][]): string {
+  const words = [...text.matchAll(WORD)];
+  for (const term of terms) {
+    const w = words.find((w) => ftsFold(w[0]).startsWith(term[0]));
+    if (!w) continue;
+    const i = w.index;
+    const end = i + w[0].length;
     const from = Math.max(0, i - 40); // wie FTS5: Ausschnitt um den Treffer
-    return (from > 0 ? '…' : '') + text.slice(from, i) + HIT_START + text.slice(i, i + t.length) + HIT_END + text.slice(i + t.length);
+    return (from > 0 ? '…' : '') + text.slice(from, i) + HIT_START + text.slice(i, end) + HIT_END + text.slice(end);
   }
   return text;
 }
@@ -307,7 +332,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const now = clock();
       const id = `doc-${String(++seq).padStart(4, '0')}`;
       const e: Entry = {
-        meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null, kind: 'note' },
+        meta: { id, title: '', anchorAt: anchorAt ?? now, anchorTz: tz, createdAt: now, updatedAt: now, deletedAt: null, kind: 'note', agentCreated: false, agentChangedAt: null },
         blocks: [],
         versions: [],
         checkedAt: new Map(),
@@ -428,7 +453,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         const versionId = ++versionSeq;
         const block = b ? { ...clone(b), children: [] } : null;
         blockVersions.set(versionId, { docId: id, blockId, block });
-        out.push({ versionId, at: v.at, until: v.at, deleted: block === null, block });
+        out.push({ versionId, at: v.at, until: v.at, deleted: block === null, block, byAgent: false });
       }
       return out;
     },
@@ -493,16 +518,36 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         .map(metaOf)
         .sort(byAnchorDesc);
     },
+    // Wie `Store::search`: Jedes Wort trifft als Wortanfang, alle Wörter in derselben Zeile des
+    // Suchindex (Titel oder ein einzelner Block ohne seine Kinder); `#tag` filtert nach Tags.
     async search(query) {
-      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-      const tags = words.filter((w) => w.startsWith('#')).map(normalizeTag);
-      const terms = words.filter((w) => !w.startsWith('#'));
-      if (!words.length) return [];
-      return live()
-        .filter((m) => tags.every((t) => m.tags.includes(t)))
-        .filter((m) => terms.every((t) => `${m.title} ${m.snippet}`.toLowerCase().includes(t)))
-        .sort((a, b) => topicsFirst(a, b) || byAnchorDesc(a, b))
-        .map((m) => ({ ...m, excerpt: markFirst(m.snippet, terms) }));
+      const words = query.split(/\s+/).filter(Boolean);
+      const tags = words.filter((w) => w.startsWith('#')).map(normalizeTag).filter(Boolean);
+      const terms = words.filter((w) => !w.startsWith('#')).map(tokens);
+      if (!tags.length && !terms.length) return [];
+      const units = (e: Entry): string[] => {
+        const out = e.meta.title.trim() ? [e.meta.title] : [];
+        const visit = (bs: BlockJson[]) =>
+          bs.forEach((b) => {
+            out.push(extractBlocks([{ ...b, children: [] }], personName, docTitle).text);
+            visit(b.children ?? []);
+          });
+        visit(e.blocks);
+        return out;
+      };
+      return [...docs.values()]
+        .filter((e) => e.meta.deletedAt === null)
+        .flatMap((e) => {
+          const m = metaOf(e);
+          if (!tags.every((t) => m.tags.includes(t))) return [];
+          if (!terms.length) return [{ ...m, excerpt: m.snippet }];
+          const hit = units(e).find((u) => {
+            const ts = tokens(u);
+            return terms.every((term) => matchesTerm(ts, term));
+          });
+          return hit === undefined ? [] : [{ ...m, excerpt: markFirst(hit, terms) }];
+        })
+        .sort((a, b) => topicsFirst(a, b) || byAnchorDesc(a, b));
     },
     async suggestDocuments(query, around, exclude) {
       const q = query.trim().toLowerCase();
@@ -861,7 +906,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const d = normalizePerson(data);
       const now = clock();
       const id = `person-${String(++personSeq).padStart(4, '0')}`;
-      const e: PersonEntry = { person: { ...clone(d), id, displayName: displayName(d), createdAt: now, updatedAt: now, deletedAt: null }, versions: [] };
+      const e: PersonEntry = { person: { ...clone(d), id, displayName: displayName(d), createdAt: now, updatedAt: now, deletedAt: null, agentCreated: false }, versions: [] };
       addVersion(e, now);
       people.set(id, e);
       return clone(e.person);

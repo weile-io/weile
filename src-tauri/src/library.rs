@@ -49,6 +49,7 @@ pub fn dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "LibraryStatus"))]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub dir: String,
@@ -64,6 +65,7 @@ pub struct Status {
 
 /// Antwort auf „Andere Bibliothek öffnen“: geöffnet oder Rückfrage wegen fremder Sperre.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "LibraryOpenResult"))]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum OpenResult {
     Opened {

@@ -25,6 +25,7 @@ const LISTED: usize = 3;
 const TEXT_CHARS: usize = 80;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ReminderSettings"))]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub enabled: bool,

@@ -55,6 +55,13 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   the full timeline took minutes; now it takes about 0.1–1.5 seconds. Weile also keeps statistics
   for the database's query planner up to date (at startup and every hour).
 
+- **Saving stays fast while a new library grows.** The statistics that the first start of a new
+  library records said that a table of the search index had 2 rows. The hourly refresh did not
+  correct them (it only looked at tables with indexes), so until Weile was restarted, the search
+  index scanned that whole table whenever it tidied up, which happens every few saves. With 4 000
+  notes that cost about 20 instead of 3 ms per note, with 20 000 over 100 ms. Weile now refreshes
+  the statistics of every table, also after many changes in one session (an import, an agent).
+
 - **Faster lists for AI agents.** `list_tags`, `list_notes` and `list_tasks` with `phase: done`
   now count, filter and limit in the database instead of loading every document first: with
   20 000 notes about 3–30 ms instead of 100–200 ms. The tag list in the app uses the same query.

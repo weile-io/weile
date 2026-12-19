@@ -117,6 +117,7 @@ describe('Suchauszug', () => {
     const [kurz] = await api.search('danach');
     expect(kurz.excerpt.startsWith('…')).toBe(true);
     await api.setTitle(m.id, 'Titel');
-    expect((await api.search('titel'))[0].excerpt).toBe(text); // Treffer nur im Titel
+    // Wie im Kern: Der Auszug kommt aus der Zeile des Suchindex, die trifft, hier dem Titel.
+    expect((await api.search('titel'))[0].excerpt).toBe('\u0002Titel\u0003');
   });
 });

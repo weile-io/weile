@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 description = "Mail-Eingang für Weile: Mails per IMAP abholen und als Notizen anlegen (ohne Tauri)"
 
+[features]
+# Leitet `ts_rs::TS` ab, damit `src-tauri` daraus `src/api/generated.ts` erzeugt (nur Tests).
+ts = ["dep:ts-rs"]
+
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 weile-core = { path = "../weile-core" }
 weile-mcp = { path = "../weile-mcp" }
 async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }

@@ -8,6 +8,7 @@ use crate::model::{DocumentMeta, Person};
 use crate::{Result, Store};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "GraphData"))]
 #[serde(rename_all = "camelCase")]
 pub struct Graph {
     pub documents: Vec<DocumentMeta>,
@@ -21,6 +22,7 @@ pub struct Graph {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct GraphPerson {
     pub id: String,

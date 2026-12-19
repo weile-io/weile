@@ -24,6 +24,7 @@ static RUNNING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::c
 
 /// Was die Einstellungen anzeigen.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MailInboxInfo"))]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
     pub config: MailConfig,
