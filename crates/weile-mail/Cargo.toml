@@ -1,0 +1,25 @@
+[package]
+name = "weile-mail"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+description = "Mail-Eingang für Weile: Mails per IMAP abholen und als Notizen anlegen (ohne Tauri)"
+
+[dependencies]
+weile-core = { path = "../weile-core" }
+weile-mcp = { path = "../weile-mcp" }
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+mail-parser = { version = "0.11.9", features = ["full_encoding"] }
+futures = "0.3"
+jiff = "1.1.1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { version = "1.54.1", features = ["net", "time", "rt", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-util"] }

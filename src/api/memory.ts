@@ -10,6 +10,9 @@ import {
   type Attachment,
   type Calendar,
   type CalendarEvent,
+  type MailConfig,
+  type MailInboxInfo,
+  type MailStatus,
   type BlockVersion,
   type WeileApi,
   type DocumentData,
@@ -109,7 +112,7 @@ export interface MemoryApiExtras {
   downloads: { name: string; text: string }[];
   triggerQuickNote: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed') => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
@@ -138,6 +141,22 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const calendarEventList: Omit<CalendarEvent, 'noteId'>[] = [];
   const eventNotes = new Map<string, string>();
   const eventKey = (c: string, uid: string, instance: number) => `${c}|${uid}|${instance}`;
+  // Mail-Eingang: Die Vorschau kann keinen Server erreichen; Einstellungen werden nur gemerkt.
+  const emptyMailConfig = (): MailConfig => ({ enabled: false, host: '', port: 993, username: '', allowedSenders: [] });
+  const emptyMailStatus = (): MailStatus => ({ checkedAt: null, error: '', lastImported: 0, lastRejected: [] });
+  let mailConfig = emptyMailConfig();
+  let mailStatus = emptyMailStatus();
+  let mailPassword = false;
+  const mailInfo = (): MailInboxInfo =>
+    clone({
+      config: mailConfig,
+      status: mailStatus,
+      hasPassword: mailPassword,
+      keyringError: null,
+      importedTotal: 0,
+      importedFolder: 'Weile-Imported',
+      rejectedFolder: 'Weile-Rejected',
+    });
   let languageChoice: LangChoice = 'system';
   // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
   const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
@@ -703,6 +722,42 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       emit('calendar-changed');
     },
     onCalendarChanged: (h) => subscribe('calendar-changed', h),
+    async mailInboxInfo() {
+      return mailInfo();
+    },
+    async saveMailInbox(config, password) {
+      const senders = config.allowedSenders
+        .flatMap((x) => x.split(/[,;\s]+/))
+        .map((x) => x.trim().replace(/^<|>$/g, '').toLowerCase())
+        .filter(Boolean);
+      const bad = senders.find((x) => !/^[^@\s]+@[^@\s]+\.[^@\s.]+$/.test(x));
+      if (bad) throw new Error(`„${bad}“ ist keine gültige Mail-Adresse`);
+      const next: MailConfig = { ...config, host: config.host.trim().toLowerCase(), username: config.username.trim(), allowedSenders: [...new Set(senders)] };
+      if (next.enabled) {
+        if (!next.host) throw new Error('Bitte den IMAP-Server angeben, z. B. imap.example.org');
+        if (!next.username) throw new Error('Benutzername fehlt');
+        if (next.allowedSenders.length === 0) throw new Error('Mindestens eine erlaubte Absender-Adresse angeben – sonst würde jede Mail eine Notiz');
+        if (!password && !mailPassword) throw new Error('Bitte das Passwort eingeben');
+      }
+      if (password) mailPassword = true;
+      mailConfig = next;
+      emit('mail-inbox-changed');
+      return mailInfo();
+    },
+    async testMailInbox() {
+      throw new Error(t('Den Mail-Eingang gibt es nur in der Desktop-App'));
+    },
+    async checkMailInbox() {
+      throw new Error(t('Den Mail-Eingang gibt es nur in der Desktop-App'));
+    },
+    async removeMailInbox() {
+      mailConfig = emptyMailConfig();
+      mailStatus = emptyMailStatus();
+      mailPassword = false;
+      emit('mail-inbox-changed');
+      return mailInfo();
+    },
+    onMailInboxChanged: (h) => subscribe('mail-inbox-changed', h),
     async chooseExportDir() {
       calls.push('chooseExportDir');
       return 'Browser-Vorschau';

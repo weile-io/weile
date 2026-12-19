@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CalendarSettings } from "../components/CalendarSettings";
+import { MailSettings } from "../components/MailSettings";
 import type {
   AutostartStatus,
   AgentLogRef,
@@ -707,6 +708,12 @@ export function SettingsView({ api, onOpen, onOpenRef }: Props) {
           {t('Kalender')}
         </h2>
         <CalendarSettings api={api} />
+      </section>
+      <section className="wl-settings__group" aria-labelledby="wl-settings-mail">
+        <h2 id="wl-settings-mail" className="wl-tasks__heading">
+          {t('Mail-Eingang')}
+        </h2>
+        <MailSettings api={api} />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-data">
         <h2 id="wl-settings-data" className="wl-tasks__heading">

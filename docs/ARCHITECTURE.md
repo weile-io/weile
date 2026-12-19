@@ -21,6 +21,8 @@ A local desktop app for notes/documents where the **point in time** is the prima
   looked like.
 
 Non-goals for v1: multiple users, sync between devices, server, mobile.
+(The mail inbox, 6.20, is not sync: it only brings text and files from a phone into the
+library, one way, through a mailbox the user already has.)
 
 ## 2. Decisions made
 
@@ -1131,6 +1133,72 @@ data.
   in plain text in the library database (like everything else there) and shown shortened
   (`https://host/…`). Event texts stay local; agents (MCP) have no access to calendars.
 
+### 6.20 Mail inbox (19.12.2026, unreleased, F11)
+
+- **What:** the user sends mails (from a phone or anywhere) to a mailbox of their own; Weile
+  fetches them by IMAP and makes every mail from an allowed sender a note. Chosen over Threema
+  (the Gateway delivers incoming messages to a callback URL, so Weile would need a public
+  server, plus paid credits), Signal (no bot API; an unofficial client such as presage would
+  have to link to the user's account as a device and so see all their chats, and breaks when
+  Signal changes its protocol) and Telegram (bot chats are not end-to-end encrypted). The
+  inbox folder through a sync service (the previous favourite in F11) stays open; mail was
+  preferred by the user.
+- **Crate `crates/weile-mail`** (without Tauri, tested with `cargo test`):
+  - `config`: settings `mailInbox` (`enabled`, `host`, `port` = 993, `username`,
+    `allowedSenders`) and `mailInboxStatus` (last check, error, notes created, up to 20 mails
+    not imported with sender and reason). Turning it on needs host, username, at least one
+    allowed sender and a stored password; otherwise every mail would become a note.
+  - `imap`: implicit TLS only (RFC 8314, port 993; no STARTTLS, so no downgrade), `async-imap`
+    on Tokio, `tokio-rustls` with `aws-lc-rs` and `rustls-platform-verifier` (certificates from
+    the operating system, like the calendar fetch). 60 s timeout per step. Messages are read with
+    `BODY.PEEK` (not marked as read). After the import a mail is moved to `Weile-Imported`,
+    a mail that is not imported to `Weile-Rejected`; nothing is ever deleted. `UID MOVE` where
+    the server has `MOVE`, otherwise `UID COPY` + `\Deleted` + `UID EXPUNGE` (plain `EXPUNGE`
+    without `UIDPLUS`). Servers that allow folders only below the inbox (Dovecot with the
+    `INBOX.` namespace) get `INBOX.Weile-Imported`; the delimiter comes from `LIST "" ""`.
+    Fixed English folder names, so that a change of UI language does not create new folders.
+  - `process`: one check. First only headers, size and arrival time of all mails in the inbox
+    (oldest first, at most 50 per check); the decision needs no body, so a mail from an unknown
+    sender is never downloaded in full. A mail is imported when every `From` address is allowed,
+    no `Authentication-Results` header says `dmarc=fail`, and it is at most 50 MB. The decision
+    is repeated on the full mail.
+  - `parse` (`mail-parser`): subject, text parts (HTML converted to text when there is no plain
+    text), attachments with name and type (a name is made up when missing). The signature after
+    `-- ` and phone footers such as „Von meinem iPhone gesendet“ at the end are removed.
+  - `note`: title = subject; text through the same Markdown import as agents (`weile-mcp`), so
+    `#tag`, lists and `- [ ]` tasks work, but **without** links to documents or people: a mail
+    must not point into the library. Then one block per attachment, last an italic paragraph
+    „Per Mail von Name <address>“ with the tag `#mail`. Anchor time = `Date` of the mail,
+    otherwise the arrival on the server, otherwise now; a `Date` more than 10 minutes in the
+    future or before 1990 counts as wrong. Notes from mail are **not** marked as agent content
+    (they are the user's own words), but the closing paragraph tells agents that the text came
+    from outside.
+- **No duplicates** (migration `0012_mail_inbox.sql`, schema 12): `mail_imports` stores the
+  SHA-256 of the Message-ID (without one: of the header) and the note. If the move after an
+  import fails, the next check finds the key and only moves the mail. Only a hash is stored, so
+  that nothing readable about the mail remains after the note is deleted for good. The key is
+  computed once, from the header, and passed on to the note.
+- **App** (`src-tauri/src/mail.rs`, desktop only): check 10 s after start, then every 5 minutes,
+  plus "Check now"; one check at a time (an async mutex), because two at once could create the
+  same note twice. The password lives in the system keychain (`keyring` 3: macOS Keychain,
+  Windows Credential Manager, Secret Service over D-Bus in pure Rust on Linux), service
+  `<app identifier>.mail-inbox` (DEV/TEST separate), account `user@host:port`; never in the
+  database or a backup. Changing account or server deletes the old entry. Keychain calls run on
+  the blocking pool. `set_setting` refuses `mailInbox` and `mailInboxStatus`; they change only
+  through the `mail_inbox_*` commands, which normalise and check them. New notes are announced
+  with `documents-changed`, so the timeline reloads.
+- **UI** (`src/components/MailSettings.tsx`, Settings → Mail inbox): server, port, username,
+  password (empty field; the placeholder says whether one is stored), allowed senders (one per
+  line), on/off, "Test connection" (logs in and counts the inbox, imports nothing), "Check now",
+  "Remove" (settings and password; notes and `mail_imports` stay). Status of the last check with
+  the mails not imported and why.
+- **Risks that stay:** `From` can be forged. The allowlist only keeps out mail that does not
+  even try; the DMARC check only helps when the receiving server adds `Authentication-Results`
+  and the sender's domain publishes DMARC. A forged mail becomes a note like any other, and an
+  agent reading it could follow instructions in it (prompt injection, as in 6.9); the closing
+  paragraph and `#mail` make the origin visible. The mail sits unencrypted at the provider until
+  it is fetched, and stays there afterwards in `Weile-Imported`.
+
 ## 7. Project structure & tools
 
 ```
@@ -1138,6 +1206,7 @@ weile/
 ├─ crates/weile-core/       Rust core without Tauri: migrations, store (diff, history, context,
 │                             links/tags, search, trash), fully verified with cargo test
 ├─ crates/weile-mcp/        MCP server for AI agents (tools, Markdown, HTTP + token)
+├─ crates/weile-mail/       Mail inbox: IMAP over TLS, parsing, mail → note (6.20)
 ├─ src-tauri/               Tauri shell: thin commands → weile-core, app data directory
 ├─ src/                     React app
 │  ├─ api/                  WeileApi (Tauri) + in-memory variant for browser and tests

@@ -69,6 +69,11 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   into Overdue, Today, Upcoming and No due date, and can set due dates itself.
 - Graph of notes, topics, tags and people (tab "Graph"), with filters, search and an optional time
   axis; a local graph of the open document at the top of its sidebar.
+- Mail inbox (desktop, off by default): mails to a mailbox of your own become notes – subject as
+  title, text with `#tags` and `- [ ]` tasks, photos and voice memos as attachments, the time the
+  mail was sent as the point in time. Only from allowed senders; fetched by IMAP over TLS every 5
+  minutes, then moved to the folder `Weile-Imported` on the server (nothing is deleted). The
+  password stays in the system keychain. Settings → Mail inbox.
 - Calendar subscriptions by ICS address (Google, Outlook, Apple, Nextcloud): events appear
   faintly in the timeline; a click creates a note with the attendees as mentions.
 - Kanban board for tasks: switch the task view between List and Board with the columns Open,
@@ -239,6 +244,7 @@ in [docs/RELEASING.md](docs/RELEASING.md), changes in [CHANGELOG.md](CHANGELOG.m
 ```
 crates/weile-core/   Rust core without Tauri: schema/migrations, block diff, history, context, search, people
 crates/weile-mcp/    MCP server for AI agents (tools, Markdown conversion, HTTP with token)
+crates/weile-mail/   mail inbox: IMAP over TLS, mail → note (without Tauri)
 src-tauri/           Tauri shell: thin commands → weile-core
 src/                 React UI
   api/               interface to the backend (Tauri) + in-memory variant for browser/tests

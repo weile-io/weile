@@ -15,6 +15,8 @@ mod env;
 mod export_dir;
 mod language;
 mod library;
+#[cfg(desktop)]
+mod mail;
 mod open_docs;
 #[cfg(desktop)]
 mod reminders;
@@ -90,6 +92,7 @@ fn open_and_start(app: &tauri::AppHandle) {
         backups::start(app.clone());
         autostart::refresh(app);
         calendar::start(app);
+        mail::start(app);
     }
 }
 
@@ -333,6 +336,13 @@ fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
 
 #[tauri::command(async)]
 fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
+    #[cfg(desktop)]
+    if mail::is_protected(&key) {
+        return Err(tr!(
+            "Einstellung {key} lässt sich so nicht ändern",
+            "Setting {key} cannot be changed this way"
+        ));
+    }
     if export_dir::is_protected(&key) || key == weile_core::backup::DIR_SETTING {
         return Err(tr!(
             "Einstellung {key} lässt sich so nicht ändern",
@@ -1192,6 +1202,16 @@ pub fn run() {
             calendar::remove_calendar,
             calendar::calendar_events,
             calendar::link_event_note,
+            #[cfg(desktop)]
+            mail::mail_inbox_info,
+            #[cfg(desktop)]
+            mail::mail_inbox_save,
+            #[cfg(desktop)]
+            mail::mail_inbox_test,
+            #[cfg(desktop)]
+            mail::mail_inbox_check,
+            #[cfg(desktop)]
+            mail::mail_inbox_remove,
             language::get_language,
             language::set_language,
             create_document,

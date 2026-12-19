@@ -155,7 +155,7 @@ describe('Hintergrund und Beenden', () => {
     };
     render(<App api={api} now={() => BASE} />);
     fireEvent.keyDown(window, { key: ',', ctrlKey: true });
-    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /im Hintergrund weiterlaufen/ }));
     expect(await screen.findByText(/Datenbank gesperrt/)).toBeInTheDocument();
   });
 
