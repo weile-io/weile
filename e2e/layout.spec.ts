@@ -411,9 +411,9 @@ test.describe('Graph', () => {
     await page.getByRole('button', { name: 'Graph', exact: true }).click();
     await expect(page.getByRole('img', { name: /^Graph: \d+ Punkte/ })).toBeVisible();
     // Nach dem Einschwingen und Einpassen stehen Notizen (blau) und Personen (grün) auf der Leinwand.
-    await expect.poll(() => findColor(page, '.wl-graphview canvas', '#2557d6'), { timeout: 5000 }).not.toBeNull();
+    await expect.poll(() => findColor(page, '.wl-graphview canvas', '#2f54c8'), { timeout: 5000 }).not.toBeNull();
     await page.waitForTimeout(1500);
-    const person = await findColor(page, '.wl-graphview canvas', '#18794e');
+    const person = await findColor(page, '.wl-graphview canvas', '#1a7a50');
     expect(person).not.toBeNull();
     await page.mouse.move(person!.x, person!.y);
     await expect(page.locator('.wl-graph__tip')).toHaveText(/Anna Berger|Sepp Huber/);

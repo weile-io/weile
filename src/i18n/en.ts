@@ -522,6 +522,13 @@ export const en: Record<string, string> = {
   'Erledigt ({n})': 'Done ({n})',
   // TimeAxis.tsx
   'Zeitachse – Klick legt ein Dokument zu diesem Zeitpunkt an': 'Time axis – click to create a document at this time',
+  'Woche': 'Week',
+  'Monat': 'Month',
+  'Jahr': 'Year',
+  'Alles': 'All',
+  'Balken = Notizen je Woche': 'Bars = notes per week',
+  '1 Notiz in der Woche ab {day}': '1 note in the week of {day}',
+  '{n} Notizen in der Woche ab {day}': '{n} notes in the week of {day}',
   'Klicken: Dokument zu diesem Zeitpunkt anlegen': 'Click: create a document at this time',
   // TimelineView.tsx
   'Timeline konnte nicht geladen werden: {e}': 'Could not load timeline: {e}',

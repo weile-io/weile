@@ -551,8 +551,7 @@ export function App({ api, now = Date.now }: Props) {
     <div className={`wl-app wl-app--${theme}`}>
       <header className="wl-topbar">
         <span className="wl-brand">
-          <Logo size={26} />
-          Weile
+          <Logo size={26} title="Weile" />
         </span>
         <nav className="wl-nav" aria-label={t('Bereiche')}>
           <button

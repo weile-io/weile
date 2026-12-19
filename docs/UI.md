@@ -32,11 +32,27 @@ Home view:                         Document open:
 
 - **List grouped by day** (time, title or anchor time, tags, start of text) as the main
   presentation.
-- **Narrow time axis drawn to scale on the left edge:** shows density. Day numbers sit in the
-  middle of each day, fine ticks mark day boundaries; over long periods only every n-th day is
-  labelled. A band shows which period is currently visible in the list; the "now" marker is a
-  triangle next to the line. Clicking creates a document at that point in time (jumping by
-  click/drag still open). Large gaps are collapsed in the list as "— 3 days —".
+- **Narrow time axis drawn to scale on the left edge:** shows density. A band shows which period
+  is currently visible in the list; the "now" marker is a triangle next to the line. Clicking
+  creates a document at that point in time (jumping by click/drag still open). Large gaps are
+  collapsed in the list as "— 3 days —".
+- **Zoom levels of the axis** (19.12.2026, remembered): "Time axis: Week · Month · Year · All"
+  above the axis ("Zeitachse: Woche · Monat · Jahr · Alles"), default **Month**. The level only
+  sets how much time fits on the axis; the list itself is never filtered. The axis shows a window
+  of that length that follows the band: it stays put while the band fits (with a little margin)
+  and re-centres on the band once it leaves; near today it stays anchored at the top so "now" is
+  visible. "All" is the whole range, as before (oldest document to today).
+  - Up to 10 days: each day labelled with its weekday ("Mo 14."). Up to 62 days: fine day ticks,
+    labels only on Mondays and on the first of a month (emphasised). Longer: months, January as
+    the year.
+  - Up to 62 days every document is a dot; longer windows show one **bar per week** whose length
+    is the number of documents relative to the busiest week in the window ("Bars = notes per
+    week" under the axis). With a search, weeks with hits are blue, the others grey.
+  - The ends of the axis carry the year when it is not the current one.
+  - Reason: with everything on one axis a year of notes leaves about 1.4 px per day, so dots merge
+    into a line and clicks can no longer hit a day. A from–to filter was rejected: it hides the
+    context the timeline is for, and jumping already exists ("Go to").
+  - Hidden in narrow windows (< 700 px) together with the axis.
 - Entries without a title show the start of the text instead. Tags appear as chips, not
   additionally in the start of the text (except in search results).
 - A calendar grid (week/month) may come later as an additional view.
