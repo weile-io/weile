@@ -23,6 +23,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_calendars.sql"),
     include_str!("../migrations/0012_mail_inbox.sql"),
     include_str!("../migrations/0013_search_text.sql"),
+    include_str!("../migrations/0014_version_span.sql"),
+    include_str!("../migrations/0015_topic_titles.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.
@@ -250,6 +252,48 @@ mod tests {
         )
         .unwrap();
         assert!(hits("preise").is_empty());
+    }
+
+    /// 0015: Titel von Themen, die ohne Suchindex-Eintrag angelegt wurden, werden nachgetragen;
+    /// vorhandene Titel-Einträge bleiben einfach.
+    #[test]
+    fn topic_titles_migration_fills_in_missing_titles() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..14] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 14).unwrap();
+        conn.execute_batch(
+            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at, kind) VALUES \
+               ('t', 'Projekt Halle', 1, 'UTC', 1, 1, 'topic'), \
+               ('n', 'Notiz', 1, 'UTC', 1, 1, 'note'), \
+               ('e', '  ', 1, 'UTC', 1, 1, 'topic');
+             INSERT INTO search_text (document_id, block_id, text) VALUES ('n', '', 'Notiz');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT document_id, text FROM search_text WHERE block_id = '' ORDER BY document_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("n".into(), "Notiz".into()),
+                ("t".into(), "Projekt Halle".into())
+            ]
+        );
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM blocks_fts WHERE blocks_fts MATCH 'halle'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

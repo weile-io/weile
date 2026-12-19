@@ -236,6 +236,13 @@ impl Store {
             "UPDATE documents SET kind = 'topic', title = ?2 WHERE id = ?1",
             params![meta.id, title.trim()],
         )?;
+        // Titel suchbar machen wie in `set_title`.
+        if !title.trim().is_empty() {
+            tx.execute(
+                "INSERT INTO search_text (document_id, block_id, text) VALUES (?1, '', ?2)",
+                params![meta.id, title.trim()],
+            )?;
+        }
         let meta = load_meta(&tx, &meta.id)?;
         // Die eben angelegte Fassung (Notiz ohne Titel) gilt nicht: gleich als Thema festhalten.
         tx.execute(
@@ -748,14 +755,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<ParallelDocument>> {
         load_meta(&self.conn, id)?;
-        let sql = format!(
-            "SELECT {META_COLS}, p.f, p.t FROM documents d JOIN ( \
-               SELECT o.document_id AS doc, min(o.valid_from) AS f, max(o.last_edit) AS t \
-               FROM block_versions o JOIN block_versions m ON m.document_id = ?1 \
-               WHERE o.document_id <> ?1 AND o.valid_from <= m.last_edit + ?2 AND o.last_edit >= m.valid_from - ?2 \
-               GROUP BY o.document_id) p ON p.doc = d.id \
-             WHERE d.deleted_at IS NULL ORDER BY p.t DESC LIMIT ?3"
-        );
+        let sql = parallel_sql();
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![id, margin_ms, limit as i64], |r| {
             Ok(ParallelDocument {
@@ -862,49 +862,75 @@ impl Store {
         if tags.is_empty() && terms.is_empty() {
             return Ok(Vec::new());
         }
-        let mut hits: Vec<SearchHit> = Vec::new();
         if terms.is_empty() {
-            for meta in self.list_metas(None, None, None, Some(&tags[0]))? {
-                hits.push(SearchHit {
+            let mut hits: Vec<SearchHit> = self
+                .list_metas(None, None, None, Some(&tags[0]))?
+                .into_iter()
+                .filter(|meta| tags.iter().all(|t| meta.tags.contains(t)))
+                .map(|meta| SearchHit {
                     excerpt: meta.snippet.clone(),
                     meta,
-                });
-            }
-        } else {
-            // Bester Treffer (nach FTS-Rang) je Dokument.
-            let mut stmt = self.conn.prepare(
-                "SELECT document_id, snippet(blocks_fts, 2, ?2, ?3, '…', 12) FROM blocks_fts \
-                 WHERE blocks_fts MATCH ?1 ORDER BY rank",
-            )?;
-            let mut seen = HashSet::new();
-            let mut rows = stmt.query(params![
-                terms.join(" "),
-                HIT_START.to_string(),
-                HIT_END.to_string()
-            ])?;
-            while let Some(r) = rows.next()? {
-                let doc: String = r.get(0)?;
-                if seen.insert(doc.clone()) {
-                    let meta = load_meta(&self.conn, &doc)?;
-                    if meta.deleted_at.is_none() {
-                        hits.push(SearchHit {
-                            meta,
-                            excerpt: r.get(1)?,
-                        });
-                    }
-                }
-            }
+                })
+                .collect();
+            hits.sort_by(|a, b| {
+                (b.meta.kind == DocumentKind::Topic)
+                    .cmp(&(a.meta.kind == DocumentKind::Topic))
+                    .then_with(|| b.meta.anchor_at.cmp(&a.meta.anchor_at))
+                    .then_with(|| b.meta.id.cmp(&a.meta.id))
+            });
+            hits.truncate(limit);
+            return Ok(hits);
         }
-        hits.retain(|h| tags.iter().all(|t| h.meta.tags.contains(t)));
-        // Themen zuerst (sie sind die Nachschlage-Seiten), dann nach Ankerzeit.
-        hits.sort_by(|a, b| {
-            (b.meta.kind == DocumentKind::Topic)
-                .cmp(&(a.meta.kind == DocumentKind::Topic))
-                .then_with(|| b.meta.anchor_at.cmp(&a.meta.anchor_at))
-                .then_with(|| b.meta.id.cmp(&a.meta.id))
-        });
-        hits.truncate(limit);
-        Ok(hits)
+        // Je Dokument der passendste Block (FTS-Rang). Themen zuerst (sie sind die
+        // Nachschlage-Seiten), dann nach Ankerzeit; sortiert und begrenzt wird in SQL, damit
+        // Metadaten und Auszug (`snippet`) nur für die angezeigten Treffer entstehen – vorher für
+        // jeden Treffer der ganzen Bibliothek. Test: `search_limit_keeps_order_filters_and_best_excerpt`.
+        let tag_filter: String = (0..tags.len())
+            .map(|i| {
+                format!(
+                    " AND EXISTS (SELECT 1 FROM tags t WHERE t.document_id = d.id AND t.tag = ?{})",
+                    i + 3
+                )
+            })
+            .collect();
+        let sql = format!(
+            "WITH best AS ( \
+               SELECT document_id, rid FROM ( \
+                 SELECT document_id, rowid AS rid, \
+                        row_number() OVER (PARTITION BY document_id ORDER BY rank, rowid) AS n \
+                 FROM blocks_fts WHERE blocks_fts MATCH ?1) \
+               WHERE n = 1), \
+             top AS ( \
+               SELECT d.id AS id, b.rid AS rid, d.kind = 'topic' AS topic, d.anchor_at AS at \
+               FROM best b JOIN documents d ON d.id = b.document_id \
+               WHERE d.deleted_at IS NULL{tag_filter} \
+               ORDER BY topic DESC, at DESC, d.id DESC LIMIT ?2) \
+             SELECT {META_COLS}, top.rid FROM top JOIN documents d ON d.id = top.id \
+             ORDER BY top.topic DESC, top.at DESC, d.id DESC"
+        );
+        let mut args: Vec<rusqlite::types::Value> =
+            vec![terms.join(" ").into(), (limit as i64).into()];
+        args.extend(tags.into_iter().map(Into::into));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let found: Vec<(DocumentMeta, i64)> = stmt
+            .query_map(rusqlite::params_from_iter(&args), |r| {
+                Ok((meta_from_row(r)?, r.get(META_COL_COUNT)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut excerpt = self.conn.prepare(
+            "SELECT snippet(blocks_fts, 2, ?2, ?3, '…', 12) FROM blocks_fts \
+             WHERE blocks_fts MATCH ?1 AND rowid = ?4",
+        )?;
+        found
+            .into_iter()
+            .map(|(meta, rid)| {
+                let excerpt = excerpt.query_row(
+                    params![args[0], HIT_START.to_string(), HIT_END.to_string(), rid],
+                    |r| r.get(0),
+                )?;
+                Ok(SearchHit { meta, excerpt })
+            })
+            .collect()
     }
 
     /// Vorschläge für das `@`-Menü: Titel/Textanfang enthält `query`; Themen zuerst, dann nach
@@ -1334,6 +1360,27 @@ pub(crate) fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, 
     Ok(rows
         .map(|r| r.map(|fb| (fb.id.clone(), fb)))
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Abfrage für [`Store::parallel`] (Parameter: Dokument, Spielraum in ms, Höchstzahl).
+fn parallel_sql() -> String {
+    // Überschneidung zweier Fassungen: o beginnt vor dem Ende von m und endet nach dessen
+    // Beginn (je ± margin). Keine Fassung dauert länger als `span` (die längste, über
+    // `idx_bv_span` sofort bekannt), also beginnt jede passende Fassung o frühestens
+    // `span` vor dem Beginn von m. Diese Grenze ändert das Ergebnis nicht, lässt aber
+    // `idx_bv_time` greifen statt alle Fassungen der Bibliothek zu lesen.
+    // Test: `parallel_finds_long_coalesced_versions`, `parallel_uses_time_index`.
+    format!(
+        "SELECT {META_COLS}, p.f, p.t FROM documents d JOIN ( \
+           SELECT o.document_id AS doc, min(o.valid_from) AS f, max(o.last_edit) AS t \
+           FROM block_versions m \
+           JOIN (SELECT coalesce(max(last_edit - valid_from), 0) AS span FROM block_versions) s \
+           JOIN block_versions o \
+             ON o.valid_from BETWEEN m.valid_from - ?2 - s.span AND m.last_edit + ?2 \
+           WHERE m.document_id = ?1 AND o.document_id <> ?1 AND o.last_edit >= m.valid_from - ?2 \
+           GROUP BY o.document_id) p ON p.doc = d.id \
+         WHERE d.deleted_at IS NULL ORDER BY p.t DESC LIMIT ?3"
+    )
 }
 
 fn flat_to_block(fb: &FlatBlock) -> Block {
@@ -1894,5 +1941,27 @@ mod tests {
             .query_row("SELECT count(*) FROM search_text", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 1, "nur noch „Pokale besorgen“");
+    }
+
+    /// Regression: `parallel` liest die Fassungen anderer Dokumente über den Zeitindex (mit der
+    /// längsten Fassungsdauer aus `idx_bv_span`), nicht alle Fassungen der Bibliothek.
+    #[test]
+    fn parallel_uses_time_index() {
+        let conn = db::open_in_memory().unwrap();
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", parallel_sql()))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["d", 1, 10], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|d| d.contains("idx_bv_time (valid_from>? AND valid_from<?)")),
+            "{plan:#?}"
+        );
+        assert!(plan.iter().any(|d| d.contains("idx_bv_span")), "{plan:#?}");
+        assert!(!plan.iter().any(|d| d.starts_with("SCAN o")), "{plan:#?}");
     }
 }

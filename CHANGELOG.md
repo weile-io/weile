@@ -9,9 +9,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 13 (mail inbox, faster
-> search index). Weile 0.2.0 cannot open it afterwards. A backup is made automatically before the
-> upgrade.
+> **Before updating:** this version upgrades the library to database schema 15 (mail inbox, faster
+> search index, searchable topic titles). Weile 0.2.0 cannot open it afterwards. A backup is made
+> automatically before the upgrade.
 
 ### Added
 
@@ -60,6 +60,16 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   typing, and seconds to rename a note that others link to. The search text now has its own table
   with an index (schema 13); saving a change takes about 1 ms, renaming about 15 ms. The first
   start after the update converts the index once (about 2 seconds for 20 000 notes).
+
+- **New topics can be found by their name.** A topic created with a name ("+ New topic", or by an
+  AI agent) was only found by the words in its text, not by its title, until it was renamed. The
+  update adds the titles of existing topics to the search index.
+
+- **"Edited in parallel" and search stay fast in large libraries.** "Edited in parallel" (sidebar
+  and the agents' `context_around`) went through every saved version in the library (20 000
+  notes: about 0.6 s); it now takes a few milliseconds. Search sorted and prepared excerpts for
+  every hit before keeping the first ones; it now does that only for the hits it shows (a search
+  for a very common word in 20 000 notes: 0.3 s instead of 1.5 s).
 
 - **AI agents get answers about 40 ms sooner per call:** the agent server now sends replies
   without waiting for the network acknowledgement of the previous packet.

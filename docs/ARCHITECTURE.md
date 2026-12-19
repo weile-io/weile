@@ -142,6 +142,9 @@ CREATE TABLE block_versions (
 );
 CREATE INDEX idx_bv_block ON block_versions(document_id, block_id, valid_from);
 CREATE INDEX idx_bv_time  ON block_versions(valid_from);
+-- Duration of a version (migration 0014): its maximum bounds the "edited in parallel" query,
+-- so that idx_bv_time can be used despite versions of any length.
+CREATE INDEX idx_bv_span ON block_versions((last_edit - valid_from));
 
 CREATE TABLE structure_versions (
   version_id  INTEGER PRIMARY KEY,

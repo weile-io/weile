@@ -523,6 +523,30 @@ fn parallel_finds_documents_edited_at_the_same_time() {
     assert!(s.parallel(&me, 0, 10).unwrap().is_empty());
 }
 
+/// Eine Fassung, die durch Zusammenfassen lange gedauert hat (hier 10 Stunden), überschneidet sich
+/// mit einer Bearbeitung in ihrer Mitte, obwohl sie lange vorher begann. Schützt die Zeitgrenze,
+/// mit der `parallel` den Zeitindex nutzt: Sie muss sich nach der längsten Fassung richten.
+#[test]
+fn parallel_finds_long_coalesced_versions() {
+    let mut s = store().with_coalesce_ms(11 * 60 * MIN);
+    let long = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&long, &[p("a", "1")], T0).unwrap();
+    s.save_document(&long, &[p("a", "2")], T0 + 600 * MIN)
+        .unwrap();
+    let mut s = s.with_coalesce_ms(0);
+    let me = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&me, &[p("m", "x")], T0 + 300 * MIN)
+        .unwrap();
+    let par = s.parallel(&me, 5 * MIN, 10).unwrap();
+    assert_eq!(par.len(), 1, "{par:?}");
+    assert_eq!(par[0].meta.id, long);
+    assert_eq!((par[0].from, par[0].to), (T0, T0 + 600 * MIN));
+    // Und umgekehrt: von der langen Fassung aus gesehen.
+    let par = s.parallel(&long, 5 * MIN, 10).unwrap();
+    assert_eq!(par.len(), 1);
+    assert_eq!(par[0].meta.id, me);
+}
+
 #[test]
 fn backlinks_follow_doc_links_and_update_on_edit() {
     let mut s = store();
@@ -582,6 +606,83 @@ fn tags_are_derived_per_document() {
     );
     s.save_document(&a, &[], T0 + MIN).unwrap();
     assert!(s.get_meta(&a).unwrap().tags.is_empty());
+}
+
+/// Mehr Treffer als `limit`: Themen zuerst, dann die neuesten Notizen; der Papierkorb und
+/// Dokumente ohne alle gesuchten Tags fallen weg; der Auszug kommt aus dem passendsten Block.
+#[test]
+fn search_limit_keeps_order_filters_and_best_excerpt() {
+    let mut s = store();
+    let mut notes = Vec::new();
+    for i in 0..30 {
+        let id = s.create_document(T0, TZ, Some(T0 + i * MIN)).unwrap().id;
+        let mut blocks = vec![p(
+            "1",
+            &format!("Kaffee Nummer {i} und ein langer Satz ohne Bezug"),
+        )];
+        if i % 2 == 0 {
+            blocks.push(rich("2", json!([tag("verein")])));
+        }
+        s.save_document(&id, &blocks, T0).unwrap();
+        notes.push(id);
+    }
+    let topic = s.create_topic(T0, TZ, "Kaffeeküche").unwrap().id;
+    // Neueste Notiz im Papierkorb; die zweitneueste hat einen besser passenden zweiten Block.
+    s.trash(&notes[29], T0).unwrap();
+    s.save_document(
+        &notes[28],
+        &[
+            p("1", "Kaffee Nummer 28 und ein langer Satz ohne Bezug"),
+            p("3", "Kaffee Kaffee Kaffee"),
+            rich("2", json!([tag("verein")])),
+        ],
+        T0 + MIN,
+    )
+    .unwrap();
+    let ids = |v: &[SearchHit]| v.iter().map(|h| h.meta.id.clone()).collect::<Vec<_>>();
+
+    let hits = s.search("kaffee", 4).unwrap();
+    assert_eq!(
+        ids(&hits),
+        [
+            topic.clone(),
+            notes[28].clone(),
+            notes[27].clone(),
+            notes[26].clone()
+        ]
+    );
+    assert!(
+        hits[1]
+            .excerpt
+            .starts_with("\u{2}Kaffee\u{3} \u{2}Kaffee\u{3}"),
+        "Auszug aus dem passendsten Block: {}",
+        hits[1].excerpt
+    );
+    let hits = s.search("kaffee #verein", 3).unwrap();
+    assert_eq!(
+        ids(&hits),
+        [notes[28].clone(), notes[26].clone(), notes[24].clone()]
+    );
+    assert_eq!(
+        s.search("kaffee", 100).unwrap().len(),
+        30,
+        "29 Notizen + Thema"
+    );
+}
+
+/// Regression: Ein mit Namen angelegtes Thema ist über seinen Titel zu finden, auch ohne Inhalt
+/// und ohne Umbenennen (vorher stand der Titel nicht im Suchindex).
+#[test]
+fn new_topic_is_found_by_its_title() {
+    let mut s = store();
+    let topic = s.create_topic(T0, TZ, "  Kaffeeküche ").unwrap().id;
+    let hits = s.search("kaffeekuche", 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].meta.id, topic);
+    s.set_title(&topic, "Teeküche", T0 + MIN).unwrap();
+    assert!(s.search("kaffeekuche", 10).unwrap().is_empty());
+    assert_eq!(s.search("teekuche", 10).unwrap().len(), 1);
+    assert!(s.create_topic(T0, TZ, "   ").is_ok());
 }
 
 #[test]
