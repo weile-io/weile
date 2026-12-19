@@ -1,0 +1,104 @@
+{
+  "about": "Gemeinsame Szenarien für den Rust-Kern (crates/weile-core/tests/conformance.rs) und den In-Memory-Mock der Oberfläche (src/api/conformance.test.ts). Beide spielen dieselben Schritte durch und müssen dieselben Ergebnisse liefern, sonst testen die UI-Tests gegen ein anderes Verhalten als die App. Jeder Schritt läuft eine Sekunde nach dem vorigen (Start: 1 000 000 000 000 ms). `as` gibt einem neuen Dokument einen Namen; Ergebnisse nennen Dokumente bei diesem Namen, `$name` in Blöcken wird durch die ID ersetzt. `expect` vergleicht in dieser Reihenfolge, `expectSet` ohne Reihenfolge.",
+  "scenarios": [
+    {
+      "name": "Suche: Titel von Notizen und Themen, Text, Tags, Papierkorb",
+      "steps": [
+        {"op": "createDocument", "as": "a", "anchorAt": 1000000000000},
+        {"op": "setTitle", "doc": "a", "title": "Verein Planung"},
+        {"op": "createDocument", "as": "b", "anchorAt": 1000000100000},
+        {"op": "saveDocument", "doc": "b", "blocks": [{"id": "b1", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "text", "text": "Turnier am Samstag ", "styles": {}}, {"type": "tag", "props": {"name": "verein"}}]}]},
+        {"op": "createTopic", "as": "t", "title": "Projekt Alpha"},
+        {"op": "createDocument", "as": "c", "anchorAt": 1000000200000},
+        {"op": "saveDocument", "doc": "c", "blocks": [{"id": "c1", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "text", "text": "Alpha Kickoff mit dem Team", "styles": {}}]}]},
+        {"op": "search", "query": "alpha", "expect": ["t", "c"]},
+        {"op": "search", "query": "verein", "expectSet": ["a", "b"]},
+        {"op": "search", "query": "#verein", "expect": ["b"]},
+        {"op": "search", "query": "kickoff team", "expect": ["c"]},
+        {"op": "search", "query": "nichtda", "expect": []},
+        {"op": "trash", "doc": "c"},
+        {"op": "search", "query": "alpha", "expect": ["t"]},
+        {"op": "restore", "doc": "c"},
+        {"op": "search", "query": "alpha", "expect": ["t", "c"]}
+      ]
+    },
+    {
+      "name": "Liste, Tag-Filter und Tags",
+      "steps": [
+        {"op": "createDocument", "as": "alt", "anchorAt": 1000000000000},
+        {"op": "saveDocument", "doc": "alt", "blocks": [{"id": "x", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "tag", "props": {"name": "Sport"}}, {"type": "tag", "props": {"name": "verein"}}]}]},
+        {"op": "createDocument", "as": "neu", "anchorAt": 1000000500000},
+        {"op": "saveDocument", "doc": "neu", "blocks": [{"id": "y", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "tag", "props": {"name": "verein"}}]}]},
+        {"op": "createDocument", "as": "mitte", "anchorAt": 1000000300000},
+        {"op": "createTopic", "as": "thema", "title": "Thema"},
+        {"op": "listDocuments", "expect": ["neu", "mitte", "alt"]},
+        {"op": "listDocuments", "tag": "verein", "expect": ["neu", "alt"]},
+        {"op": "listDocuments", "from": 1000000100000, "to": 1000000400000, "expect": ["mitte"]},
+        {"op": "allTags", "expect": [["verein", 2], ["sport", 1]]},
+        {"op": "trash", "doc": "neu"},
+        {"op": "allTags", "expect": [["sport", 1], ["verein", 1]]},
+        {"op": "listDocuments", "tag": "verein", "expect": ["alt"]}
+      ]
+    },
+    {
+      "name": "Aufgaben: Phasen aus Haken und Status",
+      "steps": [
+        {"op": "createDocument", "as": "d", "anchorAt": 1000000000000},
+        {"op": "saveDocument", "doc": "d", "blocks": [{"id": "t1", "type": "checkListItem", "props": {"checked": false}, "children": [], "content": [{"type": "text", "text": "Angebot schreiben", "styles": {}}]}, {"id": "t2", "type": "checkListItem", "props": {"checked": true}, "children": [], "content": [{"type": "text", "text": "Termin vereinbaren", "styles": {}}]}, {"id": "t3", "type": "checkListItem", "props": {"checked": false}, "children": [], "content": [{"type": "text", "text": "Rückmeldung abwarten", "styles": {}}]}]},
+        {"op": "listTasks", "includeDone": false, "expectSet": [{"doc": "d", "block": "t1", "text": "Angebot schreiben", "checked": false, "status": "open"}, {"doc": "d", "block": "t3", "text": "Rückmeldung abwarten", "checked": false, "status": "open"}]},
+        {"op": "setTaskStatus", "doc": "d", "block": "t1", "status": "inProgress"},
+        {"op": "setTaskStatus", "doc": "d", "block": "t3", "status": "pending"},
+        {"op": "listTasks", "includeDone": true, "expectSet": [{"doc": "d", "block": "t1", "text": "Angebot schreiben", "checked": false, "status": "inProgress"}, {"doc": "d", "block": "t2", "text": "Termin vereinbaren", "checked": true, "status": "closed"}, {"doc": "d", "block": "t3", "text": "Rückmeldung abwarten", "checked": false, "status": "pending"}]},
+        {"op": "setTaskStatus", "doc": "d", "block": "t1", "status": "closed"},
+        {"op": "listTasks", "includeDone": false, "expectSet": [{"doc": "d", "block": "t3", "text": "Rückmeldung abwarten", "checked": false, "status": "pending"}]}
+      ]
+    },
+    {
+      "name": "Themen: Erwähnungen und Rückverweise",
+      "steps": [
+        {"op": "createTopic", "as": "t", "title": "Umzug"},
+        {"op": "createTopic", "as": "leer", "title": "Ohne Erwähnung"},
+        {"op": "createDocument", "as": "a", "anchorAt": 1000000000000},
+        {"op": "saveDocument", "doc": "a", "blocks": [{"id": "a1", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "text", "text": "Kisten packen für ", "styles": {}}, {"type": "docLink", "props": {"documentId": "$t"}}]}]},
+        {"op": "createDocument", "as": "b", "anchorAt": 1000000100000},
+        {"op": "saveDocument", "doc": "b", "blocks": [{"id": "b1", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "docLink", "props": {"documentId": "$t"}}, {"type": "text", "text": " Schlüssel abgeben", "styles": {}}]}]},
+        {"op": "listTopics", "expect": [{"doc": "t", "mentions": 2, "lastMentionAt": 1000000100000}, {"doc": "leer", "mentions": 0, "lastMentionAt": null}]},
+        {"op": "backlinks", "doc": "t", "expectSet": ["a", "b"]},
+        {"op": "trash", "doc": "b"},
+        {"op": "listTopics", "expectSet": [{"doc": "t", "mentions": 1, "lastMentionAt": 1000000000000}, {"doc": "leer", "mentions": 0, "lastMentionAt": null}]},
+        {"op": "backlinks", "doc": "t", "expectSet": ["a"]}
+      ]
+    },
+    {
+      "name": "Suche: Wortanfang, ohne Akzente, alle Wörter in einer Zeile des Suchindex",
+      "steps": [
+        {"op": "createDocument", "as": "a", "anchorAt": 1000000000000},
+        {"op": "saveDocument", "doc": "a", "blocks": [{"id": "a1", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "text", "text": "Termin vereinbaren mit Müller-Lüdenscheidt, Straße 5", "styles": {}}]}]},
+        {"op": "createDocument", "as": "b", "anchorAt": 1000000100000},
+        {"op": "setTitle", "doc": "b", "title": "Rückmeldung zur Café-Planung"},
+        {"op": "createTopic", "as": "t", "title": "Umzug Berlin"},
+        {"op": "saveDocument", "doc": "t", "blocks": [{"id": "t1", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "tag", "props": {"name": "privat"}}, {"type": "text", "text": " Wohnung", "styles": {}}]}]},
+        {"op": "createDocument", "as": "c", "anchorAt": 1000000200000},
+        {"op": "saveDocument", "doc": "c", "blocks": [{"id": "c1", "type": "paragraph", "props": {}, "children": [{"id": "c2", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "text", "text": "Kindblock Schlüssel", "styles": {}}, {"type": "tag", "props": {"name": "privat"}}]}], "content": [{"type": "text", "text": "Kisten für ", "styles": {}}, {"type": "docLink", "props": {"documentId": "$t"}}]}]},
+        {"op": "createDocument", "as": "lang", "anchorAt": 1000000300000},
+        {"op": "saveDocument", "doc": "lang", "blocks": [{"id": "l1", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "text", "text": "Einleitung füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort füllwort ", "styles": {}}]}, {"id": "l2", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "text", "text": "Zauberwort steht weit hinten", "styles": {}}]}]},
+        {"op": "search", "query": "verein", "expect": ["a"]},
+        {"op": "search", "query": "einbaren", "expect": []},
+        {"op": "search", "query": "MÜLLER", "expect": ["a"]},
+        {"op": "search", "query": "muller", "expect": ["a"]},
+        {"op": "search", "query": "cafe", "expect": ["b"]},
+        {"op": "search", "query": "strasse", "expect": []},
+        {"op": "search", "query": "\"termin vereinbaren\"", "expect": ["a"]},
+        {"op": "search", "query": "termin OR rückmeldung", "expect": []},
+        {"op": "search", "query": "umzug", "expect": ["t", "c"]},
+        {"op": "search", "query": "berlin kisten", "expect": ["c"]},
+        {"op": "search", "query": "kisten schlüssel", "expect": []},
+        {"op": "search", "query": "zauberwort", "expect": ["lang"]},
+        {"op": "search", "query": "#privat", "expect": ["t", "c"]},
+        {"op": "search", "query": "#privat wohnung", "expect": ["t"]},
+        {"op": "search", "query": "-", "expect": []},
+        {"op": "search", "query": "#", "expect": []}
+      ]
+    }
+  ]
+}

@@ -190,6 +190,10 @@ npm run test:e2e                           # layout in the browser (Playwright, 
 After changing a Rust type that the app sends to the frontend, regenerate the TypeScript types
 (`cargo test` fails until you do): `WEILE_UPDATE_BINDINGS=1 cargo test -p weile-app bindings`.
 
+The in-memory API that the UI tests use must behave like the Rust core: scenarios in
+`testdata/conformance.json` run against both. A new behaviour of the core that the UI relies on
+belongs there.
+
 `cargo test` includes a coarse speed check on a generated library of 2 000 notes
 (`crates/weile-mcp/tests/large_library.rs`). To measure properly with a large library:
 
