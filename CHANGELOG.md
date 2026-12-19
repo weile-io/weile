@@ -9,8 +9,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 12 (mail inbox).
-> Weile 0.2.0 cannot open it afterwards. A backup is made automatically before the upgrade.
+> **Before updating:** this version upgrades the library to database schema 13 (mail inbox, faster
+> search index). Weile 0.2.0 cannot open it afterwards. A backup is made automatically before the
+> upgrade.
 
 ### Added
 
@@ -53,6 +54,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   open tasks of the whole library each time. With 20 000 notes and 15 000 open tasks a search or
   the full timeline took minutes; now it takes about 0.1–1.5 seconds. Weile also keeps statistics
   for the database's query planner up to date (at startup and every hour).
+
+- **Saving no longer slows down as the library grows.** Every saved paragraph had to go through
+  the whole search index to remove its old text: with 20 000 notes about 50 ms per change while
+  typing, and seconds to rename a note that others link to. The search text now has its own table
+  with an index (schema 13); saving a change takes about 1 ms, renaming about 15 ms. The first
+  start after the update converts the index once (about 2 seconds for 20 000 notes).
 
 - **AI agents get answers about 40 ms sooner per call:** the agent server now sends replies
   without waiting for the network acknowledgement of the previous packet.

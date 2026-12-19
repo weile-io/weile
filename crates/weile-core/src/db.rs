@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_agent_provenance.sql"),
     include_str!("../migrations/0011_calendars.sql"),
     include_str!("../migrations/0012_mail_inbox.sql"),
+    include_str!("../migrations/0013_search_text.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.
@@ -204,11 +205,58 @@ mod tests {
         assert_eq!(status, ["closed", "open"]);
     }
 
+    /// 0013: Der bisherige Suchindex wird in `search_text` übernommen; Suche und Index stimmen.
+    #[test]
+    fn search_text_migration_takes_over_existing_index() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..12] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 12).unwrap();
+        conn.execute_batch(
+            "INSERT INTO blocks_fts (document_id, block_id, text) VALUES \
+               ('d', '', 'Wattturnier'), ('d', 'a', 'Preise besorgen'), ('e', 'a', 'Übermorgen');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let rows: Vec<(String, String, String)> = conn
+            .prepare("SELECT document_id, block_id, text FROM search_text ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], ("d".into(), "a".into(), "Preise besorgen".into()));
+        let hits = |q: &str| -> Vec<String> {
+            conn.prepare("SELECT document_id FROM blocks_fts WHERE blocks_fts MATCH ?1")
+                .unwrap()
+                .query_map([q], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(hits("preise"), ["d"]);
+        assert_eq!(hits("ubermorgen"), ["e"]);
+        conn.execute(
+            "INSERT INTO blocks_fts (blocks_fts, rank) VALUES ('integrity-check', 1)",
+            [],
+        )
+        .unwrap();
+        // Löschen über die Inhaltstabelle nimmt den Eintrag aus dem Index (Trigger).
+        conn.execute(
+            "DELETE FROM search_text WHERE document_id = 'd' AND block_id = 'a'",
+            [],
+        )
+        .unwrap();
+        assert!(hits("preise").is_empty());
+    }
+
     #[test]
     fn fts5_is_available() {
         let conn = open_in_memory().unwrap();
         conn.execute(
-            "INSERT INTO blocks_fts(document_id, block_id, text) VALUES ('d', 'b', 'Übermorgen')",
+            "INSERT INTO search_text (document_id, block_id, text) VALUES ('d', 'b', 'Übermorgen')",
             [],
         )
         .unwrap();

@@ -429,12 +429,12 @@ impl Store {
         )?;
         mark_agent(&tx, id, agent, now)?;
         tx.execute(
-            "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ''",
+            "DELETE FROM search_text WHERE document_id = ?1 AND block_id = ''",
             [id],
         )?;
         if !title.trim().is_empty() {
             tx.execute(
-                "INSERT INTO blocks_fts (document_id, block_id, text) VALUES (?1, '', ?2)",
+                "INSERT INTO search_text (document_id, block_id, text) VALUES (?1, '', ?2)",
                 params![id, title],
             )?;
         }
@@ -1488,7 +1488,7 @@ fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
         params![doc, block_id],
     )?;
     tx.execute(
-        "DELETE FROM blocks_fts WHERE document_id = ?1 AND block_id = ?2",
+        "DELETE FROM search_text WHERE document_id = ?1 AND block_id = ?2",
         params![doc, block_id],
     )?;
     tx.execute(
@@ -1711,7 +1711,7 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) 
     }
     if !ex.text.is_empty() {
         tx.execute(
-            "INSERT INTO blocks_fts (document_id, block_id, text) VALUES (?1, ?2, ?3)",
+            "INSERT INTO search_text (document_id, block_id, text) VALUES (?1, ?2, ?3)",
             params![doc, fb.id, ex.text],
         )?;
     }
@@ -1747,7 +1747,7 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM links WHERE source_document_id = ?1",
         "DELETE FROM tags WHERE document_id = ?1",
         "DELETE FROM mentions WHERE document_id = ?1",
-        "DELETE FROM blocks_fts WHERE document_id = ?1",
+        "DELETE FROM search_text WHERE document_id = ?1",
         "DELETE FROM tasks WHERE document_id = ?1",
         "DELETE FROM reminders_sent WHERE document_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
@@ -1813,5 +1813,86 @@ mod tests {
         )
         .unwrap();
         assert_by_document(&task_steps(&conn, &sql));
+    }
+
+    /// Regression: Löschen aus dem Suchindex (bei jedem gespeicherten Block) geht über einen Index,
+    /// nicht über die ganze Tabelle (vorher `blocks_fts` mit UNINDEXED-Spalten).
+    #[test]
+    fn search_text_delete_uses_index() {
+        let conn = db::open_in_memory().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN DELETE FROM search_text WHERE document_id = ?1 AND block_id = ?2",
+            )
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["d", "b"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|d| d.contains("idx_search_text_block")),
+            "{plan:#?}"
+        );
+    }
+
+    fn paragraph(id: &str, text: &str) -> Block {
+        Block {
+            id: id.into(),
+            kind: "paragraph".into(),
+            props: serde_json::json!({}),
+            content: Some(serde_json::json!([{ "type": "text", "text": text, "styles": {} }])),
+            children: vec![],
+        }
+    }
+
+    /// Volltextindex und Inhaltstabelle bleiben nach allen Schreibwegen gleich (FTS5
+    /// `integrity-check` mit Abgleich gegen `search_text`), und die Suche findet den neuen Stand.
+    #[test]
+    fn search_index_stays_in_sync_with_search_text() {
+        let mut s = Store::open_in_memory().unwrap();
+        let check = |s: &Store| {
+            s.conn
+                .execute(
+                    "INSERT INTO blocks_fts (blocks_fts, rank) VALUES ('integrity-check', 1)",
+                    [],
+                )
+                .unwrap();
+        };
+        let found = |s: &Store, q: &str| s.search(q, 10).unwrap().len();
+        let a = s.create_document(1_000, "Europe/Berlin", None).unwrap().id;
+        let b = s.create_document(2_000, "Europe/Berlin", None).unwrap().id;
+        s.set_title(&a, "Wattturnier", 3_000).unwrap();
+        s.save_document(
+            &a,
+            &[paragraph("x", "Preise besorgen"), paragraph("y", "Karten")],
+            4_000,
+        )
+        .unwrap();
+        s.save_document(&b, &[paragraph("x", "Preise vergleichen")], 4_000)
+            .unwrap();
+        check(&s);
+        assert_eq!(found(&s, "Preise"), 2);
+        // Ändern, Löschen eines Blocks, Umbenennen
+        s.save_document(&a, &[paragraph("x", "Pokale besorgen")], 5_000)
+            .unwrap();
+        s.set_title(&a, "Schafkopfturnier", 6_000).unwrap();
+        check(&s);
+        assert_eq!(found(&s, "Preise"), 1);
+        assert_eq!(found(&s, "Karten"), 0);
+        assert_eq!(found(&s, "Wattturnier"), 0);
+        assert_eq!(found(&s, "Schafkopf"), 1);
+        assert_eq!(found(&s, "Pokale"), 1);
+        // Titel leeren, endgültig löschen
+        s.set_title(&a, "", 7_000).unwrap();
+        s.trash(&b, 8_000).unwrap();
+        s.purge(&b).unwrap();
+        check(&s);
+        assert_eq!(found(&s, "Preise"), 0);
+        let rows: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM search_text", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "nur noch „Pokale besorgen“");
     }
 }
