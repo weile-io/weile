@@ -43,3 +43,7 @@ den jüngsten geprüften Stand zusätzlich in ein Git-Remote pushen.
 - Arbeitsverzeichnis des lokalen Git-Repos: `<Backup-Ordner>/git/` (nur bare Repo + Index,
   Dateien werden direkt als Blobs geschrieben, kein Checkout).
 - Push läuft im Hintergrund-Thread, blockiert die UI nicht; höchstens ein Push gleichzeitig.
+- Markdown kommt aus dem Rust-Wandler der Agenten (`weile-mcp/markdown.rs`), nicht aus dem
+  BlockNote-Export im Frontend: Der Push läuft ohne Oberfläche. Verlustbehaftet (Farben,
+  Ausrichtung), reicht zum Lesen.
+- Neue Crate `weile-offsite` (wie `weile-mail`), damit `git2` nicht in `weile-core` landet.
