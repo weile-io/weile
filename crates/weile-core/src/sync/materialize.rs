@@ -17,7 +17,7 @@ use super::log::ChangeKind;
 use super::package::SyncObject;
 use super::tree::{merge_structure, TreeSide};
 use crate::blocks::canonical;
-use crate::model::{PersonData, StructureNode};
+use crate::model::{FlatBlock, PersonData, StructureNode};
 use crate::people::write_row;
 use crate::store::{
     clear_derived, load_blocks, reindex_document, reindex_linking, reindex_mentions,
@@ -133,11 +133,16 @@ struct BlockState {
     updated_at: i64,
 }
 
-/// Alle Blockversionen des Dokuments, nach `block_id`.
-fn load_block_versions(tx: &Transaction, doc: &str) -> Result<BTreeMap<String, Vec<BlockVersion>>> {
+/// Alle Blockversionen des Dokuments (oder nur des Blocks `only`), nach `block_id`.
+fn load_block_versions(
+    tx: &Transaction,
+    doc: &str,
+    only: Option<&str>,
+) -> Result<BTreeMap<String, Vec<BlockVersion>>> {
     let mut stmt = tx.prepare_cached(
         "SELECT version_id, block_id, uid, rev, hlc, origin_device, bases, op, type, props, content, last_edit \
-         FROM block_versions WHERE document_id = ?1 AND uid IS NOT NULL",
+         FROM block_versions WHERE document_id = ?1 AND (?2 IS NULL OR block_id = ?2) \
+         AND uid IS NOT NULL",
     )?;
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
@@ -154,7 +159,7 @@ fn load_block_versions(tx: &Transaction, doc: &str) -> Result<BTreeMap<String, V
         Option<String>,
         i64,
     )> = stmt
-        .query_map([doc], |r| {
+        .query_map(params![doc, only], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -256,30 +261,88 @@ fn merge_block(
             others: others.into_iter().collect(),
         });
     }
-    let kind = merged
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| bad_version(doc))?
-        .to_string();
-    let content = match merged.get("content") {
-        None | Some(Value::Null) => None,
-        Some(c) => Some(canonical(c)),
-    };
-    let props: Map<String, Value> = merged
-        .iter()
-        .filter_map(|(k, v)| k.strip_prefix("props.").map(|k| (k.to_string(), v.clone())))
-        .collect();
+    let fb = flat_from_fields(doc, block_id, &merged)?;
     let updated_at = live
         .iter()
         .map(|h| by_vid[&h.version_id].last_edit)
         .max()
         .expect("nicht leer");
     Ok(Some(BlockState {
+        kind: fb.kind,
+        props: fb.props,
+        content: fb.content,
+        updated_at,
+    }))
+}
+
+/// Felder (`type`, `content`, `props.<Schlüssel>`) → Block in Speicherform.
+fn flat_from_fields(doc: &str, block_id: &str, fields: &Fields) -> Result<FlatBlock> {
+    let kind = fields
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad_version(doc))?
+        .to_string();
+    let content = match fields.get("content") {
+        None | Some(Value::Null) => None,
+        Some(c) => Some(canonical(c)),
+    };
+    let props: Map<String, Value> = fields
+        .iter()
+        .filter_map(|(k, v)| k.strip_prefix("props.").map(|k| (k.to_string(), v.clone())))
+        .collect();
+    Ok(FlatBlock {
+        id: block_id.to_string(),
         kind,
         props: canonical(&Value::Object(props)),
         content,
-        updated_at,
-    }))
+    })
+}
+
+/// Konfliktauflösung am Block (Spec 4.1, feldweise): Stand des Blocks, wenn die Fassung
+/// `pick_uid` gewählt wird. Ausgangspunkt ist der zusammengeführte Stand der lebenden Köpfe;
+/// nur die Felder, um die `pick_uid` mit anderen Köpfen streitet, kommen aus der gewählten
+/// Fassung. Unstrittige Änderungen anderer Köpfe (etwa ein Häkchen) bleiben so erhalten.
+/// `Ok(None)`: Die gewählte Fassung ist eine Löschung.
+pub(crate) fn resolved_block(
+    tx: &Transaction,
+    doc: &str,
+    block_id: &str,
+    pick_uid: &str,
+) -> Result<Option<FlatBlock>> {
+    let versions = load_block_versions(tx, doc, Some(block_id))?
+        .remove(block_id)
+        .unwrap_or_default();
+    let Some(picked) = versions.iter().find(|v| v.node.uid == pick_uid) else {
+        return Err(Error::Invalid(tr!(
+            "Fassung {pick_uid} fehlt",
+            "Version {pick_uid} is missing"
+        )));
+    };
+    if picked.delete {
+        return Ok(None);
+    }
+    let nodes: Vec<VersionNode> = versions.iter().map(|v| v.node.clone()).collect();
+    let by_vid: BTreeMap<i64, &BlockVersion> =
+        versions.iter().map(|v| (v.node.version_id, v)).collect();
+    let live: Vec<&VersionNode> = heads(&nodes)
+        .into_iter()
+        .filter(|h| !by_vid[&h.version_id].delete)
+        .collect();
+    let fields: BTreeMap<i64, Fields> = versions
+        .iter()
+        .map(|v| (v.node.version_id, v.fields.clone()))
+        .collect();
+    let (mut merged, field_conflicts) = merge_heads(&nodes, &live, &fields);
+    for c in field_conflicts {
+        if c.winner != pick_uid && !c.others.iter().any(|o| o == pick_uid) {
+            continue;
+        }
+        match picked.fields.get(&c.field) {
+            Some(v) => merged.insert(c.field, v.clone()),
+            None => merged.remove(&c.field),
+        };
+    }
+    flat_from_fields(doc, block_id, &merged).map(Some)
 }
 
 /// IDs aller Knoten eines Baums.
@@ -576,7 +639,7 @@ pub(crate) fn materialize_document(tx: &Transaction, doc: &str) -> Result<Materi
 
     // 2. Blöcke.
     let mut blocks: BTreeMap<String, BlockState> = BTreeMap::new();
-    for (block_id, versions) in load_block_versions(tx, doc)? {
+    for (block_id, versions) in load_block_versions(tx, doc, None)? {
         updated_at = updated_at.max(
             versions
                 .iter()

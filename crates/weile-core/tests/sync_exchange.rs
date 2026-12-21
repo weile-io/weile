@@ -453,6 +453,107 @@ fn resolve_rejects_foreign_uid() {
     ));
 }
 
+fn task(id: &str, s: &str, checked: bool) -> Block {
+    Block {
+        id: id.into(),
+        kind: "checkListItem".into(),
+        props: json!({ "checked": checked }),
+        content: Some(json!([{"type": "text", "text": s, "styles": {}}])),
+        children: vec![],
+    }
+}
+
+fn checked(s: &Store, id: &str, n: usize) -> bool {
+    s.get_document(id).unwrap().blocks[n].props["checked"]
+        .as_bool()
+        .unwrap()
+}
+
+/// Spec 4.1: Abhaken und Textänderung sind kein Konflikt. Wählt man beim Textkonflikt die
+/// andere Fassung, bleibt das Häkchen der unstrittigen Seite stehen.
+#[test]
+fn resolve_block_keeps_uncontested_field() {
+    let (_d, mut a, mut b) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[task("b0", "eins", false)], T0 + MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    b.save_document(&id, &[task("b0", "von b", false)], T0 + 2 * MIN)
+        .unwrap();
+    a.save_document(&id, &[task("b0", "von a", true)], T0 + 3 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        assert!(checked(s, &id, 0));
+        assert_eq!(first_text(s, &id, 0), "von a");
+    }
+    let cs = a.sync_conflicts().unwrap();
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs[0].kind, "edit");
+    let pick = cs[0].other_uids[0].clone();
+    a.resolve_conflict(&cs[0], &pick, T0 + 4 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        assert!(s.sync_conflicts().unwrap().is_empty());
+        assert!(checked(s, &id, 0), "Häkchen ging verloren");
+        assert_eq!(first_text(s, &id, 0), "von b");
+    }
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+    assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+}
+
+/// Die angezeigte Fassung wählen: Der sichtbare Stand bleibt, der Konflikt ist überall weg.
+#[test]
+fn resolve_block_picking_winner() {
+    let (_d, mut a, mut b, id) = edit_conflict();
+    let cs = a.sync_conflicts().unwrap();
+    assert_eq!(cs.len(), 1);
+    let before = a.get_document(&id).unwrap().blocks;
+    a.resolve_conflict(&cs[0], &cs[0].winner_uid, T0 + 4 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        assert!(s.sync_conflicts().unwrap().is_empty());
+        assert_eq!(s.get_document(&id).unwrap().blocks, before);
+    }
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+}
+
+/// Löschen gegen Bearbeiten, die Bearbeitung gewählt: Der Block lebt mit ihr weiter.
+#[test]
+fn resolve_deleted_picking_edit_revives_block() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    sync(&a, &mut b).unwrap();
+    a.save_document(&id, &[para("b0", "eins")], T0 + 2 * MIN)
+        .unwrap();
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "zwei bearbeitet")],
+        T0 + 3 * MIN,
+    )
+    .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let cs = a.sync_conflicts().unwrap();
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs[0].kind, "deleted");
+    a.resolve_conflict(&cs[0], &cs[0].winner_uid, T0 + 4 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        assert!(s.sync_conflicts().unwrap().is_empty());
+        assert_eq!(s.get_document(&id).unwrap().blocks.len(), 2);
+        assert_eq!(first_text(s, &id, 1), "zwei bearbeitet");
+    }
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+    assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+}
+
 // ------------------------------------------------------------------ Personen (Task 8)
 
 fn person(first: &str, last: &str) -> PersonData {

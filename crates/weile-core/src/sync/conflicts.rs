@@ -3,8 +3,8 @@
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::materialize::{materialize_document, materialize_person};
-use crate::model::{FlatBlock, PersonData};
+use super::materialize::{materialize_document, materialize_person, resolved_block};
+use crate::model::PersonData;
 use crate::people::{load_person, write_row, write_version};
 use crate::store::{load_meta, write_block_version, write_document_version, Window};
 use crate::{tr, Error, Result, Store};
@@ -23,9 +23,6 @@ pub struct SyncConflict {
     pub winner_uid: String,
     pub other_uids: Vec<String>,
 }
-
-/// `op`, `type`, `props`, `content` einer Blockversion.
-type PickedBlock = (String, Option<String>, Option<String>, Option<String>);
 
 impl Store {
     /// Alle offenen Konflikte, sortiert nach `(object_kind, object_id, target)`.
@@ -63,7 +60,10 @@ impl Store {
     }
 
     /// Löst einen Konflikt, indem die Fassung `pick_uid` gewählt wird. Schreibt eine neue,
-    /// nie zusammengefasste Version, die alle Köpfe des Objekts als Basis nennt.
+    /// nie zusammengefasste Version, die alle Köpfe des Objekts als Basis nennt. Wie beim
+    /// Zusammenführen feldweise: Aus der gewählten Fassung kommen nur die strittigen Felder,
+    /// alles andere bleibt wie zusammengeführt (Spec 4.1). Bei Löschen gegen Bearbeiten schreibt
+    /// die Wahl einer Löschung eine Löschung, sonst den zusammengeführten lebenden Stand.
     pub fn resolve_conflict(&mut self, c: &SyncConflict, pick_uid: &str, now: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
         let row: Option<(String, String)> = tx
@@ -95,49 +95,19 @@ impl Store {
         };
         match c.object_kind.as_str() {
             "block" => {
-                let picked: Option<PickedBlock> = tx
-                    .query_row(
-                        "SELECT op, type, props, content FROM block_versions \
-                         WHERE document_id = ?1 AND block_id = ?2 AND uid = ?3",
-                        params![doc, c.target, pick_uid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()?;
-                let Some((op, kind, props, content)) = picked else {
-                    return Err(Error::Invalid(tr!(
-                        "Fassung {pick_uid} fehlt",
-                        "Version {pick_uid} is missing"
-                    )));
-                };
-                if op == "delete" {
-                    write_block_version(
-                        &tx,
-                        &mut self.stamper,
-                        doc,
-                        &c.target,
-                        "delete",
-                        None,
-                        now,
-                        fresh,
-                    )?;
-                } else {
-                    let fb = FlatBlock {
-                        id: c.target.clone(),
-                        kind: kind.unwrap_or_default(),
-                        props: props.unwrap_or_else(|| "{}".into()),
-                        content,
-                    };
-                    write_block_version(
-                        &tx,
-                        &mut self.stamper,
-                        doc,
-                        &c.target,
-                        "update",
-                        Some(&fb),
-                        now,
-                        fresh,
-                    )?;
-                }
+                // Feldweise wie beim Zusammenführen: nur die strittigen Felder aus der Wahl.
+                let block = resolved_block(&tx, doc, &c.target, pick_uid)?;
+                let op = if block.is_some() { "update" } else { "delete" };
+                write_block_version(
+                    &tx,
+                    &mut self.stamper,
+                    doc,
+                    &c.target,
+                    op,
+                    block.as_ref(),
+                    now,
+                    fresh,
+                )?;
             }
             "document" if c.target == "title" => {
                 let title: Option<String> = tx
