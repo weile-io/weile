@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use crate::blocks::canonical;
 use crate::model::*;
 use crate::store::{load_meta, meta_from_row, reindex_mentions, META_COLS};
-use crate::sync::dag::bases_json;
+use crate::sync::dag::{bases_of_heads, heads, load_nodes, trash_known};
 use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::stamp::Stamper;
 use crate::{Error, Result, Store};
@@ -252,7 +252,6 @@ fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) -> Result<()>
 
 /// Wie `write_document_version`: innerhalb des Fensters und bei gleichem Papierkorb-Zustand
 /// wird die letzte Fassung überschrieben.
-#[allow(clippy::type_complexity)]
 fn write_version(
     tx: &Transaction,
     stamper: &mut Stamper,
@@ -261,31 +260,37 @@ fn write_version(
     window: i64,
 ) -> Result<()> {
     let data = canonical(&serde_json::to_value(&p.data)?);
-    let last: Option<(i64, i64, Option<i64>, Option<String>, i64, String)> = tx
-        .query_row(
-            "SELECT version_id, last_edit, deleted_at, uid, rev, origin_device FROM person_versions WHERE person_id = ?1 \
-             ORDER BY version_id DESC LIMIT 1",
-            [&p.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-        )
-        .optional()?;
-    if let Some((vid, last_edit, deleted, Some(uid), rev, origin)) = &last {
-        if now - last_edit < window && *deleted == p.deleted_at && origin == stamper.device() {
+    let nodes = load_nodes(tx, ChangeKind::Person, &p.id, None)?;
+    let hs = heads(&nodes);
+    if let [h] = hs.as_slice() {
+        let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
+            "SELECT last_edit, deleted_at FROM person_versions WHERE version_id = ?1",
+            [h.version_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if now - last_edit < window && deleted == p.deleted_at && h.origin == stamper.device() {
             let hlc = stamper.next(now);
             tx.execute(
                 "UPDATE person_versions SET data = ?2, last_edit = ?3, hlc = ?4, rev = ?5 WHERE version_id = ?1",
-                params![vid, data, now, hlc, rev + 1],
+                params![h.version_id, data, now, hlc, h.rev + 1],
             )?;
-            return log_change(tx, stamper.device(), ChangeKind::Person, uid, rev + 1, hlc);
+            return log_change(
+                tx,
+                stamper.device(),
+                ChangeKind::Person,
+                &h.uid,
+                h.rev + 1,
+                hlc,
+            );
         }
     }
+    let known = trash_known(tx, ChangeKind::Person, &hs, p.deleted_at)?;
     let uid = uuid::Uuid::now_v7().to_string();
     let hlc = stamper.next(now);
     tx.execute(
-        "INSERT INTO person_versions (person_id, data, deleted_at, valid_from, last_edit, uid, origin_device, hlc, rev, bases) \
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, ?8)",
-        params![p.id, data, p.deleted_at, now, uid, stamper.device(), hlc,
-            bases_json(&last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))).into_iter().collect::<Vec<_>>())],
+        "INSERT INTO person_versions (person_id, data, deleted_at, valid_from, last_edit, uid, origin_device, hlc, rev, bases, known) \
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, ?8, ?9)",
+        params![p.id, data, p.deleted_at, now, uid, stamper.device(), hlc, bases_of_heads(&hs), known],
     )?;
     log_change(tx, stamper.device(), ChangeKind::Person, &uid, 1, hlc)
 }

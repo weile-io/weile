@@ -10,7 +10,8 @@ use serde_json::Value;
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
-use crate::sync::dag::bases_json;
+use crate::sync::dag::{bases_of_heads, heads, load_nodes, trash_known};
+use crate::sync::held::{hold, release_if_content};
 use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::stamp::{claim_unassigned, Stamper};
 use crate::{Error, Result};
@@ -271,6 +272,8 @@ impl Store {
         )?;
         let meta = load_meta(&tx, &id)?;
         write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
+        // Leere neue Notiz: erst mit Inhalt für den Abgleich freigeben (Regel 4.9).
+        hold(&tx, &id)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -317,6 +320,7 @@ impl Store {
                 hlc,
             )?;
         }
+        release_if_content(&tx, &self.stamper, &meta.id)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -516,6 +520,7 @@ impl Store {
                 params![id, snippet_of(&tx, &flat), now, window.agent],
             )?;
         }
+        release_if_content(&tx, &self.stamper, id)?;
         tx.commit()?;
         self.optimize_after_writes();
         Ok(result)
@@ -544,6 +549,7 @@ impl Store {
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
         write_document_version(&tx, &mut self.stamper, &meta, now, window)?;
+        release_if_content(&tx, &self.stamper, id)?;
         tx.commit()?;
         self.optimize_after_writes();
         Ok(meta)
@@ -1627,39 +1633,35 @@ fn write_block_version(
     now: i64,
     window: Window,
 ) -> Result<()> {
-    let last: Option<(i64, String, i64, bool, Option<String>, i64, String)> = tx
-        .query_row(
-            "SELECT version_id, op, last_edit, by_agent, uid, rev, origin_device FROM block_versions \
-             WHERE document_id = ?1 AND block_id = ?2 ORDER BY version_id DESC LIMIT 1",
-            params![doc, block_id],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            },
-        )
-        .optional()?;
-    // Löschungen werden nie zusammengefasst, fremde Versionen auch nicht.
+    let nodes = load_nodes(tx, ChangeKind::Block, doc, Some(block_id))?;
+    let hs = heads(&nodes);
+    // Zusammenfassen nur mit genau einem Kopf vom eigenen Gerät; Löschungen nie.
     if op != "delete" {
-        if let Some((vid, last_op, last_edit, last_agent, Some(uid), rev, origin)) = &last {
+        if let [h] = hs.as_slice() {
+            let (last_op, last_edit, last_agent): (String, i64, bool) = tx.query_row(
+                "SELECT op, last_edit, by_agent FROM block_versions WHERE version_id = ?1",
+                [h.version_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
             if last_op != "delete"
-                && window.joins(now, *last_edit, *last_agent)
-                && origin == stamper.device()
+                && window.joins(now, last_edit, last_agent)
+                && h.origin == stamper.device()
             {
                 let fb = fb.expect("create/update hat immer Inhalt");
                 let hlc = stamper.next(now);
                 tx.execute(
                     "UPDATE block_versions SET type = ?2, props = ?3, content = ?4, last_edit = ?5, \
                      hlc = ?6, rev = ?7 WHERE version_id = ?1",
-                    params![vid, fb.kind, fb.props, fb.content, now, hlc, rev + 1],
+                    params![h.version_id, fb.kind, fb.props, fb.content, now, hlc, h.rev + 1],
                 )?;
-                return log_change(tx, stamper.device(), ChangeKind::Block, uid, rev + 1, hlc);
+                return log_change(
+                    tx,
+                    stamper.device(),
+                    ChangeKind::Block,
+                    &h.uid,
+                    h.rev + 1,
+                    hlc,
+                );
             }
         }
     }
@@ -1670,7 +1672,7 @@ fn write_block_version(
          uid, origin_device, hlc, rev, bases) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, 1, ?12)",
         params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, window.agent,
-            uid, stamper.device(), hlc, bases_json(&last.as_ref().and_then(|l| l.4.as_deref().map(|u| (u, l.5))).into_iter().collect::<Vec<_>>())],
+            uid, stamper.device(), hlc, bases_of_heads(&hs)],
     )?;
     log_change(tx, stamper.device(), ChangeKind::Block, &uid, 1, hlc)
 }
@@ -1684,26 +1686,26 @@ fn write_structure_version(
     now: i64,
     window: Window,
 ) -> Result<()> {
-    let last: Option<(i64, i64, bool, Option<String>, i64, String)> = tx
-        .query_row(
-            "SELECT version_id, last_edit, by_agent, uid, rev, origin_device FROM structure_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
-            [doc],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-        )
-        .optional()?;
-    if let Some((vid, last_edit, last_agent, Some(uid), rev, origin)) = &last {
-        if window.joins(now, *last_edit, *last_agent) && origin == stamper.device() {
+    let nodes = load_nodes(tx, ChangeKind::Structure, doc, None)?;
+    let hs = heads(&nodes);
+    if let [h] = hs.as_slice() {
+        let (last_edit, last_agent): (i64, bool) = tx.query_row(
+            "SELECT last_edit, by_agent FROM structure_versions WHERE version_id = ?1",
+            [h.version_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if window.joins(now, last_edit, last_agent) && h.origin == stamper.device() {
             let hlc = stamper.next(now);
             tx.execute(
                 "UPDATE structure_versions SET structure = ?2, last_edit = ?3, hlc = ?4, rev = ?5 WHERE version_id = ?1",
-                params![vid, structure, now, hlc, rev + 1],
+                params![h.version_id, structure, now, hlc, h.rev + 1],
             )?;
             return log_change(
                 tx,
                 stamper.device(),
                 ChangeKind::Structure,
-                uid,
-                rev + 1,
+                &h.uid,
+                h.rev + 1,
                 hlc,
             );
         }
@@ -1713,8 +1715,7 @@ fn write_structure_version(
     tx.execute(
         "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit, by_agent, uid, origin_device, hlc, rev, bases) \
          VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
-        params![doc, structure, now, window.agent, uid, stamper.device(), hlc,
-            bases_json(&last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))).into_iter().collect::<Vec<_>>())],
+        params![doc, structure, now, window.agent, uid, stamper.device(), hlc, bases_of_heads(&hs)],
     )?;
     log_change(tx, stamper.device(), ChangeKind::Structure, &uid, 1, hlc)
 }
@@ -1730,7 +1731,6 @@ fn mark_agent(tx: &Transaction, id: &str, agent: bool, now: i64) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::type_complexity)]
 fn write_document_version(
     tx: &Transaction,
     stamper: &mut Stamper,
@@ -1738,37 +1738,38 @@ fn write_document_version(
     now: i64,
     window: i64,
 ) -> Result<()> {
-    let last: Option<(i64, i64, Option<i64>, Option<String>, i64, String)> = tx
-        .query_row(
-            "SELECT version_id, last_edit, deleted_at, uid, rev, origin_device FROM document_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
-            [&m.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-        )
-        .optional()?;
-    if let Some((vid, last_edit, deleted, Some(uid), rev, origin)) = &last {
-        if now - last_edit < window && *deleted == m.deleted_at && origin == stamper.device() {
+    let nodes = load_nodes(tx, ChangeKind::Document, &m.id, None)?;
+    let hs = heads(&nodes);
+    if let [h] = hs.as_slice() {
+        let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
+            "SELECT last_edit, deleted_at FROM document_versions WHERE version_id = ?1",
+            [h.version_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if now - last_edit < window && deleted == m.deleted_at && h.origin == stamper.device() {
             let hlc = stamper.next(now);
             tx.execute(
                 "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5, kind = ?6, hlc = ?7, rev = ?8 WHERE version_id = ?1",
-                params![vid, m.title, m.anchor_at, m.anchor_tz, now, m.kind.as_str(), hlc, rev + 1],
+                params![h.version_id, m.title, m.anchor_at, m.anchor_tz, now, m.kind.as_str(), hlc, h.rev + 1],
             )?;
             return log_change(
                 tx,
                 stamper.device(),
                 ChangeKind::Document,
-                uid,
-                rev + 1,
+                &h.uid,
+                h.rev + 1,
                 hlc,
             );
         }
     }
+    let known = trash_known(tx, ChangeKind::Document, &hs, m.deleted_at)?;
     let uid = uuid::Uuid::now_v7().to_string();
     let hlc = stamper.next(now);
     tx.execute(
-        "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind, uid, origin_device, hlc, rev, bases) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, 1, ?11)",
+        "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind, uid, origin_device, hlc, rev, bases, known) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)",
         params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now, m.kind.as_str(), uid, stamper.device(), hlc,
-            bases_json(&last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))).into_iter().collect::<Vec<_>>())],
+            bases_of_heads(&hs), known],
     )?;
     log_change(tx, stamper.device(), ChangeKind::Document, &uid, 1, hlc)
 }
@@ -2020,7 +2021,7 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) 
 /// Hatte das Dokument nie Titel oder Inhalt (jetzt und in allen Fassungen)? Ein Block zählt als
 /// Inhalt, wenn er Text oder Inline-Elemente hat oder auf einen Anhang verweist; leere Absätze,
 /// Listenpunkte oder Checklisten zählen nicht. Dokumente im Papierkorb gelten nie als leer.
-fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
+pub(crate) fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
         .query_row(
             "SELECT coalesce((SELECT title = '' AND deleted_at IS NULL FROM documents WHERE id = ?1), 0) \
@@ -2053,6 +2054,7 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM search_text WHERE document_id = ?1",
         "DELETE FROM tasks WHERE document_id = ?1",
         "DELETE FROM reminders_sent WHERE document_id = ?1",
+        "DELETE FROM sync_held WHERE document_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
     ] {
         tx.execute(sql, [id])?;

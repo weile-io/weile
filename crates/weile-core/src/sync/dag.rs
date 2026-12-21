@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rusqlite::{params, Connection};
+
+use super::log::ChangeKind;
 use crate::{tr, Error, Result};
 
 /// Eine Version im Graphen (nur die für Köpfe und Basis nötigen Angaben).
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VersionNode {
     pub version_id: i64,
@@ -26,11 +27,37 @@ impl VersionNode {
 }
 
 /// Liest `bases` (JSON `[["<uid>", <rev>], …]`).
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
 pub(crate) fn parse_bases(json: &str) -> Result<Vec<(String, i64)>> {
     serde_json::from_str::<Vec<(String, i64)>>(json)
         .map_err(|e| Error::Invalid(tr!("Ungültige Basisangabe: {}", "Invalid bases: {}", e)))
+}
+
+/// `known` für eine neue Dokument- bzw. Personenversion: der Versionsvektor, wenn sie in den
+/// Papierkorb legt (`deleted_at` gesetzt) und alle Köpfe ein anderes `deleted_at` haben; sonst
+/// `None`. Aufzurufen, bevor die neue Version protokolliert wird.
+pub(crate) fn trash_known(
+    conn: &Connection,
+    kind: ChangeKind,
+    heads: &[&VersionNode],
+    deleted_at: Option<i64>,
+) -> Result<Option<String>> {
+    if deleted_at.is_none() {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT deleted_at FROM {} WHERE version_id = ?1",
+        kind.table()
+    );
+    for h in heads {
+        let d: Option<i64> = conn.query_row(&sql, [h.version_id], |r| r.get(0))?;
+        if d == deleted_at {
+            return Ok(None);
+        }
+    }
+    let vector = super::log::vector_of(conn)?;
+    Ok(Some(
+        serde_json::to_string(&vector).expect("Vektor serialisieren"),
+    ))
 }
 
 /// `bases` einer neuen Version: alle Köpfe als `[uid, rev]`, sortiert nach `uid`; leer ergibt `[]`.
@@ -42,20 +69,87 @@ pub(crate) fn bases_json(heads: &[(&str, i64)]) -> String {
 }
 
 /// Köpfe: nicht abgelöste Versionen, aufsteigend nach `order_key`. V ist abgelöst, wenn eine
-/// andere Version `[V.uid, r]` mit `r ≥ V.rev` in `bases` hat.
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
+/// andere Version `[V.uid, r]` mit `r ≥ V.rev` in `bases` hat. Linear in der Zahl der Basen.
 pub(crate) fn heads(nodes: &[VersionNode]) -> Vec<&VersionNode> {
+    // Höchste von anderen Versionen genannte Revision je `uid` (Selbstverweise zählen nicht).
+    let mut named: BTreeMap<&str, i64> = BTreeMap::new();
+    for n in nodes {
+        for (u, r) in &n.bases {
+            if *u != n.uid {
+                let e = named.entry(u.as_str()).or_insert(*r);
+                *e = (*e).max(*r);
+            }
+        }
+    }
     let mut out: Vec<&VersionNode> = nodes
         .iter()
-        .filter(|v| {
-            !nodes.iter().any(|o| {
-                !std::ptr::eq(o, *v) && o.bases.iter().any(|(u, r)| *u == v.uid && *r >= v.rev)
-            })
-        })
+        .filter(|v| named.get(v.uid.as_str()).is_none_or(|r| *r < v.rev))
         .collect();
     out.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
     out
+}
+
+/// Alle Versionen des Objekts: eines Blocks (`block_id`), der Blockreihenfolge oder der
+/// Metadaten eines Dokuments bzw. einer Person (`object_id` = deren ID). Die Köpfe berechnet
+/// der Aufrufer mit `heads`.
+pub(crate) fn load_nodes(
+    conn: &Connection,
+    kind: ChangeKind,
+    object_id: &str,
+    block_id: Option<&str>,
+) -> Result<Vec<VersionNode>> {
+    let (table, col) = match kind {
+        ChangeKind::Block => ("block_versions", "document_id"),
+        ChangeKind::Structure => ("structure_versions", "document_id"),
+        ChangeKind::Document => ("document_versions", "document_id"),
+        ChangeKind::Person => ("person_versions", "person_id"),
+        ChangeKind::Deletion => {
+            return Err(Error::Invalid(tr!(
+                "Löschdatensätze haben keinen Versionsgraphen",
+                "Deletion records have no version graph"
+            )))
+        }
+    };
+    let extra = if kind == ChangeKind::Block {
+        " AND block_id = ?2"
+    } else {
+        " AND ?2 IS NULL"
+    };
+    let sql = format!(
+        "SELECT version_id, uid, rev, hlc, origin_device, bases FROM {table} \
+         WHERE {col} = ?1{extra} AND uid IS NOT NULL"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let raw = stmt
+        .query_map(params![object_id, block_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    raw.into_iter()
+        .map(|(version_id, uid, rev, hlc, origin, bases)| {
+            Ok(VersionNode {
+                version_id,
+                uid,
+                rev,
+                hlc,
+                origin,
+                bases: parse_bases(&bases)?,
+            })
+        })
+        .collect()
+}
+
+/// `bases` einer neuen Version: alle Köpfe als `[uid, rev]`.
+pub(crate) fn bases_of_heads(heads: &[&VersionNode]) -> String {
+    let pairs: Vec<(&str, i64)> = heads.iter().map(|h| (h.uid.as_str(), h.rev)).collect();
+    bases_json(&pairs)
 }
 
 /// Index `uid` -> Version; einmal je Aufruf aufgebaut.

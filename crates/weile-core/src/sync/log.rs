@@ -746,7 +746,7 @@ mod tests {
             .unwrap();
         s.conn
             .execute(
-                "UPDATE sync_changes SET kind = 'unbekannt' WHERE seq = 1",
+                "UPDATE sync_changes SET kind = 'unbekannt' WHERE seq = (SELECT MIN(seq) FROM sync_changes)",
                 [],
             )
             .unwrap();
@@ -901,5 +901,110 @@ mod tests {
             assert_eq!(kind.as_str().parse::<ChangeKind>(), Ok(kind));
         }
         assert!("Block".parse::<ChangeKind>().is_err());
+    }
+
+    /// Fügt eine fremde Blockversion (Gerät `dev-x`) samt Protokolleintrag ein.
+    fn foreign_block(s: &mut Store, doc: &str, uid: &str, bases: &str, seq: i64, hlc: i64) {
+        let tx = s.conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO block_versions (document_id, block_id, op, type, props, content, valid_from, \
+             last_edit, by_agent, uid, origin_device, hlc, rev, bases) \
+             VALUES (?1, 'a', 'update', 'paragraph', '{}', '[]', ?2, ?2, 0, ?3, 'dev-x', ?4, 1, ?5)",
+            params![doc, T0, uid, hlc, bases],
+        )
+        .unwrap();
+        log_foreign(&tx, "dev-x", seq, ChangeKind::Block, uid, 1, hlc).unwrap();
+        tx.commit().unwrap();
+    }
+
+    /// Dokument mit einem Block „x“ und zwei fremden Köpfen `fx1`, `fx2` darauf.
+    fn forked_block(s: &mut Store) -> (String, String) {
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[para("a", "x")], T0).unwrap();
+        let first = rows(s, ChangeKind::Block)[0].0.clone();
+        let b = json!([[first, 1]]).to_string();
+        foreign_block(s, &id, "fx1", &b, 1, 5);
+        foreign_block(s, &id, "fx2", &b, 2, 6);
+        (id, first)
+    }
+
+    #[test]
+    fn new_version_names_all_heads() {
+        let mut s = store("dev-a");
+        let (id, _) = forked_block(&mut s);
+        s.save_document(&id, &[para("a", "y")], T0 + 100_000)
+            .unwrap();
+        let r = rows(&s, ChangeKind::Block);
+        assert_eq!(r.len(), 4);
+        assert_eq!(r[3].4, r#"[["fx1",1],["fx2",1]]"#);
+    }
+
+    #[test]
+    fn no_coalescing_with_several_heads() {
+        let mut s = store("dev-a");
+        let (id, _) = forked_block(&mut s);
+        s.save_document(&id, &[para("a", "y")], T0 + 100_000)
+            .unwrap();
+        s.save_document(&id, &[para("a", "yz")], T0 + 110_000)
+            .unwrap();
+        let r = rows(&s, ChangeKind::Block);
+        assert_eq!(
+            r.len(),
+            4,
+            "zweite Speicherung fasst mit der ersten zusammen"
+        );
+        assert_eq!(r[3].3, 2);
+        assert_eq!(r[3].4, r#"[["fx1",1],["fx2",1]]"#);
+    }
+
+    fn latest_known(s: &Store, table: &str, col: &str, id: &str) -> Option<String> {
+        s.conn
+            .query_row(
+                &format!(
+                    "SELECT known FROM {table} WHERE {col} = ?1 ORDER BY version_id DESC LIMIT 1"
+                ),
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn trash_records_known_vector() {
+        let mut s = store("dev-a");
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[para("a", "x")], T0).unwrap();
+        let before = serde_json::to_string(&s.version_vector().unwrap()).unwrap();
+        s.trash(&id, T0 + 1_000).unwrap();
+        assert_eq!(
+            latest_known(&s, "document_versions", "document_id", &id),
+            Some(before)
+        );
+        s.restore(&id, T0 + 2_000).unwrap();
+        assert_eq!(
+            latest_known(&s, "document_versions", "document_id", &id),
+            None
+        );
+
+        let p = s
+            .create_person(
+                &PersonData {
+                    first_name: "Anna".into(),
+                    ..Default::default()
+                },
+                T0,
+            )
+            .unwrap();
+        let before = serde_json::to_string(&s.version_vector().unwrap()).unwrap();
+        s.trash_person(&p.id, T0 + 1_000).unwrap();
+        assert_eq!(
+            latest_known(&s, "person_versions", "person_id", &p.id),
+            Some(before)
+        );
+        s.restore_person(&p.id, T0 + 2_000).unwrap();
+        assert_eq!(
+            latest_known(&s, "person_versions", "person_id", &p.id),
+            None
+        );
     }
 }
