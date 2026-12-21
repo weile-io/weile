@@ -429,6 +429,28 @@ fn gc_waits_for_full_sync() {
     assert_eq!(b.gc_attachments_synced(false).unwrap(), vec![orphan]);
 }
 
+/// N1: Wann ein Gerät verwaiste Anhänge aufräumt, hängt von seinen Gegenstellen ab (U7); die
+/// Prüfung darf den Unterschied nicht sehen und die Reparatur bringt den Datensatz nicht zurück.
+#[test]
+fn orphan_attachment_is_left_out_of_the_check() {
+    let (_d, mut a, mut b) = pair();
+    let hash = attachment_on_a_only(&mut a, &mut b);
+    let key = format!("att:{hash}");
+    assert!(a.object_digests(None).unwrap().contains_key(&key));
+    // B hat eine Gegenstelle, die fehlt: B räumt nicht auf. A ohne Gegenstellen räumt sofort auf.
+    b.add_sync_peer(&peer("dev-c")).unwrap();
+    let doc = a.list_documents(None, None, None).unwrap()[0].id.clone();
+    a.trash(&doc, T0 + 2 * MIN).unwrap();
+    a.purge(&doc, T0 + 3 * MIN).unwrap();
+    assert!(a.attachment(&hash).is_err());
+    sync(&a, &mut b).unwrap();
+    assert!(b.attachment(&hash).is_ok());
+    assert!(!b.object_digests(None).unwrap().contains_key(&key));
+    assert_in_sync(&a, &b);
+    let pkg = b.objects_for_keys(std::slice::from_ref(&key)).unwrap();
+    assert!(pkg.entries.is_empty(), "{:?}", pkg.entries);
+}
+
 #[test]
 fn gc_searches_only_after_a_deletion() {
     let (d, mut a, _b) = pair();

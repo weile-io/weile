@@ -250,10 +250,22 @@ impl Store {
         }
 
         // Mengen: Zustand = sichtbare Zeile, Versionen = alle Datensätze des Schlüssels.
+        // Verwaiste Anhänge (kein Block, keine Blockversion verweist darauf) zählen nicht: Wann
+        // ein Gerät sie aufräumt, hängt davon ab, welche seiner Gegenstellen gerade abgeglichen
+        // sind (U7); die Prüfung soll diesen Zeitpunkt nicht sehen.
+        let referenced = self.referenced_attachments()?;
+        let orphan = |key: &str| {
+            key.strip_prefix("att:")
+                .is_some_and(|h| !referenced.contains(h))
+        };
         let mut set_versions = sets::versions(c)?;
         for kind in sets::KINDS {
             for (key, mut row) in sets::visible_rows(c, kind)? {
                 if !want(&key) {
+                    continue;
+                }
+                if orphan(&key) {
+                    set_versions.remove(&key);
                     continue;
                 }
                 if kind == ChangeKind::Attachment {
@@ -272,7 +284,7 @@ impl Store {
         }
         // Datensätze ohne sichtbare Zeile (verletzt die Invariante, fällt so aber auf).
         for (key, v) in set_versions {
-            if want(&key) {
+            if want(&key) && !orphan(&key) {
                 out.insert(key, digest_of(Value::Null, &v));
             }
         }
@@ -377,6 +389,14 @@ impl Store {
                     uids.insert(row_uid);
                 }
             }
+        }
+        // Wie in `object_digests`: verwaiste Anhänge gehören nicht zur Prüfung.
+        if set_keys.iter().any(|k| k.starts_with("att:")) {
+            let referenced = self.referenced_attachments()?;
+            set_keys.retain(|k| {
+                k.strip_prefix("att:")
+                    .is_none_or(|h| referenced.contains(h))
+            });
         }
         let mut st = c.prepare("SELECT uid FROM sync_set_records WHERE key = ?1")?;
         for key in set_keys {

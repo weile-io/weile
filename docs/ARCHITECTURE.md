@@ -1535,7 +1535,9 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   only directly after a complete exchange with every paired device (both directions confirmed):
   the node (`Node::set_synced`) calls it with `true` when the last paired, not removed device
   gets a synced session (decision U7); it searches only if something was purged since its last
-  run (`Store::gc_pending`, set on open and by every call with `false`).
+  run (`Store::gc_pending`, set on open and by every call with `false`). Orphan attachment
+  records (referenced by no block or block version) are left out of `object_digests` and
+  `objects_for_keys`, so a device that cleaned up earlier than its peer compares equal.
 - **Joining:** `join(config, config_dir, address, requests)` on B: pairing in joining mode
   (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` on success,
   decision U6), then a pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a

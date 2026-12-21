@@ -426,6 +426,29 @@ impl crate::Store {
         Ok(removed)
     }
 
+    /// Hashes, auf die ein Block oder eine Blockversion irgendwo in `props` verweist (dieselbe
+    /// Regel wie [`Self::gc_attachments`]: `attachment:<hash>` kommt im Text vor). Ein Anhang ohne
+    /// Verweis ist verwaist; ob er hier schon aufgeräumt ist, hängt nur vom Zeitpunkt ab (U7).
+    pub(crate) fn referenced_attachments(&self) -> Result<std::collections::BTreeSet<String>> {
+        let mut out = std::collections::BTreeSet::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT props FROM blocks WHERE props LIKE '%attachment:%' \
+             UNION ALL SELECT props FROM block_versions WHERE props LIKE '%attachment:%'",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            let props = row?;
+            let mut rest = props.as_str();
+            while let Some(i) = rest.find(URL_PREFIX) {
+                rest = &rest[i + URL_PREFIX.len()..];
+                if let Some(h) = rest.get(..64).filter(|h| is_hash(h)) {
+                    out.insert(h.to_string());
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Hashes, auf die ein Block oder eine Blockversion verweist und deren Datei hier fehlt
     /// (auch ohne Metadaten), sortiert. Diese Dateien holt der Abgleich bei den Gegenstellen.
     /// Ohne Anhangordner leer.

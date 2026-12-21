@@ -458,8 +458,10 @@ order; details in the sections named.
   synced session (decision U7, done in stage 3a). Never while one device is missing, so a device
   that stays offline keeps the files everywhere (disk only grows, no data loss). The search runs
   only after something was purged since the last run (in-memory flag, set again on every start).
-  A device can clean up a little before its peers; a later check may bring the metadata back,
-  which converges.
+  A device can clean up before its peers (in a star, a leaf before the hub); attachment records
+  that no block or block version references are left out of the check digest and of repair, so
+  this timing never shows up as a difference. The node also re-checks after an imported package
+  while the session stays synced.
 - `covers` in incoming packages is trusted without a check against the delivered `seq` values
   (stage 3a hardened the import; see 2l for what remains).
 - The purge question's title can be empty on a device that only holds hidden versions; the UI

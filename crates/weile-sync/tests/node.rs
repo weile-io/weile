@@ -802,3 +802,85 @@ async fn attachment_files_go_only_when_all_peers_synced() {
         x.run.stop().await;
     }
 }
+
+/// Stern (Beitretende koppeln nur mit dem Gerät, dem sie beitreten): A in der Mitte, B und C
+/// außen. Fehlt C, räumt B schon auf (seine einzige Gegenstelle A ist abgeglichen), A noch nicht.
+/// Die Prüfung zwischen A und B darf das nicht als Abweichung melden (N1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn early_gc_on_a_leaf_is_no_check_difference() {
+    let d = tmp("node-gc-star");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    let c = dev(&d.0, &s, "dev-c").await;
+    couple(&a, &b).await;
+    couple(&a, &c).await;
+    let (doc, hash) = {
+        let mut st = a.store.lock().unwrap();
+        let t = now_ms() - MIN;
+        let hash = attach(&mut st, "plan.bin", &bytes(50_000, 9), t);
+        let doc = st
+            .list_documents(None, None, None)
+            .unwrap()
+            .into_iter()
+            .find(|m| {
+                st.get_document(&m.id)
+                    .is_ok_and(|d| serde_json::to_string(&d.blocks).unwrap().contains(&hash))
+            })
+            .unwrap()
+            .id;
+        (doc, hash)
+    };
+    b.connect(&a);
+    c.connect(&a);
+    let path = |x: &Dev| {
+        x.store
+            .lock()
+            .unwrap()
+            .attachment_path(&hash)
+            .map(|(_, p)| p)
+    };
+    wait_until(CONVERGE, "Datei überall", || {
+        [&a, &b, &c]
+            .iter()
+            .all(|x| path(x).is_ok_and(|p| p.is_file()))
+    })
+    .await;
+    converge(&[&a, &b, &c]).await;
+    let files: Vec<_> = [&a, &b, &c].iter().map(|x| path(x).unwrap()).collect();
+
+    let (store_c, key_c, name_c, addr_c) = c.stop().await;
+    {
+        let mut st = a.store.lock().unwrap();
+        st.trash(&doc, now_ms()).unwrap();
+        st.purge(&doc, now_ms()).unwrap();
+    }
+    a.run.notify_changed();
+    wait_until(CONVERGE, "B räumt auf", || !files[1].exists()).await;
+    assert!(files[0].is_file(), "A räumt auf, obwohl C fehlt");
+    converge(&[&a, &b]).await;
+    let report = a.run.check_now(&b.id()).await.unwrap();
+    assert!(report.equal, "{:?}", report.differing);
+    assert!(report.differing.is_empty(), "{:?}", report.differing);
+    assert!(files[0].is_file());
+    assert!(!files[1].exists());
+
+    // C kommt wieder: Alle räumen auf und sind gleich.
+    let c = launch_at(&d.0, store_c, key_c, &name_c, addr_c, TestHooks::default()).await;
+    c.connect(&a);
+    wait_until(CONVERGE, "Dateien überall aufgeräumt", || {
+        files.iter().all(|f| !f.exists())
+    })
+    .await;
+    converge(&[&a, &b, &c]).await;
+    for x in [&b, &c] {
+        let report = a.run.check_now(&x.id()).await.unwrap();
+        assert!(report.differing.is_empty(), "{:?}", report.differing);
+    }
+    for x in [&a, &b, &c] {
+        x.clean();
+    }
+    for x in [a, b, c] {
+        x.run.stop().await;
+    }
+}

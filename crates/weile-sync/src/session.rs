@@ -676,8 +676,10 @@ impl Exchange {
             self.quiet_deadline = None;
         } else if (&self.own, &self.known) != (&self.quiet_vectors.0, &self.quiet_vectors.1) {
             // Geändert, ohne dass die Sitzung den Zustand verlassen hat (etwa ein eingespieltes
-            // Paket): Ruhezeit neu.
+            // Paket): Ruhezeit neu. Ein eingespieltes Paket kann eine endgültige Löschung
+            // bringen; der Knoten prüft dann das Aufräumen der Anhänge erneut (U7).
             self.arm_quiet();
+            self.node.set_synced(&self.peer, self.conn, true).await;
         } else if self
             .quiet_deadline
             .is_some_and(|at| tokio::time::Instant::now() >= at)
