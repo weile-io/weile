@@ -505,6 +505,7 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "agentAllowWrite",
     "agentPeopleDetails",
     "quickNoteShortcut",
+    "quickTaskShortcut",
     "runInBackground",
     "backgroundAsked",
     "autostart",

@@ -339,6 +339,8 @@ fn join_keeps_own_device_settings_and_never_leaks_senders() {
     a.set_setting("secondBackupDir", &json!("/a/cloud"))
         .unwrap();
     a.set_setting("agentToken", &json!("a-token")).unwrap();
+    a.set_setting("quickTaskShortcut", &json!("Ctrl+A"))
+        .unwrap();
     a.set_setting("contextWindow", &json!(5)).unwrap();
     let snapshot = d.0.join("snapshot.db");
     // Ohne `reset_settings` des Absenders: auch dann darf nichts von A durchsickern.
@@ -353,6 +355,8 @@ fn join_keeps_own_device_settings_and_never_leaks_senders() {
         b.set_setting("secondBackupDir", &json!("/b/cloud"))
             .unwrap();
         b.set_setting("contextWindow", &json!(9)).unwrap();
+        b.set_setting("quickTaskShortcut", &json!("Ctrl+B"))
+            .unwrap();
         // `agentToken` hat B nicht.
     }
     library::join_from_snapshot(&snapshot, None, &db_dir, &d.0.join("bk"), DEV_B, T0 + 1).unwrap();
@@ -366,6 +370,10 @@ fn join_keeps_own_device_settings_and_never_leaks_senders() {
         Some(json!("/b/cloud"))
     );
     assert_eq!(b.get_setting("agentToken").unwrap(), None);
+    assert_eq!(
+        b.get_setting("quickTaskShortcut").unwrap(),
+        Some(json!("Ctrl+B"))
+    );
     // Synchronisierte Einstellungen kommen von A.
     assert_eq!(b.get_setting("contextWindow").unwrap(), Some(json!(5)));
     assert!(library::DEVICE_SETTINGS.contains(&"backupDir"));
