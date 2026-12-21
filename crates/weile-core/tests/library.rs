@@ -137,7 +137,7 @@ fn restore_creates_openable_library() {
     let target = d.0.join("neu");
     std::fs::create_dir_all(&target).unwrap();
 
-    let report = library::create_from_backup(&file, &target).unwrap();
+    let report = library::create_from_backup(&file, &target, &[]).unwrap();
     assert!(!report.attachments_missing);
     assert_eq!(report.attachments_copied, 1);
     library::verify_library(&target).unwrap();
@@ -159,7 +159,7 @@ fn restore_keeps_library_id() {
     let d = tmp("from-backup-id");
     let (file, id, _) = backed_up(&d.0.join("alt"));
     let target = d.0.join("neu");
-    library::create_from_backup(&file, &target).unwrap();
+    library::create_from_backup(&file, &target, &[]).unwrap();
     assert_eq!(library_in(&target).library_id().unwrap(), Some(id));
 }
 
@@ -173,7 +173,7 @@ fn restore_without_attachments_warns() {
     let copy = lone.join(file.file_name().unwrap());
     std::fs::copy(&file, &copy).unwrap();
     let target = d.0.join("neu");
-    let report = library::create_from_backup(&copy, &target).unwrap();
+    let report = library::create_from_backup(&copy, &target, &[]).unwrap();
     assert!(report.attachments_missing);
     assert_eq!(report.attachments_copied, 0);
     library::verify_library(&target).unwrap();
@@ -186,7 +186,7 @@ fn restore_into_non_empty_dir_fails() {
     let target = d.0.join("neu");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::write(target.join("notiz.txt"), b"meins").unwrap();
-    assert!(library::create_from_backup(&file, &target).is_err());
+    assert!(library::create_from_backup(&file, &target, &[]).is_err());
     let left: Vec<_> = std::fs::read_dir(&target).unwrap().collect();
     assert_eq!(left.len(), 1);
     assert_eq!(std::fs::read(target.join("notiz.txt")).unwrap(), b"meins");
@@ -202,6 +202,35 @@ fn restore_from_newer_version_fails() {
             .unwrap();
     }
     let target = d.0.join("neu");
-    assert!(library::create_from_backup(&file, &target).is_err());
+    assert!(library::create_from_backup(&file, &target, &[]).is_err());
     assert!(!target.join(library::DB_FILE).exists());
+}
+
+#[test]
+fn restore_resets_machine_specific_paths() {
+    let d = tmp("from-backup-paths");
+    let dir = d.0.join("alt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = library_in(&dir);
+    for (k, v) in [
+        ("backupDir", dir.join("backups").to_str().unwrap()),
+        ("exportDir", "/alt/export"),
+        ("secondBackupDir", "/cloud/Weile"),
+    ] {
+        s.set_setting(k, &serde_json::json!(v)).unwrap();
+    }
+    let info = s
+        .backup_now(&dir.join("backups"), Reason::Manual, T0)
+        .unwrap();
+    let target = d.0.join("neu");
+    library::create_from_backup(
+        &dir.join("backups").join(&info.file_name),
+        &target,
+        &["backupDir", "exportDir"],
+    )
+    .unwrap();
+    let n = library_in(&target);
+    assert_eq!(n.get_setting("backupDir").unwrap(), None);
+    assert_eq!(n.get_setting("exportDir").unwrap(), None);
+    assert_eq!(n.second_backup_dir(), Some(PathBuf::from("/cloud/Weile")));
 }

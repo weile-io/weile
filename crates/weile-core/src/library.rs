@@ -85,19 +85,19 @@ pub fn is_empty_dir(dir: &Path) -> Result<bool> {
 }
 
 /// Erkennt bekannte Sync-Dienste am Pfad. Nur ein Hinweis: Eigene Ordnernamen erkennt das nicht.
-pub fn sync_service(path: &Path) -> Option<&'static str> {
+pub fn sync_service(path: &Path) -> Option<String> {
     let parts: Vec<String> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
         .collect();
     let has = |f: &dyn Fn(&str) -> bool| parts.iter().any(|p| f(p));
     if has(&|p| p == "mobile documents" || p.starts_with("icloud")) {
-        Some("iCloud Drive")
+        Some("iCloud Drive".to_string())
     } else if has(&|p| p == "dropbox" || p.starts_with("dropbox-") || p.starts_with("dropbox (")) {
-        Some("Dropbox")
+        Some("Dropbox".to_string())
     } else if has(&|p| p == "onedrive" || p.starts_with("onedrive-") || p.starts_with("onedrive -"))
     {
-        Some("OneDrive")
+        Some("OneDrive".to_string())
     } else if has(&|p| {
         p == "google drive"
             || p == "googledrive"
@@ -105,10 +105,10 @@ pub fn sync_service(path: &Path) -> Option<&'static str> {
             || p == "my drive"
             || p == "meine ablage"
     }) {
-        Some("Google Drive")
+        Some("Google Drive".to_string())
     } else if has(&|p| p == "cloudstorage") {
         // macOS legt Datei-Anbieter unter ~/Library/CloudStorage/<Anbieter> ab.
-        Some("einem Cloud-Speicher")
+        Some(tr!("einem Cloud-Speicher", "a cloud storage service"))
     } else {
         None
     }
@@ -260,7 +260,14 @@ fn count_files(dir: &Path) -> Result<usize> {
 /// Legt aus einer Sicherung (z. B. aus dem zweiten Sicherungsort) eine neue Bibliothek im leeren
 /// Ordner `target_dir` an: Sicherung prüfen, als `weile.db` ablegen, `attachments/` von neben der
 /// Sicherung übernehmen. Bei einem Fehler wird die Teilkopie entfernt.
-pub fn create_from_backup(backup_file: &Path, target_dir: &Path) -> Result<CreateReport> {
+///
+/// `reset_settings` nennt Einstellungen mit rechnerspezifischen Pfaden (Backup-, Export-Ordner …),
+/// die in der neuen Bibliothek gelöscht werden: Sie stammen vom alten Rechner.
+pub fn create_from_backup(
+    backup_file: &Path,
+    target_dir: &Path,
+    reset_settings: &[&str],
+) -> Result<CreateReport> {
     let version = backup::verify(backup_file)?;
     if version > crate::db::SCHEMA_VERSION {
         return Err(Error::Invalid(tr!(
@@ -268,6 +275,7 @@ pub fn create_from_backup(backup_file: &Path, target_dir: &Path) -> Result<Creat
             "The backup comes from a newer version of Weile"
         )));
     }
+    let existed = target_dir.exists();
     std::fs::create_dir_all(target_dir)?;
     if !is_empty_dir(target_dir)? {
         return Err(Error::Invalid(tr!(
@@ -282,6 +290,12 @@ pub fn create_from_backup(backup_file: &Path, target_dir: &Path) -> Result<Creat
         std::fs::copy(backup_file, &tmp)?;
         std::fs::rename(&tmp, &db)?;
         backup::verify(&db)?;
+        if !reset_settings.is_empty() {
+            let conn = rusqlite::Connection::open(&db)?;
+            for key in reset_settings {
+                conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+            }
+        }
         let source = backup_file
             .parent()
             .map(|p| p.join(ATTACHMENTS))
@@ -301,9 +315,35 @@ pub fn create_from_backup(backup_file: &Path, target_dir: &Path) -> Result<Creat
         })
     })();
     if result.is_err() {
-        let _ = remove_library_files(target_dir);
+        let _ = remove_created(target_dir, existed);
     }
     result
+}
+
+/// Räumt nach einem fehlgeschlagenen [`create_from_backup`] auf: Datenbank (auch `.tmp`), WAL,
+/// Anhänge. Den Ordner selbst nur, wenn er dafür angelegt wurde (`existed == false`): Einen vom
+/// Nutzer gewählten Ordner löscht Weile nicht, auch wenn darin nur `.DS_Store` liegt.
+fn remove_created(dir: &Path, existed: bool) -> Result<()> {
+    for f in [
+        DB_FILE.to_string(),
+        format!("{DB_FILE}.tmp"),
+        format!("{DB_FILE}-wal"),
+        format!("{DB_FILE}-shm"),
+    ] {
+        match std::fs::remove_file(dir.join(&f)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let att = dir.join(ATTACHMENTS);
+    if att.is_dir() {
+        std::fs::remove_dir_all(&att)?;
+    }
+    if !existed && is_empty_dir(dir).unwrap_or(false) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    Ok(())
 }
 
 /// Entfernt die Dateien einer Bibliothek (nur bekannte: Datenbank samt WAL, Sperre, Anhänge,
@@ -360,26 +400,29 @@ mod tests {
     fn sync_folders_are_recognized() {
         let s = |p: &str| sync_service(Path::new(p));
         assert_eq!(
-            s("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/Weile"),
+            s("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/Weile").as_deref(),
             Some("iCloud Drive")
         );
-        assert_eq!(s("/Users/a/Dropbox/Notizen"), Some("Dropbox"));
+        assert_eq!(s("/Users/a/Dropbox/Notizen").as_deref(), Some("Dropbox"));
         assert_eq!(
-            s("/Users/a/Library/CloudStorage/Dropbox/Notizen"),
+            s("/Users/a/Library/CloudStorage/Dropbox/Notizen").as_deref(),
             Some("Dropbox")
         );
-        assert_eq!(s("/Users/a/OneDrive - Firma/Weile"), Some("OneDrive"));
-        assert_eq!(s("/Users/a/OneDrive/Weile"), Some("OneDrive"));
         assert_eq!(
-            s("/Users/a/Library/CloudStorage/GoogleDrive-a@b.de/Meine Ablage/x"),
+            s("/Users/a/OneDrive - Firma/Weile").as_deref(),
+            Some("OneDrive")
+        );
+        assert_eq!(s("/Users/a/OneDrive/Weile").as_deref(), Some("OneDrive"));
+        assert_eq!(
+            s("/Users/a/Library/CloudStorage/GoogleDrive-a@b.de/Meine Ablage/x").as_deref(),
             Some("Google Drive")
         );
         assert_eq!(
-            s("/Users/a/Library/CloudStorage/Box-Box/x"),
+            s("/Users/a/Library/CloudStorage/Box-Box/x").as_deref(),
             Some("einem Cloud-Speicher")
         );
-        assert_eq!(s("/Volumes/Daten/Weile"), None);
-        assert_eq!(s("/Users/a/Documents/dropboxer"), None);
+        assert_eq!(s("/Volumes/Daten/Weile").as_deref(), None);
+        assert_eq!(s("/Users/a/Documents/dropboxer").as_deref(), None);
     }
 
     #[test]
@@ -419,5 +462,23 @@ mod tests {
         release_lock(&d, "hier");
         assert!(read_lock(&d).is_none());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn cleanup_after_failed_restore_keeps_the_chosen_folder() {
+        let dir = std::env::temp_dir().join(format!("weile-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(ATTACHMENTS)).unwrap();
+        for f in [".DS_Store", DB_FILE, "weile.db.tmp"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        remove_created(&dir, true).unwrap();
+        assert!(dir.join(".DS_Store").exists(), "Ordner des Nutzers bleibt");
+        assert!(!dir.join(DB_FILE).exists());
+        assert!(!dir.join("weile.db.tmp").exists());
+        assert!(!dir.join(ATTACHMENTS).exists());
+
+        remove_created(&dir, false).unwrap();
+        assert!(!dir.exists(), "selbst angelegter Ordner wird entfernt");
     }
 }

@@ -25,4 +25,15 @@ fn messages_follow_the_language() {
     let de = (tr!("{} Aufgaben", "{} tasks", n), tr!("Hallo", "Hello"));
     assert_eq!(en, ("3 tasks".to_string(), "Hello".to_string()));
     assert_eq!(de, ("3 Aufgaben".to_string(), "Hallo".to_string()));
+
+    // Unbekannter Cloud-Speicher: der Ersatzname folgt der Sprache.
+    let box_dir = std::path::Path::new("/Users/a/Library/CloudStorage/Box-Box/x");
+    set_lang(Lang::En);
+    let en = library::sync_service(box_dir);
+    set_lang(Lang::De);
+    assert_eq!(en.as_deref(), Some("a cloud storage service"));
+    assert_eq!(
+        library::sync_service(box_dir).as_deref(),
+        Some("einem Cloud-Speicher")
+    );
 }

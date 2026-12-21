@@ -683,6 +683,8 @@ async fn move_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<lib
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     library::move_to(&app, &mut store, &target)?;
+    // Die verschobene Bibliothek nimmt ihre Sicherungen mit (auch die „vor Umzug“).
+    second_backup::kick(&app);
     Ok(Some(library::status(&app)))
 }
 
@@ -712,7 +714,13 @@ async fn open_library(
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    library::open_other(&app, &mut store, &target, false)
+    let old = second_backup::paths(&app, &mut store);
+    let result = library::open_other(&app, &mut store, &target, false)?;
+    if matches!(result, library::OpenResult::Opened { .. }) {
+        second_backup::sync_closed(&app, old);
+        second_backup::kick(&app);
+    }
+    Ok(result)
 }
 
 /// Nach der Rückfrage wegen einer fremden Sperre: trotzdem öffnen.
@@ -723,7 +731,11 @@ async fn confirm_open_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<li
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    library::open_other(&app, &mut store, &target, true)
+    let old = second_backup::paths(&app, &mut store);
+    let result = library::open_other(&app, &mut store, &target, true)?;
+    second_backup::sync_closed(&app, old);
+    second_backup::kick(&app);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -783,7 +795,10 @@ async fn restore_backup(app: tauri::AppHandle, db: Db<'_>, file_name: String) ->
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    backups::restore(&app, &mut store, &file_name, now())
+    backups::restore(&app, &mut store, &file_name, now())?;
+    // Die Sicherung „vor Wiederherstellung“ gleich mitnehmen.
+    second_backup::kick(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -831,6 +846,10 @@ async fn choose_backup_dir(
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    // Der Backup-Ordner darf nicht im zweiten Sicherungsort liegen (und umgekehrt).
+    if let Some(second) = store.second_backup_dir() {
+        second_backup::validate_second_dir(&second, &dir, &library::dir(&app))?;
+    }
     backups::set_dir(&mut store, Some(&dir))?;
     // Gleich in den neuen Ordner sichern: zeigt, dass er beschreibbar ist.
     store
@@ -913,13 +932,22 @@ async fn create_library_from_backup(
     ) else {
         return Ok(library::OpenResult::Cancelled);
     };
-    let report =
-        weile_core::library::create_from_backup(&file, &target).map_err(|e| e.to_string())?;
+    // Pfade des alten Rechners gelten hier nicht (der zweite Sicherungsort bleibt: Er ist der Sinn).
+    let reset = [
+        weile_core::backup::DIR_SETTING,
+        export_dir::SETTING,
+        agent::KEY_IMPORT_DIR,
+    ];
+    let report = weile_core::library::create_from_backup(&file, &target, &reset)
+        .map_err(|e| e.to_string())?;
     close_doc_windows(&app).await?;
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let old = second_backup::paths(&app, &mut store);
     let result = library::open_other(&app, &mut store, &target, true)?;
+    second_backup::sync_closed(&app, old);
+    second_backup::kick(&app);
     if report.attachments_missing {
         backups::add_warning(
             &app,

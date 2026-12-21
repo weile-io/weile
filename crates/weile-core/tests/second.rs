@@ -276,3 +276,56 @@ fn name_collision_with_foreign_library_keeps_both() {
         Some(info.created_at)
     );
 }
+
+#[test]
+fn attachment_error_does_not_block_backup_copies() {
+    let d = tmp("att-error");
+    let (s, local, id) = library(&d.0, "lib");
+    let second_dir = d.0.join("cloud");
+    std::fs::create_dir_all(&second_dir).unwrap();
+    // „attachments“ ist im zweiten Ordner eine Datei: Anhänge lassen sich nicht spiegeln.
+    std::fs::write(second_dir.join("attachments"), b"x").unwrap();
+    let info = s.backup_now(&local, Reason::Manual, T0).unwrap();
+
+    let err = second::sync(&id, &local, &second_dir, T0).unwrap_err();
+    assert!(err.to_string().contains("Anh"), "{err}");
+    backup::verify(&second_dir.join(&info.file_name)).unwrap();
+}
+
+#[test]
+fn leftover_tmp_files_are_removed() {
+    let d = tmp("tmp-left");
+    let (s, local, id) = library(&d.0, "lib");
+    let second_dir = d.0.join("cloud");
+    std::fs::create_dir_all(second_dir.join("attachments").join("ab")).unwrap();
+    let stale = [
+        second_dir.join("weile-2025-12-13_120501Z-taeglich.db.tmp"),
+        second_dir
+            .join("attachments")
+            .join("ab")
+            .join("abcdef.pdf.tmp"),
+    ];
+    let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for f in &stale {
+        std::fs::write(f, b"halb").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(f)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+    }
+    // Gerade erst angelegt: vielleicht kopiert ein anderer Rechner noch – bleibt.
+    let fresh = second_dir.join("weile-2025-12-14_120501Z-taeglich.db.tmp");
+    std::fs::write(&fresh, b"halb").unwrap();
+    let foreign = second_dir.join("notiz.tmp"); // nicht von Weile
+    std::fs::write(&foreign, b"meins").unwrap();
+    s.backup_now(&local, Reason::Manual, T0).unwrap();
+
+    second::sync(&id, &local, &second_dir, T0).unwrap();
+    for f in &stale {
+        assert!(!f.exists(), "{} liegt noch da", f.display());
+    }
+    assert!(foreign.exists());
+    assert!(fresh.exists());
+}

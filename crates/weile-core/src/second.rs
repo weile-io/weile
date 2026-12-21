@@ -77,6 +77,11 @@ fn mirror_tree(src: &Path, dst: &Path) -> Result<usize> {
     if !src.is_dir() {
         return Ok(0);
     }
+    // Je Ebene nicht rekursiv anlegen: Ist der zweite Ordner inzwischen weg (Laufwerk getrennt),
+    // schlägt das fehl, statt ihn auf der lokalen Platte neu anzulegen.
+    if !dst.is_dir() {
+        std::fs::create_dir(dst)?;
+    }
     let mut copied = 0;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
@@ -89,7 +94,6 @@ fn mirror_tree(src: &Path, dst: &Path) -> Result<usize> {
                 .map(|m| m.len() == entry.metadata().map(|e| e.len()).unwrap_or(u64::MAX))
                 .unwrap_or(false);
             if !same {
-                std::fs::create_dir_all(dst)?;
                 copy_atomic(&from, &to)?;
                 copied += 1;
             }
@@ -123,19 +127,56 @@ fn target_name(second_dir: &Path, b: &BackupInfo, library_id: &str) -> Option<St
     unreachable!("unendliche Zählung")
 }
 
+/// So alt muss eine liegengebliebene `.tmp`-Datei sein, bevor sie gelöscht wird: Eine jüngere
+/// schreibt vielleicht gerade ein anderer Rechner in denselben Ordner.
+const STALE_TMP: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Ist `path` eine alte, liegengebliebene Teilkopie?
+fn is_stale_tmp(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= STALE_TMP)
+}
+
+/// Entfernt alte Teilkopien von Weile: `weile-….db.tmp` im zweiten Ordner und `*.tmp` unter
+/// `attachments/`. Fremde Dateien bleiben. Fehler beim Löschen werden übergangen.
+fn remove_stale_tmp(second_dir: &Path) {
+    fn walk(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&path);
+            } else if path.extension().is_some_and(|x| x == "tmp") && is_stale_tmp(&path) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(second_dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("weile-") && name.ends_with(".db.tmp") && is_stale_tmp(&e.path()) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    walk(&second_dir.join("attachments"));
+}
+
 /// Gleicht den zweiten Ordner mit dem lokalen Backup-Ordner ab: Anhänge ergänzen, fehlende (oder
 /// unvollständige) eigene Sicherungen kopieren und prüfen, dann eigene Sicherungen aufräumen.
 pub fn sync(library_id: &str, local_dir: &Path, second_dir: &Path, now: i64) -> Result<SyncReport> {
     if !second_dir.is_dir() {
         return Err(unreachable(second_dir));
     }
-    let mut report = SyncReport {
-        attachments_copied: mirror_tree(
-            &local_dir.join("attachments"),
-            &second_dir.join("attachments"),
-        )?,
-        ..SyncReport::default()
-    };
+    remove_stale_tmp(second_dir);
+    let mut report = SyncReport::default();
+    // Erst die Sicherungen (das Wichtigste), dann die Anhänge: Ein Anhang, den der Sync-Dienst
+    // gerade festhält, soll die Kopie der Datenbank nicht verhindern.
     for b in backup::list(local_dir)? {
         if !is_ours(local_dir, &b, library_id) {
             continue;
@@ -153,12 +194,22 @@ pub fn sync(library_id: &str, local_dir: &Path, second_dir: &Path, now: i64) -> 
     }
     report.removed =
         backup::prune_matching(second_dir, now, |b| is_ours(second_dir, b, library_id))?;
+    report.attachments_copied = mirror_tree(
+        &local_dir.join("attachments"),
+        &second_dir.join("attachments"),
+    )
+    .map_err(|e| {
+        Error::Invalid(tr!(
+            "Anhänge ließen sich nicht an den zweiten Sicherungsort kopieren: {e}",
+            "Attachments could not be copied to the second backup location: {e}"
+        ))
+    })?;
     Ok(report)
 }
 
 /// Zustand des zweiten Ordners für diese Bibliothek.
 pub fn status(library_id: &str, second_dir: &Path, now: i64) -> SecondStatus {
-    let service = crate::library::sync_service(second_dir).map(str::to_string);
+    let service = crate::library::sync_service(second_dir);
     let (newest_at, error) = if second_dir.is_dir() {
         match backup::list(second_dir) {
             Ok(all) => (
@@ -190,5 +241,28 @@ impl crate::Store {
             .and_then(|v| v.as_str().map(str::to_string))
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_tree_never_creates_a_missing_second_folder() {
+        let base = std::env::temp_dir().join(format!("weile-mirror-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("lokal").join("attachments").join("ab");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("abcd.pdf"), b"x").unwrap();
+        // Das Laufwerk ist zwischen Prüfung und Kopie verschwunden.
+        let gone = base.join("Laufwerk");
+        assert!(mirror_tree(
+            &base.join("lokal").join("attachments"),
+            &gone.join("attachments")
+        )
+        .is_err());
+        assert!(!gone.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
