@@ -138,6 +138,66 @@ impl Store {
         Ok(())
     }
 
+    /// Speichert eine frisch gekoppelte Gegenstelle in einem Schritt (eine Transaktion):
+    /// - Kennung schon mit **anderem** Fingerabdruck gekoppelt → `Invalid`, nichts geändert
+    ///   (sonst könnte ein neuer Schlüssel ein gekoppeltes Gerät übernehmen);
+    /// - Fingerabdruck unter einer anderen Kennung → jene Zeile entfällt;
+    /// - Kennung mit gleichem Fingerabdruck → Zeile wird ersetzt, eine bekannte Adresse bleibt,
+    ///   wenn `p.address` leer ist;
+    /// - sonst neu eintragen.
+    ///
+    /// Liefert die gespeicherte Zeile.
+    pub fn save_paired_peer(&mut self, p: &SyncPeer) -> Result<SyncPeer> {
+        let tx = self.conn.transaction()?;
+        let sql = format!("SELECT {COLS} FROM sync_peers WHERE device_id = ?1");
+        let old = tx
+            .query_row(&sql, [&p.device_id], from_row)
+            .optional()?
+            .map(finish)
+            .transpose()?;
+        let mut row = p.clone();
+        if let Some(old) = &old {
+            if old.fingerprint != p.fingerprint {
+                let name = &old.name;
+                return Err(Error::Invalid(tr!(
+                    "{name} ist schon gekoppelt (anderer Schlüssel). Bitte das Gerät zuerst entfernen.",
+                    "{name} is already paired (different key). Please remove the device first."
+                )));
+            }
+            if row.address.is_empty() {
+                row.address = old.address.clone();
+            }
+        }
+        tx.execute(
+            "DELETE FROM sync_peers WHERE fingerprint = ?1 AND device_id <> ?2",
+            params![row.fingerprint, row.device_id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_peers WHERE device_id = ?1",
+            [&row.device_id],
+        )?;
+        let sql =
+            format!("INSERT INTO sync_peers ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)");
+        tx.execute(
+            &sql,
+            params![
+                row.device_id,
+                row.name,
+                row.fingerprint,
+                row.address,
+                serde_json::to_string(&row.acked)?,
+                row.last_seen,
+                row.last_sync,
+                row.last_error,
+                row.app_version,
+                row.schema_version,
+                row.paired_at
+            ],
+        )?;
+        tx.commit()?;
+        Ok(row)
+    }
+
     /// Gegenstelle zu einem Fingerabdruck (so erkennt die Verbindung, wer anklopft).
     pub fn peer_by_fingerprint(&self, fp: &str) -> Result<Option<SyncPeer>> {
         let sql = format!("SELECT {COLS} FROM sync_peers WHERE fingerprint = ?1");

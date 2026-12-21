@@ -378,3 +378,37 @@ fn join_keeps_own_device_settings_and_never_leaks_senders() {
     assert_eq!(b.get_setting("contextWindow").unwrap(), Some(json!(5)));
     assert!(library::DEVICE_SETTINGS.contains(&"backupDir"));
 }
+
+#[test]
+fn save_paired_peer_updates_keeps_address_and_refuses_foreign_key() {
+    let mut s = Store::open_in_memory().unwrap();
+    let fp_x = "a".repeat(64);
+    let x = peer("dev-x", &fp_x);
+    s.add_sync_peer(&x).unwrap();
+
+    // Gleiche Kennung, gleicher Schlüssel: aktualisieren, bekannte Adresse bleibt.
+    let mut again = peer("dev-x", &fp_x);
+    again.name = "Neu".into();
+    again.address = String::new();
+    again.paired_at = 99;
+    let saved = s.save_paired_peer(&again).unwrap();
+    assert_eq!(saved.address, "127.0.0.1:4711");
+    assert_eq!(saved.name, "Neu");
+    assert_eq!(s.sync_peers().unwrap(), vec![saved.clone()]);
+
+    // Gleiche Kennung, anderer Schlüssel: abgewiesen, nichts geändert.
+    let thief = peer("dev-x", &"b".repeat(64));
+    assert!(matches!(s.save_paired_peer(&thief), Err(Error::Invalid(_))));
+    assert_eq!(s.sync_peers().unwrap(), vec![saved]);
+
+    // Gleicher Schlüssel unter neuer Kennung: alte Zeile weicht, in einem Schritt.
+    let renamed = peer("dev-y", &fp_x);
+    s.save_paired_peer(&renamed).unwrap();
+    let all = s.sync_peers().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].device_id, "dev-y");
+
+    // Neue Gegenstelle: eintragen.
+    s.save_paired_peer(&peer("dev-z", &"c".repeat(64))).unwrap();
+    assert_eq!(s.sync_peers().unwrap().len(), 2);
+}

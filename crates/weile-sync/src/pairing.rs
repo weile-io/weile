@@ -54,6 +54,10 @@ const COMMIT_LABEL: &[u8] = b"weile-pair-commit";
 const CODE_LABEL: &[u8] = b"weile-pair-code";
 /// Label des TLS-Exporters (RFC 8446 7.5), ohne Kontext.
 const EXPORTER_LABEL: &[u8] = b"EXPORTER-weile-pairing";
+/// Höchstlängen (Zeichen) für ungeprüfte Texte der Gegenstelle.
+const MAX_NAME: usize = 64;
+const MAX_VERSION: usize = 32;
+const MAX_PEER_ERROR: usize = 200;
 /// Ohne Bestätigung bricht die Kopplung nach dieser Zeit ab.
 pub(crate) const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -244,7 +248,7 @@ async fn exchange(
 
     // Begrüßung: erst B, dann A. Beide prüfen erst nach dem Austausch, damit auch die andere
     // Seite den Grund (z. B. verschiedene Versionen) erfährt.
-    let peer = match role {
+    let mut peer = match role {
         Role::Initiator => {
             write_msg(&mut w, &Msg::Hello(own.clone())).await?;
             read_hello(&mut r).await?
@@ -255,6 +259,10 @@ async fn exchange(
             peer
         }
     };
+    // Name und Version stammen ungeprüft von der Gegenstelle: kürzen, Steuerzeichen weg, bevor
+    // sie angezeigt oder gespeichert werden.
+    peer.name = clean(&peer.name, MAX_NAME);
+    peer.app_version = clean(&peer.app_version, MAX_VERSION);
     if let HelloOutcome::Paused(text) = check_hello(own, &peer)? {
         return Err(SyncError::Paused(text));
     }
@@ -263,6 +271,29 @@ async fn exchange(
             "Ungültige Gerätekennung der Gegenstelle",
             "Invalid device id from peer"
         )));
+    }
+    // Die Kennung in der Begrüßung ist nicht authentisiert. Ist sie schon mit einem anderen
+    // Schlüssel gekoppelt, wird abgewiesen, bevor ein Code erscheint: Sonst könnte ein neues
+    // Gerät per Code-Bestätigung ein gekoppeltes Gerät (samt Herkunft im Änderungsprotokoll)
+    // übernehmen.
+    if let Some(text) = foreign_key_conflict(store, &peer.device_id, &peer_fp)? {
+        let _ = write_msg(
+            &mut w,
+            &Msg::Error {
+                code: "already_paired".into(),
+                message: text.clone(),
+            },
+        )
+        .await;
+        let _ = w.shutdown().await;
+        // Nachrichten der Gegenstelle bis zu ihrem Ende lesen, damit die Fehlermeldung nicht durch
+        // ein Zurücksetzen der Verbindung verloren geht (begrenzt; das Zeitlimit gilt ohnehin).
+        for _ in 0..4 {
+            if read_msg(&mut r).await.is_err() {
+                break;
+            }
+        }
+        return Err(SyncError::Rejected(text));
     }
 
     // Festlegung und Zufallswerte.
@@ -358,11 +389,12 @@ async fn exchange(
     save_peer(store, &peer, &peer_fp, now)
 }
 
-/// Trägt die Gegenstelle ein. Ist sie schon gekoppelt (gleiche Gerätekennung), wird der Eintrag
-/// ersetzt: neuer Name, neue Versionen, neuer Fingerabdruck, `paired_at = now`; der bestätigte
-/// Stand (`acked`) beginnt leer, damit nach einer Neuinstallation nichts als „schon drüben“ gilt
-/// (doppeltes Senden ist harmlos). Gehört der Fingerabdruck bisher zu einer anderen Kennung,
-/// wird jener Eintrag entfernt: Der Schlüssel ist per Code bestätigt, die alte Kennung veraltet.
+/// Trägt die Gegenstelle ein (atomar über `Store::save_paired_peer`). Ist sie schon gekoppelt
+/// (gleiche Kennung **und** gleicher Fingerabdruck), wird der Eintrag ersetzt: neuer Name, neue
+/// Versionen, `paired_at = now`, bekannte Adresse bleibt; der bestätigte Stand (`acked`) beginnt
+/// leer (doppeltes Senden ist harmlos). Gleiche Kennung mit anderem Schlüssel → `Rejected`,
+/// nichts geändert. Gehört der Fingerabdruck bisher zu einer anderen Kennung, wird jener Eintrag
+/// entfernt: Der Schlüssel ist per Code bestätigt, die alte Kennung veraltet.
 fn save_peer(
     store: &Arc<Mutex<Store>>,
     peer: &Hello,
@@ -373,6 +405,7 @@ fn save_peer(
         device_id: peer.device_id.clone(),
         name: peer.name.clone(),
         fingerprint: fingerprint.to_string(),
+        // Leer: Eine schon bekannte Adresse bleibt erhalten (`save_paired_peer`).
         address: String::new(),
         acked: Default::default(),
         last_seen: None,
@@ -382,32 +415,57 @@ fn save_peer(
         schema_version: peer.schema_version,
         paired_at: now,
     };
-    let mut s = store.lock().map_err(|_| {
+    // Prüft die Übernahme einer fremden Kennung erneut, in derselben Transaktion wie das
+    // Schreiben.
+    lock(store)?.save_paired_peer(&fresh).map_err(|e| match e {
+        weile_core::Error::Invalid(text) => SyncError::Rejected(text),
+        e => e.into(),
+    })
+}
+
+/// Text für die Ablehnung, wenn `device_id` schon mit einem anderen Schlüssel gekoppelt ist.
+fn foreign_key_conflict(
+    store: &Arc<Mutex<Store>>,
+    device_id: &str,
+    fingerprint: &str,
+) -> Result<Option<String>> {
+    let peers = lock(store)?.sync_peers()?;
+    Ok(peers
+        .into_iter()
+        .find(|p| p.device_id == device_id && p.fingerprint != fingerprint)
+        .map(|p| {
+            let name = p.name;
+            tr!(
+                "{name} ist schon gekoppelt (anderer Schlüssel). Bitte das Gerät zuerst entfernen.",
+                "{name} is already paired (different key). Please remove the device first."
+            )
+        }))
+}
+
+fn lock(store: &Arc<Mutex<Store>>) -> Result<std::sync::MutexGuard<'_, Store>> {
+    store.lock().map_err(|_| {
         SyncError::Io(std::io::Error::other(tr!(
             "Bibliothek nicht verfügbar",
             "Library unavailable"
         )))
-    })?;
-    if let Some(old) = s.peer_by_fingerprint(fingerprint)? {
-        if old.device_id != fresh.device_id {
-            s.remove_sync_peer(&old.device_id)?;
-        }
-    }
-    if s.sync_peers()?
-        .iter()
-        .any(|p| p.device_id == fresh.device_id)
-    {
-        s.update_sync_peer(&fresh)?;
-    } else {
-        s.add_sync_peer(&fresh)?;
-    }
-    Ok(fresh)
+    })
+}
+
+/// Höchstens `max` Zeichen ohne Steuerzeichen.
+fn clean(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// Fehlermeldung der Gegenstelle: gekennzeichnet und gekürzt.
+fn peer_error(message: &str) -> SyncError {
+    let m = clean(message, MAX_PEER_ERROR);
+    SyncError::Rejected(tr!("Gegenstelle meldet: {m}", "Peer reports: {m}"))
 }
 
 async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
     match read_msg(r).await? {
         Msg::Hello(h) => Ok(h),
-        Msg::Error { message, .. } => Err(SyncError::Rejected(message)),
+        Msg::Error { message, .. } => Err(peer_error(&message)),
         _ => Err(SyncError::Protocol(tr!(
             "Begrüßung erwartet",
             "Expected a hello message"
@@ -418,7 +476,7 @@ async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
 async fn read_pair<R: AsyncRead + Unpin>(r: &mut R) -> Result<PairMsg> {
     match read_msg(r).await? {
         Msg::Pair(p) => Ok(p),
-        Msg::Error { message, .. } => Err(SyncError::Rejected(message)),
+        Msg::Error { message, .. } => Err(peer_error(&message)),
         _ => Err(SyncError::Protocol(tr!(
             "Kopplungsnachricht erwartet",
             "Expected a pairing message"
@@ -625,6 +683,10 @@ mod tests {
         for (round, now) in [(0, 100), (1, 500)] {
             if round == 1 {
                 b.hello.name = "Neuer Name".into();
+                let mut s = a.store.lock().unwrap();
+                let mut p = s.sync_peers().unwrap().remove(0);
+                p.address = "192.0.2.1:4711".into();
+                s.update_sync_peer(&p).unwrap();
             }
             let (sa, sb) = tls_pair(&a.id, &b.id).await;
             let ra = run(
@@ -658,6 +720,7 @@ mod tests {
         let pa = peers(&a);
         assert_eq!(pa.len(), 1);
         assert_eq!(pa[0].name, "Neuer Name");
+        assert_eq!(pa[0].address, "192.0.2.1:4711", "bekannte Adresse bleibt");
         assert_eq!(pa[0].paired_at, 500);
         assert_eq!(peers(&b).len(), 1);
     }
@@ -774,6 +837,143 @@ mod tests {
         assert!(matches!(rb, Err(SyncError::Rejected(_))), "{rb:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(peers(&a).is_empty() && peers(&b).is_empty());
+    }
+
+    /// Ein neuer Schlüssel gibt sich als schon gekoppeltes Gerät X aus (gleiche Kennung und
+    /// gleicher Name). A weist ab, bevor ein Code gezeigt wird; X bleibt unverändert.
+    #[tokio::test]
+    async fn foreign_key_cannot_take_over_paired_device_id() {
+        let mut a = side("dev-a", "Laptop");
+        let x = side("dev-x", "Handy");
+        let x_row = SyncPeer {
+            device_id: "dev-x".into(),
+            name: "Handy".into(),
+            fingerprint: x.id.fingerprint(),
+            address: "192.0.2.7:4711".into(),
+            acked: BTreeMap::from([("dev-a".to_string(), 3)]),
+            last_seen: Some(1),
+            last_sync: Some(2),
+            last_error: String::new(),
+            app_version: "0.2.0".into(),
+            schema_version: 18,
+            paired_at: 5,
+        };
+        a.store.lock().unwrap().add_sync_peer(&x_row).unwrap();
+        let mut n = side("dev-x", "Handy");
+        let (sa, sn) = tls_pair(&a.id, &n.id).await;
+        let ra = run(
+            sa,
+            Role::Responder,
+            &a.hello,
+            &a.store,
+            &a.tx,
+            9,
+            T,
+            [1; 32],
+        );
+        let rn = run(
+            sn,
+            Role::Initiator,
+            &n.hello,
+            &n.store,
+            &n.tx,
+            9,
+            T,
+            [2; 32],
+        );
+        let (ra, rn) = tokio::join!(ra, rn);
+        let Err(SyncError::Rejected(text)) = ra else {
+            panic!("{ra:?}")
+        };
+        assert!(text.contains("Handy"), "{text}");
+        assert!(matches!(rn, Err(SyncError::Rejected(_))), "{rn:?}");
+        assert!(a.rx.try_recv().is_err(), "A darf keinen Code zeigen");
+        assert!(n.rx.try_recv().is_err(), "N bekommt keinen Code");
+        assert_eq!(peers(&a), vec![x_row]);
+        assert!(peers(&n).is_empty());
+    }
+
+    /// Name und Version der Gegenstelle werden gekürzt und von Steuerzeichen befreit; eine
+    /// Fehlermeldung der Gegenstelle erscheint gekennzeichnet und gekürzt.
+    #[tokio::test]
+    async fn untrusted_peer_strings_are_capped() {
+        let mut a = side("dev-a", "Laptop");
+        let mut b = side("dev-b", "Desktop");
+        b.hello.name = format!("Bö\u{1b}[31m{}\n", "x".repeat(100));
+        b.hello.app_version = format!("0.2.0\r{}", "9".repeat(50));
+        a.hello.app_version = b.hello.app_version.clone();
+        let (sa, sb) = tls_pair(&a.id, &b.id).await;
+        let ra = run(
+            sa,
+            Role::Responder,
+            &a.hello,
+            &a.store,
+            &a.tx,
+            1,
+            T,
+            [1; 32],
+        );
+        let rb = run(
+            sb,
+            Role::Initiator,
+            &b.hello,
+            &b.store,
+            &b.tx,
+            1,
+            T,
+            [2; 32],
+        );
+        let ui = async {
+            let qa = a.rx.recv().await.unwrap();
+            assert!(qa.peer_name.chars().count() <= 64, "{}", qa.peer_name);
+            assert!(!qa.peer_name.chars().any(char::is_control));
+            assert!(qa.peer_name.starts_with("Bö[31m"));
+            qa.confirm(true);
+            b.rx.recv().await.unwrap().confirm(true);
+        };
+        let (ra, rb, ()) = tokio::join!(ra, rb, ui);
+        let p = ra.unwrap();
+        rb.unwrap();
+        assert!(p.name.chars().count() <= 64 && !p.name.chars().any(char::is_control));
+        assert!(p.app_version.chars().count() <= 32);
+        assert!(!p.app_version.chars().any(char::is_control));
+        assert_eq!(peers(&a), vec![p]);
+
+        // Fehlermeldung der Gegenstelle.
+        let a = side("dev-a", "Laptop");
+        let b = side("dev-b", "Desktop");
+        let (mut sa, sb) = tls_pair(&a.id, &b.id).await;
+        let rb = run(
+            sb,
+            Role::Initiator,
+            &b.hello,
+            &b.store,
+            &b.tx,
+            1,
+            T,
+            [2; 32],
+        );
+        let evil = async {
+            let io = &mut sa.io;
+            let _ = read_msg(io).await.unwrap();
+            let message = format!("böse\u{7}{}", "y".repeat(500));
+            let m = Msg::Error {
+                code: "x".into(),
+                message,
+            };
+            write_msg(io, &m).await.unwrap();
+        };
+        let (rb, ()) = tokio::join!(rb, evil);
+        let Err(SyncError::Rejected(text)) = rb else {
+            panic!("{rb:?}")
+        };
+        assert!(text.chars().count() < 300, "{text}");
+        assert!(!text.chars().any(char::is_control));
+        assert!(text.contains("böse"));
+        assert!(
+            text.contains("Gegenstelle") || text.contains("Peer"),
+            "{text}"
+        );
     }
 
     /// Manipulierter Initiator: legt sich auf ein `nB` fest und enthüllt ein anderes.
