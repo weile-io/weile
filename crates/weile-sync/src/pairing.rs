@@ -55,8 +55,8 @@ const CODE_LABEL: &[u8] = b"weile-pair-code";
 /// Label des TLS-Exporters (RFC 8446 7.5), ohne Kontext.
 const EXPORTER_LABEL: &[u8] = b"EXPORTER-weile-pairing";
 /// Höchstlängen (Zeichen) für ungeprüfte Texte der Gegenstelle.
-const MAX_NAME: usize = 64;
-const MAX_VERSION: usize = 32;
+pub(crate) const MAX_NAME: usize = 64;
+pub(crate) const MAX_VERSION: usize = 32;
 const MAX_PEER_ERROR: usize = 200;
 /// Ohne Bestätigung bricht die Kopplung nach dieser Zeit ab.
 pub(crate) const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
@@ -452,12 +452,12 @@ fn lock(store: &Arc<Mutex<Store>>) -> Result<std::sync::MutexGuard<'_, Store>> {
 }
 
 /// Höchstens `max` Zeichen ohne Steuerzeichen.
-fn clean(s: &str, max: usize) -> String {
+pub(crate) fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 /// Fehlermeldung der Gegenstelle: gekennzeichnet und gekürzt.
-fn peer_error(message: &str) -> SyncError {
+pub(crate) fn peer_error(message: &str) -> SyncError {
     let m = clean(message, MAX_PEER_ERROR);
     SyncError::Rejected(tr!("Gegenstelle meldet: {m}", "Peer reports: {m}"))
 }

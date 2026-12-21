@@ -3,22 +3,26 @@
 //! Jedes Gerät hat einen eigenen Schlüssel (`identity`); Verbindungen laufen über TLS 1.3, und
 //! beide Seiten erkennen sich am Fingerabdruck dieses Schlüssels (`tls`). Die Regeln des
 //! Zusammenführens bleiben in `weile_core::sync`.
+//!
+//! [`start`] öffnet den einzigen Port; über ihn laufen Kopplung (`pairing`) und Sitzungen
+//! (`session`). Ohne Aufruf von `start` lauscht nichts.
 
-// Noch ohne Aufrufer; die Sitzung (Aufgabe 10) nutzt sie.
-#[allow(dead_code)]
 mod frame;
-#[allow(dead_code)]
 mod hello;
 pub mod identity;
-#[allow(dead_code)]
 mod msg;
-#[allow(dead_code)]
+mod node;
 mod pairing;
+mod session;
 /// Nur für diese Crate und ihre Integrationstests gedacht, keine stabile Schnittstelle.
 #[doc(hidden)]
 pub mod tls;
 
 pub use identity::{fingerprint_of, Identity};
+pub use node::{start, Config, Running, DEFAULT_POLL_MS};
+#[doc(hidden)]
+pub use node::{TestHooks, TestStats};
+pub use pairing::PairingRequest;
 
 use weile_core::tr;
 

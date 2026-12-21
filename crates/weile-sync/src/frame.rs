@@ -13,6 +13,12 @@ use crate::{Result, SyncError};
 pub(crate) const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 pub(crate) async fn write_msg<W: AsyncWrite + Unpin>(w: &mut W, m: &Msg) -> Result<()> {
+    write_frame(w, &encode(m)?).await
+}
+
+/// Rumpf einer Nachricht (JSON); größer als `MAX_FRAME` → `Protocol`. Mit `write_frame` lässt
+/// sich die Größe prüfen, bevor gesendet wird.
+pub(crate) fn encode(m: &Msg) -> Result<Vec<u8>> {
     let body = serde_json::to_vec(m).map_err(|e| {
         SyncError::Protocol(tr!(
             "Nachricht nicht darstellbar: {e}",
@@ -26,8 +32,14 @@ pub(crate) async fn write_msg<W: AsyncWrite + Unpin>(w: &mut W, m: &Msg) -> Resu
             body.len()
         )));
     }
+    Ok(body)
+}
+
+/// Schreibt einen mit `encode` erzeugten Rumpf als Rahmen.
+pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Result<()> {
+    debug_assert!(body.len() <= MAX_FRAME);
     w.write_all(&(body.len() as u32).to_be_bytes()).await?;
-    w.write_all(&body).await?;
+    w.write_all(body).await?;
     w.flush().await?;
     Ok(())
 }
