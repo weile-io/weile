@@ -914,8 +914,22 @@ extension).
 - **Clean-up** in the second folder with the same retention, restricted to the own ID
   (`backup::prune_matching`), so several libraries can share one folder.
 - **Unreachable folder** (drive not mounted) is never created, otherwise the "second" copy would
-  silently land on the local disk. Error as a backup warning (the same message only once), caught
-  up on the next run.
+  silently land on the local disk; attachment folders are created one level at a time, so a drive
+  that disappears mid-copy is not recreated either. Error as a backup warning (the same message
+  only once), caught up on the next run.
+- **Order:** backups first, then clean-up, then attachments, so an attachment the sync client holds
+  open does not stop the database copy. Partial copies (`weile-….db.tmp`, `attachments/**/*.tmp`)
+  older than an hour are removed; younger ones may belong to another computer still copying.
+- **Triggers:** after every backup (also before a move, switch or restore), at startup and hourly.
+  A trigger during a run causes exactly one more run (e.g. after changing the folder). When
+  switching to another library, the old library's backup "before switch" is copied in the
+  background as well.
+- **Folder check:** paths are resolved (symlinks) and compared without case on Windows and macOS;
+  the second folder may not be inside the backup folder or library, nor the backup folder inside
+  the second folder.
+- **Create library from backup** clears machine-specific paths of the old computer (backup,
+  export and agent import folder) and keeps the second backup location; if it fails, a folder the
+  user chose is kept.
 - **Stale:** no own copy newer than 3 days → warning in the backup view, and once a day as a
   backup warning.
 - **Restoring on a new computer:** "Library location" → "Create library from backup …": choose a

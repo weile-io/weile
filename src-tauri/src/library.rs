@@ -86,7 +86,7 @@ pub fn status<R: Runtime>(app: &AppHandle<R>) -> Status {
     Status {
         dir: d.display().to_string(),
         is_default: d == st.default_dir,
-        sync_service: library::sync_service(&d).map(str::to_string),
+        sync_service: library::sync_service(&d),
         previous: loc
             .previous
             .filter(|p| Path::new(p) != d && library::has_library(Path::new(p))),

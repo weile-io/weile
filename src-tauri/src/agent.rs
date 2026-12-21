@@ -33,7 +33,7 @@ const KEY_TRASH: &str = "agentAllowTrash";
 const KEY_PEOPLE_EDIT: &str = "agentAllowPeopleEdit";
 const KEY_FILES_READ: &str = "agentAllowFilesRead";
 const KEY_FILES: &str = "agentAllowFiles";
-const KEY_IMPORT_DIR: &str = "agentImportDir";
+pub(crate) const KEY_IMPORT_DIR: &str = "agentImportDir";
 const KEY_PORT: &str = "agentPort";
 const KEY_TOKEN: &str = "agentToken";
 

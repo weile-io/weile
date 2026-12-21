@@ -2,7 +2,6 @@
 //! Warnungen. Die eigentliche Arbeit macht `weile_core::second`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -14,12 +13,44 @@ const DAY: i64 = 86_400_000;
 /// Verhindert parallele Abgleiche und merkt sich, wann zuletzt vor Veralten gewarnt wurde.
 #[derive(Default)]
 pub struct State {
-    running: AtomicBool,
+    /// (läuft gerade, danach noch einmal). Ein Anstoß während eines Laufs geht nicht verloren,
+    /// sondern löst genau einen weiteren aus (z. B. nach „Ändern …“ für den neuen Ordner).
+    runs: Mutex<(bool, bool)>,
     /// Tag (ms / DAY) der letzten Warnung „veraltet“.
     stale_warned: Mutex<Option<i64>>,
     /// Ergebnis des letzten Abgleichs. Die Backup-Ansicht liest nur das, damit sie nie unter dem
     /// Store-Lock auf einen (vielleicht langsamen oder getrennten) Cloud-Ordner zugreift.
     cache: Mutex<Option<SecondStatus>>,
+}
+
+impl State {
+    /// Ein Anstoß: `true`, wenn jetzt ein Lauf beginnen soll; sonst wird einer nachgeholt.
+    fn begin(&self) -> bool {
+        let Ok(mut r) = self.runs.lock() else {
+            return false;
+        };
+        if r.0 {
+            r.1 = true;
+            false
+        } else {
+            r.0 = true;
+            true
+        }
+    }
+
+    /// Ende eines Laufs: `true`, wenn währenddessen angestoßen wurde und noch einer folgt.
+    fn finish(&self) -> bool {
+        let Ok(mut r) = self.runs.lock() else {
+            return false;
+        };
+        if r.1 {
+            r.1 = false;
+            true
+        } else {
+            r.0 = false;
+            false
+        }
+    }
 }
 
 /// Status für `dir` aus dem Zwischenspeicher; ohne passenden Eintrag „noch nicht geprüft“.
@@ -30,7 +61,7 @@ fn cached_status(cache: Option<&SecondStatus>, dir: &Path) -> SecondStatus {
         Some(c) if c.dir == shown => c.clone(),
         _ => SecondStatus {
             dir: shown,
-            service: weile_core::library::sync_service(dir).map(str::to_string),
+            service: weile_core::library::sync_service(dir),
             newest_at: None,
             stale: false,
             error: None,
@@ -38,14 +69,31 @@ fn cached_status(cache: Option<&SecondStatus>, dir: &Path) -> SecondStatus {
     }
 }
 
-/// Der zweite Ordner darf weder der lokale Backup-Ordner (oder darin) noch in der Bibliothek sein:
-/// Dann läge die „zweite“ Kopie wieder auf derselben Platte.
+/// Liegt `child` in `parent` (oder ist es)? Unter Windows und macOS ohne Rücksicht auf Groß- und
+/// Kleinschreibung, wie deren Dateisysteme üblicherweise.
+fn is_within(child: &Path, parent: &Path) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        low(child).starts_with(low(parent))
+    } else {
+        child.starts_with(parent)
+    }
+}
+
+/// Pfad mit aufgelösten Verweisen (Symlinks, `..`), soweit er existiert.
+fn real(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Der zweite Ordner darf weder der lokale Backup-Ordner (oder darin) noch in der Bibliothek sein,
+/// und der Backup-Ordner nicht im zweiten: Dann wäre es keine zweite Kopie mehr.
 pub fn validate_second_dir(
     second: &Path,
     local_backups: &Path,
     library: &Path,
 ) -> Result<(), String> {
-    if second.starts_with(local_backups) || second.starts_with(library) {
+    let (second, local, library) = (real(second), real(local_backups), real(library));
+    if is_within(&second, &local) || is_within(&second, &library) || is_within(&local, &second) {
         return Err(tr!(
             "Der zweite Sicherungsort muss außerhalb der Bibliothek und des Backup-Ordners liegen, am besten in einem Cloud-Ordner oder auf einer anderen Platte.",
             "The second backup location must be outside the library and the backup folder, ideally in a cloud folder or on another disk."
@@ -117,20 +165,60 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Result<Option<SecondStatus>, String> {
     synced.map(|_| Some(st))
 }
 
-/// Stößt einen Abgleich im Hintergrund an. Läuft schon einer, passiert nichts (die nächste
-/// stündliche Prüfung holt Neues nach).
+/// Was ein Abgleich der gerade offenen Bibliothek braucht: Kennung, lokaler Backup-Ordner, zweiter
+/// Ordner. `None`, wenn kein zweiter Ordner eingerichtet ist.
+pub fn paths<R: Runtime>(
+    app: &AppHandle<R>,
+    store: &mut Store,
+) -> Option<(String, PathBuf, PathBuf)> {
+    let dir = store.second_backup_dir()?;
+    let id = store.ensure_library_id().ok()?;
+    let local = store.backup_dir(&crate::backups::default_dir(app).ok()?);
+    Some((id, local, dir))
+}
+
+/// Gleicht eine Bibliothek ab, die nicht mehr offen ist (die Sicherung „vor Wechsel“ der alten
+/// Bibliothek beim Wechsel zu einer anderen). Braucht keinen Store.
+pub fn sync_closed<R: Runtime>(app: &AppHandle<R>, paths: Option<(String, PathBuf, PathBuf)>) {
+    let Some((id, local, dir)) = paths else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = second::sync(&id, &local, &dir, crate::now()) {
+            crate::backups::add_warning(
+                &app,
+                tr!(
+                    "Kopie an den zweiten Sicherungsort fehlgeschlagen: {e}",
+                    "Copy to the second backup location failed: {e}"
+                ),
+            );
+        }
+    });
+}
+
+/// Stößt einen Abgleich im Hintergrund an. Läuft schon einer, folgt danach genau ein weiterer.
 pub fn kick<R: Runtime>(app: &AppHandle<R>) {
-    if app.state::<State>().running.swap(true, Ordering::SeqCst) {
+    if !app.state::<State>().begin() {
         return;
     }
     let app = app.clone();
-    std::thread::spawn(move || {
+    std::thread::spawn(move || loop {
         let result = run(&app);
-        let state = app.state::<State>();
-        state.running.store(false, Ordering::SeqCst);
+        report(&app, result);
+        if !app.state::<State>().finish() {
+            break;
+        }
+    });
+}
+
+/// Meldet das Ergebnis eines Laufs: Warnung oder nur „Ansicht neu laden“.
+fn report<R: Runtime>(app: &AppHandle<R>, result: Result<Option<SecondStatus>, String>) {
+    let state = app.state::<State>();
+    {
         match result {
             Err(e) => crate::backups::add_warning(
-                &app,
+                app,
                 tr!(
                     "Kopie an den zweiten Sicherungsort fehlgeschlagen: {e}",
                     "Copy to the second backup location failed: {e}"
@@ -151,7 +239,7 @@ pub fn kick<R: Runtime>(app: &AppHandle<R>) {
                     .unwrap_or(false);
                 if due {
                     crate::backups::add_warning(
-                        &app,
+                        app,
                         tr!(
                             "Seit mehr als 3 Tagen keine Kopie am zweiten Sicherungsort.",
                             "No copy at the second backup location for more than 3 days."
@@ -165,7 +253,7 @@ pub fn kick<R: Runtime>(app: &AppHandle<R>) {
                 let _ = app.emit("backup-warning", ());
             }
         }
-    });
+    }
 }
 
 #[cfg(test)]
@@ -222,5 +310,48 @@ mod tests {
         // Zwischengespeichert für einen anderen (alten) Ordner: gilt nicht.
         let other = PathBuf::from("/anderswo");
         assert_eq!(cached_status(Some(&known), &other).newest_at, None);
+    }
+
+    #[test]
+    fn kick_while_running_runs_once_more() {
+        let st = State::default();
+        assert!(st.begin(), "erster Anstoß startet");
+        assert!(!st.begin(), "zweiter wartet");
+        assert!(!st.begin(), "dritter auch, zählt nicht doppelt");
+        assert!(st.finish(), "danach genau ein weiterer Lauf");
+        assert!(!st.finish(), "dann ist Schluss");
+        assert!(st.begin(), "frei für den nächsten Anstoß");
+    }
+
+    #[test]
+    fn local_backup_folder_inside_the_second_is_refused_too() {
+        let lib = PathBuf::from("/home/x/Weile");
+        let second = PathBuf::from("/home/x/Dropbox/Weile");
+        assert!(validate_second_dir(&second, &second.join("lokal"), &lib).is_err());
+        assert!(validate_second_dir(&second, &second, &lib).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_resolved() {
+        let base = std::env::temp_dir().join(format!("weile-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let lib = base.join("Weile");
+        std::fs::create_dir_all(lib.join("backups")).unwrap();
+        let link = base.join("verweis");
+        std::os::unix::fs::symlink(lib.join("backups"), &link).unwrap();
+        assert!(validate_second_dir(&link, &lib.join("backups"), &lib).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn same_path_ignoring_case_where_the_file_system_does() {
+        let a = Path::new("/Users/X/Weile");
+        let b = Path::new("/users/x/weile/backups");
+        assert_eq!(
+            is_within(b, a),
+            cfg!(any(windows, target_os = "macos")),
+            "Groß/Klein zählt nur unter Linux"
+        );
     }
 }
