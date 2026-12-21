@@ -30,7 +30,7 @@ use weile_core::tr;
 
 use crate::frame::encode;
 use crate::msg::Msg;
-use crate::node::{with_store, Node};
+use crate::node::{with_store, Node, NodeEvent};
 use crate::session::Exchange;
 use crate::{Result, SyncError};
 
@@ -224,8 +224,13 @@ impl Exchange {
         let (hash, part) = (cur.claim.hash.clone(), cur.part.clone());
         let r = {
             let (hash, part) = (hash.clone(), part.clone());
+            let events = self.node.events.clone();
             with_store(&self.node.store, move |s| {
-                Ok(s.store_attachment_file(&hash, &part))
+                let r = s.store_attachment_file(&hash, &part);
+                if r.is_ok() {
+                    events.send(NodeEvent::AttachmentArrived { hash });
+                }
+                Ok(r)
             })
             .await?
         };

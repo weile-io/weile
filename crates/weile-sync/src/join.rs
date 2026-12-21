@@ -18,6 +18,10 @@
 //! 4. B trägt A in der **neuen** Bibliothek als Gegenstelle ein und holt über eine gewöhnliche
 //!    Sitzung die Anhänge (was dabei nicht gelingt, holt später der laufende Knoten).
 //!
+//! **Tote Verbindung.** Beide Seiten geben auf, wenn die Übertragung `session::DEAD_AFTER` lang
+//! nicht vorankommt; A gibt damit auch seinen Schnappschuss-Platz frei. Solange A den Schnappschuss
+//! erst erzeugt (große Bibliothek), hält es die Leitung mit `Ping` am Leben.
+//!
 //! Die Geräteeinstellungen streicht immer A (`DEVICE_SETTINGS`); `join_from_snapshot` setzt die
 //! des Beitretenden wieder ein. Deshalb gibt es keinen Parameter dafür.
 
@@ -28,8 +32,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::sync::{mpsc, oneshot};
+use tokio::io::{AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::sync::{mpsc, oneshot, watch};
 use weile_core::library::{self, JoinReport, DB_FILE, DEVICE_SETTINGS};
 use weile_core::sync::device;
 use weile_core::{tr, Store, SyncPeer};
@@ -39,18 +43,16 @@ use crate::frame::{read_msg, read_small, write_msg};
 use crate::hello::{check_hello, HelloOutcome};
 use crate::msg::{peer_error, Msg};
 use crate::node::{
-    connect_pinned, connect_session, lock, not_paired, now_ms, own_device_id, timed, with_store,
-    Node, LEAVE_WAIT,
+    connect_pinned, connect_session, lock, lock_plain, not_paired, now_ms, own_device_id, timed,
+    with_store, Node, TestStats, LEAVE_WAIT,
 };
-use crate::session::{checked_hello, farewell_early, read_hello, unexpected, Io};
+use crate::session::{checked_hello, farewell_early, read_hello, unexpected, Alive, Io, Moving};
 use crate::{Config, PairingRequest, RejectCode, Result, SyncError};
 
 /// Teildatei des Schnappschusses neben der Datenbank.
 pub(crate) const PART_FILE: &str = "weile.db.sync-part";
 /// Ordner der Anhänge neben der Datenbank (wie in `weile_core::library`).
 const ATTACHMENTS: &str = "attachments";
-/// So lange wartet B höchstens auf das nächste Stück (A erzeugt den Schnappschuss erst).
-const SNAPSHOT_WAIT: Duration = Duration::from_secs(120);
 /// Direkt nach der Kopplung kann A die Gegenstelle noch nicht eingetragen haben: so oft und in
 /// diesem Abstand versucht B die festgenagelte Verbindung.
 const CONNECT_TRIES: u32 = 10;
@@ -62,6 +64,45 @@ const MAX_SNAPSHOT: u64 = 8 << 30;
 /// Anhänge nach dem Beitritt: Ohne Fortschritt so lange wird aufgegeben (der Knoten holt den Rest
 /// später).
 const FETCH_STALL: Duration = Duration::from_secs(30);
+/// So oft wird höchstens nachgezählt, wie viele Anhänge noch fehlen.
+const COUNT_EVERY: Duration = Duration::from_millis(250);
+
+/// Fortschritt von [`join`], in dieser Reihenfolge. Scheitert der Beitritt, bleibt die letzte
+/// Phase stehen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinPhase {
+    /// Beide Menschen vergleichen den Code.
+    WaitingForCode,
+    /// Der Schnappschuss wird geladen (Bytes). `total` 0: Das andere Gerät erzeugt ihn noch.
+    Snapshot { done: u64, total: u64 },
+    /// Die Bibliothek wird gesichert und ersetzt; das lässt sich nicht mehr abbrechen.
+    Replacing,
+    /// Die neue Bibliothek ist da, `left` Anhänge fehlen noch. Was hier nicht mehr ankommt, holt
+    /// später der laufende Knoten.
+    Attachments { left: usize },
+}
+
+/// Wohin [`join`] seinen Fortschritt meldet.
+#[derive(Clone, Copy)]
+struct Progress<'a> {
+    to: Option<&'a watch::Sender<JoinPhase>>,
+    stats: &'a TestStats,
+}
+
+impl Progress<'_> {
+    fn set(&self, phase: JoinPhase) {
+        {
+            let mut seen = lock_plain(&self.stats.join_phases);
+            if seen.last() == Some(&phase) {
+                return;
+            }
+            seen.push(phase);
+        }
+        if let Some(to) = self.to {
+            to.send_replace(phase);
+        }
+    }
+}
 
 /// Ergebnis von [`join`].
 #[derive(Debug, Clone)]
@@ -95,7 +136,8 @@ pub struct JoinError {
 }
 
 /// Tritt der Bibliothek des Geräts unter `address` bei (siehe Moduldoku). Die Kopplungsanfrage
-/// dieses Geräts (Code zum Vergleichen) kommt über `requests`.
+/// dieses Geräts (Code zum Vergleichen) kommt über `requests`, der Fortschritt über `progress`
+/// ([`JoinPhase`]; als `watch` sieht ein langsamer Empfänger nur den letzten Stand).
 ///
 /// **Neue Gerätekennung** (R23): Das Gerät koppelt und arbeitet danach unter einer neuen
 /// Kennung. Kennt der Verbund die bisherige schon (erneuter Beitritt), wüssten andere Geräte von
@@ -138,7 +180,13 @@ pub async fn join(
     config_dir: &Path,
     address: SocketAddr,
     requests: &mpsc::Sender<PairingRequest>,
+    progress: Option<&watch::Sender<JoinPhase>>,
 ) -> std::result::Result<JoinOutcome, JoinError> {
+    let progress = Progress {
+        to: progress,
+        stats: &config.test.stats,
+    };
+    progress.set(JoinPhase::WaitingForCode);
     let not_paired_yet = |error| JoinError {
         error,
         key_given_up: false,
@@ -158,6 +206,7 @@ pub async fn join(
         old_id,
         peer.clone(),
         replaced.clone(),
+        progress,
     )
     .await
     {
@@ -210,6 +259,7 @@ fn join_node(
 
 /// Alles nach der Kopplung: Schnappschuss holen, Bibliothek ersetzen, Anhänge holen. `replaced`
 /// sagt auch bei einem Fehler, ob die Bibliothek schon ersetzt ist.
+#[allow(clippy::too_many_arguments)]
 async fn take_over(
     config: &Config,
     config_dir: &Path,
@@ -218,13 +268,15 @@ async fn take_over(
     old_id: String,
     peer: SyncPeer,
     replaced: Arc<AtomicBool>,
+    progress: Progress<'_>,
 ) -> Result<JoinOutcome> {
     let part = config.db_dir.join(PART_FILE);
     // Auch bei Abbruch (Future fallen gelassen) bleibt keine Teildatei liegen. Ab dem Ersetzen
     // gehört sie dem Blocking-Abschnitt, damit sie nicht verschwindet, während er sie liest.
     let part_guard = RemoveOnDrop(part.clone());
     let max = config.test.max_snapshot.unwrap_or(MAX_SNAPSHOT);
-    receive_snapshot(node, &peer, address, &part, max).await?;
+    receive_snapshot(node, &peer, address, &part, max, progress).await?;
+    progress.set(JoinPhase::Replacing);
 
     // Die Kopplung steht in der alten Bibliothek; in der neuen fehlt sie (der Schnappschuss
     // enthält keine Gegenstellen).
@@ -255,7 +307,7 @@ async fn take_over(
     let report = blocking_result(move || swap.run()).await?;
     let device_id = report.device_id.clone();
 
-    fetch_attachments(config, &device_id, &peer_id, address).await?;
+    fetch_attachments(config, &device_id, &peer_id, address, progress).await?;
     let id = peer_id.clone();
     let peer = with_store(&config.store, move |s| {
         Ok(s.sync_peers()?.into_iter().find(|p| p.device_id == id))
@@ -457,15 +509,19 @@ async fn retry<T, F: std::future::Future<Output = Result<T>>>(
 }
 
 /// Holt den Schnappschuss nach `part` (höchstens `max` Byte; bei Fehlern bleibt eine
-/// unvollständige Datei, die der Aufrufer löscht).
+/// unvollständige Datei, die der Aufrufer löscht). Kommt [`Node::dead_after`] lang kein Byte,
+/// gibt es `Io(TimedOut)`.
 async fn receive_snapshot(
     node: &Arc<Node>,
     peer: &SyncPeer,
     address: SocketAddr,
     part: &Path,
     max: u64,
+    progress: Progress<'_>,
 ) -> Result<()> {
-    let (mut r, mut w) = greet(node, peer, address).await?;
+    progress.set(JoinPhase::Snapshot { done: 0, total: 0 });
+    let (r, mut w) = greet(node, peer, address).await?;
+    let mut r = Alive::new(r, node.dead_after());
     write_msg(&mut w, &Msg::SnapshotReq).await?;
 
     let p = part.to_path_buf();
@@ -478,18 +534,11 @@ async fn receive_snapshot(
     .await?;
     let (mut written, mut expected) = (0u64, None);
     loop {
-        let m = tokio::time::timeout(SNAPSHOT_WAIT, read_msg(&mut r))
-            .await
-            .map_err(|_| {
-                SyncError::Io(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    tr!(
-                        "Zeitüberschreitung beim Schnappschuss",
-                        "Snapshot timed out"
-                    ),
-                ))
-            })??;
-        let (offset, total, data) = match m {
+        // Während das vorige Stück geschrieben wurde, hat niemand gelesen.
+        r.restart();
+        let (offset, total, data) = match read_msg(&mut r).await? {
+            // A erzeugt den Schnappschuss noch.
+            Msg::Ping => continue,
             Msg::SnapshotChunk {
                 offset,
                 total,
@@ -522,6 +571,10 @@ async fn receive_snapshot(
         })
         .await?;
         written = end;
+        progress.set(JoinPhase::Snapshot {
+            done: written,
+            total,
+        });
         if written == total {
             break;
         }
@@ -546,7 +599,16 @@ async fn fetch_attachments(
     device_id: &str,
     peer_id: &str,
     address: SocketAddr,
+    progress: Progress<'_>,
 ) -> Result<()> {
+    let count = async || {
+        // Nur Anzeige: Ein Lesefehler hält den Beitritt nicht auf.
+        let left = with_store(&config.store, |s| Ok(s.missing_attachments()?.len())).await;
+        if let Ok(left) = left {
+            progress.set(JoinPhase::Attachments { left });
+        }
+    };
+    count().await;
     let (tx, _rx) = mpsc::channel(1);
     let store = config.store.clone();
     let node = Node::new(config.for_store(store.clone())?, device_id.to_string(), tx);
@@ -559,6 +621,7 @@ async fn fetch_attachments(
         let _ = done_tx.send(());
     });
     let (mut last, mut since) = (u64::MAX, tokio::time::Instant::now());
+    let (mut counted, mut counted_at) = (0, tokio::time::Instant::now());
     loop {
         tokio::select! {
             _ = &mut done => break,
@@ -580,8 +643,13 @@ async fn fetch_attachments(
         } else if since.elapsed() > FETCH_STALL {
             break;
         }
+        if now != counted && counted_at.elapsed() >= COUNT_EVERY {
+            count().await;
+            (counted, counted_at) = (now, tokio::time::Instant::now());
+        }
     }
     node.stop_and_wait().await;
+    count().await;
     Ok(())
 }
 
@@ -607,14 +675,16 @@ impl Drop for RemoveOnDrop {
 ///
 /// `peer` ist die beitretende Gegenstelle, `since` der Vergessens-Zähler von vor ihrem
 /// Nachschlagen: Ist sie beim Erzeugen nicht mehr gekoppelt (geprüft unter derselben Sperre wie
-/// `VACUUM INTO`) oder wird sie während der Übertragung entfernt, gibt es `Err(not_paired)`.
+/// `VACUUM INTO`) oder wird sie während der Übertragung entfernt, gibt es `Err(not_paired)`. Nimmt
+/// sie [`Node::dead_after`] lang nichts mehr ab, endet die Übertragung mit `Io(TimedOut)`.
 pub(crate) async fn serve_snapshot(
     node: &Arc<Node>,
-    mut w: WriteHalf<Io>,
+    w: WriteHalf<Io>,
     mut r: ReadHalf<Io>,
     peer: &SyncPeer,
     since: u64,
 ) -> Result<()> {
+    let mut w = Moving::new(w, node.dead_after());
     match timed(read_small(&mut r)).await?? {
         Msg::SnapshotReq => {}
         // Der Beitritt ist drüben gescheitert: Kopplung zurücknehmen (siehe `give_up`).
@@ -649,7 +719,14 @@ pub(crate) async fn serve_snapshot(
     let dir = node.db_dir.clone();
     blocking(move || std::fs::create_dir_all(dir)).await?;
     let (t, fp) = (tmp.clone(), peer.fingerprint.clone());
-    let built = with_store(&node.store, move |s| {
+    let hooks = node.hooks.clone();
+    let build = with_store(&node.store, move |s| {
+        if let Some(hold) = hooks.hold_snapshot.as_ref() {
+            hooks.stats.held_snapshots.fetch_add(1, Ordering::SeqCst);
+            while hold.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         if s.peer_by_fingerprint(&fp)?.is_none() {
             return Err(not_paired());
         }
@@ -657,9 +734,8 @@ pub(crate) async fn serve_snapshot(
         s.ensure_library_id()?;
         s.sync_snapshot(&t, DEVICE_SETTINGS)?;
         Ok(())
-    })
-    .await;
-    if let Err(e) = built {
+    });
+    if let Err(e) = keep_alive(&mut w, node.ping_every(), build).await {
         farewell_early(&mut w, &mut r, Some(&e)).await;
         return Err(e);
     }
@@ -706,9 +782,62 @@ pub(crate) async fn serve_snapshot(
     Ok(())
 }
 
+/// Wartet auf `work` und schickt währenddessen Lebenszeichen. Reißt die Verbindung ab, kommt der
+/// Fehler erst nach `work`: `VACUUM INTO` lässt sich nicht abbrechen, und seine Datei kann vorher
+/// niemand löschen.
+async fn keep_alive<W: AsyncWrite + Unpin, T>(
+    w: &mut W,
+    every: Duration,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::pin!(work);
+    loop {
+        match tokio::time::timeout(every, &mut work).await {
+            Ok(done) => return done,
+            Err(_) => {
+                if let Err(e) = write_msg(w, &Msg::Ping).await {
+                    work.await?;
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lebenszeichen gehen raus, solange gearbeitet wird; ist die Verbindung weg, wird die Arbeit
+    /// trotzdem abgewartet.
+    #[tokio::test]
+    async fn keep_alive_pings_and_waits_for_the_work() {
+        let every = Duration::from_millis(20);
+        let (mut a, mut b) = tokio::io::duplex(1024);
+        let (go, wait) = oneshot::channel();
+        let read = async {
+            for _ in 0..3 {
+                assert_eq!(read_msg(&mut b).await.unwrap(), Msg::Ping);
+            }
+            go.send(()).unwrap();
+        };
+        let work = async {
+            wait.await.unwrap();
+            Ok(7)
+        };
+        let (r, ()) = tokio::join!(keep_alive(&mut a, every, work), read);
+        assert_eq!(r.unwrap(), 7);
+
+        drop(b);
+        let mut done = false;
+        let work = async {
+            tokio::time::sleep(every * 5).await;
+            done = true;
+            Ok(())
+        };
+        assert!(keep_alive(&mut a, every, work).await.is_err());
+        assert!(done);
+    }
 
     /// Eine Gesamtfrist über alle Versuche; ein hängender zählt mit.
     #[tokio::test]

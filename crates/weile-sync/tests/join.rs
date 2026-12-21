@@ -9,7 +9,8 @@ use common::*;
 use tokio::sync::mpsc;
 use weile_core::Store;
 use weile_sync::{
-    join, Identity, JoinError, JoinOutcome, PairingRequest, RejectCode, SyncError, TestHooks,
+    join, Identity, JoinError, JoinOutcome, JoinPhase, PairingRequest, RejectCode, SyncError,
+    TestHooks,
 };
 
 /// Beantwortet die Kopplungsanfragen des Beitretenden mit `ok`.
@@ -76,9 +77,15 @@ async fn join_takes_over_library() {
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
 
-    let outcome = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true))
-        .await
-        .unwrap();
+    let outcome = join(
+        &config_b,
+        &d.0.join("cfg-b"),
+        a.run.addr,
+        &confirmer(true),
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         *wal_at_replace.lock().unwrap(),
         Some(false),
@@ -170,7 +177,13 @@ async fn join_refused_when_declined() {
 
         let r = tokio::time::timeout(
             Duration::from_secs(20),
-            join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(b_ok)),
+            join(
+                &config_b,
+                &d.0.join("cfg-b"),
+                a.run.addr,
+                &confirmer(b_ok),
+                None,
+            ),
         )
         .await
         .expect("kein Hängen");
@@ -218,7 +231,14 @@ async fn failed_replace_restores_old_library() {
         ..Default::default()
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
-    let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
+    let r = join(
+        &config_b,
+        &d.0.join("cfg-b"),
+        a.run.addr,
+        &confirmer(true),
+        None,
+    )
+    .await;
     assert!(
         matches!(failure(&r), Some(SyncError::Io(_))),
         "{:?}",
@@ -256,7 +276,7 @@ async fn failed_replace_restores_old_library() {
     };
     a.allow();
     let old = again(config_b.identity.to_pkcs8().to_vec());
-    let e = join(&old, &cfg, a.run.addr, &confirmer(true))
+    let e = join(&old, &cfg, a.run.addr, &confirmer(true), None)
         .await
         .unwrap_err();
     let removed = Some(RejectCode::Removed);
@@ -266,7 +286,7 @@ async fn failed_replace_restores_old_library() {
     );
     assert!(!e.key_given_up, "nicht gekoppelt");
     let fresh = again(Identity::generate().unwrap().to_pkcs8().to_vec());
-    join(&fresh, &cfg, a.run.addr, &confirmer(true))
+    join(&fresh, &cfg, a.run.addr, &confirmer(true), None)
         .await
         .unwrap();
     assert_eq!(
@@ -303,7 +323,7 @@ async fn failed_join_names_unreachable_device() {
         ..Default::default()
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
-    let e = join(&config_b, &d.0.join("cfg-b"), addr, &confirmer(true))
+    let e = join(&config_b, &d.0.join("cfg-b"), addr, &confirmer(true), None)
         .await
         .unwrap_err();
     stopper.await.unwrap();
@@ -323,7 +343,7 @@ async fn unwritable_device_file_keeps_old_library() {
     let cfg = d.0.join("cfg-b");
     std::fs::write(&cfg, b"kein Ordner").unwrap();
     let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
-    let r = join(&config_b, &cfg, a.run.addr, &confirmer(true)).await;
+    let r = join(&config_b, &cfg, a.run.addr, &confirmer(true), None).await;
     assert!(r.is_err());
     let mut s = store_b.lock().unwrap();
     assert_eq!(s.library_id().unwrap(), library_b);
@@ -342,7 +362,14 @@ async fn oversized_snapshot_rejected() {
         ..Default::default()
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
-    let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
+    let r = join(
+        &config_b,
+        &d.0.join("cfg-b"),
+        a.run.addr,
+        &confirmer(true),
+        None,
+    )
+    .await;
     assert!(
         matches!(failure(&r), Some(SyncError::Protocol(_))),
         "{:?}",
@@ -379,7 +406,8 @@ async fn removed_during_hello_gets_no_snapshot() {
     let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
     let addr = a.run.addr;
     let cfg = d.0.join("cfg-b");
-    let joining = tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true)).await });
+    let joining =
+        tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true), None).await });
     wait_until(
         Duration::from_secs(10),
         "A hält vor dem Schnappschuss",
@@ -417,7 +445,13 @@ async fn removed_during_hello_gets_no_snapshot() {
     let config_c = config(&d.0, store_c.clone(), "dev-c", TestHooks::default());
     tokio::time::timeout(
         Duration::from_secs(20),
-        join(&config_c, &d.0.join("cfg-c"), a.run.addr, &confirmer(true)),
+        join(
+            &config_c,
+            &d.0.join("cfg-c"),
+            a.run.addr,
+            &confirmer(true),
+            None,
+        ),
     )
     .await
     .expect("kein Hängen")
@@ -456,7 +490,8 @@ async fn removed_during_transfer_aborts_snapshot() {
     let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
     let addr = a.run.addr;
     let cfg = d.0.join("cfg-b");
-    let joining = tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true)).await });
+    let joining =
+        tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true), None).await });
     wait_until(Duration::from_secs(20), "erstes Stück gesendet", || {
         hooks.stats.snapshot_chunks.load(Ordering::SeqCst) >= 1
     })
@@ -499,7 +534,8 @@ async fn cancelled_join_leaves_file_backed_store() {
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
     let cfg = d.0.join("cfg-b");
     let addr = a.run.addr;
-    let joining = tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true)).await });
+    let joining =
+        tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true), None).await });
     wait_until(Duration::from_secs(20), "Ersetzen begonnen", || {
         entered.load(Ordering::SeqCst)
     })
@@ -533,7 +569,14 @@ async fn failed_reopen_reports_unavailable() {
         ..Default::default()
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
-    let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
+    let r = join(
+        &config_b,
+        &d.0.join("cfg-b"),
+        a.run.addr,
+        &confirmer(true),
+        None,
+    )
+    .await;
     let Some(SyncError::Unavailable(text)) = failure(&r) else {
         panic!("{:?}", r.err())
     };
@@ -555,9 +598,15 @@ async fn error_after_replace_says_so() {
         ..Default::default()
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
-    let e = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true))
-        .await
-        .unwrap_err();
+    let e = join(
+        &config_b,
+        &d.0.join("cfg-b"),
+        a.run.addr,
+        &confirmer(true),
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(e.error.to_string().contains("danach"), "{e}");
     assert!(e.key_given_up && e.replaced);
     assert_eq!(e.still_paired, None);
@@ -568,4 +617,68 @@ async fn error_after_replace_says_so() {
     );
     assert!(s.get_document(&id_b).is_err());
     assert!(s.sync_peers().unwrap().is_empty());
+}
+
+/// Fortschritt eines Beitritts: Phasen in fester Reihenfolge, der Schnappschuss vollständig.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn join_reports_progress() {
+    let d = tmp("join-progress");
+    let t = now_ms() - 30 * MIN;
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    // Gut 2 MiB Datenbank: mehrere Stücke.
+    for i in 0..2 {
+        let text: String = bytes(1_100_000, i)
+            .iter()
+            .map(|b| char::from(b'a' + b % 26))
+            .collect();
+        note(&mut sa, &text, t + i as i64);
+    }
+    for i in 0..3 {
+        attach(&mut sa, &format!("{i}.bin"), &bytes(MIB, 10 + i), t);
+    }
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    a.allow();
+    let store_b = Arc::new(Mutex::new(open_lib(&d.0, "dev-b")));
+    let hooks = TestHooks::default();
+    let config_b = config(&d.0, store_b, "dev-b", hooks.clone());
+    let (tx, rx) = tokio::sync::watch::channel(JoinPhase::WaitingForCode);
+    let cfg = d.0.join("cfg-b");
+    join(&config_b, &cfg, a.run.addr, &confirmer(true), Some(&tx))
+        .await
+        .unwrap();
+
+    // `watch` behält nur den letzten Wert; der Haken hat alle.
+    let seen = hooks.stats.join_phases.lock().unwrap().clone();
+    assert_eq!(Some(&*rx.borrow()), seen.last());
+    let rank = |p: &JoinPhase| match p {
+        JoinPhase::WaitingForCode => 0,
+        JoinPhase::Snapshot { .. } => 1,
+        JoinPhase::Replacing => 2,
+        JoinPhase::Attachments { .. } => 3,
+    };
+    let mut order: Vec<i32> = seen.iter().map(rank).collect();
+    assert!(order.is_sorted(), "{seen:?}");
+    order.dedup();
+    assert_eq!(order, [0, 1, 2, 3], "{seen:?}");
+    let snapshot: Vec<(u64, u64)> = seen
+        .iter()
+        .filter_map(|p| match p {
+            JoinPhase::Snapshot { done, total } => Some((*done, *total)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(snapshot[0], (0, 0), "noch nichts da, Größe unbekannt");
+    assert!(snapshot.len() > 3 && snapshot.is_sorted(), "{snapshot:?}");
+    let (done, total) = snapshot[snapshot.len() - 1];
+    assert!(done == total && total > 2 * MIB as u64, "{snapshot:?}");
+    let left: Vec<usize> = seen
+        .iter()
+        .filter_map(|p| match p {
+            JoinPhase::Attachments { left } => Some(*left),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((left[0], left[left.len() - 1]), (3, 0), "{left:?}");
+    assert!(left.is_sorted_by(|a, b| a > b), "{left:?}");
 }

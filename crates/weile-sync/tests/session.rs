@@ -111,7 +111,7 @@ impl Node {
     }
 
     fn connect(&self, to: &Node) {
-        self.run.connect(&to.id(), to.run.addr);
+        self.run.connect(&to.id(), vec![to.run.addr]);
     }
 
     /// Neustart mit demselben Store und Schlüssel.
@@ -588,9 +588,9 @@ async fn unservable_want_not_repeated_over_network() {
     })
     .await;
     assert_eq!(wants(&a), 1);
-    // Neue Sitzung: kein erneuter Wunsch.
+    // Neue Sitzung (C startet neu, `connect` allein ersetzt keine laufende): kein erneuter Wunsch.
+    let c = c.restart(&lib.dir.0, TestHooks::default()).await;
     let before = a.peer(&c).last_sync.unwrap();
-    let sent = (wants(&a), wants(&c));
     tokio::time::sleep(Duration::from_millis(5)).await;
     c.connect(&a);
     wait_until(
@@ -599,7 +599,7 @@ async fn unservable_want_not_repeated_over_network() {
         || a.peer(&c).last_sync.is_some_and(|t| t > before),
     )
     .await;
-    assert_eq!((wants(&a), wants(&c)), sent);
+    assert_eq!((wants(&a), wants(&c)), (1, 0));
     assert!(a.store.lock().unwrap().wanted_objects().unwrap().is_empty());
     clean(&a);
     clean(&c);

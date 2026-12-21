@@ -47,7 +47,8 @@
 //! Empfänger zählt jedes gelesene Byte ([`Alive`]): Kommt [`DEAD_AFTER`] lang keines, endet die
 //! Sitzung mit `Io(TimedOut)` ohne Abschied, der Platz wird frei. Solange die Leseaufgabe eine
 //! Nachricht nicht übergeben kann (Puffer voll, langes Einspielen), liest sie nicht, und die
-//! Frist läuft nicht; danach beginnt sie neu.
+//! Frist läuft nicht; danach beginnt sie neu. Beim Schnappschuss für einen Beitretenden gibt es
+//! keine Schreibaufgabe; dort begrenzt [`Moving`] das Schreiben auf dieselbe Frist.
 //!
 //! **Beitritt.** Meldet die Gegenstelle in der Begrüßung `joining`, gibt es keinen Abgleich: Sie
 //! bekommt auf `SnapshotReq` den Schnappschuss (`join::serve_snapshot`) oder nimmt mit `Leave`
@@ -294,10 +295,11 @@ async fn session(
     .await?;
 
     let (tx, rx) = mpsc::channel(INCOMING_QUEUE);
-    let hooks = &node.hooks;
-    let ping_every = hooks.ping_ms.map_or(PING_EVERY, Duration::from_millis);
-    let dead_after = hooks.dead_ms.map_or(DEAD_AFTER, Duration::from_millis);
-    let reader = Abort(tokio::spawn(read_loop(Alive::new(r, dead_after), tx)));
+    let ping_every = node.ping_every();
+    let reader = Abort(tokio::spawn(read_loop(
+        Alive::new(r, node.dead_after()),
+        tx,
+    )));
     let queued = Arc::new(AtomicUsize::new(0));
     let writer = tokio::spawn(write_loop(w, out_rx, queued.clone(), ping_every));
     let jobs = reg.jobs.take().expect("Auftragskanal der Anmeldung");
@@ -420,16 +422,21 @@ pub(crate) async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello>
 
 /// Vor dem Austausch beenden: `Error` (nur die Art, wenn `e` gesetzt), `Bye`, Schreibseite
 /// schließen und kurz auf das Ende der Gegenstelle warten, damit die Nachrichten nicht durch ein
-/// Zurücksetzen der Verbindung verloren gehen.
-pub(crate) async fn farewell_early(
-    w: &mut WriteHalf<Io>,
+/// Zurücksetzen der Verbindung verloren gehen. Kommt schon das Schreiben nicht durch, gibt es
+/// nichts abzuwarten.
+pub(crate) async fn farewell_early<W: AsyncWrite + Unpin>(
+    w: &mut W,
     r: &mut ReadHalf<Io>,
     e: Option<&SyncError>,
 ) {
     if let Some(e) = e {
-        let _ = write_msg(w, &error_msg(e)).await;
+        if write_msg(w, &error_msg(e)).await.is_err() {
+            return;
+        }
     }
-    let _ = write_msg(w, &Msg::Bye).await;
+    if write_msg(w, &Msg::Bye).await.is_err() {
+        return;
+    }
     let _ = w.shutdown().await;
     let _ = tokio::time::timeout(FAREWELL, async {
         for _ in 0..8 {
@@ -468,14 +475,14 @@ fn timed_out(e: &SyncError) -> bool {
 
 /// Leseseite mit Frist: Jedes empfangene Byte zählt als Lebenszeichen, auch mitten im Rahmen.
 /// Kommt `limit` lang keines, scheitert das Lesen mit `TimedOut`.
-struct Alive<R> {
+pub(crate) struct Alive<R> {
     inner: R,
     limit: Duration,
     deadline: Pin<Box<tokio::time::Sleep>>,
 }
 
 impl<R> Alive<R> {
-    fn new(inner: R, limit: Duration) -> Alive<R> {
+    pub(crate) fn new(inner: R, limit: Duration) -> Alive<R> {
         Alive {
             inner,
             limit,
@@ -484,9 +491,78 @@ impl<R> Alive<R> {
     }
 
     /// Die Frist beginnt neu.
-    fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         let at = tokio::time::Instant::now() + self.limit;
         self.deadline.as_mut().reset(at);
+    }
+}
+
+/// Die Gegenstelle ist verstummt.
+fn silent() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        tr!(
+            "Die Gegenstelle meldet sich nicht mehr",
+            "The peer stopped responding"
+        ),
+    )
+}
+
+/// Schreibseite mit Frist, Gegenstück zu [`Alive`]: Nimmt die Verbindung `limit` lang nichts mehr
+/// ab, scheitert das Schreiben mit `TimedOut`. Jeder Fortschritt zählt, auch mitten im Rahmen;
+/// Pausen zwischen zwei Schreibvorgängen zählen nicht.
+pub(crate) struct Moving<W> {
+    inner: W,
+    limit: Duration,
+    /// Frist des laufenden Wartens; `None`, solange es vorangeht.
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<W> Moving<W> {
+    pub(crate) fn new(inner: W, limit: Duration) -> Moving<W> {
+        Moving {
+            inner,
+            limit,
+            deadline: None,
+        }
+    }
+
+    fn watch<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        poll: Poll<std::io::Result<T>>,
+    ) -> Poll<std::io::Result<T>> {
+        if poll.is_ready() {
+            self.deadline = None;
+            return poll;
+        }
+        let limit = self.limit;
+        self.deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)))
+            .as_mut()
+            .poll(cx)
+            .map(|()| Err(silent()))
+    }
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for Moving<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let p = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.watch(cx, p)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let p = Pin::new(&mut self.inner).poll_flush(cx);
+        self.watch(cx, p)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let p = Pin::new(&mut self.inner).poll_shutdown(cx);
+        self.watch(cx, p)
     }
 }
 
@@ -501,15 +577,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for Alive<R> {
             self.restart();
             return Poll::Ready(r);
         }
-        self.deadline.as_mut().poll(cx).map(|()| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                tr!(
-                    "Die Gegenstelle meldet sich nicht mehr",
-                    "The peer stopped responding"
-                ),
-            ))
-        })
+        self.deadline.as_mut().poll(cx).map(|()| Err(silent()))
     }
 }
 
@@ -1132,8 +1200,10 @@ impl Exchange {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
         self.hold_import_for_test().await;
+        let events = self.node.events.clone();
         let (report, vector) = with_store(&self.node.store, move |s| {
             let report = s.import_changes(&pkg, now_ms())?;
+            events.imported(&report);
             Ok((report, s.version_vector()?))
         })
         .await?;
@@ -1156,8 +1226,11 @@ impl Exchange {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
         self.hold_import_for_test().await;
+        let events = self.node.events.clone();
         let report = with_store(&self.node.store, move |s| {
-            Ok(s.import_repair(&pkg, now_ms())?)
+            let report = s.import_repair(&pkg, now_ms())?;
+            events.imported(&report);
+            Ok(report)
         })
         .await?;
         self.forget_removed(&report.peers_removed);
@@ -1338,6 +1411,32 @@ mod tests {
         let e = rx.recv().await.unwrap().unwrap_err();
         assert!(timed_out(&e), "{e}");
         assert!(start.elapsed() >= limit * 9 / 10, "{:?}", start.elapsed());
+    }
+
+    /// Solange Bytes abfließen, darf ein Rahmen länger dauern als die Frist; erst wenn nichts mehr
+    /// abfließt, scheitert das Schreiben.
+    #[tokio::test]
+    async fn moving_write_fails_only_when_stuck() {
+        use tokio::io::AsyncReadExt as _;
+        let limit = Duration::from_millis(400);
+        let (a, mut b) = tokio::io::duplex(16);
+        let mut w = Moving::new(a, limit);
+        let start = std::time::Instant::now();
+        let read = async {
+            let mut buf = [0u8; 16];
+            for _ in 0..12 {
+                tokio::time::sleep(limit / 8).await;
+                b.read_exact(&mut buf).await.unwrap();
+            }
+        };
+        let (done, ()) = tokio::join!(w.write_all(&[7; 12 * 16]), read);
+        done.unwrap();
+        assert!(start.elapsed() > limit);
+        // Eine Pause zählt nicht.
+        tokio::time::sleep(limit * 2).await;
+        w.write_all(&[7; 16]).await.unwrap();
+        let e = w.write_all(&[7; 1]).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
     }
 
     /// Ein `Ping` geht nur raus, wenn sonst nichts geschrieben wurde.

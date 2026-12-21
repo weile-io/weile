@@ -6,7 +6,7 @@ mod common;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -15,7 +15,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpSocket, TcpStream};
 use weile_core::backup::Reason;
 use weile_core::Store;
-use weile_sync::TestHooks;
+use weile_sync::{join, JoinError, JoinOutcome, PairingRequest, SyncError, TestHooks};
 
 const PING: u64 = 100;
 const DEAD: u64 = 400;
@@ -142,7 +142,7 @@ async fn devices(dir: &Path, notes: usize, ha: TestHooks, hb: TestHooks) -> (Nod
 /// `from` verbindet sich über einen Vermittler mit `to`; wartet, bis beide abgeglichen sind.
 async fn connect_via_proxy(from: &Node, to: &Node) -> Proxy {
     let proxy = Proxy::new(to.run.addr).await;
-    from.run.connect(&to.id(), proxy.addr);
+    from.run.connect(&to.id(), vec![proxy.addr]);
     wait_until(CONVERGE, "verbunden und abgeglichen", || {
         both(from, to, |n, other| {
             connected(n) && n.peer(other).is_some_and(|p| p.last_sync.is_some())
@@ -424,5 +424,112 @@ async fn stop_during_a_long_import() {
         "{:?}",
         start.elapsed()
     );
+    a.run.stop().await;
+}
+
+/// Bibliothek mit gut 12 MiB: mehr, als die Puffer zweier Verbindungen aufnehmen.
+fn big_library(dir: &Path) -> Store {
+    let mut s = open_lib(dir, "dev-a");
+    s.ensure_library_id().unwrap();
+    for i in 0..3u8 {
+        let text = char::from(b'a' + i).to_string().repeat(2 * MIB);
+        note(&mut s, &text, now_ms() - 10 * MIN);
+    }
+    s
+}
+
+/// `device` tritt über `addr` mit einem frischen Schlüssel bei.
+async fn join_as(
+    dir: &Path,
+    device: &str,
+    addr: SocketAddr,
+    hooks: TestHooks,
+) -> Result<JoinOutcome, JoinError> {
+    let store = Arc::new(Mutex::new(open_lib(dir, device)));
+    let config = config(dir, store, device, hooks);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<PairingRequest>(1);
+    tokio::spawn(async move {
+        while let Some(r) = rx.recv().await {
+            r.confirm(true);
+        }
+    });
+    let cfg = dir.join(format!("cfg-{device}"));
+    join(&config, &cfg, addr, &tx, None).await
+}
+
+/// Frist für den Beitritt: großzügig, die Stücke gehen auch auf langsamen Rechnern schneller.
+fn join_hooks() -> TestHooks {
+    TestHooks {
+        dead_ms: Some(2_000),
+        ..hooks()
+    }
+}
+
+/// Der Beitretende verschwindet mitten in der Übertragung: Beide Seiten geben nach der Frist auf,
+/// und der Platz für Schnappschüsse wird wieder frei.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn vanished_joiner_frees_the_snapshot_slot() {
+    let d = tmp("live-join");
+    let ha = TestHooks {
+        chunk_delay_ms: Some(50),
+        ..join_hooks()
+    };
+    let a = launch(&d.0, big_library(&d.0), "dev-a", ha, true).await;
+    a.allow();
+    let proxy = Proxy::new(a.run.addr).await;
+    let (dir, addr) = (d.0.clone(), proxy.addr);
+    let joining = tokio::spawn(async move { join_as(&dir, "dev-b", addr, join_hooks()).await });
+    wait_until(CONVERGE, "erstes Stück gesendet", || {
+        a.hooks.stats.snapshot_chunks.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    proxy.silence();
+    let e = tokio::time::timeout(Duration::from_secs(40), joining)
+        .await
+        .expect("B gibt auf")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(&e.error, SyncError::Io(io) if io.kind() == std::io::ErrorKind::TimedOut),
+        "{e:?}"
+    );
+
+    // Bis A den Platz freigibt, heißt es „beschäftigt“.
+    let start = Instant::now();
+    for n in 0.. {
+        a.allow();
+        match join_as(&d.0, &format!("dev-c{n}"), a.run.addr, join_hooks()).await {
+            Ok(_) => break,
+            Err(e) => assert!(start.elapsed() < Duration::from_secs(40), "{e:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    a.run.stop().await;
+}
+
+/// Das Erzeugen des Schnappschusses dauert länger als die Frist: Lebenszeichen halten die Leitung.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_snapshot_production_is_not_death() {
+    let d = tmp("live-slow");
+    let hold = Arc::new(AtomicBool::new(true));
+    let ha = TestHooks {
+        hold_snapshot: Some(hold.clone()),
+        ..join_hooks()
+    };
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    note(&mut sa, "A", now_ms() - 10 * MIN);
+    let a = launch(&d.0, sa, "dev-a", ha, true).await;
+    a.allow();
+    let (dir, addr) = (d.0.clone(), a.run.addr);
+    let joining = tokio::spawn(async move { join_as(&dir, "dev-b", addr, join_hooks()).await });
+    wait_until(CONVERGE, "A erzeugt den Schnappschuss", || {
+        a.hooks.stats.held_snapshots.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(5_000)).await;
+    assert!(!joining.is_finished(), "B gibt zu früh auf");
+    hold.store(false, Ordering::SeqCst);
+    joining.await.unwrap().unwrap();
     a.run.stop().await;
 }

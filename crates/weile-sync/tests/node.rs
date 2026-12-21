@@ -8,16 +8,19 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use weile_core::backup::Reason;
-use weile_core::{Store, SyncPeer};
+use weile_core::{Store, SyncObject, SyncPeer};
 use weile_sync::tls::{server_config, PeerCheck};
 use weile_sync::{
-    start, Config, Identity, PeerStatus, RejectCode, Running, SyncError, TestHooks, TestStats,
+    first_reachable, start, Config, Identity, NodeEvent, PeerStatus, RejectCode, Running,
+    SyncError, TestHooks, TestStats,
 };
 
 const CONVERGE: Duration = Duration::from_secs(20);
@@ -69,7 +72,7 @@ impl Dev {
     }
 
     fn connect(&self, to: &Dev) {
-        self.run.connect(&to.id(), to.run.addr);
+        self.run.connect(&to.id(), vec![to.run.addr]);
     }
 
     fn has_doc(&self, id: &str) -> bool {
@@ -102,6 +105,18 @@ async fn launch_at(
     listen: SocketAddr,
     hooks: TestHooks,
 ) -> Dev {
+    launch_with(dir, store, key, name, listen, hooks, None).await
+}
+
+async fn launch_with(
+    dir: &Path,
+    store: Arc<Mutex<Store>>,
+    key: Vec<u8>,
+    name: &str,
+    listen: SocketAddr,
+    hooks: TestHooks,
+    events: Option<mpsc::UnboundedSender<NodeEvent>>,
+) -> Dev {
     let mut config = Config::new(
         store.clone(),
         Identity::from_pkcs8(&key).unwrap(),
@@ -113,6 +128,7 @@ async fn launch_at(
     );
     let stats = hooks.stats.clone();
     config.test = hooks;
+    config.events = events;
     let run = start(config).await.unwrap();
     let mut rx = run.pairing_requests();
     tokio::spawn(async move {
@@ -131,6 +147,16 @@ async fn launch_at(
 
 /// Gerät `device` als Kopie von `seed` (gleiche Bibliothek).
 async fn dev_with(dir: &Path, seed: &Store, device: &str, hooks: TestHooks) -> Dev {
+    dev_events(dir, seed, device, hooks, None).await
+}
+
+async fn dev_events(
+    dir: &Path,
+    seed: &Store,
+    device: &str,
+    hooks: TestHooks,
+    events: Option<mpsc::UnboundedSender<NodeEvent>>,
+) -> Dev {
     let info = seed
         .backup_now(&dir.join("twin-backups"), Reason::Manual, now_ms())
         .unwrap();
@@ -145,7 +171,7 @@ async fn dev_with(dir: &Path, seed: &Store, device: &str, hooks: TestHooks) -> D
     let store = Arc::new(Mutex::new(open_lib(dir, device)));
     let key = Identity::generate().unwrap().to_pkcs8();
     let any = "127.0.0.1:0".parse().unwrap();
-    launch_at(dir, store, key, device, any, hooks).await
+    launch_with(dir, store, key, device, any, hooks, events).await
 }
 
 async fn dev(dir: &Path, seed: &Store, device: &str) -> Dev {
@@ -1276,7 +1302,7 @@ async fn only_left_confirms_a_leave() {
         };
         b.store.lock().unwrap().add_sync_peer(&peer).unwrap();
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        b.run.connect("dev-fake", l.local_addr().unwrap());
+        b.run.connect("dev-fake", vec![l.local_addr().unwrap()]);
         let serve = async {
             let (mut tcp, _) = l.accept().await.unwrap();
             assert_eq!(tcp.read_u8().await.unwrap(), b'S');
@@ -1354,4 +1380,364 @@ async fn leave_is_bounded_while_the_library_is_locked() {
     holder.join().unwrap();
     a.run.stop().await;
     b.run.stop().await;
+}
+
+/// Nächstes Ereignis, für das `f` etwas liefert (andere werden übergangen).
+async fn next_event<T>(
+    rx: &mut mpsc::UnboundedReceiver<NodeEvent>,
+    what: &str,
+    f: impl Fn(&NodeEvent) -> Option<T>,
+) -> T {
+    let find = async {
+        loop {
+            let e = rx.recv().await.expect("Knoten läuft");
+            if let Some(t) = f(&e) {
+                return t;
+            }
+        }
+    };
+    tokio::time::timeout(CONVERGE, find)
+        .await
+        .unwrap_or_else(|_| panic!("kein Ereignis: {what}"))
+}
+
+/// Alles, was schon da ist.
+fn drain(rx: &mut mpsc::UnboundedReceiver<NodeEvent>) -> Vec<NodeEvent> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+fn imported(e: &NodeEvent) -> bool {
+    matches!(e, NodeEvent::Imported { .. })
+}
+
+/// Je Art der Änderung ein `Imported` mit den betroffenen Objekten, auch nach einer Reparatur;
+/// ohne Änderung keines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn import_reports_changed_documents() {
+    let d = tmp("node-events");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let b = dev_events(&d.0, &s, "dev-b", TestHooks::default(), Some(tx)).await;
+    couple(&a, &b).await;
+    b.connect(&a);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+
+    let doc = notes(&a, 1, "neu")[0].clone();
+    a.run.notify_changed();
+    let calendars = next_event(&mut rx, "Notiz", |e| match e {
+        NodeEvent::Imported {
+            documents,
+            calendars,
+            ..
+        } => documents.contains(&doc).then_some(*calendars),
+        _ => None,
+    })
+    .await;
+    assert!(!calendars);
+    assert!(b.has_doc(&doc), "erst gespeichert, dann gemeldet");
+
+    person(&mut a.store.lock().unwrap(), "Anna", now_ms());
+    a.run.notify_changed();
+    next_event(&mut rx, "Person", |e| match e {
+        NodeEvent::Imported { people, .. } => (!people.is_empty()).then_some(()),
+        _ => None,
+    })
+    .await;
+
+    a.store
+        .lock()
+        .unwrap()
+        .add_calendar("Team", "https://example.org/team.ics", now_ms())
+        .unwrap();
+    a.run.notify_changed();
+    next_event(&mut rx, "Kalender", |e| {
+        matches!(
+            e,
+            NodeEvent::Imported {
+                calendars: true,
+                ..
+            }
+        )
+        .then_some(())
+    })
+    .await;
+
+    purge(&a, &doc);
+    next_event(&mut rx, "Löschung", |e| match e {
+        NodeEvent::Imported { removed, .. } => removed
+            .contains(&SyncObject::Document(doc.clone()))
+            .then_some(()),
+        _ => None,
+    })
+    .await;
+    assert!(!b.has_doc(&doc));
+
+    // Alles noch einmal: nichts Neues, also kein Ereignis.
+    let kept = notes(&a, 1, "bleibt")[0].clone();
+    a.run.notify_changed();
+    wait_until(CONVERGE, "Notiz auf B", || b.has_doc(&kept)).await;
+    a.run.check_now(&b.id()).await.unwrap();
+    drain(&mut rx);
+    let imports = b.stats().imports.load(Ordering::SeqCst);
+    b.run.resync_all(&a.id()).await.unwrap();
+    assert!(b.stats().imports.load(Ordering::SeqCst) > imports);
+    let seen = drain(&mut rx);
+    assert!(!seen.iter().any(imported), "{seen:?}");
+
+    // B verliert eine Version; die Reparatur meldet sie.
+    let lost = rusqlite::Connection::open(d.0.join("dev-b/weile.db")).unwrap();
+    let n = lost
+        .execute(
+            "DELETE FROM sync_changes WHERE uid IN \
+             (SELECT uid FROM block_versions WHERE document_id = ?1)",
+            [&kept],
+        )
+        .unwrap();
+    lost.execute("DELETE FROM block_versions WHERE document_id = ?1", [&kept])
+        .unwrap();
+    assert!(n > 0);
+    assert!(a.run.check_now(&b.id()).await.unwrap().repaired > 0);
+    let seen = drain(&mut rx);
+    assert!(
+        seen.iter().any(
+            |e| matches!(e, NodeEvent::Imported { documents, .. } if documents.contains(&kept))
+        ),
+        "{seen:?}"
+    );
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn arrived_attachments_are_reported() {
+    let d = tmp("node-events-att");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let b = dev_events(&d.0, &s, "dev-b", TestHooks::default(), Some(tx)).await;
+    couple(&a, &b).await;
+    let hash = attach(
+        &mut a.store.lock().unwrap(),
+        "Plan.bin",
+        &bytes(MIB + 7, 3),
+        now_ms(),
+    );
+    b.connect(&a);
+    let got = next_event(&mut rx, "Anhang", |e| match e {
+        NodeEvent::AttachmentArrived { hash } => Some(hash.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(got, hash);
+    assert!(att_bytes(&b.store.lock().unwrap(), &hash).is_some());
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Jede Änderung des Zustands ist nach dem letzten `StatusChanged` auch zu lesen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_changes_are_announced() {
+    async fn until(rx: &mut mpsc::UnboundedReceiver<NodeEvent>, what: &str, f: impl Fn() -> bool) {
+        next_event(rx, what, |e| {
+            (*e == NodeEvent::StatusChanged && f()).then_some(())
+        })
+        .await;
+    }
+    let d = tmp("node-events-status");
+    let s = seed(&d.0);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let a = dev_events(&d.0, &s, "dev-a", TestHooks::default(), Some(tx)).await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    a.run.allow_pairing(Some(Duration::from_secs(60)));
+    b.run.pair(a.run.addr).await.unwrap();
+    until(&mut rx, "neue Gegenstelle", || a.status_of(&b).is_some()).await;
+    b.connect(&a);
+    until(&mut rx, "verbunden und abgeglichen", || {
+        a.status_of(&b)
+            .is_some_and(|s| s.connected && s.last_sync.is_some())
+    })
+    .await;
+    b.run.stop().await;
+    until(&mut rx, "getrennt", || !a.run.status()[0].connected).await;
+    a.run.remove_peer("dev-b").unwrap();
+    until(&mut rx, "entfernt", || a.run.status().is_empty()).await;
+    a.run.stop().await;
+}
+
+/// Ereignisse sind nur ein Hinweis: Hört niemand zu, geht der Abgleich trotzdem weiter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closed_event_receiver_does_not_disturb_sync() {
+    let d = tmp("node-events-closed");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    drop(rx);
+    let b = dev_events(&d.0, &s, "dev-b", TestHooks::default(), Some(tx)).await;
+    couple(&a, &b).await;
+    notes(&a, 3, "A");
+    b.connect(&a);
+    converge(&[&a, &b]).await;
+    wait_until(CONVERGE, "abgeglichen", || {
+        b.status_of(&a).is_some_and(|s| s.last_sync.is_some())
+    })
+    .await;
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Eine Adresse ohne Gegenüber (TEST-NET-1, RFC 5737).
+fn dead() -> SocketAddr {
+    "192.0.2.1:9".parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_reachable_skips_dead_addresses() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let real = l.local_addr().unwrap();
+    // Geschlossener Port: lehnt sofort ab.
+    let closed = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    };
+    let start = Instant::now();
+    assert_eq!(first_reachable(&[dead(), closed, real]).await, Some(real));
+    assert!(start.elapsed() < Duration::from_secs(3));
+    // Die Probe schließt ihre Verbindung wieder, ohne etwas zu schicken.
+    let (mut tcp, _) = l.accept().await.unwrap();
+    let n = tokio::time::timeout(CONVERGE, tcp.read(&mut [0; 1])).await;
+    assert_eq!(n.expect("geschlossen").unwrap(), 0);
+
+    assert_eq!(first_reachable(&[]).await, None);
+    let start = Instant::now();
+    assert_eq!(first_reachable(&[dead(), closed]).await, None);
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connect_keeps_a_running_session() {
+    let d = tmp("node-keep");
+    let (a, b) = connected_pair(&d.0, TestHooks::default(), TestHooks::default()).await;
+    let epochs = || (a.run.session_epoch(&b.id()), b.run.session_epoch(&a.id()));
+    let before = epochs();
+    for _ in 0..5 {
+        b.run.connect(&a.id(), vec![dead(), a.run.addr]);
+        a.run.connect(&b.id(), vec![b.run.addr]);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(a.connected(&b) && b.connected(&a));
+    }
+    assert_eq!(epochs(), before);
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// B ist unter einer neuen Adresse zu finden; die erreichbare wird gespeichert und genügt nach
+/// einem Neustart allein.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn address_change_is_followed() {
+    let d = tmp("node-move");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    a.connect(&b);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+    assert_eq!(b.peer(&a).unwrap().address, "", "eingehend: keine Adresse");
+
+    // Der alte Port bleibt belegt: B bekommt sicher einen anderen.
+    let (store, key, name, old) = b.stop().await;
+    let blocker = TcpListener::bind(old).await;
+    let any = "127.0.0.1:0".parse().unwrap();
+    let b = launch_at(&d.0, store, key, &name, any, TestHooks::default()).await;
+    assert_ne!(b.run.addr, old);
+    drop(blocker);
+    let start = Instant::now();
+    a.run.connect(&b.id(), vec![dead(), old, b.run.addr]);
+    wait_until(CONVERGE, "wieder verbunden", || {
+        a.connected(&b) && b.connected(&a)
+    })
+    .await;
+    // Die tote Adresse hielte allein 10 s auf.
+    assert!(start.elapsed() < Duration::from_secs(8));
+    wait_until(CONVERGE, "Adresse gespeichert", || {
+        a.peer(&b).unwrap().address == b.run.addr.to_string()
+    })
+    .await;
+
+    let (store, key, name, addr) = a.stop().await;
+    let a = launch_at(&d.0, store, key, &name, addr, TestHooks::default()).await;
+    wait_until(CONVERGE, "nach Neustart ohne `connect`", || {
+        a.connected(&b) && b.connected(&a)
+    })
+    .await;
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Unter manchen Adressen antwortet ein anderer Rechner (die Docker-Adresse der Gegenstelle gehört
+/// hier oft diesem Gerät selbst): Dann kommt die nächste dran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wrong_machine_at_an_address_is_skipped() {
+    let d = tmp("node-wrong");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    let mut addrs = vec![b.run.addr];
+    // So viele, dass fast sicher eine von ihnen zuerst antwortet, auch bei jedem weiteren Versuch.
+    for _ in 0..60 {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        addrs.push(l.local_addr().unwrap());
+        tokio::spawn(async move { while l.accept().await.is_ok() {} });
+    }
+    addrs.push(a.run.addr);
+    b.run.connect(&a.id(), addrs);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+    assert_eq!(b.status_of(&a).unwrap().last_error, "");
+    wait_until(CONVERGE, "Adresse gespeichert", || {
+        b.peer(&a).unwrap().address == a.run.addr.to_string()
+    })
+    .await;
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Ein Versuch, der an einer toten Adresse hängt, nimmt neue Adressen sofort auf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_addresses_reach_a_hanging_attempt() {
+    let d = tmp("node-hang");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    // Nimmt an und schweigt: Der Handshake hinge bis zu seinem Zeitlimit von 10 s.
+    let mute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    b.run.connect(&a.id(), vec![mute.local_addr().unwrap()]);
+    let _held = mute.accept().await.unwrap();
+    let start = Instant::now();
+    b.run.connect(&a.id(), vec![a.run.addr]);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+    assert!(start.elapsed() < Duration::from_secs(8));
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn probe_is_not_a_rejected_attempt() {
+    let d = tmp("node-probe");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    for _ in 0..5 {
+        assert_eq!(first_reachable(&[a.run.addr]).await, Some(a.run.addr));
+    }
+    // Danach eine echte abgewiesene Verbindung: Genau sie zählt.
+    let x = dev(&d.0, &s, "dev-x").await;
+    couple(&a, &x).await;
+    a.run.remove_peer(&x.id()).unwrap();
+    x.connect(&a);
+    wait_until(CONVERGE, "abgewiesen", || a.run.rejected_attempts() > 0).await;
+    x.run.stop().await;
+    let hits = a.run.rejected_attempts();
+    assert!(hits < 5, "{hits}");
+    a.run.stop().await;
 }

@@ -180,7 +180,7 @@ async fn joining_also_needs_allow_pairing() {
     b.run.stop().await;
     let config_b = config(&d.0, b.store.clone(), "dev-b", TestHooks::default());
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let e = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &tx)
+    let e = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &tx, None)
         .await
         .unwrap_err();
     assert_eq!(code(&e.error), Some(RejectCode::PairingClosed), "{e}");

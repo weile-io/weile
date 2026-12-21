@@ -82,7 +82,7 @@ impl Node {
     }
 
     pub fn connect(&self, to: &Node) {
-        self.run.connect(&to.id(), to.run.addr);
+        self.run.connect(&to.id(), vec![to.run.addr]);
     }
 }
 

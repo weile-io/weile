@@ -53,6 +53,8 @@ pub struct ImportReport {
     pub restored_from_trash: Vec<SyncObject>,
     /// Durch eine Löschung entfernt.
     pub removed: Vec<SyncObject>,
+    /// Ein Kalender-Abo oder eine Termin-Notiz wurde neu gespeichert oder ersetzt.
+    pub calendars: bool,
     /// Nur [`Store::import_repair`]: Einträge jenseits des eigenen Versionsvektors, nicht
     /// eingespielt (sie kommen mit dem geordneten Paketstrom).
     pub ahead: usize,
@@ -192,7 +194,11 @@ impl Store {
                 continue;
             }
             match store_foreign(&tx, e)? {
-                Stored::New | Stored::Replaced => report.applied += 1,
+                Stored::New | Stored::Replaced => {
+                    report.applied += 1;
+                    report.calendars |=
+                        matches!(e.kind, ChangeKind::Calendar | ChangeKind::EventNote);
+                }
                 Stored::Ignored => report.ignored += 1,
             }
         }

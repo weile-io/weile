@@ -16,7 +16,17 @@
 //! Wächter (`keep`) die Verbindung: Endet die Sitzung oder scheitert ein Versuch, versucht er es
 //! nach 1, 2, 4 … höchstens 60 s erneut; nach einer zustande gekommenen Sitzung beginnt die
 //! Wartezeit wieder bei 1 s. Läuft schon eine Sitzung (auch eine eingehende), wartet er.
-//! `Running::connect` verbindet sofort und startet den Wächter, falls es keinen gibt.
+//! `Running::connect` verbindet sofort und startet den Wächter, falls es keinen gibt; eine
+//! laufende Sitzung bleibt dabei bestehen.
+//!
+//! **Mehrere Adressen.** Ein Gerät mit Docker, WSL oder VPN nennt mehrere, und die meisten sind von
+//! hier aus tot. Jeder Versuch probiert alle zugleich ([`first_reachable`]) und baut die Sitzung
+//! unter der ersten auf, die antwortet. Antwortet dort ein anderer Rechner (Docker-Adressen gibt es
+//! auf jedem Gerät), scheitert der Handshake am Schlüssel, und die übrigen kommen dran. Die Adresse,
+//! unter der die Sitzung zustande kam, steht danach in der Zeile der Gegenstelle.
+//!
+//! **Ereignisse.** Mit [`Config::events`] meldet der Knoten Änderungen ([`NodeEvent`]). Sie sind nur
+//! ein Hinweis für die Oberfläche; der Abgleich hängt nie daran.
 //!
 //! **Abgewiesene Versuche.** Verbindungen, die vor dem Datenaustausch abgewiesen werden
 //! (unbekannter oder entfernter Schlüssel, falsche Kennung in der Begrüßung, zu viele
@@ -47,14 +57,14 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
-use weile_core::{tr, Store, SyncObject, SyncPeer};
+use weile_core::{tr, ImportReport, Store, SyncObject, SyncPeer};
 
 use crate::check::{CheckReport, Job, JobKind};
 use crate::hello::{clean, Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
 use crate::pairing::{
     pair_as_initiator, pair_as_responder, refuse_stream, PairingRequest, PairingStream,
 };
-use crate::session::{self, covers, Out};
+use crate::session::{self, covers, Out, DEAD_AFTER, PING_EVERY};
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
 use crate::{Identity, RejectCode, Result, SyncError};
 
@@ -84,6 +94,62 @@ const MAX_ERROR_TEXT: usize = 400;
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Längste Wartezeit zwischen zwei Verbindungsversuchen.
 const RETRY_MAX: Duration = Duration::from_secs(60);
+/// So lange darf eine Adresse in [`first_reachable`] bis zur Verbindung brauchen.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Kleinster Abstand zwischen zwei [`NodeEvent::StatusChanged`].
+const STATUS_EVERY: Duration = Duration::from_millis(250);
+
+/// Ereignis für die Oberfläche (siehe [`Config::events`]). Nur ein Hinweis, was neu zu lesen ist.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeEvent {
+    /// Änderungen einer Gegenstelle sind gespeichert. Die Listen haben die Bedeutung wie in
+    /// `ImportReport` und sind nie alle leer; ein Objekt kann auch ohne sichtbare Änderung
+    /// genannt sein. `calendars`: Kalender-Abo oder Termin-Notiz. Offene Konflikte und Fragen
+    /// ([`PeerStatus`]) können sich damit auch geändert haben.
+    Imported {
+        documents: Vec<String>,
+        people: Vec<String>,
+        removed: Vec<SyncObject>,
+        restored_from_trash: Vec<SyncObject>,
+        calendars: bool,
+    },
+    /// Eine fehlende Anhangdatei liegt jetzt an ihrem Platz.
+    AttachmentArrived { hash: String },
+    /// [`Running::status`] liefert etwas Neues; höchstens alle 250 ms.
+    StatusChanged,
+}
+
+/// Weg der Ereignisse nach außen. Ob jemand zuhört, ist für den Knoten gleich.
+#[derive(Clone)]
+pub(crate) struct Events(Option<mpsc::UnboundedSender<NodeEvent>>);
+
+impl Events {
+    pub(crate) fn send(&self, e: NodeEvent) {
+        if let Some(tx) = &self.0 {
+            let _ = tx.send(e);
+        }
+    }
+
+    /// Nach dem Einspielen (die Transaktion ist abgeschlossen). Hat es nichts geändert, was die
+    /// Oberfläche zeigt, geht nichts raus.
+    pub(crate) fn imported(&self, r: &ImportReport) {
+        let empty = r.documents.is_empty()
+            && r.people.is_empty()
+            && r.removed.is_empty()
+            && r.restored_from_trash.is_empty()
+            && !r.calendars;
+        if r.applied == 0 || empty {
+            return;
+        }
+        self.send(NodeEvent::Imported {
+            documents: r.documents.clone(),
+            people: r.people.clone(),
+            removed: r.removed.clone(),
+            restored_from_trash: r.restored_from_trash.clone(),
+            calendars: r.calendars,
+        });
+    }
+}
 
 pub struct Config {
     pub store: Arc<Mutex<Store>>,
@@ -96,13 +162,16 @@ pub struct Config {
     pub db_dir: PathBuf,
     /// Sicherung „vor-sync“ beim Beitritt.
     pub backups_dir: PathBuf,
+    /// Ereignisse für die Oberfläche (Vorgabe `None`). Der Kanal ist unbegrenzt; ist er zu, gehen
+    /// sie verloren, sonst ändert sich nichts.
+    pub events: Option<mpsc::UnboundedSender<NodeEvent>>,
     /// Nur für Tests; die Vorgabe greift nirgends ein.
     #[doc(hidden)]
     pub test: TestHooks,
 }
 
 impl Config {
-    /// Konfiguration mit `poll_ms` = [`DEFAULT_POLL_MS`] und ohne Testhaken.
+    /// Konfiguration mit `poll_ms` = [`DEFAULT_POLL_MS`], ohne Ereignisse und Testhaken.
     pub fn new(
         store: Arc<Mutex<Store>>,
         identity: Identity,
@@ -121,6 +190,7 @@ impl Config {
             poll_ms: DEFAULT_POLL_MS,
             db_dir,
             backups_dir,
+            events: None,
             test: TestHooks::default(),
         }
     }
@@ -136,6 +206,7 @@ impl Config {
             poll_ms: self.poll_ms,
             db_dir: self.db_dir.clone(),
             backups_dir: self.backups_dir.clone(),
+            events: self.events.clone(),
             test: self.test.clone(),
         })
     }
@@ -203,6 +274,9 @@ pub struct TestHooks {
     /// Beitritt dann noch scheitern.
     #[allow(clippy::type_complexity)]
     pub after_replace: Option<Arc<dyn Fn() -> std::result::Result<(), String> + Send + Sync>>,
+    /// Solange gesetzt, dauert das Erzeugen eines Schnappschusses an
+    /// (`TestStats::held_snapshots` zählt die wartenden).
+    pub hold_snapshot: Option<Arc<AtomicBool>>,
     pub stats: Arc<TestStats>,
 }
 
@@ -244,6 +318,10 @@ pub struct TestStats {
     pub gc_checks: AtomicUsize,
     /// Aufräumläufe für Anhänge, nachdem alle Gegenstellen abgeglichen waren.
     pub gc_runs: AtomicUsize,
+    /// Schnappschüsse, deren Erzeugen wegen `hold_snapshot` gewartet hat.
+    pub held_snapshots: AtomicUsize,
+    /// Alle gemeldeten Phasen eines Beitritts (`watch` behält nur die letzte).
+    pub join_phases: Mutex<Vec<crate::JoinPhase>>,
     /// Gesendete Nachrichten je Art (`t`).
     pub sent: Mutex<BTreeMap<String, usize>>,
 }
@@ -277,11 +355,13 @@ impl Running {
         self.node.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// Baut im Hintergrund sofort eine Sitzung zur gekoppelten Gegenstelle `device_id` unter
-    /// `address` auf (eine laufende, von diesem Gerät aufgebaute wird ersetzt) und hält die
-    /// Verbindung danach (siehe Moduldoku). Fehler landen in deren `last_error`.
-    pub fn connect(&self, device_id: &str, address: SocketAddr) {
-        lock_plain(&self.node.dial).insert(device_id.to_string(), address);
+    /// Baut im Hintergrund sofort eine Sitzung zur gekoppelten Gegenstelle `device_id` auf und
+    /// hält die Verbindung danach (siehe Moduldoku). Probiert werden alle `addrs` und die
+    /// gespeicherte Adresse; die Liste gilt bis zum nächsten Aufruf. Eine laufende Sitzung bleibt
+    /// bestehen, dann gilt die Liste für den nächsten Aufbau. Darf beliebig oft gerufen werden,
+    /// etwa bei jeder Meldung aus dem Netz. Fehler landen in `last_error` der Gegenstelle.
+    pub fn connect(&self, device_id: &str, addrs: Vec<SocketAddr>) {
+        lock_plain(&self.node.dial).insert(device_id.to_string(), addrs);
         self.node.keep(device_id, true);
     }
 
@@ -563,6 +643,10 @@ pub async fn start(config: Config) -> Result<Running> {
     let (pair_tx, pair_rx) = mpsc::channel(4);
     let node = Node::new(config, device_id, pair_tx);
     *lock_plain(&node.pair_rx) = Some(pair_rx);
+    if node.events.0.is_some() {
+        let (n, dirty) = (node.clone(), node.status_dirty.subscribe());
+        node.spawn(async move { announce_status(n, dirty).await });
+    }
     let accept = node.clone();
     node.spawn(async move { accept_loop(accept, listener).await });
     let known: Vec<String> = with_store(&node.store, |s| {
@@ -599,6 +683,9 @@ pub(crate) struct Node {
     app_version: String,
     pub(crate) poll_ms: u64,
     pub(crate) hooks: TestHooks,
+    pub(crate) events: Events,
+    /// Zähler: `Running::status` liefert etwas Neues (siehe `announce_status`).
+    status_dirty: watch::Sender<u64>,
     pub(crate) device_id: String,
     /// Ordner der Bibliothek; dort entstehen Schnappschüsse für Beitretende.
     pub(crate) db_dir: PathBuf,
@@ -647,8 +734,8 @@ pub(crate) struct Node {
     skew: Mutex<HashMap<String, i64>>,
     /// Wächter je Gegenstelle (Weckruf = sofort verbinden).
     keepers: Mutex<HashMap<String, watch::Sender<u64>>>,
-    /// Adressen aus `Running::connect` (gehen der gespeicherten vor).
-    dial: Mutex<HashMap<String, SocketAddr>>,
+    /// Adressen aus `Running::connect` (dazu kommt die gespeicherte).
+    dial: Mutex<HashMap<String, Vec<SocketAddr>>>,
     /// Zähler: Eine Sitzung wurde an- oder abgemeldet.
     session_events: watch::Sender<u64>,
     /// Zustande gekommene Sitzungen je Gegenstelle.
@@ -709,6 +796,7 @@ impl Drop for Registration {
         self.node
             .session_events
             .send_modify(|n| *n = n.wrapping_add(1));
+        self.node.status_changed();
     }
 }
 
@@ -726,6 +814,8 @@ impl Node {
             app_version: config.app_version,
             poll_ms: config.poll_ms.max(1),
             hooks: config.test,
+            events: Events(config.events),
+            status_dirty: watch::channel(0).0,
             device_id,
             db_dir: config.db_dir,
             stop: watch::channel(false).0,
@@ -762,6 +852,21 @@ impl Node {
 
     pub(crate) fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// Abstand der Lebenszeichen.
+    pub(crate) fn ping_every(&self) -> Duration {
+        self.hooks.ping_ms.map_or(PING_EVERY, Duration::from_millis)
+    }
+
+    /// So lange ohne Fortschritt, dann gilt eine Verbindung als tot.
+    pub(crate) fn dead_after(&self) -> Duration {
+        self.hooks.dead_ms.map_or(DEAD_AFTER, Duration::from_millis)
+    }
+
+    /// Der Zustand für die Anzeige ist neu; aufrufen, nachdem er zu lesen ist.
+    fn status_changed(&self) {
+        self.status_dirty.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Hält den Knoten an und wartet kurz auf das Ende seiner Aufgaben.
@@ -940,6 +1045,7 @@ impl Node {
             .or_default() += 1;
         lock_plain(&self.paused).remove(peer);
         self.session_events.send_modify(|n| *n = n.wrapping_add(1));
+        self.status_changed();
         Ok(Some(Registration {
             node: self.clone(),
             peer: peer.to_string(),
@@ -1013,10 +1119,11 @@ impl Node {
             .map(|(_, until)| until)
     }
 
-    /// Eine Kopplung ist gelungen: keine weitere annehmen. Aufrufen, bevor der Platz der Kopplung
-    /// frei wird, damit keine zweite dazwischenkommt.
+    /// Eine Kopplung ist gelungen (neue Gegenstelle): keine weitere annehmen. Aufrufen, bevor der
+    /// Platz der Kopplung frei wird, damit keine zweite dazwischenkommt.
     fn close_pairing(&self) {
         *lock_plain(&self.pairing_window) = None;
+        self.status_changed();
     }
 
     /// Die Sitzung `conn` zu `peer` ist mit diesem Stand der Gegenstelle abgeglichen (`None` =
@@ -1165,14 +1272,28 @@ impl Node {
         f: impl FnOnce(&mut SyncPeer) + Send + 'static,
     ) -> Result<()> {
         let id = device_id.to_string();
-        with_store(&self.store, move |s| {
-            if let Some(mut p) = s.sync_peers()?.into_iter().find(|p| p.device_id == id) {
-                f(&mut p);
-                s.update_sync_peer(&p)?;
-            }
-            Ok(())
+        let shown = |p: &SyncPeer| {
+            (
+                p.name.clone(),
+                p.last_sync,
+                p.last_seen,
+                p.last_error.clone(),
+            )
+        };
+        let news = with_store(&self.store, move |s| {
+            let Some(mut p) = s.sync_peers()?.into_iter().find(|p| p.device_id == id) else {
+                return Ok(false);
+            };
+            let before = shown(&p);
+            f(&mut p);
+            s.update_sync_peer(&p)?;
+            Ok(shown(&p) != before)
         })
-        .await
+        .await?;
+        if news {
+            self.status_changed();
+        }
+        Ok(())
     }
 
     /// Zählt eine vor dem Datenaustausch abgewiesene Verbindung; mit `peer` auch bei dieser
@@ -1197,6 +1318,7 @@ impl Node {
             Some(s) => lock_plain(&self.skew).insert(peer.to_string(), s),
             None => lock_plain(&self.skew).remove(peer),
         };
+        self.status_changed();
     }
 
     /// Belegt die einzige Kopplung dieses Knotens; `None`, wenn schon eine läuft.
@@ -1226,6 +1348,7 @@ impl Node {
         lock_plain(&self.paused).remove(device_id);
         lock_plain(&self.skew).remove(device_id);
         lock_plain(&self.rejected_by).remove(device_id);
+        self.status_changed();
         if let Some(wake) = lock_plain(&self.keepers).get(device_id) {
             wake.send_modify(|n| *n = n.wrapping_add(1));
         }
@@ -1259,8 +1382,8 @@ impl Node {
             .unwrap_or(0)
     }
 
-    /// Startet den Wächter für `device_id`, falls es keinen gibt; `now` = sofort verbinden (auch
-    /// wenn schon eine Sitzung läuft).
+    /// Startet den Wächter für `device_id`, falls es keinen gibt; `now` = sofort verbinden, falls
+    /// keine Sitzung läuft.
     pub(crate) fn keep(self: &Arc<Self>, device_id: &str, now: bool) {
         let mut keepers = lock_plain(&self.keepers);
         if let Some(wake) = keepers.get(device_id) {
@@ -1289,9 +1412,9 @@ impl Node {
         true
     }
 
-    /// Adresse für die Gegenstelle: aus `connect` oder gespeichert. `None`, wenn sie nicht (mehr)
-    /// gekoppelt ist oder keine Adresse hat.
-    async fn dial_target(&self, device_id: &str) -> Result<Option<SocketAddr>> {
+    /// Adressen für die Gegenstelle: die aus `connect` und die gespeicherte. Leer, wenn sie nicht
+    /// (mehr) gekoppelt ist oder keine Adresse hat.
+    async fn dial_targets(&self, device_id: &str) -> Result<Vec<SocketAddr>> {
         let id = device_id.to_string();
         let stored = with_store(&self.store, move |s| {
             let Some(p) = s.sync_peers()?.into_iter().find(|p| p.device_id == id) else {
@@ -1304,10 +1427,18 @@ impl Node {
         })
         .await?;
         let Some(stored) = stored else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let dial = lock_plain(&self.dial).get(device_id).copied();
-        Ok(dial.or_else(|| stored.parse().ok()))
+        let mut addrs = lock_plain(&self.dial)
+            .get(device_id)
+            .cloned()
+            .unwrap_or_default();
+        if let Ok(a) = stored.parse() {
+            if !addrs.contains(&a) {
+                addrs.push(a);
+            }
+        }
+        Ok(addrs)
     }
 
     /// Fehler einer Verbindung bei der Gegenstelle vermerken (bei „pausiert“ nur der Hinweis).
@@ -1374,9 +1505,9 @@ async fn keep(node: Arc<Node>, id: String, mut wake: watch::Receiver<u64>, mut n
             wake.borrow_and_update();
             now = true;
         }
-        let address = match node.dial_target(&id).await {
-            Ok(Some(a)) => a,
-            Ok(None) => {
+        let addrs = match node.dial_targets(&id).await {
+            Ok(a) if !a.is_empty() => a,
+            Ok(_) => {
                 if node.retire_keeper(&id, &wake) {
                     return;
                 }
@@ -1392,18 +1523,21 @@ async fn keep(node: Arc<Node>, id: String, mut wake: watch::Receiver<u64>, mut n
         let connected = node.has_session(&id);
         if connected {
             was_connected = true;
+            // Eine laufende Sitzung bleibt.
+            now = false;
         } else if was_connected {
             // Eine Sitzung ist zu Ende: nach 1 s erneut versuchen.
             was_connected = false;
             delay = RETRY_FIRST;
             next = tokio::time::Instant::now() + delay;
         }
-        if now || (attempt.is_none() && !connected && tokio::time::Instant::now() >= next) {
+        // Ein laufender Versuch nimmt neue Adressen selbst auf (`attempt_session`).
+        if attempt.is_none() && !connected && (now || tokio::time::Instant::now() >= next) {
             now = false;
             let (done, ended) = oneshot::channel();
-            let (n, i) = (node.clone(), id.clone());
+            let (n, i, w) = (node.clone(), id.clone(), wake.clone());
             node.spawn(async move {
-                if let Err(e) = connect_session(n.clone(), &i, address).await {
+                if let Err(e) = attempt_session(n.clone(), &i, addrs, w).await {
                     n.record_error(&i, &e).await;
                 }
                 let _ = done.send(());
@@ -1432,6 +1566,112 @@ async fn keep(node: Arc<Node>, id: String, mut wake: watch::Receiver<u64>, mut n
                 next = tokio::time::Instant::now() + delay;
             }
             _ = tokio::time::sleep_until(next), if idle => {}
+        }
+    }
+}
+
+/// Ein Versuch des Wächters: verbinden und die Sitzung führen. Kommen vorher neue Adressen
+/// (`wake`), beginnt das Verbinden mit ihnen von vorn, statt an toten hängen zu bleiben.
+async fn attempt_session(
+    node: Arc<Node>,
+    id: &str,
+    mut addrs: Vec<SocketAddr>,
+    mut wake: watch::Receiver<u64>,
+) -> Result<()> {
+    let peer = paired_peer(&node, id).await?;
+    let mut stop = node.stop_signal();
+    let (tls, fp, address) = 'dial: loop {
+        let dialing = dial(&node, &peer.fingerprint, addrs.clone());
+        tokio::pin!(dialing);
+        loop {
+            tokio::select! {
+                r = &mut dialing => break 'dial r?,
+                _ = stop.changed() => return Ok(()),
+                r = wake.changed() => {
+                    let latest = node.dial_targets(id).await?;
+                    // Entfernt: Der Wächter endet auch.
+                    if r.is_err() || latest.is_empty() {
+                        return Ok(());
+                    }
+                    if latest.iter().any(|a| !addrs.contains(a)) {
+                        addrs = latest;
+                        break;
+                    }
+                }
+            }
+        }
+    };
+    session::run(node, tls, fp, true, Some(address)).await
+}
+
+/// Festgenagelte Verbindung unter einer von `addrs`. Eine Adresse, unter der zwar jemand antwortet,
+/// aber keine Sitzung mit diesem Schlüssel zustande kommt, scheidet aus; dann kommen die übrigen
+/// dran.
+async fn dial(
+    node: &Node,
+    fingerprint: &str,
+    mut addrs: Vec<SocketAddr>,
+) -> Result<(tokio_rustls::TlsStream<TcpStream>, String, SocketAddr)> {
+    let mut last = None;
+    while !addrs.is_empty() {
+        let address = match addrs[..] {
+            // Ohne Auswahl keine Probe.
+            [only] => only,
+            _ => match first_reachable(&addrs).await {
+                Some(a) => a,
+                None => break,
+            },
+        };
+        match connect_pinned(&node.identity, fingerprint, address).await {
+            Ok((tls, fp)) => return Ok((tls, fp, address)),
+            Err(e) => last = Some(e),
+        }
+        addrs.retain(|a| *a != address);
+    }
+    Err(last.unwrap_or_else(|| {
+        SyncError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            tr!(
+                "Das Gerät ist unter keiner Adresse erreichbar",
+                "The device cannot be reached at any address"
+            ),
+        ))
+    }))
+}
+
+/// Die erste der Adressen, unter der eine TCP-Verbindung gelingt; `None`, wenn keine in 2 s
+/// antwortet (oder `addrs` leer ist). Alle werden gleichzeitig probiert, tote kosten also keine
+/// Zeit. Jede Verbindung wird ohne ein gesendetes Byte wieder geschlossen; ein Weile-Knoten zählt
+/// das nicht als abgewiesenen Versuch.
+pub async fn first_reachable(addrs: &[SocketAddr]) -> Option<SocketAddr> {
+    let mut probes = tokio::task::JoinSet::new();
+    for &a in addrs {
+        probes.spawn(async move {
+            let tcp = tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect(a)).await;
+            matches!(tcp, Ok(Ok(_))).then_some(a)
+        });
+    }
+    while let Some(r) = probes.join_next().await {
+        if let Ok(Some(a)) = r {
+            // Beim Fallenlassen brechen die übrigen Proben ab und schließen ihre Verbindung.
+            return Some(a);
+        }
+    }
+    None
+}
+
+/// Meldet Zustandsänderungen gebündelt: die erste sofort, weitere nach [`STATUS_EVERY`]. Auf die
+/// letzte Änderung folgt immer noch eine Meldung.
+async fn announce_status(node: Arc<Node>, mut dirty: watch::Receiver<u64>) {
+    let mut stop = node.stop_signal();
+    loop {
+        tokio::select! {
+            _ = stop.changed() => return,
+            _ = dirty.changed() => node.events.send(NodeEvent::StatusChanged),
+        }
+        tokio::select! {
+            _ = stop.changed() => return,
+            _ = tokio::time::sleep(STATUS_EVERY) => {}
         }
     }
 }
@@ -1473,6 +1713,7 @@ async fn accept_loop(node: Arc<Node>, listener: TcpListener) {
 async fn incoming(node: Arc<Node>, mut tcp: TcpStream, permit: OwnedSemaphorePermit) -> Result<()> {
     let _ = tcp.set_nodelay(true);
     let mut preface = [0u8; 1];
+    // Schließt sie ohne ein Byte, war es eine Probe (`first_reachable`): zählt nicht.
     timed(tcp.read_exact(&mut preface)).await??;
     match preface[0] {
         PREFACE_SYNC => {
@@ -1552,17 +1793,22 @@ pub(crate) async fn connect_session(
     device_id: &str,
     address: SocketAddr,
 ) -> Result<()> {
+    let peer = paired_peer(&node, device_id).await?;
+    let (tls, fp) = connect_pinned(&node.identity, &peer.fingerprint, address).await?;
+    session::run(node, tls, fp, true, Some(address)).await
+}
+
+/// Die gekoppelte (nicht entfernte) Gegenstelle `device_id`.
+async fn paired_peer(node: &Node, device_id: &str) -> Result<SyncPeer> {
     let id = device_id.to_string();
-    let peer = with_store(&node.store, move |s| {
+    with_store(&node.store, move |s| {
         match s.sync_peers()?.into_iter().find(|p| p.device_id == id) {
             Some(p) if !s.peer_removed(&p.fingerprint)? => Ok(Some(p)),
             _ => Ok(None),
         }
     })
     .await?
-    .ok_or_else(not_paired)?;
-    let (tls, fp) = connect_pinned(&node.identity, &peer.fingerprint, address).await?;
-    session::run(node, tls, fp, true, Some(address)).await
+    .ok_or_else(not_paired)
 }
 
 /// Festgenagelte Sitzungsverbindung (Vorspann `S`) zu `address`; nur der Schlüssel
@@ -1707,6 +1953,32 @@ mod tests {
             .clone();
         assert!(text.contains("Eintrag bx"), "{text}");
         assert_eq!(text.chars().count(), MAX_ERROR_TEXT);
+    }
+
+    /// Viele Änderungen kurz hintereinander: höchstens alle 250 ms eine Meldung, und nach der
+    /// letzten Änderung kommt noch eine.
+    #[tokio::test]
+    async fn status_events_are_throttled() {
+        let (mut node, _) = node_with_peer();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        Arc::get_mut(&mut node).unwrap().events = Events(Some(tx));
+        let task = tokio::spawn(announce_status(node.clone(), node.status_dirty.subscribe()));
+        let start = std::time::Instant::now();
+        while start.elapsed() < STATUS_EVERY * 4 {
+            node.status_changed();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let mut seen = 0;
+        while rx.try_recv().is_ok() {
+            seen += 1;
+        }
+        let most = start.elapsed().as_millis() / STATUS_EVERY.as_millis() + 1;
+        assert!(seen >= 1 && seen <= most, "{seen} von höchstens {most}");
+        node.status_changed();
+        let last = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        assert_eq!(last.unwrap(), Some(NodeEvent::StatusChanged));
+        node.shutdown();
+        task.await.unwrap();
     }
 
     #[test]
