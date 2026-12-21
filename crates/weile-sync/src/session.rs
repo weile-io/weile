@@ -68,8 +68,8 @@ use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPe
 
 use crate::attachments::Fetch;
 use crate::check::{CheckState, Job};
-use crate::frame::{encode, read_msg, write_frame, write_msg, MAX_FRAME};
-use crate::hello::{check_hello, Hello, HelloOutcome};
+use crate::frame::{encode, read_msg, read_small, write_frame, write_msg, MAX_FRAME};
+use crate::hello::{check_hello, valid_device_id, Hello, HelloOutcome};
 use crate::msg::Msg;
 use crate::node::{not_paired, now_ms, with_store, Node, Registration, HANDSHAKE_TIMEOUT};
 use crate::pairing::{clean, peer_error, MAX_NAME, MAX_VERSION};
@@ -77,8 +77,6 @@ use crate::{Result, SyncError};
 
 /// Höchstens so viele Einträge je Paket.
 pub(crate) const MAX_ENTRIES: usize = 500;
-/// Höchstlänge einer Gerätekennung (ASCII).
-const MAX_DEVICE_ID: usize = 128;
 /// Höchstens so viele Objekte je `Want`.
 const MAX_WANT: usize = 64;
 /// Eingegangene, noch nicht bearbeitete Nachrichten (je höchstens 16 MiB). Die Sitzung liest
@@ -329,10 +327,7 @@ pub(crate) fn error_msg(e: &SyncError) -> Msg {
 
 /// Begrüßung der Gegenstelle prüfen und bereinigen: Kennung muss die gekoppelte sein.
 pub(crate) fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
-    let id_ok = !h.device_id.is_empty()
-        && h.device_id.len() <= MAX_DEVICE_ID
-        && h.device_id.chars().all(|c| c.is_ascii_graphic());
-    if !id_ok || h.device_id != peer.device_id {
+    if !valid_device_id(&h.device_id) || h.device_id != peer.device_id {
         return Err(SyncError::Rejected(tr!(
             "Die Gegenstelle meldet eine andere Gerätekennung als beim Koppeln",
             "The peer reports a different device ID than when pairing"
@@ -343,8 +338,9 @@ pub(crate) fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
     Ok(h)
 }
 
+/// Begrüßung der Gegenstelle (kleine Rahmengrenze, siehe `frame`).
 pub(crate) async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
-    match read_msg(r).await? {
+    match read_small(r).await? {
         Msg::Hello(h) => Ok(h),
         Msg::Error { message, .. } => Err(peer_error(&message)),
         _ => Err(SyncError::Protocol(tr!(
@@ -369,7 +365,7 @@ pub(crate) async fn farewell_early(
     let _ = w.shutdown().await;
     let _ = tokio::time::timeout(FAREWELL, async {
         for _ in 0..8 {
-            if read_msg(r).await.is_err() {
+            if read_small(r).await.is_err() {
                 break;
             }
         }

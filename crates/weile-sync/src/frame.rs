@@ -1,4 +1,7 @@
-//! Rahmen: 4 Byte Länge (Big Endian) + JSON (UTF-8), höchstens 16 MiB.
+//! Rahmen: 4 Byte Länge (Big Endian) + JSON (UTF-8), höchstens 16 MiB. Vor der Bestätigung der
+//! Gegenstelle (Kopplung, Begrüßung, Abschied vor dem Austausch) gilt [`MAX_PRE_AUTH_FRAME`]
+//! ([`read_small`]): Wer noch nicht als gekoppelt bestätigt ist, kann so keinen großen Puffer
+//! belegen.
 //!
 //! Fehlerverhalten von `read_msg`: Länge über der Grenze → `Protocol` (der Rumpf wird nicht
 //! gelesen, der Aufrufer schließt die Verbindung); kein gültiges JSON/keine bekannte Nachricht →
@@ -11,6 +14,8 @@ use crate::msg::Msg;
 use crate::{Result, SyncError};
 
 pub(crate) const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// Grenze für Rahmen vor der Bestätigung der Gegenstelle (64 KiB).
+pub(crate) const MAX_PRE_AUTH_FRAME: usize = 64 * 1024;
 
 pub(crate) async fn write_msg<W: AsyncWrite + Unpin>(w: &mut W, m: &Msg) -> Result<()> {
     write_frame(w, &encode(m)?).await
@@ -45,10 +50,19 @@ pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -
 }
 
 pub(crate) async fn read_msg<R: AsyncRead + Unpin>(r: &mut R) -> Result<Msg> {
+    read_limited(r, MAX_FRAME).await
+}
+
+/// Wie [`read_msg`], aber höchstens [`MAX_PRE_AUTH_FRAME`] Byte (Kopplung, Begrüßung).
+pub(crate) async fn read_small<R: AsyncRead + Unpin>(r: &mut R) -> Result<Msg> {
+    read_limited(r, MAX_PRE_AUTH_FRAME).await
+}
+
+async fn read_limited<R: AsyncRead + Unpin>(r: &mut R, max: usize) -> Result<Msg> {
     let mut header = [0u8; 4];
     r.read_exact(&mut header).await?;
     let len = u32::from_be_bytes(header) as usize;
-    if len > MAX_FRAME {
+    if len > max {
         return Err(SyncError::Protocol(tr!(
             "Rahmen zu groß ({len} Byte)",
             "Frame too large ({len} bytes)"
@@ -156,6 +170,26 @@ mod tests {
         // Kein Rumpf folgt; ein Lesen des Rumpfs würde hängen.
         let r = tokio::time::timeout(Duration::from_secs(2), read_msg(&mut b)).await;
         assert!(matches!(r, Ok(Err(SyncError::Protocol(_)))), "{r:?}");
+    }
+
+    /// Vor der Bestätigung (Kopplung, Begrüßung) gilt eine kleine Grenze: Ein größerer Rahmen
+    /// endet sofort, ohne dass Platz für den Rumpf belegt oder auf ihn gewartet wird.
+    #[tokio::test]
+    async fn small_limit_before_confirmation() {
+        let (mut a, mut b) = duplex(64);
+        a.write_all(&((MAX_PRE_AUTH_FRAME as u32) + 1).to_be_bytes())
+            .await
+            .unwrap();
+        let r = tokio::time::timeout(Duration::from_secs(2), read_small(&mut b)).await;
+        assert!(matches!(r, Ok(Err(SyncError::Protocol(_)))), "{r:?}");
+        // Bis zur Grenze geht es.
+        let (mut a, mut b) = duplex(128 * 1024);
+        let m = Msg::Error {
+            code: "x".into(),
+            message: "y".repeat(MAX_PRE_AUTH_FRAME - 64),
+        };
+        write_msg(&mut a, &m).await.unwrap();
+        assert_eq!(read_small(&mut b).await.unwrap(), m);
     }
 
     #[tokio::test]

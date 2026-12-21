@@ -34,7 +34,7 @@ use weile_core::library::{self, JoinReport, DB_FILE, DEVICE_SETTINGS};
 use weile_core::{tr, Store, SyncPeer};
 
 use crate::attachments::{b64, blocking, remove_if_exists, CHUNK};
-use crate::frame::{read_msg, write_msg};
+use crate::frame::{read_msg, read_small, write_msg};
 use crate::hello::{check_hello, HelloOutcome};
 use crate::msg::Msg;
 use crate::node::{
@@ -388,7 +388,7 @@ pub(crate) async fn serve_snapshot(
     mut w: WriteHalf<Io>,
     mut r: ReadHalf<Io>,
 ) -> Result<()> {
-    match timed(read_msg(&mut r)).await?? {
+    match timed(read_small(&mut r)).await?? {
         Msg::SnapshotReq => {}
         _ => {
             let e = bad_snapshot();

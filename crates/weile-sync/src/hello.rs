@@ -9,6 +9,8 @@ use crate::{Result, SyncError};
 
 /// Protokollversion (Rahmen und Nachrichten).
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
+/// Höchstlänge einer Gerätekennung (ASCII).
+pub(crate) const MAX_DEVICE_ID: usize = 128;
 /// Ab dieser Abweichung der Uhren (ms) gibt es einen Hinweis.
 pub(crate) const CLOCK_SKEW_WARN_MS: i64 = 300_000;
 
@@ -26,6 +28,12 @@ pub(crate) struct Hello {
     /// dann `None`). In einer Sitzung heißt das: nur `SnapshotReq`, kein Abgleich.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joining: bool,
+}
+
+/// Gerätekennung aus einer Begrüßung brauchbar? Nicht leer, höchstens [`MAX_DEVICE_ID`]
+/// sichtbare ASCII-Zeichen. Gilt für Kopplung und Sitzung gleich.
+pub(crate) fn valid_device_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_DEVICE_ID && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

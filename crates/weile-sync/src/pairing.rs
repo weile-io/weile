@@ -43,8 +43,8 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use weile_core::sync::peers::removed_text;
 use weile_core::{tr, Store, SyncPeer};
 
-use crate::frame::{read_msg, write_msg};
-use crate::hello::{check_hello, Hello, HelloOutcome};
+use crate::frame::{read_small, write_msg};
+use crate::hello::{check_hello, valid_device_id, Hello, HelloOutcome};
 use crate::msg::Msg;
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
 use crate::{Identity, Result, SyncError};
@@ -206,7 +206,7 @@ pub(crate) async fn refuse_busy(stream: PairingStream, text: &str) {
     // Zurücksetzen der Verbindung verloren geht.
     let _ = tokio::time::timeout(Duration::from_secs(1), async {
         for _ in 0..4 {
-            if read_msg(&mut r).await.is_err() {
+            if read_small(&mut r).await.is_err() {
                 break;
             }
         }
@@ -294,7 +294,9 @@ async fn exchange(
     if let HelloOutcome::Paused(text) = check_hello(own, &peer)? {
         return Err(SyncError::Paused(text));
     }
-    if peer.device_id.is_empty() || peer.device_id == own.device_id {
+    // Gleiche Regel wie in der Sitzung (`checked_hello`): Eine Kennung, die dort abgewiesen
+    // würde, wird gar nicht erst gekoppelt.
+    if !valid_device_id(&peer.device_id) || peer.device_id == own.device_id {
         return Err(SyncError::Rejected(tr!(
             "Ungültige Gerätekennung der Gegenstelle",
             "Invalid device id from peer"
@@ -426,7 +428,7 @@ async fn refuse(
     .await;
     let _ = w.shutdown().await;
     for _ in 0..4 {
-        if read_msg(r).await.is_err() {
+        if read_small(r).await.is_err() {
             break;
         }
     }
@@ -520,7 +522,7 @@ pub(crate) fn peer_error(message: &str) -> SyncError {
 }
 
 async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
-    match read_msg(r).await? {
+    match read_small(r).await? {
         Msg::Hello(h) => Ok(h),
         Msg::Error { code, message } => Err(pairing_error(&code, &message)),
         _ => Err(SyncError::Protocol(tr!(
@@ -531,7 +533,7 @@ async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
 }
 
 async fn read_pair<R: AsyncRead + Unpin>(r: &mut R) -> Result<PairMsg> {
-    match read_msg(r).await? {
+    match read_small(r).await? {
         Msg::Pair(p) => Ok(p),
         Msg::Error { code, message } => Err(pairing_error(&code, &message)),
         _ => Err(SyncError::Protocol(tr!(
@@ -624,6 +626,7 @@ fn parse_nonce(s: &str) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame::read_msg;
     use std::collections::BTreeMap;
     use tokio::net::TcpListener;
 
@@ -950,6 +953,71 @@ mod tests {
         assert!(n.rx.try_recv().is_err(), "N bekommt keinen Code");
         assert_eq!(peers(&a), vec![x_row]);
         assert!(peers(&n).is_empty());
+    }
+
+    /// Vor der Bestätigung liest die Kopplung nur kleine Rahmen: Eine angekündigte große
+    /// Begrüßung endet sofort, ohne auf den Rumpf zu warten.
+    #[tokio::test]
+    async fn oversized_pairing_frame_ends_at_once() {
+        let a = side("dev-a", "Laptop");
+        let b = side("dev-b", "Desktop");
+        let (sa, mut sb) = tls_pair(&a.id, &b.id).await;
+        let len = (crate::frame::MAX_PRE_AUTH_FRAME as u32 + 1).to_be_bytes();
+        sb.io.write_all(&len).await.unwrap();
+        sb.io.flush().await.unwrap();
+        let ra = tokio::time::timeout(
+            Duration::from_secs(2),
+            run(
+                sa,
+                Role::Responder,
+                &a.hello,
+                &a.store,
+                &a.tx,
+                9,
+                T,
+                [1; 32],
+            ),
+        )
+        .await
+        .expect("kein Warten auf den Rumpf");
+        assert!(matches!(ra, Err(SyncError::Protocol(_))), "{ra:?}");
+        drop(sb);
+    }
+
+    /// Eine Gerätekennung, die später jede Sitzung abweisen würde (Leerzeichen, Nicht-ASCII, über
+    /// 128 Zeichen), wird schon beim Koppeln abgewiesen, bevor ein Code erscheint.
+    #[tokio::test]
+    async fn invalid_device_id_is_refused_before_code() {
+        for bad in ["dev b".to_string(), "dév".to_string(), "x".repeat(129)] {
+            let mut a = side("dev-a", "Laptop");
+            let mut b = side(&bad, "Desktop");
+            let (sa, sb) = tls_pair(&a.id, &b.id).await;
+            let ra = run(
+                sa,
+                Role::Responder,
+                &a.hello,
+                &a.store,
+                &a.tx,
+                9,
+                T,
+                [1; 32],
+            );
+            let rb = run(
+                sb,
+                Role::Initiator,
+                &b.hello,
+                &b.store,
+                &b.tx,
+                9,
+                T,
+                [2; 32],
+            );
+            let (ra, _rb) = tokio::join!(ra, rb);
+            assert!(matches!(ra, Err(SyncError::Rejected(_))), "{bad}: {ra:?}");
+            assert!(a.rx.try_recv().is_err(), "{bad}: A darf keinen Code zeigen");
+            assert!(b.rx.try_recv().is_err(), "{bad}: B bekommt keinen Code");
+            assert!(peers(&a).is_empty());
+        }
     }
 
     /// Ein im Verbund entfernter Schlüssel lässt sich nicht wieder koppeln, egal wer verbindet:
