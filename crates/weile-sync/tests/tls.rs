@@ -60,6 +60,28 @@ fn identity_roundtrip_keeps_fingerprint() {
     assert!(fingerprint_of(b"kein zertifikat").is_err());
 }
 
+/// Bekannte Antwort: Der Fingerabdruck ist SHA-256 über den SubjectPublicKeyInfo (nicht über das
+/// ganze Zertifikat), klein hexadezimal. Zertifikat und Erwartung stammen von OpenSSL
+/// (`openssl x509 -pubkey | openssl pkey -pubin -outform DER | sha256sum`).
+#[test]
+fn fingerprint_known_answer() {
+    use base64::Engine as _;
+    const CERT: &str = "MIIBgDCCASWgAwIBAgIUFtHWPcDiA2K+KnuhbGTdiTKFU78wCgYIKoZIzj0EAwIwFDES\
+        MBAGA1UEAwwJd2VpbGUta2F0MCAXDTI2MTIyMTIxMzU1MloYDzIxMjYxMTI3MjEzNTUyWjAUMRIwEAYDVQQDDAl3\
+        ZWlsZS1rYXQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATjGcjRcoKPGvaWEHYIXUbLtPEBtm7vfd9M5ncFcMXY\
+        FR9jAWkDhBHfZah/yrKWTspjWTay1/FcsAS6ylllmEWKo1MwUTAdBgNVHQ4EFgQUBvKIHZ5UOTijZrWBybJG1GlC\
+        BsowHwYDVR0jBBgwFoAUBvKIHZ5UOTijZrWBybJG1GlCBsowDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNJ\
+        ADBGAiEA8BTqiCZElnT7veb4KVvVcow0mwo0qLBmqS++GQjgTJMCIQCXU13tLZKt2vIO6ifGqGsHfVYZSLaBNSXG\
+        yyKeDaYIwQ==";
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(CERT.split_whitespace().collect::<String>())
+        .unwrap();
+    assert_eq!(
+        fingerprint_of(&der).unwrap(),
+        "ae8c54947d82c770ac5ee0add0e63d194fb2040712d60ecf63a08adcf48cf35e"
+    );
+}
+
 #[tokio::test]
 async fn pinned_peers_connect() {
     let a = Identity::generate().unwrap();
