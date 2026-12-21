@@ -220,8 +220,31 @@ async fn failed_replace_restores_old_library() {
         // Die Kopplung bleibt (dokumentiert).
         assert_eq!(s.sync_peers().unwrap().len(), 1);
     }
+    // `device.json` passt zur Bibliothek im Mutex (Testkennungen sind keine UUIDs, darum roh).
+    let file = std::fs::read_to_string(d.0.join("cfg-b/device.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(file["deviceId"], "dev-b", "{file}");
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
     assert_eq!(objects(&a), objects_a);
+}
+
+/// N2: Lässt sich die neue Gerätekennung nicht speichern, wird nichts ersetzt; nie die neue
+/// Bibliothek mit der alten Kennung.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unwritable_device_file_keeps_old_library() {
+    let d = tmp("join");
+    let (a, store_b, id_b, library_b) = two(&d).await;
+    let cfg = d.0.join("cfg-b");
+    std::fs::write(&cfg, b"kein Ordner").unwrap();
+    let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
+    let r = join(&config_b, &cfg, a.run.addr, &confirmer(true)).await;
+    assert!(r.is_err());
+    let mut s = store_b.lock().unwrap();
+    assert_eq!(s.library_id().unwrap(), library_b);
+    assert!(s.get_document(&id_b).is_ok());
+    assert_eq!(s.device_id(), "dev-b");
+    note(&mut s, "danach", now_ms());
+    assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

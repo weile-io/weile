@@ -80,15 +80,17 @@ pub struct JoinOutcome {
 /// Kennung. Kennt der Verbund die bisherige schon (erneuter Beitritt), wüssten andere Geräte von
 /// ihr womöglich mehr als der Schnappschuss, und neue Einträge stießen auf schon vergebene `seq`.
 /// Ob das so ist, zeigt erst der Schnappschuss; die Kopplung davor muss aber schon die Kennung
-/// tragen, mit der das Gerät später Sitzungen führt. Deshalb immer eine neue. Sie wird nach dem
-/// Ersetzen in `device.json` unter `config_dir` gespeichert und steht in
-/// [`JoinOutcome::device_id`]; scheitert der Beitritt vorher, bleibt die bisherige.
+/// tragen, mit der das Gerät später Sitzungen führt. Deshalb immer eine neue. Sie wird **vor**
+/// dem Ersetzen in `device.json` unter `config_dir` gespeichert (scheitert das, wird nichts
+/// ersetzt) und steht in [`JoinOutcome::device_id`]; scheitert danach das Ersetzen, wird die
+/// bisherige zurückgeschrieben (gelingt auch das nicht, läuft die alte Bibliothek mit der neuen,
+/// unverbrauchten Kennung weiter). Nie läuft die neue Bibliothek mit der alten Kennung.
 ///
 /// `config.store` ist die bisherige Bibliothek unter `<db_dir>/weile.db`. Ist der Schnappschuss
 /// vollständig da, geschieht alles Weitere in **einem** Blocking-Abschnitt unter der Sperre der
 /// Bibliothek, den auch ein Abbruch des Futures nicht unterbricht: bisherige Bibliothek
 /// schließen (im Mutex steht ein schreibgeschützter Platzhalter, `Store::placeholder`), Datei
-/// ersetzen, neue Gerätekennung speichern, neue Bibliothek öffnen, die Gegenstelle eintragen und
+/// ersetzen, neue Bibliothek öffnen, die Gegenstelle eintragen und
 /// die neue Bibliothek in denselben Mutex setzen; `config.store` ist danach aktuell. Scheitert
 /// das Ersetzen, wird die bisherige Bibliothek wieder geöffnet und eingesetzt (andere
 /// Einstellungen des `Store` als Gerät und Anhangordner gehen dabei verloren). Lässt sich danach
@@ -202,6 +204,14 @@ struct Swap {
 impl Swap {
     fn run(self) -> Result<JoinReport> {
         let mut guard = lock(&self.store)?;
+        // Neue Kennung zuerst speichern (N2): Scheitert das, bleibt alles beim Alten; nie die
+        // neue Bibliothek mit der alten Kennung.
+        device::save(&self.config_dir, &self.device_id).map_err(|e| {
+            SyncError::Io(std::io::Error::other(tr!(
+                "Die neue Gerätekennung ließ sich nicht speichern, nicht beigetreten: {e}",
+                "The new device ID could not be saved, not joined: {e}"
+            )))
+        })?;
         let old_attachments = guard.attachments_dir().ok().map(Path::to_path_buf);
         // Bisherige Bibliothek schließen, bevor die Datei ersetzt wird.
         *guard = Store::placeholder()?;
@@ -221,9 +231,18 @@ impl Swap {
         let report = match replaced {
             Ok(r) => r,
             Err(e) => {
-                // Die Datei ist unverändert: bisherige Bibliothek wieder einsetzen.
+                // Die Datei ist unverändert: bisherige Bibliothek wieder einsetzen, möglichst mit
+                // der bisherigen Kennung. Lässt die sich nicht zurückschreiben, läuft sie mit der
+                // neuen, unverbrauchten weiter (passt zu `device.json`, harmlos).
                 let att = old_attachments.unwrap_or_else(|| self.db_dir.join(ATTACHMENTS));
-                return match open_library(&self.db_dir, &self.old_id, att) {
+                let id = if !self.old_id.is_empty()
+                    && device::save(&self.config_dir, &self.old_id).is_ok()
+                {
+                    &self.old_id
+                } else {
+                    &self.device_id
+                };
+                return match open_library(&self.db_dir, id, att) {
                     Ok(s) => {
                         *guard = s;
                         Err(e)
@@ -232,13 +251,18 @@ impl Swap {
                 };
             }
         };
-        // Ab hier ist die Datei ersetzt.
-        let saved = device::save(&self.config_dir, &report.device_id).map_err(|e| {
-            SyncError::Io(std::io::Error::other(tr!(
-                "Beigetreten, aber die neue Gerätekennung ließ sich nicht speichern: {e}",
-                "Joined, but the new device ID could not be saved: {e}"
-            )))
-        });
+        // Ab hier ist die Datei ersetzt. `join_from_snapshot` behält die übergebene, neue
+        // Kennung (der Schnappschuss kann sie nicht kennen); nur falls doch nicht, neu speichern.
+        let saved = if report.device_id == self.device_id {
+            Ok(())
+        } else {
+            device::save(&self.config_dir, &report.device_id).map_err(|e| {
+                SyncError::Io(std::io::Error::other(tr!(
+                    "Beigetreten, aber die neue Gerätekennung ließ sich nicht speichern: {e}",
+                    "Joined, but the new device ID could not be saved: {e}"
+                )))
+            })
+        };
         let opened = open_library(
             &self.db_dir,
             &report.device_id,

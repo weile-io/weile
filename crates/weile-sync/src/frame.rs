@@ -14,7 +14,9 @@ use crate::msg::Msg;
 use crate::{Result, SyncError};
 
 pub(crate) const MAX_FRAME: usize = 16 * 1024 * 1024;
-/// Grenze für Rahmen vor der Bestätigung der Gegenstelle (64 KiB).
+/// Grenze für Rahmen vor der Bestätigung der Gegenstelle (64 KiB). Die Begrüßung trägt den
+/// ganzen Versionsvektor (rund 50 Byte je Gerätekennung); jeder Beitritt und jedes Zurückspielen
+/// fügt eine Kennung hinzu (U6). Über 1.000 Einträge sind praktisch nicht zu erreichen.
 pub(crate) const MAX_PRE_AUTH_FRAME: usize = 64 * 1024;
 
 pub(crate) async fn write_msg<W: AsyncWrite + Unpin>(w: &mut W, m: &Msg) -> Result<()> {

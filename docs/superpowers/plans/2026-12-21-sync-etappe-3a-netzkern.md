@@ -593,7 +593,7 @@ der Umsetzung“ und „Nachträge aus der Abschlussprüfung“, sowie `docs/OPE
   wird dadurch überall idempotent).
 - `join(config, config_dir, address, requests: &mpsc::Sender<PairingRequest>)` ohne Parameter
   `reset_settings` (`config_dir` aus der Abschlussrunde: `join` koppelt unter einer neuen
-  Geräte-ID und schreibt sie nach Erfolg in `device.json`, U6);
+  Geräte-ID und schreibt sie vor dem Ersetzen in `device.json`, U6);
   `Hello` hat ein Feld `joining`. Die Geräteeinstellungen streicht A über
   `library::DEVICE_SETTINGS`. `join_from_snapshot` bekommt die Geräte-ID des Beitretenden.
 - Ein Port für Kopplung und Sitzung mit 1-Byte-Vorspann (`S`/`P`); Gegenstelle aus dem

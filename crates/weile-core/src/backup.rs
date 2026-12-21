@@ -498,9 +498,10 @@ impl crate::Store {
     /// Spielt eine Sicherung in die laufende Datenbank zurück. Vorher wird der aktuelle Stand
     /// gesichert; ein älteres Schema wird danach migriert.
     ///
-    /// Danach ist das Gerät nicht mehr im Verbund (`leave_sync`) und bekommt eine **neue
-    /// Gerätekennung** (Entscheidung R23): `device.json` in `config_dir` wird ersetzt, der Store
-    /// arbeitet sofort mit der neuen Kennung. Andere Geräte kennen vom Protokoll dieses Geräts
+    /// Danach ist das Gerät nicht mehr im Verbund (`leave_sync`) und hat eine **neue
+    /// Gerätekennung** (Entscheidung R23): `device.json` in `config_dir` wird vor allem anderen
+    /// ersetzt (scheitert das, wird nichts zurückgespielt), der Store arbeitet sofort mit der
+    /// neuen Kennung. Andere Geräte kennen vom Protokoll dieses Geräts
     /// womöglich mehr als die Sicherung; unter der alten Kennung stießen neue Einträge auf schon
     /// vergebene `seq` und kämen nie an. Was nach der Sicherung unter der alten Kennung entstand,
     /// kommt beim erneuten Koppeln als fremder Eintrag zurück. Ohne Gerät (`device_id() == ""`)
@@ -520,6 +521,20 @@ impl crate::Store {
                 "Das Backup stammt aus einer neueren Version von Weile",
                 "The backup comes from a newer version of Weile"
             )));
+        }
+        // Neue Gerätekennung (R23) zuerst speichern und einsetzen, vor allem, was die Bibliothek
+        // verändert: Scheitert das Speichern, bleibt alles beim Alten; scheitert danach etwas,
+        // läuft die alte Bibliothek mit einer unverbrauchten neuen Kennung weiter (harmlos). Nie
+        // die zurückgespielte Bibliothek mit der alten Kennung, deren `seq`-Werte andere Geräte
+        // schon kennen. Das Zurückspielen lädt die Uhr mit dieser Kennung neu.
+        if !self.device_id().is_empty() {
+            let id = crate::sync::device::renew(config_dir).map_err(|e| {
+                Error::Invalid(tr!(
+                    "Die neue Gerätekennung ließ sich nicht speichern, die Sicherung wurde nicht zurückgespielt: {e}",
+                    "The new device ID could not be saved, the backup was not restored: {e}"
+                ))
+            })?;
+            self.set_device(&id)?;
         }
         self.mirror_attachments(&dir)?;
         create(
@@ -555,15 +570,6 @@ impl crate::Store {
         prune_device(&dir, now, &device_tag(self.device_id()))?;
         // Der zurückgespielte Stand kennt Gegenstellen, die es nicht mehr gibt (oder nie gab).
         self.leave_sync()?;
-        if !self.device_id().is_empty() {
-            let id = crate::sync::device::renew(config_dir).map_err(|e| {
-                Error::Invalid(tr!(
-                    "Sicherung zurückgespielt, aber die neue Gerätekennung ließ sich nicht speichern: {e}",
-                    "Backup restored, but the new device ID could not be saved: {e}"
-                ))
-            })?;
-            self.set_device(&id)?;
-        }
         Ok(self.device_id().to_string())
     }
 }

@@ -464,7 +464,7 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
    selben `Mutex`; bei Fehler wird die alte wieder geöffnet (Tausch, Ersetzen und Wiederöffnen in
    einem Schritt; scheitert auch das Wiederöffnen, meldet `join` „Bibliothek nicht verfügbar“ und
    der Platzhalter nimmt keine Schreibzugriffe an). `join` koppelt unter einer neuen `deviceId`
-   und schreibt sie nach Erfolg in `device.json` (Parameter `config_dir`, U6). A prüft vor dem
+   und schreibt sie vor dem Ersetzen in `device.json` (Parameter `config_dir`, U6). A prüft vor dem
    Schnappschuss und vor jedem Stück, ob B inzwischen entfernt wurde. Obergrenze des
    Schnappschusses 8 GiB.
    Die Sicherung „vor Sync“ heißt mit den **letzten** 8 Hex-Zeichen der Geräte-ID (UUIDv7 beginnt

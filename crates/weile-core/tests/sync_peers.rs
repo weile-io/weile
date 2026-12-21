@@ -337,6 +337,31 @@ fn restore_leaves_sync() {
     );
 }
 
+/// N2: Lässt sich die neue Gerätekennung nicht speichern, bleibt alles beim Alten (Bibliothek,
+/// Gegenstellen, Kennung) — nie die zurückgespielte Bibliothek mit der alten Kennung.
+#[test]
+fn restore_without_writable_device_file_changes_nothing() {
+    let d = tmp("restore-nocfg");
+    let bdir = d.0.join("backups");
+    let mut s = open(&d.0.join("c.db"), DEV_A);
+    note(&mut s, "Alt", T0);
+    let saved = s.backup_now(&bdir, Reason::Manual, T0 + 1000).unwrap();
+    note(&mut s, "Neu", T0 + 1500);
+    s.add_sync_peer(&peer("p1", &"a".repeat(64))).unwrap();
+    // Eine Datei, wo der Konfigurationsordner sein soll: `device.json` lässt sich nicht schreiben.
+    let cfg = d.0.join("cfg");
+    std::fs::write(&cfg, b"kein Ordner").unwrap();
+    let err = s
+        .restore_backup(&bdir, &cfg, &saved.file_name, T0 + 2000)
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "war {err:?}");
+    assert_eq!(s.device_id(), DEV_A);
+    let mut t = titles(&s);
+    t.sort();
+    assert_eq!(t, ["Alt", "Neu"]);
+    assert_eq!(s.sync_peers().unwrap().len(), 1);
+}
+
 /// B spielt eine ältere Sicherung zurück, nachdem A schon Neueres von B kennt. Mit der neuen
 /// Kennung kommen Bs neue Einträge bei A an, und Bs verlorene Einträge kommen von A zurück.
 #[test]

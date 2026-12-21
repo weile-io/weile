@@ -516,8 +516,9 @@ order; details in the sections named.
   never reused. A session whose peer knows more of the own ID than the device itself (cloned
   database) pauses and asks to join again. Open for 3b: also create a new key after a restore;
   the old device row stays on the other devices until removed; backups named with the old device
-  ID are no longer pruned by `prune_matching`; if `device.json` cannot be written after an
-  otherwise successful restore or join, an error is reported.
+  ID are no longer pruned by `prune_matching`. The new ID is written to `device.json` before
+  anything is replaced; if that fails, nothing is restored or joined (never the new library
+  with the old ID).
 - **For 3b (final review):** M4 (`store_attachment_file` hashes large files and `VACUUM INTO`
   runs while the store mutex is held), M6 (pairing hello sends `library_id` in plaintext; compare
   a salted hash instead), M7 (`Running::status()` / `remove_peer()` take the store mutex on the

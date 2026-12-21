@@ -1539,8 +1539,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   records (referenced by no block or block version) are left out of `object_digests` and
   `objects_for_keys`, so a device that cleaned up earlier than its peer compares equal.
 - **Joining:** `join(config, config_dir, address, requests)` on B: pairing in joining mode
-  (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` on success,
-  decision U6), then a pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a
+  (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` before the library is replaced; on a
+  failed replace the old ID is written back, decision U6), then a pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a
   temp file (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
   `sync_peers` and `sync_unservable` empty), sends it in 1 MiB chunks (at most 8 GiB, one at a
   time, otherwise `busy`); B collects into `weile.db.sync-part`, swaps the shared store for a
