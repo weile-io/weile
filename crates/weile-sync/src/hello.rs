@@ -22,6 +22,10 @@ pub(crate) struct Hello {
     pub name: String,
     pub wall_ms: i64,
     pub vector: BTreeMap<String, i64>,
+    /// Beitritt: Dieses Gerät will die Bibliothek der Gegenstelle übernehmen (`library_id` ist
+    /// dann `None`). In einer Sitzung heißt das: nur `SnapshotReq`, kein Abgleich.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joining: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +73,7 @@ mod tests {
             name: "Laptop".into(),
             wall_ms: wall,
             vector: BTreeMap::new(),
+            joining: false,
         }
     }
 

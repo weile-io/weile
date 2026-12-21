@@ -22,12 +22,16 @@
 //!    Rahmen, antwortet die Gegenstelle mit `Error { code: "too_large" }` (vermerkt, nicht
 //!    gemerkt, Sitzung läuft weiter). Liefert die Gegenstelle nichts, was den Wunsch erfüllt, und
 //!    gilt das für alle verbundenen Gegenstellen, wird das Objekt mit `mark_unservable` gemerkt.
-//! 4. **Laufend.** Die Verbindung bleibt offen; alle `poll_ms` und sofort nach
+//! 4. **Anhänge.** Fehlende Anhangdateien holt die Sitzung stückweise (`attachments`).
+//! 5. **Laufend.** Die Verbindung bleibt offen; alle `poll_ms` und sofort nach
 //!    `Running::notify_changed` wird der eigene Vektor neu geprüft und Neues nachgeschoben.
 //!
 //! Geschrieben wird in einer eigenen Aufgabe, gelesen in einer anderen (Puffer: 4 Nachrichten);
 //! die Sitzung wartet nie auf das Schreiben, deshalb blockieren sich zwei Seiten nicht, die
 //! gleichzeitig viel senden. An die Gegenstelle gehen bei Fehlern nur Art und allgemeiner Text.
+//!
+//! **Beitritt.** Meldet die Gegenstelle in der Begrüßung `joining`, gibt es keinen Abgleich: Sie
+//! bekommt auf `SnapshotReq` den Schnappschuss (`join::serve_snapshot`), dann ist Schluss.
 //!
 //! **`last_sync`** wird gesetzt (Übergang in den Zustand „abgeglichen“, nicht bei jeder Abfrage),
 //! wenn auf dieser Seite gleichzeitig gilt:
@@ -36,7 +40,7 @@
 //!   dieses Gerät hat;
 //! - der eigene Vektor deckt diesen Vektor der Gegenstelle: Dieses Gerät hat alles eingespielt und
 //!   bestätigt, was die Gegenstelle gemeldet hat;
-//! - kein Wunsch offen.
+//! - kein Wunsch offen, kein Anhang unterwegs und keiner mehr bei dieser Gegenstelle anzufordern.
 //!
 //! Beide Seiten prüfen das jeweils für sich; zusammen heißt das: beide Vektoren sind gleich und
 //! von der jeweils anderen Seite bestätigt. Eine Änderung, die die Gegenstelle in diesem Moment
@@ -54,6 +58,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsStream;
 use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPeer};
 
+use crate::attachments::Fetch;
 use crate::frame::{encode, read_msg, write_frame, write_msg, MAX_FRAME};
 use crate::hello::{check_hello, Hello, HelloOutcome, CLOCK_SKEW_WARN_MS};
 use crate::msg::Msg;
@@ -78,7 +83,7 @@ const TOO_LARGE: &str = "too_large";
 /// So lange wird nach `Bye` noch auf das Ende der Gegenstelle gewartet.
 const FAREWELL: Duration = Duration::from_secs(1);
 
-type Io = TlsStream<TcpStream>;
+pub(crate) type Io = TlsStream<TcpStream>;
 
 /// Führt eine Sitzung über eine festgenagelte TLS-Verbindung. `peer_fp` stammt aus dem
 /// Handshake; `initiated` = dieses Gerät hat die Verbindung aufgebaut (unter `address`).
@@ -164,6 +169,10 @@ async fn session(
             }
         }
     }
+    if theirs.joining {
+        // Beitritt: nur der Schnappschuss, kein Abgleich und keine Anmeldung als Sitzung.
+        return crate::join::serve_snapshot(node, w, r).await;
+    }
 
     let initiator = if initiated {
         node.device_id.clone()
@@ -212,6 +221,7 @@ async fn session(
         asked: BTreeSet::new(),
         check_wants: true,
         in_sync: false,
+        fetch: Fetch::new(),
     };
     let result = ex.run(reg).await;
     if let Err(e) = &result {
@@ -227,7 +237,7 @@ async fn session(
 }
 
 /// Allgemeine Fehlermeldung für die Gegenstelle (ohne lokale Einzelheiten).
-fn error_msg(e: &SyncError) -> Msg {
+pub(crate) fn error_msg(e: &SyncError) -> Msg {
     let (code, message) = match e {
         SyncError::Paused(_) => (
             "paused",
@@ -257,7 +267,7 @@ fn error_msg(e: &SyncError) -> Msg {
 }
 
 /// Begrüßung der Gegenstelle prüfen und bereinigen: Kennung muss die gekoppelte sein.
-fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
+pub(crate) fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
     let id_ok = !h.device_id.is_empty()
         && h.device_id.len() <= MAX_DEVICE_ID
         && h.device_id.chars().all(|c| c.is_ascii_graphic());
@@ -272,7 +282,7 @@ fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
     Ok(h)
 }
 
-async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
+pub(crate) async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
     match read_msg(r).await? {
         Msg::Hello(h) => Ok(h),
         Msg::Error { message, .. } => Err(peer_error(&message)),
@@ -286,7 +296,11 @@ async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
 /// Vor dem Austausch beenden: `Error` (allgemein, wenn `e` gesetzt), `Bye`, Schreibseite
 /// schließen und kurz auf das Ende der Gegenstelle warten, damit die Nachrichten nicht durch ein
 /// Zurücksetzen der Verbindung verloren gehen.
-async fn farewell_early(w: &mut WriteHalf<Io>, r: &mut ReadHalf<Io>, e: Option<&SyncError>) {
+pub(crate) async fn farewell_early(
+    w: &mut WriteHalf<Io>,
+    r: &mut ReadHalf<Io>,
+    e: Option<&SyncError>,
+) {
     if let Some(e) = e {
         let _ = write_msg(w, &error_msg(e)).await;
     }
@@ -362,9 +376,9 @@ impl Drop for Abort {
 }
 
 /// Zustand nach der Begrüßung.
-struct Exchange {
-    node: Arc<Node>,
-    peer: String,
+pub(crate) struct Exchange {
+    pub(crate) node: Arc<Node>,
+    pub(crate) peer: String,
     /// Zur Schreibaufgabe.
     out: mpsc::UnboundedSender<Out>,
     /// Noch nicht geschriebene Bytes.
@@ -389,6 +403,8 @@ struct Exchange {
     check_wants: bool,
     /// Zustand „abgeglichen“ (siehe Moduldoku).
     in_sync: bool,
+    /// Anhänge holen.
+    pub(crate) fetch: Fetch,
 }
 
 impl Drop for Exchange {
@@ -402,6 +418,7 @@ impl Exchange {
         let mut cancel = reg.cancel.clone();
         let mut stop = self.node.stop_signal();
         let mut changed = self.node.changed_signal();
+        let mut att_wake = self.node.att_wake_signal();
         let mut poll = tokio::time::interval(Duration::from_millis(self.node.poll_ms));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -429,6 +446,7 @@ impl Exchange {
                 }
                 _ = poll.tick() => {}
                 _ = changed.changed() => {}
+                _ = att_wake.changed() => self.fetch.recheck(),
                 _ = stop.changed() => {}
                 _ = cancel.changed() => {}
             }
@@ -445,7 +463,7 @@ impl Exchange {
     }
 
     /// Reiht eine Nachricht zum Schreiben ein.
-    fn send(&self, m: &Msg) -> Result<()> {
+    pub(crate) fn send(&self, m: &Msg) -> Result<()> {
         self.send_body(encode(m)?)
     }
 
@@ -475,7 +493,8 @@ impl Exchange {
         if caught_up && self.want.is_none() && self.check_wants {
             self.next_want().await?;
         }
-        let synced = caught_up && self.want.is_none() && !self.check_wants;
+        self.next_attachment().await?;
+        let synced = caught_up && self.want.is_none() && !self.check_wants && self.fetch.idle();
         if synced && !self.in_sync {
             let now = now_ms();
             self.node
@@ -544,16 +563,20 @@ impl Exchange {
         let n = hooks.stats.packages_sent.fetch_add(1, Ordering::SeqCst) + 1;
         if hooks.drop_in_package == Some(n) && !self.node.dropped_once.swap(true, Ordering::SeqCst)
         {
-            // Testhaken: halber Rahmen, dann ist die Verbindung weg.
-            let _ = self.out.send(Out::Truncated(body));
-            let _ = tokio::time::timeout(FAREWELL, &mut self.writer).await;
-            self.writer_done = true;
-            return Err(SyncError::Io(std::io::Error::new(
-                std::io::ErrorKind::ConnectionAborted,
-                "Testhaken: Verbindung im Paket abgebrochen",
-            )));
+            return self.drop_mid_frame(body).await;
         }
         self.send_body(body)
+    }
+
+    /// Testhaken: halber Rahmen, dann ist die Verbindung weg (immer `Err`).
+    pub(crate) async fn drop_mid_frame(&mut self, body: Vec<u8>) -> Result<()> {
+        let _ = self.out.send(Out::Truncated(body));
+        let _ = tokio::time::timeout(FAREWELL, &mut self.writer).await;
+        self.writer_done = true;
+        Err(SyncError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "Testhaken: Verbindung im Rahmen abgebrochen",
+        )))
     }
 
     async fn next_want(&mut self) -> Result<()> {
@@ -589,6 +612,7 @@ impl Exchange {
                 merge(&mut self.known, &covers);
                 self.send(&Msg::Ack { covers })?;
                 self.check_wants = true;
+                self.fetch.recheck();
             }
             Msg::Ack { covers } => {
                 let Some(sent) = self.in_flight.take() else {
@@ -620,6 +644,7 @@ impl Exchange {
                 if !pkg.entries.is_empty() {
                     // Ein Teil der Antwort; das Ende ist ein Rahmen ohne Einträge.
                     self.import(pkg).await?;
+                    self.fetch.recheck();
                     return Ok(true);
                 }
                 self.want = None;
@@ -649,16 +674,27 @@ impl Exchange {
                     .update_peer(&self.peer, move |p| p.last_error = text)
                     .await?;
             }
+            Msg::AttReq { hash, offset } => {
+                // Wie bei `Want`: Wer nicht liest und weiter fragt, lässt den Puffer nicht wachsen.
+                if self.queued.load(Ordering::SeqCst) > MAX_QUEUED {
+                    return Err(unexpected());
+                }
+                self.serve_attachment(hash, offset).await?;
+            }
+            Msg::AttChunk {
+                hash,
+                offset,
+                total,
+                data,
+            } => self.on_chunk(hash, offset, total, data).await?,
+            Msg::AttMissing { hash } => self.on_att_missing(hash)?,
             Msg::Bye => return Ok(false),
             Msg::Error { message, .. } => return Err(peer_error(&message)),
-            // Prüfung (Digest*), Anhänge (Att*) und Beitritt (Snapshot*) kommen mit den
-            // Aufgaben 11 bis 13 hier dazu.
+            // Prüfung (Digest*) kommt mit Aufgabe 12 hier dazu. Ein Schnappschuss wird nur auf
+            // eine Begrüßung mit `joining` geliefert, nie mitten in einer Sitzung.
             Msg::DigestReq { .. }
             | Msg::DigestRoot(_)
             | Msg::DigestObjects { .. }
-            | Msg::AttReq { .. }
-            | Msg::AttChunk { .. }
-            | Msg::AttMissing { .. }
             | Msg::SnapshotReq
             | Msg::SnapshotChunk { .. }
             | Msg::Hello(_)
@@ -708,6 +744,7 @@ impl Exchange {
 
     async fn import(&self, pkg: ChangePackage) -> Result<()> {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
+        self.node.progress.fetch_add(1, Ordering::SeqCst);
         with_store(&self.node.store, move |s| {
             s.import_changes(&pkg, now_ms())?;
             Ok(())
@@ -834,6 +871,7 @@ mod tests {
             name: name.into(),
             wall_ms: 0,
             vector: BTreeMap::new(),
+            joining: false,
         };
         let ok = checked_hello(hello("dev-b", &"Ä\n".repeat(100)), &peer).unwrap();
         assert_eq!(ok.name, "Ä".repeat(64));

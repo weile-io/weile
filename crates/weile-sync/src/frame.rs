@@ -109,6 +109,7 @@ mod tests {
                 name: "Küche".into(),
                 wall_ms: 5,
                 vector: [("d".to_string(), 7)].into(),
+                joining: false,
             }),
             Msg::AttChunk {
                 hash: "h".into(),

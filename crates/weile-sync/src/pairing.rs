@@ -593,6 +593,7 @@ mod tests {
                 name: name.into(),
                 wall_ms: 0,
                 vector: BTreeMap::new(),
+                joining: false,
             },
             store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
             tx,

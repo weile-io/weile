@@ -50,9 +50,9 @@ pub struct Config {
     pub app_version: String,
     pub listen: SocketAddr,
     pub poll_ms: u64,
-    /// Für den Beitritt (Aufgabe 11).
+    /// Ordner der Bibliothek (`weile.db`): Ziel beim Beitritt, Ort für Schnappschüsse.
     pub db_dir: PathBuf,
-    /// Für den Beitritt (Aufgabe 11).
+    /// Sicherung „vor-sync“ beim Beitritt.
     pub backups_dir: PathBuf,
     /// Nur für Tests; die Vorgabe greift nirgends ein.
     #[doc(hidden)]
@@ -82,6 +82,21 @@ impl Config {
             test: TestHooks::default(),
         }
     }
+
+    /// Gleiche Einstellungen mit einer anderen Bibliothek (der Schlüssel wird kopiert).
+    pub(crate) fn for_store(&self, store: Arc<Mutex<Store>>) -> Result<Config> {
+        Ok(Config {
+            store,
+            identity: Identity::from_pkcs8(&self.identity.to_pkcs8())?,
+            device_name: self.device_name.clone(),
+            app_version: self.app_version.clone(),
+            listen: self.listen,
+            poll_ms: self.poll_ms,
+            db_dir: self.db_dir.clone(),
+            backups_dir: self.backups_dir.clone(),
+            test: self.test.clone(),
+        })
+    }
 }
 
 /// Eingriffe für Integrationstests. Die Vorgabe (`Default`) ändert nichts am Verhalten; die
@@ -96,6 +111,10 @@ pub struct TestHooks {
     pub schema_version: Option<i64>,
     /// Kleinere Rahmengrenze (Byte) für gesendete Pakete und Antworten.
     pub max_frame: Option<usize>,
+    /// Reißt die Verbindung ab, statt das Anhang-Stück nach dem n-ten zu senden; einmal je Knoten.
+    pub drop_after_chunks: Option<usize>,
+    /// Verfälscht ein Byte im n-ten gesendeten Anhang-Stück; einmal je Knoten.
+    pub corrupt_chunk: Option<usize>,
     pub stats: Arc<TestStats>,
 }
 
@@ -111,6 +130,12 @@ pub struct TestStats {
     pub wants_sent: AtomicUsize,
     /// Gesendete `Objects`-Rahmen mit Einträgen (Teile von Antworten).
     pub objects_sent: AtomicUsize,
+    /// Vollständig gesendete Anhang-Stücke.
+    pub chunks_sent: AtomicUsize,
+    /// Empfangene `AttMissing`.
+    pub att_missing: AtomicUsize,
+    /// Vollständig empfangene Anhänge, deren Hash nicht stimmte.
+    pub att_rejected: AtomicUsize,
 }
 
 /// Ein laufender Knoten. `stop` beendet ihn; beim Fallenlassen hört er ebenfalls auf.
@@ -123,18 +148,7 @@ impl Running {
     /// Beendet Lauschen und Sitzungen (Sitzungen verabschieden sich mit `Bye`) und wartet kurz
     /// auf ihr Ende.
     pub async fn stop(self) {
-        self.node.shutdown();
-        let mut handles = std::mem::take(&mut *lock_plain(&self.node.tasks));
-        let all = async {
-            for h in &mut handles {
-                let _ = h.await;
-            }
-        };
-        if tokio::time::timeout(STOP_GRACE, all).await.is_err() {
-            for h in &handles {
-                h.abort();
-            }
-        }
+        self.node.stop_and_wait().await;
     }
 
     /// Lokale Änderung: Sitzungen prüfen sofort, statt auf die nächste Abfrage zu warten.
@@ -157,12 +171,7 @@ impl Running {
     /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). Der Code erscheint
     /// auf beiden Seiten als [`PairingRequest`].
     pub async fn pair(&self, address: SocketAddr) -> Result<()> {
-        let node = self.node.clone();
-        let mut tcp = timed(TcpStream::connect(address)).await??;
-        timed(tcp.write_all(&[PREFACE_PAIR])).await??;
-        let stream = timed(PairingStream::connect(&node.identity, tcp)).await??;
-        let hello = node.hello(false).await?;
-        pair_as_initiator(stream, &hello, &node.store, &node.pair_tx, now_ms()).await?;
+        self.node.pair(address, false).await?;
         Ok(())
     }
 
@@ -193,37 +202,27 @@ impl Drop for Running {
 
 /// Startet den Knoten: lauscht auf `config.listen` und nimmt Verbindungen an.
 pub async fn start(config: Config) -> Result<Running> {
-    let device_id = lock(&config.store)?.device_id().to_string();
+    let device_id = own_device_id(&config.store)?;
+    let listener = TcpListener::bind(config.listen).await?;
+    let addr = listener.local_addr()?;
+    let (pair_tx, pair_rx) = mpsc::channel(4);
+    let node = Node::new(config, device_id, pair_tx);
+    *lock_plain(&node.pair_rx) = Some(pair_rx);
+    let accept = node.clone();
+    node.spawn(async move { accept_loop(accept, listener).await });
+    Ok(Running { addr, node })
+}
+
+/// Eigene Gerätekennung; ohne sie kein Abgleich.
+pub(crate) fn own_device_id(store: &Arc<Mutex<Store>>) -> Result<String> {
+    let device_id = lock(store)?.device_id().to_string();
     if device_id.is_empty() {
         return Err(SyncError::Rejected(tr!(
             "Ohne Gerätekennung ist kein Abgleich möglich",
             "Sync needs a device ID"
         )));
     }
-    let listener = TcpListener::bind(config.listen).await?;
-    let addr = listener.local_addr()?;
-    let (pair_tx, pair_rx) = mpsc::channel(4);
-    let node = Arc::new(Node {
-        store: config.store,
-        identity: config.identity,
-        device_name: config.device_name,
-        app_version: config.app_version,
-        poll_ms: config.poll_ms.max(1),
-        hooks: config.test,
-        device_id,
-        stop: watch::channel(false).0,
-        changed: watch::channel(0).0,
-        sessions: Mutex::new(HashMap::new()),
-        next_conn: AtomicU64::new(1),
-        pair_tx,
-        pair_rx: Mutex::new(Some(pair_rx)),
-        dropped_once: AtomicBool::new(false),
-        wants: Mutex::new(BTreeMap::new()),
-        tasks: Mutex::new(Vec::new()),
-    });
-    let accept = node.clone();
-    node.spawn(async move { accept_loop(accept, listener).await });
-    Ok(Running { addr, node })
+    Ok(device_id)
 }
 
 /// Gemeinsamer Zustand aller Verbindungen eines Knotens.
@@ -235,6 +234,8 @@ pub(crate) struct Node {
     pub(crate) poll_ms: u64,
     pub(crate) hooks: TestHooks,
     pub(crate) device_id: String,
+    /// Ordner der Bibliothek; dort entstehen Schnappschüsse für Beitretende.
+    pub(crate) db_dir: PathBuf,
     /// `true` = Knoten hält an.
     stop: watch::Sender<bool>,
     /// Zähler für `notify_changed`.
@@ -248,6 +249,15 @@ pub(crate) struct Node {
     pub(crate) dropped_once: AtomicBool,
     /// Gewünschte Objekte und die verbundenen Gegenstellen, die dazu nichts liefern konnten.
     wants: Mutex<BTreeMap<SyncObject, BTreeSet<String>>>,
+    /// Anhänge, die gerade eine Sitzung holt (je Hash höchstens eine, wegen der Teildatei).
+    att_busy: Mutex<HashSet<String>>,
+    /// Zähler: Ein Anhang ist wieder frei (z. B. nach `AttMissing`); andere Sitzungen prüfen neu.
+    att_wake: watch::Sender<u64>,
+    /// Testhaken `drop_after_chunks` / `corrupt_chunk` schon ausgelöst.
+    pub(crate) chunk_dropped: AtomicBool,
+    pub(crate) chunk_corrupted: AtomicBool,
+    /// Zähler für Fortschritt beim Holen (empfangene Stücke und Einspielungen).
+    pub(crate) progress: AtomicU64,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -277,7 +287,74 @@ impl Drop for Registration {
 }
 
 impl Node {
-    fn spawn<F>(&self, f: F)
+    /// Knoten ohne Port (lauscht erst über `start`).
+    pub(crate) fn new(
+        config: Config,
+        device_id: String,
+        pair_tx: mpsc::Sender<PairingRequest>,
+    ) -> Arc<Node> {
+        Arc::new(Node {
+            store: config.store,
+            identity: config.identity,
+            device_name: config.device_name,
+            app_version: config.app_version,
+            poll_ms: config.poll_ms.max(1),
+            hooks: config.test,
+            device_id,
+            db_dir: config.db_dir,
+            stop: watch::channel(false).0,
+            changed: watch::channel(0).0,
+            sessions: Mutex::new(HashMap::new()),
+            next_conn: AtomicU64::new(1),
+            pair_tx,
+            pair_rx: Mutex::new(None),
+            dropped_once: AtomicBool::new(false),
+            wants: Mutex::new(BTreeMap::new()),
+            att_busy: Mutex::new(HashSet::new()),
+            att_wake: watch::channel(0).0,
+            chunk_dropped: AtomicBool::new(false),
+            chunk_corrupted: AtomicBool::new(false),
+            progress: AtomicU64::new(0),
+            tasks: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(crate) fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    /// Hält den Knoten an und wartet kurz auf das Ende seiner Aufgaben.
+    pub(crate) async fn stop_and_wait(&self) {
+        self.shutdown();
+        let mut handles = std::mem::take(&mut *lock_plain(&self.tasks));
+        let all = async {
+            for h in &mut handles {
+                let _ = h.await;
+            }
+        };
+        if tokio::time::timeout(STOP_GRACE, all).await.is_err() {
+            for h in &handles {
+                h.abort();
+            }
+        }
+    }
+
+    /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). `joining`: Dieses
+    /// Gerät will die Bibliothek der Gegenstelle übernehmen; die Begrüßung trägt dann keine
+    /// eigene Bibliothekskennung. Eine normale Kopplung schickt sie immer mit.
+    pub(crate) async fn pair(&self, address: SocketAddr, joining: bool) -> Result<SyncPeer> {
+        let mut tcp = timed(TcpStream::connect(address)).await??;
+        timed(tcp.write_all(&[PREFACE_PAIR])).await??;
+        let stream = timed(PairingStream::connect(&self.identity, tcp)).await??;
+        let hello = if joining {
+            self.hello_joining()
+        } else {
+            self.hello(false).await?
+        };
+        pair_as_initiator(stream, &hello, &self.store, &self.pair_tx, now_ms()).await
+    }
+
+    pub(crate) fn spawn<F>(&self, f: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
@@ -289,7 +366,7 @@ impl Node {
         tasks.push(tokio::spawn(f));
     }
 
-    fn shutdown(&self) {
+    pub(crate) fn shutdown(&self) {
         self.stop.send_replace(true);
     }
 
@@ -324,7 +401,41 @@ impl Node {
             name: self.device_name.clone(),
             wall_ms: now_ms(),
             vector,
+            joining: false,
         })
+    }
+
+    /// Begrüßung zum Beitreten: ohne Bibliothekskennung und Versionsvektor.
+    pub(crate) fn hello_joining(&self) -> Hello {
+        Hello {
+            protocol: PROTOCOL_VERSION,
+            schema_version: self
+                .hooks
+                .schema_version
+                .unwrap_or(weile_core::db::SCHEMA_VERSION),
+            app_version: self.app_version.clone(),
+            library_id: None,
+            device_id: self.device_id.clone(),
+            name: self.device_name.clone(),
+            wall_ms: now_ms(),
+            vector: BTreeMap::new(),
+            joining: true,
+        }
+    }
+
+    pub(crate) fn att_wake_signal(&self) -> watch::Receiver<u64> {
+        self.att_wake.subscribe()
+    }
+
+    /// Belegt den Anhang `hash` für eine Sitzung; `false`, wenn ihn schon eine andere holt.
+    pub(crate) fn att_claim(&self, hash: &str) -> bool {
+        lock_plain(&self.att_busy).insert(hash.to_string())
+    }
+
+    /// Gibt den Anhang wieder frei; andere Sitzungen prüfen neu.
+    pub(crate) fn att_release(&self, hash: &str) {
+        lock_plain(&self.att_busy).remove(hash);
+        self.att_wake.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Meldet eine Sitzung an. Läuft schon eine zur selben Gegenstelle: Haben beide Verbindungen
@@ -468,7 +579,11 @@ async fn incoming(node: Arc<Node>, mut tcp: TcpStream) -> Result<()> {
     }
 }
 
-async fn connect_session(node: Arc<Node>, device_id: &str, address: SocketAddr) -> Result<()> {
+pub(crate) async fn connect_session(
+    node: Arc<Node>,
+    device_id: &str,
+    address: SocketAddr,
+) -> Result<()> {
     let id = device_id.to_string();
     let peer = with_store(&node.store, move |s| {
         Ok(s.sync_peers()?.into_iter().find(|p| p.device_id == id))
@@ -480,20 +595,31 @@ async fn connect_session(node: Arc<Node>, device_id: &str, address: SocketAddr) 
             "The device is not paired"
         ))
     })?;
+    let (tls, fp) = connect_pinned(&node.identity, &peer.fingerprint, address).await?;
+    session::run(node, tls, fp, true, Some(address)).await
+}
+
+/// Festgenagelte Sitzungsverbindung (Vorspann `S`) zu `address`; nur der Schlüssel
+/// `fingerprint` wird angenommen. Liefert den Fingerabdruck aus dem Handshake.
+pub(crate) async fn connect_pinned(
+    identity: &Identity,
+    fingerprint: &str,
+    address: SocketAddr,
+) -> Result<(tokio_rustls::TlsStream<TcpStream>, String)> {
     let mut tcp = timed(TcpStream::connect(address)).await??;
     let _ = tcp.set_nodelay(true);
     timed(tcp.write_all(&[PREFACE_SYNC])).await??;
-    let expected = peer.fingerprint.clone();
+    let expected = fingerprint.to_string();
     let check = PeerCheck::Pinned(Arc::new(move |fp: &str| fp == expected));
     let name = ServerName::try_from("weile-sync").expect("gültiger Name");
-    let tls = timed(TlsConnector::from(client_config(&node.identity, check)).connect(name, tcp))
-        .await??;
+    let tls =
+        timed(TlsConnector::from(client_config(identity, check)).connect(name, tcp)).await??;
     let fp = peer_fingerprint(tls.get_ref().1)?;
-    session::run(node, tls.into(), fp, true, Some(address)).await
+    Ok((tls.into(), fp))
 }
 
 /// Mit dem Zeitlimit für Handshakes.
-async fn timed<F: std::future::Future>(f: F) -> Result<F::Output> {
+pub(crate) async fn timed<F: std::future::Future>(f: F) -> Result<F::Output> {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, f)
         .await
         .map_err(|_| {
@@ -520,7 +646,7 @@ where
     .map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?
 }
 
-fn lock(store: &Arc<Mutex<Store>>) -> Result<std::sync::MutexGuard<'_, Store>> {
+pub(crate) fn lock(store: &Arc<Mutex<Store>>) -> Result<std::sync::MutexGuard<'_, Store>> {
     store.lock().map_err(|_| {
         SyncError::Io(std::io::Error::other(tr!(
             "Bibliothek nicht verfügbar",
@@ -530,7 +656,7 @@ fn lock(store: &Arc<Mutex<Store>>) -> Result<std::sync::MutexGuard<'_, Store>> {
 }
 
 /// Sperre für knoteneigene Verwaltungsdaten; eine vergiftete Sperre ist hier unkritisch.
-fn lock_plain<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock_plain<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 

@@ -7,9 +7,11 @@
 //! [`start`] öffnet den einzigen Port; über ihn laufen Kopplung (`pairing`) und Sitzungen
 //! (`session`). Ohne Aufruf von `start` lauscht nichts.
 
+mod attachments;
 mod frame;
 mod hello;
 pub mod identity;
+mod join;
 mod msg;
 mod node;
 mod pairing;
@@ -19,6 +21,7 @@ mod session;
 pub mod tls;
 
 pub use identity::{fingerprint_of, Identity};
+pub use join::{join, JoinOutcome};
 pub use node::{start, Config, Running, DEFAULT_POLL_MS};
 #[doc(hidden)]
 pub use node::{TestHooks, TestStats};
