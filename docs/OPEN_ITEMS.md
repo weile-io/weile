@@ -50,8 +50,8 @@ order; details in the sections named.
    Known detail: the backup file name is German (`vor-migration`) in either UI language.
 7. **Build script for macOS** (`scripts/macos-build-from-source.sh`, section 3): run it once on a
    real Mac, first without and then with `--ref v0.2.0` (after the tag), and fix what fails.
-   `scripts/windows-build-from-source.ps1` ran once on a real Windows machine (21.12.2026); still
-   to try: a second run, an update over an existing installation, and Windows PowerShell 5.1.
+   `scripts/windows-build-from-source.ps1` ran twice on a real Windows machine (21.12.2026); still
+   to try: an update to a newer version, waiting while Weile is open, and Windows PowerShell 5.1.
 8. **Mentioning people is still cumbersome** (feedback 16.12.2026). So far only the `@` menu was
    regrouped (People, Topics, Documents, then "Create"). Not yet clarified what exactly is
    cumbersome (finding the person, typing the name, creating new ones, or the trigger character);
@@ -502,11 +502,13 @@ order; details in the sections named.
   installer). **First run on a real Windows machine (21.12.2026, by the maintainer):** fresh
   clone, PROD build, silent install and start worked; the self-built Weile opened the existing
   library. It first failed with rustc 1.92 (`tauri-plugin-dialog`/`-fs` need 1.94); since #58 both
-  scripts check this before building. **Still not verified on real Windows:**
+  scripts check this before building. A second run also worked, i.e. the silent install over an
+  existing installation of the same version. **Still not verified on real Windows:**
   - which PowerShell ran (5.1 or 7) – not noted, so Windows PowerShell 5.1 is still open;
-  - the exact install path (`%LOCALAPPDATA%\Weile` expected) and the uninstall entry, a second
-    run ("Schon aktuell"), and the silent install over an existing installation of the same or an
-    older version;
+  - whether Weile was open during the second run, so waiting for it to be quit from the tray is
+    still untested;
+  - the exact install path (`%LOCALAPPDATA%\Weile` expected) and the uninstall entry, and the
+    silent install over an older version or going back to one (`Weile-previous-setup.exe`);
   - whether the script's schema check found the library (`%APPDATA%\io.weile.desktop`, derived
     from Tauri): Weile itself opened it, which says nothing about the script's own lookup;
   - whether `aws-lc-sys` builds without CMake/NASM: it built on that machine, but whether CMake or
