@@ -11,8 +11,10 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{Map, Value};
 
 use super::dag::{common_base, heads, load_nodes, parse_bases, VersionNode};
+use super::deletion::{erase, gate, Gate};
 use super::fields::{merge_fields, FieldConflict, Side};
 use super::log::ChangeKind;
+use super::package::SyncObject;
 use super::tree::{merge_structure, TreeSide};
 use crate::blocks::canonical;
 use crate::model::{PersonData, StructureNode};
@@ -22,7 +24,7 @@ use crate::store::{
 };
 use crate::{tr, Error, Result};
 
-/// Was das Zusammenführen am Dokument bewirkt hat (für Hinweise; Task 7 und 9 füllen es).
+/// Was das Zusammenführen am Dokument bewirkt hat (für Hinweise).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Materialized {
     pub restored_from_trash: bool,
@@ -309,6 +311,19 @@ fn remove_state(tx: &Transaction, doc: &str) -> Result<()> {
     Ok(())
 }
 
+/// Entfernt den Zustand einer Person (ihre Versionen bleiben). Erwähnungen bleiben stehen.
+fn remove_person_state(tx: &Transaction, id: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM sync_conflicts WHERE object_kind = 'person' AND object_id = ?1",
+        [id],
+    )?;
+    let n = tx.execute("DELETE FROM people WHERE id = ?1", [id])?;
+    if n > 0 {
+        reindex_mentions(tx, id)?;
+    }
+    Ok(())
+}
+
 /// Regel 4.5: Gibt es eine Version des Dokuments (Block, Struktur oder Dokument mit
 /// `deleted_at` NULL) von einem anderen Gerät als dem der Papierkorb-Version, die deren
 /// `known` nicht deckt? Papierkorb-Version X: `deleted_at = t`, `known` gesetzt, größter
@@ -389,9 +404,20 @@ fn edited_unseen_in(
 /// Regel 4.5 gegen den Papierkorb. Schreibt `people` und zieht die Erwähnungen nach.
 pub(crate) fn materialize_person(tx: &Transaction, id: &str) -> Result<Materialized> {
     let mut result = Materialized::default();
+    // Regel 4.7: endgültig gelöscht.
+    match gate(tx, &SyncObject::Person(id.to_string()))? {
+        Gate::Erase => {
+            result.removed = erase(tx, &SyncObject::Person(id.to_string()))?;
+            return Ok(result);
+        }
+        Gate::Hide => {
+            remove_person_state(tx, id)?;
+            return Ok(result);
+        }
+        Gate::Normal => {}
+    }
     let nodes = load_nodes(tx, ChangeKind::Person, id, None)?;
     if nodes.is_empty() {
-        // Löschen von Personen gehört zu Task 9.
         return Ok(result);
     }
     let mut fields: BTreeMap<i64, Fields> = BTreeMap::new();
@@ -475,6 +501,19 @@ pub(crate) fn materialize_person(tx: &Transaction, id: &str) -> Result<Materiali
 pub(crate) fn materialize_document(tx: &Transaction, doc: &str) -> Result<Materialized> {
     let mut result = Materialized::default();
     let mut conflicts: Vec<ConflictRow> = Vec::new();
+
+    // 0. Regel 4.6: endgültig gelöscht.
+    match gate(tx, &SyncObject::Document(doc.to_string()))? {
+        Gate::Erase => {
+            result.removed = erase(tx, &SyncObject::Document(doc.to_string()))?;
+            return Ok(result);
+        }
+        Gate::Hide => {
+            remove_state(tx, doc)?;
+            return Ok(result);
+        }
+        Gate::Normal => {}
+    }
 
     // 1. Metadaten.
     let doc_nodes = load_nodes(tx, ChangeKind::Document, doc, None)?;

@@ -12,8 +12,10 @@ use crate::blocks::canonical;
 use crate::model::*;
 use crate::store::{load_meta, meta_from_row, reindex_mentions, META_COLS};
 use crate::sync::dag::{bases_of_heads, heads, load_nodes, trash_known};
+use crate::sync::deletion::write_tombstone;
 use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::stamp::Stamper;
+use crate::sync::SyncObject;
 use crate::{Error, Result, Store};
 
 const PERSON_COLS: &str =
@@ -219,6 +221,22 @@ pub(crate) fn mentioned_ids(conn: &Connection, doc: &str) -> Result<BTreeSet<Str
         conn.prepare("SELECT DISTINCT person_id FROM mentions WHERE document_id = ?1")?;
     let rows = stmt.query_map([doc], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Entfernt eine Person samt Versionen, Protokolleinträgen und Konflikten (lokales endgültiges
+/// Löschen und Löschung von einem anderen Gerät). `sync_deletions` bleibt; Erwähnungen in
+/// Dokumenten bleiben stehen.
+pub(crate) fn purge_person_rows(tx: &Transaction, id: &str) -> Result<()> {
+    for sql in [
+        // Protokoll zuerst: danach sind die `uid`s der Versionen nicht mehr auffindbar.
+        "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM person_versions WHERE person_id = ?1)",
+        "DELETE FROM person_versions WHERE person_id = ?1",
+        "DELETE FROM sync_conflicts WHERE object_kind = 'person' AND object_id = ?1",
+        "DELETE FROM people WHERE id = ?1",
+    ] {
+        tx.execute(sql, [id])?;
+    }
+    reindex_mentions(tx, id)
 }
 
 pub(crate) fn load_person(conn: &Connection, id: &str) -> Result<Person> {
@@ -504,7 +522,8 @@ impl Store {
 
     /// Löscht eine Person aus dem Papierkorb endgültig, samt Historie. Erwähnungen in Dokumenten
     /// bleiben stehen und werden als „gelöschte Person“ angezeigt.
-    pub fn purge_person(&mut self, id: &str) -> Result<()> {
+    /// Vorher wird ein Grabstein geschrieben (Regel 4.7).
+    pub fn purge_person(&mut self, id: &str, now: i64) -> Result<()> {
         if load_person(&self.conn, id)?.deleted_at.is_none() {
             return Err(Error::Invalid(tr!(
                 "Person {id} ist nicht im Papierkorb",
@@ -512,14 +531,13 @@ impl Store {
             )));
         }
         let tx = self.conn.transaction()?;
-        // Protokoll zuerst: danach sind die `uid`s der Versionen nicht mehr auffindbar.
-        tx.execute(
-            "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM person_versions WHERE person_id = ?1)",
-            [id],
+        write_tombstone(
+            &tx,
+            &mut self.stamper,
+            &SyncObject::Person(id.to_string()),
+            now,
         )?;
-        tx.execute("DELETE FROM person_versions WHERE person_id = ?1", [id])?;
-        tx.execute("DELETE FROM people WHERE id = ?1", [id])?;
-        reindex_mentions(&tx, id)?;
+        purge_person_rows(&tx, id)?;
         tx.commit()?;
         self.erase_deleted()?;
         Ok(())

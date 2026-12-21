@@ -11,6 +11,7 @@ use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, trunc
 use crate::db;
 use crate::model::*;
 use crate::sync::dag::{bases_of_heads, heads, load_nodes, trash_known};
+use crate::sync::deletion::tombstone_document;
 use crate::sync::held::{hold, release_if_content};
 use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::stamp::{claim_unassigned, Stamper};
@@ -1425,7 +1426,8 @@ impl Store {
     }
 
     /// Löscht ein Dokument aus dem Papierkorb endgültig, samt Historie, und gibt den Platz frei.
-    pub fn purge(&mut self, id: &str) -> Result<()> {
+    /// Vorher wird ein Grabstein geschrieben (Regel 4.6), außer für gehaltene leere Notizen.
+    pub fn purge(&mut self, id: &str, now: i64) -> Result<()> {
         let meta = load_meta(&self.conn, id)?;
         if meta.deleted_at.is_none() {
             return Err(Error::Invalid(tr!(
@@ -1434,6 +1436,7 @@ impl Store {
             )));
         }
         let tx = self.conn.transaction()?;
+        tombstone_document(&tx, &mut self.stamper, id, now)?;
         purge_rows(&tx, id)?;
         tx.commit()?;
         // Anhänge, auf die jetzt nichts mehr verweist, sind mit weg.
@@ -1475,10 +1478,12 @@ impl Store {
         Ok(n)
     }
 
-    pub fn empty_trash(&mut self) -> Result<usize> {
+    /// Wie [`Store::purge`] für jedes Dokument im Papierkorb, samt Grabstein.
+    pub fn empty_trash(&mut self, now: i64) -> Result<usize> {
         let ids: Vec<String> = self.list_trash()?.into_iter().map(|m| m.id).collect();
         let tx = self.conn.transaction()?;
         for id in &ids {
+            tombstone_document(&tx, &mut self.stamper, id, now)?;
             purge_rows(&tx, id)?;
         }
         tx.commit()?;
@@ -2037,7 +2042,9 @@ pub(crate) fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
         .unwrap_or(false))
 }
 
-fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
+/// Entfernt ein Dokument samt Versionen, Protokolleinträgen und abgeleiteten Zeilen (lokales
+/// endgültiges Löschen und Löschung von einem anderen Gerät). `sync_deletions` bleibt.
+pub(crate) fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
     for sql in [
         // Vor den Versionen: danach sind ihre `uid`s nicht mehr auffindbar.
         "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM block_versions WHERE document_id = ?1)",
@@ -2055,6 +2062,7 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM tasks WHERE document_id = ?1",
         "DELETE FROM reminders_sent WHERE document_id = ?1",
         "DELETE FROM sync_held WHERE document_id = ?1",
+        "DELETE FROM sync_conflicts WHERE object_kind IN ('block', 'document') AND object_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
     ] {
         tx.execute(sql, [id])?;
@@ -2191,7 +2199,7 @@ mod tests {
         // Titel leeren, endgültig löschen
         s.set_title(&a, "", 7_000).unwrap();
         s.trash(&b, 8_000).unwrap();
-        s.purge(&b).unwrap();
+        s.purge(&b, 9_000).unwrap();
         check(&s);
         assert_eq!(found(&s, "Preise"), 0);
         let rows: i64 = s

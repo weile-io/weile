@@ -1,0 +1,573 @@
+//! Grabsteine und Löschabfragen (Regeln 4.6 und 4.7).
+//!
+//! Endgültiges Löschen schreibt einen Grabstein in `sync_deletions`: Er nennt den Versionsvektor
+//! (`known`), den das löschende Gerät kannte. Versionen des Ziels, die dieser Vektor deckt, werden
+//! überall gelöscht; gibt es ungedeckte (eine Bearbeitung, die der Löschende nie sah), entsteht
+//! eine Löschabfrage. Antworten darauf sind ebenfalls Datensätze in `sync_deletions`
+//! (`parent_uid` = beantwortete Löschung). Der Zustand ist eine Funktion aller Datensätze des
+//! Ziels, sortiert nach `(hlc, origin_device, uid)`; so gilt auf allen Geräten dieselbe Antwort.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+
+use super::log::{log_change, vector_of, ChangeEntry, ChangeKind};
+use super::materialize::{materialize_document, materialize_person};
+use super::package::{ChangePackage, SyncObject};
+use super::record::{read_entry, PackageEntry};
+use super::stamp::Stamper;
+use crate::model::PersonData;
+use crate::people::{display_name, purge_person_rows};
+use crate::store::purge_rows;
+use crate::{tr, Error, Result, Store};
+
+/// Löschzustand eines Ziels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DeletionState {
+    /// Kein (gültiger) Grabstein, oder „Behalten“ hat ihn aufgehoben.
+    Alive,
+    /// Gelöscht: `covered` ist die Vereinigung der `known`-Vektoren, `head_uid` die zuletzt
+    /// gültige Löschung (Grabstein oder Antwort „löschen“), auf die eine Antwort sich beziehen muss.
+    Deleted {
+        covered: BTreeMap<String, i64>,
+        head_uid: String,
+    },
+}
+
+/// Eine offene Löschabfrage: Das Ziel wurde endgültig gelöscht, es gibt aber Versionen, die die
+/// Löschung nicht kannte.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PurgeQuestion {
+    pub target: SyncObject,
+    /// Titel (Dokument) bzw. Anzeigename (Person) der neuesten Version.
+    pub title: String,
+    /// Die Löschung, auf die eine Antwort sich bezieht.
+    pub deletion_uid: String,
+    /// Gerät, das gelöscht hat.
+    pub deleted_by: String,
+    /// Geräte der Bearbeitungen, die die Löschung nicht kannte (sortiert).
+    pub edited_by: Vec<String>,
+    /// Das Ziel ist auf diesem Gerät sichtbar.
+    pub present_here: bool,
+}
+
+/// Was `materialize_*` mit einem Ziel tun soll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// Nicht gelöscht, oder gelöscht mit gedeckten und ungedeckten Versionen (Frage offen):
+    /// normal zusammenführen.
+    Normal,
+    /// Gelöscht und keine ungedeckte Version: alles entfernen.
+    Erase,
+    /// Gelöscht und nur ungedeckte Versionen: Versionen behalten, Ziel nicht anzeigen.
+    Hide,
+}
+
+fn target_parts(t: &SyncObject) -> (&'static str, &str) {
+    match t {
+        SyncObject::Document(id) => ("document", id),
+        SyncObject::Person(id) => ("person", id),
+    }
+}
+
+fn bad_known(uid: &str) -> Error {
+    Error::Invalid(tr!(
+        "Löschdatensatz {} hat einen ungültigen Versionsvektor",
+        "Deletion record {} has an invalid version vector",
+        uid
+    ))
+}
+
+/// Je Gerät das Maximum.
+fn unite(into: &mut BTreeMap<String, i64>, other: BTreeMap<String, i64>) {
+    for (dev, seq) in other {
+        let e = into.entry(dev).or_insert(seq);
+        *e = (*e).max(seq);
+    }
+}
+
+/// Ist der Protokolleintrag `(origin, seq)` vom Vektor gedeckt? Ohne Eintrag: nein.
+fn covers(covered: &BTreeMap<String, i64>, origin: &str, seq: Option<i64>) -> bool {
+    seq.is_some_and(|s| s <= covered.get(origin).copied().unwrap_or(0))
+}
+
+/// Löschzustand des Ziels aus allen seinen Löschdatensätzen, nach `(hlc, origin_device, uid)`.
+/// Grabstein: aus `Alive` → `Deleted{known, uid}`, aus `Deleted` → `covered ∪= known`,
+/// `head = uid`. Antwort nur, wenn sie die aktuelle Löschung nennt (sonst kam eine andere Antwort
+/// zuerst, oder sie gilt einer überholten Löschung): `purge` → `covered ∪= known`, `head = uid`;
+/// `keep` → `Alive`.
+pub(crate) fn deletion_state(conn: &Connection, target: &SyncObject) -> Result<DeletionState> {
+    let (kind, id) = target_parts(target);
+    let mut stmt = conn.prepare_cached(
+        "SELECT uid, parent_uid, decision, known FROM sync_deletions \
+         WHERE target_kind = ?1 AND target_id = ?2 ORDER BY hlc, origin_device, uid",
+    )?;
+    let rows: Vec<(String, Option<String>, Option<String>, String)> = stmt
+        .query_map(params![kind, id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut state = DeletionState::Alive;
+    for (uid, parent, decision, known) in rows {
+        let known: BTreeMap<String, i64> =
+            serde_json::from_str(&known).map_err(|_| bad_known(&uid))?;
+        state = match (state, parent) {
+            (DeletionState::Alive, None) => DeletionState::Deleted {
+                covered: known,
+                head_uid: uid,
+            },
+            (DeletionState::Deleted { mut covered, .. }, None) => {
+                unite(&mut covered, known);
+                DeletionState::Deleted {
+                    covered,
+                    head_uid: uid,
+                }
+            }
+            (
+                DeletionState::Deleted {
+                    mut covered,
+                    head_uid,
+                },
+                Some(parent),
+            ) if parent == head_uid => {
+                if decision.as_deref() == Some("keep") {
+                    DeletionState::Alive
+                } else {
+                    unite(&mut covered, known);
+                    DeletionState::Deleted {
+                        covered,
+                        head_uid: uid,
+                    }
+                }
+            }
+            // Antwort auf eine nicht (mehr) aktuelle Löschung: ignoriert.
+            (s, Some(_)) => s,
+        };
+    }
+    Ok(state)
+}
+
+/// Versionen des Ziels als `(uid, origin, seq)` ihres Protokolleintrags (`None` ohne Eintrag).
+fn target_versions(
+    conn: &Connection,
+    target: &SyncObject,
+) -> Result<Vec<(String, String, Option<i64>)>> {
+    let sql = match target {
+        SyncObject::Document(_) => {
+            "SELECT uid, origin_device FROM block_versions WHERE document_id = ?1 \
+             UNION ALL SELECT uid, origin_device FROM structure_versions WHERE document_id = ?1 \
+             UNION ALL SELECT uid, origin_device FROM document_versions WHERE document_id = ?1"
+        }
+        SyncObject::Person(_) => {
+            "SELECT uid, origin_device FROM person_versions WHERE person_id = ?1"
+        }
+    };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT v.uid, COALESCE(c.origin_device, v.origin_device), c.seq FROM ({sql}) v \
+         LEFT JOIN sync_changes c ON c.uid = v.uid WHERE v.uid IS NOT NULL ORDER BY v.uid"
+    ))?;
+    let rows = stmt
+        .query_map([target_parts(target).1], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// Entscheidet, wie das Ziel zusammengeführt wird (Aufruf am Anfang von `materialize_*`).
+pub(crate) fn gate(conn: &Connection, target: &SyncObject) -> Result<Gate> {
+    let DeletionState::Deleted { covered, .. } = deletion_state(conn, target)? else {
+        return Ok(Gate::Normal);
+    };
+    let versions = target_versions(conn, target)?;
+    let (old, new): (Vec<_>, Vec<_>) = versions
+        .iter()
+        .partition(|(_, origin, seq)| covers(&covered, origin, *seq));
+    Ok(match (old.is_empty(), new.is_empty()) {
+        (_, true) => Gate::Erase,
+        (true, false) => Gate::Hide,
+        (false, false) => Gate::Normal,
+    })
+}
+
+/// Entfernt das gelöschte Ziel vollständig (Versionen, Protokolleinträge, Zustand und
+/// abgeleitete Zeilen; `sync_deletions` bleibt). Gibt zurück, ob es etwas zu entfernen gab.
+pub(crate) fn erase(tx: &Transaction, target: &SyncObject) -> Result<bool> {
+    let (table, col) = match target {
+        SyncObject::Document(_) => ("documents", "id"),
+        SyncObject::Person(_) => ("people", "id"),
+    };
+    let id = target_parts(target).1;
+    let present: bool = tx.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE {col} = ?1)"),
+        [id],
+        |r| r.get(0),
+    )?;
+    let existed = present || !target_versions(tx, target)?.is_empty();
+    match target {
+        SyncObject::Document(id) => purge_rows(tx, id)?,
+        SyncObject::Person(id) => purge_person_rows(tx, id)?,
+    }
+    Ok(existed)
+}
+
+/// Schreibt einen Löschdatensatz (Grabstein ohne `parent`, sonst Antwort) und protokolliert ihn.
+/// `known` ist der Versionsvektor davor. Gibt die `uid` zurück.
+fn write_record(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    target: &SyncObject,
+    answer: Option<(&str, bool)>,
+    now: i64,
+) -> Result<String> {
+    let (kind, id) = target_parts(target);
+    let known = serde_json::to_string(&vector_of(tx)?)?;
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
+    let (parent, decision) = match answer {
+        None => (None, None),
+        Some((p, keep)) => (Some(p), Some(if keep { "keep" } else { "purge" })),
+    };
+    tx.execute(
+        "INSERT INTO sync_deletions (uid, target_kind, target_id, parent_uid, decision, known, \
+         origin_device, hlc, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            uid,
+            kind,
+            id,
+            parent,
+            decision,
+            known,
+            stamper.device(),
+            hlc,
+            now
+        ],
+    )?;
+    log_change(tx, stamper.device(), ChangeKind::Deletion, &uid, 1, hlc)?;
+    Ok(uid)
+}
+
+/// Grabstein vor dem endgültigen Löschen (Regeln 4.6, 4.7).
+pub(crate) fn write_tombstone(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    target: &SyncObject,
+    now: i64,
+) -> Result<()> {
+    write_record(tx, stamper, target, None, now).map(|_| ())
+}
+
+/// Grabstein für ein Dokument, außer es ist eine gehaltene leere Notiz (nie übertragen, also
+/// auf keinem anderen Gerät zu löschen).
+pub(crate) fn tombstone_document(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    id: &str,
+    now: i64,
+) -> Result<()> {
+    let held: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_held WHERE document_id = ?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if held {
+        return Ok(());
+    }
+    write_tombstone(tx, stamper, &SyncObject::Document(id.to_string()), now)
+}
+
+/// Ziel eines Versions-Paketeintrags (`None` für Löschdatensätze oder ohne Ziel).
+fn entry_target(e: &PackageEntry) -> Option<SyncObject> {
+    let get = |k: &str| e.record.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    match e.kind {
+        ChangeKind::Block | ChangeKind::Structure | ChangeKind::Document => {
+            get("document_id").map(SyncObject::Document)
+        }
+        ChangeKind::Person => get("person_id").map(SyncObject::Person),
+        ChangeKind::Deletion => None,
+    }
+}
+
+/// Merkt sich die Löschzustände während eines Imports (Löschdatensätze sind dann schon
+/// gespeichert, Versionen ändern den Zustand nicht).
+#[derive(Default)]
+pub(crate) struct DropCheck(HashMap<SyncObject, DeletionState>);
+
+impl DropCheck {
+    /// Späte Kopie einer schon gelöschten Version: Das Ziel ist gelöscht und die Löschung deckt
+    /// den Eintrag. Solche Einträge werden nicht gespeichert.
+    pub(crate) fn drops(&mut self, conn: &Connection, e: &PackageEntry) -> Result<bool> {
+        let Some(target) = entry_target(e) else {
+            return Ok(false);
+        };
+        if !self.0.contains_key(&target) {
+            let s = deletion_state(conn, &target)?;
+            self.0.insert(target.clone(), s);
+        }
+        Ok(match &self.0[&target] {
+            DeletionState::Alive => false,
+            DeletionState::Deleted { covered, .. } => {
+                covers(covered, &e.origin_device, Some(e.seq))
+            }
+        })
+    }
+}
+
+/// Offene Löschabfrage zum Ziel, falls es eine gibt.
+fn question_for(conn: &Connection, target: &SyncObject) -> Result<Option<PurgeQuestion>> {
+    let DeletionState::Deleted { covered, head_uid } = deletion_state(conn, target)? else {
+        return Ok(None);
+    };
+    let edited_by: BTreeSet<String> = target_versions(conn, target)?
+        .into_iter()
+        .filter(|(_, origin, seq)| !covers(&covered, origin, *seq))
+        .map(|(_, origin, _)| origin)
+        .collect();
+    if edited_by.is_empty() {
+        return Ok(None);
+    }
+    let deleted_by: String = conn.query_row(
+        "SELECT origin_device FROM sync_deletions WHERE uid = ?1",
+        [&head_uid],
+        |r| r.get(0),
+    )?;
+    let newest = |sql: &str, id: &str| -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                &format!("{sql} AND uid IS NOT NULL ORDER BY hlc DESC, origin_device DESC, uid DESC LIMIT 1"),
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    };
+    let (title, present_here) = match target {
+        SyncObject::Document(id) => (
+            newest(
+                "SELECT title FROM document_versions WHERE document_id = ?1",
+                id,
+            )?
+            .unwrap_or_default(),
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )?,
+        ),
+        SyncObject::Person(id) => {
+            let data = newest("SELECT data FROM person_versions WHERE person_id = ?1", id)?;
+            let title = match data {
+                Some(text) => display_name(&serde_json::from_str::<PersonData>(&text)?),
+                None => String::new(),
+            };
+            let present: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM people WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )?;
+            (title, present)
+        }
+    };
+    Ok(Some(PurgeQuestion {
+        target: target.clone(),
+        title,
+        deletion_uid: head_uid,
+        deleted_by,
+        edited_by: edited_by.into_iter().collect(),
+        present_here,
+    }))
+}
+
+/// Alle Ziele mit Löschdatensätzen, sortiert.
+fn deleted_targets(conn: &Connection) -> Result<BTreeSet<SyncObject>> {
+    let mut stmt = conn.prepare("SELECT DISTINCT target_kind, target_id FROM sync_deletions")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(k, id)| {
+            if k == "person" {
+                SyncObject::Person(id)
+            } else {
+                SyncObject::Document(id)
+            }
+        })
+        .collect())
+}
+
+/// Führt das Ziel neu zusammen; gibt zurück, ob es dabei entfernt wurde.
+fn materialize_target(tx: &Transaction, target: &SyncObject) -> Result<bool> {
+    Ok(match target {
+        SyncObject::Document(id) => materialize_document(tx, id)?.removed,
+        SyncObject::Person(id) => materialize_person(tx, id)?.removed,
+    })
+}
+
+impl Store {
+    /// Offene Löschabfragen: Ziele, die endgültig gelöscht wurden, aber Versionen haben, die die
+    /// Löschung nicht kannte. Sortiert nach Ziel.
+    pub fn purge_questions(&self) -> Result<Vec<PurgeQuestion>> {
+        let mut out = Vec::new();
+        for t in deleted_targets(&self.conn)? {
+            out.extend(question_for(&self.conn, &t)?);
+        }
+        Ok(out)
+    }
+
+    /// Beantwortet eine Löschabfrage: `keep` hebt die Löschung auf, sonst wird überall gelöscht,
+    /// was diese Antwort kennt. Die Frage muss noch aktuell sein (`deletion_uid` ist die gültige
+    /// Löschung), sonst `Error::Invalid`.
+    pub fn answer_purge_question(&mut self, q: &PurgeQuestion, keep: bool, now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        match deletion_state(&tx, &q.target)? {
+            DeletionState::Deleted { head_uid, .. } if head_uid == q.deletion_uid => {}
+            _ => {
+                return Err(Error::Invalid(tr!(
+                    "Die Löschabfrage {} ist nicht mehr offen",
+                    "The purge question {} is no longer open",
+                    q.deletion_uid
+                )))
+            }
+        }
+        write_record(
+            &tx,
+            &mut self.stamper,
+            &q.target,
+            Some((&q.deletion_uid, keep)),
+            now,
+        )?;
+        let removed = materialize_target(&tx, &q.target)?;
+        tx.commit()?;
+        if removed {
+            self.erase_deleted()?;
+        }
+        Ok(())
+    }
+
+    /// Ziele, deren Historie hier unvollständig ist: eine Version nennt in `bases` eine unbekannte
+    /// `uid`, oder ein Dokument hat Block-/Strukturversionen, aber keine Dokumentversion (etwa
+    /// nach „Behalten“ auf dem löschenden Gerät). Ohne Ziele mit offener Löschabfrage. Sortiert.
+    pub fn wanted_objects(&self) -> Result<Vec<SyncObject>> {
+        let unknown_base = |table: &str, col: &str| {
+            format!(
+                "SELECT DISTINCT v.{col} FROM {table} v, json_each(v.bases) j \
+                 WHERE v.uid IS NOT NULL AND NOT EXISTS \
+                 (SELECT 1 FROM {table} w WHERE w.uid = json_extract(j.value, '$[0]'))"
+            )
+        };
+        let docs_sql = format!(
+            "{} UNION {} UNION {} \
+             UNION SELECT x.document_id FROM (SELECT document_id FROM block_versions \
+               WHERE uid IS NOT NULL UNION SELECT document_id FROM structure_versions \
+               WHERE uid IS NOT NULL) x \
+             WHERE NOT EXISTS (SELECT 1 FROM document_versions d \
+               WHERE d.document_id = x.document_id AND d.uid IS NOT NULL)",
+            unknown_base("block_versions", "document_id"),
+            unknown_base("structure_versions", "document_id"),
+            unknown_base("document_versions", "document_id"),
+        );
+        let read = |sql: &str| -> Result<Vec<String>> {
+            Ok(self
+                .conn
+                .prepare(sql)?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        };
+        let mut out: BTreeSet<SyncObject> = BTreeSet::new();
+        out.extend(read(&docs_sql)?.into_iter().map(SyncObject::Document));
+        out.extend(
+            read(&unknown_base("person_versions", "person_id"))?
+                .into_iter()
+                .map(SyncObject::Person),
+        );
+        for q in self.purge_questions()? {
+            out.remove(&q.target);
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    /// Paket mit allen Versionen und Löschdatensätzen der Ziele (etwa für [`Store::wanted_objects`]
+    /// eines anderen Geräts). Format wie [`Store::export_changes`], `covers` leer; gehaltene leere
+    /// Notizen fehlen.
+    pub fn export_objects(&self, objects: &[SyncObject]) -> Result<ChangePackage> {
+        let (from_device, library_id) = self.package_header()?;
+        let mut changes: Vec<ChangeEntry> = Vec::new();
+        for t in objects {
+            let (kind, id) = target_parts(t);
+            let versions = match t {
+                SyncObject::Document(_) => {
+                    let held: bool = self.conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sync_held WHERE document_id = ?1)",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    if held {
+                        continue;
+                    }
+                    "SELECT uid FROM block_versions WHERE document_id = ?2 \
+                     UNION ALL SELECT uid FROM structure_versions WHERE document_id = ?2 \
+                     UNION ALL SELECT uid FROM document_versions WHERE document_id = ?2"
+                }
+                SyncObject::Person(_) => "SELECT uid FROM person_versions WHERE person_id = ?2",
+            };
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT origin_device, seq, kind, uid, rev, hlc FROM sync_changes WHERE uid IN \
+                 ({versions} UNION ALL SELECT uid FROM sync_deletions \
+                  WHERE target_kind = ?1 AND target_id = ?2)"
+            ))?;
+            let rows = stmt
+                .query_map(params![kind, id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for (origin_device, seq, kind, uid, rev, hlc) in rows {
+                let kind = kind.parse::<ChangeKind>().map_err(|_| {
+                    Error::Invalid(tr!(
+                        "Unbekannte Art im Änderungsprotokoll: {0}",
+                        "Unknown kind in change log: {0}",
+                        kind
+                    ))
+                })?;
+                changes.push(ChangeEntry {
+                    origin_device,
+                    seq,
+                    kind,
+                    uid,
+                    rev,
+                    hlc,
+                });
+            }
+        }
+        // Wie `export_changes`: Geräte sortiert, je Gerät aufsteigend nach `seq`.
+        changes.sort_by(|a, b| (&a.origin_device, a.seq).cmp(&(&b.origin_device, b.seq)));
+        changes.dedup_by(|a, b| a.uid == b.uid);
+        let entries = changes
+            .iter()
+            .map(|c| read_entry(&self.conn, c))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ChangePackage::new(
+            from_device,
+            library_id,
+            BTreeMap::new(),
+            entries,
+        ))
+    }
+
+    /// Prüfhelfer für Tests: Ist das Ziel gelöscht und deckt die Löschung den Eintrag
+    /// `(origin, seq)`?
+    #[doc(hidden)]
+    pub fn deletion_covers(&self, target: &SyncObject, origin: &str, seq: i64) -> Result<bool> {
+        Ok(match deletion_state(&self.conn, target)? {
+            DeletionState::Alive => false,
+            DeletionState::Deleted { covered, .. } => covers(&covered, origin, Some(seq)),
+        })
+    }
+}

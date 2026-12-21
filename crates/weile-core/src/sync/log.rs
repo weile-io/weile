@@ -400,13 +400,14 @@ mod tests {
             .unwrap()
     }
 
-    /// Protokolleinträge, deren `uid` auf keine Zeile einer Versionstabelle zeigt.
+    /// Protokolleinträge, deren `uid` auf keine Zeile einer Versions- oder Löschtabelle zeigt.
     fn orphans(s: &Store) -> i64 {
         s.conn
             .query_row(
                 "SELECT COUNT(*) FROM sync_changes WHERE uid NOT IN ( \
                     SELECT uid FROM block_versions UNION SELECT uid FROM structure_versions \
-                    UNION SELECT uid FROM document_versions UNION SELECT uid FROM person_versions)",
+                    UNION SELECT uid FROM document_versions UNION SELECT uid FROM person_versions \
+                    UNION SELECT uid FROM sync_deletions)",
                 [],
                 |r| r.get(0),
             )
@@ -446,20 +447,22 @@ mod tests {
         // Dokument a endgültig über `purge`.
         s.trash(&a, T0 + 4_000).unwrap();
         let seq_before = last_seq(&s, "dev-a");
-        s.purge(&a).unwrap();
+        s.purge(&a, T0 + 4_500).unwrap();
         assert_eq!(logged(&s, &a_uids), 0, "Einträge von a sind weg");
         assert_eq!(orphans(&s), 0);
-        assert_eq!(last_seq(&s, "dev-a"), seq_before, "sync_seq sinkt nie");
+        // Nur der Grabstein kommt hinzu; `sync_seq` sinkt nie.
+        assert_eq!(last_seq(&s, "dev-a"), seq_before + 1);
 
         // Dokument c über `empty_trash`; b bleibt unberührt.
         s.trash(&c, T0 + 5_000).unwrap();
         // Nach dem Papierkorb-Schreibvorgang, weil der selbst neue Einträge anlegt.
         let seq_before = last_seq(&s, "dev-a");
-        assert_eq!(s.empty_trash().unwrap(), 1);
+        assert_eq!(s.empty_trash(T0 + 5_500).unwrap(), 1);
         assert_eq!(logged(&s, &c_uids), 0, "Einträge von c sind weg");
         assert_eq!(orphans(&s), 0);
         assert_eq!(logged(&s, &b_uids), b_uids.len(), "b bleibt protokolliert");
-        assert_eq!(last_seq(&s, "dev-a"), seq_before, "sync_seq sinkt nie");
+        // Nur der Grabstein kommt hinzu; `sync_seq` sinkt nie.
+        assert_eq!(last_seq(&s, "dev-a"), seq_before + 1);
     }
 
     #[test]
@@ -501,11 +504,12 @@ mod tests {
 
         s.trash_person(&p.id, T0 + 120_000).unwrap();
         let seq_before = last_seq(&s, "dev-a");
-        s.purge_person(&p.id).unwrap();
+        s.purge_person(&p.id, T0 + 121_000).unwrap();
         assert_eq!(logged(&s, &p_uids), 0, "Einträge der Person sind weg");
         assert_eq!(orphans(&s), 0);
         assert_eq!(logged(&s, &q_uids), q_uids.len(), "andere Person bleibt");
-        assert_eq!(last_seq(&s, "dev-a"), seq_before, "sync_seq sinkt nie");
+        // Nur der Grabstein kommt hinzu; `sync_seq` sinkt nie.
+        assert_eq!(last_seq(&s, "dev-a"), seq_before + 1);
     }
 
     #[test]

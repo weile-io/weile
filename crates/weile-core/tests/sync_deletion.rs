@@ -1,0 +1,356 @@
+//! Grabsteine und Löschabfragen (Sync-Etappe 2, Task 9, Regeln 4.6 und 4.7).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::json;
+use weile_core::backup::Reason;
+use weile_core::*;
+
+const TZ: &str = "Europe/Berlin";
+const MIN: i64 = 60_000;
+const T0: i64 = 1_796_000_000_000;
+
+fn para(id: &str, s: &str) -> Block {
+    Block {
+        id: id.into(),
+        kind: "paragraph".into(),
+        props: json!({}),
+        content: Some(json!([{"type": "text", "text": s, "styles": {}}])),
+        children: vec![],
+    }
+}
+
+/// Räumt das Temp-Verzeichnis am Testende weg.
+struct TempDir(PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tmp() -> TempDir {
+    let d = std::env::temp_dir().join(format!("weile-deletion-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&d).unwrap();
+    TempDir(d)
+}
+
+fn store_a() -> Store {
+    let mut a = Store::open_in_memory()
+        .unwrap()
+        .with_device("dev-a")
+        .unwrap();
+    a.ensure_library_id().unwrap();
+    a
+}
+
+/// Zweites Gerät derselben Bibliothek: Sicherung von `a` als eigene Datei.
+fn twin(a: &Store, dir: &std::path::Path, device: &str) -> Store {
+    let info = a.backup_now(dir, Reason::Manual, T0).unwrap();
+    let path = dir.join(format!("{device}.db"));
+    std::fs::rename(a.backup_dir(dir).join(&info.file_name), &path).unwrap();
+    Store::open(&path).unwrap().with_device(device).unwrap()
+}
+
+fn sync(a: &Store, b: &mut Store) -> Result<ImportReport> {
+    let pkg = a.export_changes(&b.version_vector()?, usize::MAX)?;
+    b.import_changes(&pkg, T0 + 10 * MIN)
+}
+
+fn pair() -> (TempDir, Store, Store) {
+    let d = tmp();
+    let a = store_a();
+    let b = twin(&a, &d.0, "dev-b");
+    (d, a, b)
+}
+
+fn filled(a: &mut Store, texts: &[&str]) -> String {
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let blocks: Vec<Block> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| para(&format!("b{i}"), t))
+        .collect();
+    a.save_document(&id, &blocks, T0 + MIN).unwrap();
+    id
+}
+
+fn person(first: &str, last: &str) -> PersonData {
+    PersonData {
+        first_name: first.into(),
+        last_name: last.into(),
+        ..PersonData::default()
+    }
+}
+
+fn tombstones(s: &Store) -> Vec<String> {
+    s.export_changes(&BTreeMap::new(), usize::MAX)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|e| e.kind == ChangeKind::Deletion)
+        .map(|e| e.record["known"].to_string())
+        .collect()
+}
+
+fn clean(s: &Store) {
+    assert_eq!(s.sync_invariant_violations().unwrap(), Vec::<String>::new());
+}
+
+/// Anzahl Protokolleinträge, die das Dokument betreffen (alle Geräte).
+fn doc_entries(s: &Store, id: &str) -> usize {
+    s.export_changes(&BTreeMap::new(), usize::MAX)
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|e| e.record.get("document_id").and_then(|v| v.as_str()) == Some(id))
+        .count()
+}
+
+#[test]
+fn purge_writes_tombstone() {
+    let mut s = store_a();
+    let id = filled(&mut s, &["eins"]);
+    s.trash(&id, T0 + 2 * MIN).unwrap();
+    let before = serde_json::to_value(s.version_vector().unwrap()).unwrap();
+    s.purge(&id, T0 + 3 * MIN).unwrap();
+    let t = tombstones(&s);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0], before.to_string());
+    clean(&s);
+
+    let x = filled(&mut s, &["x"]);
+    let y = filled(&mut s, &["y"]);
+    s.trash(&x, T0 + 4 * MIN).unwrap();
+    s.trash(&y, T0 + 4 * MIN).unwrap();
+    assert_eq!(s.empty_trash(T0 + 5 * MIN).unwrap(), 2);
+    assert_eq!(tombstones(&s).len(), 3);
+
+    let p = s.create_person(&person("Erika", "Muster"), T0).unwrap();
+    s.trash_person(&p.id, T0 + 6 * MIN).unwrap();
+    s.purge_person(&p.id, T0 + 7 * MIN).unwrap();
+    assert_eq!(tombstones(&s).len(), 4);
+
+    // Leere, gehaltene Notiz: kein Grabstein.
+    let empty = s.create_document(T0, TZ, None).unwrap().id;
+    s.trash(&empty, T0 + 8 * MIN).unwrap();
+    s.purge(&empty, T0 + 9 * MIN).unwrap();
+    assert_eq!(tombstones(&s).len(), 4);
+    clean(&s);
+}
+
+#[test]
+fn purge_without_concurrent_edit_deletes_on_peer() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    sync(&a, &mut b).unwrap();
+    a.trash(&id, T0 + 2 * MIN).unwrap();
+    a.purge(&id, T0 + 3 * MIN).unwrap();
+    let r = sync(&a, &mut b).unwrap();
+    assert_eq!(r.removed, vec![SyncObject::Document(id.clone())]);
+    assert!(matches!(b.get_document(&id), Err(Error::NotFound(_))));
+    assert!(b.purge_questions().unwrap().is_empty());
+    assert_eq!(doc_entries(&b, &id), 0);
+    clean(&b);
+}
+
+/// A löscht endgültig, B bearbeitet offline; danach beidseitig abgeglichen.
+fn purge_vs_edit() -> (TempDir, Store, Store, String) {
+    let (d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    sync(&a, &mut b).unwrap();
+    a.trash(&id, T0 + 2 * MIN).unwrap();
+    a.purge(&id, T0 + 3 * MIN).unwrap();
+    b.save_document(&id, &[para("b0", "eins"), para("b1", "neu")], T0 + 4 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    (d, a, b, id)
+}
+
+fn question(s: &Store) -> PurgeQuestion {
+    let qs = s.purge_questions().unwrap();
+    assert_eq!(qs.len(), 1, "{qs:?}");
+    qs.into_iter().next().unwrap()
+}
+
+#[test]
+fn purge_vs_edit_asks_on_both_devices() {
+    let (_d, a, b, id) = purge_vs_edit();
+    let (qa, qb) = (question(&a), question(&b));
+    assert_eq!(qa.target, SyncObject::Document(id.clone()));
+    assert_eq!(qb.target, qa.target);
+    assert_eq!(qa.deletion_uid, qb.deletion_uid);
+    assert_eq!(qa.deleted_by, "dev-a");
+    assert_eq!(qa.edited_by, vec!["dev-b".to_string()]);
+    assert_eq!(qb.edited_by, vec!["dev-b".to_string()]);
+    assert!(qb.present_here);
+    assert!(!qa.present_here);
+    assert!(b.get_document(&id).is_ok());
+    assert!(a.get_document(&id).is_err());
+    clean(&a);
+    clean(&b);
+}
+
+#[test]
+fn answer_purge_deletes_everywhere() {
+    let (_d, mut a, mut b, id) = purge_vs_edit();
+    let q = question(&b);
+    b.answer_purge_question(&q, false, T0 + 20 * MIN).unwrap();
+    assert!(b.get_document(&id).is_err());
+    let r = sync(&b, &mut a).unwrap();
+    assert_eq!(r.removed, vec![SyncObject::Document(id.clone())]);
+    sync(&a, &mut b).unwrap();
+    for s in [&a, &b] {
+        assert!(s.get_document(&id).is_err());
+        assert!(s.purge_questions().unwrap().is_empty());
+        assert_eq!(doc_entries(s, &id), 0);
+        clean(s);
+    }
+    // Eine veraltete Frage lässt sich nicht mehr beantworten.
+    assert!(matches!(
+        a.answer_purge_question(&q, true, T0 + 30 * MIN),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn answer_keep_restores_with_full_history() {
+    let (_d, mut a, mut b, id) = purge_vs_edit();
+    let q = question(&a);
+    a.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    assert!(b.purge_questions().unwrap().is_empty());
+    assert!(a.purge_questions().unwrap().is_empty());
+    let wanted = a.wanted_objects().unwrap();
+    assert_eq!(wanted, vec![SyncObject::Document(id.clone())]);
+    let pkg = b.export_objects(&wanted).unwrap();
+    assert!(pkg.covers.is_empty());
+    a.import_changes(&pkg, T0 + 30 * MIN).unwrap();
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+    assert_eq!(a.history(&id).unwrap(), b.history(&id).unwrap());
+    for block in ["b0", "b1"] {
+        assert_eq!(
+            a.block_history(&id, block).unwrap().len(),
+            b.block_history(&id, block).unwrap().len()
+        );
+    }
+    assert!(a.wanted_objects().unwrap().is_empty());
+    clean(&a);
+    clean(&b);
+}
+
+#[test]
+fn first_answer_wins() {
+    // Frühere Antwort „löschen“ (B) gegen spätere „behalten“ (A): auf beiden gilt „löschen“.
+    let (_d, mut a, mut b, id) = purge_vs_edit();
+    let (qa, qb) = (question(&a), question(&b));
+    b.answer_purge_question(&qb, false, T0 + 20 * MIN).unwrap();
+    a.answer_purge_question(&qa, true, T0 + 30 * MIN).unwrap();
+    sync(&b, &mut a).unwrap();
+    sync(&a, &mut b).unwrap();
+    for s in [&a, &b] {
+        assert!(s.get_document(&id).is_err());
+        assert!(s.purge_questions().unwrap().is_empty());
+        assert_eq!(doc_entries(s, &id), 0);
+        clean(s);
+    }
+}
+
+#[test]
+fn edit_after_purge_answer_asks_again() {
+    let (_d, mut a, mut b, id) = purge_vs_edit();
+    let qa = question(&a);
+    a.answer_purge_question(&qa, false, T0 + 20 * MIN).unwrap();
+    // B bearbeitet weiter, bevor die Antwort ankommt.
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "noch neuer")],
+        T0 + 25 * MIN,
+    )
+    .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let answer = a
+        .export_changes(&BTreeMap::new(), usize::MAX)
+        .unwrap()
+        .entries
+        .into_iter()
+        .find(|e| e.kind == ChangeKind::Deletion && !e.record["parent_uid"].is_null())
+        .unwrap()
+        .uid;
+    let (qa2, qb2) = (question(&a), question(&b));
+    assert_eq!(qa2.deletion_uid, answer);
+    assert_eq!(qb2.deletion_uid, answer);
+    assert!(qb2.present_here);
+    let doc = b.get_document(&id).unwrap();
+    assert_eq!(doc.blocks.len(), 2);
+    assert_eq!(
+        doc.blocks[1].content.as_ref().unwrap()[0]["text"],
+        "noch neuer"
+    );
+    clean(&a);
+    clean(&b);
+}
+
+#[test]
+fn late_copy_of_purged_versions_is_dropped() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let c = twin(&a, &d.0, "dev-c");
+    a.trash(&id, T0 + 2 * MIN).unwrap();
+    a.purge(&id, T0 + 3 * MIN).unwrap();
+    let target = SyncObject::Document(id.clone());
+    // Vollständige Kopie von C (wie ein Vollabgleich) und gezielt angeforderte Objekte.
+    for pkg in [
+        c.export_changes(&BTreeMap::new(), usize::MAX).unwrap(),
+        c.export_objects(std::slice::from_ref(&target)).unwrap(),
+    ] {
+        assert!(pkg
+            .entries
+            .iter()
+            .any(|e| a.deletion_covers(&target, &e.origin_device, e.seq).unwrap()));
+        // Späte Kopien werden gar nicht erst gespeichert.
+        let r = a.import_changes(&pkg, T0 + 10 * MIN).unwrap();
+        assert_eq!(r.applied, 0);
+        assert!(a.get_document(&id).is_err());
+        assert!(a.purge_questions().unwrap().is_empty());
+        assert_eq!(doc_entries(&a, &id), 0);
+        assert!(a.wanted_objects().unwrap().is_empty());
+        clean(&a);
+    }
+}
+
+#[test]
+fn person_purge_vs_edit_asks() {
+    let (_d, mut a, mut b) = pair();
+    let p = a
+        .create_person(&person("Erika", "Muster"), T0 + MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    a.trash_person(&p.id, T0 + 2 * MIN).unwrap();
+    a.purge_person(&p.id, T0 + 3 * MIN).unwrap();
+    let mut data = p.data.clone();
+    data.note = "neu".into();
+    b.update_person(&p.id, &data, T0 + 4 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let (qa, qb) = (question(&a), question(&b));
+    assert_eq!(qa.target, SyncObject::Person(p.id.clone()));
+    assert_eq!(qa.deletion_uid, qb.deletion_uid);
+    assert_eq!(qb.title, "Erika Muster");
+    assert_eq!(qa.title, "Erika Muster");
+    assert!(qb.present_here && !qa.present_here);
+    assert!(b.get_person(&p.id).is_ok());
+    assert!(a.get_person(&p.id).is_err());
+    // Löschen bestätigt: überall weg.
+    b.answer_purge_question(&qb, false, T0 + 20 * MIN).unwrap();
+    let r = sync(&b, &mut a).unwrap();
+    assert_eq!(r.removed, vec![SyncObject::Person(p.id.clone())]);
+    for s in [&a, &b] {
+        assert!(s.get_person(&p.id).is_err());
+        assert!(s.purge_questions().unwrap().is_empty());
+        clean(s);
+    }
+}

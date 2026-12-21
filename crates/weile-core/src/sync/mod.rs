@@ -3,6 +3,7 @@
 pub mod clock;
 pub mod conflicts;
 pub(crate) mod dag;
+pub(crate) mod deletion;
 pub mod device;
 pub(crate) mod fields;
 pub(crate) mod held;
@@ -14,6 +15,7 @@ pub(crate) mod stamp;
 pub(crate) mod tree;
 
 pub use conflicts::SyncConflict;
+pub use deletion::PurgeQuestion;
 pub use log::{ChangeEntry, ChangeKind};
 pub use package::{ChangePackage, ImportReport, SyncObject};
 pub use record::PackageEntry;

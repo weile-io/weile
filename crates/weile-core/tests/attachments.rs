@@ -109,7 +109,7 @@ fn purge_removes_files_nothing_refers_to() {
     assert!(s.gc_attachments().unwrap().is_empty());
 
     s.trash(&id, T0).unwrap();
-    s.purge(&id).unwrap();
+    s.purge(&id, T0).unwrap();
     assert!(s.attachment(&gone.attachment.hash).is_err());
     assert!(!d
         .0
@@ -140,7 +140,7 @@ fn backups_carry_the_files_and_restore_brings_them_back() {
 
     // Dokument endgültig gelöscht → Datei weg; Backup zurückspielen → Datei wieder da.
     s.trash(&id, T0).unwrap();
-    s.purge(&id).unwrap();
+    s.purge(&id, T0).unwrap();
     assert!(s.attachment_path(&a.attachment.hash).is_err());
     s.restore_backup(&bdir, &b.file_name, T0 + 1000).unwrap();
     let (_, path) = s.attachment_path(&a.attachment.hash).unwrap();

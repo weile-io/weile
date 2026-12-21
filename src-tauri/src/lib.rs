@@ -454,12 +454,12 @@ fn list_trash(db: Db) -> CmdResult<Vec<DocumentMeta>> {
 
 #[tauri::command(async)]
 fn purge(db: Db, id: String) -> CmdResult<()> {
-    with(&db, |s| s.purge(&id))
+    with(&db, |s| s.purge(&id, now()))
 }
 
 #[tauri::command(async)]
 fn empty_trash(db: Db) -> CmdResult<usize> {
-    with(&db, |s| s.empty_trash())
+    with(&db, |s| s.empty_trash(now()))
 }
 
 #[tauri::command(async)]
@@ -1033,7 +1033,7 @@ fn list_trashed_people(db: Db) -> CmdResult<Vec<Person>> {
 
 #[tauri::command(async)]
 fn purge_person(db: Db, id: String) -> CmdResult<()> {
-    with(&db, |s| s.purge_person(&id))
+    with(&db, |s| s.purge_person(&id, now()))
 }
 
 #[tauri::command(async)]

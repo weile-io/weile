@@ -7,6 +7,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use super::clock::wall_ms;
+use super::deletion::DropCheck;
 use super::log::ChangeKind;
 use super::materialize::{materialize_document, materialize_person};
 use super::record::{affected_targets, read_entry, store_foreign, PackageEntry, Stored};
@@ -55,6 +56,22 @@ pub struct ImportReport {
 }
 
 impl ChangePackage {
+    pub(crate) fn new(
+        from_device: String,
+        library_id: String,
+        covers: BTreeMap<String, i64>,
+        entries: Vec<PackageEntry>,
+    ) -> ChangePackage {
+        ChangePackage {
+            format: FORMAT,
+            schema_version: db::SCHEMA_VERSION,
+            library_id,
+            from_device,
+            covers,
+            entries,
+        }
+    }
+
     /// Schreibt das Paket als `<uuid v7>.json` in `dir` (wird angelegt), erst als `.json.tmp`,
     /// dann per `rename`, damit nie eine halbe Datei zu sehen ist.
     pub fn write_to(&self, dir: &Path) -> Result<PathBuf> {
@@ -82,19 +99,7 @@ impl Store {
         known: &BTreeMap<String, i64>,
         limit: usize,
     ) -> Result<ChangePackage> {
-        let me = self.stamper.device().to_string();
-        if me.is_empty() {
-            return Err(Error::Invalid(tr!(
-                "Ohne Gerätekennung kann der Store keine Änderungen weitergeben",
-                "Without a device ID the store cannot pass changes on"
-            )));
-        }
-        let library_id = self.library_id()?.ok_or_else(|| {
-            Error::Invalid(tr!(
-                "Die Bibliothek hat noch keine Kennung",
-                "The library has no ID yet"
-            ))
-        })?;
+        let (me, library_id) = self.package_header()?;
         let held = self
             .conn
             .prepare("SELECT document_id FROM sync_held")?
@@ -123,14 +128,25 @@ impl Store {
                 entries.push(entry);
             }
         }
-        Ok(ChangePackage {
-            format: FORMAT,
-            schema_version: db::SCHEMA_VERSION,
-            library_id,
-            from_device: me,
-            covers,
-            entries,
-        })
+        Ok(ChangePackage::new(me, library_id, covers, entries))
+    }
+
+    /// Absender und Bibliothek eines Pakets; ohne Gerätekennung oder Bibliothekskennung Fehler.
+    pub(crate) fn package_header(&self) -> Result<(String, String)> {
+        let me = self.stamper.device().to_string();
+        if me.is_empty() {
+            return Err(Error::Invalid(tr!(
+                "Ohne Gerätekennung kann der Store keine Änderungen weitergeben",
+                "Without a device ID the store cannot pass changes on"
+            )));
+        }
+        let library_id = self.library_id()?.ok_or_else(|| {
+            Error::Invalid(tr!(
+                "Die Bibliothek hat noch keine Kennung",
+                "The library has no ID yet"
+            ))
+        })?;
+        Ok((me, library_id))
     }
 
     /// Spielt ein Paket ein (eine Transaktion). Bei jedem Fehler bleibt der Store unverändert.
@@ -138,9 +154,19 @@ impl Store {
         self.check_package(pkg, now)?;
         let tx = self.conn.transaction()?;
         let mut report = ImportReport::default();
-        let mut max_hlc = 0;
-        for e in &pkg.entries {
-            max_hlc = max_hlc.max(e.hlc);
+        let max_hlc = pkg.entries.iter().map(|e| e.hlc).max().unwrap_or(0);
+        // Löschdatensätze zuerst: Erst mit ihnen steht fest, welche Versionen späte Kopien schon
+        // gelöschter Versionen sind (Regel 4.6); diese werden nicht gespeichert.
+        let (deletions, versions): (Vec<&PackageEntry>, Vec<&PackageEntry>) = pkg
+            .entries
+            .iter()
+            .partition(|e| e.kind == ChangeKind::Deletion);
+        let mut dropped = DropCheck::default();
+        for e in deletions.into_iter().chain(versions) {
+            if dropped.drops(&tx, e)? {
+                report.ignored += 1;
+                continue;
+            }
             match store_foreign(&tx, e)? {
                 Stored::New | Stored::Replaced => report.applied += 1,
                 Stored::Ignored => report.ignored += 1,
@@ -174,9 +200,17 @@ impl Store {
                     .restored_from_trash
                     .push(SyncObject::Person(id.clone()));
             }
+            if m.removed {
+                report.removed.push(SyncObject::Person(id.clone()));
+            }
         }
         tx.commit()?;
         self.stamper.observe(max_hlc);
+        report.removed.sort();
+        if !report.removed.is_empty() {
+            // Kein `gc_attachments`: Anhänge kommen mit Etappe 3.
+            self.erase_deleted()?;
+        }
         report.documents = docs.into_iter().collect();
         report.people = people.into_iter().collect();
         Ok(report)

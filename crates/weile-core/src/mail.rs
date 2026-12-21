@@ -68,7 +68,7 @@ mod tests {
         let doc = s.create_document(1_000, "Europe/Berlin", None).unwrap();
         s.record_mail_import("<a@b>", &doc.id, 2_000).unwrap();
         s.trash(&doc.id, 3_000).unwrap();
-        s.purge(&doc.id).unwrap();
+        s.purge(&doc.id, 4_000).unwrap();
         // Die Mail kommt nicht wieder, auch wenn die Notiz weg ist.
         assert_eq!(s.mail_import("<a@b>").unwrap(), Some(None));
     }

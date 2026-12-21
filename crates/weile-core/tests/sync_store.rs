@@ -165,17 +165,19 @@ fn purge_keeps_high_water_mark() {
     let before = s.version_vector().unwrap()["dev-a"];
 
     s.trash(&b, T0 + 2 * MIN).unwrap();
-    s.purge(&b).unwrap();
+    s.purge(&b, T0).unwrap();
 
     let after = s.version_vector().unwrap()["dev-a"];
     assert!(
         after >= before,
         "Vektor schrumpft nicht: {after} < {before}"
     );
+    // Der Grabstein (Task 9 der Etappe 2) ist ein neuer Eintrag; gemeint sind die Versionen.
     let surviving_max = s
         .changes_since("dev-a", 0, 10_000)
         .unwrap()
         .iter()
+        .filter(|e| e.kind != ChangeKind::Deletion)
         .map(|e| e.seq)
         .max()
         .unwrap();
@@ -194,9 +196,14 @@ fn device_with_all_entries_purged_stays_in_vector() {
     let c = s.create_document(T0, TZ, None).unwrap().id;
     s.save_document(&c, &[para("c", "x")], T0).unwrap();
     s.trash(&c, T0 + MIN).unwrap();
-    s.purge(&c).unwrap();
+    s.purge(&c, T0).unwrap();
 
-    assert!(s.changes_since("dev-a", 0, 10_000).unwrap().is_empty());
+    // Nur der Grabstein bleibt im Protokoll.
+    let left = s.changes_since("dev-a", 0, 10_000).unwrap();
+    assert!(
+        left.iter().all(|e| e.kind == ChangeKind::Deletion),
+        "{left:?}"
+    );
     let vv = s.version_vector().unwrap();
     assert!(
         vv.get("dev-a").is_some_and(|&seq| seq > 0),
