@@ -96,7 +96,9 @@ Nutzer in Ordnung. Ein Server oder Cloud-Dienst ist nicht nötig und nicht gewol
 - **Verbund:** die Geräte, die eine Bibliothek gemeinsam halten. Kennung = die vorhandene
   `libraryId`.
 - **Änderung:** ein Datensatz, den genau ein Gerät erzeugt hat, mit `(origin_device, seq)`:
-  `seq` zählt pro Gerät lückenlos hoch. Jedes Gerät weiß pro anderem Gerät, bis zu welchem `seq` es
+  `seq` zählt pro Gerät streng steigend hoch, Lücken sind erlaubt (eine neue Revision ersetzt den
+  alten Eintrag durch einen mit höherem `seq`); ein Wert wird nie wiederverwendet, auch nicht nach
+  dem Löschen (Tabelle `sync_seq(origin_device, last_seq)` hält den Höchststand pro Gerät). Jedes Gerät weiß pro anderem Gerät, bis zu welchem `seq` es
   alles hat (Versionsvektor).
 
 ### 2. Datenmodell (Migration 0016 ff.)
@@ -107,8 +109,9 @@ Nutzer in Ordnung. Ein Server oder Cloud-Dienst ist nicht nötig und nicht gewol
   wenn die Version durch Coalescing überschrieben wird) und `bases` (JSON: die Version(en)
   desselben Objekts **samt Revision** `[uid, rev]`, die das Gerät beim Schreiben als aktuell kannte;
   leer bei `create`). `version_id INTEGER` bleibt
-  als lokaler Schlüssel; Bestandsdaten bekommen beim Migrieren `uid`, `origin_device = deviceId`
-  (bzw. eine feste Kennung „vor Sync“), `hlc` aus `valid_from`/`last_edit`.
+  als lokaler Schlüssel; Bestandsdaten bekommen beim Migrieren eine `uid` als zufällige Hex-Kennung (32 Zeichen, keine UUID),
+  `origin_device = ''` (Gerät `""` heißt „noch keinem Gerät zugeordnet“; `Store::with_device` ordnet
+  beim ersten Öffnen mit Gerätekennung zu) und `hlc` aus `last_edit`.
 - **Protokoll:** Tabelle `sync_changes(origin_device, seq, kind, uid, hlc)` – ein Eintrag pro
   übertragbarem Datensatz in der Reihenfolge, in der das Gerät ihn erzeugt oder geändert hat.
   **Coalescing:** Wird eine eigene Version innerhalb des 30-s-Fensters überschrieben, erhält sie

@@ -20,7 +20,7 @@ A local desktop app for notes/documents where the **point in time** is the prima
 - **Full history per block:** for any point in time, it can be reconstructed what a document
   looked like.
 
-Non-goals for v1: multiple users, sync between devices, server, mobile.
+Non-goals for v1: multiple users, sync between devices (the groundwork is in 6.21), server, mobile.
 (The mail inbox, 6.20, is not sync: it only brings text and files from a phone into the
 library, one way, through a mailbox the user already has.)
 
@@ -223,6 +223,13 @@ CREATE VIRTUAL TABLE blocks_fts USING fts5(
   tokenize = 'unicode61 remove_diacritics 2'
 );
 ```
+
+Sync groundwork (migration 0016, schema 16; details in 6.21): `block_versions`,
+`structure_versions`, `document_versions` and `person_versions` each have the extra columns
+`uid TEXT UNIQUE`, `origin_device TEXT` (`''` = not assigned to a device), `hlc INTEGER`
+(`(wall_ms << 16) | counter`), `rev INTEGER` and `bases TEXT` (JSON `[["<uid>", <rev>], …]`).
+Two new tables: `sync_changes(origin_device, seq, kind, uid UNIQUE, rev, hlc)` is the change log,
+`sync_seq(origin_device PRIMARY KEY, last_seq)` the high-water mark per device.
 
 ### Why content per block, structure per document?
 
@@ -1293,6 +1300,41 @@ data.
   agent reading it could follow instructions in it (prompt injection, as in 6.9); the closing
   paragraph and `#mail` make the origin visible. The mail sits unencrypted at the provider until
   it is fetched, and stays there afterwards in `Weile-Imported`.
+
+### 6.21 Sync between devices (stage 1: foundation, 21.12.2026, unreleased)
+
+Nothing visible changes yet and sync cannot be used. Stage 1 only prepares the data so that
+versions can later be exchanged between devices. Design:
+[docs/superpowers/specs/2026-12-21-sync-design.md](superpowers/specs/2026-12-21-sync-design.md),
+plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers/plans/2026-12-21-sync-etappe-1-fundament.md).
+
+- **Where:** module `weile_core::sync`: `clock` (hybrid logical clock), `device` (device ID,
+  `open_library_store`), `log` (`ChangeEntry`, `ChangeKind`), `stamp` (`Stamper`, `Store::with_device`);
+  migration `0016_sync_foundation.sql`.
+- **Device ID:** a UUIDv7 in `<app_config_dir>/device.json` (`{"deviceId": "…"}`), never in the
+  database, so a copied or restored database does not carry it along. `device::load_or_create`
+  creates it atomically (temp file, rename). `device::open_library_store` opens the library and
+  assigns the device (`Store::with_device`); the app calls it in `open_at` (`src-tauri/src/library.rs`).
+  If `device.json` cannot be read or written, a warning is returned and the store stays without a
+  device (`device_id() == ""`).
+- **Stamping:** the five write paths (`write_block_version`, `write_structure_version`,
+  `write_document_version`, `people::write_version`, `create_topic`) stamp through the `Stamper`
+  in the `Store`: `uid` (UUIDv7), `origin_device`, `hlc`, `rev`, `bases`, plus a log entry.
+  `Store::changes_since` and `Store::version_vector` read the log.
+- **Rules:**
+  - HLC `(wall_ms << 16) | counter`; ties are broken by `origin_device`. A new version always gets
+    a higher HLC than every existing one, also after the system clock jumped back or a backup was
+    restored. `Clock::observe` does not yet guard against implausible remote values (later stage).
+  - `seq` is strictly increasing per device; gaps are allowed and a value is never reused, not
+    even after a purge (`sync_seq` keeps the high-water mark, the purge removes only log entries).
+  - Own versions are still coalesced within 30 s: `rev + 1` and a new, higher `seq` (same `uid`).
+    Foreign versions (`origin_device` ≠ own device) are never coalesced.
+  - Existing data: `uid` is a random 32-character hex string, `origin_device = ''`, HLC
+    `last_edit << 16`, `bases` the previous version of the same object, `rev` 1; `seq` is
+    back-filled in the order `(hlc, kind, version_id)`. `with_device` assigns unassigned versions
+    to the device. A database copied to another device keeps the device of existing versions;
+    new ones get the new device.
+- **`kind`** in the log is exactly `block`, `structure`, `document` or `person`.
 
 ## 7. Project structure & tools
 

@@ -9,8 +9,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 15 (mail inbox, faster
-> search index, searchable topic titles). Weile 0.2.0 cannot open it afterwards. A backup is made
+> **Before updating:** this version upgrades the library to database schema 16 (mail inbox, faster
+> search index, searchable topic titles, sync preparation). Weile 0.2.0 cannot open it afterwards. A backup is made
 > automatically before the upgrade.
 
 ### Added
@@ -46,6 +46,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   are looking at; the list itself is not filtered. From about two months on, the axis shows one
   bar per week instead of a dot per note, so density stays readable after a year of notes.
   "All" is the previous behaviour.
+
+- **Preparation for sync:** versions are now unique across devices (device ID, clock, change
+  log); no visible change. The library is upgraded to database schema 16.
 
 ### Changed
 

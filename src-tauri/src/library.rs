@@ -123,9 +123,13 @@ fn open_at<R: Runtime>(app: &AppHandle<R>, d: &Path) -> Result<(Store, Vec<Strin
     if *d == st.default_dir {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    let (store, warnings) =
-        Store::open_with_backups(&d.join(library::DB_FILE), &d.join("backups"), crate::now())
-            .map_err(|e| e.to_string())?;
+    let (store, warnings) = weile_core::sync::device::open_library_store(
+        d,
+        &d.join("backups"),
+        &st.config_dir,
+        crate::now(),
+    )
+    .map_err(|e| e.to_string())?;
     let mut store = store;
     // Leere Notizen, die nach einem Absturz oder Beenden übrig sind (nie Inhalt gehabt).
     match store.discard_empty_documents() {
