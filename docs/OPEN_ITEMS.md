@@ -479,6 +479,11 @@ order; details in the sections named.
   replacement keeps its object (stage 3).
 - `discard_if_empty` now only discards held notes. Empty notes left over from before the sync
   migration (never held) are no longer swept at start-up; they stay as empty notes.
+- **Conflict rows are per block, not per field (stage 4, conflict UI):** with three concurrent
+  heads, picking a version that did not touch a disputed field settles that field for the
+  merged winner without asking. Likewise a `deleted` conflict shadows field conflicts among the
+  live heads, and resolving it settles them implicitly. Nothing is lost (history keeps all
+  versions), but the UI should offer per-field choices or keep a residual conflict row.
 
 ## 3. Platforms and distribution
 
