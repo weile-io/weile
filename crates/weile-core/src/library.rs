@@ -232,6 +232,80 @@ impl crate::Store {
     }
 }
 
+/// Ergebnis von [`create_from_backup`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateReport {
+    pub attachments_copied: usize,
+    /// Neben der Sicherung lag kein Ordner `attachments/`: Anhänge fehlen in der neuen Bibliothek.
+    pub attachments_missing: bool,
+}
+
+/// Zählt die Dateien unter `dir` (rekursiv).
+fn count_files(dir: &Path) -> Result<usize> {
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            n += count_files(&entry.path())?;
+        } else {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Legt aus einer Sicherung (z. B. aus dem zweiten Sicherungsort) eine neue Bibliothek im leeren
+/// Ordner `target_dir` an: Sicherung prüfen, als `weile.db` ablegen, `attachments/` von neben der
+/// Sicherung übernehmen. Bei einem Fehler wird die Teilkopie entfernt.
+pub fn create_from_backup(backup_file: &Path, target_dir: &Path) -> Result<CreateReport> {
+    let version = backup::verify(backup_file)?;
+    if version > crate::db::SCHEMA_VERSION {
+        return Err(Error::Invalid(tr!(
+            "Die Sicherung stammt aus einer neueren Version von Weile",
+            "The backup comes from a newer version of Weile"
+        )));
+    }
+    std::fs::create_dir_all(target_dir)?;
+    if !is_empty_dir(target_dir)? {
+        return Err(Error::Invalid(tr!(
+            "{} ist nicht leer. Bitte einen leeren Ordner wählen.",
+            "{} is not empty. Please choose an empty folder.",
+            target_dir.display()
+        )));
+    }
+    let result = (|| {
+        let db = target_dir.join(DB_FILE);
+        let tmp = target_dir.join(format!("{DB_FILE}.tmp"));
+        std::fs::copy(backup_file, &tmp)?;
+        std::fs::rename(&tmp, &db)?;
+        backup::verify(&db)?;
+        let source = backup_file
+            .parent()
+            .map(|p| p.join(ATTACHMENTS))
+            .filter(|p| p.is_dir());
+        Ok(match source {
+            Some(src) => {
+                copy_tree(&src, &target_dir.join(ATTACHMENTS))?;
+                CreateReport {
+                    attachments_copied: count_files(&target_dir.join(ATTACHMENTS))?,
+                    attachments_missing: false,
+                }
+            }
+            None => CreateReport {
+                attachments_copied: 0,
+                attachments_missing: true,
+            },
+        })
+    })();
+    if result.is_err() {
+        let _ = remove_library_files(target_dir);
+    }
+    result
+}
+
 /// Entfernt die Dateien einer Bibliothek (nur bekannte: Datenbank samt WAL, Sperre, Anhänge,
 /// Backups) und danach den Ordner, falls er leer ist. Fremde Dateien bleiben.
 pub fn remove_library_files(dir: &Path) -> Result<()> {
