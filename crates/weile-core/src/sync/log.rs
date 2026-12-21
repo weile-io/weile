@@ -16,6 +16,25 @@ pub enum ChangeKind {
     Person,
 }
 
+/// Fehler beim Lesen einer unbekannten Art aus dem Protokoll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnbekannteArt;
+
+impl std::str::FromStr for ChangeKind {
+    type Err = UnbekannteArt;
+
+    /// Gegenstück zu `as_str`: liest die gespeicherte Art, sonst `UnbekannteArt`.
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "block" => Ok(ChangeKind::Block),
+            "structure" => Ok(ChangeKind::Structure),
+            "document" => Ok(ChangeKind::Document),
+            "person" => Ok(ChangeKind::Person),
+            _ => Err(UnbekannteArt),
+        }
+    }
+}
+
 impl ChangeKind {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -23,17 +42,6 @@ impl ChangeKind {
             ChangeKind::Structure => "structure",
             ChangeKind::Document => "document",
             ChangeKind::Person => "person",
-        }
-    }
-
-    /// Gegenstück zu `as_str`: liest die gespeicherte Art, `None` bei unbekanntem Wert.
-    pub fn from_str_kind(s: &str) -> Option<ChangeKind> {
-        match s {
-            "block" => Some(ChangeKind::Block),
-            "structure" => Some(ChangeKind::Structure),
-            "document" => Some(ChangeKind::Document),
-            "person" => Some(ChangeKind::Person),
-            _ => None,
         }
     }
 
@@ -63,6 +71,7 @@ pub struct ChangeEntry {
 impl Store {
     /// Einträge eines Geräts mit `seq` über `after_seq`, aufsteigend nach `seq`, höchstens `limit`.
     /// Mit dem letzten `seq` einer Seite als `after_seq` liest man die nächste Seite.
+    /// `limit` 0 liefert eine leere Liste.
     pub fn changes_since(
         &self,
         origin_device: &str,
@@ -88,7 +97,7 @@ impl Store {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         raw.into_iter()
             .map(|(origin_device, seq, kind, uid, rev, hlc)| {
-                let kind = ChangeKind::from_str_kind(&kind).ok_or_else(|| {
+                let kind = kind.parse::<ChangeKind>().map_err(|_| {
                     Error::Invalid(tr!(
                         "Unbekannte Art im Änderungsprotokoll: {0}",
                         "Unknown kind in change log: {0}",
@@ -107,11 +116,17 @@ impl Store {
             .collect()
     }
 
-    /// Höchstes `seq` je Gerät im Protokoll.
+    /// Höchstes `seq` je Gerät. Maßgeblich ist der Merkwert `sync_seq`, der beim Löschen von
+    /// Protokolleinträgen nicht sinkt; zusätzlich zählt das höchste vorhandene `seq`. So bleibt
+    /// ein Gerät auch dann im Vektor, wenn alle seine Einträge endgültig gelöscht wurden.
     pub fn version_vector(&self) -> Result<BTreeMap<String, i64>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT origin_device, MAX(seq) FROM sync_changes GROUP BY origin_device")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT origin_device, MAX(v) FROM ( \
+                SELECT origin_device, last_seq AS v FROM sync_seq \
+                UNION ALL \
+                SELECT origin_device, MAX(seq) AS v FROM sync_changes GROUP BY origin_device \
+             ) GROUP BY origin_device",
+        )?;
         let pairs = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
             .collect::<std::result::Result<BTreeMap<_, _>, _>>()?;
@@ -587,5 +602,32 @@ mod tests {
         assert_eq!(b.len(), 1);
         assert!(a.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(b, vec![1]);
+    }
+
+    #[test]
+    fn unknown_kind_in_log_is_invalid() {
+        let mut s = store("dev-a");
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[para("a", "x")], T0).unwrap();
+        // Die CHECK-Klausel verhindert unbekannte Arten; für diesen Test wird sie abgeschaltet.
+        s.conn
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        s.conn
+            .execute(
+                "UPDATE sync_changes SET kind = 'unbekannt' WHERE seq = 1",
+                [],
+            )
+            .unwrap();
+        let err = s.changes_since("dev-a", 0, 100).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "war {err:?}");
+    }
+
+    #[test]
+    fn from_str_roundtrips_as_str() {
+        for kind in ALL {
+            assert_eq!(kind.as_str().parse::<ChangeKind>(), Ok(kind));
+        }
+        assert!("Block".parse::<ChangeKind>().is_err());
     }
 }

@@ -149,3 +149,57 @@ fn coalesced_change_reappears_after_cursor() {
         "je uid genau ein Eintrag"
     );
 }
+
+#[test]
+fn purge_keeps_high_water_mark() {
+    let mut s = Store::open_in_memory()
+        .unwrap()
+        .with_device("dev-a")
+        .unwrap();
+    let a = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&a, &[para("a", "x")], T0).unwrap();
+    // Dokument b besitzt den höchsten Eintrag.
+    let b = s.create_document(T0 + MIN, TZ, None).unwrap().id;
+    s.save_document(&b, &[para("b", "y")], T0 + MIN).unwrap();
+
+    let before = s.version_vector().unwrap()["dev-a"];
+
+    s.trash(&b, T0 + 2 * MIN).unwrap();
+    s.purge(&b).unwrap();
+
+    let after = s.version_vector().unwrap()["dev-a"];
+    assert!(
+        after >= before,
+        "Vektor schrumpft nicht: {after} < {before}"
+    );
+    let surviving_max = s
+        .changes_since("dev-a", 0, 10_000)
+        .unwrap()
+        .iter()
+        .map(|e| e.seq)
+        .max()
+        .unwrap();
+    assert!(
+        after > surviving_max,
+        "Merkwert bleibt über dem verbleibenden Maximum ({after} > {surviving_max})"
+    );
+}
+
+#[test]
+fn device_with_all_entries_purged_stays_in_vector() {
+    let mut s = Store::open_in_memory()
+        .unwrap()
+        .with_device("dev-a")
+        .unwrap();
+    let c = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&c, &[para("c", "x")], T0).unwrap();
+    s.trash(&c, T0 + MIN).unwrap();
+    s.purge(&c).unwrap();
+
+    assert!(s.changes_since("dev-a", 0, 10_000).unwrap().is_empty());
+    let vv = s.version_vector().unwrap();
+    assert!(
+        vv.get("dev-a").is_some_and(|&seq| seq > 0),
+        "dev-a bleibt im Vektor: {vv:?}"
+    );
+}
