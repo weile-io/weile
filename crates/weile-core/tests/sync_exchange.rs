@@ -106,7 +106,7 @@ fn import_is_idempotent() {
     assert_eq!(again.applied, 0);
     assert_eq!(b.get_document(&id).unwrap(), a.get_document(&id).unwrap());
     // Älteres Paket nach neuerem.
-    a.save_document(&id, &[para("b0", "zwei")], T0 + 2 * MIN)
+    a.save_document(&id, &[para("b0", "zwei")], T0 + MIN + 1000)
         .unwrap();
     sync(&a, &mut b).unwrap();
     let doc = b.get_document(&id).unwrap();
@@ -777,7 +777,7 @@ fn held_documents_are_ignored() {
 fn history_difference_is_detected() {
     let (d, mut a, mut b) = pair();
     let id = filled(&mut a, &["eins"]);
-    a.save_document(&id, &[para("b0", "zwei")], T0 + 2 * MIN)
+    a.save_document(&id, &[para("b0", "zwei")], T0 + MIN + 1000)
         .unwrap();
     sync(&a, &mut b).unwrap();
     assert_eq!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
@@ -907,4 +907,56 @@ fn rejects_structure_with_duplicate_block_id() {
     assert_eq!(b.version_vector().unwrap(), vec_before);
     assert_eq!(b.sync_digest().unwrap(), digest_before);
     assert!(b.get_document(&id).is_err());
+}
+
+/// Härtung: Ein Paket, dessen `covers` unter der höchsten gelieferten `seq` eines Geräts liegt,
+/// wird abgewiesen; nichts wird eingespielt.
+#[test]
+fn rejects_covers_below_delivered_seq() {
+    let (_d, mut a, mut b) = pair();
+    filled(&mut a, &["eins"]);
+    let mut pkg = a
+        .export_changes(&b.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    let c = pkg.covers.get_mut("dev-a").unwrap();
+    *c -= 1;
+    let vec_before = b.version_vector().unwrap();
+    let digest_before = b.sync_digest().unwrap();
+    assert!(matches!(
+        b.import_changes(&pkg, T0 + 10 * MIN),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(b.version_vector().unwrap(), vec_before);
+    assert_eq!(b.sync_digest().unwrap(), digest_before);
+    // Fehlt das Gerät in `covers` ganz, ist das kein Anspruch und erlaubt.
+    pkg.covers.clear();
+    b.import_changes(&pkg, T0 + 10 * MIN).unwrap();
+}
+
+/// Härtung: Eine Ersetzung (gleiche `uid`, höhere `rev`) darf ihr Objekt nicht wechseln.
+#[test]
+fn rejects_replacement_moving_block() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    a.save_document(&id, &[para("b0", "zwei")], T0 + MIN + 1000)
+        .unwrap();
+    let mut pkg = a
+        .export_changes(&b.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    let e = pkg
+        .entries
+        .iter_mut()
+        .find(|e| e.kind == ChangeKind::Block)
+        .unwrap();
+    assert!(e.rev > 1, "Test braucht eine Ersetzung");
+    e.record["block_id"] = json!("anderer");
+    let vec_before = b.version_vector().unwrap();
+    let digest_before = b.sync_digest().unwrap();
+    assert!(matches!(
+        b.import_changes(&pkg, T0 + 10 * MIN),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(b.version_vector().unwrap(), vec_before);
+    assert_eq!(b.sync_digest().unwrap(), digest_before);
 }

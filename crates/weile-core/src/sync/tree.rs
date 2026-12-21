@@ -38,10 +38,35 @@ fn preorder<'a>(nodes: &'a [StructureNode], out: &mut Vec<&'a StructureNode>) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Zellen der zuletzt angelegten LCS-Tabellen (nur Tests).
+    static CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Längste gemeinsame Teilfolge; bei mehreren gewinnt die mit lexikografisch kleinsten
 /// Basis-Indizes. Gibt die Positionen in `x` zurück.
 fn lcs_positions(base: &[&str], x: &[&str]) -> Vec<usize> {
+    // Gemeinsamen Anfang und gemeinsames Ende abschneiden: Die IDs einer Liste sind eindeutig,
+    // daher liegen beide Ränder in jeder längsten Teilfolge (sonst ließe sich diese um den
+    // Randknoten verlängern), und die Wahl der kleinsten Basis-Indizes bleibt dieselbe.
+    let max = base.len().min(x.len());
+    let pre = (0..max).take_while(|&i| base[i] == x[i]).count();
+    let suf = (0..max - pre)
+        .take_while(|&i| base[base.len() - 1 - i] == x[x.len() - 1 - i])
+        .count();
+    let mut out: Vec<usize> = (0..pre).collect();
+    let mid = lcs_table_positions(&base[pre..base.len() - suf], &x[pre..x.len() - suf]);
+    out.extend(mid.into_iter().map(|j| j + pre));
+    out.extend(x.len() - suf..x.len());
+    out
+}
+
+/// LCS ohne Abschneiden (Kern von [`lcs_positions`]).
+fn lcs_table_positions(base: &[&str], x: &[&str]) -> Vec<usize> {
     let (n, m) = (base.len(), x.len());
+    #[cfg(test)]
+    CELLS.with(|c| c.set(c.get() + (n + 1) * (m + 1)));
     let mut l = vec![vec![0usize; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
@@ -359,6 +384,86 @@ mod tests {
         );
         assert_eq!(lcs_positions(&["A", "B"], &["B", "A"]), vec![1]);
         assert!(lcs_positions(&["A"], &["B"]).is_empty());
+    }
+
+    /// Unabgeschnittene Referenz.
+    fn lcs_reference(base: &[&str], x: &[&str]) -> Vec<usize> {
+        lcs_table_positions(base, x)
+    }
+
+    #[test]
+    fn lcs_trims_common_ends() {
+        let ids: Vec<String> = (0..5000).map(|i| format!("b{i:05}")).collect();
+        let base: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut moved = base.clone();
+        let m = moved.remove(2500);
+        moved.insert(10, m);
+        CELLS.with(|c| c.set(0));
+        let got = lcs_positions(&base, &moved);
+        // Mittelstück: Indizes 10..=2500 (k = 2491), Tabelle höchstens (k+1)^2.
+        let k = 2500 - 10 + 1;
+        assert!(CELLS.with(|c| c.get()) <= (k + 1) * (k + 1));
+        // Ergebnis wie ohne Abschneiden (Referenz auf kleinerer Liste, gleiche Form).
+        assert_eq!(got.len(), 4999);
+        assert!(!got.contains(&10));
+        // Gleiche Form klein gegen die Referenz.
+        let sb: Vec<&str> = base[..300].to_vec();
+        let mut sx = sb.clone();
+        let m = sx.remove(150);
+        sx.insert(5, m);
+        assert_eq!(lcs_positions(&sb, &sx), lcs_reference(&sb, &sx));
+    }
+
+    #[test]
+    fn lcs_trim_matches_reference_on_random_lists() {
+        // Einfacher Zufall (xorshift), unabhängig von Fremd-Crates.
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: usize| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s % n as u64) as usize
+        };
+        for _ in 0..3000 {
+            let n = next(9);
+            let pool: Vec<String> = (0..n + 3).map(|i| format!("i{i}")).collect();
+            let pick = |next: &mut dyn FnMut(usize) -> usize| {
+                let mut v: Vec<&str> = pool.iter().map(String::as_str).collect();
+                for i in (1..v.len()).rev() {
+                    v.swap(i, next(i + 1));
+                }
+                v.truncate(next(v.len() + 1));
+                v
+            };
+            let mut base = pick(&mut next);
+            // Ränder oft gemeinsam: x aus base ableiten, dann mischen.
+            let mut x = base.clone();
+            for _ in 0..next(4) {
+                if x.len() > 1 {
+                    let a = next(x.len());
+                    let b = next(x.len());
+                    x.swap(a, b);
+                }
+                if next(3) == 0 && !x.is_empty() {
+                    x.remove(next(x.len()));
+                }
+                if next(3) == 0 {
+                    let extra = format!("n{}", next(100));
+                    if !x.contains(&extra.as_str()) && !base.contains(&extra.as_str()) {
+                        // Neue ID: nur dauerhaft gültig, wenn sie lebt; leak ist im Test egal.
+                        x.insert(next(x.len() + 1), Box::leak(extra.into_boxed_str()));
+                    }
+                }
+            }
+            if next(5) == 0 {
+                base = pick(&mut next);
+            }
+            assert_eq!(
+                lcs_positions(&base, &x),
+                lcs_reference(&base, &x),
+                "{base:?} gegen {x:?}"
+            );
+        }
     }
 
     #[test]

@@ -251,6 +251,24 @@ impl Store {
                 "The package names a device without an ID"
             )));
         }
+        // Höchste gelieferte `seq` je Gerät; `covers` darf sie nicht unterschreiten (ein fehlendes
+        // Gerät erhebt keinen Anspruch). Sonst bliebe nach dem Einspielen eine Lücke im Vektor.
+        let mut max_seq: BTreeMap<&str, i64> = BTreeMap::new();
+        for e in &pkg.entries {
+            let m = max_seq.entry(e.origin_device.as_str()).or_insert(e.seq);
+            *m = (*m).max(e.seq);
+        }
+        for (device, seq) in max_seq {
+            if pkg.covers.get(device).is_some_and(|c| *c < seq) {
+                return Err(Error::Invalid(tr!(
+                    "Das Paket deckt Gerät {0} nur bis {1} ab, liefert aber Einträge bis {2}",
+                    "The package covers device {0} only up to {1} but delivers entries up to {2}",
+                    device,
+                    pkg.covers[device],
+                    seq
+                )));
+            }
+        }
         for e in &pkg.entries {
             if e.origin_device.is_empty() {
                 return Err(Error::Invalid(tr!(

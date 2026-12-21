@@ -98,6 +98,16 @@ fn columns(kind: ChangeKind) -> &'static [(&'static str, Col)] {
     }
 }
 
+/// Spalten, die das Objekt einer Version festlegen und sich bei einer Ersetzung nicht ändern.
+fn object_columns(kind: ChangeKind) -> &'static [&'static str] {
+    match kind {
+        ChangeKind::Block => &["document_id", "block_id"],
+        ChangeKind::Structure | ChangeKind::Document => &["document_id"],
+        ChangeKind::Person => &["person_id"],
+        ChangeKind::Deletion => &[],
+    }
+}
+
 fn invalid(uid: &str, field: &str) -> Error {
     Error::Invalid(tr!(
         "Paketeintrag {0}: Feld '{1}' fehlt oder hat den falschen Typ",
@@ -280,6 +290,22 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
             Stored::New
         }
         Some(old) if !deletion && old < e.rev => {
+            // Eine Ersetzung darf ihr Objekt nicht wechseln.
+            for name in object_columns(e.kind) {
+                let old_v: Option<String> = tx.query_row(
+                    &format!("SELECT {name} FROM {table} WHERE uid = ?1"),
+                    [&e.uid],
+                    |r| r.get(0),
+                )?;
+                if old_v.as_deref() != obj.get(*name).and_then(Value::as_str) {
+                    return Err(Error::Invalid(tr!(
+                        "Paketeintrag {0}: Die Ersetzung ändert '{1}'",
+                        "Package entry {0}: the replacement changes '{1}'",
+                        e.uid,
+                        name
+                    )));
+                }
+            }
             let sets: Vec<String> = names
                 .iter()
                 .enumerate()
