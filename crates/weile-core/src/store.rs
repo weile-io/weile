@@ -15,6 +15,7 @@ use crate::sync::deletion::tombstone_document;
 use crate::sync::held::{hold, release_if_content};
 use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::materialize::ParseCounter;
+use crate::sync::sets;
 use crate::sync::stamp::{claim_unassigned, Stamper};
 use crate::{Error, Result};
 
@@ -1370,10 +1371,11 @@ impl Store {
         let tx = self.conn.transaction()?;
         for t in tasks {
             if let Some(due) = t.due_at {
-                tx.execute(
-                    "INSERT OR IGNORE INTO reminders_sent (document_id, block_id, due_at, sent_at) VALUES (?1, ?2, ?3, ?4)",
-                    params![t.document_id, t.block_id, due, now],
-                )?;
+                let rec = serde_json::json!({
+                    "document_id": t.document_id, "block_id": t.block_id,
+                    "due_at": due, "sent_at": now,
+                });
+                sets::insert_local(&tx, &mut self.stamper, ChangeKind::Reminder, rec, now)?;
             }
         }
         tx.commit()?;
@@ -2110,7 +2112,7 @@ pub(crate) fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM mentions WHERE document_id = ?1",
         "DELETE FROM search_text WHERE document_id = ?1",
         "DELETE FROM tasks WHERE document_id = ?1",
-        "DELETE FROM reminders_sent WHERE document_id = ?1",
+        // `reminders_sent` bleibt: Mengen wachsen nur (siehe `sync::sets`).
         "DELETE FROM sync_held WHERE document_id = ?1",
         "DELETE FROM sync_conflicts WHERE object_kind IN ('block', 'document') AND object_id = ?1",
         "DELETE FROM documents WHERE id = ?1",

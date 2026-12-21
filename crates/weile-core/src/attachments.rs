@@ -12,10 +12,12 @@ use crate::tr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::sync::log::ChangeKind;
+use crate::sync::sets;
 use crate::{Error, Result};
 
 /// Präfix der Block-URL für Anhänge.
@@ -241,10 +243,13 @@ impl crate::Store {
             std::fs::rename(&tmp, &path)?;
         }
         if existing.is_none() {
-            self.conn.execute(
-                "INSERT OR IGNORE INTO attachments (hash, name, mime, ext, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![hash, name, mime, ext_on_disk, bytes.len() as i64, now],
-            )?;
+            let tx = self.conn.transaction()?;
+            let rec = serde_json::json!({
+                "hash": hash, "name": name, "mime": mime, "ext": ext_on_disk,
+                "size": bytes.len() as i64, "created_at": now,
+            });
+            sets::insert_local(&tx, &mut self.stamper, ChangeKind::Attachment, rec, now)?;
+            tx.commit()?;
         }
         let attachment = self.attachment(&hash)?;
         Ok(Added {
@@ -341,11 +346,51 @@ impl crate::Store {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
-            self.conn
-                .execute("DELETE FROM attachments WHERE hash = ?1", [&hash])?;
+            // Mit allen Datensätzen und Protokolleinträgen; im Verbund regelt Aufgabe 5, wann
+            // das sicher ist.
+            sets::forget(&self.conn, ChangeKind::Attachment, &format!("att:{hash}"))?;
             removed.push(hash);
         }
         Ok(removed)
+    }
+
+    /// Nach dem Einspielen kann die sichtbare Endung eines Anhangs gewechselt haben (ein anderes
+    /// Gerät hat denselben Inhalt früher unter anderem Namen gespeichert): die vorhandene Datei
+    /// auf die neue Endung umbenennen.
+    pub(crate) fn align_attachment_file(&self, hash: &str) -> Result<()> {
+        let (Some(dir), true) = (self.attachments_dir.as_deref(), is_hash(hash)) else {
+            return Ok(());
+        };
+        let Some(ext) = self
+            .conn
+            .query_row("SELECT ext FROM attachments WHERE hash = ?1", [hash], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        else {
+            return Ok(());
+        };
+        let want = file_path(dir, hash, &ext);
+        if want.is_file() {
+            return Ok(());
+        }
+        let Ok(entries) = std::fs::read_dir(dir.join(&hash[..2])) else {
+            return Ok(());
+        };
+        let prefix = format!("{hash}.");
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(old) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            if extension(&format!("x.{old}")) == old {
+                std::fs::rename(entry.path(), &want)?;
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Alle Anhänge mit Dateipfad (für die Sicherung).

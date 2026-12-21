@@ -18,6 +18,17 @@ pub enum ChangeKind {
     Person,
     /// Löschdatensatz (Grabstein oder Antwort) aus `sync_deletions`.
     Deletion,
+    /// Kalender-Abo (Aufgabe 4).
+    Calendar,
+    /// Notiz zu einem Termin (Aufgabe 4).
+    #[serde(rename = "event_note")]
+    EventNote,
+    /// Mengen (Regel 4.10, 4.8): Datensätze in `sync_set_records`, sichtbar in `mail_imports`,
+    /// `reminders_sent` bzw. `attachments`.
+    #[serde(rename = "mail_import")]
+    MailImport,
+    Reminder,
+    Attachment,
 }
 
 /// Fehler beim Lesen einer unbekannten Art aus dem Protokoll.
@@ -46,6 +57,11 @@ impl std::str::FromStr for ChangeKind {
             "document" => Ok(ChangeKind::Document),
             "person" => Ok(ChangeKind::Person),
             "deletion" => Ok(ChangeKind::Deletion),
+            "calendar" => Ok(ChangeKind::Calendar),
+            "event_note" => Ok(ChangeKind::EventNote),
+            "mail_import" => Ok(ChangeKind::MailImport),
+            "reminder" => Ok(ChangeKind::Reminder),
+            "attachment" => Ok(ChangeKind::Attachment),
             _ => Err(UnknownKind),
         }
     }
@@ -59,7 +75,20 @@ impl ChangeKind {
             ChangeKind::Document => "document",
             ChangeKind::Person => "person",
             ChangeKind::Deletion => "deletion",
+            ChangeKind::Calendar => "calendar",
+            ChangeKind::EventNote => "event_note",
+            ChangeKind::MailImport => "mail_import",
+            ChangeKind::Reminder => "reminder",
+            ChangeKind::Attachment => "attachment",
         }
+    }
+
+    /// Mengenart (Datensätze in `sync_set_records`, unveränderlich, `rev` immer 1)?
+    pub(crate) fn is_set(self) -> bool {
+        matches!(
+            self,
+            ChangeKind::MailImport | ChangeKind::Reminder | ChangeKind::Attachment
+        )
     }
 
     pub(crate) fn table(self) -> &'static str {
@@ -69,6 +98,11 @@ impl ChangeKind {
             ChangeKind::Document => "document_versions",
             ChangeKind::Person => "person_versions",
             ChangeKind::Deletion => "sync_deletions",
+            ChangeKind::Calendar => "calendars",
+            ChangeKind::EventNote => "event_notes",
+            ChangeKind::MailImport | ChangeKind::Reminder | ChangeKind::Attachment => {
+                "sync_set_records"
+            }
         }
     }
 }
@@ -141,7 +175,8 @@ impl Store {
 
     /// Prüfhelfer für Tests: Zeilen, die das Protokoll verletzen (leer = in Ordnung).
     /// (a) Version ohne Protokolleintrag, (b) Eintrag ohne Version bzw. ohne `sync_deletions`-Zeile,
-    /// (c) abweichendes `rev`/`hlc`/`kind` zwischen Eintrag und Zeile, (d) `sync_seq` unter `MAX(seq)`.
+    /// (c) abweichendes `rev`/`hlc`/`kind` zwischen Eintrag und Zeile, (d) `sync_seq` unter `MAX(seq)`,
+    /// (e) sichtbare Mengenzeile, die nicht dem kleinsten Datensatz ihres Schlüssels entspricht.
     #[doc(hidden)]
     pub fn sync_invariant_violations(&self) -> Result<Vec<String>> {
         let mut out = Vec::new();
@@ -157,10 +192,19 @@ impl Store {
             ChangeKind::Document,
             ChangeKind::Person,
             ChangeKind::Deletion,
-        ] {
-            let (t, k) = (kind.table(), kind.as_str());
-            // Löschdatensätze haben keine `rev`-Spalte (immer 1).
-            let rev = if kind == ChangeKind::Deletion {
+        ]
+        .into_iter()
+        .chain(super::sets::KINDS)
+        {
+            let k = kind.as_str();
+            // Mengen teilen sich `sync_set_records`.
+            let t = if kind.is_set() {
+                format!("(SELECT * FROM sync_set_records WHERE kind = '{k}')")
+            } else {
+                kind.table().to_string()
+            };
+            // Löschdatensätze und Mengen haben keine `rev`-Spalte (immer 1).
+            let rev = if kind == ChangeKind::Deletion || kind.is_set() {
                 "1"
             } else {
                 "t.rev"
@@ -185,6 +229,7 @@ impl Store {
                 ));
             }
         }
+        out.extend(super::sets::violations(c)?);
         let mut stmt = c.prepare(
             "SELECT c.origin_device, MAX(c.seq), COALESCE(s.last_seq, 0) FROM sync_changes c \
              LEFT JOIN sync_seq s ON s.origin_device = c.origin_device \
@@ -893,6 +938,21 @@ mod tests {
     #[test]
     fn from_str_accepts_deletion() {
         assert_eq!("deletion".parse::<ChangeKind>(), Ok(ChangeKind::Deletion));
+    }
+
+    #[test]
+    fn new_kinds_roundtrip() {
+        for (kind, name) in [
+            (ChangeKind::Calendar, "calendar"),
+            (ChangeKind::EventNote, "event_note"),
+            (ChangeKind::MailImport, "mail_import"),
+            (ChangeKind::Reminder, "reminder"),
+            (ChangeKind::Attachment, "attachment"),
+        ] {
+            assert_eq!(kind.as_str(), name);
+            assert_eq!(name.parse::<ChangeKind>(), Ok(kind));
+            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{name}\""));
+        }
     }
 
     #[test]

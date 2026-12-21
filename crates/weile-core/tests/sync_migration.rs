@@ -313,7 +313,7 @@ fn migration_17_keeps_log_and_accepts_deletion_kind() {
     };
     let before = dump(&c);
     assert_eq!(before.len(), 18);
-    db::migrate(&mut c).unwrap();
+    db::migrate_to(&mut c, 17).unwrap();
     assert_eq!(db::schema_version(&c).unwrap(), 17);
     assert_eq!(dump(&c), before);
     c.execute(

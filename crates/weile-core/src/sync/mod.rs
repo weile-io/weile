@@ -12,6 +12,7 @@ pub(crate) mod log;
 pub(crate) mod materialize;
 pub mod package;
 pub(crate) mod record;
+pub(crate) mod sets;
 pub(crate) mod stamp;
 pub(crate) mod tree;
 

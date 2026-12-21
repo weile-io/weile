@@ -103,10 +103,16 @@ pub(crate) fn load_nodes(
         ChangeKind::Structure => ("structure_versions", "document_id"),
         ChangeKind::Document => ("document_versions", "document_id"),
         ChangeKind::Person => ("person_versions", "person_id"),
-        ChangeKind::Deletion => {
+        ChangeKind::Deletion
+        | ChangeKind::Calendar
+        | ChangeKind::EventNote
+        | ChangeKind::MailImport
+        | ChangeKind::Reminder
+        | ChangeKind::Attachment => {
             return Err(Error::Invalid(tr!(
-                "Löschdatensätze haben keinen Versionsgraphen",
-                "Deletion records have no version graph"
+                "Art {} hat keinen Versionsgraphen",
+                "Kind {} has no version graph",
+                kind.as_str()
             )))
         }
     };

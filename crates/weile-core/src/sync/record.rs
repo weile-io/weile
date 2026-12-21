@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::log::{log_foreign, ChangeEntry, ChangeKind};
+use super::sets;
 use crate::model::StructureNode;
 use crate::store::check_unique_ids;
 use crate::{tr, Error, Result};
@@ -29,7 +30,7 @@ pub struct PackageEntry {
 
 /// Art einer Spalte im Datensatz.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Col {
+pub(crate) enum Col {
     Text,
     OptText,
     Int,
@@ -43,7 +44,7 @@ enum Col {
 }
 
 /// Spalten des Datensatzes je Art, in Tabellenreihenfolge.
-fn columns(kind: ChangeKind) -> &'static [(&'static str, Col)] {
+pub(crate) fn columns(kind: ChangeKind) -> &'static [(&'static str, Col)] {
     use Col::*;
     match kind {
         ChangeKind::Block => &[
@@ -95,7 +96,38 @@ fn columns(kind: ChangeKind) -> &'static [(&'static str, Col)] {
             ("known", Known),
             ("at", Int),
         ],
+        // Mengen: Spalten der sichtbaren Tabelle ohne `uid`, `origin_device`, `hlc`.
+        ChangeKind::Reminder => &[
+            ("document_id", Text),
+            ("block_id", Text),
+            ("due_at", Int),
+            ("sent_at", Int),
+        ],
+        ChangeKind::MailImport => &[
+            ("message_key", Text),
+            ("document_id", OptText),
+            ("imported_at", Int),
+        ],
+        ChangeKind::Attachment => &[
+            ("hash", Text),
+            ("name", Text),
+            ("mime", Text),
+            ("ext", Text),
+            ("size", Int),
+            ("created_at", Int),
+        ],
+        // Kommen mit Aufgabe 4; bis dahin weist `store_foreign` sie ab.
+        ChangeKind::Calendar | ChangeKind::EventNote => &[],
     }
+}
+
+/// Fehler für Arten, die dieser Stand noch nicht einspielen kann.
+fn unsupported(kind: ChangeKind) -> Error {
+    Error::Invalid(tr!(
+        "Art {} wird noch nicht unterstützt",
+        "Kind {} is not supported yet",
+        kind.as_str()
+    ))
 }
 
 /// Spalten, die das Objekt einer Version festlegen und sich bei einer Ersetzung nicht ändern.
@@ -104,11 +136,17 @@ fn object_columns(kind: ChangeKind) -> &'static [&'static str] {
         ChangeKind::Block => &["document_id", "block_id"],
         ChangeKind::Structure | ChangeKind::Document => &["document_id"],
         ChangeKind::Person => &["person_id"],
-        ChangeKind::Deletion => &[],
+        // Löschdatensätze und Mengen sind unveränderlich, Kalender kommen in Aufgabe 4.
+        ChangeKind::Deletion
+        | ChangeKind::Calendar
+        | ChangeKind::EventNote
+        | ChangeKind::MailImport
+        | ChangeKind::Reminder
+        | ChangeKind::Attachment => &[],
     }
 }
 
-fn invalid(uid: &str, field: &str) -> Error {
+pub(crate) fn invalid(uid: &str, field: &str) -> Error {
     Error::Invalid(tr!(
         "Paketeintrag {0}: Feld '{1}' fehlt oder hat den falschen Typ",
         "Package entry {0}: field '{1}' is missing or has the wrong type",
@@ -118,7 +156,7 @@ fn invalid(uid: &str, field: &str) -> Error {
 }
 
 /// Spaltenwert der Tabelle → JSON-Wert des Datensatzes.
-fn to_json(uid: &str, name: &str, col: Col, v: Sql) -> Result<Value> {
+pub(crate) fn to_json(uid: &str, name: &str, col: Col, v: Sql) -> Result<Value> {
     let parse = |t: &str| serde_json::from_str::<Value>(t).map_err(|_| invalid(uid, name));
     Ok(match (col, v) {
         (_, Sql::Null) => Value::Null,
@@ -130,7 +168,7 @@ fn to_json(uid: &str, name: &str, col: Col, v: Sql) -> Result<Value> {
 }
 
 /// JSON-Wert des Datensatzes → Spaltenwert; prüft Typ und Pflicht.
-fn to_sql(uid: &str, name: &str, col: Col, v: Option<&Value>) -> Result<Sql> {
+pub(crate) fn to_sql(uid: &str, name: &str, col: Col, v: Option<&Value>) -> Result<Sql> {
     let bad = || invalid(uid, name);
     let v = v.ok_or_else(bad)?;
     Ok(match col {
@@ -155,6 +193,21 @@ fn to_sql(uid: &str, name: &str, col: Col, v: Option<&Value>) -> Result<Sql> {
 
 /// Liest den Datensatz zu einem Protokolleintrag.
 pub(crate) fn read_entry(conn: &Connection, change: &ChangeEntry) -> Result<PackageEntry> {
+    if matches!(change.kind, ChangeKind::Calendar | ChangeKind::EventNote) {
+        return Err(unsupported(change.kind));
+    }
+    if change.kind.is_set() {
+        let record = sets::read_record(conn, &change.uid)?;
+        return Ok(PackageEntry {
+            origin_device: change.origin_device.clone(),
+            seq: change.seq,
+            kind: change.kind,
+            uid: change.uid.clone(),
+            rev: change.rev,
+            hlc: change.hlc,
+            record,
+        });
+    }
     let cols = columns(change.kind);
     let names: Vec<&str> = cols.iter().map(|(n, _)| *n).collect();
     let sql = format!(
@@ -240,6 +293,9 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     if e.uid.is_empty() || e.rev < 1 || e.seq < 1 {
         return Err(invalid(&e.uid, "uid/rev/seq"));
     }
+    if matches!(e.kind, ChangeKind::Calendar | ChangeKind::EventNote) {
+        return Err(unsupported(e.kind));
+    }
     let cols = columns(e.kind);
     let obj = e
         .record
@@ -251,6 +307,9 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     }
     if e.kind == ChangeKind::Structure {
         check_structure(e, obj)?;
+    }
+    if e.kind.is_set() {
+        return sets::store_foreign(tx, e, obj);
     }
     let table = e.kind.table();
     let deletion = e.kind == ChangeKind::Deletion;
@@ -331,24 +390,30 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
             Stored::Replaced
         }
         Some(old) => {
-            // Gleiche Revision, vom Ursprungsgerät neu protokolliert (höhere `seq`): den
-            // Protokolleintrag nachziehen, damit der Versionsvektor mit dem Ursprung übereinstimmt.
-            let logged: Option<i64> = tx
-                .query_row(
-                    "SELECT seq FROM sync_changes WHERE uid = ?1 AND origin_device = ?2",
-                    params![e.uid, e.origin_device],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let same_rev = deletion || old == e.rev;
-            if same_rev && logged.is_none_or(|s| s < e.seq) {
-                log_foreign(tx, &e.origin_device, e.seq, e.kind, &e.uid, e.rev, e.hlc)?;
+            if deletion || old == e.rev {
+                relog_same_revision(tx, e)?;
             }
             return Ok(Stored::Ignored);
         }
     };
     log_foreign(tx, &e.origin_device, e.seq, e.kind, &e.uid, e.rev, e.hlc)?;
     Ok(stored)
+}
+
+/// Gleiche Revision, vom Ursprungsgerät neu protokolliert (höhere `seq`): den Protokolleintrag
+/// nachziehen, damit der Versionsvektor mit dem Ursprung übereinstimmt.
+pub(crate) fn relog_same_revision(tx: &Transaction, e: &PackageEntry) -> Result<()> {
+    let logged: Option<i64> = tx
+        .query_row(
+            "SELECT seq FROM sync_changes WHERE uid = ?1 AND origin_device = ?2",
+            params![e.uid, e.origin_device],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if logged.is_none_or(|s| s < e.seq) {
+        log_foreign(tx, &e.origin_device, e.seq, e.kind, &e.uid, e.rev, e.hlc)?;
+    }
+    Ok(())
 }
 
 /// Von den Einträgen betroffene Dokumente und Personen. Einträge ohne erkennbares Ziel fehlen.
@@ -368,6 +433,12 @@ pub(crate) fn affected_targets(entries: &[PackageEntry]) -> (BTreeSet<String>, B
                 Some("person") => people.extend(get(e, "target_id")),
                 _ => {}
             },
+            // Mengen ändern keinen Dokument- oder Personenstand.
+            ChangeKind::Calendar
+            | ChangeKind::EventNote
+            | ChangeKind::MailImport
+            | ChangeKind::Reminder
+            | ChangeKind::Attachment => {}
         }
     }
     (docs, people)

@@ -285,7 +285,14 @@ fn entry_target(e: &PackageEntry) -> Option<SyncObject> {
             get("document_id").map(SyncObject::Document)
         }
         ChangeKind::Person => get("person_id").map(SyncObject::Person),
-        ChangeKind::Deletion => None,
+        // Mengen wachsen nur (ihre Datensätze bleiben auch nach dem endgültigen Löschen der
+        // Notiz); Kalender kommen in Aufgabe 4.
+        ChangeKind::Deletion
+        | ChangeKind::Calendar
+        | ChangeKind::EventNote
+        | ChangeKind::MailImport
+        | ChangeKind::Reminder
+        | ChangeKind::Attachment => None,
     }
 }
 

@@ -56,7 +56,7 @@ pub(crate) fn claim_unassigned(conn: &mut Connection, device: &str) -> Result<()
         return Ok(());
     }
     // Jede Version ohne Gerät hat einen Protokolleintrag ohne Gerät. Gibt es keinen, ist nichts
-    // zuzuordnen, und die vier Versionstabellen (ohne Index auf `origin_device`) bleiben ungelesen.
+    // zuzuordnen, und die Tabellen mit Datensätzen (ohne Index auf `origin_device`) bleiben ungelesen.
     let pending: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sync_changes WHERE origin_device = '')",
         [],
@@ -82,6 +82,10 @@ pub(crate) fn claim_unassigned(conn: &mut Connection, device: &str) -> Result<()
         "document_versions",
         "person_versions",
         "sync_deletions",
+        "sync_set_records",
+        "reminders_sent",
+        "mail_imports",
+        "attachments",
     ] {
         tx.execute(
             &format!("UPDATE {table} SET origin_device = ?1 WHERE origin_device = ''"),

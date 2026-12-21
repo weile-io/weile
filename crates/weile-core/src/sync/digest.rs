@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use super::log::ChangeKind;
+use super::sets;
+use crate::attachments::{file_path, is_hash};
 use crate::blocks::canonical;
 use crate::{Result, Store};
 
@@ -163,6 +166,34 @@ impl Store {
                 "origin_device": origin, "hlc": hlc, "at": at,
             });
             out.insert(key, digest_of(state, &[]));
+        }
+
+        // Mengen: Zustand = sichtbare Zeile, Versionen = alle Datensätze des Schlüssels.
+        let mut set_versions = sets::versions(c)?;
+        for kind in sets::KINDS {
+            for (key, mut row) in sets::visible_rows(c, kind)? {
+                if !want(&key) {
+                    continue;
+                }
+                if kind == ChangeKind::Attachment {
+                    let present = match (self.attachments_dir.as_deref(), &row["hash"], &row["ext"])
+                    {
+                        (Some(dir), Value::String(h), Value::String(e)) if is_hash(h) => {
+                            file_path(dir, h, e).is_file()
+                        }
+                        _ => false,
+                    };
+                    row.insert("present".into(), Value::Bool(present));
+                }
+                let v = set_versions.remove(&key).unwrap_or_default();
+                out.insert(key, digest_of(Value::Object(row), &v));
+            }
+        }
+        // Datensätze ohne sichtbare Zeile (verletzt die Invariante, fällt so aber auf).
+        for (key, v) in set_versions {
+            if want(&key) {
+                out.insert(key, digest_of(Value::Null, &v));
+            }
         }
         Ok(out)
     }

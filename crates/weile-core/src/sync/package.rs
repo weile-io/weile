@@ -212,6 +212,15 @@ impl Store {
         }
         tx.commit()?;
         self.stamper.observe(max_hlc);
+        for e in pkg
+            .entries
+            .iter()
+            .filter(|e| e.kind == ChangeKind::Attachment)
+        {
+            if let Some(hash) = e.record.get("hash").and_then(|h| h.as_str()) {
+                self.align_attachment_file(hash)?;
+            }
+        }
         report.removed.sort();
         if !report.removed.is_empty() {
             // Kein `gc_attachments`: Anhänge kommen mit Etappe 3.
