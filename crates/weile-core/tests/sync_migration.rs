@@ -287,3 +287,56 @@ fn equal_hlc_orders_seq_by_version_id() {
     assert_eq!(seqs.len(), 2);
     assert!(seqs[0] < seqs[1], "{seqs:?}");
 }
+
+#[test]
+fn migration_17_keeps_log_and_accepts_deletion_kind() {
+    let (mut c, _dir) = open("m17");
+    seed(&c);
+    seed_second(&c);
+    db::migrate_to(&mut c, 16).unwrap();
+    let dump = |c: &Connection| -> Vec<(String, i64, String, String, i64, i64)> {
+        c.prepare("SELECT origin_device, seq, kind, uid, rev, hlc FROM sync_changes ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let before = dump(&c);
+    assert_eq!(before.len(), 18);
+    db::migrate(&mut c).unwrap();
+    assert_eq!(db::schema_version(&c).unwrap(), 17);
+    assert_eq!(dump(&c), before);
+    c.execute(
+        "INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc) VALUES ('d', 1, 'deletion', 'x', 1, 1)",
+        [],
+    )
+    .unwrap();
+    assert!(c
+        .execute(
+            "INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc) VALUES ('d', 2, 'x', 'y', 1, 1)",
+            [],
+        )
+        .is_err());
+    // Die Spalte `known` ist da, die Indexe sind neu aufgebaut.
+    c.execute("UPDATE document_versions SET known = '{}'", [])
+        .unwrap();
+    c.execute("UPDATE person_versions SET known = '{}'", [])
+        .unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_sync_changes_hlc'"
+        ),
+        1
+    );
+}

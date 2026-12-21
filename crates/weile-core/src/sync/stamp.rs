@@ -76,6 +76,7 @@ pub(crate) fn claim_unassigned(conn: &mut Connection, device: &str) -> Result<()
         "structure_versions",
         "document_versions",
         "person_versions",
+        "sync_deletions",
     ] {
         tx.execute(
             &format!("UPDATE {table} SET origin_device = ?1 WHERE origin_device = ''"),
@@ -141,6 +142,24 @@ mod tests {
     #[test]
     fn new_store_has_unassigned_device() {
         assert_eq!(Store::open_in_memory().unwrap().device_id(), "");
+    }
+
+    #[test]
+    fn with_device_claims_unassigned_deletions() {
+        let s = Store::open_in_memory().unwrap();
+        s.conn
+            .execute_batch(
+                "INSERT INTO sync_deletions (uid, target_kind, target_id, known, origin_device, hlc, at) VALUES ('g1', 'document', 'd', '{}', '', 5, 5);
+                 INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc) VALUES ('', 1, 'deletion', 'g1', 1, 5);",
+            )
+            .unwrap();
+        let s = s.with_device("dev-a").unwrap();
+        let dev: String = s
+            .conn
+            .query_row("SELECT origin_device FROM sync_deletions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dev, "dev-a");
+        assert_eq!(s.sync_invariant_violations().unwrap(), Vec::<String>::new());
     }
 
     #[test]

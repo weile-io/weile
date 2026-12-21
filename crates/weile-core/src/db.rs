@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0014_version_span.sql"),
     include_str!("../migrations/0015_topic_titles.sql"),
     include_str!("../migrations/0016_sync_foundation.sql"),
+    include_str!("../migrations/0017_sync_merge.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.

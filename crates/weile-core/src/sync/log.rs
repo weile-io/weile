@@ -3,17 +3,21 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{params, Transaction};
+use rusqlite::{params, Connection, Transaction};
+use serde::{Deserialize, Serialize};
 
 use crate::{tr, Error, Result, Store};
 
 /// Art der Version im Protokoll.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ChangeKind {
     Block,
     Structure,
     Document,
     Person,
+    /// Löschdatensatz (Grabstein oder Antwort) aus `sync_deletions`.
+    Deletion,
 }
 
 /// Fehler beim Lesen einer unbekannten Art aus dem Protokoll.
@@ -41,6 +45,7 @@ impl std::str::FromStr for ChangeKind {
             "structure" => Ok(ChangeKind::Structure),
             "document" => Ok(ChangeKind::Document),
             "person" => Ok(ChangeKind::Person),
+            "deletion" => Ok(ChangeKind::Deletion),
             _ => Err(UnknownKind),
         }
     }
@@ -53,6 +58,7 @@ impl ChangeKind {
             ChangeKind::Structure => "structure",
             ChangeKind::Document => "document",
             ChangeKind::Person => "person",
+            ChangeKind::Deletion => "deletion",
         }
     }
 
@@ -64,6 +70,7 @@ impl ChangeKind {
             ChangeKind::Structure => "structure_versions",
             ChangeKind::Document => "document_versions",
             ChangeKind::Person => "person_versions",
+            ChangeKind::Deletion => "sync_deletions",
         }
     }
 }
@@ -131,17 +138,76 @@ impl Store {
     /// Protokolleinträgen nicht sinkt; zusätzlich zählt das höchste vorhandene `seq`. So bleibt
     /// ein Gerät auch dann im Vektor, wenn alle seine Einträge endgültig gelöscht wurden.
     pub fn version_vector(&self) -> Result<BTreeMap<String, i64>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT origin_device, MAX(v) FROM ( \
-                SELECT origin_device, last_seq AS v FROM sync_seq \
-                UNION ALL \
-                SELECT origin_device, MAX(seq) AS v FROM sync_changes GROUP BY origin_device \
-             ) GROUP BY origin_device",
+        vector_of(&self.conn)
+    }
+
+    /// Prüfhelfer für Tests: Zeilen, die das Protokoll verletzen (leer = in Ordnung).
+    /// (a) Version ohne Protokolleintrag, (b) Eintrag ohne Version bzw. ohne `sync_deletions`-Zeile,
+    /// (c) abweichendes `rev`/`hlc`/`kind` zwischen Eintrag und Zeile, (d) `sync_seq` unter `MAX(seq)`.
+    #[doc(hidden)]
+    pub fn sync_invariant_violations(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let c = &self.conn;
+        let uids = |sql: &str| -> Result<Vec<String>> {
+            Ok(c.prepare(sql)?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        };
+        for kind in [
+            ChangeKind::Block,
+            ChangeKind::Structure,
+            ChangeKind::Document,
+            ChangeKind::Person,
+            ChangeKind::Deletion,
+        ] {
+            let (t, k) = (kind.table(), kind.as_str());
+            // Löschdatensätze haben keine `rev`-Spalte (immer 1).
+            let rev = if kind == ChangeKind::Deletion {
+                "1"
+            } else {
+                "t.rev"
+            };
+            for uid in uids(&format!(
+                "SELECT uid FROM {t} WHERE uid NOT IN (SELECT uid FROM sync_changes) ORDER BY uid"
+            ))? {
+                out.push(format!("{k} {uid}: Eintrag im Protokoll fehlt"));
+            }
+            for uid in uids(&format!(
+                "SELECT uid FROM sync_changes WHERE kind = '{k}' \
+                 AND uid NOT IN (SELECT uid FROM {t}) ORDER BY uid"
+            ))? {
+                out.push(format!("{k} {uid}: Protokolleintrag ohne Datensatz"));
+            }
+            for uid in uids(&format!(
+                "SELECT t.uid FROM {t} t JOIN sync_changes c ON c.uid = t.uid \
+                 WHERE c.kind != '{k}' OR c.rev != {rev} OR c.hlc != t.hlc ORDER BY t.uid"
+            ))? {
+                out.push(format!(
+                    "{k} {uid}: rev, hlc oder Art weichen vom Protokoll ab"
+                ));
+            }
+        }
+        let mut stmt = c.prepare(
+            "SELECT c.origin_device, MAX(c.seq), COALESCE(s.last_seq, 0) FROM sync_changes c \
+             LEFT JOIN sync_seq s ON s.origin_device = c.origin_device \
+             GROUP BY c.origin_device HAVING COALESCE(s.last_seq, 0) < MAX(c.seq) \
+             ORDER BY c.origin_device",
         )?;
-        let pairs = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-            .collect::<std::result::Result<BTreeMap<_, _>, _>>()?;
-        Ok(pairs)
+        let low = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for (dev, max, last) in low {
+            out.push(format!(
+                "Gerät '{dev}': sync_seq {last} liegt unter höchster seq {max}"
+            ));
+        }
+        Ok(out)
     }
 }
 
@@ -173,6 +239,68 @@ pub(crate) fn log_change(
         "INSERT INTO sync_seq (origin_device, last_seq) VALUES (?1, ?2) \
          ON CONFLICT(origin_device) DO UPDATE SET last_seq = excluded.last_seq",
         params![device, next],
+    )?;
+    Ok(())
+}
+
+/// Höchstes `seq` je Gerät aus Merkwert und Protokoll (Rumpf von `Store::version_vector`).
+pub(crate) fn vector_of(conn: &Connection) -> Result<BTreeMap<String, i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT origin_device, MAX(v) FROM ( \
+            SELECT origin_device, last_seq AS v FROM sync_seq \
+            UNION ALL \
+            SELECT origin_device, MAX(seq) AS v FROM sync_changes GROUP BY origin_device \
+         ) GROUP BY origin_device",
+    )?;
+    let pairs = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<std::result::Result<BTreeMap<_, _>, _>>()?;
+    Ok(pairs)
+}
+
+/// Trägt einen fremden Protokolleintrag mit `(origin, seq)` des Ursprungsgeräts ein. Ein Eintrag
+/// derselben `uid` wird ersetzt; `sync_seq[origin]` steigt auf `max(alt, seq)`. Ist `(origin, seq)`
+/// schon mit einer anderen `uid` belegt, ist das Paket widersprüchlich: `Error::Invalid`.
+// Bisher nur von den Tests genutzt; das Einspielen von Paketen (Task 6) braucht es.
+#[allow(dead_code)]
+pub(crate) fn log_foreign(
+    tx: &Transaction,
+    origin: &str,
+    seq: i64,
+    kind: ChangeKind,
+    uid: &str,
+    rev: i64,
+    hlc: i64,
+) -> Result<()> {
+    let holder: Option<String> = tx
+        .query_row(
+            "SELECT uid FROM sync_changes WHERE origin_device = ?1 AND seq = ?2",
+            params![origin, seq],
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })?;
+    if holder.is_some_and(|h| h != uid) {
+        return Err(Error::Invalid(tr!(
+            "Protokolleintrag {0}/{1} ist schon mit anderem Inhalt belegt",
+            "Change log entry {0}/{1} is already taken by other content",
+            origin,
+            seq
+        )));
+    }
+    tx.execute("DELETE FROM sync_changes WHERE uid = ?1", params![uid])?;
+    tx.execute(
+        "INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![origin, seq, kind.as_str(), uid, rev, hlc],
+    )?;
+    tx.execute(
+        "INSERT INTO sync_seq (origin_device, last_seq) VALUES (?1, ?2) \
+         ON CONFLICT(origin_device) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_seq)",
+        params![origin, seq],
     )?;
     Ok(())
 }
@@ -647,6 +775,132 @@ mod tests {
     fn unknown_kind_is_a_displayable_error() {
         let e: Box<dyn std::error::Error> = Box::new(UnknownKind);
         assert!(!e.to_string().is_empty());
+    }
+
+    /// Fremder Eintrag wie aus einem Paket: Gerät `dev-x`, `uid` frei gewählt.
+    fn foreign(s: &mut Store, seq: i64, uid: &str, rev: i64) -> Result<()> {
+        let tx = s.conn.transaction()?;
+        log_foreign(&tx, "dev-x", seq, ChangeKind::Block, uid, rev, 77)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn log_foreign_keeps_origin_seq() {
+        let mut s = store("dev-a");
+        foreign(&mut s, 41, "u1", 1).unwrap();
+        let e = s.changes_since("dev-x", 0, 10).unwrap();
+        assert_eq!(e.len(), 1);
+        assert_eq!((e[0].seq, e[0].uid.as_str(), e[0].hlc), (41, "u1", 77));
+        assert_eq!(s.version_vector().unwrap()["dev-x"], 41);
+    }
+
+    #[test]
+    fn log_foreign_replaces_older_revision() {
+        let mut s = store("dev-a");
+        foreign(&mut s, 41, "u1", 1).unwrap();
+        foreign(&mut s, 57, "u1", 2).unwrap();
+        let e = s.changes_since("dev-x", 0, 10).unwrap();
+        assert_eq!(e.len(), 1);
+        assert_eq!((e[0].seq, e[0].rev), (57, 2));
+        assert_eq!(s.version_vector().unwrap()["dev-x"], 57);
+    }
+
+    #[test]
+    fn log_foreign_never_lowers_seq_marker() {
+        let mut s = store("dev-a");
+        foreign(&mut s, 57, "u1", 1).unwrap();
+        foreign(&mut s, 41, "u2", 1).unwrap();
+        assert_eq!(s.version_vector().unwrap()["dev-x"], 57);
+    }
+
+    #[test]
+    fn log_foreign_rejects_seq_collision() {
+        let mut s = store("dev-a");
+        foreign(&mut s, 41, "u1", 1).unwrap();
+        let err = foreign(&mut s, 41, "u2", 1).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "war {err:?}");
+    }
+
+    #[test]
+    fn deletion_kind_maps_to_its_table() {
+        assert_eq!(ChangeKind::Deletion.as_str(), "deletion");
+        assert_eq!(ChangeKind::Deletion.table(), "sync_deletions");
+        assert_eq!(
+            serde_json::to_string(&ChangeKind::Deletion).unwrap(),
+            "\"deletion\""
+        );
+        let k: ChangeKind = serde_json::from_str("\"structure\"").unwrap();
+        assert_eq!(k, ChangeKind::Structure);
+    }
+
+    #[test]
+    fn invariants_hold_after_local_writes() {
+        let mut s = store("dev-a");
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[para("a", "x")], T0 + 1000).unwrap();
+        s.set_title(&id, "Titel", T0 + 2000).unwrap();
+        s.trash(&id, T0 + 3000).unwrap();
+        s.create_person(
+            &PersonData {
+                first_name: "Anna".into(),
+                ..Default::default()
+            },
+            T0 + 4000,
+        )
+        .unwrap();
+        assert_eq!(s.sync_invariant_violations().unwrap(), Vec::<String>::new());
+
+        s.conn
+            .execute(
+                "DELETE FROM sync_changes WHERE seq = (SELECT MAX(seq) FROM sync_changes)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(s.sync_invariant_violations().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn invariants_detect_each_kind_of_damage() {
+        let mut s = store("dev-a");
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[para("a", "x")], T0 + 1000).unwrap();
+        // (c) abweichendes rev
+        s.conn
+            .execute(
+                "UPDATE sync_changes SET rev = rev + 5 WHERE kind = 'block'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(s.sync_invariant_violations().unwrap().len(), 1);
+        s.conn
+            .execute(
+                "UPDATE sync_changes SET rev = rev - 5 WHERE kind = 'block'",
+                [],
+            )
+            .unwrap();
+        // (b) Eintrag ohne Version; seq 99 liegt zugleich über dem Merkwert (d)
+        s.conn
+            .execute(
+                "INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc) \
+                 VALUES ('dev-a', 99, 'block', 'waise', 1, 1)",
+                [],
+            )
+            .unwrap();
+        let v = s.sync_invariant_violations().unwrap();
+        assert_eq!(v.len(), 2, "{v:?}");
+        s.conn
+            .execute(
+                "UPDATE sync_seq SET last_seq = 99 WHERE origin_device = 'dev-a'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(s.sync_invariant_violations().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn from_str_accepts_deletion() {
+        assert_eq!("deletion".parse::<ChangeKind>(), Ok(ChangeKind::Deletion));
     }
 
     #[test]
