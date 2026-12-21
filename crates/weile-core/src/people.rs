@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
 use crate::blocks::canonical;
 use crate::model::*;
-use crate::store::{load_meta, meta_from_row, reindex_mentions, META_COLS};
+use crate::store::{drop_conflicts, load_meta, meta_from_row, reindex_mentions, META_COLS};
 use crate::sync::dag::{bases_of_heads, heads, load_nodes, trash_known};
 use crate::sync::deletion::write_tombstone;
 use crate::sync::log::{log_change, ChangeKind};
@@ -310,6 +310,10 @@ pub(crate) fn write_version(
          VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, ?8, ?9)",
         params![p.id, data, p.deleted_at, now, uid, stamper.device(), hlc, bases_of_heads(&hs), known],
     )?;
+    if hs.len() > 1 {
+        // Die neue Version löst alle Köpfe ab: kein Feldkonflikt mehr an der Person.
+        drop_conflicts(tx, "person", &p.id, None)?;
+    }
     log_change(tx, stamper.device(), ChangeKind::Person, &uid, 1, hlc)
 }
 

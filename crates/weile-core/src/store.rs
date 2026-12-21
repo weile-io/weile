@@ -1679,6 +1679,10 @@ pub(crate) fn write_block_version(
         params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, window.agent,
             uid, stamper.device(), hlc, bases_of_heads(&hs)],
     )?;
+    if hs.len() > 1 {
+        // Die neue Version löst alle Köpfe ab: kein Konflikt mehr an diesem Block.
+        drop_conflicts(tx, "block", doc, Some(block_id))?;
+    }
     log_change(tx, stamper.device(), ChangeKind::Block, &uid, 1, hlc)
 }
 
@@ -1776,7 +1780,28 @@ pub(crate) fn write_document_version(
         params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now, m.kind.as_str(), uid, stamper.device(), hlc,
             bases_of_heads(&hs), known],
     )?;
+    if hs.len() > 1 {
+        // Die neue Version löst alle Köpfe ab: kein Konflikt mehr an den Metadaten.
+        drop_conflicts(tx, "document", &m.id, None)?;
+    }
     log_change(tx, stamper.device(), ChangeKind::Document, &uid, 1, hlc)
+}
+
+/// Entfernt die abgeleiteten Konfliktzeilen eines Objekts (bzw. eines Ziels darin), nachdem eine
+/// lokale Version alle Köpfe abgelöst hat. Ein Kopf hat keinen Konflikt; so zeigt das
+/// bearbeitende Gerät dasselbe wie jedes andere, das die Version erhält.
+pub(crate) fn drop_conflicts(
+    tx: &Transaction,
+    object_kind: &str,
+    object_id: &str,
+    target: Option<&str>,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM sync_conflicts WHERE object_kind = ?1 AND object_id = ?2 \
+         AND (?3 IS NULL OR target = ?3)",
+        params![object_kind, object_id, target],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {

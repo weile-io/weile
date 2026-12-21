@@ -697,3 +697,66 @@ fn history_difference_is_detected() {
     assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
     assert_ne!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
 }
+
+// ------------------------------------------------------------------ Regressionen (Task 11)
+
+/// Eigenschaftstest, Seed 2000049: Eine lokale Bearbeitung der Metadaten nennt alle Köpfe als
+/// Basis und beendet damit einen Titelkonflikt. Auf dem bearbeitenden Gerät blieb die
+/// Konfliktzeile stehen, drüben nicht.
+#[test]
+fn regression_seed_2000049() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    a.set_title(&id, "Titel A", T0 + 2 * MIN).unwrap();
+    b.set_title(&id, "Titel B", T0 + 3 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert_eq!(a.sync_conflicts().unwrap().len(), 1);
+    a.set_anchor(&id, T0 - DAY, TZ, T0 + 4 * MIN).unwrap();
+    assert!(a.sync_conflicts().unwrap().is_empty());
+    sync(&a, &mut b).unwrap();
+    assert!(b.sync_conflicts().unwrap().is_empty());
+    assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+}
+
+/// Seed 2000042: Ein Block mit Löschkonflikt wird lokal gelöscht (die Löschung nennt beide
+/// Köpfe); die Konfliktzeile blieb auf dem löschenden Gerät stehen.
+#[test]
+fn regression_seed_2000042() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    sync(&a, &mut b).unwrap();
+    a.save_document(&id, &[para("b0", "eins")], T0 + 2 * MIN)
+        .unwrap();
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "zwei bearbeitet")],
+        T0 + 3 * MIN,
+    )
+    .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert_eq!(a.sync_conflicts().unwrap().len(), 1);
+    a.save_document(&id, &[para("b0", "eins")], T0 + 4 * MIN)
+        .unwrap();
+    assert!(a.sync_conflicts().unwrap().is_empty());
+    sync(&a, &mut b).unwrap();
+    assert!(b.sync_conflicts().unwrap().is_empty());
+    assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+}
+
+/// Seed 2000047: Eine Personenänderung nach einem Feldkonflikt nennt alle Köpfe; die
+/// Konfliktzeile blieb auf dem ändernden Gerät stehen.
+#[test]
+fn regression_seed_2000047() {
+    let (_d, mut a, mut b, id) = person_conflict();
+    assert_eq!(a.sync_conflicts().unwrap().len(), 1);
+    let mut data = a.get_person(&id).unwrap().data;
+    data.job_title = "Leitung".into();
+    a.update_person(&id, &data, T0 + 4 * HOUR).unwrap();
+    assert!(a.sync_conflicts().unwrap().is_empty());
+    sync(&a, &mut b).unwrap();
+    assert!(b.sync_conflicts().unwrap().is_empty());
+    assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+}
