@@ -409,6 +409,15 @@ mod tests {
     }
 
     #[test]
+    fn orphan_side_only_inserts_never_moves() {
+        // S0 = Y,B,A; S1 = A,B entfernt Y und ordnet um; S2 und S3 bauen auf S1 auf. Y wurde
+        // nebenläufig bearbeitet und kommt über S0 als Zusatzseite (Schlüssel i64::MIN) zurück,
+        // ohne A und B in die alte Reihenfolge zurückzuschieben.
+        let heads = [(2, "A,B,C"), (3, "A,B,D"), (i64::MIN, "Y,B,A")];
+        assert_eq!(merge(Some("A,B"), &heads, "A,B,C,D,Y"), "Y,A,B,C,D");
+    }
+
+    #[test]
     fn result_is_independent_of_head_input_order() {
         let a = [(1, "A,X,B"), (2, "A,B,Y"), (3, "B,A")];
         let b = [(3, "B,A"), (1, "A,X,B"), (2, "A,B,Y")];
