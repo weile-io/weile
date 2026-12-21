@@ -214,7 +214,8 @@ fn join_without_existing_library_makes_no_backup() {
         report,
         JoinReport {
             backup_file: String::new(),
-            previous_documents: 0
+            previous_documents: 0,
+            device_id: DEV_B.into(),
         }
     );
     assert_eq!(titles(&open(&d.0.join("neu/weile.db"), DEV_B)), ["Von A"]);
@@ -324,11 +325,82 @@ fn restore_leaves_sync() {
     // Die Sicherung enthält die Gegenstelle noch (Sicherungen sind vollständige Datenbanken).
     s.add_sync_peer(&peer("p1", &"a".repeat(64))).unwrap();
     let saved = s.backup_now(&bdir, Reason::Manual, T0 + 1000).unwrap();
-    s.restore_backup(&bdir, &saved.file_name, T0 + 2000)
+    s.restore_backup(&bdir, &d.0.join("cfg"), &saved.file_name, T0 + 2000)
         .unwrap();
     assert!(s.sync_peers().unwrap().is_empty());
     assert_eq!(titles(&s), ["Alt"]);
-    assert_eq!(s.device_id(), DEV_A);
+    // Neue Gerätekennung (R23), auch in `device.json`.
+    assert_ne!(s.device_id(), DEV_A);
+    assert_eq!(
+        weile_core::sync::device::load_or_create(&d.0.join("cfg")).unwrap(),
+        s.device_id()
+    );
+}
+
+/// B spielt eine ältere Sicherung zurück, nachdem A schon Neueres von B kennt. Mit der neuen
+/// Kennung kommen Bs neue Einträge bei A an, und Bs verlorene Einträge kommen von A zurück.
+#[test]
+fn restore_then_resync_converges() {
+    let d = tmp("restore-resync");
+    let (mut a, mut b, _c) = trio(&d.0);
+    note(&mut b, "B vor der Sicherung", T0);
+    sync(&b, &mut a, T0);
+    let bdir = d.0.join("b-backups");
+    let saved = b.backup_now(&bdir, Reason::Manual, T0 + 100).unwrap();
+    let lost = b.create_document(T0 + 200, TZ, None).unwrap().id;
+    b.set_title(&lost, "B nach der Sicherung", T0 + 200)
+        .unwrap();
+    sync(&b, &mut a, T0 + 300);
+    let known_by_a = a.version_vector().unwrap()["dev-b"];
+
+    let new_id = b
+        .restore_backup(&bdir, &d.0.join("cfg-b"), &saved.file_name, T0 + 400)
+        .unwrap();
+    assert_ne!(new_id, "dev-b");
+    assert!(b.version_vector().unwrap()["dev-b"] < known_by_a);
+    let fresh = b.create_document(T0 + 500, TZ, None).unwrap().id;
+    b.set_title(&fresh, "B nach dem Zurückspielen", T0 + 500)
+        .unwrap();
+    // Neu koppeln, dann in beide Richtungen abgleichen.
+    sync(&b, &mut a, T0 + 600);
+    sync(&a, &mut b, T0 + 600);
+    assert!(a.get_document(&fresh).is_ok(), "Neues von B kommt an");
+    assert!(b.get_document(&lost).is_ok(), "Verlorenes kommt zurück");
+    assert_eq!(b.version_vector().unwrap()["dev-b"], known_by_a);
+    same(&a, &b);
+}
+
+#[test]
+fn rejoin_with_known_device_id_gets_a_new_one() {
+    let d = tmp("rejoin");
+    let (mut a, mut b, _c) = trio(&d.0);
+    note(&mut b, "Von B", T0);
+    sync(&b, &mut a, T0);
+    // B tritt erneut bei; A kennt Bs Kennung schon.
+    let snapshot = d.0.join("snapshot.db");
+    a.sync_snapshot(&snapshot, &[]).unwrap();
+    drop(b);
+    let db_dir = d.0.join("b-neu");
+    let report =
+        library::join_from_snapshot(&snapshot, None, &db_dir, &d.0.join("bk"), "dev-b", T0)
+            .unwrap();
+    assert_ne!(report.device_id, "dev-b");
+    let mut b = open(&db_dir.join("weile.db"), &report.device_id);
+    note(&mut b, "Neu auf B", T0 + 1000);
+    let vv = b.version_vector().unwrap();
+    assert_eq!(vv["dev-b"], a.version_vector().unwrap()["dev-b"]);
+    assert!(vv[&report.device_id] > 0);
+    // Kennt der Schnappschuss die Kennung nicht, bleibt sie.
+    let other = library::join_from_snapshot(
+        &snapshot,
+        None,
+        &d.0.join("c-neu"),
+        &d.0.join("bk"),
+        "dev-z",
+        T0,
+    )
+    .unwrap();
+    assert_eq!(other.device_id, "dev-z");
 }
 
 #[test]

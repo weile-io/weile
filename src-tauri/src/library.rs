@@ -41,6 +41,11 @@ impl State {
     }
 }
 
+/// Konfigurationsordner der App (dort liegt `device.json`).
+pub fn config_dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
+    app.state::<State>().config_dir.clone()
+}
+
 /// Aktueller Bibliotheksordner.
 pub fn dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
     let st = app.state::<State>();

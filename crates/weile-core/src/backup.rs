@@ -497,7 +497,21 @@ impl crate::Store {
 
     /// Spielt eine Sicherung in die laufende Datenbank zurück. Vorher wird der aktuelle Stand
     /// gesichert; ein älteres Schema wird danach migriert.
-    pub fn restore_backup(&mut self, default_dir: &Path, file_name: &str, now: i64) -> Result<()> {
+    ///
+    /// Danach ist das Gerät nicht mehr im Verbund (`leave_sync`) und bekommt eine **neue
+    /// Gerätekennung** (Entscheidung R23): `device.json` in `config_dir` wird ersetzt, der Store
+    /// arbeitet sofort mit der neuen Kennung. Andere Geräte kennen vom Protokoll dieses Geräts
+    /// womöglich mehr als die Sicherung; unter der alten Kennung stießen neue Einträge auf schon
+    /// vergebene `seq` und kämen nie an. Was nach der Sicherung unter der alten Kennung entstand,
+    /// kommt beim erneuten Koppeln als fremder Eintrag zurück. Ohne Gerät (`device_id() == ""`)
+    /// bleibt es dabei. Liefert die Gerätekennung, mit der der Store jetzt arbeitet.
+    pub fn restore_backup(
+        &mut self,
+        default_dir: &Path,
+        config_dir: &Path,
+        file_name: &str,
+        now: i64,
+    ) -> Result<String> {
         let dir = self.backup_dir(default_dir);
         let src = path_of(&dir, file_name)?;
         let version = verify(&src)?;
@@ -541,7 +555,16 @@ impl crate::Store {
         prune_device(&dir, now, &device_tag(self.device_id()))?;
         // Der zurückgespielte Stand kennt Gegenstellen, die es nicht mehr gibt (oder nie gab).
         self.leave_sync()?;
-        Ok(())
+        if !self.device_id().is_empty() {
+            let id = crate::sync::device::renew(config_dir).map_err(|e| {
+                Error::Invalid(tr!(
+                    "Sicherung zurückgespielt, aber die neue Gerätekennung ließ sich nicht speichern: {e}",
+                    "Backup restored, but the new device ID could not be saved: {e}"
+                ))
+            })?;
+            self.set_device(&id)?;
+        }
+        Ok(self.device_id().to_string())
     }
 }
 

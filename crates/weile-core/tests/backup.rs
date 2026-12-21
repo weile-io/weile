@@ -64,7 +64,7 @@ fn restore_brings_back_the_old_state_and_saves_the_current_one() {
     doc(&mut s, "Neu", T0 + 2000);
     assert_eq!(titles(&s), ["Alt", "Neu"]);
 
-    s.restore_backup(&bdir, &saved.file_name, T0 + 3000)
+    s.restore_backup(&bdir, &d.0.join("cfg"), &saved.file_name, T0 + 3000)
         .unwrap();
     assert_eq!(titles(&s), ["Alt"]);
     // Suche und abgeleitete Daten passen zum zurückgespielten Stand.
@@ -87,11 +87,16 @@ fn restore_rejects_foreign_or_broken_files() {
     let bdir = d.0.join("backups");
     let (mut s, _) = Store::open_with_backups(&d.0.join("c.db"), &bdir, T0).unwrap();
     for bad in ["../c.db", "c.db", "weile-2024-01-01_000000Z-taeglich.db"] {
-        assert!(s.restore_backup(&bdir, bad, T0).is_err(), "{bad}");
+        assert!(
+            s.restore_backup(&bdir, &d.0.join("cfg"), bad, T0).is_err(),
+            "{bad}"
+        );
     }
     let broken = "weile-2025-12-13_130000Z-manuell.db";
     std::fs::write(bdir.join(broken), b"kein SQLite").unwrap();
-    assert!(s.restore_backup(&bdir, broken, T0).is_err());
+    assert!(s
+        .restore_backup(&bdir, &d.0.join("cfg"), broken, T0)
+        .is_err());
     // Nichts zurückgespielt, nichts kaputt.
     doc(&mut s, "geht noch", T0);
     assert_eq!(titles(&s), ["geht noch"]);
@@ -231,7 +236,8 @@ fn restoring_an_old_backup_keeps_the_library_id() {
     let mut s = Store::open(&d.0.join("c.db")).unwrap();
     let old = s.backup_now(&bdir, Reason::Manual, T0).unwrap(); // noch ohne Kennung
     let id = s.ensure_library_id().unwrap();
-    s.restore_backup(&bdir, &old.file_name, T0 + 1000).unwrap();
+    s.restore_backup(&bdir, &d.0.join("cfg"), &old.file_name, T0 + 1000)
+        .unwrap();
     assert_eq!(s.library_id().unwrap(), Some(id));
 }
 
@@ -247,6 +253,7 @@ fn restoring_keeps_backup_folders_of_today() {
         &json!(second.to_str().unwrap()),
     )
     .unwrap();
-    s.restore_backup(&bdir, &old.file_name, T0 + 1000).unwrap();
+    s.restore_backup(&bdir, &d.0.join("cfg"), &old.file_name, T0 + 1000)
+        .unwrap();
     assert_eq!(s.second_backup_dir(), Some(second));
 }

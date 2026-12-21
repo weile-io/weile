@@ -142,7 +142,8 @@ fn backups_carry_the_files_and_restore_brings_them_back() {
     s.trash(&id, T0).unwrap();
     s.purge(&id, T0).unwrap();
     assert!(s.attachment_path(&a.attachment.hash).is_err());
-    s.restore_backup(&bdir, &b.file_name, T0 + 1000).unwrap();
+    s.restore_backup(&bdir, &d.0.join("cfg"), &b.file_name, T0 + 1000)
+        .unwrap();
     let (_, path) = s.attachment_path(&a.attachment.hash).unwrap();
     assert_eq!(std::fs::read(path).unwrap(), b"jpegdaten");
     assert!(backup::list(&bdir).unwrap().len() >= 2);

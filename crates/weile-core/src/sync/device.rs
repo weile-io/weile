@@ -28,16 +28,39 @@ pub fn load_or_create(config_dir: &Path) -> Result<String> {
     if let Some(id) = read_id(config_dir) {
         return Ok(id);
     }
+    renew(config_dir)
+}
+
+/// Neue Gerätekennung (UUID v7), noch nicht gespeichert.
+pub fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+/// Erzeugt eine neue Gerätekennung und schreibt sie nach `device.json` (ersetzt die bisherige).
+///
+/// Gebraucht, wenn die Bibliothek einen Stand bekommt, den dieses Gerät so nie hatte
+/// (Sicherung zurückgespielt, Beitritt; Entscheidung R23): Die anderen Geräte kennen vom
+/// bisherigen Protokoll dieses Geräts womöglich mehr als die Bibliothek jetzt. Mit neuer Kennung
+/// stoßen neue Einträge nie auf eine `seq`, die anderswo schon vergeben ist; die Einträge der
+/// alten Kennung laufen wie die eines fremden Geräts weiter zusammen.
+pub fn renew(config_dir: &Path) -> Result<String> {
+    let id = new_id();
+    save(config_dir, &id)?;
+    Ok(id)
+}
+
+/// Schreibt `device_id` atomar nach `device.json`; der Konfigurationsordner wird bei Bedarf
+/// angelegt.
+pub fn save(config_dir: &Path, device_id: &str) -> Result<()> {
     std::fs::create_dir_all(config_dir)?;
-    let id = uuid::Uuid::now_v7().to_string();
     let file = DeviceFile {
-        device_id: id.clone(),
+        device_id: device_id.to_string(),
     };
     // Temporärdatei und Umbenennen, wie bei `location.json`: ein Absturz lässt keine halbe Datei zurück.
     let tmp = config_dir.join(format!("{DEVICE_FILE}.tmp"));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&file)?)?;
     std::fs::rename(&tmp, config_dir.join(DEVICE_FILE))?;
-    Ok(id)
+    Ok(())
 }
 
 /// Öffnet die Bibliothek in `db_dir` (mit Backups, siehe `Store::open_with_backups`) und ordnet
@@ -91,6 +114,17 @@ mod tests {
         let second = load_or_create(&dir).unwrap();
         assert_eq!(first, second);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn renew_replaces_device_id() {
+        let dir = temp_dir();
+        let first = load_or_create(&dir).unwrap();
+        let second = renew(&dir).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(second.len(), 36);
+        assert_eq!(load_or_create(&dir).unwrap(), second);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

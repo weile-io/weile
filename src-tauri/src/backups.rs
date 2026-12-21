@@ -94,8 +94,15 @@ pub fn restore<R: Runtime>(
     file_name: &str,
     now: i64,
 ) -> Result<(), String> {
+    // Danach arbeitet die Bibliothek mit einer neuen Gerätekennung (R23).
     store
-        .restore_backup(&default_dir(app)?, file_name, now)
+        .restore_backup(
+            &default_dir(app)?,
+            &crate::library::config_dir(app),
+            file_name,
+            now,
+        )
+        .map(|_| ())
         .map_err(|e| e.to_string())
 }
 

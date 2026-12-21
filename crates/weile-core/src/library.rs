@@ -523,6 +523,10 @@ pub struct JoinReport {
     pub backup_file: String,
     /// So viele (nicht gelöschte) Dokumente enthielt die bisherige Bibliothek.
     pub previous_documents: usize,
+    /// Gerätekennung, mit der die neue Bibliothek zu öffnen ist: `device_id`, außer der
+    /// Schnappschuss kennt sie schon (erneuter Beitritt), dann eine neue (R23). Weicht sie ab,
+    /// speichert der Aufrufer sie in `device.json` ([`crate::sync::device::save`]).
+    pub device_id: String,
 }
 
 /// Ergänzt in `dst` die Dateien aus `src`, die dort fehlen (rekursiv).
@@ -556,9 +560,14 @@ fn mirror_missing(src: &Path, dst: &Path) -> Result<()> {
 /// Ordner).
 ///
 /// Der Aufrufer darf `weile.db` währenddessen nicht geöffnet halten und öffnet sie danach neu
-/// (`with_device` mit der eigenen Kennung aus `device.json`). Die Gerätekennung steht nicht in der
+/// (`with_device` mit [`JoinReport::device_id`]). Die Gerätekennung steht nicht in der
 /// Datenbank, deshalb übernimmt das beigetretene Gerät nie die des anderen; dessen Protokoll
 /// bleibt vollständig erhalten.
+///
+/// Kennt der Schnappschuss `device_id` schon (das Gerät war früher im Verbund), arbeitet die neue
+/// Bibliothek mit einer neuen Kennung: Andere Geräte können von der alten Kennung mehr kennen als
+/// der Schnappschuss, und neue Einträge stießen sonst auf schon vergebene `seq` (R23). Die
+/// Sicherung „vor-sync“ trägt das Kürzel von `device_id`.
 pub fn join_from_snapshot(
     snapshot: &Path,
     attachments_src: Option<&Path>,
@@ -610,8 +619,20 @@ pub fn join_from_snapshot(
             )?
             .file_name;
         }
+        let joined_id;
         {
             let copy = rusqlite::Connection::open(&tmp)?;
+            let known: bool = copy.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_seq WHERE origin_device = ?1)
+                     OR EXISTS(SELECT 1 FROM sync_changes WHERE origin_device = ?1)",
+                [device_id],
+                |r| r.get(0),
+            )?;
+            joined_id = if known && !device_id.is_empty() {
+                crate::sync::device::new_id()
+            } else {
+                device_id.to_string()
+            };
             for key in DEVICE_SETTINGS {
                 copy.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
@@ -640,6 +661,7 @@ pub fn join_from_snapshot(
         Ok(JoinReport {
             backup_file,
             previous_documents,
+            device_id: joined_id,
         })
     })();
     if result.is_err() {

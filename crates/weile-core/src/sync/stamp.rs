@@ -134,9 +134,17 @@ impl Store {
     /// Ordnet den Store einem Gerät zu: Bestand ohne Gerät gehört fortan diesem Gerät, die Uhr
     /// wird neu geladen.
     pub fn with_device(mut self, device_id: &str) -> Result<Store> {
+        self.set_device(device_id)?;
+        Ok(self)
+    }
+
+    /// Wie [`Store::with_device`] für einen offenen Store (etwa nach dem Zurückspielen einer
+    /// Sicherung mit neuer Gerätekennung). Einträge der bisherigen Kennung bleiben, wie sie sind,
+    /// und zählen von nun an wie die eines fremden Geräts.
+    pub fn set_device(&mut self, device_id: &str) -> Result<()> {
         claim_unassigned(&mut self.conn, device_id)?;
         self.stamper = Stamper::load(&self.conn, device_id)?;
-        Ok(self)
+        Ok(())
     }
 
     /// Gerätekennung; `""`, solange kein Gerät zugeordnet ist.
@@ -317,10 +325,12 @@ mod tests {
         log(&s.conn, "dev-a", 2, "u2", h2);
         s = s.with_device("dev-a").unwrap();
         assert!(s.stamper.next(T0 + DAY) > h2);
-        s.restore_backup(&bdir, &saved.file_name, T0 + 1000)
+        s.restore_backup(&bdir, &d.0.join("cfg"), &saved.file_name, T0 + 1000)
             .unwrap();
         assert_eq!(s.stamper.last(), h1);
-        assert_eq!(s.device_id(), "dev-a");
+        // Neue Gerätekennung nach dem Zurückspielen (R23).
+        assert_ne!(s.device_id(), "dev-a");
+        assert!(!s.device_id().is_empty());
         assert!(s.stamper.next(T0) > h1);
     }
 }
