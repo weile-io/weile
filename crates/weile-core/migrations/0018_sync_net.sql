@@ -138,3 +138,19 @@ FROM (SELECT kind, uid, 1 AS rev, hlc FROM sync_set_records
 INSERT INTO sync_seq (origin_device, last_seq)
 SELECT '', MAX(seq) FROM sync_changes WHERE origin_device = '' HAVING COUNT(*) > 0
 ON CONFLICT(origin_device) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_seq);
+
+-- Aufgabe 6: gekoppelte Gegenstellen. Nicht übertragen; der Schnappschuss zum Beitreten leert sie.
+-- `acked` ist der Versionsvektor, den die Gegenstelle zuletzt bestätigt hat (JSON).
+CREATE TABLE sync_peers (
+  device_id      TEXT PRIMARY KEY,
+  name           TEXT NOT NULL,
+  fingerprint    TEXT NOT NULL UNIQUE,
+  address        TEXT NOT NULL DEFAULT '',
+  acked          TEXT NOT NULL DEFAULT '{}',
+  last_seen      INTEGER,
+  last_sync      INTEGER,
+  last_error     TEXT NOT NULL DEFAULT '',
+  app_version    TEXT NOT NULL DEFAULT '',
+  schema_version INTEGER NOT NULL DEFAULT 0,
+  paired_at      INTEGER NOT NULL
+);

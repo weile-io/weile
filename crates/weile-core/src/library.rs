@@ -482,3 +482,80 @@ mod tests {
         assert!(!dir.exists(), "selbst angelegter Ordner wird entfernt");
     }
 }
+
+/// Ergebnis von [`join_from_snapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinReport {
+    /// Dateiname der Sicherung „vor-sync“ im Ordner `backups_dir` (leer, wenn es noch keine
+    /// Bibliothek gab).
+    pub backup_file: String,
+    /// So viele (nicht gelöschte) Dokumente enthielt die bisherige Bibliothek.
+    pub previous_documents: usize,
+}
+
+/// Tritt einem Verbund bei: ersetzt die Bibliothek `db_dir/weile.db` durch den Schnappschuss
+/// eines anderen Geräts ([`crate::Store::sync_snapshot`]) und übernimmt dessen Anhänge.
+///
+/// Ablauf: Schnappschuss neben die Datenbank kopieren und dort prüfen (`integrity_check`, Schema
+/// nicht neuer als diese Version), die bisherige Bibliothek sichern (Anlass „vor-sync“), die
+/// Anhänge ergänzen, zuletzt `weile.db` durch Umbenennen ersetzen. Schlägt etwas vor dem
+/// Umbenennen fehl, bleibt die bisherige Bibliothek unberührt (höchstens liegen zusätzliche,
+/// inhaltsadressierte Anhänge im Ordner).
+///
+/// Der Aufrufer darf `weile.db` währenddessen nicht geöffnet halten und öffnet sie danach neu
+/// (`with_device` mit der eigenen Kennung aus `device.json`). Die Gerätekennung steht nicht in der
+/// Datenbank, deshalb übernimmt das beigetretene Gerät nie die des anderen; dessen Protokoll
+/// bleibt vollständig erhalten. Geräteeigene Einstellungen (Sicherungsordner) hat der Absender
+/// beim Schnappschuss entfernt; eigene des Beitretenden gehen mit der alten Datenbank verloren
+/// (sie steht in der Sicherung).
+pub fn join_from_snapshot(
+    snapshot: &Path,
+    attachments_src: Option<&Path>,
+    db_dir: &Path,
+    backups_dir: &Path,
+    now: i64,
+) -> Result<JoinReport> {
+    let version = backup::verify(snapshot)?;
+    if version > crate::db::SCHEMA_VERSION {
+        return Err(Error::Invalid(tr!(
+            "Der Schnappschuss stammt aus einer neueren Version von Weile",
+            "The snapshot comes from a newer version of Weile"
+        )));
+    }
+    std::fs::create_dir_all(db_dir)?;
+    let db = db_dir.join(DB_FILE);
+    let tmp = db_dir.join(format!("{DB_FILE}.join.tmp"));
+    let result = (|| {
+        std::fs::copy(snapshot, &tmp)?;
+        // Die Kopie wird ersetzt, nicht das Original: Sie selbst muss in Ordnung sein.
+        backup::verify(&tmp)?;
+        let (mut backup_file, mut previous_documents) = (String::new(), 0);
+        if db.is_file() {
+            // Verbindung nur in diesem Block: Sie ist vor dem Umbenennen wieder zu.
+            let conn = rusqlite::Connection::open(&db)?;
+            previous_documents = conn.query_row(
+                "SELECT count(*) FROM documents WHERE deleted_at IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+            backup_file =
+                backup::create(&conn, backups_dir, backup::Reason::BeforeSync, now, "")?.file_name;
+        }
+        if let Some(src) = attachments_src {
+            copy_tree(src, &db_dir.join(ATTACHMENTS))?;
+        }
+        std::fs::rename(&tmp, &db)?;
+        // Reste des Journals der alten Datenbank gehören nicht zur neuen.
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(db_dir.join(format!("{DB_FILE}{suffix}")));
+        }
+        Ok(JoinReport {
+            backup_file,
+            previous_documents,
+        })
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}

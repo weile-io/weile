@@ -93,7 +93,7 @@ createdAt: number, size: number, reason: BackupReason, };
 /**
  * Anlass einer Sicherung; steht im Dateinamen.
  */
-export type BackupReason = "daily" | "beforeMigration" | "beforeRestore" | "manual" | "beforeMove";
+export type BackupReason = "daily" | "beforeMigration" | "beforeRestore" | "manual" | "beforeMove" | "beforeSync";
 
 export type BackupStatus = { dir: string, isDefault: boolean, 
 /**

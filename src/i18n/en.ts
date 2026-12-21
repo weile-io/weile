@@ -110,6 +110,7 @@ export const en: Record<string, string> = {
   'vor Wiederherstellung': 'before restore',
   'von Hand': 'manual',
   'vor Umzug/Wechsel': 'before move/switch',
+  'vor Sync': 'before sync',
   'Backups gibt es nur in der Desktop-App.': 'Backups are only available in the desktop app.',
   'Letztes Backup:': 'Last backup:',
   '{reason}, geprüft': '{reason}, verified',

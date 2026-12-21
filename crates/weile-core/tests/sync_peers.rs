@@ -1,0 +1,322 @@
+//! Gegenstellen, Schnappschuss zum Beitreten und Sicherungen pro Gerät (Sync-Etappe 3a, Aufgabe 6).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use weile_core::backup::{self, Reason};
+use weile_core::library::{self, JoinReport};
+use weile_core::*;
+
+const TZ: &str = "Europe/Berlin";
+const T0: i64 = 1_796_000_000_000;
+const DAY: i64 = 86_400_000;
+const DEV_A: &str = "aaaaaaaa-0000-7000-8000-000000000001";
+const DEV_B: &str = "bbbbbbbb-0000-7000-8000-000000000002";
+
+struct Dir(PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn tmp(name: &str) -> Dir {
+    let d = std::env::temp_dir().join(format!(
+        "weile-peers-{name}-{}-{}",
+        std::process::id(),
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+fn open(path: &Path, device: &str) -> Store {
+    Store::open(path).unwrap().with_device(device).unwrap()
+}
+
+fn note(s: &mut Store, title: &str, now: i64) {
+    let id = s.create_document(now, TZ, None).unwrap().id;
+    s.set_title(&id, title, now).unwrap();
+}
+
+fn titles(s: &Store) -> Vec<String> {
+    let mut t: Vec<_> = s
+        .list_documents(None, None, None)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.title)
+        .collect();
+    t.sort();
+    t
+}
+
+fn peer(id: &str, fp: &str) -> SyncPeer {
+    SyncPeer {
+        device_id: id.into(),
+        name: format!("Gerät {id}"),
+        fingerprint: fp.into(),
+        address: "127.0.0.1:4711".into(),
+        acked: BTreeMap::from([("dev-a".to_string(), 7)]),
+        last_seen: Some(5),
+        last_sync: None,
+        last_error: String::new(),
+        app_version: "0.2.0".into(),
+        schema_version: 18,
+        paired_at: 3,
+    }
+}
+
+#[test]
+fn peer_roundtrip_and_lookup_by_fingerprint() {
+    let mut s = Store::open_in_memory().unwrap();
+    assert!(s.sync_peers().unwrap().is_empty());
+    let (p1, p2) = (peer("p1", &"a".repeat(64)), peer("p2", &"b".repeat(64)));
+    s.add_sync_peer(&p1).unwrap();
+    s.add_sync_peer(&p2).unwrap();
+    assert_eq!(s.sync_peers().unwrap(), vec![p1.clone(), p2.clone()]);
+    assert_eq!(s.peer_by_fingerprint(&"b".repeat(64)).unwrap(), Some(p2));
+    assert_eq!(s.peer_by_fingerprint(&"c".repeat(64)).unwrap(), None);
+    // Kennung und Fingerabdruck sind eindeutig.
+    assert!(s.add_sync_peer(&p1).is_err());
+    assert!(s.add_sync_peer(&peer("p3", &"a".repeat(64))).is_err());
+
+    let mut upd = p1.clone();
+    upd.address = "10.0.0.2:1".into();
+    upd.last_sync = Some(99);
+    upd.last_error = "weg".into();
+    upd.acked.insert("dev-b".into(), 3);
+    s.update_sync_peer(&upd).unwrap();
+    assert_eq!(s.peer_by_fingerprint(&"a".repeat(64)).unwrap(), Some(upd));
+    assert!(s.update_sync_peer(&peer("fremd", "x")).is_err());
+
+    s.remove_sync_peer("p1").unwrap();
+    s.remove_sync_peer("gibt-es-nicht").unwrap();
+    assert_eq!(s.sync_peers().unwrap().len(), 1);
+    s.leave_sync().unwrap();
+    assert!(s.sync_peers().unwrap().is_empty());
+}
+
+#[test]
+fn snapshot_drops_peers_and_device_settings() {
+    let d = tmp("snap");
+    let mut a = open(&d.0.join("a.db"), DEV_A);
+    note(&mut a, "Eins", T0);
+    note(&mut a, "Zwei", T0 + 1000);
+    a.set_setting("backupDir", &json!("/irgendwo")).unwrap();
+    a.set_setting("theme", &json!("dunkel")).unwrap();
+    a.add_sync_peer(&peer("p1", &"a".repeat(64))).unwrap();
+
+    let target = d.0.join("snapshot.db");
+    a.sync_snapshot(&target, &["backupDir"]).unwrap();
+
+    let snap = Store::open(&target).unwrap();
+    assert_eq!(snap.get_setting("backupDir").unwrap(), None);
+    assert_eq!(snap.get_setting("theme").unwrap(), Some(json!("dunkel")));
+    assert!(snap.sync_peers().unwrap().is_empty());
+    assert_eq!(
+        snap.sync_digest().unwrap().root,
+        a.sync_digest().unwrap().root
+    );
+    // Das Original bleibt unberührt.
+    assert_eq!(
+        a.get_setting("backupDir").unwrap(),
+        Some(json!("/irgendwo"))
+    );
+    assert_eq!(a.sync_peers().unwrap().len(), 1);
+    // Ein vorhandenes Ziel wird nicht überschrieben.
+    assert!(a.sync_snapshot(&target, &[]).is_err());
+}
+
+#[test]
+fn join_replaces_library_with_backup_first() {
+    let d = tmp("join");
+    // A: der Verbund, dem B beitritt.
+    let mut a = open(&d.0.join("a.db"), DEV_A);
+    note(&mut a, "Von A", T0);
+    note(&mut a, "Noch von A", T0 + 1000);
+    let snapshot = d.0.join("snapshot.db");
+    a.sync_snapshot(&snapshot, &[]).unwrap();
+    let a_attachments = d.0.join("a-attachments/ab");
+    std::fs::create_dir_all(&a_attachments).unwrap();
+    std::fs::write(a_attachments.join("datei.bin"), b"anhang").unwrap();
+
+    // B: schon drei eigene Notizen.
+    let db_dir = d.0.join("b");
+    let backups = d.0.join("b-backups");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    {
+        let mut b = open(&db_dir.join("weile.db"), DEV_B);
+        for i in 0..3 {
+            note(&mut b, &format!("Von B {i}"), T0 + i);
+        }
+        assert!(b.version_vector().unwrap().contains_key(DEV_B));
+    } // geschlossen: kein Store hält die Datei beim Ersetzen offen
+
+    let report = library::join_from_snapshot(
+        &snapshot,
+        Some(&d.0.join("a-attachments")),
+        &db_dir,
+        &backups,
+        T0 + 5000,
+    )
+    .unwrap();
+    assert_eq!(report.previous_documents, 3);
+    let saved = backup::list(&backups).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].reason, Reason::BeforeSync);
+    assert_eq!(saved[0].file_name, report.backup_file);
+    assert!(report.backup_file.ends_with("-vor-sync.db"));
+    let old = Store::open(&backups.join(&report.backup_file)).unwrap();
+    assert_eq!(titles(&old), ["Von B 0", "Von B 1", "Von B 2"]);
+    drop(old);
+    assert_eq!(
+        std::fs::read(db_dir.join("attachments/ab/datei.bin")).unwrap(),
+        b"anhang"
+    );
+    assert!(!db_dir.join("weile.db.join.tmp").exists());
+
+    // Danach: Stand von A, aber B behält seine eigene Gerätekennung.
+    let mut b = open(&db_dir.join("weile.db"), DEV_B);
+    assert_eq!(titles(&b), ["Noch von A", "Von A"]);
+    assert_eq!(b.device_id(), DEV_B);
+    assert_eq!(b.sync_digest().unwrap().root, a.sync_digest().unwrap().root);
+    // Das Protokoll von A ist vollständig da, das alte von B nicht.
+    let vv = b.version_vector().unwrap();
+    assert_eq!(vv, a.version_vector().unwrap());
+    assert!(!vv.contains_key(DEV_B));
+    // Neue Änderungen tragen B, nicht A.
+    note(&mut b, "Neu auf B", T0 + 9000);
+    let vv = b.version_vector().unwrap();
+    assert!(vv.contains_key(DEV_B));
+    assert_eq!(vv[DEV_A], a.version_vector().unwrap()[DEV_A]);
+    assert!(b.sync_invariant_violations().unwrap().is_empty());
+}
+
+#[test]
+fn join_without_existing_library_makes_no_backup() {
+    let d = tmp("join-fresh");
+    let mut a = open(&d.0.join("a.db"), DEV_A);
+    note(&mut a, "Von A", T0);
+    let snapshot = d.0.join("snapshot.db");
+    a.sync_snapshot(&snapshot, &[]).unwrap();
+    let report =
+        library::join_from_snapshot(&snapshot, None, &d.0.join("neu"), &d.0.join("backups"), T0)
+            .unwrap();
+    assert_eq!(
+        report,
+        JoinReport {
+            backup_file: String::new(),
+            previous_documents: 0
+        }
+    );
+    assert_eq!(titles(&open(&d.0.join("neu/weile.db"), DEV_B)), ["Von A"]);
+}
+
+#[test]
+fn failed_join_leaves_old_library_untouched() {
+    let d = tmp("join-bad");
+    let db_dir = d.0.join("b");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    {
+        let mut b = open(&db_dir.join("weile.db"), DEV_B);
+        note(&mut b, "Meine", T0);
+    }
+    let before = std::fs::read(db_dir.join("weile.db")).unwrap();
+
+    // Kein SQLite.
+    let junk = d.0.join("junk.db");
+    std::fs::write(&junk, b"das ist keine Datenbank, nur Text, lang genug").unwrap();
+    assert!(library::join_from_snapshot(&junk, None, &db_dir, &d.0.join("bk"), T0).is_err());
+    // Eine Weile-Datenbank aus einer neueren Version.
+    let newer = d.0.join("newer.db");
+    open(&d.0.join("x.db"), DEV_A)
+        .sync_snapshot(&newer, &[])
+        .unwrap();
+    rusqlite::Connection::open(&newer)
+        .unwrap()
+        .pragma_update(None, "user_version", 9999)
+        .unwrap();
+    assert!(library::join_from_snapshot(&newer, None, &db_dir, &d.0.join("bk"), T0).is_err());
+
+    assert_eq!(std::fs::read(db_dir.join("weile.db")).unwrap(), before);
+    assert!(!db_dir.join("weile.db.join.tmp").exists());
+    assert!(backup::list(&d.0.join("bk")).unwrap().is_empty());
+    assert_eq!(titles(&open(&db_dir.join("weile.db"), DEV_B)), ["Meine"]);
+}
+
+#[test]
+fn backup_names_carry_device_and_prune_only_own() {
+    let d = tmp("names");
+    let dir = d.0.join("shared");
+    let mut a = open(&d.0.join("a.db"), DEV_A);
+    let mut b = open(&d.0.join("b.db"), DEV_B);
+    note(&mut a, "A", T0);
+    note(&mut b, "B", T0);
+    for i in 0..10 {
+        a.backup_now(&dir, Reason::Daily, T0 + i * DAY).unwrap();
+        // Gleiche Sekunde wie bei A: nur das Kürzel trennt die Dateien.
+        b.backup_now(&dir, Reason::Daily, T0 + i * DAY).unwrap();
+    }
+    let all = backup::list(&dir).unwrap();
+    let of = |tag: &str| -> usize {
+        all.iter()
+            .filter(|f| f.file_name.contains(&format!("-taeglich-{tag}")))
+            .count()
+    };
+    // Beide Geräte räumen nur sich selbst auf: keines hat Dateien des anderen gelöscht.
+    assert_eq!(of("aaaaaaaa") + of("bbbbbbbb"), all.len());
+    assert!(
+        of("aaaaaaaa") < 10 && of("bbbbbbbb") < 10,
+        "es wurde aufgeräumt"
+    );
+    // Bei gleichem Alter bleibt je Gerät dieselbe Zahl: A hat nichts von B mitgezählt.
+    assert_eq!(of("aaaaaaaa"), of("bbbbbbbb"));
+    assert_eq!(
+        backup::device_of(&all[0].file_name)
+            .as_deref()
+            .map(str::len),
+        Some(8)
+    );
+
+    // Ein Aufräumen von A allein lässt B vollständig stehen.
+    let extra = b.backup_now(&dir, Reason::Manual, T0 + 11 * DAY).unwrap();
+    let before_b = backup::list(&dir)
+        .unwrap()
+        .iter()
+        .filter(|f| backup::device_of(&f.file_name).as_deref() == Some("bbbbbbbb"))
+        .count();
+    a.backup_now(&dir, Reason::Manual, T0 + 40 * DAY).unwrap();
+    assert!(dir.join(&extra.file_name).is_file());
+    let after = backup::list(&dir).unwrap();
+    let count_b = after
+        .iter()
+        .filter(|f| backup::device_of(&f.file_name).as_deref() == Some("bbbbbbbb"))
+        .count();
+    assert_eq!(count_b, before_b);
+
+    // Alte Namen ohne Kürzel bleiben lesbar und gelten für jeden.
+    assert_eq!(
+        backup::device_of("weile-2025-12-13_120501Z-taeglich.db"),
+        None
+    );
+    assert_eq!(
+        backup::device_of("weile-2025-12-13_120501Z-vor-sync-aaaaaaaa-2.db").as_deref(),
+        Some("aaaaaaaa")
+    );
+}
+
+#[test]
+fn restore_leaves_sync() {
+    let d = tmp("restore");
+    let bdir = d.0.join("backups");
+    let mut s = open(&d.0.join("c.db"), DEV_A);
+    note(&mut s, "Alt", T0);
+    // Die Sicherung enthält die Gegenstelle noch (Sicherungen sind vollständige Datenbanken).
+    s.add_sync_peer(&peer("p1", &"a".repeat(64))).unwrap();
+    let saved = s.backup_now(&bdir, Reason::Manual, T0 + 1000).unwrap();
+    s.restore_backup(&bdir, &saved.file_name, T0 + 2000)
+        .unwrap();
+    assert!(s.sync_peers().unwrap().is_empty());
+    assert_eq!(titles(&s), ["Alt"]);
+    assert_eq!(s.device_id(), DEV_A);
+}

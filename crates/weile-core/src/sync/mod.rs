@@ -11,6 +11,7 @@ pub(crate) mod held;
 pub(crate) mod log;
 pub(crate) mod materialize;
 pub mod package;
+pub mod peers;
 pub(crate) mod record;
 pub(crate) mod sets;
 pub(crate) mod stamp;
@@ -23,4 +24,5 @@ pub use log::{ChangeEntry, ChangeKind};
 #[doc(hidden)]
 pub use materialize::MaterializeStats;
 pub use package::{ChangePackage, ImportReport, SyncObject};
+pub use peers::SyncPeer;
 pub use record::PackageEntry;

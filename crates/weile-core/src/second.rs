@@ -175,6 +175,13 @@ pub fn sync(library_id: &str, local_dir: &Path, second_dir: &Path, now: i64) -> 
     }
     remove_stale_tmp(second_dir);
     let mut report = SyncReport::default();
+    // Im zweiten Ordner liegen vielleicht Sicherungen anderer Geräte derselben Bibliothek (nach
+    // einem Beitritt tragen sie dieselbe Kennung): aufgeräumt wird nur, was ein Gerätekürzel
+    // dieses Geräts trägt (oder keines, aus der Zeit davor).
+    let own_tags: std::collections::HashSet<String> = backup::list(local_dir)?
+        .iter()
+        .filter_map(|b| backup::device_of(&b.file_name))
+        .collect();
     // Erst die Sicherungen (das Wichtigste), dann die Anhänge: Ein Anhang, den der Sync-Dienst
     // gerade festhält, soll die Kopie der Datenbank nicht verhindern.
     for b in backup::list(local_dir)? {
@@ -192,8 +199,10 @@ pub fn sync(library_id: &str, local_dir: &Path, second_dir: &Path, now: i64) -> 
         }
         report.copied.push(name);
     }
-    report.removed =
-        backup::prune_matching(second_dir, now, |b| is_ours(second_dir, b, library_id))?;
+    report.removed = backup::prune_matching(second_dir, now, |b| {
+        backup::device_of(&b.file_name).is_none_or(|t| own_tags.contains(&t))
+            && is_ours(second_dir, b, library_id)
+    })?;
     report.attachments_copied = mirror_tree(
         &local_dir.join("attachments"),
         &second_dir.join("attachments"),
