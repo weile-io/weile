@@ -11,7 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use crate::blocks::canonical;
 use crate::model::*;
 use crate::store::{load_meta, meta_from_row, reindex_mentions, META_COLS};
-use crate::sync::log::{bases_json, log_change, ChangeKind};
+use crate::sync::dag::bases_json;
+use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::stamp::Stamper;
 use crate::{Error, Result, Store};
 
@@ -284,7 +285,7 @@ fn write_version(
         "INSERT INTO person_versions (person_id, data, deleted_at, valid_from, last_edit, uid, origin_device, hlc, rev, bases) \
          VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, ?8)",
         params![p.id, data, p.deleted_at, now, uid, stamper.device(), hlc,
-            bases_json(last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))))],
+            bases_json(&last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))).into_iter().collect::<Vec<_>>())],
     )?;
     log_change(tx, stamper.device(), ChangeKind::Person, &uid, 1, hlc)
 }

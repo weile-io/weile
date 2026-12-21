@@ -305,14 +305,6 @@ pub(crate) fn log_foreign(
     Ok(())
 }
 
-/// `bases` einer neuen Version: [uid, rev] der bisher letzten Version des Objekts, sonst `[]`.
-pub(crate) fn bases_json(prev: Option<(&str, i64)>) -> String {
-    match prev {
-        Some((uid, rev)) => serde_json::json!([[uid, rev]]).to_string(),
-        None => "[]".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

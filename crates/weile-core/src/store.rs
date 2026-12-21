@@ -10,7 +10,8 @@ use serde_json::Value;
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
-use crate::sync::log::{bases_json, log_change, ChangeKind};
+use crate::sync::dag::bases_json;
+use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::stamp::{claim_unassigned, Stamper};
 use crate::{Error, Result};
 
@@ -1669,7 +1670,7 @@ fn write_block_version(
          uid, origin_device, hlc, rev, bases) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, 1, ?12)",
         params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, window.agent,
-            uid, stamper.device(), hlc, bases_json(last.as_ref().and_then(|l| l.4.as_deref().map(|u| (u, l.5))))],
+            uid, stamper.device(), hlc, bases_json(&last.as_ref().and_then(|l| l.4.as_deref().map(|u| (u, l.5))).into_iter().collect::<Vec<_>>())],
     )?;
     log_change(tx, stamper.device(), ChangeKind::Block, &uid, 1, hlc)
 }
@@ -1713,7 +1714,7 @@ fn write_structure_version(
         "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit, by_agent, uid, origin_device, hlc, rev, bases) \
          VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
         params![doc, structure, now, window.agent, uid, stamper.device(), hlc,
-            bases_json(last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))))],
+            bases_json(&last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))).into_iter().collect::<Vec<_>>())],
     )?;
     log_change(tx, stamper.device(), ChangeKind::Structure, &uid, 1, hlc)
 }
@@ -1767,7 +1768,7 @@ fn write_document_version(
         "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind, uid, origin_device, hlc, rev, bases) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, 1, ?11)",
         params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now, m.kind.as_str(), uid, stamper.device(), hlc,
-            bases_json(last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))))],
+            bases_json(&last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))).into_iter().collect::<Vec<_>>())],
     )?;
     log_change(tx, stamper.device(), ChangeKind::Document, &uid, 1, hlc)
 }
