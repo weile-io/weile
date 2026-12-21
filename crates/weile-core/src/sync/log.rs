@@ -62,8 +62,6 @@ impl ChangeKind {
         }
     }
 
-    // Bisher nur von den Tests genutzt; die Sync-Etappen danach brauchen sie.
-    #[allow(dead_code)]
     pub(crate) fn table(self) -> &'static str {
         match self {
             ChangeKind::Block => "block_versions",

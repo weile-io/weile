@@ -461,6 +461,24 @@ order; details in the sections named.
   needs a placeholder (stage 4).
 - The property tests (150 and 60 seeds) take about 58 s serially in debug, close to the 60 s
   target; `WEILE_SYNC_SEEDS` adjusts.
+- **Spec 4.10/4.11 are not implemented (stage 3, before sync becomes usable):** union of
+  `event_notes`, `mail_imports` and `reminders_sent` across devices, and no duplicate calendar
+  entries. Related: `remove_state` in `sync/materialize.rs` (deletion gate *hide* and "no document
+  version") deletes the `documents` row, which cascade-deletes the local `event_notes` link and
+  sets `mail_imports.document_id` to NULL; nothing restores them when the document reappears.
+  Must be solved together with 4.10.
+- **Import cost grows with history (stage 3):** materializing parses every structure tree and
+  every block version of an affected document. Measured: releasing a note with ~1,700 blocks and
+  ~1,500 structure versions takes ~200–400 ms (release build), about 10× in debug. Parse only
+  heads, base and orphan candidates lazily; call `reindex_linking` only when the title or
+  `deleted_at` changed.
+- **LCS table in `sync/tree.rs`** is `(n+1)(m+1)` `usize` (about 200 MB for 5,000 siblings).
+  Trim the common prefix and suffix first (stage 3).
+- **`Replaced` in `store_foreign`** (same `uid`, higher `rev`) can move a row to another
+  `document_id`/`block_id` without re-materializing the old document. Validate that a
+  replacement keeps its object (stage 3).
+- `discard_if_empty` now only discards held notes. Empty notes left over from before the sync
+  migration (never held) are no longer swept at start-up; they stay as empty notes.
 
 ## 3. Platforms and distribution
 

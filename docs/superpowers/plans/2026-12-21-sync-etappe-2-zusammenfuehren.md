@@ -140,7 +140,7 @@ CREATE TABLE sync_conflicts (
     (d) Gerät mit `sync_seq < MAX(seq)`.
   - `claim_unassigned` ordnet auch `sync_deletions` mit `origin_device = ''` zu.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `migration_17_keeps_log_and_accepts_deletion_kind` (sync_migration.rs): DB per
     `migrate_to(16)` mit Bestand wie in den Tests zu 0016, dann `migrate` → `sync_changes`
     unverändert (gleiche Zeilen), Einfügen mit `kind = 'deletion'` gelingt, `kind = 'x'` scheitert.
@@ -153,11 +153,11 @@ CREATE TABLE sync_conflicts (
   - `invariants_hold_after_local_writes`: Dokument anlegen, speichern, Titel, Papierkorb,
     Person anlegen → `sync_invariant_violations()` leer; danach per SQL einen Eintrag löschen →
     genau eine Meldung.
-- [ ] **Step 2: Run** `cargo test -p weile-core --test sync_migration` und
+- [x] **Step 2: Run** `cargo test -p weile-core --test sync_migration` und
   `cargo test -p weile-core sync::log` → FAIL.
-- [ ] **Step 3: Implement** Migration, `log_foreign`, `vector_of`, Prüfhelfer, `claim_unassigned`.
-- [ ] **Step 4: Run** → PASS; alle Prüfungen aus den Global Constraints grün.
-- [ ] **Step 5: Commit** „Sync: Migration 0017, fremde Protokolleinträge, Prüfhelfer“.
+- [x] **Step 3: Implement** Migration, `log_foreign`, `vector_of`, Prüfhelfer, `claim_unassigned`.
+- [x] **Step 4: Run** → PASS; alle Prüfungen aus den Global Constraints grün.
+- [x] **Step 5: Commit** „Sync: Migration 0017, fremde Protokolleinträge, Prüfhelfer“.
 
 ### Task 2: Versionsgraph und feldweises Zusammenführen (reine Funktionen)
 
@@ -197,7 +197,7 @@ CREATE TABLE sync_conflicts (
   entsteht ein `FieldConflict` (`others` sortiert). Ein fehlender Wert beim Gewinner heißt:
   Schlüssel fehlt im Ergebnis.
 
-- [ ] **Step 1: Write the failing tests** (`#[cfg(test)]` in beiden Dateien):
+- [x] **Step 1: Write the failing tests** (`#[cfg(test)]` in beiden Dateien):
   - `single_chain_has_one_head`; `fork_has_two_heads_sorted_by_key`.
   - `base_covering_old_revision_keeps_head`: A rev 2, B mit `bases [[A,1]]` → beide Köpfe.
   - `common_base_of_fork_is_fork_point`; `common_base_skips_overwritten_revision`: A (rev 2,
@@ -210,11 +210,11 @@ CREATE TABLE sync_conflicts (
   - `merge_removed_key`: Basis `{a:1}`, Köpfe `{}` und `{a:1}` → `{}`.
   - `merge_without_base_treats_all_as_changed`.
   - `merge_three_heads`: zwei gleiche und ein abweichender Wert → Gewinner nach `key`, Konflikt.
-- [ ] **Step 2: Run** `cargo test -p weile-core sync::dag sync::fields` → FAIL.
-- [ ] **Step 3: Implement**; `log::bases_json` entfernen und die vier Aufrufer auf
+- [x] **Step 2: Run** `cargo test -p weile-core sync::dag sync::fields` → FAIL.
+- [x] **Step 3: Implement**; `log::bases_json` entfernen und die vier Aufrufer auf
   `dag::bases_json` umstellen (gleiches Ergebnis für einen Kopf).
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
-- [ ] **Step 5: Commit** „Sync: Köpfe, gemeinsame Basis, feldweises Zusammenführen“.
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
+- [x] **Step 5: Commit** „Sync: Köpfe, gemeinsame Basis, feldweises Zusammenführen“.
 
 ### Task 3: Blockreihenfolge zusammenführen (reine Funktion)
 
@@ -250,7 +250,7 @@ Ruling R3 im Ledger):
      gibt es keines, als erstes Kind.
 4. Knoten aus `present`, die danach in R fehlen, nach ID sortiert ans Ende der obersten Ebene.
 
-- [ ] **Step 1: Write the failing tests** (Bäume als kompakte Hilfsfunktion `t("A,B{C},D")`):
+- [x] **Step 1: Write the failing tests** (Bäume als kompakte Hilfsfunktion `t("A,B{C},D")`):
   - `single_head_filters_absent_and_appends_missing`: Kopf `A,B`, present `{A,C}` → `A,C`.
   - `insertions_from_both_sides_survive`: Basis `A,B`; `A,X,B` (1) und `A,B,Y` (2) → `A,X,B,Y`.
   - `same_spot_inserts_ordered_by_key`: Basis `A`; `A,X` (1), `A,Y` (2) → `A,X,Y`.
@@ -265,10 +265,10 @@ Ruling R3 im Ledger):
     present `{A,B,C}` → `A,B,C`.
   - `result_is_independent_of_head_input_order`: dieselben Köpfe in anderer Reihenfolge
     übergeben → gleiches Ergebnis.
-- [ ] **Step 2: Run** `cargo test -p weile-core sync::tree` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
-- [ ] **Step 5: Commit** „Sync: Blockreihenfolge drei-Wege zusammenführen“.
+- [x] **Step 2: Run** `cargo test -p weile-core sync::tree` → FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
+- [x] **Step 5: Commit** „Sync: Blockreihenfolge drei-Wege zusammenführen“.
 
 ### Task 4: Lokales Schreiben auf Köpfen, Papierkorb-Vektor, leere Notizen zurückhalten
 
@@ -299,7 +299,7 @@ Ruling R3 im Ledger):
     Aufgerufen am Ende von `save_document`, `set_title` und `create_topic`.
   - `purge_rows` löscht auch die `sync_held`-Zeile. `never_had_content` wird `pub(crate)`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `new_version_names_all_heads`: Block speichern; per SQL eine zweite Blockversion mit fremdem
     Gerät, `bases` = erste, samt `log_foreign` einfügen und eine dritte daneben (gleiche Basis);
     dann lokal speichern → neue Version, `bases` nennt beide fremden Versionen, sortiert.
@@ -316,11 +316,11 @@ Ruling R3 im Ledger):
   - `save_stays_fast_with_long_history`: Dokument mit 2 000 Struktur- und 2 000 Blockversionen
     (mit `with_coalesce_ms(0)` abwechselnd einen zweiten Block anlegen und löschen), danach
     100 Textänderungen speichern → unter 5 s (Debug-Build).
-- [ ] **Step 2: Run** `cargo test -p weile-core sync::held sync::log` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün (alle Tests aus Etappe 1 bleiben
+- [x] **Step 2: Run** `cargo test -p weile-core sync::held sync::log` → FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün (alle Tests aus Etappe 1 bleiben
   grün).
-- [ ] **Step 5: Commit** „Sync: lokales Schreiben auf allen Köpfen, Papierkorb-Vektor, leere
+- [x] **Step 5: Commit** „Sync: lokales Schreiben auf allen Köpfen, Papierkorb-Vektor, leere
   Notizen zurückhalten“.
 
 ### Task 5: Fremde Versionen speichern und Dokumente zusammenführen (Regeln 4.1–4.4)
@@ -377,7 +377,7 @@ Ruling R3 im Ledger):
    `document_structure` ersetzen, dann `reindex_document` und `reindex_linking`.
 5. `sync_conflicts` des Dokuments vorher löschen und neu schreiben.
 
-- [ ] **Step 1: Write the failing tests.** Hilfsfunktionen im Testmodul: `twin(a, dir, "dev-b")`
+- [x] **Step 1: Write the failing tests.** Hilfsfunktionen im Testmodul: `twin(a, dir, "dev-b")`
   (Sicherung von A per `backup_now`, Kopie mit `Store::open(..).with_device(..)` öffnen) und
   `pull(from, to)` (alle Einträge von `from`, die `to` nicht hat, per `read_entry` →
   `store_foreign`, danach `materialize_document` für alle betroffenen Dokumente, eine
@@ -403,10 +403,10 @@ Ruling R3 im Ledger):
     (Spec 2: Basis rev 1 ist nebenläufig zu rev 2).
   - `pull_order_does_not_matter`: zwei Zwillinge C und D von A; Änderungen auf A und B; C zieht
     erst A dann B, D erst B dann A → gleiche Dokumente und Konflikte.
-- [ ] **Step 2: Run** `cargo test -p weile-core sync::materialize` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
-- [ ] **Step 5: Commit** „Sync: fremde Versionen speichern, Dokumente zusammenführen“.
+- [x] **Step 2: Run** `cargo test -p weile-core sync::materialize` → FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
+- [x] **Step 5: Commit** „Sync: fremde Versionen speichern, Dokumente zusammenführen“.
 
 ### Task 6: Änderungspakete exportieren und einspielen
 
@@ -444,7 +444,7 @@ Ruling R3 im Ledger):
     Arten `person` und `deletion` werden schon gespeichert, wirken aber erst ab Task 8 bzw. 9.
 - Re-Export in `lib.rs`: `ChangePackage`, `PackageEntry`, `ImportReport`, `SyncObject`.
 
-- [ ] **Step 1: Write the failing tests** (Hilfen `twin` wie in Task 5, `sync(a, b)` =
+- [x] **Step 1: Write the failing tests** (Hilfen `twin` wie in Task 5, `sync(a, b)` =
   `b.import_changes(&a.export_changes(&b.version_vector()?, usize::MAX)?, now)`):
   - `roundtrip_via_folder`: Paket mit `write_to` in einen Temp-Ordner, `read_from`, einspielen →
     gleiche Dokumente.
@@ -466,10 +466,10 @@ Ruling R3 im Ledger):
     das Dokument vollständig (gleich `A.get_document`, gleiche Anzahl Versionen).
   - `seq_collision_is_rejected`: Paket mit einem Eintrag, dessen `(origin, seq)` bei B schon mit
     anderer `uid` steht → `Err`.
-- [ ] **Step 2: Run** `cargo test -p weile-core --test sync_exchange` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
-- [ ] **Step 5: Commit** „Sync: Änderungspakete exportieren und einspielen“.
+- [x] **Step 2: Run** `cargo test -p weile-core --test sync_exchange` → FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
+- [x] **Step 5: Commit** „Sync: Änderungspakete exportieren und einspielen“.
 
 ### Task 7: Papierkorb gegen Bearbeitung (4.5), Konflikte lesen und auflösen
 
@@ -499,7 +499,7 @@ Ruling R3 im Ledger):
     zusammengeführt, `title` aus der gewählten Version. Danach `materialize_document`. Personen
     folgen in Task 8.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `trash_vs_concurrent_edit_restores`: A legt in den Papierkorb, B bearbeitet offline; beide
     `sync` → auf beiden nicht im Papierkorb; Bericht auf A enthält das Dokument in
     `restored_from_trash`, auf B nicht.
@@ -511,10 +511,10 @@ Ruling R3 im Ledger):
   - `resolve_deleted_conflict_with_delete_removes_block`.
   - `resolve_title_conflict`.
   - `resolve_rejects_foreign_uid`.
-- [ ] **Step 2: Run** `cargo test -p weile-core --test sync_exchange` → neue Tests FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
-- [ ] **Step 5: Commit** „Sync: Papierkorb gegen Bearbeitung, Konflikte auflösen“.
+- [x] **Step 2: Run** `cargo test -p weile-core --test sync_exchange` → neue Tests FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
+- [x] **Step 5: Commit** „Sync: Papierkorb gegen Bearbeitung, Konflikte auflösen“.
 
 ### Task 8: Personen zusammenführen (4.7 ohne Löschen)
 
@@ -532,16 +532,16 @@ Ruling R3 im Ledger):
   `valid_from`, `updated_at` = größtes `last_edit`), danach `reindex_mentions`.
   `import_changes` ruft es für alle betroffenen Personen auf; `resolve_conflict` kann Personenfelder.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `person_arrives_and_mentions_resolve`: Person auf A, Dokument mit Erwähnung auf A → auf B
     `get_person` gleich und `document_people` nennt sie.
   - `person_fields_merge`: A ändert Firma, B ändert Telefon → beides.
   - `person_field_conflict_marked_and_resolved`.
   - `person_trash_vs_edit_restores`.
-- [ ] **Step 2: Run** → neue Tests FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
-- [ ] **Step 5: Commit** „Sync: Personen feldweise zusammenführen“.
+- [x] **Step 2: Run** → neue Tests FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
+- [x] **Step 5: Commit** „Sync: Personen feldweise zusammenführen“.
 
 ### Task 9: Grabsteine und Löschabfragen (4.6, 4.7)
 
@@ -596,7 +596,7 @@ Ruling R3 im Ledger):
     seq: i64) -> Result<bool>`.
   - Re-Export `PurgeQuestion`.
 
-- [ ] **Step 1: Write the failing tests** (`tests/sync_deletion.rs`, Hilfen wie in Task 6):
+- [x] **Step 1: Write the failing tests** (`tests/sync_deletion.rs`, Hilfen wie in Task 6):
   - `purge_writes_tombstone`: `purge` → eine Zeile in `sync_deletions` mit `known` = Vektor
     vorher; `empty_trash` mit 2 Dokumenten → 2; `purge_person` → 1; leeres gehaltenes Dokument
     in den Papierkorb und `purge` → keine.
@@ -617,10 +617,10 @@ Ruling R3 im Ledger):
   - `late_copy_of_purged_versions_is_dropped`: C (Zwilling vor der Löschung, ohne Bearbeitung)
     schickt nach dem Grabstein seine alten Versionen an A → A behält nichts davon, keine Frage.
   - `person_purge_vs_edit_asks`.
-- [ ] **Step 2: Run** `cargo test -p weile-core --test sync_deletion` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
-- [ ] **Step 5: Commit** „Sync: Grabsteine und Löschabfragen“.
+- [x] **Step 2: Run** `cargo test -p weile-core --test sync_deletion` → FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
+- [x] **Step 5: Commit** „Sync: Grabsteine und Löschabfragen“.
 
 ### Task 10: Prüfwerte und Baum (12)
 
@@ -649,7 +649,7 @@ Ruling R3 im Ledger):
     `pub fn differing_buckets(a: &SyncDigest, b: &SyncDigest) -> Vec<u8>`.
   - Re-Export `SyncDigest`, `differing_buckets`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `synced_stores_have_equal_root`: Bearbeitungen auf beiden, `sync` beidseitig → gleiche
     Wurzel, obwohl sich `version_id`, `updated_at` und Suchindex-Reihenfolge unterscheiden können.
   - `one_block_change_differs_in_one_bucket`: danach ein Block auf A geändert →
@@ -658,10 +658,10 @@ Ruling R3 im Ledger):
   - `held_documents_are_ignored`: leeres neues Dokument auf A → Wurzel von A unverändert.
   - `history_difference_is_detected`: gleicher Stand, aber B fehlt eine ältere Version (per SQL
     samt Eintrag gelöscht) → Wurzeln verschieden.
-- [ ] **Step 2: Run** → neue Tests FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
-- [ ] **Step 5: Commit** „Sync: Prüfwerte und Prüfbaum“.
+- [x] **Step 2: Run** → neue Tests FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → PASS, Global-Constraints-Prüfungen grün.
+- [x] **Step 5: Commit** „Sync: Prüfwerte und Prüfbaum“.
 
 ### Task 11: Eigenschaftstests mit zwei und drei Geräten
 
@@ -686,7 +686,7 @@ von −5 bis +5 Minuten auf `now`; `now` steigt je Schritt um 1 s bis 2 min):
 - Nach jedem Schritt die Protokolleinträge des handelnden Geräts merken (`uid` → Gerät, höchstes
   `seq`, Ziel; über `export_changes(&BTreeMap::new(), usize::MAX)`).
 
-- [ ] **Step 1: Write the tests:**
+- [x] **Step 1: Write the tests:**
   - `two_devices_converge` (150 Seeds) und `three_devices_converge` (60 Seeds); Anzahl per
     Umgebungsvariable `WEILE_SYNC_SEEDS` änderbar. Prüfungen am Ende: (a) gleiche `sync_digest`
     auf allen Geräten, sonst Meldung mit Seed und abweichenden Objektschlüsseln; (b)
@@ -694,12 +694,12 @@ von −5 bis +5 Minuten auf `now`; `now` steigt je Schritt um 1 s bis 2 min):
     verlorene Version: Jede gemerkte `uid` ist auf allen Geräten vorhanden, oder ihr Ziel fehlt
     überall und `deletion_covers(ziel, gerät, seq)` ist auf jedem Gerät wahr.
   - `package_files_roundtrip_in_property_run` (ein Seed, Pakete über `write_to`/`read_from`).
-- [ ] **Step 2: Run** `cargo test -p weile-core --test sync_property` → Fehler werden in der
+- [x] **Step 2: Run** `cargo test -p weile-core --test sync_property` → Fehler werden in der
   zuständigen Datei mit einem eigenen Regressionstest (`regression_seed_<n>`) behoben, nicht im
   Eigenschaftstest umgangen. Jede Behebung, die eine Regel dieses Plans ändert, steht im Report.
-- [ ] **Step 3: Run** → PASS; Laufzeit beider Tests im Report (Ziel: unter 60 s im Debug-Build,
+- [x] **Step 3: Run** → PASS; Laufzeit beider Tests im Report (Ziel: unter 60 s im Debug-Build,
   sonst Seeds reduzieren und das im Report begründen).
-- [ ] **Step 4: Commit** „Sync: Eigenschaftstests Konvergenz und keine verlorene Version“.
+- [x] **Step 4: Commit** „Sync: Eigenschaftstests Konvergenz und keine verlorene Version“.
 
 ### Task 12: Dokumentation
 
@@ -712,12 +712,12 @@ von −5 bis +5 Minuten auf `now`; `now` steigt je Schritt um 1 s bis 2 min):
   Etappen 2/5 Personen, 3 Zukunftsgrenze; `sync_deletions` statt `purged`/`purge_questions`),
   dieser Plan (Abschnitt „Nachträge aus der Umsetzung“ für Etappe 3 und 4).
 
-- [ ] **Step 1: Write** die Änderungen. In die Nachträge gehören mindestens: `agent_created` wird
+- [x] **Step 1: Write** die Änderungen. In die Nachträge gehören mindestens: `agent_created` wird
   nicht übertragen; `document_at`/`restore_version` sehen bei mehreren Köpfen nur den nach
   `valid_from` letzten; `gc_attachments` nach fremdem Löschen fehlt (Etappe 3); Rückmeldung
   „Aus dem Papierkorb geholt“ liegt nur im `ImportReport` (Etappe 4).
-- [ ] **Step 2: Run** alle Prüfungen aus den Global Constraints → grün.
-- [ ] **Step 3: Commit** „Sync Etappe 2: Dokumentation“.
+- [x] **Step 2: Run** alle Prüfungen aus den Global Constraints → grün.
+- [x] **Step 3: Commit** „Sync Etappe 2: Dokumentation“.
 
 ## Nachträge aus der Umsetzung (für die Pläne von Etappe 3 und 4)
 
@@ -758,3 +758,36 @@ kennen müssen:
 - **Eigenschaftstests:** 150 Seeds mit zwei und 60 mit drei Geräten, rund 58 s seriell im
   Debug-Build, nahe am Ziel von 60 s; `WEILE_SYNC_SEEDS` ändert die Anzahl, `WEILE_SYNC_SEED`
   spielt einen Seed nach.
+
+### Nachträge aus der Abschlussprüfung
+
+- **Konfliktauflösung am Block feldweise (behoben):** `resolve_conflict` übernahm die gewählte
+  Blockfassung als Ganzes und machte unstrittige Änderungen anderer Köpfe rückgängig (Häkchen +
+  Textkonflikt: Wahl des anderen Texts nahm das Häkchen zurück). Jetzt
+  `materialize::resolved_block`: zusammengeführter Stand der lebenden Köpfe, nur die Felder, um
+  die die gewählte Fassung streitet, aus ihr; Wahl einer Löschung schreibt eine Löschung.
+- **Leere Notizen verwerfen (behoben):** `discard_if_empty`/`discard_empty_documents` verwerfen
+  nur noch gehaltene Notizen (`sync_held`). Gehalten heißt nie übertragen, also braucht es keinen
+  Grabstein. Eine fremde Notiz, von der erst die Dokumentversion da ist, und eine einmal
+  freigegebene eigene Notiz bleiben. Leere Notizen von vor der Migration werden nicht mehr beim
+  Start entfernt.
+- **Fremde Struktur mit doppelter Block-ID (behoben):** wird abgewiesen (dieselbe Prüfung wie
+  beim lokalen Speichern), sonst konnte `Forest::within` endlos laufen.
+- **Spec 4.10/4.11 fehlen (Etappe 3, bevor der Abgleich benutzbar wird):** Vereinigung von
+  `event_notes`, `mail_imports`, `reminders_sent` und keine doppelten Kalendereinträge. Dazu:
+  `remove_state` (Löschschranke *ausblenden* und „keine Dokumentversion“) löscht die Zeile in
+  `documents`; das löscht per Kaskade die lokale `event_notes`-Verknüpfung und setzt
+  `mail_imports.document_id` auf NULL. Kommt das Dokument wieder, stellt nichts sie her. Mit 4.10
+  zusammen lösen.
+- **Einspielkosten wachsen mit der Historie (Etappe 3):** `materialize_document` liest jede
+  Strukturversion und jede Blockversion eines betroffenen Dokuments. Gemessen: Freigabe einer
+  Notiz mit rund 1.700 Blöcken und 1.500 Strukturversionen 200–400 ms, im Debug-Build etwa 10×.
+  Nur Köpfe, Basis und Waisen-Kandidaten bei Bedarf lesen; `reindex_linking` nur, wenn sich Titel
+  oder `deleted_at` geändert haben.
+- **LCS-Tabelle in `tree.rs`:** `(n+1)(m+1)` `usize`, bei 5.000 Geschwistern rund 200 MB. Vorher
+  gemeinsamen Anfang und gemeinsames Ende abschneiden (Etappe 3).
+- **`Replaced` in `store_foreign`:** gleiche `uid` mit höherem `rev` kann eine Zeile in ein anderes
+  Dokument oder einen anderen Block verschieben, ohne das alte Dokument neu zusammenzuführen.
+  Prüfen, dass eine Ersetzung ihr Objekt behält (Etappe 3).
+- **Regel 4.5:** `edited_unseen` nimmt das Gerät jetzt wie `target_versions` aus dem Protokoll
+  (`COALESCE(c.origin_device, v.origin_device)`), passend zu dessen `seq`.

@@ -188,8 +188,6 @@ fn ancestors<'a>(by_uid: &ByUid<'a>, start: &'a VersionNode) -> BTreeSet<&'a str
 
 /// Gemeinsame Basis der Köpfe: Schnitt der Vorfahren, ohne die, die Vorfahre einer anderen
 /// gemeinsamen sind; bei mehreren die mit größtem `order_key`. Bei einem Kopf `None`.
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
 pub(crate) fn common_base<'a>(
     nodes: &'a [VersionNode],
     heads: &[&'a VersionNode],

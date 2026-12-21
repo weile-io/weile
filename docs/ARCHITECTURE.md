@@ -1393,7 +1393,12 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
 - **Conflicts (`sync_conflicts`):** derived data, not transferred. `kind` is `edit` or `deleted`
   (block deleted on one side, edited on the other: the edit wins, the block stays).
   `FieldConflict.others` are the changed heads whose value differs from the winner's.
-  Resolving (`resolve_conflict`) is an ordinary version that names all heads as `bases`.
+  Resolving (`resolve_conflict`) is an ordinary version that names all heads as `bases`. For a
+  block it is field-wise like the merge: the new version starts from the merged state of the live
+  heads and takes only the fields that the picked version contests from it (ticking a task on one
+  side and a text conflict on another: picking the other text keeps the tick). In a `deleted`
+  conflict picking the delete writes a delete, picking the edit writes the merged live state.
+  Title and person-field conflicts overlay only the conflicting field in the same way.
 - **Packages (`package`):** `ChangePackage {format, schema_version, library_id, from_device,
   covers, entries}`; `covers` is the version vector the sender covers with it (also for held
   entries). `export_changes(known, limit)` takes log entries after the vector; foreign entries
@@ -1403,10 +1408,15 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   save) give the same final state, because the state only depends on the versions present. The
   device `""` neither exports nor appears in packages. **Clock:** an entry with
   `wall_ms(hlc) > now + 1 day` makes the whole package fail (error naming the device, nothing is
-  imported); up to one day is accepted and the own clock follows (`Clock::observe`).
+  imported); up to one day is accepted and the own clock follows (`Stamper::observe`).
 - **Empty new notes (`held`, rule 4.9):** a document that never had content stays in
   `sync_held` and is not exported; only when it gets content are its versions logged again and
-  become visible to the exchange.
+  become visible to the exchange. `discard_if_empty` (and the start-up sweep
+  `discard_empty_documents`) only discards held notes: they were never exported and need no
+  tombstone. A foreign note whose document version arrived before its blocks looks empty but is
+  not held, so it stays.
+- **Foreign structure versions** are checked on import: a structure with a duplicated block id
+  (same check as a local save) makes the whole package fail.
 - **Deletion (`deletion`):** permanent deletion (`purge`, `empty_trash`, `purge_person`, these now
   take `now`) leaves a **tombstone** in `sync_deletions` with the version vector `known` of the
   deleting device (ids only, no content). Versions covered by `known` are erased everywhere. If
@@ -1416,6 +1426,11 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   a function of all its deletion records. After a winning "keep" a device that had already erased
   fetches the object again: `wanted_objects` lists targets that are alive according to the
   records, have deletion records but no local versions, and `export_objects` answers.
+  `materialize_*` first asks the **deletion gate** (`deletion::gate`), which has three outcomes:
+  *erase* (deleted and no version outside the deleting device's `known`: remove versions and
+  state), *hide* (deleted and only uncovered versions are left: keep the versions, show nothing
+  until the deletion question is decided) and *normal* (not deleted, or covered and uncovered
+  versions side by side while the question is open: merge as usual).
   `claim_unassigned` also rewrites the `""` key in the `known` vectors (shifted by the claim
   offset), because `""` must never appear in packages.
 - **Check values (`digest`):** `object_digests` per object (blocks, order, document, person,

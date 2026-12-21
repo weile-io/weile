@@ -445,11 +445,12 @@ fn edited_unseen_in(
     };
     let known: BTreeMap<String, i64> = serde_json::from_str(&known).map_err(|_| bad_version(id))?;
     let x_origin = x.origin.clone();
-    // Ein Eintrag ohne Protokollzeile (seq NULL) gilt als nicht gedeckt.
+    // Ein Eintrag ohne Protokollzeile (seq NULL) gilt als nicht gedeckt. Gerät wie in
+    // `deletion::target_versions` aus dem Protokoll (dazu gehört `seq`), sonst aus der Zeile.
     let mut stmt = tx.prepare_cached(&format!(
-        "SELECT v.origin_device, c.seq FROM ({versions_sql}) v \
-         LEFT JOIN sync_changes c ON c.uid = v.uid \
-         WHERE v.uid IS NOT NULL AND v.origin_device <> ?2"
+        "SELECT COALESCE(c.origin_device, v.origin_device) AS origin, c.seq \
+         FROM ({versions_sql}) v LEFT JOIN sync_changes c ON c.uid = v.uid \
+         WHERE v.uid IS NOT NULL AND COALESCE(c.origin_device, v.origin_device) <> ?2"
     ))?;
     let mut rows = stmt.query(params![id, x_origin])?;
     while let Some(r) = rows.next()? {

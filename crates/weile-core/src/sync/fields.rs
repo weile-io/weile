@@ -5,8 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 /// Ein Kopf mit seinen Feldern; `key` ist der `order_key` der Version.
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
 pub(crate) struct Side<'a> {
     pub uid: &'a str,
     pub key: (i64, &'a str, &'a str),
@@ -14,8 +12,6 @@ pub(crate) struct Side<'a> {
 }
 
 /// Ein Feld, das mehrere Köpfe verschieden geändert haben.
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FieldConflict {
     pub field: String,
@@ -28,8 +24,6 @@ pub(crate) struct FieldConflict {
 /// Führt die Köpfe feldweise zusammen. Je Schlüssel: Basiswert `b` (fehlt = `None`); geändert
 /// haben die Köpfe, deren Wert ≠ `b` ist (ohne Basis alle). Keiner → `b`; alle Änderungen gleich
 /// → dieser Wert; sonst gewinnt der geänderte Kopf mit größtem `key` und es gibt einen Konflikt.
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
 pub(crate) fn merge_fields(
     base: Option<&BTreeMap<String, Value>>,
     heads: &[Side],

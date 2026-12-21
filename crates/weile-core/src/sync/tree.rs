@@ -7,8 +7,6 @@ use crate::model::StructureNode;
 /// Ein Kopf der Blockreihenfolge; `key` ist der `order_key` der Version. Eine Seite mit
 /// `key.0 == i64::MIN` ist eine Zusatzseite für Blöcke ohne Strukturkopf (Waisen): Sie fügt nur
 /// Knoten ein, die im Ergebnis noch fehlen, und verschiebt nie vorhandene.
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
 pub(crate) struct TreeSide<'a> {
     pub key: (i64, &'a str, &'a str),
     pub tree: &'a [StructureNode],
@@ -198,8 +196,6 @@ impl Forest {
 /// nach ID sortiert hinten angefügt. Zusatzseiten (`key.0 == i64::MIN`, siehe [`TreeSide`])
 /// fügen nur fehlende Knoten ein: Ihre Fassung kann älter als die Basis sein, und eine damals
 /// abgelöste Reihenfolge darf nicht als Änderung zurückkommen.
-// Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
-#[allow(dead_code)]
 pub(crate) fn merge_structure(
     base: Option<&[StructureNode]>,
     heads: &[TreeSide],
