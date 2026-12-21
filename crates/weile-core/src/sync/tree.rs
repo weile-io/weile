@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::StructureNode;
 
-/// Ein Kopf der Blockreihenfolge; `key` ist der `order_key` der Version.
+/// Ein Kopf der Blockreihenfolge; `key` ist der `order_key` der Version. Eine Seite mit
+/// `key.0 == i64::MIN` ist eine Zusatzseite für Blöcke ohne Strukturkopf (Waisen): Sie fügt nur
+/// Knoten ein, die im Ergebnis noch fehlen, und verschiebt nie vorhandene.
 // Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
 #[allow(dead_code)]
 pub(crate) struct TreeSide<'a> {
@@ -193,7 +195,9 @@ impl Forest {
 /// Führt die Köpfe der Blockreihenfolge zusammen (Drei-Wege über Positionen). Der Kopf mit
 /// größtem `key` ist der Primärkopf und gibt die Grundform vor; Verschiebungen und neue Knoten
 /// der anderen Köpfe kommen hinzu. Nur Knoten aus `present` bleiben, alle fehlenden werden
-/// nach ID sortiert hinten angefügt.
+/// nach ID sortiert hinten angefügt. Zusatzseiten (`key.0 == i64::MIN`, siehe [`TreeSide`])
+/// fügen nur fehlende Knoten ein: Ihre Fassung kann älter als die Basis sein, und eine damals
+/// abgelöste Reihenfolge darf nicht als Änderung zurückkommen.
 // Bis die Zusammenführung im Store (spätere Aufgaben) sie nutzt.
 #[allow(dead_code)]
 pub(crate) fn merge_structure(
@@ -221,6 +225,7 @@ pub(crate) fn merge_structure(
     }
 
     for h in others {
+        let insert_only = h.key.0 == i64::MIN;
         let h_pos = positions(h.tree);
         let h_changed = changed_set(base, h.tree);
         let h_forest = Forest::from_tree(h.tree);
@@ -231,7 +236,9 @@ pub(crate) fn merge_structure(
             if !present.contains(n) {
                 continue;
             }
-            if r.contains(n) && (!h_changed.contains(n) || primary_changed.contains(n)) {
+            if r.contains(n)
+                && (insert_only || !h_changed.contains(n) || primary_changed.contains(n))
+            {
                 continue;
             }
             // Elternteil bestimmen.
