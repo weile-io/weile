@@ -320,3 +320,28 @@ CREATE TABLE sync_changes (
 - [ ] **Step 4: Run** `cargo test --workspace` und `npm test` → grün; `cargo clippy --workspace
   --all-targets -- -D warnings` sauber.
 - [ ] **Step 5: Commit** „Sync Etappe 1: Gerätekennung in der App, Dokumentation“.
+
+---
+
+## Nachträge aus der Umsetzung (für die Pläne von Etappe 2 und 3)
+
+Etappe 1 ist umgesetzt (bis Commit `3ec399a`). Entscheidungen und offene Punkte, die spätere
+Etappen kennen müssen:
+
+- **`sync_seq`** (Merkwert pro Gerät) ist die Quelle für „höchstes `seq`“: `log_change`,
+  `version_vector` und `claim_unassigned` nehmen jeweils das Maximum aus `sync_seq` und
+  `sync_changes`. Endgültiges Löschen senkt ihn nie. Ausnahme: Eine zurückgespielte Sicherung
+  bringt ihren älteren Stand mit (laut Spec §9 verlässt das Gerät dann den Verbund).
+- **Bestands-`seq`** sind nach `(hlc, kind, version_id)` vergeben; Bestandsversionen können
+  denselben HLC haben. Zusammenführen muss kausal über `bases` ordnen, nicht nur über HLC/`seq`.
+- **Etappe 2:** `Clock::observe` muss unplausible fremde HLC-Werte (nahe `i64::MAX`) abweisen;
+  `Stamper::load` muss auch HLCs von Grabsteinen und empfangenen Versionen berücksichtigen;
+  fremde Protokolleinträge brauchen einen eigenen Einfügeweg, der `(origin_device, seq)` des
+  Absenders behält (`log_change` vergibt immer die lokale nächste Nummer); ein Prüfhelfer für die
+  Eigenschaftstests: ein Protokolleintrag je Version mit gleichem `rev`/`hlc`/`kind`, und
+  `sync_seq ≥ MAX(seq)` je Gerät.
+- **Etappe 3:** `device::read_id` erzeugt bei jedem Lesefehler eine neue Kennung; sobald Sync an
+  ist, darf das nur bei fehlender oder unlesbarer Datei passieren, und die Kennung sollte
+  normalisiert werden. Die Einbindung in `src-tauri/src/library.rs` (`open_at` →
+  `open_library_store`) wurde im Container nicht kompiliert und muss lokal gebaut werden.
+- **Später, klein:** `prepare_cached` für die Schreibpfade der Versionen (Tippen).
