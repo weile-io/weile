@@ -724,3 +724,81 @@ async fn clone_behind_its_own_history_pauses() {
     a.run.stop().await;
     b.run.stop().await;
 }
+
+/// Anhangdateien endgültig gelöschter Notizen räumt ein Gerät erst auf, wenn alle seine
+/// gekoppelten Geräte abgeglichen sind (U7); solange eines fehlt, bleiben sie.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachment_files_go_only_when_all_peers_synced() {
+    let d = tmp("node-gc");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    let c = dev(&d.0, &s, "dev-c").await;
+    couple(&a, &b).await;
+    couple(&a, &c).await;
+    couple(&b, &c).await;
+    let (doc, hash) = {
+        let mut st = a.store.lock().unwrap();
+        let t = now_ms() - MIN;
+        let hash = attach(&mut st, "plan.bin", &bytes(50_000, 7), t);
+        let doc = st
+            .list_documents(None, None, None)
+            .unwrap()
+            .into_iter()
+            .find(|m| {
+                st.get_document(&m.id)
+                    .is_ok_and(|d| serde_json::to_string(&d.blocks).unwrap().contains(&hash))
+            })
+            .unwrap()
+            .id;
+        (doc, hash)
+    };
+    b.connect(&a);
+    c.connect(&a);
+    c.connect(&b);
+    let path = |x: &Dev| {
+        x.store
+            .lock()
+            .unwrap()
+            .attachment_path(&hash)
+            .map(|(_, p)| p)
+    };
+    wait_until(CONVERGE, "Datei überall", || {
+        [&a, &b, &c]
+            .iter()
+            .all(|x| path(x).is_ok_and(|p| p.is_file()))
+    })
+    .await;
+    converge(&[&a, &b, &c]).await;
+    let files: Vec<_> = [&a, &b, &c].iter().map(|x| path(x).unwrap()).collect();
+
+    // C ist weg; A löscht die Notiz endgültig.
+    let (store_c, key_c, name_c, addr_c) = c.stop().await;
+    {
+        let mut st = a.store.lock().unwrap();
+        st.trash(&doc, now_ms()).unwrap();
+        st.purge(&doc, now_ms()).unwrap();
+    }
+    a.run.notify_changed();
+    wait_until(CONVERGE, "B hat die Löschung", || !b.has_doc(&doc)).await;
+    converge(&[&a, &b]).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(files[0].is_file(), "A räumt auf, obwohl C fehlt");
+    assert!(files[1].is_file(), "B räumt auf, obwohl C fehlt");
+
+    // C kommt wieder: Alle abgeglichen, die Dateien verschwinden überall.
+    let c = launch_at(&d.0, store_c, key_c, &name_c, addr_c, TestHooks::default()).await;
+    c.connect(&a);
+    c.connect(&b);
+    wait_until(CONVERGE, "Dateien überall aufgeräumt", || {
+        files.iter().all(|f| !f.exists())
+    })
+    .await;
+    converge(&[&a, &b, &c]).await;
+    for x in [&a, &b, &c] {
+        x.clean();
+    }
+    for x in [a, b, c] {
+        x.run.stop().await;
+    }
+}

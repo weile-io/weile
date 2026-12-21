@@ -483,18 +483,30 @@ impl crate::Store {
     /// (`all_peers_in_sync`), und auch dann nicht, solange hier etwas unvollständig empfangen
     /// ist ([`Self::missing_attachments`] oder [`Self::wanted_objects`] nicht leer): Eine noch
     /// fehlende Version könnte auf einen scheinbar verwaisten Anhang verweisen.
+    ///
+    /// Im Verbund wird nur gesucht, wenn seit dem Öffnen oder seit dem letzten Aufräumen ein
+    /// Aufruf ohne vollständigen Abgleich kam (jedes endgültige Löschen ruft mit `false` auf):
+    /// Sonst liefe die Suche nach jedem Abgleich, also nach jeder Bearbeitung.
     pub fn gc_attachments_synced(&mut self, all_peers_in_sync: bool) -> Result<Vec<String>> {
         let federated: bool =
             self.conn
                 .query_row("SELECT EXISTS(SELECT 1 FROM sync_peers)", [], |r| r.get(0))?;
-        if federated
-            && (!all_peers_in_sync
-                || !self.missing_attachments()?.is_empty()
-                || !self.wanted_objects()?.is_empty())
+        if !federated {
+            return self.gc_attachments();
+        }
+        if !all_peers_in_sync {
+            self.gc_pending = true;
+            return Ok(Vec::new());
+        }
+        if !self.gc_pending
+            || !self.missing_attachments()?.is_empty()
+            || !self.wanted_objects()?.is_empty()
         {
             return Ok(Vec::new());
         }
-        self.gc_attachments()
+        let removed = self.gc_attachments()?;
+        self.gc_pending = false;
+        Ok(removed)
     }
 
     /// Nach dem Einspielen kann die sichtbare Endung eines Anhangs gewechselt haben (ein anderes

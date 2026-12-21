@@ -204,6 +204,8 @@ pub struct TestStats {
     pub held_before_snapshot: AtomicUsize,
     /// Gesendete Schnappschuss-Stücke.
     pub snapshot_chunks: AtomicUsize,
+    /// Aufräumläufe für Anhänge, nachdem alle Gegenstellen abgeglichen waren.
+    pub gc_runs: AtomicUsize,
     /// Gesendete Nachrichten je Art (`t`).
     pub sent: Mutex<BTreeMap<String, usize>>,
 }
@@ -532,13 +534,15 @@ struct Slot {
     jobs: mpsc::UnboundedSender<Job>,
     /// Zähler: Anhang-Stücke dieser Verbindung (gesendet oder empfangen).
     att_progress: Arc<AtomicU64>,
+    /// Die Sitzung ist im Zustand „abgeglichen“ (beide Richtungen bestätigt).
+    synced: bool,
 }
 
 /// Anmeldung einer Sitzung; meldet sie beim Fallenlassen wieder ab.
 pub(crate) struct Registration {
     node: Arc<Node>,
     peer: String,
-    conn: u64,
+    pub(crate) conn: u64,
     pub(crate) cancel: watch::Receiver<bool>,
     pub(crate) jobs: Option<mpsc::UnboundedReceiver<Job>>,
     pub(crate) att_progress: Arc<AtomicU64>,
@@ -769,6 +773,7 @@ impl Node {
                 cancel,
                 jobs,
                 att_progress: att_progress.clone(),
+                synced: false,
             },
         );
         drop(map);
@@ -785,6 +790,48 @@ impl Node {
             jobs: Some(jobs_rx),
             att_progress,
         }))
+    }
+
+    /// Die Sitzung `conn` zu `peer` ist (nicht mehr) abgeglichen. Kommt sie in den Zustand und
+    /// sind damit alle gekoppelten Gegenstellen abgeglichen, räumt der Knoten Anhangdateien
+    /// endgültig gelöschter Notizen auf (U7, Spec 4.8: erst nach vollständigem Abgleich mit allen
+    /// gekoppelten Geräten; solange eine fehlt, nie).
+    pub(crate) async fn set_synced(&self, peer: &str, conn: u64, synced: bool) {
+        if let Some(slot) = lock_plain(&self.sessions)
+            .get_mut(peer)
+            .filter(|s| s.conn == conn)
+        {
+            slot.synced = synced;
+        }
+        if synced {
+            self.gc_if_all_synced().await;
+        }
+    }
+
+    /// `gc_attachments_synced(true)`, wenn jede gekoppelte (nicht entfernte) Gegenstelle eine
+    /// abgeglichene Sitzung hat. Fehler werden nur protokolliert.
+    async fn gc_if_all_synced(&self) {
+        let synced: HashSet<String> = lock_plain(&self.sessions)
+            .iter()
+            .filter(|(_, slot)| slot.synced)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let done = with_store(&self.store, move |s| {
+            for p in s.sync_peers()? {
+                if !synced.contains(&p.device_id) && !s.peer_removed(&p.fingerprint)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(s.gc_attachments_synced(true)?))
+        })
+        .await;
+        match done {
+            Ok(Some(_)) => {
+                self.hooks.stats.gc_runs.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("weile-sync: Anhänge nicht aufgeräumt: {e}"),
+        }
     }
 
     /// Gibt der laufenden Sitzung zu `device_id` einen Auftrag und wartet auf das Ergebnis.

@@ -430,6 +430,26 @@ fn gc_waits_for_full_sync() {
 }
 
 #[test]
+fn gc_searches_only_after_a_deletion() {
+    let (d, mut a, _b) = pair();
+    a.add_sync_peer(&peer("dev-b")).unwrap();
+    // Nach dem Öffnen wird einmal gesucht, danach erst wieder nach einem Aufruf ohne
+    // vollständigen Abgleich (so meldet jedes endgültige Löschen).
+    assert!(a.gc_attachments_synced(true).unwrap().is_empty());
+    let orphan = a
+        .add_attachment("weg.txt", "text/plain", b"verwaist", T0 + MIN)
+        .unwrap()
+        .attachment
+        .hash;
+    let orphan_file = att_file(&d.0.join("att-a"), &orphan, "txt");
+    assert!(a.gc_attachments_synced(true).unwrap().is_empty());
+    assert!(orphan_file.is_file());
+    assert!(a.gc_attachments_synced(false).unwrap().is_empty());
+    assert_eq!(a.gc_attachments_synced(true).unwrap(), vec![orphan]);
+    assert!(!orphan_file.exists());
+}
+
+#[test]
 fn align_failure_does_not_fail_import() {
     let (d, mut a, mut b) = pair();
     let first = a

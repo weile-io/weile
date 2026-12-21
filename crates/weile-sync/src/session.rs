@@ -276,6 +276,7 @@ async fn session(
     let mut ex = Exchange {
         node: node.clone(),
         peer: peer.device_id.clone(),
+        conn: reg.conn,
         out: out_tx,
         queued,
         writer,
@@ -491,6 +492,8 @@ impl Drop for Abort {
 pub(crate) struct Exchange {
     pub(crate) node: Arc<Node>,
     pub(crate) peer: String,
+    /// Kennung der Anmeldung (für den knotenweiten Zustand „abgeglichen“).
+    conn: u64,
     /// Zur Schreibaufgabe.
     out: mpsc::UnboundedSender<Out>,
     /// Noch nicht geschriebene Bytes.
@@ -663,6 +666,9 @@ impl Exchange {
             } else {
                 self.arm_quiet();
             }
+        }
+        if synced != self.in_sync {
+            self.node.set_synced(&self.peer, self.conn, synced).await;
         }
         self.in_sync = synced;
         if !synced {

@@ -453,9 +453,13 @@ order; details in the sections named.
   can be gone everywhere after a later winning "keep" (also with contradictory offline answers).
   Wants that no connected peer can fulfil are remembered (`sync_unservable`) and asked again only
   when the versions change; no grace period.
-- `answer_purge_question(keep = false)` does not call `gc_attachments`; in a group
-  `gc_attachments_synced` runs after a complete exchange (stage 3a). Whether the app calls it
-  after a purge answer is for 3b.
+- `answer_purge_question(keep = false)` does not call `gc_attachments`; in a group the sync
+  node calls `gc_attachments_synced(true)` as soon as every paired (not removed) device has a
+  synced session (decision U7, done in stage 3a). Never while one device is missing, so a device
+  that stays offline keeps the files everywhere (disk only grows, no data loss). The search runs
+  only after something was purged since the last run (in-memory flag, set again on every start).
+  A device can clean up a little before its peers; a later check may bring the metadata back,
+  which converges.
 - `covers` in incoming packages is trusted without a check against the delivered `seq` values
   (stage 3a hardened the import; see 2l for what remains).
 - The purge question's title can be empty on a device that only holds hidden versions; the UI

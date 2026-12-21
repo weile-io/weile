@@ -1532,7 +1532,10 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   length; after the last chunk `store_attachment_file` checks the hash. A wrong hash deletes the
   part and requests again (at most 3 times per connection, then `last_error`); a peer without the
   file answers `AttMissing` and another device is tried. `gc_attachments_synced` deletes orphans
-  only directly after a complete exchange with every paired device (both directions confirmed).
+  only directly after a complete exchange with every paired device (both directions confirmed):
+  the node (`Node::set_synced`) calls it with `true` when the last paired, not removed device
+  gets a synced session (decision U7); it searches only if something was purged since its last
+  run (`Store::gc_pending`, set on open and by every call with `false`).
 - **Joining:** `join(config, address, requests)` on B: pairing in joining mode (`Hello.joining`,
   no library ID), then a pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a
   temp file (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,

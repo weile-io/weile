@@ -145,6 +145,9 @@ pub struct Store {
     optimized_at: u64,
     /// Gelesene Strukturbäume und Blockinhalte beim Zusammenführen (nur für Tests).
     pub(crate) parsed: ParseCounter,
+    /// Im Verbund steht ein Aufräumen der Anhänge aus (seit dem Öffnen oder seit etwas endgültig
+    /// gelöscht wurde), siehe [`Store::gc_attachments_synced`].
+    pub(crate) gc_pending: bool,
 }
 
 /// Nach so vielen geänderten Zeilen frischt der Store die Planer-Statistiken selbst auf.
@@ -166,6 +169,7 @@ impl Store {
             agent_write: false,
             optimized_at: 0,
             parsed: ParseCounter::default(),
+            gc_pending: true,
         };
         store.refresh_derived()?;
         db::optimize(&store.conn);
@@ -233,6 +237,7 @@ impl Store {
             agent_write: false,
             optimized_at: 0,
             parsed: ParseCounter::default(),
+            gc_pending: true,
         })
     }
 
