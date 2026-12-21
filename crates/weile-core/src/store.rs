@@ -236,6 +236,16 @@ impl Store {
         })
     }
 
+    /// Leerer, schreibgeschützter Platzhalter im Speicher: Jedes Schreiben scheitert. Steht
+    /// im gemeinsamen Mutex, während die Bibliotheksdatei ersetzt wird, und bleibt dort, wenn
+    /// sie danach nicht wieder geöffnet werden kann (dann geht nichts in eine Bibliothek, die
+    /// beim Neustart fehlt).
+    pub fn placeholder() -> Result<Self> {
+        let s = Self::open_in_memory()?;
+        s.conn.pragma_update(None, "query_only", true)?;
+        Ok(s)
+    }
+
     pub fn with_coalesce_ms(mut self, ms: i64) -> Self {
         self.coalesce_ms = ms;
         self

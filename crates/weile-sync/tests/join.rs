@@ -68,7 +68,9 @@ async fn join_takes_over_library() {
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
 
-    let outcome = join(&config_b, a.run.addr, &confirmer(true)).await.unwrap();
+    let outcome = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true))
+        .await
+        .unwrap();
     assert_eq!(
         *wal_at_replace.lock().unwrap(),
         Some(false),
@@ -79,9 +81,16 @@ async fn join_takes_over_library() {
         let s = store_b.lock().unwrap();
         assert_eq!(s.library_id().unwrap(), library_a);
         assert_eq!(s.sync_digest().unwrap().root, a.root());
-        assert_eq!(s.device_id(), "dev-b");
+        // Neue Gerätekennung (R23), auch in `device.json`.
+        assert_eq!(s.device_id(), outcome.device_id);
         assert!(s.get_document(&b_notes[0]).is_err());
     }
+    assert_ne!(outcome.device_id, "dev-b");
+    assert_eq!(outcome.report.device_id, outcome.device_id);
+    assert_eq!(
+        weile_core::sync::device::load_or_create(&d.0.join("cfg-b")).unwrap(),
+        outcome.device_id
+    );
     // Auch frisch geöffnet ist alles da (die alte Verbindung hat nichts mehr angerührt).
     drop(config_b);
     drop(store_b);
@@ -104,7 +113,6 @@ async fn join_takes_over_library() {
         assert_eq!(&sha256_hex(&got), h);
     }
     assert!(b.missing_attachments().unwrap().is_empty());
-    assert_eq!(b.device_id(), "dev-b");
 
     // Sicherung „vor-sync“ mit den bisherigen Notizen von B.
     assert_eq!(outcome.report.previous_documents, 3);
@@ -121,7 +129,7 @@ async fn join_takes_over_library() {
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0].device_id, "dev-a");
     assert_eq!(peers[0].fingerprint, outcome.peer.fingerprint);
-    assert!(a.peer("dev-b").is_some());
+    assert!(a.peer(&outcome.device_id).is_some());
     // Keine Reste neben der Datenbank.
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
     let leftovers: Vec<_> = std::fs::read_dir(&a.db_dir)
@@ -153,7 +161,7 @@ async fn join_refused_when_declined() {
 
         let r = tokio::time::timeout(
             Duration::from_secs(20),
-            join(&config_b, a.run.addr, &confirmer(b_ok)),
+            join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(b_ok)),
         )
         .await
         .expect("kein Hängen");
@@ -199,7 +207,7 @@ async fn failed_replace_restores_old_library() {
         ..Default::default()
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
-    let r = join(&config_b, a.run.addr, &confirmer(true)).await;
+    let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
     assert!(matches!(r, Err(SyncError::Io(_))), "{:?}", r.err());
 
     // Die bisherige Bibliothek steht wieder in `config.store` und ist benutzbar.
@@ -225,7 +233,7 @@ async fn oversized_snapshot_rejected() {
         ..Default::default()
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
-    let r = join(&config_b, a.run.addr, &confirmer(true)).await;
+    let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
     assert!(matches!(r, Err(SyncError::Protocol(_))), "{:?}", r.err());
     let s = store_b.lock().unwrap();
     assert_eq!(s.library_id().unwrap(), library_b);
@@ -256,7 +264,8 @@ async fn removed_during_hello_gets_no_snapshot() {
     let store_b = Arc::new(Mutex::new(sb));
     let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
     let addr = a.run.addr;
-    let joining = tokio::spawn(async move { join(&config_b, addr, &confirmer(true)).await });
+    let cfg = d.0.join("cfg-b");
+    let joining = tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true)).await });
     wait_until(
         Duration::from_secs(10),
         "A hält vor dem Schnappschuss",
@@ -264,7 +273,11 @@ async fn removed_during_hello_gets_no_snapshot() {
     )
     .await;
     // Die Kopplung steht schon; jetzt entfernt A den Beitretenden.
-    a.run.remove_peer("dev-b").unwrap();
+    // B koppelt unter seiner neuen Kennung (R23).
+    let joiner = a.store.lock().unwrap().sync_peers().unwrap()[0]
+        .device_id
+        .clone();
+    a.run.remove_peer(&joiner).unwrap();
     hold.store(false, Ordering::SeqCst);
     let r = tokio::time::timeout(Duration::from_secs(20), joining)
         .await
@@ -285,7 +298,7 @@ async fn removed_during_hello_gets_no_snapshot() {
     let config_c = config(&d.0, store_c.clone(), "dev-c", TestHooks::default());
     tokio::time::timeout(
         Duration::from_secs(20),
-        join(&config_c, a.run.addr, &confirmer(true)),
+        join(&config_c, &d.0.join("cfg-c"), a.run.addr, &confirmer(true)),
     )
     .await
     .expect("kein Hängen")
@@ -322,12 +335,17 @@ async fn removed_during_transfer_aborts_snapshot() {
     let store_b = Arc::new(Mutex::new(sb));
     let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
     let addr = a.run.addr;
-    let joining = tokio::spawn(async move { join(&config_b, addr, &confirmer(true)).await });
+    let cfg = d.0.join("cfg-b");
+    let joining = tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true)).await });
     wait_until(Duration::from_secs(20), "erstes Stück gesendet", || {
         hooks.stats.snapshot_chunks.load(Ordering::SeqCst) >= 1
     })
     .await;
-    a.run.remove_peer("dev-b").unwrap();
+    // B koppelt unter seiner neuen Kennung (R23).
+    let joiner = a.store.lock().unwrap().sync_peers().unwrap()[0]
+        .device_id
+        .clone();
+    a.run.remove_peer(&joiner).unwrap();
     let r = tokio::time::timeout(Duration::from_secs(20), joining)
         .await
         .expect("kein Hängen")
@@ -339,4 +357,70 @@ async fn removed_during_transfer_aborts_snapshot() {
         Some(library_b)
     );
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
+}
+
+/// Wird `join` während des Ersetzens fallen gelassen (Abbruch-Knopf, Zeitgrenze), läuft der
+/// Abschnitt zu Ende: Im Mutex steht danach eine Bibliothek aus der Datei, kein Platzhalter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_join_leaves_file_backed_store() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = tmp("join");
+    let (a, store_b, _id_b, _library_b) = two(&d).await;
+    let entered = Arc::new(AtomicBool::new(false));
+    let seen = entered.clone();
+    let hooks = TestHooks {
+        before_replace: Some(Arc::new(move || {
+            seen.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(800));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
+    let cfg = d.0.join("cfg-b");
+    let addr = a.run.addr;
+    let joining = tokio::spawn(async move { join(&config_b, &cfg, addr, &confirmer(true)).await });
+    wait_until(Duration::from_secs(20), "Ersetzen begonnen", || {
+        entered.load(Ordering::SeqCst)
+    })
+    .await;
+    joining.abort();
+    assert!(joining.await.unwrap_err().is_cancelled());
+    // Der Abschnitt läuft weiter und setzt die neue Bibliothek ein (die Sperre hält er so lange).
+    let id = {
+        let mut s = store_b.lock().unwrap();
+        assert_eq!(s.sync_digest().unwrap().root, a.root());
+        note(&mut s, "nach dem Abbruch", now_ms())
+    };
+    // Aus der Datei gelesen: Die Notiz ist wirklich dort.
+    let fresh = Store::open(&d.0.join("dev-b/weile.db")).unwrap();
+    assert!(fresh.get_document(&id).is_ok());
+    assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
+}
+
+/// Lässt sich nach gescheitertem Ersetzen auch die bisherige Bibliothek nicht öffnen, bleibt ein
+/// schreibgeschützter Platzhalter, und der Fehler sagt „nicht verfügbar“.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_reopen_reports_unavailable() {
+    let d = tmp("join");
+    let (a, store_b, _id_b, _library_b) = two(&d).await;
+    let db = d.0.join("dev-b/weile.db");
+    let hooks = TestHooks {
+        before_replace: Some(Arc::new(move || {
+            std::fs::write(&db, b"kaputt").unwrap();
+            Err("Testhaken: Ersetzen scheitert".into())
+        })),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
+    let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
+    let Err(SyncError::Unavailable(text)) = r else {
+        panic!("{:?}", r.err())
+    };
+    assert!(text.contains("Testhaken"), "{text}");
+    let mut s = store_b.lock().unwrap();
+    assert!(
+        s.create_document(now_ms(), TZ, None).is_err(),
+        "Platzhalter beschreibbar"
+    );
 }

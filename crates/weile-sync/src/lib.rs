@@ -52,6 +52,10 @@ pub enum SyncError {
         .0
     ))]
     Damaged(String),
+    /// Die Bibliothek ließ sich nach dem Ersetzen (Beitritt) nicht wieder öffnen; im Mutex steht
+    /// ein schreibgeschützter Platzhalter. Die App behandelt die Bibliothek als nicht verfügbar.
+    #[error("{}", tr!("Bibliothek nicht verfügbar: {0}", "Library unavailable: {0}", .0))]
+    Unavailable(String),
     #[error(transparent)]
     Core(#[from] weile_core::Error),
 }

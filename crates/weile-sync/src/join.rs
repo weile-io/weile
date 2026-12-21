@@ -31,6 +31,7 @@ use base64::Engine as _;
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot};
 use weile_core::library::{self, JoinReport, DB_FILE, DEVICE_SETTINGS};
+use weile_core::sync::device;
 use weile_core::{tr, Store, SyncPeer};
 
 use crate::attachments::{b64, blocking, remove_if_exists, CHUNK};
@@ -68,16 +69,31 @@ pub struct JoinOutcome {
     /// Das Gerät, dessen Bibliothek übernommen wurde, wie es in der neuen Bibliothek eingetragen
     /// ist.
     pub peer: SyncPeer,
+    /// Neue Gerätekennung dieses Geräts (steht schon in `device.json` und im Store).
+    pub device_id: String,
 }
 
 /// Tritt der Bibliothek des Geräts unter `address` bei (siehe Moduldoku). Die Kopplungsanfrage
 /// dieses Geräts (Code zum Vergleichen) kommt über `requests`.
 ///
+/// **Neue Gerätekennung** (R23): Das Gerät koppelt und arbeitet danach unter einer neuen
+/// Kennung. Kennt der Verbund die bisherige schon (erneuter Beitritt), wüssten andere Geräte von
+/// ihr womöglich mehr als der Schnappschuss, und neue Einträge stießen auf schon vergebene `seq`.
+/// Ob das so ist, zeigt erst der Schnappschuss; die Kopplung davor muss aber schon die Kennung
+/// tragen, mit der das Gerät später Sitzungen führt. Deshalb immer eine neue. Sie wird nach dem
+/// Ersetzen in `device.json` unter `config_dir` gespeichert und steht in
+/// [`JoinOutcome::device_id`]; scheitert der Beitritt vorher, bleibt die bisherige.
+///
 /// `config.store` ist die bisherige Bibliothek unter `<db_dir>/weile.db`. Ist der Schnappschuss
-/// vollständig da, wird sie geschlossen (im Mutex steht kurz ein leerer Platzhalter), erst dann
-/// ersetzt; danach steht die neue Bibliothek im selben Mutex, `config.store` ist also aktuell.
-/// Scheitert das Ersetzen, wird die bisherige Bibliothek wieder geöffnet und eingesetzt (andere
-/// Einstellungen des `Store` als Gerät und Anhangordner gehen dabei verloren).
+/// vollständig da, geschieht alles Weitere in **einem** Blocking-Abschnitt unter der Sperre der
+/// Bibliothek, den auch ein Abbruch des Futures nicht unterbricht: bisherige Bibliothek
+/// schließen (im Mutex steht ein schreibgeschützter Platzhalter, `Store::placeholder`), Datei
+/// ersetzen, neue Gerätekennung speichern, neue Bibliothek öffnen, die Gegenstelle eintragen und
+/// die neue Bibliothek in denselben Mutex setzen; `config.store` ist danach aktuell. Scheitert
+/// das Ersetzen, wird die bisherige Bibliothek wieder geöffnet und eingesetzt (andere
+/// Einstellungen des `Store` als Gerät und Anhangordner gehen dabei verloren). Lässt sich danach
+/// keine Bibliothek öffnen, bleibt der Platzhalter und es kommt [`SyncError::Unavailable`]: Die
+/// App muss die Bibliothek dann als nicht verfügbar behandeln.
 ///
 /// Die App sorgt vorher dafür, dass sonst niemand die Bibliothek offen hält: kein Knoten für die
 /// bisherige Bibliothek, keine anderen Verbindungen (etwa der MCP-Server), und dass niemand
@@ -85,15 +101,17 @@ pub struct JoinOutcome {
 /// mit `config.store` neu.
 ///
 /// Scheitert der Beitritt nach der Kopplung (Schnappschuss, Ersetzen), bleibt die Kopplung auf
-/// beiden Seiten bestehen, obwohl die Bibliotheken verschieden sind: Sitzungen werden dann wegen
-/// verschiedener Bibliothekskennungen abgewiesen. Ein erneuter Beitritt koppelt neu (der Eintrag
-/// wird aktualisiert); sonst entfernt der Nutzer das Gerät.
+/// beiden Seiten bestehen, obwohl sie nicht passt: Sitzungen werden dann abgewiesen
+/// (verschiedene Bibliotheks- oder Gerätekennungen). Ein erneuter Beitritt koppelt neu; sonst
+/// entfernt der Nutzer das Gerät.
 pub async fn join(
     config: &Config,
+    config_dir: &Path,
     address: SocketAddr,
     requests: &mpsc::Sender<PairingRequest>,
 ) -> Result<JoinOutcome> {
-    let device_id = own_device_id(&config.store)?;
+    let old_id = own_device_id(&config.store)?;
+    let device_id = device::new_id();
     let old = Node::new(
         config.for_store(config.store.clone())?,
         device_id.clone(),
@@ -103,8 +121,9 @@ pub async fn join(
     drop(old);
 
     let part = config.db_dir.join(PART_FILE);
-    // Auch bei Abbruch (Future fallen gelassen) bleibt keine Teildatei liegen.
-    let _part = RemoveOnDrop(part.clone());
+    // Auch bei Abbruch (Future fallen gelassen) bleibt keine Teildatei liegen. Ab dem Ersetzen
+    // gehört sie dem Blocking-Abschnitt, damit sie nicht verschwindet, während er sie liest.
+    let part_guard = RemoveOnDrop(part.clone());
     let max = config.test.max_snapshot.unwrap_or(MAX_SNAPSHOT);
     let node = Node::new(
         config.for_store(config.store.clone())?,
@@ -114,36 +133,8 @@ pub async fn join(
     receive_snapshot(&node, &peer, address, &part, max).await?;
     drop(node);
 
-    // Bisherige Bibliothek schließen, bevor die Datei ersetzt wird.
-    let store = config.store.clone();
-    let old_attachments = blocking_result(move || {
-        let mut guard = lock(&store)?;
-        let att = guard.attachments_dir().ok().map(Path::to_path_buf);
-        let placeholder = Store::open_in_memory()?;
-        drop(std::mem::replace(&mut *guard, placeholder));
-        Ok(att)
-    })
-    .await?;
-    let db_dir = config.db_dir.clone();
-    let replaced = replace_library(config, &part, &device_id).await;
-    let report = match replaced {
-        Ok(r) => r,
-        Err(e) => {
-            let att = old_attachments.unwrap_or_else(|| db_dir.join(ATTACHMENTS));
-            let (store, dev) = (config.store.clone(), device_id.clone());
-            let _ = blocking_result(move || {
-                let s = open_library(&db_dir, &dev, att)?;
-                *lock(&store)? = s;
-                Ok(())
-            })
-            .await;
-            return Err(e);
-        }
-    };
-
     // Die Kopplung steht in der alten Bibliothek; in der neuen fehlt sie (der Schnappschuss
     // enthält keine Gegenstellen).
-    let (db_dir, dev, now) = (config.db_dir.clone(), device_id.clone(), now_ms());
     let peer_id = peer.device_id.clone();
     let fresh = SyncPeer {
         address: address.to_string(),
@@ -151,18 +142,23 @@ pub async fn join(
         last_seen: None,
         last_sync: None,
         last_error: String::new(),
-        paired_at: now,
+        paired_at: now_ms(),
         last_check: None,
         ..peer
     };
-    let store = config.store.clone();
-    blocking_result(move || {
-        let mut s = open_library(&db_dir, &dev, db_dir.join(ATTACHMENTS))?;
-        s.save_paired_peer(&fresh)?;
-        *lock(&store)? = s;
-        Ok(())
-    })
-    .await?;
+    let swap = Swap {
+        store: config.store.clone(),
+        part: part_guard,
+        db_dir: config.db_dir.clone(),
+        backups_dir: config.backups_dir.clone(),
+        config_dir: config_dir.to_path_buf(),
+        old_id,
+        device_id,
+        peer: fresh,
+        hook: config.test.before_replace.clone(),
+    };
+    let report = blocking_result(move || swap.run()).await?;
+    let device_id = report.device_id.clone();
 
     fetch_attachments(config, &device_id, &peer_id, address).await?;
     let id = peer_id.clone();
@@ -176,31 +172,101 @@ pub async fn join(
             "The device is not paired"
         ))
     })?;
-    Ok(JoinOutcome { report, peer })
+    Ok(JoinOutcome {
+        report,
+        peer,
+        device_id,
+    })
 }
 
-/// Ersetzt `<db_dir>/weile.db` durch den Schnappschuss (die bisherige Bibliothek ist zu).
-async fn replace_library(config: &Config, part: &Path, device_id: &str) -> Result<JoinReport> {
-    if let Some(hook) = &config.test.before_replace {
-        hook().map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
+/// Testhaken vor dem Ersetzen.
+type ReplaceHook = Arc<dyn Fn() -> std::result::Result<(), String> + Send + Sync>;
+
+/// Tauschen, Ersetzen und Wiederöffnen der Bibliothek in einem Blocking-Abschnitt.
+struct Swap {
+    store: Arc<std::sync::Mutex<Store>>,
+    /// Teildatei; wird am Ende des Abschnitts gelöscht.
+    part: RemoveOnDrop,
+    db_dir: PathBuf,
+    backups_dir: PathBuf,
+    config_dir: PathBuf,
+    /// Bisherige Gerätekennung (zum Wiederöffnen der bisherigen Bibliothek).
+    old_id: String,
+    /// Gerätekennung, unter der gekoppelt wurde.
+    device_id: String,
+    /// Gegenstelle für die neue Bibliothek.
+    peer: SyncPeer,
+    hook: Option<ReplaceHook>,
+}
+
+impl Swap {
+    fn run(self) -> Result<JoinReport> {
+        let mut guard = lock(&self.store)?;
+        let old_attachments = guard.attachments_dir().ok().map(Path::to_path_buf);
+        // Bisherige Bibliothek schließen, bevor die Datei ersetzt wird.
+        *guard = Store::placeholder()?;
+        let replaced = (|| {
+            if let Some(hook) = &self.hook {
+                hook().map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
+            }
+            Ok(library::join_from_snapshot(
+                &self.part.0,
+                None,
+                &self.db_dir,
+                &self.backups_dir,
+                &self.device_id,
+                now_ms(),
+            )?)
+        })();
+        let report = match replaced {
+            Ok(r) => r,
+            Err(e) => {
+                // Die Datei ist unverändert: bisherige Bibliothek wieder einsetzen.
+                let att = old_attachments.unwrap_or_else(|| self.db_dir.join(ATTACHMENTS));
+                return match open_library(&self.db_dir, &self.old_id, att) {
+                    Ok(s) => {
+                        *guard = s;
+                        Err(e)
+                    }
+                    Err(again) => Err(unavailable(&e, &again)),
+                };
+            }
+        };
+        // Ab hier ist die Datei ersetzt.
+        let saved = device::save(&self.config_dir, &report.device_id).map_err(|e| {
+            SyncError::Io(std::io::Error::other(tr!(
+                "Beigetreten, aber die neue Gerätekennung ließ sich nicht speichern: {e}",
+                "Joined, but the new device ID could not be saved: {e}"
+            )))
+        });
+        let opened = open_library(
+            &self.db_dir,
+            &report.device_id,
+            self.db_dir.join(ATTACHMENTS),
+        );
+        let mut s = match opened {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(match saved {
+                    Ok(()) => SyncError::Unavailable(e.to_string()),
+                    Err(first) => unavailable(&first, &e),
+                })
+            }
+        };
+        let paired = s.save_paired_peer(&self.peer);
+        *guard = s;
+        saved?;
+        paired?;
+        Ok(report)
     }
-    let (p, db_dir, backups, dev) = (
-        part.to_path_buf(),
-        config.db_dir.clone(),
-        config.backups_dir.clone(),
-        device_id.to_string(),
-    );
-    blocking_result(move || {
-        Ok(library::join_from_snapshot(
-            &p,
-            None,
-            &db_dir,
-            &backups,
-            &dev,
-            now_ms(),
-        )?)
-    })
-    .await
+}
+
+/// Bibliothek nicht verfügbar: erster Fehler und der beim Wiederöffnen.
+fn unavailable(first: &SyncError, again: &SyncError) -> SyncError {
+    SyncError::Unavailable(tr!(
+        "{first}; Wiederöffnen gescheitert: {again}",
+        "{first}; reopening failed: {again}"
+    ))
 }
 
 fn open_library(db_dir: &Path, device_id: &str, attachments: PathBuf) -> Result<Store> {

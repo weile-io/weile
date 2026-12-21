@@ -2073,3 +2073,13 @@ fn append_blocks_adds_at_the_end_with_history() {
     s.trash(&doc.id, 200_000).unwrap();
     assert!(s.append_blocks(&doc.id, &[p("b", "x")], 300_000).is_err());
 }
+
+#[test]
+fn placeholder_refuses_writes() {
+    let mut s = Store::placeholder().unwrap();
+    assert!(s.list_documents(None, None, None).unwrap().is_empty());
+    assert!(s
+        .create_document(1_796_000_000_000, "Europe/Berlin", None)
+        .is_err());
+    assert!(s.set_setting("x", &serde_json::json!(1)).is_err());
+}
