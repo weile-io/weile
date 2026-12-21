@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
+use crate::sync::stamp::{claim_unassigned, Stamper};
 use crate::{Error, Result};
 
 /// Änderungen am selben Block innerhalb dieses Fensters werden zu einer Version zusammengefasst.
@@ -128,6 +129,8 @@ const DERIVED_VERSION_KEY: &str = "derived_version";
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) coalesce_ms: i64,
+    /// Gerät und Uhr, mit denen neue Versionen gestempelt werden.
+    pub(crate) stamper: Stamper,
     /// Ordner der Anhänge (F23); ohne ihn keine Anhänge.
     pub(crate) attachments_dir: Option<std::path::PathBuf>,
     /// Schreibt gerade ein KI-Agent (siehe [`Store::as_agent`])?
@@ -146,9 +149,11 @@ impl Store {
 
     /// Store über einer schon migrierten Verbindung.
     pub(crate) fn from_connection(conn: Connection) -> Result<Self> {
+        let stamper = Stamper::load(&conn, "")?;
         let mut store = Self {
             conn,
             coalesce_ms: DEFAULT_COALESCE_MS,
+            stamper,
             attachments_dir: None,
             agent_write: false,
             optimized_at: 0,
@@ -160,6 +165,10 @@ impl Store {
 
     /// Nach dem Zurückspielen eines Backups: abgeleitete Daten ggf. neu berechnen.
     pub(crate) fn refresh_after_restore(&mut self) -> Result<()> {
+        // Die Uhr muss zur wiederhergestellten Datenbank passen; das Gerät bleibt.
+        let device = self.stamper.device().to_string();
+        claim_unassigned(&mut self.conn, &device)?;
+        self.stamper = Stamper::load(&self.conn, &device)?;
         self.refresh_derived()
     }
 
@@ -205,9 +214,12 @@ impl Store {
     }
 
     pub fn open_in_memory() -> Result<Self> {
+        let conn = db::open_in_memory()?;
+        let stamper = Stamper::load(&conn, "")?;
         Ok(Self {
-            conn: db::open_in_memory()?,
+            conn,
             coalesce_ms: DEFAULT_COALESCE_MS,
+            stamper,
             attachments_dir: None,
             agent_write: false,
             optimized_at: 0,

@@ -1,0 +1,207 @@
+//! Stempel für neue Versionen: Gerätekennung und Uhr des Stores.
+
+use rusqlite::{params, Connection};
+
+use super::clock::Clock;
+use crate::{Result, Store};
+
+/// Gerät und Uhr, mit denen der Store Versionen stempelt. Gerät `""` heißt „noch keinem Gerät
+/// zugeordnet“.
+// `next` wird erst ab Task 5 von den Schreibwegen genutzt.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub(crate) struct Stamper {
+    device: String,
+    clock: Clock,
+}
+
+impl Stamper {
+    /// Lädt die Uhr aus der Datenbank: Sie startet beim größten HLC im Änderungsprotokoll
+    /// (0, wenn es leer ist).
+    pub(crate) fn load(conn: &Connection, device: &str) -> Result<Stamper> {
+        let last: i64 =
+            conn.query_row("SELECT COALESCE(MAX(hlc), 0) FROM sync_changes", [], |r| {
+                r.get(0)
+            })?;
+        Ok(Stamper {
+            device: device.to_string(),
+            clock: Clock::new(last),
+        })
+    }
+
+    pub(crate) fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// Nächster HLC; immer größer als alle bisherigen, auch bei zurückspringender Systemuhr.
+    #[allow(dead_code)]
+    pub(crate) fn next(&mut self, now_ms: i64) -> i64 {
+        self.clock.tick(now_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last(&self) -> i64 {
+        self.clock.last()
+    }
+}
+
+/// Ordnet alle Zeilen ohne Gerät (`origin_device = ''`) dem Gerät zu. Die `seq` der
+/// Protokolleinträge wird um das bisherige Maximum des Geräts verschoben, damit der
+/// Primärschlüssel nicht zusammenstößt.
+pub(crate) fn claim_unassigned(conn: &mut Connection, device: &str) -> Result<()> {
+    if device.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    let max_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM sync_changes WHERE origin_device = ?1",
+        params![device],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE sync_changes SET origin_device = ?1, seq = seq + ?2 WHERE origin_device = ''",
+        params![device, max_seq],
+    )?;
+    for table in [
+        "block_versions",
+        "structure_versions",
+        "document_versions",
+        "person_versions",
+    ] {
+        tx.execute(
+            &format!("UPDATE {table} SET origin_device = ?1 WHERE origin_device = ''"),
+            params![device],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+impl Store {
+    /// Ordnet den Store einem Gerät zu: Bestand ohne Gerät gehört fortan diesem Gerät, die Uhr
+    /// wird neu geladen.
+    pub fn with_device(mut self, device_id: &str) -> Result<Store> {
+        claim_unassigned(&mut self.conn, device_id)?;
+        self.stamper = Stamper::load(&self.conn, device_id)?;
+        Ok(self)
+    }
+
+    /// Gerätekennung; `""`, solange kein Gerät zugeordnet ist.
+    pub fn device_id(&self) -> &str {
+        self.stamper.device()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::Reason;
+
+    const T0: i64 = 1_765_627_501_000;
+    const DAY: i64 = 86_400_000;
+
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn tmp(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("weile-stamp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    fn log(conn: &Connection, device: &str, seq: i64, uid: &str, hlc: i64) {
+        conn.execute(
+            "INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc) VALUES (?1, ?2, 'block', ?3, 1, ?4)",
+            params![device, seq, uid, hlc],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn new_store_has_unassigned_device() {
+        assert_eq!(Store::open_in_memory().unwrap().device_id(), "");
+    }
+
+    #[test]
+    fn with_device_claims_unassigned_versions() {
+        let s = Store::open_in_memory().unwrap();
+        s.conn.execute_batch(
+            "INSERT INTO block_versions (version_id, document_id, block_id, op, valid_from, last_edit, uid) VALUES (1, 'd', 'b', 'create', 1, 1, 'u1');
+             INSERT INTO structure_versions (version_id, document_id, structure, valid_from, last_edit, uid) VALUES (1, 'd', '[]', 1, 1, 'u2');
+             INSERT INTO document_versions (version_id, document_id, title, anchor_at, anchor_tz, valid_from, last_edit, uid) VALUES (1, 'd', 't', 1, 'UTC', 1, 1, 'u3');
+             INSERT INTO person_versions (version_id, person_id, data, valid_from, last_edit, uid) VALUES (1, 'p', '{}', 1, 1, 'u4');",
+        )
+        .unwrap();
+        log(&s.conn, "", 1, "u1", 10);
+        log(&s.conn, "", 2, "u2", 20);
+        // Das Gerät hat schon eigene Einträge: Die übernommenen müssen darüber landen.
+        log(&s.conn, "dev-a", 1, "u5", 5);
+        log(&s.conn, "dev-a", 7, "u6", 6);
+        let s = s.with_device("dev-a").unwrap();
+        assert_eq!(s.device_id(), "dev-a");
+        for t in [
+            "block_versions",
+            "structure_versions",
+            "document_versions",
+            "person_versions",
+            "sync_changes",
+        ] {
+            let n: i64 = s
+                .conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {t} WHERE origin_device != 'dev-a'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "{t}");
+        }
+        let seqs: Vec<i64> = s
+            .conn
+            .prepare("SELECT seq FROM sync_changes ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(seqs, vec![1, 7, 8, 9]);
+        assert_eq!(s.stamper.last(), 20);
+    }
+
+    #[test]
+    fn clock_starts_above_stored_versions() {
+        let d = tmp("clock");
+        let path = d.0.join("c.db");
+        let big = (T0 + DAY) << 16;
+        {
+            let s = Store::open(&path).unwrap().with_device("dev-a").unwrap();
+            log(&s.conn, "dev-a", 1, "u1", big);
+        }
+        let mut s = Store::open(&path).unwrap().with_device("dev-a").unwrap();
+        assert!(s.stamper.next(T0) > big);
+    }
+
+    #[test]
+    fn restore_backup_reloads_clock() {
+        let d = tmp("restore");
+        let path = d.0.join("c.db");
+        let bdir = d.0.join("backups");
+        let (h1, h2) = (T0 << 16, (T0 + DAY) << 16);
+        let mut s = Store::open(&path).unwrap().with_device("dev-a").unwrap();
+        log(&s.conn, "dev-a", 1, "u1", h1);
+        s = s.with_device("dev-a").unwrap();
+        let saved = s.backup_now(&bdir, Reason::Manual, T0).unwrap();
+        log(&s.conn, "dev-a", 2, "u2", h2);
+        s = s.with_device("dev-a").unwrap();
+        assert!(s.stamper.next(T0 + DAY) > h2);
+        s.restore_backup(&bdir, &saved.file_name, T0 + 1000)
+            .unwrap();
+        assert_eq!(s.stamper.last(), h1);
+        assert_eq!(s.device_id(), "dev-a");
+        assert!(s.stamper.next(T0) > h1);
+    }
+}
