@@ -591,7 +591,9 @@ der Umsetzung“ und „Nachträge aus der Abschlussprüfung“, sowie `docs/OPE
 - Neue Abhängigkeit `rustls-webpki` (nur Zerlegen des Zertifikats für den Fingerabdruck, derselbe
   Parser wie in rustls); `serde_json` mit Feature `float_roundtrip` im Workspace (kanonisches JSON
   wird dadurch überall idempotent).
-- `join(config, address, requests: &mpsc::Sender<PairingRequest>)` ohne Parameter `reset_settings`;
+- `join(config, config_dir, address, requests: &mpsc::Sender<PairingRequest>)` ohne Parameter
+  `reset_settings` (`config_dir` aus der Abschlussrunde: `join` koppelt unter einer neuen
+  Geräte-ID und schreibt sie nach Erfolg in `device.json`, U6);
   `Hello` hat ein Feld `joining`. Die Geräteeinstellungen streicht A über
   `library::DEVICE_SETTINGS`. `join_from_snapshot` bekommt die Geräte-ID des Beitretenden.
 - Ein Port für Kopplung und Sitzung mit 1-Byte-Vorspann (`S`/`P`); Gegenstelle aus dem
@@ -600,14 +602,20 @@ der Umsetzung“ und „Nachträge aus der Abschlussprüfung“, sowie `docs/OPE
   Geräte-ID; Frontend-Beschriftung „vor Sync“ / „before sync“ (`src/api/generated.ts` von Hand,
   `BackupSettings.tsx`, `en.ts`).
 - Entfernen eines Geräts gilt im ganzen Verbund (U2); **U4: endgültig je Fingerabdruck**, Wieder-
-  einstieg nur mit neuem Schlüssel („neu koppeln“). Der Code schreibt bei erneutem Koppeln noch
-  `removed = 0` und wird in der Abschlussrunde von 3a angepasst.
+  einstieg nur mit neuem Schlüssel („neu koppeln“). Umgesetzt in der Abschlussrunde
+  (`removed` immer 1, Kopplung eines entfernten Schlüssels wird in beiden Rollen abgewiesen).
 - Prüfung: kurzer Wurzelvergleich beim Verbinden und nach 30 s Ruhe statt nach jedem Abgleich
-  (U5, Code folgt in der Abschlussrunde); `check_now` mit 60 s Zeitgrenze, pausiert bei
+  (U5, umgesetzt in der Abschlussrunde); `check_now` mit 60 s Zeitgrenze, pausiert bei
   Anhang-Fortschritt (U1);
   `import_repair` hebt `sync_seq` nie an.
+- Wiederherstellen einer Sicherung und Beitreten vergeben eine neue Geräte-ID (U6,
+  `restore_backup(…, config_dir, …)`); eine Sitzung mit einer Gegenstelle, die mehr von der
+  eigenen ID kennt, pausiert („neu beitreten“).
+- Anhangdateien endgültig gelöschter Notizen räumt der Knoten auf, sobald alle gekoppelten
+  Geräte abgeglichen sind (U7).
 - `src-tauri` ist nicht ganz unverändert (nicht im Container baubar, lokal prüfen):
-  `calendar.rs` (3 Aufrufe mit `now`), `second_backup.rs` (Geräte-ID, `paths()` als 4-Tupel).
+  `calendar.rs` (3 Aufrufe mit `now`), `second_backup.rs` (Geräte-ID, `paths()` als 4-Tupel),
+  `library.rs` (`config_dir()`), `backups.rs` (`restore_backup` mit `config_dir`).
 
 ### Für Etappe 3b (Oberfläche, mDNS, Betriebssystem)
 
@@ -643,6 +651,21 @@ der Umsetzung“ und „Nachträge aus der Abschlussprüfung“, sowie `docs/OPE
   prüfen; **Bidi-Steuerzeichen** aus Gerätenamen der Gegenstelle entfernen (Namen sind auf 64
   Zeichen begrenzt, sonst ungeprüft).
 - **„Neu koppeln“** (U4): Oberfläche zum Erzeugen eines neuen Schlüssels für ein entferntes Gerät.
+- **Nach dem Wiederherstellen** (U6) auch den Schlüssel neu erzeugen; der alte Geräteeintrag
+  bleibt auf den anderen Geräten, bis er entfernt wird. Sicherungen mit der alten Geräte-ID im
+  Namen räumt `prune_matching` nicht mehr auf.
+- **M4:** `store_attachment_file` prüft den Hash großer Anhänge unter der Store-Sperre; Hash
+  ohne Sperre berechnen, unter der Sperre nur prüfen und umbenennen. `VACUUM INTO` für den
+  Schnappschuss ebenso (zweite, nur lesende Verbindung).
+- **M6:** Die Kopplungs-Begrüßung schickt `library_id` im Klartext an jeden, der eine Kopplung
+  beginnt; stattdessen einen gesalzenen Hash (Exporter als Salz) vergleichen.
+- **M7:** `Running::status()` / `remove_peer()` sperren den Store auf dem aufrufenden Thread;
+  aus asynchronem Code blockiert das einen Laufzeit-Thread → dokumentieren oder asynchrone
+  Varianten anbieten.
+- **M8:** `epochs` bekommt nach `forget_peer` ggf. einen neuen Eintrag, `forgotten` wächst
+  unbegrenzt (harmlos) → aufräumen.
+- **M9:** `.snapshot-*.tmp` (Seite A) und `attachments/.part/*` nach einem Absturz beim `start`
+  wegräumen; `.part`-Dateien landen derzeit auch in Sicherungen.
 - **Lokal zu bauen** (im Container nicht möglich): `src-tauri` mit den Änderungen aus
   `calendar.rs` und `second_backup.rs`, `src/api/generated.ts` (von Hand geändert, mit dem
   Bindings-Test prüfen).

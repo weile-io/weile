@@ -1536,24 +1536,27 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   the node (`Node::set_synced`) calls it with `true` when the last paired, not removed device
   gets a synced session (decision U7); it searches only if something was purged since its last
   run (`Store::gc_pending`, set on open and by every call with `false`).
-- **Joining:** `join(config, address, requests)` on B: pairing in joining mode (`Hello.joining`,
-  no library ID), then a pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a
+- **Joining:** `join(config, config_dir, address, requests)` on B: pairing in joining mode
+  (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` on success,
+  decision U6), then a pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a
   temp file (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
   `sync_peers` and `sync_unservable` empty), sends it in 1 MiB chunks (at most 8 GiB, one at a
   time, otherwise `busy`); B collects into `weile.db.sync-part`, swaps the shared store for a
   placeholder (closing the old connection), calls `library::join_from_snapshot` (backup "before
   sync" named with the **last** 8 hex digits of the device ID, `integrity_check`, own device
   settings kept) and puts the new store into the same `Mutex`; on failure the old library is
-  reopened. B then stores A as a peer in the new library and fetches the attachments. If joining
+  reopened (swap, replace and reopen in one blocking step; if reopening fails too, `join` reports
+  "library not available" and the placeholder refuses writes). A checks before the snapshot and
+  before every chunk that B was not removed meanwhile. B then stores A as a peer in the new library and fetches the attachments. If joining
   fails after pairing, the pairing stays on both sides (see OPEN_ITEMS 2l).
 - **Check and repair:** `Running::check_now(device)` runs `PRAGMA integrity_check` on both sides
   (damaged → nothing is compared, `last_error`), compares the root, descends through the buckets
   to object keys, sends all records of the differing objects both ways (`objects_for_keys`,
   stage 1), requests missing attachments again and compares once more (stage 2); `differing` is
   what remains. Time limit 60 s, paused while an attachment transfer makes progress. Automatically:
-  the short root comparison on connecting and after 30 s without a change (decision U5,
-  debounced because the root is recomputed over all objects; the code still compares after every
-  complete exchange until the final fix round of 3a), thoroughly at most once per 24 h (`sync_peers.last_check`),
+  the short root comparison after the first complete exchange of a session and then only after
+  30 s without a change (decision U5, debounced because the root is recomputed over all
+  objects), thoroughly at most once per 24 h (`sync_peers.last_check`),
   not while attachments are missing. `resync_all` resends everything both ways, then `check_now`.
   `CheckReport::diagnostic_json` has IDs and check values only. Stage 3 of the repair ("take
   <device>'s state") is stage 4.
@@ -1563,13 +1566,17 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   at most 60 s. Connections rejected before any data count only (`rejected_attempts`, no message
   per attempt).
 - **Removing a device (`device_removal`):** `remove_peer` writes a record per fingerprint
-  (`sync_removals`, check value prefix `rmv:`, higher `(hlc, origin_device)` wins) that travels
-  to all paired devices; each forgets the key, closes its session and rejects it afterwards. A
-  record about the own key is rejected. Decision U4: a removal is final per fingerprint; a removed
-  device can only return with a **new key** and normal pairing, because `origin_device` of a
-  record is not authenticated and a forged "undo" would otherwise be possible. (As of this
-  writing the code still lets a re-pairing write `removed = 0`; the change follows in the final
-  fix round of 3a.)
+  (`sync_removals`, check value prefix `rmv:`, `removed` always 1) that travels to all paired
+  devices; each forgets the key, closes its session and rejects it afterwards. A record about the
+  own key is rejected. Decision U4: a removal is final per fingerprint; a record with
+  `removed = 0` is rejected and pairing a removed key is refused in both roles ("re-pair"). A
+  removed device can only return with a **new key** and normal pairing, because `origin_device` of
+  a record is not authenticated and a forged "undo" would otherwise be possible. Any paired device
+  can therefore remove any other for good (SECURITY.md).
+- **Restore and cloned databases (decision U6):** `restore_backup` leaves the group and gives the
+  device a new device ID (`device.json`), so `seq` values already handed out are never reused. A
+  session whose peer knows a higher `seq` of the own device ID than the device itself pauses with
+  "join again".
 - **Sets, calendars, event notes (4.10, 4.11):** `mail_import`, `reminder` and `attachment`
   records are immutable; purging keeps `reminders_sent` (sets only grow). Calendar subscriptions
   merge per row (higher `(hlc, origin_device, id)`), among non-removed ones with the same URL the

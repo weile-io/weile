@@ -38,7 +38,10 @@ Weile is a local desktop app, but some parts accept input from outside the app's
   by the SHA-256 fingerprint of that key. Pairing needs a six-digit code that both people compare;
   one side commits to its random value before seeing the other's, so a man in the middle gets a
   single attempt (1 in 10^6). Outside pairing, any key that is not paired is rejected before a
-  single sync message is read. Removing a device is global and final per key. Nothing listens on
+  single sync message is read. Removing a device is global and final per key: a removed key can
+  only come back as a new key ("re-pair"). Removal records are not signed, so any paired device
+  (including a stolen one that has not been removed yet) can remove any other device for good;
+  that is accepted. Frames before authentication are limited to 64 KiB. Nothing listens on
   the network unless sync is started. Package contents from a paired device are checked (size
   limits, clock more than a day ahead, duplicate block IDs), but a paired device is trusted with
   the library's content by design. Reports about the pairing, the handshake or the package

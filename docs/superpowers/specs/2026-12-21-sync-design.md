@@ -100,7 +100,12 @@ Nutzer in Ordnung. Ein Server oder Cloud-Dienst ist nicht nötig und nicht gewol
   alten Eintrag durch einen mit höherem `seq`); ein Wert wird nie wiederverwendet, auch nicht nach
   dem Löschen (Tabelle `sync_seq(origin_device, last_seq)` hält den Höchststand pro Gerät).
   Ausnahme: Eine Wiederherstellung aus einem Backup bringt dessen niedrigeren `sync_seq` zurück;
-  nach Abschnitt 9 nimmt sie das Gerät aus dem Verbund (Etappe 3), das ist daher unschädlich. Jedes
+  nach Abschnitt 9 nimmt sie das Gerät aus dem Verbund (Etappe 3). **Nachtrag 3a (U6):** Damit
+  schon vergebene `seq`-Werte nie wiederkehren, bekommt das Gerät beim Wiederherstellen und beim
+  Beitreten eine **neue `deviceId`** (`device.json` wird neu geschrieben); die alte Kennung bleibt
+  als Ursprung im Protokoll der anderen. Eine Sitzung, deren Gegenstelle mehr von der eigenen
+  Kennung kennt als das Gerät selbst (geklonte Datenbank), pausiert mit dem Hinweis, neu
+  beizutreten. Jedes
   Gerät weiß pro anderem Gerät, bis zu welchem `seq` es alles hat (Versionsvektor).
 
 ### 2. Datenmodell (Migration 0016 ff.)
@@ -275,8 +280,9 @@ bis alle bekannten Geräte den Stand bestätigt haben. Ein entferntes Gerät zä
   derselbe sechsstellige Code (aus beiden öffentlichen Schlüsseln abgeleitet), der Nutzer bestätigt
   auf beiden „Stimmt überein“. Danach werden nur gekoppelte Schlüssel angenommen.
   **Umgesetzt (3a), Abweichung 2:** Der Code wird nicht nur aus den Schlüsseln abgeleitet, sondern
-  mit Festlegung (Commitment): B schickt zuerst `SHA-256(nB)`, A antwortet mit `nA`, erst dann
-  deckt B `nB` auf. Der Code ist `SHA-256(Label ‖ X ‖ fpA ‖ fpB ‖ nA ‖ nB)` (erste 4 Byte Big Endian
+  mit Festlegung (Commitment): B schickt zuerst `SHA-256(Label ‖ nB)` (Label
+  `weile-pair-commit`), A antwortet mit `nA`, erst dann
+  deckt B `nB` auf. Der Code ist `SHA-256(Label ‖ X ‖ fpA ‖ fpB ‖ nA ‖ nB)` (Label `weile-pair-code`, erste 4 Byte Big Endian
   mod 10⁶, sechsstellig mit führenden Nullen); `X` ist der TLS-Exporter der Sitzung, bindet den
   Code also an genau diese Verbindung. Ohne Festlegung könnte jemand in der Mitte so lange
   Schlüssel erzeugen, bis die sechs Ziffern passen (rund 10⁶ Versuche); so hat er einen Versuch
@@ -330,13 +336,20 @@ Einstellungen → neue Seite **„Sync“**:
   koppelt. Grund: `origin_device` eines Datensatzes ist nicht authentifiziert; ein entferntes
   (etwa gestohlenes) Gerät könnte sonst eine Rücknahme fälschen. (Die frühere Entscheidung U3,
   „die neuere Entscheidung gewinnt, erneutes Koppeln hebt die Entfernung auf“, ist damit ersetzt;
-  die Code-Anpassung folgt in der Abschlussrunde von 3a, bis dahin schreibt der Code noch
-  `removed = 0` beim erneuten Koppeln.) Ein Datensatz über den eigenen Schlüssel wird abgewiesen.
+  umgesetzt in der Abschlussrunde von 3a: `sync_removals.removed` ist immer 1, ein Datensatz mit
+  `removed = 0` wird abgewiesen, Koppeln eines entfernten Schlüssels wird in beiden Rollen mit
+  „Neu koppeln“ abgelehnt.) Ein Datensatz über den eigenen Schlüssel wird abgewiesen. Kehrseite:
+  Jedes gekoppelte Gerät kann jeden Schlüssel endgültig entfernen (auch ein gestohlenes Gerät,
+  solange es selbst noch nicht entfernt ist); Abhilfe ist „Neu koppeln“.
 
 **Zusammenspiel mit vorhandenen Funktionen:**
 - **Sicherung wiederherstellen** auf einem Gerät im Verbund würde dessen Stand zurücksetzen und die
   Zähler durcheinanderbringen. Darum: vorher Warnung, das Gerät verlässt den Verbund; danach kann
   es wieder beitreten (= Stand vom anderen Gerät übernehmen) oder allein weiterarbeiten.
+  **Nachtrag 3a (U6, automatisch repariert):** `restore_backup` vergibt dabei eine neue
+  `deviceId`; `join` koppelt immer unter einer neuen Kennung. Offen für 3b: nach dem
+  Wiederherstellen auch den Schlüssel neu erzeugen; der alte Geräteeintrag bleibt auf den anderen
+  Geräten stehen, bis er entfernt wird.
 - **Zweiter Sicherungsort:** Nach dem Beitreten teilen sich die Geräte die `libraryId`. Damit
   zwei Geräte mit demselben zweiten Ordner sich nicht gegenseitig Sicherungen wegräumen, kommt die
   `deviceId` (kurz) in den Dateinamen der Sicherungen, und `prune_matching` räumt nur die eigenen
@@ -363,6 +376,8 @@ Einstellungen → neue Seite **„Sync“**:
 - Kein Lauschen, solange Sync aus ist. Fremde Verbindungen werden vor jedem Datenaustausch
   abgewiesen; Versuche erscheinen im Sync-Status (ohne Benachrichtigungsflut).
 - Endgültig Gelöschtes hinterlässt nur Kennungen (Grabsteine).
+- Ein gekoppeltes Gerät kann jedes andere endgültig entfernen (U4); der Datensatz trägt keine
+  Unterschrift. Abhilfe für ein zu Unrecht entferntes Gerät ist „Neu koppeln“ (neuer Schlüssel).
 - ARCHITECTURE 6.9 (Agenten) und der Abschnitt Sicherheit in SECURITY.md werden ergänzt.
 
 ### 12. Prüfung und Vollabgleich (Wunsch des Nutzers, 21.12.2026)
@@ -383,8 +398,9 @@ und Weile repariert Abweichungen selbst, soweit möglich.
   - **Automatisch kurz:** nach jedem vollständigen Abgleich die Wurzel vergleichen (ein Wert).
     **Entschieden in 3a (Nutzerentscheidung U5, Abweichung):** beim Verbinden und danach erst,
     wenn 30 s lang keine Änderung kam (Entprellung). Die Wurzel wird jedes Mal über alle Objekte
-    neu berechnet; beim Tippen wäre das ein voller Durchlauf je Speichern. Der Code folgt in der
-    Abschlussrunde von 3a (bis dahin vergleicht er noch nach jedem Abgleich).
+    neu berechnet; beim Tippen wäre das ein voller Durchlauf je Speichern. Umgesetzt in der
+    Abschlussrunde von 3a: erster Vergleich nach dem ersten vollständigen Abgleich der Sitzung,
+    danach erst, wenn die Vektoren 30 s lang unverändert abgeglichen bleiben.
   - **Automatisch gründlich:** einmal täglich, wenn verbunden, der ganze Baum.
   - **Von Hand:** Sync-Seite → „Jetzt vollständig prüfen“, mit Ergebnis „Alles gleich: 1.234 Notizen,
     56 Personen, 789 Anhänge, geprüft um 14:32“ oder einer Liste der Abweichungen.
@@ -445,7 +461,12 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
    Kopplungsverbindung. A streicht die gerätelokalen Einstellungen (`library::DEVICE_SETTINGS`,
    z. B. `quickTaskShortcut`), B behält seine eigenen. B schließt vor dem Ersetzen die bisherige
    Bibliothek (Platzhalter im gemeinsamen `Mutex<Store>`), danach steht die neue Bibliothek im
-   selben `Mutex`; bei Fehler wird die alte wieder geöffnet. Obergrenze des Schnappschusses 8 GiB.
+   selben `Mutex`; bei Fehler wird die alte wieder geöffnet (Tausch, Ersetzen und Wiederöffnen in
+   einem Schritt; scheitert auch das Wiederöffnen, meldet `join` „Bibliothek nicht verfügbar“ und
+   der Platzhalter nimmt keine Schreibzugriffe an). `join` koppelt unter einer neuen `deviceId`
+   und schreibt sie nach Erfolg in `device.json` (Parameter `config_dir`, U6). A prüft vor dem
+   Schnappschuss und vor jedem Stück, ob B inzwischen entfernt wurde. Obergrenze des
+   Schnappschusses 8 GiB.
    Die Sicherung „vor Sync“ heißt mit den **letzten** 8 Hex-Zeichen der Geräte-ID (UUIDv7 beginnt
    mit einem Zeitstempel, gleichzeitig angelegte Geräte kollidierten sonst).
 8. **Kopplung mit schon bekannter Geräte-ID und anderem Fingerabdruck wird abgewiesen** (erst

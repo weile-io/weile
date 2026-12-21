@@ -498,18 +498,30 @@ order; details in the sections named.
   libraries missing), deviating from "src-tauri stays unchanged" (as in stage 2): `calendar.rs`
   (three calls now pass `now`), `second_backup.rs` (device ID, `paths()` is a 4-tuple),
   `src/api/generated.ts` (`BackupReason` "beforeSync", by hand; check with the bindings test),
-  `BackupSettings.tsx` and `src/i18n/en.ts` (label "before sync"). Must be verified with a local
-  build.
-- **Removal records are final (decision U4), code still allows undoing:** `origin_device` of a
+  `BackupSettings.tsx` and `src/i18n/en.ts` (label "before sync"); in the final fix round
+  `library.rs` (new `config_dir()`) and `backups.rs` (`restore_backup` takes `config_dir` and
+  returns the new device ID). Must be verified with a local build.
+- **Removal records are final (decision U4), done in the final fix round:** `origin_device` of a
   `device_removal` record is not authenticated, so a removed (e.g. stolen) device could forge an
-  "undo". Decision: removal is final per fingerprint, re-pairing needs a **new key** ("re-pair").
-  The code still writes `removed = 0` on re-pairing and lets the newer record win (decision U3,
-  replaced); to be changed in the final fix round of 3a. Until then this is a known gap.
-- **Joining does not yet check the "forgotten" mark before `sync_snapshot`:** a removed device
-  could still ask for a snapshot on the join path (to be fixed in the final round).
-- **Root comparison after every sync is costly** on big libraries. Decided (U5): short check on
-  connecting and after 30 s without a change; the code still compares after every complete
-  exchange and changes in the final fix round of 3a.
+  "undo". `sync_removals.removed` is always 1, a record with 0 is rejected, and pairing a removed
+  key is refused in both roles; re-pairing needs a **new key** ("re-pair", UI in 3b). Flip side:
+  any paired device can remove any other for good (SECURITY.md).
+- **Joining checks the "forgotten" mark (I3), done in the final fix round:** before the snapshot
+  and before every chunk; a device removed meanwhile gets no snapshot.
+- **Root comparison (U5), done in the final fix round:** short check after the first complete
+  exchange of a session, then only once the vectors stayed unchanged and synced for 30 s.
+- **Restore and join get a new device ID (U6), done in the final fix round:** so `seq` values are
+  never reused. A session whose peer knows more of the own ID than the device itself (cloned
+  database) pauses and asks to join again. Open for 3b: also create a new key after a restore;
+  the old device row stays on the other devices until removed; backups named with the old device
+  ID are no longer pruned by `prune_matching`; if `device.json` cannot be written after an
+  otherwise successful restore or join, an error is reported.
+- **For 3b (final review):** M4 (`store_attachment_file` hashes large files and `VACUUM INTO`
+  runs while the store mutex is held), M6 (pairing hello sends `library_id` in plaintext; compare
+  a salted hash instead), M7 (`Running::status()` / `remove_peer()` take the store mutex on the
+  caller's thread; document or add async variants), M8 (`epochs` may get an entry after
+  `forget_peer`, `forgotten` grows without bound; harmless), M9 (sweep `.snapshot-*.tmp` and
+  `attachments/.part/*` orphans on `start`; `.part` files currently end up in backups).
 - **A failed join leaves the pairing in place** on both sides although the libraries differ
   (sessions are rejected for different library IDs). The UI (3b) must show this and offer to
   remove the device or join again.
