@@ -24,7 +24,7 @@ pub mod tls;
 pub use check::CheckReport;
 pub use identity::{fingerprint_of, Identity};
 pub use join::{join, JoinOutcome};
-pub use node::{start, Config, Running, DEFAULT_POLL_MS};
+pub use node::{start, Config, PeerStatus, Running, DEFAULT_POLL_MS};
 #[doc(hidden)]
 pub use node::{TestHooks, TestStats};
 pub use pairing::PairingRequest;

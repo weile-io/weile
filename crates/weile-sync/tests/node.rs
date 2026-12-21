@@ -1,0 +1,529 @@
+//! Knoten-API: Status, Entfernen (im ganzen Verbund), Wiederverbinden, abgewiesene Versuche
+//! und Grenzen (Sync-Etappe 3a, Aufgabe 13).
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::*;
+use weile_core::backup::Reason;
+use weile_core::{Store, SyncPeer};
+use weile_sync::{start, Config, Identity, PeerStatus, Running, TestHooks};
+
+const CONVERGE: Duration = Duration::from_secs(20);
+
+/// Ein Gerät mit Schlüssel und Adresse (für den Neustart auf demselben Port).
+struct Dev {
+    store: Arc<Mutex<Store>>,
+    run: Running,
+    key: Vec<u8>,
+    name: String,
+}
+
+impl Dev {
+    fn id(&self) -> String {
+        self.store.lock().unwrap().device_id().to_string()
+    }
+
+    fn fp(&self) -> String {
+        Identity::from_pkcs8(&self.key).unwrap().fingerprint()
+    }
+
+    fn root(&self) -> String {
+        self.store.lock().unwrap().sync_digest().unwrap().root
+    }
+
+    fn peer(&self, other: &Dev) -> Option<SyncPeer> {
+        let id = other.id();
+        self.store
+            .lock()
+            .unwrap()
+            .sync_peers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.device_id == id)
+    }
+
+    fn status_of(&self, other: &Dev) -> Option<PeerStatus> {
+        let id = other.id();
+        self.run.status().into_iter().find(|s| s.device_id == id)
+    }
+
+    fn connected(&self, other: &Dev) -> bool {
+        self.status_of(other).is_some_and(|s| s.connected)
+    }
+
+    fn connect(&self, to: &Dev) {
+        self.run.connect(&to.id(), to.run.addr);
+    }
+
+    fn has_doc(&self, id: &str) -> bool {
+        self.store.lock().unwrap().get_document(id).is_ok()
+    }
+
+    fn clean(&self) {
+        assert_eq!(
+            self.store
+                .lock()
+                .unwrap()
+                .sync_invariant_violations()
+                .unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    async fn stop(self) -> (Arc<Mutex<Store>>, Vec<u8>, String, SocketAddr) {
+        let addr = self.run.addr;
+        self.run.stop().await;
+        (self.store, self.key, self.name, addr)
+    }
+}
+
+async fn launch_at(
+    dir: &Path,
+    store: Arc<Mutex<Store>>,
+    key: Vec<u8>,
+    name: &str,
+    listen: SocketAddr,
+    hooks: TestHooks,
+) -> Dev {
+    let mut config = Config::new(
+        store.clone(),
+        Identity::from_pkcs8(&key).unwrap(),
+        name.to_string(),
+        "0.2.0".into(),
+        listen,
+        dir.join(name),
+        dir.join("backups"),
+    );
+    config.test = hooks;
+    let run = start(config).await.unwrap();
+    let mut rx = run.pairing_requests();
+    tokio::spawn(async move {
+        while let Some(r) = rx.recv().await {
+            r.confirm(true);
+        }
+    });
+    Dev {
+        store,
+        run,
+        key,
+        name: name.to_string(),
+    }
+}
+
+/// Gerät `device` als Kopie von `seed` (gleiche Bibliothek).
+async fn dev_with(dir: &Path, seed: &Store, device: &str, hooks: TestHooks) -> Dev {
+    let info = seed
+        .backup_now(&dir.join("twin-backups"), Reason::Manual, now_ms())
+        .unwrap();
+    let db_dir = dir.join(device);
+    std::fs::create_dir_all(&db_dir).unwrap();
+    std::fs::rename(
+        seed.backup_dir(&dir.join("twin-backups"))
+            .join(&info.file_name),
+        db_dir.join("weile.db"),
+    )
+    .unwrap();
+    let store = Arc::new(Mutex::new(open_lib(dir, device)));
+    let key = Identity::generate().unwrap().to_pkcs8();
+    let any = "127.0.0.1:0".parse().unwrap();
+    launch_at(dir, store, key, device, any, hooks).await
+}
+
+async fn dev(dir: &Path, seed: &Store, device: &str) -> Dev {
+    dev_with(dir, seed, device, TestHooks::default()).await
+}
+
+fn seed(dir: &Path) -> Store {
+    let mut s = open_lib(dir, "seed");
+    s.ensure_library_id().unwrap();
+    s
+}
+
+/// `b` koppelt sich mit `a`.
+async fn couple(a: &Dev, b: &Dev) {
+    b.run.pair(a.run.addr).await.unwrap();
+    wait_until(Duration::from_secs(5), "Kopplung auf beiden Seiten", || {
+        a.peer(b).is_some() && b.peer(a).is_some()
+    })
+    .await;
+}
+
+fn notes(d: &Dev, n: usize, prefix: &str) -> Vec<String> {
+    let mut s = d.store.lock().unwrap();
+    let t = now_ms() - 10 * MIN;
+    (0..n)
+        .map(|i| note(&mut s, &format!("{prefix} {i}"), t + i as i64 * 10))
+        .collect()
+}
+
+async fn converge(devs: &[&Dev]) {
+    wait_until(CONVERGE, "gleiche Wurzel", || {
+        devs.iter().map(|d| d.root()).collect::<BTreeSet<_>>().len() == 1
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_reflects_connection_and_sync() {
+    let d = tmp("node-status");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    assert!(a.run.status().is_empty());
+    notes(&a, 3, "A");
+    couple(&a, &b).await;
+    let st = a.status_of(&b).expect("B im Status von A");
+    assert!(!st.connected);
+    assert_eq!((st.last_sync, st.paused.clone()), (None, None));
+    assert_eq!(st.name, b.name);
+    assert_eq!(st.rejected_attempts, 0);
+
+    b.connect(&a);
+    wait_until(CONVERGE, "verbunden und abgeglichen", || {
+        let (sa, sb) = (a.status_of(&b), b.status_of(&a));
+        sa.is_some_and(|s| s.connected && s.last_sync.is_some())
+            && sb.is_some_and(|s| s.connected && s.last_sync.is_some())
+    })
+    .await;
+    let st = a.status_of(&b).unwrap();
+    assert!(st.last_seen.is_some());
+    assert_eq!(st.last_error, "");
+    assert_eq!(st.paused, None);
+    assert_eq!(st.clock_skew_ms, None, "gleiche Uhr: kein Hinweis");
+    let (conflicts, questions) = {
+        let s = a.store.lock().unwrap();
+        (
+            s.sync_conflicts().unwrap().len(),
+            s.purge_questions().unwrap().len(),
+        )
+    };
+    assert_eq!(
+        (st.open_conflicts, st.open_questions),
+        (conflicts, questions)
+    );
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_shows_clock_skew_and_paused() {
+    let d = tmp("node-skew");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let skewed = TestHooks {
+        clock_offset_ms: Some(10 * MIN),
+        ..TestHooks::default()
+    };
+    let b = dev_with(&d.0, &s, "dev-b", skewed).await;
+    let other = TestHooks {
+        schema_version: Some(99),
+        ..TestHooks::default()
+    };
+    let c = dev_with(&d.0, &s, "dev-c", other).await;
+    couple(&a, &b).await;
+    b.connect(&a);
+    wait_until(CONVERGE, "Uhrenhinweis", || {
+        a.status_of(&b).is_some_and(|s| s.clock_skew_ms.is_some())
+    })
+    .await;
+    let skew = a.status_of(&b).unwrap().clock_skew_ms.unwrap();
+    assert!((9 * MIN..=11 * MIN).contains(&skew), "{skew}");
+
+    // Andere Version: Die Kopplung selbst pausiert schon; den Text zeigt der Status der Sitzung.
+    // C wird deshalb von Hand eingetragen.
+    for (x, y) in [(&a, &c), (&c, &a)] {
+        let peer = SyncPeer {
+            device_id: y.id(),
+            name: y.name.clone(),
+            fingerprint: y.fp(),
+            address: String::new(),
+            acked: Default::default(),
+            last_seen: None,
+            last_sync: None,
+            last_error: String::new(),
+            app_version: "0.2.0".into(),
+            schema_version: 18,
+            paired_at: 1,
+            last_check: None,
+        };
+        x.store.lock().unwrap().add_sync_peer(&peer).unwrap();
+    }
+    c.connect(&a);
+    wait_until(CONVERGE, "pausiert", || {
+        a.status_of(&c).is_some_and(|s| s.paused.is_some())
+    })
+    .await;
+    let st = a.status_of(&c).unwrap();
+    assert!(!st.connected);
+    assert!(st.paused.unwrap().contains("dev-c"));
+    for x in [a, b, c] {
+        x.run.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconnects_after_restart_of_peer() {
+    let d = tmp("node-reconnect");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    a.connect(&b);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+
+    let (store, key, name, addr) = b.stop().await;
+    wait_until(Duration::from_secs(5), "A bemerkt das Ende", || {
+        a.status_of_id("dev-b").is_some_and(|s| !s.connected)
+    })
+    .await;
+    // B ist eine Weile weg; A versucht es weiter (1, 2, 4 … s).
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let b = launch_at(&d.0, store, key, &name, addr, TestHooks::default()).await;
+    // Ohne erneutes `connect`: A verbindet sich von selbst.
+    wait_until(Duration::from_secs(10), "wieder verbunden", || {
+        a.connected(&b) && b.connected(&a)
+    })
+    .await;
+    let id = notes(&b, 1, "nach Neustart")[0].clone();
+    wait_until(Duration::from_secs(5), "Notiz auf A", || a.has_doc(&id)).await;
+    a.clean();
+    b.clean();
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removed_peer_is_rejected() {
+    let d = tmp("node-removed");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    b.connect(&a);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+    assert_eq!(a.run.rejected_attempts(), 0);
+
+    a.run.remove_peer(&b.id()).unwrap();
+    assert!(a.status_of(&b).is_none());
+    assert!(a.peer(&b).is_none());
+    assert!(a.store.lock().unwrap().peer_removed(&b.fp()).unwrap());
+    wait_until(Duration::from_secs(5), "Sitzung beendet", || {
+        !b.connected(&a) && a.run.status().is_empty()
+    })
+    .await;
+    // B versucht es weiter (es kennt A noch): Der Handshake scheitert, A zählt nur.
+    b.connect(&a);
+    wait_until(Duration::from_secs(10), "abgewiesene Versuche", || {
+        a.run.rejected_attempts() >= 2
+    })
+    .await;
+    wait_until(Duration::from_secs(5), "Fehler auf B", || {
+        b.status_of(&a)
+            .is_some_and(|s| !s.connected && !s.last_error.is_empty())
+    })
+    .await;
+    assert!(a.run.status().is_empty());
+    assert!(a.peer(&b).is_none());
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stranger_attempts_counted_not_served() {
+    let d = tmp("node-stranger");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let x = dev(&d.0, &s, "dev-x").await;
+    notes(&x, 2, "fremd");
+    // X kennt A, A kennt X nicht.
+    let peer = SyncPeer {
+        device_id: a.id(),
+        name: "A".into(),
+        fingerprint: a.fp(),
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: "0.2.0".into(),
+        schema_version: 18,
+        paired_at: 1,
+        last_check: None,
+    };
+    x.store.lock().unwrap().add_sync_peer(&peer).unwrap();
+    let root = a.root();
+    x.connect(&a);
+    // X versucht es mit Wartezeit erneut; jeder Versuch zählt, keiner wird bedient.
+    wait_until(Duration::from_secs(10), "zwei abgewiesene Versuche", || {
+        a.run.rejected_attempts() >= 2
+    })
+    .await;
+    assert!(a.run.status().is_empty());
+    assert!(a.store.lock().unwrap().sync_peers().unwrap().is_empty());
+    assert_eq!(a.root(), root, "nichts übernommen");
+    assert!(!x.status_of(&a).unwrap().connected);
+    x.run.stop().await;
+
+    // Zu viele Verbindungen vor der Anmeldung: Überzählige werden sofort geschlossen und
+    // gezählt; der Port bleibt für andere erreichbar.
+    let before = a.run.rejected_attempts();
+    let mut idle = Vec::new();
+    for _ in 0..24 {
+        idle.push(tokio::net::TcpStream::connect(a.run.addr).await.unwrap());
+    }
+    wait_until(Duration::from_secs(5), "Überzählige gezählt", || {
+        a.run.rejected_attempts() >= before + 8
+    })
+    .await;
+    drop(idle);
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    b.connect(&a);
+    wait_until(CONVERGE, "danach normal verbunden", || {
+        a.connected(&b) && b.connected(&a)
+    })
+    .await;
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn second_pairing_is_busy() {
+    let d = tmp("node-busy");
+    let s = seed(&d.0);
+    // A beantwortet Kopplungsanfragen nicht (die erste Kopplung bleibt offen).
+    let store = Arc::new(Mutex::new({
+        let info = s
+            .backup_now(&d.0.join("twin-backups"), Reason::Manual, now_ms())
+            .unwrap();
+        std::fs::create_dir_all(d.0.join("dev-a")).unwrap();
+        std::fs::rename(
+            s.backup_dir(&d.0.join("twin-backups"))
+                .join(&info.file_name),
+            d.0.join("dev-a").join("weile.db"),
+        )
+        .unwrap();
+        open_lib(&d.0, "dev-a")
+    }));
+    let a = start(config(&d.0, store, "dev-a", TestHooks::default()))
+        .await
+        .unwrap();
+    let mut requests = a.pairing_requests();
+    let b = dev(&d.0, &s, "dev-b").await;
+    let c = dev(&d.0, &s, "dev-c").await;
+    let addr = a.addr;
+    let first = tokio::spawn(async move {
+        let r = b.run.pair(addr).await;
+        b.run.stop().await;
+        r
+    });
+    let held = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // Die zweite Kopplung wird sofort abgewiesen, nicht erst nach dem Zeitlimit.
+    let err = tokio::time::timeout(Duration::from_secs(5), c.run.pair(addr))
+        .await
+        .expect("sofort abgewiesen")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("schon eine Kopplung") || err.contains("Another pairing"),
+        "{err}"
+    );
+    held.confirm(false);
+    assert!(first.await.unwrap().is_err());
+    c.run.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_closes_port() {
+    let d = tmp("node-stop");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    a.connect(&b);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b)).await;
+    let (_, _, _, addr) = a.stop().await;
+    let again = tokio::net::TcpListener::bind(addr).await;
+    assert!(again.is_ok(), "Port frei nach stop: {again:?}");
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removal_propagates_to_all_devices() {
+    let d = tmp("node-trio");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    let c = dev(&d.0, &s, "dev-c").await;
+    notes(&a, 2, "A");
+    notes(&c, 2, "C");
+    couple(&a, &b).await;
+    couple(&a, &c).await;
+    couple(&b, &c).await;
+    b.connect(&a);
+    c.connect(&a);
+    c.connect(&b);
+    wait_until(CONVERGE, "alle verbunden", || {
+        a.connected(&b) && a.connected(&c) && b.connected(&c)
+    })
+    .await;
+    converge(&[&a, &b, &c]).await;
+
+    // A entfernt C: B vergisst C ebenfalls, beide weisen C danach ab.
+    a.run.remove_peer(&c.id()).unwrap();
+    wait_until(CONVERGE, "B vergisst C", || {
+        b.peer(&c).is_none() && b.status_of(&c).is_none()
+    })
+    .await;
+    assert!(b.store.lock().unwrap().peer_removed(&c.fp()).unwrap());
+    wait_until(Duration::from_secs(15), "C von beiden abgewiesen", || {
+        a.run.rejected_attempts() >= 1 && b.run.rejected_attempts() >= 1
+    })
+    .await;
+    assert!(!c.connected(&a) && !c.connected(&b));
+    // C selbst vergisst niemanden.
+    assert!(c.peer(&a).is_some() && c.peer(&b).is_some());
+    converge(&[&a, &b]).await;
+
+    // A koppelt C erneut: A nimmt C wieder an, B bleibt ohne C, bis es selbst koppelt.
+    couple(&a, &c).await;
+    c.connect(&a);
+    wait_until(CONVERGE, "A und C wieder verbunden", || {
+        a.connected(&c) && c.connected(&a)
+    })
+    .await;
+    let id = notes(&c, 1, "wieder da")[0].clone();
+    wait_until(CONVERGE, "Notiz von C auf B (über A)", || b.has_doc(&id)).await;
+    converge(&[&a, &b, &c]).await;
+    assert!(!b.store.lock().unwrap().peer_removed(&c.fp()).unwrap());
+    assert!(b.peer(&c).is_none(), "B koppelt nicht von selbst");
+    assert!(!b.connected(&c));
+    let rejected = b.run.rejected_attempts();
+    c.connect(&b);
+    wait_until(Duration::from_secs(10), "B weist C weiter ab", || {
+        b.run.rejected_attempts() > rejected
+    })
+    .await;
+    for x in [&a, &b, &c] {
+        x.clean();
+    }
+    for x in [a, b, c] {
+        x.run.stop().await;
+    }
+}
+
+impl Dev {
+    fn status_of_id(&self, id: &str) -> Option<PeerStatus> {
+        self.run.status().into_iter().find(|s| s.device_id == id)
+    }
+}

@@ -186,6 +186,31 @@ pub(crate) async fn pair_as_responder(
     .await
 }
 
+/// Weist eine Kopplung ab, weil schon eine läuft: `Error { code: "busy" }`, dann Ende. Die
+/// Gegenstelle schickt zuerst ihre Begrüßung und liest dann; sie bekommt so den Grund.
+pub(crate) async fn refuse_busy(stream: PairingStream, text: &str) {
+    let (mut r, mut w) = tokio::io::split(stream.io);
+    let _ = write_msg(
+        &mut w,
+        &Msg::Error {
+            code: "busy".into(),
+            message: text.to_string(),
+        },
+    )
+    .await;
+    let _ = w.shutdown().await;
+    // Bis zum Ende der Gegenstelle lesen (begrenzt), damit die Meldung nicht durch ein
+    // Zurücksetzen der Verbindung verloren geht.
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        for _ in 0..4 {
+            if read_msg(&mut r).await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
 fn random_nonce() -> Result<[u8; 32]> {
     let mut n = [0u8; 32];
     getrandom::fill(&mut n).map_err(|e| {

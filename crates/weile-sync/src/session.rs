@@ -69,7 +69,7 @@ use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPe
 use crate::attachments::Fetch;
 use crate::check::{CheckState, Job};
 use crate::frame::{encode, read_msg, write_frame, write_msg, MAX_FRAME};
-use crate::hello::{check_hello, Hello, HelloOutcome, CLOCK_SKEW_WARN_MS};
+use crate::hello::{check_hello, Hello, HelloOutcome};
 use crate::msg::Msg;
 use crate::node::{now_ms, with_store, Node, Registration, HANDSHAKE_TIMEOUT};
 use crate::pairing::{clean, peer_error, MAX_NAME, MAX_VERSION};
@@ -141,6 +141,9 @@ async fn session(
     let theirs = match checked_hello(theirs, peer) {
         Ok(h) => h,
         Err(e) => {
+            if !initiated {
+                node.count_rejected(Some(&peer.device_id));
+            }
             farewell_early(&mut w, &mut r, Some(&e)).await;
             return Err(e);
         }
@@ -159,10 +162,14 @@ async fn session(
     );
     match check_hello(&own, &theirs) {
         Err(e) => {
+            if !initiated {
+                node.count_rejected(Some(&peer.device_id));
+            }
             farewell_early(&mut w, &mut r, Some(&e)).await;
             return Err(e);
         }
         Ok(HelloOutcome::Paused(text)) => {
+            node.note_hello(&peer.device_id, Some(text.clone()), None);
             // Versionen der Gegenstelle für die Statusanzeige; der Text landet über den Fehler in
             // `last_error`.
             node.update_peer(&peer.device_id, move |p| {
@@ -177,11 +184,8 @@ async fn session(
             return Err(e);
         }
         Ok(HelloOutcome::Ok { clock_skew_ms }) => {
-            // Die Statusanzeige (Aufgabe 13) zeigt den Hinweis; bis dahin nur im Protokoll.
-            if clock_skew_ms >= CLOCK_SKEW_WARN_MS {
-                let (name, min) = (&peer.name, clock_skew_ms / 60_000);
-                eprintln!("weile: Uhr von {name} weicht um {min} min ab");
-            }
+            // Für die Statusanzeige (Hinweis ab 5 min); „pausiert“ ist vorbei.
+            node.note_hello(&peer.device_id, None, Some(clock_skew_ms));
         }
     }
     if theirs.joining {
@@ -836,11 +840,19 @@ impl Exchange {
     pub(crate) async fn import(&self, pkg: ChangePackage) -> Result<()> {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
-        with_store(&self.node.store, move |s| {
-            s.import_changes(&pkg, now_ms())?;
-            Ok(())
+        let report = with_store(&self.node.store, move |s| {
+            Ok(s.import_changes(&pkg, now_ms())?)
         })
-        .await
+        .await?;
+        self.forget_removed(&report.peers_removed);
+        Ok(())
+    }
+
+    /// Eingespielte Entfernen-Datensätze haben Gegenstellen gelöscht: deren Sitzungen beenden.
+    fn forget_removed(&self, ids: &[String]) {
+        for id in ids {
+            self.node.forget_peer(id);
+        }
     }
 
     /// Spielt Datensätze außerhalb des Paketstroms ein (Antwort auf `Want`, Reparatur): nur, was
@@ -850,10 +862,12 @@ impl Exchange {
     pub(crate) async fn import_repair(&self, pkg: ChangePackage) -> Result<usize> {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
-        with_store(&self.node.store, move |s| {
-            Ok(s.import_repair(&pkg, now_ms())?.ahead)
+        let report = with_store(&self.node.store, move |s| {
+            Ok(s.import_repair(&pkg, now_ms())?)
         })
-        .await
+        .await?;
+        self.forget_removed(&report.peers_removed);
+        Ok(report.ahead)
     }
 
     /// `Bye`, Schreibseite schließen, kurz auf das Ende der Gegenstelle warten.

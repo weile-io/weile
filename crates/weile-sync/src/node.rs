@@ -11,25 +11,43 @@
 //! Je Gegenstelle gibt es höchstens eine Sitzung. Verbinden sich beide gleichzeitig, bleibt die
 //! Verbindung, die das Gerät mit der kleineren Gerätekennung aufgebaut hat (beide Seiten
 //! entscheiden gleich); die andere wird mit `Bye` geschlossen.
+//!
+//! **Verbindung halten.** Zu jeder gekoppelten Gegenstelle mit bekannter Adresse hält ein
+//! Wächter (`keep`) die Verbindung: Endet die Sitzung oder scheitert ein Versuch, versucht er es
+//! nach 1, 2, 4 … höchstens 60 s erneut; nach einer zustande gekommenen Sitzung beginnt die
+//! Wartezeit wieder bei 1 s. Läuft schon eine Sitzung (auch eine eingehende), wartet er.
+//! `Running::connect` verbindet sofort und startet den Wächter, falls es keinen gibt.
+//!
+//! **Abgewiesene Versuche.** Verbindungen, die vor dem Datenaustausch abgewiesen werden
+//! (unbekannter oder entfernter Schlüssel, falsche Kennung in der Begrüßung, zu viele
+//! Verbindungen vor der Anmeldung), zählen nur: knotenweit in `Running::rejected_attempts`,
+//! zusätzlich je Gegenstelle in `PeerStatus::rejected_attempts`, wenn der Versuch einer gekoppelten
+//! Gegenstelle zuzuordnen ist. Es gibt keine Meldung je Versuch.
+//!
+//! **Grenzen.** Höchstens [`MAX_PRE_AUTH`] Verbindungen gleichzeitig vor dem Ende des
+//! TLS-Handshakes; weitere werden sofort geschlossen (und gezählt). Höchstens eine Kopplung
+//! zugleich; eine zweite bekommt `Error { code: "busy" }`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use weile_core::{tr, Store, SyncObject, SyncPeer};
 
 use crate::check::{CheckReport, Job, JobKind};
-use crate::hello::{Hello, PROTOCOL_VERSION};
-use crate::pairing::{pair_as_initiator, pair_as_responder, PairingRequest, PairingStream};
+use crate::hello::{Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
+use crate::pairing::{
+    pair_as_initiator, pair_as_responder, refuse_busy, PairingRequest, PairingStream,
+};
 use crate::session;
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
 use crate::{Identity, Result, SyncError};
@@ -46,6 +64,12 @@ const PREFACE_PAIR: u8 = b'P';
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange wartet `stop` auf das geordnete Ende der Verbindungen, dann wird abgebrochen.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// Höchstens so viele eingehende Verbindungen zugleich vor dem Ende des TLS-Handshakes.
+pub const MAX_PRE_AUTH: usize = 16;
+/// Wartezeit vor dem ersten erneuten Verbindungsversuch; sie verdoppelt sich je Fehlschlag.
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+/// Längste Wartezeit zwischen zwei Verbindungsversuchen.
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 pub struct Config {
     pub store: Arc<Mutex<Store>>,
@@ -135,6 +159,8 @@ pub struct TestHooks {
     pub chunk_delay_ms: Option<u64>,
     /// Solange gesetzt, bleiben Anfragen nach Anhang-Stücken unbeantwortet (Übertragung steht).
     pub stall_chunks: Option<Arc<AtomicBool>>,
+    /// Verschiebt die Uhrzeit in der eigenen Begrüßung um so viele ms (falsch gehende Uhr).
+    pub clock_offset_ms: Option<i64>,
     pub stats: Arc<TestStats>,
 }
 
@@ -195,16 +221,12 @@ impl Running {
         self.node.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// Baut im Hintergrund eine Sitzung zur gekoppelten Gegenstelle `device_id` auf. Fehler
-    /// landen in deren `last_error`.
+    /// Baut im Hintergrund sofort eine Sitzung zur gekoppelten Gegenstelle `device_id` unter
+    /// `address` auf (eine laufende, von diesem Gerät aufgebaute wird ersetzt) und hält die
+    /// Verbindung danach (siehe Moduldoku). Fehler landen in deren `last_error`.
     pub fn connect(&self, device_id: &str, address: SocketAddr) {
-        let node = self.node.clone();
-        let device_id = device_id.to_string();
-        self.node.spawn(async move {
-            if let Err(e) = connect_session(node.clone(), &device_id, address).await {
-                node.record_error(&device_id, &e).await;
-            }
-        });
+        lock_plain(&self.node.dial).insert(device_id.to_string(), address);
+        self.node.keep(device_id, true);
     }
 
     /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). Der Code erscheint
@@ -275,13 +297,93 @@ impl Running {
         self.node.run_job(device_id, JobKind::Resync).await
     }
 
-    /// Gerätekennungen der Gegenstellen mit laufender Sitzung (sortiert). Nur für Tests, bis
-    /// Aufgabe 13 den Status liefert.
+    /// Gerätekennungen der Gegenstellen mit laufender Sitzung (sortiert). Nur für Tests.
     #[doc(hidden)]
     pub fn sessions(&self) -> Vec<String> {
         let mut v: Vec<String> = lock_plain(&self.node.sessions).keys().cloned().collect();
         v.sort();
         v
+    }
+}
+
+/// Zustand einer Gegenstelle für die Anzeige.
+///
+/// - `paused`: Text, wenn die letzte Begrüßung verschiedene Versionen ergab (bis zur nächsten
+///   zustande gekommenen Sitzung);
+/// - `clock_skew_ms`: Uhrenunterschied laut letzter Begrüßung, nur ab 5 min (Hinweis);
+/// - `rejected_attempts`: abgewiesene Verbindungsversuche mit dem Schlüssel dieser Gegenstelle
+///   (etwa falsche Kennung in der Begrüßung). Unbekannte und entfernte Schlüssel zählt nur
+///   `Running::rejected_attempts`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PeerStatus {
+    pub device_id: String,
+    pub name: String,
+    pub connected: bool,
+    pub last_sync: Option<i64>,
+    pub last_seen: Option<i64>,
+    pub paused: Option<String>,
+    pub last_error: String,
+    pub clock_skew_ms: Option<i64>,
+    pub open_conflicts: usize,
+    pub open_questions: usize,
+    pub rejected_attempts: u32,
+}
+
+impl Running {
+    /// Zustand aller gekoppelten Gegenstellen (Reihenfolge wie `sync_peers`). `open_conflicts`
+    /// und `open_questions` gelten für die ganze Bibliothek, stehen also bei jeder Gegenstelle
+    /// gleich. Ist die Bibliothek nicht lesbar, ist die Liste leer.
+    pub fn status(&self) -> Vec<PeerStatus> {
+        let read = || -> Result<_> {
+            let s = lock(&self.node.store)?;
+            let mut peers = Vec::new();
+            for p in s.sync_peers()? {
+                if !s.peer_removed(&p.fingerprint)? {
+                    peers.push(p);
+                }
+            }
+            Ok((peers, s.sync_conflicts()?.len(), s.purge_questions()?.len()))
+        };
+        let Ok((peers, conflicts, questions)) = read() else {
+            return Vec::new();
+        };
+        let connected: HashSet<String> = lock_plain(&self.node.sessions).keys().cloned().collect();
+        let paused = lock_plain(&self.node.paused).clone();
+        let skew = lock_plain(&self.node.skew).clone();
+        let rejected = lock_plain(&self.node.rejected_by).clone();
+        peers
+            .into_iter()
+            .map(|p| PeerStatus {
+                connected: connected.contains(&p.device_id),
+                paused: paused.get(&p.device_id).cloned(),
+                clock_skew_ms: skew.get(&p.device_id).copied(),
+                rejected_attempts: rejected.get(&p.device_id).copied().unwrap_or(0),
+                open_conflicts: conflicts,
+                open_questions: questions,
+                last_sync: p.last_sync,
+                last_seen: p.last_seen,
+                last_error: p.last_error,
+                name: p.name,
+                device_id: p.device_id,
+            })
+            .collect()
+    }
+
+    /// Entfernt die Gegenstelle `device_id` auf allen Geräten: Sie wird hier sofort getrennt und
+    /// vergessen, ihr Schlüssel danach abgewiesen; der Entfernen-Datensatz geht mit dem nächsten
+    /// Paket an die anderen Gegenstellen, die sie ebenso vergessen. Unbekannte Kennung ist kein
+    /// Fehler.
+    pub fn remove_peer(&self, device_id: &str) -> Result<()> {
+        lock(&self.node.store)?.remove_paired_peer(device_id, now_ms())?;
+        self.node.forget_peer(device_id);
+        self.notify_changed();
+        Ok(())
+    }
+
+    /// Verbindungen, die vor dem Datenaustausch abgewiesen wurden (seit dem Start, alle
+    /// zusammen, auch von unbekannten Geräten).
+    pub fn rejected_attempts(&self) -> u32 {
+        self.node.rejected.load(Ordering::Relaxed)
     }
 }
 
@@ -301,6 +403,17 @@ pub async fn start(config: Config) -> Result<Running> {
     *lock_plain(&node.pair_rx) = Some(pair_rx);
     let accept = node.clone();
     node.spawn(async move { accept_loop(accept, listener).await });
+    let known: Vec<String> = with_store(&node.store, |s| {
+        Ok(s.sync_peers()?
+            .into_iter()
+            .filter(|p| p.address.parse::<SocketAddr>().is_ok())
+            .map(|p| p.device_id)
+            .collect())
+    })
+    .await?;
+    for id in known {
+        node.keep(&id, false);
+    }
     Ok(Running { addr, node })
 }
 
@@ -357,6 +470,24 @@ pub(crate) struct Node {
     /// Ergebnis der letzten automatischen Prüfung je Gegenstelle (für die Statusanzeige).
     pub(crate) reports: Mutex<HashMap<String, CheckReport>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Abgewiesene Verbindungen insgesamt und je gekoppelter Gegenstelle.
+    rejected: AtomicU32,
+    rejected_by: Mutex<HashMap<String, u32>>,
+    /// Plätze für Verbindungen vor dem Ende des TLS-Handshakes.
+    pre_auth: Arc<Semaphore>,
+    /// Es läuft eine Kopplung (höchstens eine je Knoten).
+    pairing: AtomicBool,
+    /// Je Gegenstelle: Pausiert-Text und Uhrenunterschied der letzten Begrüßung.
+    paused: Mutex<HashMap<String, String>>,
+    skew: Mutex<HashMap<String, i64>>,
+    /// Wächter je Gegenstelle (Weckruf = sofort verbinden).
+    keepers: Mutex<HashMap<String, watch::Sender<u64>>>,
+    /// Adressen aus `Running::connect` (gehen der gespeicherten vor).
+    dial: Mutex<HashMap<String, SocketAddr>>,
+    /// Zähler: Eine Sitzung wurde an- oder abgemeldet.
+    session_events: watch::Sender<u64>,
+    /// Zustande gekommene Sitzungen je Gegenstelle.
+    epochs: Mutex<HashMap<String, u64>>,
 }
 
 /// Eine registrierte Sitzung.
@@ -387,6 +518,10 @@ impl Drop for Registration {
         if map.get(&self.peer).is_some_and(|s| s.conn == self.conn) {
             map.remove(&self.peer);
         }
+        drop(map);
+        self.node
+            .session_events
+            .send_modify(|n| *n = n.wrapping_add(1));
     }
 }
 
@@ -423,6 +558,16 @@ impl Node {
             damaged: Mutex::new(None),
             reports: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
+            rejected: AtomicU32::new(0),
+            rejected_by: Mutex::new(HashMap::new()),
+            pre_auth: Arc::new(Semaphore::new(MAX_PRE_AUTH)),
+            pairing: AtomicBool::new(false),
+            paused: Mutex::new(HashMap::new()),
+            skew: Mutex::new(HashMap::new()),
+            keepers: Mutex::new(HashMap::new()),
+            dial: Mutex::new(HashMap::new()),
+            session_events: watch::channel(0).0,
+            epochs: Mutex::new(HashMap::new()),
         })
     }
 
@@ -443,6 +588,11 @@ impl Node {
             for h in &handles {
                 h.abort();
             }
+            // Abgebrochene Aufgaben geben ihre Verbindungen (und den Port) frei, sobald sie
+            // fallen gelassen sind.
+            for h in handles {
+                let _ = tokio::time::timeout(Duration::from_millis(500), h).await;
+            }
         }
     }
 
@@ -450,6 +600,7 @@ impl Node {
     /// Gerät will die Bibliothek der Gegenstelle übernehmen; die Begrüßung trägt dann keine
     /// eigene Bibliothekskennung. Eine normale Kopplung schickt sie immer mit.
     pub(crate) async fn pair(&self, address: SocketAddr, joining: bool) -> Result<SyncPeer> {
+        let _slot = self.pairing_slot().ok_or_else(pairing_busy)?;
         let mut tcp = timed(TcpStream::connect(address)).await??;
         timed(tcp.write_all(&[PREFACE_PAIR])).await??;
         let stream = timed(PairingStream::connect(&self.identity, tcp)).await??;
@@ -506,7 +657,7 @@ impl Node {
             library_id,
             device_id: self.device_id.clone(),
             name: self.device_name.clone(),
-            wall_ms: now_ms(),
+            wall_ms: now_ms() + self.hooks.clock_offset_ms.unwrap_or(0),
             vector,
             joining: false,
         })
@@ -524,7 +675,7 @@ impl Node {
             library_id: None,
             device_id: self.device_id.clone(),
             name: self.device_name.clone(),
-            wall_ms: now_ms(),
+            wall_ms: now_ms() + self.hooks.clock_offset_ms.unwrap_or(0),
             vector: BTreeMap::new(),
             joining: true,
         }
@@ -572,6 +723,12 @@ impl Node {
                 att_progress: att_progress.clone(),
             },
         );
+        drop(map);
+        *lock_plain(&self.epochs)
+            .entry(peer.to_string())
+            .or_default() += 1;
+        lock_plain(&self.paused).remove(peer);
+        self.session_events.send_modify(|n| *n = n.wrapping_add(1));
         Some(Registration {
             node: self.clone(),
             peer: peer.to_string(),
@@ -687,6 +844,112 @@ impl Node {
         .await
     }
 
+    /// Zählt eine vor dem Datenaustausch abgewiesene Verbindung; mit `peer` auch bei dieser
+    /// gekoppelten Gegenstelle.
+    pub(crate) fn count_rejected(&self, peer: Option<&str>) {
+        self.rejected.fetch_add(1, Ordering::Relaxed);
+        if let Some(p) = peer {
+            *lock_plain(&self.rejected_by)
+                .entry(p.to_string())
+                .or_default() += 1;
+        }
+    }
+
+    /// Ergebnis der Begrüßung für den Status: Pausiert-Text (`None` = nicht pausiert) und
+    /// Uhrenunterschied (gemerkt nur ab dem Hinweis-Schwellwert).
+    pub(crate) fn note_hello(&self, peer: &str, paused: Option<String>, skew_ms: Option<i64>) {
+        match paused {
+            Some(text) => lock_plain(&self.paused).insert(peer.to_string(), text),
+            None => lock_plain(&self.paused).remove(peer),
+        };
+        match skew_ms.filter(|s| *s >= CLOCK_SKEW_WARN_MS) {
+            Some(s) => lock_plain(&self.skew).insert(peer.to_string(), s),
+            None => lock_plain(&self.skew).remove(peer),
+        };
+    }
+
+    /// Belegt die einzige Kopplung dieses Knotens; `None`, wenn schon eine läuft.
+    fn pairing_slot(&self) -> Option<PairingSlot<'_>> {
+        (!self.pairing.swap(true, Ordering::SeqCst)).then_some(PairingSlot(&self.pairing))
+    }
+
+    /// Die Gegenstelle ist entfernt (hier oder im Verbund): Sitzung beenden, Wächter wecken (er
+    /// endet dann), Statusangaben vergessen.
+    pub(crate) fn forget_peer(&self, device_id: &str) {
+        if let Some(slot) = lock_plain(&self.sessions).get(device_id) {
+            slot.cancel.send_replace(true);
+        }
+        lock_plain(&self.dial).remove(device_id);
+        lock_plain(&self.paused).remove(device_id);
+        lock_plain(&self.skew).remove(device_id);
+        lock_plain(&self.rejected_by).remove(device_id);
+        if let Some(wake) = lock_plain(&self.keepers).get(device_id) {
+            wake.send_modify(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    fn has_session(&self, device_id: &str) -> bool {
+        lock_plain(&self.sessions).contains_key(device_id)
+    }
+
+    fn epoch(&self, device_id: &str) -> u64 {
+        lock_plain(&self.epochs)
+            .get(device_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Startet den Wächter für `device_id`, falls es keinen gibt; `now` = sofort verbinden (auch
+    /// wenn schon eine Sitzung läuft).
+    pub(crate) fn keep(self: &Arc<Self>, device_id: &str, now: bool) {
+        let mut keepers = lock_plain(&self.keepers);
+        if let Some(wake) = keepers.get(device_id) {
+            if now {
+                wake.send_modify(|n| *n = n.wrapping_add(1));
+            }
+            return;
+        }
+        if *self.stop.borrow() {
+            return;
+        }
+        let (wake, rx) = watch::channel(0);
+        keepers.insert(device_id.to_string(), wake);
+        drop(keepers);
+        let (node, id) = (self.clone(), device_id.to_string());
+        self.spawn(async move { keep(node, id, rx, now).await });
+    }
+
+    /// Wächter beenden, außer er wurde inzwischen geweckt (dann `false`).
+    fn retire_keeper(&self, device_id: &str, wake: &watch::Receiver<u64>) -> bool {
+        let mut keepers = lock_plain(&self.keepers);
+        if wake.has_changed().unwrap_or(false) {
+            return false;
+        }
+        keepers.remove(device_id);
+        true
+    }
+
+    /// Adresse für die Gegenstelle: aus `connect` oder gespeichert. `None`, wenn sie nicht (mehr)
+    /// gekoppelt ist oder keine Adresse hat.
+    async fn dial_target(&self, device_id: &str) -> Result<Option<SocketAddr>> {
+        let id = device_id.to_string();
+        let stored = with_store(&self.store, move |s| {
+            let Some(p) = s.sync_peers()?.into_iter().find(|p| p.device_id == id) else {
+                return Ok(None);
+            };
+            if s.peer_removed(&p.fingerprint)? {
+                return Ok(None);
+            }
+            Ok(Some(p.address))
+        })
+        .await?;
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let dial = lock_plain(&self.dial).get(device_id).copied();
+        Ok(dial.or_else(|| stored.parse().ok()))
+    }
+
     /// Fehler einer Verbindung bei der Gegenstelle vermerken (bei „pausiert“ nur der Hinweis).
     pub(crate) async fn record_error(&self, device_id: &str, e: &SyncError) {
         let text = match e {
@@ -699,6 +962,113 @@ impl Node {
     }
 }
 
+/// Belegte Kopplung; gibt sie beim Fallenlassen frei.
+struct PairingSlot<'a>(&'a AtomicBool);
+
+impl Drop for PairingSlot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Text für eine Kopplung, während schon eine läuft.
+pub(crate) fn pairing_busy() -> SyncError {
+    SyncError::Rejected(pairing_busy_text())
+}
+
+pub(crate) fn pairing_busy_text() -> String {
+    tr!(
+        "Es läuft schon eine Kopplung, bitte später erneut versuchen",
+        "Another pairing is in progress, please try again later"
+    )
+}
+
+/// Hält die Verbindung zur Gegenstelle `id` (siehe Moduldoku). Endet mit dem Knoten oder wenn
+/// die Gegenstelle nicht mehr gekoppelt ist oder keine Adresse hat.
+async fn keep(node: Arc<Node>, id: String, mut wake: watch::Receiver<u64>, mut now: bool) {
+    let mut stop = node.stop_signal();
+    let mut sessions = node.session_events.subscribe();
+    // Laufender Versuch (samt Sitzung): Ende-Signal und Stand der Sitzungen beim Start.
+    let mut attempt: Option<(oneshot::Receiver<()>, u64)> = None;
+    let mut delay = Duration::ZERO;
+    let mut next = tokio::time::Instant::now();
+    let mut was_connected = false;
+    loop {
+        if *stop.borrow() {
+            return;
+        }
+        // Weckruf (auch während der letzten Runde eingetroffen): sofort verbinden.
+        if wake.has_changed().unwrap_or(false) {
+            wake.borrow_and_update();
+            now = true;
+        }
+        let address = match node.dial_target(&id).await {
+            Ok(Some(a)) => a,
+            Ok(None) => {
+                if node.retire_keeper(&id, &wake) {
+                    return;
+                }
+                continue;
+            }
+            // Bibliothek gerade nicht lesbar: später erneut.
+            Err(_) => {
+                tokio::time::sleep(RETRY_FIRST).await;
+                continue;
+            }
+        };
+        sessions.borrow_and_update();
+        let connected = node.has_session(&id);
+        if connected {
+            was_connected = true;
+        } else if was_connected {
+            // Eine Sitzung ist zu Ende: nach 1 s erneut versuchen.
+            was_connected = false;
+            delay = RETRY_FIRST;
+            next = tokio::time::Instant::now() + delay;
+        }
+        if now || (attempt.is_none() && !connected && tokio::time::Instant::now() >= next) {
+            now = false;
+            let (done, ended) = oneshot::channel();
+            let (n, i) = (node.clone(), id.clone());
+            node.spawn(async move {
+                if let Err(e) = connect_session(n.clone(), &i, address).await {
+                    n.record_error(&i, &e).await;
+                }
+                let _ = done.send(());
+            });
+            attempt = Some((ended, node.epoch(&id)));
+            continue;
+        }
+        let idle = attempt.is_none() && !connected;
+        tokio::select! {
+            _ = stop.changed() => {}
+            r = wake.changed() => {
+                if r.is_err() {
+                    return;
+                }
+                now = true;
+            }
+            _ = sessions.changed() => {}
+            _ = async { (&mut attempt.as_mut().expect("Versuch").0).await }, if attempt.is_some() => {
+                let (_, before) = attempt.take().expect("Versuch");
+                delay = if node.epoch(&id) != before {
+                    // Die Sitzung kam zustande (und ist schon wieder vorbei): von vorn.
+                    RETRY_FIRST
+                } else {
+                    backoff(delay)
+                };
+                next = tokio::time::Instant::now() + delay;
+            }
+            _ = tokio::time::sleep_until(next), if idle => {}
+        }
+    }
+}
+
+/// Wartezeit nach einem weiteren Fehlschlag: 1, 2, 4 … höchstens 60 s.
+fn backoff(previous: Duration) -> Duration {
+    (previous * 2).clamp(RETRY_FIRST, RETRY_MAX)
+}
+
 async fn accept_loop(node: Arc<Node>, listener: TcpListener) {
     let mut stop = node.stop_signal();
     loop {
@@ -706,11 +1076,17 @@ async fn accept_loop(node: Arc<Node>, listener: TcpListener) {
             _ = stop.changed() => break,
             r = listener.accept() => match r {
                 Ok((tcp, _)) => {
+                    // Zu viele Verbindungen vor der Anmeldung: sofort schließen.
+                    let Ok(permit) = node.pre_auth.clone().try_acquire_owned() else {
+                        drop(tcp);
+                        node.count_rejected(None);
+                        continue;
+                    };
                     let n = node.clone();
                     node.spawn(async move {
                         // Fehler eingehender Verbindungen: Bei bekannter Gegenstelle vermerkt die
                         // Sitzung sie selbst; Unbekannte bekommen keinen Eintrag.
-                        let _ = incoming(n, tcp).await;
+                        let _ = incoming(n, tcp, permit).await;
                     });
                 }
                 // Etwa zu viele offene Dateien: kurz warten statt heiß zu laufen.
@@ -720,26 +1096,63 @@ async fn accept_loop(node: Arc<Node>, listener: TcpListener) {
     }
 }
 
-async fn incoming(node: Arc<Node>, mut tcp: TcpStream) -> Result<()> {
+/// Eine eingehende Verbindung. `permit` ist der Platz vor der Anmeldung; er wird nach dem
+/// TLS-Handshake frei.
+async fn incoming(node: Arc<Node>, mut tcp: TcpStream, permit: OwnedSemaphorePermit) -> Result<()> {
     let _ = tcp.set_nodelay(true);
     let mut preface = [0u8; 1];
     timed(tcp.read_exact(&mut preface)).await??;
     match preface[0] {
         PREFACE_SYNC => {
             // Die gekoppelten Fingerabdrücke vorher lesen: Der Prüfer läuft mitten im Handshake
-            // und soll nicht auf die Bibliothek warten.
-            let known: HashSet<String> = with_store(&node.store, |s| {
-                Ok(s.sync_peers()?.into_iter().map(|p| p.fingerprint).collect())
+            // und soll nicht auf die Bibliothek warten. Im Verbund entfernte Schlüssel gelten
+            // nie als gekoppelt, auch wenn noch eine Zeile steht (deren Kennung merkt sich
+            // `stale` für die Zählung).
+            let (known, stale) = with_store(&node.store, |s| {
+                let mut known = HashSet::new();
+                let mut stale = HashMap::new();
+                for p in s.sync_peers()? {
+                    if s.peer_removed(&p.fingerprint)? {
+                        stale.insert(p.fingerprint, p.device_id);
+                    } else {
+                        known.insert(p.fingerprint);
+                    }
+                }
+                Ok((known, stale))
             })
             .await?;
-            let check = PeerCheck::Pinned(Arc::new(move |fp: &str| known.contains(fp)));
-            let tls = timed(TlsAcceptor::from(server_config(&node.identity, check)).accept(tcp))
-                .await??;
+            let refused: Arc<Mutex<Option<String>>> = Arc::default();
+            let seen = refused.clone();
+            let check = PeerCheck::Pinned(Arc::new(move |fp: &str| {
+                let ok = known.contains(fp);
+                if !ok {
+                    *lock_plain(&seen) = Some(fp.to_string());
+                }
+                ok
+            }));
+            let accepted =
+                timed(TlsAcceptor::from(server_config(&node.identity, check)).accept(tcp)).await?;
+            drop(permit);
+            let tls = match accepted {
+                Ok(tls) => tls,
+                Err(e) => {
+                    if let Some(fp) = lock_plain(&refused).take() {
+                        node.count_rejected(stale.get(&fp).map(String::as_str));
+                    }
+                    return Err(e.into());
+                }
+            };
             let fp = peer_fingerprint(tls.get_ref().1)?;
             session::run(node, tls.into(), fp, false, None).await
         }
         PREFACE_PAIR => {
+            let slot = node.pairing_slot();
             let stream = timed(PairingStream::accept(&node.identity, tcp)).await??;
+            drop(permit);
+            if slot.is_none() {
+                refuse_busy(stream, &pairing_busy_text()).await;
+                return Err(pairing_busy());
+            }
             let hello = node.hello(false).await?;
             pair_as_responder(stream, &hello, &node.store, &node.pair_tx, now_ms()).await?;
             Ok(())
@@ -755,7 +1168,10 @@ pub(crate) async fn connect_session(
 ) -> Result<()> {
     let id = device_id.to_string();
     let peer = with_store(&node.store, move |s| {
-        Ok(s.sync_peers()?.into_iter().find(|p| p.device_id == id))
+        match s.sync_peers()?.into_iter().find(|p| p.device_id == id) {
+            Some(p) if !s.peer_removed(&p.fingerprint)? => Ok(Some(p)),
+            _ => Ok(None),
+        }
     })
     .await?
     .ok_or_else(|| {
@@ -845,4 +1261,20 @@ fn job_ended() -> SyncError {
             "Connection ended before the check finished"
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_up_to_a_minute() {
+        let mut d = Duration::ZERO;
+        let mut seen = Vec::new();
+        for _ in 0..9 {
+            d = backoff(d);
+            seen.push(d.as_secs());
+        }
+        assert_eq!(seen, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    }
 }

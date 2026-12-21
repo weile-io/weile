@@ -682,9 +682,11 @@ async fn purged_entries_do_not_block_sync() {
     let b = node(&lib, "dev-b").await;
     let c = node(&lib, "dev-c").await;
     notes(&a, 2, "bleibt");
-    let d = notes(&a, 1, "weg")[0].clone();
+    // Erst koppeln (das schreibt je Schlüssel einen Datensatz), damit D's Einträge die letzten
+    // von A sind.
     pair(&b, &a).await;
     pair(&b, &c).await;
+    let d = notes(&a, 1, "weg")[0].clone();
     a.connect(&b);
     synced(&a, &b).await;
     a.run.stop().await;
@@ -766,8 +768,10 @@ async fn large_want_answer_is_split() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn too_large_want_answer_is_not_marked_unservable() {
     let lib = lib();
+    // Klein genug, dass keine Blockversion hineinpasst, groß genug für das Paket mit dem
+    // Kopplungs-Datensatz von B.
     let hooks = TestHooks {
-        max_frame: Some(200),
+        max_frame: Some(500),
         ..TestHooks::default()
     };
     let (a, b, id) = keep_scenario(&lib, hooks).await;
