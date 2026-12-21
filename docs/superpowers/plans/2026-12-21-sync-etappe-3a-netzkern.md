@@ -578,3 +578,79 @@ der Umsetzung“ und „Nachträge aus der Abschlussprüfung“, sowie `docs/OPE
   <Gerät> übernehmen“ für Objekte, die nach `check_now` in `differing` bleiben) samt Oberfläche.
 - [ ] **Step 2: Run** alle Prüfungen aus den Global Constraints → grün.
 - [ ] **Step 3: Commit** „Sync Etappe 3a: Dokumentation“.
+
+## Nachträge aus der Umsetzung (für die Pläne von Etappe 3b und 4)
+
+### Abweichungen vom Plan (umgesetzt, in der Spec unter „Abweichungen in Etappe 3a“)
+
+- Migration `0018_sync_net.sql` wurde von späteren Aufgaben an Ort und Stelle erweitert (nie
+  ausgeliefert, Schema bleibt 18): zusätzlich `sync_unservable`, `sync_removals`,
+  `sync_peers.last_check`, Protokoll-Art `device_removal`. Protokoll-Arten danach also elf, nicht
+  zehn.
+- Ausführungsreihenfolge 1, 2, 3, 4, 6, 5, 7 … 14 (`gc_attachments_synced` braucht `sync_peers`).
+- Neue Abhängigkeit `rustls-webpki` (nur Zerlegen des Zertifikats für den Fingerabdruck, derselbe
+  Parser wie in rustls); `serde_json` mit Feature `float_roundtrip` im Workspace (kanonisches JSON
+  wird dadurch überall idempotent).
+- `join(config, address, requests: &mpsc::Sender<PairingRequest>)` ohne Parameter `reset_settings`;
+  `Hello` hat ein Feld `joining`. Die Geräteeinstellungen streicht A über
+  `library::DEVICE_SETTINGS`. `join_from_snapshot` bekommt die Geräte-ID des Beitretenden.
+- Ein Port für Kopplung und Sitzung mit 1-Byte-Vorspann (`S`/`P`); Gegenstelle aus dem
+  TLS-Fingerabdruck, `Hello.device_id` muss passen; eine Sitzung je Gegenstelle.
+- Sicherung „vor Sync“ (`BackupReason::BeforeSync`) heißt mit den letzten 8 Hex-Zeichen der
+  Geräte-ID; Frontend-Beschriftung „vor Sync“ / „before sync“ (`src/api/generated.ts` von Hand,
+  `BackupSettings.tsx`, `en.ts`).
+- Entfernen eines Geräts gilt im ganzen Verbund (U2); **U4: endgültig je Fingerabdruck**, Wieder-
+  einstieg nur mit neuem Schlüssel („neu koppeln“). Der Code schreibt bei erneutem Koppeln noch
+  `removed = 0` und wird in der Abschlussrunde von 3a angepasst.
+- Prüfung: kurzer Wurzelvergleich beim Verbinden und nach 30 s Ruhe statt nach jedem Abgleich
+  (U5, Code folgt in der Abschlussrunde); `check_now` mit 60 s Zeitgrenze, pausiert bei
+  Anhang-Fortschritt (U1);
+  `import_repair` hebt `sync_seq` nie an.
+- `src-tauri` ist nicht ganz unverändert (nicht im Container baubar, lokal prüfen):
+  `calendar.rs` (3 Aufrufe mit `now`), `second_backup.rs` (Geräte-ID, `paths()` als 4-Tupel).
+
+### Für Etappe 3b (Oberfläche, mDNS, Betriebssystem)
+
+- **Privater Schlüssel in den Schlüsselbund** (`keyring` ist in `src-tauri` vorhanden); `Identity`
+  speichert nur den PKCS#8-Schlüssel (`to_pkcs8`/`from_pkcs8`), das Zertifikat wird beim Laden neu
+  ausgestellt.
+- **mDNS** `_weile-sync._tcp` mit `libraryId`-Hash und `deviceId` im TXT-Eintrag (keine Klartext-
+  Namen); dazu manuelle Eingabe „Adresse:Port“. Entfernte Geräte versuchen weiter zu verbinden;
+  die annehmende Seite verbindet nach einer Neu-Kopplung nicht von selbst → mit mDNS lösen.
+- **Port-Einstellung** mit eigenem Vorgabewert für TEST/DEV (`Config.listen`); gelauscht wird nur
+  nach `weile_sync::start`.
+- **Seite „Sync“** in den Einstellungen, **Status in der Kopfzeile** (`Running::status()`,
+  `PeerStatus`); dort auch Uhrenabweichung (`clock_skew_ms`, Hinweis ab 5 min) und abgewiesene
+  Verbindungsversuche (`rejected_attempts`) anzeigen.
+- **Texte für macOS „Lokales Netzwerk“ und Windows-Firewall**, Erkennen, wenn kein Gerät gefunden
+  wird (Spec 7).
+- **Neuöffnen der Bibliothek nach `join`**: `join` tauscht den `Store` im gemeinsamen
+  `Arc<Mutex<Store>>` aus; die App muss trotzdem andere Verbindungen darauf (z. B. den MCP-Server)
+  vorher schließen bzw. danach neu aufbauen. Beim Beitritt `discard_empty_documents` und die
+  Schreibsperre beachten.
+- **Fehlgeschlagener Beitritt** lässt die Kopplung auf beiden Seiten bestehen (Bibliotheken
+  verschieden, Sitzungen werden abgewiesen) → Oberfläche muss das anzeigen und aufräumen
+  (Gerät entfernen oder erneut beitreten).
+- **Beitrittswarnung** (Spec 9) um den Hinweis ergänzen: Die Sicherung „vor Sync“ liegt nur lokal
+  und wird nach 30 Tagen aufgeräumt.
+- **Warnung vor `restore_backup` im Verbund**: Das Gerät verlässt den Verbund (`leave_sync`, leert
+  `sync_peers` und `sync_unservable`); danach Beitreten oder allein weiterarbeiten.
+- **`notify_changed` nach jedem Speichern** aufrufen (sonst greift erst der Abfragetakt von
+  250 ms).
+- **Test aus Spec 5:** Jeder Einstellungsschlüssel muss als geteilt oder gerätelokal
+  (`library::DEVICE_SETTINGS`) eingestuft sein.
+- **Kopplungs-Ablehnung** (Gerät schon gekoppelt, „erst entfernen“): Text in beiden Sprachen
+  prüfen; **Bidi-Steuerzeichen** aus Gerätenamen der Gegenstelle entfernen (Namen sind auf 64
+  Zeichen begrenzt, sonst ungeprüft).
+- **„Neu koppeln“** (U4): Oberfläche zum Erzeugen eines neuen Schlüssels für ein entferntes Gerät.
+- **Lokal zu bauen** (im Container nicht möglich): `src-tauri` mit den Änderungen aus
+  `calendar.rs` und `second_backup.rs`, `src/api/generated.ts` (von Hand geändert, mit dem
+  Bindings-Test prüfen).
+
+### Für Etappe 4 (Konflikte, Reparatur)
+
+- **Reparatur Stufe 3** aus Spec 12: „Stand von <Gerät> übernehmen“ für Objekte, die nach
+  `check_now` in `CheckReport.differing` bleiben, samt Oberfläche und Diagnose-Export
+  (`CheckReport::diagnostic_json`).
+- Übrige Punkte aus Etappe 2 (Konflikt-Oberfläche, Platzhalter für leere Löschabfrage-Titel) siehe
+  `docs/OPEN_ITEMS.md` 2k und 2l.

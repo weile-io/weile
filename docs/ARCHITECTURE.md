@@ -240,6 +240,18 @@ origin_device, hlc, at)` holds tombstones (`parent_uid` NULL) and answers to del
 `sync_conflicts(object_kind, object_id, target, kind, winner_uid, other_uids)` the derived
 conflicts (not transferred, every device computes them from the same versions).
 
+Sync network core (migration 0018, schema 18; details in 6.21b): `sync_changes.kind` additionally
+allows `calendar`, `event_note`, `mail_import`, `reminder`, `attachment` and `device_removal`.
+`reminders_sent`, `mail_imports` and `attachments` get `uid`, `origin_device`, `hlc` (immutable
+records, all of them in `sync_set_records(uid, kind, key, record, origin_device, hlc)`);
+`calendars` gets `deleted_at`, `origin_device`, `hlc`, `rev`; `event_notes` is rebuilt with
+`row_uid` (primary key), `origin_device`, `hlc` and no foreign key; `mail_imports.document_id`
+loses its foreign key. New tables: `sync_peers` (paired devices: `device_id`, `name`,
+`fingerprint` UNIQUE, `address`, `acked`, `last_seen`, `last_sync`, `last_error`, `app_version`,
+`schema_version`, `paired_at`, `last_check`), `sync_unservable` (wants nobody can fulfil, with a
+fingerprint of the versions) and `sync_removals` (removal records per key fingerprint). The three
+peer tables are not transferred; the snapshot for joining empties them.
+
 ### Why content per block, structure per document?
 
 If the position were part of every block version, inserting a paragraph at the top would create a
@@ -1346,7 +1358,7 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
     to the device. A database copied to another device keeps the device of existing versions;
     new ones get the new device.
 - **`kind`** in the log is exactly `block`, `structure`, `document`, `person` or `deletion`
-  (`deletion` since stage 2).
+  (`deletion` since stage 2; stage 3a adds six more, see 6.21b).
 
 ### 6.21a Sync between devices (stage 2: merging without a network, 21.12.2026, unreleased)
 
@@ -1451,6 +1463,130 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   device, purge later on the editing one). The guarantee that stays: a version that no deletion
   decision covers is never lost. See OPEN_ITEMS 2k.
 
+### 6.21b Sync between devices (stage 3a: network core, 21.12.2026, unreleased)
+
+Still nothing visible and no way to use sync: no UI, no mDNS, no key chain, nothing in `src-tauri`
+starts it. The new crate `crates/weile-sync` (tokio, rustls) is tested over `127.0.0.1` only.
+Plan: [docs/superpowers/plans/2026-12-21-sync-etappe-3a-netzkern.md](superpowers/plans/2026-12-21-sync-etappe-3a-netzkern.md),
+design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and "Deviations in stage
+3a"). Stage 3b (mDNS, Settings page, status bar, key chain, wiring in `src-tauri`) comes next.
+
+- **Where:** `weile-sync`: `identity`, `tls`, `frame`, `msg`, `hello`, `pairing`, `session`,
+  `attachments`, `join`, `check`, `node`. `weile-core` keeps all merge rules: `sync::peers`
+  (peers, `leave_sync`, snapshot), `sync::sets` (sets), calendars and event notes in `sync`,
+  `Store::import_repair`, `gc_attachments_synced`, `library::join_from_snapshot`.
+  Tests: `crates/weile-sync/tests/{tls,session,join,attachments,check,node}.rs`,
+  `crates/weile-core/tests/sync_{peers,sets,calendar,migration}.rs`.
+- **Identity and TLS:** one Ed25519 key per device (PKCS#8; the self-signed certificate is issued
+  anew on every load). A device is recognised by its **fingerprint**: SHA-256 over the DER of the
+  SubjectPublicKeyInfo, lower-case hex, 64 characters (Syncthing model); name and validity of the
+  certificate do not matter. TLS 1.3 only, rustls with aws-lc-rs (as in `src-tauri`, 6.19), the
+  client certificate is mandatory, no session resumption. Two verifiers: `Pinned` (fingerprint
+  must be in `sync_peers`, asked on every handshake) and `Pairing` (any key that signs the
+  handshake validly). The device ID from `device.json` stays separate from the fingerprint.
+- **One port:** before the TLS handshake the connecting side sends one plaintext byte: `S`
+  session (pinned) or `P` pairing; anything else is closed. A `Pairing` connection can never
+  reach a session (`PairingStream` is a separate type that is consumed at the end). Handshake
+  timeout 10 s, at most 16 connections before the end of the handshake (more are closed and
+  counted), one pairing at a time (a second gets `Error busy`). Nothing listens until
+  `weile_sync::start`.
+- **Frames:** 4 bytes length (big endian) + JSON (`{"t": …}`), at most 16 MiB (larger ends the
+  connection), protocol version 1. Messages: `hello`, `package`, `ack`, `want`, `objects`,
+  `digest_root`, `digest_req`, `digest_objects`, `repair_req`, `repair`, `resync`, `resync_done`,
+  `att_req`, `att_chunk`, `att_missing`, `snapshot_req`, `snapshot_chunk`, `pair`, `bye`, `error`.
+  Change log kinds are exactly `block`, `structure`, `document`, `person`, `deletion`,
+  `calendar`, `event_note`, `mail_import`, `reminder`, `attachment`, `device_removal`.
+- **Pairing with commitment:** B (initiator) sends `Commit = SHA-256(label ‖ nB)`, A answers
+  `nA`, B reveals `nB`, A checks the commitment. Code = first 4 bytes (big endian) of
+  `SHA-256(label ‖ X ‖ fpA ‖ fpB ‖ nA ‖ nB)` mod 10⁶, six digits with leading zeros; `X` is the
+  TLS exporter of this session. Both humans compare the code (`PairingRequest`) and confirm; only
+  if both say yes does each side store the other in `sync_peers`. Without the commitment a
+  man in the middle could try keys until both codes match (about 10⁶ attempts); with it he has
+  one attempt (1 : 10⁶), and a forwarder shows different codes on both sides (different `X`
+  and fingerprints). The fingerprint always comes from the TLS connection, never from a message.
+  Timeout 120 s. A device ID that is already paired with a **different** fingerprint is refused
+  ("remove it first"): the device ID is the origin in the change log. The same fingerprint
+  updates the entry.
+- **Session:** `Hello` (protocol, schema, app version, library ID, device ID, name, wall clock,
+  version vector); the device ID must match the `sync_peers` row for the fingerprint. Different
+  library → rejected; different protocol or schema → nothing transferred, status "paused" naming
+  both versions; clock difference ≥ 300,000 ms is reported (`clock_skew_ms`). Then each side
+  sends `export_changes` after the peer's vector (≤ 500 entries, fewer if the frame would exceed
+  16 MiB), one package at a time, the receiver imports and answers `Ack { covers }`; only then
+  does the sender advance and store `acked`. A connection that breaks before the `Ack` resends
+  from the vector reported next time (import is idempotent). Forwarding follows from the vector
+  covering all origin devices (three devices work through a middle one). If the own vector
+  reaches further than the entries still present (purged), an entry-less package whose `covers`
+  names the remainder is sent. Local saves are pushed on `notify_changed` and otherwise polled
+  every 250 ms (`poll_ms`). One session per peer; if both connect at once the connection made by
+  the device with the smaller ID stays. `last_sync` is set on the transition to "in sync" (both
+  vectors equal and acknowledged, no want, no attachment pending).
+- **Wants (R9):** if a side is level with the peer it asks `wanted_objects` with `Want`; the
+  answer is a series of `Objects` frames under the frame limit ended by an empty one. A single
+  version that does not fit → `Error too_large` (recorded, not remembered). If no connected peer
+  delivers anything that fulfils a want, the target is remembered in `sync_unservable` with a
+  fingerprint of its versions and asked again only when the versions change. Answers are
+  imported with `import_repair`: only entries up to the own vector, `sync_seq` is never raised.
+- **Attachments:** missing files (`missing_attachments`) are requested with `AttReq { hash,
+  offset }` in 1 MiB chunks, parked in `attachments/.part/<hash>`, resumable at the existing
+  length; after the last chunk `store_attachment_file` checks the hash. A wrong hash deletes the
+  part and requests again (at most 3 times per connection, then `last_error`); a peer without the
+  file answers `AttMissing` and another device is tried. `gc_attachments_synced` deletes orphans
+  only directly after a complete exchange with every paired device (both directions confirmed).
+- **Joining:** `join(config, address, requests)` on B: pairing in joining mode (`Hello.joining`,
+  no library ID), then a pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a
+  temp file (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
+  `sync_peers` and `sync_unservable` empty), sends it in 1 MiB chunks (at most 8 GiB, one at a
+  time, otherwise `busy`); B collects into `weile.db.sync-part`, swaps the shared store for a
+  placeholder (closing the old connection), calls `library::join_from_snapshot` (backup "before
+  sync" named with the **last** 8 hex digits of the device ID, `integrity_check`, own device
+  settings kept) and puts the new store into the same `Mutex`; on failure the old library is
+  reopened. B then stores A as a peer in the new library and fetches the attachments. If joining
+  fails after pairing, the pairing stays on both sides (see OPEN_ITEMS 2l).
+- **Check and repair:** `Running::check_now(device)` runs `PRAGMA integrity_check` on both sides
+  (damaged → nothing is compared, `last_error`), compares the root, descends through the buckets
+  to object keys, sends all records of the differing objects both ways (`objects_for_keys`,
+  stage 1), requests missing attachments again and compares once more (stage 2); `differing` is
+  what remains. Time limit 60 s, paused while an attachment transfer makes progress. Automatically:
+  the short root comparison on connecting and after 30 s without a change (decision U5,
+  debounced because the root is recomputed over all objects; the code still compares after every
+  complete exchange until the final fix round of 3a), thoroughly at most once per 24 h (`sync_peers.last_check`),
+  not while attachments are missing. `resync_all` resends everything both ways, then `check_now`.
+  `CheckReport::diagnostic_json` has IDs and check values only. Stage 3 of the repair ("take
+  <device>'s state") is stage 4.
+- **Node:** `start(config) -> Running` with `status() -> Vec<PeerStatus>`, `remove_peer`,
+  `pair`, `pairing_requests`, `connect`, `check_now`, `resync_all`, `notify_changed`,
+  `rejected_attempts`, `stop`. A watcher per peer with a known address reconnects after 1, 2, 4 …
+  at most 60 s. Connections rejected before any data count only (`rejected_attempts`, no message
+  per attempt).
+- **Removing a device (`device_removal`):** `remove_peer` writes a record per fingerprint
+  (`sync_removals`, check value prefix `rmv:`, higher `(hlc, origin_device)` wins) that travels
+  to all paired devices; each forgets the key, closes its session and rejects it afterwards. A
+  record about the own key is rejected. Decision U4: a removal is final per fingerprint; a removed
+  device can only return with a **new key** and normal pairing, because `origin_device` of a
+  record is not authenticated and a forged "undo" would otherwise be possible. (As of this
+  writing the code still lets a re-pairing write `removed = 0`; the change follows in the final
+  fix round of 3a.)
+- **Sets, calendars, event notes (4.10, 4.11):** `mail_import`, `reminder` and `attachment`
+  records are immutable; purging keeps `reminders_sent` (sets only grow). Calendar subscriptions
+  merge per row (higher `(hlc, origin_device, id)`), among non-removed ones with the same URL the
+  smallest `(created_at, id)` is canonical. Event notes are a union of immutable rows; both rows
+  stay when two devices create the same link, reading counts it once and ignores rows whose
+  document is missing or in the trash. `record_mail_import` is immutable; `:` in an incoming
+  reminder ID is rejected.
+- **Hardening and speed (from stage 2):** incoming package checks (Task 1), import with short
+  history (Task 2), `serde_json` with `float_roundtrip` so canonical JSON is idempotent.
+- **Backups:** `BackupReason::BeforeSync` ("before sync", label in the UI); the backup is local
+  only and subject to the normal 30-day rule.
+- **Deviations from the spec** (decided in the plan, user to confirm): 3 split into 3a and 3b;
+  pairing with commitment; TLS 1.3 with pinned keys instead of Noise; calendars, event notes,
+  mail imports and reminders already now; R9 = remember unfulfillable wants; `gc_attachments`
+  only after a complete exchange; removal is global and final per key. See the spec section
+  "Deviations in stage 3a".
+- **Not verified in the CI container:** `src-tauri` (`calendar.rs`: three calls now pass `now`;
+  `second_backup.rs`: device ID, `paths()` is a 4-tuple) and `src/api/generated.ts` (edited by
+  hand for `BackupReason`). See OPEN_ITEMS 2l.
+
 ## 7. Project structure & tools
 
 ```
@@ -1459,6 +1595,7 @@ weile/
 │                             links/tags, search, trash), fully verified with cargo test
 ├─ crates/weile-mcp/        MCP server for AI agents (tools, Markdown, HTTP + token)
 ├─ crates/weile-mail/       Mail inbox: IMAP over TLS, parsing, mail → note (6.20)
+├─ crates/weile-sync/       Sync network core: TLS 1.3 with pinned keys, pairing, session (6.21b)
 ├─ src-tauri/               Tauri shell: thin commands → weile-core, app data directory
 ├─ src/                     React app
 │  ├─ api/                  WeileApi (Tauri) + in-memory variant for browser and tests

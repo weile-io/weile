@@ -449,24 +449,23 @@ order; details in the sections named.
   `empty_trash`, `purge_person` now pass `now()`; GTK libraries missing). This deviates from the
   plan's constraint "src-tauri stays unchanged", which the change to the core signatures
   required. Must be verified with a local build.
-- **Accepted loss (stage 3 decides):** versions covered by a tombstone or a purge answer can be
-  gone everywhere after a later winning "keep" (also with contradictory offline answers). Then
-  `wanted_objects` can stay non-empty forever for such targets and every sync would do a useless
-  refetch round. Options: a grace period before erasing, or remembering wants that cannot be served.
-- `answer_purge_question(keep = false)` does not call `gc_attachments` (stage 3, together with
-  purging by another device).
+- **Accepted loss (decided in stage 3a, R9):** versions covered by a tombstone or a purge answer
+  can be gone everywhere after a later winning "keep" (also with contradictory offline answers).
+  Wants that no connected peer can fulfil are remembered (`sync_unservable`) and asked again only
+  when the versions change; no grace period.
+- `answer_purge_question(keep = false)` does not call `gc_attachments`; in a group
+  `gc_attachments_synced` runs after a complete exchange (stage 3a). Whether the app calls it
+  after a purge answer is for 3b.
 - `covers` in incoming packages is trusted without a check against the delivered `seq` values
-  (stage 3, transport hardening).
+  (stage 3a hardened the import; see 2l for what remains).
 - The purge question's title can be empty on a device that only holds hidden versions; the UI
   needs a placeholder (stage 4).
 - The property tests (150 and 60 seeds) take about 58 s serially in debug, close to the 60 s
   target; `WEILE_SYNC_SEEDS` adjusts.
-- **Spec 4.10/4.11 are not implemented (stage 3, before sync becomes usable):** union of
-  `event_notes`, `mail_imports` and `reminders_sent` across devices, and no duplicate calendar
-  entries. Related: `remove_state` in `sync/materialize.rs` (deletion gate *hide* and "no document
-  version") deletes the `documents` row, which cascade-deletes the local `event_notes` link and
-  sets `mail_imports.document_id` to NULL; nothing restores them when the document reappears.
-  Must be solved together with 4.10.
+- **Spec 4.10/4.11: done in stage 3a** (union of `event_notes`, `mail_imports` and
+  `reminders_sent`, calendar subscriptions row-wise; ARCHITECTURE 6.21b). `event_notes` and
+  `mail_imports.document_id` no longer have foreign keys, so hiding or purging a document no longer
+  cascades. See 2l.
 - **Import cost grows with history (stage 3):** materializing parses every structure tree and
   every block version of an affected document. Measured: releasing a note with ~1,700 blocks and
   ~1,500 structure versions takes ~200–400 ms (release build), about 10× in debug. Parse only
@@ -484,6 +483,51 @@ order; details in the sections named.
   merged winner without asking. Likewise a `deleted` conflict shadows field conflicts among the
   live heads, and resolving it settles them implicitly. Nothing is lost (history keeps all
   versions), but the UI should offer per-field choices or keep a residual conflict row.
+
+## 2l. Sync between devices, stage 3a (network core): not verified
+
+- Implemented on 21.12.2026 (ARCHITECTURE.md 6.21b), not part of a release. Verified with tests in
+  `weile-core` and `weile-sync` over `127.0.0.1` only (pairing, TLS, session, resume after a
+  break, three devices through a middle one, joining by snapshot, attachments, check and repair).
+  No UI, no mDNS, no key chain; real networks, firewalls and real devices are untested.
+- **`src-tauri` and the front end were edited and not compiled in the CI container** (GTK
+  libraries missing), deviating from "src-tauri stays unchanged" (as in stage 2): `calendar.rs`
+  (three calls now pass `now`), `second_backup.rs` (device ID, `paths()` is a 4-tuple),
+  `src/api/generated.ts` (`BackupReason` "beforeSync", by hand; check with the bindings test),
+  `BackupSettings.tsx` and `src/i18n/en.ts` (label "before sync"). Must be verified with a local
+  build.
+- **Removal records are final (decision U4), code still allows undoing:** `origin_device` of a
+  `device_removal` record is not authenticated, so a removed (e.g. stolen) device could forge an
+  "undo". Decision: removal is final per fingerprint, re-pairing needs a **new key** ("re-pair").
+  The code still writes `removed = 0` on re-pairing and lets the newer record win (decision U3,
+  replaced); to be changed in the final fix round of 3a. Until then this is a known gap.
+- **Joining does not yet check the "forgotten" mark before `sync_snapshot`:** a removed device
+  could still ask for a snapshot on the join path (to be fixed in the final round).
+- **Root comparison after every sync is costly** on big libraries. Decided (U5): short check on
+  connecting and after 30 s without a change; the code still compares after every complete
+  exchange and changes in the final fix round of 3a.
+- **A failed join leaves the pairing in place** on both sides although the libraries differ
+  (sessions are rejected for different library IDs). The UI (3b) must show this and offer to
+  remove the device or join again.
+- **Removed devices keep trying to connect**; the accepting side does not connect by itself after
+  a new pairing. Solve with mDNS in 3b.
+- **The "before sync" backup is local only** and cleaned up after 30 days; the join warning must
+  say so (3b).
+- **`join` swaps the store inside the shared `Mutex`**; other connections to the old library
+  (MCP server) must be closed by the app before and opened again after (3b). `join` must respect
+  `discard_empty_documents` and the write lock.
+- **Device names from peers are only length-limited (64), not cleaned:** strip bidi control
+  characters before showing them (3b). Check the locale of the pairing refusal text ("already
+  paired, remove first").
+- **Clock skew and rejected attempts** are available (`PeerStatus`) but not shown anywhere yet.
+- **Test still missing (spec 5):** every settings key must be classified as shared or device-local
+  (`library::DEVICE_SETTINGS`).
+- **Stage 4:** repair stage 3 ("take <device>'s state") for objects that stay in `differing` after
+  `check_now`, with UI and diagnostic export.
+- **Carried over from 2k, still open:** import cost grows with history (stage 2 note; short-history
+  import done), LCS table size in `sync/tree.rs`, `Replaced` in `store_foreign` validation.
+- **Extra crate:** `rustls-webpki` (certificate parsing for the fingerprint); `serde_json` with
+  `float_roundtrip`.
 
 ## 3. Platforms and distribution
 

@@ -126,7 +126,11 @@ Nutzer in Ordnung. Ein Server oder Cloud-Dienst ist nicht nötig und nicht gewol
   Eine **fremde** Version wird nie coalesct: Bearbeitet man einen Block, dessen aktuelle Version von
   einem anderen Gerät stammt, entsteht immer eine neue Version.
 - **Gegenstellen:** `sync_peers(device_id, name, public_key, received_seq, sent_seq, last_seen,
-  last_error, schema_version)`.
+  last_error, schema_version)`. **Umgesetzt (3a, Migration 0018):** `device_id, name, fingerprint
+  (UNIQUE), address, acked (Versionsvektor, JSON), last_seen, last_sync, last_error, app_version,
+  schema_version, paired_at, last_check`; statt `public_key` steht der Fingerabdruck (7), statt
+  `received_seq`/`sent_seq` der bestätigte Vektor `acked`. Nicht übertragen; der Schnappschuss
+  zum Beitreten leert die Tabelle.
 - **Konflikte:** `sync_conflicts(object_kind, object_id, target, kind, winner_uid, other_uids)` ist
   eine **abgeleitete** Tabelle (Etappe 2): Jedes Gerät berechnet sie aus denselben Versionen, darum
   ist sie nicht synchronisiert. Die Auflösung ist eine normale Version, die alle Köpfe als Basis
@@ -264,13 +268,30 @@ bis alle bekannten Geräte den Stand bestätigt haben. Ein entferntes Gerät zä
   TXT-Eintrag (keine Klartext-Namen von Notizen). Zusätzlich manuelle Eingabe „Adresse:Port“ als
   Rückfall (Netze, in denen mDNS gesperrt ist; Tailscale).
 - **Lauschen:** nur wenn Sync eingeschaltet ist, auf einem festen, in den Einstellungen änderbaren
-  Port (TEST/DEV wie beim MCP-Port mit eigenem Vorgabewert).
+  Port (TEST/DEV wie beim MCP-Port mit eigenem Vorgabewert). **Umgesetzt (3a):** gelauscht wird nur
+  nach `weile_sync::start`; die Port-Einstellung gehört zu 3b.
 - **Kopplung:** Jedes Gerät hat ein Schlüsselpaar (Ed25519 o. ä., privater Schlüssel im
   Schlüsselbund des Systems wie das Mail-Passwort). Kopplung einmalig: Auf beiden Geräten erscheint
   derselbe sechsstellige Code (aus beiden öffentlichen Schlüsseln abgeleitet), der Nutzer bestätigt
   auf beiden „Stimmt überein“. Danach werden nur gekoppelte Schlüssel angenommen.
+  **Umgesetzt (3a), Abweichung 2:** Der Code wird nicht nur aus den Schlüsseln abgeleitet, sondern
+  mit Festlegung (Commitment): B schickt zuerst `SHA-256(nB)`, A antwortet mit `nA`, erst dann
+  deckt B `nB` auf. Der Code ist `SHA-256(Label ‖ X ‖ fpA ‖ fpB ‖ nA ‖ nB)` (erste 4 Byte Big Endian
+  mod 10⁶, sechsstellig mit führenden Nullen); `X` ist der TLS-Exporter der Sitzung, bindet den
+  Code also an genau diese Verbindung. Ohne Festlegung könnte jemand in der Mitte so lange
+  Schlüssel erzeugen, bis die sechs Ziffern passen (rund 10⁶ Versuche); so hat er einen Versuch
+  (1 : 10⁶). Eine Weiterleitung zwischen A und B ergibt auf beiden Seiten verschiedene Codes.
 - **Verbindung:** gegenseitig authentifiziert und verschlüsselt (TLS mit festgenagelten Schlüsseln
   oder Noise; Builder wählt eine etablierte Bibliothek, keine eigene Kryptografie).
+  **Umgesetzt (3a), Abweichung 3:** nur TLS 1.3 (rustls, Krypto aws-lc-rs) mit selbst signierten
+  Ed25519-Zertifikaten, beide Seiten zeigen eines vor, kein Wiederaufnehmen von Sitzungen. Die
+  Gegenstelle wird am **Fingerabdruck** erkannt (SHA-256 über das DER von SubjectPublicKeyInfo, hex
+  klein, 64 Zeichen; Modell Syncthing), Name und Gültigkeit des Zertifikats zählen nicht. Noise
+  (`snow`) wurde nicht gewählt: rustls ist im Projekt, der Pflegezustand von `snow` unklar. Ein
+  einziger Port: vor dem TLS-Handshake schickt die verbindende Seite ein Klartext-Byte (`S` Sitzung,
+  gegen `sync_peers` festgenagelt; `P` Kopplung, nimmt jeden Schlüssel an); eine Kopplungsverbindung
+  gelangt nie in eine Sitzung. Rahmen: 4 Byte Länge (Big Endian) + JSON, höchstens 16 MiB;
+  Anhang-Stücke 1 MiB; Protokollversion 1.
 - **Ablauf:** Begrüßung mit Protokoll- und Schema-Version, `libraryId`, Versionsvektor; jede Seite
   sendet, was der anderen fehlt, in Paketen (bestätigt, wiederaufnehmbar nach Abbruch); danach
   bleibt die Verbindung offen und jede lokale Speicherung wird sofort nachgeschoben. Anhänge auf
@@ -300,7 +321,17 @@ Einstellungen → neue Seite **„Sync“**:
 - **Status** auf der Seite und unauffällig in der Kopfzeile: „Abgeglichen mit Mac · vor 2 Min.“ /
   „Mac nicht erreichbar seit 3 Std.“ / „Sync pausiert …“ / Zahl offener Konflikte.
 - **Gerät entfernen / Sync ausschalten:** Das Gerät behält seinen Stand als normale Bibliothek;
-  die anderen vergessen seinen Schlüssel.
+  die anderen vergessen seinen Schlüssel. **Umgesetzt (3a, Nutzerentscheidungen U2 und U4):**
+  Entfernen gilt im **ganzen Verbund** und ist **endgültig je Fingerabdruck**: ein synchronisierter
+  Datensatz je Fingerabdruck (`sync_removals`, Protokoll-Art `device_removal`, Prüfwert-Präfix
+  `rmv:`) lässt jedes Gerät die Gegenstelle vergessen und ihre Sitzung schließen; `removed = true`
+  bleibt auf allen Geräten, kein Datensatz kann es zurücknehmen. Ein entferntes Gerät kommt nur
+  wieder hinein, indem es einen **neuen Schlüssel** erzeugt („neu koppeln“) und normal mit Code
+  koppelt. Grund: `origin_device` eines Datensatzes ist nicht authentifiziert; ein entferntes
+  (etwa gestohlenes) Gerät könnte sonst eine Rücknahme fälschen. (Die frühere Entscheidung U3,
+  „die neuere Entscheidung gewinnt, erneutes Koppeln hebt die Entfernung auf“, ist damit ersetzt;
+  die Code-Anpassung folgt in der Abschlussrunde von 3a, bis dahin schreibt der Code noch
+  `removed = 0` beim erneuten Koppeln.) Ein Datensatz über den eigenen Schlüssel wird abgewiesen.
 
 **Zusammenspiel mit vorhandenen Funktionen:**
 - **Sicherung wiederherstellen** auf einem Gerät im Verbund würde dessen Stand zurücksetzen und die
@@ -350,6 +381,10 @@ und Weile repariert Abweichungen selbst, soweit möglich.
   abweichenden Zweige ab. So kostet die Prüfung auch bei großen Bibliotheken wenig.
 - **Wann:**
   - **Automatisch kurz:** nach jedem vollständigen Abgleich die Wurzel vergleichen (ein Wert).
+    **Entschieden in 3a (Nutzerentscheidung U5, Abweichung):** beim Verbinden und danach erst,
+    wenn 30 s lang keine Änderung kam (Entprellung). Die Wurzel wird jedes Mal über alle Objekte
+    neu berechnet; beim Tippen wäre das ein voller Durchlauf je Speichern. Der Code folgt in der
+    Abschlussrunde von 3a (bis dahin vergleicht er noch nach jedem Abgleich).
   - **Automatisch gründlich:** einmal täglich, wenn verbunden, der ganze Baum.
   - **Von Hand:** Sync-Seite → „Jetzt vollständig prüfen“, mit Ergebnis „Alles gleich: 1.234 Notizen,
     56 Personen, 789 Anhänge, geprüft um 14:32“ oder einer Liste der Abweichungen.
@@ -373,6 +408,64 @@ und Weile repariert Abweichungen selbst, soweit möglich.
   Datenbank beschädigt, wird nicht abgeglichen (sonst verteilt sich der Schaden), sondern auf die
   Wiederherstellung aus der Sicherung verwiesen.
 
+## Abweichungen in Etappe 3a (Stand 21.12.2026, umgesetzt)
+
+Plan: `docs/superpowers/plans/2026-12-21-sync-etappe-3a-netzkern.md`. Die Abschnitte oben tragen
+die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Überblick.
+
+1. **Etappe 3 ist geteilt.** 3a (Netzkern, Crate `weile-sync`, läuft vollständig in Tests über
+   `127.0.0.1`): Kopplung, TLS, Sitzung, Beitritt per Schnappschuss, Anhänge, Prüfung mit
+   Reparatur Stufe 1–2, Knoten mit Status und Wiederverbinden. 3b (eigener Plan): mDNS, Seite
+   „Sync“, Status in der Kopfzeile, Schlüssel im Schlüsselbund, Port-Einstellung, Systemhinweise,
+   Einbindung in `src-tauri`. Ab 3b ist Sync für den Nutzer verwendbar, nicht schon ab 3a.
+2. **Kopplungscode mit Festlegung** (siehe 7, Kopplung).
+3. **TLS 1.3 mit festgenagelten Schlüsseln, nicht Noise** (siehe 7, Verbindung).
+4. **Kalender-Abos, Termin-Notizen, `mail_imports`, `reminders_sent` schon in 3a** (Spec 4.10 in
+   Etappe 2/3, 4.11 in Etappe 5): sonst entstünde für denselben Termin auf dem zweiten Gerät eine
+   zweite Notiz. Kalender-Abos werden **zeilenweise** (höherer HLC gewinnt) zusammengeführt;
+   von mehreren nicht entfernten Abos derselben Adresse ist das mit dem kleinsten unveränderlichen
+   `(created_at, id)` kanonisch (nicht der HLC: er ändert sich bei jeder Bearbeitung, eine
+   Umbenennung darf die Identität nicht kippen). Termin-Notizen sind eine Vereinigung
+   unveränderlicher Zeilen; kommt dieselbe Termin-Notiz von zwei Geräten unter verschiedenen
+   `row_uid`, bleiben beide Zeilen (der Protokolleintrag deckt sie), beim Lesen zählt eine.
+   Mengen (`mail_import`, `reminder`, `attachment`) sind unveränderlich (`rev` immer 1) und stehen
+   vollständig in `sync_set_records`; `reminders_sent`-Zeilen bleiben auch nach dem Löschen der
+   Notiz (Mengen wachsen nur).
+5. **R9 entschieden: unerfüllbare Wünsche merken**, keine Schonfrist. Liefert keine verbundene
+   Gegenstelle zu einem gewünschten Objekt etwas Neues, steht es mit dem Fingerabdruck seiner
+   Versionen in `sync_unservable` und wird erst wieder gewünscht, wenn sich die Versionen ändern
+   (Verlust entsteht nur, wenn jemand ausdrücklich „Endgültig löschen“ wählte).
+6. **`gc_attachments` im Verbund** (`gc_attachments_synced`) löscht nur direkt nach einem
+   vollständigen Abgleich mit allen gekoppelten Geräten (beide Richtungen bestätigt), sonst nichts
+   (4.8: „erst nach vollständigem Abgleich“).
+7. **Beitreten:** Kopplung im Beitrittsmodus (`Hello.joining`, keine Bibliothekskennung), danach
+   eine festgenagelte Sitzung nur für `SnapshotReq`; Schnappschüsse gibt es nie über die
+   Kopplungsverbindung. A streicht die gerätelokalen Einstellungen (`library::DEVICE_SETTINGS`,
+   z. B. `quickTaskShortcut`), B behält seine eigenen. B schließt vor dem Ersetzen die bisherige
+   Bibliothek (Platzhalter im gemeinsamen `Mutex<Store>`), danach steht die neue Bibliothek im
+   selben `Mutex`; bei Fehler wird die alte wieder geöffnet. Obergrenze des Schnappschusses 8 GiB.
+   Die Sicherung „vor Sync“ heißt mit den **letzten** 8 Hex-Zeichen der Geräte-ID (UUIDv7 beginnt
+   mit einem Zeitstempel, gleichzeitig angelegte Geräte kollidierten sonst).
+8. **Kopplung mit schon bekannter Geräte-ID und anderem Fingerabdruck wird abgewiesen** (erst
+   entfernen): `device_id` ist der Ursprung im Änderungsprotokoll, eine Übernahme würde die
+   `seq`-Ordnung verderben. Gleicher Fingerabdruck aktualisiert den Eintrag.
+9. **Prüfung und Reparatur laufen über die Sitzung** (`check_now`, `resync_all`): Zeitgrenze 60 s,
+   pausiert, solange Anhänge vorankommen (Nutzerentscheidung U1); gründlich automatisch höchstens
+   einmal je 24 h (`sync_peers.last_check`); kurzer Wurzelvergleich beim Verbinden und nach 30 s
+   Ruhe (U5, statt nach jedem vollständigen Abgleich).
+   Reparatur importiert nur Einträge bis zum eigenen Vektor und hebt `sync_seq` nie an
+   (`import_repair`); fehlende Versionen werden auch dann neu eingespielt, wenn der Vektor sie
+   schon deckt. Reparatur Stufe 3 („Stand von <Gerät> übernehmen“) und die Oberfläche folgen mit
+   Etappe 4.
+10. **Weitere Zusätze:** Kann ein Gerät Einträge nicht mehr liefern (endgültig gelöscht), schickt
+    es ein Paket ohne Einträge, dessen `covers` den Rest nennt. Eine Antwort auf `Want` wird in
+    mehrere `Objects`-Rahmen unter der Rahmengrenze geteilt; passt eine einzelne Version nicht,
+    antwortet die Gegenstelle mit `Error { too_large }` und der Wunsch wird nicht gemerkt. Pro
+    Gegenstelle höchstens eine Sitzung (bei Gleichzeitigkeit gewinnt die Verbindung des Geräts mit
+    der kleineren Kennung); höchstens 16 Verbindungen vor dem Ende des TLS-Handshakes, höchstens
+    eine Kopplung zugleich; Wiederverbinden mit Wartezeit 1, 2, 4 … 60 s; abgewiesene Versuche
+    werden nur gezählt (`rejected_attempts`).
+
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 
 1. **Fundament, unsichtbar:** `deviceId`, HLC, `uid`/`origin_device`/`hlc`/`rev`/`bases` an allen
@@ -383,7 +476,8 @@ und Weile repariert Abweichungen selbst, soweit möglich.
    Eigenschaftsbasierte Tests: zufällige Bearbeitungen auf zwei Stores, Austausch in zufälliger
    Reihenfolge → identischer Stand (Konvergenz) und keine verlorene Version. Prüfwerte und Baum
    (12) entstehen hier mit, weil die Tests sie zum Vergleich der Stores ohnehin brauchen.
-3. **Netz:** Finden, Kopplung, verschlüsselte Verbindung, Einschalten/Beitreten mit Schnappschuss,
+3. **Netz** (geteilt, siehe „Abweichungen in Etappe 3a“: 3a Netzkern erledigt, 3b mDNS,
+   Oberfläche, Schlüsselbund): Finden, Kopplung, verschlüsselte Verbindung, Einschalten/Beitreten mit Schnappschuss,
    Status, Versionsprüfung, Anhänge, Prüfung mit Reparatur Stufe 1–2 und „Jetzt vollständig
    prüfen“ / „Alles neu abgleichen“.
 4. **Oberfläche für Konflikte und Löschabfragen**, offener Editor.

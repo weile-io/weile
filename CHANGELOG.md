@@ -9,8 +9,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 17 (mail inbox, faster
-> search index, searchable topic titles, sync preparation and merging). Weile 0.2.0 cannot open it
+> **Before updating:** this version upgrades the library to database schema 18 (mail inbox, faster
+> search index, searchable topic titles, sync preparation, merging and the network core). Weile 0.2.0 cannot open it
 > afterwards.
 > A backup is made automatically before the upgrade.
 
@@ -54,6 +54,13 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   network yet); permanently deleting a note or person now leaves a tombstone (only IDs, no content)
   so a later sync can tell a deletion from a missing copy. No visible change. The library is
   upgraded to database schema 17.
+- **Preparation for sync, network core:** the new crate `weile-sync` lets two or three devices
+  pair with a six-digit code, connect over an encrypted connection (TLS 1.3, pinned keys), join by
+  snapshot, transfer attachments and check each other with repair (tested over `127.0.0.1` only).
+  Calendar subscriptions, event notes, mail imports, sent reminders and attachment records now
+  take part in the sync log. Nothing listens on the network and nothing is visible yet: no UI, no
+  mDNS, no Settings page (stage 3b). The only visible change is the backup label "before sync".
+  The library is upgraded to database schema 18.
 
 ### Changed
 
