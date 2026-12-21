@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
+use crate::sync::log::{bases_json, log_change, ChangeKind};
 use crate::sync::stamp::{claim_unassigned, Stamper};
 use crate::{Error, Result};
 
@@ -268,7 +269,7 @@ impl Store {
             params![id, now],
         )?;
         let meta = load_meta(&tx, &id)?;
-        write_document_version(&tx, &meta, now, 0)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -291,10 +292,29 @@ impl Store {
         }
         let meta = load_meta(&tx, &meta.id)?;
         // Die eben angelegte Fassung (Notiz ohne Titel) gilt nicht: gleich als Thema festhalten.
-        tx.execute(
-            "UPDATE document_versions SET kind = 'topic', title = ?2 WHERE document_id = ?1",
-            params![meta.id, meta.title],
-        )?;
+        // Das ändert die Fassung: neue Revision und neuer HLC, im Protokoll nachgezogen.
+        let rows: Vec<(i64, String, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT version_id, uid, rev FROM document_versions WHERE document_id = ?1 AND uid IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([&meta.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for (vid, uid, rev) in rows {
+            let hlc = self.stamper.next(now);
+            tx.execute(
+                "UPDATE document_versions SET kind = 'topic', title = ?2, hlc = ?3, rev = ?4 WHERE version_id = ?1",
+                params![vid, meta.title, hlc, rev + 1],
+            )?;
+            log_change(
+                &tx,
+                self.stamper.device(),
+                ChangeKind::Document,
+                &uid,
+                rev + 1,
+                hlc,
+            )?;
+        }
         tx.commit()?;
         Ok(meta)
     }
@@ -321,7 +341,7 @@ impl Store {
         mark_agent(&tx, id, agent, now)?;
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
-        write_document_version(&tx, &meta, now, 0)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -413,7 +433,16 @@ impl Store {
                         "INSERT INTO blocks (document_id, block_id, type, props, content, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
-                    write_block_version(&tx, id, &fb.id, "create", Some(fb), now, window)?;
+                    write_block_version(
+                        &tx,
+                        &mut self.stamper,
+                        id,
+                        &fb.id,
+                        "create",
+                        Some(fb),
+                        now,
+                        window,
+                    )?;
                     write_derived(&tx, id, fb, Some(now))?;
                     result.created.push(fb.id.clone());
                 }
@@ -422,7 +451,16 @@ impl Store {
                         "UPDATE blocks SET type = ?3, props = ?4, content = ?5, updated_at = ?6 WHERE document_id = ?1 AND block_id = ?2",
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
-                    write_block_version(&tx, id, &fb.id, "update", Some(fb), now, window)?;
+                    write_block_version(
+                        &tx,
+                        &mut self.stamper,
+                        id,
+                        &fb.id,
+                        "update",
+                        Some(fb),
+                        now,
+                        window,
+                    )?;
                     write_derived(&tx, id, fb, Some(now))?;
                     result.updated.push(fb.id.clone());
                 }
@@ -440,7 +478,16 @@ impl Store {
                 "DELETE FROM blocks WHERE document_id = ?1 AND block_id = ?2",
                 params![id, block_id],
             )?;
-            write_block_version(&tx, id, block_id, "delete", None, now, window)?;
+            write_block_version(
+                &tx,
+                &mut self.stamper,
+                id,
+                block_id,
+                "delete",
+                None,
+                now,
+                window,
+            )?;
             clear_derived(&tx, id, block_id)?;
             result.deleted.push(block_id.clone());
         }
@@ -456,7 +503,7 @@ impl Store {
                 "UPDATE document_structure SET structure = ?2, updated_at = ?3 WHERE document_id = ?1",
                 params![id, structure_json, now],
             )?;
-            write_structure_version(&tx, id, &structure_json, now, window)?;
+            write_structure_version(&tx, &mut self.stamper, id, &structure_json, now, window)?;
             result.structure_changed = true;
         }
 
@@ -494,7 +541,7 @@ impl Store {
         }
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
-        write_document_version(&tx, &meta, now, window)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, window)?;
         tx.commit()?;
         self.optimize_after_writes();
         Ok(meta)
@@ -520,7 +567,7 @@ impl Store {
         mark_agent(&tx, id, agent, now)?;
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
-        write_document_version(&tx, &meta, now, 0)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -1357,7 +1404,7 @@ impl Store {
         mark_agent(&tx, id, agent, now)?;
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
-        write_document_version(&tx, &meta, now, 0)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -1567,8 +1614,10 @@ impl Window {
     }
 }
 
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn write_block_version(
     tx: &Transaction,
+    stamper: &mut Stamper,
     doc: &str,
     block_id: &str,
     op: &str,
@@ -1576,63 +1625,96 @@ fn write_block_version(
     now: i64,
     window: Window,
 ) -> Result<()> {
+    let last: Option<(i64, String, i64, bool, Option<String>, i64, String)> = tx
+        .query_row(
+            "SELECT version_id, op, last_edit, by_agent, uid, rev, origin_device FROM block_versions \
+             WHERE document_id = ?1 AND block_id = ?2 ORDER BY version_id DESC LIMIT 1",
+            params![doc, block_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    // Löschungen werden nie zusammengefasst, fremde Versionen auch nicht.
     if op != "delete" {
-        let last: Option<(i64, String, i64, bool)> = tx
-            .query_row(
-                "SELECT version_id, op, last_edit, by_agent FROM block_versions WHERE document_id = ?1 AND block_id = ?2 \
-                 ORDER BY version_id DESC LIMIT 1",
-                params![doc, block_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        if let Some((vid, last_op, last_edit, last_agent)) = last {
-            if last_op != "delete" && window.joins(now, last_edit, last_agent) {
+        if let Some((vid, last_op, last_edit, last_agent, Some(uid), rev, origin)) = &last {
+            if last_op != "delete"
+                && window.joins(now, *last_edit, *last_agent)
+                && origin == stamper.device()
+            {
                 let fb = fb.expect("create/update hat immer Inhalt");
+                let hlc = stamper.next(now);
                 tx.execute(
-                    "UPDATE block_versions SET type = ?2, props = ?3, content = ?4, last_edit = ?5 WHERE version_id = ?1",
-                    params![vid, fb.kind, fb.props, fb.content, now],
+                    "UPDATE block_versions SET type = ?2, props = ?3, content = ?4, last_edit = ?5, \
+                     hlc = ?6, rev = ?7 WHERE version_id = ?1",
+                    params![vid, fb.kind, fb.props, fb.content, now, hlc, rev + 1],
                 )?;
-                return Ok(());
+                return log_change(tx, stamper.device(), ChangeKind::Block, uid, rev + 1, hlc);
             }
         }
     }
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
     tx.execute(
-        "INSERT INTO block_versions (document_id, block_id, op, type, props, content, valid_from, last_edit, by_agent) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
-        params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, window.agent],
+        "INSERT INTO block_versions (document_id, block_id, op, type, props, content, valid_from, last_edit, by_agent, \
+         uid, origin_device, hlc, rev, bases) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, 1, ?12)",
+        params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, window.agent,
+            uid, stamper.device(), hlc, bases_json(last.as_ref().and_then(|l| l.4.as_deref().map(|u| (u, l.5))))],
     )?;
-    Ok(())
+    log_change(tx, stamper.device(), ChangeKind::Block, &uid, 1, hlc)
 }
 
+#[allow(clippy::type_complexity)]
 fn write_structure_version(
     tx: &Transaction,
+    stamper: &mut Stamper,
     doc: &str,
     structure: &str,
     now: i64,
     window: Window,
 ) -> Result<()> {
-    let last: Option<(i64, i64, bool)> = tx
+    let last: Option<(i64, i64, bool, Option<String>, i64, String)> = tx
         .query_row(
-            "SELECT version_id, last_edit, by_agent FROM structure_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
+            "SELECT version_id, last_edit, by_agent, uid, rev, origin_device FROM structure_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
             [doc],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
-    match last {
-        Some((vid, last_edit, last_agent)) if window.joins(now, last_edit, last_agent) => {
+    if let Some((vid, last_edit, last_agent, Some(uid), rev, origin)) = &last {
+        if window.joins(now, *last_edit, *last_agent) && origin == stamper.device() {
+            let hlc = stamper.next(now);
             tx.execute(
-                "UPDATE structure_versions SET structure = ?2, last_edit = ?3 WHERE version_id = ?1",
-                params![vid, structure, now],
+                "UPDATE structure_versions SET structure = ?2, last_edit = ?3, hlc = ?4, rev = ?5 WHERE version_id = ?1",
+                params![vid, structure, now, hlc, rev + 1],
             )?;
-        }
-        _ => {
-            tx.execute(
-                "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit, by_agent) VALUES (?1, ?2, ?3, ?3, ?4)",
-                params![doc, structure, now, window.agent],
-            )?;
+            return log_change(
+                tx,
+                stamper.device(),
+                ChangeKind::Structure,
+                uid,
+                rev + 1,
+                hlc,
+            );
         }
     }
-    Ok(())
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
+    tx.execute(
+        "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit, by_agent, uid, origin_device, hlc, rev, bases) \
+         VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
+        params![doc, structure, now, window.agent, uid, stamper.device(), hlc,
+            bases_json(last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))))],
+    )?;
+    log_change(tx, stamper.device(), ChangeKind::Structure, &uid, 1, hlc)
 }
 
 /// Merkt an einem Dokument, dass ein Agent es gerade geändert hat (Titel, Zeit, Art, Papierkorb).
@@ -1646,30 +1728,47 @@ fn mark_agent(tx: &Transaction, id: &str, agent: bool, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn write_document_version(tx: &Transaction, m: &DocumentMeta, now: i64, window: i64) -> Result<()> {
-    let last: Option<(i64, i64, Option<i64>)> = tx
+#[allow(clippy::type_complexity)]
+fn write_document_version(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    m: &DocumentMeta,
+    now: i64,
+    window: i64,
+) -> Result<()> {
+    let last: Option<(i64, i64, Option<i64>, Option<String>, i64, String)> = tx
         .query_row(
-            "SELECT version_id, last_edit, deleted_at FROM document_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
+            "SELECT version_id, last_edit, deleted_at, uid, rev, origin_device FROM document_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
             [&m.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
-    match last {
-        Some((vid, last_edit, deleted)) if now - last_edit < window && deleted == m.deleted_at => {
+    if let Some((vid, last_edit, deleted, Some(uid), rev, origin)) = &last {
+        if now - last_edit < window && *deleted == m.deleted_at && origin == stamper.device() {
+            let hlc = stamper.next(now);
             tx.execute(
-                "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5, kind = ?6 WHERE version_id = ?1",
-                params![vid, m.title, m.anchor_at, m.anchor_tz, now, m.kind.as_str()],
+                "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5, kind = ?6, hlc = ?7, rev = ?8 WHERE version_id = ?1",
+                params![vid, m.title, m.anchor_at, m.anchor_tz, now, m.kind.as_str(), hlc, rev + 1],
             )?;
-        }
-        _ => {
-            tx.execute(
-                "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
-                params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now, m.kind.as_str()],
-            )?;
+            return log_change(
+                tx,
+                stamper.device(),
+                ChangeKind::Document,
+                uid,
+                rev + 1,
+                hlc,
+            );
         }
     }
-    Ok(())
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
+    tx.execute(
+        "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind, uid, origin_device, hlc, rev, bases) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, 1, ?11)",
+        params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now, m.kind.as_str(), uid, stamper.device(), hlc,
+            bases_json(last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))))],
+    )?;
+    log_change(tx, stamper.device(), ChangeKind::Document, &uid, 1, hlc)
 }
 
 fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {

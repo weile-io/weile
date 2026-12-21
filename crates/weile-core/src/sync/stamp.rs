@@ -7,8 +7,6 @@ use crate::{Result, Store};
 
 /// Gerät und Uhr, mit denen der Store Versionen stempelt. Gerät `""` heißt „noch keinem Gerät
 /// zugeordnet“.
-// `next` wird erst ab Task 5 von den Schreibwegen genutzt.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct Stamper {
     device: String,
@@ -34,7 +32,6 @@ impl Stamper {
     }
 
     /// Nächster HLC; immer größer als alle bisherigen, auch bei zurückspringender Systemuhr.
-    #[allow(dead_code)]
     pub(crate) fn next(&mut self, now_ms: i64) -> i64 {
         self.clock.tick(now_ms)
     }

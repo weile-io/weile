@@ -11,6 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use crate::blocks::canonical;
 use crate::model::*;
 use crate::store::{load_meta, meta_from_row, reindex_mentions, META_COLS};
+use crate::sync::log::{bases_json, log_change, ChangeKind};
+use crate::sync::stamp::Stamper;
 use crate::{Error, Result, Store};
 
 const PERSON_COLS: &str =
@@ -249,32 +251,42 @@ fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) -> Result<()>
 
 /// Wie `write_document_version`: innerhalb des Fensters und bei gleichem Papierkorb-Zustand
 /// wird die letzte Fassung überschrieben.
-fn write_version(tx: &Transaction, p: &Person, now: i64, window: i64) -> Result<()> {
+#[allow(clippy::type_complexity)]
+fn write_version(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    p: &Person,
+    now: i64,
+    window: i64,
+) -> Result<()> {
     let data = canonical(&serde_json::to_value(&p.data)?);
-    let last: Option<(i64, i64, Option<i64>)> = tx
+    let last: Option<(i64, i64, Option<i64>, Option<String>, i64, String)> = tx
         .query_row(
-            "SELECT version_id, last_edit, deleted_at FROM person_versions WHERE person_id = ?1 \
+            "SELECT version_id, last_edit, deleted_at, uid, rev, origin_device FROM person_versions WHERE person_id = ?1 \
              ORDER BY version_id DESC LIMIT 1",
             [&p.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
-    match last {
-        Some((vid, last_edit, deleted)) if now - last_edit < window && deleted == p.deleted_at => {
+    if let Some((vid, last_edit, deleted, Some(uid), rev, origin)) = &last {
+        if now - last_edit < window && *deleted == p.deleted_at && origin == stamper.device() {
+            let hlc = stamper.next(now);
             tx.execute(
-                "UPDATE person_versions SET data = ?2, last_edit = ?3 WHERE version_id = ?1",
-                params![vid, data, now],
+                "UPDATE person_versions SET data = ?2, last_edit = ?3, hlc = ?4, rev = ?5 WHERE version_id = ?1",
+                params![vid, data, now, hlc, rev + 1],
             )?;
-        }
-        _ => {
-            tx.execute(
-                "INSERT INTO person_versions (person_id, data, deleted_at, valid_from, last_edit) \
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![p.id, data, p.deleted_at, now],
-            )?;
+            return log_change(tx, stamper.device(), ChangeKind::Person, uid, rev + 1, hlc);
         }
     }
-    Ok(())
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
+    tx.execute(
+        "INSERT INTO person_versions (person_id, data, deleted_at, valid_from, last_edit, uid, origin_device, hlc, rev, bases) \
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, ?8)",
+        params![p.id, data, p.deleted_at, now, uid, stamper.device(), hlc,
+            bases_json(last.as_ref().and_then(|l| l.3.as_deref().map(|u| (u, l.4))))],
+    )?;
+    log_change(tx, stamper.device(), ChangeKind::Person, &uid, 1, hlc)
 }
 
 fn like_pattern(s: &str) -> String {
@@ -298,7 +310,7 @@ impl Store {
         )?;
         write_row(&tx, &id, &d, now)?;
         let p = load_person(&tx, &id)?;
-        write_version(&tx, &p, now, 0)?;
+        write_version(&tx, &mut self.stamper, &p, now, 0)?;
         tx.commit()?;
         Ok(p)
     }
@@ -326,7 +338,7 @@ impl Store {
         }
         write_row(&tx, id, &d, now)?;
         let p = load_person(&tx, id)?;
-        write_version(&tx, &p, now, window)?;
+        write_version(&tx, &mut self.stamper, &p, now, window)?;
         if p.display_name != old.display_name {
             reindex_mentions(&tx, id)?;
         }
@@ -470,7 +482,7 @@ impl Store {
             params![id, deleted, now],
         )?;
         let p = load_person(&tx, id)?;
-        write_version(&tx, &p, now, 0)?;
+        write_version(&tx, &mut self.stamper, &p, now, 0)?;
         reindex_mentions(&tx, id)?;
         tx.commit()?;
         Ok(p)
@@ -547,7 +559,7 @@ impl Store {
             )?;
             write_row(&tx, &id, d, now)?;
             let p = load_person(&tx, &id)?;
-            write_version(&tx, &p, now, 0)?;
+            write_version(&tx, &mut self.stamper, &p, now, 0)?;
             result.created.push(p);
         }
         tx.commit()?;
