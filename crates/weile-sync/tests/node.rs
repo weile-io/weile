@@ -616,3 +616,111 @@ async fn stalled_stranger_does_not_block_pairing() {
     a.run.stop().await;
     b.run.stop().await;
 }
+
+/// B spielt eine Sicherung zurück (neue Gerätekennung, R23), koppelt neu mit A und bearbeitet:
+/// Beide Seiten laufen zusammen, Bs Einträge nach der Sicherung kommen von A zurück.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restored_device_resyncs_with_new_id() {
+    let d = tmp("node-restore");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    b.connect(&a);
+    notes(&b, 2, "B alt");
+    converge(&[&a, &b]).await;
+    let bk = d.0.join("b-backups");
+    let saved = b
+        .store
+        .lock()
+        .unwrap()
+        .backup_now(&bk, Reason::Manual, now_ms())
+        .unwrap();
+    let lost = notes(&b, 3, "B nach der Sicherung");
+    wait_until(CONVERGE, "A hat Bs neue Notizen", || {
+        lost.iter().all(|id| a.has_doc(id))
+    })
+    .await;
+
+    // Zurückspielen; der Knoten startet danach neu (die App macht das ebenso).
+    let new_id = b
+        .store
+        .lock()
+        .unwrap()
+        .restore_backup(&bk, &d.0.join("cfg-b"), &saved.file_name, now_ms())
+        .unwrap();
+    assert_ne!(new_id, "dev-b");
+    let (store, key, name, _) = b.stop().await;
+    let any = "127.0.0.1:0".parse().unwrap();
+    let b = launch_at(&d.0, store, key, &name, any, TestHooks::default()).await;
+    assert_eq!(b.id(), new_id);
+    assert!(lost.iter().all(|id| !b.has_doc(id)));
+    couple(&a, &b).await;
+    b.connect(&a);
+    let fresh = notes(&b, 2, "B nach dem Zurückspielen");
+    converge(&[&a, &b]).await;
+    for id in fresh.iter().chain(&lost) {
+        assert!(a.has_doc(id) && b.has_doc(id), "{id}");
+    }
+    a.clean();
+    b.clean();
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Eine Kopie mit älterem Stand unter derselben Kennung (Klon, Sicherung von Hand
+/// zurückkopiert): Die Gegenstelle kennt mehr von ihr als sie selbst. Beide Seiten pausieren,
+/// nichts wird ausgetauscht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clone_behind_its_own_history_pauses() {
+    use std::sync::atomic::Ordering;
+    let d = tmp("node-clone");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    b.connect(&a);
+    notes(&b, 1, "B alt");
+    converge(&[&a, &b]).await;
+    let bk = d.0.join("b-backups");
+    let saved = b
+        .store
+        .lock()
+        .unwrap()
+        .backup_now(&bk, Reason::Manual, now_ms())
+        .unwrap();
+    let lost = notes(&b, 2, "B danach");
+    wait_until(CONVERGE, "A hat Bs neue Notizen", || {
+        lost.iter().all(|id| a.has_doc(id))
+    })
+    .await;
+    let (_, key, name, _) = b.stop().await;
+    // Die alte Kopie mit Kennung und Kopplungen von B, als wäre nichts gewesen.
+    let clone_dir = d.0.join("klon");
+    std::fs::create_dir_all(&clone_dir).unwrap();
+    std::fs::copy(bk.join(&saved.file_name), clone_dir.join("weile.db")).unwrap();
+    let clone = Store::open(&clone_dir.join("weile.db"))
+        .unwrap()
+        .with_device("dev-b")
+        .unwrap()
+        .with_attachments_dir(clone_dir.join("attachments"));
+    let store = Arc::new(Mutex::new(clone));
+    let hooks = TestHooks::default();
+    let any = "127.0.0.1:0".parse().unwrap();
+    let b = launch_at(&d.0, store, key, &name, any, hooks.clone()).await;
+    assert_eq!(b.id(), "dev-b");
+    let id = notes(&b, 1, "auf dem Klon")[0].clone();
+    b.connect(&a);
+    wait_until(CONVERGE, "beide pausiert", || {
+        a.status_of(&b).is_some_and(|s| s.paused.is_some())
+            && b.status_of(&a).is_some_and(|s| s.paused.is_some())
+    })
+    .await;
+    let text = b.status_of(&a).unwrap().paused.unwrap();
+    assert!(text.contains("neu beitreten"), "{text}");
+    assert!(!a.connected(&b));
+    assert_eq!(hooks.stats.packages_sent.load(Ordering::SeqCst), 0);
+    assert!(!a.has_doc(&id));
+    a.run.stop().await;
+    b.run.stop().await;
+}

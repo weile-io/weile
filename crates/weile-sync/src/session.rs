@@ -187,6 +187,15 @@ async fn session(
             node.note_hello(&peer.device_id, None, Some(clock_skew_ms));
         }
     }
+    // Sicherheitsnetz (R23): Eine Seite ist hinter ihrem eigenen Protokoll. Beide Seiten sehen
+    // dieselben Vektoren und pausieren gleich; die Gegenstelle bildet ihren Text selbst.
+    if !theirs.joining {
+        if let Some(text) = behind_own_history(&own, &theirs, &name) {
+            node.note_hello(&peer.device_id, Some(text.clone()), None);
+            farewell_early(&mut w, &mut r, None).await;
+            return Err(SyncError::Paused(text));
+        }
+    }
     if theirs.joining {
         // Beitritt: nur der Schnappschuss, kein Abgleich und keine Anmeldung als Sitzung. Wie
         // `register`: Wurde die Gegenstelle seit dem Nachschlagen entfernt, gibt es nichts.
@@ -304,6 +313,31 @@ async fn session(
     }
     drop(reader);
     result
+}
+
+/// Prüft nach der Begrüßung, ob eine Seite hinter ihrem eigenen Protokoll ist: Die Gegenstelle
+/// kennt von diesem Gerät mehr als es selbst, oder dieses Gerät kennt von der Gegenstelle mehr
+/// als sie selbst. Im Betrieb kommt das nie vor (was andere von einem Gerät wissen, stammt von
+/// ihm); es heißt, dass eine Bibliothek unter derselben Gerätekennung einen älteren Stand hat
+/// (Kopie, von Hand zurückkopierte Sicherung). Neue Einträge dieser Seite bekämen `seq`, die die
+/// andere schon kennt, und kämen nie an. Dann pausiert der Abgleich mit Text, sonst `None`.
+/// Zurückspielen über die App und Beitreten geben dem Gerät eine neue Kennung; dort greift das
+/// nie (R23).
+fn behind_own_history(own: &Hello, theirs: &Hello, name: &str) -> Option<String> {
+    let seq = |h: &Hello, d: &str| h.vector.get(d).copied().unwrap_or(0);
+    if seq(theirs, &own.device_id) > seq(own, &own.device_id) {
+        return Some(tr!(
+            "Abgleich mit {name} pausiert: Dieses Gerät ist hinter seinem eigenen Stand (Kopie der Bibliothek oder Sicherung von Hand zurückgespielt?). Bitte auf diesem Gerät der Bibliothek neu beitreten.",
+            "Sync with {name} paused: this device is behind its own history (copy of the library or backup restored by hand?). Please rejoin the library on this device."
+        ));
+    }
+    if seq(own, &theirs.device_id) > seq(theirs, &theirs.device_id) {
+        return Some(tr!(
+            "Abgleich mit {name} pausiert: {name} ist hinter seinem eigenen Stand (Kopie der Bibliothek oder Sicherung von Hand zurückgespielt?). Bitte auf {name} der Bibliothek neu beitreten.",
+            "Sync with {name} paused: {name} is behind its own history (copy of the library or backup restored by hand?). Please rejoin the library on {name}."
+        ));
+    }
+    None
 }
 
 /// Allgemeine Fehlermeldung für die Gegenstelle (ohne lokale Einzelheiten).
@@ -1003,6 +1037,36 @@ mod tests {
         let mut m = v(&[("a", 3), ("b", 1)]);
         merge(&mut m, &v(&[("a", 2), ("b", 5), ("c", 1)]));
         assert_eq!(m, v(&[("a", 3), ("b", 5), ("c", 1)]));
+    }
+
+    #[test]
+    fn behind_own_history_is_detected_on_both_sides() {
+        let hello = |id: &str, vector: &[(&str, i64)]| Hello {
+            protocol: 1,
+            schema_version: 18,
+            app_version: "0.2.0".into(),
+            library_id: None,
+            device_id: id.into(),
+            name: id.into(),
+            wall_ms: 0,
+            vector: v(vector),
+            joining: false,
+        };
+        let a = hello("a", &[("a", 5), ("b", 9)]);
+        let b_clone = hello("b", &[("a", 5), ("b", 7)]);
+        // Der Klon sieht sich selbst hinten, A sieht den Klon hinten.
+        let t = behind_own_history(&b_clone, &a, "A").unwrap();
+        assert!(t.contains("Dieses Gerät ist hinter"), "{t}");
+        let t = behind_own_history(&a, &b_clone, "B").unwrap();
+        assert!(t.contains("B ist hinter"), "{t}");
+        // Im Betrieb: Was A von B kennt, hat B selbst auch.
+        let b = hello("b", &[("a", 3), ("b", 9), ("c", 4)]);
+        assert_eq!(behind_own_history(&a, &b, "B"), None);
+        assert_eq!(behind_own_history(&b, &a, "A"), None);
+        assert_eq!(
+            behind_own_history(&hello("x", &[]), &hello("y", &[]), "Y"),
+            None
+        );
     }
 
     #[test]
