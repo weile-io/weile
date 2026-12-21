@@ -58,29 +58,37 @@ pub(crate) fn heads(nodes: &[VersionNode]) -> Vec<&VersionNode> {
     out
 }
 
-/// Vorfahren (als `uid`) einer Version: sie selbst und transitiv alle lokal vorhandenen Basen.
-/// Zeigt eine Kante auf einen überschriebenen Stand (`r < rev`), zählt `u` selbst nicht, wohl
-/// aber seine Vorfahren.
-fn ancestors(nodes: &[VersionNode], start: &VersionNode) -> BTreeSet<String> {
-    let by_uid: BTreeMap<&str, &VersionNode> = nodes.iter().map(|n| (n.uid.as_str(), n)).collect();
-    let mut seen_nodes: BTreeSet<&str> = BTreeSet::new();
-    let mut out = BTreeSet::new();
-    out.insert(start.uid.clone());
-    seen_nodes.insert(start.uid.as_str());
-    let mut stack: Vec<&VersionNode> = vec![start];
+/// Index `uid` -> Version; einmal je Aufruf aufgebaut.
+type ByUid<'a> = BTreeMap<&'a str, &'a VersionNode>;
+
+/// Läuft von den Startversionen über deren `bases` und sammelt die Vorfahren in `out`
+/// (ohne die Startversionen selbst, außer sie sind Vorfahre einer anderen). Zeigt eine Kante
+/// auf einen überschriebenen Stand (`r < rev`), zählt `u` selbst nicht, wohl aber seine
+/// Vorfahren. Jede Version wird höchstens einmal entfaltet.
+fn collect_strict<'a>(by_uid: &ByUid<'a>, starts: &[&'a VersionNode]) -> BTreeSet<&'a str> {
+    let mut out: BTreeSet<&str> = BTreeSet::new();
+    let mut visited: BTreeSet<&str> = starts.iter().map(|n| n.uid.as_str()).collect();
+    let mut stack: Vec<&VersionNode> = starts.to_vec();
     while let Some(cur) = stack.pop() {
         for (u, r) in &cur.bases {
             let Some(n) = by_uid.get(u.as_str()) else {
                 continue;
             };
             if *r >= n.rev {
-                out.insert(n.uid.clone());
+                out.insert(n.uid.as_str());
             }
-            if seen_nodes.insert(n.uid.as_str()) {
+            if visited.insert(n.uid.as_str()) {
                 stack.push(n);
             }
         }
     }
+    out
+}
+
+/// Vorfahren einer Version: sie selbst und transitiv alle lokal vorhandenen Basen.
+fn ancestors<'a>(by_uid: &ByUid<'a>, start: &'a VersionNode) -> BTreeSet<&'a str> {
+    let mut out = collect_strict(by_uid, &[start]);
+    out.insert(start.uid.as_str());
     out
 }
 
@@ -90,30 +98,31 @@ fn ancestors(nodes: &[VersionNode], start: &VersionNode) -> BTreeSet<String> {
 #[allow(dead_code)]
 pub(crate) fn common_base<'a>(
     nodes: &'a [VersionNode],
-    heads: &[&VersionNode],
+    heads: &[&'a VersionNode],
 ) -> Option<&'a VersionNode> {
     if heads.len() < 2 {
         return None;
     }
-    let mut common: Option<BTreeSet<String>> = None;
+    let by_uid: ByUid<'a> = nodes.iter().map(|n| (n.uid.as_str(), n)).collect();
+    let mut common: Option<BTreeSet<&str>> = None;
     for h in heads {
-        let a = ancestors(nodes, h);
+        let a = ancestors(&by_uid, h);
         common = Some(match common {
             None => a,
-            Some(c) => c.intersection(&a).cloned().collect(),
+            Some(c) => c.intersection(&a).copied().collect(),
         });
     }
     let common = common?;
-    let cands: Vec<&VersionNode> = nodes.iter().filter(|n| common.contains(&n.uid)).collect();
-    cands
+    let cands: Vec<&'a VersionNode> = nodes
         .iter()
-        .filter(|c| {
-            !cands
-                .iter()
-                .any(|o| o.uid != c.uid && ancestors(nodes, o).contains(&c.uid))
-        })
+        .filter(|n| common.contains(n.uid.as_str()))
+        .collect();
+    // Eine einzige Wanderung: alles, was Vorfahre einer anderen Kandidatin ist, scheidet aus.
+    let dominated = collect_strict(&by_uid, &cands);
+    cands
+        .into_iter()
+        .filter(|c| !dominated.contains(c.uid.as_str()))
         .max_by(|a, b| a.order_key().cmp(&b.order_key()))
-        .copied()
 }
 
 #[cfg(test)]
@@ -196,6 +205,25 @@ mod tests {
         let h = heads(&n);
         assert_eq!(uids(&h), ["x", "y"]);
         assert_eq!(common_base(&n, &h).unwrap().uid, "m2");
+    }
+
+    #[test]
+    fn common_base_is_fast_on_long_history() {
+        let mut n = vec![node(0, "n0", 1, 0, &[])];
+        for i in 1..5000_i64 {
+            let prev = format!("n{}", i - 1);
+            n.push(node(i, &format!("n{i}"), 1, i, &[(prev.as_str(), 1)]));
+        }
+        n.push(node(5000, "x", 1, 6000, &[("n4999", 1)]));
+        n.push(node(5001, "y", 1, 6001, &[("n4999", 1)]));
+        let h: Vec<&VersionNode> = n.iter().filter(|v| v.uid == "x" || v.uid == "y").collect();
+        let t = std::time::Instant::now();
+        assert_eq!(common_base(&n, &h).unwrap().uid, "n4999");
+        assert!(
+            t.elapsed().as_millis() < 1000,
+            "zu langsam: {:?}",
+            t.elapsed()
+        );
     }
 
     #[test]

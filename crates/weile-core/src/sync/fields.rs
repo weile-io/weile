@@ -63,7 +63,7 @@ pub(crate) fn merge_fields(
                     let win_val = winner.fields.get(k);
                     let mut others: Vec<String> = changed
                         .iter()
-                        .filter(|h| h.uid != winner.uid)
+                        .filter(|h| h.uid != winner.uid && h.fields.get(k) != win_val)
                         .map(|h| h.uid.to_string())
                         .collect();
                     others.sort();
@@ -161,6 +161,33 @@ mod tests {
     }
 
     #[test]
+    fn merge_three_distinct_values_lists_both_losers() {
+        let base = map(json!({"a":1}));
+        let x = map(json!({"a":2}));
+        let y = map(json!({"a":3}));
+        let z = map(json!({"a":4}));
+        let (m, c) = merge_fields(
+            Some(&base),
+            &[side("x", 1, &x), side("y", 3, &y), side("z", 2, &z)],
+        );
+        assert_eq!(m, map(json!({"a":3})));
+        assert_eq!(c[0].winner, "y");
+        assert_eq!(c[0].others, vec!["x".to_string(), "z".to_string()]);
+    }
+
+    #[test]
+    fn merge_three_equal_changes_no_conflict() {
+        let base = map(json!({"a":1}));
+        let x = map(json!({"a":2}));
+        let (m, c) = merge_fields(
+            Some(&base),
+            &[side("x", 1, &x), side("y", 2, &x), side("z", 3, &x)],
+        );
+        assert_eq!(m, map(json!({"a":2})));
+        assert!(c.is_empty());
+    }
+
+    #[test]
     fn merge_three_heads() {
         let base = map(json!({"a":1}));
         let x = map(json!({"a":2}));
@@ -173,6 +200,6 @@ mod tests {
         assert_eq!(m, map(json!({"a":2})));
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].winner, "x");
-        assert_eq!(c[0].others, vec!["y".to_string(), "z".to_string()]);
+        assert_eq!(c[0].others, vec!["z".to_string()]);
     }
 }
