@@ -50,8 +50,8 @@ order; details in the sections named.
    Known detail: the backup file name is German (`vor-migration`) in either UI language.
 7. **Build script for macOS** (`scripts/macos-build-from-source.sh`, section 3): run it once on a
    real Mac, first without and then with `--ref v0.2.0` (after the tag), and fix what fails.
-   `scripts/windows-build-from-source.ps1` ran twice on a real Windows machine (21.12.2026); still
-   to try: an update to a newer version and Windows PowerShell 5.1.
+   `scripts/windows-build-from-source.ps1` ran twice on a real Windows machine (21.12.2026)
+   with Windows PowerShell 5.1; still to try: an update to a newer version.
 8. **Mentioning people is still cumbersome** (feedback 16.12.2026). So far only the `@` menu was
    regrouped (People, Topics, Documents, then "Create"). Not yet clarified what exactly is
    cumbersome (finding the person, typing the name, creating new ones, or the trigger character);
@@ -504,8 +504,9 @@ order; details in the sections named.
   library. It first failed with rustc 1.92 (`tauri-plugin-dialog`/`-fs` need 1.94); since #58 both
   scripts check this before building. A second run, started while Weile was open, also worked: the
   script waited until Weile was quit, then installed silently over the existing installation of
-  the same version. **Still not verified on real Windows:**
-  - which PowerShell ran (5.1 or 7) – not noted, so Windows PowerShell 5.1 is still open;
+  the same version. Both runs used Windows PowerShell 5.1 (`$PSVersionTable`: 5.1).
+  **Still not verified on real Windows:**
+  - PowerShell 7 (only on Linux with stand-ins);
   - the exact install path (`%LOCALAPPDATA%\Weile` expected) and the uninstall entry, and the
     silent install over an older version or going back to one (`Weile-previous-setup.exe`);
   - whether the script's schema check found the library (`%APPDATA%\io.weile.desktop`, derived
