@@ -50,6 +50,8 @@ order; details in the sections named.
    Known detail: the backup file name is German (`vor-migration`) in either UI language.
 7. **Build script for macOS** (`scripts/macos-build-from-source.sh`, section 3): run it once on a
    real Mac, first without and then with `--ref v0.2.0` (after the tag), and fix what fails.
+   The same for `scripts/windows-build-from-source.ps1` on a real Windows machine, once with
+   Windows PowerShell 5.1.
 8. **Mentioning people is still cumbersome** (feedback 16.12.2026). So far only the `@` menu was
    regrouped (People, Topics, Documents, then "Create"). Not yet clarified what exactly is
    cumbersome (finding the person, typing the name, creating new ones, or the trigger character);
@@ -489,8 +491,26 @@ order; details in the sections named.
     all; it only avoids Gatekeeper's check of downloads. Whether that is permitted is for the
     machine's administrator to decide.
   - Known gaps: the schema of the source is the number of migrations in `db.rs` (holds while
-    `SCHEMA_VERSION = MIGRATIONS.len()`); no script for Windows or Linux; the first build needs
+    `SCHEMA_VERSION = MIGRATIONS.len()`); no script for Linux; the first build needs
     several GB (estimate) and a few minutes.
+- **Building from source on Windows** (`scripts/windows-build-from-source.ps1`, 21.12.2026; README
+  "Building from source on Windows"): the same for Windows, PowerShell 5.1 and 7, installing via
+  the self-built NSIS installer (`--bundles nsis`, then `/S`). Its logic is tested on Linux with
+  PowerShell 7 and stand-ins (clone, update, tags, refusing local changes, diverged branches and
+  differing tags, refusing to install while Weile keeps running, the schema check from the file
+  header including `location.json`, missing MSVC toolchain or Build Tools, keeping the previous
+  installer). **Not verified on real Windows:**
+  - Windows PowerShell 5.1 itself (only parsed and run with 7.4; the file is UTF-8 with BOM for 5.1);
+  - the installer path `target\release\bundle\nsis\Weile_<version>_<arch>-setup.exe`, the silent
+    install over an existing installation (also one of the same version), and the install path
+    `%LOCALAPPDATA%\Weile` (taken from the uninstall entry, else assumed from Tauri's defaults);
+  - the library path `%APPDATA%\io.weile.desktop` (derived from Tauri, not looked at);
+  - whether `aws-lc-sys` builds without CMake/NASM on a machine that only has the Build Tools
+    (the CI runners have both);
+  - whether a managed machine's policy (execution policy by GPO, AppLocker, WDAC) allows the script
+    and the self-built app.
+  - Known gaps: Weile cannot be quit from outside, so the user must quit it from the tray; an
+    `.msi` installation (per machine, Program Files) is only warned about, not removed.
 - **Size:** the editor chunk is about 1 MB; the Linux artifact (mainly the AppImage) is 119 MiB.
 
 ## 4. Quick note (system-wide shortcut)
