@@ -191,13 +191,8 @@ async fn two(d: &Dir) -> (Node, Arc<Mutex<Store>>, String, Option<String>) {
 async fn failed_replace_restores_old_library() {
     let d = tmp("join");
     let (a, store_b, id_b, library_b) = two(&d).await;
-    // Prüfwerte aller Objekte außer den Entfernen-Datensätzen (`rmv:`): Die schreibt die
-    // Kopplung selbst (B „nicht entfernt“), alles andere bleibt auf A unverändert.
-    let objects = |n: &Node| {
-        let mut o = n.store.lock().unwrap().object_digests(None).unwrap();
-        o.retain(|k, _| !k.starts_with("rmv:"));
-        o
-    };
+    // Die Kopplung schreibt keinen übertragenen Datensatz: Auf A bleibt alles unverändert.
+    let objects = |n: &Node| n.store.lock().unwrap().object_digests(None).unwrap();
     let objects_a = objects(&a);
     let hooks = TestHooks {
         before_replace: Some(Arc::new(|| Err("Testhaken: Ersetzen scheitert".into()))),
@@ -219,16 +214,6 @@ async fn failed_replace_restores_old_library() {
     }
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
     assert_eq!(objects(&a), objects_a);
-    let removals: Vec<String> = a
-        .store
-        .lock()
-        .unwrap()
-        .object_digests(None)
-        .unwrap()
-        .into_keys()
-        .filter(|k| k.starts_with("rmv:"))
-        .collect();
-    assert_eq!(removals.len(), 1, "nur der Kopplungs-Datensatz für B");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -247,4 +232,111 @@ async fn oversized_snapshot_rejected() {
     assert!(s.get_document(&id_b).is_ok());
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
     assert!(!d.0.join("backups").exists());
+}
+
+/// Wird der Beitretende entfernt, während seine Sitzung zwischen Begrüßung und Schnappschuss
+/// wartet, bekommt er keinen Schnappschuss; A liefert danach weiter an andere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removed_during_hello_gets_no_snapshot() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = tmp("join");
+    let t = now_ms() - 30 * MIN;
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    note(&mut sa, "A", t);
+    let hold = Arc::new(AtomicBool::new(true));
+    let hooks = TestHooks {
+        hold_before_snapshot: Some(hold.clone()),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", hooks.clone(), true).await;
+    let mut sb = open_lib(&d.0, "dev-b");
+    let library_b = sb.ensure_library_id().unwrap();
+    let id_b = note(&mut sb, "B", t);
+    let store_b = Arc::new(Mutex::new(sb));
+    let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
+    let addr = a.run.addr;
+    let joining = tokio::spawn(async move { join(&config_b, addr, &confirmer(true)).await });
+    wait_until(
+        Duration::from_secs(10),
+        "A hält vor dem Schnappschuss",
+        || hooks.stats.held_before_snapshot.load(Ordering::SeqCst) >= 1,
+    )
+    .await;
+    // Die Kopplung steht schon; jetzt entfernt A den Beitretenden.
+    a.run.remove_peer("dev-b").unwrap();
+    hold.store(false, Ordering::SeqCst);
+    let r = tokio::time::timeout(Duration::from_secs(20), joining)
+        .await
+        .expect("kein Hängen")
+        .unwrap();
+    assert!(matches!(r, Err(SyncError::Rejected(_))), "{:?}", r.err());
+    assert_eq!(hooks.stats.snapshot_chunks.load(Ordering::SeqCst), 0);
+    {
+        let s = store_b.lock().unwrap();
+        assert_eq!(s.library_id().unwrap(), Some(library_b));
+        assert!(s.get_document(&id_b).is_ok());
+    }
+    assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
+
+    // Der Platz für Schnappschüsse ist frei: C tritt bei.
+    let sc = open_lib(&d.0, "dev-c");
+    let store_c = Arc::new(Mutex::new(sc));
+    let config_c = config(&d.0, store_c.clone(), "dev-c", TestHooks::default());
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        join(&config_c, a.run.addr, &confirmer(true)),
+    )
+    .await
+    .expect("kein Hängen")
+    .unwrap();
+    assert_eq!(
+        store_c.lock().unwrap().sync_digest().unwrap().root,
+        a.root()
+    );
+}
+
+/// Wird der Beitretende während der Übertragung entfernt, bricht A sie ab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removed_during_transfer_aborts_snapshot() {
+    use std::sync::atomic::Ordering;
+    let d = tmp("join");
+    let t = now_ms() - 30 * MIN;
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    // Gut 3 MiB Datenbank: mehrere Stücke.
+    for i in 0..3 {
+        let text: String = bytes(1_100_000, i)
+            .iter()
+            .map(|b| char::from(b'a' + b % 26))
+            .collect();
+        note(&mut sa, &text, t + i as i64);
+    }
+    let hooks = TestHooks {
+        chunk_delay_ms: Some(400),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", hooks.clone(), true).await;
+    let mut sb = open_lib(&d.0, "dev-b");
+    let library_b = sb.ensure_library_id().unwrap();
+    let store_b = Arc::new(Mutex::new(sb));
+    let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
+    let addr = a.run.addr;
+    let joining = tokio::spawn(async move { join(&config_b, addr, &confirmer(true)).await });
+    wait_until(Duration::from_secs(20), "erstes Stück gesendet", || {
+        hooks.stats.snapshot_chunks.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    a.run.remove_peer("dev-b").unwrap();
+    let r = tokio::time::timeout(Duration::from_secs(20), joining)
+        .await
+        .expect("kein Hängen")
+        .unwrap();
+    assert!(r.is_err(), "Beitritt trotz Entfernen");
+    assert!(hooks.stats.snapshot_chunks.load(Ordering::SeqCst) < 3);
+    assert_eq!(
+        store_b.lock().unwrap().library_id().unwrap(),
+        Some(library_b)
+    );
+    assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
 }

@@ -39,7 +39,10 @@
 //! gleichzeitig viel senden. An die Gegenstelle gehen bei Fehlern nur Art und allgemeiner Text.
 //!
 //! **Beitritt.** Meldet die Gegenstelle in der Begrüßung `joining`, gibt es keinen Abgleich: Sie
-//! bekommt auf `SnapshotReq` den Schnappschuss (`join::serve_snapshot`), dann ist Schluss.
+//! bekommt auf `SnapshotReq` den Schnappschuss (`join::serve_snapshot`), dann ist Schluss. Wie
+//! bei der Anmeldung einer Sitzung wird vorher geprüft, ob sie inzwischen entfernt wurde
+//! (Vergessens-Zähler und, unter derselben Sperre wie das Erzeugen, `sync_peers`); wird sie
+//! während der Übertragung entfernt, bricht die Übertragung ab.
 //!
 //! **`last_sync`** wird gesetzt (Übergang in den Zustand „abgeglichen“, nicht bei jeder Abfrage),
 //! wenn auf dieser Seite gleichzeitig gilt:
@@ -185,8 +188,23 @@ async fn session(
         }
     }
     if theirs.joining {
-        // Beitritt: nur der Schnappschuss, kein Abgleich und keine Anmeldung als Sitzung.
-        return crate::join::serve_snapshot(node, w, r).await;
+        // Beitritt: nur der Schnappschuss, kein Abgleich und keine Anmeldung als Sitzung. Wie
+        // `register`: Wurde die Gegenstelle seit dem Nachschlagen entfernt, gibt es nichts.
+        if let Some(hold) = node.hooks.hold_before_snapshot.as_ref() {
+            node.hooks
+                .stats
+                .held_before_snapshot
+                .fetch_add(1, Ordering::SeqCst);
+            while hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        if node.forgotten_since(&peer.device_id, since) {
+            let e = not_paired();
+            farewell_early(&mut w, &mut r, Some(&e)).await;
+            return Err(e);
+        }
+        return crate::join::serve_snapshot(node, w, r, peer, since).await;
     }
 
     let initiator = if initiated {

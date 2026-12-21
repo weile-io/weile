@@ -38,7 +38,8 @@ use crate::frame::{read_msg, read_small, write_msg};
 use crate::hello::{check_hello, HelloOutcome};
 use crate::msg::Msg;
 use crate::node::{
-    connect_pinned, connect_session, lock, now_ms, own_device_id, timed, with_store, Node,
+    connect_pinned, connect_session, lock, not_paired, now_ms, own_device_id, timed, with_store,
+    Node,
 };
 use crate::pairing::peer_error;
 use crate::session::{checked_hello, farewell_early, read_hello, Io};
@@ -383,10 +384,16 @@ impl Drop for RemoveOnDrop {
 
 /// Seite A: Auf `SnapshotReq` den Schnappschuss liefern, dann verabschieden. Nur über eine
 /// festgenagelte Sitzungsverbindung zu einem gekoppelten Gerät erreichbar.
+///
+/// `peer` ist die beitretende Gegenstelle, `since` der Vergessens-Zähler von vor ihrem
+/// Nachschlagen: Ist sie beim Erzeugen nicht mehr gekoppelt (geprüft unter derselben Sperre wie
+/// `VACUUM INTO`) oder wird sie während der Übertragung entfernt, gibt es `Err(not_paired)`.
 pub(crate) async fn serve_snapshot(
     node: &Arc<Node>,
     mut w: WriteHalf<Io>,
     mut r: ReadHalf<Io>,
+    peer: &SyncPeer,
+    since: u64,
 ) -> Result<()> {
     match timed(read_small(&mut r)).await?? {
         Msg::SnapshotReq => {}
@@ -416,8 +423,11 @@ pub(crate) async fn serve_snapshot(
     let _cleanup = RemoveOnDrop(tmp.clone());
     let dir = node.db_dir.clone();
     blocking(move || std::fs::create_dir_all(dir)).await?;
-    let t = tmp.clone();
+    let (t, fp) = (tmp.clone(), peer.fingerprint.clone());
     let built = with_store(&node.store, move |s| {
+        if s.peer_by_fingerprint(&fp)?.is_none() {
+            return Err(not_paired());
+        }
         // Ohne Kennung bekäme der Beitretende keine; mit ihr erkennen sich beide später wieder.
         s.ensure_library_id()?;
         s.sync_snapshot(&t, DEVICE_SETTINGS)?;
@@ -437,6 +447,11 @@ pub(crate) async fn serve_snapshot(
     .await?;
     let mut offset = 0u64;
     while offset < total {
+        if node.forgotten_since(&peer.device_id, since) {
+            let e = not_paired();
+            farewell_early(&mut w, &mut r, Some(&e)).await;
+            return Err(e);
+        }
         let len = (total - offset).min(CHUNK as u64) as usize;
         let (f, buf) = blocking(move || {
             use std::io::Read as _;
@@ -452,7 +467,14 @@ pub(crate) async fn serve_snapshot(
             data: b64().encode(&buf),
         };
         write_msg(&mut w, &msg).await?;
+        node.hooks
+            .stats
+            .snapshot_chunks
+            .fetch_add(1, Ordering::SeqCst);
         offset += len as u64;
+        if let Some(ms) = node.hooks.chunk_delay_ms {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
     }
     drop(file);
     farewell_early(&mut w, &mut r, None).await;

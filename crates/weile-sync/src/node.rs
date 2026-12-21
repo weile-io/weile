@@ -155,13 +155,18 @@ pub struct TestHooks {
     pub hold_packages: Option<Arc<AtomicBool>>,
     /// Andere Zeitgrenze (ms) für `check_now`.
     pub check_timeout_ms: Option<u64>,
-    /// Verzögert jedes gesendete Anhang-Stück um so viele ms (langsame Übertragung).
+    /// Verzögert jedes gesendete Anhang- und Schnappschuss-Stück um so viele ms (langsame
+    /// Übertragung).
     pub chunk_delay_ms: Option<u64>,
     /// Solange gesetzt, bleiben Anfragen nach Anhang-Stücken unbeantwortet (Übertragung steht).
     pub stall_chunks: Option<Arc<AtomicBool>>,
     /// Solange gesetzt, wartet eine Sitzung nach der Begrüßung vor der Anmeldung
     /// (`TestStats::held_before_register` zählt die wartenden).
     pub hold_before_register: Option<Arc<AtomicBool>>,
+    /// Solange gesetzt, wartet eine Sitzung mit beitretender Gegenstelle nach der Begrüßung,
+    /// bevor sie den Schnappschuss liefert (`TestStats::held_before_snapshot` zählt die
+    /// wartenden).
+    pub hold_before_snapshot: Option<Arc<AtomicBool>>,
     /// Verschiebt die Uhrzeit in der eigenen Begrüßung um so viele ms (falsch gehende Uhr).
     pub clock_offset_ms: Option<i64>,
     pub stats: Arc<TestStats>,
@@ -193,6 +198,10 @@ pub struct TestStats {
     pub checks_done: AtomicUsize,
     /// Sitzungen, die wegen `hold_before_register` vor der Anmeldung gewartet haben.
     pub held_before_register: AtomicUsize,
+    /// Sitzungen, die wegen `hold_before_snapshot` vor dem Schnappschuss gewartet haben.
+    pub held_before_snapshot: AtomicUsize,
+    /// Gesendete Schnappschuss-Stücke.
+    pub snapshot_chunks: AtomicUsize,
     /// Gesendete Nachrichten je Art (`t`).
     pub sent: Mutex<BTreeMap<String, usize>>,
 }
@@ -935,6 +944,16 @@ impl Node {
         if let Some(wake) = lock_plain(&self.keepers).get(device_id) {
             wake.send_modify(|n| *n = n.wrapping_add(1));
         }
+    }
+
+    /// Wurde `device_id` nach dem Stand `since` ([`Node::forget_mark`]) vergessen (entfernt)?
+    /// Gelesen unter der Sperre von `sessions`, wie in `register`.
+    pub(crate) fn forgotten_since(&self, device_id: &str, since: u64) -> bool {
+        let _map = lock_plain(&self.sessions);
+        lock_plain(&self.forgotten)
+            .1
+            .get(device_id)
+            .is_some_and(|&at| at > since)
     }
 
     /// Stand des Vergessens-Zählers; vor dem Nachschlagen einer Gegenstelle lesen und an
