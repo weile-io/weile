@@ -6,7 +6,8 @@
 //! - Blöcke verweisen mit `url = "attachment:<sha256>"`. Alte Fassungen verweisen dauerhaft auf
 //!   den richtigen Inhalt.
 //! - Eine Datei wird erst gelöscht, wenn kein Block und keine Fassung mehr auf sie verweist
-//!   (nach dem endgültigen Löschen von Dokumenten, siehe [`crate::Store::gc_attachments`]).
+//!   (nach dem endgültigen Löschen von Dokumenten, siehe [`crate::Store::gc_attachments`]; im
+//!   Verbund erst nach vollständigem Abgleich, siehe [`crate::Store::gc_attachments_synced`]).
 
 use crate::tr;
 use std::io::Write;
@@ -177,6 +178,73 @@ pub fn exif_taken_at(bytes: &[u8]) -> Option<String> {
     })
 }
 
+/// SHA-256 einer Datei in Hex, gelesen in Stücken; schreibt die Bytes nebenbei nach `copy`.
+fn sha256_file(path: &Path, mut copy: Option<&mut std::fs::File>) -> Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        if let Some(out) = copy.as_mut() {
+            out.write_all(&buf[..n])?;
+        }
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Verschiebt `src` nach `path`, wenn ihr SHA-256 `hash` ist (sonst `Error::Invalid`, `src`
+/// bleibt). Erst Umbenennen (`try_rename`), sonst Kopie in eine Temporärdatei neben `path`, die
+/// beim Kopieren erneut geprüft und dann umbenannt wird: Am Zielpfad liegt nie eine halbe Datei.
+fn place_verified(src: &Path, path: &Path, hash: &str, try_rename: bool) -> Result<()> {
+    let mismatch = || {
+        Error::Invalid(tr!(
+            "Die Datei passt nicht zum Anhang {hash}",
+            "The file does not match attachment {hash}"
+        ))
+    };
+    if sha256_file(src, None)? != hash {
+        return Err(mismatch());
+    }
+    if path.is_file() {
+        // Gleicher Inhalt liegt schon da.
+        std::fs::remove_file(src)?;
+        return Ok(());
+    }
+    let parent = path.parent().expect("Unterordner");
+    std::fs::create_dir_all(parent)?;
+    if try_rename && std::fs::rename(src, path).is_ok() {
+        return Ok(());
+    }
+    // Anderes Dateisystem: kopieren und dabei erneut prüfen (die Quelle könnte sich seit der
+    // ersten Prüfung geändert haben).
+    let tmp = parent.join(format!(".{hash}.{}.tmp", uuid::Uuid::now_v7()));
+    let copied = (|| {
+        let mut out = std::fs::File::create(&tmp)?;
+        let got = sha256_file(src, Some(&mut out))?;
+        out.sync_all()?;
+        if got != hash {
+            return Err(mismatch());
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return copied;
+    }
+    std::fs::remove_file(src)?;
+    Ok(())
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -341,17 +409,92 @@ impl crate::Store {
             if used {
                 continue;
             }
+            // Erst die Einträge (mit allen Datensätzen und Protokolleinträgen, in einer
+            // Transaktion), dann die Datei; umgekehrt wie beim Anlegen. Scheitert das Löschen der
+            // Datei, bleibt nur eine harmlose verwaiste Datei. Im Verbund nur über
+            // `gc_attachments_synced`.
+            let tx = self.conn.transaction()?;
+            sets::forget(&tx, ChangeKind::Attachment, &format!("att:{hash}"))?;
+            tx.commit()?;
             match std::fs::remove_file(file_path(&dir, &hash, &ext)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
-            // Mit allen Datensätzen und Protokolleinträgen; im Verbund regelt Aufgabe 5, wann
-            // das sicher ist.
-            sets::forget(&self.conn, ChangeKind::Attachment, &format!("att:{hash}"))?;
             removed.push(hash);
         }
         Ok(removed)
+    }
+
+    /// Hashes, auf die ein Block oder eine Blockversion verweist und deren Datei hier fehlt
+    /// (auch ohne Metadaten), sortiert. Diese Dateien holt der Abgleich bei den Gegenstellen.
+    /// Ohne Anhangordner leer.
+    pub fn missing_attachments(&self) -> Result<Vec<String>> {
+        let Some(dir) = self.attachments_dir.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT u.url, a.ext FROM \
+               (SELECT json_extract(props, '$.url') AS url FROM blocks \
+                  WHERE props LIKE '%attachment:%' \
+                UNION SELECT json_extract(props, '$.url') FROM block_versions \
+                  WHERE props LIKE '%attachment:%') u \
+             LEFT JOIN attachments a ON a.hash = substr(u.url, 12) \
+             WHERE u.url LIKE 'attachment:%' ORDER BY u.url",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (url, ext) = row?;
+            let Some(hash) = hash_of_url(&url) else {
+                continue;
+            };
+            let present = ext.is_some_and(|ext| file_path(dir, hash, &ext).is_file());
+            if !present {
+                out.push(hash.to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Legt eine empfangene Datei als Anhang `hash` ab. Die Metadaten müssen schon da sein
+    /// (sonst `Error::NotFound`), der SHA-256 der Datei muss `hash` sein (sonst
+    /// `Error::Invalid`, `src` bleibt dann liegen). Am Zielpfad erscheint die Datei nur
+    /// vollständig: per Umbenennen, über Dateisystemgrenzen per Kopie in eine Temporärdatei im
+    /// Zielordner, die erst nach erneuter Prüfung umbenannt wird. Danach ist `src` weg.
+    pub fn store_attachment_file(&mut self, hash: &str, src: &Path) -> Result<()> {
+        if !is_hash(hash) {
+            return Err(Error::Invalid(tr!(
+                "Kein Anhang: {hash}",
+                "Not an attachment: {hash}"
+            )));
+        }
+        let dir = self.attachments_dir()?.to_path_buf();
+        // Die Metadaten müssen schon da sein (sonst `NotFound`).
+        self.attachment(hash)?;
+        let path = file_path(&dir, hash, &self.attachment_ext(hash)?);
+        place_verified(src, &path, hash, true)
+    }
+
+    /// Aufräumen im Verbund (Spec 4.8): Ohne gekoppelte Geräte wie [`Self::gc_attachments`].
+    /// Mit gekoppelten Geräten nur direkt nach einem vollständigen Abgleich mit allen
+    /// (`all_peers_in_sync`), und auch dann nicht, solange hier etwas unvollständig empfangen
+    /// ist ([`Self::missing_attachments`] oder [`Self::wanted_objects`] nicht leer): Eine noch
+    /// fehlende Version könnte auf einen scheinbar verwaisten Anhang verweisen.
+    pub fn gc_attachments_synced(&mut self, all_peers_in_sync: bool) -> Result<Vec<String>> {
+        let federated: bool =
+            self.conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM sync_peers)", [], |r| r.get(0))?;
+        if federated
+            && (!all_peers_in_sync
+                || !self.missing_attachments()?.is_empty()
+                || !self.wanted_objects()?.is_empty())
+        {
+            return Ok(Vec::new());
+        }
+        self.gc_attachments()
     }
 
     /// Nach dem Einspielen kann die sichtbare Endung eines Anhangs gewechselt haben (ein anderes
@@ -380,6 +523,9 @@ impl crate::Store {
         let prefix = format!("{hash}.");
         for entry in entries {
             let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let Some(old) = name.strip_prefix(&prefix) else {
@@ -429,6 +575,31 @@ mod tests {
             Some("b".repeat(64).as_str())
         );
         assert_eq!(hash_of_url("https://x"), None);
+    }
+
+    #[test]
+    fn place_by_copy_checks_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("weile-place-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash = sha256_hex(b"inhalt");
+        let dest = file_path(&dir.join("att"), &hash, "txt");
+        let src = dir.join("quelle");
+        std::fs::write(&src, b"anders").unwrap();
+        assert!(matches!(
+            place_verified(&src, &dest, &hash, false),
+            Err(Error::Invalid(_))
+        ));
+        assert!(src.is_file() && !dest.exists());
+        std::fs::write(&src, b"inhalt").unwrap();
+        place_verified(&src, &dest, &hash, false).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"inhalt");
+        let names: Vec<_> = std::fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

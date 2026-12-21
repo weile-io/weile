@@ -254,8 +254,8 @@ pub(crate) fn store_foreign(
 }
 
 /// Entfernt alle Datensätze eines Schlüssels samt Protokolleinträgen und sichtbarer Zeile
-/// (nur für `gc_attachments`).
-pub(crate) fn forget(conn: &Connection, kind: ChangeKind, key: &str) -> Result<()> {
+/// (nur für `gc_attachments`, in dessen Transaktion).
+pub(crate) fn forget(conn: &Transaction, kind: ChangeKind, key: &str) -> Result<()> {
     conn.execute(
         "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM sync_set_records WHERE key = ?1)",
         [key],

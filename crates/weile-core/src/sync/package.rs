@@ -215,18 +215,23 @@ impl Store {
         }
         tx.commit()?;
         self.stamper.observe(max_hlc);
+        // Nach dem Commit ist das Paket eingespielt; scheitert hier das Umbenennen einer Datei,
+        // darf das Einspielen nicht als gescheitert gelten. Die Datei liegt dann nicht an ihrem
+        // Platz: `missing_attachments` nennt sie (der Abgleich holt sie neu), der Prüfwert zeigt
+        // es über `present`.
         for e in pkg
             .entries
             .iter()
             .filter(|e| e.kind == ChangeKind::Attachment)
         {
             if let Some(hash) = e.record.get("hash").and_then(|h| h.as_str()) {
-                self.align_attachment_file(hash)?;
+                let _ = self.align_attachment_file(hash);
             }
         }
         report.removed.sort();
         if !report.removed.is_empty() {
-            // Kein `gc_attachments`: Anhänge kommen mit Etappe 3.
+            // Im Verbund räumt erst der vollständige Abgleich Anhänge auf.
+            self.gc_attachments_synced(false)?;
             self.erase_deleted()?;
         }
         report.documents = docs.into_iter().collect();

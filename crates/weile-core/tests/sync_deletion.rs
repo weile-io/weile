@@ -429,3 +429,55 @@ fn claimed_device_replaces_empty_key_in_known() {
     );
     clean(&s);
 }
+
+#[test]
+fn unservable_want_is_not_repeated() {
+    // Wie `keep_first_then_purge_converges`, nur fragt A zuerst ein Gerät, das nichts liefern
+    // kann (C entstand nach dem Löschen auf A, hat also keine Version des Dokuments).
+    let (d, mut a, mut b, id) = purge_vs_edit();
+    let (qa, qb) = (question(&a), question(&b));
+    b.answer_purge_question(&qb, true, T0 + 20 * MIN).unwrap();
+    a.answer_purge_question(&qa, false, T0 + 30 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let c = twin(&a, &d.0, "dev-c");
+    let wanted = a.wanted_objects().unwrap();
+    assert_eq!(wanted, vec![SyncObject::Document(id.clone())]);
+    let r = a
+        .import_changes(&c.export_objects(&wanted).unwrap(), T0 + 40 * MIN)
+        .unwrap();
+    assert_eq!(r.applied, 0);
+    assert_eq!(
+        a.wanted_objects().unwrap(),
+        wanted,
+        "C konnte nichts liefern"
+    );
+
+    // Gemerkt: nicht mehr gewünscht.
+    a.mark_unservable(&wanted).unwrap();
+    assert!(a.wanted_objects().unwrap().is_empty());
+    clean(&a);
+
+    // Austritt aus dem Verbund vergisst das Gemerkte.
+    a.leave_sync().unwrap();
+    assert_eq!(a.wanted_objects().unwrap(), wanted);
+    a.mark_unservable(&wanted).unwrap();
+    assert!(a.wanted_objects().unwrap().is_empty());
+
+    // Eine neue Version des Ziels kommt an: wieder gewünscht.
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "neuer")],
+        T0 + 50 * MIN,
+    )
+    .unwrap();
+    sync(&b, &mut a).unwrap();
+    let wanted = a.wanted_objects().unwrap();
+    assert_eq!(wanted, vec![SyncObject::Document(id.clone())]);
+    a.import_changes(&b.export_objects(&wanted).unwrap(), T0 + 60 * MIN)
+        .unwrap();
+    assert!(a.wanted_objects().unwrap().is_empty());
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+    clean(&a);
+    clean(&b);
+}

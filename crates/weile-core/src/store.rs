@@ -1439,8 +1439,9 @@ impl Store {
         tombstone_document(&tx, &mut self.stamper, id, now)?;
         purge_rows(&tx, id)?;
         tx.commit()?;
-        // Anhänge, auf die jetzt nichts mehr verweist, sind mit weg.
-        self.gc_attachments()?;
+        // Anhänge, auf die jetzt nichts mehr verweist, sind mit weg (im Verbund erst nach dem
+        // nächsten vollständigen Abgleich, Spec 4.8).
+        self.gc_attachments_synced(false)?;
         self.erase_deleted()?;
         Ok(())
     }
@@ -1498,7 +1499,7 @@ impl Store {
             purge_rows(&tx, id)?;
         }
         tx.commit()?;
-        self.gc_attachments()?;
+        self.gc_attachments_synced(false)?;
         self.erase_deleted()?;
         Ok(ids.len())
     }

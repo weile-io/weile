@@ -154,3 +154,14 @@ CREATE TABLE sync_peers (
   schema_version INTEGER NOT NULL DEFAULT 0,
   paired_at      INTEGER NOT NULL
 );
+
+-- Aufgabe 5 (R9): unerfüllbare Wünsche. Lieferte keine verbundene Gegenstelle zu einem Ziel aus
+-- `wanted_objects` etwas Neues, steht es hier mit dem Fingerabdruck seiner Versionen (SHA-256 hex
+-- über die sortierten `"<uid>:<rev>"`) und wird erst wieder gewünscht, wenn sich die Versionen
+-- ändern. Nicht übertragen; Austritt aus dem Verbund und Schnappschuss leeren die Tabelle.
+CREATE TABLE sync_unservable (
+  target_kind TEXT NOT NULL,
+  target_id   TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  PRIMARY KEY (target_kind, target_id)
+);

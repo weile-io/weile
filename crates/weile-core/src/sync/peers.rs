@@ -148,17 +148,19 @@ impl Store {
             .transpose()
     }
 
-    /// Verlässt den Verbund: vergisst alle Gegenstellen. Die Daten bleiben unverändert.
+    /// Verlässt den Verbund: vergisst alle Gegenstellen und gemerkten unerfüllbaren Wünsche. Die
+    /// Daten bleiben unverändert.
     pub fn leave_sync(&mut self) -> Result<()> {
-        self.conn.execute("DELETE FROM sync_peers", [])?;
-        // Aufgabe 5 ergänzt hier `sync_unservable` (merkt unerfüllbare Wünsche).
+        // Gemerkte unerfüllbare Wünsche galten den bisherigen Gegenstellen.
+        self.conn
+            .execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;
         Ok(())
     }
 
     /// Schreibt einen Schnappschuss der Bibliothek für ein beitretendes Gerät nach `target`
     /// (`VACUUM INTO`, konsistent auch im laufenden Betrieb). In der Kopie fehlen die in
-    /// `reset_settings` genannten Einstellungen (Geräteeigenes wie Sicherungsordner) und alle
-    /// Gegenstellen. Das Änderungsprotokoll bleibt vollständig; die Gerätekennung steht nicht in
+    /// `reset_settings` genannten Einstellungen (Geräteeigenes wie Sicherungsordner), alle
+    /// Gegenstellen und gemerkten unerfüllbaren Wünsche. Das Änderungsprotokoll bleibt vollständig; die Gerätekennung steht nicht in
     /// der Datenbank (`device.json`), das beitretende Gerät behält also seine eigene.
     pub fn sync_snapshot(&self, target: &Path, reset_settings: &[&str]) -> Result<()> {
         let path = target.to_str().ok_or_else(|| {
@@ -174,7 +176,7 @@ impl Store {
             for key in reset_settings {
                 copy.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
-            copy.execute("DELETE FROM sync_peers", [])?;
+            copy.execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;
             Ok(())
         })();
         if result.is_err() {

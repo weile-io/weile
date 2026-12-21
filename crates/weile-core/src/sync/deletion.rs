@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::log::{log_change, vector_of, ChangeEntry, ChangeKind};
 use super::materialize::{materialize_document, materialize_person, ParseCounter};
@@ -173,6 +174,38 @@ fn target_versions(
         })?
         .collect::<std::result::Result<_, _>>()?;
     Ok(rows)
+}
+
+/// Fingerabdruck der Versionen eines Ziels: SHA-256 hex über die sortierten `"<uid>:<rev>"`,
+/// durch Zeilenumbrüche getrennt.
+fn versions_fingerprint(conn: &Connection, target: &SyncObject) -> Result<String> {
+    let sql = match target {
+        SyncObject::Document(_) => {
+            "SELECT uid, rev FROM block_versions WHERE document_id = ?1 AND uid IS NOT NULL \
+             UNION ALL SELECT uid, rev FROM structure_versions \
+               WHERE document_id = ?1 AND uid IS NOT NULL \
+             UNION ALL SELECT uid, rev FROM document_versions \
+               WHERE document_id = ?1 AND uid IS NOT NULL"
+        }
+        SyncObject::Person(_) => {
+            "SELECT uid, rev FROM person_versions WHERE person_id = ?1 AND uid IS NOT NULL"
+        }
+    };
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut lines: Vec<String> = stmt
+        .query_map([target_parts(target).1], |r| {
+            Ok(format!(
+                "{}:{}",
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?
+            ))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    lines.sort();
+    Ok(Sha256::digest(lines.join("\n").as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Entscheidet, wie das Ziel zusammengeführt wird (Aufruf am Anfang von `materialize_*`).
@@ -450,6 +483,10 @@ impl Store {
         )?;
         let removed = materialize_target(&tx, &q.target, &self.parsed)?;
         tx.commit()?;
+        if !keep {
+            // Im Verbund räumt erst der vollständige Abgleich Anhänge auf.
+            self.gc_attachments_synced(false)?;
+        }
         if removed {
             self.erase_deleted()?;
         }
@@ -460,7 +497,8 @@ impl Store {
     /// `uid`, ein Dokument hat Block-/Strukturversionen, aber keine Dokumentversion (etwa nach
     /// „Behalten“ auf dem löschenden Gerät), oder ein Ziel mit Löschdatensätzen ist nicht
     /// gelöscht, hat hier aber keine Version (es wurde gelöscht, bevor eine frühere Antwort
-    /// „behalten“ ankam). Ohne Ziele mit offener Löschabfrage. Sortiert.
+    /// „behalten“ ankam). Ohne Ziele mit offener Löschabfrage und ohne Ziele, die
+    /// [`Store::mark_unservable`] mit unverändertem Fingerabdruck gemerkt hat. Sortiert.
     pub fn wanted_objects(&self) -> Result<Vec<SyncObject>> {
         let unknown_base = |table: &str, col: &str| {
             format!(
@@ -506,7 +544,43 @@ impl Store {
         for q in self.purge_questions()? {
             out.remove(&q.target);
         }
-        Ok(out.into_iter().collect())
+        // Als unerfüllbar gemerkt und seither keine neue Version: nicht erneut fragen.
+        let mut marked = self.conn.prepare(
+            "SELECT fingerprint FROM sync_unservable WHERE target_kind = ?1 AND target_id = ?2",
+        )?;
+        let mut keep = Vec::with_capacity(out.len());
+        for t in out {
+            let (kind, id) = target_parts(&t);
+            let fp: Option<String> = marked
+                .query_row(params![kind, id], |r| r.get(0))
+                .optional()?;
+            let unservable = match fp {
+                Some(fp) => fp == versions_fingerprint(&self.conn, &t)?,
+                None => false,
+            };
+            if !unservable {
+                keep.push(t);
+            }
+        }
+        Ok(keep)
+    }
+
+    /// Merkt Ziele aus [`Store::wanted_objects`], zu denen keine verbundene Gegenstelle etwas
+    /// Neues liefern konnte (R9): Sie werden erst wieder gewünscht, wenn sich ihre Versionen
+    /// ändern (Fingerabdruck wie bei `sync_unservable`).
+    pub fn mark_unservable(&mut self, objects: &[SyncObject]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for t in objects {
+            let (kind, id) = target_parts(t);
+            tx.execute(
+                "INSERT INTO sync_unservable (target_kind, target_id, fingerprint) \
+                 VALUES (?1, ?2, ?3) ON CONFLICT(target_kind, target_id) \
+                 DO UPDATE SET fingerprint = excluded.fingerprint",
+                params![kind, id, versions_fingerprint(&tx, t)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Paket mit allen Versionen und Löschdatensätzen der Ziele (etwa für [`Store::wanted_objects`]

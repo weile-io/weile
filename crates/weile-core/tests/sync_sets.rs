@@ -317,3 +317,130 @@ fn same_attachment_under_two_names_converges() {
     }
     assert_in_sync(&a, &b);
 }
+
+/// Anhang auf A, eingebunden in ein Dokument, Metadaten nach B übertragen (Datei fehlt dort).
+fn attachment_on_a_only(a: &mut Store, b: &mut Store) -> String {
+    let added = a
+        .add_attachment("Plan.pdf", "application/pdf", b"%PDF-1.4 Plan", T0 + MIN)
+        .unwrap();
+    let id = a.create_document(T0 + MIN, TZ, None).unwrap().id;
+    let file = Block {
+        id: "f".into(),
+        kind: "file".into(),
+        props: json!({"url": added.url, "name": "Plan.pdf", "caption": ""}),
+        content: None,
+        children: vec![],
+    };
+    a.save_document(&id, &[file], T0 + MIN).unwrap();
+    sync(a, b).unwrap();
+    added.attachment.hash
+}
+
+#[test]
+fn missing_attachment_listed_and_stored() {
+    let (d, mut a, mut b) = pair();
+    let hash = attachment_on_a_only(&mut a, &mut b);
+    assert!(a.missing_attachments().unwrap().is_empty());
+    assert_eq!(b.missing_attachments().unwrap(), vec![hash.clone()]);
+
+    let incoming = d.0.join("incoming");
+    std::fs::create_dir_all(&incoming).unwrap();
+    // Falscher Inhalt: abgewiesen, die Quelle bleibt, am Ziel liegt nichts.
+    let wrong = incoming.join("falsch");
+    std::fs::write(&wrong, b"%PDF-1.4 Plon").unwrap();
+    let err = b.store_attachment_file(&hash, &wrong).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "war {err:?}");
+    assert!(wrong.is_file());
+    assert_eq!(b.missing_attachments().unwrap(), vec![hash.clone()]);
+    let target = att_file(&d.0.join("att-b"), &hash, "pdf");
+    assert!(!target.exists());
+
+    // Kein Hash (wird zum Pfad) oder unbekannte Metadaten.
+    let err = b.store_attachment_file("../../x", &wrong).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "war {err:?}");
+    let other = "0".repeat(64);
+    let err = b.store_attachment_file(&other, &wrong).unwrap_err();
+    assert!(matches!(err, Error::NotFound(_)), "war {err:?}");
+
+    // Richtiger Inhalt: verschoben, nichts mehr fehlt, keine Reste im Ordner.
+    let right = incoming.join("richtig");
+    std::fs::write(&right, b"%PDF-1.4 Plan").unwrap();
+    b.store_attachment_file(&hash, &right).unwrap();
+    assert!(!right.exists());
+    assert!(b.missing_attachments().unwrap().is_empty());
+    let (_, path) = b.attachment_path(&hash).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"%PDF-1.4 Plan");
+    let names: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec![format!("{hash}.pdf")]);
+    assert_in_sync(&a, &b);
+}
+
+fn peer(id: &str) -> SyncPeer {
+    SyncPeer {
+        device_id: id.into(),
+        name: id.into(),
+        fingerprint: "f".repeat(64),
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 18,
+        paired_at: T0,
+    }
+}
+
+#[test]
+fn gc_waits_for_full_sync() {
+    let (d, mut a, mut b) = pair();
+    let orphan = a
+        .add_attachment("weg.txt", "text/plain", b"verwaist", T0 + MIN)
+        .unwrap()
+        .attachment
+        .hash;
+    let orphan_file = att_file(&d.0.join("att-a"), &orphan, "txt");
+    a.add_sync_peer(&peer("dev-b")).unwrap();
+    assert!(a.gc_attachments_synced(false).unwrap().is_empty());
+    assert!(orphan_file.is_file());
+    assert!(a.attachment(&orphan).is_ok());
+    assert_eq!(a.gc_attachments_synced(true).unwrap(), vec![orphan.clone()]);
+    assert!(!orphan_file.exists());
+    assert!(a.attachment(&orphan).is_err());
+
+    // Fehlt eine Datei (unvollständig empfangen), wird auch bei vollem Abgleich nichts gelöscht.
+    let hash = attachment_on_a_only(&mut a, &mut b);
+    let orphan = b
+        .add_attachment("weg.txt", "text/plain", b"verwaist", T0 + MIN)
+        .unwrap()
+        .attachment
+        .hash;
+    b.add_sync_peer(&peer("dev-a")).unwrap();
+    assert_eq!(b.missing_attachments().unwrap(), vec![hash]);
+    assert!(b.gc_attachments_synced(true).unwrap().is_empty());
+    assert!(b.attachment(&orphan).is_ok());
+
+    // Ohne Gegenstellen wie `gc_attachments`.
+    b.leave_sync().unwrap();
+    assert_eq!(b.gc_attachments_synced(false).unwrap(), vec![orphan]);
+}
+
+#[test]
+fn align_failure_does_not_fail_import() {
+    let (d, mut a, mut b) = pair();
+    let first = a
+        .add_attachment("Foto.jpg", "image/jpeg", b"jpegdaten", T0 + MIN)
+        .unwrap();
+    b.add_attachment("Foto.jpeg", "image/jpeg", b"jpegdaten", T0 + 2 * MIN)
+        .unwrap();
+    let hash = first.attachment.hash.clone();
+    // Am Zielpfad der Umbenennung liegt ein Ordner: Das Umbenennen scheitert.
+    let blocker = att_file(&d.0.join("att-b"), &hash, "jpg");
+    std::fs::create_dir_all(blocker.join("drin")).unwrap();
+    let r = sync(&a, &mut b).unwrap();
+    assert!(r.applied > 0);
+    assert_eq!(b.attachment(&hash).unwrap(), first.attachment);
+}
