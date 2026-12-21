@@ -189,6 +189,40 @@ $commit = Invoke-Native { git rev-parse --short HEAD }
 $commitDate = Invoke-Native { git log -1 --format=%cd --date=short }
 Write-Host "Weile $version, Commit $commit ($commitDate)"
 
+# --- Rust neu genug für diesen Stand? -----------------------------------------------------------
+# Abhängigkeiten verlangen eine Mindestversion von Rust (rust-version in ihrem Cargo.toml). Das
+# vor dem Bauen prüfen: cargo meldet es sonst erst nach dem Frontend-Build, mitten im Bau.
+# Node macht die Auswertung; ConvertFrom-Json in Windows PowerShell 5.1 scheitert an großen Texten.
+$rustcNumber = ((Invoke-Native { rustc --version }) -split ' ')[1]
+$checkJs = Join-Path ([IO.Path]::GetTempPath()) 'weile-rust-version-check.js'
+Set-Content -Encoding ASCII -Path $checkJs -Value @'
+const { execFileSync } = require('child_process');
+const [rustc, target] = process.argv.slice(2);
+let out;
+try {
+  out = execFileSync('cargo', ['metadata', '--format-version', '1', '--locked', '--filter-platform', target],
+    { maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
+} catch { console.log('?'); process.exit(0); }
+const num = (v) => v.split(/[.-]/).slice(0, 3).map((x) => parseInt(x, 10) || 0);
+const cmp = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
+let need = null, who = [];
+for (const p of JSON.parse(out).packages) {
+  if (!p.rust_version) continue;
+  const c = need === null ? 1 : cmp(p.rust_version, need);
+  if (c > 0) { need = p.rust_version; who = [p.name]; } else if (c === 0 && !who.includes(p.name)) who.push(p.name);
+}
+console.log(need && cmp(rustc, need) < 0 ? need + ' ' + who.join(', ') : 'ok');
+'@
+$rustCheck = Invoke-Native { node $checkJs $rustcNumber $rustHost }
+Remove-Item -Force -ErrorAction SilentlyContinue $checkJs
+if ($rustCheck -eq '?') {
+  Warn 'Mindestversion von Rust nicht ermittelt (cargo metadata); es wird trotzdem gebaut.'
+} elseif ($rustCheck -ne 'ok') {
+  $need, $who = $rustCheck -split ' ', 2
+  Die "Rust $rustcNumber ist zu alt für diesen Stand; gebraucht wird $need (wegen $who).
+       Aktualisieren: rustup update stable – dann das Script erneut starten."
+}
+
 # --- Bibliothek nicht neuer als dieser Stand? ---------------------------------------------------
 # Eine Bibliothek, die eine neuere Weile schon geöffnet hat, kann eine ältere nicht öffnen (sie
 # meldet dann einen Fehler). Das vor dem Bauen prüfen, statt Minuten umsonst zu bauen.
@@ -239,7 +273,7 @@ Step 'Weile als PROD bauen (dauert beim ersten Mal einige Minuten)'
 # Nur der NSIS-Installer (.exe): er installiert ohne Administratorrechte für den Benutzer, wie der
 # Release-Installer. Das .msi braucht es nicht.
 Invoke-Native { & $npx tauri build --config src-tauri/tauri.prod.conf.json --bundles nsis }
-Assert-Exit 'Der Build ist fehlgeschlagen (Meldungen oben). Häufige Ursache: Visual Studio Build Tools ohne Windows SDK.'
+Assert-Exit 'Der Build ist fehlgeschlagen; die Ursache steht in den Meldungen darüber.'
 
 $bundleDir = Join-Path $Dir 'target\release\bundle\nsis'
 $installer = Get-ChildItem -Path $bundleDir -Filter "${ProductName}_${version}_*-setup.exe" -ErrorAction SilentlyContinue |
