@@ -30,9 +30,9 @@
 //! 4. **Anhänge.** Fehlende Anhangdateien holt die Sitzung stückweise (`attachments`).
 //! 5. **Laufend.** Die Verbindung bleibt offen; alle `poll_ms` und sofort nach
 //!    `Running::notify_changed` wird der eigene Vektor neu geprüft und Neues nachgeschoben.
-//! 6. **Prüfung.** Nach jedem Übergang in „abgeglichen“ vergleicht die Seite mit der kleineren
-//!    Gerätekennung die Wurzel, höchstens einmal je 24 h gründlich mit Reparatur; dazu Aufträge
-//!    von `Running::check_now` und `resync_all` (`check`).
+//! 6. **Prüfung.** Beim Verbinden und danach nach 30 s ohne Änderung (U5) vergleicht die Seite
+//!    mit der kleineren Gerätekennung die Wurzel, höchstens einmal je 24 h gründlich mit
+//!    Reparatur; dazu Aufträge von `Running::check_now` und `resync_all` (`check`).
 //!
 //! Geschrieben wird in einer eigenen Aufgabe, gelesen in einer anderen (Puffer: 4 Nachrichten);
 //! die Sitzung wartet nie auf das Schreiben, deshalb blockieren sich zwei Seiten nicht, die
@@ -70,7 +70,7 @@ use tokio_rustls::TlsStream;
 use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPeer};
 
 use crate::attachments::Fetch;
-use crate::check::{CheckState, Job};
+use crate::check::{CheckState, Job, AUTO_CHECK_QUIET};
 use crate::frame::{encode, read_msg, read_small, write_frame, write_msg, MAX_FRAME};
 use crate::hello::{check_hello, valid_device_id, Hello, HelloOutcome};
 use crate::msg::Msg;
@@ -295,6 +295,9 @@ async fn session(
         want_ahead: 0,
         check_wants: true,
         in_sync: false,
+        first_check_done: false,
+        quiet_deadline: None,
+        quiet_vectors: Default::default(),
         fetch: Fetch::new(),
         jobs,
         jobs_closed: false,
@@ -517,6 +520,12 @@ pub(crate) struct Exchange {
     check_wants: bool,
     /// Zustand „abgeglichen“ (siehe Moduldoku).
     in_sync: bool,
+    /// Die automatische Prüfung beim Verbinden ist eingeplant.
+    first_check_done: bool,
+    /// Automatische Prüfung nach der Ruhezeit fällig um; `None` = keine geplant.
+    quiet_deadline: Option<tokio::time::Instant>,
+    /// `(own, known)`, als die Ruhezeit begann; ändert sich einer, beginnt sie neu.
+    quiet_vectors: (BTreeMap<String, i64>, BTreeMap<String, i64>),
     /// Anhänge holen.
     pub(crate) fetch: Fetch,
     /// Aufträge von `Running::check_now`/`resync_all`.
@@ -646,10 +655,42 @@ impl Exchange {
                     p.last_seen = Some(now);
                 })
                 .await?;
-            self.schedule_auto_check().await?;
+            if !self.first_check_done {
+                // Beim Verbinden sofort.
+                self.first_check_done = true;
+                self.quiet_vectors = (self.own.clone(), self.known.clone());
+                self.schedule_auto_check().await?;
+            } else {
+                self.arm_quiet();
+            }
         }
         self.in_sync = synced;
+        if !synced {
+            // Der nächste Übergang in „abgeglichen“ beginnt die Ruhezeit neu.
+            self.quiet_deadline = None;
+        } else if (&self.own, &self.known) != (&self.quiet_vectors.0, &self.quiet_vectors.1) {
+            // Geändert, ohne dass die Sitzung den Zustand verlassen hat (etwa ein eingespieltes
+            // Paket): Ruhezeit neu.
+            self.arm_quiet();
+        } else if self
+            .quiet_deadline
+            .is_some_and(|at| tokio::time::Instant::now() >= at)
+        {
+            self.quiet_deadline = None;
+            self.schedule_auto_check().await?;
+        }
         self.check_step(synced).await
+    }
+
+    /// Ruhezeit vor der nächsten automatischen Prüfung (neu) beginnen.
+    fn arm_quiet(&mut self) {
+        let quiet = self
+            .node
+            .hooks
+            .auto_check_quiet_ms
+            .map_or(AUTO_CHECK_QUIET, Duration::from_millis);
+        self.quiet_deadline = Some(tokio::time::Instant::now() + quiet);
+        self.quiet_vectors = (self.own.clone(), self.known.clone());
     }
 
     /// Schickt das nächste Paket, falls der Gegenstelle etwas fehlt.

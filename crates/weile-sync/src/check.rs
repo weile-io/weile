@@ -32,14 +32,18 @@
 //! G meldet `ResyncDone`, sobald die Gegenseite alles bestätigt hat; ist auch P so weit, folgt die
 //! Prüfung (Stufe 1 und 2).
 //!
-//! **Automatisch** prüft nur die Seite mit der kleineren Gerätekennung, jeweils beim Übergang in
-//! „abgeglichen“: gründlich (mit `integrity_check` und Reparatur), wenn die letzte gründliche
+//! **Automatisch** prüft nur die Seite mit der kleineren Gerätekennung: beim Verbinden (erster
+//! Übergang der Sitzung in „abgeglichen“) und danach erst, wenn die Sitzung abgeglichen ist und
+//! sich [`AUTO_CHECK_QUIET`] (30 s) lang keiner der beiden Vektoren geändert hat (U5); jede
+//! Änderung startet die Ruhezeit neu. Ohne Änderung wird nicht erneut geprüft. Gründlich (mit
+//! `integrity_check` und Reparatur) wird geprüft, wenn die letzte gründliche
 //! Prüfung mit dieser Gegenstelle (`sync_peers.last_check`) 24 h oder länger her ist und keine
 //! Anhangdatei fehlt; sonst nur die Wurzel (ein Wert je Richtung, ohne Reparatur). Das Ergebnis
 //! steht für die Statusanzeige im Knoten.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
@@ -55,6 +59,10 @@ use crate::node::{lock_plain, now_ms, with_store};
 use crate::session::{unexpected, Exchange, MAX_QUEUED};
 use crate::{Result, SyncError};
 
+/// Nach dem ersten Abgleich einer Verbindung prüft die Sitzung automatisch erst, wenn sich so
+/// lange nichts geändert hat (U5): Der Prüfwert geht über die ganze Bibliothek; beim Tippen
+/// liefe er sonst nach jedem Speichern.
+pub(crate) const AUTO_CHECK_QUIET: Duration = Duration::from_secs(30);
 /// Höchstens alle 24 h automatisch gründlich prüfen.
 pub(crate) const DEEP_CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 /// Höchstens so viele Schlüssel je `RepairReq`.

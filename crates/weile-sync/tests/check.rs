@@ -310,7 +310,11 @@ async fn automatic_check_after_first_sync() {
     drop(sb);
     let uid = lose_version(&d.0, "dev-b", &ids[1]);
     let sb = open_lib(&d.0, "dev-b");
-    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let quiet = TestHooks {
+        auto_check_quiet_ms: Some(300),
+        ..TestHooks::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", quiet, true).await;
     let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
     connect(&a, &b, false).await;
     let ib = b.id();
@@ -438,4 +442,50 @@ async fn check_timeout_counts_only_time_without_progress() {
     let start = std::time::Instant::now();
     assert!(a.run.check_now(&b.id()).await.is_err());
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// Die automatische kurze Prüfung läuft beim Verbinden und danach erst, wenn sich eine Weile
+/// nichts geändert hat (U5), nicht nach jedem Abgleich und nicht regelmäßig.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_check_waits_for_quiet() {
+    let d = tmp("check");
+    let (sa, _) = library(&d.0, 2);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let quiet = TestHooks {
+        auto_check_quiet_ms: Some(500),
+        ..TestHooks::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", quiet, true).await;
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    connect(&a, &b, true).await;
+    let done = || a.hooks.stats.checks_done.load(Ordering::SeqCst);
+    // Beim Verbinden genau eine.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(done(), 1);
+
+    // Zehn Änderungen im Abstand von 100 ms: keine Prüfung dazwischen.
+    let t = now_ms();
+    for i in 0..10 {
+        note(&mut b.store.lock().unwrap(), &format!("Tippen {i}"), t + i);
+        b.run.notify_changed();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(done(), 1, "Prüfung während des Tippens");
+    }
+    let last = std::time::Instant::now();
+    wait_until(DONE, "Prüfung nach der Ruhezeit", || done() == 2).await;
+    assert!(
+        last.elapsed() >= Duration::from_millis(400),
+        "{:?}",
+        last.elapsed()
+    );
+    assert_eq!(a.root(), b.root());
+
+    // Ohne Änderung keine weitere (nicht regelmäßig).
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(done(), 2);
+
+    // `check_now` ist davon unberührt.
+    let report = a.run.check_now(&b.id()).await.unwrap();
+    assert!(report.equal);
+    assert_eq!(done(), 3);
 }

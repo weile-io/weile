@@ -169,6 +169,8 @@ pub struct TestHooks {
     pub hold_before_snapshot: Option<Arc<AtomicBool>>,
     /// Verschiebt die Uhrzeit in der eigenen Begrüßung um so viele ms (falsch gehende Uhr).
     pub clock_offset_ms: Option<i64>,
+    /// Andere Ruhezeit (ms) vor der automatischen Prüfung (sonst `AUTO_CHECK_QUIET`).
+    pub auto_check_quiet_ms: Option<u64>,
     pub stats: Arc<TestStats>,
 }
 
