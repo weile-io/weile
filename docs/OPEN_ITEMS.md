@@ -235,6 +235,17 @@ order; details in the sections named.
   backup before a migration fails. A backup in the same folder as the database does not protect
   against disk failure. Attachments (F23) are mirrored to `<backup folder>/attachments/` on every
   backup and recovered on restore.
+- **Second backup location (F25, 21.12.2026):** copying, verifying, cleaning up only this
+  library's backups (`libraryId`), the 3-day warning and "Create library from backup …" have Rust
+  tests (`crates/weile-core/tests/second.rs`, `tests/library.rs`); the UI has component tests.
+  **Not verified:** with a real sync service (iCloud Drive, Dropbox, OneDrive, Nextcloud), the
+  dialogs in the real app, the hourly run over days. **Known limits:** Weile cannot see whether
+  the sync service actually uploaded; the provider's trash keeps deleted backups (and so
+  permanently deleted notes) longer than the retention says; attachments in the second folder are
+  never cleaned up (as in the first); backups made before 21.12.2026 carry no library ID and are
+  not copied (choosing the folder makes a fresh backup right away); with "Files on demand"
+  (iCloud "Optimize storage", OneDrive) older copies may only exist online, which is fine for
+  restoring but not tried.
 - **Attachments (F23):** core (storage, duplicates, clean-up, backups, EXIF) and UI (dropping
   onto the timeline and into a note, blocks) have tests; dropped into the browser with Chrome via
   a script: image, PDF, text and file card are displayed. **Not verified:** dropping from
