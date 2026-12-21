@@ -18,19 +18,30 @@ pub enum ChangeKind {
 
 /// Fehler beim Lesen einer unbekannten Art aus dem Protokoll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UnbekannteArt;
+pub struct UnknownKind;
+
+impl std::fmt::Display for UnknownKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&tr!(
+            "Unbekannte Art im Änderungsprotokoll",
+            "Unknown kind in change log"
+        ))
+    }
+}
+
+impl std::error::Error for UnknownKind {}
 
 impl std::str::FromStr for ChangeKind {
-    type Err = UnbekannteArt;
+    type Err = UnknownKind;
 
-    /// Gegenstück zu `as_str`: liest die gespeicherte Art, sonst `UnbekannteArt`.
+    /// Gegenstück zu `as_str`: liest die gespeicherte Art, sonst `UnknownKind`.
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s {
             "block" => Ok(ChangeKind::Block),
             "structure" => Ok(ChangeKind::Structure),
             "document" => Ok(ChangeKind::Document),
             "person" => Ok(ChangeKind::Person),
-            _ => Err(UnbekannteArt),
+            _ => Err(UnknownKind),
         }
     }
 }
@@ -558,7 +569,7 @@ mod tests {
 
     #[test]
     fn copied_library_keeps_origin_of_old_versions() {
-        let d = std::env::temp_dir().join(format!("weile-log-copy-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weile-log-copy-{}", uuid::Uuid::now_v7()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let _guard = Dir(d.clone());
@@ -621,6 +632,21 @@ mod tests {
             .unwrap();
         let err = s.changes_since("dev-a", 0, 100).unwrap_err();
         assert!(matches!(err, Error::Invalid(_)), "war {err:?}");
+    }
+
+    #[test]
+    fn changes_since_with_limit_zero_is_empty() {
+        let mut s = store("dev-a");
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[para("a", "x")], T0).unwrap();
+        assert!(!s.changes_since("dev-a", 0, 100).unwrap().is_empty());
+        assert!(s.changes_since("dev-a", 0, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_kind_is_a_displayable_error() {
+        let e: Box<dyn std::error::Error> = Box::new(UnknownKind);
+        assert!(!e.to_string().is_empty());
     }
 
     #[test]

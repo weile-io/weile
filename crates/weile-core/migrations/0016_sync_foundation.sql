@@ -89,3 +89,5 @@ CREATE UNIQUE INDEX idx_bv_uid ON block_versions(uid);
 CREATE UNIQUE INDEX idx_sv_uid ON structure_versions(uid);
 CREATE UNIQUE INDEX idx_dv_uid ON document_versions(uid);
 CREATE UNIQUE INDEX idx_pv_uid ON person_versions(uid);
+-- Die Uhr startet beim größten HLC des Protokolls (`Stamper::load`); der Index macht das billig.
+CREATE INDEX idx_sync_changes_hlc ON sync_changes(hlc);

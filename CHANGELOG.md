@@ -10,8 +10,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 ## [Unreleased]
 
 > **Before updating:** this version upgrades the library to database schema 16 (mail inbox, faster
-> search index, searchable topic titles, sync preparation). Weile 0.2.0 cannot open it afterwards. A backup is made
-> automatically before the upgrade.
+> search index, searchable topic titles, sync preparation). Weile 0.2.0 cannot open it afterwards.
+> A backup is made automatically before the upgrade.
 
 ### Added
 

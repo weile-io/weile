@@ -97,7 +97,12 @@ pub fn migrate_to(conn: &mut Connection, target: i64) -> Result<()> {
         )));
     }
     let current = version as usize;
-    for (i, sql) in MIGRATIONS.iter().enumerate().take(target as usize).skip(current) {
+    for (i, sql) in MIGRATIONS
+        .iter()
+        .enumerate()
+        .take(target as usize)
+        .skip(current)
+    {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;

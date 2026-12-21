@@ -43,15 +43,27 @@ impl Stamper {
 }
 
 /// Ordnet alle Zeilen ohne Gerät (`origin_device = ''`) dem Gerät zu. Die `seq` der
-/// Protokolleinträge wird um das bisherige Maximum des Geräts verschoben, damit der
-/// Primärschlüssel nicht zusammenstößt.
+/// Protokolleinträge wird hinter den Merkwert `sync_seq` des Geräts (und sein höchstes
+/// vorhandenes `seq`) verschoben: So stößt der Primärschlüssel nicht zusammen, und auch
+/// endgültig gelöschte `seq`-Werte werden nicht wiederverwendet.
 pub(crate) fn claim_unassigned(conn: &mut Connection, device: &str) -> Result<()> {
     if device.is_empty() {
         return Ok(());
     }
+    // Jede Version ohne Gerät hat einen Protokolleintrag ohne Gerät. Gibt es keinen, ist nichts
+    // zuzuordnen, und die vier Versionstabellen (ohne Index auf `origin_device`) bleiben ungelesen.
+    let pending: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_changes WHERE origin_device = '')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !pending {
+        return Ok(());
+    }
     let tx = conn.transaction()?;
     let max_seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM sync_changes WHERE origin_device = ?1",
+        "SELECT MAX(COALESCE((SELECT last_seq FROM sync_seq WHERE origin_device = ?1), 0), \
+                    COALESCE((SELECT MAX(seq) FROM sync_changes WHERE origin_device = ?1), 0))",
         params![device],
         |r| r.get(0),
     )?;
@@ -112,7 +124,7 @@ mod tests {
         }
     }
     fn tmp(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("weile-stamp-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weile-stamp-{name}-{}", uuid::Uuid::now_v7()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)
@@ -184,6 +196,45 @@ mod tests {
             .unwrap();
         assert_eq!(marks, vec![("dev-a".to_string(), 9)]);
         assert_eq!(s.stamper.last(), 20);
+    }
+
+    #[test]
+    fn claim_does_not_reuse_purged_seq() {
+        let s = Store::open_in_memory().unwrap();
+        for seq in 1..=10 {
+            log(&s.conn, "dev-a", seq, &format!("a{seq}"), seq);
+        }
+        s.conn
+            .execute(
+                "INSERT INTO sync_seq (origin_device, last_seq) VALUES ('dev-a', 10)",
+                [],
+            )
+            .unwrap();
+        // Die höchsten Einträge sind endgültig gelöscht: MAX(seq) = 8, Merkwert bleibt 10.
+        s.conn
+            .execute("DELETE FROM sync_changes WHERE seq > 8", [])
+            .unwrap();
+        log(&s.conn, "", 1, "u1", 100);
+        log(&s.conn, "", 2, "u2", 101);
+        let s = s.with_device("dev-a").unwrap();
+        let claimed: Vec<i64> = s
+            .conn
+            .prepare("SELECT seq FROM sync_changes WHERE uid IN ('u1','u2') ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(claimed, vec![11, 12]);
+        let last: i64 = s
+            .conn
+            .query_row(
+                "SELECT last_seq FROM sync_seq WHERE origin_device = 'dev-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last, 12);
     }
 
     #[test]

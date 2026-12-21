@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{library, tr, Result, Store};
+use crate::{library, Result, Store};
 
 pub const DEVICE_FILE: &str = "device.json";
 
@@ -42,22 +42,22 @@ pub fn load_or_create(config_dir: &Path) -> Result<String> {
 
 /// Öffnet die Bibliothek in `db_dir` (mit Backups, siehe `Store::open_with_backups`) und ordnet
 /// sie der Gerätekennung aus `config_dir` zu. Lässt sich `device.json` weder lesen noch anlegen,
-/// kommt eine Warnung zurück und der Store bleibt ohne Gerät (`device_id() == ""`).
+/// bleibt der Store ohne Gerät (`device_id() == ""`); der Fehler wird nur protokolliert, in Etappe 1
+/// ist er für Nutzer folgenlos und gehört nicht in die sichtbaren Warnungen.
 pub fn open_library_store(
     db_dir: &Path,
     backups_dir: &Path,
     config_dir: &Path,
     now: i64,
 ) -> Result<(Store, Vec<String>)> {
-    let (store, mut warnings) =
+    let (store, warnings) =
         Store::open_with_backups(&db_dir.join(library::DB_FILE), backups_dir, now)?;
     match load_or_create(config_dir) {
         Ok(id) => Ok((store.with_device(&id)?, warnings)),
         Err(e) => {
-            warnings.push(tr!(
-                "Gerätekennung nicht verfügbar, die Bibliothek bleibt ohne Gerät: {e}",
-                "Device ID not available, the library stays without a device: {e}"
-            ));
+            eprintln!(
+                "weile: Gerätekennung nicht verfügbar, die Bibliothek bleibt ohne Gerät: {e}"
+            );
             Ok((store, warnings))
         }
     }
@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn unusable_config_dir_warns_and_leaves_store_without_device() {
+    fn unusable_config_dir_leaves_store_without_device() {
         let root = temp_dir();
         let db = root.join("lib");
         std::fs::create_dir_all(&db).unwrap();
@@ -158,7 +158,7 @@ mod tests {
         let (store, warnings) =
             open_library_store(&db, &db.join("backups"), &cfg, 1_000_000).unwrap();
         assert_eq!(store.device_id(), "");
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
         drop(store);
 
         std::fs::remove_dir_all(&root).unwrap();

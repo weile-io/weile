@@ -121,7 +121,10 @@ fn backfill_gives_every_version_a_unique_uid() {
     let mut total = 0;
     let mut all = std::collections::HashSet::new();
     for t in TABLES {
-        assert_eq!(count(&c, &format!("SELECT COUNT(*) FROM {t} WHERE uid IS NULL")), 0);
+        assert_eq!(
+            count(&c, &format!("SELECT COUNT(*) FROM {t} WHERE uid IS NULL")),
+            0
+        );
         let mut st = c.prepare(&format!("SELECT uid FROM {t}")).unwrap();
         for u in st.query_map([], |r| r.get::<_, String>(0)).unwrap() {
             all.insert(u.unwrap());
@@ -183,10 +186,19 @@ fn backfill_bases_chain_per_object() {
 fn backfill_logs_every_version() {
     let (c, _dir) = migrated("log");
     assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_changes"), 18);
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_changes WHERE origin_device != ''"), 0);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM sync_changes WHERE origin_device != ''"
+        ),
+        0
+    );
     assert_eq!(count(&c, "SELECT MIN(seq) FROM sync_changes"), 1);
     assert_eq!(count(&c, "SELECT MAX(seq) FROM sync_changes"), 18);
-    assert_eq!(count(&c, "SELECT last_seq FROM sync_seq WHERE origin_device = ''"), 18);
+    assert_eq!(
+        count(&c, "SELECT last_seq FROM sync_seq WHERE origin_device = ''"),
+        18
+    );
     assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_seq"), 1);
     // seq folgt der hlc-Reihenfolge
     assert_eq!(
@@ -202,7 +214,13 @@ fn backfill_logs_every_version() {
         ("document", "document_versions", 4),
         ("person", "person_versions", 4),
     ] {
-        assert_eq!(count(&c, &format!("SELECT COUNT(*) FROM sync_changes WHERE kind='{kind}'")), n);
+        assert_eq!(
+            count(
+                &c,
+                &format!("SELECT COUNT(*) FROM sync_changes WHERE kind='{kind}'")
+            ),
+            n
+        );
         assert_eq!(
             count(
                 &c,
@@ -229,7 +247,8 @@ fn migration_is_fast_on_large_library() {
             .unwrap();
         for d in 0..500 {
             for v in 0..40 {
-                st.execute((format!("doc{d}"), 1_000_000 + d * 100 + v)).unwrap();
+                st.execute((format!("doc{d}"), 1_000_000 + d * 100 + v))
+                    .unwrap();
             }
         }
     }

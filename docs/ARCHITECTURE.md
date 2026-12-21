@@ -1327,6 +1327,8 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
     restored. `Clock::observe` does not yet guard against implausible remote values (later stage).
   - `seq` is strictly increasing per device; gaps are allowed and a value is never reused, not
     even after a purge (`sync_seq` keeps the high-water mark, the purge removes only log entries).
+    Exception: restoring a backup brings back the backup's lower `sync_seq`. By design (spec
+    section 9) a restore takes the device out of the sync group (stage 3), so this is harmless.
   - Own versions are still coalesced within 30 s: `rev + 1` and a new, higher `seq` (same `uid`).
     Foreign versions (`origin_device` ≠ own device) are never coalesced.
   - Existing data: `uid` is a random 32-character hex string, `origin_device = ''`, HLC

@@ -430,13 +430,16 @@ order; details in the sections named.
 - Implemented on 21.12.2026 (ARCHITECTURE.md 6.21), not part of a release. Only the foundation is
   there (device ID, clock, stamped versions, change log); sync cannot be used yet. Verified with
   tests in `weile-core`: clock, migration 0016 (including a large library), stamping on all write
-  paths, restore, copied database, `open_library_store` (device from `device.json`, warning without a
-  usable config folder).
+  paths, restore, copied database, `open_library_store` (device from `device.json`; without a
+  usable config folder the store stays without a device, logged only).
 - **The wiring in `src-tauri/src/library.rs` (`open_at` calls `open_library_store`) was not compiled
   in the CI container** (GTK system libraries missing). It must be verified with a local build.
 - If `device.json` cannot be read or is broken, a new ID is generated (and written); if writing
   fails, the library stays without a device. Harmless while sync is off; to revisit in stage 3 (a
   lost ID must then not silently become a new device).
+- Restoring a backup brings back its lower `sync_seq`, so `seq` values may be reused after a
+  restore. Harmless by design: a restore takes the device out of the sync group (spec section 9,
+  stage 3). Stage 3 must actually implement that.
 
 ## 3. Platforms and distribution
 
