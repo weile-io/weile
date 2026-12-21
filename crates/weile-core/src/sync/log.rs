@@ -1,13 +1,15 @@
 //! Änderungsprotokoll: Jede geschriebene Version steht mit Gerät und fortlaufender `seq` in
 //! `sync_changes`. Wird eine Version neu revidiert (Zusammenfassen), rutscht ihr Eintrag ans Ende.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{params, Transaction};
 
-use crate::Result;
+use crate::{tr, Error, Result, Store};
 
 /// Art der Version im Protokoll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChangeKind {
+pub enum ChangeKind {
     Block,
     Structure,
     Document,
@@ -15,12 +17,23 @@ pub(crate) enum ChangeKind {
 }
 
 impl ChangeKind {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             ChangeKind::Block => "block",
             ChangeKind::Structure => "structure",
             ChangeKind::Document => "document",
             ChangeKind::Person => "person",
+        }
+    }
+
+    /// Gegenstück zu `as_str`: liest die gespeicherte Art, `None` bei unbekanntem Wert.
+    pub fn from_str_kind(s: &str) -> Option<ChangeKind> {
+        match s {
+            "block" => Some(ChangeKind::Block),
+            "structure" => Some(ChangeKind::Structure),
+            "document" => Some(ChangeKind::Document),
+            "person" => Some(ChangeKind::Person),
+            _ => None,
         }
     }
 
@@ -33,6 +46,76 @@ impl ChangeKind {
             ChangeKind::Document => "document_versions",
             ChangeKind::Person => "person_versions",
         }
+    }
+}
+
+/// Ein Eintrag des Änderungsprotokolls.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangeEntry {
+    pub origin_device: String,
+    pub seq: i64,
+    pub kind: ChangeKind,
+    pub uid: String,
+    pub rev: i64,
+    pub hlc: i64,
+}
+
+impl Store {
+    /// Einträge eines Geräts mit `seq` über `after_seq`, aufsteigend nach `seq`, höchstens `limit`.
+    /// Mit dem letzten `seq` einer Seite als `after_seq` liest man die nächste Seite.
+    pub fn changes_since(
+        &self,
+        origin_device: &str,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<ChangeEntry>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare(
+            "SELECT origin_device, seq, kind, uid, rev, hlc FROM sync_changes \
+             WHERE origin_device = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+        )?;
+        let raw = stmt
+            .query_map(params![origin_device, after_seq, limit], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        raw.into_iter()
+            .map(|(origin_device, seq, kind, uid, rev, hlc)| {
+                let kind = ChangeKind::from_str_kind(&kind).ok_or_else(|| {
+                    Error::Invalid(tr!(
+                        "Unbekannte Art im Änderungsprotokoll: {0}",
+                        "Unknown kind in change log: {0}",
+                        kind
+                    ))
+                })?;
+                Ok(ChangeEntry {
+                    origin_device,
+                    seq,
+                    kind,
+                    uid,
+                    rev,
+                    hlc,
+                })
+            })
+            .collect()
+    }
+
+    /// Höchstes `seq` je Gerät im Protokoll.
+    pub fn version_vector(&self) -> Result<BTreeMap<String, i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT origin_device, MAX(seq) FROM sync_changes GROUP BY origin_device")?;
+        let pairs = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<std::result::Result<BTreeMap<_, _>, _>>()?;
+        Ok(pairs)
     }
 }
 
