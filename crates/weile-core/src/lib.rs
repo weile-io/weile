@@ -19,6 +19,7 @@ pub mod library;
 pub mod mail;
 pub mod model;
 pub mod people;
+pub mod second;
 mod store;
 
 pub use agent_log::{AgentLogEntry, AgentLogRef};

@@ -218,7 +218,10 @@ fn open_with_backups_sets_id_before_the_daily_backup() {
     let (s, _) = Store::open_with_backups(&d.0.join("c.db"), &bdir, T0).unwrap();
     let id = s.library_id().unwrap().expect("Kennung");
     let daily = &backup::list(&bdir).unwrap()[0];
-    assert_eq!(backup::library_id_of(&bdir.join(&daily.file_name)), Some(id));
+    assert_eq!(
+        backup::library_id_of(&bdir.join(&daily.file_name)),
+        Some(id)
+    );
 }
 
 #[test]

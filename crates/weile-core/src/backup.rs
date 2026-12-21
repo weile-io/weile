@@ -559,8 +559,10 @@ mod tests {
         assert!(!removed.is_empty());
         assert!(removed.iter().all(|f| ours.contains(f)));
         let left = list(&dir).unwrap();
-        assert_eq!(left.iter().filter(|b| !ours.contains(&b.file_name)).count(), 10);
+        assert_eq!(
+            left.iter().filter(|b| !ours.contains(&b.file_name)).count(),
+            10
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }
