@@ -22,6 +22,11 @@
 //!    Rahmen, antwortet die Gegenstelle mit `Error { code: "too_large" }` (vermerkt, nicht
 //!    gemerkt, Sitzung läuft weiter). Liefert die Gegenstelle nichts, was den Wunsch erfüllt, und
 //!    gilt das für alle verbundenen Gegenstellen, wird das Objekt mit `mark_unservable` gemerkt.
+//!    Eingespielt wird nur, was der eigene Versionsvektor schon deckt (`import_repair`): Der
+//!    Vektor heißt „alles bis hier über den Paketstrom erhalten“ und darf durch eine Antwort nicht
+//!    steigen, sonst überspränge ein späterer Abgleich Einträge, die noch unterwegs sind. Enthielt
+//!    die Antwort Neueres, gilt der Wunsch nicht als gescheitert; nach dem nächsten Paket wird
+//!    wieder gefragt.
 //! 4. **Anhänge.** Fehlende Anhangdateien holt die Sitzung stückweise (`attachments`).
 //! 5. **Laufend.** Die Verbindung bleibt offen; alle `poll_ms` und sofort nach
 //!    `Running::notify_changed` wird der eigene Vektor neu geprüft und Neues nachgeschoben.
@@ -230,6 +235,8 @@ async fn session(
         nothing_to_send: false,
         want: None,
         asked: BTreeSet::new(),
+        deferred: BTreeSet::new(),
+        want_ahead: 0,
         check_wants: true,
         in_sync: false,
         fetch: Fetch::new(),
@@ -421,6 +428,11 @@ pub(crate) struct Exchange {
     want: Option<SyncObject>,
     /// In dieser Sitzung schon gewünscht.
     asked: BTreeSet<SyncObject>,
+    /// Gewünscht, aber die Antwort enthielt Einträge jenseits des eigenen Vektors: nach dem
+    /// nächsten eingespielten Paket wieder fragen.
+    deferred: BTreeSet<SyncObject>,
+    /// Einträge der laufenden Antwort auf `Want` jenseits des eigenen Vektors.
+    want_ahead: usize,
     /// `wanted_objects` muss (wieder) geprüft werden.
     check_wants: bool,
     /// Zustand „abgeglichen“ (siehe Moduldoku).
@@ -566,6 +578,12 @@ impl Exchange {
     /// eigenen Vektors nennt; `import_changes` hebt damit den Stand der Gegenstelle an. Sonst
     /// käme sie nie auf den eigenen Stand, und keine Seite erreichte „abgeglichen“.
     async fn send_next(&mut self) -> Result<()> {
+        let held = self.node.hooks.hold_packages.as_ref();
+        if held.is_some_and(|h| h.load(Ordering::SeqCst)) {
+            // Testhaken: Es gilt als „noch etwas zu schicken“.
+            self.nothing_to_send = false;
+            return Ok(());
+        }
         let mut limit = MAX_ENTRIES;
         let cap = self.cap();
         loop {
@@ -659,6 +677,9 @@ impl Exchange {
                 self.check_sender(&pkg)?;
                 let covers = pkg.covers.clone();
                 self.import(pkg).await?;
+                for o in std::mem::take(&mut self.deferred) {
+                    self.asked.remove(&o);
+                }
                 merge(&mut self.known, &covers);
                 self.send(&Msg::Ack { covers })?;
                 self.check_wants = true;
@@ -692,18 +713,24 @@ impl Exchange {
                 };
                 self.check_sender(&pkg)?;
                 if !pkg.entries.is_empty() {
-                    // Ein Teil der Antwort; das Ende ist ein Rahmen ohne Einträge.
-                    self.import(pkg).await?;
+                    // Ein Teil der Antwort; das Ende ist ein Rahmen ohne Einträge. Nur, was der
+                    // eigene Vektor schon deckt; Neueres kommt mit dem Paketstrom.
+                    self.want_ahead += self.import_repair(pkg).await?;
                     self.fetch.recheck();
                     return Ok(true);
                 }
                 self.want = None;
+                let ahead = std::mem::take(&mut self.want_ahead);
                 let o = obj.clone();
                 let still = with_store(&self.node.store, move |s| {
                     Ok(s.wanted_objects()?.contains(&o))
                 })
                 .await?;
-                if still {
+                if still && ahead > 0 {
+                    // Die Antwort enthielt Neueres, das erst der Paketstrom bringt: kein Versagen
+                    // der Gegenstelle. Nach dem nächsten eingespielten Paket wieder fragen.
+                    self.deferred.insert(obj);
+                } else if still {
                     self.node.want_failed(obj, &self.peer).await?;
                 } else {
                     self.node.want_served(&obj);
@@ -715,6 +742,7 @@ impl Exchange {
                 // unerfüllbar merken, nur vermerken. In dieser Sitzung wird es nicht erneut
                 // gewünscht.
                 self.want = None;
+                self.want_ahead = 0;
                 self.check_wants = true;
                 let text = tr!(
                     "Ein gewünschter Eintrag ist zu groß zum Übertragen",
@@ -807,6 +835,19 @@ impl Exchange {
         with_store(&self.node.store, move |s| {
             s.import_changes(&pkg, now_ms())?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Spielt Datensätze außerhalb des Paketstroms ein (Antwort auf `Want`, Reparatur): nur, was
+    /// der eigene Versionsvektor schon deckt, geprüft unter derselben Sperre wie das Einspielen
+    /// (`import_repair`). Der Vektor steigt dadurch nie. Liefert die Zahl der übergangenen
+    /// Einträge.
+    pub(crate) async fn import_repair(&self, pkg: ChangePackage) -> Result<usize> {
+        self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
+        self.node.progress.fetch_add(1, Ordering::SeqCst);
+        with_store(&self.node.store, move |s| {
+            Ok(s.import_repair(&pkg, now_ms())?.ahead)
         })
         .await
     }

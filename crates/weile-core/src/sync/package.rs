@@ -53,6 +53,9 @@ pub struct ImportReport {
     pub restored_from_trash: Vec<SyncObject>,
     /// Durch eine Löschung entfernt.
     pub removed: Vec<SyncObject>,
+    /// Nur [`Store::import_repair`]: Einträge jenseits des eigenen Versionsvektors, nicht
+    /// eingespielt (sie kommen mit dem geordneten Paketstrom).
+    pub ahead: usize,
 }
 
 impl ChangePackage {
@@ -69,6 +72,18 @@ impl ChangePackage {
             from_device,
             covers,
             entries,
+        }
+    }
+
+    /// Kopf des Pakets ohne Einträge und `covers`.
+    fn clone_header(&self) -> ChangePackage {
+        ChangePackage {
+            format: self.format,
+            schema_version: self.schema_version,
+            library_id: self.library_id.clone(),
+            from_device: self.from_device.clone(),
+            covers: BTreeMap::new(),
+            entries: Vec::new(),
         }
     }
 
@@ -236,6 +251,30 @@ impl Store {
         }
         report.documents = docs.into_iter().collect();
         report.people = people.into_iter().collect();
+        Ok(report)
+    }
+
+    /// Spielt Datensätze außerhalb des geordneten Paketstroms ein (Antwort auf einen Wunsch,
+    /// Reparatur nach einer Prüfung): nur Einträge, deren `seq` der eigene Versionsvektor schon
+    /// deckt (verlorene oder zurückgehaltene Versionen). Alle übrigen fallen weg und zählen in
+    /// `ahead`; `covers` wird nicht beachtet. So hebt ein solches Paket den Versionsvektor nie an:
+    /// Er bedeutet weiterhin, dass alle Einträge bis dahin über den Paketstrom angekommen sind,
+    /// und kein späterer Abgleich überspringt einen Eintrag, der noch unterwegs ist.
+    pub fn import_repair(&mut self, pkg: &ChangePackage, now: i64) -> Result<ImportReport> {
+        let vector = self.version_vector()?;
+        let (keep, ahead): (Vec<PackageEntry>, Vec<PackageEntry>) =
+            pkg.entries.iter().cloned().partition(|e| {
+                vector
+                    .get(&e.origin_device)
+                    .is_some_and(|&seq| e.seq <= seq)
+            });
+        let filtered = ChangePackage {
+            covers: BTreeMap::new(),
+            entries: keep,
+            ..pkg.clone_header()
+        };
+        let mut report = self.import_changes(&filtered, now)?;
+        report.ahead = ahead.len();
         Ok(report)
     }
 

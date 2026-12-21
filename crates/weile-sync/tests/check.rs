@@ -337,3 +337,61 @@ async fn automatic_check_after_first_sync() {
     assert_eq!(a.peer(&ib).unwrap().last_check, checked);
     assert_eq!(a.root(), b.root());
 }
+
+/// Reparatur außerhalb des Paketstroms: Hat A eine Version, die noch in keinem Paket an B ging,
+/// darf die Reparatur sie nicht einspielen und B's Versionsvektor nicht anheben. Sonst
+/// überspränge der nächste Abgleich die frühere Bearbeitung an Y, die noch unterwegs ist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repair_does_not_raise_vector() {
+    let d = tmp("check");
+    let (sa, ids) = library(&d.0, 2);
+    let (x, y) = (ids[0].clone(), ids[1].clone());
+    let sb = twin(&sa, &d.0, "dev-b");
+    let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hooks_a = TestHooks {
+        hold_packages: Some(hold.clone()),
+        check_timeout_ms: Some(500),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", hooks_a, true).await;
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    connect(&a, &b, true).await;
+    let lost = lose_version(&d.0, "dev-b", &x);
+
+    // A schickt vorerst keine Pakete; erst Y, dann X bearbeitet.
+    hold.store(true, Ordering::SeqCst);
+    let t = now_ms();
+    {
+        let mut s = a.store.lock().unwrap();
+        s.save_document(&y, &[para("b0", "Y neu"), para("b1", "zwei")], t)
+            .unwrap();
+        s.save_document(&x, &[para("b0", "X neu"), para("b1", "zwei")], t + 1)
+            .unwrap();
+    }
+    a.run.notify_changed();
+    // A ist nicht abgeglichen: Die Prüfung beginnt nicht, `check_now` endet mit Zeitüberschreitung.
+    assert!(a.run.check_now(&b.id()).await.is_err());
+
+    let vector = b.store.lock().unwrap().version_vector().unwrap();
+    let report = b.run.check_now(&a.id()).await.unwrap();
+    assert!(
+        has_version(&d.0, "dev-b", &lost),
+        "verlorene Version zurück"
+    );
+    assert_eq!(
+        b.store.lock().unwrap().version_vector().unwrap(),
+        vector,
+        "die Reparatur hebt den Vektor nicht an"
+    );
+    assert!(!report.equal, "die neuen Bearbeitungen fehlen B noch");
+
+    // Der Paketstrom liefert beide Bearbeitungen, auch die frühere an Y.
+    hold.store(false, Ordering::SeqCst);
+    a.run.notify_changed();
+    wait_until(DONE, "gleicher Stand", || a.root() == b.root()).await;
+    let (da, db) = (
+        a.store.lock().unwrap().get_document(&y).unwrap(),
+        b.store.lock().unwrap().get_document(&y).unwrap(),
+    );
+    assert_eq!(da, db);
+}

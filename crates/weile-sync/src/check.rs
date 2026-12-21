@@ -12,9 +12,15 @@
 //!    (`objects_for_keys`, als `Repair`-Rahmen unter der Rahmengrenze) und fragt mit `RepairReq`
 //!    nach denen von G; G antwortet mit `Repair`-Rahmen und einem leeren `Repair` als Ende. Je
 //!    Anfrage höchstens 1000 Schlüssel, die nächste erst nach dem Ende der vorigen. Beide spielen
-//!    ein (idempotent) und prüfen danach fehlende Anhänge neu; geholt wird wie sonst.
+//!    ein, aber nur Einträge, die der eigene Versionsvektor schon deckt (`import_repair`, wie bei
+//!    `Want`): verlorene Versionen kommen zurück, Neueres bringt der Paketstrom, und der Vektor
+//!    steigt nie. Danach prüfen beide fehlende Anhänge neu; geholt wird wie sonst.
 //! 4. **Stufe 2:** Ist bei P kein Anhang mehr unterwegs, vergleicht P erneut (Schritt 1 und 2
 //!    ohne `integrity_check`). Was dann noch abweicht, steht in [`CheckReport::differing`].
+//!
+//! Zurückgehaltene Dokumente (Regel 4.9) stehen nicht in den Prüfwerten der haltenden Seite und
+//! werden nicht repariert (`objects_for_keys` liefert sie nicht); kennt die Gegenstelle ein solches
+//! Dokument, bleibt es in `differing`.
 //!
 //! Beschädigte Datenbank (eine Seite): kein Abgleich, die Sitzung endet, `last_error` auf beiden
 //! Seiten; an die Gegenstelle geht nur `Error { code: "integrity" }` ohne Einzelheiten. Der
@@ -233,8 +239,13 @@ impl Exchange {
             self.send(&Msg::ResyncDone)?;
         }
         if self.check.active.is_none() && synced {
-            if let Some(job) = self.check.queue.pop_front() {
+            // Aufträge, auf deren Ergebnis niemand mehr wartet (Zeitüberschreitung), entfallen.
+            while let Some(job) = self.check.queue.pop_front() {
+                if job.reply.as_ref().is_some_and(|tx| tx.is_closed()) {
+                    continue;
+                }
                 self.begin(job).await?;
+                break;
             }
         }
         let idle = self.fetch.idle();
@@ -501,7 +512,8 @@ impl Exchange {
     pub(crate) async fn on_repair(&mut self, pkg: ChangePackage) -> Result<()> {
         self.check_sender(&pkg)?;
         if !pkg.entries.is_empty() {
-            self.import(pkg).await?;
+            // Nur verlorene Versionen; Neueres kommt mit dem Paketstrom.
+            self.import_repair(pkg).await?;
             self.check.cache = None;
             self.fetch.recheck();
             return Ok(());

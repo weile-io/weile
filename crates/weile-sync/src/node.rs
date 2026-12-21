@@ -41,6 +41,9 @@ pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Vorspann (Klartext, 1 Byte) vor dem TLS-Handshake.
 const PREFACE_SYNC: u8 = b'S';
 const PREFACE_PAIR: u8 = b'P';
+/// Zeitgrenze für [`Running::check_now`] (Warten auf „abgeglichen“, Prüfung, Reparatur samt
+/// neu angeforderter Anhänge).
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange wartet `stop` auf das geordnete Ende der Verbindungen, dann wird abgebrochen.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
@@ -124,6 +127,10 @@ pub struct TestHooks {
     /// geschlossen); `Err` lässt das Ersetzen scheitern.
     #[allow(clippy::type_complexity)]
     pub before_replace: Option<Arc<dyn Fn() -> std::result::Result<(), String> + Send + Sync>>,
+    /// Solange gesetzt, schickt die Sitzung keine Pakete (hält den Paketstrom an).
+    pub hold_packages: Option<Arc<AtomicBool>>,
+    /// Andere Zeitgrenze (ms) für `check_now`.
+    pub check_timeout_ms: Option<u64>,
     pub stats: Arc<TestStats>,
 }
 
@@ -215,17 +222,30 @@ impl Running {
     /// Prüft die Bibliothek gegen die Gegenstelle `device_id` über die laufende Sitzung und
     /// repariert Abweichungen (Stufe 1 und 2, siehe `check`).
     /// Braucht eine laufende Sitzung zu `device_id` (sonst `Err`); sie beginnt, sobald die
-    /// Sitzung abgeglichen ist.
+    /// Sitzung abgeglichen ist. Ohne Ergebnis nach [`CHECK_TIMEOUT`] → `Err`; die Prüfung wird
+    /// dann nicht mehr begonnen.
     pub async fn check_now(&self, device_id: &str) -> Result<CheckReport> {
-        self.node
-            .run_job(
-                device_id,
-                JobKind::Check {
-                    integrity: true,
-                    repair: true,
-                },
-            )
-            .await
+        let limit = self
+            .node
+            .hooks
+            .check_timeout_ms
+            .map_or(CHECK_TIMEOUT, Duration::from_millis);
+        let job = self.node.run_job(
+            device_id,
+            JobKind::Check {
+                integrity: true,
+                repair: true,
+            },
+        );
+        tokio::time::timeout(limit, job).await.map_err(|_| {
+            SyncError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                tr!(
+                    "Die Prüfung hat zu lange gedauert",
+                    "The check took too long"
+                ),
+            ))
+        })?
     }
 
     /// Schickt alle Datensätze in beide Richtungen erneut und prüft danach.

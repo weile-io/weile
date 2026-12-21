@@ -857,6 +857,52 @@ fn lost_version_repaired_by_objects_for_keys() {
     assert_eq!(b.version_vector().unwrap(), vector);
 }
 
+/// `import_repair` spielt nur ein, was der eigene Versionsvektor schon deckt: Eine Version, die
+/// der Paketstrom noch nicht geliefert hat, fällt weg, und der Vektor steigt nicht. Sonst übersprünge
+/// der nächste Abgleich einen früheren Eintrag, der noch unterwegs ist.
+#[test]
+fn import_repair_never_raises_vector() {
+    let (d, mut a, mut b) = pair();
+    let x = filled(&mut a, &["eins"]);
+    let y = filled(&mut a, &["andere"]);
+    a.save_document(&x, &[para("b0", "zwei")], T0 + 2 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    // B verliert die jüngste Version von X.
+    let c = rusqlite::Connection::open(d.0.join("dev-b.db")).unwrap();
+    let lost: String = c
+        .query_row(
+            "SELECT uid FROM block_versions WHERE document_id = ?1 ORDER BY hlc DESC LIMIT 1",
+            [&x],
+            |r| r.get(0),
+        )
+        .unwrap();
+    c.execute("DELETE FROM block_versions WHERE uid = ?1", [&lost])
+        .unwrap();
+    c.execute("DELETE FROM sync_changes WHERE uid = ?1", [&lost])
+        .unwrap();
+    drop(c);
+    // A bearbeitet erst Y, dann X; beides ist noch nicht bei B.
+    a.save_document(&y, &[para("b0", "andere!")], T0 + 3 * MIN)
+        .unwrap();
+    a.save_document(&x, &[para("b0", "drei")], T0 + 4 * MIN)
+        .unwrap();
+    let vector = b.version_vector().unwrap();
+    let pkg = a.objects_for_keys(&[format!("doc:{x}")]).unwrap();
+    let report = b.import_repair(&pkg, T0 + 10 * MIN).unwrap();
+    assert_eq!(report.applied, 1, "nur die verlorene Version");
+    assert_eq!(
+        report.ahead, 1,
+        "die neue Version von X kommt mit dem Paketstrom"
+    );
+    assert_eq!(b.version_vector().unwrap(), vector);
+    assert!(b.sync_invariant_violations().unwrap().is_empty());
+    // Der Paketstrom liefert danach beide Bearbeitungen, auch die frühere an Y.
+    sync(&a, &mut b).unwrap();
+    assert_eq!(a.get_document(&y).unwrap(), b.get_document(&y).unwrap());
+    assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+}
+
 /// Jeder Schlüssel aus `object_digests` liefert Datensätze, unbekannte Schlüssel nichts.
 #[test]
 fn objects_for_keys_covers_every_digest_key() {
@@ -874,8 +920,26 @@ fn objects_for_keys_covers_every_digest_key() {
         .unwrap();
     a.record_mail_import("<m1@example.org>", &keep, T0 + 4 * MIN)
         .unwrap();
+    let task = Block {
+        id: "t".into(),
+        kind: blocks::TASK_TYPE.into(),
+        props: json!({"checked": false}),
+        content: Some(json!([{"type": "text", "text": "Anrufen", "styles": {}}])),
+        children: vec![],
+    };
+    a.save_document(&keep, &[task], T0 + 5 * MIN).unwrap();
+    let due = DueInput {
+        at: T0 + 30 * MIN,
+        all_day: false,
+        tz: TZ.into(),
+    };
+    a.set_task_due(&keep, "t", Some(&due), T0 + 6 * MIN)
+        .unwrap();
+    let pending = a.pending_reminders(T0 + 31 * MIN, 0).unwrap();
+    assert_eq!(pending.len(), 1);
+    a.mark_reminded(&pending, T0 + 31 * MIN).unwrap();
     let keys: Vec<String> = a.object_digests(None).unwrap().into_keys().collect();
-    for prefix in ["doc:", "person:", "del:", "cal:", "evn:", "mail:"] {
+    for prefix in ["doc:", "person:", "del:", "cal:", "evn:", "mail:", "rem:"] {
         assert!(
             keys.iter().any(|k| k.starts_with(prefix)),
             "{prefix} fehlt in {keys:?}"
