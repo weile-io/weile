@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_search_text.sql"),
     include_str!("../migrations/0014_version_span.sql"),
     include_str!("../migrations/0015_topic_titles.sql"),
+    include_str!("../migrations/0016_sync_foundation.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.
@@ -83,6 +84,12 @@ pub fn optimize(conn: &Connection) {
 
 /// Wendet fehlende Migrationen an. Eine Datenbank aus einer neueren Version wird abgelehnt.
 pub fn migrate(conn: &mut Connection) -> Result<()> {
+    migrate_to(conn, SCHEMA_VERSION)
+}
+
+/// Wie `migrate`, aber nur bis `target` (für Tests, die einen Altbestand anlegen wollen).
+#[doc(hidden)]
+pub fn migrate_to(conn: &mut Connection, target: i64) -> Result<()> {
     let version = schema_version(conn)?;
     if version > SCHEMA_VERSION {
         return Err(crate::Error::Invalid(tr!(
@@ -90,7 +97,7 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         )));
     }
     let current = version as usize;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+    for (i, sql) in MIGRATIONS.iter().enumerate().take(target as usize).skip(current) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
