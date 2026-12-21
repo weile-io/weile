@@ -2037,6 +2037,10 @@ fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
 
 fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
     for sql in [
+        // Vor den Versionen: danach sind ihre `uid`s nicht mehr auffindbar.
+        "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM block_versions WHERE document_id = ?1)",
+        "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM structure_versions WHERE document_id = ?1)",
+        "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM document_versions WHERE document_id = ?1)",
         "DELETE FROM blocks WHERE document_id = ?1",
         "DELETE FROM document_structure WHERE document_id = ?1",
         "DELETE FROM block_versions WHERE document_id = ?1",

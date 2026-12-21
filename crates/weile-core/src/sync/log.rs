@@ -141,6 +141,146 @@ mod tests {
             .unwrap()
     }
 
+    /// Zahl der Protokolleinträge, deren `uid` in `uids` steht.
+    fn logged(s: &Store, uids: &[String]) -> usize {
+        uids.iter().map(|u| change(s, u).len()).sum()
+    }
+
+    /// Alle `uid`s der Versionen eines Dokuments (Block-, Struktur- und Dokumentversionen).
+    fn document_uids(s: &Store, id: &str) -> Vec<String> {
+        ["block_versions", "structure_versions", "document_versions"]
+            .iter()
+            .flat_map(|t| {
+                s.conn
+                    .prepare(&format!("SELECT uid FROM {t} WHERE document_id = ?1"))
+                    .unwrap()
+                    .query_map([id], |r| r.get(0))
+                    .unwrap()
+                    .collect::<std::result::Result<Vec<String>, _>>()
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    /// `uid`s der Versionen einer Person.
+    fn person_uids(s: &Store, id: &str) -> Vec<String> {
+        s.conn
+            .prepare("SELECT uid FROM person_versions WHERE person_id = ?1")
+            .unwrap()
+            .query_map([id], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap()
+    }
+
+    /// Protokolleinträge, deren `uid` auf keine Zeile einer Versionstabelle zeigt.
+    fn orphans(s: &Store) -> i64 {
+        s.conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_changes WHERE uid NOT IN ( \
+                    SELECT uid FROM block_versions UNION SELECT uid FROM structure_versions \
+                    UNION SELECT uid FROM document_versions UNION SELECT uid FROM person_versions)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Merkwert `last_seq` des Geräts (`sync_seq`).
+    fn last_seq(s: &Store, dev: &str) -> i64 {
+        s.conn
+            .query_row(
+                "SELECT last_seq FROM sync_seq WHERE origin_device = ?1",
+                [dev],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn purge_removes_log_entries() {
+        let mut s = store("dev-a");
+        let a = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&a, &[para("a", "x")], T0).unwrap();
+        s.set_title(&a, "Alt", T0 + 1_000).unwrap();
+        let b = s.create_document(T0 + 2_000, TZ, None).unwrap().id;
+        s.save_document(&b, &[para("b", "bleibt")], T0 + 2_000)
+            .unwrap();
+        let c = s.create_document(T0 + 3_000, TZ, None).unwrap().id;
+        s.save_document(&c, &[para("c", "weg")], T0 + 3_000)
+            .unwrap();
+
+        let a_uids = document_uids(&s, &a);
+        let b_uids = document_uids(&s, &b);
+        let c_uids = document_uids(&s, &c);
+        assert!(logged(&s, &a_uids) > 0);
+        assert_eq!(logged(&s, &b_uids), b_uids.len());
+
+        // Dokument a endgültig über `purge`.
+        s.trash(&a, T0 + 4_000).unwrap();
+        let seq_before = last_seq(&s, "dev-a");
+        s.purge(&a).unwrap();
+        assert_eq!(logged(&s, &a_uids), 0, "Einträge von a sind weg");
+        assert_eq!(orphans(&s), 0);
+        assert_eq!(last_seq(&s, "dev-a"), seq_before, "sync_seq sinkt nie");
+
+        // Dokument c über `empty_trash`; b bleibt unberührt.
+        s.trash(&c, T0 + 5_000).unwrap();
+        // Nach dem Papierkorb-Schreibvorgang, weil der selbst neue Einträge anlegt.
+        let seq_before = last_seq(&s, "dev-a");
+        assert_eq!(s.empty_trash().unwrap(), 1);
+        assert_eq!(logged(&s, &c_uids), 0, "Einträge von c sind weg");
+        assert_eq!(orphans(&s), 0);
+        assert_eq!(logged(&s, &b_uids), b_uids.len(), "b bleibt protokolliert");
+        assert_eq!(last_seq(&s, "dev-a"), seq_before, "sync_seq sinkt nie");
+    }
+
+    #[test]
+    fn purging_person_removes_log_entries() {
+        let mut s = store("dev-a");
+        let p = s
+            .create_person(
+                &PersonData {
+                    first_name: "Anna".into(),
+                    ..Default::default()
+                },
+                T0,
+            )
+            .unwrap();
+        // Zweite Fassung außerhalb des Zusammenfassens: zwei Versionen, zwei Einträge.
+        s.update_person(
+            &p.id,
+            &PersonData {
+                first_name: "Berta".into(),
+                ..Default::default()
+            },
+            T0 + 60_000,
+        )
+        .unwrap();
+        let q = s
+            .create_person(
+                &PersonData {
+                    first_name: "Carl".into(),
+                    ..Default::default()
+                },
+                T0 + 61_000,
+            )
+            .unwrap();
+
+        let p_uids = person_uids(&s, &p.id);
+        let q_uids = person_uids(&s, &q.id);
+        assert_eq!(p_uids.len(), 2);
+        assert_eq!(logged(&s, &p_uids), 2);
+
+        s.trash_person(&p.id, T0 + 120_000).unwrap();
+        let seq_before = last_seq(&s, "dev-a");
+        s.purge_person(&p.id).unwrap();
+        assert_eq!(logged(&s, &p_uids), 0, "Einträge der Person sind weg");
+        assert_eq!(orphans(&s), 0);
+        assert_eq!(logged(&s, &q_uids), q_uids.len(), "andere Person bleibt");
+        assert_eq!(last_seq(&s, "dev-a"), seq_before, "sync_seq sinkt nie");
+    }
+
     #[test]
     fn new_version_is_stamped_and_logged() {
         let mut s = store("dev-a");

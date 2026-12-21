@@ -506,6 +506,11 @@ impl Store {
             )));
         }
         let tx = self.conn.transaction()?;
+        // Protokoll zuerst: danach sind die `uid`s der Versionen nicht mehr auffindbar.
+        tx.execute(
+            "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM person_versions WHERE person_id = ?1)",
+            [id],
+        )?;
         tx.execute("DELETE FROM person_versions WHERE person_id = ?1", [id])?;
         tx.execute("DELETE FROM people WHERE id = ?1", [id])?;
         reindex_mentions(&tx, id)?;
