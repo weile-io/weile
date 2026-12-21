@@ -554,6 +554,32 @@ order; details in the sections named.
   (`library::DEVICE_SETTINGS`).
 - **Stage 4:** repair stage 3 ("take <device>'s state") for objects that stay in `differing` after
   `check_now`, with UI and diagnostic export.
+- **Fix before the protocol ships:** an `Ack` without `vector` is read as an empty vector and
+  overwrites a known "peer is ahead" state (`msg.rs`, `#[serde(default)]`). Current builds always
+  send it; make the field required or treat a missing one as "not ready".
+- **Attachment clean-up can stay pending (no data loss, only disk space):** after the last paired
+  device is removed, until the next purge; after a purge that arrives through a repair, until the
+  next change or reconnect; and for as long as any referenced file cannot be obtained from a peer.
+- **"Before restore" backups carry the old device ID** and are therefore never pruned: one database
+  copy stays per restore. `leave_sync` runs last in `restore_backup`; after `migrate` would be
+  cleaner. `device::save` does not fsync.
+- **Cost not measured:** each check scans all blocks and versions for attachment references once or
+  twice per side while holding the store mutex. Measure with a large library.
+- **Smaller points deferred from the task reviews of stage 3a:**
+  - Tests missing: reference equality for the 5000-sibling case, long lists in the random LCS test,
+    `Replaced` for kinds other than Block, rejection of `:` in reminder IDs and of `rev != 1`,
+    snapshot clearing `sync_unservable`, a busy snapshot server, repair with more than 1000 keys,
+    pairing takeover in the initiator role; the `too_large` and check-timeout tests are weak.
+  - Merge: corrupt JSON in versions that are not read no longer fails `materialize`; orphans can
+    still parse the whole history; `canonical_calendar` maps a deleted ID to a live calendar with
+    the same URL; the calendar cache can be stale; a calendar's `rev` can decrease.
+  - Attachments: an old file extension or `.tmp` file can be left behind; a file with the wrong
+    content is not detected by the check; the "damaged" flag is kept in memory only.
+  - Protocol: the last `Ack` or `Bye` can be lost on a slow link when closing; an object that is too
+    large is requested again in every session; an unanswered request is only repeated after a new
+    package from the same peer or a reconnect; malformed entries in an answer count as "ahead"; a
+    version whose log row is missing is not restored.
+  - TLS: use `ParsedCertificate` instead of `rustls-webpki`; restrict signature schemes to Ed25519.
 - **Carried over from 2k, still open:** import cost grows with history (stage 2 note; short-history
   import done), LCS table size in `sync/tree.rs`, `Replaced` in `store_foreign` validation.
 - **Extra crate:** `rustls-webpki` (certificate parsing for the fingerprint); `serde_json` with
