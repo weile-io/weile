@@ -14,6 +14,7 @@ use crate::sync::dag::{bases_of_heads, heads, load_nodes, trash_known};
 use crate::sync::deletion::tombstone_document;
 use crate::sync::held::{hold, release_if_content};
 use crate::sync::log::{log_change, ChangeKind};
+use crate::sync::materialize::ParseCounter;
 use crate::sync::stamp::{claim_unassigned, Stamper};
 use crate::{Error, Result};
 
@@ -141,6 +142,8 @@ pub struct Store {
     pub(crate) agent_write: bool,
     /// `total_changes()` beim letzten [`Store::optimize`] (siehe [`Store::optimize_after_writes`]).
     optimized_at: u64,
+    /// Gelesene Strukturbäume und Blockinhalte beim Zusammenführen (nur für Tests).
+    pub(crate) parsed: ParseCounter,
 }
 
 /// Nach so vielen geänderten Zeilen frischt der Store die Planer-Statistiken selbst auf.
@@ -161,6 +164,7 @@ impl Store {
             attachments_dir: None,
             agent_write: false,
             optimized_at: 0,
+            parsed: ParseCounter::default(),
         };
         store.refresh_derived()?;
         db::optimize(&store.conn);
@@ -227,6 +231,7 @@ impl Store {
             attachments_dir: None,
             agent_write: false,
             optimized_at: 0,
+            parsed: ParseCounter::default(),
         })
     }
 

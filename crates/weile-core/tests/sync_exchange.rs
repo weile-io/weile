@@ -960,3 +960,49 @@ fn rejects_replacement_moving_block() {
     assert_eq!(b.version_vector().unwrap(), vec_before);
     assert_eq!(b.sync_digest().unwrap(), digest_before);
 }
+
+/// Dokument mit 300 Strukturversionen und 200 Blöcken mit je 5 Versionen, auf `b` eingespielt.
+/// Danach eine fremde Änderung an einem Block: Eingespielt werden nur Köpfe und Basis gelesen.
+#[test]
+fn import_parses_only_heads() {
+    let d = tmp();
+    let a = store_a();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut a = a.with_coalesce_ms(0);
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let mut t = T0 + 1000;
+    let mut blocks: Vec<Block> = (0..200)
+        .map(|i| para(&format!("b{i}"), &format!("Block {i} v0")))
+        .collect();
+    a.save_document(&id, &blocks, t).unwrap();
+    for v in 1..5 {
+        t += 1000;
+        for (i, blk) in blocks.iter_mut().enumerate() {
+            *blk = para(&format!("b{i}"), &format!("Block {i} v{v}"));
+        }
+        a.save_document(&id, &blocks, t).unwrap();
+    }
+    // Weitere Strukturversionen durch Vertauschen der ersten beiden Blöcke.
+    for _ in 0..300 {
+        t += 1000;
+        blocks.swap(0, 1);
+        a.save_document(&id, &blocks, t).unwrap();
+    }
+    sync(&a, &mut b).unwrap();
+    assert_eq!(b.get_document(&id).unwrap(), a.get_document(&id).unwrap());
+
+    let before = b.materialize_stats();
+    t += 1000;
+    blocks[7] = para("b7", "fremd geändert");
+    a.save_document(&id, &blocks, t).unwrap();
+    let started = std::time::Instant::now();
+    sync(&a, &mut b).unwrap();
+    let elapsed = started.elapsed();
+    let after = b.materialize_stats();
+    assert_eq!(b.get_document(&id).unwrap(), a.get_document(&id).unwrap());
+    let trees = after.trees_parsed - before.trees_parsed;
+    let blocks_parsed = after.blocks_parsed - before.blocks_parsed;
+    eprintln!("Fremde Blockänderung: {elapsed:?}, Bäume {trees}, Blöcke {blocks_parsed}");
+    assert!(trees <= 3, "Strukturbäume gelesen: {trees}");
+    assert!(blocks_parsed <= 3, "Blockinhalte gelesen: {blocks_parsed}");
+}

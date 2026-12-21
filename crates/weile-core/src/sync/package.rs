@@ -91,6 +91,12 @@ impl ChangePackage {
 }
 
 impl Store {
+    /// Seit dem Öffnen beim Zusammenführen gelesene Strukturbäume und Blockinhalte (nur für Tests).
+    #[doc(hidden)]
+    pub fn materialize_stats(&self) -> super::materialize::MaterializeStats {
+        self.parsed.stats()
+    }
+
     /// Alle Einträge, die `known` noch nicht deckt: Geräte sortiert, je Gerät aufsteigend nach
     /// `seq`, insgesamt höchstens `limit`. Einträge zurückgehaltener Dokumente (Regel 4.9) fehlen,
     /// zählen aber für `covers`.
@@ -181,7 +187,7 @@ impl Store {
         }
         let (docs, people) = affected_targets(&pkg.entries);
         for doc in &docs {
-            let m = materialize_document(&tx, doc)?;
+            let m = materialize_document(&tx, doc, &self.parsed)?;
             if m.restored_from_trash {
                 report
                     .restored_from_trash

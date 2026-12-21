@@ -23,8 +23,8 @@ pub mod second;
 mod store;
 pub mod sync;
 pub use sync::{
-    differing_buckets, ChangeEntry, ChangeKind, ChangePackage, ImportReport, PackageEntry,
-    PurgeQuestion, SyncConflict, SyncDigest, SyncObject,
+    differing_buckets, ChangeEntry, ChangeKind, ChangePackage, ImportReport, MaterializeStats,
+    PackageEntry, PurgeQuestion, SyncConflict, SyncDigest, SyncObject,
 };
 
 pub use agent_log::{AgentLogEntry, AgentLogRef};

@@ -168,7 +168,7 @@ impl Store {
         if c.object_kind == "person" {
             materialize_person(&tx, doc)?;
         } else {
-            materialize_document(&tx, doc)?;
+            materialize_document(&tx, doc, &self.parsed)?;
         }
         tx.commit()?;
         Ok(())

@@ -19,5 +19,7 @@ pub use conflicts::SyncConflict;
 pub use deletion::PurgeQuestion;
 pub use digest::{differing_buckets, SyncDigest};
 pub use log::{ChangeEntry, ChangeKind};
+#[doc(hidden)]
+pub use materialize::MaterializeStats;
 pub use package::{ChangePackage, ImportReport, SyncObject};
 pub use record::PackageEntry;

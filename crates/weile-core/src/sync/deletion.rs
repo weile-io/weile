@@ -13,7 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use super::log::{log_change, vector_of, ChangeEntry, ChangeKind};
-use super::materialize::{materialize_document, materialize_person};
+use super::materialize::{materialize_document, materialize_person, ParseCounter};
 use super::package::{ChangePackage, SyncObject};
 use super::record::{read_entry, PackageEntry};
 use super::stamp::Stamper;
@@ -397,9 +397,13 @@ fn deleted_targets(conn: &Connection) -> Result<BTreeSet<SyncObject>> {
 }
 
 /// Führt das Ziel neu zusammen; gibt zurück, ob es dabei entfernt wurde.
-fn materialize_target(tx: &Transaction, target: &SyncObject) -> Result<bool> {
+fn materialize_target(
+    tx: &Transaction,
+    target: &SyncObject,
+    parsed: &ParseCounter,
+) -> Result<bool> {
     Ok(match target {
-        SyncObject::Document(id) => materialize_document(tx, id)?.removed,
+        SyncObject::Document(id) => materialize_document(tx, id, parsed)?.removed,
         SyncObject::Person(id) => materialize_person(tx, id)?.removed,
     })
 }
@@ -437,7 +441,7 @@ impl Store {
             Some((&q.deletion_uid, keep)),
             now,
         )?;
-        let removed = materialize_target(&tx, &q.target)?;
+        let removed = materialize_target(&tx, &q.target, &self.parsed)?;
         tx.commit()?;
         if removed {
             self.erase_deleted()?;
