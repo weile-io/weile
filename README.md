@@ -259,6 +259,28 @@ release, after which older versions cannot open the library (a backup is made fi
 locally carries no quarantine flag, so Gatekeeper does not check it like a download; whether that
 satisfies a managed Mac's policy is for its administrator to say.
 
+### Building from source on Windows (instead of the installer)
+
+The same for Windows, where SmartScreen or a policy blocks the unsigned installer but Rust (MSVC
+toolchain), Node.js 22, Git and the Visual Studio Build Tools with "Desktop development with C++"
+are available: [`scripts/windows-build-from-source.ps1`](scripts/windows-build-from-source.ps1)
+builds Weile as PROD, installs it silently with the self-built NSIS installer (per user, no
+administrator rights, like the release `.exe`) and starts it:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/weile-io/weile/main/scripts/windows-build-from-source.ps1 -OutFile windows-build-from-source.ps1
+powershell -ExecutionPolicy Bypass -File .\windows-build-from-source.ps1              # source in %USERPROFILE%\weile-src
+powershell -ExecutionPolicy Bypass -File .\windows-build-from-source.ps1 -Ref v0.2.0  # exactly this release
+```
+
+Updating, `-Ref`, the schema check and refusing local changes work as on the Mac. Differences:
+Weile cannot be quit gracefully from outside (closing only hides it in the tray), so the script
+asks you to quit it from the tray and waits up to two minutes instead of quitting it; it never
+kills it. The last two installers are kept in `weile-src\.installers` (run
+`Weile-previous-setup.exe` to go back). The schema check reads the version from the database
+file's header, so it needs no `sqlite3`. A policy that enforces the execution policy or an
+application allowlist (AppLocker, WDAC) may still block the script or the built app.
+
 ### Releases
 
 Releases are built from a version tag by `.github/workflows/release.yml`, which creates a draft

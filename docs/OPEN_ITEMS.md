@@ -50,6 +50,8 @@ order; details in the sections named.
    Known detail: the backup file name is German (`vor-migration`) in either UI language.
 7. **Build script for macOS** (`scripts/macos-build-from-source.sh`, section 3): run it once on a
    real Mac, first without and then with `--ref v0.2.0` (after the tag), and fix what fails.
+   The same for `scripts/windows-build-from-source.ps1` on a real Windows machine, once with
+   Windows PowerShell 5.1.
 8. **Mentioning people is still cumbersome** (feedback 16.12.2026). So far only the `@` menu was
    regrouped (People, Topics, Documents, then "Create"). Not yet clarified what exactly is
    cumbersome (finding the person, typing the name, creating new ones, or the trigger character);
@@ -489,8 +491,43 @@ order; details in the sections named.
     all; it only avoids Gatekeeper's check of downloads. Whether that is permitted is for the
     machine's administrator to decide.
   - Known gaps: the schema of the source is the number of migrations in `db.rs` (holds while
-    `SCHEMA_VERSION = MIGRATIONS.len()`); no script for Windows or Linux; the first build needs
+    `SCHEMA_VERSION = MIGRATIONS.len()`); no script for Linux; the first build needs
     several GB (estimate) and a few minutes.
+- **Building from source on Windows** (`scripts/windows-build-from-source.ps1`, 21.12.2026; README
+  "Building from source on Windows"): the same for Windows, PowerShell 5.1 and 7, installing via
+  the self-built NSIS installer (`--bundles nsis`, then `/S`). Its logic is tested on Linux with
+  PowerShell 7 and stand-ins (fresh clone into the default folder, update with an absolute or relative `-Dir`, tags, refusing local changes, diverged branches and
+  differing tags, refusing to install while Weile keeps running, the schema check from the file
+  header including `location.json`, missing MSVC toolchain or Build Tools, keeping the previous
+  installer). **Not verified on real Windows:**
+  - Windows PowerShell 5.1 itself (only parsed and run with 7.4; the file is UTF-8 with BOM for 5.1);
+  - the installer path `target\release\bundle\nsis\Weile_<version>_<arch>-setup.exe`, the silent
+    install over an existing installation (also one of the same version), and the install path
+    `%LOCALAPPDATA%\Weile` (taken from the uninstall entry, else assumed from Tauri's defaults);
+  - the library path `%APPDATA%\io.weile.desktop` (derived from Tauri, not looked at);
+  - whether `aws-lc-sys` builds without CMake/NASM on a machine that only has the Build Tools
+    (the CI runners have both);
+  - whether a managed machine's policy (execution policy by GPO, AppLocker, WDAC) allows the script
+    and the self-built app.
+  - that Tauri's NSIS installer kills a running Weile in silent mode (training knowledge, not
+    looked up); the script therefore refuses to install while Weile runs, so this only matters
+    if Weile is started in the seconds between the check and the install;
+  - going back with `.installers\Weile-previous-setup.exe`: whether the installer allows a
+    downgrade in silent mode at all, and that an upgrade or downgrade keeps the library (the
+    "delete app data" option is assumed to be off by default in silent mode);
+  - Windows on ARM: the Build Tools component `VC.Tools.ARM64` and the installer name with
+    `arm64` are derived, not tried;
+  - the WebView2 check (registry keys of the Evergreen runtime, training knowledge); it only warns;
+  - calling `npm.cmd`/`npx.cmd` instead of the `.ps1` shims under a strict execution policy.
+  - Known gaps: Weile cannot be quit from outside, so the user must quit it from the tray (a
+    `--quit` argument handled by the single-instance plugin would allow it, but only for versions
+    that already have it); an `.msi` installation (per machine, Program Files) is only warned
+    about, not removed; the schema check reads `user_version` from the file header and can see an
+    outdated value while Weile runs and the last migration is still in the WAL (Weile itself then
+    refuses the library at start and leaves it unchanged); the stand-in tests are not in the
+    repository (neither are the macOS ones), so they cannot be rerun in CI; started from inside a
+    Weile checkout, the script builds that checkout and switches it to `main` (or `-Ref`), which
+    surprises developers who run it from their working copy.
 - **Size:** the editor chunk is about 1 MB; the Linux artifact (mainly the AppImage) is 119 MiB.
 
 ## 4. Quick note (system-wide shortcut)

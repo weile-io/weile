@@ -46,6 +46,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   are looking at; the list itself is not filtered. From about two months on, the axis shows one
   bar per week instead of a dot per note, so density stays readable after a year of notes.
   "All" is the previous behaviour.
+- [`scripts/windows-build-from-source.ps1`](https://github.com/weile-io/weile/blob/main/scripts/windows-build-from-source.ps1),
+  the Windows counterpart of the macOS script: builds Weile from source (`main` or `-Ref v0.2.0`),
+  installs it per user with the self-built installer and starts it, for machines where the
+  unsigned installer may not be run. Not yet tried on a real Windows machine.
 
 ### Changed
 
