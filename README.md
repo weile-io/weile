@@ -273,7 +273,8 @@ powershell -ExecutionPolicy Bypass -File .\windows-build-from-source.ps1        
 powershell -ExecutionPolicy Bypass -File .\windows-build-from-source.ps1 -Ref v0.2.0  # exactly this release
 ```
 
-Updating, `-Ref`, the schema check and refusing local changes work as on the Mac. Differences:
+Updating, `-Ref`, the schema check and refusing local changes work as on the Mac; both scripts
+also stop before building if Rust is older than the dependencies need (`rustup update stable`). Differences:
 Weile cannot be quit gracefully from outside (closing only hides it in the tray), so the script
 asks you to quit it from the tray and waits up to two minutes instead of quitting it; it never
 kills it. The last two installers are kept in `weile-src\.installers` (run

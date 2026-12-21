@@ -112,6 +112,37 @@ version="$(node -p 'require("./package.json").version')"
 commit="$(git rev-parse --short HEAD)"
 echo "Weile $version, Commit $commit ($(git log -1 --format=%cd --date=short))"
 
+# --- Rust neu genug für diesen Stand? -----------------------------------------------------------
+# Abhängigkeiten verlangen eine Mindestversion von Rust (rust-version in ihrem Cargo.toml). Das
+# vor dem Bauen prüfen: cargo meldet es sonst erst nach dem Frontend-Build, mitten im Bau.
+rustc_number="$(rustc --version | cut -d' ' -f2)"
+rust_host="$(rustc -vV | sed -n 's/^host: //p')"
+rust_check="$(node - "$rustc_number" "$rust_host" <<'JS'
+const { execFileSync } = require('child_process');
+const [rustc, target] = process.argv.slice(2);
+let out;
+try {
+  out = execFileSync('cargo', ['metadata', '--format-version', '1', '--locked', '--filter-platform', target],
+    { maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
+} catch { console.log('?'); process.exit(0); }
+const num = (v) => v.split(/[.-]/).slice(0, 3).map((x) => parseInt(x, 10) || 0);
+const cmp = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
+let need = null, who = [];
+for (const p of JSON.parse(out).packages) {
+  if (!p.rust_version) continue;
+  const c = need === null ? 1 : cmp(p.rust_version, need);
+  if (c > 0) { need = p.rust_version; who = [p.name]; } else if (c === 0 && !who.includes(p.name)) who.push(p.name);
+}
+console.log(need && cmp(rustc, need) < 0 ? need + ' ' + who.join(', ') : 'ok');
+JS
+)"
+if [ "$rust_check" = "?" ]; then
+  warn "Mindestversion von Rust nicht ermittelt (cargo metadata); es wird trotzdem gebaut."
+elif [ "$rust_check" != "ok" ]; then
+  die "Rust $rustc_number ist zu alt für diesen Stand; gebraucht wird ${rust_check%% *} (wegen ${rust_check#* }).
+       Aktualisieren: rustup update stable – dann das Script erneut starten."
+fi
+
 # --- Bibliothek nicht neuer als dieser Stand? ---------------------------------------------------
 # Eine Bibliothek, die eine neuere Weile schon geöffnet hat, kann eine ältere nicht öffnen (sie
 # meldet dann einen Fehler). Das vor dem Bauen prüfen, statt Minuten umsonst zu bauen.

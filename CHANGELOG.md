@@ -50,6 +50,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   the Windows counterpart of the macOS script: builds Weile from source (`main` or `-Ref v0.2.0`),
   installs it per user with the self-built installer and starts it, for machines where the
   unsigned installer may not be run. Not yet tried on a real Windows machine.
+- Both build-from-source scripts (macOS, Windows) check before building whether the installed Rust
+  is new enough for the chosen source (the `rust-version` of the dependencies, via `cargo metadata`)
+  and say `rustup update stable` instead of failing in the middle of the build.
 
 ### Changed
 
