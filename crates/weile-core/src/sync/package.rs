@@ -255,9 +255,15 @@ impl Store {
         }
         report.removed.sort();
         if !report.removed.is_empty() {
-            // Im Verbund räumt erst der vollständige Abgleich Anhänge auf.
-            self.gc_attachments_synced(false)?;
-            self.erase_deleted()?;
+            // Im Verbund räumt erst der vollständige Abgleich Anhänge auf. Das Paket ist schon
+            // eingespielt: Scheitert das Aufräumen, wird es nur protokolliert (sonst gingen auch
+            // `peers_removed` verloren); das nächste Aufräumen holt es nach.
+            if let Err(e) = self.gc_attachments_synced(false) {
+                eprintln!("weile: Anhänge nach dem Einspielen nicht aufgeräumt: {e}");
+            }
+            if let Err(e) = self.erase_deleted() {
+                eprintln!("weile: Gelöschtes nach dem Einspielen nicht überschrieben: {e}");
+            }
         }
         report.documents = docs.into_iter().collect();
         report.people = people.into_iter().collect();

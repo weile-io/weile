@@ -112,7 +112,7 @@ CREATE TABLE event_notes_new (
   uid           TEXT NOT NULL,
   instance      INTEGER NOT NULL,
   document_id   TEXT NOT NULL,
-  row_uid       TEXT PRIMARY KEY,
+  row_uid       TEXT NOT NULL PRIMARY KEY,
   origin_device TEXT NOT NULL DEFAULT '',
   hlc           INTEGER NOT NULL DEFAULT 0
 );

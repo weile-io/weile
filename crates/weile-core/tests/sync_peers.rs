@@ -562,3 +562,59 @@ fn removal_of_own_key_by_itself_is_rejected() {
     ));
     assert_eq!(ids(&b), ["dev-c"]);
 }
+
+#[test]
+fn snapshot_leaves_out_held_empty_notes() {
+    let d = tmp("held");
+    let mut a = open(&d.0.join("a.db"), DEV_A);
+    note(&mut a, "Mit Inhalt", T0);
+    // Leer und gehalten (Regel 4.9): gehört nur A.
+    let held = a.create_document(T0 + 1000, TZ, None).unwrap().id;
+    let snapshot = d.0.join("snapshot.db");
+    a.sync_snapshot(&snapshot, &[]).unwrap();
+    let b = open(&snapshot, DEV_B);
+    assert!(b.get_document(&held).is_err(), "gehaltene Notiz kopiert");
+    assert_eq!(titles(&b), ["Mit Inhalt"]);
+    // Der Vektor bleibt: Die gehaltenen Einträge gelten als gedeckt.
+    assert_eq!(b.version_vector().unwrap(), a.version_vector().unwrap());
+    assert_eq!(b.sync_digest().unwrap().root, a.sync_digest().unwrap().root);
+    assert!(b.sync_invariant_violations().unwrap().is_empty());
+    // A selbst behält sie.
+    assert!(a.get_document(&held).is_ok());
+}
+
+#[test]
+fn failing_cleanup_after_commit_keeps_import_and_removed_peers() {
+    let d = tmp("postcommit");
+    let (mut a, b, _c) = trio(&d.0);
+    let mut b = b.with_attachments_dir(d.0.join("b-att"));
+    let fp_c = "c".repeat(64);
+    a.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    b.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.set_title(&id, "Weg damit", T0).unwrap();
+    sync(&a, &mut b, T0);
+    // Ein unbenutzter Anhang auf B, dessen Datei sich nicht löschen lässt (ein Ordner).
+    let orphan = b
+        .add_attachment("weg.txt", "text/plain", b"verwaist", T0)
+        .unwrap()
+        .attachment
+        .hash;
+    let (_, file) = b.attachment_path(&orphan).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("drin")).unwrap();
+    // A löscht die Notiz endgültig und entfernt C (Bs einzige Gegenstelle), in einem Paket. Nach
+    // dem Commit räumt B ohne Gegenstelle Anhänge auf; das scheitert.
+    a.trash(&id, T0 + 100).unwrap();
+    a.purge(&id, T0 + 200).unwrap();
+    a.remove_paired_peer("dev-c", T0 + 300).unwrap();
+    let pkg = a
+        .export_changes(&b.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    let report = b.import_changes(&pkg, T0 + 400).unwrap();
+    assert_eq!(report.peers_removed, ["dev-c"]);
+    assert!(!report.removed.is_empty());
+    assert!(b.get_document(&id).is_err());
+    assert!(b.sync_peers().unwrap().is_empty());
+    same(&a, &b);
+}

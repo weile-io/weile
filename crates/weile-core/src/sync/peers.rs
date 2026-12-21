@@ -375,8 +375,9 @@ impl Store {
     /// Schreibt einen Schnappschuss der Bibliothek für ein beitretendes Gerät nach `target`
     /// (`VACUUM INTO`, konsistent auch im laufenden Betrieb). In der Kopie fehlen die in
     /// `reset_settings` genannten Einstellungen (Geräteeigenes wie Sicherungsordner), alle
-    /// Gegenstellen und gemerkten unerfüllbaren Wünsche. Das Änderungsprotokoll bleibt vollständig; die Gerätekennung steht nicht in
-    /// der Datenbank (`device.json`), das beitretende Gerät behält also seine eigene.
+    /// Gegenstellen, gemerkten unerfüllbaren Wünsche und gehaltenen leeren Notizen (Regel 4.9).
+    /// Das Änderungsprotokoll bleibt sonst vollständig; die Gerätekennung steht nicht in der
+    /// Datenbank (`device.json`).
     pub fn sync_snapshot(&self, target: &Path, reset_settings: &[&str]) -> Result<()> {
         let path = target.to_str().ok_or_else(|| {
             Error::Invalid(tr!(
@@ -387,11 +388,24 @@ impl Store {
         })?;
         self.conn.execute("VACUUM INTO ?1", [path])?;
         let result = (|| {
-            let copy = rusqlite::Connection::open(target)?;
+            let mut copy = rusqlite::Connection::open(target)?;
+            let tx = copy.transaction()?;
             for key in reset_settings {
-                copy.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+                tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
-            copy.execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;
+            tx.execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;
+            // Gehaltene leere Notizen (Regel 4.9) gehören nur diesem Gerät: nicht mitgeben. Sonst
+            // protokollierte das beitretende Gerät sie beim ersten Tippen unter seiner Kennung
+            // neu, obwohl die Versionen von hier stammen. `sync_seq` bleibt; die Einträge
+            // galten ohnehin als gedeckt.
+            let held: Vec<String> = tx
+                .prepare("SELECT document_id FROM sync_held")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for doc in held {
+                crate::store::purge_rows(&tx, &doc)?;
+            }
+            tx.commit()?;
             Ok(())
         })();
         if result.is_err() {

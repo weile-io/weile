@@ -340,3 +340,23 @@ fn migration_17_keeps_log_and_accepts_deletion_kind() {
         1
     );
 }
+
+#[test]
+fn migration_18_event_note_row_uid_is_required() {
+    let (c, _dir) = migrated("m18-rowuid");
+    assert_eq!(db::schema_version(&c).unwrap(), 18);
+    // Ein Primärschlüssel aus TEXT erlaubt in SQLite sonst NULL (mehrfach).
+    assert!(c
+        .execute(
+            "INSERT INTO event_notes (calendar_id, uid, instance, document_id, row_uid) \
+             VALUES ('c', 'u', 0, 'd', NULL)",
+            [],
+        )
+        .is_err());
+    c.execute(
+        "INSERT INTO event_notes (calendar_id, uid, instance, document_id, row_uid) \
+         VALUES ('c', 'u', 0, 'd', 'r1')",
+        [],
+    )
+    .unwrap();
+}
