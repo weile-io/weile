@@ -178,6 +178,7 @@ impl Exchange {
         let part = cur.part.clone();
         blocking(move || append(&part, offset, &bytes)).await?;
         self.node.progress.fetch_add(1, Ordering::SeqCst);
+        self.att_progress.fetch_add(1, Ordering::SeqCst);
         if let Some(cur) = self.fetch.current.as_mut() {
             cur.offset = end;
         }
@@ -273,6 +274,18 @@ impl Exchange {
         if !is_hash(&hash) {
             return Err(bad_chunk());
         }
+        let hooks = &self.node.hooks;
+        if hooks
+            .stall_chunks
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::SeqCst))
+        {
+            // Testhaken: Die Übertragung steht.
+            return Ok(());
+        }
+        if let Some(ms) = hooks.chunk_delay_ms {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         let h = hash.clone();
         let path = with_store(&self.node.store, move |s| {
             Ok(s.attachment_path(&h).ok().map(|(_, p)| p))
@@ -314,6 +327,7 @@ impl Exchange {
             data: b64().encode(&data),
         })?;
         stats.chunks_sent.fetch_add(1, Ordering::SeqCst);
+        self.att_progress.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }

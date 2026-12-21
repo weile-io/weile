@@ -217,6 +217,7 @@ async fn session(
     let queued = Arc::new(AtomicUsize::new(0));
     let writer = tokio::spawn(write_loop(w, out_rx, queued.clone()));
     let jobs = reg.jobs.take().expect("Auftragskanal der Anmeldung");
+    let att_progress = reg.att_progress.clone();
     let mut ex = Exchange {
         node: node.clone(),
         peer: peer.device_id.clone(),
@@ -242,6 +243,7 @@ async fn session(
         fetch: Fetch::new(),
         jobs,
         jobs_closed: false,
+        att_progress,
         check: CheckState::default(),
     };
     let result = ex.run(reg).await;
@@ -443,6 +445,8 @@ pub(crate) struct Exchange {
     jobs: mpsc::UnboundedReceiver<Job>,
     /// Der Auftragskanal ist zu (die Anmeldung wurde ersetzt).
     jobs_closed: bool,
+    /// Anhang-Stücke dieser Verbindung (Fortschritt für die Zeitgrenze von `check_now`).
+    pub(crate) att_progress: Arc<std::sync::atomic::AtomicU64>,
     /// Prüfung und Neuabgleich (`check`).
     pub(crate) check: CheckState,
 }

@@ -395,3 +395,47 @@ async fn repair_does_not_raise_vector() {
     );
     assert_eq!(da, db);
 }
+
+/// Die Zeitgrenze von `check_now` zählt nur Zeit ohne Fortschritt: Solange Anhang-Stücke dieser
+/// Verbindung fließen, läuft die Prüfung weiter, auch über die Grenze hinaus. Steht die
+/// Übertragung, endet sie mit Fehler.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn check_timeout_counts_only_time_without_progress() {
+    let d = tmp("check");
+    let (mut sa, _) = library(&d.0, 1);
+    let content = bytes(6 * MIB, 9);
+    let hash = attach(&mut sa, "Gross.bin", &content, now_ms() - MIN);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let stall = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Jedes Stück kommt 400 ms verzögert: sechs Stücke dauern weit länger als die Grenze von
+    // 1,5 s, zwischen zwei Stücken liegt aber deutlich weniger.
+    let hooks_a = TestHooks {
+        check_timeout_ms: Some(1500),
+        chunk_delay_ms: Some(400),
+        stall_chunks: Some(stall.clone()),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", hooks_a, true).await;
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    connect(&a, &b, true).await;
+    let present = || att_bytes(&b.store.lock().unwrap(), &hash).is_some();
+    wait_until(DONE, "Anhang bei B", present).await;
+    let path = b.store.lock().unwrap().attachment_path(&hash).unwrap().1;
+
+    std::fs::remove_file(&path).unwrap();
+    let start = std::time::Instant::now();
+    let report = a.run.check_now(&b.id()).await.unwrap();
+    assert!(
+        start.elapsed() > Duration::from_millis(800),
+        "länger als die Grenze"
+    );
+    assert!(report.equal, "{report:?}");
+    assert!(present());
+
+    // Übertragung steht: Fehler nach der Grenze ohne Fortschritt.
+    stall.store(true, Ordering::SeqCst);
+    std::fs::remove_file(&path).unwrap();
+    let start = std::time::Instant::now();
+    assert!(a.run.check_now(&b.id()).await.is_err());
+    assert!(start.elapsed() < Duration::from_secs(10));
+}

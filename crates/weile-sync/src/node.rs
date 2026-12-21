@@ -41,8 +41,8 @@ pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Vorspann (Klartext, 1 Byte) vor dem TLS-Handshake.
 const PREFACE_SYNC: u8 = b'S';
 const PREFACE_PAIR: u8 = b'P';
-/// Zeitgrenze für [`Running::check_now`] (Warten auf „abgeglichen“, Prüfung, Reparatur samt
-/// neu angeforderter Anhänge).
+/// Zeitgrenze für [`Running::check_now`]: so lange ohne Fortschritt (kein Anhang-Stück über die
+/// Verbindung), dann `Err`.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange wartet `stop` auf das geordnete Ende der Verbindungen, dann wird abgebrochen.
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -131,6 +131,10 @@ pub struct TestHooks {
     pub hold_packages: Option<Arc<AtomicBool>>,
     /// Andere Zeitgrenze (ms) für `check_now`.
     pub check_timeout_ms: Option<u64>,
+    /// Verzögert jedes gesendete Anhang-Stück um so viele ms (langsame Übertragung).
+    pub chunk_delay_ms: Option<u64>,
+    /// Solange gesetzt, bleiben Anfragen nach Anhang-Stücken unbeantwortet (Übertragung steht).
+    pub stall_chunks: Option<Arc<AtomicBool>>,
     pub stats: Arc<TestStats>,
 }
 
@@ -222,30 +226,46 @@ impl Running {
     /// Prüft die Bibliothek gegen die Gegenstelle `device_id` über die laufende Sitzung und
     /// repariert Abweichungen (Stufe 1 und 2, siehe `check`).
     /// Braucht eine laufende Sitzung zu `device_id` (sonst `Err`); sie beginnt, sobald die
-    /// Sitzung abgeglichen ist. Ohne Ergebnis nach [`CHECK_TIMEOUT`] → `Err`; die Prüfung wird
-    /// dann nicht mehr begonnen.
+    /// Sitzung abgeglichen ist. Vergehen [`CHECK_TIMEOUT`] ohne Fortschritt → `Err`; die Prüfung
+    /// wird dann nicht mehr begonnen. Fortschritt ist jedes Anhang-Stück, das über diese
+    /// Verbindung geht (etwa beim erneuten Anfordern in Stufe 2): Eine lange, aber laufende
+    /// Übertragung bricht die Prüfung nicht ab, eine hängende schon.
     pub async fn check_now(&self, device_id: &str) -> Result<CheckReport> {
         let limit = self
             .node
             .hooks
             .check_timeout_ms
             .map_or(CHECK_TIMEOUT, Duration::from_millis);
-        let job = self.node.run_job(
+        let (mut reply, progress) = self.node.start_job(
             device_id,
             JobKind::Check {
                 integrity: true,
                 repair: true,
             },
-        );
-        tokio::time::timeout(limit, job).await.map_err(|_| {
-            SyncError::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                tr!(
-                    "Die Prüfung hat zu lange gedauert",
-                    "The check took too long"
-                ),
-            ))
-        })?
+        )?;
+        let tick = (limit / 10).max(Duration::from_millis(1));
+        let mut seen = progress.load(Ordering::SeqCst);
+        let mut last = tokio::time::Instant::now();
+        loop {
+            tokio::select! {
+                r = &mut reply => return r.map_err(|_| job_ended())?,
+                _ = tokio::time::sleep(tick) => {
+                    let now = progress.load(Ordering::SeqCst);
+                    if now != seen {
+                        seen = now;
+                        last = tokio::time::Instant::now();
+                    } else if last.elapsed() >= limit {
+                        return Err(SyncError::Io(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            tr!(
+                                "Die Prüfung kommt nicht voran",
+                                "The check is making no progress"
+                            ),
+                        )));
+                    }
+                }
+            }
+        }
     }
 
     /// Schickt alle Datensätze in beide Richtungen erneut und prüft danach.
@@ -347,6 +367,8 @@ struct Slot {
     cancel: watch::Sender<bool>,
     /// Aufträge (Prüfung, Neuabgleich) an die Sitzung.
     jobs: mpsc::UnboundedSender<Job>,
+    /// Zähler: Anhang-Stücke dieser Verbindung (gesendet oder empfangen).
+    att_progress: Arc<AtomicU64>,
 }
 
 /// Anmeldung einer Sitzung; meldet sie beim Fallenlassen wieder ab.
@@ -356,6 +378,7 @@ pub(crate) struct Registration {
     conn: u64,
     pub(crate) cancel: watch::Receiver<bool>,
     pub(crate) jobs: Option<mpsc::UnboundedReceiver<Job>>,
+    pub(crate) att_progress: Arc<AtomicU64>,
 }
 
 impl Drop for Registration {
@@ -538,6 +561,7 @@ impl Node {
         let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let (cancel, rx) = watch::channel(false);
         let (jobs, jobs_rx) = mpsc::unbounded_channel();
+        let att_progress = Arc::new(AtomicU64::new(0));
         map.insert(
             peer.to_string(),
             Slot {
@@ -545,6 +569,7 @@ impl Node {
                 initiator: initiator.to_string(),
                 cancel,
                 jobs,
+                att_progress: att_progress.clone(),
             },
         );
         Some(Registration {
@@ -553,39 +578,42 @@ impl Node {
             conn,
             cancel: rx,
             jobs: Some(jobs_rx),
+            att_progress,
         })
     }
 
     /// Gibt der laufenden Sitzung zu `device_id` einen Auftrag und wartet auf das Ergebnis.
     async fn run_job(&self, device_id: &str, kind: JobKind) -> Result<CheckReport> {
+        let (reply, _) = self.start_job(device_id, kind)?;
+        reply.await.map_err(|_| job_ended())?
+    }
+
+    /// Gibt der laufenden Sitzung zu `device_id` einen Auftrag. Liefert den Empfänger des
+    /// Ergebnisses und den Fortschrittszähler der Verbindung (Anhang-Stücke).
+    #[allow(clippy::type_complexity)]
+    fn start_job(
+        &self,
+        device_id: &str,
+        kind: JobKind,
+    ) -> Result<(oneshot::Receiver<Result<CheckReport>>, Arc<AtomicU64>)> {
         self.check_damaged()?;
         let (tx, rx) = oneshot::channel();
-        {
-            let map = lock_plain(&self.sessions);
-            let sent = map.get(device_id).is_some_and(|slot| {
-                slot.jobs
-                    .send(Job {
-                        kind,
-                        reply: Some(tx),
-                    })
-                    .is_ok()
-            });
-            if !sent {
-                return Err(SyncError::Rejected(tr!(
-                    "Keine Verbindung zu diesem Gerät",
-                    "No connection to this device"
-                )));
-            }
+        let map = lock_plain(&self.sessions);
+        let slot = map.get(device_id).filter(|slot| {
+            slot.jobs
+                .send(Job {
+                    kind,
+                    reply: Some(tx),
+                })
+                .is_ok()
+        });
+        match slot {
+            Some(slot) => Ok((rx, slot.att_progress.clone())),
+            None => Err(SyncError::Rejected(tr!(
+                "Keine Verbindung zu diesem Gerät",
+                "No connection to this device"
+            ))),
         }
-        rx.await.map_err(|_| {
-            SyncError::Io(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                tr!(
-                    "Verbindung vor dem Ende der Prüfung beendet",
-                    "Connection ended before the check finished"
-                ),
-            ))
-        })?
     }
 
     /// `Err(Damaged)`, wenn die eigene Datenbank als beschädigt erkannt wurde.
@@ -806,4 +834,15 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Die Sitzung endete, bevor der Auftrag fertig war.
+fn job_ended() -> SyncError {
+    SyncError::Io(std::io::Error::new(
+        std::io::ErrorKind::BrokenPipe,
+        tr!(
+            "Verbindung vor dem Ende der Prüfung beendet",
+            "Connection ended before the check finished"
+        ),
+    ))
 }
