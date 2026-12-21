@@ -306,10 +306,53 @@ fn remove_state(tx: &Transaction, doc: &str) -> Result<()> {
     Ok(())
 }
 
+/// Regel 4.5: Gibt es eine Version des Dokuments (Block, Struktur oder Dokument mit
+/// `deleted_at` NULL) von einem anderen Gerät als dem der Papierkorb-Version, die deren
+/// `known` nicht deckt? Papierkorb-Version X: `deleted_at = t`, `known` gesetzt, größter
+/// `order_key`; ohne solche gilt die Regel nicht.
+fn edited_unseen(tx: &Transaction, doc: &str, nodes: &[VersionNode], t: i64) -> Result<bool> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT version_id, known FROM document_versions \
+         WHERE document_id = ?1 AND deleted_at = ?2 AND known IS NOT NULL AND uid IS NOT NULL",
+    )?;
+    let candidates: Vec<(i64, String)> = stmt
+        .query_map(params![doc, t], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let Some((x, known)) = candidates
+        .into_iter()
+        .filter_map(|(vid, k)| nodes.iter().find(|n| n.version_id == vid).map(|n| (n, k)))
+        .max_by(|a, b| a.0.order_key().cmp(&b.0.order_key()))
+    else {
+        return Ok(false);
+    };
+    let known: BTreeMap<String, i64> =
+        serde_json::from_str(&known).map_err(|_| bad_version(doc))?;
+    let x_origin = x.origin.clone();
+    // Ein Eintrag ohne Protokollzeile (seq NULL) gilt als nicht gedeckt.
+    let mut stmt = tx.prepare_cached(
+        "SELECT v.origin_device, c.seq FROM ( \
+            SELECT uid, origin_device FROM block_versions WHERE document_id = ?1 \
+            UNION ALL SELECT uid, origin_device FROM structure_versions WHERE document_id = ?1 \
+            UNION ALL SELECT uid, origin_device FROM document_versions \
+                      WHERE document_id = ?1 AND deleted_at IS NULL \
+         ) v LEFT JOIN sync_changes c ON c.uid = v.uid \
+         WHERE v.uid IS NOT NULL AND v.origin_device <> ?2",
+    )?;
+    let mut rows = stmt.query(params![doc, x_origin])?;
+    while let Some(r) = rows.next()? {
+        let origin: String = r.get(0)?;
+        let seq: Option<i64> = r.get(1)?;
+        if seq.is_none_or(|s| s > known.get(&origin).copied().unwrap_or(0)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Berechnet den Stand des Dokuments aus seinen Versionen und schreibt ihn samt abgeleiteter
 /// Daten und Konflikte. Ohne Dokumentversion wird der Zustand entfernt.
 pub(crate) fn materialize_document(tx: &Transaction, doc: &str) -> Result<Materialized> {
-    let result = Materialized::default();
+    let mut result = Materialized::default();
     let mut conflicts: Vec<ConflictRow> = Vec::new();
 
     // 1. Metadaten.
@@ -363,7 +406,13 @@ pub(crate) fn materialize_document(tx: &Transaction, doc: &str) -> Result<Materi
         .get("kind")
         .and_then(Value::as_str)
         .ok_or_else(|| bad_version(doc))?;
-    let deleted_at = meta.get("deleted_at").and_then(Value::as_i64);
+    let mut deleted_at = meta.get("deleted_at").and_then(Value::as_i64);
+    // Regel 4.5: Der Papierkorb gilt nicht gegen eine Bearbeitung, die der Löschende nie sah.
+    if let Some(t) = deleted_at {
+        if edited_unseen(tx, doc, &doc_nodes, t)? {
+            deleted_at = None;
+        }
+    }
 
     // 2. Blöcke.
     let mut blocks: BTreeMap<String, BlockState> = BTreeMap::new();
@@ -459,10 +508,15 @@ pub(crate) fn materialize_document(tx: &Transaction, doc: &str) -> Result<Materi
     updated_at = updated_at.max(last_edits.values().copied().max().unwrap_or(i64::MIN));
 
     // 4. Zustand schreiben.
-    let exists: bool = tx
-        .query_row("SELECT 1 FROM documents WHERE id = ?1", [doc], |_| Ok(()))
-        .optional()?
-        .is_some();
+    let previous: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT deleted_at FROM documents WHERE id = ?1",
+            [doc],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let exists = previous.is_some();
+    result.restored_from_trash = matches!(previous, Some(Some(_))) && deleted_at.is_none();
     if exists {
         tx.execute(
             "UPDATE documents SET title = ?2, anchor_at = ?3, anchor_tz = ?4, kind = ?5, \

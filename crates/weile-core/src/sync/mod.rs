@@ -1,6 +1,7 @@
 //! Sync-Fundament: hybride logische Uhr, Gerätekennung und Änderungsprotokoll.
 
 pub mod clock;
+pub mod conflicts;
 pub(crate) mod dag;
 pub mod device;
 pub(crate) mod fields;
@@ -12,6 +13,7 @@ pub(crate) mod record;
 pub(crate) mod stamp;
 pub(crate) mod tree;
 
+pub use conflicts::SyncConflict;
 pub use log::{ChangeEntry, ChangeKind};
 pub use package::{ChangePackage, ImportReport, SyncObject};
 pub use record::PackageEntry;

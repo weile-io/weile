@@ -1611,9 +1611,9 @@ fn parse_content(fb: &FlatBlock) -> Option<Value> {
 /// Zusammenfassungsfenster einer Speicherung: Bearbeitungen innerhalb von `ms` nach der letzten
 /// Fassung ergänzen diese. Fassungen eines Agenten stehen immer für sich.
 #[derive(Clone, Copy)]
-struct Window {
-    ms: i64,
-    agent: bool,
+pub(crate) struct Window {
+    pub(crate) ms: i64,
+    pub(crate) agent: bool,
 }
 
 impl Window {
@@ -1623,7 +1623,7 @@ impl Window {
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn write_block_version(
+pub(crate) fn write_block_version(
     tx: &Transaction,
     stamper: &mut Stamper,
     doc: &str,
@@ -1731,7 +1731,7 @@ fn mark_agent(tx: &Transaction, id: &str, agent: bool, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn write_document_version(
+pub(crate) fn write_document_version(
     tx: &Transaction,
     stamper: &mut Stamper,
     m: &DocumentMeta,

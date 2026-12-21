@@ -281,3 +281,174 @@ fn seq_collision_is_rejected() {
     e.uid = "fremde-uid".into();
     assert!(b.import_changes(&pkg, T0 + 10 * MIN).is_err());
 }
+
+fn trashed(s: &Store, id: &str) -> bool {
+    s.get_document(id).unwrap().meta.deleted_at.is_some()
+}
+
+fn first_text(s: &Store, id: &str, n: usize) -> String {
+    let d = s.get_document(id).unwrap();
+    d.blocks[n].content.as_ref().unwrap()[0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn trash_vs_concurrent_edit_restores() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    a.trash(&id, T0 + 2 * MIN).unwrap();
+    b.save_document(&id, &[para("b0", "zwei")], T0 + 3 * MIN)
+        .unwrap();
+    let rb = sync(&a, &mut b).unwrap();
+    let ra = sync(&b, &mut a).unwrap();
+    assert!(!trashed(&a, &id) && !trashed(&b, &id));
+    assert_eq!(
+        ra.restored_from_trash,
+        vec![SyncObject::Document(id.clone())]
+    );
+    assert!(rb.restored_from_trash.is_empty());
+    assert_eq!(first_text(&a, &id, 0), "zwei");
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+}
+
+#[test]
+fn trash_after_seeing_edit_stays_trashed() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    b.save_document(&id, &[para("b0", "zwei")], T0 + 2 * MIN)
+        .unwrap();
+    sync(&b, &mut a).unwrap();
+    a.trash(&id, T0 + 3 * MIN).unwrap();
+    let rb = sync(&a, &mut b).unwrap();
+    assert!(trashed(&a, &id) && trashed(&b, &id));
+    assert!(rb.restored_from_trash.is_empty());
+}
+
+#[test]
+fn both_trash_stays_trashed() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    a.trash(&id, T0 + 2 * MIN).unwrap();
+    b.trash(&id, T0 + 3 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert!(trashed(&a, &id) && trashed(&b, &id));
+}
+
+/// Konflikt wie in Task 5: beide bearbeiten denselben Block.
+fn edit_conflict() -> (TempDir, Store, Store, String) {
+    let (d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    a.save_document(&id, &[para("b0", "von a")], T0 + 2 * MIN)
+        .unwrap();
+    b.save_document(&id, &[para("b0", "von b")], T0 + 3 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    (d, a, b, id)
+}
+
+#[test]
+fn resolve_block_conflict_everywhere() {
+    let (_d, mut a, mut b, id) = edit_conflict();
+    let cs = a.sync_conflicts().unwrap();
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs, b.sync_conflicts().unwrap());
+    let c = &cs[0];
+    assert_eq!((c.object_kind.as_str(), c.kind.as_str()), ("block", "edit"));
+    let loser = c.other_uids[0].clone();
+    let shown_before = first_text(&a, &id, 0);
+    a.resolve_conflict(c, &loser, T0 + 4 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert!(a.sync_conflicts().unwrap().is_empty());
+    assert!(b.sync_conflicts().unwrap().is_empty());
+    let after = first_text(&a, &id, 0);
+    assert_ne!(after, shown_before);
+    assert_eq!(first_text(&b, &id, 0), after);
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+    assert!(a.sync_invariant_violations().unwrap().is_empty());
+}
+
+#[test]
+fn resolve_deleted_conflict_with_delete_removes_block() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    sync(&a, &mut b).unwrap();
+    a.save_document(&id, &[para("b0", "eins")], T0 + 2 * MIN)
+        .unwrap();
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "zwei bearbeitet")],
+        T0 + 3 * MIN,
+    )
+    .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let cs = a.sync_conflicts().unwrap();
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs[0].kind, "deleted");
+    assert_eq!(a.get_document(&id).unwrap().blocks.len(), 2);
+    let del = cs[0].other_uids[0].clone();
+    a.resolve_conflict(&cs[0], &del, T0 + 4 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        assert!(s.sync_conflicts().unwrap().is_empty());
+        assert_eq!(s.get_document(&id).unwrap().blocks.len(), 1);
+    }
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+}
+
+#[test]
+fn resolve_title_conflict() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    a.set_title(&id, "Titel A", T0 + 2 * MIN).unwrap();
+    b.set_title(&id, "Titel B", T0 + 3 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let cs = a.sync_conflicts().unwrap();
+    assert_eq!(cs.len(), 1);
+    assert_eq!(
+        (cs[0].object_kind.as_str(), cs[0].target.as_str()),
+        ("document", "title")
+    );
+    assert_eq!(a.get_document(&id).unwrap().meta.title, "Titel B");
+    let pick = cs[0].other_uids[0].clone();
+    a.resolve_conflict(&cs[0], &pick, T0 + 4 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert_eq!(a.get_document(&id).unwrap().meta.title, "Titel A");
+    assert_eq!(b.get_document(&id).unwrap().meta.title, "Titel A");
+    assert!(a.sync_conflicts().unwrap().is_empty());
+    assert!(b.sync_conflicts().unwrap().is_empty());
+}
+
+#[test]
+fn resolve_rejects_foreign_uid() {
+    let (_d, mut a, _b, id) = edit_conflict();
+    let cs = a.sync_conflicts().unwrap();
+    let before = a.get_document(&id).unwrap();
+    let vec_before = a.version_vector().unwrap();
+    assert!(matches!(
+        a.resolve_conflict(&cs[0], "gibt-es-nicht", T0 + 4 * MIN),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(a.get_document(&id).unwrap(), before);
+    assert_eq!(a.version_vector().unwrap(), vec_before);
+    // Schon aufgelöst: Zeile gibt es nicht mehr.
+    let pick = cs[0].other_uids[0].clone();
+    a.resolve_conflict(&cs[0], &pick, T0 + 4 * MIN).unwrap();
+    assert!(matches!(
+        a.resolve_conflict(&cs[0], &pick, T0 + 5 * MIN),
+        Err(Error::Invalid(_))
+    ));
+}
