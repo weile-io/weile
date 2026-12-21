@@ -366,7 +366,11 @@ Ruling R3 im Ledger):
    daneben `delete`-Köpfe, stattdessen `kind 'deleted'` mit dem größten `delete`-Kopf in
    `other_uids`. `props`/`content` kanonisch über `blocks::canonical`.
 3. Struktur: `merge_structure` über die Strukturköpfe mit gemeinsamer Basis, `present` = Blöcke
-   aus Schritt 2.
+   aus Schritt 2. Für Blöcke aus `present`, die in keinem Strukturkopf stehen (Regel 4.2: die
+   löschende Seite schrieb den einzigen Kopf), kommt zusätzlich je die Strukturversion mit
+   größtem `order_key` hinzu, die den Block enthält (ohne Doppelte), mit Schlüssel
+   `(i64::MIN, "", uid)`, damit sie vor allen echten Köpfen verarbeitet wird und nie Primärkopf
+   ist (Nachtrag, Ruling R4).
 4. Zustand schreiben: `documents` anlegen bzw. aktualisieren (`created_at` = kleinstes
    `valid_from` der Dokumentversionen, `updated_at` = größtes `last_edit` aller Versionen des
    Dokuments, `agent_created` beim Anlegen 0, sonst unverändert), `blocks` und
