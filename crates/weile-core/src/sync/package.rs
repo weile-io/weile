@@ -56,6 +56,9 @@ pub struct ImportReport {
     /// Nur [`Store::import_repair`]: Einträge jenseits des eigenen Versionsvektors, nicht
     /// eingespielt (sie kommen mit dem geordneten Paketstrom).
     pub ahead: usize,
+    /// Gegenstellen (Kennungen, sortiert), deren Schlüssel laut eingespieltem Datensatz im
+    /// Verbund entfernt ist; ihre Zeilen in `sync_peers` sind gelöscht.
+    pub peers_removed: Vec<String>,
 }
 
 impl ChangePackage {
@@ -203,6 +206,13 @@ impl Store {
         if pkg.entries.iter().any(|e| e.kind == ChangeKind::Calendar) {
             crate::calendar::settle(&tx)?;
         }
+        report.peers_removed = super::peers::apply_removals(
+            &tx,
+            pkg.entries
+                .iter()
+                .filter(|e| e.kind == ChangeKind::DeviceRemoval)
+                .map(|e| e.uid.as_str()),
+        )?;
         let (docs, people) = affected_targets(&pkg.entries);
         for doc in &docs {
             let m = materialize_document(&tx, doc, &self.parsed)?;

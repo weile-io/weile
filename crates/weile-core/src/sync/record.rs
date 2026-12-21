@@ -131,6 +131,8 @@ pub(crate) fn columns(kind: ChangeKind) -> &'static [(&'static str, Col)] {
             ("instance", Int),
             ("document_id", Text),
         ],
+        // Entfernen eines Geräteschlüssels; der Fingerabdruck steht als `uid` im Eintrag.
+        ChangeKind::DeviceRemoval => &[("device_id", Text), ("removed", Int)],
     }
 }
 
@@ -139,6 +141,7 @@ pub(crate) fn uid_column(kind: ChangeKind) -> &'static str {
     match kind {
         ChangeKind::Calendar => "id",
         ChangeKind::EventNote => "row_uid",
+        ChangeKind::DeviceRemoval => "fingerprint",
         _ => "uid",
     }
 }
@@ -157,6 +160,8 @@ fn object_columns(kind: ChangeKind) -> &'static [&'static str] {
         ChangeKind::Person => &["person_id"],
         // `created_at` legt fest, welches von mehreren Abos derselben Adresse kanonisch ist.
         ChangeKind::Calendar => &["created_at"],
+        // Die ganze Zeile wird ersetzt (wer zuletzt entschieden hat, gilt).
+        ChangeKind::DeviceRemoval => &[],
         // Löschdatensätze, Termin-Notizen und Mengen sind unveränderlich.
         ChangeKind::Deletion
         | ChangeKind::EventNote
@@ -329,6 +334,7 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     match e.kind {
         ChangeKind::Calendar => calendar::check_foreign(&e.uid, obj)?,
         ChangeKind::EventNote => calendar::check_foreign_note(&e.uid, obj)?,
+        ChangeKind::DeviceRemoval => crate::sync::peers::check_foreign_removal(&e.uid, obj)?,
         _ => {}
     }
     let table = e.kind.table();
@@ -344,10 +350,13 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
         )
         .optional()?;
     let names: Vec<&str> = cols.iter().map(|(n, _)| *n).collect();
-    // Neuer als der vorhandene Stand? Versionen ersetzen nach Revision, ein Kalender-Abo nach
-    // `(hlc, origin_device)` (gleiche Kennung: höherer Stempel gewinnt, Regel 4.11).
+    // Neuer als der vorhandene Stand? Versionen ersetzen nach Revision, ein Kalender-Abo und ein
+    // Entfernen-Datensatz nach `(hlc, origin_device)` (gleiche Kennung: höherer Stempel gewinnt,
+    // Regel 4.11).
     let order = existing.as_ref().map(|(rev, hlc, origin)| match e.kind {
-        ChangeKind::Calendar => (e.hlc, e.origin_device.as_str()).cmp(&(*hlc, origin.as_str())),
+        ChangeKind::Calendar | ChangeKind::DeviceRemoval => {
+            (e.hlc, e.origin_device.as_str()).cmp(&(*hlc, origin.as_str()))
+        }
         _ if with_rev => e.rev.cmp(rev),
         _ => std::cmp::Ordering::Equal,
     });
@@ -463,6 +472,7 @@ pub(crate) fn affected_targets(entries: &[PackageEntry]) -> (BTreeSet<String>, B
             },
             // Mengen ändern keinen Dokument- oder Personenstand.
             ChangeKind::Calendar
+            | ChangeKind::DeviceRemoval
             | ChangeKind::EventNote
             | ChangeKind::MailImport
             | ChangeKind::Reminder

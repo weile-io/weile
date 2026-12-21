@@ -2,15 +2,106 @@
 //! Austritt aus dem Verbund.
 //!
 //! `sync_peers` wird nicht übertragen: Jedes Gerät kennt nur seine eigenen Kopplungen.
+//!
+//! Übertragen wird dagegen, ob ein Schlüssel entfernt ist (`sync_removals`, Aufgabe 13): je
+//! Fingerabdruck eine veränderliche Zeile, die spätere Entscheidung (`(hlc, origin_device)`)
+//! gewinnt. [`Store::remove_paired_peer`] schreibt `removed = 1`, jedes Gerät, das den Datensatz
+//! einspielt, löscht seine Zeile zu diesem Schlüssel; [`Store::save_paired_peer`] schreibt
+//! `removed = 0` und hebt die Entfernung überall auf. Die Festnagelung bleibt paarweise: Andere
+//! Geräte verbinden sich mit einem wieder gekoppelten Schlüssel erst, wenn sie ihn selbst koppeln.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
+use super::log::{log_change, ChangeKind};
+use super::stamp::Stamper;
 use crate::tr;
 use crate::{Error, Result, Store};
+
+/// Höchstlänge einer Gerätekennung in einem Entfernen-Datensatz (wie in der Begrüßung).
+const MAX_DEVICE_ID: usize = 128;
+
+/// Prüft einen fremden Entfernen-Datensatz: Fingerabdruck 64 Zeichen hex klein, Gerätekennung
+/// sichtbares ASCII (höchstens 128 Zeichen), `removed` 0 oder 1.
+pub(crate) fn check_foreign_removal(uid: &str, obj: &Map<String, Value>) -> Result<()> {
+    let fp_ok = uid.len() == 64 && uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let id = obj.get("device_id").and_then(Value::as_str).unwrap_or("");
+    let id_ok =
+        !id.is_empty() && id.len() <= MAX_DEVICE_ID && id.bytes().all(|b| b.is_ascii_graphic());
+    let removed_ok = matches!(obj.get("removed").and_then(Value::as_i64), Some(0 | 1));
+    if !(fp_ok && id_ok && removed_ok) {
+        return Err(Error::Invalid(tr!(
+            "Paketeintrag {}: ungültiger Entfernen-Datensatz",
+            "Package entry {}: invalid removal record",
+            uid
+        )));
+    }
+    Ok(())
+}
+
+/// Schreibt die eigene Entscheidung zu einem Schlüssel (`removed`): neuer Stempel, `rev` steigt,
+/// der Fingerabdruck wird protokolliert.
+fn write_removal(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    fingerprint: &str,
+    device_id: &str,
+    removed: bool,
+    now: i64,
+) -> Result<()> {
+    let hlc = stamper.next(now);
+    let device = stamper.device();
+    let rev: i64 = tx.query_row(
+        "INSERT INTO sync_removals (fingerprint, device_id, removed, origin_device, hlc, rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1)
+         ON CONFLICT(fingerprint) DO UPDATE SET device_id = excluded.device_id,
+           removed = excluded.removed, origin_device = excluded.origin_device,
+           hlc = excluded.hlc, rev = rev + 1
+         RETURNING rev",
+        params![fingerprint, device_id, removed, device, hlc],
+        |r| r.get(0),
+    )?;
+    log_change(tx, device, ChangeKind::DeviceRemoval, fingerprint, rev, hlc)?;
+    Ok(())
+}
+
+/// Ist der Schlüssel laut gewinnendem Datensatz entfernt?
+fn is_removed(conn: &rusqlite::Connection, fingerprint: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT removed FROM sync_removals WHERE fingerprint = ?1",
+            [fingerprint],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Nach dem Einspielen von Entfernen-Datensätzen: Zeilen in `sync_peers` zu entfernten
+/// Schlüsseln löschen. Liefert die Kennungen der gelöschten Gegenstellen. Der eigene Schlüssel
+/// steht nie in `sync_peers`; ein Datensatz über dieses Gerät ändert hier also nichts.
+pub(crate) fn apply_removals<'a>(
+    tx: &Transaction,
+    fingerprints: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for fp in fingerprints {
+        if is_removed(tx, fp)? {
+            let ids: Vec<String> = tx
+                .prepare("DELETE FROM sync_peers WHERE fingerprint = ?1 RETURNING device_id")?
+                .query_map([fp], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            out.extend(ids);
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
 
 /// Eine gekoppelte Gegenstelle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,6 +236,40 @@ impl Store {
         Ok(())
     }
 
+    /// Entfernt die Gegenstelle `device_id` im ganzen Verbund: Ihre Zeile entfällt, und für ihren
+    /// Schlüssel wird `removed = 1` geschrieben (übertragen; jedes Gerät vergisst ihn beim
+    /// Einspielen). Liefert die entfernte Gegenstelle; unbekannte Kennung → `None`, nichts
+    /// geschrieben.
+    pub fn remove_paired_peer(&mut self, device_id: &str, now: i64) -> Result<Option<SyncPeer>> {
+        let tx = self.conn.transaction()?;
+        let sql = format!("SELECT {COLS} FROM sync_peers WHERE device_id = ?1");
+        let Some(peer) = tx
+            .query_row(&sql, [device_id], from_row)
+            .optional()?
+            .map(finish)
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        write_removal(
+            &tx,
+            &mut self.stamper,
+            &peer.fingerprint,
+            &peer.device_id,
+            true,
+            now,
+        )?;
+        tx.execute("DELETE FROM sync_peers WHERE device_id = ?1", [device_id])?;
+        tx.commit()?;
+        Ok(Some(peer))
+    }
+
+    /// Ist dieser Schlüssel im Verbund entfernt (gewinnender Datensatz `removed = 1`)? Ein solcher
+    /// Schlüssel wird nie angenommen, auch wenn noch eine Zeile in `sync_peers` steht.
+    pub fn peer_removed(&self, fingerprint: &str) -> Result<bool> {
+        is_removed(&self.conn, fingerprint)
+    }
+
     /// Speichert eine frisch gekoppelte Gegenstelle in einem Schritt (eine Transaktion):
     /// - Kennung schon mit **anderem** Fingerabdruck gekoppelt → `Invalid`, nichts geändert
     ///   (sonst könnte ein neuer Schlüssel ein gekoppeltes Gerät übernehmen);
@@ -152,6 +277,9 @@ impl Store {
     /// - Kennung mit gleichem Fingerabdruck → Zeile wird ersetzt, eine bekannte Adresse bleibt,
     ///   wenn `p.address` leer ist;
     /// - sonst neu eintragen.
+    ///
+    /// Für den Schlüssel wird `removed = 0` geschrieben (Stempel aus `p.paired_at`): Eine frühere
+    /// Entfernung ist damit im ganzen Verbund aufgehoben, die spätere Entscheidung gilt.
     ///
     /// Liefert die gespeicherte Zeile.
     pub fn save_paired_peer(&mut self, p: &SyncPeer) -> Result<SyncPeer> {
@@ -203,12 +331,24 @@ impl Store {
                 row.last_check
             ],
         )?;
+        write_removal(
+            &tx,
+            &mut self.stamper,
+            &row.fingerprint,
+            &row.device_id,
+            false,
+            row.paired_at,
+        )?;
         tx.commit()?;
         Ok(row)
     }
 
-    /// Gegenstelle zu einem Fingerabdruck (so erkennt die Verbindung, wer anklopft).
+    /// Gegenstelle zu einem Fingerabdruck (so erkennt die Verbindung, wer anklopft). Ein im
+    /// Verbund entfernter Schlüssel hat keine Gegenstelle, auch wenn noch eine Zeile steht.
     pub fn peer_by_fingerprint(&self, fp: &str) -> Result<Option<SyncPeer>> {
+        if is_removed(&self.conn, fp)? {
+            return Ok(None);
+        }
         let sql = format!("SELECT {COLS} FROM sync_peers WHERE fingerprint = ?1");
         self.conn
             .query_row(&sql, [fp], from_row)
@@ -252,5 +392,34 @@ impl Store {
             let _ = std::fs::remove_file(target);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn foreign_removal_is_checked() {
+        let fp = "0123456789abcdef".repeat(4);
+        let rec = |id: &str, removed: Value| {
+            json!({"device_id": id, "removed": removed})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        assert!(check_foreign_removal(&fp, &rec("dev-a", json!(1))).is_ok());
+        assert!(check_foreign_removal(&fp, &rec("dev-a", json!(0))).is_ok());
+        for (uid, obj) in [
+            (fp.to_uppercase(), rec("dev-a", json!(1))),
+            (fp[..63].to_string(), rec("dev-a", json!(1))),
+            (fp.clone(), rec("", json!(1))),
+            (fp.clone(), rec("dev a", json!(1))),
+            (fp.clone(), rec(&"x".repeat(129), json!(1))),
+            (fp.clone(), rec("dev-a", json!(2))),
+        ] {
+            assert!(check_foreign_removal(&uid, &obj).is_err(), "{uid} {obj:?}");
+        }
     }
 }

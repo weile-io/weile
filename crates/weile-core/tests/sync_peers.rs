@@ -413,3 +413,127 @@ fn save_paired_peer_updates_keeps_address_and_refuses_foreign_key() {
     s.save_paired_peer(&peer("dev-z", &"c".repeat(64))).unwrap();
     assert_eq!(s.sync_peers().unwrap().len(), 2);
 }
+
+/// Drei Geräte derselben Bibliothek (B und C als Kopien von A).
+fn trio(d: &Path) -> (Store, Store, Store) {
+    let mut a = open(&d.join("a.db"), "dev-a");
+    a.ensure_library_id().unwrap();
+    let copy = |name: &str, device: &str| {
+        let info = a.backup_now(d, Reason::Manual, T0).unwrap();
+        let path = d.join(name);
+        std::fs::rename(a.backup_dir(d).join(&info.file_name), &path).unwrap();
+        open(&path, device)
+    };
+    let b = copy("b.db", "dev-b");
+    let c = copy("c.db", "dev-c");
+    (a, b, c)
+}
+
+fn sync(from: &Store, to: &mut Store, now: i64) -> ImportReport {
+    let pkg = from.export_changes(&to.version_vector().unwrap(), usize::MAX);
+    to.import_changes(&pkg.unwrap(), now).unwrap()
+}
+
+fn ids(s: &Store) -> Vec<String> {
+    s.sync_peers()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.device_id)
+        .collect()
+}
+
+fn same(a: &Store, b: &Store) {
+    assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+    for s in [a, b] {
+        assert_eq!(s.sync_invariant_violations().unwrap(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn removed_peer_is_forgotten_everywhere_and_repairing_lifts_it() {
+    let d = tmp("remove");
+    let (mut a, mut b, mut c) = trio(&d.0);
+    let (fp_a, fp_b, fp_c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+    a.save_paired_peer(&peer("dev-b", &fp_b)).unwrap();
+    a.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    b.save_paired_peer(&peer("dev-a", &fp_a)).unwrap();
+    b.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    c.save_paired_peer(&peer("dev-a", &fp_a)).unwrap();
+    sync(&a, &mut b, T0);
+    sync(&b, &mut a, T0);
+    same(&a, &b);
+
+    // A entfernt C: A vergisst C sofort, B beim Einspielen.
+    let gone = a.remove_paired_peer("dev-c", T0 + 1000).unwrap();
+    assert_eq!(gone.map(|p| p.fingerprint), Some(fp_c.clone()));
+    assert_eq!(ids(&a), ["dev-b"]);
+    assert!(a.peer_removed(&fp_c).unwrap());
+    assert!(a.remove_paired_peer("dev-c", T0 + 1001).unwrap().is_none());
+    let report = sync(&a, &mut b, T0 + 2000);
+    assert_eq!(report.peers_removed, ["dev-c"]);
+    assert_eq!(ids(&b), ["dev-a"]);
+    assert!(b.peer_removed(&fp_c).unwrap());
+    assert_eq!(b.peer_by_fingerprint(&fp_c).unwrap(), None);
+    same(&a, &b);
+    let rep = a
+        .objects_for_keys(&[format!("rmv:{fp_c}")])
+        .unwrap()
+        .entries;
+    assert_eq!(rep.len(), 1);
+    assert_eq!(rep[0].kind, ChangeKind::DeviceRemoval);
+
+    // C bekommt den Datensatz über sich selbst: Nichts ändert sich an seinen Gegenstellen.
+    let report = sync(&a, &mut c, T0 + 2000);
+    assert!(report.peers_removed.is_empty());
+    assert_eq!(ids(&c), ["dev-a"]);
+
+    // Eine veraltete Zeile (Abwehr in der Tiefe) gilt nicht als gekoppelt.
+    b.add_sync_peer(&peer("dev-c", &fp_c)).unwrap();
+    assert_eq!(b.peer_by_fingerprint(&fp_c).unwrap(), None);
+    b.remove_sync_peer("dev-c").unwrap();
+
+    // A koppelt C erneut: A nimmt C wieder an, B bleibt ohne C, bis B selbst koppelt.
+    a.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    assert!(!a.peer_removed(&fp_c).unwrap());
+    assert!(a.peer_by_fingerprint(&fp_c).unwrap().is_some());
+    let report = sync(&a, &mut b, T0 + 3000);
+    assert!(report.peers_removed.is_empty());
+    assert_eq!(ids(&b), ["dev-a"]);
+    assert!(!b.peer_removed(&fp_c).unwrap());
+    same(&a, &b);
+}
+
+#[test]
+fn newer_pairing_beats_older_removal() {
+    let d = tmp("lww");
+    let (mut a, mut b, _c) = trio(&d.0);
+    let fp_c = "c".repeat(64);
+    a.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    b.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    sync(&a, &mut b, T0);
+    sync(&b, &mut a, T0);
+    // A entfernt C (früher), B koppelt C offline neu (später): Die spätere Entscheidung gilt.
+    a.remove_paired_peer("dev-c", T0 + 1000).unwrap();
+    let mut again = peer("dev-c", &fp_c);
+    again.paired_at = T0 + 5000;
+    b.save_paired_peer(&again).unwrap();
+    let report = sync(&a, &mut b, T0 + 6000);
+    assert!(report.peers_removed.is_empty());
+    assert_eq!(ids(&b), ["dev-c"]);
+    assert!(!b.peer_removed(&fp_c).unwrap());
+    sync(&b, &mut a, T0 + 6000);
+    assert!(!a.peer_removed(&fp_c).unwrap());
+    assert!(ids(&a).is_empty(), "A koppelt nur selbst neu");
+    same(&a, &b);
+
+    // Umgekehrt: Entfernen nach dem Koppeln gewinnt.
+    b.remove_paired_peer("dev-c", T0 + 9000).unwrap();
+    let mut late = peer("dev-c", &fp_c);
+    late.paired_at = T0 + 7000;
+    a.save_paired_peer(&late).unwrap();
+    let report = sync(&b, &mut a, T0 + 9500);
+    assert_eq!(report.peers_removed, ["dev-c"]);
+    assert!(ids(&a).is_empty());
+    sync(&a, &mut b, T0 + 9500);
+    same(&a, &b);
+}

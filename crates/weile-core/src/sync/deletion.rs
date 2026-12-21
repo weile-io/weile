@@ -323,6 +323,7 @@ fn entry_target(e: &PackageEntry) -> Option<SyncObject> {
         ChangeKind::Deletion
         | ChangeKind::Calendar
         | ChangeKind::EventNote
+        | ChangeKind::DeviceRemoval
         | ChangeKind::MailImport
         | ChangeKind::Reminder
         | ChangeKind::Attachment => None,

@@ -194,6 +194,28 @@ impl Store {
             }
         }
 
+        // Entfernte oder wieder gekoppelte Schlüssel: eine Version (die gewinnende Zeile).
+        let mut st = c.prepare(
+            "SELECT fingerprint, device_id, removed, origin_device, hlc, rev FROM sync_removals",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                json!({
+                    "device_id": r.get::<_, String>(1)?, "removed": r.get::<_, i64>(2)?,
+                    "origin_device": r.get::<_, String>(3)?, "hlc": r.get::<_, i64>(4)?,
+                }),
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (fp, state, rev) = row?;
+            let key = format!("rmv:{fp}");
+            if want(&key) {
+                out.insert(key, digest_of(state, &[format!("{fp}:{rev}")]));
+            }
+        }
+
         // Termin-Notizen: alle Zeilen eines Termins (Vereinigung), nach `row_uid` sortiert.
         let mut notes: BTreeMap<String, (Vec<Value>, Vec<String>)> = BTreeMap::new();
         let mut st = c.prepare(
@@ -305,7 +327,8 @@ impl Store {
 
     /// Alle Datensätze der Objekte mit diesen Prüfwert-Schlüsseln (Reparatur nach einer Prüfung):
     /// Dokumente und Personen samt ihrer Löschdatensätze wie [`Store::export_objects`],
-    /// Löschdatensätze (`del:`), Kalender-Abos (`cal:`), Termin-Notizen (`evn:`) und Mengen
+    /// Löschdatensätze (`del:`), Kalender-Abos (`cal:`), Entfernen-Datensätze (`rmv:`),
+    /// Termin-Notizen (`evn:`) und Mengen
     /// (`rem:`, `mail:`, `att:`) mit allen Datensätzen des Schlüssels. Format wie
     /// [`Store::export_changes`], `covers` leer. Unbekannte Schlüssel und Datensätze ohne
     /// Protokolleintrag fehlen.
@@ -323,6 +346,8 @@ impl Store {
                 uids.insert(uid.to_string());
             } else if let Some(id) = key.strip_prefix("cal:") {
                 uids.insert(id.to_string());
+            } else if let Some(fp) = key.strip_prefix("rmv:") {
+                uids.insert(fp.to_string());
             } else if key.starts_with("evn:") {
                 note_keys.insert(key.as_str());
             } else if ["rem:", "mail:", "att:"].iter().any(|p| key.starts_with(p)) {

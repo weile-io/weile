@@ -88,6 +88,7 @@ pub(crate) fn claim_unassigned(conn: &mut Connection, device: &str) -> Result<()
         "attachments",
         "calendars",
         "event_notes",
+        "sync_removals",
     ] {
         tx.execute(
             &format!("UPDATE {table} SET origin_device = ?1 WHERE origin_device = ''"),

@@ -29,6 +29,10 @@ pub enum ChangeKind {
     MailImport,
     Reminder,
     Attachment,
+    /// Entfernen oder erneutes Koppeln eines Geräteschlüssels (Aufgabe 13), Zeile in
+    /// `sync_removals`, Kennung = Fingerabdruck.
+    #[serde(rename = "device_removal")]
+    DeviceRemoval,
 }
 
 /// Fehler beim Lesen einer unbekannten Art aus dem Protokoll.
@@ -62,6 +66,7 @@ impl std::str::FromStr for ChangeKind {
             "mail_import" => Ok(ChangeKind::MailImport),
             "reminder" => Ok(ChangeKind::Reminder),
             "attachment" => Ok(ChangeKind::Attachment),
+            "device_removal" => Ok(ChangeKind::DeviceRemoval),
             _ => Err(UnknownKind),
         }
     }
@@ -80,6 +85,7 @@ impl ChangeKind {
             ChangeKind::MailImport => "mail_import",
             ChangeKind::Reminder => "reminder",
             ChangeKind::Attachment => "attachment",
+            ChangeKind::DeviceRemoval => "device_removal",
         }
     }
 
@@ -100,6 +106,7 @@ impl ChangeKind {
             ChangeKind::Deletion => "sync_deletions",
             ChangeKind::Calendar => "calendars",
             ChangeKind::EventNote => "event_notes",
+            ChangeKind::DeviceRemoval => "sync_removals",
             ChangeKind::MailImport | ChangeKind::Reminder | ChangeKind::Attachment => {
                 "sync_set_records"
             }
@@ -194,6 +201,7 @@ impl Store {
             ChangeKind::Deletion,
             ChangeKind::Calendar,
             ChangeKind::EventNote,
+            ChangeKind::DeviceRemoval,
         ]
         .into_iter()
         .chain(super::sets::KINDS)
@@ -954,6 +962,7 @@ mod tests {
             (ChangeKind::MailImport, "mail_import"),
             (ChangeKind::Reminder, "reminder"),
             (ChangeKind::Attachment, "attachment"),
+            (ChangeKind::DeviceRemoval, "device_removal"),
         ] {
             assert_eq!(kind.as_str(), name);
             assert_eq!(name.parse::<ChangeKind>(), Ok(kind));

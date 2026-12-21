@@ -106,6 +106,7 @@ pub(crate) fn load_nodes(
         ChangeKind::Deletion
         | ChangeKind::Calendar
         | ChangeKind::EventNote
+        | ChangeKind::DeviceRemoval
         | ChangeKind::MailImport
         | ChangeKind::Reminder
         | ChangeKind::Attachment => {
