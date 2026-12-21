@@ -1512,7 +1512,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   library → rejected; different protocol or schema → nothing transferred, status "paused" naming
   both versions; clock difference ≥ 300,000 ms is reported (`clock_skew_ms`). Then each side
   sends `export_changes` after the peer's vector (≤ 500 entries, fewer if the frame would exceed
-  16 MiB), one package at a time, the receiver imports and answers `Ack { covers }`; only then
+  16 MiB), one package at a time, the receiver imports and answers `Ack { covers, vector }`
+  (`vector` is its own state afterwards, used only for the attachment clean-up below); only then
   does the sender advance and store `acked`. A connection that breaks before the `Ack` resends
   from the vector reported next time (import is idempotent). Forwarding follows from the vector
   covering all origin devices (three devices work through a middle one). If the own vector
@@ -1533,15 +1534,17 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   part and requests again (at most 3 times per connection, then `last_error`); a peer without the
   file answers `AttMissing` and another device is tried. `gc_attachments_synced` deletes orphans
   only directly after a complete exchange with every paired device (both directions confirmed):
-  the node (`Node::set_synced`) calls it with `true` when the last paired, not removed device
-  gets a synced session (decision U7); it searches only if something was purged since its last
+  the node (`Node::set_synced`) calls it with `true` only if every paired, not removed device has
+  a synced session whose confirmed vector covers the own `version_vector()` and whose last
+  reported vector is covered by it, compared under the same store lock as the clean-up (decision
+  U7). Otherwise it stays pending, and the last missing confirmation triggers it. It searches only if something was purged since its last
   run (`Store::gc_pending`, set on open and by every call with `false`). Orphan attachment
   records (referenced by no block or block version) are left out of `object_digests` and
   `objects_for_keys`, so a device that cleaned up earlier than its peer compares equal.
 - **Joining:** `join(config, config_dir, address, requests)` on B: pairing in joining mode
-  (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` before the library is replaced; on a
-  failed replace the old ID is written back, decision U6), then a pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a
-  temp file (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
+  (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` before the
+  library is replaced; on a failed replace the old ID is written back, decision U6), then a
+  pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a temp file (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
   `sync_peers` and `sync_unservable` empty), sends it in 1 MiB chunks (at most 8 GiB, one at a
   time, otherwise `busy`); B collects into `weile.db.sync-part`, swaps the shared store for a
   placeholder (closing the old connection), calls `library::join_from_snapshot` (backup "before
@@ -1576,7 +1579,9 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   a record is not authenticated and a forged "undo" would otherwise be possible. Any paired device
   can therefore remove any other for good (SECURITY.md).
 - **Restore and cloned databases (decision U6):** `restore_backup` leaves the group and gives the
-  device a new device ID (`device.json`), so `seq` values already handed out are never reused. A
+  device a new device ID (`device.json`), so `seq` values already handed out are never reused. The
+  ID is written after the "before restore" backup and right before the library is replaced; if a
+  step up to the replacement fails, the device keeps its ID and its peers. A
   session whose peer knows a higher `seq` of the own device ID than the device itself pauses with
   "join again".
 - **Sets, calendars, event notes (4.10, 4.11):** `mail_import`, `reminder` and `attachment`

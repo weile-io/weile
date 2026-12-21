@@ -612,7 +612,7 @@ der Umsetzung“ und „Nachträge aus der Abschlussprüfung“, sowie `docs/OPE
   `restore_backup(…, config_dir, …)`); eine Sitzung mit einer Gegenstelle, die mehr von der
   eigenen ID kennt, pausiert („neu beitreten“).
 - Anhangdateien endgültig gelöschter Notizen räumt der Knoten auf, sobald alle gekoppelten
-  Geräte abgeglichen sind (U7).
+  Geräte den aktuellen Stand bestätigt haben (U7; `Ack { covers, vector }`).
 - `src-tauri` ist nicht ganz unverändert (nicht im Container baubar, lokal prüfen):
   `calendar.rs` (3 Aufrufe mit `now`), `second_backup.rs` (Geräte-ID, `paths()` als 4-Tupel),
   `library.rs` (`config_dir()`), `backups.rs` (`restore_backup` mit `config_dir`).

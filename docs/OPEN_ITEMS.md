@@ -455,13 +455,14 @@ order; details in the sections named.
   when the versions change; no grace period.
 - `answer_purge_question(keep = false)` does not call `gc_attachments`; in a group the sync
   node calls `gc_attachments_synced(true)` as soon as every paired (not removed) device has a
-  synced session (decision U7, done in stage 3a). Never while one device is missing, so a device
+  synced session, has confirmed everything this device has at that moment, and has reported
+  nothing this device still lacks (decision U7, done in stage 3a). Never while one device is missing, so a device
   that stays offline keeps the files everywhere (disk only grows, no data loss). The search runs
   only after something was purged since the last run (in-memory flag, set again on every start).
   A device can clean up before its peers (in a star, a leaf before the hub); attachment records
   that no block or block version references are left out of the check digest and of repair, so
-  this timing never shows up as a difference. The node also re-checks after an imported package
-  while the session stays synced.
+  this timing never shows up as a difference. "Every paired device" means the device's own
+  peers. See 2l for an attachment that is reused at about the same time.
 - `covers` in incoming packages is trusted without a check against the delivered `seq` values
   (stage 3a hardened the import; see 2l for what remains).
 - The purge question's title can be empty on a device that only holds hidden versions; the UI
@@ -516,9 +517,19 @@ order; details in the sections named.
   never reused. A session whose peer knows more of the own ID than the device itself (cloned
   database) pauses and asks to join again. Open for 3b: also create a new key after a restore;
   the old device row stays on the other devices until removed; backups named with the old device
-  ID are no longer pruned by `prune_matching`. The new ID is written to `device.json` before
-  anything is replaced; if that fails, nothing is restored or joined (never the new library
-  with the old ID).
+  ID are no longer pruned by `prune_matching`. The new ID is written to `device.json` right
+  before the library is replaced; if that fails, nothing is restored or joined (never the new
+  library with the old ID). If replacing fails, the old ID is written back, so the peers still
+  accept the device; only if that write fails too does the old library continue with the new ID
+  (after the next start) and has to be paired again.
+- **Purged attachment reused at about the same time (U7):** if a note with an attachment is
+  purged on one device while another device reuses the same attachment in another note, a device
+  that already cleaned up can end up with a reference but no metadata or file until the next
+  repairing check (manual, or automatic at most every 24 h). No last copy is lost: the device
+  with the reference keeps its file. A device does wait when a peer reports entries that have
+  not arrived yet (`Ack.vector`); what remains is a reuse after the peer's confirmation, and
+  devices that are not paired directly (star). Possible remedy: a targeted metadata request for
+  referenced hashes.
 - **For 3b (final review):** M4 (`store_attachment_file` hashes large files and `VACUUM INTO`
   runs while the store mutex is held), M6 (pairing hello sends `library_id` in plaintext; compare
   a salted hash instead), M7 (`Running::status()` / `remove_peer()` take the store mutex on the

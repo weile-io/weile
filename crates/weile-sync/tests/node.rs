@@ -6,13 +6,14 @@ mod common;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
 use weile_core::backup::Reason;
 use weile_core::{Store, SyncPeer};
-use weile_sync::{start, Config, Identity, PeerStatus, Running, TestHooks};
+use weile_sync::{start, Config, Identity, PeerStatus, Running, TestHooks, TestStats};
 
 const CONVERGE: Duration = Duration::from_secs(20);
 
@@ -22,9 +23,14 @@ struct Dev {
     run: Running,
     key: Vec<u8>,
     name: String,
+    stats: Arc<TestStats>,
 }
 
 impl Dev {
+    fn stats(&self) -> &TestStats {
+        &self.stats
+    }
+
     fn id(&self) -> String {
         self.store.lock().unwrap().device_id().to_string()
     }
@@ -100,6 +106,7 @@ async fn launch_at(
         dir.join(name),
         dir.join("backups"),
     );
+    let stats = hooks.stats.clone();
     config.test = hooks;
     let run = start(config).await.unwrap();
     let mut rx = run.pairing_requests();
@@ -113,6 +120,7 @@ async fn launch_at(
         run,
         key,
         name: name.to_string(),
+        stats,
     }
 }
 
@@ -881,6 +889,156 @@ async fn early_gc_on_a_leaf_is_no_check_difference() {
         x.clean();
     }
     for x in [a, b, c] {
+        x.run.stop().await;
+    }
+}
+
+/// Knoten im Stern B – A – C, alle verbunden, die Notiz mit Anhang überall. Liefert die Geräte,
+/// die Notiz, den Hash und die drei Dateipfade.
+async fn star_with_attachment(
+    d: &Path,
+    hooks_a: TestHooks,
+    hooks_c: TestHooks,
+) -> ([Dev; 3], String, String, [std::path::PathBuf; 3]) {
+    let s = seed(d);
+    let a = dev_with(d, &s, "dev-a", hooks_a).await;
+    let b = dev(d, &s, "dev-b").await;
+    let c = dev_with(d, &s, "dev-c", hooks_c).await;
+    couple(&a, &b).await;
+    couple(&a, &c).await;
+    // Die Bibliothek ist sonst leer: Die einzige Notiz ist die mit dem Anhang.
+    let (doc, hash) = {
+        let mut st = a.store.lock().unwrap();
+        let hash = attach(&mut st, "plan.bin", &bytes(50_000, 11), now_ms() - MIN);
+        let docs = st.list_documents(None, None, None).unwrap();
+        assert_eq!(docs.len(), 1);
+        (docs[0].id.clone(), hash)
+    };
+    b.connect(&a);
+    c.connect(&a);
+    let file = |x: &Dev| {
+        let (_, p) = x.store.lock().unwrap().attachment_path(&hash).ok()?;
+        p.is_file().then_some(p)
+    };
+    wait_until(CONVERGE, "Datei überall", || {
+        [&a, &b, &c].iter().all(|x| file(x).is_some())
+    })
+    .await;
+    // Beide Sitzungen von A waren abgeglichen: A hat schon einmal aufgeräumt.
+    wait_until(CONVERGE, "A abgeglichen", || {
+        a.stats().gc_runs.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    converge(&[&a, &b, &c]).await;
+    let files = [&a, &b, &c].map(|x| file(x).unwrap());
+    ([a, b, c], doc, hash, files)
+}
+
+fn purge(x: &Dev, doc: &str) {
+    {
+        let mut st = x.store.lock().unwrap();
+        st.trash(doc, now_ms()).unwrap();
+        st.purge(doc, now_ms()).unwrap();
+    }
+    x.run.notify_changed();
+}
+
+/// B1: Alle verbunden und abgeglichen, B löscht endgültig. A darf erst aufräumen, wenn C die
+/// Löschung bestätigt hat, auch wenn As Sitzung zu C seither noch nichts davon bemerkt hat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_keeps_files_until_connected_leaf_confirms() {
+    let d = tmp("node-gc-hub");
+    let hold = Arc::new(Mutex::new(None));
+    let hooks = TestHooks {
+        hold_session: Some(hold.clone()),
+        ..Default::default()
+    };
+    let ([a, b, c], doc, _, files) = star_with_attachment(&d.0, hooks, TestHooks::default()).await;
+    *hold.lock().unwrap() = Some(c.id());
+    wait_until(CONVERGE, "Sitzung zu C steht", || {
+        a.stats().held_sessions.load(Ordering::SeqCst) > 0
+    })
+    .await;
+
+    purge(&b, &doc);
+    wait_until(CONVERGE, "A hat die Löschung", || !a.has_doc(&doc)).await;
+    // Die Prüfung läuft in derselben Sitzung nach dem Schritt, der über das Aufräumen entschied.
+    a.run.check_now(&b.id()).await.unwrap();
+    assert!(c.has_doc(&doc));
+    assert!(files[0].is_file(), "A räumt auf, bevor C die Löschung hat");
+
+    // C bestätigt: Das Aufräumen kommt nach, überall.
+    *hold.lock().unwrap() = None;
+    wait_until(CONVERGE, "Dateien überall aufgeräumt", || {
+        files.iter().all(|f| !f.exists())
+    })
+    .await;
+    assert!(!c.has_doc(&doc));
+    converge(&[&a, &b, &c]).await;
+    for x in [a, b, c] {
+        x.clean();
+        x.run.stop().await;
+    }
+}
+
+/// B1: C hat den Anhang in einer noch nicht verschickten Bearbeitung wiederverwendet, während B
+/// die Notiz endgültig löscht. Cs Bestätigung nennt seinen Stand; A sieht, dass C voraus ist, und
+/// behält Datei und Metadaten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_keeps_attachment_reused_in_unsent_edit() {
+    let d = tmp("node-gc-reuse");
+    let hold = Arc::new(AtomicBool::new(false));
+    let hooks = TestHooks {
+        hold_packages: Some(hold.clone()),
+        ..Default::default()
+    };
+    let ([a, b, c], doc, hash, files) =
+        star_with_attachment(&d.0, TestHooks::default(), hooks).await;
+    hold.store(true, Ordering::SeqCst);
+    // Derselbe Inhalt: derselbe Hash, kein neuer Anhang-Datensatz.
+    let again = attach(
+        &mut c.store.lock().unwrap(),
+        "plan.bin",
+        &bytes(50_000, 11),
+        now_ms(),
+    );
+    assert_eq!(again, hash);
+
+    let before = a.stats().gc_checks.load(Ordering::SeqCst);
+    purge(&b, &doc);
+    wait_until(CONVERGE, "C hat die Löschung", || !c.has_doc(&doc)).await;
+    // Eine Entscheidung nach dem Einspielen von B, eine nach der Bestätigung von C.
+    wait_until(CONVERGE, "A hat über das Aufräumen entschieden", || {
+        a.stats().gc_checks.load(Ordering::SeqCst) >= before + 2
+    })
+    .await;
+    assert!(files[0].is_file(), "A räumt auf, obwohl C voraus ist");
+    assert!(a.store.lock().unwrap().attachment(&hash).is_ok());
+
+    hold.store(false, Ordering::SeqCst);
+    c.run.notify_changed();
+    let refs = |x: &Dev| {
+        let st = x.store.lock().unwrap();
+        let docs = st.list_documents(None, None, None).unwrap();
+        docs.iter().any(|m| {
+            let blocks = st.get_document(&m.id).unwrap().blocks;
+            serde_json::to_string(&blocks).unwrap().contains(&hash)
+        })
+    };
+    wait_until(CONVERGE, "Wiederverwendung überall", || {
+        [&a, &b, &c].iter().all(|x| refs(x))
+    })
+    .await;
+    // B hatte zu Recht aufgeräumt; die Prüfung bringt Metadaten und Datei zurück.
+    a.run.check_now(&b.id()).await.unwrap();
+    wait_until(CONVERGE, "Datei überall", || {
+        files.iter().all(|f| f.is_file())
+    })
+    .await;
+    converge(&[&a, &b, &c]).await;
+    for x in [a, b, c] {
+        assert!(x.store.lock().unwrap().attachment(&hash).is_ok());
+        x.clean();
         x.run.stop().await;
     }
 }

@@ -10,8 +10,9 @@
 //! 2. **Pakete.** Jede Seite schickt, was der anderen laut deren Vektor fehlt
 //!    (`export_changes`, höchstens 500 Einträge, kleiner, falls der Rahmen sonst über 16 MiB
 //!    käme), immer nur ein Paket zugleich. Der Empfänger spielt es ein und antwortet mit
-//!    `Ack { covers }`; erst dann rückt der Sender seinen Stand vor und schreibt `acked` in die
-//!    Zeile der Gegenstelle. Reißt die Verbindung vor dem `Ack` ab, wird das Paket beim nächsten
+//!    `Ack { covers, vector }` (`vector` = eigener Stand danach, nur für das Aufräumen von
+//!    Anhängen, siehe `Node::set_synced`); erst dann rückt der Sender seinen Stand vor und
+//!    schreibt `acked` in die Zeile der Gegenstelle. Reißt die Verbindung vor dem `Ack` ab, wird das Paket beim nächsten
 //!    Mal anhand des dann gemeldeten Vektors neu geschickt (Einspielen ist idempotent).
 //!    Weiterleitung ergibt sich von selbst: Der Vektor enthält alle Ursprungsgeräte. Reicht der
 //!    eigene Vektor weiter als die noch vorhandenen Einträge (endgültig gelöscht), geht ein
@@ -74,7 +75,9 @@ use crate::check::{CheckState, Job, AUTO_CHECK_QUIET};
 use crate::frame::{encode, read_msg, read_small, write_frame, write_msg, MAX_FRAME};
 use crate::hello::{check_hello, valid_device_id, Hello, HelloOutcome};
 use crate::msg::Msg;
-use crate::node::{not_paired, now_ms, with_store, Node, Registration, HANDSHAKE_TIMEOUT};
+use crate::node::{
+    not_paired, now_ms, with_store, Node, PeerState, Registration, HANDSHAKE_TIMEOUT,
+};
 use crate::pairing::{clean, peer_error, MAX_NAME, MAX_VERSION};
 use crate::{Result, SyncError};
 
@@ -273,6 +276,7 @@ async fn session(
     let writer = tokio::spawn(write_loop(w, out_rx, queued.clone()));
     let jobs = reg.jobs.take().expect("Auftragskanal der Anmeldung");
     let att_progress = reg.att_progress.clone();
+    let reported = theirs.vector.clone();
     let mut ex = Exchange {
         node: node.clone(),
         peer: peer.device_id.clone(),
@@ -287,6 +291,7 @@ async fn session(
             .into_iter()
             .filter(|(d, _)| !d.is_empty())
             .collect(),
+        reported,
         own: BTreeMap::new(),
         in_flight: None,
         nothing_to_send: false,
@@ -504,6 +509,9 @@ pub(crate) struct Exchange {
     /// Was die Gegenstelle nachweislich hat: Vektor aus der Begrüßung, erhöht um ihre `Ack`s und
     /// die `covers` ihrer Pakete.
     pub(crate) known: BTreeMap<String, i64>,
+    /// Versionsvektor, den die Gegenstelle zuletzt selbst gemeldet hat (Begrüßung, `Ack`); darf
+    /// dem eigenen voraus sein, solange sie etwas noch nicht geschickt hat.
+    reported: BTreeMap<String, i64>,
     /// Eigener Versionsvektor bei der letzten Prüfung.
     own: BTreeMap<String, i64>,
     /// `covers` des gesendeten, noch nicht bestätigten Pakets.
@@ -560,6 +568,7 @@ impl Exchange {
                 self.farewell().await;
                 return Ok(());
             }
+            self.hold_for_test(&stop, &cancel).await;
             self.step().await?;
             tokio::select! {
                 m = self.rx.recv() => match m {
@@ -587,6 +596,30 @@ impl Exchange {
                 _ = att_wake.changed() => self.fetch.recheck(),
                 _ = stop.changed() => {}
                 _ = cancel.changed() => {}
+            }
+        }
+    }
+
+    /// Testhaken `hold_session`: stehen bleiben, bis er gelöst ist oder die Sitzung enden soll.
+    async fn hold_for_test(
+        &self,
+        stop: &tokio::sync::watch::Receiver<bool>,
+        cancel: &tokio::sync::watch::Receiver<bool>,
+    ) {
+        let Some(hold) = self.node.hooks.hold_session.as_ref() else {
+            return;
+        };
+        let held = || {
+            hold.lock()
+                .is_ok_and(|id| id.as_deref() == Some(self.peer.as_str()))
+                && !*stop.borrow()
+                && !*cancel.borrow()
+        };
+        if held() {
+            let stats = &self.node.hooks.stats;
+            stats.held_sessions.fetch_add(1, Ordering::SeqCst);
+            while held() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }
     }
@@ -668,7 +701,7 @@ impl Exchange {
             }
         }
         if synced != self.in_sync {
-            self.node.set_synced(&self.peer, self.conn, synced).await;
+            self.report_synced(synced).await;
         }
         self.in_sync = synced;
         if !synced {
@@ -679,7 +712,7 @@ impl Exchange {
             // Paket): Ruhezeit neu. Ein eingespieltes Paket kann eine endgültige Löschung
             // bringen; der Knoten prüft dann das Aufräumen der Anhänge erneut (U7).
             self.arm_quiet();
-            self.node.set_synced(&self.peer, self.conn, true).await;
+            self.report_synced(true).await;
         } else if self
             .quiet_deadline
             .is_some_and(|at| tokio::time::Instant::now() >= at)
@@ -688,6 +721,15 @@ impl Exchange {
             self.schedule_auto_check().await?;
         }
         self.check_step(synced).await
+    }
+
+    /// Meldet dem Knoten, ob die Sitzung abgeglichen ist, und mit welchem Stand.
+    async fn report_synced(&self, synced: bool) {
+        let state = synced.then(|| PeerState {
+            confirmed: self.known.clone(),
+            reported: self.reported.clone(),
+        });
+        self.node.set_synced(&self.peer, self.conn, state).await;
     }
 
     /// Ruhezeit vor der nächsten automatischen Prüfung (neu) beginnen.
@@ -807,19 +849,20 @@ impl Exchange {
             Msg::Package(pkg) => {
                 self.check_sender(&pkg)?;
                 let covers = pkg.covers.clone();
-                self.import(pkg).await?;
+                let vector = self.import(pkg).await?;
                 for o in std::mem::take(&mut self.deferred) {
                     self.asked.remove(&o);
                 }
                 merge(&mut self.known, &covers);
-                self.send(&Msg::Ack { covers })?;
+                self.send(&Msg::Ack { covers, vector })?;
                 self.check_wants = true;
                 self.fetch.recheck();
             }
-            Msg::Ack { covers } => {
+            Msg::Ack { covers, vector } => {
                 let Some(sent) = self.in_flight.take() else {
                     return Err(unexpected());
                 };
+                self.reported = vector;
                 // Nur, was wirklich geschickt wurde, gilt als bestätigt.
                 let confirmed: BTreeMap<String, i64> = covers
                     .into_iter()
@@ -960,15 +1003,17 @@ impl Exchange {
         Ok(())
     }
 
-    pub(crate) async fn import(&self, pkg: ChangePackage) -> Result<()> {
+    /// Spielt ein Paket ein; liefert den eigenen Versionsvektor danach (unter derselben Sperre).
+    async fn import(&self, pkg: ChangePackage) -> Result<BTreeMap<String, i64>> {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
-        let report = with_store(&self.node.store, move |s| {
-            Ok(s.import_changes(&pkg, now_ms())?)
+        let (report, vector) = with_store(&self.node.store, move |s| {
+            let report = s.import_changes(&pkg, now_ms())?;
+            Ok((report, s.version_vector()?))
         })
         .await?;
         self.forget_removed(&report.peers_removed);
-        Ok(())
+        Ok(vector)
     }
 
     /// Eingespielte Entfernen-Datensätze haben Gegenstellen gelöscht: deren Sitzungen beenden.

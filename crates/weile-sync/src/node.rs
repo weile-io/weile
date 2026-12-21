@@ -48,7 +48,7 @@ use crate::hello::{Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
 use crate::pairing::{
     pair_as_initiator, pair_as_responder, refuse_busy, PairingRequest, PairingStream,
 };
-use crate::session;
+use crate::session::{self, covers};
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
 use crate::{Identity, Result, SyncError};
 
@@ -171,6 +171,9 @@ pub struct TestHooks {
     pub clock_offset_ms: Option<i64>,
     /// Andere Ruhezeit (ms) vor der automatischen Prüfung (sonst `AUTO_CHECK_QUIET`).
     pub auto_check_quiet_ms: Option<u64>,
+    /// Die laufende Sitzung zu dieser Gerätekennung bleibt vor ihrem nächsten Schritt stehen,
+    /// solange sie hier steht (`TestStats::held_sessions` zählt die stehenden).
+    pub hold_session: Option<Arc<Mutex<Option<String>>>>,
     pub stats: Arc<TestStats>,
 }
 
@@ -204,6 +207,10 @@ pub struct TestStats {
     pub held_before_snapshot: AtomicUsize,
     /// Gesendete Schnappschuss-Stücke.
     pub snapshot_chunks: AtomicUsize,
+    /// Sitzungen, die wegen `hold_session` stehen geblieben sind.
+    pub held_sessions: AtomicUsize,
+    /// Entscheidungen, ob Anhänge aufgeräumt werden dürfen (gleich mit welchem Ergebnis).
+    pub gc_checks: AtomicUsize,
     /// Aufräumläufe für Anhänge, nachdem alle Gegenstellen abgeglichen waren.
     pub gc_runs: AtomicUsize,
     /// Gesendete Nachrichten je Art (`t`).
@@ -534,8 +541,18 @@ struct Slot {
     jobs: mpsc::UnboundedSender<Job>,
     /// Zähler: Anhang-Stücke dieser Verbindung (gesendet oder empfangen).
     att_progress: Arc<AtomicU64>,
-    /// Die Sitzung ist im Zustand „abgeglichen“ (beide Richtungen bestätigt).
-    synced: bool,
+    /// Stand der Gegenstelle, als die Sitzung zuletzt „abgeglichen“ meldete (beide Richtungen
+    /// bestätigt); `None`, solange sie es nicht ist.
+    synced: Option<PeerState>,
+}
+
+/// Was die Sitzung über den Stand der Gegenstelle weiß.
+#[derive(Clone)]
+pub(crate) struct PeerState {
+    /// Hat sie nachweislich (Begrüßung, `Ack`s, `covers` ihrer Pakete).
+    pub(crate) confirmed: BTreeMap<String, i64>,
+    /// Ihr zuletzt gemeldeter eigener Versionsvektor.
+    pub(crate) reported: BTreeMap<String, i64>,
 }
 
 /// Anmeldung einer Sitzung; meldet sie beim Fallenlassen wieder ab.
@@ -773,7 +790,7 @@ impl Node {
                 cancel,
                 jobs,
                 att_progress: att_progress.clone(),
-                synced: false,
+                synced: None,
             },
         );
         drop(map);
@@ -792,39 +809,48 @@ impl Node {
         }))
     }
 
-    /// Die Sitzung `conn` zu `peer` ist (nicht mehr) abgeglichen. Kommt sie in den Zustand und
-    /// sind damit alle gekoppelten Gegenstellen abgeglichen, räumt der Knoten Anhangdateien
-    /// endgültig gelöschter Notizen auf (U7, Spec 4.8: erst nach vollständigem Abgleich mit allen
-    /// gekoppelten Geräten; solange eine fehlt, nie).
-    pub(crate) async fn set_synced(&self, peer: &str, conn: u64, synced: bool) {
+    /// Die Sitzung `conn` zu `peer` ist mit diesem Stand der Gegenstelle abgeglichen (`None` =
+    /// nicht mehr). Danach prüft der Knoten, ob er Anhangdateien endgültig gelöschter Notizen
+    /// aufräumen darf. Die Sitzung meldet jede Änderung des Standes; so löst die letzte noch
+    /// fehlende Bestätigung das Aufräumen aus.
+    pub(crate) async fn set_synced(&self, peer: &str, conn: u64, state: Option<PeerState>) {
+        let synced = state.is_some();
         if let Some(slot) = lock_plain(&self.sessions)
             .get_mut(peer)
             .filter(|s| s.conn == conn)
         {
-            slot.synced = synced;
+            slot.synced = state;
         }
         if synced {
             self.gc_if_all_synced().await;
         }
     }
 
-    /// `gc_attachments_synced(true)`, wenn jede gekoppelte (nicht entfernte) Gegenstelle eine
-    /// abgeglichene Sitzung hat. Fehler werden nur protokolliert.
+    /// `gc_attachments_synced(true)`, wenn jede gekoppelte (nicht entfernte) Gegenstelle alles
+    /// bestätigt hat, was dieses Gerät **jetzt** hat, und nichts gemeldet hat, was hier noch
+    /// fehlt (U7, Spec 4.8). „Abgeglichen“ allein genügt nicht: Andere Sitzungen bemerken ein
+    /// eben eingespieltes Paket erst bei ihrem nächsten Schritt. Verglichen wird deshalb mit dem
+    /// Versionsvektor unter derselben Sperre, unter der aufgeräumt wird. Sonst geschieht nichts;
+    /// das Aufräumen bleibt vorgemerkt (`Store::gc_pending`). Fehler werden nur protokolliert.
     async fn gc_if_all_synced(&self) {
-        let synced: HashSet<String> = lock_plain(&self.sessions)
+        let states: HashMap<String, PeerState> = lock_plain(&self.sessions)
             .iter()
-            .filter(|(_, slot)| slot.synced)
-            .map(|(id, _)| id.clone())
+            .filter_map(|(id, slot)| Some((id.clone(), slot.synced.clone()?)))
             .collect();
         let done = with_store(&self.store, move |s| {
+            let own = s.version_vector()?;
             for p in s.sync_peers()? {
-                if !synced.contains(&p.device_id) && !s.peer_removed(&p.fingerprint)? {
+                let ready = states
+                    .get(&p.device_id)
+                    .is_some_and(|st| covers(&st.confirmed, &own) && covers(&own, &st.reported));
+                if !ready && !s.peer_removed(&p.fingerprint)? {
                     return Ok(None);
                 }
             }
             Ok(Some(s.gc_attachments_synced(true)?))
         })
         .await;
+        self.hooks.stats.gc_checks.fetch_add(1, Ordering::SeqCst);
         match done {
             Ok(Some(_)) => {
                 self.hooks.stats.gc_runs.fetch_add(1, Ordering::SeqCst);

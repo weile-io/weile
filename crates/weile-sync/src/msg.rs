@@ -13,8 +13,12 @@ use crate::pairing::PairMsg;
 pub(crate) enum Msg {
     Hello(Hello),
     Package(ChangePackage),
+    /// Bestätigt ein eingespieltes Paket. `vector` ist der eigene Versionsvektor direkt danach:
+    /// Er zeigt der Gegenstelle auch, was hier noch nicht verschickt ist (Aufräumen, U7).
     Ack {
         covers: BTreeMap<String, i64>,
+        #[serde(default)]
+        vector: BTreeMap<String, i64>,
     },
     Want {
         objects: Vec<SyncObject>,

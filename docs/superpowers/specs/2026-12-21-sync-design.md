@@ -454,7 +454,9 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
 6. **`gc_attachments` im Verbund** (`gc_attachments_synced`) löscht nur direkt nach einem
    vollständigen Abgleich mit allen gekoppelten Geräten (beide Richtungen bestätigt), sonst nichts
    (4.8: „erst nach vollständigem Abgleich“). **Umgesetzt (U7):** Der Knoten ruft es auf, sobald
-   jede gekoppelte, nicht entfernte Gegenstelle eine abgeglichene Sitzung hat; gesucht wird nur,
+   jede gekoppelte, nicht entfernte Gegenstelle in einer abgeglichenen Sitzung den aktuellen
+   eigenen Versionsvektor bestätigt hat und selbst nichts gemeldet hat, was hier noch fehlt
+   (`Ack` trägt dafür den Vektor des Empfängers); sonst bleibt es vorgemerkt. Gesucht wird nur,
    wenn seit dem letzten Lauf etwas endgültig gelöscht wurde.
 7. **Beitreten:** Kopplung im Beitrittsmodus (`Hello.joining`, keine Bibliothekskennung), danach
    eine festgenagelte Sitzung nur für `SnapshotReq`; Schnappschüsse gibt es nie über die
