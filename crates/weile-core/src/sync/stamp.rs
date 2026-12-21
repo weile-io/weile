@@ -70,6 +70,14 @@ pub(crate) fn claim_unassigned(conn: &mut Connection, device: &str) -> Result<()
             params![device],
         )?;
     }
+    // Merkwert des Geräts nachziehen (nie niedriger als bisher), den des leeren Geräts entfernen.
+    tx.execute(
+        "INSERT INTO sync_seq (origin_device, last_seq) \
+         SELECT ?1, MAX(seq) FROM sync_changes WHERE origin_device = ?1 HAVING COUNT(*) > 0 \
+         ON CONFLICT(origin_device) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_seq)",
+        params![device],
+    )?;
+    tx.execute("DELETE FROM sync_seq WHERE origin_device = ''", [])?;
     tx.commit()?;
     Ok(())
 }
@@ -166,6 +174,15 @@ mod tests {
             .collect::<std::result::Result<_, _>>()
             .unwrap();
         assert_eq!(seqs, vec![1, 7, 8, 9]);
+        let marks: Vec<(String, i64)> = s
+            .conn
+            .prepare("SELECT origin_device, last_seq FROM sync_seq")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(marks, vec![("dev-a".to_string(), 9)]);
         assert_eq!(s.stamper.last(), 20);
     }
 

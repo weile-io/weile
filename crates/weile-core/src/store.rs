@@ -292,6 +292,7 @@ impl Store {
         }
         let meta = load_meta(&tx, &meta.id)?;
         // Die eben angelegte Fassung (Notiz ohne Titel) gilt nicht: gleich als Thema festhalten.
+        // Alle Fassungen des Dokuments hat dieser Store eben selbst geschrieben (eigenes Gerät).
         // Das ändert die Fassung: neue Revision und neuer HLC, im Protokoll nachgezogen.
         let rows: Vec<(i64, String, i64)> = {
             let mut stmt = tx.prepare(

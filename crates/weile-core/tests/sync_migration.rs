@@ -186,6 +186,8 @@ fn backfill_logs_every_version() {
     assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_changes WHERE origin_device != ''"), 0);
     assert_eq!(count(&c, "SELECT MIN(seq) FROM sync_changes"), 1);
     assert_eq!(count(&c, "SELECT MAX(seq) FROM sync_changes"), 18);
+    assert_eq!(count(&c, "SELECT last_seq FROM sync_seq WHERE origin_device = ''"), 18);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_seq"), 1);
     // seq folgt der hlc-Reihenfolge
     assert_eq!(
         count(

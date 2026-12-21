@@ -46,11 +46,24 @@ pub(crate) fn log_change(
     rev: i64,
     hlc: i64,
 ) -> Result<()> {
+    // Nächste `seq` vor dem Löschen berechnen und am Merkwert des Geräts ausrichten, damit sie
+    // auch dann steigt, wenn der ersetzte Eintrag der höchste war oder Einträge entfernt wurden.
+    let next: i64 = tx.query_row(
+        "SELECT MAX(COALESCE((SELECT last_seq FROM sync_seq WHERE origin_device = ?1), 0), \
+                    COALESCE((SELECT MAX(seq) FROM sync_changes WHERE origin_device = ?1), 0)) + 1",
+        params![device],
+        |r| r.get(0),
+    )?;
     tx.execute("DELETE FROM sync_changes WHERE uid = ?1", params![uid])?;
     tx.execute(
         "INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc) \
-         VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sync_changes WHERE origin_device = ?1), ?2, ?3, ?4, ?5)",
-        params![device, kind.as_str(), uid, rev, hlc],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![device, next, kind.as_str(), uid, rev, hlc],
+    )?;
+    tx.execute(
+        "INSERT INTO sync_seq (origin_device, last_seq) VALUES (?1, ?2) \
+         ON CONFLICT(origin_device) DO UPDATE SET last_seq = excluded.last_seq",
+        params![device, next],
     )?;
     Ok(())
 }
@@ -115,7 +128,7 @@ mod tests {
             .unwrap()
     }
 
-    /// (seq, kind, rev, hlc, device) des Protokolleintrags zu `uid`; None, wenn keiner da ist.
+    /// (seq, kind, rev, hlc, device) der Protokolleinträge zu `uid` (leer, wenn keiner da ist).
     fn change(s: &Store, uid: &str) -> Vec<(i64, String, i64, i64, String)> {
         s.conn
             .prepare("SELECT seq, kind, rev, hlc, origin_device FROM sync_changes WHERE uid = ?1")
@@ -187,6 +200,51 @@ mod tests {
         assert_ne!(r[1].0, foreign.0);
         assert_eq!(r[1].4, json!([[foreign.0, 1]]).to_string());
         assert_eq!(r[1].1, "dev-a");
+    }
+
+    #[test]
+    fn revision_of_highest_entry_gets_higher_seq() {
+        let mut s = store("dev-a");
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[para("a", "x")], T0).unwrap();
+        let uid = rows(&s, ChangeKind::Block).remove(0).0;
+        let mut last = change(&s, &uid)[0].0;
+        for i in 1..4 {
+            s.save_document(&id, &[para("a", &"x".repeat(i + 1))], T0 + i as i64 * 1000)
+                .unwrap();
+            // Block ist der zuletzt protokollierte Eintrag des Geräts.
+            let seq = change(&s, &uid)[0].0;
+            assert!(seq > last, "seq {seq} muss über {last} liegen");
+            last = seq;
+        }
+        // Titel zweimal im Fenster: Dokumenteintrag ist der höchste.
+        s.set_title(&id, "A", T0 + 10_000).unwrap();
+        let duid = rows(&s, ChangeKind::Document).remove(0).0;
+        let before = change(&s, &duid)[0].0;
+        s.set_title(&id, "AB", T0 + 11_000).unwrap();
+        s.set_title(&id, "ABC", T0 + 12_000).unwrap();
+        assert!(change(&s, &duid)[0].0 > before);
+    }
+
+    #[test]
+    fn seq_never_drops_after_deleting_highest_entry() {
+        let mut s = store("dev-a");
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[para("a", "x")], T0).unwrap();
+        let max: i64 = s
+            .conn
+            .query_row("SELECT MAX(seq) FROM sync_changes", [], |r| r.get(0))
+            .unwrap();
+        s.conn
+            .execute("DELETE FROM sync_changes WHERE seq = ?1", [max])
+            .unwrap();
+        s.save_document(&id, &[para("a", "x"), para("b", "y")], T0 + 60_000)
+            .unwrap();
+        let new_max: i64 = s
+            .conn
+            .query_row("SELECT MAX(seq) FROM sync_changes", [], |r| r.get(0))
+            .unwrap();
+        assert!(new_max > max);
     }
 
     #[test]

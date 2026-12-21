@@ -76,6 +76,15 @@ FROM (
   SELECT 'person' AS kind, version_id, uid, rev, hlc FROM person_versions
 );
 
+-- Höchste je vergebene `seq` pro Gerät. Sie sinkt nie, auch wenn Protokolleinträge ersetzt oder
+-- später gelöscht werden; sonst bekäme eine neue Revision dieselbe `seq` zurück.
+CREATE TABLE sync_seq (
+  origin_device TEXT PRIMARY KEY,
+  last_seq      INTEGER NOT NULL
+);
+INSERT INTO sync_seq (origin_device, last_seq)
+SELECT '', MAX(seq) FROM sync_changes HAVING COUNT(*) > 0;
+
 CREATE UNIQUE INDEX idx_bv_uid ON block_versions(uid);
 CREATE UNIQUE INDEX idx_sv_uid ON structure_versions(uid);
 CREATE UNIQUE INDEX idx_dv_uid ON document_versions(uid);
