@@ -15,8 +15,11 @@ use super::fields::{merge_fields, FieldConflict, Side};
 use super::log::ChangeKind;
 use super::tree::{merge_structure, TreeSide};
 use crate::blocks::canonical;
-use crate::model::StructureNode;
-use crate::store::{clear_derived, load_blocks, reindex_document, reindex_linking};
+use crate::model::{PersonData, StructureNode};
+use crate::people::write_row;
+use crate::store::{
+    clear_derived, load_blocks, reindex_document, reindex_linking, reindex_mentions,
+};
 use crate::{tr, Error, Result};
 
 /// Was das Zusammenführen am Dokument bewirkt hat (für Hinweise; Task 7 und 9 füllen es).
@@ -311,12 +314,49 @@ fn remove_state(tx: &Transaction, doc: &str) -> Result<()> {
 /// `known` nicht deckt? Papierkorb-Version X: `deleted_at = t`, `known` gesetzt, größter
 /// `order_key`; ohne solche gilt die Regel nicht.
 fn edited_unseen(tx: &Transaction, doc: &str, nodes: &[VersionNode], t: i64) -> Result<bool> {
-    let mut stmt = tx.prepare_cached(
+    edited_unseen_in(
+        tx,
+        doc,
+        nodes,
+        t,
         "SELECT version_id, known FROM document_versions \
          WHERE document_id = ?1 AND deleted_at = ?2 AND known IS NOT NULL AND uid IS NOT NULL",
-    )?;
+        "SELECT uid, origin_device FROM block_versions WHERE document_id = ?1 \
+         UNION ALL SELECT uid, origin_device FROM structure_versions WHERE document_id = ?1 \
+         UNION ALL SELECT uid, origin_device FROM document_versions \
+                   WHERE document_id = ?1 AND deleted_at IS NULL",
+    )
+}
+
+/// Dasselbe für eine Person: Versionen mit `deleted_at` NULL von einem anderen Gerät als dem
+/// von X, die X.`known` nicht deckt.
+fn person_edited_unseen(tx: &Transaction, id: &str, nodes: &[VersionNode], t: i64) -> Result<bool> {
+    edited_unseen_in(
+        tx,
+        id,
+        nodes,
+        t,
+        "SELECT version_id, known FROM person_versions \
+         WHERE person_id = ?1 AND deleted_at = ?2 AND known IS NOT NULL AND uid IS NOT NULL",
+        "SELECT uid, origin_device FROM person_versions \
+         WHERE person_id = ?1 AND deleted_at IS NULL",
+    )
+}
+
+/// Gemeinsamer Teil von Regel 4.5. `x_sql` liefert `(version_id, known)` der Papierkorb-
+/// Versionen (Parameter `?1` Objekt, `?2` Zeitpunkt); `versions_sql` liefert `(uid,
+/// origin_device)` aller Versionen, die eine Bearbeitung sein können (Parameter `?1`).
+fn edited_unseen_in(
+    tx: &Transaction,
+    id: &str,
+    nodes: &[VersionNode],
+    t: i64,
+    x_sql: &str,
+    versions_sql: &str,
+) -> Result<bool> {
+    let mut stmt = tx.prepare_cached(x_sql)?;
     let candidates: Vec<(i64, String)> = stmt
-        .query_map(params![doc, t], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![id, t], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<std::result::Result<_, _>>()?;
     let Some((x, known)) = candidates
         .into_iter()
@@ -325,20 +365,15 @@ fn edited_unseen(tx: &Transaction, doc: &str, nodes: &[VersionNode], t: i64) -> 
     else {
         return Ok(false);
     };
-    let known: BTreeMap<String, i64> =
-        serde_json::from_str(&known).map_err(|_| bad_version(doc))?;
+    let known: BTreeMap<String, i64> = serde_json::from_str(&known).map_err(|_| bad_version(id))?;
     let x_origin = x.origin.clone();
     // Ein Eintrag ohne Protokollzeile (seq NULL) gilt als nicht gedeckt.
-    let mut stmt = tx.prepare_cached(
-        "SELECT v.origin_device, c.seq FROM ( \
-            SELECT uid, origin_device FROM block_versions WHERE document_id = ?1 \
-            UNION ALL SELECT uid, origin_device FROM structure_versions WHERE document_id = ?1 \
-            UNION ALL SELECT uid, origin_device FROM document_versions \
-                      WHERE document_id = ?1 AND deleted_at IS NULL \
-         ) v LEFT JOIN sync_changes c ON c.uid = v.uid \
-         WHERE v.uid IS NOT NULL AND v.origin_device <> ?2",
-    )?;
-    let mut rows = stmt.query(params![doc, x_origin])?;
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT v.origin_device, c.seq FROM ({versions_sql}) v \
+         LEFT JOIN sync_changes c ON c.uid = v.uid \
+         WHERE v.uid IS NOT NULL AND v.origin_device <> ?2"
+    ))?;
+    let mut rows = stmt.query(params![id, x_origin])?;
     while let Some(r) = rows.next()? {
         let origin: String = r.get(0)?;
         let seq: Option<i64> = r.get(1)?;
@@ -347,6 +382,92 @@ fn edited_unseen(tx: &Transaction, doc: &str, nodes: &[VersionNode], t: i64) -> 
         }
     }
     Ok(false)
+}
+
+/// Berechnet den Stand der Person aus ihren Versionen (Regel 4.7 ohne Löschen): feldweise
+/// Drei-Wege-Zusammenführung der `data`-Schlüssel und von `deleted_at`, Konflikt je Datenfeld,
+/// Regel 4.5 gegen den Papierkorb. Schreibt `people` und zieht die Erwähnungen nach.
+pub(crate) fn materialize_person(tx: &Transaction, id: &str) -> Result<Materialized> {
+    let mut result = Materialized::default();
+    let nodes = load_nodes(tx, ChangeKind::Person, id, None)?;
+    if nodes.is_empty() {
+        // Löschen von Personen gehört zu Task 9.
+        return Ok(result);
+    }
+    let mut fields: BTreeMap<i64, Fields> = BTreeMap::new();
+    let mut created_at = i64::MAX;
+    let mut updated_at = i64::MIN;
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT version_id, data, deleted_at, valid_from, last_edit \
+             FROM person_versions WHERE person_id = ?1 AND uid IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([id])?;
+        while let Some(r) = rows.next()? {
+            let text: String = r.get(1)?;
+            let Value::Object(data) = serde_json::from_str(&text).map_err(|_| bad_version(id))?
+            else {
+                return Err(bad_version(id));
+            };
+            // Ein fehlender Schlüssel zählt als abwesend (kein Eintrag in der Map).
+            let mut f: Fields = data.into_iter().collect();
+            let deleted: Option<i64> = r.get(2)?;
+            f.insert(
+                "deleted_at".into(),
+                deleted.map_or(Value::Null, Value::from),
+            );
+            fields.insert(r.get(0)?, f);
+            created_at = created_at.min(r.get(3)?);
+            updated_at = updated_at.max(r.get(4)?);
+        }
+    }
+    let hs = heads(&nodes);
+    let (mut merged, field_conflicts) = merge_heads(&nodes, &hs, &fields);
+    let mut deleted_at = merged.remove("deleted_at").and_then(|v| v.as_i64());
+    // Regel 4.5: Der Papierkorb gilt nicht gegen eine Bearbeitung, die der Löschende nie sah.
+    if let Some(t) = deleted_at {
+        if person_edited_unseen(tx, id, &nodes, t)? {
+            deleted_at = None;
+        }
+    }
+    let data: PersonData = serde_json::from_value(Value::Object(merged.into_iter().collect()))
+        .map_err(|_| bad_version(id))?;
+
+    let previous: Option<Option<i64>> = tx
+        .query_row("SELECT deleted_at FROM people WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    result.restored_from_trash = matches!(previous, Some(Some(_))) && deleted_at.is_none();
+    if previous.is_none() {
+        tx.execute(
+            "INSERT INTO people (id, data, display_name, sort_key, created_at, updated_at, agent_created) \
+             VALUES (?1, '{}', '', '', ?2, ?3, 0)",
+            params![id, created_at, updated_at],
+        )?;
+    }
+    write_row(tx, id, &data, updated_at)?;
+    tx.execute(
+        "UPDATE people SET deleted_at = ?2, created_at = ?3 WHERE id = ?1",
+        params![id, deleted_at, created_at],
+    )?;
+    reindex_mentions(tx, id)?;
+
+    tx.execute(
+        "DELETE FROM sync_conflicts WHERE object_kind = 'person' AND object_id = ?1",
+        [id],
+    )?;
+    for c in field_conflicts
+        .into_iter()
+        .filter(|c| c.field != "deleted_at")
+    {
+        tx.execute(
+            "INSERT INTO sync_conflicts (object_kind, object_id, target, kind, winner_uid, other_uids) \
+             VALUES ('person', ?1, ?2, 'edit', ?3, ?4)",
+            params![id, c.field, c.winner, serde_json::to_string(&c.others)?],
+        )?;
+    }
+    Ok(result)
 }
 
 /// Berechnet den Stand des Dokuments aus seinen Versionen und schreibt ihn samt abgeleiteter

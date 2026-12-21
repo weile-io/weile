@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::clock::wall_ms;
 use super::log::ChangeKind;
-use super::materialize::materialize_document;
+use super::materialize::{materialize_document, materialize_person};
 use super::record::{affected_targets, read_entry, store_foreign, PackageEntry, Stored};
 use crate::{db, tr, Error, Result, Store};
 
@@ -163,6 +163,16 @@ impl Store {
             }
             if m.removed {
                 report.removed.push(SyncObject::Document(doc.clone()));
+            }
+        }
+        // Personen nach den Dokumenten: `reindex_mentions` findet so auch die Erwähnungen in
+        // Dokumenten, die im selben Paket neu ankamen, und zieht deren Textanfang nach.
+        for id in &people {
+            let m = materialize_person(&tx, id)?;
+            if m.restored_from_trash {
+                report
+                    .restored_from_trash
+                    .push(SyncObject::Person(id.clone()));
             }
         }
         tx.commit()?;

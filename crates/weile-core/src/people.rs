@@ -221,7 +221,7 @@ pub(crate) fn mentioned_ids(conn: &Connection, doc: &str) -> Result<BTreeSet<Str
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn load_person(conn: &Connection, id: &str) -> Result<Person> {
+pub(crate) fn load_person(conn: &Connection, id: &str) -> Result<Person> {
     conn.query_row(
         &format!("SELECT {PERSON_COLS} FROM people WHERE id = ?1"),
         [id],
@@ -232,7 +232,7 @@ fn load_person(conn: &Connection, id: &str) -> Result<Person> {
 }
 
 /// Schreibt die abgeleiteten Spalten und die aktuelle Fassung.
-fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) -> Result<()> {
+pub(crate) fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) -> Result<()> {
     tx.execute(
         "UPDATE people SET data = ?2, display_name = ?3, sort_key = ?4, company = ?5, department = ?6, \
          search_text = ?7, updated_at = ?8 WHERE id = ?1",
@@ -252,7 +252,7 @@ fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) -> Result<()>
 
 /// Wie `write_document_version`: innerhalb des Fensters und bei gleichem Papierkorb-Zustand
 /// wird die letzte Fassung überschrieben.
-fn write_version(
+pub(crate) fn write_version(
     tx: &Transaction,
     stamper: &mut Stamper,
     p: &Person,

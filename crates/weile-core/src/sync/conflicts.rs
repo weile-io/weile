@@ -3,19 +3,20 @@
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::materialize::materialize_document;
-use crate::model::FlatBlock;
+use super::materialize::{materialize_document, materialize_person};
+use crate::model::{FlatBlock, PersonData};
+use crate::people::{load_person, write_row, write_version};
 use crate::store::{load_meta, write_block_version, write_document_version, Window};
 use crate::{tr, Error, Result, Store};
 
 /// Ein offener Konflikt, wie er in `sync_conflicts` steht.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncConflict {
-    /// `block` oder `document`.
+    /// `block`, `document` oder `person`.
     pub object_kind: String,
     /// Dokument-ID.
     pub object_id: String,
-    /// Block-ID oder Feldname (`title`).
+    /// Block-ID oder Feldname (`title`; bei Personen der Name des Datenfelds).
     pub target: String,
     /// `edit` oder `deleted`.
     pub kind: String,
@@ -157,6 +158,34 @@ impl Store {
                 meta.title = title;
                 write_document_version(&tx, &mut self.stamper, &meta, now, i64::MIN)?;
             }
+            "person" => {
+                let data: Option<String> = tx
+                    .query_row(
+                        "SELECT data FROM person_versions WHERE person_id = ?1 AND uid = ?2",
+                        params![doc, pick_uid],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(data) = data else {
+                    return Err(Error::Invalid(tr!(
+                        "Fassung {pick_uid} fehlt",
+                        "Version {pick_uid} is missing"
+                    )));
+                };
+                let picked: serde_json::Value = serde_json::from_str(&data)?;
+                // Übrige Felder wie zusammengeführt (Zeile in `people`), nur das Feld der Wahl.
+                let mut p = load_person(&tx, doc)?;
+                let mut now_data = serde_json::to_value(&p.data)?;
+                if let (Some(obj), Some(src)) = (now_data.as_object_mut(), picked.as_object()) {
+                    match src.get(&c.target) {
+                        Some(v) => obj.insert(c.target.clone(), v.clone()),
+                        None => obj.remove(&c.target),
+                    };
+                }
+                p.data = serde_json::from_value::<PersonData>(now_data)?;
+                write_row(&tx, doc, &p.data, now)?;
+                write_version(&tx, &mut self.stamper, &p, now, i64::MIN)?;
+            }
             _ => {
                 return Err(Error::Invalid(tr!(
                     "Konflikte vom Typ {0} lassen sich nicht auflösen",
@@ -166,7 +195,11 @@ impl Store {
             }
         }
         // Alle Köpfe sind jetzt Basis der neuen Version; neu berechnen.
-        materialize_document(&tx, doc)?;
+        if c.object_kind == "person" {
+            materialize_person(&tx, doc)?;
+        } else {
+            materialize_document(&tx, doc)?;
+        }
         tx.commit()?;
         Ok(())
     }

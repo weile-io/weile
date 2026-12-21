@@ -452,3 +452,169 @@ fn resolve_rejects_foreign_uid() {
         Err(Error::Invalid(_))
     ));
 }
+
+// ------------------------------------------------------------------ Personen (Task 8)
+
+fn person(first: &str, last: &str) -> PersonData {
+    PersonData {
+        first_name: first.into(),
+        last_name: last.into(),
+        ..PersonData::default()
+    }
+}
+
+fn mention_para(id: &str, person_id: &str) -> Block {
+    Block {
+        id: id.into(),
+        kind: "paragraph".into(),
+        props: json!({}),
+        content: Some(json!([
+            {"type": "personMention", "props": {"personId": person_id}}
+        ])),
+        children: vec![],
+    }
+}
+
+fn phone(v: &str) -> LabeledValue {
+    LabeledValue {
+        label: "mobil".into(),
+        value: v.into(),
+    }
+}
+
+#[test]
+fn person_arrives_and_mentions_resolve() {
+    let (_d, mut a, mut b) = pair();
+    let p = a
+        .create_person(&person("Erika", "Muster"), T0 + MIN)
+        .unwrap();
+    let doc = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&doc, &[mention_para("b0", &p.id)], T0 + 2 * MIN)
+        .unwrap();
+    let r = sync(&a, &mut b).unwrap();
+    assert_eq!(r.people, vec![p.id.clone()]);
+    assert_eq!(b.get_person(&p.id).unwrap(), a.get_person(&p.id).unwrap());
+    let named = b.document_people(&doc).unwrap();
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].person.id, p.id);
+    assert_eq!(named[0].person.display_name, p.display_name);
+    assert!(b.sync_invariant_violations().unwrap().is_empty());
+}
+
+#[test]
+fn person_fields_merge() {
+    let (_d, mut a, mut b) = pair();
+    let p = a
+        .create_person(&person("Erika", "Muster"), T0 + MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    let mut da = p.data.clone();
+    da.company = "Firma A".into();
+    a.update_person(&p.id, &da, T0 + 2 * HOUR).unwrap();
+    let mut db = p.data.clone();
+    db.phones = vec![phone("0123")];
+    b.update_person(&p.id, &db, T0 + 3 * HOUR).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let (pa, pb) = (a.get_person(&p.id).unwrap(), b.get_person(&p.id).unwrap());
+    assert_eq!(pa, pb);
+    assert_eq!(pa.data.company, "Firma A");
+    assert_eq!(pa.data.phones, vec![phone("0123")]);
+    assert!(a.sync_conflicts().unwrap().is_empty());
+    assert!(b.sync_conflicts().unwrap().is_empty());
+}
+
+fn person_conflict() -> (TempDir, Store, Store, String) {
+    let (d, mut a, mut b) = pair();
+    let p = a
+        .create_person(&person("Erika", "Muster"), T0 + MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    let mut da = p.data.clone();
+    da.company = "Firma A".into();
+    da.note = "Notiz A".into();
+    a.update_person(&p.id, &da, T0 + 2 * HOUR).unwrap();
+    let mut db = p.data.clone();
+    db.company = "Firma B".into();
+    b.update_person(&p.id, &db, T0 + 3 * HOUR).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    (d, a, b, p.id)
+}
+
+#[test]
+fn person_field_conflict_marked_and_resolved() {
+    let (_d, mut a, mut b, id) = person_conflict();
+    let cs = a.sync_conflicts().unwrap();
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs, b.sync_conflicts().unwrap());
+    assert_eq!(
+        (
+            cs[0].object_kind.as_str(),
+            cs[0].object_id.as_str(),
+            cs[0].target.as_str(),
+            cs[0].kind.as_str()
+        ),
+        ("person", id.as_str(), "company", "edit")
+    );
+    // Höherer Zeitstempel (b) gewinnt; die Notiz von a bleibt trotzdem.
+    let shown = a.get_person(&id).unwrap();
+    assert_eq!(shown.data.company, "Firma B");
+    assert_eq!(shown.data.note, "Notiz A");
+    let pick = cs[0].other_uids[0].clone();
+    a.resolve_conflict(&cs[0], &pick, T0 + 4 * HOUR).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        assert!(s.sync_conflicts().unwrap().is_empty());
+        let p = s.get_person(&id).unwrap();
+        assert_eq!(p.data.company, "Firma A");
+        assert_eq!(p.data.note, "Notiz A");
+    }
+    assert_eq!(a.get_person(&id).unwrap(), b.get_person(&id).unwrap());
+    assert!(a.sync_invariant_violations().unwrap().is_empty());
+}
+
+#[test]
+fn person_trash_vs_edit_restores() {
+    let (_d, mut a, mut b) = pair();
+    let p = a
+        .create_person(&person("Erika", "Muster"), T0 + MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    a.trash_person(&p.id, T0 + 2 * HOUR).unwrap();
+    let mut db = p.data.clone();
+    db.phones = vec![phone("0123")];
+    b.update_person(&p.id, &db, T0 + 3 * HOUR).unwrap();
+    let rb = sync(&a, &mut b).unwrap();
+    let ra = sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        let q = s.get_person(&p.id).unwrap();
+        assert!(q.deleted_at.is_none());
+        assert_eq!(q.data.phones, vec![phone("0123")]);
+    }
+    assert_eq!(
+        ra.restored_from_trash,
+        vec![SyncObject::Person(p.id.clone())]
+    );
+    assert!(rb.restored_from_trash.is_empty());
+    assert_eq!(a.get_person(&p.id).unwrap(), b.get_person(&p.id).unwrap());
+}
+
+#[test]
+fn person_trash_after_seeing_edit_stays_trashed() {
+    let (_d, mut a, mut b) = pair();
+    let p = a
+        .create_person(&person("Erika", "Muster"), T0 + MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    let mut db = p.data.clone();
+    db.note = "x".into();
+    b.update_person(&p.id, &db, T0 + 2 * HOUR).unwrap();
+    sync(&b, &mut a).unwrap();
+    a.trash_person(&p.id, T0 + 3 * HOUR).unwrap();
+    let rb = sync(&a, &mut b).unwrap();
+    assert!(a.get_person(&p.id).unwrap().deleted_at.is_some());
+    assert!(b.get_person(&p.id).unwrap().deleted_at.is_some());
+    assert!(rb.restored_from_trash.is_empty());
+}
