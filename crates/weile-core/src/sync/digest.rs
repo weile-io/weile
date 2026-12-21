@@ -168,6 +168,62 @@ impl Store {
             out.insert(key, digest_of(state, &[]));
         }
 
+        // Kalender-Abos: Zustand ohne Abrufstatus, eine Version (die gewinnende Zeile).
+        let mut st = c.prepare(
+            "SELECT id, name, url, created_at, deleted_at, origin_device, hlc, rev FROM calendars",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                json!({
+                    "name": r.get::<_, String>(1)?, "url": r.get::<_, String>(2)?,
+                    "created_at": r.get::<_, i64>(3)?, "deleted_at": r.get::<_, Option<i64>>(4)?,
+                    "origin_device": r.get::<_, String>(5)?, "hlc": r.get::<_, i64>(6)?,
+                }),
+                r.get::<_, i64>(7)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, state, rev) = row?;
+            let key = format!("cal:{id}");
+            if want(&key) {
+                out.insert(key, digest_of(state, &[format!("{id}:{rev}")]));
+            }
+        }
+
+        // Termin-Notizen: alle Zeilen eines Termins (Vereinigung), nach `row_uid` sortiert.
+        let mut notes: BTreeMap<String, (Vec<Value>, Vec<String>)> = BTreeMap::new();
+        let mut st = c.prepare(
+            "SELECT calendar_id, uid, instance, row_uid, document_id, origin_device, hlc
+             FROM event_notes ORDER BY row_uid",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                format!(
+                    "evn:{}:{}:{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?
+                ),
+                r.get::<_, String>(3)?,
+                json!({
+                    "row_uid": r.get::<_, String>(3)?, "document_id": r.get::<_, String>(4)?,
+                    "origin_device": r.get::<_, String>(5)?, "hlc": r.get::<_, i64>(6)?,
+                }),
+            ))
+        })?;
+        for row in rows {
+            let (key, row_uid, state) = row?;
+            if want(&key) {
+                let (states, versions) = notes.entry(key).or_default();
+                states.push(state);
+                versions.push(format!("{row_uid}:1"));
+            }
+        }
+        for (key, (states, versions)) in notes {
+            out.insert(key, digest_of(Value::Array(states), &versions));
+        }
+
         // Mengen: Zustand = sichtbare Zeile, Versionen = alle Datensätze des Schlüssels.
         let mut set_versions = sets::versions(c)?;
         for kind in sets::KINDS {

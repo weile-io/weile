@@ -192,22 +192,28 @@ impl Store {
             ChangeKind::Document,
             ChangeKind::Person,
             ChangeKind::Deletion,
+            ChangeKind::Calendar,
+            ChangeKind::EventNote,
         ]
         .into_iter()
         .chain(super::sets::KINDS)
         {
             let k = kind.as_str();
-            // Mengen teilen sich `sync_set_records`.
+            // Kennung, Revision und Stempel je Zeile; Mengen teilen sich `sync_set_records`,
+            // Löschdatensätze, Termin-Notizen und Mengen haben keine `rev`-Spalte (immer 1).
             let t = if kind.is_set() {
-                format!("(SELECT * FROM sync_set_records WHERE kind = '{k}')")
+                format!("(SELECT uid, 1 AS rev, hlc FROM sync_set_records WHERE kind = '{k}')")
             } else {
-                kind.table().to_string()
-            };
-            // Löschdatensätze und Mengen haben keine `rev`-Spalte (immer 1).
-            let rev = if kind == ChangeKind::Deletion || kind.is_set() {
-                "1"
-            } else {
-                "t.rev"
+                format!(
+                    "(SELECT {} AS uid, {} AS rev, hlc FROM {})",
+                    super::record::uid_column(kind),
+                    if super::record::has_rev(kind) {
+                        "rev"
+                    } else {
+                        "1"
+                    },
+                    kind.table()
+                )
             };
             for uid in uids(&format!(
                 "SELECT uid FROM {t} WHERE uid NOT IN (SELECT uid FROM sync_changes) ORDER BY uid"
@@ -222,7 +228,7 @@ impl Store {
             }
             for uid in uids(&format!(
                 "SELECT t.uid FROM {t} t JOIN sync_changes c ON c.uid = t.uid \
-                 WHERE c.kind != '{k}' OR c.rev != {rev} OR c.hlc != t.hlc ORDER BY t.uid"
+                 WHERE c.kind != '{k}' OR c.rev != t.rev OR c.hlc != t.hlc ORDER BY t.uid"
             ))? {
                 out.push(format!(
                     "{k} {uid}: rev, hlc oder Art weichen vom Protokoll ab"

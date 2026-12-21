@@ -1,4 +1,4 @@
--- Sync Etappe 3a (Netzkern). Aufgaben 4, 5 und 6 ergänzen diese Migration.
+-- Sync Etappe 3a (Netzkern). Aufgaben 5 und 6 ergänzen diese Migration.
 --
 -- Aufgabe 3: Mengen (Regel 4.10 ohne Termine) und Anhang-Metadaten (4.8) im Protokoll.
 -- `reminders_sent`, `mail_imports` und `attachments` bekommen `uid`, `origin_device` und `hlc`.
@@ -87,14 +87,49 @@ SELECT uid, 'attachment', 'att:' || hash,
        origin_device, hlc
 FROM attachments;
 
+-- Aufgabe 4: Kalender-Abos (4.11) und Termin-Notizen (4.10) im Protokoll.
+-- Ein Abo ist eine veränderliche Zeile: Ändern erhöht `rev`, stempelt `hlc` neu und protokolliert
+-- die Kennung `id`; beim Einspielen gewinnt der höhere `(hlc, origin_device, id)`. Entfernen setzt
+-- `deleted_at`. Abrufstatus (`fetched_at`, `error`, `warnings`) und `calendar_events` bleiben lokal.
+ALTER TABLE calendars ADD COLUMN deleted_at INTEGER;
+ALTER TABLE calendars ADD COLUMN origin_device TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendars ADD COLUMN hlc INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE calendars ADD COLUMN rev INTEGER NOT NULL DEFAULT 1;
+UPDATE calendars SET hlc = created_at << 16;
+CREATE INDEX idx_calendars_url ON calendars(url);
+
+-- Termin-Notizen: Vereinigung unveränderlicher Zeilen (`rev` immer 1), protokolliert unter
+-- `row_uid`. Kein Fremdschlüssel: Nichts kaskadiert, wenn ein Dokument ausgeblendet oder
+-- endgültig gelöscht wird, und eine Zeile darf auf eine Notiz zeigen, die noch nicht angekommen
+-- ist. Zeilen, deren Dokument fehlt oder im Papierkorb liegt, zählen beim Lesen nicht.
+CREATE TABLE event_notes_new (
+  calendar_id   TEXT NOT NULL,
+  uid           TEXT NOT NULL,
+  instance      INTEGER NOT NULL,
+  document_id   TEXT NOT NULL,
+  row_uid       TEXT NOT NULL UNIQUE,
+  origin_device TEXT NOT NULL DEFAULT '',
+  hlc           INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (calendar_id, uid, instance, document_id)
+);
+INSERT INTO event_notes_new (calendar_id, uid, instance, document_id, row_uid, hlc)
+SELECT n.calendar_id, n.uid, n.instance, n.document_id, lower(hex(randomblob(16))),
+       COALESCE((SELECT d.created_at FROM documents d WHERE d.id = n.document_id), 0) << 16
+FROM event_notes n;
+DROP TABLE event_notes;
+ALTER TABLE event_notes_new RENAME TO event_notes;
+CREATE INDEX idx_event_notes_document ON event_notes(document_id);
+
 -- Protokolleinträge des leeren Geräts hinter dessen bisherige `seq`.
 INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc)
 SELECT '', COALESCE((SELECT MAX(v) FROM (
             SELECT last_seq AS v FROM sync_seq WHERE origin_device = ''
             UNION ALL SELECT MAX(seq) FROM sync_changes WHERE origin_device = '')), 0)
          + ROW_NUMBER() OVER (ORDER BY hlc, kind, uid),
-       kind, uid, 1, hlc
-FROM sync_set_records;
+       kind, uid, rev, hlc
+FROM (SELECT kind, uid, 1 AS rev, hlc FROM sync_set_records
+      UNION ALL SELECT 'calendar', id, rev, hlc FROM calendars
+      UNION ALL SELECT 'event_note', row_uid, 1, hlc FROM event_notes);
 INSERT INTO sync_seq (origin_device, last_seq)
 SELECT '', MAX(seq) FROM sync_changes WHERE origin_device = '' HAVING COUNT(*) > 0
 ON CONFLICT(origin_device) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_seq);

@@ -428,7 +428,8 @@ fn ids_of(tree: &[StructureNode]) -> impl Iterator<Item = &str> {
     out.into_iter()
 }
 
-/// Entfernt den Zustand eines Dokuments (Zeilen außerhalb der Versionstabellen).
+/// Entfernt den Zustand eines Dokuments (Zeilen außerhalb der Versionstabellen). `event_notes` und
+/// `mail_imports` bleiben (ohne Fremdschlüssel): Kommt das Dokument zurück, zählen sie wieder.
 fn remove_state(tx: &Transaction, doc: &str) -> Result<()> {
     for sql in [
         "DELETE FROM blocks WHERE document_id = ?1",

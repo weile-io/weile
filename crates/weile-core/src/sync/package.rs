@@ -185,6 +185,9 @@ impl Store {
                 params![device, seq],
             )?;
         }
+        if pkg.entries.iter().any(|e| e.kind == ChangeKind::Calendar) {
+            crate::calendar::settle(&tx)?;
+        }
         let (docs, people) = affected_targets(&pkg.entries);
         for doc in &docs {
             let m = materialize_document(&tx, doc, &self.parsed)?;

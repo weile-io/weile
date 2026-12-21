@@ -205,7 +205,7 @@ pub fn list_calendars(app: AppHandle) -> Result<Vec<Calendar>, String> {
 #[tauri::command]
 pub fn rename_calendar(app: AppHandle, id: String, name: String) -> Result<Calendar, String> {
     let cal = lock(&store(&app))?
-        .rename_calendar(&id, &name)
+        .rename_calendar(&id, &name, crate::now())
         .map_err(|e| e.to_string())?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(cal)
@@ -214,7 +214,7 @@ pub fn rename_calendar(app: AppHandle, id: String, name: String) -> Result<Calen
 #[tauri::command]
 pub fn remove_calendar(app: AppHandle, id: String) -> Result<(), String> {
     lock(&store(&app))?
-        .remove_calendar(&id)
+        .remove_calendar(&id, crate::now())
         .map_err(|e| e.to_string())?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(())
@@ -240,7 +240,7 @@ pub fn link_event_note(
     document_id: String,
 ) -> Result<(), String> {
     lock(&store(&app))?
-        .link_event_note(&calendar_id, &uid, instance, &document_id)
+        .link_event_note(&calendar_id, &uid, instance, &document_id, crate::now())
         .map_err(|e| e.to_string())?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(())

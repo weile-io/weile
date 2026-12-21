@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use super::log::{log_foreign, ChangeEntry, ChangeKind};
 use super::sets;
+use crate::calendar;
 use crate::model::StructureNode;
 use crate::store::check_unique_ids;
 use crate::{tr, Error, Result};
@@ -116,18 +117,36 @@ pub(crate) fn columns(kind: ChangeKind) -> &'static [(&'static str, Col)] {
             ("size", Int),
             ("created_at", Int),
         ],
-        // Kommen mit Aufgabe 4; bis dahin weist `store_foreign` sie ab.
-        ChangeKind::Calendar | ChangeKind::EventNote => &[],
+        // Kalender-Abo ohne Abrufstatus; die Kennung `id` steht als `uid` im Eintrag.
+        ChangeKind::Calendar => &[
+            ("name", Text),
+            ("url", Text),
+            ("created_at", Int),
+            ("deleted_at", OptInt),
+        ],
+        // Termin-Notiz; `row_uid` steht als `uid` im Eintrag.
+        ChangeKind::EventNote => &[
+            ("calendar_id", Text),
+            ("uid", Text),
+            ("instance", Int),
+            ("document_id", Text),
+        ],
     }
 }
 
-/// Fehler für Arten, die dieser Stand noch nicht einspielen kann.
-fn unsupported(kind: ChangeKind) -> Error {
-    Error::Invalid(tr!(
-        "Art {} wird noch nicht unterstützt",
-        "Kind {} is not supported yet",
-        kind.as_str()
-    ))
+/// Spalte der Tabelle, die die `uid` des Protokolleintrags hält.
+pub(crate) fn uid_column(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Calendar => "id",
+        ChangeKind::EventNote => "row_uid",
+        _ => "uid",
+    }
+}
+
+/// Hat die Tabelle eine Revisionsspalte? Löschdatensätze, Termin-Notizen und Mengen sind
+/// unveränderlich (`rev` immer 1).
+pub(crate) fn has_rev(kind: ChangeKind) -> bool {
+    !(matches!(kind, ChangeKind::Deletion | ChangeKind::EventNote) || kind.is_set())
 }
 
 /// Spalten, die das Objekt einer Version festlegen und sich bei einer Ersetzung nicht ändern.
@@ -136,7 +155,8 @@ fn object_columns(kind: ChangeKind) -> &'static [&'static str] {
         ChangeKind::Block => &["document_id", "block_id"],
         ChangeKind::Structure | ChangeKind::Document => &["document_id"],
         ChangeKind::Person => &["person_id"],
-        // Löschdatensätze und Mengen sind unveränderlich, Kalender kommen in Aufgabe 4.
+        // Löschdatensätze, Termin-Notizen und Mengen sind unveränderlich; ein Kalender-Abo ist
+        // durch seine Kennung (`uid`) festgelegt.
         ChangeKind::Deletion
         | ChangeKind::Calendar
         | ChangeKind::EventNote
@@ -193,9 +213,6 @@ pub(crate) fn to_sql(uid: &str, name: &str, col: Col, v: Option<&Value>) -> Resu
 
 /// Liest den Datensatz zu einem Protokolleintrag.
 pub(crate) fn read_entry(conn: &Connection, change: &ChangeEntry) -> Result<PackageEntry> {
-    if matches!(change.kind, ChangeKind::Calendar | ChangeKind::EventNote) {
-        return Err(unsupported(change.kind));
-    }
     if change.kind.is_set() {
         let record = sets::read_record(conn, &change.uid)?;
         return Ok(PackageEntry {
@@ -211,9 +228,10 @@ pub(crate) fn read_entry(conn: &Connection, change: &ChangeEntry) -> Result<Pack
     let cols = columns(change.kind);
     let names: Vec<&str> = cols.iter().map(|(n, _)| *n).collect();
     let sql = format!(
-        "SELECT {} FROM {} WHERE uid = ?1",
+        "SELECT {} FROM {} WHERE {} = ?1",
         names.join(", "),
-        change.kind.table()
+        change.kind.table(),
+        uid_column(change.kind)
     );
     let raw: Option<Vec<Sql>> = conn
         .query_row(&sql, [&change.uid], |r| {
@@ -293,9 +311,6 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     if e.uid.is_empty() || e.rev < 1 || e.seq < 1 {
         return Err(invalid(&e.uid, "uid/rev/seq"));
     }
-    if matches!(e.kind, ChangeKind::Calendar | ChangeKind::EventNote) {
-        return Err(unsupported(e.kind));
-    }
     let cols = columns(e.kind);
     let obj = e
         .record
@@ -311,23 +326,41 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     if e.kind.is_set() {
         return sets::store_foreign(tx, e, obj);
     }
+    match e.kind {
+        ChangeKind::Calendar => calendar::check_foreign(&e.uid, obj)?,
+        ChangeKind::EventNote => {
+            calendar::check_foreign_note(&e.uid, obj)?;
+            if !calendar::make_room_for_note(tx, e, obj)? {
+                return Ok(Stored::Ignored);
+            }
+        }
+        _ => {}
+    }
     let table = e.kind.table();
-    let deletion = e.kind == ChangeKind::Deletion;
-    // Löschdatensätze sind unveränderlich und haben keine Revisionsspalte.
-    let rev_col = if deletion { "1" } else { "rev" };
-    let existing: Option<i64> = tx
+    let uid_col = uid_column(e.kind);
+    let with_rev = has_rev(e.kind);
+    // Löschdatensätze und Termin-Notizen sind unveränderlich und haben keine Revisionsspalte.
+    let rev_col = if with_rev { "rev" } else { "1" };
+    let existing: Option<(i64, i64, String)> = tx
         .query_row(
-            &format!("SELECT {rev_col} FROM {table} WHERE uid = ?1"),
+            &format!("SELECT {rev_col}, hlc, origin_device FROM {table} WHERE {uid_col} = ?1"),
             [&e.uid],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     let names: Vec<&str> = cols.iter().map(|(n, _)| *n).collect();
-    let stored = match existing {
+    // Neuer als der vorhandene Stand? Versionen ersetzen nach Revision, ein Kalender-Abo nach
+    // `(hlc, origin_device)` (gleiche Kennung: höherer Stempel gewinnt, Regel 4.11).
+    let order = existing.as_ref().map(|(rev, hlc, origin)| match e.kind {
+        ChangeKind::Calendar => (e.hlc, e.origin_device.as_str()).cmp(&(*hlc, origin.as_str())),
+        _ if with_rev => e.rev.cmp(rev),
+        _ => std::cmp::Ordering::Equal,
+    });
+    let stored = match order {
         None => {
             let mut all: Vec<&str> = names.clone();
-            all.extend(["uid", "origin_device", "hlc"]);
-            if !deletion {
+            all.extend([uid_col, "origin_device", "hlc"]);
+            if with_rev {
                 all.push("rev");
             }
             let marks: Vec<String> = (1..=all.len()).map(|i| format!("?{i}")).collect();
@@ -335,7 +368,7 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
             p.push(Sql::Text(e.uid.clone()));
             p.push(Sql::Text(e.origin_device.clone()));
             p.push(Sql::Integer(e.hlc));
-            if !deletion {
+            if with_rev {
                 p.push(Sql::Integer(e.rev));
             }
             tx.execute(
@@ -348,11 +381,11 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
             )?;
             Stored::New
         }
-        Some(old) if !deletion && old < e.rev => {
+        Some(std::cmp::Ordering::Greater) => {
             // Eine Ersetzung darf ihr Objekt nicht wechseln.
             for name in object_columns(e.kind) {
                 let old_v: Option<String> = tx.query_row(
-                    &format!("SELECT {name} FROM {table} WHERE uid = ?1"),
+                    &format!("SELECT {name} FROM {table} WHERE {uid_col} = ?1"),
                     [&e.uid],
                     |r| r.get(0),
                 )?;
@@ -378,7 +411,7 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
             p.push(Sql::Text(e.uid.clone()));
             tx.execute(
                 &format!(
-                    "UPDATE {table} SET {}, origin_device = ?{}, hlc = ?{}, rev = ?{} WHERE uid = ?{}",
+                    "UPDATE {table} SET {}, origin_device = ?{}, hlc = ?{}, rev = ?{} WHERE {uid_col} = ?{}",
                     sets.join(", "),
                     n + 1,
                     n + 2,
@@ -389,12 +422,11 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
             )?;
             Stored::Replaced
         }
-        Some(old) => {
-            if deletion || old == e.rev {
-                relog_same_revision(tx, e)?;
-            }
+        Some(std::cmp::Ordering::Equal) => {
+            relog_same_revision(tx, e)?;
             return Ok(Stored::Ignored);
         }
+        Some(std::cmp::Ordering::Less) => return Ok(Stored::Ignored),
     };
     log_foreign(tx, &e.origin_device, e.seq, e.kind, &e.uid, e.rev, e.hlc)?;
     Ok(stored)
