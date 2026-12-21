@@ -9,9 +9,12 @@
 //!    so, an gekoppelte Geräte, nie über die Kopplungsverbindung. A erzeugt ihn mit
 //!    `sync_snapshot(…, DEVICE_SETTINGS)` in einer Temporärdatei neben seiner Datenbank, schickt
 //!    ihn in 1-MiB-Stücken (`SnapshotChunk`, base64) und löscht die Datei danach.
-//! 3. B sammelt die Stücke in `<db_dir>/weile.db.sync-part`, prüft die Vollständigkeit (`total`)
-//!    und ruft `library::join_from_snapshot` (Sicherung „vor-sync“, Prüfung, eigene
-//!    Geräteeinstellungen bleiben). Die Teildatei ist danach immer weg, auch bei Fehlern.
+//! 3. B sammelt die Stücke in `<db_dir>/weile.db.sync-part` (höchstens 8 GiB), prüft die
+//!    Vollständigkeit (`total`), schließt die bisherige Bibliothek in `config.store` und ruft
+//!    `library::join_from_snapshot` (Sicherung „vor-sync“, Prüfung, eigene Geräteeinstellungen
+//!    bleiben); dann steht die neue Bibliothek in `config.store`. Die Teildatei ist danach immer
+//!    weg, auch bei Fehlern oder Abbruch. A liefert höchstens einen Schnappschuss zugleich
+//!    (sonst `Error { code: "busy" }`).
 //! 4. B trägt A in der **neuen** Bibliothek als Gegenstelle ein und holt über eine gewöhnliche
 //!    Sitzung die Anhänge (was dabei nicht gelingt, holt später der laufende Knoten).
 //!
@@ -21,7 +24,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -35,7 +38,7 @@ use crate::frame::{read_msg, write_msg};
 use crate::hello::{check_hello, HelloOutcome};
 use crate::msg::Msg;
 use crate::node::{
-    connect_pinned, connect_session, now_ms, own_device_id, timed, with_store, Node,
+    connect_pinned, connect_session, lock, now_ms, own_device_id, timed, with_store, Node,
 };
 use crate::pairing::peer_error;
 use crate::session::{checked_hello, farewell_early, read_hello, Io};
@@ -51,6 +54,8 @@ const SNAPSHOT_WAIT: Duration = Duration::from_secs(120);
 /// diesem Abstand versucht B die festgenagelte Verbindung.
 const CONNECT_TRIES: u32 = 10;
 const CONNECT_PAUSE: Duration = Duration::from_millis(200);
+/// Obergrenze für einen empfangenen Schnappschuss (8 GiB).
+const MAX_SNAPSHOT: u64 = 8 << 30;
 /// Anhänge nach dem Beitritt: Ohne Fortschritt so lange wird aufgegeben (der Knoten holt den Rest
 /// später).
 const FETCH_STALL: Duration = Duration::from_secs(30);
@@ -67,10 +72,21 @@ pub struct JoinOutcome {
 /// Tritt der Bibliothek des Geräts unter `address` bei (siehe Moduldoku). Die Kopplungsanfrage
 /// dieses Geräts (Code zum Vergleichen) kommt über `requests`.
 ///
-/// Für die bisherige Bibliothek darf kein Knoten laufen; die App hält ihn vorher an. Danach ist
-/// `config.store` veraltet (die Datei `weile.db` wurde ersetzt): Die App verwirft ihn, öffnet die
-/// Bibliothek neu und startet den Knoten wieder (Etappe 3b). Unter Windows muss die bisherige
-/// Bibliothek dafür schon vorher geschlossen sein; auch das ist Sache der App.
+/// `config.store` ist die bisherige Bibliothek unter `<db_dir>/weile.db`. Ist der Schnappschuss
+/// vollständig da, wird sie geschlossen (im Mutex steht kurz ein leerer Platzhalter), erst dann
+/// ersetzt; danach steht die neue Bibliothek im selben Mutex, `config.store` ist also aktuell.
+/// Scheitert das Ersetzen, wird die bisherige Bibliothek wieder geöffnet und eingesetzt (andere
+/// Einstellungen des `Store` als Gerät und Anhangordner gehen dabei verloren).
+///
+/// Die App sorgt vorher dafür, dass sonst niemand die Bibliothek offen hält: kein Knoten für die
+/// bisherige Bibliothek, keine anderen Verbindungen (etwa der MCP-Server), und dass niemand
+/// während des Beitritts über `config.store` schreibt (Etappe 3b). Danach startet sie den Knoten
+/// mit `config.store` neu.
+///
+/// Scheitert der Beitritt nach der Kopplung (Schnappschuss, Ersetzen), bleibt die Kopplung auf
+/// beiden Seiten bestehen, obwohl die Bibliotheken verschieden sind: Sitzungen werden dann wegen
+/// verschiedener Bibliothekskennungen abgewiesen. Ein erneuter Beitritt koppelt neu (der Eintrag
+/// wird aktualisiert); sonst entfernt der Nutzer das Gerät.
 pub async fn join(
     config: &Config,
     address: SocketAddr,
@@ -83,29 +99,46 @@ pub async fn join(
         requests.clone(),
     );
     let peer = old.pair(address, true).await?;
+    drop(old);
 
     let part = config.db_dir.join(PART_FILE);
-    let received = receive_snapshot(&old, &peer, address, &part).await;
-    let report = match received {
-        Ok(()) => {
-            let (p, db_dir, backups, dev) = (
-                part.clone(),
-                config.db_dir.clone(),
-                config.backups_dir.clone(),
-                device_id.clone(),
-            );
-            tokio::task::spawn_blocking(move || {
-                library::join_from_snapshot(&p, None, &db_dir, &backups, &dev, now_ms())
+    // Auch bei Abbruch (Future fallen gelassen) bleibt keine Teildatei liegen.
+    let _part = RemoveOnDrop(part.clone());
+    let max = config.test.max_snapshot.unwrap_or(MAX_SNAPSHOT);
+    let node = Node::new(
+        config.for_store(config.store.clone())?,
+        device_id.clone(),
+        requests.clone(),
+    );
+    receive_snapshot(&node, &peer, address, &part, max).await?;
+    drop(node);
+
+    // Bisherige Bibliothek schließen, bevor die Datei ersetzt wird.
+    let store = config.store.clone();
+    let old_attachments = blocking_result(move || {
+        let mut guard = lock(&store)?;
+        let att = guard.attachments_dir().ok().map(Path::to_path_buf);
+        let placeholder = Store::open_in_memory()?;
+        drop(std::mem::replace(&mut *guard, placeholder));
+        Ok(att)
+    })
+    .await?;
+    let db_dir = config.db_dir.clone();
+    let replaced = replace_library(config, &part, &device_id).await;
+    let report = match replaced {
+        Ok(r) => r,
+        Err(e) => {
+            let att = old_attachments.unwrap_or_else(|| db_dir.join(ATTACHMENTS));
+            let (store, dev) = (config.store.clone(), device_id.clone());
+            let _ = blocking_result(move || {
+                let s = open_library(&db_dir, &dev, att)?;
+                *lock(&store)? = s;
+                Ok(())
             })
-            .await
-            .map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?
-            .map_err(SyncError::from)
+            .await;
+            return Err(e);
         }
-        Err(e) => Err(e),
     };
-    let p = part.clone();
-    let _ = blocking(move || remove_if_exists(&p)).await;
-    let report = report?;
 
     // Die Kopplung steht in der alten Bibliothek; in der neuen fehlt sie (der Schnappschuss
     // enthält keine Gegenstellen).
@@ -120,20 +153,18 @@ pub async fn join(
         paired_at: now,
         ..peer
     };
-    let store = tokio::task::spawn_blocking(move || -> Result<Store> {
-        let mut s = Store::open(&db_dir.join(DB_FILE))?
-            .with_device(&dev)?
-            .with_attachments_dir(db_dir.join(ATTACHMENTS));
+    let store = config.store.clone();
+    blocking_result(move || {
+        let mut s = open_library(&db_dir, &dev, db_dir.join(ATTACHMENTS))?;
         s.save_paired_peer(&fresh)?;
-        Ok(s)
+        *lock(&store)? = s;
+        Ok(())
     })
-    .await
-    .map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))??;
-    let store = Arc::new(Mutex::new(store));
+    .await?;
 
-    fetch_attachments(config, store.clone(), &device_id, &peer_id, address).await?;
+    fetch_attachments(config, &device_id, &peer_id, address).await?;
     let id = peer_id.clone();
-    let peer = with_store(&store, move |s| {
+    let peer = with_store(&config.store, move |s| {
         Ok(s.sync_peers()?.into_iter().find(|p| p.device_id == id))
     })
     .await?
@@ -146,13 +177,55 @@ pub async fn join(
     Ok(JoinOutcome { report, peer })
 }
 
-/// Holt den Schnappschuss nach `part` (bei Fehlern bleibt eine unvollständige Datei, die der
-/// Aufrufer löscht).
+/// Ersetzt `<db_dir>/weile.db` durch den Schnappschuss (die bisherige Bibliothek ist zu).
+async fn replace_library(config: &Config, part: &Path, device_id: &str) -> Result<JoinReport> {
+    if let Some(hook) = &config.test.before_replace {
+        hook().map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
+    }
+    let (p, db_dir, backups, dev) = (
+        part.to_path_buf(),
+        config.db_dir.clone(),
+        config.backups_dir.clone(),
+        device_id.to_string(),
+    );
+    blocking_result(move || {
+        Ok(library::join_from_snapshot(
+            &p,
+            None,
+            &db_dir,
+            &backups,
+            &dev,
+            now_ms(),
+        )?)
+    })
+    .await
+}
+
+fn open_library(db_dir: &Path, device_id: &str, attachments: PathBuf) -> Result<Store> {
+    Ok(Store::open(&db_dir.join(DB_FILE))?
+        .with_device(device_id)?
+        .with_attachments_dir(attachments))
+}
+
+/// Wie `blocking`, für Arbeit mit eigenem Fehlertyp.
+async fn blocking_result<T, F>(f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// Holt den Schnappschuss nach `part` (höchstens `max` Byte; bei Fehlern bleibt eine
+/// unvollständige Datei, die der Aufrufer löscht).
 async fn receive_snapshot(
     node: &Arc<Node>,
     peer: &SyncPeer,
     address: SocketAddr,
     part: &Path,
+    max: u64,
 ) -> Result<()> {
     let mut tries = 0;
     let (tls, _) = loop {
@@ -206,6 +279,12 @@ async fn receive_snapshot(
         };
         let bytes = b64().decode(data.as_bytes()).map_err(|_| bad_snapshot())?;
         let end = written + bytes.len() as u64;
+        if total > max {
+            return Err(SyncError::Protocol(tr!(
+                "Der Schnappschuss ist zu groß ({total} Byte)",
+                "The snapshot is too large ({total} bytes)"
+            )));
+        }
         if offset != written
             || expected.is_some_and(|t| t != total)
             || bytes.len() > CHUNK
@@ -243,12 +322,12 @@ fn bad_snapshot() -> SyncError {
 /// ist, endet oder nichts mehr vorangeht. Fehler landen in `last_error` der Gegenstelle.
 async fn fetch_attachments(
     config: &Config,
-    store: Arc<Mutex<Store>>,
     device_id: &str,
     peer_id: &str,
     address: SocketAddr,
 ) -> Result<()> {
     let (tx, _rx) = mpsc::channel(1);
+    let store = config.store.clone();
     let node = Node::new(config.for_store(store.clone())?, device_id.to_string(), tx);
     let (done_tx, mut done) = oneshot::channel::<()>();
     let (n, id) = (node.clone(), peer_id.to_string());
@@ -285,6 +364,14 @@ async fn fetch_attachments(
     Ok(())
 }
 
+/// Gibt den Schnappschuss-Platz des Knotens beim Fallenlassen frei.
+struct SnapshotSlot(Arc<Node>);
+impl Drop for SnapshotSlot {
+    fn drop(&mut self) {
+        self.0.snapshot_busy.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Löscht die Datei beim Fallenlassen.
 struct RemoveOnDrop(PathBuf);
 impl Drop for RemoveOnDrop {
@@ -308,6 +395,19 @@ pub(crate) async fn serve_snapshot(
             return Err(e);
         }
     }
+    if node.snapshot_busy.swap(true, Ordering::SeqCst) {
+        let busy = Msg::Error {
+            code: "busy".into(),
+            message: tr!(
+                "Es wird schon ein Schnappschuss gesendet, bitte später erneut versuchen",
+                "A snapshot is already being sent, please try again later"
+            ),
+        };
+        let _ = write_msg(&mut w, &busy).await;
+        farewell_early(&mut w, &mut r, None).await;
+        return Ok(());
+    }
+    let _busy = SnapshotSlot(node.clone());
     let mut rnd = [0u8; 8];
     getrandom::fill(&mut rnd).map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?;
     let name: String = rnd.iter().map(|b| format!("{b:02x}")).collect();

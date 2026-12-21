@@ -161,3 +161,87 @@ async fn attachment_from_third_device() {
     assert_eq!(a.hooks.stats.chunks_sent.load(Ordering::SeqCst), 0);
     assert_eq!(c.hooks.stats.chunks_sent.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hash_without_metadata_waits() {
+    let d = tmp("att");
+    let content = bytes(70_000, 4);
+    let hash = sha256_hex(&content);
+    // Ein Dokument verweist auf den Anhang, dessen Metadaten es noch nirgends gibt.
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    let t = now_ms() - MIN;
+    let id = sa.create_document(t, TZ, None).unwrap().id;
+    let file = weile_core::Block {
+        id: "f".into(),
+        kind: "file".into(),
+        props: serde_json::json!({"url": format!("attachment:{hash}"), "name": "x.bin", "caption": ""}),
+        content: None,
+        children: vec![],
+    };
+    sa.save_document(&id, &[file], t).unwrap();
+    let sb = twin(&sa, &d.0, "dev-b");
+    assert_eq!(sb.missing_attachments().unwrap(), vec![hash.clone()]);
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    pair(&a, &b).await;
+    b.connect(&a);
+    let (ia, ib) = (a.id(), b.id());
+    wait_until(DONE, "abgeglichen", || {
+        b.peer(&ia).is_some_and(|p| p.last_sync.is_some())
+            && a.peer(&ib).is_some_and(|p| p.last_sync.is_some())
+    })
+    .await;
+
+    // Nichts angefordert, keine Schleife: Die Zahl der Prüfungen bleibt stehen.
+    let checks = b.hooks.stats.att_checks.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(b.hooks.stats.att_checks.load(Ordering::SeqCst), checks);
+    assert!(checks <= 2, "{checks} Prüfungen");
+    for n in [&a, &b] {
+        assert_eq!(n.hooks.stats.att_requests.load(Ordering::SeqCst), 0);
+    }
+    assert!(!part_file(&b, &hash).exists());
+
+    // Kommen die Metadaten (mit dem nächsten Einspielen), wird die Datei geholt.
+    a.store
+        .lock()
+        .unwrap()
+        .add_attachment("x.bin", "", &content, now_ms())
+        .unwrap();
+    a.run.notify_changed();
+    wait_until(DONE, "Anhang nach den Metadaten", || {
+        att_bytes(&b.store.lock().unwrap(), &hash).is_some()
+    })
+    .await;
+    assert_eq!(b.hooks.stats.att_requests.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn always_corrupted_gives_up_after_retries() {
+    let d = tmp("att");
+    let content = bytes(100_000, 5);
+    let (sa, sb, hash) = a_with_attachment(&d.0, &content);
+    let hooks_a = TestHooks {
+        corrupt_every_chunk: true,
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", hooks_a, true).await;
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    pair(&a, &b).await;
+    b.connect(&a);
+    let ia = a.id();
+    wait_until(DONE, "aufgegeben mit last_error", || {
+        assert!(att_bytes(&b.store.lock().unwrap(), &hash).is_none());
+        b.peer(&ia).is_some_and(|p| p.last_error.contains(&hash))
+    })
+    .await;
+    // Einmal plus drei Wiederholungen, danach nichts mehr in dieser Verbindung.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(b.hooks.stats.att_rejected.load(Ordering::SeqCst), 4);
+    assert_eq!(b.hooks.stats.att_requests.load(Ordering::SeqCst), 4);
+    assert_eq!(a.hooks.stats.chunks_sent.load(Ordering::SeqCst), 4);
+    assert!(att_bytes(&b.store.lock().unwrap(), &hash).is_none());
+    assert!(!part_file(&b, &hash).exists());
+    assert_eq!(b.run.sessions(), vec![ia]);
+}

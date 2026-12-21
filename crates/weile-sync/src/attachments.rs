@@ -105,6 +105,11 @@ impl Exchange {
             return Ok(());
         }
         self.fetch.check = false;
+        self.node
+            .hooks
+            .stats
+            .att_checks
+            .fetch_add(1, Ordering::SeqCst);
         let found = with_store(&self.node.store, |s| {
             let Ok(dir) = s.attachments_dir().map(Path::to_path_buf) else {
                 return Ok(None);
@@ -142,10 +147,7 @@ impl Exchange {
                 // Schon vollständig (etwa, weil die Metadaten beim letzten Mal fehlten).
                 return self.finish_attachment().await;
             }
-            return self.send(&Msg::AttReq {
-                hash,
-                offset: have.unwrap_or(0),
-            });
+            return self.request(hash, have.unwrap_or(0));
         }
         Ok(())
     }
@@ -182,8 +184,17 @@ impl Exchange {
         if end == total {
             self.finish_attachment().await
         } else {
-            self.send(&Msg::AttReq { hash, offset: end })
+            self.request(hash, end)
         }
+    }
+
+    fn request(&self, hash: String, offset: u64) -> Result<()> {
+        self.node
+            .hooks
+            .stats
+            .att_requests
+            .fetch_add(1, Ordering::SeqCst);
+        self.send(&Msg::AttReq { hash, offset })
     }
 
     /// Die Gegenstelle hat die Datei nicht: in dieser Verbindung nicht erneut, freigeben (eine
@@ -245,7 +256,7 @@ impl Exchange {
                         part,
                         offset: 0,
                     });
-                    self.send(&Msg::AttReq { hash, offset: 0 })?;
+                    self.request(hash, 0)?;
                 }
             }
             // Metadaten fehlen (noch): Die Teildatei bleibt; geprüft wird wieder nach dem
@@ -290,10 +301,10 @@ impl Exchange {
             })?;
             return self.drop_mid_frame(body).await;
         }
-        if node.hooks.corrupt_chunk == Some(n + 1)
-            && !data.is_empty()
-            && !node.chunk_corrupted.swap(true, Ordering::SeqCst)
-        {
+        let corrupt = node.hooks.corrupt_every_chunk
+            || (node.hooks.corrupt_chunk == Some(n + 1)
+                && !node.chunk_corrupted.swap(true, Ordering::SeqCst));
+        if corrupt && !data.is_empty() {
             data[0] ^= 0xff;
         }
         self.send(&Msg::AttChunk {

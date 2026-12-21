@@ -115,6 +115,14 @@ pub struct TestHooks {
     pub drop_after_chunks: Option<usize>,
     /// Verfälscht ein Byte im n-ten gesendeten Anhang-Stück; einmal je Knoten.
     pub corrupt_chunk: Option<usize>,
+    /// Verfälscht jedes gesendete Anhang-Stück.
+    pub corrupt_every_chunk: bool,
+    /// Kleinere Obergrenze (Byte) für einen empfangenen Schnappschuss.
+    pub max_snapshot: Option<u64>,
+    /// Beim Beitritt direkt vor dem Ersetzen der Bibliothek aufgerufen (die alte ist dann
+    /// geschlossen); `Err` lässt das Ersetzen scheitern.
+    #[allow(clippy::type_complexity)]
+    pub before_replace: Option<Arc<dyn Fn() -> std::result::Result<(), String> + Send + Sync>>,
     pub stats: Arc<TestStats>,
 }
 
@@ -136,6 +144,10 @@ pub struct TestStats {
     pub att_missing: AtomicUsize,
     /// Vollständig empfangene Anhänge, deren Hash nicht stimmte.
     pub att_rejected: AtomicUsize,
+    /// Gesendete `AttReq`.
+    pub att_requests: AtomicUsize,
+    /// Abfragen von `missing_attachments`.
+    pub att_checks: AtomicUsize,
 }
 
 /// Ein laufender Knoten. `stop` beendet ihn; beim Fallenlassen hört er ebenfalls auf.
@@ -258,6 +270,8 @@ pub(crate) struct Node {
     pub(crate) chunk_corrupted: AtomicBool,
     /// Zähler für Fortschritt beim Holen (empfangene Stücke und Einspielungen).
     pub(crate) progress: AtomicU64,
+    /// Es wird gerade ein Schnappschuss geliefert (höchstens einer je Knoten).
+    pub(crate) snapshot_busy: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -315,6 +329,7 @@ impl Node {
             chunk_dropped: AtomicBool::new(false),
             chunk_corrupted: AtomicBool::new(false),
             progress: AtomicU64::new(0),
+            snapshot_busy: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
         })
     }

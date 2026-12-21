@@ -53,10 +53,36 @@ async fn join_takes_over_library() {
     sb.set_setting("language", &serde_json::json!("en"))
         .unwrap();
     let store_b = Arc::new(Mutex::new(sb));
-    let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
+    // Solange die bisherige Bibliothek offen ist, gibt es ihr WAL; SQLite löscht es erst, wenn
+    // die letzte Verbindung schließt.
+    let wal = d.0.join("dev-b/weile.db-wal");
+    assert!(wal.exists());
+    let wal_at_replace = Arc::new(Mutex::new(None));
+    let seen = wal_at_replace.clone();
+    let hooks = TestHooks {
+        before_replace: Some(Arc::new(move || {
+            *seen.lock().unwrap() = Some(wal.exists());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
 
     let outcome = join(&config_b, a.run.addr, &confirmer(true)).await.unwrap();
-    // Die alte Bibliothek ist ersetzt; die App öffnet sie neu, hier der Test.
+    assert_eq!(
+        *wal_at_replace.lock().unwrap(),
+        Some(false),
+        "bisherige Bibliothek vor dem Ersetzen geschlossen"
+    );
+    // `config.store` enthält jetzt die neue Bibliothek.
+    {
+        let s = store_b.lock().unwrap();
+        assert_eq!(s.library_id().unwrap(), library_a);
+        assert_eq!(s.sync_digest().unwrap().root, a.root());
+        assert_eq!(s.device_id(), "dev-b");
+        assert!(s.get_document(&b_notes[0]).is_err());
+    }
+    // Auch frisch geöffnet ist alles da (die alte Verbindung hat nichts mehr angerührt).
     drop(config_b);
     drop(store_b);
     let b = open_lib(&d.0, "dev-b");
@@ -146,4 +172,62 @@ async fn join_refused_when_declined() {
             "keine Sicherung ohne Beitritt"
         );
     }
+}
+
+/// B mit eigener Bibliothek und einer Notiz; A mit einer Notiz.
+async fn two(d: &Dir) -> (Node, Arc<Mutex<Store>>, String, Option<String>) {
+    let t = now_ms() - 30 * MIN;
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    note(&mut sa, "A", t);
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let mut sb = open_lib(&d.0, "dev-b");
+    let library_b = sb.ensure_library_id().unwrap();
+    let id_b = note(&mut sb, "B", t);
+    (a, Arc::new(Mutex::new(sb)), id_b, Some(library_b))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_replace_restores_old_library() {
+    let d = tmp("join");
+    let (a, store_b, id_b, library_b) = two(&d).await;
+    let root_a = a.root();
+    let hooks = TestHooks {
+        before_replace: Some(Arc::new(|| Err("Testhaken: Ersetzen scheitert".into()))),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
+    let r = join(&config_b, a.run.addr, &confirmer(true)).await;
+    assert!(matches!(r, Err(SyncError::Io(_))), "{:?}", r.err());
+
+    // Die bisherige Bibliothek steht wieder in `config.store` und ist benutzbar.
+    {
+        let mut s = store_b.lock().unwrap();
+        assert_eq!(s.library_id().unwrap(), library_b);
+        assert!(s.get_document(&id_b).is_ok());
+        assert_eq!(s.device_id(), "dev-b");
+        note(&mut s, "danach", now_ms());
+        // Die Kopplung bleibt (dokumentiert).
+        assert_eq!(s.sync_peers().unwrap().len(), 1);
+    }
+    assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
+    assert_eq!(a.root(), root_a);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oversized_snapshot_rejected() {
+    let d = tmp("join");
+    let (a, store_b, id_b, library_b) = two(&d).await;
+    let hooks = TestHooks {
+        max_snapshot: Some(4096),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
+    let r = join(&config_b, a.run.addr, &confirmer(true)).await;
+    assert!(matches!(r, Err(SyncError::Protocol(_))), "{:?}", r.err());
+    let s = store_b.lock().unwrap();
+    assert_eq!(s.library_id().unwrap(), library_b);
+    assert!(s.get_document(&id_b).is_ok());
+    assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
+    assert!(!d.0.join("backups").exists());
 }
