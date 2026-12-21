@@ -5,6 +5,13 @@
 //! hex klein, 64 Zeichen (Modell Syncthing). Name und Gültigkeitsdauer des Zertifikats spielen
 //! keine Rolle; deshalb wird es bei jedem Laden neu ausgestellt und nur der Schlüssel gespeichert.
 //! Die Gerätekennung `deviceId` aus `device.json` ist davon getrennt.
+//!
+//! **Neu koppeln.** Ein im Verbund entfernter Schlüssel bleibt entfernt (`Store::peer_removed`,
+//! `Running::removed_here`). Zurück kommt das Gerät nur mit einem neuen Schlüssel: Die App ruft
+//! [`Identity::generate`] auf, speichert ihn, startet den Knoten neu und koppelt wie ein neues
+//! Gerät; die Gerätekennung bleibt. Ein Gerät, das von der Entfernung noch nichts weiß, hat die
+//! Kennung noch mit dem alten Schlüssel gekoppelt und weist die Kopplung mit „schon gekoppelt
+//! (anderer Schlüssel), bitte zuerst entfernen“ ab (Oberfläche: Etappe 3b).
 
 use std::fmt;
 use std::fmt::Write as _;

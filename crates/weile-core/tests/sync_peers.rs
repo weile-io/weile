@@ -450,7 +450,7 @@ fn same(a: &Store, b: &Store) {
 }
 
 #[test]
-fn removed_peer_is_forgotten_everywhere_and_repairing_lifts_it() {
+fn removed_peer_is_forgotten_everywhere_and_stays_removed() {
     let d = tmp("remove");
     let (mut a, mut b, mut c) = trio(&d.0);
     let (fp_a, fp_b, fp_c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
@@ -492,49 +492,83 @@ fn removed_peer_is_forgotten_everywhere_and_repairing_lifts_it() {
     assert_eq!(b.peer_by_fingerprint(&fp_c).unwrap(), None);
     b.remove_sync_peer("dev-c").unwrap();
 
-    // A koppelt C erneut: A nimmt C wieder an, B bleibt ohne C, bis B selbst koppelt.
-    a.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
-    assert!(!a.peer_removed(&fp_c).unwrap());
-    assert!(a.peer_by_fingerprint(&fp_c).unwrap().is_some());
+    // Entfernen ist endgültig: Der Schlüssel lässt sich auf keinem Gerät wieder koppeln.
+    for s in [&mut a, &mut b] {
+        let e = s.save_paired_peer(&peer("dev-c", &fp_c)).unwrap_err();
+        assert!(matches!(e, Error::Invalid(_)), "{e:?}");
+        assert!(s.peer_removed(&fp_c).unwrap());
+        assert_eq!(s.peer_by_fingerprint(&fp_c).unwrap(), None);
+    }
+    assert_eq!(ids(&a), ["dev-b"]);
+    assert_eq!(ids(&b), ["dev-a"]);
+
+    // C mit neuem Schlüssel (gleiche Kennung) koppelt wie ein neues Gerät; die Entfernung des
+    // alten Schlüssels bleibt bestehen.
+    let fp_c2 = "d".repeat(64);
+    a.save_paired_peer(&peer("dev-c", &fp_c2)).unwrap();
+    assert_eq!(
+        a.peer_by_fingerprint(&fp_c2).unwrap().map(|p| p.device_id),
+        Some("dev-c".to_string())
+    );
+    assert!(a.peer_removed(&fp_c).unwrap());
+    assert!(!a.peer_removed(&fp_c2).unwrap());
     let report = sync(&a, &mut b, T0 + 3000);
     assert!(report.peers_removed.is_empty());
-    assert_eq!(ids(&b), ["dev-a"]);
-    assert!(!b.peer_removed(&fp_c).unwrap());
+    assert_eq!(ids(&b), ["dev-a"], "B koppelt nicht von selbst");
+    assert!(b.peer_removed(&fp_c).unwrap());
     same(&a, &b);
 }
 
 #[test]
-fn newer_pairing_beats_older_removal() {
-    let d = tmp("lww");
+fn removal_cannot_be_undone_by_a_record() {
+    let d = tmp("final");
+    let (mut a, mut b, _c) = trio(&d.0);
+    let fp_c = "c".repeat(64);
+    a.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    b.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    a.remove_paired_peer("dev-c", T0 + 1000).unwrap();
+    // Ein gefälschter, späterer Datensatz „nicht entfernt“ (etwa vom entfernten Gerät selbst
+    // unter fremder Herkunft) wird abgewiesen.
+    let mut pkg = a
+        .export_changes(&b.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    let e = pkg
+        .entries
+        .iter_mut()
+        .find(|e| e.kind == ChangeKind::DeviceRemoval)
+        .unwrap();
+    e.record["removed"] = json!(0);
+    assert!(matches!(
+        b.import_changes(&pkg, T0 + 2000),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(ids(&b), ["dev-c"]);
+    assert!(!b.peer_removed(&fp_c).unwrap());
+    // Der echte Datensatz wirkt.
+    sync(&a, &mut b, T0 + 3000);
+    assert!(b.peer_removed(&fp_c).unwrap());
+    assert!(ids(&b).is_empty());
+    same(&a, &b);
+}
+
+#[test]
+fn concurrent_removals_converge() {
+    let d = tmp("both");
     let (mut a, mut b, _c) = trio(&d.0);
     let fp_c = "c".repeat(64);
     a.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
     b.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
     sync(&a, &mut b, T0);
     sync(&b, &mut a, T0);
-    // A entfernt C (früher), B koppelt C offline neu (später): Die spätere Entscheidung gilt.
+    // A und B entfernen C unabhängig voneinander.
     a.remove_paired_peer("dev-c", T0 + 1000).unwrap();
-    let mut again = peer("dev-c", &fp_c);
-    again.paired_at = T0 + 5000;
-    b.save_paired_peer(&again).unwrap();
-    let report = sync(&a, &mut b, T0 + 6000);
-    assert!(report.peers_removed.is_empty());
-    assert_eq!(ids(&b), ["dev-c"]);
-    assert!(!b.peer_removed(&fp_c).unwrap());
-    sync(&b, &mut a, T0 + 6000);
-    assert!(!a.peer_removed(&fp_c).unwrap());
-    assert!(ids(&a).is_empty(), "A koppelt nur selbst neu");
-    same(&a, &b);
-
-    // Umgekehrt: Entfernen nach dem Koppeln gewinnt.
-    b.remove_paired_peer("dev-c", T0 + 9000).unwrap();
-    let mut late = peer("dev-c", &fp_c);
-    late.paired_at = T0 + 7000;
-    a.save_paired_peer(&late).unwrap();
-    let report = sync(&b, &mut a, T0 + 9500);
-    assert_eq!(report.peers_removed, ["dev-c"]);
-    assert!(ids(&a).is_empty());
-    sync(&a, &mut b, T0 + 9500);
+    b.remove_paired_peer("dev-c", T0 + 2000).unwrap();
+    sync(&a, &mut b, T0 + 3000);
+    sync(&b, &mut a, T0 + 3000);
+    for s in [&a, &b] {
+        assert!(s.peer_removed(&fp_c).unwrap());
+        assert!(ids(s).is_empty());
+    }
     same(&a, &b);
 }
 

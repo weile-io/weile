@@ -495,7 +495,40 @@ async fn removal_propagates_to_all_devices() {
     assert!(c.peer(&a).is_some() && c.peer(&b).is_some());
     converge(&[&a, &b]).await;
 
-    // A koppelt C erneut: A nimmt C wieder an, B bleibt ohne C, bis es selbst koppelt.
+    // Entfernen ist endgültig: Mit dem alten Schlüssel koppelt C mit niemandem mehr, egal wer
+    // die Kopplung beginnt; einen Code gibt es nicht.
+    for (from, to) in [(&c, &a), (&a, &c), (&c, &b), (&b, &c)] {
+        let e = loop {
+            let e = from.run.pair(to.run.addr).await.unwrap_err();
+            // Die vorige abgewiesene Kopplung kann auf der Gegenseite noch ausklingen.
+            if !e.to_string().contains("läuft schon") {
+                break e;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(e.to_string().contains("Neu koppeln"), "{e}");
+    }
+    assert!(a.peer(&c).is_none() && b.peer(&c).is_none());
+    assert!(!a.run.removed_here() && !b.run.removed_here());
+
+    // Erreicht C der Datensatz über den eigenen Schlüssel, weiß C, dass es entfernt ist.
+    {
+        let mut me = c.peer(&a).unwrap();
+        me.device_id = "dev-c-kopie".into();
+        me.fingerprint = c.fp();
+        let mut s = c.store.lock().unwrap();
+        s.add_sync_peer(&me).unwrap();
+        s.remove_paired_peer("dev-c-kopie", now_ms()).unwrap();
+    }
+    assert!(c.run.removed_here());
+
+    // „Neu koppeln“: C bekommt einen neuen Schlüssel (Kennung bleibt) und koppelt normal.
+    let old_fp = c.fp();
+    let (store, _, name, _) = c.stop().await;
+    let key = Identity::generate().unwrap().to_pkcs8();
+    let any = "127.0.0.1:0".parse().unwrap();
+    let c = launch_at(&d.0, store, key, &name, any, TestHooks::default()).await;
+    assert_ne!(c.fp(), old_fp);
     couple(&a, &c).await;
     c.connect(&a);
     wait_until(CONVERGE, "A und C wieder verbunden", || {
@@ -505,13 +538,16 @@ async fn removal_propagates_to_all_devices() {
     let id = notes(&c, 1, "wieder da")[0].clone();
     wait_until(CONVERGE, "Notiz von C auf B (über A)", || b.has_doc(&id)).await;
     converge(&[&a, &b, &c]).await;
-    assert!(!b.store.lock().unwrap().peer_removed(&c.fp()).unwrap());
+    // Der alte Schlüssel bleibt überall entfernt; B kennt den neuen erst nach eigener Kopplung.
+    for x in [&a, &b] {
+        assert!(x.store.lock().unwrap().peer_removed(&old_fp).unwrap());
+        assert!(!x.store.lock().unwrap().peer_removed(&c.fp()).unwrap());
+    }
     assert!(b.peer(&c).is_none(), "B koppelt nicht von selbst");
-    assert!(!b.connected(&c));
-    let rejected = b.run.rejected_attempts();
+    couple(&b, &c).await;
     c.connect(&b);
-    wait_until(Duration::from_secs(10), "B weist C weiter ab", || {
-        b.run.rejected_attempts() > rejected
+    wait_until(CONVERGE, "B und C verbunden", || {
+        b.connected(&c) && c.connected(&b)
     })
     .await;
     for x in [&a, &b, &c] {

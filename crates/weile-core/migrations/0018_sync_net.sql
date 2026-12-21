@@ -171,13 +171,13 @@ CREATE TABLE sync_unservable (
 -- Aufgabe 13: Entfernen eines Geräts gilt im ganzen Verbund. Je Schlüssel (Fingerabdruck) eine
 -- veränderliche Zeile wie ein Kalender-Abo: Ändern erhöht `rev`, stempelt `hlc` neu und
 -- protokolliert den Fingerabdruck; beim Einspielen gewinnt der höhere `(hlc, origin_device)`.
--- `removed = 1`: Jedes Gerät vergisst diesen Schlüssel (Zeile in `sync_peers` entfällt).
--- Erneutes Koppeln schreibt `removed = 0` und hebt die Entfernung überall auf; verbinden kann
--- sich der Schlüssel danach nur mit Geräten, die ihn selbst (wieder) gekoppelt haben.
+-- Jedes Gerät vergisst diesen Schlüssel (Zeile in `sync_peers` entfällt). Entfernen ist
+-- endgültig: `removed` ist immer 1, es gibt keine Rücknahme; ein entfernter Schlüssel lässt sich
+-- nicht wieder koppeln (das Gerät koppelt mit einem neuen Schlüssel).
 CREATE TABLE sync_removals (
   fingerprint   TEXT PRIMARY KEY,
   device_id     TEXT NOT NULL,
-  removed       INTEGER NOT NULL,
+  removed       INTEGER NOT NULL CHECK (removed = 1),
   origin_device TEXT NOT NULL DEFAULT '',
   hlc           INTEGER NOT NULL,
   rev           INTEGER NOT NULL DEFAULT 1

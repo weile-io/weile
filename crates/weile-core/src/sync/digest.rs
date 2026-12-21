@@ -194,7 +194,7 @@ impl Store {
             }
         }
 
-        // Entfernte oder wieder gekoppelte Schlüssel: eine Version (die gewinnende Zeile).
+        // Entfernte Schlüssel: eine Version (die gewinnende Zeile).
         let mut st = c.prepare(
             "SELECT fingerprint, device_id, removed, origin_device, hlc, rev FROM sync_removals",
         )?;

@@ -385,6 +385,17 @@ impl Running {
         Ok(())
     }
 
+    /// Ist der Entfernen-Datensatz für den eigenen Schlüssel hier angekommen? Dann ist dieses
+    /// Gerät im Verbund entfernt; zurück geht es nur mit „Neu koppeln“ (neuer Schlüssel, siehe
+    /// `Identity::generate`). Ist die Bibliothek nicht lesbar: `false`.
+    pub fn removed_here(&self) -> bool {
+        let fp = self.node.identity.fingerprint();
+        lock(&self.node.store)
+            .ok()
+            .and_then(|s| s.peer_removed(&fp).ok())
+            .unwrap_or(false)
+    }
+
     /// Verbindungen, die vor dem Datenaustausch abgewiesen wurden (seit dem Start, alle
     /// zusammen, auch von unbekannten Geräten).
     pub fn rejected_attempts(&self) -> u32 {

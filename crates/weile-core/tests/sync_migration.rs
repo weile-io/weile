@@ -360,3 +360,20 @@ fn migration_18_event_note_row_uid_is_required() {
     )
     .unwrap();
 }
+
+#[test]
+fn migration_18_removals_are_final() {
+    let (c, _dir) = migrated("m18-removals");
+    let fp = "a".repeat(64);
+    assert!(c
+        .execute(
+            "INSERT INTO sync_removals (fingerprint, device_id, removed, hlc) VALUES (?1, 'd', 0, 1)",
+            [&fp],
+        )
+        .is_err());
+    c.execute(
+        "INSERT INTO sync_removals (fingerprint, device_id, removed, hlc) VALUES (?1, 'd', 1, 1)",
+        [&fp],
+    )
+    .unwrap();
+}

@@ -36,10 +36,11 @@ use std::time::Duration;
 use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncWriteExt, ReadHalf};
+use tokio::io::{AsyncRead, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
+use weile_core::sync::peers::removed_text;
 use weile_core::{tr, Store, SyncPeer};
 
 use crate::frame::{read_msg, write_msg};
@@ -58,6 +59,8 @@ const EXPORTER_LABEL: &[u8] = b"EXPORTER-weile-pairing";
 pub(crate) const MAX_NAME: usize = 64;
 pub(crate) const MAX_VERSION: usize = 32;
 const MAX_PEER_ERROR: usize = 200;
+/// Fehlerart: Der Schlüssel der Gegenstelle ist im Verbund entfernt.
+const REMOVED: &str = "removed";
 /// Ohne Bestätigung bricht die Kopplung nach dieser Zeit ab.
 pub(crate) const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -302,23 +305,12 @@ async fn exchange(
     // Gerät per Code-Bestätigung ein gekoppeltes Gerät (samt Herkunft im Änderungsprotokoll)
     // übernehmen.
     if let Some(text) = foreign_key_conflict(store, &peer.device_id, &peer_fp)? {
-        let _ = write_msg(
-            &mut w,
-            &Msg::Error {
-                code: "already_paired".into(),
-                message: text.clone(),
-            },
-        )
-        .await;
-        let _ = w.shutdown().await;
-        // Nachrichten der Gegenstelle bis zu ihrem Ende lesen, damit die Fehlermeldung nicht durch
-        // ein Zurücksetzen der Verbindung verloren geht (begrenzt; das Zeitlimit gilt ohnehin).
-        for _ in 0..4 {
-            if read_msg(&mut r).await.is_err() {
-                break;
-            }
-        }
-        return Err(SyncError::Rejected(text));
+        return Err(refuse(&mut w, &mut r, "already_paired", text).await);
+    }
+    // Entfernen ist endgültig (U4): Ein entfernter Schlüssel wird in keiner Rolle wieder
+    // gekoppelt. Die Gegenstelle bekommt nur die Art und bildet den Text selbst.
+    if lock(store)?.peer_removed(&peer_fp)? {
+        return Err(refuse(&mut w, &mut r, REMOVED, removed_text()).await);
     }
 
     // Festlegung und Zufallswerte.
@@ -414,6 +406,45 @@ async fn exchange(
     save_peer(store, &peer, &peer_fp, now)
 }
 
+/// Weist die Kopplung vor dem Code ab: `Error { code, message: text }`, Schreibseite schließen,
+/// Nachrichten der Gegenstelle bis zu ihrem Ende lesen, damit die Fehlermeldung nicht durch ein
+/// Zurücksetzen der Verbindung verloren geht (begrenzt; das Zeitlimit gilt ohnehin). Liefert den
+/// Fehler für diese Seite.
+async fn refuse(
+    w: &mut WriteHalf<TlsStream<TcpStream>>,
+    r: &mut ReadHalf<TlsStream<TcpStream>>,
+    code: &str,
+    text: String,
+) -> SyncError {
+    let _ = write_msg(
+        w,
+        &Msg::Error {
+            code: code.into(),
+            message: text.clone(),
+        },
+    )
+    .await;
+    let _ = w.shutdown().await;
+    for _ in 0..4 {
+        if read_msg(r).await.is_err() {
+            break;
+        }
+    }
+    SyncError::Rejected(text)
+}
+
+/// Fehler aus einer `Error`-Nachricht der Gegenstelle. Bekannte Arten bekommen einen eigenen,
+/// lokal gebildeten Text (in der Sprache dieses Geräts), sonst gekennzeichnet und gekürzt.
+fn pairing_error(code: &str, message: &str) -> SyncError {
+    match code {
+        REMOVED => SyncError::Rejected(tr!(
+            "Dieses Gerät wurde aus dem Verbund entfernt; bitte „Neu koppeln“ (neuer Schlüssel)",
+            "This device was removed from the group; please choose “Pair again” (new key)"
+        )),
+        _ => peer_error(message),
+    }
+}
+
 /// Trägt die Gegenstelle ein (atomar über `Store::save_paired_peer`). Ist sie schon gekoppelt
 /// (gleiche Kennung **und** gleicher Fingerabdruck), wird der Eintrag ersetzt: neuer Name, neue
 /// Versionen, `paired_at = now`, bekannte Adresse bleibt; der bestätigte Stand (`acked`) beginnt
@@ -491,7 +522,7 @@ pub(crate) fn peer_error(message: &str) -> SyncError {
 async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
     match read_msg(r).await? {
         Msg::Hello(h) => Ok(h),
-        Msg::Error { message, .. } => Err(peer_error(&message)),
+        Msg::Error { code, message } => Err(pairing_error(&code, &message)),
         _ => Err(SyncError::Protocol(tr!(
             "Begrüßung erwartet",
             "Expected a hello message"
@@ -502,7 +533,7 @@ async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
 async fn read_pair<R: AsyncRead + Unpin>(r: &mut R) -> Result<PairMsg> {
     match read_msg(r).await? {
         Msg::Pair(p) => Ok(p),
-        Msg::Error { message, .. } => Err(peer_error(&message)),
+        Msg::Error { code, message } => Err(pairing_error(&code, &message)),
         _ => Err(SyncError::Protocol(tr!(
             "Kopplungsnachricht erwartet",
             "Expected a pairing message"
@@ -919,6 +950,71 @@ mod tests {
         assert!(n.rx.try_recv().is_err(), "N bekommt keinen Code");
         assert_eq!(peers(&a), vec![x_row]);
         assert!(peers(&n).is_empty());
+    }
+
+    /// Ein im Verbund entfernter Schlüssel lässt sich nicht wieder koppeln, egal wer verbindet:
+    /// Abweisung vor dem Code, die Gegenstelle bekommt `removed` und bildet den Text selbst.
+    #[tokio::test]
+    async fn removed_key_is_refused_in_both_roles() {
+        for a_initiates in [false, true] {
+            let mut a = side("dev-a", "Laptop");
+            a.store = Arc::new(Mutex::new(
+                Store::open_in_memory()
+                    .unwrap()
+                    .with_device("dev-a")
+                    .unwrap(),
+            ));
+            let mut x = side("dev-x", "Handy");
+            let row = SyncPeer {
+                device_id: "dev-x".into(),
+                name: "Handy".into(),
+                fingerprint: x.id.fingerprint(),
+                address: String::new(),
+                acked: BTreeMap::new(),
+                last_seen: None,
+                last_sync: None,
+                last_error: String::new(),
+                app_version: "0.2.0".into(),
+                schema_version: 18,
+                paired_at: 5,
+                last_check: None,
+            };
+            {
+                let mut s = a.store.lock().unwrap();
+                s.add_sync_peer(&row).unwrap();
+                s.remove_paired_peer("dev-x", 10).unwrap();
+            }
+            let (role_a, role_x) = if a_initiates {
+                (Role::Initiator, Role::Responder)
+            } else {
+                (Role::Responder, Role::Initiator)
+            };
+            let (sa, sx) = if a_initiates {
+                let (sx, sa) = tls_pair(&x.id, &a.id).await;
+                (sa, sx)
+            } else {
+                tls_pair(&a.id, &x.id).await
+            };
+            let ra = run(sa, role_a, &a.hello, &a.store, &a.tx, 20, T, [1; 32]);
+            let rx = run(sx, role_x, &x.hello, &x.store, &x.tx, 20, T, [2; 32]);
+            let (ra, rx) = tokio::join!(ra, rx);
+            let Err(SyncError::Rejected(text)) = ra else {
+                panic!("{ra:?}")
+            };
+            assert!(text.contains("Neu koppeln"), "{text}");
+            let Err(SyncError::Rejected(text)) = rx else {
+                panic!("{rx:?}")
+            };
+            assert!(
+                text.contains("entfernt") && text.contains("Neu koppeln"),
+                "{text}"
+            );
+            assert!(!text.contains("Gegenstelle meldet"), "{text}");
+            assert!(a.rx.try_recv().is_err(), "A darf keinen Code zeigen");
+            assert!(x.rx.try_recv().is_err(), "X bekommt keinen Code");
+            assert!(peers(&a).is_empty());
+            assert!(peers(&x).is_empty());
+        }
     }
 
     /// Name und Version der Gegenstelle werden gekürzt und von Steuerzeichen befreit; eine
