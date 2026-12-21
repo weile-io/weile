@@ -422,14 +422,7 @@ impl Store {
             )));
         }
         let (flat, structure) = flatten(new_blocks);
-        let mut seen = HashSet::new();
-        if let Some(dup) = flat.iter().find(|f| !seen.insert(f.id.as_str())) {
-            return Err(Error::Invalid(tr!(
-                "Block-ID doppelt: {}",
-                "Duplicate block ID: {}",
-                dup.id
-            )));
-        }
+        check_unique_ids(flat.iter().map(|f| f.id.as_str()))?;
 
         let current = load_blocks(&tx, id)?;
         let mut result = SaveResult::default();
@@ -2062,6 +2055,22 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) 
 /// Hatte das Dokument nie Titel oder Inhalt (jetzt und in allen Fassungen)? Ein Block zählt als
 /// Inhalt, wenn er Text oder Inline-Elemente hat oder auf einen Anhang verweist; leere Absätze,
 /// Listenpunkte oder Checklisten zählen nicht. Dokumente im Papierkorb gelten nie als leer.
+/// Jede Block-ID höchstens einmal (lokales Speichern und fremde Strukturversionen): Eine
+/// doppelte ID macht den Baum mehrdeutig, als eigenes Kind sogar zyklisch.
+pub(crate) fn check_unique_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let mut seen = HashSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            return Err(Error::Invalid(tr!(
+                "Block-ID doppelt: {}",
+                "Duplicate block ID: {}",
+                id
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
         .query_row(

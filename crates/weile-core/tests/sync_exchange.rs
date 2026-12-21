@@ -881,3 +881,30 @@ fn partly_arrived_note_is_not_discarded() {
     assert_eq!(b.get_document(&id).unwrap(), a.get_document(&id).unwrap());
     assert_eq!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
 }
+
+/// Abschlussprüfung: Eine fremde Strukturversion mit doppelter Block-ID (hier ein Knoten als
+/// sein eigenes Kind) würde die Zusammenführung in eine Endlosschleife schicken. Das Paket wird
+/// abgewiesen, der Store bleibt unverändert.
+#[test]
+fn rejects_structure_with_duplicate_block_id() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    let mut pkg = a
+        .export_changes(&b.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    let e = pkg
+        .entries
+        .iter_mut()
+        .find(|e| e.kind == ChangeKind::Structure)
+        .unwrap();
+    e.record["structure"] = json!(r#"[{"id":"b0","children":[{"id":"b0","children":[]}]}]"#);
+    let vec_before = b.version_vector().unwrap();
+    let digest_before = b.sync_digest().unwrap();
+    assert!(matches!(
+        b.import_changes(&pkg, T0 + 10 * MIN),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(b.version_vector().unwrap(), vec_before);
+    assert_eq!(b.sync_digest().unwrap(), digest_before);
+    assert!(b.get_document(&id).is_err());
+}

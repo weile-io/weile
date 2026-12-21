@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::log::{log_foreign, ChangeEntry, ChangeKind};
+use crate::model::StructureNode;
+use crate::store::check_unique_ids;
 use crate::{tr, Error, Result};
 
 /// Ein Eintrag eines Änderungspakets: Protokolleintrag und Datensatz. `record` enthält die
@@ -188,6 +190,33 @@ pub(crate) enum Stored {
     Ignored,
 }
 
+/// Eine fremde Blockreihenfolge muss ein Baum sein, mit jeder Block-ID höchstens einmal (wie beim
+/// lokalen Speichern). Eine doppelte ID, etwa als eigenes Kind, machte die Elternzuordnung beim
+/// Zusammenführen zyklisch.
+fn check_structure(e: &PackageEntry, obj: &Map<String, Value>) -> Result<()> {
+    let text = obj
+        .get("structure")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(&e.uid, "structure"))?;
+    let tree: Vec<StructureNode> =
+        serde_json::from_str(text).map_err(|_| invalid(&e.uid, "structure"))?;
+    let mut ids = Vec::new();
+    let mut stack: Vec<&StructureNode> = tree.iter().collect();
+    while let Some(n) = stack.pop() {
+        ids.push(n.id.as_str());
+        stack.extend(n.children.iter());
+    }
+    check_unique_ids(ids).map_err(|err| match err {
+        Error::Invalid(m) => Error::Invalid(tr!(
+            "Paketeintrag {0}: {1}",
+            "Package entry {0}: {1}",
+            e.uid,
+            m
+        )),
+        other => other,
+    })
+}
+
 /// Speichert eine fremde Version (oder einen Löschdatensatz) und trägt sie mit `(origin, seq)`
 /// des Ursprungsgeräts ins Protokoll ein. Fehlende oder falsch getypte Felder → `Error::Invalid`.
 pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored> {
@@ -209,6 +238,9 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     let mut values: Vec<Sql> = Vec::with_capacity(cols.len());
     for (name, col) in cols {
         values.push(to_sql(&e.uid, name, *col, obj.get(*name))?);
+    }
+    if e.kind == ChangeKind::Structure {
+        check_structure(e, obj)?;
     }
     let table = e.kind.table();
     let deletion = e.kind == ChangeKind::Deletion;
