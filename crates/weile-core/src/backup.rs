@@ -499,9 +499,9 @@ impl crate::Store {
     /// gesichert; ein älteres Schema wird danach migriert.
     ///
     /// Danach ist das Gerät nicht mehr im Verbund (`leave_sync`) und hat eine **neue
-    /// Gerätekennung** (Entscheidung R23): `device.json` in `config_dir` wird vor allem anderen
-    /// ersetzt (scheitert das, wird nichts zurückgespielt), der Store arbeitet sofort mit der
-    /// neuen Kennung. Andere Geräte kennen vom Protokoll dieses Geräts
+    /// Gerätekennung** (Entscheidung R23): `device.json` in `config_dir` wird unmittelbar vor der
+    /// Bibliothek ersetzt, der Store arbeitet sofort mit der neuen Kennung. Scheitert etwas,
+    /// bevor die Bibliothek ersetzt ist, behält das Gerät Kennung und Gegenstellen. Andere Geräte kennen vom Protokoll dieses Geräts
     /// womöglich mehr als die Sicherung; unter der alten Kennung stießen neue Einträge auf schon
     /// vergebene `seq` und kämen nie an. Was nach der Sicherung unter der alten Kennung entstand,
     /// kommt beim erneuten Koppeln als fremder Eintrag zurück. Ohne Gerät (`device_id() == ""`)
@@ -522,20 +522,6 @@ impl crate::Store {
                 "The backup comes from a newer version of Weile"
             )));
         }
-        // Neue Gerätekennung (R23) zuerst speichern und einsetzen, vor allem, was die Bibliothek
-        // verändert: Scheitert das Speichern, bleibt alles beim Alten; scheitert danach etwas,
-        // läuft die alte Bibliothek mit einer unverbrauchten neuen Kennung weiter (harmlos). Nie
-        // die zurückgespielte Bibliothek mit der alten Kennung, deren `seq`-Werte andere Geräte
-        // schon kennen. Das Zurückspielen lädt die Uhr mit dieser Kennung neu.
-        if !self.device_id().is_empty() {
-            let id = crate::sync::device::renew(config_dir).map_err(|e| {
-                Error::Invalid(tr!(
-                    "Die neue Gerätekennung ließ sich nicht speichern, die Sicherung wurde nicht zurückgespielt: {e}",
-                    "The new device ID could not be saved, the backup was not restored: {e}"
-                ))
-            })?;
-            self.set_device(&id)?;
-        }
         self.mirror_attachments(&dir)?;
         create(
             &self.conn,
@@ -552,11 +538,42 @@ impl crate::Store {
             .into_iter()
             .map(|k| Ok((k, self.get_setting(k)?)))
             .collect::<Result<_>>()?;
-        self.conn.restore(
+        // Neue Gerätekennung (R23) erst jetzt, wenn alles Übrige vorbereitet ist, aber vor dem
+        // Ersetzen: Nie darf die zurückgespielte Bibliothek mit der alten Kennung laufen, deren
+        // `seq`-Werte andere Geräte schon kennen. Umgekehrt soll die alte Bibliothek ihre
+        // Kennung behalten: Mit einer neuen wiesen ihre Gegenstellen sie ab. Scheitert das
+        // Speichern, ist nichts geändert; scheitert das Ersetzen (SQLite nimmt es dann ganz
+        // zurück), kommt die alte Kennung wieder nach `device.json`.
+        let old_device = self.device_id().to_string();
+        let new_device = if old_device.is_empty() {
+            None
+        } else {
+            Some(crate::sync::device::renew(config_dir).map_err(|e| {
+                Error::Invalid(tr!(
+                    "Die neue Gerätekennung ließ sich nicht speichern, die Sicherung wurde nicht zurückgespielt: {e}",
+                    "The new device ID could not be saved, the backup was not restored: {e}"
+                ))
+            })?)
+        };
+        let replaced = self.conn.restore(
             rusqlite::MAIN_DB,
             &src,
             None::<fn(rusqlite::backup::Progress)>,
-        )?;
+        );
+        if let Err(e) = replaced {
+            if new_device.is_some() {
+                if let Err(again) = crate::sync::device::save(config_dir, &old_device) {
+                    // Ab dem nächsten Start gilt die neue Kennung: Es geht nichts verloren, aber
+                    // die Gegenstellen weisen das Gerät ab, bis es neu gekoppelt ist.
+                    eprintln!("Bisherige Gerätekennung nicht zurückgeschrieben: {again}");
+                }
+            }
+            return Err(e.into());
+        }
+        // Sofort und ohne Fehlerweg; `refresh_after_restore` lädt danach die Uhr dazu.
+        if let Some(id) = &new_device {
+            self.stamper.rename(id);
+        }
         crate::db::migrate(&mut self.conn)?;
         if let (Some(id), None) = (id, self.library_id()?) {
             self.set_setting(crate::LIBRARY_ID_SETTING, &serde_json::Value::String(id))?;

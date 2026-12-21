@@ -31,6 +31,12 @@ impl Stamper {
         &self.device
     }
 
+    /// Andere Gerätekennung, gleiche Uhr (die Bibliothek wurde gerade ersetzt; die Uhr lädt
+    /// `refresh_after_restore`).
+    pub(crate) fn rename(&mut self, device: &str) {
+        self.device = device.to_string();
+    }
+
     /// Nächster HLC; immer größer als alle bisherigen, auch bei zurückspringender Systemuhr.
     pub(crate) fn next(&mut self, now_ms: i64) -> i64 {
         self.clock.tick(now_ms)

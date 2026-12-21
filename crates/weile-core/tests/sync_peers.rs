@@ -362,6 +362,54 @@ fn restore_without_writable_device_file_changes_nothing() {
     assert_eq!(s.sync_peers().unwrap().len(), 1);
 }
 
+/// B2: Scheitert das Zurückspielen, bevor die Bibliothek ersetzt ist, behält das Gerät seine
+/// Kennung (Store und `device.json`) und seine Gegenstellen; sonst wiesen die es danach ab.
+#[test]
+fn failed_restore_keeps_device_and_peers() {
+    let d = tmp("restore-fail");
+    let (bdir, cfg, db) = (d.0.join("backups"), d.0.join("cfg"), d.0.join("c.db"));
+    sync::device::save(&cfg, DEV_A).unwrap();
+    let mut s = open(&db, DEV_A).with_attachments_dir(d.0.join("att"));
+    note(&mut s, "Alt", T0);
+    let saved = s.backup_now(&bdir, Reason::Manual, T0 + 1000).unwrap();
+    note(&mut s, "Neu", T0 + 1500);
+    s.add_sync_peer(&peer("p1", &"a".repeat(64))).unwrap();
+    let unchanged = |s: &Store| {
+        assert_eq!(s.device_id(), DEV_A);
+        assert_eq!(sync::device::load_or_create(&cfg).unwrap(), DEV_A);
+        assert_eq!(titles(s), ["Alt", "Neu"]);
+        assert_eq!(s.sync_peers().unwrap().len(), 1);
+    };
+
+    // Der Schritt davor scheitert: Wo der Anhangordner der Sicherungen hin soll, liegt eine Datei.
+    s.add_attachment("a.txt", "text/plain", b"Anhang", T0 + 1600)
+        .unwrap();
+    let blocked = bdir.join("attachments");
+    let _ = std::fs::remove_dir_all(&blocked);
+    std::fs::write(&blocked, b"kein Ordner").unwrap();
+    s.restore_backup(&bdir, &cfg, &saved.file_name, T0 + 2000)
+        .unwrap_err();
+    unchanged(&s);
+    std::fs::remove_file(&blocked).unwrap();
+
+    // Das Ersetzen selbst scheitert: Eine andere Verbindung hält die Schreibsperre.
+    let other = rusqlite::Connection::open(&db).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    s.restore_backup(&bdir, &cfg, &saved.file_name, T0 + 3000)
+        .unwrap_err();
+    other.execute_batch("ROLLBACK").unwrap();
+    unchanged(&s);
+
+    // Ohne Hindernis klappt es, mit neuer Kennung.
+    let id = s
+        .restore_backup(&bdir, &cfg, &saved.file_name, T0 + 4000)
+        .unwrap();
+    assert_ne!(id, DEV_A);
+    assert_eq!(s.device_id(), id);
+    assert_eq!(sync::device::load_or_create(&cfg).unwrap(), id);
+    assert_eq!(titles(&s), ["Alt"]);
+}
+
 /// B spielt eine ältere Sicherung zurück, nachdem A schon Neueres von B kennt. Mit der neuen
 /// Kennung kommen Bs neue Einträge bei A an, und Bs verlorene Einträge kommen von A zurück.
 #[test]
