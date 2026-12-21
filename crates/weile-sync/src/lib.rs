@@ -13,7 +13,7 @@ pub mod identity;
 #[allow(dead_code)]
 mod msg;
 #[allow(dead_code)]
-mod pair;
+mod pairing;
 /// Nur für diese Crate und ihre Integrationstests gedacht, keine stabile Schnittstelle.
 #[doc(hidden)]
 pub mod tls;

@@ -77,6 +77,47 @@ mod tests {
         }
     }
 
+    /// Verschachtelte Tags (`t` in `Msg`, `p` in `PairMsg`), Begrüßung und Anhang-Stück.
+    #[tokio::test]
+    async fn frame_roundtrip_pair_hello_chunk() {
+        use crate::hello::{Hello, PROTOCOL_VERSION};
+        use crate::pairing::PairMsg;
+        let (mut a, mut b) = duplex(64 * 1024);
+        let msgs = vec![
+            Msg::Pair(PairMsg::Commit { c: "ab".repeat(32) }),
+            Msg::Pair(PairMsg::NonceA { n: "01".repeat(32) }),
+            Msg::Pair(PairMsg::RevealB { n: "fe".repeat(32) }),
+            Msg::Pair(PairMsg::Confirm { ok: true }),
+            Msg::Hello(Hello {
+                protocol: PROTOCOL_VERSION,
+                schema_version: 18,
+                app_version: "0.2.0".into(),
+                library_id: Some("lib".into()),
+                device_id: "d".into(),
+                name: "Küche".into(),
+                wall_ms: 5,
+                vector: [("d".to_string(), 7)].into(),
+            }),
+            Msg::AttChunk {
+                hash: "h".into(),
+                offset: 1 << 20,
+                total: 3 << 20,
+                data: "AAEC".into(),
+            },
+        ];
+        for m in &msgs {
+            write_msg(&mut a, m).await.unwrap();
+        }
+        for m in &msgs {
+            assert_eq!(&read_msg(&mut b).await.unwrap(), m);
+        }
+        let json = serde_json::to_value(&msgs[3]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"t": "pair", "p": "confirm", "ok": true})
+        );
+    }
+
     #[tokio::test]
     async fn oversized_frame_closes() {
         let (mut a, mut b) = duplex(64);

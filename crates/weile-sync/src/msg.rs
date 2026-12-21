@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use weile_core::{ChangePackage, SyncDigest, SyncObject};
 
 use crate::hello::Hello;
-use crate::pair::PairMsg;
+use crate::pairing::PairMsg;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
