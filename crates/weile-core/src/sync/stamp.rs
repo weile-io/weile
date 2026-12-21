@@ -88,6 +88,29 @@ pub(crate) fn claim_unassigned(conn: &mut Connection, device: &str) -> Result<()
             params![device],
         )?;
     }
+    // `known`-Vektoren (Papierkorb-Versionen, Löschdatensätze) nennen das leere Gerät mit den
+    // alten `seq`-Werten: auf das Gerät umschreiben, um denselben Versatz verschoben, und mit
+    // einem vorhandenen Eintrag des Geräts per Maximum vereinigen.
+    for table in ["document_versions", "person_versions", "sync_deletions"] {
+        let rows: Vec<(i64, String)> = tx
+            .prepare(&format!(
+                "SELECT rowid, known FROM {table} WHERE known LIKE '%\"\":%'"
+            ))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (rowid, known) in rows {
+            let mut vector: std::collections::BTreeMap<String, i64> = serde_json::from_str(&known)?;
+            let Some(seq) = vector.remove("") else {
+                continue;
+            };
+            let e = vector.entry(device.to_string()).or_insert(0);
+            *e = (*e).max(seq + max_seq);
+            tx.execute(
+                &format!("UPDATE {table} SET known = ?2 WHERE rowid = ?1"),
+                params![rowid, serde_json::to_string(&vector)?],
+            )?;
+        }
+    }
     // Merkwert des Geräts nachziehen (nie niedriger als bisher), den des leeren Geräts entfernen.
     tx.execute(
         "INSERT INTO sync_seq (origin_device, last_seq) \

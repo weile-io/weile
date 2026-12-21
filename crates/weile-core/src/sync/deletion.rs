@@ -446,8 +446,10 @@ impl Store {
     }
 
     /// Ziele, deren Historie hier unvollständig ist: eine Version nennt in `bases` eine unbekannte
-    /// `uid`, oder ein Dokument hat Block-/Strukturversionen, aber keine Dokumentversion (etwa
-    /// nach „Behalten“ auf dem löschenden Gerät). Ohne Ziele mit offener Löschabfrage. Sortiert.
+    /// `uid`, ein Dokument hat Block-/Strukturversionen, aber keine Dokumentversion (etwa nach
+    /// „Behalten“ auf dem löschenden Gerät), oder ein Ziel mit Löschdatensätzen ist nicht
+    /// gelöscht, hat hier aber keine Version (es wurde gelöscht, bevor eine frühere Antwort
+    /// „behalten“ ankam). Ohne Ziele mit offener Löschabfrage. Sortiert.
     pub fn wanted_objects(&self) -> Result<Vec<SyncObject>> {
         let unknown_base = |table: &str, col: &str| {
             format!(
@@ -481,6 +483,15 @@ impl Store {
                 .into_iter()
                 .map(SyncObject::Person),
         );
+        // Nach „Behalten“, wenn dieses Gerät vorher schon gelöscht hatte (die Antwort
+        // „behalten“ eines anderen Geräts war die frühere): keine Version mehr hier.
+        for t in deleted_targets(&self.conn)? {
+            if deletion_state(&self.conn, &t)? == DeletionState::Alive
+                && target_versions(&self.conn, &t)?.is_empty()
+            {
+                out.insert(t);
+            }
+        }
         for q in self.purge_questions()? {
             out.remove(&q.target);
         }

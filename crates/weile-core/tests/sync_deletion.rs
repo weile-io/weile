@@ -354,3 +354,78 @@ fn person_purge_vs_edit_asks() {
         clean(s);
     }
 }
+
+#[test]
+fn keep_first_then_purge_converges() {
+    // B antwortet „behalten“ (früher), A „löschen“ (später) und löscht dabei alles bei sich.
+    let (_d, mut a, mut b, id) = purge_vs_edit();
+    let (qa, qb) = (question(&a), question(&b));
+    b.answer_purge_question(&qb, true, T0 + 20 * MIN).unwrap();
+    a.answer_purge_question(&qa, false, T0 + 30 * MIN).unwrap();
+    assert_eq!(doc_entries(&a, &id), 0);
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    // Auf beiden gilt „behalten“; A hat keine Version mehr und fordert das Dokument an.
+    let wanted = a.wanted_objects().unwrap();
+    assert_eq!(wanted, vec![SyncObject::Document(id.clone())]);
+    a.import_changes(&b.export_objects(&wanted).unwrap(), T0 + 40 * MIN)
+        .unwrap();
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+    assert_eq!(a.history(&id).unwrap(), b.history(&id).unwrap());
+    assert_eq!(doc_entries(&a, &id), doc_entries(&b, &id));
+    for block in ["b0", "b1"] {
+        assert_eq!(
+            a.block_history(&id, block).unwrap().len(),
+            b.block_history(&id, block).unwrap().len()
+        );
+    }
+    for s in [&a, &b] {
+        assert!(s.purge_questions().unwrap().is_empty());
+        assert!(s.wanted_objects().unwrap().is_empty());
+        clean(s);
+    }
+}
+
+#[test]
+fn claimed_device_replaces_empty_key_in_known() {
+    let mut s = Store::open_in_memory().unwrap();
+    let gone = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&gone, &[para("b0", "weg")], T0 + MIN)
+        .unwrap();
+    s.trash(&gone, T0 + 2 * MIN).unwrap();
+    s.purge(&gone, T0 + 3 * MIN).unwrap();
+    let kept = s.create_document(T0, TZ, None).unwrap().id;
+    s.save_document(&kept, &[para("b0", "Papierkorb")], T0 + MIN)
+        .unwrap();
+    s.trash(&kept, T0 + 4 * MIN).unwrap();
+    let p = s.create_person(&person("Erika", "Muster"), T0).unwrap();
+    s.trash_person(&p.id, T0 + 5 * MIN).unwrap();
+
+    let mut s = s.with_device("dev-a").unwrap();
+    s.ensure_library_id().unwrap();
+    let pkg = s.export_changes(&BTreeMap::new(), usize::MAX).unwrap();
+    let vectors: Vec<&serde_json::Value> = pkg
+        .entries
+        .iter()
+        .filter_map(|e| e.record.get("known"))
+        .filter(|k| !k.is_null())
+        .collect();
+    // Grabstein, Papierkorb-Version des Dokuments und der Person.
+    assert_eq!(vectors.len(), 3, "{vectors:?}");
+    for k in &vectors {
+        let k = k.as_object().unwrap();
+        assert!(!k.contains_key(""), "{k:?}");
+        assert!(k["dev-a"].as_i64().unwrap() > 0);
+    }
+    // Der Grabstein deckt nach der Zuordnung genau die Einträge davor.
+    let tomb = pkg
+        .entries
+        .iter()
+        .find(|e| e.kind == ChangeKind::Deletion)
+        .unwrap();
+    assert_eq!(
+        tomb.record["known"]["dev-a"].as_i64().unwrap(),
+        tomb.seq - 1
+    );
+    clean(&s);
+}
