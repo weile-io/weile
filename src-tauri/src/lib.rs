@@ -22,6 +22,7 @@ mod mail;
 mod open_docs;
 #[cfg(desktop)]
 mod reminders;
+mod second_backup;
 mod windows;
 
 use std::sync::{Arc, Mutex};
@@ -91,6 +92,7 @@ fn open_and_start(app: &tauri::AppHandle) {
         }
         reminders::start(app);
         backups::start(app.clone());
+        second_backup::kick(app);
         autostart::refresh(app);
         calendar::start(app);
         mail::start(app);
@@ -474,7 +476,11 @@ fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
             "Setting {key} cannot be changed this way"
         ));
     }
-    if export_dir::is_protected(&key) || key == weile_core::backup::DIR_SETTING {
+    if export_dir::is_protected(&key)
+        || key == weile_core::backup::DIR_SETTING
+        || key == weile_core::second::DIR_SETTING
+        || key == weile_core::LIBRARY_ID_SETTING
+    {
         return Err(tr!(
             "Einstellung {key} lässt sich so nicht ändern",
             "Setting {key} cannot be changed this way"
@@ -756,7 +762,9 @@ fn backup_now(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
     let store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    backups::backup_now(&app, &store, now())
+    let status = backups::backup_now(&app, &store, now());
+    second_backup::kick(&app);
+    status
 }
 
 /// Schließt alle Notizfenster und wartet, bis sie gespeichert haben und weg sind.
@@ -832,7 +840,96 @@ async fn choose_backup_dir(
             now(),
         )
         .map_err(|e| e.to_string())?;
+    second_backup::kick(&app);
     backups::status(&app, &store).map(Some)
+}
+
+/// Ordnerdialog für den zweiten Sicherungsort. `None` bei Abbruch. Legt gleich eine Sicherung an
+/// (mit Kennung der Bibliothek) und stößt die Kopie an.
+#[cfg(desktop)]
+#[tauri::command]
+async fn choose_second_backup_dir(
+    app: tauri::AppHandle,
+    db: Db<'_>,
+) -> CmdResult<Option<backups::Status>> {
+    let Some(dir) = pick_folder(
+        &app,
+        &tr!(
+            "Zweiten Sicherungsort wählen (z. B. einen Cloud-Ordner)",
+            "Choose a second backup location (e.g. a cloud folder)"
+        ),
+    ) else {
+        return Ok(None);
+    };
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let default = backups::default_dir(&app)?;
+    second_backup::validate_second_dir(&dir, &store.backup_dir(&default), &library::dir(&app))?;
+    second_backup::set_dir(&mut store, Some(&dir))?;
+    store
+        .backup_now(&default, weile_core::backup::Reason::Manual, now())
+        .map_err(|e| e.to_string())?;
+    second_backup::kick(&app);
+    backups::status(&app, &store).map(Some)
+}
+
+/// Zweiten Sicherungsort abschalten. Die Dateien dort bleiben.
+#[tauri::command]
+fn reset_second_backup_dir(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    second_backup::set_dir(&mut store, None)?;
+    backups::status(&app, &store)
+}
+
+/// „Bibliothek aus Sicherung anlegen …“: Sicherungsdatei und leeren Ordner wählen, dort eine
+/// Bibliothek aus der Sicherung anlegen und zu ihr wechseln.
+#[cfg(desktop)]
+#[tauri::command]
+async fn create_library_from_backup(
+    app: tauri::AppHandle,
+    db: Db<'_>,
+) -> CmdResult<library::OpenResult> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title(&tr!("Sicherung wählen", "Choose a backup"))
+        .add_filter("Weile", &["db"]);
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    let Some(file) = dialog.blocking_pick_file().and_then(|p| p.into_path().ok()) else {
+        return Ok(library::OpenResult::Cancelled);
+    };
+    let Some(target) = pick_folder(
+        &app,
+        &tr!(
+            "Leeren Ordner für die neue Bibliothek wählen",
+            "Choose an empty folder for the new library"
+        ),
+    ) else {
+        return Ok(library::OpenResult::Cancelled);
+    };
+    let report =
+        weile_core::library::create_from_backup(&file, &target).map_err(|e| e.to_string())?;
+    close_doc_windows(&app).await?;
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let result = library::open_other(&app, &mut store, &target, true)?;
+    if report.attachments_missing {
+        backups::add_warning(
+            &app,
+            tr!(
+                "Neben der Sicherung lag kein Ordner attachments/. Anhänge fehlen in der neuen Bibliothek.",
+                "There was no attachments/ folder next to the backup. Attachments are missing in the new library."
+            ),
+        );
+    }
+    Ok(result)
 }
 
 /// Eine Textdatei (z. B. `.vcf`) in den Zielordner für Exporte schreiben; gibt den Pfad zurück.
@@ -1386,6 +1483,7 @@ pub fn run() {
                 }
             }
             app.manage(backups::State::default());
+            app.manage(second_backup::State::default());
             app.manage(open_docs::OpenDocs::default());
             app.manage(library::State::new(app.handle())?);
             // Bibliotheksordner prüfen (F22). Gibt es ein Problem, fragt ein Dialog in einem
@@ -1508,6 +1606,9 @@ pub fn run() {
             clear_backup_warnings,
             reset_backup_dir,
             choose_backup_dir,
+            choose_second_backup_dir,
+            reset_second_backup_dir,
+            create_library_from_backup,
             #[cfg(desktop)]
             autostart_status,
             #[cfg(desktop)]

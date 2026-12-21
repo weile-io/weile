@@ -99,7 +99,11 @@ export type BackupStatus = { dir: string, isDefault: boolean,
 /**
  * Neueste zuerst.
  */
-backups: Array<BackupInfo>, warnings: Array<string>, };
+backups: Array<BackupInfo>, warnings: Array<string>, 
+/**
+ * Zweiter Sicherungsort; `None`, wenn keiner eingerichtet ist.
+ */
+second: SecondStatus | null, };
 
 /**
  * Ein Block im BlockNote-Format (`editor.document`).
@@ -483,6 +487,27 @@ agentCreated: boolean,
  * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
  */
 agentChangedAt: number | null, };
+
+/**
+ * Zustand des zweiten Sicherungsorts für die Oberfläche.
+ */
+export type SecondStatus = { dir: string, 
+/**
+ * Erkannter Sync-Dienst (nur ein Hinweis aus dem Pfad).
+ */
+service: string | null, 
+/**
+ * Zeitpunkt der neuesten eigenen Sicherung dort (ms UTC).
+ */
+newestAt: number | null, 
+/**
+ * Keine eigene Sicherung dort, die jünger als [`STALE_MS`] ist.
+ */
+stale: boolean, 
+/**
+ * Ordner nicht erreichbar o. Ä.
+ */
+error: string | null, };
 
 /**
  * Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument.
