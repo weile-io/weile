@@ -995,14 +995,40 @@ fn import_parses_only_heads() {
     t += 1000;
     blocks[7] = para("b7", "fremd geändert");
     a.save_document(&id, &blocks, t).unwrap();
-    let started = std::time::Instant::now();
     sync(&a, &mut b).unwrap();
-    let elapsed = started.elapsed();
     let after = b.materialize_stats();
     assert_eq!(b.get_document(&id).unwrap(), a.get_document(&id).unwrap());
     let trees = after.trees_parsed - before.trees_parsed;
     let blocks_parsed = after.blocks_parsed - before.blocks_parsed;
-    eprintln!("Fremde Blockänderung: {elapsed:?}, Bäume {trees}, Blöcke {blocks_parsed}");
     assert!(trees <= 3, "Strukturbäume gelesen: {trees}");
     assert!(blocks_parsed <= 3, "Blockinhalte gelesen: {blocks_parsed}");
+}
+
+/// Gleitkommazahlen in `props` überstehen das Lesen und Schreiben verlustfrei: Nach einer
+/// fremden Titeländerung stimmen beide Stände und ihre Prüfwerte überein.
+#[test]
+fn float_props_converge_after_foreign_title_change() {
+    let (_d, mut a, mut b) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let floats = [
+        1.0715660391465826e-75,
+        4.7682419825587255e-7,
+        0.30000000000000004,
+        2.2250738585072014e-308,
+    ];
+    let blocks: Vec<Block> = floats
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let mut blk = para(&format!("f{i}"), "Zahl");
+            blk.props = json!({ "w": w });
+            blk
+        })
+        .collect();
+    a.save_document(&id, &blocks, T0 + MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    b.set_title(&id, "Nur der Titel", T0 + 2 * MIN).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+    assert_eq!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
 }

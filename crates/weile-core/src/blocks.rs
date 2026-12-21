@@ -698,4 +698,30 @@ mod tests {
             serde_json::json!({"kind": "status", "status": "pending"})
         );
     }
+
+    /// `canonical` ist ein Fixpunkt von Lesen und Schreiben, auch für Gleitkommazahlen
+    /// (Voraussetzung für den schnellen Weg beim Einspielen in `sync::materialize`).
+    #[test]
+    fn canonical_float_roundtrip_is_fixed_point() {
+        let mut state: u64 = 0x5eed;
+        let mut next = || {
+            // SplitMix64.
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut checked = 0;
+        while checked < 10_000 {
+            let f = f64::from_bits(next());
+            if !f.is_finite() {
+                continue;
+            }
+            checked += 1;
+            let once = canonical(&json!({ "w": f }));
+            let parsed: Value = serde_json::from_str(&once).unwrap();
+            assert_eq!(canonical(&parsed), once, "{f:e}");
+        }
+    }
 }

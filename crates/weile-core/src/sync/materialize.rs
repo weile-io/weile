@@ -224,7 +224,7 @@ fn raw_block(tx: &Transaction, version_id: i64) -> Result<RawBlock> {
 fn fields_of(
     tx: &Transaction,
     doc: &str,
-    versions: &[BlockVersion],
+    by_vid: &BTreeMap<i64, &BlockVersion>,
     wanted: &[&VersionNode],
     parsed: &ParseCounter,
 ) -> Result<BTreeMap<i64, Fields>> {
@@ -233,10 +233,7 @@ fn fields_of(
         if out.contains_key(&n.version_id) {
             continue;
         }
-        let delete = versions
-            .iter()
-            .any(|v| v.node.version_id == n.version_id && v.delete);
-        let fields = if delete {
+        let fields = if by_vid[&n.version_id].delete {
             Fields::new()
         } else {
             let (kind, props, content) = raw_block(tx, n.version_id)?;
@@ -278,7 +275,8 @@ fn merge_block(
     if let ([head], [], Some(cur)) = (live.as_slice(), deletes.as_slice(), current) {
         // Ein Kopf, kein Konflikt: Ergebnis ist die kanonische Form seiner Fassung. Gleicht die
         // gespeicherte Fassung Zeichen für Zeichen der bisherigen Zeile (selbst kanonisch, weil
-        // aus `canonical` geschrieben; `serde_json::Map` ist sortiert), ist sie es schon.
+        // aus `canonical` geschrieben; `serde_json::Map` ist sortiert, Gleitkommazahlen liest
+        // `float_roundtrip` verlustfrei), ist sie es schon.
         let (kind, props, content) = raw_block(tx, head.version_id)?;
         if cur.updated_at == updated_at
             && kind.as_deref() == Some(cur.kind.as_str())
@@ -295,7 +293,7 @@ fn merge_block(
     }
     let base = common_base(&nodes, &live);
     let wanted: Vec<&VersionNode> = live.iter().copied().chain(base).collect();
-    let fields = fields_of(tx, doc, versions, &wanted, parsed)?;
+    let fields = fields_of(tx, doc, &by_vid, &wanted, parsed)?;
     let (merged, field_conflicts) = merge_heads(&nodes, &live, &fields);
     let key_of: BTreeMap<&str, (i64, &str, &str)> = nodes
         .iter()
@@ -404,7 +402,7 @@ pub(crate) fn resolved_block(
         .chain([&picked.node])
         .collect();
     // Keine Zusammenführung eines Dokuments: nicht in dessen Zählern.
-    let fields = fields_of(tx, doc, &versions, &wanted, &ParseCounter::default())?;
+    let fields = fields_of(tx, doc, &by_vid, &wanted, &ParseCounter::default())?;
     let (mut merged, field_conflicts) = merge_heads(&nodes, &live, &fields);
     let picked_fields = &fields[&picked.node.version_id];
     for c in field_conflicts {
