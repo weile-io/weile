@@ -155,10 +155,10 @@ fn object_columns(kind: ChangeKind) -> &'static [&'static str] {
         ChangeKind::Block => &["document_id", "block_id"],
         ChangeKind::Structure | ChangeKind::Document => &["document_id"],
         ChangeKind::Person => &["person_id"],
-        // Löschdatensätze, Termin-Notizen und Mengen sind unveränderlich; ein Kalender-Abo ist
-        // durch seine Kennung (`uid`) festgelegt.
+        // `created_at` legt fest, welches von mehreren Abos derselben Adresse kanonisch ist.
+        ChangeKind::Calendar => &["created_at"],
+        // Löschdatensätze, Termin-Notizen und Mengen sind unveränderlich.
         ChangeKind::Deletion
-        | ChangeKind::Calendar
         | ChangeKind::EventNote
         | ChangeKind::MailImport
         | ChangeKind::Reminder
@@ -328,12 +328,7 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     }
     match e.kind {
         ChangeKind::Calendar => calendar::check_foreign(&e.uid, obj)?,
-        ChangeKind::EventNote => {
-            calendar::check_foreign_note(&e.uid, obj)?;
-            if !calendar::make_room_for_note(tx, e, obj)? {
-                return Ok(Stored::Ignored);
-            }
-        }
+        ChangeKind::EventNote => calendar::check_foreign_note(&e.uid, obj)?,
         _ => {}
     }
     let table = e.kind.table();
@@ -384,12 +379,13 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
         Some(std::cmp::Ordering::Greater) => {
             // Eine Ersetzung darf ihr Objekt nicht wechseln.
             for name in object_columns(e.kind) {
-                let old_v: Option<String> = tx.query_row(
+                let old_v: Sql = tx.query_row(
                     &format!("SELECT {name} FROM {table} WHERE {uid_col} = ?1"),
                     [&e.uid],
                     |r| r.get(0),
                 )?;
-                if old_v.as_deref() != obj.get(*name).and_then(Value::as_str) {
+                let i = names.iter().position(|n| n == name).expect("Objektspalte");
+                if old_v != values[i] {
                     return Err(Error::Invalid(tr!(
                         "Paketeintrag {0}: Die Ersetzung ändert '{1}'",
                         "Package entry {0}: the replacement changes '{1}'",

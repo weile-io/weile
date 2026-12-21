@@ -89,7 +89,9 @@ FROM attachments;
 
 -- Aufgabe 4: Kalender-Abos (4.11) und Termin-Notizen (4.10) im Protokoll.
 -- Ein Abo ist eine veränderliche Zeile: Ändern erhöht `rev`, stempelt `hlc` neu und protokolliert
--- die Kennung `id`; beim Einspielen gewinnt der höhere `(hlc, origin_device, id)`. Entfernen setzt
+-- die Kennung `id`; beim Einspielen gewinnt der höhere `(hlc, origin_device, id)`. Von mehreren
+-- nicht entfernten Abos derselben Adresse ist das mit kleinstem `(created_at, id)` kanonisch
+-- (beides unveränderlich). Entfernen setzt
 -- `deleted_at`. Abrufstatus (`fetched_at`, `error`, `warnings`) und `calendar_events` bleiben lokal.
 ALTER TABLE calendars ADD COLUMN deleted_at INTEGER;
 ALTER TABLE calendars ADD COLUMN origin_device TEXT NOT NULL DEFAULT '';
@@ -99,18 +101,20 @@ UPDATE calendars SET hlc = created_at << 16;
 CREATE INDEX idx_calendars_url ON calendars(url);
 
 -- Termin-Notizen: Vereinigung unveränderlicher Zeilen (`rev` immer 1), protokolliert unter
--- `row_uid`. Kein Fremdschlüssel: Nichts kaskadiert, wenn ein Dokument ausgeblendet oder
--- endgültig gelöscht wird, und eine Zeile darf auf eine Notiz zeigen, die noch nicht angekommen
--- ist. Zeilen, deren Dokument fehlt oder im Papierkorb liegt, zählen beim Lesen nicht.
+-- `row_uid` (Primärschlüssel). Dieselbe Verbindung (Kalender, Termin, Dokument) kann von zwei
+-- Geräten unter verschiedenen `row_uid` kommen; beide Zeilen bleiben (sonst fehlte ein
+-- Protokolleintrag und die Versionsvektoren liefen auseinander), beim Lesen zählt sie einmal.
+-- Kein Fremdschlüssel: Nichts kaskadiert, wenn ein Dokument ausgeblendet oder endgültig gelöscht
+-- wird, und eine Zeile darf auf eine Notiz zeigen, die noch nicht angekommen ist. Zeilen, deren
+-- Dokument fehlt oder im Papierkorb liegt, zählen beim Lesen nicht.
 CREATE TABLE event_notes_new (
   calendar_id   TEXT NOT NULL,
   uid           TEXT NOT NULL,
   instance      INTEGER NOT NULL,
   document_id   TEXT NOT NULL,
-  row_uid       TEXT NOT NULL UNIQUE,
+  row_uid       TEXT PRIMARY KEY,
   origin_device TEXT NOT NULL DEFAULT '',
-  hlc           INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (calendar_id, uid, instance, document_id)
+  hlc           INTEGER NOT NULL DEFAULT 0
 );
 INSERT INTO event_notes_new (calendar_id, uid, instance, document_id, row_uid, hlc)
 SELECT n.calendar_id, n.uid, n.instance, n.document_id, lower(hex(randomblob(16))),
@@ -119,6 +123,7 @@ FROM event_notes n;
 DROP TABLE event_notes;
 ALTER TABLE event_notes_new RENAME TO event_notes;
 CREATE INDEX idx_event_notes_document ON event_notes(document_id);
+CREATE INDEX idx_event_notes_event ON event_notes(calendar_id, uid, instance);
 
 -- Protokolleinträge des leeren Geräts hinter dessen bisherige `seq`.
 INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc)

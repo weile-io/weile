@@ -6,8 +6,10 @@
 //!
 //! Sync (Regeln 4.10, 4.11): Ein Abo ist eine veränderliche Zeile, protokolliert unter seiner
 //! Kennung; beim Einspielen gewinnt der höhere `(hlc, origin_device, id)`. Nicht entfernte Abos
-//! mit gleicher Adresse sind eins (kanonisch ist das mit kleinstem Stempel). Termine und
-//! Abrufstatus bleiben lokal. Termin-Notizen sind eine Vereinigung unveränderlicher Zeilen.
+//! mit gleicher Adresse sind eins: kanonisch ist das mit kleinstem unveränderlichem
+//! `(created_at, id)`, damit Umbenennen die Kennung nicht wechseln lässt. Termine und
+//! Abrufstatus bleiben lokal. Termin-Notizen sind eine Vereinigung unveränderlicher Zeilen;
+//! dieselbe Verbindung kann mehrfach vorkommen und zählt beim Lesen einmal.
 
 use std::collections::HashMap;
 
@@ -17,7 +19,6 @@ use serde_json::{Map, Value};
 
 use crate::ical::{Attendee, EventInstance, Parsed};
 use crate::sync::log::{log_change, ChangeKind};
-use crate::sync::record::PackageEntry;
 use crate::sync::stamp::Stamper;
 use crate::{tr, Error, Result, Store};
 
@@ -82,13 +83,14 @@ pub fn normalize_url(url: &str) -> Result<String> {
 }
 
 /// Bedingung „Abo `c` ist nicht entfernt und kanonisch“: Unter den nicht entfernten Abos mit
-/// gleicher Adresse hat es den kleinsten `(hlc, origin_device, id)`.
+/// gleicher Adresse hat es das kleinste `(created_at, id)`. Beides ändert sich nie, auch nicht
+/// durch Bearbeiten oder das Einspielen einer neueren Fassung.
 const LIVE_CANONICAL: &str = "c.deleted_at IS NULL AND NOT EXISTS (
        SELECT 1 FROM calendars o WHERE o.url = c.url AND o.deleted_at IS NULL
-          AND (o.hlc, o.origin_device, o.id) < (c.hlc, c.origin_device, c.id))";
+          AND (o.created_at, o.id) < (c.created_at, c.id))";
 
 /// Kanonische Kennung eines Abos: Abos mit gleicher Adresse sind eins, es gilt das nicht
-/// entfernte mit kleinstem `(hlc, origin_device, id)`. Ohne ein solches bleibt es bei `id`.
+/// entfernte mit kleinstem `(created_at, id)`. Ohne ein solches bleibt es bei `id`.
 pub(crate) fn canonical_calendar(conn: &Connection, id: &str) -> Result<String> {
     let url: String = conn
         .query_row("SELECT url FROM calendars WHERE id = ?1", [id], |r| {
@@ -99,7 +101,7 @@ pub(crate) fn canonical_calendar(conn: &Connection, id: &str) -> Result<String> 
     let canonical: Option<String> = conn
         .query_row(
             "SELECT id FROM calendars WHERE url = ?1 AND deleted_at IS NULL
-             ORDER BY hlc, origin_device, id LIMIT 1",
+             ORDER BY created_at, id LIMIT 1",
             [&url],
             |r| r.get(0),
         )
@@ -109,9 +111,8 @@ pub(crate) fn canonical_calendar(conn: &Connection, id: &str) -> Result<String> 
 
 /// Kennung jedes Abos → kanonische Kennung (wie [`canonical_calendar`], für alle auf einmal).
 fn canonical_map(conn: &Connection) -> Result<HashMap<String, String>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, url, deleted_at IS NULL FROM calendars ORDER BY hlc, origin_device, id",
-    )?;
+    let mut stmt =
+        conn.prepare("SELECT id, url, deleted_at IS NULL FROM calendars ORDER BY created_at, id")?;
     let rows = stmt
         .query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?))
@@ -196,14 +197,16 @@ pub(crate) fn check_foreign(uid: &str, obj: &Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
-/// Prüft eine fremde Termin-Notiz: Der Prüfwert-Schlüssel trennt mit ':', eine Kalenderkennung
-/// darf keinen enthalten.
+/// Prüft eine fremde Termin-Notiz: Kalender, Termin und Dokument dürfen nicht leer sein; der
+/// Prüfwert-Schlüssel trennt mit ':', eine Kalenderkennung darf keinen enthalten.
 pub(crate) fn check_foreign_note(uid: &str, obj: &Map<String, Value>) -> Result<()> {
-    let cal = obj
-        .get("calendar_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if cal.is_empty() || cal.contains(':') {
+    let text = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or_default();
+    let cal = text("calendar_id");
+    if cal.is_empty()
+        || cal.contains(':')
+        || text("uid").is_empty()
+        || text("document_id").is_empty()
+    {
         return Err(Error::Invalid(tr!(
             "Paketeintrag {}: ungültiger Schlüssel",
             "Package entry {}: invalid key",
@@ -211,46 +214,6 @@ pub(crate) fn check_foreign_note(uid: &str, obj: &Map<String, Value>) -> Result<
         )));
     }
     Ok(())
-}
-
-/// Dieselbe Verbindung (Kalender, Termin, Dokument) unter anderer `row_uid`, etwa auf zwei
-/// Geräten offline angelegt: Es bleibt die Zeile mit kleinerem `(hlc, origin_device, row_uid)`.
-/// `false`, wenn die vorhandene bleibt; sonst ist sie samt Protokolleintrag entfernt.
-pub(crate) fn make_room_for_note(
-    tx: &Transaction,
-    e: &PackageEntry,
-    obj: &Map<String, Value>,
-) -> Result<bool> {
-    let s = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or_default();
-    let instance = obj
-        .get("instance")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    let clash: Option<(String, i64, String)> = tx
-        .query_row(
-            "SELECT row_uid, hlc, origin_device FROM event_notes
-             WHERE calendar_id = ?1 AND uid = ?2 AND instance = ?3 AND document_id = ?4
-               AND row_uid != ?5",
-            params![
-                s("calendar_id"),
-                s("uid"),
-                instance,
-                s("document_id"),
-                e.uid
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let Some((row_uid, hlc, origin)) = clash else {
-        return Ok(true);
-    };
-    if (hlc, origin.as_str(), row_uid.as_str()) < (e.hlc, e.origin_device.as_str(), e.uid.as_str())
-    {
-        return Ok(false);
-    }
-    tx.execute("DELETE FROM event_notes WHERE row_uid = ?1", [&row_uid])?;
-    tx.execute("DELETE FROM sync_changes WHERE uid = ?1", [&row_uid])?;
-    Ok(true)
 }
 
 /// Schreibt eine neue Fassung eines Abos: `set` (SQL-Zuweisung mit `?1` als Wert) ändert die

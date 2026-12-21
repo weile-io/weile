@@ -234,7 +234,7 @@ fn same_link_on_both_devices_offline_converges() {
     let cal = shared_calendar(&mut a, &mut b);
     let doc = note(&mut a, "Protokoll", T0 + 3 * MIN);
     sync(&a, &mut b).unwrap();
-    // Dieselbe Verbindung offline auf beiden: Es bleibt die Zeile mit kleinerem Stempel.
+    // Dieselbe Verbindung offline auf beiden: Beide Zeilen bleiben, sie zählt einmal.
     b.link_event_note(&cal, "planung", 0, &doc, T0 + 4 * MIN)
         .unwrap();
     a.link_event_note(&cal, "planung", 0, &doc, T0 + 5 * MIN)
@@ -244,15 +244,7 @@ fn same_link_on_both_devices_offline_converges() {
     for s in [&a, &b] {
         assert_eq!(planung(s).note_id.as_deref(), Some(doc.as_str()));
         assert!(s.event_note_siblings(&doc).unwrap().is_empty());
-        let notes = s
-            .export_changes(&Default::default(), usize::MAX)
-            .unwrap()
-            .entries
-            .into_iter()
-            .filter(|e| e.kind == ChangeKind::EventNote)
-            .map(|e| e.origin_device)
-            .collect::<Vec<_>>();
-        assert_eq!(notes, ["dev-b"]);
+        assert_eq!(note_origins(s), ["dev-a", "dev-b"]);
     }
     assert_in_sync(&a, &b);
 }
@@ -413,6 +405,8 @@ fn foreign_calendar_or_note_with_bad_fields_is_rejected() {
         (ChangeKind::Calendar, "deleted_at", json!("gestern")),
         (ChangeKind::EventNote, "calendar_id", json!("a:b")),
         (ChangeKind::EventNote, "instance", json!(null)),
+        (ChangeKind::EventNote, "uid", json!("")),
+        (ChangeKind::EventNote, "document_id", json!("")),
     ] {
         let mut bad = pkg.clone();
         bad.entries[pos(kind)].record[field] = value;
@@ -422,4 +416,100 @@ fn foreign_calendar_or_note_with_bad_fields_is_rejected() {
     assert!(b.calendars().unwrap().is_empty());
     b.import_changes(&pkg, T0 + 10 * MIN).unwrap();
     assert_eq!(b.calendars().unwrap().len(), 1);
+
+    // Eine neuere Fassung darf `created_at` nicht ändern (es legt die kanonische Kennung fest).
+    a.rename_calendar(&cal, "Neu", T0 + 3 * MIN).unwrap();
+    let mut pkg = a
+        .export_changes(&b.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    let i = pkg
+        .entries
+        .iter()
+        .position(|e| e.kind == ChangeKind::Calendar)
+        .unwrap();
+    pkg.entries[i].record["created_at"] = json!(T0);
+    let err = b.import_changes(&pkg, T0 + 10 * MIN).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert_eq!(b.calendar(&cal).unwrap().name, "Arbeit");
+}
+
+#[test]
+fn rename_after_same_url_merge_keeps_id() {
+    let (_d, mut a, mut b) = pair();
+    let ca = a
+        .add_calendar("Arbeit", "https://example.org/a.ics", T0 + MIN)
+        .unwrap();
+    b.add_calendar("Job", "webcal://example.org/a.ics", T0 + 2 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    fetch(&mut a, &ca.id);
+    fetch(&mut b, &ca.id);
+
+    // Umbenennen stempelt neu, die kanonische Kennung bleibt.
+    a.rename_calendar(&ca.id, "Neu", T0 + 5 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    for s in [&a, &b] {
+        let cals = s.calendars().unwrap();
+        assert_eq!(cals.len(), 1, "{cals:?}");
+        assert_eq!(
+            (cals[0].id.as_str(), cals[0].name.as_str()),
+            (ca.id.as_str(), "Neu")
+        );
+        assert_eq!(s.calendar(&ca.id).unwrap().name, "Neu");
+        assert_eq!(events(s).len(), 2, "Termine bleiben sichtbar");
+    }
+    assert_in_sync(&a, &b);
+}
+
+/// Termin-Notizen, die ein Gerät im Protokoll hat (Ursprungsgeräte, sortiert).
+fn note_origins(s: &Store) -> Vec<String> {
+    let mut v: Vec<String> = s
+        .export_changes(&Default::default(), usize::MAX)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|e| e.kind == ChangeKind::EventNote)
+        .map(|e| e.origin_device)
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn same_link_three_devices_keeps_vectors_equal() {
+    let (d, mut a, mut b) = pair();
+    let cal = shared_calendar(&mut a, &mut b);
+    let doc = note(&mut a, "Protokoll", T0 + 3 * MIN);
+    sync(&a, &mut b).unwrap();
+    let mut c = twin(&b, &d.0, "dev-c");
+    fetch(&mut c, &cal);
+    // B verbindet früher, A später; die spätere Verbindung von A ist A's höchste `seq`.
+    b.link_event_note(&cal, "planung", 0, &doc, T0 + 4 * MIN)
+        .unwrap();
+    a.link_event_note(&cal, "planung", 0, &doc, T0 + 5 * MIN)
+        .unwrap();
+    // C bekommt erst nur die von A.
+    sync(&a, &mut c).unwrap();
+    for _ in 0..2 {
+        sync(&a, &mut b).unwrap();
+        sync(&b, &mut a).unwrap();
+        sync(&b, &mut c).unwrap();
+        sync(&c, &mut b).unwrap();
+        sync(&a, &mut c).unwrap();
+        sync(&c, &mut a).unwrap();
+    }
+    let vv = a.version_vector().unwrap();
+    for s in [&a, &b, &c] {
+        assert_eq!(s.version_vector().unwrap(), vv);
+        assert_eq!(planung(s).note_id.as_deref(), Some(doc.as_str()));
+        assert!(s.event_note_siblings(&doc).unwrap().is_empty());
+        assert_eq!(
+            note_origins(s),
+            ["dev-a", "dev-b"],
+            "beide Verbindungen bleiben"
+        );
+    }
+    assert_in_sync(&a, &b);
+    assert_in_sync(&a, &c);
 }
