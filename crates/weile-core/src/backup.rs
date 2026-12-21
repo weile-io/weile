@@ -206,7 +206,18 @@ pub fn path_of(dir: &Path, file_name: &str) -> Result<PathBuf> {
 
 /// Löscht Sicherungen außerhalb der Aufbewahrung; gibt die gelöschten Dateinamen zurück.
 pub fn prune(dir: &Path, now: i64) -> Result<Vec<String>> {
-    let all = list(dir)?;
+    prune_matching(dir, now, |_| true)
+}
+
+/// Wie [`prune`], aber nur für die Sicherungen, für die `ours` zutrifft. Alle anderen bleiben
+/// unangetastet und zählen auch nicht für die Aufbewahrung (z. B. Sicherungen einer anderen
+/// Bibliothek im selben zweiten Sicherungsort).
+pub fn prune_matching(
+    dir: &Path,
+    now: i64,
+    ours: impl Fn(&BackupInfo) -> bool,
+) -> Result<Vec<String>> {
+    let all: Vec<_> = list(dir)?.into_iter().filter(|b| ours(b)).collect();
     let keep = keep_set(&all, now);
     let mut removed = Vec::new();
     for b in all.into_iter().filter(|b| !keep.contains(&b.file_name)) {
@@ -527,4 +538,29 @@ mod tests {
         let keep = keep_set(&all, T + 31 * DAY);
         assert_eq!(keep.len(), 1); // nur noch der jüngste des Tages
     }
+
+    #[test]
+    fn prune_matching_ignores_others() {
+        let dir = std::env::temp_dir().join(format!("weile-prune-matching-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ours = HashSet::new();
+        // Je 10 tägliche Sicherungen „unsere“ (12:05) und „fremde“ (12:06), im Abstand eines Tages.
+        for i in 0..10 {
+            let a = b(T - i * DAY, Reason::Daily);
+            let f = b(T + 60_000 - i * DAY, Reason::Daily);
+            std::fs::write(dir.join(&a.file_name), b"x").unwrap();
+            std::fs::write(dir.join(&f.file_name), b"x").unwrap();
+            ours.insert(a.file_name);
+        }
+        let now = T + 120_000;
+        let removed = prune_matching(&dir, now, |b| ours.contains(&b.file_name)).unwrap();
+        // 7 Tage + 1 weitere Woche/Monat bleiben von unseren; gelöscht wird nur aus unseren.
+        assert!(!removed.is_empty());
+        assert!(removed.iter().all(|f| ours.contains(f)));
+        let left = list(&dir).unwrap();
+        assert_eq!(left.iter().filter(|b| !ours.contains(&b.file_name)).count(), 10);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
