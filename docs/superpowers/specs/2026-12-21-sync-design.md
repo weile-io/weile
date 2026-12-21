@@ -308,6 +308,45 @@ Einstellungen → neue Seite **„Sync“**:
 - Endgültig Gelöschtes hinterlässt nur Kennungen (Grabsteine).
 - ARCHITECTURE 6.9 (Agenten) und der Abschnitt Sicherheit in SECURITY.md werden ergänzt.
 
+### 12. Prüfung und Vollabgleich (Wunsch des Nutzers, 21.12.2026)
+
+Ziel: Der Nutzer kann sich jederzeit vergewissern, dass beide Geräte wirklich denselben Stand haben,
+und Weile repariert Abweichungen selbst, soweit möglich.
+
+- **Was verglichen wird:** pro Objekt (Dokument, Person, Kalender-Abo, Konflikt, Grabstein,
+  Löschabfrage) ein Prüfwert über (a) den **aktuellen Stand** (Titel, Zeitpunkt, Art, Blöcke in
+  Reihenfolge, bzw. Personendaten) und (b) die **Menge der Versionen** (`uid` + `rev`), also auch die
+  Historie. Dazu die Liste der Anhänge (Hash) samt der Frage, ob die Datei vorhanden ist.
+  Abgeleitetes (Suchindex, Links, Tags, Aufgaben) wird nicht verglichen, es entsteht lokal aus dem
+  Verglichenen. Gerätebezogenes (5) nicht.
+- **Effizient:** Prüfwerte werden in Gruppen zusammengefasst (Baum über die Kennungen,
+  Merkle-artig). Gleiche Wurzel = alles gleich, ein Wert genügt. Sonst steigen beide nur in die
+  abweichenden Zweige ab. So kostet die Prüfung auch bei großen Bibliotheken wenig.
+- **Wann:**
+  - **Automatisch kurz:** nach jedem vollständigen Abgleich die Wurzel vergleichen (ein Wert).
+  - **Automatisch gründlich:** einmal täglich, wenn verbunden, der ganze Baum.
+  - **Von Hand:** Sync-Seite → „Jetzt vollständig prüfen“, mit Ergebnis „Alles gleich: 1.234 Notizen,
+    56 Personen, 789 Anhänge, geprüft um 14:32“ oder einer Liste der Abweichungen.
+- **Reparatur in Stufen, automatisch bis Stufe 2:**
+  1. **Nachsenden:** Für abweichende Objekte schicken sich beide Geräte **alle** Versionen dieser
+     Objekte erneut, unabhängig vom gemerkten Stand (behebt verlorene oder ausgelassene Pakete).
+     Fehlende Anhänge werden erneut angefordert, beschädigte (Hash stimmt nicht) ersetzt.
+  2. **Erneut prüfen.** Gleich → erledigt, Hinweis im Sync-Status („3 Abweichungen repariert“).
+  3. **Bleibt eine Abweichung,** ist das ein Fehler in Weile, kein Bedienfehler. Meldung mit den
+     betroffenen Notizen und für jede die Wahl „Stand von <Gerät> übernehmen“: Der gewählte Stand
+     wird auf beiden Geräten zur neuen aktuellen Version; der bisherige bleibt in der Historie,
+     es geht also nichts verloren. Dazu ein Diagnose-Export (nur Kennungen, Prüfwerte, Versionen,
+     kein Inhalt) für einen Fehlerbericht.
+- **Vollabgleich:** Sync-Seite → „Alles neu abgleichen“: wie Stufe 1, aber für die ganze
+  Bibliothek (alle Versionen aller Objekte, alle Anhänge), danach vollständige Prüfung. Ohne
+  Datenverlust, nur langsamer; gedacht, wenn der Nutzer einer Prüfung nicht traut oder nach einem
+  Absturz mitten im Abgleich.
+- **Letztes Mittel** bleibt das Neu-Beitreten (9): Ein Gerät übernimmt den Stand des anderen
+  vollständig, mit Sicherung vorher.
+- Lokal läuft vor jeder gründlichen Prüfung `PRAGMA integrity_check` auf beiden Seiten; ist eine
+  Datenbank beschädigt, wird nicht abgeglichen (sonst verteilt sich der Schaden), sondern auf die
+  Wiederherstellung aus der Sicherung verwiesen.
+
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 
 1. **Fundament, unsichtbar:** `deviceId`, HLC, `uid`/`origin_device`/`hlc`/`rev`/`bases` an allen
@@ -315,9 +354,11 @@ Einstellungen → neue Seite **„Sync“**:
 2. **Zusammenführen ohne Netz:** Export/Import von Änderungspaketen zwischen zwei Stores in Tests
    (Ordner als Test-Transport), alle Regeln aus 4 außer Anhängen, Konflikttabelle, Grabsteine.
    Eigenschaftsbasierte Tests: zufällige Bearbeitungen auf zwei Stores, Austausch in zufälliger
-   Reihenfolge → identischer Stand (Konvergenz) und keine verlorene Version.
+   Reihenfolge → identischer Stand (Konvergenz) und keine verlorene Version. Prüfwerte und Baum
+   (12) entstehen hier mit, weil die Tests sie zum Vergleich der Stores ohnehin brauchen.
 3. **Netz:** Finden, Kopplung, verschlüsselte Verbindung, Einschalten/Beitreten mit Schnappschuss,
-   Status, Versionsprüfung, Anhänge.
+   Status, Versionsprüfung, Anhänge, Prüfung mit Reparatur Stufe 1–2 und „Jetzt vollständig
+   prüfen“ / „Alles neu abgleichen“.
 4. **Oberfläche für Konflikte und Löschabfragen**, offener Editor.
 5. **Rest von „alles“:** Personen feldweise, Kalender-Abos, Einstellungen, Erinnerungen,
    Mail-Eingang-Regel.
@@ -327,9 +368,10 @@ Ab Etappe 3 ist Sync für den Nutzer verwendbar (mit Notizen und Anhängen); vor
 ## Risiken
 
 - **Divergenz durch Fehler im Zusammenführen** ist das Hauptrisiko. Gegenmittel: deterministische
-  Regeln, Eigenschaftstests (Etappe 2), und im Betrieb ein Prüfwert pro Dokument im Austausch
-  (Hash des aktuellen Stands): Weichen Geräte nach vollständigem Abgleich ab, meldet Weile das
-  statt es zu verschweigen.
+  Regeln, Eigenschaftstests (Etappe 2), und im Betrieb Prüfung und Reparatur (12): Weichen Geräte
+  nach vollständigem Abgleich ab, repariert Weile das oder meldet es, statt es zu verschweigen.
+  Grenze: Ein Fehler, der auf **beiden** Geräten denselben falschen Stand erzeugt, fällt beim
+  Vergleich nicht auf; dagegen helfen nur die Tests.
 - **Uhren:** HLC macht die Reihenfolge robust; eine stark falsche Systemuhr verfälscht aber, welche
   Fassung „später“ ist. Weichen die Uhren beim Verbinden um mehr als einige Minuten ab, Hinweis.
 - **macOS-Erlaubnis für das lokale Netz:** Entwickler berichten von Abfragen, die nicht erscheinen,
