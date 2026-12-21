@@ -72,6 +72,9 @@ pub(crate) enum Msg {
         data: String,
     },
     Pair(PairMsg),
+    /// Lebenszeichen: geht raus, wenn die Schreibseite `session::PING_EVERY` lang nichts
+    /// geschrieben hat. Keine Antwort; die Leseaufgabe verwirft es.
+    Ping,
     Bye,
     Error {
         code: String,
@@ -101,6 +104,7 @@ impl Msg {
             Msg::SnapshotReq => "snapshot_req",
             Msg::SnapshotChunk { .. } => "snapshot_chunk",
             Msg::Pair(_) => "pair",
+            Msg::Ping => "ping",
             Msg::Bye => "bye",
             Msg::Error { .. } => "error",
         }

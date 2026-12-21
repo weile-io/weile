@@ -101,6 +101,7 @@ mod tests {
             },
             Msg::Resync,
             Msg::ResyncDone,
+            Msg::Ping,
             Msg::AttReq {
                 hash: "ab".into(),
                 offset: 3,

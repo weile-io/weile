@@ -174,6 +174,14 @@ pub struct TestHooks {
     /// Die laufende Sitzung zu dieser Gerätekennung bleibt vor ihrem nächsten Schritt stehen,
     /// solange sie hier steht (`TestStats::held_sessions` zählt die stehenden).
     pub hold_session: Option<Arc<Mutex<Option<String>>>>,
+    /// Solange gesetzt, bleibt jedes Einspielen stehen (langes Einspielen; `TestStats::imports`
+    /// zählt auch die stehenden).
+    pub hold_import: Option<Arc<AtomicBool>>,
+    /// Anderer Abstand (ms) der Lebenszeichen (sonst `session::PING_EVERY`).
+    pub ping_ms: Option<u64>,
+    /// Andere Zeit (ms) ohne empfangenes Byte, nach der eine Verbindung tot ist (sonst
+    /// `session::DEAD_AFTER`).
+    pub dead_ms: Option<u64>,
     pub stats: Arc<TestStats>,
 }
 
@@ -328,6 +336,12 @@ impl Running {
         let mut v: Vec<String> = lock_plain(&self.node.sessions).keys().cloned().collect();
         v.sort();
         v
+    }
+
+    /// Zahl der bisher zustande gekommenen Sitzungen zu `device_id`. Nur für Tests.
+    #[doc(hidden)]
+    pub fn session_epoch(&self, device_id: &str) -> u64 {
+        self.node.epoch(device_id)
     }
 }
 
@@ -643,8 +657,9 @@ impl Node {
                 h.abort();
             }
             // Abgebrochene Aufgaben geben ihre Verbindungen (und den Port) frei, sobald sie
-            // fallen gelassen sind.
-            for h in handles {
+            // fallen gelassen sind. Schon beendete nicht noch einmal abfragen (das wäre ein
+            // Absturz).
+            for h in handles.into_iter().filter(|h| !h.is_finished()) {
                 let _ = tokio::time::timeout(Duration::from_millis(500), h).await;
             }
         }

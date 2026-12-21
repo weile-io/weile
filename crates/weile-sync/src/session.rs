@@ -39,6 +39,15 @@
 //! die Sitzung wartet nie auf das Schreiben, deshalb blockieren sich zwei Seiten nicht, die
 //! gleichzeitig viel senden. An die Gegenstelle gehen bei Fehlern nur Art und allgemeiner Text.
 //!
+//! **Lebenszeichen.** Eine Gegenstelle, die verschwindet, ohne die Verbindung zu schließen
+//! (Laptop zugeklappt, WLAN gewechselt), fällt nur dadurch auf, dass nichts mehr kommt. Die
+//! Schreibaufgabe schickt deshalb `Ping`, sobald sie [`PING_EVERY`] lang nichts geschrieben hat,
+//! unabhängig davon, womit die Sitzung beschäftigt ist; eine Antwort gibt es nicht. Beim
+//! Empfänger zählt jedes gelesene Byte ([`Alive`]): Kommt [`DEAD_AFTER`] lang keines, endet die
+//! Sitzung mit `Io(TimedOut)` ohne Abschied, der Platz wird frei. Solange die Leseaufgabe eine
+//! Nachricht nicht übergeben kann (Puffer voll, langes Einspielen), liest sie nicht, und die
+//! Frist läuft nicht; danach beginnt sie neu.
+//!
 //! **Beitritt.** Meldet die Gegenstelle in der Begrüßung `joining`, gibt es keinen Abgleich: Sie
 //! bekommt auf `SnapshotReq` den Schnappschuss (`join::serve_snapshot`), dann ist Schluss. Wie
 //! bei der Anmeldung einer Sitzung wird vorher geprüft, ob sie inzwischen entfernt wurde
@@ -59,12 +68,15 @@
 //! erst anlegt, kann es immer geben; sie kommt mit dem nächsten Paket.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsStream;
@@ -95,6 +107,10 @@ pub(crate) const MAX_QUEUED: usize = 64 * 1024 * 1024;
 const TOO_LARGE: &str = "too_large";
 /// So lange wird nach `Bye` noch auf das Ende der Gegenstelle gewartet.
 const FAREWELL: Duration = Duration::from_secs(1);
+/// Hat die Schreibaufgabe so lange nichts geschrieben, schickt sie ein Lebenszeichen.
+pub(crate) const PING_EVERY: Duration = Duration::from_secs(10);
+/// So lange ohne ein empfangenes Byte, dann gilt die Verbindung als tot.
+pub(crate) const DEAD_AFTER: Duration = Duration::from_secs(30);
 
 pub(crate) type Io = TlsStream<TcpStream>;
 
@@ -270,10 +286,13 @@ async fn session(
     .await?;
 
     let (tx, rx) = mpsc::channel(INCOMING_QUEUE);
-    let reader = Abort(tokio::spawn(read_loop(r, tx)));
+    let hooks = &node.hooks;
+    let ping_every = hooks.ping_ms.map_or(PING_EVERY, Duration::from_millis);
+    let dead_after = hooks.dead_ms.map_or(DEAD_AFTER, Duration::from_millis);
+    let reader = Abort(tokio::spawn(read_loop(Alive::new(r, dead_after), tx)));
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let queued = Arc::new(AtomicUsize::new(0));
-    let writer = tokio::spawn(write_loop(w, out_rx, queued.clone()));
+    let writer = tokio::spawn(write_loop(w, out_rx, queued.clone(), ping_every));
     let jobs = reg.jobs.take().expect("Auftragskanal der Anmeldung");
     let att_progress = reg.att_progress.clone();
     let reported = theirs.vector.clone();
@@ -318,7 +337,10 @@ async fn session(
             // `last_error` auf diesem Gerät.
             let _ = ex.send(&error_msg(e));
         }
-        ex.close().await;
+        // Eine tote Verbindung bekommt keinen Abschied: Es liest niemand mehr.
+        if !timed_out(e) {
+            ex.close().await;
+        }
     }
     drop(reader);
     result
@@ -434,9 +456,65 @@ pub(crate) async fn farewell_early(
     .await;
 }
 
-async fn read_loop(mut r: ReadHalf<Io>, tx: mpsc::Sender<Result<Msg>>) {
+fn timed_out(e: &SyncError) -> bool {
+    matches!(e, SyncError::Io(io) if io.kind() == std::io::ErrorKind::TimedOut)
+}
+
+/// Leseseite mit Frist: Jedes empfangene Byte zählt als Lebenszeichen, auch mitten im Rahmen.
+/// Kommt `limit` lang keines, scheitert das Lesen mit `TimedOut`.
+struct Alive<R> {
+    inner: R,
+    limit: Duration,
+    deadline: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl<R> Alive<R> {
+    fn new(inner: R, limit: Duration) -> Alive<R> {
+        Alive {
+            inner,
+            limit,
+            deadline: Box::pin(tokio::time::sleep(limit)),
+        }
+    }
+
+    /// Die Frist beginnt neu.
+    fn restart(&mut self) {
+        let at = tokio::time::Instant::now() + self.limit;
+        self.deadline.as_mut().reset(at);
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Alive<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        // Zuerst lesen: Was schon da ist, zählt auch nach Ablauf der Frist.
+        if let Poll::Ready(r) = Pin::new(&mut self.inner).poll_read(cx, buf) {
+            self.restart();
+            return Poll::Ready(r);
+        }
+        self.deadline.as_mut().poll(cx).map(|()| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                tr!(
+                    "Die Gegenstelle meldet sich nicht mehr",
+                    "The peer stopped responding"
+                ),
+            ))
+        })
+    }
+}
+
+async fn read_loop<R: AsyncRead + Unpin>(mut r: Alive<R>, tx: mpsc::Sender<Result<Msg>>) {
     loop {
+        // Während die Übergabe der vorigen Nachricht wartete, wurde nicht gelesen.
+        r.restart();
         let m = read_msg(&mut r).await;
+        if matches!(m, Ok(Msg::Ping)) {
+            continue;
+        }
         let end = m.is_err();
         if tx.send(m).await.is_err() || end {
             break;
@@ -454,13 +532,23 @@ enum Out {
 }
 
 /// Schreibt die Rahmen der Reihe nach. Die Sitzung selbst wartet so nie auf das Schreiben und
-/// liest immer weiter; zwei Seiten, die gleichzeitig viel senden, blockieren sich nicht.
-async fn write_loop(
-    mut w: WriteHalf<Io>,
+/// liest immer weiter; zwei Seiten, die gleichzeitig viel senden, blockieren sich nicht. Gibt es
+/// `ping_every` lang nichts zu schreiben, geht ein `Ping` raus.
+async fn write_loop<W: AsyncWrite + Unpin>(
+    mut w: W,
     mut rx: mpsc::UnboundedReceiver<Out>,
     queued: Arc<AtomicUsize>,
+    ping_every: Duration,
 ) -> Result<()> {
-    while let Some(o) = rx.recv().await {
+    loop {
+        let o = match tokio::time::timeout(ping_every, rx.recv()).await {
+            Ok(Some(o)) => o,
+            Ok(None) => return Ok(()),
+            Err(_) => {
+                write_msg(&mut w, &Msg::Ping).await?;
+                continue;
+            }
+        };
         match o {
             Out::Frame(body) => {
                 let r = write_frame(&mut w, &body).await;
@@ -482,7 +570,6 @@ async fn write_loop(
             }
         }
     }
-    Ok(())
 }
 
 /// Bricht die Aufgabe beim Fallenlassen ab.
@@ -624,6 +711,15 @@ impl Exchange {
         }
     }
 
+    /// Testhaken `hold_import`: Das Einspielen dauert, bis er gelöst ist.
+    async fn hold_import_for_test(&self) {
+        if let Some(hold) = self.node.hooks.hold_import.as_ref() {
+            while hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
     /// Größter Rahmen, den diese Seite schickt (Testhaken kann ihn senken).
     pub(crate) fn cap(&self) -> usize {
         self.node
@@ -662,13 +758,16 @@ impl Exchange {
             .map_err(|_| SyncError::Io(std::io::ErrorKind::BrokenPipe.into()))
     }
 
-    /// Schreibseite schließen und kurz warten, bis alles Eingereihte draußen ist.
-    async fn close(&mut self) {
+    /// Schreibseite schließen und kurz warten, bis alles Eingereihte draußen ist; `false`, wenn
+    /// das nicht gelang.
+    async fn close(&mut self) -> bool {
         let _ = self.out.send(Out::Close);
-        if !self.writer_done {
-            let _ = tokio::time::timeout(FAREWELL, &mut self.writer).await;
-            self.writer_done = true;
+        if self.writer_done {
+            return false;
         }
+        self.writer_done = true;
+        let done = tokio::time::timeout(FAREWELL, &mut self.writer).await;
+        matches!(done, Ok(Ok(Ok(()))))
     }
 
     /// Nachschieben, Wünsche, Zustand „abgeglichen“.
@@ -940,6 +1039,8 @@ impl Exchange {
                 data,
             } => self.on_chunk(hash, offset, total, data).await?,
             Msg::AttMissing { hash } => self.on_att_missing(hash)?,
+            // Verwirft schon die Leseaufgabe.
+            Msg::Ping => {}
             Msg::Bye => return Ok(false),
             Msg::Error { message, .. } => return Err(peer_error(&message)),
             Msg::DigestRoot {
@@ -1007,6 +1108,7 @@ impl Exchange {
     async fn import(&self, pkg: ChangePackage) -> Result<BTreeMap<String, i64>> {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
+        self.hold_import_for_test().await;
         let (report, vector) = with_store(&self.node.store, move |s| {
             let report = s.import_changes(&pkg, now_ms())?;
             Ok((report, s.version_vector()?))
@@ -1030,6 +1132,7 @@ impl Exchange {
     pub(crate) async fn import_repair(&self, pkg: ChangePackage) -> Result<usize> {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
+        self.hold_import_for_test().await;
         let report = with_store(&self.node.store, move |s| {
             Ok(s.import_repair(&pkg, now_ms())?)
         })
@@ -1041,7 +1144,10 @@ impl Exchange {
     /// `Bye`, Schreibseite schließen, kurz auf das Ende der Gegenstelle warten.
     async fn farewell(&mut self) {
         let _ = self.send(&Msg::Bye);
-        self.close().await;
+        if !self.close().await {
+            // Das `Bye` kam nicht hinaus (halb offene Verbindung): Es kommt auch keine Antwort.
+            return;
+        }
         let rx = &mut self.rx;
         let _ = tokio::time::timeout(FAREWELL, async {
             while let Some(Ok(_)) = rx.recv().await {}
@@ -1131,6 +1237,68 @@ mod tests {
         let mut m = v(&[("a", 3), ("b", 1)]);
         merge(&mut m, &v(&[("a", 2), ("b", 5), ("c", 1)]));
         assert_eq!(m, v(&[("a", 3), ("b", 5), ("c", 1)]));
+    }
+
+    /// Jedes Byte zählt: Ein Rahmen, der länger braucht als die Frist, kommt an; danach endet
+    /// die Stille mit `TimedOut`. Lebenszeichen erreichen die Sitzung nicht.
+    #[tokio::test]
+    async fn every_byte_counts_as_life() {
+        let limit = Duration::from_millis(200);
+        let (mut a, b) = tokio::io::duplex(1024);
+        let (tx, mut rx) = mpsc::channel(4);
+        let reader = tokio::spawn(read_loop(Alive::new(b, limit), tx));
+        write_msg(&mut a, &Msg::Ping).await.unwrap();
+        let body = encode(&Msg::DigestReq { bucket: 7 }).unwrap();
+        let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+        frame.extend(body);
+        let start = std::time::Instant::now();
+        for byte in frame.chunks(2) {
+            a.write_all(byte).await.unwrap();
+            tokio::time::sleep(limit / 8).await;
+        }
+        assert!(start.elapsed() > limit);
+        let m = rx.recv().await.unwrap().unwrap();
+        assert_eq!(m, Msg::DigestReq { bucket: 7 });
+        let e = rx.recv().await.unwrap().unwrap_err();
+        assert!(timed_out(&e), "{e}");
+        reader.await.unwrap();
+    }
+
+    /// Solange die Übergabe wartet, läuft die Frist nicht; danach beginnt sie neu.
+    #[tokio::test]
+    async fn blocked_handover_stops_the_clock() {
+        let limit = Duration::from_millis(200);
+        let (mut a, b) = tokio::io::duplex(1024);
+        let (tx, mut rx) = mpsc::channel(1);
+        tokio::spawn(read_loop(Alive::new(b, limit), tx));
+        for bucket in 0..2 {
+            write_msg(&mut a, &Msg::DigestReq { bucket }).await.unwrap();
+        }
+        tokio::time::sleep(limit * 3).await;
+        let start = std::time::Instant::now();
+        for bucket in 0..2 {
+            let m = rx.recv().await.unwrap().unwrap();
+            assert_eq!(m, Msg::DigestReq { bucket });
+        }
+        let e = rx.recv().await.unwrap().unwrap_err();
+        assert!(timed_out(&e), "{e}");
+        assert!(start.elapsed() >= limit * 9 / 10, "{:?}", start.elapsed());
+    }
+
+    /// Ein `Ping` geht nur raus, wenn sonst nichts geschrieben wurde.
+    #[tokio::test]
+    async fn writer_pings_when_quiet() {
+        let every = Duration::from_millis(100);
+        let (a, mut b) = tokio::io::duplex(1024);
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(write_loop(a, rx, Arc::new(AtomicUsize::new(0)), every));
+        let start = std::time::Instant::now();
+        assert_eq!(read_msg(&mut b).await.unwrap(), Msg::Ping);
+        assert!(start.elapsed() >= every);
+        let body = encode(&Msg::Resync).unwrap();
+        assert!(tx.send(Out::Frame(body)).is_ok());
+        assert_eq!(read_msg(&mut b).await.unwrap(), Msg::Resync);
+        assert_eq!(read_msg(&mut b).await.unwrap(), Msg::Ping);
     }
 
     #[test]
