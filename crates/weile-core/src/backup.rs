@@ -139,6 +139,29 @@ pub fn verify(path: &Path) -> Result<i64> {
     Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
 
+/// Kennung der Bibliothek, aus der eine Sicherung stammt (Einstellung `libraryId`). `None`, wenn
+/// die Datei fehlt, nicht lesbar ist oder (bei älteren Sicherungen) keine Kennung enthält.
+pub fn library_id_of(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let raw: String = c
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [crate::LIBRARY_ID_SETTING],
+            |r| r.get(0),
+        )
+        .ok()?;
+    serde_json::from_str::<String>(&raw)
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
 /// Alle Sicherungen in `dir`, neueste zuerst. Fremde Dateien werden übergangen.
 pub fn list(dir: &Path) -> Result<Vec<BackupInfo>> {
     let mut out = Vec::new();
@@ -183,7 +206,18 @@ pub fn path_of(dir: &Path, file_name: &str) -> Result<PathBuf> {
 
 /// Löscht Sicherungen außerhalb der Aufbewahrung; gibt die gelöschten Dateinamen zurück.
 pub fn prune(dir: &Path, now: i64) -> Result<Vec<String>> {
-    let all = list(dir)?;
+    prune_matching(dir, now, |_| true)
+}
+
+/// Wie [`prune`], aber nur für die Sicherungen, für die `ours` zutrifft. Alle anderen bleiben
+/// unangetastet und zählen auch nicht für die Aufbewahrung (z. B. Sicherungen einer anderen
+/// Bibliothek im selben zweiten Sicherungsort).
+pub fn prune_matching(
+    dir: &Path,
+    now: i64,
+    ours: impl Fn(&BackupInfo) -> bool,
+) -> Result<Vec<String>> {
+    let all: Vec<_> = list(dir)?.into_iter().filter(|b| ours(b)).collect();
     let keep = keep_set(&all, now);
     let mut removed = Vec::new();
     for b in all.into_iter().filter(|b| !keep.contains(&b.file_name)) {
@@ -324,7 +358,8 @@ impl crate::Store {
             })?;
         }
         crate::db::migrate(&mut conn)?;
-        let store = Self::from_connection(conn)?;
+        let mut store = Self::from_connection(conn)?;
+        store.ensure_library_id()?;
         let mut warnings = Vec::new();
         if let Err(e) = store.daily_backup(default_dir, now) {
             warnings.push(tr!(
@@ -402,12 +437,27 @@ impl crate::Store {
         }
         self.mirror_attachments(&dir)?;
         create(&self.conn, &dir, Reason::BeforeRestore, now)?;
+        // Ältere Sicherungen tragen noch keine Kennung; die Bibliothek behält dann ihre. Die
+        // Sicherungsorte gelten wie heute eingestellt, nicht wie zur Zeit der Sicherung: Sonst
+        // schaltete das Zurückspielen den zweiten Sicherungsort still ab.
+        let id = self.library_id()?;
+        let kept: Vec<_> = [DIR_SETTING, crate::second::DIR_SETTING]
+            .into_iter()
+            .map(|k| Ok((k, self.get_setting(k)?)))
+            .collect::<Result<_>>()?;
         self.conn.restore(
             rusqlite::MAIN_DB,
             &src,
             None::<fn(rusqlite::backup::Progress)>,
         )?;
         crate::db::migrate(&mut self.conn)?;
+        if let (Some(id), None) = (id, self.library_id()?) {
+            self.set_setting(crate::LIBRARY_ID_SETTING, &serde_json::Value::String(id))?;
+        }
+        for (key, value) in kept {
+            let value = value.unwrap_or_else(|| serde_json::Value::String(String::new()));
+            self.set_setting(key, &value)?;
+        }
         self.refresh_after_restore()?;
         self.restore_attachments(&dir)?;
         prune(&dir, now)?;
@@ -497,5 +547,32 @@ mod tests {
         assert_eq!(keep.len(), 3);
         let keep = keep_set(&all, T + 31 * DAY);
         assert_eq!(keep.len(), 1); // nur noch der jüngste des Tages
+    }
+
+    #[test]
+    fn prune_matching_ignores_others() {
+        let dir = std::env::temp_dir().join(format!("weile-prune-matching-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ours = HashSet::new();
+        // Je 10 tägliche Sicherungen „unsere“ (12:05) und „fremde“ (12:06), im Abstand eines Tages.
+        for i in 0..10 {
+            let a = b(T - i * DAY, Reason::Daily);
+            let f = b(T + 60_000 - i * DAY, Reason::Daily);
+            std::fs::write(dir.join(&a.file_name), b"x").unwrap();
+            std::fs::write(dir.join(&f.file_name), b"x").unwrap();
+            ours.insert(a.file_name);
+        }
+        let now = T + 120_000;
+        let removed = prune_matching(&dir, now, |b| ours.contains(&b.file_name)).unwrap();
+        // 7 Tage + 1 weitere Woche/Monat bleiben von unseren; gelöscht wird nur aus unseren.
+        assert!(!removed.is_empty());
+        assert!(removed.iter().all(|f| ours.contains(f)));
+        let left = list(&dir).unwrap();
+        assert_eq!(
+            left.iter().filter(|b| !ours.contains(&b.file_name)).count(),
+            10
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

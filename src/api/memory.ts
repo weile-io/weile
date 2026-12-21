@@ -766,6 +766,15 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async resetBackupDir(): Promise<never> {
       throw new Error(t('Backups gibt es nur in der Desktop-App'));
     },
+    async chooseSecondBackupDir(): Promise<never> {
+      throw new Error(t('Backups gibt es nur in der Desktop-App'));
+    },
+    async resetSecondBackupDir(): Promise<never> {
+      throw new Error(t('Backups gibt es nur in der Desktop-App'));
+    },
+    async createLibraryFromBackup(): Promise<never> {
+      throw new Error(t('Den Speicherort gibt es nur in der Desktop-App'));
+    },
     async clearBackupWarnings() {},
     onBackupWarning: () => () => {},
     async setAgentAccess() {

@@ -99,6 +99,9 @@ export function LibraryView({ api, onSwitched = () => window.location.reload() }
         <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('open', async () => handleOpen(await api.openLibrary(false)))}>
           {t('Andere Bibliothek öffnen …')}
         </button>
+        <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('restore', async () => handleOpen(await api.createLibraryFromBackup()))}>
+          {t('Bibliothek aus Sicherung anlegen …')}
+        </button>
         {status.defaultHasLibrary && (
           <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('default', async () => handleOpen(await api.openLibrary(true)))}>
             {t('Bibliothek im Standardordner öffnen')}
@@ -109,6 +112,12 @@ export function LibraryView({ api, onSwitched = () => window.location.reload() }
         {tj(
           '{move} kopiert alles in einen leeren Ordner, prüft die Kopie und arbeitet dann dort weiter; vorher wird ein Backup angelegt. Der alte Ordner bleibt, bis du ihn löschst. {open} wechselt zu einer vorhandenen Bibliothek (z. B. auf einer externen Platte); die jetzige bleibt unverändert.',
           { move: <strong>{t('Verschieben')}</strong>, open: <strong>{t('Andere Bibliothek öffnen')}</strong> },
+        )}
+      </p>
+      <p className="wl-hint">
+        {tj(
+          '{restore} holt eine Bibliothek aus einer Sicherungsdatei zurück, z. B. aus dem zweiten Sicherungsort nach einem Plattenausfall: Sicherung wählen, dann einen leeren Ordner. Anhänge werden aus dem Ordner attachments neben der Sicherung übernommen.',
+          { restore: <strong>{t('Bibliothek aus Sicherung anlegen')}</strong> },
         )}
       </p>
 

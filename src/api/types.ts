@@ -311,6 +311,12 @@ export interface WeileApi {
   /** Ordnerdialog; `null` bei Abbruch. Sichert gleich in den neuen Ordner. */
   chooseBackupDir(): Promise<BackupStatus | null>;
   resetBackupDir(): Promise<BackupStatus>;
+  /** Ordnerdialog für den zweiten Sicherungsort; `null` bei Abbruch. Sichert gleich und kopiert. */
+  chooseSecondBackupDir(): Promise<BackupStatus | null>;
+  /** Zweiten Sicherungsort abschalten (die Dateien dort bleiben). */
+  resetSecondBackupDir(): Promise<BackupStatus>;
+  /** Sicherung und leeren Ordner wählen, dort eine Bibliothek anlegen und wechseln. Danach neu laden. */
+  createLibraryFromBackup(): Promise<LibraryOpenResult>;
   clearBackupWarnings(): Promise<void>;
   /** Ein Backup ist fehlgeschlagen (Details in `backupStatus().warnings`). */
   onBackupWarning(handler: () => void): () => void;

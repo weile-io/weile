@@ -17,6 +17,7 @@ function desktop(initial: Partial<BackupStatus> = {}) {
       { fileName: 'b1.db', createdAt: NOW - 86_400_000 * 2, size: 900, reason: 'beforeMigration' },
     ],
     warnings: [],
+    second: null,
     ...initial,
   };
   api.backupStatus = vi.fn(async () => status);
@@ -28,8 +29,18 @@ function desktop(initial: Partial<BackupStatus> = {}) {
   api.chooseBackupDir = vi.fn(async () => (status = { ...status, dir: '/extern', isDefault: false }));
   api.resetBackupDir = vi.fn(async () => (status = { ...status, dir: '/daten/backups', isDefault: true }));
   api.clearBackupWarnings = vi.fn(async () => {});
+  api.chooseSecondBackupDir = vi.fn(
+    async () =>
+      (status = {
+        ...status,
+        second: { dir: '/Users/a/Dropbox/Weile', service: 'Dropbox', newestAt: NOW, stale: false, error: null },
+      }),
+  );
+  api.resetSecondBackupDir = vi.fn(async () => (status = { ...status, second: null }));
   return api;
 }
+
+const SECOND = { dir: '/Users/a/Dropbox/Weile', service: 'Dropbox', newestAt: NOW - 3_600_000, stale: false, error: null };
 
 describe('BackupSettings', () => {
   it('zeigt nichts in der Browser-Vorschau', async () => {
@@ -106,5 +117,51 @@ describe('BackupSettings', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Backups' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'Backups' })).toBeInTheDocument();
     expect(await screen.findByText('Backups gibt es nur in der Desktop-App.')).toBeInTheDocument();
+  });
+
+  describe('Zweiter Sicherungsort', () => {
+    it('ohne Ordner: Erklärung und Knopf zum Wählen', async () => {
+      const api = desktop();
+      render(<BackupSettings api={api} />);
+      const section = await screen.findByRole('group', { name: 'Zweiter Sicherungsort' });
+      expect(section).toHaveTextContent('Schützt, wenn die Festplatte ausfällt.');
+      fireEvent.click(within(section).getByRole('button', { name: 'Zweiten Sicherungsort wählen …' }));
+      expect(await within(section).findByText('/Users/a/Dropbox/Weile')).toBeInTheDocument();
+      expect(api.chooseSecondBackupDir).toHaveBeenCalledOnce();
+    });
+
+    it('zeigt Dienst und letzte Kopie', async () => {
+      const api = desktop({ second: SECOND });
+      render(<BackupSettings api={api} />);
+      const section = await screen.findByRole('group', { name: 'Zweiter Sicherungsort' });
+      expect(section).toHaveTextContent('Wird von Dropbox hochgeladen.');
+      expect(section).toHaveTextContent('Letzte Kopie:');
+      expect(within(section).queryByRole('alert')).toBeNull();
+    });
+
+    it('veraltet: deutlicher Hinweis', async () => {
+      const api = desktop({ second: { ...SECOND, newestAt: NOW - 4 * 86_400_000, stale: true } });
+      render(<BackupSettings api={api} />);
+      const section = await screen.findByRole('group', { name: 'Zweiter Sicherungsort' });
+      expect(within(section).getByRole('alert')).toHaveTextContent('Seit mehr als 3 Tagen keine Kopie am zweiten Sicherungsort.');
+    });
+
+    it('zeigt einen Fehler', async () => {
+      const api = desktop({ second: { ...SECOND, newestAt: null, stale: true, error: 'Zweiter Sicherungsort nicht erreichbar: /x' } });
+      render(<BackupSettings api={api} />);
+      const section = await screen.findByRole('group', { name: 'Zweiter Sicherungsort' });
+      expect(section).toHaveTextContent('Zweiter Sicherungsort nicht erreichbar: /x');
+      expect(section).toHaveTextContent('Noch keine Kopie.');
+    });
+
+    it('Entfernen schaltet ab, die Dateien bleiben', async () => {
+      const api = desktop({ second: SECOND });
+      render(<BackupSettings api={api} />);
+      const section = await screen.findByRole('group', { name: 'Zweiter Sicherungsort' });
+      expect(section).toHaveTextContent('Die Dateien im Ordner bleiben');
+      fireEvent.click(within(section).getByRole('button', { name: 'Entfernen' }));
+      await waitFor(() => expect(api.resetSecondBackupDir).toHaveBeenCalledOnce());
+      expect(await within(section).findByRole('button', { name: 'Zweiten Sicherungsort wählen …' })).toBeInTheDocument();
+    });
   });
 });

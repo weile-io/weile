@@ -33,6 +33,8 @@ pub struct Status {
     /// Neueste zuerst.
     pub backups: Vec<BackupInfo>,
     pub warnings: Vec<String>,
+    /// Zweiter Sicherungsort; `None`, wenn keiner eingerichtet ist.
+    pub second: Option<weile_core::second::SecondStatus>,
 }
 
 /// Standardordner: `backups/` neben der Datenbank.
@@ -54,13 +56,17 @@ pub fn status<R: Runtime>(app: &AppHandle<R>, store: &Store) -> Result<Status, S
             .lock()
             .map(|w| w.clone())
             .unwrap_or_default(),
+        second: crate::second_backup::status(app, store),
     })
 }
 
 pub fn add_warning<R: Runtime>(app: &AppHandle<R>, text: String) {
     eprintln!("weile: {text}");
     if let Ok(mut w) = app.state::<State>().warnings.lock() {
-        w.push(text);
+        // Dieselbe Meldung (z. B. stündlich derselbe Fehler) nur einmal.
+        if !w.contains(&text) {
+            w.push(text);
+        }
     }
     let _ = app.emit("backup-warning", ());
 }
@@ -128,6 +134,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             store.optimize();
             store.daily_backup(&default, crate::now())
         };
+        crate::second_backup::kick(&app);
         if let Err(e) = result {
             add_warning(
                 &app,

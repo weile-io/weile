@@ -176,3 +176,77 @@ fn configured_dir_is_used_and_newer_schema_is_refused() {
     }
     assert!(Store::open(&newer).is_err());
 }
+
+// ------------------------------------------------------------ Kennung der Bibliothek
+
+#[test]
+fn library_id_is_created_once() {
+    let d = tmp("libid-once");
+    let mut s = Store::open(&d.0.join("c.db")).unwrap();
+    assert_eq!(s.library_id().unwrap(), None);
+    let a = s.ensure_library_id().unwrap();
+    let b = s.ensure_library_id().unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.len(), 36);
+    assert_eq!(s.library_id().unwrap(), Some(a));
+}
+
+#[test]
+fn backup_carries_library_id() {
+    let d = tmp("libid-backup");
+    let bdir = d.0.join("backups");
+    let mut s = Store::open(&d.0.join("c.db")).unwrap();
+    let id = s.ensure_library_id().unwrap();
+    let info = s.backup_now(&bdir, Reason::Manual, T0).unwrap();
+    assert_eq!(backup::library_id_of(&bdir.join(&info.file_name)), Some(id));
+}
+
+#[test]
+fn library_id_of_old_backup_is_none() {
+    let d = tmp("libid-old");
+    let bdir = d.0.join("backups");
+    let s = Store::open(&d.0.join("c.db")).unwrap();
+    let info = s.backup_now(&bdir, Reason::Manual, T0).unwrap();
+    assert_eq!(backup::library_id_of(&bdir.join(&info.file_name)), None);
+    assert_eq!(backup::library_id_of(&d.0.join("gibt-es-nicht.db")), None);
+}
+
+#[test]
+fn open_with_backups_sets_id_before_the_daily_backup() {
+    let d = tmp("libid-open");
+    let bdir = d.0.join("backups");
+    let (s, _) = Store::open_with_backups(&d.0.join("c.db"), &bdir, T0).unwrap();
+    let id = s.library_id().unwrap().expect("Kennung");
+    let daily = &backup::list(&bdir).unwrap()[0];
+    assert_eq!(
+        backup::library_id_of(&bdir.join(&daily.file_name)),
+        Some(id)
+    );
+}
+
+#[test]
+fn restoring_an_old_backup_keeps_the_library_id() {
+    let d = tmp("libid-restore");
+    let bdir = d.0.join("backups");
+    let mut s = Store::open(&d.0.join("c.db")).unwrap();
+    let old = s.backup_now(&bdir, Reason::Manual, T0).unwrap(); // noch ohne Kennung
+    let id = s.ensure_library_id().unwrap();
+    s.restore_backup(&bdir, &old.file_name, T0 + 1000).unwrap();
+    assert_eq!(s.library_id().unwrap(), Some(id));
+}
+
+#[test]
+fn restoring_keeps_backup_folders_of_today() {
+    let d = tmp("restore-dirs");
+    let bdir = d.0.join("backups");
+    let mut s = Store::open(&d.0.join("c.db")).unwrap();
+    let old = s.backup_now(&bdir, Reason::Manual, T0).unwrap(); // vor dem Einrichten
+    let second = d.0.join("cloud");
+    s.set_setting(
+        weile_core::second::DIR_SETTING,
+        &json!(second.to_str().unwrap()),
+    )
+    .unwrap();
+    s.restore_backup(&bdir, &old.file_name, T0 + 1000).unwrap();
+    assert_eq!(s.second_backup_dir(), Some(second));
+}

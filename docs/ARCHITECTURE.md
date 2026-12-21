@@ -894,6 +894,37 @@ backups (so far only a notice in Settings).
   adds little, and a lost key means all data is lost. Later optionally for backups in third-party
   folders (cloud).
 
+#### Second backup location (implemented 21.12.2026, F25)
+
+Goal: protection against disk failure. Backups live by default on the same disk as the library.
+Design: `docs/superpowers/specs/2026-12-21-zweiter-sicherungsort-design.md` (with the discarded
+alternatives: Git push, restic/rustic, a transaction log via Litestream or the SQLite session
+extension).
+
+**Implementation status** (`crates/weile-core/src/second.rs`, `src-tauri/src/second_backup.rs`,
+`src/components/BackupSettings.tsx`):
+- Setting `secondBackupDir` (written by the backend only, folder dialog). Not allowed: the local
+  backup folder or anything inside it or inside the library.
+- **Library ID** `libraryId` (UUID, created on open if missing). It is part of every backup;
+  restoring an older backup without an ID keeps the current one.
+- **Copying** after every backup, at startup and hourly, never in parallel and without holding the
+  store lock: own backups that are missing in the second folder or differ in size are copied via
+  `.tmp` + rename and verified (`integrity_check`); attachments are mirrored (only added). Backups
+  without the own ID are neither copied nor deleted.
+- **Clean-up** in the second folder with the same retention, restricted to the own ID
+  (`backup::prune_matching`), so several libraries can share one folder.
+- **Unreachable folder** (drive not mounted) is never created, otherwise the "second" copy would
+  silently land on the local disk. Error as a backup warning (the same message only once), caught
+  up on the next run.
+- **Stale:** no own copy newer than 3 days → warning in the backup view, and once a day as a
+  backup warning.
+- **Restoring on a new computer:** "Library location" → "Create library from backup …": choose a
+  backup file and an empty folder; the backup is verified, stored as `weile.db`, `attachments/`
+  next to the backup is copied (a notice if it is missing), then the app switches to it like
+  "Open another library".
+- Weile writes into the folder; uploading is the sync service's job. Whether it uploaded is not
+  visible (OPEN_ITEMS 2b).
+
 #### Attachments (implemented 13.12.2026, F23)
 
 **Implementation status** (`crates/weile-core/src/attachments.rs`, `src-tauri/src/attachments.rs`,

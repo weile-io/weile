@@ -48,6 +48,10 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Automatic database backups (daily and before every update, verified with `integrity_check`,
   kept 7 days / 4 weeks / 12 months) with restore under "…" → Backups (its own view, also in the
   command palette); target folder selectable (default `backups/` next to the database).
+- Second backup location against disk failure: every backup (with attachments) is also copied,
+  verified, to a second folder such as a cloud folder; a warning appears if no copy is newer than
+  3 days. "Library location" → "Create library from backup …" restores a library from such a
+  file, e.g. on a new computer.
 - Export to a selectable folder (system dialog, remembers the choice; initially Downloads):
   `json/` (lossless, with history, people under `json/personen/`), `markdown/` (with YAML front
   matter and Obsidian links), `anhaenge/` (the attachment files) and `personen.vcf`. The vCard-only

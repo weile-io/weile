@@ -15,6 +15,14 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Added
 
+- **Second backup location** (Settings → Data → Backups, desktop): a verified copy of every
+  backup, with attachments, in a second folder – typically a cloud folder (iCloud Drive, Dropbox,
+  OneDrive, Nextcloud …) or another disk – so a failed disk no longer takes the backups with it.
+  Copies happen after every backup, at startup and hourly; old copies are cleaned up by the same
+  rule as local backups, but only this library's (each library now has a fixed ID, so several
+  libraries can share one folder). If the folder is unreachable, or no copy is newer than 3 days,
+  Weile warns. New in "Library location": **"Create library from backup …"** rebuilds a library
+  from a backup file, for example on a new computer.
 - **Mail inbox** (Settings → Mail inbox, desktop, off by default): send notes from your phone by
   mail. Weile fetches a mailbox of your own by IMAP over TLS (at startup, every 5 minutes and with
   "Check now") and makes every mail from an allowed sender a note: the subject becomes the title,

@@ -107,3 +107,101 @@ fn verify_rejects_folders_without_library() {
     drop(library_in(&d.0));
     library::verify_library(&d.0).unwrap();
 }
+
+// ------------------------------------------------------- Bibliothek aus Sicherung anlegen
+
+/// Bibliothek mit Dokument und Anhang, gesichert nach `<dir>/backups`; gibt Sicherung und Kennung zurück.
+fn backed_up(dir: &std::path::Path) -> (PathBuf, String, String) {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut s = library_in(dir);
+    let id = s.ensure_library_id().unwrap();
+    let doc = s.create_document(T0, "UTC", None).unwrap().id;
+    s.set_title(&doc, "Gerettet", T0).unwrap();
+    let att = s
+        .add_attachment("bild.png", "image/png", b"png", T0)
+        .unwrap();
+    let info = s
+        .backup_now(&dir.join("backups"), Reason::Manual, T0)
+        .unwrap();
+    (
+        dir.join("backups").join(info.file_name),
+        id,
+        att.attachment.hash,
+    )
+}
+
+#[test]
+fn restore_creates_openable_library() {
+    let d = tmp("from-backup");
+    let (file, _, hash) = backed_up(&d.0.join("alt"));
+    let target = d.0.join("neu");
+    std::fs::create_dir_all(&target).unwrap();
+
+    let report = library::create_from_backup(&file, &target).unwrap();
+    assert!(!report.attachments_missing);
+    assert_eq!(report.attachments_copied, 1);
+    library::verify_library(&target).unwrap();
+    let s = library_in(&target);
+    let titles: Vec<_> = s
+        .list_documents(None, None, None)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.title)
+        .collect();
+    assert_eq!(titles, vec!["Gerettet".to_string()]);
+    let (_, path) = s.attachment_path(&hash).unwrap();
+    assert!(path.is_file());
+    assert!(!target.join("weile.db.tmp").exists());
+}
+
+#[test]
+fn restore_keeps_library_id() {
+    let d = tmp("from-backup-id");
+    let (file, id, _) = backed_up(&d.0.join("alt"));
+    let target = d.0.join("neu");
+    library::create_from_backup(&file, &target).unwrap();
+    assert_eq!(library_in(&target).library_id().unwrap(), Some(id));
+}
+
+#[test]
+fn restore_without_attachments_warns() {
+    let d = tmp("from-backup-noatt");
+    let (file, _, _) = backed_up(&d.0.join("alt"));
+    // Nur die Datei liegt woanders, ohne attachments/ daneben.
+    let lone = d.0.join("einzeln");
+    std::fs::create_dir_all(&lone).unwrap();
+    let copy = lone.join(file.file_name().unwrap());
+    std::fs::copy(&file, &copy).unwrap();
+    let target = d.0.join("neu");
+    let report = library::create_from_backup(&copy, &target).unwrap();
+    assert!(report.attachments_missing);
+    assert_eq!(report.attachments_copied, 0);
+    library::verify_library(&target).unwrap();
+}
+
+#[test]
+fn restore_into_non_empty_dir_fails() {
+    let d = tmp("from-backup-full");
+    let (file, _, _) = backed_up(&d.0.join("alt"));
+    let target = d.0.join("neu");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("notiz.txt"), b"meins").unwrap();
+    assert!(library::create_from_backup(&file, &target).is_err());
+    let left: Vec<_> = std::fs::read_dir(&target).unwrap().collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(std::fs::read(target.join("notiz.txt")).unwrap(), b"meins");
+}
+
+#[test]
+fn restore_from_newer_version_fails() {
+    let d = tmp("from-backup-newer");
+    let (file, _, _) = backed_up(&d.0.join("alt"));
+    {
+        let c = rusqlite::Connection::open(&file).unwrap();
+        c.pragma_update(None, "user_version", db::SCHEMA_VERSION + 1)
+            .unwrap();
+    }
+    let target = d.0.join("neu");
+    assert!(library::create_from_backup(&file, &target).is_err());
+    assert!(!target.join(library::DB_FILE).exists());
+}
