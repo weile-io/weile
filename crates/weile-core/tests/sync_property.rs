@@ -1,0 +1,1004 @@
+//! Eigenschaftstests (Sync-Etappe 2, Task 11): Zwei bzw. drei Geräte bearbeiten zufällig, tauschen
+//! (auch abgeschnittene) Pakete aus und gleichen danach bis zur Ruhe ab. Am Ende müssen alle
+//! Geräte denselben Stand zeigen, und keine Version darf verloren gehen, außer eine Löschung deckt
+//! sie.
+//!
+//! Zufall über einen eigenen SplitMix64 mit festem Seed (keine neuen Crates). Anzahl der Seeds per
+//! `WEILE_SYNC_SEEDS`, ein einzelner Seed per `WEILE_SYNC_SEED` (zum Nachstellen).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::time::Instant;
+
+use serde_json::{json, Value};
+use weile_core::backup::Reason;
+use weile_core::blocks::TASK_TYPE;
+use weile_core::*;
+
+const TZ: &str = "Europe/Berlin";
+const SEC: i64 = 1_000;
+const MIN: i64 = 60_000;
+const T0: i64 = 1_796_000_000_000;
+const STEPS: usize = 60;
+const MAX_ROUNDS: usize = 20;
+const SEED_SPACE: u64 = 1_000_000;
+
+// ------------------------------------------------------------------ Zufall
+
+/// SplitMix64 (Steele, Lea, Flood 2014): klein, schnell, mit festem Seed reproduzierbar.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Gleichverteilt in `0..n` (`n > 0`).
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    /// Gleichverteilt in `lo..=hi`.
+    fn range(&mut self, lo: i64, hi: i64) -> i64 {
+        lo + (self.next() % (hi - lo + 1) as u64) as i64
+    }
+
+    fn coin(&mut self) -> bool {
+        self.next() & 1 == 1
+    }
+
+    fn pick<'a, T>(&mut self, v: &'a [T]) -> Option<&'a T> {
+        if v.is_empty() {
+            None
+        } else {
+            Some(&v[self.below(v.len())])
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Geräte
+
+/// Räumt das Temp-Verzeichnis am Testende weg.
+struct TempDir(PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tmp() -> TempDir {
+    let d = std::env::temp_dir().join(format!("weile-property-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&d).unwrap();
+    TempDir(d)
+}
+
+struct Device {
+    name: String,
+    path: PathBuf,
+    store: Store,
+    /// Uhrversatz dieses Geräts gegenüber der gemeinsamen Zeit.
+    offset: i64,
+    /// Hier angelegte leere Dokumente, die später verworfen werden sollen.
+    empties: Vec<String>,
+    /// Höchstes schon gemerktes eigenes `seq`.
+    seen: i64,
+}
+
+/// Gemerkter Protokolleintrag: Ursprungsgerät, höchstes `seq`, Ziel.
+#[derive(Clone)]
+struct Remembered {
+    origin: String,
+    seq: i64,
+    target: SyncObject,
+}
+
+#[derive(Default)]
+struct Stats {
+    seeds: usize,
+    rounds: usize,
+    packages: usize,
+    conflicts_resolved: usize,
+    questions_answered: usize,
+    purges: usize,
+    remembered: usize,
+    r9_cases: usize,
+    keep_lifted: usize,
+}
+
+struct Run {
+    seed: u64,
+    rng: Rng,
+    /// Zuerst die Geräte, dann das Verzeichnis: so werden die Stores vor dem Löschen geschlossen.
+    devs: Vec<Device>,
+    dir: TempDir,
+    now: i64,
+    counter: u64,
+    memory: BTreeMap<String, Remembered>,
+    /// Pakete über Dateien (`write_to`/`read_from`) transportieren.
+    via_files: bool,
+    stats: Stats,
+    /// Letzte Aktion (Nummer in `try_act`), für die Spur.
+    action: usize,
+    /// Spur auf stderr (`WEILE_SYNC_TRACE`).
+    trace: bool,
+}
+
+fn para(id: &str, s: &str) -> Block {
+    Block {
+        id: id.into(),
+        kind: "paragraph".into(),
+        props: json!({}),
+        content: Some(text_content(s)),
+        children: vec![],
+    }
+}
+
+fn task(id: &str, s: &str) -> Block {
+    Block {
+        id: id.into(),
+        kind: TASK_TYPE.into(),
+        props: json!({"checked": false}),
+        content: Some(text_content(s)),
+        children: vec![],
+    }
+}
+
+fn text_content(s: &str) -> Value {
+    json!([{"type": "text", "text": s, "styles": {}}])
+}
+
+fn target_of(e: &PackageEntry) -> SyncObject {
+    let r = &e.record;
+    let s = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
+    match e.kind {
+        ChangeKind::Person => SyncObject::Person(s("person_id").unwrap()),
+        ChangeKind::Deletion => match s("target_kind").as_deref() {
+            Some("person") => SyncObject::Person(s("target_id").unwrap()),
+            _ => SyncObject::Document(s("target_id").unwrap()),
+        },
+        _ => SyncObject::Document(s("document_id").unwrap()),
+    }
+}
+
+/// Alle Pfade (Indexfolgen) der Blöcke eines Baums, in Dokument-Reihenfolge.
+fn paths(blocks: &[Block]) -> Vec<Vec<usize>> {
+    fn walk(blocks: &[Block], prefix: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        for (i, b) in blocks.iter().enumerate() {
+            prefix.push(i);
+            out.push(prefix.clone());
+            walk(&b.children, prefix, out);
+            prefix.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, &mut Vec::new(), &mut out);
+    out
+}
+
+fn list_at<'a>(blocks: &'a mut Vec<Block>, parent: &[usize]) -> &'a mut Vec<Block> {
+    let mut list = blocks;
+    for &i in parent {
+        list = &mut list[i].children;
+    }
+    list
+}
+
+fn block_at<'a>(blocks: &'a mut Vec<Block>, path: &[usize]) -> &'a mut Block {
+    let (last, parent) = path.split_last().unwrap();
+    &mut list_at(blocks, parent)[*last]
+}
+
+fn remove_at(blocks: &mut Vec<Block>, path: &[usize]) -> Block {
+    let (last, parent) = path.split_last().unwrap();
+    list_at(blocks, parent).remove(*last)
+}
+
+/// Pakete zwischen Geräten: `known` des Empfängers, `limit` wie angegeben.
+fn package_between(from: &Store, to: &Store, limit: usize) -> ChangePackage {
+    from.export_changes(&to.version_vector().unwrap(), limit)
+        .unwrap()
+}
+
+impl Run {
+    fn new(seed: u64, devices: usize, via_files: bool) -> Run {
+        let dir = tmp();
+        let mut rng = Rng::new(seed);
+        let path0 = dir.0.join("dev-0.db");
+        let mut first = Store::open(&path0).unwrap().with_device("dev-0").unwrap();
+        first.ensure_library_id().unwrap();
+        let mut devs = Vec::new();
+        for n in 1..devices {
+            let name = format!("dev-{n}");
+            let info = first.backup_now(&dir.0, Reason::Manual, T0).unwrap();
+            let path = dir.0.join(format!("{name}.db"));
+            std::fs::rename(first.backup_dir(&dir.0).join(&info.file_name), &path).unwrap();
+            let store = Store::open(&path).unwrap().with_device(&name).unwrap();
+            devs.push(Device {
+                name,
+                path,
+                store,
+                offset: rng.range(-5 * MIN, 5 * MIN),
+                empties: vec![],
+                seen: 0,
+            });
+        }
+        devs.insert(
+            0,
+            Device {
+                name: "dev-0".into(),
+                path: path0,
+                store: first,
+                offset: rng.range(-5 * MIN, 5 * MIN),
+                empties: vec![],
+                seen: 0,
+            },
+        );
+        Run {
+            seed,
+            rng,
+            devs,
+            dir,
+            now: T0,
+            counter: 0,
+            memory: BTreeMap::new(),
+            via_files,
+            stats: Stats::default(),
+            action: 0,
+            trace: std::env::var_os("WEILE_SYNC_TRACE").is_some(),
+        }
+    }
+
+    fn fail(&self, msg: impl std::fmt::Display) -> ! {
+        panic!("Seed {}: {msg}", self.seed)
+    }
+
+    fn tick(&mut self) {
+        self.now += self.rng.range(SEC, 2 * MIN);
+    }
+
+    fn at(&self, d: usize) -> i64 {
+        self.now + self.devs[d].offset
+    }
+
+    fn word(&mut self) -> String {
+        const WORDS: &[&str] = &["Apfel", "Birke", "Kran", "Moos", "Wolke", "Ziegel", "Fluss"];
+        self.counter += 1;
+        let w = WORDS[self.rng.below(WORDS.len())];
+        format!("{w} {}", self.counter)
+    }
+
+    fn block_id(&mut self) -> String {
+        self.counter += 1;
+        format!("s{}-b{}", self.seed, self.counter)
+    }
+
+    fn new_block(&mut self) -> Block {
+        let id = self.block_id();
+        let text = self.word();
+        if self.rng.coin() {
+            task(&id, &text)
+        } else {
+            para(&id, &text)
+        }
+    }
+
+    fn live_docs(&self, d: usize) -> Vec<String> {
+        self.devs[d]
+            .store
+            .list_all_documents()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect()
+    }
+
+    fn trashed_docs(&self, d: usize) -> Vec<String> {
+        self.devs[d]
+            .store
+            .list_trash()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect()
+    }
+
+    fn live_people(&self, d: usize) -> Vec<String> {
+        self.devs[d]
+            .store
+            .list_people(None, None)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect()
+    }
+
+    fn trashed_people(&self, d: usize) -> Vec<String> {
+        self.devs[d]
+            .store
+            .list_trashed_people()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect()
+    }
+
+    /// Ändert die Blöcke eines zufälligen sichtbaren Dokuments mit `edit`; `false`, wenn es keines
+    /// gibt oder `edit` nichts tun konnte.
+    fn edit_blocks(&mut self, d: usize, edit: fn(&mut Run, &mut Vec<Block>) -> bool) -> bool {
+        let docs = self.live_docs(d);
+        let Some(id) = self.rng.pick(&docs).cloned() else {
+            return false;
+        };
+        let mut blocks = self.devs[d].store.get_document(&id).unwrap().blocks;
+        if !edit(self, &mut blocks) {
+            return false;
+        }
+        let now = self.at(d);
+        if let Err(e) = self.devs[d].store.save_document(&id, &blocks, now) {
+            self.fail(format!("save_document {id} auf {}: {e}", self.devs[d].name));
+        }
+        true
+    }
+
+    /// Ein zufälliger Bearbeitungsschritt auf Gerät `d` (kein Transport).
+    fn act(&mut self, d: usize) {
+        loop {
+            if self.try_act(d) {
+                return;
+            }
+        }
+    }
+
+    fn try_act(&mut self, d: usize) -> bool {
+        let now = self.at(d);
+        let action = self.rng.below(19);
+        self.action = action;
+        match action {
+            // Notiz mit 1–3 Absätzen bzw. Aufgaben.
+            0 | 1 => {
+                let id = self.devs[d]
+                    .store
+                    .create_document(now, TZ, None)
+                    .unwrap()
+                    .id;
+                let n = self.rng.range(1, 3);
+                let blocks: Vec<Block> = (0..n).map(|_| self.new_block()).collect();
+                self.devs[d].store.save_document(&id, &blocks, now).unwrap();
+                true
+            }
+            // Text eines Blocks ändern.
+            2 | 3 => self.edit_blocks(d, |run, blocks| {
+                let all = paths(blocks);
+                let Some(p) = run.rng.pick(&all).cloned() else {
+                    return false;
+                };
+                let text = run.word();
+                block_at(blocks, &p).content = Some(text_content(&text));
+                true
+            }),
+            // Aufgabe abhaken bzw. zurücknehmen.
+            4 => {
+                let docs = self.live_docs(d);
+                let Some(id) = self.rng.pick(&docs).cloned() else {
+                    return false;
+                };
+                let blocks = self.devs[d].store.get_document(&id).unwrap().blocks;
+                let mut tasks = Vec::new();
+                for p in paths(&blocks) {
+                    let mut list = &blocks;
+                    let (last, parent) = p.split_last().unwrap();
+                    for &i in parent {
+                        list = &list[i].children;
+                    }
+                    let blk = &list[*last];
+                    if blk.kind == TASK_TYPE {
+                        tasks.push((blk.id.clone(), blocks::is_checked(&blk.props)));
+                    }
+                }
+                let Some((bid, checked)) = self.rng.pick(&tasks).cloned() else {
+                    return false;
+                };
+                self.devs[d]
+                    .store
+                    .set_task_checked(&id, &bid, !checked, now)
+                    .unwrap();
+                true
+            }
+            // Block einfügen, oben oder als Kind.
+            5 | 6 => self.edit_blocks(d, |run, blocks| {
+                let all = paths(blocks);
+                let parent: Vec<usize> = if run.rng.coin() {
+                    run.rng.pick(&all).cloned().unwrap_or_default()
+                } else {
+                    vec![]
+                };
+                let b = run.new_block();
+                let list = list_at(blocks, &parent);
+                let at = run.rng.below(list.len() + 1);
+                list.insert(at, b);
+                true
+            }),
+            // Block löschen (samt Kindern).
+            7 => self.edit_blocks(d, |run, blocks| {
+                let all = paths(blocks);
+                let Some(p) = run.rng.pick(&all).cloned() else {
+                    return false;
+                };
+                remove_at(blocks, &p);
+                true
+            }),
+            // Block verschieben.
+            8 => self.edit_blocks(d, |run, blocks| {
+                let all = paths(blocks);
+                let Some(p) = run.rng.pick(&all).cloned() else {
+                    return false;
+                };
+                let b = remove_at(blocks, &p);
+                let rest = paths(blocks);
+                let parent: Vec<usize> = if run.rng.coin() {
+                    run.rng.pick(&rest).cloned().unwrap_or_default()
+                } else {
+                    vec![]
+                };
+                let list = list_at(blocks, &parent);
+                let at = run.rng.below(list.len() + 1);
+                list.insert(at, b);
+                true
+            }),
+            // Titel.
+            9 => {
+                let docs = self.live_docs(d);
+                let Some(id) = self.rng.pick(&docs).cloned() else {
+                    return false;
+                };
+                let title = self.word();
+                self.devs[d].store.set_title(&id, &title, now).unwrap();
+                true
+            }
+            // Zeitpunkt.
+            10 => {
+                let docs = self.live_docs(d);
+                let Some(id) = self.rng.pick(&docs).cloned() else {
+                    return false;
+                };
+                let anchor = T0 + self.rng.range(-30, 30) * 86_400_000;
+                self.devs[d].store.set_anchor(&id, anchor, TZ, now).unwrap();
+                true
+            }
+            // Papierkorb bzw. zurückholen.
+            11 => {
+                if self.rng.coin() {
+                    let docs = self.live_docs(d);
+                    let Some(id) = self.rng.pick(&docs).cloned() else {
+                        return false;
+                    };
+                    self.devs[d].store.trash(&id, now).unwrap();
+                } else {
+                    let docs = self.trashed_docs(d);
+                    let Some(id) = self.rng.pick(&docs).cloned() else {
+                        return false;
+                    };
+                    self.devs[d].store.restore(&id, now).unwrap();
+                }
+                true
+            }
+            // Endgültig löschen, nur aus dem Papierkorb.
+            12 => {
+                let docs = self.trashed_docs(d);
+                let Some(id) = self.rng.pick(&docs).cloned() else {
+                    return false;
+                };
+                self.devs[d].store.purge(&id, now).unwrap();
+                self.stats.purges += 1;
+                true
+            }
+            // Leeres Dokument anlegen bzw. später verwerfen.
+            13 => {
+                if self.devs[d].empties.is_empty() || self.rng.coin() {
+                    let id = self.devs[d]
+                        .store
+                        .create_document(now, TZ, None)
+                        .unwrap()
+                        .id;
+                    self.devs[d].empties.push(id);
+                } else {
+                    let i = self.rng.below(self.devs[d].empties.len());
+                    let id = self.devs[d].empties.remove(i);
+                    // Inzwischen gefüllt, im Papierkorb oder gelöscht: bleibt bzw. fehlt einfach.
+                    if self.devs[d].store.get_meta(&id).is_ok() {
+                        self.devs[d].store.discard_if_empty(&id).unwrap();
+                    }
+                }
+                true
+            }
+            // Person anlegen.
+            14 => {
+                let data = PersonData {
+                    first_name: self.word(),
+                    last_name: self.word(),
+                    ..PersonData::default()
+                };
+                self.devs[d].store.create_person(&data, now).unwrap();
+                true
+            }
+            // Person ändern.
+            15 => {
+                let people = self.live_people(d);
+                let Some(id) = self.rng.pick(&people).cloned() else {
+                    return false;
+                };
+                let mut data = self.devs[d].store.get_person(&id).unwrap().data;
+                let w = self.word();
+                match self.rng.below(4) {
+                    0 => data.first_name = w,
+                    1 => data.company = w,
+                    2 => data.job_title = w,
+                    _ => data.note = w,
+                }
+                self.devs[d].store.update_person(&id, &data, now).unwrap();
+                true
+            }
+            // Person: Papierkorb, zurück oder endgültig.
+            16 => {
+                match self.rng.below(3) {
+                    0 => {
+                        let people = self.live_people(d);
+                        let Some(id) = self.rng.pick(&people).cloned() else {
+                            return false;
+                        };
+                        self.devs[d].store.trash_person(&id, now).unwrap();
+                    }
+                    1 => {
+                        let people = self.trashed_people(d);
+                        let Some(id) = self.rng.pick(&people).cloned() else {
+                            return false;
+                        };
+                        self.devs[d].store.restore_person(&id, now).unwrap();
+                    }
+                    _ => {
+                        let people = self.trashed_people(d);
+                        let Some(id) = self.rng.pick(&people).cloned() else {
+                            return false;
+                        };
+                        self.devs[d].store.purge_person(&id, now).unwrap();
+                        self.stats.purges += 1;
+                    }
+                }
+                true
+            }
+            // Offenen Konflikt zufällig auflösen.
+            17 => {
+                let conflicts = self.devs[d].store.sync_conflicts().unwrap();
+                let Some(c) = self.rng.pick(&conflicts).cloned() else {
+                    return false;
+                };
+                let mut uids = vec![c.winner_uid.clone()];
+                uids.extend(c.other_uids.iter().cloned());
+                let pick = self.rng.pick(&uids).cloned().unwrap();
+                if let Err(e) = self.devs[d].store.resolve_conflict(&c, &pick, now) {
+                    self.fail(format!("resolve_conflict {c:?} mit {pick}: {e}"));
+                }
+                self.stats.conflicts_resolved += 1;
+                true
+            }
+            // Offene Löschabfrage zufällig beantworten.
+            _ => {
+                let qs = self.devs[d].store.purge_questions().unwrap();
+                let Some(q) = self.rng.pick(&qs).cloned() else {
+                    return false;
+                };
+                let keep = self.rng.coin();
+                if let Err(e) = self.devs[d].store.answer_purge_question(&q, keep, now) {
+                    self.fail(format!("answer_purge_question {q:?}: {e}"));
+                }
+                self.stats.questions_answered += 1;
+                true
+            }
+        }
+    }
+
+    /// Paket von `from` an `to` (mit `limit`), auf Wunsch über eine Datei.
+    fn transport(&mut self, from: usize, to: usize, limit: usize) {
+        let pkg = package_between(&self.devs[from].store, &self.devs[to].store, limit);
+        self.deliver(pkg, to);
+    }
+
+    fn deliver(&mut self, pkg: ChangePackage, to: usize) {
+        let pkg = if self.via_files {
+            let path = pkg.write_to(&self.dir.0.join("pakete")).unwrap();
+            let read = ChangePackage::read_from(&path).unwrap();
+            assert_eq!(read, pkg, "Seed {}: Paketdatei weicht ab", self.seed);
+            std::fs::remove_file(&path).unwrap();
+            read
+        } else {
+            pkg
+        };
+        let now = self.at(to);
+        if let Err(e) = self.devs[to].store.import_changes(&pkg, now) {
+            self.fail(format!(
+                "Import von {} nach {}: {e}",
+                pkg.from_device, self.devs[to].name
+            ));
+        }
+        self.stats.packages += 1;
+    }
+
+    /// Merkt die eigenen Protokolleinträge von Gerät `d`.
+    fn remember(&mut self, d: usize) {
+        let name = self.devs[d].name.clone();
+        // Wie `export_changes(&BTreeMap::new(), usize::MAX)`, nur ohne die schon gemerkten
+        // Einträge: fremde Geräte ganz gedeckt, das eigene bis `seen`. (Ersetzte und frei-
+        // gegebene Versionen bekommen ein neues `seq`, fehlen also nicht.)
+        let mut known = self.devs[d].store.version_vector().unwrap();
+        known.insert(name.clone(), self.devs[d].seen);
+        let pkg = self.devs[d]
+            .store
+            .export_changes(&known, usize::MAX)
+            .unwrap();
+        if let Some(&seq) = pkg.covers.get(&name) {
+            self.devs[d].seen = seq;
+        }
+        for e in pkg.entries.iter().filter(|e| e.origin_device == name) {
+            let known = self.memory.get(&e.uid).map(|m| m.seq);
+            if known.is_some_and(|s| s >= e.seq) {
+                continue;
+            }
+            let target = target_of(e);
+            if self.trace {
+                let r = &e.record;
+                eprintln!(
+                    "    {}/{} {:?} {} rev {} hlc {} -> {:?} op={} block={} title={} del={} bases={}                      dec={} known={}",
+                    name,
+                    e.seq,
+                    e.kind,
+                    e.uid,
+                    e.rev,
+                    e.hlc,
+                    target,
+                    r.get("op").unwrap_or(&Value::Null),
+                    r.get("block_id").unwrap_or(&Value::Null),
+                    r.get("title").unwrap_or(&Value::Null),
+                    r.get("deleted_at").unwrap_or(&Value::Null),
+                    r.get("bases").unwrap_or(&Value::Null),
+                    r.get("decision").unwrap_or(&Value::Null),
+                    r.get("known").unwrap_or(&Value::Null),
+                );
+            }
+            self.memory.insert(
+                e.uid.clone(),
+                Remembered {
+                    origin: name.clone(),
+                    seq: e.seq,
+                    target,
+                },
+            );
+        }
+    }
+
+    fn step(&mut self) {
+        self.tick();
+        let n = self.devs.len();
+        let d = self.rng.below(n);
+        // Etwa jeder vierte Schritt ist ein Paket.
+        if self.rng.below(4) == 0 {
+            let mut to = self.rng.below(n - 1);
+            if to >= d {
+                to += 1;
+            }
+            let limit = self.rng.range(1, 50) as usize;
+            if self.trace {
+                eprintln!(
+                    "t={} Paket dev-{d} -> dev-{to} limit {limit}",
+                    self.now - T0
+                );
+            }
+            self.transport(d, to, limit);
+        } else {
+            self.act(d);
+            if self.trace {
+                eprintln!("t={} dev-{d} Aktion {}", self.now - T0, self.action);
+            }
+            self.remember(d);
+        }
+    }
+
+    fn roots(&self) -> Vec<String> {
+        self.devs
+            .iter()
+            .map(|d| d.store.sync_digest().unwrap().root)
+            .collect()
+    }
+
+    fn wanted(&self) -> Vec<Vec<SyncObject>> {
+        self.devs
+            .iter()
+            .map(|d| d.store.wanted_objects().unwrap())
+            .collect()
+    }
+
+    /// Abgleichen bis zur Ruhe: keine offene Frage, Wurzeln und gewünschte Objekte über eine
+    /// ganze Runde unverändert. (Ein Wunsch, den niemand bedienen kann, ist stabil, keine Unruhe:
+    /// siehe R9 im Report.)
+    fn settle(&mut self) {
+        let n = self.devs.len();
+        let mut prev: Option<(Vec<String>, Vec<Vec<SyncObject>>)> = None;
+        for _ in 0..MAX_ROUNDS {
+            self.stats.rounds += 1;
+            self.tick();
+            for from in 0..n {
+                for to in 0..n {
+                    if from != to {
+                        self.transport(from, to, usize::MAX);
+                    }
+                }
+            }
+            for d in 0..n {
+                let wanted = self.devs[d].store.wanted_objects().unwrap();
+                if wanted.is_empty() {
+                    continue;
+                }
+                for o in 0..n {
+                    if o != d {
+                        let pkg = self.devs[o].store.export_objects(&wanted).unwrap();
+                        self.deliver(pkg, d);
+                    }
+                }
+            }
+            let mut asked = false;
+            for d in 0..n {
+                let qs = self.devs[d].store.purge_questions().unwrap();
+                for q in &qs {
+                    asked = true;
+                    let keep = self.rng.coin();
+                    let now = self.at(d);
+                    if let Err(e) = self.devs[d].store.answer_purge_question(q, keep, now) {
+                        self.fail(format!("answer_purge_question {q:?}: {e}"));
+                    }
+                    self.stats.questions_answered += 1;
+                }
+                if !qs.is_empty() {
+                    self.remember(d);
+                }
+            }
+            let state = (self.roots(), self.wanted());
+            if !asked && prev.as_ref() == Some(&state) {
+                return;
+            }
+            prev = Some(state);
+        }
+        self.fail(format!("keine Ruhe nach {MAX_ROUNDS} Runden"));
+    }
+
+    fn check(&mut self) {
+        // (a) gleiche Prüfwerte.
+        let roots = self.roots();
+        if roots.iter().any(|r| *r != roots[0]) {
+            let base = self.devs[0].store.object_digests(None).unwrap();
+            let mut msg = String::new();
+            for d in &self.devs[1..] {
+                let other = d.store.object_digests(None).unwrap();
+                let keys: BTreeSet<&String> = base.keys().chain(other.keys()).collect();
+                let diff: Vec<&&String> = keys
+                    .iter()
+                    .filter(|k| base.get(**k) != other.get(**k))
+                    .collect();
+                msg += &format!("\n  dev-0 gegen {}: {diff:?}", d.name);
+            }
+            self.fail(format!("Prüfwerte weichen ab:{msg}"));
+        }
+        // (b) Protokoll in Ordnung.
+        for d in &self.devs {
+            let v = d.store.sync_invariant_violations().unwrap();
+            if !v.is_empty() {
+                self.fail(format!("Invarianten auf {}: {v:?}", d.name));
+            }
+        }
+        // (c) gleiche Konflikte.
+        let c0 = self.devs[0].store.sync_conflicts().unwrap();
+        for d in &self.devs[1..] {
+            let c = d.store.sync_conflicts().unwrap();
+            if c != c0 {
+                self.fail(format!(
+                    "Konflikte auf {} weichen ab: {c:?} gegen {c0:?}",
+                    d.name
+                ));
+            }
+        }
+        // (d) keine verlorene Version.
+        let conns: Vec<rusqlite::Connection> = self
+            .devs
+            .iter()
+            .map(|d| rusqlite::Connection::open(&d.path).unwrap())
+            .collect();
+        let present: Vec<BTreeSet<String>> = conns
+            .iter()
+            .map(|c| {
+                c.prepare("SELECT uid FROM sync_changes")
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap()
+            })
+            .collect();
+        let mut r9 = BTreeSet::new();
+        let mut keep_lifted = BTreeSet::new();
+        for (uid, m) in &self.memory {
+            let held = present.iter().filter(|p| p.contains(uid)).count();
+            if held == present.len() {
+                continue;
+            }
+            // Regel R11: Eine Version, die auf keinem Gerät mehr steht, ist nur dann zu Recht
+            // weg, wenn auf jedem Gerät ein Grabstein oder eine Antwort „löschen“ ihres Ziels sie
+            // deckt (endgültiges Löschen ist eine ausdrückliche Entscheidung). Ein späteres,
+            // gewinnendes „behalten“ holt nur zurück, was noch existiert. Eine Version, die keine
+            // Löschentscheidung deckt, geht nie verloren.
+            if held == 0
+                && conns
+                    .iter()
+                    .all(|c| covered_by_record(c, &m.target, &m.origin, m.seq))
+            {
+                // Nur für die Statistik: Ist die Löschung noch gültig, oder wurde sie aufgehoben
+                // – durch R9 (Antworten „behalten“ und „löschen“ auf dieselbe Löschung) oder
+                // durch ein schlichtes „behalten“?
+                let still_deleted = self.devs.iter().all(|d| {
+                    d.store
+                        .deletion_covers(&m.target, &m.origin, m.seq)
+                        .unwrap()
+                });
+                if !still_deleted {
+                    if conns.iter().all(|c| r9_pattern(c, &m.target)) {
+                        r9.insert(m.target.clone());
+                    } else {
+                        keep_lifted.insert(m.target.clone());
+                    }
+                }
+                continue;
+            }
+            self.fail(format!(
+                "Version {uid} ({}/{}, Ziel {:?}) fehlt auf {} von {} Geräten",
+                m.origin,
+                m.seq,
+                m.target,
+                present.len() - held,
+                present.len()
+            ));
+        }
+        self.stats.r9_cases += r9.len();
+        self.stats.keep_lifted += keep_lifted.len();
+        self.stats.remembered += self.memory.len();
+    }
+}
+
+/// Deckt irgendein Löschdatensatz des Ziels (Grabstein oder Antwort) den Eintrag `(origin, seq)`?
+fn covered_by_record(
+    c: &rusqlite::Connection,
+    target: &SyncObject,
+    origin: &str,
+    seq: i64,
+) -> bool {
+    let (kind, id) = match target {
+        SyncObject::Document(id) => ("document", id),
+        SyncObject::Person(id) => ("person", id),
+    };
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_deletions, json_each(known) j \
+         WHERE target_kind = ?1 AND target_id = ?2 AND (decision IS NULL OR decision = 'purge') \
+         AND j.key = ?3 AND j.value >= ?4)",
+        rusqlite::params![kind, id, origin, seq],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap()
+}
+
+/// Hat das Ziel zwei Antworten mit verschiedener Entscheidung auf dieselbe Löschung?
+fn r9_pattern(c: &rusqlite::Connection, target: &SyncObject) -> bool {
+    let (kind, id) = match target {
+        SyncObject::Document(id) => ("document", id),
+        SyncObject::Person(id) => ("person", id),
+    };
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_deletions \
+         WHERE target_kind = ?1 AND target_id = ?2 AND parent_uid IS NOT NULL \
+         GROUP BY parent_uid HAVING COUNT(DISTINCT decision) = 2)",
+        rusqlite::params![kind, id],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap()
+}
+
+fn run_seed(seed: u64, devices: usize, via_files: bool) -> Stats {
+    let mut run = Run::new(seed, devices, via_files);
+    for _ in 0..STEPS {
+        run.step();
+    }
+    run.settle();
+    run.check();
+    run.stats.seeds = 1;
+    std::mem::take(&mut run.stats)
+}
+
+/// Seeds eines Tests: `base + 0..n`. `WEILE_SYNC_SEED` wählt genau einen (vollständigen) Seed,
+/// wie ihn die Fehlermeldung nennt; er läuft nur im Test, zu dessen Seed-Raum er gehört.
+fn seeds(base: u64, default: u64) -> Vec<u64> {
+    if let Some(one) = std::env::var("WEILE_SYNC_SEED")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        return if one / SEED_SPACE == base / SEED_SPACE {
+            vec![one]
+        } else {
+            vec![]
+        };
+    }
+    let n = std::env::var("WEILE_SYNC_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default);
+    (base..base + n).collect()
+}
+
+/// Läuft alle Seeds durch, sammelt die gescheiterten und meldet sie am Ende gemeinsam.
+fn property(name: &str, devices: usize, default_seeds: u64) {
+    let start = Instant::now();
+    let mut total = Stats::default();
+    let mut failed = Vec::new();
+    // Eigene Seed-Räume je Geräteanzahl.
+    for seed in seeds(SEED_SPACE * devices as u64, default_seeds) {
+        match catch_unwind(AssertUnwindSafe(|| run_seed(seed, devices, false))) {
+            Ok(s) => {
+                total.seeds += s.seeds;
+                total.rounds += s.rounds;
+                total.packages += s.packages;
+                total.conflicts_resolved += s.conflicts_resolved;
+                total.questions_answered += s.questions_answered;
+                total.purges += s.purges;
+                total.remembered += s.remembered;
+                total.r9_cases += s.r9_cases;
+                total.keep_lifted += s.keep_lifted;
+            }
+            Err(_) => failed.push(seed),
+        }
+    }
+    println!(
+        "{name}: {} Seeds in {:.1?}, {} Runden, {} Pakete, {} Konflikte aufgelöst, \
+         {} Löschabfragen beantwortet, {} endgültig gelöscht, {} Versionen gemerkt, \
+         {} R9-Fälle, {} aufgehobene Löschungen",
+        total.seeds,
+        start.elapsed(),
+        total.rounds,
+        total.packages,
+        total.conflicts_resolved,
+        total.questions_answered,
+        total.purges,
+        total.remembered,
+        total.r9_cases,
+        total.keep_lifted
+    );
+    assert!(failed.is_empty(), "{name}: gescheiterte Seeds {failed:?}");
+}
+
+#[test]
+fn two_devices_converge() {
+    property("two_devices_converge", 2, 150);
+}
+
+#[test]
+fn three_devices_converge() {
+    property("three_devices_converge", 3, 60);
+}
+
+#[test]
+fn package_files_roundtrip_in_property_run() {
+    let s = run_seed(42, 3, true);
+    assert!(s.packages > 0);
+}
