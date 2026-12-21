@@ -194,11 +194,25 @@ Versionen, nicht der Ankunftsreihenfolge.
 9. **Leere Dokumente:** Ein Dokument, das nie Inhalt hatte (`never_had_content`), wird **nicht**
    übertragen, bis es Inhalt bekommt. `discard_if_empty`/`discard_empty_documents` bleiben damit
    lokal und brauchen keinen Grabstein.
-10. **Mengen ohne Konflikt** (Vereinigung): `reminders_sent`, `mail_imports`, `event_notes`
-   (doppelte Notiz zum selben Termin: beide bleiben, die mit dem kleineren HLC verweist).
+10. **Mengen ohne Konflikt** (Vereinigung): `reminders_sent`, `mail_imports`, `event_notes`.
+    Haben beide Geräte offline eine Notiz zum **selben Termin** angelegt, bleiben beide (es sind
+    Inhalte des Nutzers, Weile löscht nichts davon); der Termin verweist auf die mit dem kleineren
+    HLC, und beide Notizen zeigen den Hinweis „Zu diesem Termin gibt es 2 Notizen“ mit Link auf die
+    andere.
 11. **Kalender-Abos:** Liste (`calendars` ohne Abrufstatus) synchronisiert, feldweise höherer HLC;
-    `calendar_events` ist Zwischenspeicher und wird von jedem Gerät selbst abgerufen. Die URL ist
-    oft geheim und geht nur über die verschlüsselte Verbindung.
+    `calendar_events` ist Zwischenspeicher und wird **nicht** übertragen, sondern von jedem Gerät
+    selbst abgerufen. Termine können dadurch nicht durch den Sync doppelt werden: Sie sind pro Gerät
+    über `(calendar_id, uid, instance)` eindeutig, jeder Abruf ersetzt sie vollständig, und beide
+    Geräte haben dieselbe `calendar_id`. Die URL ist oft geheim und geht nur über die verschlüsselte
+    Verbindung.
+    **Dasselbe Abo zweimal:** Fügt man dieselbe Adresse offline auf beiden Geräten hinzu, entstehen
+    zwei Abos mit verschiedener Kennung und damit doppelte Termine. Regel: Abos mit gleicher
+    normalisierter URL (`calendar::normalize_url`) werden beim Einspielen zu einem
+    zusammengelegt – es bleibt die Kennung mit dem kleineren HLC, `event_notes` des anderen werden
+    umgehängt, der Zwischenspeicher des anderen verworfen. Dieselbe Prüfung gehört auch lokal in
+    `add_calendar` (heute fehlt sie: dieselbe Adresse zweimal ergibt schon ohne Sync doppelte
+    Termine). Test: gleiche URL auf zwei Geräten offline hinzufügen, abgleichen → ein Abo, jeder
+    Termin einmal.
 12. **KI-Agenten:** Ihre Änderungen sind normale Versionen (mit `by_agent`), synchronisiert wie
     alle. `agent_log` bleibt pro Gerät.
 
