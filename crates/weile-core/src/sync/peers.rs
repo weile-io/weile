@@ -26,14 +26,20 @@ use crate::{Error, Result, Store};
 const MAX_DEVICE_ID: usize = 128;
 
 /// Prüft einen fremden Entfernen-Datensatz: Fingerabdruck 64 Zeichen hex klein, Gerätekennung
-/// sichtbares ASCII (höchstens 128 Zeichen), `removed` 0 oder 1.
-pub(crate) fn check_foreign_removal(uid: &str, obj: &Map<String, Value>) -> Result<()> {
+/// sichtbares ASCII (höchstens 128 Zeichen), `removed` 0 oder 1. Kein Gerät entscheidet über
+/// seinen eigenen Schlüssel (ehrliches Koppeln und Entfernen erzeugen das nie): Ursprungsgerät
+/// gleich `device_id` → abgewiesen.
+pub(crate) fn check_foreign_removal(
+    uid: &str,
+    origin: &str,
+    obj: &Map<String, Value>,
+) -> Result<()> {
     let fp_ok = uid.len() == 64 && uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let id = obj.get("device_id").and_then(Value::as_str).unwrap_or("");
     let id_ok =
         !id.is_empty() && id.len() <= MAX_DEVICE_ID && id.bytes().all(|b| b.is_ascii_graphic());
     let removed_ok = matches!(obj.get("removed").and_then(Value::as_i64), Some(0 | 1));
-    if !(fp_ok && id_ok && removed_ok) {
+    if !(fp_ok && id_ok && removed_ok) || id == origin {
         return Err(Error::Invalid(tr!(
             "Paketeintrag {}: ungültiger Entfernen-Datensatz",
             "Package entry {}: invalid removal record",
@@ -409,8 +415,8 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        assert!(check_foreign_removal(&fp, &rec("dev-a", json!(1))).is_ok());
-        assert!(check_foreign_removal(&fp, &rec("dev-a", json!(0))).is_ok());
+        assert!(check_foreign_removal(&fp, "dev-x", &rec("dev-a", json!(1))).is_ok());
+        assert!(check_foreign_removal(&fp, "dev-x", &rec("dev-a", json!(0))).is_ok());
         for (uid, obj) in [
             (fp.to_uppercase(), rec("dev-a", json!(1))),
             (fp[..63].to_string(), rec("dev-a", json!(1))),
@@ -419,7 +425,12 @@ mod tests {
             (fp.clone(), rec(&"x".repeat(129), json!(1))),
             (fp.clone(), rec("dev-a", json!(2))),
         ] {
-            assert!(check_foreign_removal(&uid, &obj).is_err(), "{uid} {obj:?}");
+            assert!(
+                check_foreign_removal(&uid, "dev-x", &obj).is_err(),
+                "{uid} {obj:?}"
+            );
         }
+        // Über den eigenen Schlüssel entscheidet ein Gerät nie.
+        assert!(check_foreign_removal(&fp, "dev-a", &rec("dev-a", json!(1))).is_err());
     }
 }

@@ -537,3 +537,28 @@ fn newer_pairing_beats_older_removal() {
     sync(&a, &mut b, T0 + 9500);
     same(&a, &b);
 }
+
+#[test]
+fn removal_of_own_key_by_itself_is_rejected() {
+    let d = tmp("own");
+    let (mut a, mut b, _c) = trio(&d.0);
+    let fp_c = "c".repeat(64);
+    a.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    b.save_paired_peer(&peer("dev-c", &fp_c)).unwrap();
+    a.remove_paired_peer("dev-c", T0 + 1000).unwrap();
+    let mut pkg = a
+        .export_changes(&b.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    let e = pkg
+        .entries
+        .iter_mut()
+        .find(|e| e.kind == ChangeKind::DeviceRemoval)
+        .unwrap();
+    // Ein Datensatz, mit dem dev-a über seinen eigenen Schlüssel entscheiden würde.
+    e.record["device_id"] = json!("dev-a");
+    assert!(matches!(
+        b.import_changes(&pkg, T0 + 2000),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(ids(&b), ["dev-c"]);
+}

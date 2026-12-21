@@ -71,7 +71,7 @@ use crate::check::{CheckState, Job};
 use crate::frame::{encode, read_msg, write_frame, write_msg, MAX_FRAME};
 use crate::hello::{check_hello, Hello, HelloOutcome};
 use crate::msg::Msg;
-use crate::node::{now_ms, with_store, Node, Registration, HANDSHAKE_TIMEOUT};
+use crate::node::{not_paired, now_ms, with_store, Node, Registration, HANDSHAKE_TIMEOUT};
 use crate::pairing::{clean, peer_error, MAX_NAME, MAX_VERSION};
 use crate::{Result, SyncError};
 
@@ -104,16 +104,13 @@ pub(crate) async fn run(
     initiated: bool,
     address: Option<SocketAddr>,
 ) -> Result<()> {
+    // Vor dem Nachschlagen: Wird die Gegenstelle danach entfernt, weist `register` ab.
+    let since = node.forget_mark();
     let fp = peer_fp.clone();
     let peer = with_store(&node.store, move |s| Ok(s.peer_by_fingerprint(&fp)?))
         .await?
-        .ok_or_else(|| {
-            SyncError::Rejected(tr!(
-                "Die Gegenstelle ist nicht (mehr) gekoppelt",
-                "The peer is not paired (any more)"
-            ))
-        })?;
-    let result = session(&node, io, &peer, initiated, address).await;
+        .ok_or_else(not_paired)?;
+    let result = session(&node, io, &peer, initiated, address, since).await;
     if let Err(e) = &result {
         node.record_error(&peer.device_id, e).await;
     }
@@ -126,6 +123,7 @@ async fn session(
     peer: &SyncPeer,
     initiated: bool,
     address: Option<SocketAddr>,
+    since: u64,
 ) -> Result<()> {
     let (mut r, mut w) = tokio::io::split(io);
     let own = node.hello(true).await?;
@@ -198,11 +196,39 @@ async fn session(
     } else {
         peer.device_id.clone()
     };
-    let Some(mut reg) = node.register(&peer.device_id, &initiator) else {
+    if let Some(hold) = node.hooks.hold_before_register.as_ref() {
+        node.hooks
+            .stats
+            .held_before_register
+            .fetch_add(1, Ordering::SeqCst);
+        while hold.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let reg = match node.register(&peer.device_id, &initiator, since) {
+        Ok(Some(reg)) => reg,
         // Die Verbindung in die Gegenrichtung bleibt.
-        farewell_early(&mut w, &mut r, None).await;
-        return Ok(());
+        Ok(None) => {
+            farewell_early(&mut w, &mut r, None).await;
+            return Ok(());
+        }
+        Err(e) => {
+            farewell_early(&mut w, &mut r, Some(&e)).await;
+            return Err(e);
+        }
     };
+    // Abwehr in der Tiefe: Die Gegenstelle ist auch jetzt noch gekoppelt.
+    let fp = peer.fingerprint.clone();
+    if with_store(&node.store, move |s| Ok(s.peer_by_fingerprint(&fp)?))
+        .await?
+        .is_none()
+    {
+        drop(reg);
+        let e = not_paired();
+        farewell_early(&mut w, &mut r, Some(&e)).await;
+        return Err(e);
+    }
+    let mut reg = reg;
     node.update_peer(&peer.device_id, move |p| {
         p.name = name;
         p.app_version = app;

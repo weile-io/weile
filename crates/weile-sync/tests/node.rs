@@ -527,3 +527,56 @@ impl Dev {
         self.run.status().into_iter().find(|s| s.device_id == id)
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removal_during_hello_is_not_missed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = tmp("node-hello-race");
+    let s = seed(&d.0);
+    let hold = Arc::new(AtomicBool::new(true));
+    let hooks = TestHooks {
+        hold_before_register: Some(hold.clone()),
+        ..TestHooks::default()
+    };
+    let a = dev_with(&d.0, &s, "dev-a", hooks.clone()).await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    let from_b = notes(&b, 2, "B");
+    couple(&a, &b).await;
+    b.connect(&a);
+    // A hat B nachgeschlagen und die Begrüßung getauscht, ist aber noch nicht angemeldet.
+    wait_until(
+        Duration::from_secs(10),
+        "A wartet vor der Anmeldung",
+        || hooks.stats.held_before_register.load(Ordering::SeqCst) >= 1,
+    )
+    .await;
+    a.run.remove_peer(&b.id()).unwrap();
+    hold.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(a.run.sessions().is_empty(), "nie angemeldet");
+    assert!(!b.connected(&a));
+    assert_eq!(hooks.stats.imports.load(Ordering::SeqCst), 0);
+    assert_eq!(hooks.stats.packages_sent.load(Ordering::SeqCst), 0);
+    assert!(from_b.iter().all(|id| !a.has_doc(id)));
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_stranger_does_not_block_pairing() {
+    use tokio::io::AsyncWriteExt;
+    let d = tmp("node-stall");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    // Vorspann „Kopplung“, dann nichts mehr (hängt im TLS-Handshake).
+    let mut stalled = tokio::net::TcpStream::connect(a.run.addr).await.unwrap();
+    stalled.write_all(b"P").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(Duration::from_secs(5), couple(&a, &b))
+        .await
+        .expect("Kopplung trotz hängendem Fremden");
+    drop(stalled);
+    a.run.stop().await;
+    b.run.stop().await;
+}

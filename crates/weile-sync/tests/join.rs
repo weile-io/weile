@@ -191,18 +191,14 @@ async fn two(d: &Dir) -> (Node, Arc<Mutex<Store>>, String, Option<String>) {
 async fn failed_replace_restores_old_library() {
     let d = tmp("join");
     let (a, store_b, id_b, library_b) = two(&d).await;
-    let docs = |n: &Node| -> Vec<String> {
-        let s = n.store.lock().unwrap();
-        let mut ids: Vec<String> = s
-            .list_documents(None, None, None)
-            .unwrap()
-            .into_iter()
-            .map(|d| d.id)
-            .collect();
-        ids.sort();
-        ids
+    // Prüfwerte aller Objekte außer den Entfernen-Datensätzen (`rmv:`): Die schreibt die
+    // Kopplung selbst (B „nicht entfernt“), alles andere bleibt auf A unverändert.
+    let objects = |n: &Node| {
+        let mut o = n.store.lock().unwrap().object_digests(None).unwrap();
+        o.retain(|k, _| !k.starts_with("rmv:"));
+        o
     };
-    let docs_a = docs(&a);
+    let objects_a = objects(&a);
     let hooks = TestHooks {
         before_replace: Some(Arc::new(|| Err("Testhaken: Ersetzen scheitert".into()))),
         ..Default::default()
@@ -222,19 +218,17 @@ async fn failed_replace_restores_old_library() {
         assert_eq!(s.sync_peers().unwrap().len(), 1);
     }
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
-    // A bleibt unverändert bis auf die Kopplung selbst (Datensatz „nicht entfernt“ für B).
-    assert_eq!(docs(&a), docs_a);
-    let from_b = a
+    assert_eq!(objects(&a), objects_a);
+    let removals: Vec<String> = a
         .store
         .lock()
         .unwrap()
-        .export_changes(&Default::default(), usize::MAX)
+        .object_digests(None)
         .unwrap()
-        .entries
-        .into_iter()
-        .filter(|e| e.origin_device == "dev-b")
-        .count();
-    assert_eq!(from_b, 0);
+        .into_keys()
+        .filter(|k| k.starts_with("rmv:"))
+        .collect();
+    assert_eq!(removals.len(), 1, "nur der Kopplungs-Datensatz für B");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

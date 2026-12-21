@@ -159,6 +159,9 @@ pub struct TestHooks {
     pub chunk_delay_ms: Option<u64>,
     /// Solange gesetzt, bleiben Anfragen nach Anhang-Stücken unbeantwortet (Übertragung steht).
     pub stall_chunks: Option<Arc<AtomicBool>>,
+    /// Solange gesetzt, wartet eine Sitzung nach der Begrüßung vor der Anmeldung
+    /// (`TestStats::held_before_register` zählt die wartenden).
+    pub hold_before_register: Option<Arc<AtomicBool>>,
     /// Verschiebt die Uhrzeit in der eigenen Begrüßung um so viele ms (falsch gehende Uhr).
     pub clock_offset_ms: Option<i64>,
     pub stats: Arc<TestStats>,
@@ -188,6 +191,8 @@ pub struct TestStats {
     pub att_checks: AtomicUsize,
     /// Abgeschlossene Prüfungen, die dieser Knoten begonnen hat (auch die automatischen).
     pub checks_done: AtomicUsize,
+    /// Sitzungen, die wegen `hold_before_register` vor der Anmeldung gewartet haben.
+    pub held_before_register: AtomicUsize,
     /// Gesendete Nachrichten je Art (`t`).
     pub sent: Mutex<BTreeMap<String, usize>>,
 }
@@ -488,6 +493,11 @@ pub(crate) struct Node {
     session_events: watch::Sender<u64>,
     /// Zustande gekommene Sitzungen je Gegenstelle.
     epochs: Mutex<HashMap<String, u64>>,
+    /// Vergessene (entfernte) Gegenstellen: Zähler und je Kennung der Zählerstand beim
+    /// Vergessen. Nur unter der Sperre von `sessions` geändert und gelesen; so verpasst keine
+    /// Sitzung, die vor dem Vergessen nachgeschlagen, aber noch nicht angemeldet war, die
+    /// Entfernung (siehe `register`).
+    forgotten: Mutex<(u64, HashMap<String, u64>)>,
 }
 
 /// Eine registrierte Sitzung.
@@ -568,6 +578,7 @@ impl Node {
             dial: Mutex::new(HashMap::new()),
             session_events: watch::channel(0).0,
             epochs: Mutex::new(HashMap::new()),
+            forgotten: Mutex::new((0, HashMap::new())),
         })
     }
 
@@ -700,12 +711,27 @@ impl Node {
     /// verschiedene Initiatoren, bleibt die des Geräts mit der kleineren Kennung (beide Seiten
     /// entscheiden gleich); bei gleichem Initiator ersetzt die neue die alte (die alte ist dann
     /// eine abgerissene Verbindung, die diese Seite noch nicht bemerkt hat). `None` = verloren.
-    pub(crate) fn register(self: &Arc<Self>, peer: &str, initiator: &str) -> Option<Registration> {
+    ///
+    /// `since` ist [`Node::forget_mark`] von vor dem Nachschlagen der Gegenstelle. Wurde sie
+    /// seither vergessen (entfernt), → `Err(Rejected)`.
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        peer: &str,
+        initiator: &str,
+        since: u64,
+    ) -> Result<Option<Registration>> {
         let mut map = lock_plain(&self.sessions);
+        if lock_plain(&self.forgotten)
+            .1
+            .get(peer)
+            .is_some_and(|&at| at > since)
+        {
+            return Err(not_paired());
+        }
         if let Some(old) = map.get(peer) {
             let winner = self.device_id.as_str().min(peer);
             if old.initiator != initiator && old.initiator == winner {
-                return None;
+                return Ok(None);
             }
             old.cancel.send_replace(true);
         }
@@ -729,14 +755,14 @@ impl Node {
             .or_default() += 1;
         lock_plain(&self.paused).remove(peer);
         self.session_events.send_modify(|n| *n = n.wrapping_add(1));
-        Some(Registration {
+        Ok(Some(Registration {
             node: self.clone(),
             peer: peer.to_string(),
             conn,
             cancel: rx,
             jobs: Some(jobs_rx),
             att_progress,
-        })
+        }))
     }
 
     /// Gibt der laufenden Sitzung zu `device_id` einen Auftrag und wartet auf das Ergebnis.
@@ -876,8 +902,20 @@ impl Node {
     /// Die Gegenstelle ist entfernt (hier oder im Verbund): Sitzung beenden, Wächter wecken (er
     /// endet dann), Statusangaben vergessen.
     pub(crate) fn forget_peer(&self, device_id: &str) {
-        if let Some(slot) = lock_plain(&self.sessions).get(device_id) {
-            slot.cancel.send_replace(true);
+        {
+            let map = lock_plain(&self.sessions);
+            let mut forgotten = lock_plain(&self.forgotten);
+            forgotten.0 += 1;
+            let mark = forgotten.0;
+            forgotten.1.insert(device_id.to_string(), mark);
+            if let Some(slot) = map.get(device_id) {
+                slot.cancel.send_replace(true);
+            }
+        }
+        lock_plain(&self.epochs).remove(device_id);
+        lock_plain(&self.reports).remove(device_id);
+        for failed in lock_plain(&self.wants).values_mut() {
+            failed.remove(device_id);
         }
         lock_plain(&self.dial).remove(device_id);
         lock_plain(&self.paused).remove(device_id);
@@ -886,6 +924,13 @@ impl Node {
         if let Some(wake) = lock_plain(&self.keepers).get(device_id) {
             wake.send_modify(|n| *n = n.wrapping_add(1));
         }
+    }
+
+    /// Stand des Vergessens-Zählers; vor dem Nachschlagen einer Gegenstelle lesen und an
+    /// `register` geben.
+    pub(crate) fn forget_mark(&self) -> u64 {
+        let _map = lock_plain(&self.sessions);
+        lock_plain(&self.forgotten).0
     }
 
     fn has_session(&self, device_id: &str) -> bool {
@@ -960,6 +1005,14 @@ impl Node {
             .update_peer(device_id, move |p| p.last_error = text)
             .await;
     }
+}
+
+/// Die Gegenstelle ist nicht (mehr) gekoppelt.
+pub(crate) fn not_paired() -> SyncError {
+    SyncError::Rejected(tr!(
+        "Die Gegenstelle ist nicht (mehr) gekoppelt",
+        "The peer is not paired (any more)"
+    ))
 }
 
 /// Belegte Kopplung; gibt sie beim Fallenlassen frei.
@@ -1146,9 +1199,11 @@ async fn incoming(node: Arc<Node>, mut tcp: TcpStream, permit: OwnedSemaphorePer
             session::run(node, tls.into(), fp, false, None).await
         }
         PREFACE_PAIR => {
-            let slot = node.pairing_slot();
+            // Die Kopplung erst nach dem Handshake belegen: Ein hängender Fremder blockiert so
+            // keine echte Kopplung bis zum Zeitlimit.
             let stream = timed(PairingStream::accept(&node.identity, tcp)).await??;
             drop(permit);
+            let slot = node.pairing_slot();
             if slot.is_none() {
                 refuse_busy(stream, &pairing_busy_text()).await;
                 return Err(pairing_busy());

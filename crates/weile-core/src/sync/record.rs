@@ -334,7 +334,9 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     match e.kind {
         ChangeKind::Calendar => calendar::check_foreign(&e.uid, obj)?,
         ChangeKind::EventNote => calendar::check_foreign_note(&e.uid, obj)?,
-        ChangeKind::DeviceRemoval => crate::sync::peers::check_foreign_removal(&e.uid, obj)?,
+        ChangeKind::DeviceRemoval => {
+            crate::sync::peers::check_foreign_removal(&e.uid, &e.origin_device, obj)?
+        }
         _ => {}
     }
     let table = e.kind.table();
