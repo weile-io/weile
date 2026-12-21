@@ -1774,7 +1774,7 @@ fn write_document_version(
     log_change(tx, stamper.device(), ChangeKind::Document, &uid, 1, hlc)
 }
 
-fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
+pub(crate) fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM links WHERE source_document_id = ?1 AND source_block_id = ?2",
         params![doc, block_id],
@@ -1925,7 +1925,7 @@ pub(crate) fn reindex_all(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-fn reindex_document(tx: &Transaction, doc: &str) -> Result<()> {
+pub(crate) fn reindex_document(tx: &Transaction, doc: &str) -> Result<()> {
     let structure: Option<String> = tx
         .query_row(
             "SELECT structure FROM document_structure WHERE document_id = ?1",
