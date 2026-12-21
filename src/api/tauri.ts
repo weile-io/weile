@@ -227,6 +227,9 @@ export const tauriApi: WeileApi = {
   restoreBackup: (fileName) => call('restore_backup', { fileName }),
   chooseBackupDir: () => call('choose_backup_dir'),
   resetBackupDir: () => call('reset_backup_dir'),
+  chooseSecondBackupDir: () => call('choose_second_backup_dir'),
+  resetSecondBackupDir: () => call('reset_second_backup_dir'),
+  createLibraryFromBackup: () => call('create_library_from_backup'),
   clearBackupWarnings: () => call('clear_backup_warnings'),
   onBackupWarning: (handler) => on('backup-warning', () => handler()),
 };

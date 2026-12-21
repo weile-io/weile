@@ -37,7 +37,7 @@ function desktopApi() {
     previous: null,
     defaultHasLibrary: true,
   } as LibraryStatus;
-  const backups: BackupStatus = { dir: '/home/x/Weile/backups', isDefault: true, backups: [], warnings: [] };
+  const backups: BackupStatus = { dir: '/home/x/Weile/backups', isDefault: true, backups: [], warnings: [], second: null };
   api.backgroundStatus = async () => ({ enabled: true, asked: true });
   api.agentStatus = async () => agent;
   api.setAgentPort = vi.fn(async (port: number) => {

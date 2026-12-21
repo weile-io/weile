@@ -115,6 +115,7 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
           <p className="wl-hint">
             {t('Automatisch einmal am Tag und vor jeder Aktualisierung der Datenbank. Aufbewahrt werden die letzten 7 Tage, 4 Wochen und 12 Monate. Ein Backup auf derselben Festplatte schützt nicht vor deren Ausfall. Endgültig Gelöschtes steckt noch in älteren Backups, bis diese wegfallen.')}
           </p>
+          <SecondLocation status={status} busy={busy} run={run} api={api} />
           {status.warnings.map((w, i) => (
             <p key={i} className="wl-hint wl-hint--error" role="alert">
               {w}
@@ -166,6 +167,63 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
         </p>
       )}
     </Wrapper>
+  );
+}
+
+/** Zweiter Sicherungsort: Kopie jeder Sicherung, z. B. in einem Cloud-Ordner (Schutz bei Plattenausfall). */
+function SecondLocation({
+  status,
+  busy,
+  run,
+  api,
+}: {
+  status: BackupStatus;
+  busy: boolean;
+  run: (f: () => Promise<BackupStatus | null>) => Promise<void>;
+  api: WeileApi;
+}) {
+  const second = status.second;
+  return (
+    <div className="wl-help__second" role="group" aria-label={t('Zweiter Sicherungsort')}>
+      <h4 className="wl-help__subtitle">{t('Zweiter Sicherungsort')}</h4>
+      {second ? (
+        <>
+          <div className="wl-help__quickstate">
+            <code className="wl-help__token">{second.dir}</code>
+            <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.chooseSecondBackupDir())}>
+              {t('Ändern …')}
+            </button>
+            <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.resetSecondBackupDir())}>
+              {t('Entfernen')}
+            </button>
+          </div>
+          <p className="wl-hint">
+            {second.newestAt !== null
+              ? t('Letzte Kopie: {when}', { when: `${formatDay(second.newestAt)}, ${formatTime(second.newestAt)}` })
+              : t('Noch keine Kopie.')}{' '}
+            {second.service && t('Wird von {service} hochgeladen.', { service: second.service })}{' '}
+            {t('„Entfernen“ schaltet die Kopie ab. Die Dateien im Ordner bleiben.')}
+          </p>
+          {second.error && (
+            <p className="wl-hint wl-hint--error" role="alert">
+              {second.error}
+            </p>
+          )}
+          {second.stale && !second.error && (
+            <p className="wl-hint wl-hint--error" role="alert">
+              {t('Seit mehr als 3 Tagen keine Kopie am zweiten Sicherungsort.')}
+            </p>
+          )}
+        </>
+      ) : (
+        <p className="wl-hint">
+          {t('Eine geprüfte Kopie jeder Sicherung in einem zweiten Ordner, z. B. in einem Cloud-Ordner oder auf einer anderen Platte. Schützt, wenn die Festplatte ausfällt.')}{' '}
+          <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(() => api.chooseSecondBackupDir())}>
+            {t('Zweiten Sicherungsort wählen …')}
+          </button>
+        </p>
+      )}
+    </div>
   );
 }
 

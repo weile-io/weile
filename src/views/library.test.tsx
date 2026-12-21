@@ -26,6 +26,7 @@ function desktop(initial: Partial<LibraryStatus> = {}) {
   api.confirmOpenLibrary = vi.fn(async () => ({ kind: 'opened' as const, status }));
   api.deletePreviousLibrary = vi.fn(async () => (status = { ...status, previous: null }));
   api.revealLibrary = vi.fn(async () => {});
+  api.createLibraryFromBackup = vi.fn(async () => ({ kind: 'opened' as const, status: (status = { ...status, dir: '/Users/a/Weile-neu', isDefault: false }) }));
   return api;
 }
 
@@ -86,5 +87,24 @@ describe('Speicherort (F22)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ja, alten Ordner löschen' }));
     await waitFor(() => expect(screen.queryByText(/Vom Umzug liegt noch/)).toBeNull());
     expect(api.deletePreviousLibrary).toHaveBeenCalledOnce();
+  });
+
+  it('Bibliothek aus Sicherung anlegen wechselt zur neuen Bibliothek', async () => {
+    const api = desktop();
+    const onSwitched = vi.fn();
+    render(<LibraryView api={api} onSwitched={onSwitched} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Bibliothek aus Sicherung anlegen …' }));
+    await waitFor(() => expect(onSwitched).toHaveBeenCalledOnce());
+    expect(api.createLibraryFromBackup).toHaveBeenCalledOnce();
+  });
+
+  it('Bibliothek aus Sicherung: Abbrechen lädt nicht neu', async () => {
+    const api = desktop();
+    api.createLibraryFromBackup = vi.fn(async () => ({ kind: 'cancelled' as const }));
+    const onSwitched = vi.fn();
+    render(<LibraryView api={api} onSwitched={onSwitched} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Bibliothek aus Sicherung anlegen …' }));
+    await waitFor(() => expect(api.createLibraryFromBackup).toHaveBeenCalledOnce());
+    expect(onSwitched).not.toHaveBeenCalled();
   });
 });
