@@ -618,3 +618,82 @@ fn person_trash_after_seeing_edit_stays_trashed() {
     assert!(b.get_person(&p.id).unwrap().deleted_at.is_some());
     assert!(rb.restored_from_trash.is_empty());
 }
+
+#[test]
+fn synced_stores_have_equal_root() {
+    let (_d, mut a, mut b) = pair();
+    let ida = filled(&mut a, &["eins", "zwei"]);
+    let idb = filled(&mut b, &["drei"]);
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert_eq!(a.get_document(&ida).unwrap(), b.get_document(&ida).unwrap());
+    let (da, db) = (a.sync_digest().unwrap(), b.sync_digest().unwrap());
+    assert_eq!(da.buckets.len(), 256);
+    assert_eq!(da.root, db.root);
+    assert!(differing_buckets(&da, &db).is_empty());
+    assert!(a
+        .object_digests(None)
+        .unwrap()
+        .contains_key(&format!("doc:{idb}")));
+}
+
+#[test]
+fn one_block_change_differs_in_one_bucket() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    sync(&a, &mut b).unwrap();
+    a.save_document(
+        &id,
+        &[para("b0", "eins!"), para("b1", "zwei")],
+        T0 + 2 * MIN,
+    )
+    .unwrap();
+    let (da, db) = (a.sync_digest().unwrap(), b.sync_digest().unwrap());
+    assert_ne!(da.root, db.root);
+    let diff = differing_buckets(&da, &db);
+    assert_eq!(diff.len(), 1);
+    let (xa, xb) = (
+        a.object_digests(Some(diff[0])).unwrap(),
+        b.object_digests(Some(diff[0])).unwrap(),
+    );
+    let key = format!("doc:{id}");
+    let differing: Vec<_> = xa
+        .keys()
+        .filter(|k| xa[*k] != xb.get(*k).cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(differing, vec![&key]);
+}
+
+#[test]
+fn held_documents_are_ignored() {
+    let (_d, mut a, _b) = pair();
+    let before = a.sync_digest().unwrap();
+    a.create_document(T0, TZ, None).unwrap();
+    assert_eq!(a.sync_digest().unwrap(), before);
+}
+
+#[test]
+fn history_difference_is_detected() {
+    let (d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    a.save_document(&id, &[para("b0", "zwei")], T0 + 2 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    assert_eq!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
+    // Älteste Blockversion samt Protokolleintrag bei B entfernen (Stand bleibt gleich).
+    let c = rusqlite::Connection::open(d.0.join("dev-b.db")).unwrap();
+    let uid: String = c
+        .query_row(
+            "SELECT uid FROM block_versions WHERE document_id = ?1 ORDER BY hlc, version_id LIMIT 1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    c.execute("DELETE FROM block_versions WHERE uid = ?1", [&uid])
+        .unwrap();
+    c.execute("DELETE FROM sync_changes WHERE uid = ?1", [&uid])
+        .unwrap();
+    drop(c);
+    assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
+    assert_ne!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
+}

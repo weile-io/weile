@@ -1,0 +1,236 @@
+//! Prüfwerte und Prüfbaum: Zwei Geräte vergleichen die Wurzel, dann die 256 Fächer, dann die
+//! Prüfwerte der Objekte, um zu sehen, worin sie sich nach dem Abgleich noch unterscheiden.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::blocks::canonical;
+use crate::{Result, Store};
+
+/// Wurzel und 256 Fachwerte (Fach = erstes Byte von SHA-256 des Objektschlüssels).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncDigest {
+    pub root: String,
+    pub buckets: Vec<String>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha_hex(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+fn bucket_of(key: &str) -> u8 {
+    Sha256::digest(key.as_bytes())[0]
+}
+
+fn parse(s: &str) -> Result<Value> {
+    Ok(serde_json::from_str(s)?)
+}
+
+fn parse_opt(s: Option<String>) -> Result<Value> {
+    s.map(|s| parse(&s))
+        .transpose()
+        .map(|v| v.unwrap_or(Value::Null))
+}
+
+/// Ungeordnete Menge von Zeilen als sortierte Liste `"<uid>:<rev>"`.
+fn versions_of(
+    out: &mut BTreeMap<String, Vec<String>>,
+    sql: &str,
+    c: &rusqlite::Connection,
+) -> Result<()> {
+    let mut st = c.prepare(sql)?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, uid, rev) = row?;
+        out.entry(id).or_default().push(format!("{uid}:{rev}"));
+    }
+    Ok(())
+}
+
+fn digest_of(state: Value, versions: &[String]) -> String {
+    sha_hex(canonical(&json!({"state": state, "versions": versions})).as_bytes())
+}
+
+impl Store {
+    /// Prüfwerte aller Objekte (`None`) oder nur die eines Fachs, nach Schlüssel sortiert.
+    pub fn object_digests(&self, bucket: Option<u8>) -> Result<BTreeMap<String, String>> {
+        let c = &self.conn;
+        let want = |key: &str| bucket.is_none_or(|b| bucket_of(key) == b);
+        let held: BTreeSet<String> = c
+            .prepare("SELECT document_id FROM sync_held")?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+
+        let mut doc_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for t in ["document_versions", "block_versions", "structure_versions"] {
+            versions_of(
+                &mut doc_versions,
+                &format!("SELECT document_id, uid, rev FROM {t}"),
+                c,
+            )?;
+        }
+        let mut person_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        versions_of(
+            &mut person_versions,
+            "SELECT person_id, uid, rev FROM person_versions",
+            c,
+        )?;
+
+        let mut out = BTreeMap::new();
+
+        // Dokumente
+        let mut doc_ids: BTreeSet<String> = doc_versions.keys().cloned().collect();
+        let mut st = c.prepare("SELECT id FROM documents")?;
+        for id in st.query_map([], |r| r.get::<_, String>(0))? {
+            doc_ids.insert(id?);
+        }
+        for id in doc_ids.iter().filter(|id| !held.contains(*id)) {
+            let key = format!("doc:{id}");
+            if !want(&key) {
+                continue;
+            }
+            let state = self.document_state(id)?;
+            let mut v = doc_versions.remove(id).unwrap_or_default();
+            v.sort();
+            out.insert(key, digest_of(state, &v));
+        }
+
+        // Personen
+        let mut person_ids: BTreeSet<String> = person_versions.keys().cloned().collect();
+        let mut st = c.prepare("SELECT id FROM people")?;
+        for id in st.query_map([], |r| r.get::<_, String>(0))? {
+            person_ids.insert(id?);
+        }
+        for id in &person_ids {
+            let key = format!("person:{id}");
+            if !want(&key) {
+                continue;
+            }
+            let row: Option<(String, Option<i64>)> = optional(c.query_row(
+                "SELECT data, deleted_at FROM people WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ))?;
+            let state = match row {
+                Some((data, del)) => json!({"data": parse(&data)?, "deleted_at": del}),
+                None => Value::Null,
+            };
+            let mut v = person_versions.remove(id).unwrap_or_default();
+            v.sort();
+            out.insert(key, digest_of(state, &v));
+        }
+
+        // Löschdatensätze
+        let mut st = c.prepare(
+            "SELECT uid, target_kind, target_id, parent_uid, decision, known, origin_device, hlc, at
+             FROM sync_deletions",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+            ))
+        })?;
+        for row in rows {
+            let (uid, kind, target, parent, decision, known, origin, hlc, at) = row?;
+            let key = format!("del:{uid}");
+            if !want(&key) {
+                continue;
+            }
+            let state = json!({
+                "uid": uid, "target_kind": kind, "target_id": target,
+                "parent_uid": parent, "decision": decision, "known": parse(&known)?,
+                "origin_device": origin, "hlc": hlc, "at": at,
+            });
+            out.insert(key, digest_of(state, &[]));
+        }
+        Ok(out)
+    }
+
+    /// Zustand eines Dokuments aus den Zustandszeilen (ohne lokale und abgeleitete Felder).
+    fn document_state(&self, id: &str) -> Result<Value> {
+        let c = &self.conn;
+        let meta: Option<(String, i64, String, String, Option<i64>)> = optional(c.query_row(
+            "SELECT title, anchor_at, anchor_tz, kind, deleted_at FROM documents WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        ))?;
+        let Some((title, anchor_at, anchor_tz, kind, deleted_at)) = meta else {
+            return Ok(Value::Null);
+        };
+        let structure: Option<String> = optional(c.query_row(
+            "SELECT structure FROM document_structure WHERE document_id = ?1",
+            [id],
+            |r| r.get(0),
+        ))?;
+        let mut blocks = Map::new();
+        let mut st =
+            c.prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
+        let rows = st.query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (bid, btype, props, content) = row?;
+            blocks.insert(
+                bid,
+                json!({"type": btype, "props": parse(&props)?, "content": parse_opt(content)?}),
+            );
+        }
+        Ok(json!({
+            "title": title, "anchor_at": anchor_at, "anchor_tz": anchor_tz,
+            "kind": kind, "deleted_at": deleted_at,
+            "structure": parse_opt(structure)?, "blocks": blocks,
+        }))
+    }
+
+    /// Wurzel und 256 Fachwerte über alle Objekte.
+    pub fn sync_digest(&self) -> Result<SyncDigest> {
+        let mut lines: Vec<String> = vec![String::new(); 256];
+        for (key, d) in self.object_digests(None)? {
+            lines[bucket_of(&key) as usize].push_str(&format!("{key}={d}\n"));
+        }
+        let buckets: Vec<String> = lines.iter().map(|l| sha_hex(l.as_bytes())).collect();
+        let root = sha_hex(buckets.concat().as_bytes());
+        Ok(SyncDigest { root, buckets })
+    }
+}
+
+fn optional<T>(r: rusqlite::Result<T>) -> Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Fächer (aufsteigend), in denen sich die Prüfwerte unterscheiden.
+pub fn differing_buckets(a: &SyncDigest, b: &SyncDigest) -> Vec<u8> {
+    (0..=255u8)
+        .filter(|&i| a.buckets.get(i as usize) != b.buckets.get(i as usize))
+        .collect()
+}
