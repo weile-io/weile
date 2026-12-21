@@ -139,6 +139,29 @@ pub fn verify(path: &Path) -> Result<i64> {
     Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
 
+/// Kennung der Bibliothek, aus der eine Sicherung stammt (Einstellung `libraryId`). `None`, wenn
+/// die Datei fehlt, nicht lesbar ist oder (bei älteren Sicherungen) keine Kennung enthält.
+pub fn library_id_of(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let raw: String = c
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [crate::LIBRARY_ID_SETTING],
+            |r| r.get(0),
+        )
+        .ok()?;
+    serde_json::from_str::<String>(&raw)
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
 /// Alle Sicherungen in `dir`, neueste zuerst. Fremde Dateien werden übergangen.
 pub fn list(dir: &Path) -> Result<Vec<BackupInfo>> {
     let mut out = Vec::new();
@@ -324,7 +347,8 @@ impl crate::Store {
             })?;
         }
         crate::db::migrate(&mut conn)?;
-        let store = Self::from_connection(conn)?;
+        let mut store = Self::from_connection(conn)?;
+        store.ensure_library_id()?;
         let mut warnings = Vec::new();
         if let Err(e) = store.daily_backup(default_dir, now) {
             warnings.push(tr!(
@@ -402,12 +426,17 @@ impl crate::Store {
         }
         self.mirror_attachments(&dir)?;
         create(&self.conn, &dir, Reason::BeforeRestore, now)?;
+        // Ältere Sicherungen tragen noch keine Kennung; die Bibliothek behält dann ihre.
+        let id = self.library_id()?;
         self.conn.restore(
             rusqlite::MAIN_DB,
             &src,
             None::<fn(rusqlite::backup::Progress)>,
         )?;
         crate::db::migrate(&mut self.conn)?;
+        if let (Some(id), None) = (id, self.library_id()?) {
+            self.set_setting(crate::LIBRARY_ID_SETTING, &serde_json::Value::String(id))?;
+        }
         self.refresh_after_restore()?;
         self.restore_attachments(&dir)?;
         prune(&dir, now)?;

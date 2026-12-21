@@ -14,6 +14,8 @@ use crate::{Error, Result};
 
 /// Änderungen am selben Block innerhalb dieses Fensters werden zu einer Version zusammengefasst.
 pub const DEFAULT_COALESCE_MS: i64 = 30_000;
+/// Einstellung mit der festen Kennung der Bibliothek (UUID). Steckt in jeder Sicherung mit drin.
+pub const LIBRARY_ID_SETTING: &str = "libraryId";
 const SNIPPET_CHARS: usize = 200;
 const TAG_SEP: char = '\u{1f}';
 /// Markierung der Suchtreffer im Auszug (Steuerzeichen, damit sie nicht mit Text kollidieren).
@@ -1445,6 +1447,24 @@ impl Store {
             Some(s) => Some(serde_json::from_str(&s)?),
             None => None,
         })
+    }
+
+    /// Feste Kennung der Bibliothek ([`LIBRARY_ID_SETTING`]); `None`, solange keine angelegt ist.
+    pub fn library_id(&self) -> Result<Option<String>> {
+        Ok(self
+            .get_setting(LIBRARY_ID_SETTING)?
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|s| !s.is_empty()))
+    }
+
+    /// Gibt die Kennung der Bibliothek zurück und legt sie an, falls sie fehlt.
+    pub fn ensure_library_id(&mut self) -> Result<String> {
+        if let Some(id) = self.library_id()? {
+            return Ok(id);
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        self.set_setting(LIBRARY_ID_SETTING, &Value::String(id.clone()))?;
+        Ok(id)
     }
 
     pub fn set_setting(&mut self, key: &str, value: &Value) -> Result<()> {
