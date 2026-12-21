@@ -229,7 +229,13 @@ CREATE TABLE sync_conflicts (
   present: &BTreeSet<String>) -> Vec<StructureNode>`.
 
 **Algorithmus** (Position eines Knotens = `(Elternteil oder "", vorheriges Geschwister oder "")`;
-„H hat n geändert“ = kein `base`, oder n nicht in `base`, oder Position in H ≠ Position in `base`):
+„H hat n geändert“ = kein `base`, oder n nicht in `base`, oder Elternteil in H ≠ Elternteil in
+`base`, oder n gehört nicht zur längsten gemeinsamen Teilfolge (LCS) der Geschwisterlisten unter
+diesem Elternteil – `base`-Liste beschränkt auf Knoten mit demselben Elternteil in H, H-Liste
+beschränkt auf Knoten mit demselben Elternteil in `base`; bei mehreren LCS gilt die mit der
+lexikografisch kleinsten Folge von `base`-Indizes. So gilt ein Nachbar, dessen Vorgänger sich nur
+durch eine fremde Verschiebung ändert, nicht als geändert. Nachtrag während der Umsetzung,
+Ruling R3 im Ledger):
 
 1. Köpfe aufsteigend nach `key`; der letzte ist der **Primärkopf**. Ergebnis R = Baum des
    Primärkopfs.
