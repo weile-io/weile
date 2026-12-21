@@ -1449,8 +1449,19 @@ impl Store {
     /// Löscht ein Dokument spurlos, wenn es **nie Inhalt hatte**: kein Titel, kein Text, keine
     /// Anhänge – auch in keiner früheren Fassung. Für „+ Neu“, ohne etwas einzugeben. Eine bewusst
     /// leer geräumte Notiz bleibt (sie hat eine Historie). Gibt zurück, ob gelöscht wurde.
+    ///
+    /// Nur gehaltene Notizen (`sync_held`, Regel 4.9) werden verworfen: Sie wurden nie
+    /// übertragen, darum braucht es keinen Grabstein. Eine fremde Notiz, von der erst ein Teil
+    /// angekommen ist, sähe sonst leer aus und verschwände ohne Grabstein; eine einmal
+    /// freigegebene eigene Notiz kann schon drüben sein (auch wenn das Zusammenfassen ihre
+    /// einzige Fassung mit Inhalt wieder geleert hat). Beide sind nie gehalten bzw. nicht mehr.
     pub fn discard_if_empty(&mut self, id: &str) -> Result<bool> {
-        if !never_had_content(&self.conn, id)? {
+        let held: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_held WHERE document_id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !held || !never_had_content(&self.conn, id)? {
             return Ok(false);
         }
         let tx = self.conn.transaction()?;

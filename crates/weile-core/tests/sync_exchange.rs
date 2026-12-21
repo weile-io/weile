@@ -861,3 +861,23 @@ fn regression_seed_2000047() {
     assert!(b.sync_conflicts().unwrap().is_empty());
     assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
 }
+
+/// Abschlussprüfung: Eine fremde Notiz ohne Titel, von der erst die Dokumentversion angekommen
+/// ist (Paket durch `limit` abgeschnitten), ist kein „nie gefülltes“ eigenes Dokument. Der
+/// Aufräumlauf beim Start darf sie nicht ohne Grabstein verwerfen.
+#[test]
+fn partly_arrived_note_is_not_discarded() {
+    let (_d, mut a, mut b) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[para("b0", "Inhalt")], T0 + MIN)
+        .unwrap();
+    let first = a.export_changes(&b.version_vector().unwrap(), 1).unwrap();
+    assert_eq!(first.entries.len(), 1);
+    assert_eq!(first.entries[0].kind, ChangeKind::Document);
+    b.import_changes(&first, T0 + 10 * MIN).unwrap();
+    assert_eq!(b.discard_empty_documents().unwrap(), 0);
+    assert!(!b.discard_if_empty(&id).unwrap());
+    sync(&a, &mut b).unwrap();
+    assert_eq!(b.get_document(&id).unwrap(), a.get_document(&id).unwrap());
+    assert_eq!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
+}
