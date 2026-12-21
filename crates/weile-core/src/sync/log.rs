@@ -261,8 +261,6 @@ pub(crate) fn vector_of(conn: &Connection) -> Result<BTreeMap<String, i64>> {
 /// Trägt einen fremden Protokolleintrag mit `(origin, seq)` des Ursprungsgeräts ein. Ein Eintrag
 /// derselben `uid` wird ersetzt; `sync_seq[origin]` steigt auf `max(alt, seq)`. Ist `(origin, seq)`
 /// schon mit einer anderen `uid` belegt, ist das Paket widersprüchlich: `Error::Invalid`.
-// Bisher nur von den Tests genutzt; das Einspielen von Paketen (Task 6) braucht es.
-#[allow(dead_code)]
 pub(crate) fn log_foreign(
     tx: &Transaction,
     origin: &str,

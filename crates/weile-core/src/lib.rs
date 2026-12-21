@@ -22,7 +22,7 @@ pub mod people;
 pub mod second;
 mod store;
 pub mod sync;
-pub use sync::{ChangeEntry, ChangeKind};
+pub use sync::{ChangeEntry, ChangeKind, ChangePackage, ImportReport, PackageEntry, SyncObject};
 
 pub use agent_log::{AgentLogEntry, AgentLogRef};
 pub use graph::{Graph, GraphPerson};

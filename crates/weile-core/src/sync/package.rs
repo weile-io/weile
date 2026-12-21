@@ -1,0 +1,236 @@
+//! Änderungspakete: Einträge des Protokolls als Datei austauschen und beim Empfänger einspielen.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use super::clock::wall_ms;
+use super::log::ChangeKind;
+use super::materialize::materialize_document;
+use super::record::{affected_targets, read_entry, store_foreign, PackageEntry, Stored};
+use crate::{db, tr, Error, Result, Store};
+
+/// Format der Paketdatei.
+const FORMAT: u32 = 1;
+/// Wie weit die Uhr eines Geräts voraus sein darf (1 Tag).
+const FUTURE_LIMIT_MS: i64 = 86_400_000;
+
+/// Ein Änderungspaket: Einträge verschiedener Ursprungsgeräte, dazu der Versionsvektor, den der
+/// Absender damit abdeckt (`covers`, auch für zurückgehaltene Einträge).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangePackage {
+    pub format: u32,
+    pub schema_version: i64,
+    pub library_id: String,
+    pub from_device: String,
+    pub covers: BTreeMap<String, i64>,
+    pub entries: Vec<PackageEntry>,
+}
+
+/// Ziel einer Änderung, über das der Bericht Auskunft gibt.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "lowercase")]
+pub enum SyncObject {
+    Document(String),
+    Person(String),
+}
+
+/// Ergebnis von [`Store::import_changes`].
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ImportReport {
+    /// Einträge, die neu gespeichert oder durch eine höhere Revision ersetzt wurden.
+    pub applied: usize,
+    /// Einträge, die schon bekannt waren.
+    pub ignored: usize,
+    /// Betroffene Dokumente (sortiert), unabhängig davon, ob sich ihr Stand geändert hat.
+    pub documents: Vec<String>,
+    /// Betroffene Personen (sortiert).
+    pub people: Vec<String>,
+    /// Aus dem Papierkorb zurückgeholt, weil drüben weiter bearbeitet wurde.
+    pub restored_from_trash: Vec<SyncObject>,
+    /// Durch eine Löschung entfernt.
+    pub removed: Vec<SyncObject>,
+}
+
+impl ChangePackage {
+    /// Schreibt das Paket als `<uuid v7>.json` in `dir` (wird angelegt), erst als `.json.tmp`,
+    /// dann per `rename`, damit nie eine halbe Datei zu sehen ist.
+    pub fn write_to(&self, dir: &Path) -> Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let name = uuid::Uuid::now_v7().to_string();
+        let tmp = dir.join(format!("{name}.json.tmp"));
+        let path = dir.join(format!("{name}.json"));
+        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(path)
+    }
+
+    /// Liest ein Paket aus einer Datei.
+    pub fn read_from(path: &Path) -> Result<ChangePackage> {
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    }
+}
+
+impl Store {
+    /// Alle Einträge, die `known` noch nicht deckt: Geräte sortiert, je Gerät aufsteigend nach
+    /// `seq`, insgesamt höchstens `limit`. Einträge zurückgehaltener Dokumente (Regel 4.9) fehlen,
+    /// zählen aber für `covers`.
+    pub fn export_changes(
+        &self,
+        known: &BTreeMap<String, i64>,
+        limit: usize,
+    ) -> Result<ChangePackage> {
+        let me = self.stamper.device().to_string();
+        if me.is_empty() {
+            return Err(Error::Invalid(tr!(
+                "Ohne Gerätekennung kann der Store keine Änderungen weitergeben",
+                "Without a device ID the store cannot pass changes on"
+            )));
+        }
+        let library_id = self.library_id()?.ok_or_else(|| {
+            Error::Invalid(tr!(
+                "Die Bibliothek hat noch keine Kennung",
+                "The library has no ID yet"
+            ))
+        })?;
+        let held = self
+            .conn
+            .prepare("SELECT document_id FROM sync_held")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+        let mut covers = BTreeMap::new();
+        let mut entries = Vec::new();
+        let mut remaining = limit;
+        for device in self.version_vector()?.keys() {
+            if device.is_empty() || remaining == 0 {
+                continue;
+            }
+            let after = known.get(device).copied().unwrap_or(0);
+            for change in self.changes_since(device, after, remaining)? {
+                remaining -= 1;
+                covers.insert(device.clone(), change.seq);
+                let entry = read_entry(&self.conn, &change)?;
+                let is_doc = matches!(
+                    change.kind,
+                    ChangeKind::Block | ChangeKind::Structure | ChangeKind::Document
+                );
+                let doc = entry.record.get("document_id").and_then(|v| v.as_str());
+                if is_doc && doc.is_some_and(|d| held.contains(d)) {
+                    continue;
+                }
+                entries.push(entry);
+            }
+        }
+        Ok(ChangePackage {
+            format: FORMAT,
+            schema_version: db::SCHEMA_VERSION,
+            library_id,
+            from_device: me,
+            covers,
+            entries,
+        })
+    }
+
+    /// Spielt ein Paket ein (eine Transaktion). Bei jedem Fehler bleibt der Store unverändert.
+    pub fn import_changes(&mut self, pkg: &ChangePackage, now: i64) -> Result<ImportReport> {
+        self.check_package(pkg, now)?;
+        let tx = self.conn.transaction()?;
+        let mut report = ImportReport::default();
+        let mut max_hlc = 0;
+        for e in &pkg.entries {
+            max_hlc = max_hlc.max(e.hlc);
+            match store_foreign(&tx, e)? {
+                Stored::New | Stored::Replaced => report.applied += 1,
+                Stored::Ignored => report.ignored += 1,
+            }
+        }
+        for (device, seq) in &pkg.covers {
+            tx.execute(
+                "INSERT INTO sync_seq (origin_device, last_seq) VALUES (?1, ?2) \
+                 ON CONFLICT(origin_device) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_seq)",
+                params![device, seq],
+            )?;
+        }
+        let (docs, people) = affected_targets(&pkg.entries);
+        for doc in &docs {
+            let m = materialize_document(&tx, doc)?;
+            if m.restored_from_trash {
+                report
+                    .restored_from_trash
+                    .push(SyncObject::Document(doc.clone()));
+            }
+            if m.removed {
+                report.removed.push(SyncObject::Document(doc.clone()));
+            }
+        }
+        tx.commit()?;
+        self.stamper.observe(max_hlc);
+        report.documents = docs.into_iter().collect();
+        report.people = people.into_iter().collect();
+        Ok(report)
+    }
+
+    /// Prüft alles, was ohne Schreiben prüfbar ist.
+    fn check_package(&self, pkg: &ChangePackage, now: i64) -> Result<()> {
+        if pkg.format != FORMAT {
+            return Err(Error::Invalid(tr!(
+                "Unbekanntes Paketformat {}",
+                "Unknown package format {}",
+                pkg.format
+            )));
+        }
+        if pkg.schema_version != db::SCHEMA_VERSION {
+            return Err(Error::Invalid(tr!(
+                "Das Paket stammt aus Schema {0}, dieser Store hat Schema {1}",
+                "The package comes from schema {0}, this store has schema {1}",
+                pkg.schema_version,
+                db::SCHEMA_VERSION
+            )));
+        }
+        if self.library_id()?.as_deref() != Some(pkg.library_id.as_str()) {
+            return Err(Error::Invalid(tr!(
+                "Das Paket gehört zu einer anderen Bibliothek",
+                "The package belongs to a different library"
+            )));
+        }
+        if pkg.from_device.is_empty() || pkg.from_device == self.stamper.device() {
+            return Err(Error::Invalid(tr!(
+                "Das Paket hat keinen fremden Absender",
+                "The package has no foreign sender"
+            )));
+        }
+        if pkg.covers.contains_key("") {
+            return Err(Error::Invalid(tr!(
+                "Das Paket nennt ein Gerät ohne Kennung",
+                "The package names a device without an ID"
+            )));
+        }
+        for e in &pkg.entries {
+            if e.origin_device.is_empty() {
+                return Err(Error::Invalid(tr!(
+                    "Paketeintrag {} ohne Gerätekennung",
+                    "Package entry {} without device ID",
+                    e.uid
+                )));
+            }
+            if e.hlc < 0 {
+                return Err(Error::Invalid(tr!(
+                    "Paketeintrag {} hat einen ungültigen Zeitstempel",
+                    "Package entry {} has an invalid timestamp",
+                    e.uid
+                )));
+            }
+            if wall_ms(e.hlc) > now.saturating_add(FUTURE_LIMIT_MS) {
+                return Err(Error::Invalid(tr!(
+                    "Die Uhr von Gerät {0} geht mehr als einen Tag vor (Eintrag {1}); Paket abgewiesen",
+                    "The clock of device {0} is more than a day ahead (entry {1}); package rejected",
+                    e.origin_device,
+                    e.uid
+                )));
+            }
+        }
+        Ok(())
+    }
+}

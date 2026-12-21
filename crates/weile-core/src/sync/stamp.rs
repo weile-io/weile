@@ -36,6 +36,11 @@ impl Stamper {
         self.clock.tick(now_ms)
     }
 
+    /// Übernimmt den größten fremden Zeitstempel.
+    pub(crate) fn observe(&mut self, hlc: i64) {
+        self.clock.observe(hlc);
+    }
+
     #[cfg(test)]
     pub(crate) fn last(&self) -> i64 {
         self.clock.last()
