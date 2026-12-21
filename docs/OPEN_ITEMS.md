@@ -496,7 +496,7 @@ order; details in the sections named.
 - **Building from source on Windows** (`scripts/windows-build-from-source.ps1`, 21.12.2026; README
   "Building from source on Windows"): the same for Windows, PowerShell 5.1 and 7, installing via
   the self-built NSIS installer (`--bundles nsis`, then `/S`). Its logic is tested on Linux with
-  PowerShell 7 and stand-ins (clone, update, tags, refusing local changes, diverged branches and
+  PowerShell 7 and stand-ins (fresh clone into the default folder, update with an absolute or relative `-Dir`, tags, refusing local changes, diverged branches and
   differing tags, refusing to install while Weile keeps running, the schema check from the file
   header including `location.json`, missing MSVC toolchain or Build Tools, keeping the previous
   installer). **Not verified on real Windows:**

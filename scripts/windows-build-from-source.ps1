@@ -48,6 +48,8 @@ if (-not $Dir) {
     $Dir = Join-Path $env:USERPROFILE 'weile-src'
   }
 }
+# Absolut machen: Das Script wechselt später in den Ordner; ein relativer Pfad zeigte dann daneben.
+$Dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)
 
 function Show-Usage {
   Write-Host @"
@@ -179,7 +181,7 @@ if (Test-Path (Join-Path $Dir '.git')) {
   Step "Quellcode holen ($RepoUrl → $Dir)"
   # --branch nimmt auch Tags (dann ohne Zweig, detached HEAD).
   Invoke-Native { git clone --quiet --branch $Ref $RepoUrl $Dir 2>$null }
-  Assert-Exit "Klonen fehlgeschlagen: Gibt es den Zweig oder Tag $Ref? (git ls-remote $RepoUrl)"
+  Assert-Exit "Klonen fehlgeschlagen: Gibt es den Zweig oder Tag ${Ref}? (git ls-remote $RepoUrl)"
   Set-Location $Dir
 }
 $version = (Get-Content -Raw -Encoding UTF8 'package.json' | ConvertFrom-Json).version
