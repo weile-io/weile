@@ -649,6 +649,7 @@ async fn unpaired_key_is_rejected_before_any_message() {
             app_version: "0.2.0".into(),
             schema_version: 18,
             paired_at: 1,
+            last_check: None,
         };
         x.store.lock().unwrap().add_sync_peer(&peer).unwrap();
     }

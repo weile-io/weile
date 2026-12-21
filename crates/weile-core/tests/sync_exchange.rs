@@ -799,6 +799,130 @@ fn history_difference_is_detected() {
     assert_ne!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
 }
 
+/// Reparatur nach der Prüfung (Sync-Etappe 3a, Aufgabe 12): Fehlt B eine Version samt
+/// Protokolleintrag, obwohl `sync_seq` sie noch deckt, spielt `objects_for_keys` sie wieder ein.
+#[test]
+fn lost_version_repaired_by_objects_for_keys() {
+    let (d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    a.save_document(&id, &[para("b0", "zwei")], T0 + MIN + 1000)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    let vector = b.version_vector().unwrap();
+    let c = rusqlite::Connection::open(d.0.join("dev-b.db")).unwrap();
+    let uid: String = c
+        .query_row(
+            "SELECT uid FROM block_versions WHERE document_id = ?1 ORDER BY hlc, version_id LIMIT 1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    c.execute("DELETE FROM block_versions WHERE uid = ?1", [&uid])
+        .unwrap();
+    c.execute("DELETE FROM sync_changes WHERE uid = ?1", [&uid])
+        .unwrap();
+    drop(c);
+    assert_eq!(
+        b.version_vector().unwrap(),
+        vector,
+        "sync_seq deckt die Version weiter"
+    );
+    let (da, db) = (a.sync_digest().unwrap(), b.sync_digest().unwrap());
+    let bucket = differing_buckets(&da, &db);
+    assert_eq!(bucket.len(), 1);
+    let (xa, xb) = (
+        a.object_digests(Some(bucket[0])).unwrap(),
+        b.object_digests(Some(bucket[0])).unwrap(),
+    );
+    let keys: Vec<String> = xa
+        .iter()
+        .filter(|(k, v)| xb.get(*k) != Some(*v))
+        .map(|(k, _)| k.clone())
+        .collect();
+    assert_eq!(keys, vec![format!("doc:{id}")]);
+
+    let pkg = a.objects_for_keys(&keys).unwrap();
+    assert!(pkg.covers.is_empty());
+    assert!(pkg.entries.iter().any(|e| e.uid == uid));
+    let report = b.import_changes(&pkg, T0 + 10 * MIN).unwrap();
+    assert_eq!(
+        report.applied, 1,
+        "nur die fehlende Version kommt neu hinzu"
+    );
+    // Die Gegenrichtung ändert bei A nichts.
+    let back = b.objects_for_keys(&keys).unwrap();
+    assert_eq!(a.import_changes(&back, T0 + 10 * MIN).unwrap().applied, 0);
+    assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+    assert!(b.sync_invariant_violations().unwrap().is_empty());
+    assert_eq!(b.version_vector().unwrap(), vector);
+}
+
+/// Jeder Schlüssel aus `object_digests` liefert Datensätze, unbekannte Schlüssel nichts.
+#[test]
+fn objects_for_keys_covers_every_digest_key() {
+    let (_d, mut a, _b) = pair();
+    let keep = filled(&mut a, &["eins"]);
+    let gone = filled(&mut a, &["weg"]);
+    a.trash(&gone, T0 + 2 * MIN).unwrap();
+    a.purge(&gone, T0 + 3 * MIN).unwrap();
+    a.create_person(&person("Erika", "Muster"), T0 + MIN)
+        .unwrap();
+    let cal = a
+        .add_calendar("Arbeit", "https://example.org/a.ics", T0 + MIN)
+        .unwrap();
+    a.link_event_note(&cal.id, "ev:1@example.org", 0, &keep, T0 + 4 * MIN)
+        .unwrap();
+    a.record_mail_import("<m1@example.org>", &keep, T0 + 4 * MIN)
+        .unwrap();
+    let keys: Vec<String> = a.object_digests(None).unwrap().into_keys().collect();
+    for prefix in ["doc:", "person:", "del:", "cal:", "evn:", "mail:"] {
+        assert!(
+            keys.iter().any(|k| k.starts_with(prefix)),
+            "{prefix} fehlt in {keys:?}"
+        );
+    }
+    for key in &keys {
+        let pkg = a.objects_for_keys(std::slice::from_ref(key)).unwrap();
+        assert!(!pkg.entries.is_empty(), "{key} ohne Datensätze");
+    }
+    let all = a.objects_for_keys(&keys).unwrap();
+    let all_uids: std::collections::BTreeSet<_> = all.entries.iter().map(|e| &e.uid).collect();
+    assert_eq!(all_uids.len(), all.entries.len(), "jede uid einmal");
+    assert!(a
+        .objects_for_keys(&["doc:unbekannt".into(), "x:y".into()])
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+/// `integrity_problems` meldet eine echte Beschädigung (Index passt nicht zur Tabelle).
+#[test]
+fn integrity_problems_detects_damaged_index() {
+    let (d, mut a, b) = pair();
+    filled(&mut a, &["eins"]);
+    assert!(a.integrity_problems().unwrap().is_empty());
+    drop(b);
+    let path = d.0.join("dev-b.db");
+    {
+        let mut b = Store::open(&path).unwrap().with_device("dev-b").unwrap();
+        let id = b.create_document(T0, TZ, None).unwrap().id;
+        b.save_document(&id, &[para("b0", "x")], T0 + MIN).unwrap();
+        b.save_document(&id, &[para("b0", "y")], T0 + 2 * MIN)
+            .unwrap();
+    }
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET sql = 'CREATE INDEX idx_bv_span ON block_versions((last_edit + valid_from))'
+           WHERE name = 'idx_bv_span';
+         PRAGMA writable_schema = OFF;",
+    )
+    .unwrap();
+    drop(c);
+    let b = Store::open(&path).unwrap().with_device("dev-b").unwrap();
+    assert!(!b.integrity_problems().unwrap().is_empty());
+}
+
 // ------------------------------------------------------------------ Regressionen (Task 11)
 
 /// Eigenschaftstest, Seed 2000049: Eine lokale Bearbeitung der Metadaten nennt alle Köpfe als

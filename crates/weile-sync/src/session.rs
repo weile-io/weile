@@ -25,6 +25,9 @@
 //! 4. **Anhänge.** Fehlende Anhangdateien holt die Sitzung stückweise (`attachments`).
 //! 5. **Laufend.** Die Verbindung bleibt offen; alle `poll_ms` und sofort nach
 //!    `Running::notify_changed` wird der eigene Vektor neu geprüft und Neues nachgeschoben.
+//! 6. **Prüfung.** Nach jedem Übergang in „abgeglichen“ vergleicht die Seite mit der kleineren
+//!    Gerätekennung die Wurzel, höchstens einmal je 24 h gründlich mit Reparatur; dazu Aufträge
+//!    von `Running::check_now` und `resync_all` (`check`).
 //!
 //! Geschrieben wird in einer eigenen Aufgabe, gelesen in einer anderen (Puffer: 4 Nachrichten);
 //! die Sitzung wartet nie auf das Schreiben, deshalb blockieren sich zwei Seiten nicht, die
@@ -59,6 +62,7 @@ use tokio_rustls::TlsStream;
 use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPeer};
 
 use crate::attachments::Fetch;
+use crate::check::{CheckState, Job};
 use crate::frame::{encode, read_msg, write_frame, write_msg, MAX_FRAME};
 use crate::hello::{check_hello, Hello, HelloOutcome, CLOCK_SKEW_WARN_MS};
 use crate::msg::Msg;
@@ -77,7 +81,7 @@ const MAX_WANT: usize = 64;
 /// Lesevorgang und damit die Gegenstelle.
 const INCOMING_QUEUE: usize = 4;
 /// Fragt die Gegenstelle weiter, obwohl so viele Bytes noch ungeschrieben sind, wird abgebrochen.
-const MAX_QUEUED: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_QUEUED: usize = 64 * 1024 * 1024;
 /// Fehlerart: Eine gewünschte Version passt nicht in einen Rahmen.
 const TOO_LARGE: &str = "too_large";
 /// So lange wird nach `Bye` noch auf das Ende der Gegenstelle gewartet.
@@ -136,6 +140,12 @@ async fn session(
             return Err(e);
         }
     };
+    // Beschädigte eigene Datenbank: nichts abgleichen und keinen Schnappschuss liefern, sonst
+    // verteilt sich der Schaden.
+    if let Err(e) = node.check_damaged() {
+        farewell_early(&mut w, &mut r, Some(&e)).await;
+        return Err(e);
+    }
     let now = now_ms();
     let (name, app, schema) = (
         theirs.name.clone(),
@@ -179,7 +189,7 @@ async fn session(
     } else {
         peer.device_id.clone()
     };
-    let Some(reg) = node.register(&peer.device_id, &initiator) else {
+    let Some(mut reg) = node.register(&peer.device_id, &initiator) else {
         // Die Verbindung in die Gegenrichtung bleibt.
         farewell_early(&mut w, &mut r, None).await;
         return Ok(());
@@ -201,6 +211,7 @@ async fn session(
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let queued = Arc::new(AtomicUsize::new(0));
     let writer = tokio::spawn(write_loop(w, out_rx, queued.clone()));
+    let jobs = reg.jobs.take().expect("Auftragskanal der Anmeldung");
     let mut ex = Exchange {
         node: node.clone(),
         peer: peer.device_id.clone(),
@@ -222,8 +233,12 @@ async fn session(
         check_wants: true,
         in_sync: false,
         fetch: Fetch::new(),
+        jobs,
+        jobs_closed: false,
+        check: CheckState::default(),
     };
     let result = ex.run(reg).await;
+    ex.fail_jobs(&result);
     if let Err(e) = &result {
         if !matches!(e, SyncError::Io(_)) {
             // Nur Art und allgemeiner Text gehen an die Gegenstelle; Einzelheiten bleiben in
@@ -251,6 +266,13 @@ pub(crate) fn error_msg(e: &SyncError) -> Msg {
             tr!("Verbindung abgewiesen", "Connection rejected"),
         ),
         SyncError::Protocol(_) => ("protocol", tr!("Protokollfehler", "Protocol error")),
+        SyncError::Damaged(_) => (
+            "integrity",
+            tr!(
+                "Bibliothek beschädigt, Abgleich angehalten",
+                "Library damaged, sync stopped"
+            ),
+        ),
         SyncError::Core(_) => (
             "import",
             tr!(
@@ -388,13 +410,13 @@ pub(crate) struct Exchange {
     rx: mpsc::Receiver<Result<Msg>>,
     /// Was die Gegenstelle nachweislich hat: Vektor aus der Begrüßung, erhöht um ihre `Ack`s und
     /// die `covers` ihrer Pakete.
-    known: BTreeMap<String, i64>,
+    pub(crate) known: BTreeMap<String, i64>,
     /// Eigener Versionsvektor bei der letzten Prüfung.
     own: BTreeMap<String, i64>,
     /// `covers` des gesendeten, noch nicht bestätigten Pakets.
-    in_flight: Option<BTreeMap<String, i64>>,
+    pub(crate) in_flight: Option<BTreeMap<String, i64>>,
     /// Letzte Prüfung: Der Gegenstelle fehlt nichts.
-    nothing_to_send: bool,
+    pub(crate) nothing_to_send: bool,
     /// Offener Wunsch.
     want: Option<SyncObject>,
     /// In dieser Sitzung schon gewünscht.
@@ -405,6 +427,12 @@ pub(crate) struct Exchange {
     in_sync: bool,
     /// Anhänge holen.
     pub(crate) fetch: Fetch,
+    /// Aufträge von `Running::check_now`/`resync_all`.
+    jobs: mpsc::UnboundedReceiver<Job>,
+    /// Der Auftragskanal ist zu (die Anmeldung wurde ersetzt).
+    jobs_closed: bool,
+    /// Prüfung und Neuabgleich (`check`).
+    pub(crate) check: CheckState,
 }
 
 impl Drop for Exchange {
@@ -444,6 +472,10 @@ impl Exchange {
                         _ => Err(SyncError::Io(std::io::ErrorKind::BrokenPipe.into())),
                     };
                 }
+                j = self.jobs.recv(), if !self.jobs_closed => match j {
+                    Some(job) => self.check.queue.push_back(job),
+                    None => self.jobs_closed = true,
+                },
                 _ = poll.tick() => {}
                 _ = changed.changed() => {}
                 _ = att_wake.changed() => self.fetch.recheck(),
@@ -454,7 +486,7 @@ impl Exchange {
     }
 
     /// Größter Rahmen, den diese Seite schickt (Testhaken kann ihn senken).
-    fn cap(&self) -> usize {
+    pub(crate) fn cap(&self) -> usize {
         self.node
             .hooks
             .max_frame
@@ -464,10 +496,27 @@ impl Exchange {
 
     /// Reiht eine Nachricht zum Schreiben ein.
     pub(crate) fn send(&self, m: &Msg) -> Result<()> {
-        self.send_body(encode(m)?)
+        self.send_body(m.kind(), encode(m)?)
     }
 
-    fn send_body(&self, body: Vec<u8>) -> Result<()> {
+    /// Noch nicht geschriebene Bytes.
+    pub(crate) fn backlog(&self) -> usize {
+        self.queued.load(Ordering::SeqCst)
+    }
+
+    /// Keine neuen Aufträge mehr annehmen.
+    pub(crate) fn close_jobs(&mut self) {
+        self.jobs.close();
+    }
+
+    /// Nächster noch eingereihter Auftrag (nach `close_jobs`).
+    pub(crate) fn try_next_job(&mut self) -> Option<Job> {
+        self.jobs.try_recv().ok()
+    }
+
+    /// Reiht einen fertigen Rumpf der Art `kind` ein.
+    pub(crate) fn send_body(&self, kind: &str, body: Vec<u8>) -> Result<()> {
+        self.node.hooks.stats.count_sent(kind);
         self.queued.fetch_add(body.len(), Ordering::SeqCst);
         self.out
             .send(Out::Frame(body))
@@ -503,9 +552,10 @@ impl Exchange {
                     p.last_seen = Some(now);
                 })
                 .await?;
+            self.schedule_auto_check().await?;
         }
         self.in_sync = synced;
-        Ok(())
+        self.check_step(synced).await
     }
 
     /// Schickt das nächste Paket, falls der Gegenstelle etwas fehlt.
@@ -565,7 +615,7 @@ impl Exchange {
         {
             return self.drop_mid_frame(body).await;
         }
-        self.send_body(body)
+        self.send_body("package", body)
     }
 
     /// Testhaken: halber Rahmen, dann ist die Verbindung weg (immer `Err`).
@@ -690,15 +740,24 @@ impl Exchange {
             Msg::AttMissing { hash } => self.on_att_missing(hash)?,
             Msg::Bye => return Ok(false),
             Msg::Error { message, .. } => return Err(peer_error(&message)),
-            // Prüfung (Digest*) kommt mit Aufgabe 12 hier dazu. Ein Schnappschuss wird nur auf
-            // eine Begrüßung mit `joining` geliefert, nie mitten in einer Sitzung.
-            Msg::DigestReq { .. }
-            | Msg::DigestRoot(_)
-            | Msg::DigestObjects { .. }
-            | Msg::SnapshotReq
-            | Msg::SnapshotChunk { .. }
-            | Msg::Hello(_)
-            | Msg::Pair(_) => return Err(unexpected()),
+            Msg::DigestRoot {
+                digest,
+                reply,
+                integrity,
+            } => self.on_digest_root(digest, reply, integrity).await?,
+            Msg::DigestReq { bucket } => self.on_digest_req(bucket).await?,
+            Msg::DigestObjects { bucket, objects } => {
+                self.on_digest_objects(bucket, objects).await?
+            }
+            Msg::RepairReq { keys } => self.on_repair_req(keys).await?,
+            Msg::Repair(pkg) => self.on_repair(pkg).await?,
+            Msg::Resync => self.on_resync().await?,
+            Msg::ResyncDone => self.on_resync_done()?,
+            // Ein Schnappschuss wird nur auf eine Begrüßung mit `joining` geliefert, nie mitten in
+            // einer Sitzung.
+            Msg::SnapshotReq | Msg::SnapshotChunk { .. } | Msg::Hello(_) | Msg::Pair(_) => {
+                return Err(unexpected())
+            }
         }
         Ok(true)
     }
@@ -718,7 +777,7 @@ impl Exchange {
                         .stats
                         .objects_sent
                         .fetch_add(1, Ordering::SeqCst);
-                    self.send_body(body)?;
+                    self.send_body("objects", body)?;
                 }
                 self.send(&Msg::Objects(end))
             }
@@ -732,7 +791,7 @@ impl Exchange {
         }
     }
 
-    fn check_sender(&self, pkg: &ChangePackage) -> Result<()> {
+    pub(crate) fn check_sender(&self, pkg: &ChangePackage) -> Result<()> {
         if pkg.from_device != self.peer {
             return Err(SyncError::Protocol(tr!(
                 "Paket mit fremdem Absender",
@@ -742,7 +801,7 @@ impl Exchange {
         Ok(())
     }
 
-    async fn import(&self, pkg: ChangePackage) -> Result<()> {
+    pub(crate) async fn import(&self, pkg: ChangePackage) -> Result<()> {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
         with_store(&self.node.store, move |s| {
@@ -808,7 +867,7 @@ fn uncovered(known: &BTreeMap<String, i64>, own: &BTreeMap<String, i64>) -> BTre
         .collect()
 }
 
-fn unexpected() -> SyncError {
+pub(crate) fn unexpected() -> SyncError {
     SyncError::Protocol(tr!(
         "Unerwartete Nachricht in der Sitzung",
         "Unexpected message in the session"
@@ -816,7 +875,7 @@ fn unexpected() -> SyncError {
 }
 
 /// `a` deckt `b`: für jedes Gerät (außer `""`) mindestens dieselbe `seq`.
-fn covers(a: &BTreeMap<String, i64>, b: &BTreeMap<String, i64>) -> bool {
+pub(crate) fn covers(a: &BTreeMap<String, i64>, b: &BTreeMap<String, i64>) -> bool {
     b.iter()
         .all(|(d, s)| d.is_empty() || a.get(d).copied().unwrap_or(0) >= *s)
 }
@@ -861,6 +920,7 @@ mod tests {
             app_version: "1".into(),
             schema_version: 18,
             paired_at: 1,
+            last_check: None,
         };
         let hello = |id: &str, name: &str| Hello {
             protocol: 1,

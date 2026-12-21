@@ -151,6 +151,7 @@ pub async fn join(
         last_sync: None,
         last_error: String::new(),
         paired_at: now,
+        last_check: None,
         ..peer
     };
     let store = config.store.clone();

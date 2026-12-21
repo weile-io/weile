@@ -391,6 +391,7 @@ fn peer(id: &str) -> SyncPeer {
         app_version: String::new(),
         schema_version: 18,
         paired_at: T0,
+        last_check: None,
     }
 }
 

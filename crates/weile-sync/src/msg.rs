@@ -20,14 +20,33 @@ pub(crate) enum Msg {
         objects: Vec<SyncObject>,
     },
     Objects(ChangePackage),
-    DigestReq {
-        bucket: Option<u8>,
+    /// Prüfung: eigene Prüfwerte (Wurzel und Fächer). `reply = false` ist eine Anfrage; die
+    /// Gegenstelle antwortet mit ihren (`reply = true`). Mit `integrity` prüft die Gegenstelle
+    /// vorher ihre Datenbank (`integrity_check`).
+    DigestRoot {
+        digest: SyncDigest,
+        reply: bool,
+        integrity: bool,
     },
-    DigestRoot(SyncDigest),
+    /// Prüfwerte der Objekte eines Fachs anfragen; Antwort `DigestObjects`.
+    DigestReq {
+        bucket: u8,
+    },
     DigestObjects {
         bucket: u8,
         objects: BTreeMap<String, String>,
     },
+    /// Reparatur: alle Datensätze zu diesen Objektschlüsseln anfragen. Antwort: `Repair`-Rahmen,
+    /// beendet von einem `Repair` ohne Einträge.
+    RepairReq {
+        keys: Vec<String>,
+    },
+    /// Datensätze zur Reparatur (Teil einer Antwort oder unaufgefordert vor `RepairReq`).
+    Repair(ChangePackage),
+    /// Vollständiger Neuabgleich: Die Gegenstelle schickt alles erneut und meldet danach
+    /// `ResyncDone`.
+    Resync,
+    ResyncDone,
     AttReq {
         hash: String,
         offset: u64,
@@ -54,4 +73,32 @@ pub(crate) enum Msg {
         code: String,
         message: String,
     },
+}
+
+impl Msg {
+    /// Art der Nachricht (Wert von `t`).
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Msg::Hello(_) => "hello",
+            Msg::Package(_) => "package",
+            Msg::Ack { .. } => "ack",
+            Msg::Want { .. } => "want",
+            Msg::Objects(_) => "objects",
+            Msg::DigestRoot { .. } => "digest_root",
+            Msg::DigestReq { .. } => "digest_req",
+            Msg::DigestObjects { .. } => "digest_objects",
+            Msg::RepairReq { .. } => "repair_req",
+            Msg::Repair(_) => "repair",
+            Msg::Resync => "resync",
+            Msg::ResyncDone => "resync_done",
+            Msg::AttReq { .. } => "att_req",
+            Msg::AttChunk { .. } => "att_chunk",
+            Msg::AttMissing { .. } => "att_missing",
+            Msg::SnapshotReq => "snapshot_req",
+            Msg::SnapshotChunk { .. } => "snapshot_chunk",
+            Msg::Pair(_) => "pair",
+            Msg::Bye => "bye",
+            Msg::Error { .. } => "error",
+        }
+    }
 }

@@ -71,7 +71,20 @@ mod tests {
         let (mut a, mut b) = duplex(64 * 1024);
         let msgs = vec![
             Msg::Bye,
-            Msg::DigestReq { bucket: Some(7) },
+            Msg::DigestReq { bucket: 7 },
+            Msg::DigestRoot {
+                digest: weile_core::SyncDigest {
+                    root: "r".into(),
+                    buckets: vec!["b".into()],
+                },
+                reply: false,
+                integrity: true,
+            },
+            Msg::RepairReq {
+                keys: vec!["doc:x".into()],
+            },
+            Msg::Resync,
+            Msg::ResyncDone,
             Msg::AttReq {
                 hash: "ab".into(),
                 offset: 3,
@@ -86,6 +99,9 @@ mod tests {
         }
         for m in &msgs {
             assert_eq!(&read_msg(&mut b).await.unwrap(), m);
+            // `kind` nennt denselben Wert wie `t` im JSON.
+            let v: serde_json::Value = serde_json::from_slice(&encode(m).unwrap()).unwrap();
+            assert_eq!(v["t"], m.kind());
         }
     }
 

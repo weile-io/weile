@@ -8,6 +8,7 @@
 //! (`session`). Ohne Aufruf von `start` lauscht nichts.
 
 mod attachments;
+mod check;
 mod frame;
 mod hello;
 pub mod identity;
@@ -20,6 +21,7 @@ mod session;
 #[doc(hidden)]
 pub mod tls;
 
+pub use check::CheckReport;
 pub use identity::{fingerprint_of, Identity};
 pub use join::{join, JoinOutcome};
 pub use node::{start, Config, Running, DEFAULT_POLL_MS};
@@ -43,6 +45,13 @@ pub enum SyncError {
     Rejected(String),
     #[error("{}", tr!("Pausiert: {0}", "Paused: {0}", .0))]
     Paused(String),
+    /// Die eigene Datenbank ist beschädigt (`integrity_check`); es wird nicht abgeglichen.
+    #[error("{}", tr!(
+        "Bibliothek beschädigt, Abgleich angehalten. Bitte aus einer Sicherung wiederherstellen ({0})",
+        "Library damaged, sync stopped. Please restore from a backup ({0})",
+        .0
+    ))]
+    Damaged(String),
     #[error(transparent)]
     Core(#[from] weile_core::Error),
 }

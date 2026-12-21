@@ -22,11 +22,12 @@ use std::time::Duration;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use weile_core::{tr, Store, SyncObject, SyncPeer};
 
+use crate::check::{CheckReport, Job, JobKind};
 use crate::hello::{Hello, PROTOCOL_VERSION};
 use crate::pairing::{pair_as_initiator, pair_as_responder, PairingRequest, PairingStream};
 use crate::session;
@@ -148,6 +149,21 @@ pub struct TestStats {
     pub att_requests: AtomicUsize,
     /// Abfragen von `missing_attachments`.
     pub att_checks: AtomicUsize,
+    /// Abgeschlossene Prüfungen, die dieser Knoten begonnen hat (auch die automatischen).
+    pub checks_done: AtomicUsize,
+    /// Gesendete Nachrichten je Art (`t`).
+    pub sent: Mutex<BTreeMap<String, usize>>,
+}
+
+impl TestStats {
+    /// Gesendete Nachrichten je Art.
+    pub fn sent_counts(&self) -> BTreeMap<String, usize> {
+        lock_plain(&self.sent).clone()
+    }
+
+    pub(crate) fn count_sent(&self, kind: &str) {
+        *lock_plain(&self.sent).entry(kind.to_string()).or_default() += 1;
+    }
 }
 
 /// Ein laufender Knoten. `stop` beendet ihn; beim Fallenlassen hört er ebenfalls auf.
@@ -194,6 +210,29 @@ impl Running {
             let (_, rx) = mpsc::channel(1);
             rx
         })
+    }
+
+    /// Prüft die Bibliothek gegen die Gegenstelle `device_id` über die laufende Sitzung und
+    /// repariert Abweichungen (Stufe 1 und 2, siehe `check`).
+    /// Braucht eine laufende Sitzung zu `device_id` (sonst `Err`); sie beginnt, sobald die
+    /// Sitzung abgeglichen ist.
+    pub async fn check_now(&self, device_id: &str) -> Result<CheckReport> {
+        self.node
+            .run_job(
+                device_id,
+                JobKind::Check {
+                    integrity: true,
+                    repair: true,
+                },
+            )
+            .await
+    }
+
+    /// Schickt alle Datensätze in beide Richtungen erneut und prüft danach.
+    /// Wie [`Running::check_now`] über die laufende Sitzung; geschickt wird in begrenzten
+    /// Paketen.
+    pub async fn resync_all(&self, device_id: &str) -> Result<CheckReport> {
+        self.node.run_job(device_id, JobKind::Resync).await
     }
 
     /// Gerätekennungen der Gegenstellen mit laufender Sitzung (sortiert). Nur für Tests, bis
@@ -272,6 +311,11 @@ pub(crate) struct Node {
     pub(crate) progress: AtomicU64,
     /// Es wird gerade ein Schnappschuss geliefert (höchstens einer je Knoten).
     pub(crate) snapshot_busy: AtomicBool,
+    /// Die eigene Datenbank ist beschädigt (Text von `integrity_check`): kein Abgleich mehr, bis
+    /// der Knoten neu startet.
+    damaged: Mutex<Option<String>>,
+    /// Ergebnis der letzten automatischen Prüfung je Gegenstelle (für die Statusanzeige).
+    pub(crate) reports: Mutex<HashMap<String, CheckReport>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -281,6 +325,8 @@ struct Slot {
     /// Gerätekennung der Seite, die die Verbindung aufgebaut hat.
     initiator: String,
     cancel: watch::Sender<bool>,
+    /// Aufträge (Prüfung, Neuabgleich) an die Sitzung.
+    jobs: mpsc::UnboundedSender<Job>,
 }
 
 /// Anmeldung einer Sitzung; meldet sie beim Fallenlassen wieder ab.
@@ -289,6 +335,7 @@ pub(crate) struct Registration {
     peer: String,
     conn: u64,
     pub(crate) cancel: watch::Receiver<bool>,
+    pub(crate) jobs: Option<mpsc::UnboundedReceiver<Job>>,
 }
 
 impl Drop for Registration {
@@ -330,6 +377,8 @@ impl Node {
             chunk_corrupted: AtomicBool::new(false),
             progress: AtomicU64::new(0),
             snapshot_busy: AtomicBool::new(false),
+            damaged: Mutex::new(None),
+            reports: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -468,12 +517,14 @@ impl Node {
         }
         let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let (cancel, rx) = watch::channel(false);
+        let (jobs, jobs_rx) = mpsc::unbounded_channel();
         map.insert(
             peer.to_string(),
             Slot {
                 conn,
                 initiator: initiator.to_string(),
                 cancel,
+                jobs,
             },
         );
         Some(Registration {
@@ -481,7 +532,62 @@ impl Node {
             peer: peer.to_string(),
             conn,
             cancel: rx,
+            jobs: Some(jobs_rx),
         })
+    }
+
+    /// Gibt der laufenden Sitzung zu `device_id` einen Auftrag und wartet auf das Ergebnis.
+    async fn run_job(&self, device_id: &str, kind: JobKind) -> Result<CheckReport> {
+        self.check_damaged()?;
+        let (tx, rx) = oneshot::channel();
+        {
+            let map = lock_plain(&self.sessions);
+            let sent = map.get(device_id).is_some_and(|slot| {
+                slot.jobs
+                    .send(Job {
+                        kind,
+                        reply: Some(tx),
+                    })
+                    .is_ok()
+            });
+            if !sent {
+                return Err(SyncError::Rejected(tr!(
+                    "Keine Verbindung zu diesem Gerät",
+                    "No connection to this device"
+                )));
+            }
+        }
+        rx.await.map_err(|_| {
+            SyncError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                tr!(
+                    "Verbindung vor dem Ende der Prüfung beendet",
+                    "Connection ended before the check finished"
+                ),
+            ))
+        })?
+    }
+
+    /// `Err(Damaged)`, wenn die eigene Datenbank als beschädigt erkannt wurde.
+    pub(crate) fn check_damaged(&self) -> Result<()> {
+        match lock_plain(&self.damaged).as_ref() {
+            Some(text) => Err(SyncError::Damaged(text.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// `integrity_check` der eigenen Datenbank. Bei Problemen ist der Knoten von nun an
+    /// beschädigt (kein Abgleich mehr) und es kommt `Err(Damaged)`.
+    pub(crate) async fn check_integrity(&self) -> Result<()> {
+        self.check_damaged()?;
+        let problems = with_store(&self.store, |s| Ok(s.integrity_problems()?)).await?;
+        if problems.is_empty() {
+            return Ok(());
+        }
+        let text: Vec<String> = problems.into_iter().take(3).collect();
+        let text = text.join("; ");
+        *lock_plain(&self.damaged) = Some(text.clone());
+        Err(SyncError::Damaged(text))
     }
 
     /// Eine Gegenstelle konnte zu `obj` nichts Neues liefern. Haben alle verbundenen

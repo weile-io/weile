@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::log::ChangeKind;
+use super::log::{ChangeEntry, ChangeKind};
+use super::package::{ChangePackage, SyncObject};
+use super::record::read_entry;
 use super::sets;
 use crate::attachments::{file_path, is_hash};
 use crate::blocks::canonical;
-use crate::{Result, Store};
+use crate::{Error, Result, Store};
 
 /// Wurzel und 256 Fachwerte (Fach = erstes Byte von SHA-256 des Objektschlüssels).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,7 +30,8 @@ fn sha_hex(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 
-fn bucket_of(key: &str) -> u8 {
+/// Fach eines Objektschlüssels (erstes Byte von SHA-256 über den Schlüssel).
+pub fn bucket_of(key: &str) -> u8 {
     Sha256::digest(key.as_bytes())[0]
 }
 
@@ -297,14 +300,128 @@ impl Store {
 
     /// Wurzel und 256 Fachwerte über alle Objekte.
     pub fn sync_digest(&self) -> Result<SyncDigest> {
-        let mut lines: Vec<String> = vec![String::new(); 256];
-        for (key, d) in self.object_digests(None)? {
-            lines[bucket_of(&key) as usize].push_str(&format!("{key}={d}\n"));
-        }
-        let buckets: Vec<String> = lines.iter().map(|l| sha_hex(l.as_bytes())).collect();
-        let root = sha_hex(buckets.concat().as_bytes());
-        Ok(SyncDigest { root, buckets })
+        Ok(digest_from_objects(&self.object_digests(None)?))
     }
+
+    /// Alle Datensätze der Objekte mit diesen Prüfwert-Schlüsseln (Reparatur nach einer Prüfung):
+    /// Dokumente und Personen samt ihrer Löschdatensätze wie [`Store::export_objects`],
+    /// Löschdatensätze (`del:`), Kalender-Abos (`cal:`), Termin-Notizen (`evn:`) und Mengen
+    /// (`rem:`, `mail:`, `att:`) mit allen Datensätzen des Schlüssels. Format wie
+    /// [`Store::export_changes`], `covers` leer. Unbekannte Schlüssel und Datensätze ohne
+    /// Protokolleintrag fehlen.
+    pub fn objects_for_keys(&self, keys: &[String]) -> Result<ChangePackage> {
+        let mut objects = Vec::new();
+        let mut uids: BTreeSet<String> = BTreeSet::new();
+        let mut set_keys = Vec::new();
+        let mut note_keys: BTreeSet<&str> = BTreeSet::new();
+        for key in keys {
+            if let Some(id) = key.strip_prefix("doc:") {
+                objects.push(SyncObject::Document(id.to_string()));
+            } else if let Some(id) = key.strip_prefix("person:") {
+                objects.push(SyncObject::Person(id.to_string()));
+            } else if let Some(uid) = key.strip_prefix("del:") {
+                uids.insert(uid.to_string());
+            } else if let Some(id) = key.strip_prefix("cal:") {
+                uids.insert(id.to_string());
+            } else if key.starts_with("evn:") {
+                note_keys.insert(key.as_str());
+            } else if ["rem:", "mail:", "att:"].iter().any(|p| key.starts_with(p)) {
+                set_keys.push(key.as_str());
+            }
+        }
+        let c = &self.conn;
+        if !note_keys.is_empty() {
+            // Der Schlüssel enthält die iCalendar-UID (darf `:` enthalten): vergleichen statt
+            // zerlegen.
+            let mut st =
+                c.prepare("SELECT calendar_id, uid, instance, row_uid FROM event_notes")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    format!(
+                        "evn:{}:{}:{}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?
+                    ),
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (key, row_uid) = row?;
+                if note_keys.contains(key.as_str()) {
+                    uids.insert(row_uid);
+                }
+            }
+        }
+        let mut st = c.prepare("SELECT uid FROM sync_set_records WHERE key = ?1")?;
+        for key in set_keys {
+            for uid in st.query_map([key], |r| r.get::<_, String>(0))? {
+                uids.insert(uid?);
+            }
+        }
+        let mut pkg = self.export_objects(&objects)?;
+        let mut st = c.prepare(
+            "SELECT origin_device, seq, kind, uid, rev, hlc FROM sync_changes WHERE uid = ?1",
+        )?;
+        for uid in &uids {
+            let rows = st.query_map([uid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?;
+            for row in rows {
+                let (origin_device, seq, kind, uid, rev, hlc) = row?;
+                let kind = kind.parse::<ChangeKind>().map_err(|_| {
+                    Error::Invalid(crate::tr!(
+                        "Unbekannte Art im Änderungsprotokoll: {0}",
+                        "Unknown kind in change log: {0}",
+                        kind
+                    ))
+                })?;
+                let change = ChangeEntry {
+                    origin_device,
+                    seq,
+                    kind,
+                    uid,
+                    rev,
+                    hlc,
+                };
+                pkg.entries.push(read_entry(c, &change)?);
+            }
+        }
+        // Wie `export_changes`: Geräte sortiert, je Gerät aufsteigend nach `seq`, jede `uid` einmal.
+        pkg.entries
+            .sort_by(|a, b| (&a.origin_device, a.seq).cmp(&(&b.origin_device, b.seq)));
+        let mut seen = BTreeSet::new();
+        pkg.entries.retain(|e| seen.insert(e.uid.clone()));
+        Ok(pkg)
+    }
+
+    /// `PRAGMA integrity_check`: leer, wenn die Datenbank in Ordnung ist, sonst die gemeldeten
+    /// Probleme.
+    pub fn integrity_problems(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("PRAGMA integrity_check")?;
+        let rows = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(if rows == ["ok"] { Vec::new() } else { rows })
+    }
+}
+
+/// Wurzel und 256 Fachwerte aus den Prüfwerten der Objekte ([`Store::object_digests`] ohne Fach).
+pub fn digest_from_objects(objects: &BTreeMap<String, String>) -> SyncDigest {
+    let mut lines: Vec<String> = vec![String::new(); 256];
+    for (key, d) in objects {
+        lines[bucket_of(key) as usize].push_str(&format!("{key}={d}\n"));
+    }
+    let buckets: Vec<String> = lines.iter().map(|l| sha_hex(l.as_bytes())).collect();
+    let root = sha_hex(buckets.concat().as_bytes());
+    SyncDigest { root, buckets }
 }
 
 fn optional<T>(r: rusqlite::Result<T>) -> Result<Option<T>> {

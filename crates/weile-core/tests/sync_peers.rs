@@ -63,6 +63,7 @@ fn peer(id: &str, fp: &str) -> SyncPeer {
         app_version: "0.2.0".into(),
         schema_version: 18,
         paired_at: 3,
+        last_check: None,
     }
 }
 

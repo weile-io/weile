@@ -29,10 +29,13 @@ pub struct SyncPeer {
     pub app_version: String,
     pub schema_version: i64,
     pub paired_at: i64,
+    /// Letzte gründliche Prüfung mit dieser Gegenstelle (ms seit 1970).
+    #[serde(default)]
+    pub last_check: Option<i64>,
 }
 
 const COLS: &str = "device_id, name, fingerprint, address, acked, last_seen, last_sync, \
-                    last_error, app_version, schema_version, paired_at";
+                    last_error, app_version, schema_version, paired_at, last_check";
 
 fn from_row(r: &Row) -> rusqlite::Result<(SyncPeer, String)> {
     let acked: String = r.get(4)?;
@@ -49,6 +52,7 @@ fn from_row(r: &Row) -> rusqlite::Result<(SyncPeer, String)> {
             app_version: r.get(8)?,
             schema_version: r.get(9)?,
             paired_at: r.get(10)?,
+            last_check: r.get(11)?,
         },
         acked,
     ))
@@ -72,8 +76,9 @@ impl Store {
 
     /// Legt eine Gegenstelle an. Kennung oder Fingerabdruck dürfen noch nicht vergeben sein.
     pub fn add_sync_peer(&mut self, p: &SyncPeer) -> Result<()> {
-        let sql =
-            format!("INSERT INTO sync_peers ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)");
+        let sql = format!(
+            "INSERT INTO sync_peers ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"
+        );
         self.conn
             .execute(
                 &sql,
@@ -88,7 +93,8 @@ impl Store {
                     p.last_error,
                     p.app_version,
                     p.schema_version,
-                    p.paired_at
+                    p.paired_at,
+                    p.last_check
                 ],
             )
             .map_err(|e| match e {
@@ -117,7 +123,7 @@ impl Store {
         let n = self.conn.execute(
             "UPDATE sync_peers SET name = ?2, fingerprint = ?3, address = ?4, acked = ?5, \
              last_seen = ?6, last_sync = ?7, last_error = ?8, app_version = ?9, \
-             schema_version = ?10, paired_at = ?11 WHERE device_id = ?1",
+             schema_version = ?10, paired_at = ?11, last_check = ?12 WHERE device_id = ?1",
             params![
                 p.device_id,
                 p.name,
@@ -129,7 +135,8 @@ impl Store {
                 p.last_error,
                 p.app_version,
                 p.schema_version,
-                p.paired_at
+                p.paired_at,
+                p.last_check
             ],
         )?;
         if n == 0 {
@@ -176,8 +183,9 @@ impl Store {
             "DELETE FROM sync_peers WHERE device_id = ?1",
             [&row.device_id],
         )?;
-        let sql =
-            format!("INSERT INTO sync_peers ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)");
+        let sql = format!(
+            "INSERT INTO sync_peers ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"
+        );
         tx.execute(
             &sql,
             params![
@@ -191,7 +199,8 @@ impl Store {
                 row.last_error,
                 row.app_version,
                 row.schema_version,
-                row.paired_at
+                row.paired_at,
+                row.last_check
             ],
         )?;
         tx.commit()?;

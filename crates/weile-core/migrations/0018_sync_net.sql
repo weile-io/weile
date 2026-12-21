@@ -141,6 +141,7 @@ ON CONFLICT(origin_device) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_
 
 -- Aufgabe 6: gekoppelte Gegenstellen. Nicht übertragen; der Schnappschuss zum Beitreten leert sie.
 -- `acked` ist der Versionsvektor, den die Gegenstelle zuletzt bestätigt hat (JSON).
+-- Aufgabe 12: `last_check` = Zeitpunkt der letzten gründlichen Prüfung mit dieser Gegenstelle.
 CREATE TABLE sync_peers (
   device_id      TEXT PRIMARY KEY,
   name           TEXT NOT NULL,
@@ -152,7 +153,8 @@ CREATE TABLE sync_peers (
   last_error     TEXT NOT NULL DEFAULT '',
   app_version    TEXT NOT NULL DEFAULT '',
   schema_version INTEGER NOT NULL DEFAULT 0,
-  paired_at      INTEGER NOT NULL
+  paired_at      INTEGER NOT NULL,
+  last_check     INTEGER
 );
 
 -- Aufgabe 5 (R9): unerfüllbare Wünsche. Lieferte keine verbundene Gegenstelle zu einem Ziel aus

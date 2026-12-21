@@ -414,6 +414,7 @@ fn save_peer(
         app_version: peer.app_version.clone(),
         schema_version: peer.schema_version,
         paired_at: now,
+        last_check: None,
     };
     // Prüft die Übernahme einer fremden Kennung erneut, in derselben Transaktion wie das
     // Schreiben.
@@ -858,6 +859,7 @@ mod tests {
             app_version: "0.2.0".into(),
             schema_version: 18,
             paired_at: 5,
+            last_check: None,
         };
         a.store.lock().unwrap().add_sync_peer(&x_row).unwrap();
         let mut n = side("dev-x", "Handy");
