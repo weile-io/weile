@@ -5,7 +5,15 @@ use rusqlite::Connection;
 use std::time::Instant;
 use weile_core::db;
 
-fn open(name: &str) -> Connection {
+/// Räumt das Temp-Verzeichnis der Testdatenbank am Testende weg.
+struct TempDir(std::path::PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open(name: &str) -> (Connection, TempDir) {
     let dir = std::env::temp_dir().join(format!(
         "weile-syncmig-{name}-{}-{:?}",
         std::process::id(),
@@ -14,7 +22,7 @@ fn open(name: &str) -> Connection {
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = Connection::open(dir.join("w.db")).unwrap();
     db::migrate_to(&mut c, 15).unwrap();
-    c
+    (c, TempDir(dir))
 }
 
 fn seed(c: &Connection) {
@@ -58,6 +66,36 @@ fn seed(c: &Connection) {
     }
 }
 
+/// Zweites Objekt je Tabelle, damit ein falscher PARTITION-BY-Schlüssel auffällt.
+fn seed_second(c: &Connection) {
+    for t in [1050i64, 2050] {
+        c.execute(
+            "INSERT INTO block_versions(document_id, block_id, op, valid_from, last_edit)
+             VALUES ('d2','b1','update',?1,?1)",
+            [t],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO structure_versions(document_id, structure, valid_from, last_edit)
+             VALUES ('d2','[]',?1,?1)",
+            [t],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO document_versions(document_id, title, anchor_at, anchor_tz, valid_from, last_edit)
+             VALUES ('d2','T2',0,'UTC',?1,?1)",
+            [t],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO person_versions(person_id, data, valid_from, last_edit)
+             VALUES ('p2','{}',?1,?1)",
+            [t],
+        )
+        .unwrap();
+    }
+}
+
 const TABLES: [&str; 4] = [
     "block_versions",
     "structure_versions",
@@ -65,11 +103,12 @@ const TABLES: [&str; 4] = [
     "person_versions",
 ];
 
-fn migrated(name: &str) -> Connection {
-    let mut c = open(name);
+fn migrated(name: &str) -> (Connection, TempDir) {
+    let (mut c, d) = open(name);
     seed(&c);
+    seed_second(&c);
     db::migrate(&mut c).unwrap();
-    c
+    (c, d)
 }
 
 fn count(c: &Connection, sql: &str) -> i64 {
@@ -78,7 +117,7 @@ fn count(c: &Connection, sql: &str) -> i64 {
 
 #[test]
 fn backfill_gives_every_version_a_unique_uid() {
-    let c = migrated("uid");
+    let (c, _dir) = migrated("uid");
     let mut total = 0;
     let mut all = std::collections::HashSet::new();
     for t in TABLES {
@@ -89,13 +128,13 @@ fn backfill_gives_every_version_a_unique_uid() {
             total += 1;
         }
     }
-    assert_eq!(total, 10);
+    assert_eq!(total, 18);
     assert_eq!(all.len(), total);
 }
 
 #[test]
 fn backfill_hlc_from_last_edit() {
-    let c = migrated("hlc");
+    let (c, _dir) = migrated("hlc");
     for t in TABLES {
         assert_eq!(
             count(
@@ -112,7 +151,7 @@ fn backfill_hlc_from_last_edit() {
 
 #[test]
 fn backfill_bases_chain_per_object() {
-    let c = migrated("bases");
+    let (c, _dir) = migrated("bases");
     let chk = |table: &str, key: &str| {
         let mut st = c
             .prepare(&format!(
@@ -142,11 +181,11 @@ fn backfill_bases_chain_per_object() {
 
 #[test]
 fn backfill_logs_every_version() {
-    let c = migrated("log");
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_changes"), 10);
+    let (c, _dir) = migrated("log");
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_changes"), 18);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_changes WHERE origin_device != ''"), 0);
     assert_eq!(count(&c, "SELECT MIN(seq) FROM sync_changes"), 1);
-    assert_eq!(count(&c, "SELECT MAX(seq) FROM sync_changes"), 10);
+    assert_eq!(count(&c, "SELECT MAX(seq) FROM sync_changes"), 18);
     // seq folgt der hlc-Reihenfolge
     assert_eq!(
         count(
@@ -156,10 +195,10 @@ fn backfill_logs_every_version() {
         0
     );
     for (kind, t, n) in [
-        ("block", "block_versions", 4),
-        ("structure", "structure_versions", 2),
-        ("document", "document_versions", 2),
-        ("person", "person_versions", 2),
+        ("block", "block_versions", 6),
+        ("structure", "structure_versions", 4),
+        ("document", "document_versions", 4),
+        ("person", "person_versions", 4),
     ] {
         assert_eq!(count(&c, &format!("SELECT COUNT(*) FROM sync_changes WHERE kind='{kind}'")), n);
         assert_eq!(
@@ -177,7 +216,7 @@ fn backfill_logs_every_version() {
 
 #[test]
 fn migration_is_fast_on_large_library() {
-    let mut c = open("fast");
+    let (mut c, _dir) = open("fast");
     c.execute_batch("BEGIN").unwrap();
     {
         let mut st = c
@@ -199,4 +238,31 @@ fn migration_is_fast_on_large_library() {
     eprintln!("Migration 0016 über 20 000 Versionen: {el:?}");
     assert!(el.as_secs() < 10, "{el:?}");
     assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_changes"), 20_000);
+}
+
+#[test]
+fn equal_hlc_orders_seq_by_version_id() {
+    let (mut c, _dir) = open("tie");
+    // Zwei Versionen desselben Blocks mit gleichem last_edit; die uid ist zufällig.
+    for _ in 0..2 {
+        c.execute(
+            "INSERT INTO block_versions(document_id, block_id, op, valid_from, last_edit)
+             VALUES ('d1','b1','update',1000,2000)",
+            [],
+        )
+        .unwrap();
+    }
+    db::migrate(&mut c).unwrap();
+    let seqs: Vec<i64> = c
+        .prepare(
+            "SELECT s.seq FROM block_versions v JOIN sync_changes s ON s.uid = v.uid
+             ORDER BY v.version_id",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(seqs.len(), 2);
+    assert!(seqs[0] < seqs[1], "{seqs:?}");
 }

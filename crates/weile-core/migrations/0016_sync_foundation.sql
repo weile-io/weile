@@ -5,6 +5,9 @@
 -- Bestandsversionen gehören keinem Gerät (`origin_device = ''`). Ihre `uid` ist nur eindeutig,
 -- keine UUID. Der HLC ist `last_edit << 16` (Zähler 0). Als Basis gilt die vorige Version
 -- desselben Objekts (Block, Dokumentstruktur, Dokument, Person), Revision 1.
+-- Rückgefüllte Versionen können denselben HLC haben (gleiches `last_edit`); `seq` bricht den
+-- Gleichstand über `version_id`, später gilt `seq` als letzte Instanz. So bekommt ein Nachfolger
+-- nie eine kleinere `seq` als seine Basis.
 -- Die Rückfüllung läuft je Tabelle in einem Durchgang; die Indexe entstehen erst danach.
 
 ALTER TABLE block_versions ADD COLUMN uid TEXT;
@@ -62,15 +65,15 @@ CREATE TABLE sync_changes (
 );
 
 INSERT INTO sync_changes (origin_device, seq, kind, uid, rev, hlc)
-SELECT '', ROW_NUMBER() OVER (ORDER BY hlc, kind, uid), kind, uid, rev, hlc
+SELECT '', ROW_NUMBER() OVER (ORDER BY hlc, kind, version_id), kind, uid, rev, hlc
 FROM (
-  SELECT 'block' AS kind, uid, rev, hlc FROM block_versions
+  SELECT 'block' AS kind, version_id, uid, rev, hlc FROM block_versions
   UNION ALL
-  SELECT 'structure' AS kind, uid, rev, hlc FROM structure_versions
+  SELECT 'structure' AS kind, version_id, uid, rev, hlc FROM structure_versions
   UNION ALL
-  SELECT 'document' AS kind, uid, rev, hlc FROM document_versions
+  SELECT 'document' AS kind, version_id, uid, rev, hlc FROM document_versions
   UNION ALL
-  SELECT 'person' AS kind, uid, rev, hlc FROM person_versions
+  SELECT 'person' AS kind, version_id, uid, rev, hlc FROM person_versions
 );
 
 CREATE UNIQUE INDEX idx_bv_uid ON block_versions(uid);
