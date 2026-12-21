@@ -37,7 +37,8 @@
 //!
 //! Geschrieben wird in einer eigenen Aufgabe, gelesen in einer anderen (Puffer: 4 Nachrichten);
 //! die Sitzung wartet nie auf das Schreiben, deshalb blockieren sich zwei Seiten nicht, die
-//! gleichzeitig viel senden. An die Gegenstelle gehen bei Fehlern nur Art und allgemeiner Text.
+//! gleichzeitig viel senden. An die Gegenstelle geht bei Fehlern nur die Art; den Text bildet jede
+//! Seite selbst (`msg::peer_error`).
 //!
 //! **Lebenszeichen.** Eine Gegenstelle, die verschwindet, ohne die Verbindung zu schließen
 //! (Laptop zugeklappt, WLAN gewechselt), fällt nur dadurch auf, dass nichts mehr kommt. Die
@@ -49,10 +50,14 @@
 //! Frist läuft nicht; danach beginnt sie neu.
 //!
 //! **Beitritt.** Meldet die Gegenstelle in der Begrüßung `joining`, gibt es keinen Abgleich: Sie
-//! bekommt auf `SnapshotReq` den Schnappschuss (`join::serve_snapshot`), dann ist Schluss. Wie
+//! bekommt auf `SnapshotReq` den Schnappschuss (`join::serve_snapshot`) oder nimmt mit `Leave`
+//! ihre Kopplung zurück (gescheiterter Beitritt), dann ist Schluss. Wie
 //! bei der Anmeldung einer Sitzung wird vorher geprüft, ob sie inzwischen entfernt wurde
 //! (Vergessens-Zähler und, unter derselben Sperre wie das Erzeugen, `sync_peers`); wird sie
 //! während der Übertragung entfernt, bricht die Übertragung ab.
+//!
+//! **Verlassen.** `Leave` entfernt die Gegenstelle **dieser** TLS-Sitzung (nie eine genannte) im
+//! ganzen Verbund, danach geht `Bye` als Bestätigung zurück (`Node::peer_left`).
 //!
 //! **`last_sync`** wird gesetzt (Übergang in den Zustand „abgeglichen“, nicht bei jeder Abfrage),
 //! wenn auf dieser Seite gleichzeitig gilt:
@@ -85,12 +90,13 @@ use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPe
 use crate::attachments::Fetch;
 use crate::check::{CheckState, Job, AUTO_CHECK_QUIET};
 use crate::frame::{encode, read_msg, read_small, write_frame, write_msg, MAX_FRAME};
-use crate::hello::{check_hello, valid_device_id, Hello, HelloOutcome};
-use crate::msg::Msg;
+use crate::hello::{
+    check_hello, clean, clean_name, valid_device_id, Hello, HelloOutcome, MAX_VERSION,
+};
+use crate::msg::{peer_error, Msg};
 use crate::node::{
     not_paired, now_ms, with_store, Node, PeerState, Registration, HANDSHAKE_TIMEOUT,
 };
-use crate::pairing::{clean, peer_error, MAX_NAME, MAX_VERSION};
 use crate::{Result, SyncError};
 
 /// Höchstens so viele Einträge je Paket.
@@ -249,11 +255,15 @@ async fn session(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-    let reg = match node.register(&peer.device_id, &initiator, since) {
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    let reg = match node.register(&peer.device_id, &initiator, since, out_tx.clone()) {
         Ok(Some(reg)) => reg,
-        // Die Verbindung in die Gegenrichtung bleibt.
+        // Die Verbindung in die Gegenrichtung bleibt. Die Gegenstelle kann diese hier schon für
+        // ihre Sitzung gehalten und sich darüber abgemeldet haben.
         Ok(None) => {
-            farewell_early(&mut w, &mut r, None).await;
+            if farewell_early(&mut w, &mut r, None).await {
+                node.peer_left(&peer.fingerprint).await?;
+            }
             return Ok(());
         }
         Err(e) => {
@@ -290,7 +300,6 @@ async fn session(
     let ping_every = hooks.ping_ms.map_or(PING_EVERY, Duration::from_millis);
     let dead_after = hooks.dead_ms.map_or(DEAD_AFTER, Duration::from_millis);
     let reader = Abort(tokio::spawn(read_loop(Alive::new(r, dead_after), tx)));
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
     let queued = Arc::new(AtomicUsize::new(0));
     let writer = tokio::spawn(write_loop(w, out_rx, queued.clone(), ping_every));
     let jobs = reg.jobs.take().expect("Auftragskanal der Anmeldung");
@@ -299,6 +308,7 @@ async fn session(
     let mut ex = Exchange {
         node: node.clone(),
         peer: peer.device_id.clone(),
+        peer_fp: peer.fingerprint.clone(),
         conn: reg.conn,
         out: out_tx,
         queued,
@@ -333,8 +343,8 @@ async fn session(
     ex.fail_jobs(&result);
     if let Err(e) = &result {
         if !matches!(e, SyncError::Io(_)) {
-            // Nur Art und allgemeiner Text gehen an die Gegenstelle; Einzelheiten bleiben in
-            // `last_error` auf diesem Gerät.
+            // Nur die Art geht an die Gegenstelle; Einzelheiten bleiben in `last_error` auf
+            // diesem Gerät.
             let _ = ex.send(&error_msg(e));
         }
         // Eine tote Verbindung bekommt keinen Abschied: Es liest niemand mehr.
@@ -371,52 +381,29 @@ fn behind_own_history(own: &Hello, theirs: &Hello, name: &str) -> Option<String>
     None
 }
 
-/// Allgemeine Fehlermeldung für die Gegenstelle (ohne lokale Einzelheiten).
+/// Fehlermeldung für die Gegenstelle: nur die Art (siehe `msg::peer_error`).
 pub(crate) fn error_msg(e: &SyncError) -> Msg {
-    let (code, message) = match e {
-        SyncError::Paused(_) => (
-            "paused",
-            tr!(
-                "Verschiedene Weile-Versionen, Abgleich pausiert",
-                "Different Weile versions, sync paused"
-            ),
-        ),
-        SyncError::Rejected(_) => (
-            "rejected",
-            tr!("Verbindung abgewiesen", "Connection rejected"),
-        ),
-        SyncError::Protocol(_) => ("protocol", tr!("Protokollfehler", "Protocol error")),
-        SyncError::Damaged(_) => (
-            "integrity",
-            tr!(
-                "Bibliothek beschädigt, Abgleich angehalten",
-                "Library damaged, sync stopped"
-            ),
-        ),
-        SyncError::Core(_) => (
-            "import",
-            tr!(
-                "Daten konnten nicht übernommen werden",
-                "Data could not be applied"
-            ),
-        ),
-        _ => ("error", tr!("Abgleich abgebrochen", "Sync aborted")),
+    let code = match e {
+        SyncError::Paused(_) => "paused",
+        SyncError::Rejected { code: Some(c), .. } => c.wire(),
+        SyncError::Rejected { code: None, .. } => "rejected",
+        SyncError::Protocol(_) => "protocol",
+        SyncError::Damaged(_) => "integrity",
+        SyncError::Core(_) => "import",
+        _ => "error",
     };
-    Msg::Error {
-        code: code.into(),
-        message,
-    }
+    Msg::Error { code: code.into() }
 }
 
 /// Begrüßung der Gegenstelle prüfen und bereinigen: Kennung muss die gekoppelte sein.
 pub(crate) fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
     if !valid_device_id(&h.device_id) || h.device_id != peer.device_id {
-        return Err(SyncError::Rejected(tr!(
+        return Err(SyncError::rejected(tr!(
             "Die Gegenstelle meldet eine andere Gerätekennung als beim Koppeln",
             "The peer reports a different device ID than when pairing"
         )));
     }
-    h.name = clean(&h.name, MAX_NAME);
+    h.name = clean_name(&h.name);
     h.app_version = clean(&h.app_version, MAX_VERSION);
     Ok(h)
 }
@@ -425,7 +412,7 @@ pub(crate) fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
 pub(crate) async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
     match read_small(r).await? {
         Msg::Hello(h) => Ok(h),
-        Msg::Error { message, .. } => Err(peer_error(&message)),
+        Msg::Error { code } => Err(peer_error(&code)),
         _ => Err(SyncError::Protocol(tr!(
             "Begrüßung erwartet",
             "Expected a hello message"
@@ -433,27 +420,30 @@ pub(crate) async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello>
     }
 }
 
-/// Vor dem Austausch beenden: `Error` (allgemein, wenn `e` gesetzt), `Bye`, Schreibseite
+/// Vor dem Austausch beenden: `Error` (nur die Art, wenn `e` gesetzt), `Bye`, Schreibseite
 /// schließen und kurz auf das Ende der Gegenstelle warten, damit die Nachrichten nicht durch ein
-/// Zurücksetzen der Verbindung verloren gehen.
+/// Zurücksetzen der Verbindung verloren gehen. `true`, wenn dabei noch ein `Leave` kam.
 pub(crate) async fn farewell_early(
     w: &mut WriteHalf<Io>,
     r: &mut ReadHalf<Io>,
     e: Option<&SyncError>,
-) {
+) -> bool {
     if let Some(e) = e {
         let _ = write_msg(w, &error_msg(e)).await;
     }
     let _ = write_msg(w, &Msg::Bye).await;
     let _ = w.shutdown().await;
+    let mut left = false;
     let _ = tokio::time::timeout(FAREWELL, async {
         for _ in 0..8 {
-            if read_small(r).await.is_err() {
-                break;
+            match read_small(r).await {
+                Ok(m) => left |= m == Msg::Leave,
+                Err(_) => break,
             }
         }
     })
     .await;
+    left
 }
 
 fn timed_out(e: &SyncError) -> bool {
@@ -523,10 +513,12 @@ async fn read_loop<R: AsyncRead + Unpin>(mut r: Alive<R>, tx: mpsc::Sender<Resul
 }
 
 /// Auftrag an die Schreibaufgabe.
-enum Out {
+pub(crate) enum Out {
     Frame(Vec<u8>),
     /// Testhaken: halber Rahmen, dann Ende der Verbindung.
     Truncated(Vec<u8>),
+    /// `Leave` (von `Node::send_leave`).
+    Leave,
     /// `Bye` ist gesendet: Schreibseite schließen.
     Close,
 }
@@ -564,6 +556,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
                     "Testhaken: Verbindung im Paket abgebrochen",
                 )));
             }
+            Out::Leave => write_msg(&mut w, &Msg::Leave).await?,
             Out::Close => {
                 let _ = w.shutdown().await;
                 return Ok(());
@@ -584,6 +577,8 @@ impl Drop for Abort {
 pub(crate) struct Exchange {
     pub(crate) node: Arc<Node>,
     pub(crate) peer: String,
+    /// Fingerabdruck der Gegenstelle aus dem TLS-Handshake.
+    peer_fp: String,
     /// Kennung der Anmeldung (für den knotenweiten Zustand „abgeglichen“).
     conn: u64,
     /// Zur Schreibaufgabe.
@@ -1010,7 +1005,7 @@ impl Exchange {
                 }
                 self.check_wants = true;
             }
-            Msg::Error { code, .. } if code == TOO_LARGE && self.want.is_some() => {
+            Msg::Error { code } if code == TOO_LARGE && self.want.is_some() => {
                 // Die Gegenstelle hat das Objekt, kann es aber nicht senden: nicht als
                 // unerfüllbar merken, nur vermerken. In dieser Sitzung wird es nicht erneut
                 // gewünscht.
@@ -1041,8 +1036,17 @@ impl Exchange {
             Msg::AttMissing { hash } => self.on_att_missing(hash)?,
             // Verwirft schon die Leseaufgabe.
             Msg::Ping => {}
-            Msg::Bye => return Ok(false),
-            Msg::Error { message, .. } => return Err(peer_error(&message)),
+            Msg::Leave => {
+                // Erst entfernen, dann bestätigen.
+                self.node.peer_left(&self.peer_fp).await?;
+                self.farewell().await;
+                return Ok(false);
+            }
+            Msg::Bye => {
+                self.node.bye_received(&self.peer, self.conn);
+                return Ok(false);
+            }
+            Msg::Error { code } => return Err(peer_error(&code)),
             Msg::DigestRoot {
                 digest,
                 reply,
@@ -1086,10 +1090,6 @@ impl Exchange {
             }
             None => self.send(&Msg::Error {
                 code: TOO_LARGE.into(),
-                message: tr!(
-                    "Ein Eintrag ist zu groß zum Übertragen",
-                    "An entry is too large to transfer"
-                ),
             }),
         }
     }
@@ -1141,7 +1141,8 @@ impl Exchange {
         Ok(report.ahead)
     }
 
-    /// `Bye`, Schreibseite schließen, kurz auf das Ende der Gegenstelle warten.
+    /// `Bye`, Schreibseite schließen, kurz auf das Ende der Gegenstelle warten. Ein `Leave`, das
+    /// sich mit dem `Bye` kreuzt, gilt noch: Die Gegenstelle hält unser `Bye` für die Bestätigung.
     async fn farewell(&mut self) {
         let _ = self.send(&Msg::Bye);
         if !self.close().await {
@@ -1149,10 +1150,22 @@ impl Exchange {
             return;
         }
         let rx = &mut self.rx;
+        let mut left = false;
         let _ = tokio::time::timeout(FAREWELL, async {
-            while let Some(Ok(_)) = rx.recv().await {}
+            while let Some(Ok(m)) = rx.recv().await {
+                match m {
+                    Msg::Leave => left = true,
+                    Msg::Bye => self.node.bye_received(&self.peer, self.conn),
+                    _ => {}
+                }
+            }
         })
         .await;
+        if left {
+            if let Err(e) = self.node.peer_left(&self.peer_fp).await {
+                eprintln!("weile-sync: Abmeldung nicht übernommen: {e}");
+            }
+        }
     }
 }
 
@@ -1365,7 +1378,7 @@ mod tests {
         for bad in ["dev-c", "", "dev b", "dév-b"] {
             assert!(matches!(
                 checked_hello(hello(bad, "x"), &peer),
-                Err(SyncError::Rejected(_))
+                Err(SyncError::Rejected { .. })
             ));
         }
         let mut long = peer.clone();

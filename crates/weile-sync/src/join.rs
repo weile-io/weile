@@ -37,14 +37,13 @@ use weile_core::{tr, Store, SyncPeer};
 use crate::attachments::{b64, blocking, remove_if_exists, CHUNK};
 use crate::frame::{read_msg, read_small, write_msg};
 use crate::hello::{check_hello, HelloOutcome};
-use crate::msg::Msg;
+use crate::msg::{peer_error, Msg};
 use crate::node::{
     connect_pinned, connect_session, lock, not_paired, now_ms, own_device_id, timed, with_store,
-    Node,
+    Node, LEAVE_WAIT,
 };
-use crate::pairing::peer_error;
-use crate::session::{checked_hello, farewell_early, read_hello, Io};
-use crate::{Config, PairingRequest, Result, SyncError};
+use crate::session::{checked_hello, farewell_early, read_hello, unexpected, Io};
+use crate::{Config, PairingRequest, RejectCode, Result, SyncError};
 
 /// Teildatei des Schnappschusses neben der Datenbank.
 pub(crate) const PART_FILE: &str = "weile.db.sync-part";
@@ -71,6 +70,23 @@ pub struct JoinOutcome {
     pub peer: SyncPeer,
     /// Neue Gerätekennung dieses Geräts (steht schon in `device.json` und im Store).
     pub device_id: String,
+}
+
+/// Gescheiterter Beitritt.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct JoinError {
+    /// Woran es lag.
+    pub error: SyncError,
+    /// Beide Geräte waren schon gekoppelt, und das wurde zurückgenommen (oder es wurde versucht): Der
+    /// Schlüssel aus `config.identity` ist verbraucht, denn Entfernen ist endgültig. Die App muss
+    /// vor jedem weiteren Koppeln oder Beitreten einen neuen erzeugen (`Identity::generate`) und
+    /// diesen wegwerfen, auch wenn `still_paired` gesetzt ist: Die Abmeldung kann angekommen und
+    /// nur ihre Bestätigung verloren gegangen sein.
+    pub key_given_up: bool,
+    /// Name des anderen Geräts, wenn es die Abmeldung nicht bestätigt hat: Dort steht dieses
+    /// Gerät womöglich noch in der Liste und ist von Hand zu entfernen.
+    pub still_paired: Option<String>,
 }
 
 /// Tritt der Bibliothek des Geräts unter `address` bei (siehe Moduldoku). Die Kopplungsanfrage
@@ -102,38 +118,93 @@ pub struct JoinOutcome {
 /// während des Beitritts über `config.store` schreibt (Etappe 3b). Danach startet sie den Knoten
 /// mit `config.store` neu.
 ///
-/// Scheitert der Beitritt nach der Kopplung (Schnappschuss, Ersetzen), bleibt die Kopplung auf
-/// beiden Seiten bestehen, obwohl sie nicht passt: Sitzungen werden dann abgewiesen
-/// (verschiedene Bibliotheks- oder Gerätekennungen). Ein erneuter Beitritt koppelt neu; sonst
-/// entfernt der Nutzer das Gerät.
+/// Scheitert der Beitritt nach der Kopplung (Schnappschuss, Ersetzen), nimmt `join` sie zurück: Es
+/// meldet dieses Gerät beim anderen ab (`Leave`, höchstens 5 s) und vergisst das andere hier. Nur
+/// wenn das andere nicht erreichbar ist, bleibt dort die Kopplung stehen
+/// ([`JoinError::still_paired`]). Weil Entfernen endgültig ist, ist der Schlüssel danach
+/// verbraucht ([`JoinError::key_given_up`]): Der nächste Versuch braucht einen neuen.
+/// [`JoinError::error`] ist immer der ursprüngliche Fehler.
+///
+/// Wird das Future nach der Kopplung fallen gelassen, meldet niemand ab. Der Schlüssel gilt auch
+/// dann als verbraucht (die Abmeldung kann gerade gelaufen sein), und auf dem anderen Gerät
+/// bleibt der Eintrag stehen, bis ihn jemand entfernt.
 pub async fn join(
     config: &Config,
     config_dir: &Path,
     address: SocketAddr,
     requests: &mpsc::Sender<PairingRequest>,
-) -> Result<JoinOutcome> {
-    let old_id = own_device_id(&config.store)?;
+) -> std::result::Result<JoinOutcome, JoinError> {
+    let not_paired_yet = |error| JoinError {
+        error,
+        key_given_up: false,
+        still_paired: None,
+    };
+    let old_id = own_device_id(&config.store).map_err(not_paired_yet)?;
     let device_id = device::new_id();
-    let old = Node::new(
-        config.for_store(config.store.clone())?,
-        device_id.clone(),
-        requests.clone(),
-    );
-    let peer = old.pair(address, true).await?;
-    drop(old);
+    let node = join_node(config, &device_id, requests).map_err(not_paired_yet)?;
+    let peer = node.pair(address, true).await.map_err(not_paired_yet)?;
+    match take_over(config, config_dir, address, &node, old_id, peer.clone()).await {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            let confirmed = give_up(&node, &peer, address).await;
+            Err(JoinError {
+                error,
+                key_given_up: true,
+                still_paired: (!confirmed).then_some(peer.name),
+            })
+        }
+    }
+}
 
+/// Nimmt die Kopplung eines gescheiterten Beitritts zurück: meldet dieses Gerät bei `peer` ab
+/// (`Leave` über eine festgenagelte Verbindung mit `joining`, höchstens [`LEAVE_WAIT`]) und
+/// vergisst sie hier. Nur hier, ohne Entfernen-Datensatz: Der Schlüssel der Gegenstelle ist in
+/// Ordnung. `true`, wenn sie bestätigt hat.
+async fn give_up(node: &Arc<Node>, peer: &SyncPeer, address: SocketAddr) -> bool {
+    let left = async {
+        let (mut r, mut w) = greet(node, peer, address).await?;
+        write_msg(&mut w, &Msg::Leave).await?;
+        match read_small(&mut r).await? {
+            Msg::Bye => Ok(()),
+            Msg::Error { code } => Err(peer_error(&code)),
+            _ => Err(unexpected()),
+        }
+    };
+    let confirmed = matches!(tokio::time::timeout(LEAVE_WAIT, left).await, Ok(Ok(())));
+    let id = peer.device_id.clone();
+    // Scheitert, wenn keine Bibliothek offen ist (Platzhalter); dann gibt es nichts zu vergessen.
+    let _ = with_store(&node.store, move |s| Ok(s.remove_sync_peer(&id)?)).await;
+    confirmed
+}
+
+/// Knoten ohne Port unter der neuen Kennung.
+fn join_node(
+    config: &Config,
+    device_id: &str,
+    requests: &mpsc::Sender<PairingRequest>,
+) -> Result<Arc<Node>> {
+    Ok(Node::new(
+        config.for_store(config.store.clone())?,
+        device_id.to_string(),
+        requests.clone(),
+    ))
+}
+
+/// Alles nach der Kopplung: Schnappschuss holen, Bibliothek ersetzen, Anhänge holen.
+async fn take_over(
+    config: &Config,
+    config_dir: &Path,
+    address: SocketAddr,
+    node: &Arc<Node>,
+    old_id: String,
+    peer: SyncPeer,
+) -> Result<JoinOutcome> {
     let part = config.db_dir.join(PART_FILE);
     // Auch bei Abbruch (Future fallen gelassen) bleibt keine Teildatei liegen. Ab dem Ersetzen
     // gehört sie dem Blocking-Abschnitt, damit sie nicht verschwindet, während er sie liest.
     let part_guard = RemoveOnDrop(part.clone());
     let max = config.test.max_snapshot.unwrap_or(MAX_SNAPSHOT);
-    let node = Node::new(
-        config.for_store(config.store.clone())?,
-        device_id.clone(),
-        requests.clone(),
-    );
-    receive_snapshot(&node, &peer, address, &part, max).await?;
-    drop(node);
+    receive_snapshot(node, &peer, address, &part, max).await?;
 
     // Die Kopplung steht in der alten Bibliothek; in der neuen fehlt sie (der Schnappschuss
     // enthält keine Gegenstellen).
@@ -155,7 +226,7 @@ pub async fn join(
         backups_dir: config.backups_dir.clone(),
         config_dir: config_dir.to_path_buf(),
         old_id,
-        device_id,
+        device_id: node.device_id.clone(),
         peer: fresh,
         hook: config.test.before_replace.clone(),
     };
@@ -168,12 +239,7 @@ pub async fn join(
         Ok(s.sync_peers()?.into_iter().find(|p| p.device_id == id))
     })
     .await?
-    .ok_or_else(|| {
-        SyncError::Rejected(tr!(
-            "Das Gerät ist nicht gekoppelt",
-            "The device is not paired"
-        ))
-    })?;
+    .ok_or_else(not_paired)?;
     Ok(JoinOutcome {
         report,
         peer,
@@ -310,6 +376,37 @@ where
         .map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?
 }
 
+/// Festgenagelte Verbindung zu `peer` samt Begrüßung zum Beitreten. Kennt A dieses Gerät noch
+/// nicht, bricht es den Handshake ab; bei TLS 1.3 zeigt sich das hier erst beim Lesen der
+/// Begrüßung. Deshalb wird beides zusammen wiederholt.
+async fn greet(
+    node: &Arc<Node>,
+    peer: &SyncPeer,
+    address: SocketAddr,
+) -> Result<(ReadHalf<Io>, WriteHalf<Io>)> {
+    let attempt = || async {
+        let (tls, _) = connect_pinned(node.identity(), &peer.fingerprint, address).await?;
+        let (mut r, mut w) = tokio::io::split(tls);
+        let own = node.hello_joining();
+        write_msg(&mut w, &Msg::Hello(own.clone())).await?;
+        let theirs = checked_hello(timed(read_hello(&mut r)).await??, peer)?;
+        if let HelloOutcome::Paused(text) = check_hello(&own, &theirs)? {
+            return Err(SyncError::Paused(text));
+        }
+        Ok((r, w))
+    };
+    let mut tries = 1;
+    loop {
+        match attempt().await {
+            Err(SyncError::Io(_) | SyncError::Tls(_)) if tries < CONNECT_TRIES => {
+                tries += 1;
+                tokio::time::sleep(CONNECT_PAUSE).await;
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Holt den Schnappschuss nach `part` (höchstens `max` Byte; bei Fehlern bleibt eine
 /// unvollständige Datei, die der Aufrufer löscht).
 async fn receive_snapshot(
@@ -319,24 +416,7 @@ async fn receive_snapshot(
     part: &Path,
     max: u64,
 ) -> Result<()> {
-    let mut tries = 0;
-    let (tls, _) = loop {
-        match connect_pinned(node.identity(), &peer.fingerprint, address).await {
-            Ok(c) => break c,
-            Err(_) if tries + 1 < CONNECT_TRIES => {
-                tries += 1;
-                tokio::time::sleep(CONNECT_PAUSE).await;
-            }
-            Err(e) => return Err(e),
-        }
-    };
-    let (mut r, mut w) = tokio::io::split(tls);
-    let own = node.hello_joining();
-    write_msg(&mut w, &Msg::Hello(own.clone())).await?;
-    let theirs = checked_hello(timed(read_hello(&mut r)).await??, peer)?;
-    if let HelloOutcome::Paused(text) = check_hello(&own, &theirs)? {
-        return Err(SyncError::Paused(text));
-    }
+    let (mut r, mut w) = greet(node, peer, address).await?;
     write_msg(&mut w, &Msg::SnapshotReq).await?;
 
     let p = part.to_path_buf();
@@ -366,7 +446,7 @@ async fn receive_snapshot(
                 total,
                 data,
             } => (offset, total, data),
-            Msg::Error { message, .. } => return Err(peer_error(&message)),
+            Msg::Error { code } => return Err(peer_error(&code)),
             _ => return Err(bad_snapshot()),
         };
         let bytes = b64().decode(data.as_bytes()).map_err(|_| bad_snapshot())?;
@@ -472,7 +552,8 @@ impl Drop for RemoveOnDrop {
     }
 }
 
-/// Seite A: Auf `SnapshotReq` den Schnappschuss liefern, dann verabschieden. Nur über eine
+/// Seite A: Auf `SnapshotReq` den Schnappschuss liefern, dann verabschieden; auf `Leave` die
+/// Kopplung zurücknehmen und mit `Bye` bestätigen. Nur über eine
 /// festgenagelte Sitzungsverbindung zu einem gekoppelten Gerät erreichbar.
 ///
 /// `peer` ist die beitretende Gegenstelle, `since` der Vergessens-Zähler von vor ihrem
@@ -487,6 +568,12 @@ pub(crate) async fn serve_snapshot(
 ) -> Result<()> {
     match timed(read_small(&mut r)).await?? {
         Msg::SnapshotReq => {}
+        // Der Beitritt ist drüben gescheitert: Kopplung zurücknehmen (siehe `give_up`).
+        Msg::Leave => {
+            let done = node.peer_left(&peer.fingerprint).await;
+            farewell_early(&mut w, &mut r, done.as_ref().err()).await;
+            return done;
+        }
         _ => {
             let e = bad_snapshot();
             farewell_early(&mut w, &mut r, Some(&e)).await;
@@ -495,11 +582,7 @@ pub(crate) async fn serve_snapshot(
     }
     if node.snapshot_busy.swap(true, Ordering::SeqCst) {
         let busy = Msg::Error {
-            code: "busy".into(),
-            message: tr!(
-                "Es wird schon ein Schnappschuss gesendet, bitte später erneut versuchen",
-                "A snapshot is already being sent, please try again later"
-            ),
+            code: RejectCode::Busy.wire().into(),
         };
         let _ = write_msg(&mut w, &busy).await;
         farewell_early(&mut w, &mut r, None).await;

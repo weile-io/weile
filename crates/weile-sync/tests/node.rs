@@ -13,7 +13,9 @@ use std::time::Duration;
 use common::*;
 use weile_core::backup::Reason;
 use weile_core::{Store, SyncPeer};
-use weile_sync::{start, Config, Identity, PeerStatus, Running, TestHooks, TestStats};
+use weile_sync::{
+    start, Config, Identity, PeerStatus, RejectCode, Running, SyncError, TestHooks, TestStats,
+};
 
 const CONVERGE: Duration = Duration::from_secs(20);
 
@@ -153,8 +155,16 @@ fn seed(dir: &Path) -> Store {
     s
 }
 
+fn code(e: &SyncError) -> Option<RejectCode> {
+    match e {
+        SyncError::Rejected { code, .. } => *code,
+        _ => None,
+    }
+}
+
 /// `b` koppelt sich mit `a`.
 async fn couple(a: &Dev, b: &Dev) {
+    a.run.allow_pairing(Some(Duration::from_secs(60)));
     b.run.pair(a.run.addr).await.unwrap();
     wait_until(Duration::from_secs(5), "Kopplung auf beiden Seiten", || {
         a.peer(b).is_some() && b.peer(a).is_some()
@@ -422,6 +432,7 @@ async fn second_pairing_is_busy() {
     let a = start(config(&d.0, store, "dev-a", TestHooks::default()))
         .await
         .unwrap();
+    a.allow_pairing(Some(Duration::from_secs(60)));
     let mut requests = a.pairing_requests();
     let b = dev(&d.0, &s, "dev-b").await;
     let c = dev(&d.0, &s, "dev-c").await;
@@ -439,12 +450,8 @@ async fn second_pairing_is_busy() {
     let err = tokio::time::timeout(Duration::from_secs(5), c.run.pair(addr))
         .await
         .expect("sofort abgewiesen")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("schon eine Kopplung") || err.contains("Another pairing"),
-        "{err}"
-    );
+        .unwrap_err();
+    assert_eq!(code(&err), Some(RejectCode::Busy), "{err}");
     held.confirm(false);
     assert!(first.await.unwrap().is_err());
     c.run.stop().await;
@@ -506,14 +513,16 @@ async fn removal_propagates_to_all_devices() {
     // Entfernen ist endgültig: Mit dem alten Schlüssel koppelt C mit niemandem mehr, egal wer
     // die Kopplung beginnt; einen Code gibt es nicht.
     for (from, to) in [(&c, &a), (&a, &c), (&c, &b), (&b, &c)] {
+        to.run.allow_pairing(Some(Duration::from_secs(60)));
         let e = loop {
             let e = from.run.pair(to.run.addr).await.unwrap_err();
             // Die vorige abgewiesene Kopplung kann auf der Gegenseite noch ausklingen.
-            if !e.to_string().contains("läuft schon") {
+            if code(&e) != Some(RejectCode::Busy) {
                 break e;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
+        assert_eq!(code(&e), Some(RejectCode::Removed), "{e}");
         assert!(e.to_string().contains("Neu koppeln"), "{e}");
     }
     assert!(a.peer(&c).is_none() && b.peer(&c).is_none());
@@ -1041,4 +1050,115 @@ async fn hub_keeps_attachment_reused_in_unsent_edit() {
         x.clean();
         x.run.stop().await;
     }
+}
+
+/// B verlässt den Verbund: A und C vergessen B sofort, sein Schlüssel ist überall verbraucht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leave_removes_the_device_everywhere() {
+    let d = tmp("node-leave");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    let c = dev(&d.0, &s, "dev-c").await;
+    couple(&a, &b).await;
+    couple(&a, &c).await;
+    couple(&b, &c).await;
+    b.connect(&a);
+    c.connect(&a);
+    c.connect(&b);
+    wait_until(CONVERGE, "alle verbunden", || {
+        a.connected(&b) && a.connected(&c) && b.connected(&c)
+    })
+    .await;
+    let doc = notes(&b, 1, "B")[0].clone();
+    converge(&[&a, &b, &c]).await;
+
+    let start = std::time::Instant::now();
+    assert_eq!(b.run.leave().await, Vec::<String>::new());
+    assert!(start.elapsed() < Duration::from_secs(3));
+    // Bestätigt heißt: schon entfernt.
+    for x in [&a, &c] {
+        assert!(x.peer(&b).is_none() && x.status_of(&b).is_none());
+        assert!(x.store.lock().unwrap().peer_removed(&b.fp()).unwrap());
+        assert!(x.has_doc(&doc), "Notizen bleiben");
+    }
+    let before = a.run.rejected_attempts();
+    b.connect(&a);
+    wait_until(Duration::from_secs(10), "B wird abgewiesen", || {
+        a.run.rejected_attempts() > before
+    })
+    .await;
+    assert!(!a.connected(&b) && a.connected(&c));
+    a.run.allow_pairing(Some(Duration::from_secs(60)));
+    let e = b.run.pair(a.run.addr).await.unwrap_err();
+    assert_eq!(code(&e), Some(RejectCode::Removed), "{e}");
+    for x in [a, b, c] {
+        x.run.stop().await;
+    }
+}
+
+/// Wer nicht erreichbar ist, wird genannt; verbundene Geräte bestätigen trotzdem.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leave_names_unreachable_devices() {
+    let d = tmp("node-leave-gone");
+    let s = seed(&d.0);
+    let hold = Arc::new(Mutex::new(None));
+    let hooks = TestHooks {
+        hold_session: Some(hold.clone()),
+        ..Default::default()
+    };
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    let c = dev(&d.0, &s, "dev-c").await;
+    let e = dev_with(&d.0, &s, "dev-e", hooks).await;
+    couple(&a, &b).await;
+    couple(&c, &b).await;
+    couple(&e, &b).await;
+    b.connect(&a);
+    b.connect(&e);
+    wait_until(CONVERGE, "A und E verbunden", || {
+        b.connected(&a) && b.connected(&e) && e.connected(&b)
+    })
+    .await;
+    // C ist nicht verbunden, E ist verbunden, antwortet aber nicht.
+    *hold.lock().unwrap() = Some(b.id());
+    wait_until(CONVERGE, "E steht", || {
+        e.stats().held_sessions.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    let start = std::time::Instant::now();
+    let mut missing = b.run.leave().await;
+    missing.sort();
+    assert_eq!(missing, ["dev-c", "dev-e"]);
+    let took = start.elapsed();
+    assert!(
+        took >= Duration::from_secs(4) && took < Duration::from_secs(8),
+        "{took:?}"
+    );
+    assert!(a.peer(&b).is_none());
+    assert!(c.peer(&b).is_some());
+    // E bekommt die Nachricht verspätet und handelt trotzdem.
+    *hold.lock().unwrap() = None;
+    wait_until(CONVERGE, "E entfernt B", || e.peer(&b).is_none()).await;
+    for x in [a, b, c, e] {
+        x.run.stop().await;
+    }
+}
+
+/// Verlassen beide zugleich, bestätigen sie sich gegenseitig.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_sides_can_leave_at_once() {
+    let d = tmp("node-leave-both");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    b.connect(&a);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+    converge(&[&a, &b]).await;
+    let (ra, rb) = tokio::join!(a.run.leave(), b.run.leave());
+    assert_eq!((ra, rb), (vec![], vec![]));
+    assert!(a.peer(&b).is_none() && b.peer(&a).is_none());
+    a.run.stop().await;
+    b.run.stop().await;
 }

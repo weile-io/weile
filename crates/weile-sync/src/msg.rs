@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use weile_core::{ChangePackage, SyncDigest, SyncObject};
+use weile_core::{tr, ChangePackage, SyncDigest, SyncObject};
 
 use crate::hello::Hello;
 use crate::pairing::PairMsg;
+use crate::SyncError;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -17,7 +18,6 @@ pub(crate) enum Msg {
     /// Er zeigt der Gegenstelle auch, was hier noch nicht verschickt ist (Aufräumen, U7).
     Ack {
         covers: BTreeMap<String, i64>,
-        #[serde(default)]
         vector: BTreeMap<String, i64>,
     },
     Want {
@@ -75,10 +75,14 @@ pub(crate) enum Msg {
     /// Lebenszeichen: geht raus, wenn die Schreibseite `session::PING_EVERY` lang nichts
     /// geschrieben hat. Keine Antwort; die Leseaufgabe verwirft es.
     Ping,
+    /// Die Gegenstelle verlässt den Verbund: Ihr Schlüssel (der dieser TLS-Sitzung) wird entfernt,
+    /// endgültig wie jedes Entfernen; Antwort `Bye`. Trägt bewusst keine Kennung.
+    Leave,
     Bye,
+    /// Fehler oder Abweisung, nur als Art. Einen Text gibt es auf der Leitung nicht: Was die
+    /// Gegenstelle schreibt, wird nie angezeigt; den Text bildet [`peer_error`].
     Error {
         code: String,
-        message: String,
     },
 }
 
@@ -105,8 +109,164 @@ impl Msg {
             Msg::SnapshotChunk { .. } => "snapshot_chunk",
             Msg::Pair(_) => "pair",
             Msg::Ping => "ping",
+            Msg::Leave => "leave",
             Msg::Bye => "bye",
             Msg::Error { .. } => "error",
         }
+    }
+}
+
+/// Art einer Abweisung (`SyncError::Rejected`, auf der Leitung in `Msg::Error`). In der Kopplung
+/// ist die Gegenstelle noch nicht geprüft: Eine von dort gemeldete Art taugt für den Text, nicht
+/// als Beleg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectCode {
+    /// Nicht (mehr) gekoppelt.
+    NotPaired,
+    /// Der Schlüssel ist im Verbund entfernt; nur ein neuer Schlüssel hilft.
+    Removed,
+    /// Beide Geräte haben verschiedene Bibliotheken.
+    OtherLibrary,
+    /// Die Gerätekennung ist schon mit einem anderen Schlüssel gekoppelt.
+    KeyConflict,
+    /// Das Gerät nimmt gerade keine Kopplung an (`Running::allow_pairing`).
+    PairingClosed,
+    /// Es läuft schon eine Kopplung oder ein Schnappschuss.
+    Busy,
+    /// Ein Mensch hat den Code abgelehnt.
+    Declined,
+}
+
+impl RejectCode {
+    const ALL: [RejectCode; 7] = [
+        RejectCode::NotPaired,
+        RejectCode::Removed,
+        RejectCode::OtherLibrary,
+        RejectCode::KeyConflict,
+        RejectCode::PairingClosed,
+        RejectCode::Busy,
+        RejectCode::Declined,
+    ];
+
+    /// Wert von `code` in `Msg::Error`.
+    pub(crate) fn wire(self) -> &'static str {
+        match self {
+            RejectCode::NotPaired => "not_paired",
+            RejectCode::Removed => "removed",
+            RejectCode::OtherLibrary => "other_library",
+            RejectCode::KeyConflict => "key_conflict",
+            RejectCode::PairingClosed => "pairing_closed",
+            RejectCode::Busy => "busy",
+            RejectCode::Declined => "declined",
+        }
+    }
+
+    fn from_wire(code: &str) -> Option<RejectCode> {
+        RejectCode::ALL.into_iter().find(|c| c.wire() == code)
+    }
+
+    /// Text, wenn die **Gegenstelle** dieses Gerät mit dieser Art abweist.
+    fn peer_text(self) -> String {
+        match self {
+            RejectCode::NotPaired => tr!(
+                "Auf dem anderen Gerät ist dieses Gerät nicht (mehr) gekoppelt",
+                "The other device is not paired with this device (any more)"
+            ),
+            RejectCode::Removed => tr!(
+                "Dieses Gerät wurde aus dem Verbund entfernt; bitte „Neu koppeln“ (neuer Schlüssel)",
+                "This device was removed from the group; please choose “Pair again” (new key)"
+            ),
+            RejectCode::OtherLibrary => tr!(
+                "Das Gerät gehört zu einer anderen Bibliothek.",
+                "The device belongs to a different library."
+            ),
+            RejectCode::KeyConflict => tr!(
+                "Auf dem anderen Gerät ist dieses Gerät noch mit einem früheren Schlüssel gekoppelt. Bitte es dort zuerst entfernen.",
+                "The other device still has this device paired with an earlier key. Please remove it there first."
+            ),
+            RejectCode::PairingClosed => tr!(
+                "Das andere Gerät nimmt gerade keine Kopplung an. Bitte dort zuerst „Gerät hinzufügen“ wählen.",
+                "The other device is not accepting a pairing right now. Please choose “Add device” there first."
+            ),
+            RejectCode::Busy => tr!(
+                "Das andere Gerät ist gerade beschäftigt, bitte später erneut versuchen",
+                "The other device is busy right now, please try again later"
+            ),
+            RejectCode::Declined => tr!(
+                "Die Gegenstelle hat die Kopplung abgelehnt",
+                "The peer declined pairing"
+            ),
+        }
+    }
+}
+
+/// Die Gegenstelle hat dieses Gerät mit `code` abgewiesen.
+pub(crate) fn rejected_by_peer(code: RejectCode) -> SyncError {
+    SyncError::rejected_as(code, code.peer_text())
+}
+
+/// Fehler aus einer `Error`-Nachricht der Gegenstelle. Der Text entsteht hier aus der Art, in der
+/// Sprache dieses Geräts; eine unbekannte Art ergibt einen allgemeinen Text und wird nicht
+/// wiedergegeben.
+pub(crate) fn peer_error(code: &str) -> SyncError {
+    if let Some(c) = RejectCode::from_wire(code) {
+        return rejected_by_peer(c);
+    }
+    SyncError::rejected(match code {
+        "paused" => tr!(
+            "Verschiedene Weile-Versionen, Abgleich pausiert",
+            "Different Weile versions, sync paused"
+        ),
+        "integrity" => tr!(
+            "Die Bibliothek auf dem anderen Gerät ist beschädigt, Abgleich angehalten",
+            "The library on the other device is damaged, sync stopped"
+        ),
+        "import" => tr!(
+            "Das andere Gerät konnte Daten nicht übernehmen",
+            "The other device could not apply data"
+        ),
+        "protocol" => tr!(
+            "Das andere Gerät meldet einen Protokollfehler",
+            "The other device reports a protocol error"
+        ),
+        _ => tr!(
+            "Das andere Gerät hat die Verbindung beendet",
+            "The other device ended the connection"
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_texts_are_local() {
+        for c in RejectCode::ALL {
+            let SyncError::Rejected { code, message } = peer_error(c.wire()) else {
+                panic!("{c:?}")
+            };
+            assert_eq!(code, Some(c));
+            assert!(
+                !message.is_empty() && !message.contains(c.wire()),
+                "{message}"
+            );
+        }
+        for evil in ["böser Text", "", "too_large", "Removed"] {
+            let SyncError::Rejected { code, message } = peer_error(evil) else {
+                panic!("{evil}")
+            };
+            assert_eq!(code, None);
+            assert!(message.starts_with("Das andere Gerät hat"), "{message}");
+        }
+        // Ein mitgeschickter Text geht schon beim Lesen verloren.
+        let m: Msg =
+            serde_json::from_str(r#"{"t":"error","code":"busy","message":"böser Text"}"#).unwrap();
+        assert_eq!(
+            m,
+            Msg::Error {
+                code: "busy".into()
+            }
+        );
     }
 }

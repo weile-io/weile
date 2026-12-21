@@ -180,6 +180,7 @@ async fn node(lib: &Lib, name: &str) -> Node {
 
 /// Koppelt `b` mit `a` (B verbindet sich, beide bestätigen automatisch).
 async fn pair(a: &Node, b: &Node) {
+    a.run.allow_pairing(Some(Duration::from_secs(60)));
     b.run.pair(a.run.addr).await.unwrap();
     let (ia, ib) = (a.id(), b.id());
     wait_until(Duration::from_secs(5), "Kopplung auf beiden Seiten", || {

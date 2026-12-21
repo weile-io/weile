@@ -8,7 +8,9 @@ use std::time::Duration;
 use common::*;
 use tokio::sync::mpsc;
 use weile_core::Store;
-use weile_sync::{join, PairingRequest, SyncError, TestHooks};
+use weile_sync::{
+    join, Identity, JoinError, JoinOutcome, PairingRequest, RejectCode, SyncError, TestHooks,
+};
 
 /// Beantwortet die Kopplungsanfragen des Beitretenden mit `ok`.
 fn confirmer(ok: bool) -> mpsc::Sender<PairingRequest> {
@@ -19,6 +21,11 @@ fn confirmer(ok: bool) -> mpsc::Sender<PairingRequest> {
         }
     });
     tx
+}
+
+/// Der ursprüngliche Fehler eines gescheiterten Beitritts.
+fn failure(r: &Result<JoinOutcome, JoinError>) -> Option<&SyncError> {
+    r.as_ref().err().map(|e| &e.error)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -44,6 +51,7 @@ async fn join_takes_over_library() {
     person(&mut sa, "Bert", t);
     let library_a = sa.library_id().unwrap();
     let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    a.allow();
 
     let mut sb = open_lib(&d.0, "dev-b");
     sb.ensure_library_id().unwrap();
@@ -152,6 +160,7 @@ async fn join_refused_when_declined() {
         sa.ensure_library_id().unwrap();
         note(&mut sa, "A", t);
         let a = launch(&d.0, sa, "dev-a", TestHooks::default(), a_ok).await;
+        a.allow();
 
         let mut sb = open_lib(&d.0, "dev-b");
         let library_b = sb.ensure_library_id().unwrap();
@@ -165,7 +174,11 @@ async fn join_refused_when_declined() {
         )
         .await
         .expect("kein Hängen");
-        assert!(matches!(r, Err(SyncError::Rejected(_))), "{:?}", r.err());
+        assert!(
+            matches!(failure(&r), Some(SyncError::Rejected { .. })),
+            "{:?}",
+            r.err()
+        );
         drop(config_b);
         drop(store_b);
 
@@ -189,6 +202,7 @@ async fn two(d: &Dir) -> (Node, Arc<Mutex<Store>>, String, Option<String>) {
     sa.ensure_library_id().unwrap();
     note(&mut sa, "A", t);
     let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    a.allow();
     let mut sb = open_lib(&d.0, "dev-b");
     let library_b = sb.ensure_library_id().unwrap();
     let id_b = note(&mut sb, "B", t);
@@ -199,16 +213,17 @@ async fn two(d: &Dir) -> (Node, Arc<Mutex<Store>>, String, Option<String>) {
 async fn failed_replace_restores_old_library() {
     let d = tmp("join");
     let (a, store_b, id_b, library_b) = two(&d).await;
-    // Die Kopplung schreibt keinen übertragenen Datensatz: Auf A bleibt alles unverändert.
-    let objects = |n: &Node| n.store.lock().unwrap().object_digests(None).unwrap();
-    let objects_a = objects(&a);
     let hooks = TestHooks {
         before_replace: Some(Arc::new(|| Err("Testhaken: Ersetzen scheitert".into()))),
         ..Default::default()
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
     let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
-    assert!(matches!(r, Err(SyncError::Io(_))), "{:?}", r.err());
+    assert!(
+        matches!(failure(&r), Some(SyncError::Io(_))),
+        "{:?}",
+        r.err()
+    );
 
     // Die bisherige Bibliothek steht wieder in `config.store` und ist benutzbar.
     {
@@ -217,15 +232,86 @@ async fn failed_replace_restores_old_library() {
         assert!(s.get_document(&id_b).is_ok());
         assert_eq!(s.device_id(), "dev-b");
         note(&mut s, "danach", now_ms());
-        // Die Kopplung bleibt (dokumentiert).
-        assert_eq!(s.sync_peers().unwrap().len(), 1);
+        assert!(
+            s.sync_peers().unwrap().is_empty(),
+            "Kopplung zurückgenommen"
+        );
     }
     // `device.json` passt zur Bibliothek im Mutex (Testkennungen sind keine UUIDs, darum roh).
     let file = std::fs::read_to_string(d.0.join("cfg-b/device.json")).unwrap();
     let file: serde_json::Value = serde_json::from_str(&file).unwrap();
     assert_eq!(file["deviceId"], "dev-b", "{file}");
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
-    assert_eq!(objects(&a), objects_a);
+    let e = r.unwrap_err();
+    assert!(e.key_given_up);
+    assert_eq!(e.still_paired, None);
+    assert!(a.store.lock().unwrap().sync_peers().unwrap().is_empty());
+
+    // Der Schlüssel ist verbraucht; mit einem neuen klappt der Beitritt.
+    let cfg = d.0.join("cfg-b");
+    let again = |key: Vec<u8>| {
+        let mut c = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
+        c.identity = Identity::from_pkcs8(&key).unwrap();
+        c
+    };
+    a.allow();
+    let old = again(config_b.identity.to_pkcs8().to_vec());
+    let e = join(&old, &cfg, a.run.addr, &confirmer(true))
+        .await
+        .unwrap_err();
+    let removed = Some(RejectCode::Removed);
+    assert!(
+        matches!(&e.error, SyncError::Rejected { code, .. } if *code == removed),
+        "{e}"
+    );
+    assert!(!e.key_given_up, "nicht gekoppelt");
+    let fresh = again(Identity::generate().unwrap().to_pkcs8().to_vec());
+    join(&fresh, &cfg, a.run.addr, &confirmer(true))
+        .await
+        .unwrap();
+    assert_eq!(
+        store_b.lock().unwrap().sync_digest().unwrap().root,
+        a.root()
+    );
+}
+
+/// Ist A nach der Kopplung weg, bleibt der ursprüngliche Fehler; der Aufrufer erfährt, dass der
+/// Schlüssel trotzdem verbraucht und wo das Gerät noch eingetragen ist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_join_names_unreachable_device() {
+    let d = tmp("join");
+    let (a, store_b, _id_b, _library_b) = two(&d).await;
+    let Node { store, run, .. } = a;
+    let addr = run.addr;
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let (gone_tx, gone) = std::sync::mpsc::channel::<()>();
+    let gone = Mutex::new(gone);
+    let tell = Mutex::new(tell);
+    let stopper = tokio::spawn(async move {
+        tokio::task::spawn_blocking(move || told.recv().unwrap())
+            .await
+            .unwrap();
+        run.stop().await;
+        gone_tx.send(()).unwrap();
+    });
+    let hooks = TestHooks {
+        before_replace: Some(Arc::new(move || {
+            tell.lock().unwrap().send(()).unwrap();
+            gone.lock().unwrap().recv().unwrap();
+            Err("Testhaken: Ersetzen scheitert".into())
+        })),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
+    let e = join(&config_b, &d.0.join("cfg-b"), addr, &confirmer(true))
+        .await
+        .unwrap_err();
+    stopper.await.unwrap();
+    assert!(e.error.to_string().contains("Testhaken"), "{e}");
+    assert!(e.key_given_up);
+    assert_eq!(e.still_paired.as_deref(), Some("dev-a"));
+    assert_eq!(store.lock().unwrap().sync_peers().unwrap().len(), 1);
+    assert!(store_b.lock().unwrap().sync_peers().unwrap().is_empty());
 }
 
 /// N2: Lässt sich die neue Gerätekennung nicht speichern, wird nichts ersetzt; nie die neue
@@ -257,7 +343,11 @@ async fn oversized_snapshot_rejected() {
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
     let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
-    assert!(matches!(r, Err(SyncError::Protocol(_))), "{:?}", r.err());
+    assert!(
+        matches!(failure(&r), Some(SyncError::Protocol(_))),
+        "{:?}",
+        r.err()
+    );
     let s = store_b.lock().unwrap();
     assert_eq!(s.library_id().unwrap(), library_b);
     assert!(s.get_document(&id_b).is_ok());
@@ -281,6 +371,7 @@ async fn removed_during_hello_gets_no_snapshot() {
         ..Default::default()
     };
     let a = launch(&d.0, sa, "dev-a", hooks.clone(), true).await;
+    a.allow();
     let mut sb = open_lib(&d.0, "dev-b");
     let library_b = sb.ensure_library_id().unwrap();
     let id_b = note(&mut sb, "B", t);
@@ -306,7 +397,11 @@ async fn removed_during_hello_gets_no_snapshot() {
         .await
         .expect("kein Hängen")
         .unwrap();
-    assert!(matches!(r, Err(SyncError::Rejected(_))), "{:?}", r.err());
+    assert!(
+        matches!(failure(&r), Some(SyncError::Rejected { .. })),
+        "{:?}",
+        r.err()
+    );
     assert_eq!(hooks.stats.snapshot_chunks.load(Ordering::SeqCst), 0);
     {
         let s = store_b.lock().unwrap();
@@ -316,6 +411,7 @@ async fn removed_during_hello_gets_no_snapshot() {
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
 
     // Der Platz für Schnappschüsse ist frei: C tritt bei.
+    a.allow();
     let sc = open_lib(&d.0, "dev-c");
     let store_c = Arc::new(Mutex::new(sc));
     let config_c = config(&d.0, store_c.clone(), "dev-c", TestHooks::default());
@@ -353,6 +449,7 @@ async fn removed_during_transfer_aborts_snapshot() {
         ..Default::default()
     };
     let a = launch(&d.0, sa, "dev-a", hooks.clone(), true).await;
+    a.allow();
     let mut sb = open_lib(&d.0, "dev-b");
     let library_b = sb.ensure_library_id().unwrap();
     let store_b = Arc::new(Mutex::new(sb));
@@ -437,7 +534,7 @@ async fn failed_reopen_reports_unavailable() {
     };
     let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
     let r = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true)).await;
-    let Err(SyncError::Unavailable(text)) = r else {
+    let Some(SyncError::Unavailable(text)) = failure(&r) else {
         panic!("{:?}", r.err())
     };
     assert!(text.contains("Testhaken"), "{text}");

@@ -684,7 +684,10 @@ fn copy_error(e: &SyncError) -> SyncError {
         SyncError::Io(io) => SyncError::Io(std::io::Error::new(io.kind(), io.to_string())),
         SyncError::Tls(t) => SyncError::Tls(t.clone()),
         SyncError::Protocol(t) => SyncError::Protocol(t.clone()),
-        SyncError::Rejected(t) => SyncError::Rejected(t.clone()),
+        SyncError::Rejected { code, message } => SyncError::Rejected {
+            code: *code,
+            message: message.clone(),
+        },
         SyncError::Paused(t) => SyncError::Paused(t.clone()),
         SyncError::Damaged(t) => SyncError::Damaged(t.clone()),
         SyncError::Unavailable(t) => SyncError::Unavailable(t.clone()),

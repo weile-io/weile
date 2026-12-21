@@ -25,8 +25,13 @@
 //! Gegenstelle zuzuordnen ist. Es gibt keine Meldung je Versuch.
 //!
 //! **Grenzen.** Höchstens [`MAX_PRE_AUTH`] Verbindungen gleichzeitig vor dem Ende des
-//! TLS-Handshakes; weitere werden sofort geschlossen (und gezählt). Höchstens eine Kopplung
-//! zugleich; eine zweite bekommt `Error { code: "busy" }`.
+//! TLS-Handshakes; weitere werden sofort geschlossen (und gezählt). Kopplungen nimmt der Knoten
+//! nur nach [`Running::allow_pairing`] an, sonst gibt es `PairingClosed`; so kann niemand im Netz
+//! ungefragt einen Code auf den Bildschirm bringen. Höchstens eine Kopplung zugleich; eine
+//! zweite bekommt `Busy`.
+//!
+//! **Verlassen.** [`Running::leave`] schickt `Leave` über alle laufenden Sitzungen. Der Empfänger
+//! entfernt den Schlüssel dieser TLS-Sitzung und bestätigt mit `Bye` ([`Node::peer_left`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -46,11 +51,11 @@ use weile_core::{tr, Store, SyncObject, SyncPeer};
 use crate::check::{CheckReport, Job, JobKind};
 use crate::hello::{Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
 use crate::pairing::{
-    pair_as_initiator, pair_as_responder, refuse_busy, PairingRequest, PairingStream,
+    pair_as_initiator, pair_as_responder, refuse_stream, PairingRequest, PairingStream,
 };
-use crate::session::{self, covers};
+use crate::session::{self, covers, Out};
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
-use crate::{Identity, Result, SyncError};
+use crate::{Identity, RejectCode, Result, SyncError};
 
 /// Vorgabe für [`Config::poll_ms`]: So oft prüft eine Sitzung den eigenen Versionsvektor.
 pub const DEFAULT_POLL_MS: u64 = 250;
@@ -64,6 +69,10 @@ const PREFACE_PAIR: u8 = b'P';
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange wartet `stop` auf das geordnete Ende der Verbindungen, dann wird abgebrochen.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// So lange wartet eine Abmeldung (`Leave`) höchstens auf das `Bye` der Gegenstellen.
+pub(crate) const LEAVE_WAIT: Duration = Duration::from_secs(5);
+/// Obergrenze für [`Running::allow_pairing`].
+const MAX_PAIRING_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// Höchstens so viele eingehende Verbindungen zugleich vor dem Ende des TLS-Handshakes.
 pub const MAX_PRE_AUTH: usize = 16;
 /// Wartezeit vor dem ersten erneuten Verbindungsversuch; sie verdoppelt sich je Fehlschlag.
@@ -408,6 +417,63 @@ impl Running {
             .collect()
     }
 
+    /// Nimmt für die Zeit `for_` Kopplungen anderer Geräte an (höchstens einen Tag; `None` =
+    /// sofort nicht mehr). Nach dem Start ist das aus; es endet auch nach der ersten
+    /// erfolgreichen Kopplung, gleich welche Seite sie begonnen hat. Sonst bekommen Kopplungen
+    /// `PairingClosed`, ohne Code und ohne dass dieses Gerät etwas über sich verrät. Eine schon
+    /// laufende Kopplung bricht das Ende der Zeit nicht ab. [`Running::pair`] braucht das nicht.
+    pub fn allow_pairing(&self, for_: Option<Duration>) {
+        let window = for_.map(|d| {
+            let d = d.min(MAX_PAIRING_WINDOW);
+            let until = now_ms() + d.as_millis() as i64;
+            (tokio::time::Instant::now() + d, until)
+        });
+        *lock_plain(&self.node.pairing_window) = window;
+    }
+
+    /// Bis wann (ms seit 1970) Kopplungen angenommen werden; `None` = gerade nicht.
+    pub fn pairing_allowed_until(&self) -> Option<i64> {
+        self.node.pairing_allowed_until()
+    }
+
+    /// Meldet dieses Gerät bei allen gekoppelten Geräten ab (`Leave`): Wer verbunden ist, entfernt
+    /// seinen Schlüssel sofort und endgültig und gibt das an die übrigen weiter. Wartet
+    /// höchstens 5 s auf die Bestätigungen (alle gleichzeitig). Liefert die Namen der Geräte, die
+    /// nicht bestätigt haben (auch der nicht verbundenen): Dort steht dieses Gerät womöglich noch
+    /// in der Liste.
+    ///
+    /// Der eigene Schlüssel ist danach in jedem Fall verbraucht. Hier ändert sich nichts: Die App
+    /// hält den Knoten an, ruft `Store::leave_sync` auf und wirft den Schlüssel weg.
+    pub async fn leave(&self) -> Vec<String> {
+        // Vor dem Senden lesen: Verlässt die Gegenstelle zugleich, verschwindet ihre Zeile.
+        let peers = with_store(&self.node.store, |s| {
+            let mut peers = Vec::new();
+            for p in s.sync_peers()? {
+                if !s.peer_removed(&p.fingerprint)? {
+                    peers.push((p.device_id, p.name));
+                }
+            }
+            Ok(peers)
+        })
+        .await;
+        let mut waiting = self.node.send_leave();
+        // Bibliothek nicht lesbar: wenigstens die verbundenen, mit ihrer Kennung.
+        let peers =
+            peers.unwrap_or_else(|_| waiting.keys().map(|id| (id.clone(), id.clone())).collect());
+        let deadline = tokio::time::Instant::now() + LEAVE_WAIT;
+        let mut missing = Vec::new();
+        for (id, name) in peers {
+            let confirmed = match waiting.remove(&id) {
+                Some(bye) => matches!(tokio::time::timeout_at(deadline, bye).await, Ok(Ok(()))),
+                None => false,
+            };
+            if !confirmed {
+                missing.push(name);
+            }
+        }
+        missing
+    }
+
     /// Entfernt die Gegenstelle `device_id` auf allen Geräten: Sie wird hier sofort getrennt und
     /// vergessen, ihr Schlüssel danach abgewiesen; der Entfernen-Datensatz geht mit dem nächsten
     /// Paket an die anderen Gegenstellen, die sie ebenso vergessen. Unbekannte Kennung ist kein
@@ -471,7 +537,7 @@ pub async fn start(config: Config) -> Result<Running> {
 pub(crate) fn own_device_id(store: &Arc<Mutex<Store>>) -> Result<String> {
     let device_id = lock(store)?.device_id().to_string();
     if device_id.is_empty() {
-        return Err(SyncError::Rejected(tr!(
+        return Err(SyncError::rejected(tr!(
             "Ohne Gerätekennung ist kein Abgleich möglich",
             "Sync needs a device ID"
         )));
@@ -527,6 +593,9 @@ pub(crate) struct Node {
     pre_auth: Arc<Semaphore>,
     /// Es läuft eine Kopplung (höchstens eine je Knoten).
     pairing: AtomicBool,
+    /// Kopplungen werden angenommen bis: monoton und als Uhrzeit (ms), siehe
+    /// [`Node::pairing_allowed_until`].
+    pairing_window: Mutex<Option<(tokio::time::Instant, i64)>>,
     /// Je Gegenstelle: Pausiert-Text und Uhrenunterschied der letzten Begrüßung.
     paused: Mutex<HashMap<String, String>>,
     skew: Mutex<HashMap<String, i64>>,
@@ -558,6 +627,11 @@ struct Slot {
     /// Stand der Gegenstelle, als die Sitzung zuletzt „abgeglichen“ meldete (beide Richtungen
     /// bestätigt); `None`, solange sie es nicht ist.
     synced: Option<PeerState>,
+    /// Zur Schreibaufgabe, am Ablauf der Sitzung vorbei: `Leave` geht auch raus, während sie
+    /// beschäftigt ist.
+    out: mpsc::UnboundedSender<Out>,
+    /// `Leave` ist unterwegs: Das `Bye` der Gegenstelle bestätigt es.
+    leaving: Option<oneshot::Sender<()>>,
 }
 
 /// Was die Sitzung über den Stand der Gegenstelle weiß.
@@ -629,6 +703,7 @@ impl Node {
             rejected_by: Mutex::new(HashMap::new()),
             pre_auth: Arc::new(Semaphore::new(MAX_PRE_AUTH)),
             pairing: AtomicBool::new(false),
+            pairing_window: Mutex::new(None),
             paused: Mutex::new(HashMap::new()),
             skew: Mutex::new(HashMap::new()),
             keepers: Mutex::new(HashMap::new()),
@@ -678,7 +753,9 @@ impl Node {
         } else {
             self.hello(false).await?
         };
-        pair_as_initiator(stream, &hello, &self.store, &self.pair_tx, now_ms()).await
+        let peer = pair_as_initiator(stream, &hello, &self.store, &self.pair_tx, now_ms()).await?;
+        self.close_pairing();
+        Ok(peer)
     }
 
     pub(crate) fn spawn<F>(&self, f: F)
@@ -777,6 +854,7 @@ impl Node {
         peer: &str,
         initiator: &str,
         since: u64,
+        out: mpsc::UnboundedSender<Out>,
     ) -> Result<Option<Registration>> {
         let mut map = lock_plain(&self.sessions);
         if lock_plain(&self.forgotten)
@@ -806,6 +884,8 @@ impl Node {
                 jobs,
                 att_progress: att_progress.clone(),
                 synced: None,
+                out,
+                leaving: None,
             },
         );
         drop(map);
@@ -822,6 +902,70 @@ impl Node {
             jobs: Some(jobs_rx),
             att_progress,
         }))
+    }
+
+    /// Schickt `Leave` über alle laufenden Sitzungen. Je Gegenstelle ein Empfänger, der bei ihrem
+    /// `Bye` auslöst; endet die Sitzung ohne, bekommt er einen Fehler.
+    fn send_leave(&self) -> HashMap<String, oneshot::Receiver<()>> {
+        let mut waiting = HashMap::new();
+        for (id, slot) in lock_plain(&self.sessions).iter_mut() {
+            if slot.out.send(Out::Leave).is_ok() {
+                let (tx, rx) = oneshot::channel();
+                slot.leaving = Some(tx);
+                self.hooks.stats.count_sent("leave");
+                waiting.insert(id.clone(), rx);
+            }
+        }
+        waiting
+    }
+
+    /// `Bye` der Gegenstelle über die Sitzung `conn`: bestätigt ein `Leave`, falls eines
+    /// unterwegs war. (Ein `Bye` aus anderem Grund kann sich damit kreuzen; dann liest die
+    /// Gegenstelle das `Leave` noch beim Verabschieden, siehe `session`.)
+    pub(crate) fn bye_received(&self, peer: &str, conn: u64) {
+        let mut map = lock_plain(&self.sessions);
+        if let Some(tx) = map
+            .get_mut(peer)
+            .filter(|s| s.conn == conn)
+            .and_then(|s| s.leaving.take())
+        {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Das Gerät mit dem Schlüssel `fingerprint` hat sich abgemeldet (`Leave`): entfernen wie
+    /// `Running::remove_peer`. `fingerprint` ist immer der aus dem TLS-Handshake dieser
+    /// Verbindung. Gesucht wird nach ihm, nicht nach der Gerätekennung: Ist sie inzwischen mit
+    /// einem neuen Schlüssel gekoppelt, bleibt die neue Kopplung.
+    pub(crate) async fn peer_left(&self, fingerprint: &str) -> Result<()> {
+        let fp = fingerprint.to_string();
+        let removed = with_store(&self.store, move |s| {
+            let Some(p) = s.peer_by_fingerprint(&fp)? else {
+                return Ok(None);
+            };
+            Ok(s.remove_paired_peer(&p.device_id, now_ms())?)
+        })
+        .await?;
+        if let Some(p) = removed {
+            self.forget_peer(&p.device_id);
+            self.changed.send_modify(|n| *n = n.wrapping_add(1));
+        }
+        Ok(())
+    }
+
+    /// Siehe [`Running::pairing_allowed_until`]. Beide Uhren müssen passen: Die monotone steht im
+    /// Ruhezustand still (ein zugeklappter Laptop nähme sonst später noch an), die Uhrzeit lässt
+    /// sich verstellen.
+    fn pairing_allowed_until(&self) -> Option<i64> {
+        lock_plain(&self.pairing_window)
+            .filter(|(end, until)| tokio::time::Instant::now() < *end && now_ms() < *until)
+            .map(|(_, until)| until)
+    }
+
+    /// Eine Kopplung ist gelungen: keine weitere annehmen. Aufrufen, bevor der Platz der Kopplung
+    /// frei wird, damit keine zweite dazwischenkommt.
+    fn close_pairing(&self) {
+        *lock_plain(&self.pairing_window) = None;
     }
 
     /// Die Sitzung `conn` zu `peer` ist mit diesem Stand der Gegenstelle abgeglichen (`None` =
@@ -902,7 +1046,7 @@ impl Node {
         });
         match slot {
             Some(slot) => Ok((rx, slot.att_progress.clone())),
-            None => Err(SyncError::Rejected(tr!(
+            None => Err(SyncError::rejected(tr!(
                 "Keine Verbindung zu diesem Gerät",
                 "No connection to this device"
             ))),
@@ -1129,10 +1273,13 @@ impl Node {
 
 /// Die Gegenstelle ist nicht (mehr) gekoppelt.
 pub(crate) fn not_paired() -> SyncError {
-    SyncError::Rejected(tr!(
-        "Die Gegenstelle ist nicht (mehr) gekoppelt",
-        "The peer is not paired (any more)"
-    ))
+    SyncError::rejected_as(
+        RejectCode::NotPaired,
+        tr!(
+            "Die Gegenstelle ist nicht (mehr) gekoppelt",
+            "The peer is not paired (any more)"
+        ),
+    )
 }
 
 /// Belegte Kopplung; gibt sie beim Fallenlassen frei.
@@ -1144,15 +1291,14 @@ impl Drop for PairingSlot<'_> {
     }
 }
 
-/// Text für eine Kopplung, während schon eine läuft.
-pub(crate) fn pairing_busy() -> SyncError {
-    SyncError::Rejected(pairing_busy_text())
-}
-
-pub(crate) fn pairing_busy_text() -> String {
-    tr!(
-        "Es läuft schon eine Kopplung, bitte später erneut versuchen",
-        "Another pairing is in progress, please try again later"
+/// Auf diesem Gerät läuft schon eine Kopplung.
+fn pairing_busy() -> SyncError {
+    SyncError::rejected_as(
+        RejectCode::Busy,
+        tr!(
+            "Es läuft schon eine Kopplung, bitte später erneut versuchen",
+            "Another pairing is in progress, please try again later"
+        ),
     )
 }
 
@@ -1323,13 +1469,25 @@ async fn incoming(node: Arc<Node>, mut tcp: TcpStream, permit: OwnedSemaphorePer
             // keine echte Kopplung bis zum Zeitlimit.
             let stream = timed(PairingStream::accept(&node.identity, tcp)).await??;
             drop(permit);
+            // Abweisen, ohne den Platz zu belegen: Sonst störten Fremde eigene Kopplungen.
+            if node.pairing_allowed_until().is_none() {
+                refuse_stream(stream, RejectCode::PairingClosed).await;
+                return Ok(());
+            }
             let slot = node.pairing_slot();
             if slot.is_none() {
-                refuse_busy(stream, &pairing_busy_text()).await;
+                refuse_stream(stream, RejectCode::Busy).await;
                 return Err(pairing_busy());
+            }
+            // Erneut, jetzt mit dem Platz: Eben kann eine andere Kopplung gelungen sein.
+            if node.pairing_allowed_until().is_none() {
+                drop(slot);
+                refuse_stream(stream, RejectCode::PairingClosed).await;
+                return Ok(());
             }
             let hello = node.hello(false).await?;
             pair_as_responder(stream, &hello, &node.store, &node.pair_tx, now_ms()).await?;
+            node.close_pairing();
             Ok(())
         }
         _ => Ok(()),
@@ -1349,12 +1507,7 @@ pub(crate) async fn connect_session(
         }
     })
     .await?
-    .ok_or_else(|| {
-        SyncError::Rejected(tr!(
-            "Das Gerät ist nicht gekoppelt",
-            "The device is not paired"
-        ))
-    })?;
+    .ok_or_else(not_paired)?;
     let (tls, fp) = connect_pinned(&node.identity, &peer.fingerprint, address).await?;
     session::run(node, tls, fp, true, Some(address)).await
 }
@@ -1441,6 +1594,47 @@ fn job_ended() -> SyncError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Eine Abmeldung gilt nur dem Schlüssel ihrer Verbindung: Ist die Gerätekennung inzwischen
+    /// mit einem neuen Schlüssel gekoppelt, bleibt sie.
+    #[tokio::test]
+    async fn leave_affects_only_the_key_of_the_session() {
+        let store = Store::open_in_memory()
+            .unwrap()
+            .with_device("dev-a")
+            .unwrap();
+        let config = Config::new(
+            Arc::new(Mutex::new(store)),
+            Identity::generate().unwrap(),
+            "A".into(),
+            "0.2.0".into(),
+            "127.0.0.1:0".parse().unwrap(),
+            PathBuf::new(),
+            PathBuf::new(),
+        );
+        let node = Node::new(config, "dev-a".into(), mpsc::channel(1).0);
+        let (old, new) = ("a".repeat(64), "b".repeat(64));
+        let peer = SyncPeer {
+            device_id: "dev-b".into(),
+            name: "B".into(),
+            fingerprint: new.clone(),
+            address: String::new(),
+            acked: Default::default(),
+            last_seen: None,
+            last_sync: None,
+            last_error: String::new(),
+            app_version: "0.2.0".into(),
+            schema_version: 18,
+            paired_at: 1,
+            last_check: None,
+        };
+        lock(&node.store).unwrap().add_sync_peer(&peer).unwrap();
+        node.peer_left(&old).await.unwrap();
+        assert_eq!(lock(&node.store).unwrap().sync_peers().unwrap(), [peer]);
+        node.peer_left(&new).await.unwrap();
+        let s = lock(&node.store).unwrap();
+        assert!(s.sync_peers().unwrap().is_empty() && s.peer_removed(&new).unwrap());
+    }
 
     #[test]
     fn backoff_doubles_up_to_a_minute() {

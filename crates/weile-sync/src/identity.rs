@@ -39,7 +39,7 @@ impl Identity {
     pub fn from_pkcs8(der: &[u8]) -> Result<Identity> {
         let key = rcgen::KeyPair::try_from(der).map_err(key_error)?;
         if key.algorithm() != &rcgen::PKCS_ED25519 {
-            return Err(SyncError::Rejected(tr!(
+            return Err(SyncError::rejected(tr!(
                 "Gerätschlüssel ist kein Ed25519-Schlüssel",
                 "Device key is not an Ed25519 key"
             )));
@@ -104,7 +104,7 @@ impl fmt::Debug for Identity {
 pub fn fingerprint_of(cert_der: &[u8]) -> Result<String> {
     let der = CertificateDer::from(cert_der);
     let cert = webpki::EndEntityCert::try_from(&der).map_err(|e| {
-        SyncError::Rejected(tr!(
+        SyncError::rejected(tr!(
             "Zertifikat nicht lesbar: {e:?}",
             "Certificate unreadable: {e:?}"
         ))
@@ -118,7 +118,7 @@ pub fn fingerprint_of(cert_der: &[u8]) -> Result<String> {
 }
 
 fn key_error(e: rcgen::Error) -> SyncError {
-    SyncError::Rejected(tr!(
+    SyncError::rejected(tr!(
         "Gerätschlüssel unbrauchbar: {e}",
         "Device key unusable: {e}"
     ))

@@ -73,7 +73,8 @@ async fn read_limited<R: AsyncRead + Unpin>(r: &mut R, max: usize) -> Result<Msg
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).await?;
     serde_json::from_slice(&body)
-        .map_err(|e| SyncError::Protocol(tr!("Ungültige Nachricht: {e}", "Invalid message: {e}")))
+        // Die Meldung von serde kann Text der Gegenstelle enthalten.
+        .map_err(|_| SyncError::Protocol(tr!("Ungültige Nachricht", "Invalid message")))
 }
 
 #[cfg(test)]
@@ -102,13 +103,13 @@ mod tests {
             Msg::Resync,
             Msg::ResyncDone,
             Msg::Ping,
+            Msg::Leave,
             Msg::AttReq {
                 hash: "ab".into(),
                 offset: 3,
             },
             Msg::Error {
-                code: "x".into(),
-                message: "ä€".into(),
+                code: "ä€".into()
             },
         ];
         for m in &msgs {
@@ -188,8 +189,7 @@ mod tests {
         // Bis zur Grenze geht es.
         let (mut a, mut b) = duplex(128 * 1024);
         let m = Msg::Error {
-            code: "x".into(),
-            message: "y".repeat(MAX_PRE_AUTH_FRAME - 64),
+            code: "y".repeat(MAX_PRE_AUTH_FRAME - 64),
         };
         write_msg(&mut a, &m).await.unwrap();
         assert_eq!(read_small(&mut b).await.unwrap(), m);
@@ -204,6 +204,22 @@ mod tests {
             read_msg(&mut b).await,
             Err(SyncError::Protocol(_))
         ));
+    }
+
+    /// `vector` gehört zu jeder Bestätigung: Fehlte er still, räumte die Gegenstelle Anhänge auf,
+    /// die hier noch gebraucht werden.
+    #[tokio::test]
+    async fn ack_without_vector_is_a_protocol_error() {
+        for (body, ok) in [
+            (r#"{"t":"ack","covers":{"d":3}}"#, false),
+            (r#"{"t":"ack","covers":{"d":3},"vector":{"d":3}}"#, true),
+        ] {
+            let (mut a, mut b) = duplex(256);
+            write_frame(&mut a, body.as_bytes()).await.unwrap();
+            let r = read_msg(&mut b).await;
+            assert_eq!(r.is_ok(), ok, "{r:?}");
+            assert!(ok || matches!(r, Err(SyncError::Protocol(_))), "{r:?}");
+        }
     }
 
     #[tokio::test]

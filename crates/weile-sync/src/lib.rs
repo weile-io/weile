@@ -23,7 +23,8 @@ pub mod tls;
 
 pub use check::CheckReport;
 pub use identity::{fingerprint_of, Identity};
-pub use join::{join, JoinOutcome};
+pub use join::{join, JoinError, JoinOutcome};
+pub use msg::RejectCode;
 pub use node::{start, Config, PeerStatus, Running, DEFAULT_POLL_MS};
 #[doc(hidden)]
 pub use node::{TestHooks, TestStats};
@@ -41,8 +42,13 @@ pub enum SyncError {
     Tls(#[from] rustls::Error),
     #[error("{}", tr!("Protokollfehler: {0}", "Protocol error: {0}", .0))]
     Protocol(String),
-    #[error("{}", tr!("Abgewiesen: {0}", "Rejected: {0}", .0))]
-    Rejected(String),
+    /// `code` nennt die Art, soweit es eine gibt; `message` ist der Text für den Nutzer. Er
+    /// entsteht immer auf diesem Gerät, auch wenn die Gegenstelle abgewiesen hat.
+    #[error("{}", tr!("Abgewiesen: {message}", "Rejected: {message}"))]
+    Rejected {
+        code: Option<RejectCode>,
+        message: String,
+    },
     #[error("{}", tr!("Pausiert: {0}", "Paused: {0}", .0))]
     Paused(String),
     /// Die eigene Datenbank ist beschädigt (`integrity_check`); es wird nicht abgeglichen.
@@ -58,4 +64,21 @@ pub enum SyncError {
     Unavailable(String),
     #[error(transparent)]
     Core(#[from] weile_core::Error),
+}
+
+impl SyncError {
+    /// Abweisung ohne eigene Art.
+    pub(crate) fn rejected(message: String) -> SyncError {
+        SyncError::Rejected {
+            code: None,
+            message,
+        }
+    }
+
+    pub(crate) fn rejected_as(code: RejectCode, message: String) -> SyncError {
+        SyncError::Rejected {
+            code: Some(code),
+            message,
+        }
+    }
 }

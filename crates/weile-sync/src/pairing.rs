@@ -22,6 +22,11 @@
 //! Sitzungen zu A und B unterhält, hat auf beiden Seiten verschiedene `X` (und andere
 //! Fingerabdrücke), also verschiedene Codes.
 //!
+//! **Begrüßung.** Statt der Bibliothekskennung trägt sie `hex(SHA-256("weile-library" ‖ X ‖
+//! library_id))`: Wer dieselbe Bibliothek hat, erkennt das, ein Fremder erfährt die Kennung nicht
+//! und kann den Wert nicht in einer anderen Verbindung wiederverwenden. Verschiedene Bibliotheken →
+//! `OtherLibrary`, bevor ein Code erscheint. Beim Beitritt schickt B nichts.
+//!
 //! Der Fingerabdruck der Gegenstelle stammt immer aus der TLS-Verbindung, nie aus einer Nachricht.
 //!
 //! **Trennung der Modi:** Eine Verbindung im Modus `Pairing` darf nie für den normalen Abgleich
@@ -44,23 +49,23 @@ use weile_core::sync::peers::removed_text;
 use weile_core::{tr, Store, SyncPeer};
 
 use crate::frame::{read_small, write_msg};
-use crate::hello::{check_hello, valid_device_id, Hello, HelloOutcome};
-use crate::msg::Msg;
+use crate::hello::{
+    check_hello, clean, clean_name, valid_device_id, Hello, HelloOutcome, MAX_VERSION,
+};
+use crate::msg::{peer_error, rejected_by_peer, Msg};
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
-use crate::{Identity, Result, SyncError};
+use crate::{Identity, RejectCode, Result, SyncError};
 
 /// Domänentrennung für die Festlegung.
 const COMMIT_LABEL: &[u8] = b"weile-pair-commit";
 /// Domänentrennung für den Code.
 const CODE_LABEL: &[u8] = b"weile-pair-code";
+/// Domänentrennung für die verdeckte Bibliothekskennung.
+const LIBRARY_LABEL: &[u8] = b"weile-library";
 /// Label des TLS-Exporters (RFC 8446 7.5), ohne Kontext.
 const EXPORTER_LABEL: &[u8] = b"EXPORTER-weile-pairing";
-/// Höchstlängen (Zeichen) für ungeprüfte Texte der Gegenstelle.
-pub(crate) const MAX_NAME: usize = 64;
-pub(crate) const MAX_VERSION: usize = 32;
-const MAX_PEER_ERROR: usize = 200;
-/// Fehlerart: Der Schlüssel der Gegenstelle ist im Verbund entfernt.
-const REMOVED: &str = "removed";
+/// So lange wartet eine Abweisung höchstens auf das Ende der Gegenstelle.
+const REFUSE_WAIT: Duration = Duration::from_secs(1);
 /// Ohne Bestätigung bricht die Kopplung nach dieser Zeit ab.
 pub(crate) const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -189,29 +194,11 @@ pub(crate) async fn pair_as_responder(
     .await
 }
 
-/// Weist eine Kopplung ab, weil schon eine läuft: `Error { code: "busy" }`, dann Ende. Die
-/// Gegenstelle schickt zuerst ihre Begrüßung und liest dann; sie bekommt so den Grund.
-pub(crate) async fn refuse_busy(stream: PairingStream, text: &str) {
+/// Weist eine Kopplung noch vor der eigenen Begrüßung ab. Die Gegenstelle schickt zuerst ihre
+/// Begrüßung und liest dann; sie bekommt so die Art der Abweisung, sonst nichts über dieses Gerät.
+pub(crate) async fn refuse_stream(stream: PairingStream, code: RejectCode) {
     let (mut r, mut w) = tokio::io::split(stream.io);
-    let _ = write_msg(
-        &mut w,
-        &Msg::Error {
-            code: "busy".into(),
-            message: text.to_string(),
-        },
-    )
-    .await;
-    let _ = w.shutdown().await;
-    // Bis zum Ende der Gegenstelle lesen (begrenzt), damit die Meldung nicht durch ein
-    // Zurücksetzen der Verbindung verloren geht.
-    let _ = tokio::time::timeout(Duration::from_secs(1), async {
-        for _ in 0..4 {
-            if read_small(&mut r).await.is_err() {
-                break;
-            }
-        }
-    })
-    .await;
+    refuse(&mut w, &mut r, code).await;
 }
 
 fn random_nonce() -> Result<[u8; 32]> {
@@ -243,7 +230,7 @@ async fn run(
         Ok(r) => r,
         Err(_) => {
             let secs = timeout.as_secs();
-            Err(SyncError::Rejected(tr!(
+            Err(SyncError::rejected(tr!(
                 "Kopplung abgebrochen: keine Bestätigung innerhalb von {secs} s",
                 "Pairing cancelled: not confirmed within {secs} s"
             )))
@@ -267,12 +254,16 @@ async fn exchange(
         exporter,
     } = stream;
     if peer_fp == own_fp {
-        return Err(SyncError::Rejected(tr!(
+        return Err(SyncError::rejected(tr!(
             "Ein Gerät kann sich nicht mit sich selbst koppeln",
             "A device cannot pair with itself"
         )));
     }
     let (mut r, mut w) = tokio::io::split(io);
+    let own = &Hello {
+        library_id: own.library_id.as_ref().map(|id| blinded(&exporter, id)),
+        ..own.clone()
+    };
 
     // Begrüßung: erst B, dann A. Beide prüfen erst nach dem Austausch, damit auch die andere
     // Seite den Grund (z. B. verschiedene Versionen) erfährt.
@@ -289,7 +280,7 @@ async fn exchange(
     };
     // Name und Version stammen ungeprüft von der Gegenstelle: kürzen, Steuerzeichen weg, bevor
     // sie angezeigt oder gespeichert werden.
-    peer.name = clean(&peer.name, MAX_NAME);
+    peer.name = clean_name(&peer.name);
     peer.app_version = clean(&peer.app_version, MAX_VERSION);
     if let HelloOutcome::Paused(text) = check_hello(own, &peer)? {
         return Err(SyncError::Paused(text));
@@ -297,7 +288,7 @@ async fn exchange(
     // Gleiche Regel wie in der Sitzung (`checked_hello`): Eine Kennung, die dort abgewiesen
     // würde, wird gar nicht erst gekoppelt.
     if !valid_device_id(&peer.device_id) || peer.device_id == own.device_id {
-        return Err(SyncError::Rejected(tr!(
+        return Err(SyncError::rejected(tr!(
             "Ungültige Gerätekennung der Gegenstelle",
             "Invalid device id from peer"
         )));
@@ -307,12 +298,14 @@ async fn exchange(
     // Gerät per Code-Bestätigung ein gekoppeltes Gerät (samt Herkunft im Änderungsprotokoll)
     // übernehmen.
     if let Some(text) = foreign_key_conflict(store, &peer.device_id, &peer_fp)? {
-        return Err(refuse(&mut w, &mut r, "already_paired", text).await);
+        refuse(&mut w, &mut r, RejectCode::KeyConflict).await;
+        return Err(SyncError::rejected_as(RejectCode::KeyConflict, text));
     }
     // Entfernen ist endgültig (U4): Ein entfernter Schlüssel wird in keiner Rolle wieder
     // gekoppelt. Die Gegenstelle bekommt nur die Art und bildet den Text selbst.
     if lock(store)?.peer_removed(&peer_fp)? {
-        return Err(refuse(&mut w, &mut r, REMOVED, removed_text()).await);
+        refuse(&mut w, &mut r, RejectCode::Removed).await;
+        return Err(SyncError::rejected_as(RejectCode::Removed, removed_text()));
     }
 
     // Festlegung und Zufallswerte.
@@ -322,7 +315,7 @@ async fn exchange(
             write_msg(&mut w, &Msg::Pair(PairMsg::Commit { c })).await?;
             let n_a = match read_pair(&mut r).await? {
                 PairMsg::NonceA { n } => parse_nonce(&n)?,
-                other => return Err(unexpected(&other)),
+                _ => return Err(unexpected()),
             };
             let n = hex(&nonce);
             write_msg(&mut w, &Msg::Pair(PairMsg::RevealB { n })).await?;
@@ -331,7 +324,7 @@ async fn exchange(
         Role::Responder => {
             let c = match read_pair(&mut r).await? {
                 PairMsg::Commit { c } => c,
-                other => return Err(unexpected(&other)),
+                _ => return Err(unexpected()),
             };
             // Form prüfen, bevor A seinen Zufallswert preisgibt.
             parse_nonce(&c)?;
@@ -339,10 +332,10 @@ async fn exchange(
             write_msg(&mut w, &Msg::Pair(PairMsg::NonceA { n })).await?;
             let n_b = match read_pair(&mut r).await? {
                 PairMsg::RevealB { n } => parse_nonce(&n)?,
-                other => return Err(unexpected(&other)),
+                _ => return Err(unexpected()),
             };
             if hex(&commitment(&n_b)) != c {
-                return Err(SyncError::Rejected(tr!(
+                return Err(SyncError::rejected(tr!(
                     "Kopplung abgebrochen: Zufallswert passt nicht zur Festlegung",
                     "Pairing aborted: nonce does not match the commitment"
                 )));
@@ -377,7 +370,7 @@ async fn exchange(
             ok = &mut rx => ok.unwrap_or(false),
             peer_ok = &mut peer_confirm => {
                 if !peer_ok? {
-                    return Err(declined_by_peer());
+                    return Err(rejected_by_peer(RejectCode::Declined));
                 }
                 peer_early = Some(true);
                 rx.await.unwrap_or(false)
@@ -394,13 +387,13 @@ async fn exchange(
     };
     let _ = w.shutdown().await;
     if !own_ok {
-        return Err(SyncError::Rejected(tr!(
-            "Kopplung abgelehnt",
-            "Pairing declined"
-        )));
+        return Err(SyncError::rejected_as(
+            RejectCode::Declined,
+            tr!("Kopplung abgelehnt", "Pairing declined"),
+        ));
     }
     if !peer_ok? {
-        return Err(declined_by_peer());
+        return Err(rejected_by_peer(RejectCode::Declined));
     }
     // Restrisiko: Reißt die Verbindung ab, nachdem diese Seite `Confirm { true }` der
     // Gegenstelle gelesen hat, aber bevor die Gegenstelle unseres gelesen hat, ist nur diese
@@ -408,43 +401,25 @@ async fn exchange(
     save_peer(store, &peer, &peer_fp, now)
 }
 
-/// Weist die Kopplung vor dem Code ab: `Error { code, message: text }`, Schreibseite schließen,
-/// Nachrichten der Gegenstelle bis zu ihrem Ende lesen, damit die Fehlermeldung nicht durch ein
-/// Zurücksetzen der Verbindung verloren geht (begrenzt; das Zeitlimit gilt ohnehin). Liefert den
-/// Fehler für diese Seite.
+/// Weist die Kopplung vor dem Code ab: `Error` mit der Art, Schreibseite schließen, Nachrichten
+/// der Gegenstelle bis zu ihrem Ende lesen, damit die Meldung nicht durch ein Zurücksetzen der
+/// Verbindung verloren geht (begrenzt: Wer hängt, belegt so nicht die einzige Kopplung).
 async fn refuse(
     w: &mut WriteHalf<TlsStream<TcpStream>>,
     r: &mut ReadHalf<TlsStream<TcpStream>>,
-    code: &str,
-    text: String,
-) -> SyncError {
-    let _ = write_msg(
-        w,
-        &Msg::Error {
-            code: code.into(),
-            message: text.clone(),
-        },
-    )
-    .await;
-    let _ = w.shutdown().await;
-    for _ in 0..4 {
-        if read_small(r).await.is_err() {
-            break;
+    code: RejectCode,
+) {
+    let _ = tokio::time::timeout(REFUSE_WAIT, async {
+        let code = code.wire().into();
+        let _ = write_msg(w, &Msg::Error { code }).await;
+        let _ = w.shutdown().await;
+        for _ in 0..4 {
+            if read_small(r).await.is_err() {
+                break;
+            }
         }
-    }
-    SyncError::Rejected(text)
-}
-
-/// Fehler aus einer `Error`-Nachricht der Gegenstelle. Bekannte Arten bekommen einen eigenen,
-/// lokal gebildeten Text (in der Sprache dieses Geräts), sonst gekennzeichnet und gekürzt.
-fn pairing_error(code: &str, message: &str) -> SyncError {
-    match code {
-        REMOVED => SyncError::Rejected(tr!(
-            "Dieses Gerät wurde aus dem Verbund entfernt; bitte „Neu koppeln“ (neuer Schlüssel)",
-            "This device was removed from the group; please choose “Pair again” (new key)"
-        )),
-        _ => peer_error(message),
-    }
+    })
+    .await;
 }
 
 /// Trägt die Gegenstelle ein (atomar über `Store::save_paired_peer`). Ist sie schon gekoppelt
@@ -474,12 +449,20 @@ fn save_peer(
         paired_at: now,
         last_check: None,
     };
-    // Prüft die Übernahme einer fremden Kennung erneut, in derselben Transaktion wie das
-    // Schreiben.
-    lock(store)?.save_paired_peer(&fresh).map_err(|e| match e {
-        weile_core::Error::Invalid(text) => SyncError::Rejected(text),
-        e => e.into(),
-    })
+    // Prüft Entfernung und Übernahme einer fremden Kennung erneut, in derselben Transaktion wie
+    // das Schreiben.
+    let mut s = lock(store)?;
+    match s.save_paired_peer(&fresh) {
+        Err(weile_core::Error::Invalid(text)) => {
+            let code = if s.peer_removed(fingerprint)? {
+                RejectCode::Removed
+            } else {
+                RejectCode::KeyConflict
+            };
+            Err(SyncError::rejected_as(code, text))
+        }
+        r => Ok(r?),
+    }
 }
 
 /// Text für die Ablehnung, wenn `device_id` schon mit einem anderen Schlüssel gekoppelt ist.
@@ -510,21 +493,10 @@ fn lock(store: &Arc<Mutex<Store>>) -> Result<std::sync::MutexGuard<'_, Store>> {
     })
 }
 
-/// Höchstens `max` Zeichen ohne Steuerzeichen.
-pub(crate) fn clean(s: &str, max: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(max).collect()
-}
-
-/// Fehlermeldung der Gegenstelle: gekennzeichnet und gekürzt.
-pub(crate) fn peer_error(message: &str) -> SyncError {
-    let m = clean(message, MAX_PEER_ERROR);
-    SyncError::Rejected(tr!("Gegenstelle meldet: {m}", "Peer reports: {m}"))
-}
-
 async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
     match read_small(r).await? {
         Msg::Hello(h) => Ok(h),
-        Msg::Error { code, message } => Err(pairing_error(&code, &message)),
+        Msg::Error { code } => Err(peer_error(&code)),
         _ => Err(SyncError::Protocol(tr!(
             "Begrüßung erwartet",
             "Expected a hello message"
@@ -535,7 +507,7 @@ async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
 async fn read_pair<R: AsyncRead + Unpin>(r: &mut R) -> Result<PairMsg> {
     match read_small(r).await? {
         Msg::Pair(p) => Ok(p),
-        Msg::Error { code, message } => Err(pairing_error(&code, &message)),
+        Msg::Error { code } => Err(peer_error(&code)),
         _ => Err(SyncError::Protocol(tr!(
             "Kopplungsnachricht erwartet",
             "Expected a pairing message"
@@ -546,21 +518,14 @@ async fn read_pair<R: AsyncRead + Unpin>(r: &mut R) -> Result<PairMsg> {
 async fn read_confirm(r: &mut ReadHalf<TlsStream<TcpStream>>) -> Result<bool> {
     match read_pair(r).await? {
         PairMsg::Confirm { ok } => Ok(ok),
-        other => Err(unexpected(&other)),
+        _ => Err(unexpected()),
     }
 }
 
-fn unexpected(m: &PairMsg) -> SyncError {
+fn unexpected() -> SyncError {
     SyncError::Protocol(tr!(
-        "Unerwartete Kopplungsnachricht: {m:?}",
-        "Unexpected pairing message: {m:?}"
-    ))
-}
-
-fn declined_by_peer() -> SyncError {
-    SyncError::Rejected(tr!(
-        "Die Gegenstelle hat die Kopplung abgelehnt",
-        "The peer declined pairing"
+        "Unerwartete Kopplungsnachricht",
+        "Unexpected pairing message"
     ))
 }
 
@@ -570,6 +535,15 @@ fn commitment(n: &[u8; 32]) -> [u8; 32] {
     h.update(COMMIT_LABEL);
     h.update(n);
     h.finalize().into()
+}
+
+/// Bibliothekskennung für die Begrüßung, an diese TLS-Sitzung gebunden.
+fn blinded(x: &[u8; 32], library_id: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(LIBRARY_LABEL);
+    h.update(x);
+    h.update(library_id.as_bytes());
+    hex(&h.finalize())
 }
 
 /// Sechsstelliger Code aus Exporter, Fingerabdrücken (ASCII-hex) und Zufallswerten (roh).
@@ -819,8 +793,8 @@ mod tests {
                 qb.confirm(decliner != Role::Initiator);
             };
             let (ra, rb, ()) = tokio::join!(ra, rb, ui);
-            assert!(matches!(ra, Err(SyncError::Rejected(_))), "{ra:?}");
-            assert!(matches!(rb, Err(SyncError::Rejected(_))), "{rb:?}");
+            assert!(matches!(ra, Err(SyncError::Rejected { .. })), "{ra:?}");
+            assert!(matches!(rb, Err(SyncError::Rejected { .. })), "{rb:?}");
             assert!(peers(&a).is_empty());
             assert!(peers(&b).is_empty());
         }
@@ -856,8 +830,8 @@ mod tests {
             b.rx.recv().await.unwrap().confirm(true);
         };
         let (ra, rb, ()) = tokio::join!(ra, rb, ui);
-        assert!(matches!(ra, Err(SyncError::Rejected(_))), "{ra:?}");
-        assert!(matches!(rb, Err(SyncError::Rejected(_))), "{rb:?}");
+        assert!(matches!(ra, Err(SyncError::Rejected { .. })), "{ra:?}");
+        assert!(matches!(rb, Err(SyncError::Rejected { .. })), "{rb:?}");
         assert!(peers(&a).is_empty() && peers(&b).is_empty());
     }
 
@@ -894,8 +868,8 @@ mod tests {
             qb // nie bestätigt, bis zum Ende gehalten
         };
         let (ra, rb, _qb) = tokio::join!(ra, rb, ui);
-        assert!(matches!(ra, Err(SyncError::Rejected(_))), "{ra:?}");
-        assert!(matches!(rb, Err(SyncError::Rejected(_))), "{rb:?}");
+        assert!(matches!(ra, Err(SyncError::Rejected { .. })), "{ra:?}");
+        assert!(matches!(rb, Err(SyncError::Rejected { .. })), "{rb:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(peers(&a).is_empty() && peers(&b).is_empty());
     }
@@ -944,11 +918,11 @@ mod tests {
             [2; 32],
         );
         let (ra, rn) = tokio::join!(ra, rn);
-        let Err(SyncError::Rejected(text)) = ra else {
+        let Err(SyncError::Rejected { message: text, .. }) = ra else {
             panic!("{ra:?}")
         };
         assert!(text.contains("Handy"), "{text}");
-        assert!(matches!(rn, Err(SyncError::Rejected(_))), "{rn:?}");
+        assert!(matches!(rn, Err(SyncError::Rejected { .. })), "{rn:?}");
         assert!(a.rx.try_recv().is_err(), "A darf keinen Code zeigen");
         assert!(n.rx.try_recv().is_err(), "N bekommt keinen Code");
         assert_eq!(peers(&a), vec![x_row]);
@@ -1013,7 +987,10 @@ mod tests {
                 [2; 32],
             );
             let (ra, _rb) = tokio::join!(ra, rb);
-            assert!(matches!(ra, Err(SyncError::Rejected(_))), "{bad}: {ra:?}");
+            assert!(
+                matches!(ra, Err(SyncError::Rejected { .. })),
+                "{bad}: {ra:?}"
+            );
             assert!(a.rx.try_recv().is_err(), "{bad}: A darf keinen Code zeigen");
             assert!(b.rx.try_recv().is_err(), "{bad}: B bekommt keinen Code");
             assert!(peers(&a).is_empty());
@@ -1066,11 +1043,11 @@ mod tests {
             let ra = run(sa, role_a, &a.hello, &a.store, &a.tx, 20, T, [1; 32]);
             let rx = run(sx, role_x, &x.hello, &x.store, &x.tx, 20, T, [2; 32]);
             let (ra, rx) = tokio::join!(ra, rx);
-            let Err(SyncError::Rejected(text)) = ra else {
+            let Err(SyncError::Rejected { message: text, .. }) = ra else {
                 panic!("{ra:?}")
             };
             assert!(text.contains("Neu koppeln"), "{text}");
-            let Err(SyncError::Rejected(text)) = rx else {
+            let Err(SyncError::Rejected { message: text, .. }) = rx else {
                 panic!("{rx:?}")
             };
             assert!(
@@ -1085,8 +1062,8 @@ mod tests {
         }
     }
 
-    /// Name und Version der Gegenstelle werden gekürzt und von Steuerzeichen befreit; eine
-    /// Fehlermeldung der Gegenstelle erscheint gekennzeichnet und gekürzt.
+    /// Name und Version der Gegenstelle werden gekürzt und von Steuerzeichen befreit; was
+    /// sie als Fehler meldet, erscheint nie selbst, nur ein eigener Text.
     #[tokio::test]
     async fn untrusted_peer_strings_are_capped() {
         let mut a = side("dev-a", "Laptop");
@@ -1148,24 +1125,15 @@ mod tests {
         let evil = async {
             let io = &mut sa.io;
             let _ = read_msg(io).await.unwrap();
-            let message = format!("böse\u{7}{}", "y".repeat(500));
-            let m = Msg::Error {
-                code: "x".into(),
-                message,
-            };
-            write_msg(io, &m).await.unwrap();
+            let code = format!("böse\u{7}{}", "y".repeat(500));
+            write_msg(io, &Msg::Error { code }).await.unwrap();
         };
         let (rb, ()) = tokio::join!(rb, evil);
-        let Err(SyncError::Rejected(text)) = rb else {
+        let Err(SyncError::Rejected { message: text, .. }) = rb else {
             panic!("{rb:?}")
         };
-        assert!(text.chars().count() < 300, "{text}");
-        assert!(!text.chars().any(char::is_control));
-        assert!(text.contains("böse"));
-        assert!(
-            text.contains("Gegenstelle") || text.contains("Peer"),
-            "{text}"
-        );
+        assert!(!text.contains("böse"), "fremder Text angezeigt: {text}");
+        assert!(text.contains("andere Gerät"), "{text}");
     }
 
     /// Manipulierter Initiator: legt sich auf ein `nB` fest und enthüllt ein anderes.
@@ -1209,7 +1177,7 @@ mod tests {
             );
         };
         let (ra, ()) = tokio::join!(ra, evil);
-        assert!(matches!(ra, Err(SyncError::Rejected(_))), "{ra:?}");
+        assert!(matches!(ra, Err(SyncError::Rejected { .. })), "{ra:?}");
         assert!(a.rx.try_recv().is_err(), "A darf keinen Code zeigen");
         assert!(peers(&a).is_empty());
     }
@@ -1245,7 +1213,7 @@ mod tests {
         };
         let (rb, ()) = tokio::join!(rb, evil);
         assert!(
-            matches!(rb, Err(SyncError::Rejected(_) | SyncError::Protocol(_))),
+            matches!(rb, Err(SyncError::Rejected { .. } | SyncError::Protocol(_))),
             "{rb:?}"
         );
         assert!(peers(&b).is_empty());
@@ -1392,10 +1360,10 @@ mod tests {
         };
         let started = std::time::Instant::now();
         let (ra, rb, _held) = tokio::join!(ra, rb, ui);
-        assert!(matches!(ra, Err(SyncError::Rejected(_))), "{ra:?}");
+        assert!(matches!(ra, Err(SyncError::Rejected { .. })), "{ra:?}");
         // B endet mit A, nicht erst mit seiner eigenen Frist: abgewiesen oder Netzwerkfehler.
         assert!(
-            matches!(rb, Err(SyncError::Rejected(_)) | Err(SyncError::Io(_))),
+            matches!(rb, Err(SyncError::Rejected { .. }) | Err(SyncError::Io(_))),
             "{rb:?}"
         );
         assert!(started.elapsed() < Duration::from_secs(3));

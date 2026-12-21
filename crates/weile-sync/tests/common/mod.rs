@@ -119,8 +119,16 @@ pub async fn launch(dir: &Path, store: Store, name: &str, hooks: TestHooks, conf
     }
 }
 
+impl Node {
+    /// Wie „Gerät hinzufügen“: nimmt die nächste Kopplung an.
+    pub fn allow(&self) {
+        self.run.allow_pairing(Some(Duration::from_secs(60)));
+    }
+}
+
 /// Koppelt `b` mit `a` (beide bestätigen automatisch).
 pub async fn pair(a: &Node, b: &Node) {
+    a.allow();
     b.run.pair(a.run.addr).await.unwrap();
     let (ia, ib) = (a.id(), b.id());
     wait_until(Duration::from_secs(5), "Kopplung auf beiden Seiten", || {

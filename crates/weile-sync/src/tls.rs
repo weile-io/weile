@@ -74,7 +74,7 @@ pub fn peer_fingerprint(conn: &CommonState) -> Result<String> {
         .peer_certificates()
         .and_then(|c| c.first())
         .ok_or_else(|| {
-            SyncError::Rejected(tr!(
+            SyncError::rejected(tr!(
                 "Gegenstelle hat kein Zertifikat vorgezeigt",
                 "Peer presented no certificate"
             ))

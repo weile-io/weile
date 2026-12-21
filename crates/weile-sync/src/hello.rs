@@ -5,12 +5,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use weile_core::tr;
 
-use crate::{Result, SyncError};
+use crate::{RejectCode, Result, SyncError};
 
 /// Protokollversion (Rahmen und Nachrichten).
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
 /// Höchstlänge einer Gerätekennung (ASCII).
 pub(crate) const MAX_DEVICE_ID: usize = 128;
+/// Höchstlängen (Zeichen) für ungeprüfte Texte der Gegenstelle.
+const MAX_NAME: usize = 64;
+pub(crate) const MAX_VERSION: usize = 32;
 /// Ab dieser Abweichung der Uhren (ms) gibt es einen Hinweis.
 pub(crate) const CLOCK_SKEW_WARN_MS: i64 = 300_000;
 
@@ -19,6 +22,8 @@ pub(crate) struct Hello {
     pub protocol: u32,
     pub schema_version: i64,
     pub app_version: String,
+    /// In der Sitzung die Bibliothekskennung selbst; in der Kopplung, wo die Gegenstelle noch
+    /// nicht geprüft ist, nur ein an die Verbindung gebundener Hash (siehe `pairing`).
     pub library_id: Option<String>,
     pub device_id: String,
     pub name: String,
@@ -36,6 +41,28 @@ pub(crate) fn valid_device_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_DEVICE_ID && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// Name eines Geräts, wie ihn die Gegenstelle meldet: ohne Steuer- und Bidi-Zeichen, höchstens
+/// 64 Zeichen, nie leer („?“).
+pub(crate) fn clean_name(s: &str) -> String {
+    let name = clean(s, MAX_NAME);
+    if name.trim().is_empty() {
+        "?".into()
+    } else {
+        name
+    }
+}
+
+/// Höchstens `max` Zeichen ohne Steuerzeichen und ohne unsichtbare Zeichen, die die Anzeige
+/// umordnen oder zwei Namen gleich aussehen lassen (Bidi, Breite null).
+pub(crate) fn clean(s: &str, max: usize) -> String {
+    let bad = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    };
+    s.chars().filter(|c| !bad(*c)).take(max).collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HelloOutcome {
     /// Gleiche Versionen; `clock_skew_ms` ist der Betrag des Uhrenunterschieds
@@ -49,10 +76,13 @@ pub(crate) enum HelloOutcome {
 pub(crate) fn check_hello(own: &Hello, peer: &Hello) -> Result<HelloOutcome> {
     if let (Some(a), Some(b)) = (&own.library_id, &peer.library_id) {
         if a != b {
-            return Err(SyncError::Rejected(tr!(
-                "Das Gerät gehört zu einer anderen Bibliothek.",
-                "The device belongs to a different library."
-            )));
+            return Err(SyncError::rejected_as(
+                RejectCode::OtherLibrary,
+                tr!(
+                    "Das Gerät gehört zu einer anderen Bibliothek.",
+                    "The device belongs to a different library."
+                ),
+            ));
         }
     }
     if own.protocol != peer.protocol || own.schema_version != peer.schema_version {
@@ -110,10 +140,30 @@ mod tests {
     #[test]
     fn library_mismatch_rejected() {
         let r = check_hello(&hello("1", 18, Some("a"), 0), &hello("1", 18, Some("b"), 0));
-        assert!(matches!(r, Err(SyncError::Rejected(_))));
+        assert!(matches!(r, Err(SyncError::Rejected { .. })));
         // Unbekannte Bibliothek (Beitritt) ist kein Widerspruch.
         let r = check_hello(&hello("1", 18, Some("a"), 0), &hello("1", 18, None, 0));
         assert!(matches!(r, Ok(HelloOutcome::Ok { .. })));
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        assert_eq!(clean_name("a\u{202E}b\n"), "ab");
+        for c in [
+            '\0', '\u{1F}', '\u{7F}', '\u{9F}', '\u{200B}', '\u{200F}', '\u{202A}', '\u{202E}',
+            '\u{2060}', '\u{2069}', '\u{FEFF}',
+        ] {
+            assert_eq!(clean_name(&format!("Kü{c}che")), "Küche", "{c:?}");
+        }
+        for kept in ["Büro\u{2010}Mac", "机 🖥", "\u{200A}x"] {
+            assert_eq!(clean_name(kept), kept);
+        }
+        // Erst bereinigen, dann kürzen.
+        let long = format!("{}{}", "\u{200B}".repeat(70), "ä".repeat(70));
+        assert_eq!(clean_name(&long), "ä".repeat(64));
+        for empty in ["", "\u{202E}\n", "  "] {
+            assert_eq!(clean_name(empty), "?");
+        }
     }
 
     #[test]
