@@ -497,13 +497,14 @@ order; details in the sections named.
   `weile-core` and `weile-sync` over `127.0.0.1` only (pairing, TLS, session, resume after a
   break, three devices through a middle one, joining by snapshot, attachments, check and repair).
   No UI, no mDNS, no key chain; real networks, firewalls and real devices are untested.
-- **`src-tauri` and the front end were edited and not compiled in the CI container** (GTK
-  libraries missing), deviating from "src-tauri stays unchanged" (as in stage 2): `calendar.rs`
+- **`src-tauri` and the front end were edited**, deviating from "src-tauri stays unchanged" (as in stage 2): `calendar.rs`
   (three calls now pass `now`), `second_backup.rs` (device ID, `paths()` is a 4-tuple),
   `src/api/generated.ts` (`BackupReason` "beforeSync", by hand; check with the bindings test),
   `BackupSettings.tsx` and `src/i18n/en.ts` (label "before sync"); in the final fix round
   `library.rs` (new `config_dir()`) and `backups.rs` (`restore_backup` takes `config_dir` and
-  returns the new device ID). Must be verified with a local build.
+  returns the new device ID). Built, linted and tested on Linux on 21.12.2026 (44 tests,
+  bindings test included; the container only needed the GTK packages from `ci.yml`). Not yet
+  built on Windows and macOS.
 - **Removal records are final (decision U4), done in the final fix round:** `origin_device` of a
   `device_removal` record is not authenticated, so a removed (e.g. stolen) device could forge an
   "undo". `sync_removals.removed` is always 1, a record with 0 is rejected, and pairing a removed
