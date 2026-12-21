@@ -4,7 +4,16 @@
 //! beide Seiten erkennen sich am Fingerabdruck dieses Schlüssels (`tls`). Die Regeln des
 //! Zusammenführens bleiben in `weile_core::sync`.
 
+// Noch ohne Aufrufer; die Sitzung (Aufgabe 10) nutzt sie.
+#[allow(dead_code)]
+mod frame;
+#[allow(dead_code)]
+mod hello;
 pub mod identity;
+#[allow(dead_code)]
+mod msg;
+#[allow(dead_code)]
+mod pair;
 /// Nur für diese Crate und ihre Integrationstests gedacht, keine stabile Schnittstelle.
 #[doc(hidden)]
 pub mod tls;
