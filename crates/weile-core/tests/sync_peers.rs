@@ -11,8 +11,8 @@ use weile_core::*;
 const TZ: &str = "Europe/Berlin";
 const T0: i64 = 1_796_000_000_000;
 const DAY: i64 = 86_400_000;
-const DEV_A: &str = "aaaaaaaa-0000-7000-8000-000000000001";
-const DEV_B: &str = "bbbbbbbb-0000-7000-8000-000000000002";
+const DEV_A: &str = "00000001-0000-7000-8000-000000000001";
+const DEV_B: &str = "00000002-0000-7000-8000-000000000002";
 
 struct Dir(PathBuf);
 impl Drop for Dir {
@@ -157,6 +157,7 @@ fn join_replaces_library_with_backup_first() {
         Some(&d.0.join("a-attachments")),
         &db_dir,
         &backups,
+        DEV_B,
         T0 + 5000,
     )
     .unwrap();
@@ -165,7 +166,7 @@ fn join_replaces_library_with_backup_first() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].reason, Reason::BeforeSync);
     assert_eq!(saved[0].file_name, report.backup_file);
-    assert!(report.backup_file.ends_with("-vor-sync.db"));
+    assert!(report.backup_file.ends_with("-vor-sync-00000002.db"));
     let old = Store::open(&backups.join(&report.backup_file)).unwrap();
     assert_eq!(titles(&old), ["Von B 0", "Von B 1", "Von B 2"]);
     drop(old);
@@ -199,9 +200,15 @@ fn join_without_existing_library_makes_no_backup() {
     note(&mut a, "Von A", T0);
     let snapshot = d.0.join("snapshot.db");
     a.sync_snapshot(&snapshot, &[]).unwrap();
-    let report =
-        library::join_from_snapshot(&snapshot, None, &d.0.join("neu"), &d.0.join("backups"), T0)
-            .unwrap();
+    let report = library::join_from_snapshot(
+        &snapshot,
+        None,
+        &d.0.join("neu"),
+        &d.0.join("backups"),
+        DEV_B,
+        T0,
+    )
+    .unwrap();
     assert_eq!(
         report,
         JoinReport {
@@ -226,7 +233,7 @@ fn failed_join_leaves_old_library_untouched() {
     // Kein SQLite.
     let junk = d.0.join("junk.db");
     std::fs::write(&junk, b"das ist keine Datenbank, nur Text, lang genug").unwrap();
-    assert!(library::join_from_snapshot(&junk, None, &db_dir, &d.0.join("bk"), T0).is_err());
+    assert!(library::join_from_snapshot(&junk, None, &db_dir, &d.0.join("bk"), DEV_B, T0).is_err());
     // Eine Weile-Datenbank aus einer neueren Version.
     let newer = d.0.join("newer.db");
     open(&d.0.join("x.db"), DEV_A)
@@ -236,7 +243,9 @@ fn failed_join_leaves_old_library_untouched() {
         .unwrap()
         .pragma_update(None, "user_version", 9999)
         .unwrap();
-    assert!(library::join_from_snapshot(&newer, None, &db_dir, &d.0.join("bk"), T0).is_err());
+    assert!(
+        library::join_from_snapshot(&newer, None, &db_dir, &d.0.join("bk"), DEV_B, T0).is_err()
+    );
 
     assert_eq!(std::fs::read(db_dir.join("weile.db")).unwrap(), before);
     assert!(!db_dir.join("weile.db.join.tmp").exists());
@@ -264,13 +273,13 @@ fn backup_names_carry_device_and_prune_only_own() {
             .count()
     };
     // Beide Geräte räumen nur sich selbst auf: keines hat Dateien des anderen gelöscht.
-    assert_eq!(of("aaaaaaaa") + of("bbbbbbbb"), all.len());
+    assert_eq!(of("00000001") + of("00000002"), all.len());
     assert!(
-        of("aaaaaaaa") < 10 && of("bbbbbbbb") < 10,
+        of("00000001") < 10 && of("00000002") < 10,
         "es wurde aufgeräumt"
     );
     // Bei gleichem Alter bleibt je Gerät dieselbe Zahl: A hat nichts von B mitgezählt.
-    assert_eq!(of("aaaaaaaa"), of("bbbbbbbb"));
+    assert_eq!(of("00000001"), of("00000002"));
     assert_eq!(
         backup::device_of(&all[0].file_name)
             .as_deref()
@@ -283,14 +292,14 @@ fn backup_names_carry_device_and_prune_only_own() {
     let before_b = backup::list(&dir)
         .unwrap()
         .iter()
-        .filter(|f| backup::device_of(&f.file_name).as_deref() == Some("bbbbbbbb"))
+        .filter(|f| backup::device_of(&f.file_name).as_deref() == Some("00000002"))
         .count();
     a.backup_now(&dir, Reason::Manual, T0 + 40 * DAY).unwrap();
     assert!(dir.join(&extra.file_name).is_file());
     let after = backup::list(&dir).unwrap();
     let count_b = after
         .iter()
-        .filter(|f| backup::device_of(&f.file_name).as_deref() == Some("bbbbbbbb"))
+        .filter(|f| backup::device_of(&f.file_name).as_deref() == Some("00000002"))
         .count();
     assert_eq!(count_b, before_b);
 
@@ -300,8 +309,8 @@ fn backup_names_carry_device_and_prune_only_own() {
         None
     );
     assert_eq!(
-        backup::device_of("weile-2025-12-13_120501Z-vor-sync-aaaaaaaa-2.db").as_deref(),
-        Some("aaaaaaaa")
+        backup::device_of("weile-2025-12-13_120501Z-vor-sync-00000001-2.db").as_deref(),
+        Some("00000001")
     );
 }
 
@@ -319,4 +328,45 @@ fn restore_leaves_sync() {
     assert!(s.sync_peers().unwrap().is_empty());
     assert_eq!(titles(&s), ["Alt"]);
     assert_eq!(s.device_id(), DEV_A);
+}
+
+#[test]
+fn join_keeps_own_device_settings_and_never_leaks_senders() {
+    let d = tmp("join-settings");
+    let mut a = open(&d.0.join("a.db"), DEV_A);
+    note(&mut a, "Von A", T0);
+    a.set_setting("backupDir", &json!("/a/backups")).unwrap();
+    a.set_setting("secondBackupDir", &json!("/a/cloud"))
+        .unwrap();
+    a.set_setting("agentToken", &json!("a-token")).unwrap();
+    a.set_setting("contextWindow", &json!(5)).unwrap();
+    let snapshot = d.0.join("snapshot.db");
+    // Ohne `reset_settings` des Absenders: auch dann darf nichts von A durchsickern.
+    a.sync_snapshot(&snapshot, &[]).unwrap();
+
+    let db_dir = d.0.join("b");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    {
+        let mut b = open(&db_dir.join("weile.db"), DEV_B);
+        note(&mut b, "Von B", T0);
+        b.set_setting("backupDir", &json!("/b/backups")).unwrap();
+        b.set_setting("secondBackupDir", &json!("/b/cloud"))
+            .unwrap();
+        b.set_setting("contextWindow", &json!(9)).unwrap();
+        // `agentToken` hat B nicht.
+    }
+    library::join_from_snapshot(&snapshot, None, &db_dir, &d.0.join("bk"), DEV_B, T0 + 1).unwrap();
+    let b = open(&db_dir.join("weile.db"), DEV_B);
+    assert_eq!(
+        b.get_setting("backupDir").unwrap(),
+        Some(json!("/b/backups"))
+    );
+    assert_eq!(
+        b.get_setting("secondBackupDir").unwrap(),
+        Some(json!("/b/cloud"))
+    );
+    assert_eq!(b.get_setting("agentToken").unwrap(), None);
+    // Synchronisierte Einstellungen kommen von A.
+    assert_eq!(b.get_setting("contextWindow").unwrap(), Some(json!(5)));
+    assert!(library::DEVICE_SETTINGS.contains(&"backupDir"));
 }

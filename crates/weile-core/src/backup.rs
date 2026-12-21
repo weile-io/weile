@@ -4,8 +4,8 @@
 //!   WAL-Datei getrennt mitkopieren zu müssen. Jede Sicherung wird danach mit
 //!   `PRAGMA integrity_check` geprüft; eine fehlerhafte wird gelöscht und gemeldet.
 //! - Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>-<dev8>.db` (UTC), damit die Liste ohne Datenbank
-//!   auskommt und sich nach Namen sortieren lässt. `<dev8>` sind die ersten 8 Zeichen der
-//!   Gerätekennung ohne Bindestriche; so überschreiben sich zwei Geräte im selben Ordner nicht und
+//!   auskommt und sich nach Namen sortieren lässt. `<dev8>` sind die letzten 8 Hex-Zeichen der
+//!   Gerätekennung ohne Bindestriche (bei UUID v7 der Zufallsteil, der Anfang ist ein Zeitstempel); so überschreiben sich zwei Geräte im selben Ordner nicht und
 //!   räumen einander nichts weg. Ältere Namen ohne Kürzel bleiben lesbar (und gelten für alle).
 //! - Aufbewahrung: je Tag, Woche und Monat der jüngste Stand (7/4/12). Sicherungen vor einer
 //!   Migration, vor einer Wiederherstellung und von Hand bleiben zusätzlich 30 Tage.
@@ -80,9 +80,11 @@ pub struct BackupInfo {
     pub reason: Reason,
 }
 
-/// Kürzel der Gerätekennung für Dateinamen: bei einer UUID die ersten 8 Zeichen ohne Bindestriche
-/// (klein). Andere Kennungen (nur in Tests) werden als Hex ihrer Bytes auf 8 Zeichen gebracht,
-/// damit der Name immer lesbar bleibt. Leer für ein Gerät ohne Kennung (Name ohne Kürzel).
+/// Kürzel der Gerätekennung für Dateinamen: bei einer UUID die letzten 8 Hex-Zeichen ohne
+/// Bindestriche (klein); bei UUID v7 ist das der Zufallsteil, der Anfang wäre ein Zeitstempel und
+/// für gleichzeitig angelegte Geräte gleich. Andere Kennungen (nur in Tests) werden als Hex ihrer
+/// Bytes auf 8 Zeichen gebracht, damit der Name immer lesbar bleibt. Leer für ein Gerät ohne
+/// Kennung (Name ohne Kürzel).
 pub fn device_tag(device_id: &str) -> String {
     let plain: String = device_id
         .chars()
@@ -90,16 +92,14 @@ pub fn device_tag(device_id: &str) -> String {
         .collect::<String>()
         .to_ascii_lowercase();
     if plain.len() >= 8 && plain.chars().all(|c| c.is_ascii_hexdigit()) {
-        return plain[..8].to_string();
+        return plain[plain.len() - 8..].to_string();
     }
-    let mut hex: String = device_id.bytes().map(|b| format!("{b:02x}")).collect();
-    if !hex.is_empty() {
-        hex.truncate(8);
-        while hex.len() < 8 {
-            hex.push('0');
-        }
+    let hex: String = device_id.bytes().map(|b| format!("{b:02x}")).collect();
+    match hex.len() {
+        0 => hex,
+        n if n >= 8 => hex[n - 8..].to_string(),
+        n => format!("{}{hex}", "0".repeat(8 - n)),
     }
-    hex
 }
 
 /// Sichert die Datenbank von `conn` nach `dir` und prüft die Kopie. `device` ist die

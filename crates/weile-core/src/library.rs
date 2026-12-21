@@ -483,6 +483,37 @@ mod tests {
     }
 }
 
+/// Einstellungen, die pro Gerät bleiben und nie zwischen Geräten wandern (Spec 5, „Was pro Gerät
+/// bleibt“). Der Absender eines Schnappschusses übergibt sie als `reset_settings` an
+/// [`crate::Store::sync_snapshot`]; [`join_from_snapshot`] behält dafür die Werte des
+/// Beitretenden. Neue Einstellungen gehören ausdrücklich in diese Liste oder zu den
+/// synchronisierten.
+pub const DEVICE_SETTINGS: &[&str] = &[
+    "backupDir",
+    "secondBackupDir",
+    "exportDir",
+    "agentImportDir",
+    "agentToken",
+    "agentPort",
+    "agentAccess",
+    "agentAllowEdit",
+    "agentAllowFiles",
+    "agentAllowFilesRead",
+    "agentAllowPeople",
+    "agentAllowPeopleEdit",
+    "agentAllowTrash",
+    "agentAllowWrite",
+    "agentPeopleDetails",
+    "quickNoteShortcut",
+    "runInBackground",
+    "backgroundAsked",
+    "autostart",
+    "language",
+    "mail",
+    "mailInbox",
+    "mailInboxStatus",
+];
+
 /// Ergebnis von [`join_from_snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinReport {
@@ -493,26 +524,46 @@ pub struct JoinReport {
     pub previous_documents: usize,
 }
 
+/// Ergänzt in `dst` die Dateien aus `src`, die dort fehlen (rekursiv).
+fn mirror_missing(src: &Path, dst: &Path) -> Result<()> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), dst.join(entry.file_name()));
+        if entry.file_type()?.is_dir() {
+            mirror_missing(&from, &to)?;
+        } else if !to.exists() && !entry.file_name().to_string_lossy().ends_with(".tmp") {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
 /// Tritt einem Verbund bei: ersetzt die Bibliothek `db_dir/weile.db` durch den Schnappschuss
 /// eines anderen Geräts ([`crate::Store::sync_snapshot`]) und übernimmt dessen Anhänge.
 ///
 /// Ablauf: Schnappschuss neben die Datenbank kopieren und dort prüfen (`integrity_check`, Schema
-/// nicht neuer als diese Version), die bisherige Bibliothek sichern (Anlass „vor-sync“), die
-/// Anhänge ergänzen, zuletzt `weile.db` durch Umbenennen ersetzen. Schlägt etwas vor dem
-/// Umbenennen fehl, bleibt die bisherige Bibliothek unberührt (höchstens liegen zusätzliche,
-/// inhaltsadressierte Anhänge im Ordner).
+/// nicht neuer als diese Version), die bisherige Bibliothek samt Anhängen sichern (Anlass
+/// „vor-sync“, Name mit Kürzel von `device_id`), die Geräteeinstellungen des Beitretenden
+/// ([`DEVICE_SETTINGS`]) in die Kopie übertragen (fehlt eine dort, wird sie in der Kopie
+/// entfernt, damit Werte des Absenders nie durchsickern), die Anhänge ergänzen und zuletzt
+/// `weile.db` durch Umbenennen ersetzen. Schlägt etwas vor dem Umbenennen fehl, bleibt die
+/// bisherige Bibliothek unberührt (höchstens liegen zusätzliche, inhaltsadressierte Anhänge im
+/// Ordner).
 ///
 /// Der Aufrufer darf `weile.db` währenddessen nicht geöffnet halten und öffnet sie danach neu
 /// (`with_device` mit der eigenen Kennung aus `device.json`). Die Gerätekennung steht nicht in der
 /// Datenbank, deshalb übernimmt das beigetretene Gerät nie die des anderen; dessen Protokoll
-/// bleibt vollständig erhalten. Geräteeigene Einstellungen (Sicherungsordner) hat der Absender
-/// beim Schnappschuss entfernt; eigene des Beitretenden gehen mit der alten Datenbank verloren
-/// (sie steht in der Sicherung).
+/// bleibt vollständig erhalten.
 pub fn join_from_snapshot(
     snapshot: &Path,
     attachments_src: Option<&Path>,
     db_dir: &Path,
     backups_dir: &Path,
+    device_id: &str,
     now: i64,
 ) -> Result<JoinReport> {
     let version = backup::verify(snapshot)?;
@@ -530,6 +581,7 @@ pub fn join_from_snapshot(
         // Die Kopie wird ersetzt, nicht das Original: Sie selbst muss in Ordnung sein.
         backup::verify(&tmp)?;
         let (mut backup_file, mut previous_documents) = (String::new(), 0);
+        let mut own_settings: Vec<(&str, Option<String>)> = Vec::new();
         if db.is_file() {
             // Verbindung nur in diesem Block: Sie ist vor dem Umbenennen wieder zu.
             let conn = rusqlite::Connection::open(&db)?;
@@ -538,17 +590,52 @@ pub fn join_from_snapshot(
                 [],
                 |r| r.get::<_, i64>(0),
             )? as usize;
-            backup_file =
-                backup::create(&conn, backups_dir, backup::Reason::BeforeSync, now, "")?.file_name;
+            for key in DEVICE_SETTINGS {
+                let value = conn
+                    .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .ok();
+                own_settings.push((key, value));
+            }
+            // Anhänge zuerst, wie bei `Store::backup_now`: Die Sicherung allein trägt sie nicht.
+            mirror_missing(&db_dir.join(ATTACHMENTS), &backups_dir.join(ATTACHMENTS))?;
+            backup_file = backup::create(
+                &conn,
+                backups_dir,
+                backup::Reason::BeforeSync,
+                now,
+                device_id,
+            )?
+            .file_name;
         }
+        {
+            let copy = rusqlite::Connection::open(&tmp)?;
+            for key in DEVICE_SETTINGS {
+                copy.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+            }
+            for (key, value) in &own_settings {
+                if let Some(v) = value {
+                    copy.execute(
+                        "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                        rusqlite::params![key, v],
+                    )?;
+                }
+            }
+        }
+        backup::verify(&tmp)?;
         if let Some(src) = attachments_src {
             copy_tree(src, &db_dir.join(ATTACHMENTS))?;
         }
-        std::fs::rename(&tmp, &db)?;
-        // Reste des Journals der alten Datenbank gehören nicht zur neuen.
+        // Reste des Journals der alten Datenbank gehören nicht zur neuen. Lassen sie sich nicht
+        // entfernen, wird nicht ersetzt.
         for suffix in ["-wal", "-shm", "-journal"] {
-            let _ = std::fs::remove_file(db_dir.join(format!("{DB_FILE}{suffix}")));
+            let side = db_dir.join(format!("{DB_FILE}{suffix}"));
+            if side.exists() {
+                std::fs::remove_file(&side)?;
+            }
         }
+        std::fs::rename(&tmp, &db)?;
         Ok(JoinReport {
             backup_file,
             previous_documents,
