@@ -127,16 +127,18 @@ Nutzer in Ordnung. Ein Server oder Cloud-Dienst ist nicht nötig und nicht gewol
   einem anderen Gerät stammt, entsteht immer eine neue Version.
 - **Gegenstellen:** `sync_peers(device_id, name, public_key, received_seq, sent_seq, last_seen,
   last_error, schema_version)`.
-- **Konflikte:** `sync_conflicts(id, kind, document_id | person_id, target, uid_a, uid_b,
-  detected_at, resolved_uid, resolved_at)` – wird selbst synchronisiert, damit Markierung und
-  Auflösung auf beiden Geräten gleich sind.
-- **Grabsteine:** `purged(document_id | person_id, purged_at, origin_device, hlc, known)` – nur
-  Kennungen, kein Inhalt (verträgt sich mit „wirklich weg“). `known` ist der Versionsvektor des
+- **Konflikte:** `sync_conflicts(object_kind, object_id, target, kind, winner_uid, other_uids)` ist
+  eine **abgeleitete** Tabelle (Etappe 2): Jedes Gerät berechnet sie aus denselben Versionen, darum
+  ist sie nicht synchronisiert. Die Auflösung ist eine normale Version, die alle Köpfe als Basis
+  nennt; dadurch sind Markierung und Auflösung auf allen Geräten gleich.
+- **Grabsteine:** `sync_deletions(uid, target_kind, target_id, parent_uid, decision, known,
+  origin_device, hlc, at)` (Etappe 2, ersetzt `purged` und `purge_questions`; Grabstein:
+  `parent_uid` NULL) – nur Kennungen, kein Inhalt (verträgt sich mit „wirklich weg“). `known` ist der Versionsvektor des
   löschenden Geräts im Moment der Löschung; damit ist eindeutig, welche Bearbeitungen es **nicht**
   kannte (4.6). Grabsteine werden nie gelöscht (wenige Bytes pro Dokument). Später eintreffende Versionen eines Grabsteins
   lösen die Löschabfrage aus (siehe 4.6) statt das Objekt still wiederzubeleben.
-- **Löschabfragen:** `purge_questions(target, tombstone_hlc, answer, answered_hlc,
-  answered_by)` – synchronisiert (4.6).
+- **Löschabfragen:** Antworten sind Zeilen in `sync_deletions` mit `parent_uid` (= beantwortete
+  Löschung) und `decision` (`purge`/`keep`) – synchronisiert (4.6). Die Frage selbst ist abgeleitet.
 
 ### 3. Reihenfolge und Uhren
 
@@ -162,7 +164,10 @@ Versionen, nicht der Ankunftsreihenfolge.
    beides gilt. Nebenläufig **unterschiedlich** geänderter `content` (oder derselbe
    `props`-Schlüssel bzw. Typ unterschiedlich) ergibt einen Konflikt (Ziel: der Block). Gleicher
    Inhalt = kein Konflikt. Das Ergebnis eines solchen Zusammenführens wird als neue Version
-   gespeichert, die beide als Basis nennt. (Fälligkeit und Phase einer Aufgabe stecken als Chips im
+   gespeichert, die beide als Basis nennt. **Umgesetzt in Etappe 2 anders:** kein gespeichertes
+  Ergebnis; der Stand ist eine Funktion der Köpfe, die nächste Bearbeitung oder Konfliktauflösung
+  nennt alle Köpfe als Basis (sonst entstünden auf zwei Geräten zwei verschiedene
+  Zusammenführungs-Versionen, die wieder zusammengeführt werden müssten). (Fälligkeit und Phase einer Aufgabe stecken als Chips im
    `content` und konkurrieren deshalb mit Textänderungen; das ist hingenommen.)
 2. **Block gelöscht gegen Block bearbeitet** (nebenläufig): Die Bearbeitung gewinnt, der Block
    bleibt, Konflikt „Auf <Gerät> gelöscht“ mit der Wahl „Löschen“ / „Behalten“.
@@ -170,7 +175,9 @@ Versionen, nicht der Ankunftsreihenfolge.
    gemeinsame Basis-Version: Einfügungen beider Seiten bleiben; Entfernen wird übernommen, außer der
    Block wurde auf der anderen Seite bearbeitet (dann 2.); beide verschieben denselben Block → höherer
    HLC gewinnt; zwei Einfügungen an derselben Stelle → Reihenfolge nach HLC. Das Ergebnis wird als
-   neue Strukturversion gespeichert, die beide Seiten als Basis nennt. Reihenfolge-Konflikte werden
+   neue Strukturversion gespeichert, die beide Seiten als Basis nennt (**Etappe 2:** nicht
+   gespeichert, wie in 1.; „geändert“ heißt neu, anderer Elternblock oder nicht in der längsten
+   gemeinsamen Teilfolge der Geschwisterlisten). Reihenfolge-Konflikte werden
    **nicht** markiert (es geht nichts verloren).
 4. **Titel, Zeitpunkt, Art (Notiz/Thema):** pro Feld höherer HLC gewinnt. Ein nebenläufig
    unterschiedlich geänderter **Titel** wird wie ein Block markiert; Zeitpunkt und Art nicht.
@@ -372,6 +379,7 @@ und Weile repariert Abweichungen selbst, soweit möglich.
    Versionen, `sync_changes`, kein Coalescing über fremde Versionen. Keine sichtbare Änderung.
 2. **Zusammenführen ohne Netz:** Export/Import von Änderungspaketen zwischen zwei Stores in Tests
    (Ordner als Test-Transport), alle Regeln aus 4 außer Anhängen, Konflikttabelle, Grabsteine.
+   Personen kommen schon hier mit (feldweise wie Dokument-Metadaten; ursprünglich Etappe 5).
    Eigenschaftsbasierte Tests: zufällige Bearbeitungen auf zwei Stores, Austausch in zufälliger
    Reihenfolge → identischer Stand (Konvergenz) und keine verlorene Version. Prüfwerte und Baum
    (12) entstehen hier mit, weil die Tests sie zum Vergleich der Stores ohnehin brauchen.
@@ -379,7 +387,7 @@ und Weile repariert Abweichungen selbst, soweit möglich.
    Status, Versionsprüfung, Anhänge, Prüfung mit Reparatur Stufe 1–2 und „Jetzt vollständig
    prüfen“ / „Alles neu abgleichen“.
 4. **Oberfläche für Konflikte und Löschabfragen**, offener Editor.
-5. **Rest von „alles“:** Personen feldweise, Kalender-Abos, Einstellungen, Erinnerungen,
+5. **Rest von „alles“:** Kalender-Abos (Personen schon in Etappe 2), Einstellungen, Erinnerungen,
    Mail-Eingang-Regel.
 
 Ab Etappe 3 ist Sync für den Nutzer verwendbar (mit Notizen und Anhängen); vorher nur in Tests.
@@ -392,7 +400,7 @@ Ab Etappe 3 ist Sync für den Nutzer verwendbar (mit Notizen und Anhängen); vor
   Grenze: Ein Fehler, der auf **beiden** Geräten denselben falschen Stand erzeugt, fällt beim
   Vergleich nicht auf; dagegen helfen nur die Tests.
 - **Uhren:** HLC macht die Reihenfolge robust; eine stark falsche Systemuhr verfälscht aber, welche
-  Fassung „später“ ist. Weichen die Uhren beim Verbinden um mehr als einige Minuten ab, Hinweis.
+  Fassung „später“ ist. Weichen die Uhren beim Verbinden um mehr als einige Minuten ab, Hinweis (Etappe 3). **Etappe 2:** Ein Paketeintrag mit Uhr mehr als 1 Tag in der Zukunft lässt das ganze Paket scheitern (Fehler mit Gerätename, nichts wird eingespielt); bis 1 Tag zieht die eigene Uhr nach.
 - **macOS-Erlaubnis für das lokale Netz:** Entwickler berichten von Abfragen, die nicht erscheinen,
   und Rechten, die nach Updates oder Neustarts verloren gehen (Apple Developer Forums). Nicht
   verifiziert mit Weile; braucht einen Test auf echter Hardware mit signiertem Build.

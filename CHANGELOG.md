@@ -9,8 +9,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 16 (mail inbox, faster
-> search index, searchable topic titles, sync preparation). Weile 0.2.0 cannot open it afterwards.
+> **Before updating:** this version upgrades the library to database schema 17 (mail inbox, faster
+> search index, searchable topic titles, sync preparation and merging). Weile 0.2.0 cannot open it
+> afterwards.
 > A backup is made automatically before the upgrade.
 
 ### Added
@@ -49,6 +50,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
   log); no visible change. The library is upgraded to database schema 16.
+- **Preparation for sync, merging:** versions can be merged between devices (tested with files, no
+  network yet); permanently deleting a note or person now leaves a tombstone (only IDs, no content)
+  so a later sync can tell a deletion from a missing copy. No visible change. The library is
+  upgraded to database schema 17.
 
 ### Changed
 

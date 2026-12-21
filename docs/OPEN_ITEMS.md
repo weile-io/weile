@@ -441,6 +441,27 @@ order; details in the sections named.
   restore. Harmless by design: a restore takes the device out of the sync group (spec section 9,
   stage 3). Stage 3 must actually implement that.
 
+## 2k. Sync between devices, stage 2 (merging): not verified
+
+- Implemented on 21.12.2026 (ARCHITECTURE.md 6.21a), not part of a release. Verified with tests in
+  `weile-core` only (exchange, deletion, property tests); no network, no UI.
+- **`src-tauri/src/lib.rs` was edited and not compiled in the CI container** (`purge`,
+  `empty_trash`, `purge_person` now pass `now()`; GTK libraries missing). This deviates from the
+  plan's constraint "src-tauri stays unchanged", which the change to the core signatures
+  required. Must be verified with a local build.
+- **Accepted loss (stage 3 decides):** versions covered by a tombstone or a purge answer can be
+  gone everywhere after a later winning "keep" (also with contradictory offline answers). Then
+  `wanted_objects` can stay non-empty forever for such targets and every sync would do a useless
+  refetch round. Options: a grace period before erasing, or remembering wants that cannot be served.
+- `answer_purge_question(keep = false)` does not call `gc_attachments` (stage 3, together with
+  purging by another device).
+- `covers` in incoming packages is trusted without a check against the delivered `seq` values
+  (stage 3, transport hardening).
+- The purge question's title can be empty on a device that only holds hidden versions; the UI
+  needs a placeholder (stage 4).
+- The property tests (150 and 60 seeds) take about 58 s serially in debug, close to the 60 s
+  target; `WEILE_SYNC_SEEDS` adjusts.
+
 ## 3. Platforms and distribution
 
 - **Installers on real devices:** **macOS verified (16.12.2026)** by the project owner with the

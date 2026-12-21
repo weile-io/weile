@@ -231,6 +231,15 @@ Sync groundwork (migration 0016, schema 16; details in 6.21): `block_versions`,
 Two new tables: `sync_changes(origin_device, seq, kind, uid UNIQUE, rev, hlc)` is the change log,
 `sync_seq(origin_device PRIMARY KEY, last_seq)` the high-water mark per device.
 
+Sync merge (migration 0017, schema 17; details in 6.21): `sync_changes.kind` additionally allows
+`deletion` (the table was rebuilt, content unchanged); `document_versions` and `person_versions`
+get `known TEXT` (version vector at the time of a trash version, otherwise NULL). New tables:
+`sync_deletions(uid PRIMARY KEY, target_kind, target_id, parent_uid, decision, known,
+origin_device, hlc, at)` holds tombstones (`parent_uid` NULL) and answers to deletion questions
+(`decision` `purge`/`keep`); `sync_held(document_id)` the empty new notes that are held back;
+`sync_conflicts(object_kind, object_id, target, kind, winner_uid, other_uids)` the derived
+conflicts (not transferred, every device computes them from the same versions).
+
 ### Why content per block, structure per document?
 
 If the position were part of every block version, inserting a paragraph at the top would create a
@@ -1336,7 +1345,96 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
     back-filled in the order `(hlc, kind, version_id)`. `with_device` assigns unassigned versions
     to the device. A database copied to another device keeps the device of existing versions;
     new ones get the new device.
-- **`kind`** in the log is exactly `block`, `structure`, `document` or `person`.
+- **`kind`** in the log is exactly `block`, `structure`, `document`, `person` or `deletion`
+  (`deletion` since stage 2).
+
+### 6.21a Sync between devices (stage 2: merging without a network, 21.12.2026, unreleased)
+
+Still nothing visible: no UI, no MCP tool, no export change, no transport. Two or three stores of
+the same library exchange change packages (in tests through files) and show the same state
+afterwards, with conflict marks, trash and delete rules, digests and property tests. Plan:
+[docs/superpowers/plans/2026-12-21-sync-etappe-2-zusammenfuehren.md](superpowers/plans/2026-12-21-sync-etappe-2-zusammenfuehren.md),
+design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
+
+- **Where:** `weile_core::sync`: `dag` (heads, common base), `fields` (field-wise three-way merge),
+  `tree` (structure merge), `materialize` (current state as a function of the versions), `record`
+  (read and store foreign versions), `package` (`ChangePackage`, `export_changes`,
+  `import_changes`, `ImportReport`), `held` (empty new notes), `conflicts` (`sync_conflicts`,
+  `resolve_conflict`), `deletion` (tombstones, deletion questions, `wanted_objects`,
+  `export_objects`), `digest` (check values). Tests: `tests/sync_exchange.rs`,
+  `tests/sync_deletion.rs`, `tests/sync_property.rs`.
+- **Heads, no stored merge result:** every object (block, block order of a document, document
+  metadata, person) has a version graph through `bases`. A version is superseded if another
+  version of the same object names `[uid, r]` with `r ≥ rev` in its `bases`; the heads are the
+  non-superseded versions. The current state is a deterministic function of the versions present:
+  from the heads and their common base it is merged field by field (three-way) or as a tree.
+  Merging writes **no** new version; the next local edit (or conflict resolution) names all heads
+  as `bases`. Reason: if both devices stored a merge version, two different ones would arise that
+  would have to be merged again (ping-pong). Causality only through `bases`, never through HLC or
+  `seq`; the order between versions is `(hlc, origin_device, uid)`.
+- **Block content (`fields`):** type, `content` and every `props` key are merged separately
+  against the common base; only one side changed → that one; both changed differently → higher
+  version wins and a conflict is marked (target: the block). Same content = no conflict.
+- **Block order (`tree`):** the ID tree of the heads is merged against the base. A block counts as
+  "changed" if it is new, has a different parent, or is not in the longest common subsequence
+  (LCS) of the sibling lists (base filtered to the same parent in the head, head filtered to the
+  same parent in the base; on ties the lexicographically smallest sequence of base indexes).
+  Moving a block therefore does not mark its neighbours as changed. Both move the same block →
+  the higher version wins. Blocks that rule 4.2 keeps (edit beats delete) but that are in no
+  structure head (the deleting side wrote the only head) are added as extra "orphan" sides: they
+  take the structure version with the highest `order_key` that contained the block, sort before
+  all real heads and never become the primary side. Orphan sides only **insert** nodes that are
+  absent from the result, they never move nodes already in it. Order conflicts are not marked
+  (nothing is lost).
+- **Documents and people:** title, time, kind: per field the higher version wins; only a
+  concurrently differently changed title (document) or data field (person) is marked.
+  Trash against edit: a concurrent edit takes the document out of the trash (reported only in
+  `ImportReport.restored_from_trash`).
+- **Conflicts (`sync_conflicts`):** derived data, not transferred. `kind` is `edit` or `deleted`
+  (block deleted on one side, edited on the other: the edit wins, the block stays).
+  `FieldConflict.others` are the changed heads whose value differs from the winner's.
+  Resolving (`resolve_conflict`) is an ordinary version that names all heads as `bases`.
+- **Packages (`package`):** `ChangePackage {format, schema_version, library_id, from_device,
+  covers, entries}`; `covers` is the version vector the sender covers with it (also for held
+  entries). `export_changes(known, limit)` takes log entries after the vector; foreign entries
+  keep `(origin_device, seq)` of the origin. `write_to` writes `<uuid>.json` through a temp file
+  and rename. `import_changes` runs in one transaction and is idempotent: duplicates, a different
+  order or a package cut off by `limit` (even between the block and the structure version of one
+  save) give the same final state, because the state only depends on the versions present. The
+  device `""` neither exports nor appears in packages. **Clock:** an entry with
+  `wall_ms(hlc) > now + 1 day` makes the whole package fail (error naming the device, nothing is
+  imported); up to one day is accepted and the own clock follows (`Clock::observe`).
+- **Empty new notes (`held`, rule 4.9):** a document that never had content stays in
+  `sync_held` and is not exported; only when it gets content are its versions logged again and
+  become visible to the exchange.
+- **Deletion (`deletion`):** permanent deletion (`purge`, `empty_trash`, `purge_person`, these now
+  take `now`) leaves a **tombstone** in `sync_deletions` with the version vector `known` of the
+  deleting device (ids only, no content). Versions covered by `known` are erased everywhere. If
+  there are uncovered ones (an edit the deleting device never saw), nothing is erased and a
+  **deletion question** arises (`purge_questions`): "purge" erases everywhere, "keep" lifts the
+  tombstone. The first answer wins (smallest `(hlc, origin_device, uid)`); the state of a target is
+  a function of all its deletion records. After a winning "keep" a device that had already erased
+  fetches the object again: `wanted_objects` lists targets that are alive according to the
+  records, have deletion records but no local versions, and `export_objects` answers.
+  `claim_unassigned` also rewrites the `""` key in the `known` vectors (shifted by the claim
+  offset), because `""` must never appear in packages.
+- **Check values (`digest`):** `object_digests` per object (blocks, order, document, person,
+  deletion records), 256 buckets by the first byte of SHA-256 of the object key, and a root.
+  `sync_digest` gives root and buckets, `differing_buckets` compares two. Derived data (search
+  index, links, tags, tasks) is not compared.
+- **Property tests (`sync_property.rs`):** random edits on two or three stores with a fixed seed
+  (own SplitMix64, no new crate), exchange in random order, then identical roots (convergence)
+  and no version lost that no deletion decision covers. 150 seeds with two and 60 with three
+  devices take about 58 s serially in debug (target 60 s); `WEILE_SYNC_SEEDS` sets the number,
+  `WEILE_SYNC_SEED` replays one seed.
+- **Deviations from the spec** (decided in the plan): no stored merge result (4.1/4.3, see
+  above); conflicts are derived instead of synchronised (2); people already in stage 2 (spec:
+  stage 5); a device clock more than one day ahead rejects the package (spec: only a hint, stage
+  3); `sync_deletions` replaces the planned `purged` and `purge_questions`.
+- **Accepted losses:** versions covered by a tombstone or a purge answer can be gone everywhere
+  after a later winning "keep" (also with contradictory offline answers: keep first on the purging
+  device, purge later on the editing one). The guarantee that stays: a version that no deletion
+  decision covers is never lost. See OPEN_ITEMS 2k.
 
 ## 7. Project structure & tools
 

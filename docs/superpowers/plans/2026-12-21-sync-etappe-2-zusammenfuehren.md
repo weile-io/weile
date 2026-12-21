@@ -718,3 +718,43 @@ von −5 bis +5 Minuten auf `now`; `now` steigt je Schritt um 1 s bis 2 min):
   „Aus dem Papierkorb geholt“ liegt nur im `ImportReport` (Etappe 4).
 - [ ] **Step 2: Run** alle Prüfungen aus den Global Constraints → grün.
 - [ ] **Step 3: Commit** „Sync Etappe 2: Dokumentation“.
+
+## Nachträge aus der Umsetzung (für die Pläne von Etappe 3 und 4)
+
+Etappe 2 ist umgesetzt (Aufgaben 1–12). Entscheidungen und offene Punkte, die spätere Etappen
+kennen müssen:
+
+- **Kleinere Lücken:** `agent_created` wird nicht übertragen. `document_at`/`restore_version`
+  sehen bei mehreren Köpfen nur den nach `valid_from` letzten. `gc_attachments` nach fremdem
+  Löschen fehlt (Etappe 3). `answer_purge_question(keep = false)` ruft `gc_attachments` nicht auf
+  (Etappe 3, zusammen mit dem fremden Löschen). Die Rückmeldung „Aus dem Papierkorb geholt“ liegt
+  nur im `ImportReport` (Etappe 4).
+- **Strukturzusammenführung (R3, R4, R5):** „geändert“ = neu, anderer Elternblock oder nicht in der
+  längsten gemeinsamen Teilfolge (LCS) der Geschwisterlisten (Basis gefiltert auf gleichen Eltern im
+  Kopf, Kopf gefiltert auf gleichen Eltern in der Basis; bei Gleichstand die lexikografisch kleinste
+  Indexfolge der Basis). Blöcke, die Regel 4.2 behält, aber in keinem Strukturkopf stehen, bilden
+  zusätzliche Waisen-Seiten (Strukturversion mit höchstem `order_key`, die den Block enthielt); sie
+  **fügen nur ein**, verschieben nie einen Block, der schon im Ergebnis steht.
+- **R6:** Nach einem gewinnenden „Behalten“ holt ein Gerät, das schon gelöscht hatte, das Objekt
+  über `wanted_objects`/`export_objects` neu.
+- **R7:** `claim_unassigned` schreibt den Schlüssel `""` in `known` (Grabsteine, Antworten,
+  `document_versions`, `person_versions`) auf die neue Gerätekennung um und verschiebt die Werte um
+  den Offset der Zuordnung; `""` darf nie in Paketen stehen.
+- **R8:** Der Titel einer Löschabfrage kann auf einem Gerät leer sein, das nur ausgeblendete
+  Versionen hält. Die Oberfläche braucht einen Platzhalter (Etappe 4).
+- **R9/R11 (hingenommener Verlust):** Versionen, die ein Grabstein oder eine Löschantwort deckt,
+  können nach einem späteren gewinnenden „Behalten“ überall fehlen, auch bei widersprüchlichen
+  Offline-Antworten (Behalten zuerst auf dem löschenden Gerät, Löschen später auf dem
+  bearbeitenden). Zugesichert bleibt: Versionen, die keine Löschentscheidung deckt, gehen nie
+  verloren. Folge: `wanted_objects` kann für solche Ziele dauerhaft nicht leer bleiben; jeder
+  Abgleich machte eine nutzlose Nachholrunde. **Entscheidung für Etappe 3:** Schonfrist vor dem
+  Löschen oder unerfüllbare Wünsche merken.
+- **Pakete:** `covers` eines eingehenden Pakets wird ohne Konsistenzprüfung gegen die gelieferten
+  `seq` übernommen (Etappe 3, Härtung des Transports).
+- **Abweichung von den Global Constraints:** Aufgabe 9 hat `src-tauri/src/lib.rs` geändert
+  (`purge`, `empty_trash`, `purge_person` bekommen `now()`), obwohl „`src-tauri` bleibt unverändert“
+  galt; die geänderten Kernsignaturen verlangten es. Die Änderung ist im Container nicht gebaut
+  (GTK fehlt) und muss lokal mit einem Build geprüft werden.
+- **Eigenschaftstests:** 150 Seeds mit zwei und 60 mit drei Geräten, rund 58 s seriell im
+  Debug-Build, nahe am Ziel von 60 s; `WEILE_SYNC_SEEDS` ändert die Anzahl, `WEILE_SYNC_SEED`
+  spielt einen Seed nach.
