@@ -1166,7 +1166,11 @@ mod tests {
         let mut a = side("dev-a", "Laptop");
         let mut b = side("dev-b", "Desktop");
         let (sa, sb) = tls_pair(&a.id, &b.id).await;
+        // Verschiedene Fristen, damit der Ablauf feststeht: A bricht nach 300 ms selbst ab
+        // (Zeitüberschreitung), B sieht danach nur noch das Ende der Verbindung. Mit derselben
+        // Frist hinge es vom Zufall ab, welche Seite zuerst abbricht.
         let short = Duration::from_millis(300);
+        let long = Duration::from_secs(4);
         let ra = run(
             sa,
             Role::Responder,
@@ -1184,7 +1188,7 @@ mod tests {
             &b.store,
             &b.tx,
             1,
-            short,
+            long,
             [2; 32],
         );
         let ui = async {
@@ -1197,8 +1201,12 @@ mod tests {
         let started = std::time::Instant::now();
         let (ra, rb, _held) = tokio::join!(ra, rb, ui);
         assert!(matches!(ra, Err(SyncError::Rejected(_))), "{ra:?}");
-        assert!(matches!(rb, Err(SyncError::Rejected(_))), "{rb:?}");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        // B endet mit A, nicht erst mit seiner eigenen Frist: abgewiesen oder Netzwerkfehler.
+        assert!(
+            matches!(rb, Err(SyncError::Rejected(_)) | Err(SyncError::Io(_))),
+            "{rb:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
         assert!(peers(&a).is_empty() && peers(&b).is_empty());
     }
 

@@ -94,6 +94,8 @@ pub struct TestHooks {
     pub drop_in_package: Option<usize>,
     /// Andere Schema-Version in der Begrüßung (simuliert eine andere Weile-Version).
     pub schema_version: Option<i64>,
+    /// Kleinere Rahmengrenze (Byte) für gesendete Pakete und Antworten.
+    pub max_frame: Option<usize>,
     pub stats: Arc<TestStats>,
 }
 
@@ -107,6 +109,8 @@ pub struct TestStats {
     pub imports: AtomicUsize,
     /// Gesendete `Want`-Nachrichten.
     pub wants_sent: AtomicUsize,
+    /// Gesendete `Objects`-Rahmen mit Einträgen (Teile von Antworten).
+    pub objects_sent: AtomicUsize,
 }
 
 /// Ein laufender Knoten. `stop` beendet ihn; beim Fallenlassen hört er ebenfalls auf.

@@ -13,12 +13,21 @@
 //!    `Ack { covers }`; erst dann rückt der Sender seinen Stand vor und schreibt `acked` in die
 //!    Zeile der Gegenstelle. Reißt die Verbindung vor dem `Ack` ab, wird das Paket beim nächsten
 //!    Mal anhand des dann gemeldeten Vektors neu geschickt (Einspielen ist idempotent).
-//!    Weiterleitung ergibt sich von selbst: Der Vektor enthält alle Ursprungsgeräte.
+//!    Weiterleitung ergibt sich von selbst: Der Vektor enthält alle Ursprungsgeräte. Reicht der
+//!    eigene Vektor weiter als die noch vorhandenen Einträge (endgültig gelöscht), geht ein
+//!    Paket ohne Einträge, dessen `covers` diesen Rest nennt.
 //! 3. **Wünsche.** Ist die Seite auf dem Stand der Gegenstelle, fragt sie `wanted_objects` einzeln
-//!    per `Want` ab. Liefert die Gegenstelle nichts, was den Wunsch erfüllt, und gilt das für
-//!    alle verbundenen Gegenstellen, wird das Objekt mit `mark_unservable` gemerkt.
+//!    per `Want` ab. Die Antwort ist eine Folge von `Objects`-Rahmen unter der Rahmengrenze,
+//!    beendet von einem `Objects` ohne Einträge; passt eine einzelne Version nicht in einen
+//!    Rahmen, antwortet die Gegenstelle mit `Error { code: "too_large" }` (vermerkt, nicht
+//!    gemerkt, Sitzung läuft weiter). Liefert die Gegenstelle nichts, was den Wunsch erfüllt, und
+//!    gilt das für alle verbundenen Gegenstellen, wird das Objekt mit `mark_unservable` gemerkt.
 //! 4. **Laufend.** Die Verbindung bleibt offen; alle `poll_ms` und sofort nach
 //!    `Running::notify_changed` wird der eigene Vektor neu geprüft und Neues nachgeschoben.
+//!
+//! Geschrieben wird in einer eigenen Aufgabe, gelesen in einer anderen (Puffer: 4 Nachrichten);
+//! die Sitzung wartet nie auf das Schreiben, deshalb blockieren sich zwei Seiten nicht, die
+//! gleichzeitig viel senden. An die Gegenstelle gehen bei Fehlern nur Art und allgemeiner Text.
 //!
 //! **`last_sync`** wird gesetzt (Übergang in den Zustand „abgeglichen“, nicht bei jeder Abfrage),
 //! wenn auf dieser Seite gleichzeitig gilt:
@@ -35,7 +44,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,9 +52,9 @@ use tokio::io::{AsyncRead, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsStream;
-use weile_core::{tr, ChangePackage, SyncObject, SyncPeer};
+use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPeer};
 
-use crate::frame::{encode, read_msg, write_frame, write_msg};
+use crate::frame::{encode, read_msg, write_frame, write_msg, MAX_FRAME};
 use crate::hello::{check_hello, Hello, HelloOutcome, CLOCK_SKEW_WARN_MS};
 use crate::msg::Msg;
 use crate::node::{now_ms, with_store, Node, Registration, HANDSHAKE_TIMEOUT};
@@ -58,10 +67,14 @@ pub(crate) const MAX_ENTRIES: usize = 500;
 const MAX_DEVICE_ID: usize = 128;
 /// Höchstens so viele Objekte je `Want`.
 const MAX_WANT: usize = 64;
-/// Eingegangene, noch nicht bearbeitete Nachrichten. Eine Gegenstelle hat nach dem Protokoll
-/// nur wenige zugleich unterwegs (ein Paket, Bestätigungen, eine Antwort); darüber staut der
+/// Eingegangene, noch nicht bearbeitete Nachrichten (je höchstens 16 MiB). Die Sitzung liest
+/// laufend (geschrieben wird in einer eigenen Aufgabe); ist der Puffer voll, staut der
 /// Lesevorgang und damit die Gegenstelle.
-const INCOMING_QUEUE: usize = 64;
+const INCOMING_QUEUE: usize = 4;
+/// Fragt die Gegenstelle weiter, obwohl so viele Bytes noch ungeschrieben sind, wird abgebrochen.
+const MAX_QUEUED: usize = 64 * 1024 * 1024;
+/// Fehlerart: Eine gewünschte Version passt nicht in einen Rahmen.
+const TOO_LARGE: &str = "too_large";
 /// So lange wird nach `Bye` noch auf das Ende der Gegenstelle gewartet.
 const FAREWELL: Duration = Duration::from_secs(1);
 
@@ -114,7 +127,7 @@ async fn session(
     let theirs = match checked_hello(theirs, peer) {
         Ok(h) => h,
         Err(e) => {
-            farewell_early(&mut w, &mut r, "rejected", &e.to_string()).await;
+            farewell_early(&mut w, &mut r, Some(&e)).await;
             return Err(e);
         }
     };
@@ -126,7 +139,7 @@ async fn session(
     );
     match check_hello(&own, &theirs) {
         Err(e) => {
-            farewell_early(&mut w, &mut r, "rejected", &e.to_string()).await;
+            farewell_early(&mut w, &mut r, Some(&e)).await;
             return Err(e);
         }
         Ok(HelloOutcome::Paused(text)) => {
@@ -139,8 +152,9 @@ async fn session(
                 p.last_seen = Some(now);
             })
             .await?;
-            farewell_early(&mut w, &mut r, "paused", &text).await;
-            return Err(SyncError::Paused(text));
+            let e = SyncError::Paused(text);
+            farewell_early(&mut w, &mut r, Some(&e)).await;
+            return Err(e);
         }
         Ok(HelloOutcome::Ok { clock_skew_ms }) => {
             // Die Statusanzeige (Aufgabe 13) zeigt den Hinweis; bis dahin nur im Protokoll.
@@ -158,7 +172,7 @@ async fn session(
     };
     let Some(reg) = node.register(&peer.device_id, &initiator) else {
         // Die Verbindung in die Gegenrichtung bleibt.
-        farewell_early(&mut w, &mut r, "", "").await;
+        farewell_early(&mut w, &mut r, None).await;
         return Ok(());
     };
     node.update_peer(&peer.device_id, move |p| {
@@ -175,10 +189,16 @@ async fn session(
 
     let (tx, rx) = mpsc::channel(INCOMING_QUEUE);
     let reader = Abort(tokio::spawn(read_loop(r, tx)));
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let writer = tokio::spawn(write_loop(w, out_rx, queued.clone()));
     let mut ex = Exchange {
         node: node.clone(),
         peer: peer.device_id.clone(),
-        w,
+        out: out_tx,
+        queued,
+        writer,
+        writer_done: false,
         rx,
         known: theirs
             .vector
@@ -196,18 +216,44 @@ async fn session(
     let result = ex.run(reg).await;
     if let Err(e) = &result {
         if !matches!(e, SyncError::Io(_)) {
-            let _ = write_msg(
-                &mut ex.w,
-                &Msg::Error {
-                    code: "error".into(),
-                    message: e.to_string(),
-                },
-            )
-            .await;
+            // Nur Art und allgemeiner Text gehen an die Gegenstelle; Einzelheiten bleiben in
+            // `last_error` auf diesem Gerät.
+            let _ = ex.send(&error_msg(e));
         }
+        ex.close().await;
     }
     drop(reader);
     result
+}
+
+/// Allgemeine Fehlermeldung für die Gegenstelle (ohne lokale Einzelheiten).
+fn error_msg(e: &SyncError) -> Msg {
+    let (code, message) = match e {
+        SyncError::Paused(_) => (
+            "paused",
+            tr!(
+                "Verschiedene Weile-Versionen, Abgleich pausiert",
+                "Different Weile versions, sync paused"
+            ),
+        ),
+        SyncError::Rejected(_) => (
+            "rejected",
+            tr!("Verbindung abgewiesen", "Connection rejected"),
+        ),
+        SyncError::Protocol(_) => ("protocol", tr!("Protokollfehler", "Protocol error")),
+        SyncError::Core(_) => (
+            "import",
+            tr!(
+                "Daten konnten nicht übernommen werden",
+                "Data could not be applied"
+            ),
+        ),
+        _ => ("error", tr!("Abgleich abgebrochen", "Sync aborted")),
+    };
+    Msg::Error {
+        code: code.into(),
+        message,
+    }
 }
 
 /// Begrüßung der Gegenstelle prüfen und bereinigen: Kennung muss die gekoppelte sein.
@@ -237,16 +283,12 @@ async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
     }
 }
 
-/// Vor dem Austausch beenden: `Error` (wenn `code` gesetzt), `Bye`, Schreibseite schließen und
-/// kurz auf das Ende der Gegenstelle warten, damit die Nachrichten nicht durch ein Zurücksetzen
-/// der Verbindung verloren gehen.
-async fn farewell_early(w: &mut WriteHalf<Io>, r: &mut ReadHalf<Io>, code: &str, message: &str) {
-    if !code.is_empty() {
-        let m = Msg::Error {
-            code: code.into(),
-            message: message.into(),
-        };
-        let _ = write_msg(w, &m).await;
+/// Vor dem Austausch beenden: `Error` (allgemein, wenn `e` gesetzt), `Bye`, Schreibseite
+/// schließen und kurz auf das Ende der Gegenstelle warten, damit die Nachrichten nicht durch ein
+/// Zurücksetzen der Verbindung verloren gehen.
+async fn farewell_early(w: &mut WriteHalf<Io>, r: &mut ReadHalf<Io>, e: Option<&SyncError>) {
+    if let Some(e) = e {
+        let _ = write_msg(w, &error_msg(e)).await;
     }
     let _ = write_msg(w, &Msg::Bye).await;
     let _ = w.shutdown().await;
@@ -270,6 +312,47 @@ async fn read_loop(mut r: ReadHalf<Io>, tx: mpsc::Sender<Result<Msg>>) {
     }
 }
 
+/// Auftrag an die Schreibaufgabe.
+enum Out {
+    Frame(Vec<u8>),
+    /// Testhaken: halber Rahmen, dann Ende der Verbindung.
+    Truncated(Vec<u8>),
+    /// `Bye` ist gesendet: Schreibseite schließen.
+    Close,
+}
+
+/// Schreibt die Rahmen der Reihe nach. Die Sitzung selbst wartet so nie auf das Schreiben und
+/// liest immer weiter; zwei Seiten, die gleichzeitig viel senden, blockieren sich nicht.
+async fn write_loop(
+    mut w: WriteHalf<Io>,
+    mut rx: mpsc::UnboundedReceiver<Out>,
+    queued: Arc<AtomicUsize>,
+) -> Result<()> {
+    while let Some(o) = rx.recv().await {
+        match o {
+            Out::Frame(body) => {
+                let r = write_frame(&mut w, &body).await;
+                queued.fetch_sub(body.len(), Ordering::SeqCst);
+                r?;
+            }
+            Out::Truncated(body) => {
+                w.write_all(&(body.len() as u32).to_be_bytes()).await?;
+                w.write_all(&body[..body.len() / 2]).await?;
+                w.flush().await?;
+                return Err(SyncError::Io(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "Testhaken: Verbindung im Paket abgebrochen",
+                )));
+            }
+            Out::Close => {
+                let _ = w.shutdown().await;
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Bricht die Aufgabe beim Fallenlassen ab.
 struct Abort(tokio::task::JoinHandle<()>);
 impl Drop for Abort {
@@ -282,7 +365,12 @@ impl Drop for Abort {
 struct Exchange {
     node: Arc<Node>,
     peer: String,
-    w: WriteHalf<Io>,
+    /// Zur Schreibaufgabe.
+    out: mpsc::UnboundedSender<Out>,
+    /// Noch nicht geschriebene Bytes.
+    queued: Arc<AtomicUsize>,
+    writer: tokio::task::JoinHandle<Result<()>>,
+    writer_done: bool,
     rx: mpsc::Receiver<Result<Msg>>,
     /// Was die Gegenstelle nachweislich hat: Vektor aus der Begrüßung, erhöht um ihre `Ack`s und
     /// die `covers` ihrer Pakete.
@@ -301,6 +389,12 @@ struct Exchange {
     check_wants: bool,
     /// Zustand „abgeglichen“ (siehe Moduldoku).
     in_sync: bool,
+}
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        self.writer.abort();
+    }
 }
 
 impl Exchange {
@@ -326,11 +420,48 @@ impl Exchange {
                     Some(Err(e)) => return Err(e),
                     None => return Err(SyncError::Io(std::io::ErrorKind::UnexpectedEof.into())),
                 },
+                w = &mut self.writer, if !self.writer_done => {
+                    self.writer_done = true;
+                    return match w {
+                        Ok(Err(e)) => Err(e),
+                        _ => Err(SyncError::Io(std::io::ErrorKind::BrokenPipe.into())),
+                    };
+                }
                 _ = poll.tick() => {}
                 _ = changed.changed() => {}
                 _ = stop.changed() => {}
                 _ = cancel.changed() => {}
             }
+        }
+    }
+
+    /// Größter Rahmen, den diese Seite schickt (Testhaken kann ihn senken).
+    fn cap(&self) -> usize {
+        self.node
+            .hooks
+            .max_frame
+            .unwrap_or(MAX_FRAME)
+            .min(MAX_FRAME)
+    }
+
+    /// Reiht eine Nachricht zum Schreiben ein.
+    fn send(&self, m: &Msg) -> Result<()> {
+        self.send_body(encode(m)?)
+    }
+
+    fn send_body(&self, body: Vec<u8>) -> Result<()> {
+        self.queued.fetch_add(body.len(), Ordering::SeqCst);
+        self.out
+            .send(Out::Frame(body))
+            .map_err(|_| SyncError::Io(std::io::ErrorKind::BrokenPipe.into()))
+    }
+
+    /// Schreibseite schließen und kurz warten, bis alles Eingereihte draußen ist.
+    async fn close(&mut self) {
+        let _ = self.out.send(Out::Close);
+        if !self.writer_done {
+            let _ = tokio::time::timeout(FAREWELL, &mut self.writer).await;
+            self.writer_done = true;
         }
     }
 
@@ -359,8 +490,15 @@ impl Exchange {
     }
 
     /// Schickt das nächste Paket, falls der Gegenstelle etwas fehlt.
+    ///
+    /// Reicht der eigene Vektor für ein Gerät weiter als die noch vorhandenen Einträge (sie
+    /// wurden endgültig gelöscht; `version_vector` behält den Stand), liefert `export_changes`
+    /// dafür nichts. Dann geht ein Paket ohne Einträge, dessen `covers` genau diesen Rest des
+    /// eigenen Vektors nennt; `import_changes` hebt damit den Stand der Gegenstelle an. Sonst
+    /// käme sie nie auf den eigenen Stand, und keine Seite erreichte „abgeglichen“.
     async fn send_next(&mut self) -> Result<()> {
         let mut limit = MAX_ENTRIES;
+        let cap = self.cap();
         loop {
             let known = self.known.clone();
             let (own, pkg) = with_store(&self.node.store, move |s| {
@@ -368,50 +506,54 @@ impl Exchange {
                 if covers(&known, &own) {
                     return Ok((own, None));
                 }
-                Ok((own, Some(s.export_changes(&known, limit)?)))
+                let mut pkg = s.export_changes(&known, limit)?;
+                if pkg.covers.is_empty() {
+                    pkg.covers = uncovered(&known, &own);
+                }
+                Ok((own, Some(pkg)))
             })
             .await?;
             self.own = own;
-            let pkg = match pkg {
-                Some(p) if !p.covers.is_empty() => p,
-                // Nichts (mehr) zu liefern; auch wenn Einträge endgültig gelöscht wurden und der
-                // Vektor deshalb weiter reicht als das Protokoll.
-                _ => {
-                    self.nothing_to_send = true;
-                    return Ok(());
-                }
+            let Some(pkg) = pkg else {
+                self.nothing_to_send = true;
+                return Ok(());
             };
             let covers = pkg.covers.clone();
             let entries = pkg.entries.len();
             match encode(&Msg::Package(pkg)) {
-                Ok(body) => {
-                    self.write_package(&body).await?;
+                Ok(body) if body.len() <= cap => {
+                    self.write_package(body).await?;
                     self.in_flight = Some(covers);
                     self.nothing_to_send = false;
                     return Ok(());
                 }
                 // Zu groß für einen Rahmen: weniger Einträge.
-                Err(_) if limit > 1 && entries > 1 => limit = (limit.min(entries) / 2).max(1),
-                Err(e) => return Err(e),
+                _ if limit > 1 && entries > 1 => limit = (limit.min(entries) / 2).max(1),
+                _ => {
+                    return Err(SyncError::Protocol(tr!(
+                        "Ein Eintrag ist zu groß für einen Rahmen",
+                        "An entry is too large for one frame"
+                    )))
+                }
             }
         }
     }
 
-    async fn write_package(&mut self, body: &[u8]) -> Result<()> {
+    async fn write_package(&mut self, body: Vec<u8>) -> Result<()> {
         let hooks = &self.node.hooks;
         let n = hooks.stats.packages_sent.fetch_add(1, Ordering::SeqCst) + 1;
         if hooks.drop_in_package == Some(n) && !self.node.dropped_once.swap(true, Ordering::SeqCst)
         {
             // Testhaken: halber Rahmen, dann ist die Verbindung weg.
-            self.w.write_all(&(body.len() as u32).to_be_bytes()).await?;
-            self.w.write_all(&body[..body.len() / 2]).await?;
-            self.w.flush().await?;
+            let _ = self.out.send(Out::Truncated(body));
+            let _ = tokio::time::timeout(FAREWELL, &mut self.writer).await;
+            self.writer_done = true;
             return Err(SyncError::Io(std::io::Error::new(
                 std::io::ErrorKind::ConnectionAborted,
                 "Testhaken: Verbindung im Paket abgebrochen",
             )));
         }
-        write_frame(&mut self.w, body).await
+        self.send_body(body)
     }
 
     async fn next_want(&mut self) -> Result<()> {
@@ -421,13 +563,9 @@ impl Exchange {
             .find(|o| !self.asked.contains(o) && !self.node.want_failed_by(o, &self.peer));
         match next {
             Some(o) => {
-                write_msg(
-                    &mut self.w,
-                    &Msg::Want {
-                        objects: vec![o.clone()],
-                    },
-                )
-                .await?;
+                self.send(&Msg::Want {
+                    objects: vec![o.clone()],
+                })?;
                 self.node
                     .hooks
                     .stats
@@ -449,7 +587,7 @@ impl Exchange {
                 let covers = pkg.covers.clone();
                 self.import(pkg).await?;
                 merge(&mut self.known, &covers);
-                write_msg(&mut self.w, &Msg::Ack { covers }).await?;
+                self.send(&Msg::Ack { covers })?;
                 self.check_wants = true;
             }
             Msg::Ack { covers } => {
@@ -467,29 +605,24 @@ impl Exchange {
                     .await?;
             }
             Msg::Want { objects } => {
-                if objects.len() > MAX_WANT {
+                // Eine ehrliche Gegenstelle wartet auf das Ende jeder Antwort, bevor sie wieder
+                // fragt; liest sie nicht und fragt weiter, wächst der Puffer nicht beliebig.
+                if objects.len() > MAX_WANT || self.queued.load(Ordering::SeqCst) > MAX_QUEUED {
                     return Err(unexpected());
                 }
-                let (pkg, empty) = with_store(&self.node.store, move |s| {
-                    Ok((s.export_objects(&objects)?, s.export_objects(&[])?))
-                })
-                .await?;
-                // Passt die Antwort nicht in einen Rahmen, bleibt sie leer (der Wunsch gilt dann
-                // als unerfüllbar, bis sich die Versionen ändern).
-                let body = match encode(&Msg::Objects(pkg)) {
-                    Ok(b) => b,
-                    Err(_) => encode(&Msg::Objects(empty))?,
-                };
-                write_frame(&mut self.w, &body).await?;
+                self.answer_want(objects).await?;
             }
             Msg::Objects(pkg) => {
-                let Some(obj) = self.want.take() else {
+                let Some(obj) = self.want.clone() else {
                     return Err(unexpected());
                 };
                 self.check_sender(&pkg)?;
                 if !pkg.entries.is_empty() {
+                    // Ein Teil der Antwort; das Ende ist ein Rahmen ohne Einträge.
                     self.import(pkg).await?;
+                    return Ok(true);
                 }
+                self.want = None;
                 let o = obj.clone();
                 let still = with_store(&self.node.store, move |s| {
                     Ok(s.wanted_objects()?.contains(&o))
@@ -501,6 +634,20 @@ impl Exchange {
                     self.node.want_served(&obj);
                 }
                 self.check_wants = true;
+            }
+            Msg::Error { code, .. } if code == TOO_LARGE && self.want.is_some() => {
+                // Die Gegenstelle hat das Objekt, kann es aber nicht senden: nicht als
+                // unerfüllbar merken, nur vermerken. In dieser Sitzung wird es nicht erneut
+                // gewünscht.
+                self.want = None;
+                self.check_wants = true;
+                let text = tr!(
+                    "Ein gewünschter Eintrag ist zu groß zum Übertragen",
+                    "A wanted entry is too large to transfer"
+                );
+                self.node
+                    .update_peer(&self.peer, move |p| p.last_error = text)
+                    .await?;
             }
             Msg::Bye => return Ok(false),
             Msg::Error { message, .. } => return Err(peer_error(&message)),
@@ -518,6 +665,35 @@ impl Exchange {
             | Msg::Pair(_) => return Err(unexpected()),
         }
         Ok(true)
+    }
+
+    /// Antwort auf `Want`: eine Folge von `Objects`-Rahmen unter der Rahmengrenze, beendet von
+    /// einem `Objects` ohne Einträge. Passt schon eine einzelne Version nicht in einen Rahmen,
+    /// geht stattdessen nur `Error { code: "too_large" }`.
+    async fn answer_want(&mut self, objects: Vec<SyncObject>) -> Result<()> {
+        let pkg = with_store(&self.node.store, move |s| Ok(s.export_objects(&objects)?)).await?;
+        let mut end = pkg.clone();
+        end.entries.clear();
+        match split_objects(pkg, self.cap()) {
+            Some(parts) => {
+                for body in parts {
+                    self.node
+                        .hooks
+                        .stats
+                        .objects_sent
+                        .fetch_add(1, Ordering::SeqCst);
+                    self.send_body(body)?;
+                }
+                self.send(&Msg::Objects(end))
+            }
+            None => self.send(&Msg::Error {
+                code: TOO_LARGE.into(),
+                message: tr!(
+                    "Ein Eintrag ist zu groß zum Übertragen",
+                    "An entry is too large to transfer"
+                ),
+            }),
+        }
     }
 
     fn check_sender(&self, pkg: &ChangePackage) -> Result<()> {
@@ -541,14 +717,58 @@ impl Exchange {
 
     /// `Bye`, Schreibseite schließen, kurz auf das Ende der Gegenstelle warten.
     async fn farewell(&mut self) {
-        let _ = write_msg(&mut self.w, &Msg::Bye).await;
-        let _ = self.w.shutdown().await;
+        let _ = self.send(&Msg::Bye);
+        self.close().await;
         let rx = &mut self.rx;
         let _ = tokio::time::timeout(FAREWELL, async {
             while let Some(Ok(_)) = rx.recv().await {}
         })
         .await;
     }
+}
+
+/// Teilt die Antwort auf `Want` in Rahmen von höchstens `cap` Byte (Löschdatensätze zuerst, wie
+/// beim Einspielen). Leere Antwort → keine Teile; `None`, wenn ein einzelner Eintrag zu groß ist.
+fn split_objects(mut pkg: ChangePackage, cap: usize) -> Option<Vec<Vec<u8>>> {
+    let mut entries = std::mem::take(&mut pkg.entries);
+    entries.sort_by_key(|e| e.kind != ChangeKind::Deletion);
+    let mut out = Vec::new();
+    if !entries.is_empty() {
+        split_into(&pkg, entries, cap, &mut out)?;
+    }
+    Some(out)
+}
+
+fn split_into(
+    base: &ChangePackage,
+    mut entries: Vec<PackageEntry>,
+    cap: usize,
+    out: &mut Vec<Vec<u8>>,
+) -> Option<()> {
+    let n = entries.len();
+    let mut part = base.clone();
+    part.entries = entries;
+    if let Ok(body) = encode(&Msg::Objects(part.clone())) {
+        if body.len() <= cap {
+            out.push(body);
+            return Some(());
+        }
+    }
+    if n <= 1 {
+        return None;
+    }
+    entries = part.entries;
+    let right = entries.split_off(n / 2);
+    split_into(base, entries, cap, out)?;
+    split_into(base, right, cap, out)
+}
+
+/// Teil von `own`, den `known` nicht deckt (ohne Gerät `""`).
+fn uncovered(known: &BTreeMap<String, i64>, own: &BTreeMap<String, i64>) -> BTreeMap<String, i64> {
+    own.iter()
+        .filter(|(d, s)| !d.is_empty() && known.get(*d).copied().unwrap_or(0) < **s)
+        .map(|(d, s)| (d.clone(), *s))
+        .collect()
 }
 
 fn unexpected() -> SyncError {

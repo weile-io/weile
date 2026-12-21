@@ -232,6 +232,34 @@ async fn synced(a: &Node, b: &Node) {
     .await;
 }
 
+/// Paket von `from` nach `to` ohne Netz.
+fn sync_stores(from: &Store, to: &mut Store) {
+    let pkg = from.export_changes(&to.version_vector().unwrap(), usize::MAX);
+    to.import_changes(&pkg.unwrap(), now_ms()).unwrap();
+}
+
+/// Wie `purge_vs_edit` in weile-core: A löscht ein Dokument mit `blocks` Absätzen endgültig, B
+/// bearbeitet es offline; danach beidseitig abgeglichen, beide haben eine Löschabfrage.
+fn purge_vs_edit(lib: &Lib, blocks: usize) -> (Store, Store, String) {
+    let mut sa = twin(&lib.seed, &lib.dir.0, "dev-a");
+    let mut sb = twin(&lib.seed, &lib.dir.0, "dev-b");
+    let t = now_ms() - 60 * MIN;
+    let text = |v: &str| -> Vec<Block> {
+        (0..blocks)
+            .map(|i| para(&format!("b{i}"), &format!("{v} {i} {}", "x".repeat(300))))
+            .collect()
+    };
+    let id = sa.create_document(t, TZ, None).unwrap().id;
+    sa.save_document(&id, &text("eins"), t + MIN).unwrap();
+    sync_stores(&sa, &mut sb);
+    sa.trash(&id, t + 2 * MIN).unwrap();
+    sa.purge(&id, t + 3 * MIN).unwrap();
+    sb.save_document(&id, &text("neu"), t + 4 * MIN).unwrap();
+    sync_stores(&sa, &mut sb);
+    sync_stores(&sb, &mut sa);
+    (sa, sb, id)
+}
+
 fn para(id: &str, s: &str) -> Block {
     Block {
         id: id.into(),
@@ -268,7 +296,7 @@ fn clean(n: &Node) {
     );
 }
 
-/// Alle Protokolleinträge: (Gerät, seq) eindeutig, Anzahl.
+/// Alle Protokolleinträge: Anzahl und Anzahl verschiedener (Gerät, seq).
 fn entries(n: &Node) -> (usize, usize) {
     let pkg = n
         .store
@@ -276,8 +304,12 @@ fn entries(n: &Node) -> (usize, usize) {
         .unwrap()
         .export_changes(&BTreeMap::new(), usize::MAX)
         .unwrap();
-    let uids: BTreeSet<String> = pkg.entries.iter().map(|e| e.uid.clone()).collect();
-    (pkg.entries.len(), uids.len())
+    let keys: BTreeSet<(String, i64)> = pkg
+        .entries
+        .iter()
+        .map(|e| (e.origin_device.clone(), e.seq))
+        .collect();
+    (pkg.entries.len(), keys.len())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -425,15 +457,53 @@ async fn drop_mid_package_resumes() {
     assert_eq!(a_acked.get("dev-a"), Some(&two), "zwei Pakete bestätigt");
     assert_ne!(a.root(), b.root());
 
+    let own_a = a
+        .store
+        .lock()
+        .unwrap()
+        .export_changes(&BTreeMap::new(), usize::MAX)
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|e| e.origin_device == "dev-a")
+        .count();
     a.connect(&b);
     converge(&[&a, &b]).await;
+    synced(&a, &b).await;
+    // Wiederaufnahme ab dem dritten Paket: zu den drei bisherigen kommen nur die Pakete für den
+    // Rest nach den ersten 1000 Einträgen.
+    let rest = (own_a - 1_000).div_ceil(500);
+    assert_eq!(
+        a.hooks.stats.packages_sent.load(Ordering::SeqCst),
+        3 + rest,
+        "nicht von vorn"
+    );
     clean(&a);
     clean(&b);
     let (ea, ua) = entries(&a);
     let (eb, ub) = entries(&b);
-    assert_eq!(ea, ua, "keine Version doppelt auf A");
-    assert_eq!(eb, ub, "keine Version doppelt auf B");
+    assert_eq!(ea, ua, "(Gerät, seq) eindeutig auf A");
+    assert_eq!(eb, ub, "(Gerät, seq) eindeutig auf B");
     assert_eq!(ea, eb);
+    // Keine Version doppelt: je Dokument gleich viele Versionen (Verlauf, Blöcke) auf beiden.
+    let docs = a
+        .store
+        .lock()
+        .unwrap()
+        .list_documents(None, None, None)
+        .unwrap();
+    assert!(docs.len() > 300);
+    for d in docs {
+        let count = |n: &Node| {
+            let s = n.store.lock().unwrap();
+            (
+                s.history(&d.id).unwrap().len(),
+                s.block_history(&d.id, "b0").unwrap().len(),
+                s.block_history(&d.id, "b1").unwrap().len(),
+            )
+        };
+        assert_eq!(count(&a), count(&b), "{}", d.id);
+    }
     a.run.stop().await;
     b.run.stop().await;
 }
@@ -458,8 +528,12 @@ async fn paused_peer_collects_and_sends_after_update() {
     })
     .await;
     let text = a.peer(&b).last_error;
-    assert!(text.contains("dev-b") || text.contains("0.2.0"), "{text}");
+    assert!(text.contains("dev-b") && text.contains("0.2.0"), "{text}");
+    let text = b.peer(&a).last_error;
+    assert!(text.contains("dev-a"), "{text}");
+    // Jede Seite kennt die Schema-Version der anderen.
     assert_eq!(a.peer(&b).schema_version, 99);
+    assert_eq!(b.peer(&a).schema_version, weile_core::db::SCHEMA_VERSION);
     assert!(a.run.sessions().is_empty() && b.run.sessions().is_empty());
     assert_eq!(a.imports(), 0);
     assert_eq!(b.imports(), 0);
@@ -489,29 +563,14 @@ async fn unservable_want_not_repeated_over_network() {
     // offline, B antwortet „behalten“, A danach „löschen“ → A wünscht das Dokument. C entstand
     // danach als Kopie von A und kann nichts liefern.
     let lib = lib();
-    let mut sa = twin(&lib.seed, &lib.dir.0, "dev-a");
-    let mut sb = twin(&lib.seed, &lib.dir.0, "dev-b");
+    let (mut sa, mut sb, id) = purge_vs_edit(&lib, 2);
     let t = now_ms() - 60 * MIN;
-    let sync = |from: &Store, to: &mut Store| {
-        let pkg = from.export_changes(&to.version_vector().unwrap(), usize::MAX);
-        to.import_changes(&pkg.unwrap(), now_ms()).unwrap();
-    };
-    let id = sa.create_document(t, TZ, None).unwrap().id;
-    sa.save_document(&id, &[para("b0", "eins"), para("b1", "zwei")], t + MIN)
-        .unwrap();
-    sync(&sa, &mut sb);
-    sa.trash(&id, t + 2 * MIN).unwrap();
-    sa.purge(&id, t + 3 * MIN).unwrap();
-    sb.save_document(&id, &[para("b0", "eins"), para("b1", "neu")], t + 4 * MIN)
-        .unwrap();
-    sync(&sa, &mut sb);
-    sync(&sb, &mut sa);
     let qa = sa.purge_questions().unwrap().remove(0);
     let qb = sb.purge_questions().unwrap().remove(0);
     sb.answer_purge_question(&qb, true, t + 20 * MIN).unwrap();
     sa.answer_purge_question(&qa, false, t + 30 * MIN).unwrap();
-    sync(&sa, &mut sb);
-    sync(&sb, &mut sa);
+    sync_stores(&sa, &mut sb);
+    sync_stores(&sb, &mut sa);
     let sc = twin(&sa, &lib.dir.0, "dev-c");
     let wanted = vec![SyncObject::Document(id.clone())];
     assert_eq!(sa.wanted_objects().unwrap(), wanted);
@@ -611,4 +670,119 @@ async fn unpaired_key_is_rejected_before_any_message() {
     assert!(kinds.entries.iter().all(|e| e.origin_device != "dev-x"));
     a.run.stop().await;
     x.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn purged_entries_do_not_block_sync() {
+    // B hat die letzten Bearbeitungen von A an D und löscht D danach endgültig: Die Einträge sind
+    // weg, B's Vektor nennt A aber weiter bis zu ihnen. C kommt später dazu (A ist dann aus).
+    let lib = lib();
+    let a = node(&lib, "dev-a").await;
+    let b = node(&lib, "dev-b").await;
+    let c = node(&lib, "dev-c").await;
+    notes(&a, 2, "bleibt");
+    let d = notes(&a, 1, "weg")[0].clone();
+    pair(&b, &a).await;
+    pair(&b, &c).await;
+    a.connect(&b);
+    synced(&a, &b).await;
+    a.run.stop().await;
+    let n = {
+        let mut s = b.store.lock().unwrap();
+        let t = now_ms();
+        s.trash(&d, t).unwrap();
+        s.purge(&d, t + 1).unwrap();
+        let n = s.version_vector().unwrap()["dev-a"];
+        let last = s
+            .export_changes(&BTreeMap::new(), usize::MAX)
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|e| e.origin_device == "dev-a")
+            .map(|e| e.seq)
+            .max()
+            .unwrap();
+        assert!(last < n, "A's letzte Einträge sind auf B gelöscht");
+        n
+    };
+    c.connect(&b);
+    synced(&c, &b).await;
+    converge(&[&b, &c]).await;
+    let vb = b.store.lock().unwrap().version_vector().unwrap();
+    let vc = c.store.lock().unwrap().version_vector().unwrap();
+    assert_eq!(vc["dev-a"], n);
+    assert_eq!(vb, vc);
+    assert!(!has_doc(&c, &d));
+    clean(&b);
+    clean(&c);
+    b.run.stop().await;
+    c.run.stop().await;
+}
+
+/// A hat „behalten“ geantwortet und wünscht das Dokument, B hat es.
+async fn keep_scenario(lib: &Lib, b_hooks: TestHooks) -> (Node, Node, String) {
+    let (mut sa, mut sb, id) = purge_vs_edit(lib, 12);
+    let q = sa.purge_questions().unwrap().remove(0);
+    sa.answer_purge_question(&q, true, now_ms() - 30 * MIN)
+        .unwrap();
+    sync_stores(&sa, &mut sb);
+    assert_eq!(
+        sa.wanted_objects().unwrap(),
+        vec![SyncObject::Document(id.clone())]
+    );
+    let a = node_from(&lib.dir.0, sa, "dev-a", TestHooks::default()).await;
+    let b = node_from(&lib.dir.0, sb, "dev-b", b_hooks).await;
+    pair(&a, &b).await;
+    (a, b, id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_want_answer_is_split() {
+    let lib = lib();
+    let hooks = TestHooks {
+        max_frame: Some(4_096),
+        ..TestHooks::default()
+    };
+    let (a, b, id) = keep_scenario(&lib, hooks).await;
+    a.connect(&b);
+    synced(&a, &b).await;
+    assert!(a.store.lock().unwrap().wanted_objects().unwrap().is_empty());
+    assert_eq!(
+        a.store.lock().unwrap().get_document(&id).unwrap(),
+        b.store.lock().unwrap().get_document(&id).unwrap()
+    );
+    assert_eq!(a.hooks.stats.wants_sent.load(Ordering::SeqCst), 1);
+    let parts = b.hooks.stats.objects_sent.load(Ordering::SeqCst);
+    assert!(parts >= 3, "Antwort in {parts} Teilen");
+    assert_eq!(a.peer(&b).last_error, "");
+    converge(&[&a, &b]).await;
+    clean(&a);
+    clean(&b);
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn too_large_want_answer_is_not_marked_unservable() {
+    let lib = lib();
+    let hooks = TestHooks {
+        max_frame: Some(200),
+        ..TestHooks::default()
+    };
+    let (a, b, id) = keep_scenario(&lib, hooks).await;
+    a.connect(&b);
+    wait_until(Duration::from_secs(10), "Fehler vermerkt", || {
+        !a.peer(&b).last_error.is_empty()
+    })
+    .await;
+    synced(&a, &b).await;
+    // Nicht gemerkt: Das Objekt bleibt gewünscht, die Sitzung läuft weiter.
+    assert_eq!(
+        a.store.lock().unwrap().wanted_objects().unwrap(),
+        vec![SyncObject::Document(id)]
+    );
+    assert_eq!(a.run.sessions(), vec![b.id()]);
+    assert_eq!(b.hooks.stats.objects_sent.load(Ordering::SeqCst), 0);
+    a.run.stop().await;
+    b.run.stop().await;
 }
