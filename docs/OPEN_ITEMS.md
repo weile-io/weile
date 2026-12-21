@@ -245,7 +245,11 @@ order; details in the sections named.
   never cleaned up (as in the first); backups made before 21.12.2026 carry no library ID and are
   not copied (choosing the folder makes a fresh backup right away); with "Files on demand"
   (iCloud "Optimize storage", OneDrive) older copies may only exist online, which is fine for
-  restoring but not tried.
+  restoring but not tried. **Two running copies of the same library** (a library folder copied by
+  hand, or "Create library from backup" while the old one keeps running) share one `libraryId`;
+  in a shared second folder their clean-up then deletes each other's daily copies, without a
+  warning. A restored library is meant to replace the old one (new computer); detecting a second
+  live series is not built.
 - **Attachments (F23):** core (storage, duplicates, clean-up, backups, EXIF) and UI (dropping
   onto the timeline and into a note, blocks) have tests; dropped into the browser with Chrome via
   a script: image, PDF, text and file card are displayed. **Not verified:** dropping from

@@ -234,3 +234,45 @@ fn store_reads_second_dir_setting() {
         .unwrap();
     assert_eq!(s.second_backup_dir(), Some(PathBuf::from("/x/y")));
 }
+
+#[test]
+fn name_collision_with_foreign_library_keeps_both() {
+    let d = tmp("collision");
+    let second_dir = d.0.join("cloud");
+    std::fs::create_dir_all(&second_dir).unwrap();
+    let (own, own_local, own_id) = library(&d.0, "own");
+    let info = own.backup_now(&own_local, Reason::Daily, T0).unwrap();
+    // Eine fremde Bibliothek hat in derselben Sekunde gesichert: gleicher Name im zweiten Ordner.
+    let (other, other_local, _) = library(&d.0, "other");
+    let foreign = other.backup_now(&other_local, Reason::Daily, T0).unwrap();
+    assert_eq!(foreign.file_name, info.file_name);
+    std::fs::copy(
+        other_local.join(&foreign.file_name),
+        second_dir.join(&info.file_name),
+    )
+    .unwrap();
+    let foreign_bytes = std::fs::read(second_dir.join(&info.file_name)).unwrap();
+
+    let report = second::sync(&own_id, &own_local, &second_dir, T0 + 1000).unwrap();
+    assert_eq!(report.copied.len(), 1);
+    let own_copy = &report.copied[0];
+    assert_ne!(own_copy, &info.file_name);
+    assert_eq!(
+        backup::library_id_of(&second_dir.join(own_copy)),
+        Some(own_id.clone())
+    );
+    assert_eq!(
+        std::fs::read(second_dir.join(&info.file_name)).unwrap(),
+        foreign_bytes,
+        "fremde Kopie unverändert"
+    );
+    // Beim nächsten Mal wird nichts erneut kopiert, und der Status sieht die eigene Kopie.
+    assert!(second::sync(&own_id, &own_local, &second_dir, T0 + 2000)
+        .unwrap()
+        .copied
+        .is_empty());
+    assert_eq!(
+        second::status(&own_id, &second_dir, T0 + 2000).newest_at,
+        Some(info.created_at)
+    );
+}

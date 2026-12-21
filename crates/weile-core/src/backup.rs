@@ -437,8 +437,14 @@ impl crate::Store {
         }
         self.mirror_attachments(&dir)?;
         create(&self.conn, &dir, Reason::BeforeRestore, now)?;
-        // Ältere Sicherungen tragen noch keine Kennung; die Bibliothek behält dann ihre.
+        // Ältere Sicherungen tragen noch keine Kennung; die Bibliothek behält dann ihre. Die
+        // Sicherungsorte gelten wie heute eingestellt, nicht wie zur Zeit der Sicherung: Sonst
+        // schaltete das Zurückspielen den zweiten Sicherungsort still ab.
         let id = self.library_id()?;
+        let kept: Vec<_> = [DIR_SETTING, crate::second::DIR_SETTING]
+            .into_iter()
+            .map(|k| Ok((k, self.get_setting(k)?)))
+            .collect::<Result<_>>()?;
         self.conn.restore(
             rusqlite::MAIN_DB,
             &src,
@@ -447,6 +453,10 @@ impl crate::Store {
         crate::db::migrate(&mut self.conn)?;
         if let (Some(id), None) = (id, self.library_id()?) {
             self.set_setting(crate::LIBRARY_ID_SETTING, &serde_json::Value::String(id))?;
+        }
+        for (key, value) in kept {
+            let value = value.unwrap_or_else(|| serde_json::Value::String(String::new()));
+            self.set_setting(key, &value)?;
         }
         self.refresh_after_restore()?;
         self.restore_attachments(&dir)?;

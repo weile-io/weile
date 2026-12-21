@@ -234,3 +234,19 @@ fn restoring_an_old_backup_keeps_the_library_id() {
     s.restore_backup(&bdir, &old.file_name, T0 + 1000).unwrap();
     assert_eq!(s.library_id().unwrap(), Some(id));
 }
+
+#[test]
+fn restoring_keeps_backup_folders_of_today() {
+    let d = tmp("restore-dirs");
+    let bdir = d.0.join("backups");
+    let mut s = Store::open(&d.0.join("c.db")).unwrap();
+    let old = s.backup_now(&bdir, Reason::Manual, T0).unwrap(); // vor dem Einrichten
+    let second = d.0.join("cloud");
+    s.set_setting(
+        weile_core::second::DIR_SETTING,
+        &json!(second.to_str().unwrap()),
+    )
+    .unwrap();
+    s.restore_backup(&bdir, &old.file_name, T0 + 1000).unwrap();
+    assert_eq!(s.second_backup_dir(), Some(second));
+}

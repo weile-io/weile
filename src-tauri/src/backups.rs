@@ -56,7 +56,7 @@ pub fn status<R: Runtime>(app: &AppHandle<R>, store: &Store) -> Result<Status, S
             .lock()
             .map(|w| w.clone())
             .unwrap_or_default(),
-        second: crate::second_backup::status(store, crate::now()),
+        second: crate::second_backup::status(app, store),
     })
 }
 

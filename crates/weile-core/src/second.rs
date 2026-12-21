@@ -98,6 +98,31 @@ fn mirror_tree(src: &Path, dst: &Path) -> Result<usize> {
     Ok(copied)
 }
 
+/// Name, unter den die eigene Sicherung `b` in den zweiten Ordner kopiert werden muss; `None`, wenn
+/// sie dort schon vollständig liegt. Belegt eine andere Bibliothek den Namen (gleiche Sekunde,
+/// gleicher Anlass), weicht die Kopie auf `…-2.db`, `…-3.db` aus. Eine unlesbare Datei ohne
+/// erkennbare Kennung gilt als eigene, halb übertragene Kopie und wird ersetzt.
+fn target_name(second_dir: &Path, b: &BackupInfo, library_id: &str) -> Option<String> {
+    let stem = b.file_name.strip_suffix(".db").unwrap_or(&b.file_name);
+    for n in 1.. {
+        let name = if n == 1 {
+            b.file_name.clone()
+        } else {
+            format!("{stem}-{n}.db")
+        };
+        let path = second_dir.join(&name);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return Some(name);
+        };
+        match backup::library_id_of(&path) {
+            Some(id) if id != library_id => continue,
+            Some(_) if meta.len() == b.size => return None,
+            _ => return Some(name),
+        }
+    }
+    unreachable!("unendliche Zählung")
+}
+
 /// Gleicht den zweiten Ordner mit dem lokalen Backup-Ordner ab: Anhänge ergänzen, fehlende (oder
 /// unvollständige) eigene Sicherungen kopieren und prüfen, dann eigene Sicherungen aufräumen.
 pub fn sync(library_id: &str, local_dir: &Path, second_dir: &Path, now: i64) -> Result<SyncReport> {
@@ -115,16 +140,16 @@ pub fn sync(library_id: &str, local_dir: &Path, second_dir: &Path, now: i64) -> 
         if !is_ours(local_dir, &b, library_id) {
             continue;
         }
-        let dst = second_dir.join(&b.file_name);
-        if std::fs::metadata(&dst).is_ok_and(|m| m.len() == b.size) {
+        let Some(name) = target_name(second_dir, &b, library_id) else {
             continue;
-        }
+        };
+        let dst = second_dir.join(&name);
         copy_atomic(&local_dir.join(&b.file_name), &dst)?;
         if let Err(e) = backup::verify(&dst) {
             let _ = std::fs::remove_file(&dst);
             return Err(e);
         }
-        report.copied.push(b.file_name);
+        report.copied.push(name);
     }
     report.removed =
         backup::prune_matching(second_dir, now, |b| is_ours(second_dir, b, library_id))?;

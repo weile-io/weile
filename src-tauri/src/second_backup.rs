@@ -1,7 +1,7 @@
 //! Zweiter Sicherungsort in der Desktop-App: Ordner prüfen, Abgleich im Hintergrund anstoßen,
 //! Warnungen. Die eigentliche Arbeit macht `weile_core::second`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -17,6 +17,25 @@ pub struct State {
     running: AtomicBool,
     /// Tag (ms / DAY) der letzten Warnung „veraltet“.
     stale_warned: Mutex<Option<i64>>,
+    /// Ergebnis des letzten Abgleichs. Die Backup-Ansicht liest nur das, damit sie nie unter dem
+    /// Store-Lock auf einen (vielleicht langsamen oder getrennten) Cloud-Ordner zugreift.
+    cache: Mutex<Option<SecondStatus>>,
+}
+
+/// Status für `dir` aus dem Zwischenspeicher; ohne passenden Eintrag „noch nicht geprüft“.
+/// Greift nicht auf den Ordner zu.
+fn cached_status(cache: Option<&SecondStatus>, dir: &Path) -> SecondStatus {
+    let shown = dir.display().to_string();
+    match cache {
+        Some(c) if c.dir == shown => c.clone(),
+        _ => SecondStatus {
+            dir: shown,
+            service: weile_core::library::sync_service(dir).map(str::to_string),
+            newest_at: None,
+            stale: false,
+            error: None,
+        },
+    }
 }
 
 /// Der zweite Ordner darf weder der lokale Backup-Ordner (oder darin) noch in der Bibliothek sein:
@@ -40,11 +59,12 @@ fn stale_warning_due(last_day: Option<i64>, now: i64) -> bool {
     last_day != Some(now.div_euclid(DAY))
 }
 
-/// Zustand für die Backup-Ansicht; `None`, wenn kein zweiter Ordner eingerichtet ist.
-pub fn status(store: &Store, now: i64) -> Option<SecondStatus> {
+/// Zustand für die Backup-Ansicht (aus dem Zwischenspeicher); `None`, wenn kein zweiter Ordner
+/// eingerichtet ist.
+pub fn status<R: Runtime>(app: &AppHandle<R>, store: &Store) -> Option<SecondStatus> {
     let dir = store.second_backup_dir()?;
-    let id = store.library_id().ok().flatten().unwrap_or_default();
-    Some(second::status(&id, &dir, now))
+    let cache = app.state::<State>().cache.lock().ok()?.clone();
+    Some(cached_status(cache.as_ref(), &dir))
 }
 
 /// Speichert den zweiten Ordner (`None` = aus).
@@ -67,9 +87,10 @@ pub fn set_dir(store: &mut Store, dir: Option<&Path>) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Ein Abgleich: Pfade unter dem Lock lesen, dann ohne Lock kopieren.
+/// Ein Abgleich: Pfade unter dem Lock lesen, dann ohne Lock kopieren. Das Ergebnis landet im
+/// Zwischenspeicher, auch ein Fehler.
 fn run<R: Runtime>(app: &AppHandle<R>) -> Result<Option<SecondStatus>, String> {
-    let (id, local, dir) = {
+    let (id, local, dir): (String, PathBuf, PathBuf) = {
         let db = app.state::<crate::SharedStore>();
         let mut store = db
             .lock()
@@ -85,8 +106,15 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Result<Option<SecondStatus>, String> {
         )
     };
     let now = crate::now();
-    second::sync(&id, &local, &dir, now).map_err(|e| e.to_string())?;
-    Ok(Some(second::status(&id, &dir, now)))
+    let synced = second::sync(&id, &local, &dir, now).map_err(|e| e.to_string());
+    let mut st = second::status(&id, &dir, now);
+    if let Err(e) = &synced {
+        st.error.get_or_insert_with(|| e.clone());
+    }
+    if let Ok(mut c) = app.state::<State>().cache.lock() {
+        *c = Some(st.clone());
+    }
+    synced.map(|_| Some(st))
 }
 
 /// Stößt einen Abgleich im Hintergrund an. Läuft schon einer, passiert nichts (die nächste
@@ -171,5 +199,28 @@ mod tests {
         assert!(stale_warning_due(None, t));
         assert!(!stale_warning_due(Some(t / DAY), t + 1000));
         assert!(stale_warning_due(Some(t / DAY), t + DAY));
+    }
+
+    #[test]
+    fn status_comes_from_cache_without_touching_the_folder() {
+        let dir = PathBuf::from("/Volumes/nicht-da/Dropbox/Weile");
+        let pending = cached_status(None, &dir);
+        assert_eq!(pending.dir, dir.display().to_string());
+        assert_eq!(pending.service.as_deref(), Some("Dropbox"));
+        assert_eq!(pending.newest_at, None);
+        assert!(!pending.stale, "noch nicht geprüft ist nicht veraltet");
+        assert_eq!(pending.error, None);
+
+        let known = SecondStatus {
+            dir: dir.display().to_string(),
+            service: Some("Dropbox".into()),
+            newest_at: Some(5),
+            stale: true,
+            error: None,
+        };
+        assert_eq!(cached_status(Some(&known), &dir), known);
+        // Zwischengespeichert für einen anderen (alten) Ordner: gilt nicht.
+        let other = PathBuf::from("/anderswo");
+        assert_eq!(cached_status(Some(&known), &other).newest_at, None);
     }
 }
