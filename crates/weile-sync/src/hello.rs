@@ -13,7 +13,7 @@ pub(crate) const PROTOCOL_VERSION: u32 = 1;
 pub(crate) const MAX_DEVICE_ID: usize = 128;
 /// Höchstlängen (Zeichen) für ungeprüfte Texte der Gegenstelle.
 const MAX_NAME: usize = 64;
-pub(crate) const MAX_VERSION: usize = 32;
+const MAX_VERSION: usize = 32;
 /// Ab dieser Abweichung der Uhren (ms) gibt es einen Hinweis.
 pub(crate) const CLOCK_SKEW_WARN_MS: i64 = 300_000;
 
@@ -44,11 +44,19 @@ pub(crate) fn valid_device_id(id: &str) -> bool {
 /// Name eines Geräts, wie ihn die Gegenstelle meldet: ohne Steuer- und Bidi-Zeichen, höchstens
 /// 64 Zeichen, nie leer („?“).
 pub(crate) fn clean_name(s: &str) -> String {
-    let name = clean(s, MAX_NAME);
-    if name.trim().is_empty() {
+    or_unknown(clean(s, MAX_NAME))
+}
+
+/// Weile-Version, wie sie die Gegenstelle meldet; bereinigt wie [`clean_name`].
+pub(crate) fn clean_version(s: &str) -> String {
+    or_unknown(clean(s, MAX_VERSION))
+}
+
+fn or_unknown(s: String) -> String {
+    if s.trim().is_empty() {
         "?".into()
     } else {
-        name
+        s
     }
 }
 
@@ -144,6 +152,16 @@ mod tests {
         // Unbekannte Bibliothek (Beitritt) ist kein Widerspruch.
         let r = check_hello(&hello("1", 18, Some("a"), 0), &hello("1", 18, None, 0));
         assert!(matches!(r, Ok(HelloOutcome::Ok { .. })));
+    }
+
+    /// Der Text bei verschiedenen Versionen hat auch ohne brauchbare Angabe keine Lücke.
+    #[test]
+    fn empty_version_is_a_question_mark() {
+        assert_eq!(clean_version(" 0.2.0\r".trim()), "0.2.0");
+        for empty in ["", "\u{200B}\n", "  "] {
+            assert_eq!(clean_version(empty), "?");
+        }
+        assert_eq!(clean_version(&"9".repeat(50)).len(), 32);
     }
 
     #[test]

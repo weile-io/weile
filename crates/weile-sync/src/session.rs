@@ -57,7 +57,10 @@
 //! während der Übertragung entfernt, bricht die Übertragung ab.
 //!
 //! **Verlassen.** `Leave` entfernt die Gegenstelle **dieser** TLS-Sitzung (nie eine genannte) im
-//! ganzen Verbund, danach geht `Bye` als Bestätigung zurück (`Node::peer_left`).
+//! ganzen Verbund. Ist das gespeichert, geht `Left` als Bestätigung zurück (`Node::peer_left`),
+//! dann `Bye`.
+//! `Bye` allein bestätigt nichts. Wer sich verabschiedet, liest noch kurz weiter und beantwortet
+//! auch ein `Leave`, das sich mit seinem `Bye` gekreuzt hat.
 //!
 //! **`last_sync`** wird gesetzt (Übergang in den Zustand „abgeglichen“, nicht bei jeder Abfrage),
 //! wenn auf dieser Seite gleichzeitig gilt:
@@ -83,19 +86,17 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_rustls::TlsStream;
 use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPeer};
 
 use crate::attachments::Fetch;
 use crate::check::{CheckState, Job, AUTO_CHECK_QUIET};
 use crate::frame::{encode, read_msg, read_small, write_frame, write_msg, MAX_FRAME};
-use crate::hello::{
-    check_hello, clean, clean_name, valid_device_id, Hello, HelloOutcome, MAX_VERSION,
-};
+use crate::hello::{check_hello, clean_name, clean_version, valid_device_id, Hello, HelloOutcome};
 use crate::msg::{peer_error, Msg};
 use crate::node::{
-    not_paired, now_ms, with_store, Node, PeerState, Registration, HANDSHAKE_TIMEOUT,
+    not_paired, now_ms, with_store, Node, PeerState, Registration, HANDSHAKE_TIMEOUT, LEAVE_WAIT,
 };
 use crate::{Result, SyncError};
 
@@ -261,10 +262,7 @@ async fn session(
         // Die Verbindung in die Gegenrichtung bleibt. Die Gegenstelle kann diese hier schon für
         // ihre Sitzung gehalten und sich darüber abgemeldet haben.
         Ok(None) => {
-            if farewell_early(&mut w, &mut r, None).await {
-                node.peer_left(&peer.fingerprint).await?;
-            }
-            return Ok(());
+            return farewell_duplicate(node, &mut w, &mut r, &peer.fingerprint).await;
         }
         Err(e) => {
             farewell_early(&mut w, &mut r, Some(&e)).await;
@@ -404,7 +402,7 @@ pub(crate) fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
         )));
     }
     h.name = clean_name(&h.name);
-    h.app_version = clean(&h.app_version, MAX_VERSION);
+    h.app_version = clean_version(&h.app_version);
     Ok(h)
 }
 
@@ -422,28 +420,46 @@ pub(crate) async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello>
 
 /// Vor dem Austausch beenden: `Error` (nur die Art, wenn `e` gesetzt), `Bye`, Schreibseite
 /// schließen und kurz auf das Ende der Gegenstelle warten, damit die Nachrichten nicht durch ein
-/// Zurücksetzen der Verbindung verloren gehen. `true`, wenn dabei noch ein `Leave` kam.
+/// Zurücksetzen der Verbindung verloren gehen.
 pub(crate) async fn farewell_early(
     w: &mut WriteHalf<Io>,
     r: &mut ReadHalf<Io>,
     e: Option<&SyncError>,
-) -> bool {
+) {
     if let Some(e) = e {
         let _ = write_msg(w, &error_msg(e)).await;
     }
     let _ = write_msg(w, &Msg::Bye).await;
     let _ = w.shutdown().await;
-    let mut left = false;
     let _ = tokio::time::timeout(FAREWELL, async {
         for _ in 0..8 {
-            match read_small(r).await {
-                Ok(m) => left |= m == Msg::Leave,
-                Err(_) => break,
+            if read_small(r).await.is_err() {
+                break;
             }
         }
     })
     .await;
-    left
+}
+
+/// Beendet eine überzählige Verbindung. Kommt darüber noch ein `Leave`, gilt es und wird bestätigt;
+/// die Schreibseite bleibt deshalb so lange offen.
+async fn farewell_duplicate(
+    node: &Node,
+    w: &mut WriteHalf<Io>,
+    r: &mut ReadHalf<Io>,
+    peer_fp: &str,
+) -> Result<()> {
+    // Ist die Verbindung schon weg, ist das kein Fehler der Gegenstelle: Es gibt ja eine andere.
+    let _ = write_msg(w, &Msg::Bye).await;
+    let until = tokio::time::Instant::now() + FAREWELL;
+    while let Ok(Ok(m)) = tokio::time::timeout_at(until, read_small(r)).await {
+        if m == Msg::Leave {
+            node.peer_left(peer_fp).await?;
+            let _ = write_msg(w, &Msg::Left).await;
+        }
+    }
+    let _ = w.shutdown().await;
+    Ok(())
 }
 
 fn timed_out(e: &SyncError) -> bool {
@@ -519,6 +535,8 @@ pub(crate) enum Out {
     Truncated(Vec<u8>),
     /// `Leave` (von `Node::send_leave`).
     Leave,
+    /// Meldet, wenn alles davor geschrieben ist.
+    Flushed(oneshot::Sender<()>),
     /// `Bye` ist gesendet: Schreibseite schließen.
     Close,
 }
@@ -557,6 +575,9 @@ async fn write_loop<W: AsyncWrite + Unpin>(
                 )));
             }
             Out::Leave => write_msg(&mut w, &Msg::Leave).await?,
+            Out::Flushed(tx) => {
+                let _ = tx.send(());
+            }
             Out::Close => {
                 let _ = w.shutdown().await;
                 return Ok(());
@@ -1037,15 +1058,17 @@ impl Exchange {
             // Verwirft schon die Leseaufgabe.
             Msg::Ping => {}
             Msg::Leave => {
-                // Erst entfernen, dann bestätigen.
-                self.node.peer_left(&self.peer_fp).await?;
+                self.accept_leave().await?;
                 self.farewell().await;
                 return Ok(false);
             }
             Msg::Bye => {
-                self.node.bye_received(&self.peer, self.conn);
+                // Ist ein eigenes `Leave` offen, liest die Gegenstelle noch: auf die Bestätigung
+                // warten.
+                self.drain(true, LEAVE_WAIT).await;
                 return Ok(false);
             }
+            Msg::Left => self.node.left_received(&self.peer, self.conn),
             Msg::Error { code } => return Err(peer_error(&code)),
             Msg::DigestRoot {
                 digest,
@@ -1141,29 +1164,48 @@ impl Exchange {
         Ok(report.ahead)
     }
 
-    /// `Bye`, Schreibseite schließen, kurz auf das Ende der Gegenstelle warten. Ein `Leave`, das
-    /// sich mit dem `Bye` kreuzt, gilt noch: Die Gegenstelle hält unser `Bye` für die Bestätigung.
+    /// `Bye`, kurz auf das Ende der Gegenstelle warten, Schreibseite schließen.
     async fn farewell(&mut self) {
+        if self.writer_done {
+            return;
+        }
         let _ = self.send(&Msg::Bye);
-        if !self.close().await {
+        let (tx, flushed) = oneshot::channel();
+        let _ = self.out.send(Out::Flushed(tx));
+        if !matches!(tokio::time::timeout(FAREWELL, flushed).await, Ok(Ok(()))) {
             // Das `Bye` kam nicht hinaus (halb offene Verbindung): Es kommt auch keine Antwort.
             return;
         }
-        let rx = &mut self.rx;
-        let mut left = false;
-        let _ = tokio::time::timeout(FAREWELL, async {
-            while let Some(Ok(m)) = rx.recv().await {
-                match m {
-                    Msg::Leave => left = true,
-                    Msg::Bye => self.node.bye_received(&self.peer, self.conn),
-                    _ => {}
+        self.drain(false, FAREWELL).await;
+        self.close().await;
+    }
+
+    /// Entfernt die Gegenstelle auf ihren Wunsch; die Bestätigung geht erst danach raus.
+    async fn accept_leave(&self) -> Result<()> {
+        self.node.peer_left(&self.peer_fp).await?;
+        self.send(&Msg::Left)
+    }
+
+    /// Liest beim Verabschieden weiter, höchstens `limit` lang: bis beide Seiten nichts mehr
+    /// brauchen (`Bye` der Gegenstelle da, kein eigenes `Leave` offen) oder die Verbindung endet.
+    /// Ein `Leave`, das sich mit unserem `Bye` gekreuzt hat, gilt noch. `bye`: Das der
+    /// Gegenstelle ist schon da.
+    async fn drain(&mut self, mut bye: bool, limit: Duration) {
+        let until = tokio::time::Instant::now() + limit;
+        while !bye || self.node.leave_pending(&self.peer, self.conn) {
+            let Ok(Some(Ok(m))) = tokio::time::timeout_at(until, self.rx.recv()).await else {
+                return;
+            };
+            match m {
+                Msg::Leave => {
+                    if let Err(e) = self.accept_leave().await {
+                        eprintln!("weile-sync: Abmeldung nicht übernommen: {e}");
+                        return;
+                    }
                 }
-            }
-        })
-        .await;
-        if left {
-            if let Err(e) = self.node.peer_left(&self.peer_fp).await {
-                eprintln!("weile-sync: Abmeldung nicht übernommen: {e}");
+                Msg::Left => self.node.left_received(&self.peer, self.conn),
+                Msg::Bye => bye = true,
+                _ => {}
             }
         }
     }

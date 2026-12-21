@@ -49,9 +49,7 @@ use weile_core::sync::peers::removed_text;
 use weile_core::{tr, Store, SyncPeer};
 
 use crate::frame::{read_small, write_msg};
-use crate::hello::{
-    check_hello, clean, clean_name, valid_device_id, Hello, HelloOutcome, MAX_VERSION,
-};
+use crate::hello::{check_hello, clean_name, clean_version, valid_device_id, Hello, HelloOutcome};
 use crate::msg::{peer_error, rejected_by_peer, Msg};
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
 use crate::{Identity, RejectCode, Result, SyncError};
@@ -281,7 +279,7 @@ async fn exchange(
     // Name und Version stammen ungeprüft von der Gegenstelle: kürzen, Steuerzeichen weg, bevor
     // sie angezeigt oder gespeichert werden.
     peer.name = clean_name(&peer.name);
-    peer.app_version = clean(&peer.app_version, MAX_VERSION);
+    peer.app_version = clean_version(&peer.app_version);
     if let HelloOutcome::Paused(text) = check_hello(own, &peer)? {
         return Err(SyncError::Paused(text));
     }

@@ -11,8 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_rustls::TlsAcceptor;
 use weile_core::backup::Reason;
 use weile_core::{Store, SyncPeer};
+use weile_sync::tls::{server_config, PeerCheck};
 use weile_sync::{
     start, Config, Identity, PeerStatus, RejectCode, Running, SyncError, TestHooks, TestStats,
 };
@@ -617,7 +620,6 @@ async fn removal_during_hello_is_not_missed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stalled_stranger_does_not_block_pairing() {
-    use tokio::io::AsyncWriteExt;
     let d = tmp("node-stall");
     let s = seed(&d.0);
     let a = dev(&d.0, &s, "dev-a").await;
@@ -1145,20 +1147,211 @@ async fn leave_names_unreachable_devices() {
     }
 }
 
-/// Verlassen beide zugleich, bestätigen sie sich gegenseitig.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn both_sides_can_leave_at_once() {
-    let d = tmp("node-leave-both");
-    let s = seed(&d.0);
-    let a = dev(&d.0, &s, "dev-a").await;
-    let b = dev(&d.0, &s, "dev-b").await;
+/// Zwei verbundene, abgeglichene Geräte.
+async fn connected_pair(d: &Path, hooks_a: TestHooks, hooks_b: TestHooks) -> (Dev, Dev) {
+    let s = seed(d);
+    let a = dev_with(d, &s, "dev-a", hooks_a).await;
+    let b = dev_with(d, &s, "dev-b", hooks_b).await;
     couple(&a, &b).await;
     b.connect(&a);
     wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
     converge(&[&a, &b]).await;
+    (a, b)
+}
+
+/// Verlassen beide zugleich, muss niemand den anderen von Hand entfernen, gleich wie sich die
+/// Nachrichten kreuzen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_sides_can_leave_at_once() {
+    let d = tmp("node-leave-both");
+    let (a, b) = connected_pair(&d.0, TestHooks::default(), TestHooks::default()).await;
     let (ra, rb) = tokio::join!(a.run.leave(), b.run.leave());
     assert_eq!((ra, rb), (vec![], vec![]));
-    assert!(a.peer(&b).is_none() && b.peer(&a).is_none());
+    assert!(a.peer(&b).is_none() || b.peer(&a).is_none());
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// A hat B schon entfernt, wenn der Mensch auf A „Verlassen“ wählt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaving_after_the_other_left_names_nobody() {
+    let d = tmp("node-leave-after");
+    let (a, b) = connected_pair(&d.0, TestHooks::default(), TestHooks::default()).await;
+    assert_eq!(b.run.leave().await, Vec::<String>::new());
+    assert!(a.peer(&b).is_none());
+    assert_eq!(a.run.leave().await, Vec::<String>::new());
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// B verlässt, während `leave` auf A die Gegenstellen schon gelesen, aber noch nichts geschickt
+/// hat: Bs Schlüssel ist dann hier entfernt, und B ist kein Gerät mehr, das von Hand zu entfernen
+/// wäre.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaving_while_the_other_leaves_names_nobody() {
+    let d = tmp("node-leave-during");
+    let hold = Arc::new(AtomicBool::new(true));
+    let hooks = TestHooks {
+        hold_leave: Some(hold.clone()),
+        ..Default::default()
+    };
+    let (a, b) = connected_pair(&d.0, hooks, TestHooks::default()).await;
+    let b_leaves = async {
+        wait_until(CONVERGE, "A hat die Gegenstellen gelesen", || {
+            a.stats().held_leaves.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        let rb = b.run.leave().await;
+        wait_until(CONVERGE, "Sitzung auf A vorbei", || {
+            a.run.sessions().is_empty()
+        })
+        .await;
+        hold.store(false, Ordering::SeqCst);
+        rb
+    };
+    let (ra, rb) = tokio::join!(a.run.leave(), b_leaves);
+    assert_eq!((ra, rb), (vec![], vec![]));
+    assert!(a.peer(&b).is_none());
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Beide `Leave` sind unterwegs, bevor eine Seite eines liest: Beide bestätigen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crossing_leaves_confirm_each_other() {
+    let d = tmp("node-leave-cross");
+    let hold = [None, None].map(|h: Option<String>| Arc::new(Mutex::new(h)));
+    let hooks = [0, 1].map(|i| TestHooks {
+        hold_session: Some(hold[i].clone()),
+        ..Default::default()
+    });
+    let [ha, hb] = hooks;
+    let (a, b) = connected_pair(&d.0, ha, hb).await;
+    *hold[0].lock().unwrap() = Some(b.id());
+    *hold[1].lock().unwrap() = Some(a.id());
+    wait_until(CONVERGE, "beide Sitzungen stehen", || {
+        [&a, &b]
+            .iter()
+            .all(|x| x.stats().held_sessions.load(Ordering::SeqCst) > 0)
+    })
+    .await;
+    let release = async {
+        wait_until(CONVERGE, "beide abgeschickt", || {
+            [&a, &b]
+                .iter()
+                .all(|x| x.stats().sent_counts().get("leave") == Some(&1))
+        })
+        .await;
+        for h in &hold {
+            *h.lock().unwrap() = None;
+        }
+    };
+    let (ra, rb, ()) = tokio::join!(a.run.leave(), b.run.leave(), release);
+    assert_eq!((ra, rb), (vec![], vec![]));
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Nur `Left` bestätigt eine Abmeldung. Ein bloßes `Bye` heißt nur, dass die Sitzung endet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_left_confirms_a_leave() {
+    for answers in [&["bye"][..], &["left", "bye"], &["bye", "left"]] {
+        let d = tmp("node-leave-fake");
+        let s = seed(&d.0);
+        let b = dev(&d.0, &s, "dev-b").await;
+        let fake = Identity::generate().unwrap();
+        let peer = SyncPeer {
+            device_id: "dev-fake".into(),
+            name: "Nachgestellt".into(),
+            fingerprint: fake.fingerprint(),
+            address: String::new(),
+            acked: Default::default(),
+            last_seen: None,
+            last_sync: None,
+            last_error: String::new(),
+            app_version: "0.2.0".into(),
+            schema_version: 18,
+            paired_at: 1,
+            last_check: None,
+        };
+        b.store.lock().unwrap().add_sync_peer(&peer).unwrap();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        b.run.connect("dev-fake", l.local_addr().unwrap());
+        let serve = async {
+            let (mut tcp, _) = l.accept().await.unwrap();
+            assert_eq!(tcp.read_u8().await.unwrap(), b'S');
+            let config = server_config(&fake, PeerCheck::Pairing);
+            let mut tls = TlsAcceptor::from(config).accept(tcp).await.unwrap();
+            // Die Begrüßung von B unter eigenem Namen zurück: gleicher Stand, gleiche Bibliothek.
+            let mut hello = read_frame(&mut tls).await;
+            hello["device_id"] = "dev-fake".into();
+            hello["name"] = "Nachgestellt".into();
+            write_frame(&mut tls, &hello).await;
+            while read_frame(&mut tls).await["t"] != "leave" {}
+            for t in answers {
+                write_frame(&mut tls, &serde_json::json!({ "t": t })).await;
+            }
+            tls.shutdown().await.unwrap();
+            // Bis B schließt.
+            let _ = tls.read_to_end(&mut Vec::new()).await;
+        };
+        let leave = async {
+            wait_until(CONVERGE, "verbunden", || !b.run.sessions().is_empty()).await;
+            b.run.leave().await
+        };
+        let ((), missing) = tokio::join!(serve, leave);
+        let want: &[&str] = if answers.contains(&"left") {
+            &[]
+        } else {
+            &["Nachgestellt"]
+        };
+        assert_eq!(missing, want, "{answers:?}");
+        b.run.stop().await;
+    }
+}
+
+/// Lässt sich die Entfernung nicht speichern, gibt es keine Bestätigung.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_removal_is_not_confirmed() {
+    let d = tmp("node-leave-fail");
+    let (a, b) = connected_pair(&d.0, TestHooks::default(), TestHooks::default()).await;
+    rusqlite::Connection::open(d.0.join("dev-a/weile.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER kaputt BEFORE INSERT ON sync_removals
+             BEGIN SELECT RAISE(ABORT, 'kaputt'); END;",
+        )
+        .unwrap();
+    assert_eq!(b.run.leave().await, ["dev-a"]);
+    assert!(a.peer(&b).is_some());
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Ist die Bibliothek gesperrt, dauert `leave` trotzdem nicht viel länger als seine Frist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leave_is_bounded_while_the_library_is_locked() {
+    let d = tmp("node-leave-locked");
+    let (a, b) = connected_pair(&d.0, TestHooks::default(), TestHooks::default()).await;
+    let store = b.store.clone();
+    let (locked_tx, locked) = tokio::sync::oneshot::channel();
+    let (free, freed) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _guard = store.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = freed.recv_timeout(Duration::from_secs(20));
+    });
+    locked.await.unwrap();
+    let start = std::time::Instant::now();
+    let missing = b.run.leave().await;
+    assert!(
+        start.elapsed() < Duration::from_secs(9),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(missing, ["dev-a"], "nicht bestätigt, nicht verschwiegen");
+    free.send(()).unwrap();
+    holder.join().unwrap();
     a.run.stop().await;
     b.run.stop().await;
 }

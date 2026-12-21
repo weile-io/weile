@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use weile_core::{Block, PersonData, Store, SyncPeer};
 use weile_sync::{start, Config, Identity, Running, TestHooks};
 
@@ -232,4 +233,19 @@ pub fn copy_dir(from: &Path, to: &Path) {
             std::fs::copy(e.path(), target).unwrap();
         }
     }
+}
+
+/// Rahmen des Protokolls roh lesen und schreiben (für nachgestellte Gegenstellen).
+pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> serde_json::Value {
+    let len = r.read_u32().await.unwrap() as usize;
+    let mut body = vec![0; len];
+    r.read_exact(&mut body).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, v: &serde_json::Value) {
+    let body = serde_json::to_vec(v).unwrap();
+    w.write_u32(body.len() as u32).await.unwrap();
+    w.write_all(&body).await.unwrap();
+    w.flush().await.unwrap();
 }

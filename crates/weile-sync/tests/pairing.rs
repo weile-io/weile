@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::*;
 use rustls::pki_types::ServerName;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::Receiver;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -81,14 +81,35 @@ fn code(e: &SyncError) -> Option<RejectCode> {
     }
 }
 
-/// B koppelt mit A; beide antworten mit `ok`.
+/// B koppelt mit A; beide antworten mit `ok`. Klingt auf A ein früherer Versuch noch aus
+/// (`Busy`), erneut.
 async fn attempt(a: &mut Manual, b: &mut Manual, ok: bool) -> Result<(), SyncError> {
     let addr = a.run.addr;
-    let (r, (), ()) = tokio::join!(b.run.pair(addr), a.answer(ok), async {
-        let r = b.requests.recv().await.unwrap();
-        r.confirm(ok);
-    });
-    r
+    let limit = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let r = {
+            let pair = b.run.pair(addr);
+            tokio::pin!(pair);
+            let answers = async {
+                tokio::join!(a.answer(ok), async {
+                    b.requests.recv().await.unwrap().confirm(ok);
+                })
+            };
+            tokio::select! {
+                r = &mut pair => r,
+                _ = answers => pair.await,
+            }
+        };
+        // Lehnt eine Seite zuerst ab, bleibt die Anfrage der anderen unbeantwortet liegen.
+        while a.requests.try_recv().is_ok() || b.requests.try_recv().is_ok() {}
+        match r {
+            Err(e) if code(&e) == Some(RejectCode::Busy) => {
+                assert!(std::time::Instant::now() < limit, "bleibt belegt");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            r => return r,
+        }
+    }
 }
 
 async fn refused(a: &mut Manual, b: &mut Manual) {
@@ -142,8 +163,6 @@ async fn one_successful_pairing_closes_the_window() {
     let e = attempt(&mut a, &mut b, false).await.unwrap_err();
     assert_eq!(code(&e), Some(RejectCode::Declined), "{e}");
     assert!(a.run.pairing_allowed_until().is_some());
-    // Der abgelehnte Versuch kann auf A noch ausklingen.
-    tokio::time::sleep(Duration::from_millis(300)).await;
     attempt(&mut a, &mut b, true).await.unwrap();
     wait_until(Duration::from_secs(5), "Fenster zu", || {
         a.run.pairing_allowed_until().is_none()
@@ -166,7 +185,7 @@ async fn joining_also_needs_allow_pairing() {
         .unwrap_err();
     assert_eq!(code(&e.error), Some(RejectCode::PairingClosed), "{e}");
     assert!(!e.key_given_up);
-    assert_eq!(e.still_paired, None);
+    assert_eq!((e.still_paired, e.replaced), (None, false));
     assert!(a.requests.try_recv().is_err() && rx.try_recv().is_err());
     assert_eq!(a.peers(), 0);
     a.run.stop().await;
@@ -188,20 +207,6 @@ async fn other_library_is_refused_before_the_code() {
     assert_eq!((a.peers(), b.peers()), (0, 0));
     a.run.stop().await;
     b.run.stop().await;
-}
-
-async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> serde_json::Value {
-    let len = r.read_u32().await.unwrap() as usize;
-    let mut body = vec![0; len];
-    r.read_exact(&mut body).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, v: &serde_json::Value) {
-    let body = serde_json::to_vec(v).unwrap();
-    w.write_u32(body.len() as u32).await.unwrap();
-    w.write_all(&body).await.unwrap();
-    w.flush().await.unwrap();
 }
 
 /// Was in der Begrüßung statt der Bibliothekskennung stehen muss.

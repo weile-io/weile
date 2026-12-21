@@ -76,8 +76,10 @@ pub(crate) enum Msg {
     /// geschrieben hat. Keine Antwort; die Leseaufgabe verwirft es.
     Ping,
     /// Die Gegenstelle verlässt den Verbund: Ihr Schlüssel (der dieser TLS-Sitzung) wird entfernt,
-    /// endgültig wie jedes Entfernen; Antwort `Bye`. Trägt bewusst keine Kennung.
+    /// endgültig wie jedes Entfernen; Antwort `Left`. Trägt bewusst keine Kennung.
     Leave,
+    /// Bestätigt `Leave`: Die Entfernung ist gespeichert.
+    Left,
     Bye,
     /// Fehler oder Abweisung, nur als Art. Einen Text gibt es auf der Leitung nicht: Was die
     /// Gegenstelle schreibt, wird nie angezeigt; den Text bildet [`peer_error`].
@@ -110,6 +112,7 @@ impl Msg {
             Msg::Pair(_) => "pair",
             Msg::Ping => "ping",
             Msg::Leave => "leave",
+            Msg::Left => "left",
             Msg::Bye => "bye",
             Msg::Error { .. } => "error",
         }

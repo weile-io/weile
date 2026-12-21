@@ -244,7 +244,7 @@ async fn failed_replace_restores_old_library() {
     assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
     let e = r.unwrap_err();
     assert!(e.key_given_up);
-    assert_eq!(e.still_paired, None);
+    assert_eq!((e.still_paired, e.replaced), (None, false));
     assert!(a.store.lock().unwrap().sync_peers().unwrap().is_empty());
 
     // Der Schlüssel ist verbraucht; mit einem neuen klappt der Beitritt.
@@ -543,4 +543,29 @@ async fn failed_reopen_reports_unavailable() {
         s.create_document(now_ms(), TZ, None).is_err(),
         "Platzhalter beschreibbar"
     );
+}
+
+/// Scheitert der Beitritt erst nach dem Ersetzen, sagt der Fehler, dass jetzt As Bibliothek da ist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn error_after_replace_says_so() {
+    let d = tmp("join");
+    let (a, store_b, id_b, _library_b) = two(&d).await;
+    let hooks = TestHooks {
+        after_replace: Some(Arc::new(|| Err("Testhaken: danach".into()))),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
+    let e = join(&config_b, &d.0.join("cfg-b"), a.run.addr, &confirmer(true))
+        .await
+        .unwrap_err();
+    assert!(e.error.to_string().contains("danach"), "{e}");
+    assert!(e.key_given_up && e.replaced);
+    assert_eq!(e.still_paired, None);
+    let s = store_b.lock().unwrap();
+    assert_eq!(
+        s.library_id().unwrap(),
+        a.store.lock().unwrap().library_id().unwrap()
+    );
+    assert!(s.get_document(&id_b).is_err());
+    assert!(s.sync_peers().unwrap().is_empty());
 }

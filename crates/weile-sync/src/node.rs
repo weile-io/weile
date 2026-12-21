@@ -31,7 +31,8 @@
 //! zweite bekommt `Busy`.
 //!
 //! **Verlassen.** [`Running::leave`] schickt `Leave` über alle laufenden Sitzungen. Der Empfänger
-//! entfernt den Schlüssel dieser TLS-Sitzung und bestätigt mit `Bye` ([`Node::peer_left`]).
+//! entfernt den Schlüssel dieser TLS-Sitzung und bestätigt danach mit `Left` ([`Node::peer_left`]); ein `Bye` ist keine
+//! Bestätigung.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -49,7 +50,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use weile_core::{tr, Store, SyncObject, SyncPeer};
 
 use crate::check::{CheckReport, Job, JobKind};
-use crate::hello::{Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
+use crate::hello::{clean, Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
 use crate::pairing::{
     pair_as_initiator, pair_as_responder, refuse_stream, PairingRequest, PairingStream,
 };
@@ -69,12 +70,16 @@ const PREFACE_PAIR: u8 = b'P';
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange wartet `stop` auf das geordnete Ende der Verbindungen, dann wird abgebrochen.
 const STOP_GRACE: Duration = Duration::from_secs(2);
-/// So lange wartet eine Abmeldung (`Leave`) höchstens auf das `Bye` der Gegenstellen.
+/// So lange wartet eine Abmeldung (`Leave`) höchstens auf das `Left` der Gegenstellen.
 pub(crate) const LEAVE_WAIT: Duration = Duration::from_secs(5);
+/// So lange darf der letzte Blick in die Bibliothek am Ende von [`Running::leave`] dauern.
+const LEAVE_RECHECK: Duration = Duration::from_secs(1);
 /// Obergrenze für [`Running::allow_pairing`].
 const MAX_PAIRING_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// Höchstens so viele eingehende Verbindungen zugleich vor dem Ende des TLS-Handshakes.
 pub const MAX_PRE_AUTH: usize = 16;
+/// Höchstlänge (Zeichen) von `last_error`.
+const MAX_ERROR_TEXT: usize = 400;
 /// Wartezeit vor dem ersten erneuten Verbindungsversuch; sie verdoppelt sich je Fehlschlag.
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Längste Wartezeit zwischen zwei Verbindungsversuchen.
@@ -191,6 +196,13 @@ pub struct TestHooks {
     /// Andere Zeit (ms) ohne empfangenes Byte, nach der eine Verbindung tot ist (sonst
     /// `session::DEAD_AFTER`).
     pub dead_ms: Option<u64>,
+    /// Solange gesetzt, wartet `Running::leave` nach dem Lesen der Gegenstellen, bevor es
+    /// `Leave` schickt (`TestStats::held_leaves` zählt die wartenden).
+    pub hold_leave: Option<Arc<AtomicBool>>,
+    /// Beim Beitritt aufgerufen, nachdem die neue Bibliothek eingesetzt ist; `Err` lässt den
+    /// Beitritt dann noch scheitern.
+    #[allow(clippy::type_complexity)]
+    pub after_replace: Option<Arc<dyn Fn() -> std::result::Result<(), String> + Send + Sync>>,
     pub stats: Arc<TestStats>,
 }
 
@@ -226,6 +238,8 @@ pub struct TestStats {
     pub snapshot_chunks: AtomicUsize,
     /// Sitzungen, die wegen `hold_session` stehen geblieben sind.
     pub held_sessions: AtomicUsize,
+    /// Aufrufe von `leave`, die wegen `hold_leave` gewartet haben.
+    pub held_leaves: AtomicUsize,
     /// Entscheidungen, ob Anhänge aufgeräumt werden dürfen (gleich mit welchem Ergebnis).
     pub gc_checks: AtomicUsize,
     /// Aufräumläufe für Anhänge, nachdem alle Gegenstellen abgeglichen waren.
@@ -438,40 +452,72 @@ impl Running {
 
     /// Meldet dieses Gerät bei allen gekoppelten Geräten ab (`Leave`): Wer verbunden ist, entfernt
     /// seinen Schlüssel sofort und endgültig und gibt das an die übrigen weiter. Wartet
-    /// höchstens 5 s auf die Bestätigungen (alle gleichzeitig). Liefert die Namen der Geräte, die
+    /// insgesamt höchstens 5 s (bei gesperrter Bibliothek 1 s mehr). Liefert die Namen der Geräte, die
     /// nicht bestätigt haben (auch der nicht verbundenen): Dort steht dieses Gerät womöglich noch
-    /// in der Liste.
+    /// in der Liste. Nicht genannt wird, wer sich selbst gerade abgemeldet hat.
     ///
     /// Der eigene Schlüssel ist danach in jedem Fall verbraucht. Hier ändert sich nichts: Die App
     /// hält den Knoten an, ruft `Store::leave_sync` auf und wirft den Schlüssel weg.
     pub async fn leave(&self) -> Vec<String> {
-        // Vor dem Senden lesen: Verlässt die Gegenstelle zugleich, verschwindet ihre Zeile.
-        let peers = with_store(&self.node.store, |s| {
+        let deadline = tokio::time::Instant::now() + LEAVE_WAIT;
+        let read = with_store(&self.node.store, |s| {
             let mut peers = Vec::new();
             for p in s.sync_peers()? {
                 if !s.peer_removed(&p.fingerprint)? {
-                    peers.push((p.device_id, p.name));
+                    peers.push(p);
                 }
             }
             Ok(peers)
-        })
-        .await;
+        });
+        let peers = tokio::time::timeout_at(deadline, read).await;
+        if let Some(hold) = self.node.hooks.hold_leave.as_ref() {
+            let stats = &self.node.hooks.stats;
+            stats.held_leaves.fetch_add(1, Ordering::SeqCst);
+            while hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
         let mut waiting = self.node.send_leave();
-        // Bibliothek nicht lesbar: wenigstens die verbundenen, mit ihrer Kennung.
-        let peers =
-            peers.unwrap_or_else(|_| waiting.keys().map(|id| (id.clone(), id.clone())).collect());
-        let deadline = tokio::time::Instant::now() + LEAVE_WAIT;
+        let Ok(Ok(peers)) = peers else {
+            // Bibliothek nicht lesbar: `Leave` ist unterwegs, bestätigt hat niemand. Wenigstens
+            // die verbundenen Geräte nennen, mit ihrer Kennung.
+            let mut ids: Vec<String> = waiting.into_keys().collect();
+            ids.sort();
+            return ids;
+        };
         let mut missing = Vec::new();
-        for (id, name) in peers {
-            let confirmed = match waiting.remove(&id) {
-                Some(bye) => matches!(tokio::time::timeout_at(deadline, bye).await, Ok(Ok(()))),
+        for p in peers {
+            let confirmed = match waiting.remove(&p.device_id) {
+                Some(left) => matches!(tokio::time::timeout_at(deadline, left).await, Ok(Ok(()))),
                 None => false,
             };
             if !confirmed {
-                missing.push(name);
+                missing.push(p);
             }
         }
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        // Wer inzwischen hier entfernt ist (er hat zugleich verlassen), braucht nichts mehr. Die
+        // Entfernung ist gespeichert, bevor seine Sitzung endet.
+        let fps: Vec<String> = missing.iter().map(|p| p.fingerprint.clone()).collect();
+        let check = with_store(&self.node.store, move |s| {
+            let mut still = Vec::new();
+            for fp in &fps {
+                still.push(s.peer_by_fingerprint(fp)?.is_some());
+            }
+            Ok(still)
+        });
+        let still = match tokio::time::timeout(LEAVE_RECHECK, check).await {
+            Ok(Ok(still)) => still,
+            _ => vec![true; missing.len()],
+        };
         missing
+            .into_iter()
+            .zip(still)
+            .filter(|(_, still)| *still)
+            .map(|(p, _)| p.name)
+            .collect()
     }
 
     /// Entfernt die Gegenstelle `device_id` auf allen Geräten: Sie wird hier sofort getrennt und
@@ -630,7 +676,7 @@ struct Slot {
     /// Zur Schreibaufgabe, am Ablauf der Sitzung vorbei: `Leave` geht auch raus, während sie
     /// beschäftigt ist.
     out: mpsc::UnboundedSender<Out>,
-    /// `Leave` ist unterwegs: Das `Bye` der Gegenstelle bestätigt es.
+    /// `Leave` ist unterwegs: Das `Left` der Gegenstelle bestätigt es.
     leaving: Option<oneshot::Sender<()>>,
 }
 
@@ -905,7 +951,7 @@ impl Node {
     }
 
     /// Schickt `Leave` über alle laufenden Sitzungen. Je Gegenstelle ein Empfänger, der bei ihrem
-    /// `Bye` auslöst; endet die Sitzung ohne, bekommt er einen Fehler.
+    /// `Left` auslöst; endet die Sitzung ohne, bekommt er einen Fehler.
     fn send_leave(&self) -> HashMap<String, oneshot::Receiver<()>> {
         let mut waiting = HashMap::new();
         for (id, slot) in lock_plain(&self.sessions).iter_mut() {
@@ -919,10 +965,8 @@ impl Node {
         waiting
     }
 
-    /// `Bye` der Gegenstelle über die Sitzung `conn`: bestätigt ein `Leave`, falls eines
-    /// unterwegs war. (Ein `Bye` aus anderem Grund kann sich damit kreuzen; dann liest die
-    /// Gegenstelle das `Leave` noch beim Verabschieden, siehe `session`.)
-    pub(crate) fn bye_received(&self, peer: &str, conn: u64) {
+    /// `Left` der Gegenstelle über die Sitzung `conn`: Sie hat dieses Gerät entfernt.
+    pub(crate) fn left_received(&self, peer: &str, conn: u64) {
         let mut map = lock_plain(&self.sessions);
         if let Some(tx) = map
             .get_mut(peer)
@@ -931,6 +975,13 @@ impl Node {
         {
             let _ = tx.send(());
         }
+    }
+
+    /// Wartet über die Sitzung `conn` noch ein `Leave` auf seine Bestätigung?
+    pub(crate) fn leave_pending(&self, peer: &str, conn: u64) -> bool {
+        lock_plain(&self.sessions)
+            .get(peer)
+            .is_some_and(|s| s.conn == conn && s.leaving.is_some())
     }
 
     /// Das Gerät mit dem Schlüssel `fingerprint` hat sich abgemeldet (`Leave`): entfernen wie
@@ -1265,6 +1316,8 @@ impl Node {
             SyncError::Paused(text) => text.clone(),
             e => e.to_string(),
         };
+        // Texte des Kerns nennen Kennungen aus dem Paket der Gegenstelle.
+        let text = clean(&text, MAX_ERROR_TEXT);
         let _ = self
             .update_peer(device_id, move |p| p.last_error = text)
             .await;
@@ -1595,10 +1648,8 @@ fn job_ended() -> SyncError {
 mod tests {
     use super::*;
 
-    /// Eine Abmeldung gilt nur dem Schlüssel ihrer Verbindung: Ist die Gerätekennung inzwischen
-    /// mit einem neuen Schlüssel gekoppelt, bleibt sie.
-    #[tokio::test]
-    async fn leave_affects_only_the_key_of_the_session() {
+    /// Knoten „dev-a“ ohne Port, gekoppelt mit „dev-b“ (Schlüssel `bbb…`).
+    fn node_with_peer() -> (Arc<Node>, SyncPeer) {
         let store = Store::open_in_memory()
             .unwrap()
             .with_device("dev-a")
@@ -1613,11 +1664,10 @@ mod tests {
             PathBuf::new(),
         );
         let node = Node::new(config, "dev-a".into(), mpsc::channel(1).0);
-        let (old, new) = ("a".repeat(64), "b".repeat(64));
         let peer = SyncPeer {
             device_id: "dev-b".into(),
             name: "B".into(),
-            fingerprint: new.clone(),
+            fingerprint: "b".repeat(64),
             address: String::new(),
             acked: Default::default(),
             last_seen: None,
@@ -1629,11 +1679,34 @@ mod tests {
             last_check: None,
         };
         lock(&node.store).unwrap().add_sync_peer(&peer).unwrap();
+        (node, peer)
+    }
+
+    /// Eine Abmeldung gilt nur dem Schlüssel ihrer Verbindung: Ist die Gerätekennung inzwischen
+    /// mit einem neuen Schlüssel gekoppelt, bleibt sie.
+    #[tokio::test]
+    async fn leave_affects_only_the_key_of_the_session() {
+        let (node, peer) = node_with_peer();
+        let (old, new) = ("a".repeat(64), peer.fingerprint.clone());
         node.peer_left(&old).await.unwrap();
         assert_eq!(lock(&node.store).unwrap().sync_peers().unwrap(), [peer]);
         node.peer_left(&new).await.unwrap();
         let s = lock(&node.store).unwrap();
         assert!(s.sync_peers().unwrap().is_empty() && s.peer_removed(&new).unwrap());
+    }
+
+    /// Texte aus Einspielfehlern nennen Kennungen aus dem Paket: ungeprüfter Text.
+    #[tokio::test]
+    async fn recorded_errors_are_cleaned_and_capped() {
+        let (node, peer) = node_with_peer();
+        let evil = format!("Eintrag \u{202E}b\n\u{200B}{}", "x".repeat(5000));
+        let e = SyncError::Core(weile_core::Error::Invalid(evil));
+        node.record_error(&peer.device_id, &e).await;
+        let text = lock(&node.store).unwrap().sync_peers().unwrap()[0]
+            .last_error
+            .clone();
+        assert!(text.contains("Eintrag bx"), "{text}");
+        assert_eq!(text.chars().count(), MAX_ERROR_TEXT);
     }
 
     #[test]

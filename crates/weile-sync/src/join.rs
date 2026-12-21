@@ -23,7 +23,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,6 +55,8 @@ const SNAPSHOT_WAIT: Duration = Duration::from_secs(120);
 /// diesem Abstand versucht B die festgenagelte Verbindung.
 const CONNECT_TRIES: u32 = 10;
 const CONNECT_PAUSE: Duration = Duration::from_millis(200);
+/// Frist für alle Versuche zusammen.
+const GREET_WAIT: Duration = Duration::from_secs(15);
 /// Obergrenze für einen empfangenen Schnappschuss (8 GiB).
 const MAX_SNAPSHOT: u64 = 8 << 30;
 /// Anhänge nach dem Beitritt: Ohne Fortschritt so lange wird aufgegeben (der Knoten holt den Rest
@@ -87,6 +89,9 @@ pub struct JoinError {
     /// Name des anderen Geräts, wenn es die Abmeldung nicht bestätigt hat: Dort steht dieses
     /// Gerät womöglich noch in der Liste und ist von Hand zu entfernen.
     pub still_paired: Option<String>,
+    /// Die Bibliothek des anderen Geräts liegt schon an Stelle der bisherigen (die steht in der
+    /// Sicherung „vor-sync“); der Fehler kam erst danach. `false`: Es ist die bisherige.
+    pub replaced: bool,
 }
 
 /// Tritt der Bibliothek des Geräts unter `address` bei (siehe Moduldoku). Die Kopplungsanfrage
@@ -138,12 +143,24 @@ pub async fn join(
         error,
         key_given_up: false,
         still_paired: None,
+        replaced: false,
     };
     let old_id = own_device_id(&config.store).map_err(not_paired_yet)?;
     let device_id = device::new_id();
     let node = join_node(config, &device_id, requests).map_err(not_paired_yet)?;
     let peer = node.pair(address, true).await.map_err(not_paired_yet)?;
-    match take_over(config, config_dir, address, &node, old_id, peer.clone()).await {
+    let replaced = Arc::new(AtomicBool::new(false));
+    match take_over(
+        config,
+        config_dir,
+        address,
+        &node,
+        old_id,
+        peer.clone(),
+        replaced.clone(),
+    )
+    .await
+    {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
             let confirmed = give_up(&node, &peer, address).await;
@@ -151,6 +168,7 @@ pub async fn join(
                 error,
                 key_given_up: true,
                 still_paired: (!confirmed).then_some(peer.name),
+                replaced: replaced.load(Ordering::SeqCst),
             })
         }
     }
@@ -165,7 +183,7 @@ async fn give_up(node: &Arc<Node>, peer: &SyncPeer, address: SocketAddr) -> bool
         let (mut r, mut w) = greet(node, peer, address).await?;
         write_msg(&mut w, &Msg::Leave).await?;
         match read_small(&mut r).await? {
-            Msg::Bye => Ok(()),
+            Msg::Left => Ok(()),
             Msg::Error { code } => Err(peer_error(&code)),
             _ => Err(unexpected()),
         }
@@ -190,7 +208,8 @@ fn join_node(
     ))
 }
 
-/// Alles nach der Kopplung: Schnappschuss holen, Bibliothek ersetzen, Anhänge holen.
+/// Alles nach der Kopplung: Schnappschuss holen, Bibliothek ersetzen, Anhänge holen. `replaced`
+/// sagt auch bei einem Fehler, ob die Bibliothek schon ersetzt ist.
 async fn take_over(
     config: &Config,
     config_dir: &Path,
@@ -198,6 +217,7 @@ async fn take_over(
     node: &Arc<Node>,
     old_id: String,
     peer: SyncPeer,
+    replaced: Arc<AtomicBool>,
 ) -> Result<JoinOutcome> {
     let part = config.db_dir.join(PART_FILE);
     // Auch bei Abbruch (Future fallen gelassen) bleibt keine Teildatei liegen. Ab dem Ersetzen
@@ -229,6 +249,8 @@ async fn take_over(
         device_id: node.device_id.clone(),
         peer: fresh,
         hook: config.test.before_replace.clone(),
+        after: config.test.after_replace.clone(),
+        replaced,
     };
     let report = blocking_result(move || swap.run()).await?;
     let device_id = report.device_id.clone();
@@ -247,7 +269,7 @@ async fn take_over(
     })
 }
 
-/// Testhaken vor dem Ersetzen.
+/// Testhaken vor und nach dem Ersetzen.
 type ReplaceHook = Arc<dyn Fn() -> std::result::Result<(), String> + Send + Sync>;
 
 /// Tauschen, Ersetzen und Wiederöffnen der Bibliothek in einem Blocking-Abschnitt.
@@ -265,6 +287,9 @@ struct Swap {
     /// Gegenstelle für die neue Bibliothek.
     peer: SyncPeer,
     hook: Option<ReplaceHook>,
+    after: Option<ReplaceHook>,
+    /// Wird gesetzt, sobald die Datei ersetzt ist (auch wenn danach noch etwas scheitert).
+    replaced: Arc<AtomicBool>,
 }
 
 impl Swap {
@@ -317,6 +342,7 @@ impl Swap {
                 };
             }
         };
+        self.replaced.store(true, Ordering::SeqCst);
         // Ab hier ist die Datei ersetzt. `join_from_snapshot` behält die übergebene, neue
         // Kennung (der Schnappschuss kann sie nicht kennen); nur falls doch nicht, neu speichern.
         let saved = if report.device_id == self.device_id {
@@ -347,6 +373,9 @@ impl Swap {
         *guard = s;
         saved?;
         paired?;
+        if let Some(after) = &self.after {
+            after().map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
+        }
         Ok(report)
     }
 }
@@ -395,10 +424,30 @@ async fn greet(
         }
         Ok((r, w))
     };
+    retry(GREET_WAIT, attempt).await
+}
+
+/// Führt `attempt` bei Netz- und TLS-Fehlern erneut aus, höchstens [`CONNECT_TRIES`]-mal und
+/// zusammen höchstens `limit` lang.
+async fn retry<T, F: std::future::Future<Output = Result<T>>>(
+    limit: Duration,
+    mut attempt: impl FnMut() -> F,
+) -> Result<T> {
+    let deadline = tokio::time::Instant::now() + limit;
     let mut tries = 1;
+    let mut last = None;
     loop {
-        match attempt().await {
-            Err(SyncError::Io(_) | SyncError::Tls(_)) if tries < CONNECT_TRIES => {
+        let Ok(r) = tokio::time::timeout_at(deadline, attempt()).await else {
+            return Err(last.unwrap_or_else(|| {
+                SyncError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    tr!("Zeitüberschreitung beim Verbinden", "Connection timed out"),
+                ))
+            }));
+        };
+        match r {
+            Err(e @ (SyncError::Io(_) | SyncError::Tls(_))) if tries < CONNECT_TRIES => {
+                last = Some(e);
                 tries += 1;
                 tokio::time::sleep(CONNECT_PAUSE).await;
             }
@@ -553,7 +602,7 @@ impl Drop for RemoveOnDrop {
 }
 
 /// Seite A: Auf `SnapshotReq` den Schnappschuss liefern, dann verabschieden; auf `Leave` die
-/// Kopplung zurücknehmen und mit `Bye` bestätigen. Nur über eine
+/// Kopplung zurücknehmen und mit `Left` bestätigen. Nur über eine
 /// festgenagelte Sitzungsverbindung zu einem gekoppelten Gerät erreichbar.
 ///
 /// `peer` ist die beitretende Gegenstelle, `since` der Vergessens-Zähler von vor ihrem
@@ -570,7 +619,10 @@ pub(crate) async fn serve_snapshot(
         Msg::SnapshotReq => {}
         // Der Beitritt ist drüben gescheitert: Kopplung zurücknehmen (siehe `give_up`).
         Msg::Leave => {
-            let done = node.peer_left(&peer.fingerprint).await;
+            let mut done = node.peer_left(&peer.fingerprint).await;
+            if done.is_ok() {
+                done = write_msg(&mut w, &Msg::Left).await;
+            }
             farewell_early(&mut w, &mut r, done.as_ref().err()).await;
             return done;
         }
@@ -652,4 +704,36 @@ pub(crate) async fn serve_snapshot(
     drop(file);
     farewell_early(&mut w, &mut r, None).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Eine Gesamtfrist über alle Versuche; ein hängender zählt mit.
+    #[tokio::test]
+    async fn retry_has_one_overall_deadline() {
+        let limit = Duration::from_millis(500);
+        let start = std::time::Instant::now();
+        let r: Result<()> = retry(limit, std::future::pending).await;
+        assert!(matches!(&r, Err(SyncError::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut));
+        // Der letzte echte Fehler ist aussagekräftiger als „Zeitüberschreitung“.
+        let mut n = 0;
+        let r: Result<()> = retry(limit, || {
+            n += 1;
+            let hang = n > 1;
+            async move {
+                if hang {
+                    std::future::pending::<()>().await;
+                }
+                Err(SyncError::Io(std::io::ErrorKind::ConnectionRefused.into()))
+            }
+        })
+        .await;
+        assert!(
+            matches!(&r, Err(SyncError::Io(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused),
+            "{r:?}"
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
 }
