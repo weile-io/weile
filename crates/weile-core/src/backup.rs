@@ -6,8 +6,7 @@
 //! - Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>-<dev8>.db` (UTC), damit die Liste ohne Datenbank
 //!   auskommt und sich nach Namen sortieren lässt. `<dev8>` sind die letzten 8 Hex-Zeichen der
 //!   Gerätekennung ohne Bindestriche (bei UUID v7 der Zufallsteil, der Anfang ist ein Zeitstempel); so überschreiben sich zwei Geräte im selben Ordner nicht und
-//!   räumen einander nichts weg. Ältere Namen ohne Kürzel bleiben lesbar (am lokalen Ort räumt sie
-//!   jedes Gerät auf, am zweiten nur eines ohne Kennung).
+//!   räumen einander nichts weg (siehe [`prune_library`]). Ältere Namen ohne Kürzel bleiben lesbar.
 //! - Aufbewahrung: je Tag, Woche und Monat der jüngste Stand (7/4/12). Sicherungen vor einer
 //!   Migration, vor einer Wiederherstellung und von Hand bleiben zusätzlich 30 Tage.
 //! - Wiederherstellen über die Backup-API von SQLite in die laufende Verbindung; vorher wird der
@@ -255,13 +254,75 @@ pub fn device_of(file_name: &str) -> Option<String> {
     parse_full(file_name).and_then(|p| p.2)
 }
 
-/// Wie [`prune`], aber nur Sicherungen mit einem Kürzel aus `tags`
-/// ([`crate::Store::device_tags`]) und alte ohne Kürzel; Sicherungen anderer Geräte im selben
-/// Ordner bleiben unangetastet.
-pub fn prune_device(dir: &Path, now: i64, tags: &[String]) -> Result<Vec<String>> {
-    prune_matching(dir, now, |b| {
-        device_of(&b.file_name).is_none_or(|t| tags.contains(&t))
-    })
+/// Kürzel in Dateinamen, soweit bekannt ist, zu wem sie gehören ([`crate::Store::backup_tags`]). Alle
+/// übrigen sind verwaist: Wird eine Bibliothek abwechselnd auf zwei Rechnern benutzt, bekommt sie bei
+/// jedem Wechsel eine neue Gerätekennung, und jeder kennt nur seine letzten.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tags {
+    /// Dieses Gerät, auch unter früheren Kennungen. Leer, wenn seine Kennung gerade nicht bekannt ist.
+    pub own: Vec<String>,
+    /// Gekoppelte Geräte; sie räumen ihre Sicherungen selbst auf.
+    pub peers: Vec<String>,
+}
+
+impl Tags {
+    /// Von `list` (neueste zuerst) je gekoppeltem Gerät die neueste Sicherung.
+    pub(crate) fn newest_of_peers(&self, list: &[BackupInfo]) -> HashSet<String> {
+        newest_per_tag(list, |tag| self.peers.iter().any(|p| p == tag))
+    }
+}
+
+/// Von `list` (neueste zuerst) je Kürzel, für das `wanted` zutrifft, die neueste Sicherung.
+fn newest_per_tag(list: &[BackupInfo], wanted: impl Fn(&str) -> bool) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    let newest = list
+        .iter()
+        .filter(|b| device_of(&b.file_name).is_some_and(|tag| wanted(&tag) && seen.insert(tag)));
+    newest.map(|b| b.file_name.clone()).collect()
+}
+
+/// Räumt den Ordner der Bibliothek `library` nach der Aufbewahrung auf, über alle Kürzel zusammen:
+/// Sicherungen dieses Geräts, ohne Kürzel und verwaiste. Unangetastet bleiben die der gekoppelten
+/// Geräte (sie räumen selbst auf; Weile kann denselben Ordner auf mehreren Geräten benutzen), solange
+/// sie jünger als 12 Monate sind oder die neueste ihres Geräts, und verwaiste einer anderen
+/// Bibliothek. Von einem verwaisten Kürzel bleibt eine Woche lang auch die neueste: Vielleicht gehört
+/// es doch einem Gerät, das dieses nur noch nicht kennt.
+pub(crate) fn prune_library(
+    dir: &Path,
+    now: i64,
+    library: Option<&str>,
+    tags: &Tags,
+) -> Result<Vec<String>> {
+    let own = |b: &BackupInfo| device_of(&b.file_name).is_none_or(|t| tags.own.contains(&t));
+    let this = |b: &BackupInfo| {
+        library.is_some() && library_id_of(&dir.join(&b.file_name)).as_deref() == library
+    };
+    let peer = |b: &BackupInfo| device_of(&b.file_name).is_some_and(|t| tags.peers.contains(&t));
+    let all = list(dir)?;
+    let newest = tags.newest_of_peers(&all);
+    let mut removed = Vec::new();
+    for b in all.iter().filter(|b| peer(b) && !own(b)) {
+        if now - b.created_at > LONGEST_KEEP_MS && !newest.contains(&b.file_name) && this(b) {
+            std::fs::remove_file(dir.join(&b.file_name))?;
+            removed.push(b.file_name.clone());
+        }
+    }
+    let recent = newest_per_tag(&all, |tag| !tags.own.iter().any(|t| t == tag));
+    let spared = |b: &BackupInfo| {
+        now - b.created_at < KEEP_DAYS as i64 * DAY && recent.contains(&b.file_name)
+    };
+    let ours: Vec<_> = all
+        .into_iter()
+        .filter(|b| own(b) || (!peer(b) && this(b)))
+        .collect();
+    let keep = keep_set(&ours, now);
+    for b in ours {
+        if !keep.contains(&b.file_name) && !spared(&b) {
+            std::fs::remove_file(dir.join(&b.file_name))?;
+            removed.push(b.file_name);
+        }
+    }
+    Ok(removed)
 }
 
 /// Wie [`prune`], aber nur für die Sicherungen, für die `ours` zutrifft. Alle anderen bleiben
@@ -485,6 +546,26 @@ impl crate::Store {
         tags
     }
 
+    /// Zu wem die Kürzel in den Namen der Sicherungen gehören.
+    pub fn backup_tags(&self) -> Result<Tags> {
+        let peers = self.sync_peers()?;
+        let mut tags = Tags {
+            own: self.device_tags(),
+            peers: peers.iter().map(|p| device_tag(&p.device_id)).collect(),
+        };
+        tags.peers.retain(|t| !tags.own.contains(t));
+        Ok(tags)
+    }
+
+    fn prune_backups(&self, dir: &Path, now: i64) -> Result<Vec<String>> {
+        prune_library(
+            dir,
+            now,
+            self.library_id()?.as_deref(),
+            &self.backup_tags()?,
+        )
+    }
+
     /// Zielordner der Sicherungen: der gewählte, sonst `default_dir`.
     pub fn backup_dir(&self, default_dir: &Path) -> PathBuf {
         configured_dir(&self.conn, default_dir)
@@ -496,7 +577,7 @@ impl crate::Store {
         // Anhänge zuerst: Sie ändern sich nie und werden nur ergänzt, nie neu kopiert.
         self.mirror_attachments(&dir)?;
         let info = create(&self.conn, &dir, reason, now, self.device_id())?;
-        prune_device(&dir, now, &self.device_tags())?;
+        self.prune_backups(&dir, now)?;
         Ok(info)
     }
 
@@ -630,7 +711,7 @@ impl crate::Store {
         }
         self.refresh_after_restore()?;
         self.restore_attachments(&dir)?;
-        prune_device(&dir, now, &self.device_tags())?;
+        self.prune_backups(&dir, now)?;
         Ok(self.device_id().to_string())
     }
 }

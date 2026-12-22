@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use weile_core::backup::{self, Reason};
+use weile_core::backup::{self, Reason, Tags};
 use weile_core::library::{self, JoinReport};
 use weile_core::*;
 
@@ -359,7 +359,7 @@ fn old_device_backups_are_pruned_too() {
             others.push(name);
         }
     }
-    second::sync(&id, &s.device_tags(), &bdir, &cloud, day(9)).unwrap();
+    second::sync(&id, &s.backup_tags().unwrap(), &bdir, &cloud, day(9)).unwrap();
     drop(s);
 
     // Die Bibliothek weiß ihre Kennung nicht mehr und bekommt eine neue.
@@ -376,7 +376,7 @@ fn old_device_backups_are_pruned_too() {
     assert_eq!(s.device_tags(), tags);
     for i in 11..40 {
         s.backup_now(&bdir, Reason::Daily, day(i)).unwrap();
-        second::sync(&id, &s.device_tags(), &bdir, &cloud, day(i)).unwrap();
+        second::sync(&id, &s.backup_tags().unwrap(), &bdir, &cloud, day(i)).unwrap();
     }
     let with_tag = |dir: &Path, tag: &str| {
         let all = backup::list(dir).unwrap();
@@ -482,7 +482,7 @@ fn part_files_are_never_copied() {
     std::fs::create_dir_all(&cloud).unwrap();
     std::fs::create_dir_all(bdir.join("attachments/.part")).unwrap();
     std::fs::write(bdir.join("attachments/.part/halb"), b"ha").unwrap();
-    second::sync("x", &[], &bdir, &cloud, T0).unwrap();
+    second::sync("x", &Tags::default(), &bdir, &cloud, T0).unwrap();
     for copy in ["umzug", "bk", "cloud"] {
         let att = d.0.join(copy).join("attachments");
         assert_eq!(std::fs::read_dir(&att).unwrap().count(), 1, "{copy}");
