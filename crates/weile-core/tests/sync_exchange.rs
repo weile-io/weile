@@ -1220,3 +1220,77 @@ fn float_props_converge_after_foreign_title_change() {
     assert_eq!(a.get_document(&id).unwrap(), b.get_document(&id).unwrap());
     assert_eq!(a.sync_digest().unwrap().root, b.sync_digest().unwrap().root);
 }
+
+/// Text der obersten Blöcke.
+fn texts(blocks: &[Block]) -> Vec<String> {
+    blocks
+        .iter()
+        .map(|b| {
+            b.content.as_ref().unwrap()[0]["text"]
+                .as_str()
+                .unwrap()
+                .into()
+        })
+        .collect()
+}
+
+/// Beim Tippen in einer offenen Notiz kommt von B eine Zeile, und das nächste Speichern hier löscht sie
+/// wieder (bekannte Grenze). In der Historie steht sie trotzdem, auf beiden Geräten, auch mitten in
+/// einer zusammengefassten Bearbeitungsphase.
+#[test]
+fn overwritten_text_of_another_device_stays_in_the_history() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    let t = T0 + 5 * MIN;
+    a.save_document(&id, &[para("b0", "eins, ich")], t).unwrap();
+    sync(&a, &mut b).unwrap();
+    // Mitten in der Phase von A, und ein Absatz, den B neu schreibt.
+    let line = [para("b0", "eins, ich"), para("x", "Zeile von B")];
+    b.save_document(&id, &line, t + 3000).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert_eq!(texts(&a.get_document(&id).unwrap().blocks).len(), 2);
+    a.save_document(&id, &[para("b0", "eins, ich tippe")], t + 5000)
+        .unwrap();
+    a.save_document(&id, &[para("b0", "eins, ich tippe weiter")], t + 9000)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    for s in [&a, &b] {
+        assert_eq!(
+            texts(&s.get_document(&id).unwrap().blocks),
+            ["eins, ich tippe weiter"]
+        );
+        let points: Vec<i64> = s.history(&id).unwrap().iter().map(|p| p.at).collect();
+        // Die eigenen Zwischenstände bleiben zusammengefasst.
+        assert_eq!(points, [T0 + MIN, t + 3000, t + 9000]);
+        let at = texts(&s.document_at(&id, t + 3000).unwrap());
+        assert_eq!(at[1], "Zeile von B");
+        let last = texts(&s.document_at(&id, t + 9000).unwrap());
+        assert_eq!(last, ["eins, ich tippe weiter"]);
+    }
+}
+
+/// Beide tippen gleichzeitig am selben Absatz: Die Punkte zeigen je die Fassung ihres Geräts, auch wenn
+/// die andere später begann.
+#[test]
+fn points_of_overlapping_phases_show_their_own_version() {
+    let (_d, mut a, mut b) = pair();
+    let id = filled(&mut a, &["eins"]);
+    sync(&a, &mut b).unwrap();
+    let t = T0 + 5 * MIN;
+    for (at, text) in [(0, "B"), (4000, "B tippt"), (8000, "B tippt lange")] {
+        b.save_document(&id, &[para("b0", text)], t + at).unwrap();
+    }
+    a.save_document(&id, &[para("b0", "A")], t + 2000).unwrap();
+    a.save_document(&id, &[para("b0", "A dazwischen")], t + 5000)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        let points: Vec<i64> = s.history(&id).unwrap().iter().map(|p| p.at).collect();
+        assert_eq!(points, [T0 + MIN, t + 5000, t + 8000]);
+        let at = |at: i64| texts(&s.document_at(&id, at).unwrap());
+        assert_eq!(at(t + 5000), ["A dazwischen"]);
+        assert_eq!(at(t + 8000), ["B tippt lange"]);
+    }
+}

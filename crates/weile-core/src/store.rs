@@ -771,32 +771,62 @@ impl Store {
 
     // ------------------------------------------------------------------ Historie
 
+    /// Kennungen, unter denen dieses Gerät Fassungen geschrieben hat (auch früher, auch ohne Kennung),
+    /// als JSON für `json_each`.
+    fn own_devices(&self) -> Result<String> {
+        let mut ids = vec!["", self.stamper.device()];
+        ids.extend(self.former_devices.iter().map(String::as_str));
+        Ok(serde_json::to_string(&ids)?)
+    }
+
     /// Zeitpunkte, zu denen sich Inhalt oder Struktur geändert haben (aufsteigend).
     /// Jeder Punkt ist das Ende einer (ggf. zusammengefassten) Bearbeitungsphase.
     pub fn history(&self, id: &str) -> Result<Vec<HistoryPoint>> {
         load_meta(&self.conn, id)?;
-        // Punkte, die mitten in einer (zusammengefassten) Bearbeitungsphase liegen, entfallen:
-        // dort zeigt die Rekonstruktion ohnehin schon das Ende der Phase.
+        // Punkte, die mitten in einer (zusammengefassten) Bearbeitungsphase desselben Geräts liegen,
+        // entfallen: dort zeigt die Rekonstruktion ohnehin schon das Ende der Phase. Was währenddessen
+        // von einem anderen Gerät kam, bleibt ein Punkt: Am Ende der Phase ist es vielleicht schon
+        // überschrieben, und nirgends sonst wäre es zu sehen.
         let mut stmt = self.conn.prepare(
-            "SELECT x FROM (SELECT last_edit AS x FROM block_versions WHERE document_id = ?1 \
-             UNION SELECT last_edit FROM structure_versions WHERE document_id = ?1) \
-             WHERE NOT EXISTS (SELECT 1 FROM block_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
-             AND NOT EXISTS (SELECT 1 FROM structure_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
+            "WITH spans AS (SELECT valid_from, last_edit, \
+                 CASE WHEN origin_device IN (SELECT value FROM json_each(?2)) THEN '' ELSE origin_device END AS device \
+               FROM (SELECT valid_from, last_edit, origin_device FROM block_versions WHERE document_id = ?1 \
+                 UNION SELECT valid_from, last_edit, origin_device FROM structure_versions WHERE document_id = ?1)) \
+             SELECT DISTINCT last_edit AS x FROM spans p \
+             WHERE NOT EXISTS (SELECT 1 FROM spans v WHERE v.device = p.device \
+               AND v.valid_from <= p.last_edit AND p.last_edit < v.last_edit) \
              ORDER BY x",
         )?;
-        let rows = stmt.query_map([id], |r| Ok(HistoryPoint { at: r.get(0)? }))?;
+        let rows = stmt.query_map(params![id, self.own_devices()?], |r| {
+            Ok(HistoryPoint { at: r.get(0)? })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Rekonstruiert den Block-Baum zum Zeitpunkt `at`.
+    /// Rekonstruiert den Block-Baum zum Zeitpunkt `at`: je Block (und für die Struktur) die jüngste
+    /// Fassung, die da schon begonnen hatte, mit ihrem Inhalt vom Ende ihrer Bearbeitungsphase.
+    ///
+    /// Haben auch andere Geräte an dem Dokument geschrieben, überlappen sich ihre Phasen. Dann zählt für
+    /// eine abgeschlossene Phase ihr Ende: Sonst zeigte der Punkt einer Fassung nicht sie, sondern
+    /// eine, die später begann, aber früher endete.
     pub fn document_at(&self, id: &str, at: i64) -> Result<Vec<Block>> {
         load_meta(&self.conn, id)?;
+        let shared: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM (SELECT origin_device FROM block_versions WHERE document_id = ?1 \
+               UNION SELECT origin_device FROM structure_versions WHERE document_id = ?1) \
+             WHERE origin_device NOT IN (SELECT value FROM json_each(?2)))",
+            params![id, self.own_devices()?],
+            |r| r.get(0),
+        )?;
+        const SINCE: &str = "CASE WHEN ?3 AND last_edit <= ?2 THEN last_edit ELSE valid_from END";
         let structure: Option<String> = self
             .conn
             .query_row(
-                "SELECT structure FROM structure_versions WHERE document_id = ?1 AND valid_from <= ?2 \
-                 ORDER BY valid_from DESC, version_id DESC LIMIT 1",
-                params![id, at],
+                &format!(
+                    "SELECT structure FROM structure_versions WHERE document_id = ?1 AND valid_from <= ?2 \
+                     ORDER BY {SINCE} DESC, version_id DESC LIMIT 1"
+                ),
+                params![id, at, shared],
                 |r| r.get(0),
             )
             .optional()?;
@@ -805,12 +835,12 @@ impl Store {
         };
         let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT block_id, op, type, props, content FROM block_versions \
-             WHERE document_id = ?1 AND valid_from <= ?2 ORDER BY valid_from, version_id",
-        )?;
+             WHERE document_id = ?1 AND valid_from <= ?2 ORDER BY {SINCE}, version_id"
+        ))?;
         let mut contents: HashMap<String, FlatBlock> = HashMap::new();
-        let mut rows = stmt.query(params![id, at])?;
+        let mut rows = stmt.query(params![id, at, shared])?;
         while let Some(r) = rows.next()? {
             let block_id: String = r.get(0)?;
             let op: String = r.get(1)?;
@@ -2205,6 +2235,112 @@ pub(crate) fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ohne Fassungen eines anderen Geräts ist die Historie dieselbe wie vor dem Abgleich, auch wenn das
+    /// Gerät inzwischen eine andere Kennung hat, Fassungen noch keine tragen oder die Uhr zurückging.
+    /// `before`: die Abfragen von damals.
+    #[test]
+    fn history_without_other_devices_is_unchanged() {
+        fn before(s: &Store, id: &str) -> Vec<(i64, Vec<Block>)> {
+            let c = &s.conn;
+            let points: Vec<i64> = c
+                .prepare(
+                    "SELECT x FROM (SELECT last_edit AS x FROM block_versions WHERE document_id = ?1 \
+                     UNION SELECT last_edit FROM structure_versions WHERE document_id = ?1) \
+                     WHERE NOT EXISTS (SELECT 1 FROM block_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
+                     AND NOT EXISTS (SELECT 1 FROM structure_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
+                     ORDER BY x",
+                )
+                .unwrap()
+                .query_map([id], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let at = |at: i64| {
+                let structure: String = c
+                    .query_row(
+                        "SELECT structure FROM structure_versions WHERE document_id = ?1 AND valid_from <= ?2 \
+                         ORDER BY valid_from DESC, version_id DESC LIMIT 1",
+                        params![id, at],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let mut contents = HashMap::new();
+                let mut st = c
+                    .prepare(
+                        "SELECT block_id, op, type, props, content FROM block_versions \
+                         WHERE document_id = ?1 AND valid_from <= ?2 ORDER BY valid_from, version_id",
+                    )
+                    .unwrap();
+                let mut rows = st.query(params![id, at]).unwrap();
+                while let Some(r) = rows.next().unwrap() {
+                    let block: String = r.get(0).unwrap();
+                    if r.get::<_, String>(1).unwrap() == "delete" {
+                        contents.remove(&block);
+                        continue;
+                    }
+                    let fb = FlatBlock {
+                        id: block.clone(),
+                        kind: r.get(2).unwrap(),
+                        props: r.get(3).unwrap(),
+                        content: r.get(4).unwrap(),
+                    };
+                    contents.insert(block, fb);
+                }
+                blocks::assemble(
+                    &serde_json::from_str::<Vec<_>>(&structure).unwrap(),
+                    &contents,
+                )
+            };
+            points.into_iter().map(|p| (p, at(p))).collect()
+        }
+        let mut s = Store::open_in_memory()
+            .unwrap()
+            .with_device("dev-1")
+            .unwrap();
+        let mut now = 1_796_000_000_000;
+        let id = s.create_document(now, "Europe/Berlin", None).unwrap().id;
+        let seed = std::cell::Cell::new(7_u64);
+        let random = |n: u64| {
+            let next = seed.get().wrapping_mul(6_364_136_223_846_793_005);
+            seed.set(next.wrapping_add(1));
+            (next >> 33) % n
+        };
+        for i in 0..300 {
+            now += [900, 5_000, 29_000, 31_000, 90_000, -20_000][random(6) as usize];
+            let blocks: Vec<Block> = (0..4)
+                .filter(|_| random(4) > 0)
+                .map(|b| Block {
+                    id: format!("b{b}"),
+                    kind: "paragraph".into(),
+                    props: serde_json::json!({}),
+                    content: Some(serde_json::json!([{"type": "text", "text": format!("{i}-{}", random(3)), "styles": {}}])),
+                    children: vec![],
+                })
+                .collect();
+            s.save_document(&id, &blocks, now).unwrap();
+            if i == 100 {
+                for t in ["block_versions", "structure_versions"] {
+                    s.conn
+                        .execute(&format!("UPDATE {t} SET origin_device = ''"), [])
+                        .unwrap();
+                }
+            }
+            if i == 200 {
+                s = s
+                    .with_device("dev-2")
+                    .unwrap()
+                    .with_former_devices(vec!["dev-1".into()]);
+            }
+        }
+        let old = before(&s, &id);
+        assert!(old.len() > 50);
+        let points = s.history(&id).unwrap();
+        let new = points
+            .iter()
+            .map(|p| (p.at, s.document_at(&id, p.at).unwrap()));
+        assert_eq!(new.collect::<Vec<_>>(), old);
+    }
 
     /// Schritte des Abfrageplans (`EXPLAIN QUERY PLAN`), die die Tabelle `tasks` lesen.
     fn task_steps(conn: &Connection, sql: &str) -> Vec<String> {
