@@ -537,8 +537,8 @@ order; details in the sections named.
   a salted hash instead), M7 (`Running::status()` / `remove_peer()` take the store mutex on the
   caller's thread; document or add async variants), M8 (`epochs` may get an entry after
   `forget_peer`, `forgotten` grows without bound; harmless).
-- **Backups without a device tag** (made before stage 3a, or at start-up before 3b) are never pruned
-  in the second backup location: they could be from another device of the same library.
+- **Backups without a device tag** (made before stage 3a, or at start-up before 3b) stay in the
+  second backup location for 12 months: they could be from another device of the same library.
 - **A failed join leaves the pairing in place** on both sides although the libraries differ
   (sessions are rejected for different library IDs). The UI (3b) must show this and offer to
   remove the device or join again.
@@ -556,7 +556,9 @@ order; details in the sections named.
 - **Settings the spec does not mention** are classified provisionally: `graphLocal`, `graphView`,
   `tasks.*`, `timelineAxisZoom` and `timelineEvents` stay on the device, `calendar.myEmails` and
   `unlinkedHidden` are shared, `derived_version` belongs to the database file. Confirm before
-  stage 5 syncs `SHARED_SETTINGS`. The spec's `contextWindow` is the key `contextWindowHours`.
+  stage 5 syncs `SHARED_SETTINGS`. `unlinkedHidden` needs care there: it is one map for all notes
+  (`src/lib/unlinked.ts`), so syncing it as one value would lose one of two changes made at the
+  same time on two devices, even for different notes; it has to be merged per note. The spec's `contextWindow` is the key `contextWindowHours`.
 - **Stage 4:** repair stage 3 ("take <device>'s state") for objects that stay in `differing` after
   `check_now`, with UI and diagnostic export.
 - **Fix before the protocol ships:** an `Ack` without `vector` is read as an empty vector and

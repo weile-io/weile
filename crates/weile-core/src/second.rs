@@ -7,6 +7,8 @@
 //! - Jede Kopie geht über eine temporäre Datei und wird mit [`backup::verify`] geprüft.
 //! - Aufgeräumt wird im zweiten Ordner nach derselben Regel wie lokal, aber nur unter den eigenen
 //!   Sicherungen. Liegen dort Sicherungen einer anderen Bibliothek, bleiben sie unangetastet.
+//!   Kopien dieser Bibliothek ohne Gerätekürzel (von wem sie sind, ist nicht zu sagen) bleiben
+//!   12 Monate, dann gehen auch sie.
 //! - Fehlt der zweite Ordner (Laufwerk nicht eingehängt), wird er **nicht** angelegt: Sonst
 //!   landete die „externe“ Kopie unbemerkt auf der lokalen Platte.
 
@@ -193,10 +195,16 @@ pub fn sync(
         Some(tag) => device_tags.contains(&tag),
         None => device_tags.is_empty(),
     };
+    // Älter als jede Aufbewahrung: Die braucht auch ein anderes Gerät nicht mehr.
+    let expired = |b: &BackupInfo| {
+        !device_tags.is_empty()
+            && backup::device_of(&b.file_name).is_none()
+            && now - b.created_at > backup::LONGEST_KEEP_MS
+    };
     // Erst die Sicherungen (das Wichtigste), dann die Anhänge: Ein Anhang, den der Sync-Dienst
     // gerade festhält, soll die Kopie der Datenbank nicht verhindern.
     for b in backup::list(local_dir)? {
-        if !is_ours(local_dir, &b, library_id) {
+        if expired(&b) || !is_ours(local_dir, &b, library_id) {
             continue;
         }
         let Some(name) = target_name(second_dir, &b, library_id) else {
@@ -213,6 +221,12 @@ pub fn sync(
     report.removed = backup::prune_matching(second_dir, now, |b| {
         own(b) && is_ours(second_dir, b, library_id)
     })?;
+    for b in backup::list(second_dir)? {
+        if expired(&b) && is_ours(second_dir, &b, library_id) {
+            std::fs::remove_file(second_dir.join(&b.file_name))?;
+            report.removed.push(b.file_name);
+        }
+    }
     report.attachments_copied = mirror_tree(
         &local_dir.join("attachments"),
         &second_dir.join("attachments"),

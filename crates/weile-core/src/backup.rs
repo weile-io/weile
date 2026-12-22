@@ -30,6 +30,8 @@ const PREFIX: &str = "weile-";
 const KEEP_DAYS: usize = 7;
 const KEEP_WEEKS: usize = 4;
 const KEEP_MONTHS: usize = 12;
+/// Älter ist keine Sicherung, die bei regelmäßigem Sichern noch aufbewahrt wird (12 Monate).
+pub(crate) const LONGEST_KEEP_MS: i64 = 366 * DAY;
 /// So lange bleiben Sicherungen vor Migration/Wiederherstellung und von Hand mindestens erhalten.
 const KEEP_SPECIAL_MS: i64 = 30 * DAY;
 

@@ -26,14 +26,20 @@ struct DeviceFile {
     former_ids: Vec<String>,
 }
 
-/// Liefert die Gerätekennung aus `device.json`. Fehlt die Datei oder ist sie unbrauchbar, wird
-/// eine neue UUID v7 erzeugt und atomar geschrieben. Der Konfigurationsordner wird bei Bedarf
-/// angelegt.
+/// Liefert die Gerätekennung aus `device.json`. Fehlt die Datei oder ist ihr Inhalt unbrauchbar,
+/// wird eine neue UUID v7 erzeugt und atomar geschrieben. Der Konfigurationsordner wird bei Bedarf
+/// angelegt. Lässt sich die Datei nur gerade nicht lesen, bleibt sie, und es gibt einen Fehler.
 pub fn load_or_create(config_dir: &Path) -> Result<String> {
-    if let Some(file) = read(config_dir) {
-        return Ok(file.device_id);
+    match read(config_dir) {
+        Ok(Some(file)) => Ok(file.device_id),
+        Ok(None) => renew(config_dir),
+        Err(Error::Io(e)) => Err(e.into()),
+        Err(_) => {
+            let id = new_id();
+            write(config_dir, &id, Vec::new())?;
+            Ok(id)
+        }
     }
-    renew(config_dir)
 }
 
 /// Neue Gerätekennung (UUID v7), noch nicht gespeichert.
@@ -58,14 +64,16 @@ pub fn renew(config_dir: &Path) -> Result<String> {
 /// Frühere Kennungen dieses Geräts, älteste zuerst (höchstens 10). Leer, wenn es keine gibt oder
 /// `device.json` nicht lesbar ist.
 pub fn former_ids(config_dir: &Path) -> Vec<String> {
-    read(config_dir).map(|f| f.former_ids).unwrap_or_default()
+    let file = read(config_dir).ok().flatten();
+    file.map(|f| f.former_ids).unwrap_or_default()
 }
 
 /// Macht `device_id` zur Kennung dieses Geräts (atomar in `device.json`, der Konfigurationsordner
 /// wird bei Bedarf angelegt) und merkt sich die bisherige als frühere. Eine frühere Kennung wird
-/// nie wieder zur aktuellen: Dann gibt es einen Fehler, und nichts ändert sich.
+/// nie wieder zur aktuellen: Dann gibt es einen Fehler, und nichts ändert sich. Ebenso, wenn
+/// `device.json` da, aber nicht zu lesen ist: Sonst gingen die früheren Kennungen verloren.
 pub fn save(config_dir: &Path, device_id: &str) -> Result<()> {
-    let (current, mut former) = match read(config_dir) {
+    let (current, mut former) = match read(config_dir)? {
         Some(f) => (Some(f.device_id), f.former_ids),
         None => (None, Vec::new()),
     };
@@ -79,8 +87,9 @@ pub fn save(config_dir: &Path, device_id: &str) -> Result<()> {
 /// Nimmt einen Wechsel der Kennung zurück, dem die Bibliothek nicht gefolgt ist: `device_id` (die
 /// Kennung davor) gilt weiter. Die aufgegebene zählt als frühere, denn unter ihr kann schon eine
 /// Sicherung liegen. Geht nur für den letzten Wechsel; eine ältere Kennung kommt nie zurück.
+/// Lässt sich `device.json` nicht lesen, bleibt sie, und es gibt einen Fehler.
 pub fn take_back(config_dir: &Path, device_id: &str) -> Result<()> {
-    let (given_up, mut former) = match read(config_dir) {
+    let (given_up, mut former) = match read(config_dir)? {
         Some(f) => (Some(f.device_id), f.former_ids),
         None => (None, Vec::new()),
     };
@@ -139,16 +148,24 @@ pub fn open_library_store(
     Store::open_with_backups_as(&db_dir.join(library::DB_FILE), backups_dir, now, device)
 }
 
-/// Inhalt von `device.json`, sonst `None` (fehlend, kaputt oder die Kennung ist keine UUID).
-fn read(config_dir: &Path) -> Option<DeviceFile> {
-    let text = std::fs::read_to_string(config_dir.join(DEVICE_FILE)).ok()?;
-    let mut file: DeviceFile = serde_json::from_str(&text).ok()?;
+/// Inhalt von `device.json`; `None` nur, wenn es die Datei nicht gibt. `Error::Io`: nicht lesbar;
+/// andere Fehler: unbrauchbarer Inhalt (kein passendes JSON oder die Kennung ist keine UUID).
+fn read(config_dir: &Path) -> Result<Option<DeviceFile>> {
+    let bytes = match std::fs::read(config_dir.join(DEVICE_FILE)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut file: DeviceFile = serde_json::from_slice(&bytes)?;
     let valid = |id: &str| uuid::Uuid::parse_str(id).is_ok();
     if !valid(&file.device_id) {
-        return None;
+        return Err(Error::Invalid(tr!(
+            "Keine Gerätekennung in {DEVICE_FILE}",
+            "No device ID in {DEVICE_FILE}"
+        )));
     }
     file.former_ids.retain(|f| valid(f));
-    Some(file)
+    Ok(Some(file))
 }
 
 #[cfg(test)]
@@ -232,6 +249,37 @@ mod tests {
         assert_eq!(load_or_create(&dir).unwrap(), old);
         assert_eq!(former_ids(&dir), [tried.as_str()]);
         assert!(save(&dir, &tried).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Ist `device.json` da, aber gerade nicht lesbar, darf niemand sie überschreiben: Die früheren
+    /// Kennungen wären verloren. (Ein Verweis auf einen Ordner lässt sich ersetzen, aber nicht
+    /// lesen, auch nicht als root.)
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_file_is_not_overwritten() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(dir.join("ordner")).unwrap();
+        let file = dir.join(DEVICE_FILE);
+        std::os::unix::fs::symlink(dir.join("ordner"), &file).unwrap();
+        assert!(save(&dir, &new_id()).is_err());
+        assert!(take_back(&dir, &new_id()).is_err());
+        assert!(renew(&dir).is_err());
+        assert!(load_or_create(&dir).is_err());
+        assert!(file.is_symlink(), "überschrieben");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Unbrauchbarer Inhalt ist kein leerer: Nur beim Start entsteht daraus eine neue Kennung.
+    #[test]
+    fn broken_file_is_not_replaced_by_a_change() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(DEVICE_FILE), "das ist Müll {").unwrap();
+        assert!(save(&dir, &new_id()).is_err());
+        assert!(take_back(&dir, &new_id()).is_err());
+        let text = std::fs::read_to_string(dir.join(DEVICE_FILE)).unwrap();
+        assert_eq!(text, "das ist Müll {");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

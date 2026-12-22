@@ -16,10 +16,19 @@ type Source = (String, String);
 const DYNAMIC: &[(&str, &str)] = &[
     ("crates/weile-core/src/backup.rs", "k"),
     ("crates/weile-core/src/backup.rs", "key"),
-    ("src-tauri/src/agent.rs", "key"),
-    ("src-tauri/src/background.rs", "key"),
     ("src-tauri/src/lib.rs", "&key"),
     ("src-tauri/src/lib.rs", "kind.setting()"),
+];
+
+/// Hilfsfunktionen (Datei, Name, Stelle des Schlüssels), die ihren Parameter `key` an
+/// `get_setting` oder `set_setting` weiterreichen. Ihre Aufrufe zählen wie die von `get_setting`;
+/// `key` selbst gilt nur in ihrem eigenen Text.
+const HELPERS: &[(&str, &str, usize)] = &[
+    ("src-tauri/src/agent.rs", "setting", 1),
+    ("src-tauri/src/agent.rs", "save", 1),
+    ("src-tauri/src/agent.rs", "set_flag", 1),
+    ("src-tauri/src/agent.rs", "flag", 0),
+    ("src-tauri/src/background.rs", "flag", 0),
 ];
 
 /// Heißt eine Konstante so, ist ihr Wert ein Schlüssel, egal wie er benutzt wird.
@@ -80,12 +89,37 @@ fn constants(sources: &[Source]) -> BTreeMap<String, BTreeSet<String>> {
     out
 }
 
-/// Erstes Argument jedes Aufrufs `name(…)` oder `name<…>(…)`.
-fn first_arguments<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+/// Teilt `s` an den Kommas und endet vor der Klammer, die `s` schließt, oder vor `end`; innere
+/// Klammern zählen als Ganzes. Liefert die Teile und die Länge.
+fn split_top(s: &str, end: char) -> (Vec<&str>, usize) {
+    let (mut out, mut depth, mut from) = (Vec::new(), 0, 0);
+    for (at, c) in s.char_indices() {
+        let closing = matches!(c, ')' | ']' | '}');
+        if depth == 0 && (closing || c == end) {
+            out.push(s[from..at].trim());
+            return (out, at);
+        }
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            _ if closing => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(s[from..at].trim());
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(s[from..].trim());
+    (out, s.len())
+}
+
+/// Argument `n` jedes Aufrufs `name(…)` oder `name<…>(…)` mit der Stelle des Aufrufs.
+fn arguments<'a>(text: &'a str, name: &str, n: usize) -> Vec<(usize, &'a str)> {
     let mut out = Vec::new();
     for (at, _) in text.match_indices(name) {
         // `fn get_setting(`, `with_setting(`: nicht gemeint.
-        if text[..at].ends_with("fn ") || text[..at].ends_with(|c: char| c.is_alphanumeric()) {
+        let before = &text[..at];
+        if before.ends_with("fn ") || before.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
             continue;
         }
         let mut rest = &text[at + name.len()..];
@@ -96,12 +130,31 @@ fn first_arguments<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
         let Some(args) = rest.strip_prefix('(') else {
             continue;
         };
-        let mut depth = 0;
-        let end = args.find(|c| {
-            depth += i32::from(c == '(') - i32::from(c == ')');
-            depth < 0 || (depth == 0 && c == ',')
-        });
-        out.push(args[..end.unwrap_or(args.len())].trim());
+        if let Some(arg) = split_top(args, ')').0.get(n) {
+            out.push((at, *arg));
+        }
+    }
+    out
+}
+
+/// Bereiche in `text`, in denen `key` der Parameter einer Hilfsfunktion aus [`HELPERS`] ist: ihre
+/// Definitionen, als `fn name(…) … {…}` oder `let name = |key: &str| …;`.
+fn helper_bodies(path: &str, text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    for (_, name, _) in HELPERS.iter().filter(|h| h.0 == path) {
+        for start in [format!("fn {name}("), format!("fn {name}<")] {
+            for (at, _) in text.match_indices(&start) {
+                let Some(open) = text[at..].find('{') else {
+                    continue;
+                };
+                let body = at + open + 1;
+                out.push(at..body + split_top(&text[body..], '}').1);
+            }
+        }
+        for (at, start) in text.match_indices(&format!("let {name} = |key: &str| ")) {
+            let body = at + start.len();
+            out.push(at..body + split_top(&text[body..], ';').1);
+        }
     }
     out
 }
@@ -120,10 +173,16 @@ fn setting_keys(sources: &[Source]) -> Result<BTreeMap<String, String>, Vec<Stri
         }
     }
     for (path, text) in &sources {
-        for call in ["get_setting", "set_setting", "getSetting", "setSetting"] {
-            for arg in first_arguments(text, call) {
+        let bodies = helper_bodies(path, text);
+        let settings = ["get_setting", "set_setting", "getSetting", "setSetting"].map(|c| (c, 0));
+        let helpers = HELPERS.iter().filter(|h| h.0 == path).map(|h| (h.1, h.2));
+        for (call, n) in settings.into_iter().chain(helpers) {
+            for (at, arg) in arguments(text, call, n) {
                 // Schnittstelle der Oberfläche: `getSetting<T>(key: string)`.
                 if arg.starts_with("key: ") || arg == "key" && path.starts_with("src/api/") {
+                    continue;
+                }
+                if arg == "key" && bodies.iter().any(|b| b.contains(&at)) {
                     continue;
                 }
                 let name = arg.rsplit("::").next().unwrap_or(arg);
@@ -266,6 +325,32 @@ fn a_new_key_is_noticed() {
         let found = problems(&[(path.into(), text.into())]);
         assert_eq!(found.len(), 1, "{text}: {found:?}");
         assert!(found[0].starts_with(expected), "{text}: {found:?}");
+    }
+    // Über eine Hilfsfunktion, deren Parameter `key` heißt.
+    let agent = "fn setting(s: &S, key: &str) -> V {\n    s.get_setting(key)\n}\n\
+                 fn init(s: &S) {\n    let flag = |key: &str| setting(&s, key);\n    CALL;\n}\n";
+    for (call, expected) in [
+        ("flag(\"agentNeu\")", "agentNeu ("),
+        ("setting(&f(a, b), \"agentNeu\")", "agentNeu ("),
+        (
+            "}\nconst NEU: &str = \"agentNeu\";\nfn b() { flag(NEU)",
+            "agentNeu (",
+        ),
+        ("flag(name)", "src-tauri/src/agent.rs: flag(name)"),
+        // `key` ist hier kein Parameter der Hilfsfunktion.
+        (
+            "for key in [NEU] { flag(key) }",
+            "src-tauri/src/agent.rs: flag(key)",
+        ),
+        (
+            "for key in [NEU] { s.get_setting(key) }",
+            "src-tauri/src/agent.rs: get_setting(key)",
+        ),
+    ] {
+        let text = agent.replace("CALL", call);
+        let found = problems(&[("src-tauri/src/agent.rs".into(), text)]);
+        assert_eq!(found.len(), 1, "{call}: {found:?}");
+        assert!(found[0].starts_with(expected), "{call}: {found:?}");
     }
     let known = [(
         "a.rs".to_string(),

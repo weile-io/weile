@@ -396,3 +396,40 @@ fn prune_in_second_folder_spares_other_devices_of_the_same_library() {
         assert_eq!(kept, own);
     }
 }
+
+/// Eine Kopie ohne Kürzel kann von einem anderen Gerät derselben Bibliothek sein. Älter als jede
+/// Aufbewahrung braucht sie niemand mehr.
+#[test]
+fn untagged_copies_go_after_the_longest_retention() {
+    let d = tmp("untagged");
+    let (s, local, id) = library(&d.0, "lib");
+    let (_, _, other) = library(&d.0, "andere");
+    assert_ne!(id, other);
+    let second_dir = d.0.join("cloud");
+    std::fs::create_dir_all(&second_dir).unwrap();
+    let now = T0 + 400 * DAY;
+    let old = s.backup_now(&local, Reason::Daily, T0).unwrap().file_name;
+    let newer = T0 + 40 * DAY; // 360 Tage alt
+    let newer = s.backup_now(&second_dir, Reason::Daily, newer).unwrap();
+    std::fs::copy(local.join(&old), second_dir.join(&old)).unwrap();
+    // Gleich alt, aber von einer anderen Bibliothek oder einem anderen Gerät.
+    let foreign_lib = Store::open(&d.0.join("andere/weile.db")).unwrap();
+    let foreign = foreign_lib
+        .backup_now(&second_dir, Reason::Daily, T0 + DAY)
+        .unwrap()
+        .file_name;
+    let foreign_device = old.replace(".db", "-bbbbbbbb.db");
+    std::fs::copy(local.join(&old), second_dir.join(&foreign_device)).unwrap();
+
+    let tags = [backup::device_tag("aaaaaaaa-0000-7000-8000-00000000000a")];
+    let report = second::sync(&id, &tags, &local, &second_dir, now).unwrap();
+    assert_eq!(report.removed, [old.as_str()]);
+    let mut left = names(&second_dir);
+    left.sort();
+    let mut expected = vec![newer.file_name, foreign, foreign_device];
+    expected.sort();
+    assert_eq!(left, expected);
+    // Die alte lokale kommt nicht bei jedem Abgleich wieder.
+    let again = second::sync(&id, &tags, &local, &second_dir, now).unwrap();
+    assert_eq!(again, Default::default());
+}

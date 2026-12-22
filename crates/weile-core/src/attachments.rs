@@ -217,6 +217,8 @@ pub struct CheckedFile {
     origin: PathBuf,
     /// `file` ist eine Kopie (anderes Dateisystem): `origin` bleibt bis zum Ablegen.
     copied: bool,
+    /// Der Anhang liegt am Ziel; `file` wird nicht mehr gebraucht.
+    placed: bool,
 }
 
 impl CheckedFile {
@@ -239,6 +241,7 @@ impl CheckedFile {
             file: parts.join(format!("{hash}.{}.tmp", uuid::Uuid::now_v7())),
             origin: src.to_path_buf(),
             copied: false,
+            placed: false,
         };
         checked.copied = !try_rename || std::fs::rename(src, &checked.file).is_err();
         let got = if !checked.copied {
@@ -261,8 +264,11 @@ impl CheckedFile {
 
 impl Drop for CheckedFile {
     fn drop(&mut self) {
-        // Abgelegt ist sie nicht mehr hier. Liegt am alten Platz etwas, gilt das.
-        if self.copied || self.origin.exists() || std::fs::rename(&self.file, &self.origin).is_err()
+        // Liegt am alten Platz etwas, gilt das.
+        if self.placed
+            || self.copied
+            || self.origin.exists()
+            || std::fs::rename(&self.file, &self.origin).is_err()
         {
             let _ = std::fs::remove_file(&self.file);
         }
@@ -519,20 +525,21 @@ impl crate::Store {
 
     /// Legt eine geprüfte Datei ab. Die Metadaten müssen da sein (sonst `Error::NotFound`). Am
     /// Zielpfad erscheint die Datei nur vollständig (Umbenennen); liegt der Anhang schon dort,
-    /// bleibt er.
-    pub fn place_attachment_file(&mut self, checked: CheckedFile) -> Result<()> {
+    /// bleibt er. Liegt er am Ziel, ist es gelungen: Lassen sich Reste danach nicht löschen,
+    /// räumt sie der nächste Start des Abgleichs weg.
+    pub fn place_attachment_file(&mut self, mut checked: CheckedFile) -> Result<()> {
         self.attachment(&checked.hash)?;
         let ext = self.attachment_ext(&checked.hash)?;
         let path = file_path(self.attachments_dir()?, &checked.hash, &ext);
-        if path.is_file() {
-            std::fs::remove_file(&checked.file)?;
-        } else {
+        if !path.is_file() {
             std::fs::create_dir_all(path.parent().expect("Unterordner"))?;
             std::fs::rename(&checked.file, &path)?;
         }
         if checked.copied {
-            std::fs::remove_file(&checked.origin)?;
+            let _ = std::fs::remove_file(&checked.origin);
         }
+        // Die geprüfte Datei löscht `CheckedFile`, falls sie noch da ist.
+        checked.placed = true;
         Ok(())
     }
 
@@ -674,6 +681,37 @@ mod tests {
             drop(checked);
             assert_eq!(std::fs::read(&src).unwrap(), b"inhalt");
             assert_eq!(files(&parts), Vec::<String>::new());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Liegt die Datei am Ziel, ist der Anhang da: Was sich danach nicht aufräumen lässt, macht
+    /// daraus keinen Fehler.
+    #[test]
+    fn clean_up_errors_after_placing_are_ignored() {
+        let dir = std::env::temp_dir().join(format!("weile-clean-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (att, src) = (dir.join("att"), dir.join("quelle"));
+        let mut s = crate::Store::open_in_memory()
+            .unwrap()
+            .with_attachments_dir(att.clone());
+        let added = s.add_attachment("a.txt", "", b"inhalt", 1).unwrap();
+        let hash = added.attachment.hash;
+        let target = s.attachment_path(&hash).unwrap().1;
+        for present in [false, true] {
+            if !present {
+                std::fs::remove_file(&target).unwrap();
+            }
+            std::fs::write(&src, b"inhalt").unwrap();
+            let checked = CheckedFile::check_by(&att, &hash, &src, false).unwrap();
+            // Beides lässt sich danach nicht mehr löschen: Es ist schon weg.
+            std::fs::remove_file(&src).unwrap();
+            if present {
+                std::fs::remove_file(&checked.file).unwrap();
+            }
+            s.place_attachment_file(checked).unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"inhalt");
+            assert_eq!(files(&att.join(PART_DIR)), Vec::<String>::new());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
