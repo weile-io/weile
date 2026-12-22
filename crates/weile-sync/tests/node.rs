@@ -798,6 +798,74 @@ async fn clone_behind_its_own_history_pauses() {
     b.run.stop().await;
 }
 
+/// B öffnet zwischendurch eine ältere Kopie seiner Bibliothek (nur angesehen oder bearbeitet) und
+/// kehrt zurück: Der Abgleich läuft weiter, ohne neu zu koppeln.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sync_goes_on_after_a_visit_to_an_older_copy() {
+    use weile_core::sync::device;
+    let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    for edited in [false, true] {
+        let d = tmp("node-visit");
+        let s = seed(&d.0);
+        let a = dev(&d.0, &s, "dev-a").await;
+        let cfg = d.0.join("cfg");
+        let open = |dir: &Path| {
+            let (store, _) =
+                device::open_library_store(dir, &dir.join("backups"), &cfg, now_ms()).unwrap();
+            store.with_attachments_dir(dir.join("attachments"))
+        };
+        let (x_dir, older) = (d.0.join("x"), d.0.join("aelter"));
+        std::fs::create_dir_all(&x_dir).unwrap();
+        s.sync_snapshot(&x_dir.join("weile.db"), &[]).unwrap();
+        let key = Identity::generate().unwrap().to_pkcs8();
+        let launch = |store: Store| {
+            let store = Arc::new(Mutex::new(store));
+            launch_at(&d.0, store, key.clone(), "b", any, TestHooks::default())
+        };
+        let b = launch(open(&x_dir)).await;
+        let id = b.id();
+        couple(&a, &b).await;
+        b.connect(&a);
+        notes(&b, 1, "B alt");
+        converge(&[&a, &b]).await;
+        std::fs::create_dir_all(&older).unwrap();
+        let target = older.join("weile.db");
+        let bk = d.0.join("bk");
+        let saved = {
+            let store = b.store.lock().unwrap();
+            store.backup_now(&bk, Reason::Manual, now_ms()).unwrap()
+        };
+        std::fs::copy(bk.join(&saved.file_name), &target).unwrap();
+        notes(&b, 2, "B danach");
+        converge(&[&a, &b]).await;
+
+        let (store, ..) = b.stop().await;
+        device::record(&cfg, &store.lock().unwrap()).unwrap();
+        drop(store);
+        let mut copy = open(&older);
+        assert_ne!(copy.device_id(), id);
+        assert!(copy.sync_peers().unwrap().is_empty());
+        if edited {
+            note(&mut copy, "auf der Kopie", now_ms());
+        }
+        device::record(&cfg, &copy).unwrap();
+        drop(copy);
+
+        let b = launch(open(&x_dir)).await;
+        assert_eq!(b.id(), id);
+        b.connect(&a);
+        let there = notes(&b, 1, "B zurück")[0].clone();
+        let here = notes(&a, 1, "A inzwischen")[0].clone();
+        wait_until(CONVERGE, "Neues kommt an", || {
+            a.has_doc(&there) && b.has_doc(&here)
+        })
+        .await;
+        converge(&[&a, &b]).await;
+        a.run.stop().await;
+        b.run.stop().await;
+    }
+}
+
 /// B meldet sich mit demselben Schlüssel unter einer anderen Gerätekennung: Beide Seiten sagen, dass
 /// neu zu koppeln ist, und nichts wird ausgetauscht.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

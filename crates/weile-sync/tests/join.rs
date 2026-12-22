@@ -112,13 +112,18 @@ async fn join_takes_over_library() {
     }
     assert_ne!(outcome.device_id, "dev-b");
     assert_eq!(outcome.report.device_id, outcome.device_id);
-    assert_eq!(
-        weile_core::sync::device::load_or_create(&d.0.join("cfg-b")).unwrap(),
-        outcome.device_id
-    );
-    // Auch frisch geöffnet ist alles da (die alte Verbindung hat nichts mehr angerührt).
     drop(config_b);
     drop(store_b);
+    // Nach dem Neustart der App behält sie Kennung und Kopplung, auch ohne eigene Änderung.
+    let (dir, bk) = (d.0.join("dev-b"), d.0.join("backups"));
+    let restart = || {
+        weile_core::sync::device::open_library_store(&dir, &bk, &d.0.join("cfg-b"), now_ms())
+            .unwrap()
+            .0
+    };
+    assert_eq!(restart().device_id(), outcome.device_id);
+    assert_eq!(restart().sync_peers().unwrap().len(), 1);
+    // Auch frisch geöffnet ist alles da (die alte Verbindung hat nichts mehr angerührt).
     let b = open_lib(&d.0, "dev-b");
 
     assert_eq!(b.library_id().unwrap(), library_a);

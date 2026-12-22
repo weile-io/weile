@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::sync::device::Renewed;
+use crate::sync::device;
 use crate::{Error, Result};
 
 /// Einstellung mit dem gewählten Zielordner (fehlt sie, gilt der Standardordner).
@@ -427,16 +427,20 @@ impl crate::Store {
         Self::open_with_backups_as(path, default_dir, now, None)
     }
 
-    /// Wie [`Self::open_with_backups`], aber gleich für das Gerät (Kennung und frühere
-    /// Kennungen): Auch die Sicherungen beim Öffnen tragen sein Kürzel.
+    /// Wie [`Self::open_with_backups`], aber gleich für das Gerät aus `config_dir`: Auch die
+    /// Sicherungen beim Öffnen tragen sein Kürzel.
     pub(crate) fn open_with_backups_as(
         path: &Path,
         default_dir: &Path,
         now: i64,
-        device: Option<(String, Vec<String>)>,
+        config_dir: Option<&Path>,
     ) -> Result<(Self, Vec<String>)> {
-        let device_id = device.as_ref().map_or("", |(id, _)| id);
         let mut conn = crate::db::open_unmigrated(path)?;
+        let device = match config_dir {
+            Some(dir) => device::Choice::new(dir, &conn)?.map(|choice| (dir, choice)),
+            None => None,
+        };
+        let device_id = device.as_ref().map_or("", |(_, choice)| &choice.id);
         let version = crate::db::schema_version(&conn)?;
         if version > 0 && version < crate::db::SCHEMA_VERSION {
             let dir = configured_dir(&conn, default_dir);
@@ -448,10 +452,10 @@ impl crate::Store {
         }
         crate::db::migrate(&mut conn)?;
         let mut store = Self::from_connection(conn)?;
-        store.ensure_library_id()?;
-        if let Some((id, former)) = device {
-            store = store.with_device(&id)?.with_former_devices(former);
+        if let Some((dir, choice)) = device {
+            choice.apply(dir, &mut store)?;
         }
+        store.ensure_library_id()?;
         let mut warnings = Vec::new();
         if let Err(e) = store.daily_backup(default_dir, now) {
             warnings.push(tr!(
@@ -462,7 +466,7 @@ impl crate::Store {
         Ok((store, warnings))
     }
 
-    /// Frühere Kennungen dieses Geräts ([`crate::sync::device::former_ids`]) setzen.
+    /// Frühere Kennungen dieses Geräts ([`device::known_ids`]) setzen.
     pub fn with_former_devices(mut self, ids: Vec<String>) -> Self {
         self.former_devices = ids;
         self
@@ -537,10 +541,11 @@ impl crate::Store {
     /// Spielt eine Sicherung in die laufende Datenbank zurück. Vorher wird der aktuelle Stand
     /// gesichert; ein älteres Schema wird danach migriert.
     ///
-    /// Danach ist das Gerät nicht mehr im Verbund (`leave_sync`) und hat eine **neue
-    /// Gerätekennung** (Entscheidung R23): `device.json` in `config_dir` wird unmittelbar vor der
-    /// Bibliothek ersetzt, der Store arbeitet sofort mit der neuen Kennung. Scheitert etwas,
-    /// bevor die Bibliothek ersetzt ist, behält das Gerät Kennung und Gegenstellen. Andere Geräte kennen vom Protokoll dieses Geräts
+    /// Danach ist das Gerät nicht mehr im Verbund und hat eine **neue Gerätekennung**
+    /// (Entscheidung R23): Sie kommt unmittelbar vor dem Ersetzen in die `device.json` in
+    /// `config_dir`, zusammen mit dem Höchststand der bisherigen, und der Store arbeitet sofort
+    /// damit. Scheitert etwas, bevor die Bibliothek ersetzt ist, behält sie Kennung und
+    /// Gegenstellen. Andere Geräte kennen vom Protokoll dieses Geräts
     /// womöglich mehr als die Sicherung; unter der alten Kennung stießen neue Einträge auf schon
     /// vergebene `seq` und kämen nie an. Was nach der Sicherung unter der alten Kennung entstand,
     /// kommt beim erneuten Koppeln als fremder Eintrag zurück. Das gilt auch, wenn der Store
@@ -575,7 +580,7 @@ impl crate::Store {
         // Ältere Sicherungen tragen noch keine Kennung; die Bibliothek behält dann ihre. Die
         // Sicherungsorte gelten wie heute eingestellt, nicht wie zur Zeit der Sicherung: Sonst
         // schaltete das Zurückspielen den zweiten Sicherungsort still ab.
-        let id = self.library_id()?;
+        let id = self.ensure_library_id()?;
         let kept: Vec<_> = [DIR_SETTING, crate::second::DIR_SETTING]
             .into_iter()
             .map(|k| Ok((k, self.get_setting(k)?)))
@@ -585,8 +590,12 @@ impl crate::Store {
         // `seq`-Werte andere Geräte schon kennen. Umgekehrt soll die alte Bibliothek ihre
         // Kennung behalten: Mit einer neuen wiesen ihre Gegenstellen sie ab. Scheitert das
         // Speichern, ist nichts geändert; scheitert das Ersetzen (SQLite nimmt es dann ganz
-        // zurück), kommt die alte Kennung wieder nach `device.json`.
-        let renewed = Renewed::save(config_dir, self.device_id()).map_err(|e| {
+        // zurück), steht in der Bibliothek weiter die alte Kennung. Die zurückgespielte nennt bis
+        // `begin` ebenfalls eine frühere: Stürzt es dort ab, liegt sie hinter deren Höchststand
+        // und bekommt beim Öffnen wieder eine neue.
+        let restored = library_id_of(&src).unwrap_or_else(|| id.clone());
+        let new = device::new_id();
+        let assigned = device::assign_new(config_dir, self, &restored, &new).map_err(|e| {
             Error::Invalid(tr!(
                 "Die neue Gerätekennung ließ sich nicht speichern, die Sicherung wurde nicht zurückgespielt: {e}",
                 "The new device ID could not be saved, the backup was not restored: {e}"
@@ -598,21 +607,20 @@ impl crate::Store {
             None::<fn(rusqlite::backup::Progress)>,
         );
         if let Err(e) = replaced {
-            if let Some(renewed) = &renewed {
-                renewed.undo(config_dir);
+            if let Err(e) = device::record(config_dir, self) {
+                eprintln!("weile: Stand der Gerätekennung nicht gespeichert: {e}");
             }
             return Err(e.into());
         }
         // Sofort und ohne Fehlerweg; `refresh_after_restore` lädt danach die Uhr dazu.
-        if let Some(Renewed { id, previous }) = renewed {
-            self.stamper.rename(&id);
-            self.former_devices = crate::sync::device::former_ids(config_dir);
-            if let Some(previous) = previous.filter(|p| !self.former_devices.contains(p)) {
-                self.former_devices.push(previous);
-            }
+        if assigned {
+            self.stamper.rename(&new);
+            self.former_devices = device::known_ids(config_dir, &restored);
         }
+        // Der zurückgespielte Stand kennt Gegenstellen, die es nicht mehr gibt (oder nie gab).
+        device::begin(&self.conn, if assigned { &new } else { "" })?;
         crate::db::migrate(&mut self.conn)?;
-        if let (Some(id), None) = (id, self.library_id()?) {
+        if self.library_id()?.is_none() {
             self.set_setting(crate::LIBRARY_ID_SETTING, &serde_json::Value::String(id))?;
         }
         for (key, value) in kept {
@@ -622,8 +630,6 @@ impl crate::Store {
         self.refresh_after_restore()?;
         self.restore_attachments(&dir)?;
         prune_device(&dir, now, &self.device_tags())?;
-        // Der zurückgespielte Stand kennt Gegenstellen, die es nicht mehr gibt (oder nie gab).
-        self.leave_sync()?;
         Ok(self.device_id().to_string())
     }
 }

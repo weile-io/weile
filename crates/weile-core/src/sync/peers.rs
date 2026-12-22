@@ -388,8 +388,8 @@ impl Store {
     /// (`VACUUM INTO`, konsistent auch im laufenden Betrieb). In der Kopie fehlen die in
     /// `reset_settings` genannten Einstellungen (Geräteeigenes wie Sicherungsordner), alle
     /// Gegenstellen, gemerkten unerfüllbaren Wünsche und gehaltenen leeren Notizen (Regel 4.9).
-    /// Das Änderungsprotokoll bleibt sonst vollständig; die Gerätekennung steht nicht in der
-    /// Datenbank (`device.json`).
+    /// Es fehlt auch, unter welcher Gerätekennung diese Bibliothek läuft: Das beitretende Gerät
+    /// darf sie nie übernehmen. Das Änderungsprotokoll bleibt sonst vollständig.
     pub fn sync_snapshot(&self, target: &Path, reset_settings: &[&str]) -> Result<()> {
         write_snapshot(&self.conn, target, reset_settings)
     }
@@ -413,7 +413,8 @@ pub fn write_snapshot(
     let result = (|| {
         let mut copy = rusqlite::Connection::open(target)?;
         let tx = copy.transaction()?;
-        for key in reset_settings {
+        let last_device = super::device::LAST_DEVICE_SETTING;
+        for key in reset_settings.iter().chain([&last_device]) {
             tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         }
         tx.execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;

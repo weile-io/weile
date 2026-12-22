@@ -469,20 +469,22 @@ fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
     with(&db, |s| s.get_setting(&key))
 }
 
-#[tauri::command(async)]
-fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
+/// Einstellungen, die die Oberfläche nicht über `set_setting` ändern darf: Sie haben eigene Befehle
+/// oder gehören (wie `libraryId` und die zuletzt benutzte Gerätekennung) der Bibliothek selbst.
+fn is_protected(key: &str) -> bool {
     #[cfg(desktop)]
-    if mail::is_protected(&key) {
-        return Err(tr!(
-            "Einstellung {key} lässt sich so nicht ändern",
-            "Setting {key} cannot be changed this way"
-        ));
+    if mail::is_protected(key) {
+        return true;
     }
-    if export_dir::is_protected(&key)
+    export_dir::is_protected(key)
         || key == weile_core::backup::DIR_SETTING
         || key == weile_core::second::DIR_SETTING
-        || key == weile_core::LIBRARY_ID_SETTING
-    {
+        || weile_core::library::LIBRARY_SETTINGS.contains(&key)
+}
+
+#[tauri::command(async)]
+fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
+    if is_protected(&key) {
         return Err(tr!(
             "Einstellung {key} lässt sich so nicht ändern",
             "Setting {key} cannot be changed this way"
@@ -717,13 +719,7 @@ async fn open_library(
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     let old = second_backup::paths(&app, &mut store);
-    let result = library::open_other(
-        &app,
-        &mut store,
-        &target,
-        false,
-        weile_core::sync::device::Origin::Existing,
-    )?;
+    let result = library::open_other(&app, &mut store, &target, false, library::Origin::Existing)?;
     if matches!(result, library::OpenResult::Opened { .. }) {
         second_backup::sync_closed(&app, old);
         second_backup::kick(&app);
@@ -740,13 +736,7 @@ async fn confirm_open_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<li
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     let old = second_backup::paths(&app, &mut store);
-    let result = library::open_other(
-        &app,
-        &mut store,
-        &target,
-        true,
-        weile_core::sync::device::Origin::Existing,
-    )?;
+    let result = library::open_other(&app, &mut store, &target, true, library::Origin::Existing)?;
     second_backup::sync_closed(&app, old);
     second_backup::kick(&app);
     Ok(result)
@@ -954,18 +944,16 @@ async fn create_library_from_backup(
     ];
     let report = weile_core::library::create_from_backup(&file, &target, &reset)
         .map_err(|e| e.to_string())?;
-    close_doc_windows(&app).await?;
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    let old = second_backup::paths(&app, &mut store);
-    let result = library::open_other(
-        &app,
-        &mut store,
-        &target,
-        true,
-        weile_core::sync::device::Origin::Backup,
-    )?;
+    let opened = match close_doc_windows(&app).await {
+        Ok(()) => open_created_library(&app, &db, &target),
+        Err(e) => Err(e),
+    };
+    let (result, old) = opened.inspect_err(|_| {
+        // Nicht geöffnet: Der Ordner soll nicht wie eine Bibliothek aussehen.
+        if let Err(e) = weile_core::library::remove_created(&target, report.dir_existed) {
+            eprintln!("weile: Angelegte Bibliothek nicht aufgeräumt: {e}");
+        }
+    })?;
     second_backup::sync_closed(&app, old);
     second_backup::kick(&app);
     if report.attachments_missing {
@@ -978,6 +966,23 @@ async fn create_library_from_backup(
         );
     }
     Ok(result)
+}
+
+/// Wechselt zur gerade angelegten Bibliothek; dazu, was für den zweiten Sicherungsort der bisherigen
+/// noch zu tun ist. Bei einem Fehler ist die bisherige noch offen.
+#[cfg(desktop)]
+fn open_created_library(
+    app: &tauri::AppHandle,
+    db: &Db,
+    target: &std::path::Path,
+) -> CmdResult<(library::OpenResult, second_backup::Paths)> {
+    let mut store = db
+        .lock()
+        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let old = second_backup::paths(app, &mut store);
+    let origin = library::Origin::Backup;
+    let result = library::open_other(app, &mut store, target, true, origin)?;
+    Ok((result, old))
 }
 
 /// Eine Textdatei (z. B. `.vcf`) in den Zielordner für Exporte schreiben; gibt den Pfad zurück.
@@ -1718,7 +1723,7 @@ pub fn run() {
         .build(context)
         .expect("Fehler beim Start von Weile");
     app.run(|_app, _event| {
-        // Sperre der Bibliothek freigeben (F22).
+        // Stand der Gerätekennung festhalten, Sperre der Bibliothek freigeben (F22).
         if let tauri::RunEvent::Exit = _event {
             library::release(_app);
         }
@@ -1787,5 +1792,20 @@ mod link_tests {
         // Keine freien Adressen aus der Webansicht.
         assert_eq!(project_link("https://example.com"), None);
         assert_eq!(project_link(""), None);
+    }
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::is_protected;
+
+    /// Was der Bibliothek selbst gehört, ändert die Oberfläche nie.
+    #[test]
+    fn library_settings_are_protected() {
+        for key in weile_core::library::LIBRARY_SETTINGS {
+            assert!(is_protected(key), "{key}");
+        }
+        assert!(is_protected(weile_core::sync::device::LAST_DEVICE_SETTING));
+        assert!(!is_protected("language"));
     }
 }

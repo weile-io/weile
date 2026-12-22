@@ -148,7 +148,7 @@ pub struct Store {
     /// Im Verbund steht ein Aufräumen der Anhänge aus (seit dem Öffnen oder seit etwas endgültig
     /// gelöscht wurde), siehe [`Store::gc_attachments_synced`].
     pub(crate) gc_pending: bool,
-    /// Frühere Gerätekennungen (siehe [`crate::sync::device::former_ids`]); ihre Sicherungen räumt
+    /// Frühere Gerätekennungen (siehe [`crate::sync::device::known_ids`]); ihre Sicherungen räumt
     /// dieses Gerät mit auf.
     pub(crate) former_devices: Vec<String>,
 }

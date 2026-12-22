@@ -166,12 +166,13 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Result<Option<SecondStatus>, String> {
     synced.map(|_| Some(st))
 }
 
+/// Was [`sync_closed`] über eine Bibliothek braucht: Kennung, Kürzel der Geräte, Ordner der
+/// Sicherungen und zweiter Ort. `None`: Es gibt keinen zweiten.
+pub type Paths = Option<(String, Vec<String>, PathBuf, PathBuf)>;
+
 /// Was ein Abgleich der gerade offenen Bibliothek braucht: Kennung der Bibliothek, Kürzel dieses
 /// Geräts (auch die früheren), lokaler Backup-Ordner, zweiter Ordner. `None`, wenn kein zweiter Ordner eingerichtet ist.
-pub fn paths<R: Runtime>(
-    app: &AppHandle<R>,
-    store: &mut Store,
-) -> Option<(String, Vec<String>, PathBuf, PathBuf)> {
+pub fn paths<R: Runtime>(app: &AppHandle<R>, store: &mut Store) -> Paths {
     let dir = store.second_backup_dir()?;
     let id = store.ensure_library_id().ok()?;
     let local = store.backup_dir(&crate::backups::default_dir(app).ok()?);
@@ -180,10 +181,7 @@ pub fn paths<R: Runtime>(
 
 /// Gleicht eine Bibliothek ab, die nicht mehr offen ist (die Sicherung „vor Wechsel“ der alten
 /// Bibliothek beim Wechsel zu einer anderen). Braucht keinen Store.
-pub fn sync_closed<R: Runtime>(
-    app: &AppHandle<R>,
-    paths: Option<(String, Vec<String>, PathBuf, PathBuf)>,
-) {
+pub fn sync_closed<R: Runtime>(app: &AppHandle<R>, paths: Paths) {
     let Some((id, tags, local, dir)) = paths else {
         return;
     };

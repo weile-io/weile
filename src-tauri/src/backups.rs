@@ -139,7 +139,11 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             let db = app.state::<crate::SharedStore>();
             let Ok(store) = db.lock() else { continue };
             store.optimize();
-            store.daily_backup(&default, crate::now())
+            let result = store.daily_backup(&default, crate::now());
+            if !matches!(result, Ok(None)) {
+                crate::library::record(&app, &store);
+            }
+            result
         };
         crate::second_backup::kick(&app);
         if let Err(e) = result {

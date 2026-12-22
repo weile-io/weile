@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::PART_DIR;
+use crate::sync::device;
 use crate::{backup, Error, Result};
 
 pub const DB_FILE: &str = "weile.db";
@@ -243,6 +244,8 @@ pub struct CreateReport {
     pub attachments_copied: usize,
     /// Neben der Sicherung lag kein Ordner `attachments/`: Anhänge fehlen in der neuen Bibliothek.
     pub attachments_missing: bool,
+    /// Den Ordner gab es schon (für [`remove_created`]).
+    pub dir_existed: bool,
 }
 
 /// Zählt die Dateien unter `dir` (rekursiv).
@@ -295,11 +298,15 @@ pub fn create_from_backup(
         std::fs::copy(backup_file, &tmp)?;
         std::fs::rename(&tmp, &db)?;
         backup::verify(&db)?;
-        if !reset_settings.is_empty() {
+        {
             let conn = rusqlite::Connection::open(&db)?;
             for key in reset_settings {
                 conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
+            // Eine eigene Linie, auch wenn sie so neu ist wie das Original: beim Öffnen gibt es auf
+            // jeden Fall eine neue Gerätekennung, und die Gegenstellen des Originals gehen sie
+            // nichts an.
+            device::begin(&conn, "")?;
         }
         let source = backup_file
             .parent()
@@ -311,11 +318,13 @@ pub fn create_from_backup(
                 CreateReport {
                     attachments_copied: count_files(&target_dir.join(ATTACHMENTS))?,
                     attachments_missing: false,
+                    dir_existed: existed,
                 }
             }
             None => CreateReport {
                 attachments_copied: 0,
                 attachments_missing: true,
+                dir_existed: existed,
             },
         })
     })();
@@ -325,15 +334,17 @@ pub fn create_from_backup(
     result
 }
 
-/// Räumt nach einem fehlgeschlagenen [`create_from_backup`] auf: Datenbank (auch `.tmp`), WAL,
-/// Anhänge. Den Ordner selbst nur, wenn er dafür angelegt wurde (`existed == false`): Einen vom
+/// Räumt nach einem fehlgeschlagenen [`create_from_backup`] auf, auch wenn erst das Öffnen der neuen
+/// Bibliothek gescheitert ist: Datenbank (auch `.tmp`), WAL, Sperre, Anhänge und die Sicherungen vom
+/// Öffnen. Der Ordner war vorher leer, also stammt alles davon aus diesem Anlauf. Den Ordner selbst nur, wenn er dafür angelegt wurde (`existed == false`): Einen vom
 /// Nutzer gewählten Ordner löscht Weile nicht, auch wenn darin nur `.DS_Store` liegt.
-fn remove_created(dir: &Path, existed: bool) -> Result<()> {
+pub fn remove_created(dir: &Path, existed: bool) -> Result<()> {
     for f in [
         DB_FILE.to_string(),
         format!("{DB_FILE}.tmp"),
         format!("{DB_FILE}-wal"),
         format!("{DB_FILE}-shm"),
+        LOCK_FILE.to_string(),
     ] {
         match std::fs::remove_file(dir.join(&f)) {
             Ok(()) => {}
@@ -341,9 +352,11 @@ fn remove_created(dir: &Path, existed: bool) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
-    let att = dir.join(ATTACHMENTS);
-    if att.is_dir() {
-        std::fs::remove_dir_all(&att)?;
+    for sub in [ATTACHMENTS, BACKUPS] {
+        let p = dir.join(sub);
+        if p.is_dir() {
+            std::fs::remove_dir_all(&p)?;
+        }
     }
     if !existed && is_empty_dir(dir).unwrap_or(false) {
         let _ = std::fs::remove_dir_all(dir);
@@ -545,9 +558,13 @@ pub const SHARED_SETTINGS: &[&str] = &[
 ];
 
 /// Einstellungen, die zur Datenbankdatei gehören: Sie kommen mit dem Schnappschuss, dürfen danach
-/// aber nie übertragen werden.
-pub const LIBRARY_SETTINGS: &[&str] =
-    &[crate::LIBRARY_ID_SETTING, crate::store::DERIVED_VERSION_KEY];
+/// aber nie übertragen werden. Ausnahme: [`device::LAST_DEVICE_SETTING`] lässt schon der
+/// Schnappschuss weg, denn die Kennung eines Geräts darf kein anderes übernehmen.
+pub const LIBRARY_SETTINGS: &[&str] = &[
+    crate::LIBRARY_ID_SETTING,
+    crate::store::DERIVED_VERSION_KEY,
+    device::LAST_DEVICE_SETTING,
+];
 
 /// Kopie des Schnappschusses, an der [`join_from_snapshot`] arbeitet, neben der Datenbank.
 pub const JOIN_TMP_FILE: &str = "weile.db.join.tmp";
@@ -561,8 +578,8 @@ pub struct JoinReport {
     /// So viele (nicht gelöschte) Dokumente enthielt die bisherige Bibliothek.
     pub previous_documents: usize,
     /// Gerätekennung, mit der die neue Bibliothek zu öffnen ist: `device_id`, außer der
-    /// Schnappschuss kennt sie schon (erneuter Beitritt), dann eine neue (R23). Weicht sie ab,
-    /// speichert der Aufrufer sie in `device.json` ([`crate::sync::device::save`]).
+    /// Schnappschuss kennt sie schon (erneuter Beitritt), dann eine neue (R23). Die Bibliothek hat
+    /// sie sich gemerkt; in `device.json` bringt sie der Aufrufer ([`device::assign_new`]).
     pub device_id: String,
 }
 
@@ -600,9 +617,9 @@ fn mirror_missing(src: &Path, dst: &Path) -> Result<()> {
 /// Ordner).
 ///
 /// Der Aufrufer darf `weile.db` währenddessen nicht geöffnet halten und öffnet sie danach neu
-/// (`with_device` mit [`JoinReport::device_id`]). Die Gerätekennung steht nicht in der
-/// Datenbank, deshalb übernimmt das beigetretene Gerät nie die des anderen; dessen Protokoll
-/// bleibt vollständig erhalten.
+/// (`with_device` mit [`JoinReport::device_id`]). Der Schnappschuss nennt die Kennung des anderen
+/// Geräts nicht, und hier wird sie ohnehin überschrieben: Das beigetretene übernimmt sie nie.
+/// Dessen Protokoll bleibt vollständig erhalten.
 ///
 /// Kennt der Schnappschuss `device_id` schon (das Gerät war früher im Verbund), arbeitet die neue
 /// Bibliothek mit einer neuen Kennung: Andere Geräte können von der alten Kennung mehr kennen als
@@ -673,6 +690,9 @@ pub fn join_from_snapshot(
             } else {
                 device_id.to_string()
             };
+            // Kommt mit dem Umbenennen an seinen Platz: Nie steht dort eine Bibliothek, die eine
+            // fremde oder die bisherige Kennung nennt.
+            device::set_last_device(&copy, &joined_id)?;
             for key in DEVICE_SETTINGS {
                 copy.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }

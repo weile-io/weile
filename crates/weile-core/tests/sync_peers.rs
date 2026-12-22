@@ -44,6 +44,18 @@ fn note(s: &mut Store, title: &str, now: i64) {
     s.set_title(&id, title, now).unwrap();
 }
 
+/// `device.json`, wie sie vor den Kennungen je Bibliothek aussah.
+fn old_device_file(cfg: &Path, id: &str) {
+    std::fs::create_dir_all(cfg).unwrap();
+    let text = json!({ "deviceId": id }).to_string();
+    std::fs::write(cfg.join("device.json"), text).unwrap();
+}
+
+fn device_file(cfg: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(cfg.join("device.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
 fn titles(s: &Store) -> Vec<String> {
     let mut t: Vec<_> = s
         .list_documents(None, None, None)
@@ -331,7 +343,7 @@ fn old_device_backups_are_pruned_too() {
     for dir in [&lib, &bdir, &cloud] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    sync::device::save(&cfg, DEV_A).unwrap();
+    old_device_file(&cfg, DEV_A);
     let day = |i: i64| T0 + i * DAY;
     let (s, _) = sync::device::open_library_store(&lib, &bdir, &cfg, day(0)).unwrap();
     for i in 1..10 {
@@ -350,10 +362,15 @@ fn old_device_backups_are_pruned_too() {
     second::sync(&id, &s.device_tags(), &bdir, &cloud, day(9)).unwrap();
     drop(s);
 
-    let new = sync::device::renew(&cfg).unwrap();
+    // Die Bibliothek weiß ihre Kennung nicht mehr und bekommt eine neue.
+    let conn = rusqlite::Connection::open(lib.join("weile.db")).unwrap();
+    conn.execute("DELETE FROM settings WHERE key = 'lastDevice'", [])
+        .unwrap();
+    drop(conn);
     // Die tägliche beim Öffnen trägt schon das neue Kürzel und räumt die alten mit auf.
     let (s, _) = sync::device::open_library_store(&lib, &bdir, &cfg, day(10)).unwrap();
-    assert_eq!(s.device_id(), new);
+    let new = s.device_id().to_string();
+    assert_ne!(new, DEV_A);
     let mut tags = vec!["00000001".to_string(), backup::device_tag(&new)];
     tags.sort();
     assert_eq!(s.device_tags(), tags);
@@ -383,12 +400,13 @@ fn old_device_backups_are_pruned_too() {
 fn restore_remembers_the_former_device() {
     let d = tmp("restore-former");
     let (bdir, cfg) = (d.0.join("backups"), d.0.join("cfg"));
-    sync::device::save(&cfg, DEV_A).unwrap();
     let mut s = open(&d.0.join("c.db"), DEV_A);
     let saved = s.backup_now(&bdir, Reason::Manual, T0).unwrap();
     s.restore_backup(&bdir, &cfg, &saved.file_name, T0 + 1000)
         .unwrap();
-    assert_eq!(sync::device::former_ids(&cfg), [DEV_A]);
+    let library = s.library_id().unwrap().unwrap();
+    let ids = sync::device::known_ids(&cfg, &library);
+    assert_eq!(ids, [DEV_A, s.device_id()]);
     assert!(s.device_tags().contains(&"00000001".to_string()));
     assert_eq!(s.device_tags().len(), 2);
 }
@@ -487,10 +505,7 @@ fn restore_leaves_sync() {
     assert_eq!(titles(&s), ["Alt"]);
     // Neue Gerätekennung (R23), auch in `device.json`.
     assert_ne!(s.device_id(), DEV_A);
-    assert_eq!(
-        weile_core::sync::device::load_or_create(&d.0.join("cfg")).unwrap(),
-        s.device_id()
-    );
+    assert_eq!(device_file(&d.0.join("cfg"))["deviceId"], s.device_id());
 }
 
 /// N2: Lässt sich die neue Gerätekennung nicht speichern, bleibt alles beim Alten (Bibliothek,
@@ -524,15 +539,17 @@ fn restore_without_writable_device_file_changes_nothing() {
 fn failed_restore_keeps_device_and_peers() {
     let d = tmp("restore-fail");
     let (bdir, cfg, db) = (d.0.join("backups"), d.0.join("cfg"), d.0.join("c.db"));
-    sync::device::save(&cfg, DEV_A).unwrap();
     let mut s = open(&db, DEV_A).with_attachments_dir(d.0.join("att"));
+    s.ensure_library_id().unwrap();
     note(&mut s, "Alt", T0);
     let saved = s.backup_now(&bdir, Reason::Manual, T0 + 1000).unwrap();
     note(&mut s, "Neu", T0 + 1500);
     s.add_sync_peer(&peer("p1", &"a".repeat(64))).unwrap();
     let unchanged = |s: &Store| {
         assert_eq!(s.device_id(), DEV_A);
-        assert_eq!(sync::device::load_or_create(&cfg).unwrap(), DEV_A);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let sql = "SELECT count(*) FROM settings WHERE key = 'lastDevice'";
+        assert_eq!(conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         assert_eq!(titles(s), ["Alt", "Neu"]);
         assert_eq!(s.sync_peers().unwrap().len(), 1);
     };
@@ -555,6 +572,8 @@ fn failed_restore_keeps_device_and_peers() {
         .unwrap_err();
     other.execute_batch("ROLLBACK").unwrap();
     unchanged(&s);
+    // Versucht, aber nicht benutzt: Es gilt weiter die alte.
+    assert_eq!(device_file(&cfg)["deviceId"], DEV_A);
 
     // Ohne Hindernis klappt es, mit neuer Kennung.
     let id = s
@@ -562,7 +581,7 @@ fn failed_restore_keeps_device_and_peers() {
         .unwrap();
     assert_ne!(id, DEV_A);
     assert_eq!(s.device_id(), id);
-    assert_eq!(sync::device::load_or_create(&cfg).unwrap(), id);
+    assert_eq!(device_file(&cfg)["deviceId"], *id);
     assert_eq!(titles(&s), ["Alt"]);
 }
 
@@ -615,6 +634,7 @@ impl Behind {
         std::fs::create_dir_all(&lib).unwrap();
         let mut b = Self::open_in(&lib, &backups, &cfg);
         let id = b.device_id().to_string();
+        b.add_sync_peer(&peer("dev-a", &"a".repeat(64))).unwrap();
         note(&mut b, "Alt", T0);
         let saved = b.backup_now(&backups, Reason::Manual, T0 + 100).unwrap();
         for i in 0..5 {
@@ -641,15 +661,61 @@ impl Behind {
         Self::open_in(&self.lib, &self.backups, &self.cfg)
     }
 
-    /// Eine neue Bearbeitung auf B kommt bei A an.
-    fn edit_arrives(&mut self, mut b: Store) {
+    /// Eine neue Bearbeitung kommt bei A an.
+    fn arrives(&mut self, b: &mut Store) {
         let fresh = b.create_document(T0 + 9000, TZ, None).unwrap().id;
         b.set_title(&fresh, "Frisch", T0 + 9000).unwrap();
-        sync(&b, &mut self.a, T0 + 9000);
+        sync(b, &mut self.a, T0 + 9000);
         assert!(self.a.get_document(&fresh).is_ok(), "kommt nicht an");
+    }
+
+    /// B hat eine neue Kennung, ist nicht mehr gekoppelt, und Neues von dort kommt bei A an.
+    fn edit_arrives(&mut self, mut b: Store) {
+        self.is_new(&b);
+        self.arrives(&mut b);
+    }
+
+    fn is_new(&self, b: &Store) {
         assert_ne!(b.device_id(), self.id);
         assert!(!b.device_id().is_empty());
+        assert!(b.sync_peers().unwrap().is_empty());
     }
+
+    /// Die Bibliothek hat Kennung und Kopplung behalten, und Neues kommt bei A an.
+    fn unchanged(&mut self, b: &mut Store) {
+        assert_eq!(b.device_id(), self.id);
+        assert_eq!(b.sync_peers().unwrap().len(), 1);
+        self.arrives(b);
+    }
+
+    /// Wechselt wie die App von `open` zur Bibliothek in `dir`.
+    fn switch(&self, open: Store, dir: &Path) -> Store {
+        sync::device::record(&self.cfg, &open).unwrap();
+        self.start(dir)
+    }
+
+    /// Öffnet die Bibliothek in `dir` wie beim Start.
+    fn start(&self, dir: &Path) -> Store {
+        Self::open_in(dir, &dir.join("backups"), &self.cfg)
+    }
+
+    /// Ältere Kopie von B: die Sicherung von Hand in einen Ordner gelegt.
+    fn older(&self, dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::copy(self.backups.join(&self.saved), dir.join("weile.db")).unwrap();
+    }
+}
+
+/// Kein (Kennung, `seq`) steht in beiden Bibliotheken für Verschiedenes.
+fn nothing_shared(x: &Path, y: &Path) {
+    let conn = rusqlite::Connection::open(x.join("weile.db")).unwrap();
+    let other = y.join("weile.db");
+    conn.execute("ATTACH ?1 AS y", [other.to_str().unwrap()])
+        .unwrap();
+    let sql = "SELECT count(*) FROM main.sync_changes a JOIN y.sync_changes b \
+               USING (origin_device, seq) WHERE a.uid <> b.uid OR a.hlc <> b.hlc";
+    let n: i64 = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
 }
 
 /// War `device.json` beim Start nicht zu lesen, läuft die Bibliothek ohne Gerät. Eine Sicherung
@@ -684,8 +750,9 @@ fn restore_without_a_device_never_brings_the_old_id_back() {
         drop(b);
         let b = t.open();
         t.edit_arrives(b);
-        let former = sync::device::former_ids(&t.cfg);
-        assert_eq!(former.contains(&t.id), readable_again);
+        let library = t.a.library_id().unwrap().unwrap();
+        let known = sync::device::known_ids(&t.cfg, &library);
+        assert_eq!(known.contains(&t.id), readable_again);
     }
 }
 
@@ -713,68 +780,281 @@ fn restore_is_refused_if_the_old_id_could_come_back() {
     assert_eq!(t.open().device_id(), t.id);
 }
 
-/// Andere Wege zu einem älteren Stand: eine Bibliothek aus einer Sicherung anlegen oder eine ältere
-/// Kopie derselben Bibliothek öffnen. Auch dort gilt nie die Kennung, von der A schon mehr kennt.
+/// Was der Nutzer zwischendurch öffnet, bevor er zu seiner Bibliothek zurückkehrt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Between {
+    Unrelated,
+    OlderCopy,
+    OwnBackup,
+    UnrelatedBackup,
+}
+
+/// Eine andere Bibliothek öffnen und zurück: Die eigene behält Kennung und Kopplung, ohne neu zu
+/// koppeln, egal was die andere ist und ob dort etwas geschrieben wurde. Die andere hat immer eine
+/// eigene Kennung.
 #[test]
-fn opening_an_older_state_gets_a_new_device_id() {
-    use sync::device::{open_instead, Origin};
-    // Die offene Bibliothek kennt ihr Gerät oder (nicht lesbare `device.json`) gerade nicht.
-    for (origin, known) in [
-        (Origin::Backup, true),
-        (Origin::Backup, false),
-        (Origin::Existing, true),
-        (Origin::Existing, false),
-    ] {
-        let d = tmp("older");
-        let mut t = Behind::new(&d.0);
-        let file = t.backups.join(&t.saved);
-        let older = d.0.join("aelter");
-        library::create_from_backup(&file, &older, &[]).unwrap();
-        let (json, aside) = (t.cfg.join("device.json"), d.0.join("device.json"));
-        std::fs::rename(&json, &aside).unwrap();
-        if !known {
-            std::fs::create_dir(&json).unwrap();
-        } else {
-            std::fs::copy(&aside, &json).unwrap();
+fn another_library_and_back_keeps_id_and_pairing() {
+    use Between::*;
+    for between in [Unrelated, OlderCopy, OwnBackup, UnrelatedBackup] {
+        for edited in [false, true] {
+            println!("{between:?}, bearbeitet: {edited}");
+            let d = tmp("back");
+            let mut t = Behind::new(&d.0);
+            let (x_dir, other) = (t.lib.clone(), d.0.join("andere"));
+            let file = t.backups.join(&t.saved);
+            match between {
+                Unrelated => std::fs::create_dir_all(&other).unwrap(),
+                OlderCopy => t.older(&other),
+                OwnBackup => {
+                    library::create_from_backup(&file, &other, &[]).unwrap();
+                }
+                UnrelatedBackup => {
+                    let mut s = open(&d.0.join("fremd.db"), DEV_B);
+                    note(&mut s, "Fremd", T0);
+                    let saved = s.backup_now(&d.0.join("fbk"), Reason::Manual, T0).unwrap();
+                    let file = d.0.join("fbk").join(&saved.file_name);
+                    library::create_from_backup(&file, &other, &[]).unwrap();
+                }
+            }
+            let mut x = t.open();
+            t.unchanged(&mut x);
+            let mut y = t.switch(x, &other);
+            t.is_new(&y);
+            let y_id = y.device_id().to_string();
+            if edited && matches!(between, OlderCopy | OwnBackup) {
+                t.arrives(&mut y);
+            } else if edited {
+                note(&mut y, "Dort", T0 + 6000);
+            }
+            let mut x = t.switch(y, &x_dir);
+            t.unchanged(&mut x);
+            // Hin und her ändert nichts mehr.
+            let y = t.switch(x, &other);
+            assert_eq!(y.device_id(), y_id);
+            let mut x = t.switch(y, &x_dir);
+            t.unchanged(&mut x);
+            drop(x);
+            nothing_shared(&x_dir, &other);
         }
-        let b = t.open();
-        assert_eq!(b.device_id().is_empty(), !known);
-        let go = |t: &Behind| open_instead(&b, &older, origin, &t.backups, &t.cfg, T0 + 5000);
-        if !known {
-            // Weder lesbar noch ersetzbar: nicht öffnen.
-            assert!(go(&t).is_err(), "{origin:?}");
-            std::fs::remove_dir(&json).unwrap();
-            std::fs::copy(&aside, &json).unwrap();
-        }
-        let (opened, _) = go(&t).unwrap();
-        assert_eq!(titles(&opened), ["Alt"]);
-        assert!(opened.sync_peers().unwrap().is_empty());
-        t.edit_arrives(opened);
     }
 }
 
-/// Umzug, Wechsel zu einer anderen Bibliothek und ein gescheitertes Öffnen behalten die Kennung.
+/// Stürzt die App ab, während die Kopie bearbeitet ist und ihr Stand nicht festgehalten, bekommt
+/// die eigene Bibliothek trotzdem nie die Kennung der Kopie.
 #[test]
-fn opening_another_library_keeps_the_device_id() {
-    use sync::device::{load_or_create, open_instead, Origin};
-    let d = tmp("other");
-    let t = Behind::new(&d.0);
-    let b = t.open();
-    let moved = d.0.join("umzug");
-    b.copy_library(&t.lib, &moved).unwrap();
-    let foreign = d.0.join("fremd");
-    std::fs::create_dir_all(&foreign).unwrap();
-    drop(Store::open(&foreign.join("weile.db")).map(|mut s| s.ensure_library_id().unwrap()));
-    let go = |dir: &Path, origin| open_instead(&b, dir, origin, &t.backups, &t.cfg, T0 + 5000);
-    for dir in [&moved, &foreign] {
-        let (opened, _) = go(dir, Origin::Existing).unwrap();
-        assert_eq!(opened.device_id(), t.id);
+fn crash_in_a_copy_never_hands_its_id_over() {
+    let d = tmp("copy-crash");
+    let mut t = Behind::new(&d.0);
+    let older = d.0.join("aelter");
+    t.older(&older);
+    let x = t.open();
+    let mut y = t.switch(x, &older);
+    t.arrives(&mut y);
+    drop(y);
+    let mut x = t.open();
+    t.unchanged(&mut x);
+    drop(x);
+    nothing_shared(&t.lib, &older);
+}
+
+/// Eine ältere Kopie fällt auch beim Start auf und nachdem eine andere Bibliothek offen war.
+#[test]
+fn older_copy_at_start_or_after_another_library_gets_a_new_id() {
+    for after_another in [false, true] {
+        let d = tmp("older-start");
+        let mut t = Behind::new(&d.0);
+        let (older, other) = (d.0.join("aelter"), d.0.join("andere"));
+        t.older(&older);
+        std::fs::create_dir_all(&other).unwrap();
+        // Beenden schreibt den Stand.
+        sync::device::record(&t.cfg, &t.open()).unwrap();
+        if after_another {
+            drop(t.start(&other));
+        }
+        let copy = t.start(&older);
+        assert_eq!(titles(&copy), ["Alt"]);
+        t.edit_arrives(copy);
     }
-    let broken = d.0.join("kaputt");
-    std::fs::create_dir_all(&broken).unwrap();
-    std::fs::write(broken.join("weile.db"), vec![7u8; 5000]).unwrap();
-    assert!(go(&broken, Origin::Backup).is_err());
-    assert_eq!(load_or_create(&t.cfg).unwrap(), t.id);
+}
+
+/// Nach einem Absturz liegt der Höchststand zurück, die Bibliothek also davor: Sie behält ihre
+/// Kennung.
+#[test]
+fn library_ahead_of_its_mark_keeps_its_id() {
+    let d = tmp("ahead");
+    let mut t = Behind::new(&d.0);
+    let library = t.a.library_id().unwrap().unwrap();
+    let mark = |t: &Behind| device_file(&t.cfg)["libraries"][&library][0]["seq"].clone();
+    let before = mark(&t);
+    let mut x = t.open();
+    t.unchanged(&mut x);
+    let ahead = x.version_vector().unwrap()[&t.id];
+    assert!(before.as_i64().unwrap() < ahead);
+    drop(x);
+    let mut x = t.open();
+    // Beim Öffnen ist er nachgezogen.
+    assert_eq!(mark(&t), ahead);
+    t.unchanged(&mut x);
+}
+
+/// Umziehen behält Kennung und Kopplung. Der alte Ordner ist danach eine ältere Kopie.
+#[test]
+fn moving_keeps_the_id_and_the_old_folder_gets_a_new_one() {
+    let d = tmp("move");
+    let mut t = Behind::new(&d.0);
+    let (old, moved) = (t.lib.clone(), d.0.join("umzug"));
+    let x = t.open();
+    x.copy_library(&old, &moved).unwrap();
+    let mut x = t.switch(x, &moved);
+    t.unchanged(&mut x);
+    let y = t.switch(x, &old);
+    t.edit_arrives(y);
+    let mut x = t.start(&moved);
+    t.unchanged(&mut x);
+    drop(x);
+    nothing_shared(&old, &moved);
+}
+
+/// Zwei gleich neue Kopien behalten beide die Kennung, solange niemand schreibt. Ist eine bearbeitet
+/// und ihr Stand festgehalten, liegt die andere zurück und bekommt eine neue: Nie schreiben beide
+/// unter derselben.
+#[test]
+fn two_equal_copies_never_both_write_under_one_id() {
+    let d = tmp("equal");
+    let mut t = Behind::new(&d.0);
+    let (first, second) = (t.lib.clone(), d.0.join("kopie"));
+    let x = t.open();
+    x.copy_library(&first, &second).unwrap();
+    let y = t.switch(x, &second);
+    assert_eq!(y.device_id(), t.id);
+    let x = t.switch(y, &first);
+    assert_eq!(x.device_id(), t.id);
+    let mut y = t.switch(x, &second);
+    t.unchanged(&mut y);
+    let x = t.switch(y, &first);
+    t.edit_arrives(x);
+    let mut y = t.start(&second);
+    t.unchanged(&mut y);
+    drop(y);
+    nothing_shared(&first, &second);
+}
+
+/// Der Ordner liegt auf einem anderen Rechner: Dessen `device.json` kennt die Kennung nicht, auch
+/// nicht, wenn sie noch aus der Zeit davor stammt.
+#[test]
+fn folder_copied_to_another_computer_gets_a_new_id() {
+    for old_file in [false, true] {
+        let d = tmp("elsewhere");
+        let mut t = Behind::new(&d.0);
+        let (there, cfg) = (d.0.join("dort"), d.0.join("cfg-dort"));
+        t.open().copy_library(&t.lib, &there).unwrap();
+        if old_file {
+            old_device_file(&cfg, DEV_B);
+        }
+        let y = Behind::open_in(&there, &d.0.join("bk-dort"), &cfg);
+        assert_ne!(y.device_id(), DEV_B);
+        t.edit_arrives(y);
+        let mut x = t.open();
+        t.unchanged(&mut x);
+        drop(x);
+        nothing_shared(&t.lib, &there);
+    }
+}
+
+/// `device.json` und Bibliothek von vor den Kennungen je Bibliothek: Kennung und Kopplung bleiben.
+#[test]
+fn old_device_file_keeps_the_id_and_the_pairing() {
+    let d = tmp("old-file");
+    let mut t = Behind::new(&d.0);
+    let conn = rusqlite::Connection::open(t.lib.join("weile.db")).unwrap();
+    conn.execute("DELETE FROM settings WHERE key = 'lastDevice'", [])
+        .unwrap();
+    drop(conn);
+    old_device_file(&t.cfg, &t.id);
+    for _ in 0..2 {
+        let mut x = t.open();
+        t.unchanged(&mut x);
+    }
+}
+
+/// Zurückspielen hält vorher den Höchststand der bisherigen Kennung fest. Auch wenn es vor dem
+/// Merken der neuen abstürzt, kommt die alte nicht wieder.
+#[test]
+fn restore_records_the_mark_first() {
+    let d = tmp("restore-mark");
+    let mut t = Behind::new(&d.0);
+    let mut b = t.open();
+    t.arrives(&mut b);
+    let seq = b.version_vector().unwrap()[&t.id];
+    let new = b
+        .restore_backup(&t.backups, &t.cfg, &t.saved, T0 + 9500)
+        .unwrap();
+    let library = b.library_id().unwrap().unwrap();
+    assert_eq!(
+        device_file(&t.cfg)["libraries"][&library],
+        json!([{ "id": t.id, "seq": seq }, { "id": new, "seq": 0 }])
+    );
+    drop(b);
+    // Ohne Änderung wieder geöffnet, bleibt es bei der neuen.
+    assert_eq!(t.open().device_id(), new);
+    // Als wäre es gleich nach dem Ersetzen abgestürzt.
+    t.older(&t.lib);
+    let b = t.open();
+    assert_ne!(b.device_id(), new);
+    t.edit_arrives(b);
+}
+
+/// Der Schnappschuss nennt nicht, unter welcher Kennung der Absender läuft.
+#[test]
+fn snapshot_leaves_out_the_senders_id() {
+    let d = tmp("snapshot-id");
+    let t = Behind::new(&d.0);
+    let snapshot = d.0.join("schnapp.db");
+    let b = t.open();
+    let key = sync::device::LAST_DEVICE_SETTING;
+    assert_eq!(b.get_setting(key).unwrap(), Some(json!(t.id)));
+    b.sync_snapshot(&snapshot, &[]).unwrap();
+    let conn = rusqlite::Connection::open(&snapshot).unwrap();
+    let sql = "SELECT count(*) FROM settings WHERE instr(value, ?1) > 0";
+    let n: i64 = conn.query_row(sql, [&t.id], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+    drop(conn);
+    // Nach dem Beitritt steht dort die eigene.
+    let db_dir = d.0.join("beigetreten");
+    library::join_from_snapshot(&snapshot, None, &db_dir, &t.backups, DEV_B, T0).unwrap();
+    let joined = Store::open(&db_dir.join("weile.db")).unwrap();
+    assert_eq!(joined.get_setting(key).unwrap(), Some(json!(DEV_B)));
+}
+
+/// Lässt sich für eine Bibliothek aus einer Sicherung keine Kennung speichern, wird sie nicht
+/// geöffnet, und vom Angelegten bleibt nichts übrig.
+#[test]
+fn created_library_without_an_id_leaves_nothing_behind() {
+    for existed in [false, true] {
+        let d = tmp("created");
+        let t = Behind::new(&d.0);
+        let target = d.0.join("neu");
+        if existed {
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join(".DS_Store"), b"x").unwrap();
+        }
+        let file = t.backups.join(&t.saved);
+        let report = library::create_from_backup(&file, &target, &[]).unwrap();
+        assert_eq!(report.dir_existed, existed);
+        std::fs::create_dir(t.cfg.join("device.json.tmp")).unwrap();
+        let (bk, now) = (target.join("backups"), T0);
+        let e = sync::device::open_created_store(&target, &bk, &t.cfg, now)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(matches!(e, Error::Invalid(_)), "{e:?}");
+        library::remove_created(&target, report.dir_existed).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&target)
+            .map(|r| r.map(|e| e.unwrap().file_name()).collect())
+            .unwrap_or_default();
+        assert_eq!(left.len(), usize::from(existed), "{left:?}");
+        assert_eq!(target.exists(), existed);
+        assert_eq!(t.open().device_id(), t.id);
+    }
 }
 
 #[test]

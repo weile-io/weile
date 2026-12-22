@@ -38,7 +38,7 @@ use weile_core::in_use::InUse;
 use weile_core::library::{self, JoinReport, DB_FILE, DEVICE_SETTINGS, JOIN_TMP_FILE};
 use weile_core::sync::device;
 use weile_core::sync::peers::write_snapshot;
-use weile_core::{tr, Store, SyncPeer};
+use weile_core::{backup, tr, Store, SyncPeer};
 
 use crate::attachments::{b64, blocking, blocking_result, remove_if_exists, CHUNK};
 use crate::frame::{read_msg, read_small, write_msg};
@@ -148,9 +148,9 @@ pub struct JoinError {
 /// Ob das so ist, zeigt erst der Schnappschuss; die Kopplung davor muss aber schon die Kennung
 /// tragen, mit der das Gerät später Sitzungen führt. Deshalb immer eine neue. Sie wird **vor**
 /// dem Ersetzen in `device.json` unter `config_dir` gespeichert (scheitert das, wird nichts
-/// ersetzt) und steht in [`JoinOutcome::device_id`]; scheitert danach das Ersetzen, wird die
-/// bisherige zurückgeschrieben (gelingt auch das nicht, läuft die alte Bibliothek mit der neuen,
-/// unverbrauchten Kennung weiter). Nie läuft die neue Bibliothek mit der alten Kennung.
+/// ersetzt) und steht in [`JoinOutcome::device_id`]; scheitert danach das Ersetzen, läuft die
+/// bisherige Bibliothek unter ihrer Kennung weiter und die neue bleibt ungenutzt. Nie läuft die
+/// neue Bibliothek mit der alten Kennung.
 ///
 /// `config.store` ist die bisherige Bibliothek unter `<db_dir>/weile.db`. Ist der Schnappschuss
 /// vollständig da, geschieht alles Weitere in **einem** Blocking-Abschnitt unter der Sperre der
@@ -353,9 +353,11 @@ struct Swap {
 impl Swap {
     fn run(self) -> Result<JoinReport> {
         let mut guard = lock(&self.store)?;
-        // Neue Kennung zuerst speichern (N2): Scheitert das, bleibt alles beim Alten; nie die
-        // neue Bibliothek mit der alten Kennung.
-        device::save(&self.config_dir, &self.device_id).map_err(|e| {
+        // Neue Kennung zuerst speichern (N2), samt Höchststand der bisherigen: Scheitert das,
+        // bleibt alles beim Alten; nie die neue Bibliothek mit der alten Kennung.
+        let library = backup::library_id_of(&self.part.path.0).unwrap_or_default();
+        let new = &self.device_id;
+        device::assign_new(&self.config_dir, &guard, &library, new).map_err(|e| {
             SyncError::Io(std::io::Error::other(tr!(
                 "Die neue Gerätekennung ließ sich nicht speichern, nicht beigetreten: {e}",
                 "The new device ID could not be saved, not joined: {e}"
@@ -380,19 +382,14 @@ impl Swap {
         let report = match replaced {
             Ok(r) => r,
             Err(e) => {
-                // Die Datei ist unverändert: bisherige Bibliothek wieder einsetzen, möglichst mit
-                // der bisherigen Kennung. Lässt die sich nicht zurückschreiben, läuft sie mit der
-                // neuen, unverbrauchten weiter (passt zu `device.json`, harmlos).
+                // Die Datei ist unverändert: bisherige Bibliothek mit ihrer Kennung wieder
+                // einsetzen.
                 let att = old_attachments.unwrap_or_else(|| self.db_dir.join(ATTACHMENTS));
-                let id = if !self.old_id.is_empty()
-                    && device::take_back(&self.config_dir, &self.old_id).is_ok()
-                {
-                    &self.old_id
-                } else {
-                    &self.device_id
-                };
-                return match open_library(&self.db_dir, &self.config_dir, id, att) {
+                return match open_library(&self.db_dir, &self.config_dir, &self.old_id, att) {
                     Ok(s) => {
+                        if let Err(e) = device::record(&self.config_dir, &s) {
+                            eprintln!("weile: Stand der Gerätekennung nicht gespeichert: {e}");
+                        }
                         *guard = s;
                         Err(e)
                     }
@@ -401,18 +398,7 @@ impl Swap {
             }
         };
         self.replaced.store(true, Ordering::SeqCst);
-        // Ab hier ist die Datei ersetzt. `join_from_snapshot` behält die übergebene, neue
-        // Kennung (der Schnappschuss kann sie nicht kennen); nur falls doch nicht, neu speichern.
-        let saved = if report.device_id == self.device_id {
-            Ok(())
-        } else {
-            device::save(&self.config_dir, &report.device_id).map_err(|e| {
-                SyncError::Io(std::io::Error::other(tr!(
-                    "Beigetreten, aber die neue Gerätekennung ließ sich nicht speichern: {e}",
-                    "Joined, but the new device ID could not be saved: {e}"
-                )))
-            })
-        };
+        // Ab hier ist die Datei ersetzt.
         let opened = open_library(
             &self.db_dir,
             &self.config_dir,
@@ -421,12 +407,18 @@ impl Swap {
         );
         let mut s = match opened {
             Ok(s) => s,
-            Err(e) => {
-                return Err(match saved {
-                    Ok(()) => SyncError::Unavailable(e.to_string()),
-                    Err(first) => unavailable(&first, &e),
-                })
+            Err(e) => return Err(SyncError::Unavailable(e.to_string())),
+        };
+        // `join_from_snapshot` behält die übergebene, schon gespeicherte Kennung (der Schnappschuss
+        // kann sie nicht kennen); nur falls doch nicht, zählt hier ein Fehler.
+        let saved = match device::record(&self.config_dir, &s) {
+            Err(e) if report.device_id != self.device_id => {
+                Err(SyncError::Io(std::io::Error::other(tr!(
+                    "Beigetreten, aber die neue Gerätekennung ließ sich nicht speichern: {e}",
+                    "Joined, but the new device ID could not be saved: {e}"
+                ))))
             }
+            _ => Ok(()),
         };
         let paired = s.save_paired_peer(&self.peer);
         *guard = s;
@@ -453,9 +445,10 @@ fn open_library(
     device_id: &str,
     attachments: PathBuf,
 ) -> Result<Store> {
-    Ok(Store::open(&db_dir.join(DB_FILE))?
-        .with_device(device_id)?
-        .with_former_devices(device::former_ids(config_dir))
+    let mut store = Store::open(&db_dir.join(DB_FILE))?.with_device(device_id)?;
+    let library = store.ensure_library_id()?;
+    Ok(store
+        .with_former_devices(device::known_ids(config_dir, &library))
         .with_attachments_dir(attachments))
 }
 
