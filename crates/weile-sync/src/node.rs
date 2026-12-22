@@ -425,14 +425,19 @@ impl Running {
     /// erneut, sobald beide wieder denselben Stand haben. Vergehen [`CHECK_TIMEOUT`] ohne Fortschritt → `Err`; die Prüfung
     /// wird dann nicht mehr begonnen. Fortschritt ist jedes Anhang-Stück, das über diese
     /// Verbindung geht (etwa beim erneuten Anfordern in Stufe 2): Eine lange, aber laufende
-    /// Übertragung bricht die Prüfung nicht ab, eine hängende schon.
+    /// Übertragung bricht die Prüfung nicht ab, eine hängende schon. Zählte bis dahin zuletzt kein
+    /// Vergleich, weil auf einer Seite geschrieben wurde, ist es [`SyncError::StillEditing`].
     pub async fn check_now(&self, device_id: &str) -> Result<CheckReport> {
         let limit = self
             .node
             .hooks
             .check_timeout_ms
             .map_or(CHECK_TIMEOUT, Duration::from_millis);
-        let (mut reply, progress) = self.node.start_job(
+        let Started {
+            mut reply,
+            progress,
+            discarded,
+        } = self.node.start_job(
             device_id,
             JobKind::Check {
                 integrity: true,
@@ -451,6 +456,9 @@ impl Running {
                         seen = now;
                         last = tokio::time::Instant::now();
                     } else if last.elapsed() >= limit {
+                        if discarded.load(Ordering::SeqCst) {
+                            return Err(SyncError::StillEditing);
+                        }
                         return Err(SyncError::Io(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
                             tr!(
@@ -813,8 +821,8 @@ pub(crate) struct Node {
     /// Testhaken `drop_after_chunks` / `corrupt_chunk` schon ausgelöst.
     pub(crate) chunk_dropped: AtomicBool,
     pub(crate) chunk_corrupted: AtomicBool,
-    /// Zähler: Anhangdateien, die eine Sitzung abgelegt hat.
-    pub(crate) att_arrived: AtomicU64,
+    /// Hashes der Anhangdateien, die Sitzungen dieses Knotens abgelegt haben, der Reihe nach.
+    att_arrived: Mutex<Vec<String>>,
     /// Zähler für Fortschritt beim Holen (empfangene Stücke und Einspielungen).
     pub(crate) progress: AtomicU64,
     /// Es wird gerade ein Schnappschuss geliefert (höchstens einer je Knoten).
@@ -876,6 +884,15 @@ struct Slot {
     out: mpsc::UnboundedSender<Out>,
     /// `Leave` ist unterwegs: Das `Left` der Gegenstelle bestätigt es.
     leaving: Option<oneshot::Sender<()>>,
+}
+
+/// Ein angenommener Auftrag ([`Node::start_job`]).
+struct Started {
+    reply: oneshot::Receiver<Result<CheckReport>>,
+    /// Fortschrittszähler der Verbindung (Anhang-Stücke).
+    progress: Arc<AtomicU64>,
+    /// Siehe [`Job::discarded`].
+    discarded: Arc<AtomicBool>,
 }
 
 /// Laufende Arbeiten je Nummer, mit dem Weg, sie abzubrechen (falls es einen gibt).
@@ -971,7 +988,7 @@ impl Node {
             att_wake: watch::channel(0).0,
             chunk_dropped: AtomicBool::new(false),
             chunk_corrupted: AtomicBool::new(false),
-            att_arrived: AtomicU64::new(0),
+            att_arrived: Mutex::default(),
             progress: AtomicU64::new(0),
             snapshot_busy: AtomicBool::new(false),
             work: Arc::default(),
@@ -1181,6 +1198,23 @@ impl Node {
         self.att_wake.send_modify(|n| *n = n.wrapping_add(1));
     }
 
+    /// Eine Sitzung hat die Anhangdatei `hash` abgelegt.
+    pub(crate) fn file_arrived(&self, hash: String) {
+        lock_plain(&self.att_arrived).push(hash);
+    }
+
+    /// So viele Anhangdateien sind bisher angekommen.
+    pub(crate) fn files_arrived(&self) -> usize {
+        lock_plain(&self.att_arrived).len()
+    }
+
+    /// Von den Dateien, die nach den ersten `seen` ankamen, die aus `among`.
+    pub(crate) fn arrived_among(&self, seen: usize, among: &BTreeSet<String>) -> Vec<String> {
+        let arrived = lock_plain(&self.att_arrived);
+        let new = arrived.iter().skip(seen);
+        new.filter(|h| among.contains(*h)).cloned().collect()
+    }
+
     /// Meldet eine Sitzung an. Läuft schon eine zur selben Gegenstelle: Haben beide Verbindungen
     /// verschiedene Initiatoren, bleibt die des Geräts mit der kleineren Kennung (beide Seiten
     /// entscheiden gleich); bei gleichem Initiator ersetzt die neue die alte (die alte ist dann
@@ -1367,31 +1401,33 @@ impl Node {
 
     /// Gibt der laufenden Sitzung zu `device_id` einen Auftrag und wartet auf das Ergebnis.
     async fn run_job(&self, device_id: &str, kind: JobKind) -> Result<CheckReport> {
-        let (reply, _) = self.start_job(device_id, kind)?;
-        reply.await.map_err(|_| job_ended())?
+        self.start_job(device_id, kind)?
+            .reply
+            .await
+            .map_err(|_| job_ended())?
     }
 
-    /// Gibt der laufenden Sitzung zu `device_id` einen Auftrag. Liefert den Empfänger des
-    /// Ergebnisses und den Fortschrittszähler der Verbindung (Anhang-Stücke).
-    #[allow(clippy::type_complexity)]
-    fn start_job(
-        &self,
-        device_id: &str,
-        kind: JobKind,
-    ) -> Result<(oneshot::Receiver<Result<CheckReport>>, Arc<AtomicU64>)> {
+    /// Gibt der laufenden Sitzung zu `device_id` einen Auftrag.
+    fn start_job(&self, device_id: &str, kind: JobKind) -> Result<Started> {
         self.check_damaged()?;
-        let (tx, rx) = oneshot::channel();
+        let (tx, reply) = oneshot::channel();
+        let discarded = Arc::new(AtomicBool::new(false));
         let map = lock_plain(&self.sessions);
         let slot = map.get(device_id).filter(|slot| {
             slot.jobs
                 .send(Job {
                     kind,
                     reply: Some(tx),
+                    discarded: discarded.clone(),
                 })
                 .is_ok()
         });
         match slot {
-            Some(slot) => Ok((rx, slot.att_progress.clone())),
+            Some(slot) => Ok(Started {
+                reply,
+                progress: slot.att_progress.clone(),
+                discarded,
+            }),
             None => Err(SyncError::rejected(tr!(
                 "Keine Verbindung zu diesem Gerät",
                 "No connection to this device"

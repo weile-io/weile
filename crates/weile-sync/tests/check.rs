@@ -12,7 +12,7 @@ use std::time::Duration;
 use common::*;
 use weile_core::backup::Reason;
 use weile_core::Store;
-use weile_sync::TestHooks;
+use weile_sync::{SyncError, TestHooks};
 
 const DONE: Duration = Duration::from_secs(20);
 
@@ -443,6 +443,10 @@ fn held_digests(n: &Node) -> usize {
     n.hooks.stats.held_digests.load(Ordering::SeqCst)
 }
 
+fn integrity_checks(n: &Node) -> usize {
+    n.hooks.stats.held_integrity.load(Ordering::SeqCst)
+}
+
 fn edit(n: &Node, id: &str, text: &str) {
     let blocks = [para("b0", text), para("b1", "zwei")];
     let mut s = n.store.lock().unwrap();
@@ -475,7 +479,6 @@ async fn store_is_free_during_a_check() {
         integrity.store(true, Ordering::SeqCst);
         digest.store(true, Ordering::SeqCst);
     }
-    let integrity_checks = |n: &Node| n.hooks.stats.held_integrity.load(Ordering::SeqCst);
     let before = [&a, &b].map(|n| (integrity_checks(n), held_digests(n)));
     let (first, ib) = (a.clone(), b.id());
     let check = tokio::spawn(async move { first.run.check_now(&ib).await });
@@ -507,6 +510,8 @@ async fn edits_during_a_check_are_no_difference() {
     let _release = (Release(hold_a.clone()), Release(hold_b.clone()));
     let hooks = |hold: &Arc<AtomicBool>| TestHooks {
         hold_digest: Some(hold.clone()),
+        // Hält nie an, zählt nur.
+        hold_integrity: Some(flag(false)),
         ..Default::default()
     };
     let a = Arc::new(launch(&d.0, sa, "dev-a", hooks(&hold_a), true).await);
@@ -519,8 +524,10 @@ async fn edits_during_a_check_are_no_difference() {
     for lost in [false, true] {
         let lost = lost.then(|| lose_version(&d.0, "dev-b", &ids[1]));
         let (na, nb, bad) = (held_digests(&a), held_digests(&b), uneven(&a));
+        let integrity = [&*a, &b].map(integrity_checks);
         hold_a.store(true, Ordering::SeqCst);
         hold_b.store(true, Ordering::SeqCst);
+        let started = now_ms();
         let (first, ib) = (a.clone(), b.id());
         let check = tokio::spawn(async move { first.run.check_now(&ib).await });
         wait_until(DONE, "A rechnet", || held_digests(&a) > na).await;
@@ -535,6 +542,15 @@ async fn edits_during_a_check_are_no_difference() {
         assert!(uneven(&a) > bad, "verschiedene Stände verglichen");
         assert!(report.equal, "{report:?}");
         assert!(report.differing.is_empty());
+        // Die Wiederholung prüft die Datenbanken nicht noch einmal.
+        assert_eq!(
+            [&*a, &b].map(integrity_checks),
+            integrity.map(|n| n + 1),
+            "integrity_check je Auftrag und Seite"
+        );
+        let checked = [(&*a, b.id()), (&b, a.id())]
+            .map(|(n, other)| n.peer(&other).unwrap().last_check.unwrap());
+        assert!(checked.iter().all(|t| *t >= started), "{checked:?}");
         assert_eq!(report.repaired >= 1, lost.is_some(), "{report:?}");
         if let Some(uid) = lost {
             assert!(has_version(&d.0, "dev-b", &uid));
@@ -543,6 +559,47 @@ async fn edits_during_a_check_are_no_difference() {
         }
         wait_until(DONE, "gleicher Stand", || a.root() == b.root()).await;
     }
+}
+
+/// Kam bis zur Zeitgrenze kein Vergleich zustande, der zählt, weil immer etwas geändert wurde, sagt
+/// das ein eigener Fehler. Eine hängende Übertragung meldet weiter `Io(TimedOut)`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn check_discarded_by_edits_has_its_own_error() {
+    let d = tmp("check");
+    let (sa, ids) = library(&d.0, 1);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let (digest, packages) = (flag(false), flag(false));
+    let _release = Release(digest.clone());
+    let hooks_a = TestHooks {
+        hold_digest: Some(digest.clone()),
+        check_timeout_ms: Some(2000),
+        ..Default::default()
+    };
+    let hooks_b = TestHooks {
+        hold_packages: Some(packages.clone()),
+        ..Default::default()
+    };
+    let a = Arc::new(launch(&d.0, sa, "dev-a", hooks_a, true).await);
+    let b = launch(&d.0, sb, "dev-b", hooks_b, true).await;
+    connect(&a, &b, true).await;
+    let held = held_digests(&a);
+    digest.store(true, Ordering::SeqCst);
+    let (first, ib) = (a.clone(), b.id());
+    let check = tokio::spawn(async move { first.run.check_now(&ib).await });
+    wait_until(DONE, "A rechnet", || held_digests(&a) > held).await;
+    // B hat Neues, das vorerst nicht bei A ankommt.
+    packages.store(true, Ordering::SeqCst);
+    edit(&b, &ids[0], "wird gerade geschrieben");
+    digest.store(false, Ordering::SeqCst);
+    let e = check.await.unwrap().unwrap_err();
+    assert!(uneven(&a) >= 1);
+    assert!(matches!(e, SyncError::StillEditing), "{e:?}");
+
+    // Danach geht es wieder.
+    packages.store(false, Ordering::SeqCst);
+    b.run.notify_changed();
+    let report = a.run.check_now(&b.id()).await.unwrap();
+    assert!(report.equal, "{report:?}");
 }
 
 /// Ändert sich etwas während der automatischen gründlichen Prüfung, fällt sie aus: kein Ergebnis,
@@ -734,7 +791,8 @@ async fn check_timeout_counts_only_time_without_progress() {
     stall.store(true, Ordering::SeqCst);
     std::fs::remove_file(&path).unwrap();
     let start = std::time::Instant::now();
-    assert!(a.run.check_now(&b.id()).await.is_err());
+    let e = a.run.check_now(&b.id()).await.unwrap_err();
+    assert!(matches!(&e, SyncError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut));
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 

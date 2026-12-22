@@ -1192,11 +1192,12 @@ impl Exchange {
                 vector,
                 reply,
                 integrity,
+                thorough,
             } => {
-                self.on_digest_root(digest, vector, reply, integrity)
+                self.on_digest_root(digest, vector, reply, integrity, thorough)
                     .await?
             }
-            Msg::FilesArrived => self.on_files_arrived(),
+            Msg::FilesArrived { hashes } => self.on_files_arrived(hashes)?,
             Msg::DigestReq { bucket } => self.on_digest_req(bucket)?,
             Msg::DigestObjects { bucket, objects } => {
                 self.on_digest_objects(bucket, objects).await?

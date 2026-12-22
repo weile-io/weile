@@ -27,16 +27,23 @@ pub(crate) enum Msg {
     /// Prüfung: eigene Prüfwerte (Wurzel und Fächer). `reply = false` ist eine Anfrage; die
     /// Gegenstelle antwortet mit ihren (`reply = true`). Mit `integrity` prüft die Gegenstelle
     /// vorher ihre Datenbank (`integrity_check`). `vector` ist der Versionsvektor, für den die
-    /// Prüfwerte stehen: Nur bei gleichen Vektoren sind sie vergleichbar.
+    /// Prüfwerte stehen: Nur bei gleichen Vektoren sind sie vergleichbar. `thorough`: Zählt der
+    /// Vergleich, gilt auch die Gegenstelle als gründlich geprüft; ihre Datenbank hat sie dann mit
+    /// dieser oder einer früheren Anfrage desselben Auftrags geprüft.
     DigestRoot {
         digest: SyncDigest,
         vector: BTreeMap<String, i64>,
         reply: bool,
         integrity: bool,
+        thorough: bool,
     },
-    /// Beim letzten beantworteten `DigestRoot` fehlte hier eine Anhangdatei; jetzt ist eine
-    /// angekommen. Der Vektor ändert sich dadurch nicht: Ein Unterschied kann erledigt sein.
-    FilesArrived,
+    /// Hier sind Anhangdateien angekommen; der Vektor ändert sich dadurch nicht. `hashes` sind
+    /// die, zu denen diese Verbindung schon `AttMissing` bekam: Die Gegenstelle kann sie jetzt
+    /// holen. Kommt auch ohne solche, wenn beim letzten beantworteten `DigestRoot` eine Datei
+    /// fehlte: Ein Unterschied kann erledigt sein.
+    FilesArrived {
+        hashes: Vec<String>,
+    },
     /// Prüfwerte der Objekte eines Fachs anfragen, aus denselben wie der letzte beantwortete
     /// `DigestRoot`; Antwort `DigestObjects`.
     DigestReq {
@@ -104,7 +111,7 @@ impl Msg {
             Msg::Want { .. } => "want",
             Msg::Objects(_) => "objects",
             Msg::DigestRoot { .. } => "digest_root",
-            Msg::FilesArrived => "files_arrived",
+            Msg::FilesArrived { .. } => "files_arrived",
             Msg::DigestReq { .. } => "digest_req",
             Msg::DigestObjects { .. } => "digest_objects",
             Msg::RepairReq { .. } => "repair_req",

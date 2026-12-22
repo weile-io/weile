@@ -1543,7 +1543,9 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   length; after the last chunk `CheckedFile` checks the hash without the store lock (under a private
   name in `.part`), then `place_attachment_file` renames it under the lock. A wrong hash deletes the
   part and requests again (at most 3 times per connection, then `last_error`); a peer without the
-  file answers `AttMissing` and another device is tried. `gc_attachments_synced` deletes orphans
+  file answers `AttMissing` and another device is tried. When the file reaches that peer later (from
+  a third device), it names the hash in `FilesArrived` and the session requests it again (at most 3
+  times per file and connection). `gc_attachments_synced` deletes orphans
   only directly after a complete exchange with every paired device (both directions confirmed):
   the node (`Node::set_synced`) calls it with `true` only if every paired, not removed device has
   a synced session whose confirmed vector covers the own `version_vector()` and whose last
@@ -1587,7 +1589,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   separate read connection (`Node::read_library`, `LibraryView`; fallback under the lock without
   WAL), so the user can keep writing. Values and version vector come from one read transaction and
   travel together in `DigestRoot`; a comparison only counts if both vectors are equal. Otherwise a
-  requested check compares again once both sides are level, and an automatic one is dropped until
+  requested check compares again once both sides are level (`integrity_check` runs once per check; if
+  editing never stops until the time limit, the error is `SyncError::StillEditing`), and an automatic one is dropped until
   the next quiet period (no report, no repair, no `last_check`). Whether an attachment file is
   present is not covered by the vector: a file that arrives while computing counts as present, and
   one that arrives after an unequal comparison starts the quiet period again (`FilesArrived` tells

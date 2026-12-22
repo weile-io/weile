@@ -13,8 +13,10 @@
 //! Bibliothek (`CheckedFile`), dann die Datei abgelegt; erst dann erscheint sie am Zielpfad.
 //! Stimmt der Hash nicht, wird die Teildatei
 //! gelöscht und neu angefordert, höchstens [`MAX_RETRIES`]-mal je Hash und Verbindung, danach
-//! `last_error`. `AttMissing` merkt sich die Sitzung (in dieser Verbindung nicht erneut) und gibt
-//! den Anhang frei, damit eine Sitzung zu einem anderen Gerät ihn holt.
+//! `last_error`. `AttMissing` merkt sich die Sitzung und gibt
+//! den Anhang frei, damit eine Sitzung zu einem anderen Gerät ihn holt. Kommt die Datei später bei
+//! der Gegenstelle an (von einem dritten Gerät), nennt sie ihn in `FilesArrived`, und die Sitzung
+//! fordert ihn wieder an; andere Meldungen lösen keine Anforderung aus.
 //!
 //! **Liefern.** Der Hash wird geprüft (64 Zeichen hex, klein), bevor ein Pfad entsteht; geliefert
 //! wird nur, wozu Metadaten bestehen (`attachment_path`), sonst `AttMissing`.
@@ -40,6 +42,9 @@ use crate::{Result, SyncError};
 pub(crate) const CHUNK: usize = 1024 * 1024;
 /// So oft wird ein Anhang mit falschem Hash je Verbindung neu angefordert.
 pub(crate) const MAX_RETRIES: u32 = 3;
+
+/// Höchstens so viele fehlende Anhänge merkt sich eine Verbindung für `FilesArrived`.
+pub(crate) const MAX_TOLD: usize = 10_000;
 
 pub(crate) fn b64() -> &'static base64::engine::GeneralPurpose {
     &base64::engine::general_purpose::STANDARD
@@ -75,9 +80,17 @@ pub(crate) struct Fetch {
     check: bool,
     /// Falscher Hash je Anhang in dieser Verbindung.
     rejected: HashMap<String, u32>,
-    /// In dieser Verbindung nicht mehr anfordern: Die Gegenstelle hat die Datei nicht, oder sie
-    /// kam zu oft falsch an.
+    /// In dieser Verbindung nicht mehr anfordern: Die Datei kam zu oft falsch an.
     skip: BTreeSet<String>,
+    /// Die Gegenstelle hat die Datei nicht (`AttMissing`): erst wieder anfordern, wenn sie meldet,
+    /// dass sie angekommen ist.
+    missing: BTreeSet<String>,
+    /// So oft wurde ein Anhang nach einer solchen Meldung wieder angefordert.
+    again: HashMap<String, u32>,
+    /// Liefernde Seite: Zu diesen Hashes ging `AttMissing` an die Gegenstelle.
+    told: BTreeSet<String>,
+    /// So viele Ankünfte ([`Node::files_arrived`]) sind für `told` schon angesehen.
+    seen: usize,
 }
 
 impl Fetch {
@@ -88,11 +101,45 @@ impl Fetch {
             check: true,
             rejected: HashMap::new(),
             skip: BTreeSet::new(),
+            missing: BTreeSet::new(),
+            again: HashMap::new(),
+            told: BTreeSet::new(),
+            seen: 0,
         }
     }
 
     pub(crate) fn recheck(&mut self) {
         self.check = true;
+    }
+
+    /// Die Gegenstelle meldet, dass `hashes` bei ihr angekommen sind: Was sie bisher nicht hatte,
+    /// wird wieder angefordert, je Anhang höchstens [`MAX_RETRIES`]-mal.
+    pub(crate) fn retry_missing(&mut self, hashes: &[String]) {
+        for hash in hashes {
+            if !self.missing.contains(hash) {
+                continue;
+            }
+            let n = self.again.entry(hash.clone()).or_default();
+            if *n < MAX_RETRIES {
+                *n += 1;
+                self.missing.remove(hash);
+                self.check = true;
+            }
+        }
+    }
+
+    /// Dateien, die inzwischen angekommen sind und die der Gegenstelle fehlten; jede einmal.
+    pub(crate) fn arrived_for_peer(&mut self, node: &Node) -> Vec<String> {
+        let arrived = node.files_arrived();
+        if arrived == self.seen {
+            return Vec::new();
+        }
+        let hashes = node.arrived_among(self.seen, &self.told);
+        self.seen = arrived;
+        for hash in &hashes {
+            self.told.remove(hash);
+        }
+        hashes
     }
 
     /// Nichts unterwegs, nichts zu prüfen.
@@ -131,7 +178,8 @@ impl Exchange {
             return Ok(());
         };
         for (hash, size) in candidates {
-            if self.fetch.skip.contains(&hash) || !self.node.att_claim(&hash) {
+            let skip = self.fetch.skip.contains(&hash) || self.fetch.missing.contains(&hash);
+            if skip || !self.node.att_claim(&hash) {
                 continue;
             }
             let part = dir.join(PART_DIR).join(&hash);
@@ -215,7 +263,7 @@ impl Exchange {
             .stats
             .att_missing
             .fetch_add(1, Ordering::SeqCst);
-        self.fetch.skip.insert(hash);
+        self.fetch.missing.insert(hash);
         self.fetch.current = None;
         self.fetch.check = true;
         Ok(())
@@ -272,7 +320,7 @@ impl Exchange {
         };
         match r {
             Ok(()) => {
-                self.node.att_arrived.fetch_add(1, Ordering::SeqCst);
+                self.node.file_arrived(hash);
                 self.fetch.check = true;
             }
             Err(weile_core::Error::Invalid(_)) => {
@@ -313,6 +361,14 @@ impl Exchange {
         Ok(())
     }
 
+    /// `AttMissing`; kommt die Datei später an, erfährt es die Gegenstelle (`FilesArrived`).
+    fn send_missing(&mut self, hash: String) -> Result<()> {
+        if self.fetch.told.len() < MAX_TOLD {
+            self.fetch.told.insert(hash.clone());
+        }
+        self.send(&Msg::AttMissing { hash })
+    }
+
     /// Antwort auf `AttReq`: ein Stück ab `offset` oder `AttMissing`.
     pub(crate) async fn serve_attachment(&mut self, hash: String, offset: u64) -> Result<()> {
         // Vor jedem Pfad: Nur ein echter Hash wird zum Dateinamen.
@@ -338,12 +394,12 @@ impl Exchange {
         .await?;
         let read = match path {
             Some(path) => blocking(move || Ok(read_chunk(&path, offset))).await?,
-            None => return self.send(&Msg::AttMissing { hash }),
+            None => return self.send_missing(hash),
         };
         let (total, mut data) = match read {
             Ok(Some(r)) => r,
             Ok(None) => return Err(bad_chunk()),
-            Err(_) => return self.send(&Msg::AttMissing { hash }),
+            Err(_) => return self.send_missing(hash),
         };
         let node = self.node.clone();
         let stats = &node.hooks.stats;

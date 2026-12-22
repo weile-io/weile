@@ -72,6 +72,13 @@ pub enum SyncError {
     /// ein schreibgeschützter Platzhalter. Die App behandelt die Bibliothek als nicht verfügbar.
     #[error("{}", tr!("Bibliothek nicht verfügbar: {0}", "Library unavailable: {0}", .0))]
     Unavailable(String),
+    /// Eine angestoßene Prüfung kam bis zur Zeitgrenze zu keinem Vergleich, der zählt, weil auf
+    /// einer Seite immer wieder etwas geändert wurde. Kein Schaden, nur später noch einmal prüfen.
+    #[error("{}", tr!(
+        "Gerade wird noch geschrieben. Bitte gleich noch einmal prüfen.",
+        "Notes are being edited right now. Please check again in a moment."
+    ))]
+    StillEditing,
     #[error(transparent)]
     Core(#[from] weile_core::Error),
 }

@@ -163,6 +163,54 @@ async fn attachment_from_third_device() {
     assert_eq!(c.hooks.stats.chunks_sent.load(Ordering::SeqCst), 2);
 }
 
+/// Kette A–B–C: A fragt B nach einer Datei, die B noch nicht hat. Kommt sie später von C bei B an,
+/// holt A sie über die bestehende Verbindung. Nach dem, was B weiter fehlt, fragt A nicht erneut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_arrives_late_through_the_middle() {
+    let d = tmp("att");
+    let content = bytes(MIB + 5, 12);
+    let (sc, sb, hash) = {
+        let mut c = open_lib(&d.0, "dev-c");
+        c.ensure_library_id().unwrap();
+        // Diese Datei hat niemand mehr.
+        let lost = attach(&mut c, "Weg.bin", b"weg", now_ms() - 2 * MIN);
+        let hash = attach(&mut c, "Film.bin", &content, now_ms() - MIN);
+        std::fs::remove_file(c.attachment_path(&lost).unwrap().1).unwrap();
+        let b = twin(&c, &d.0, "dev-b");
+        (c, b, hash)
+    };
+    let sa = twin(&sc, &d.0, "dev-a");
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    let c = launch(&d.0, sc, "dev-c", TestHooks::default(), true).await;
+    pair(&a, &b).await;
+    a.connect(&b);
+    let ib = b.id();
+    let missing = || a.hooks.stats.att_missing.load(Ordering::SeqCst);
+    wait_until(DONE, "B hat beide Dateien nicht", || missing() == 2).await;
+    wait_until(DONE, "A abgeglichen", || {
+        a.peer(&ib).is_some_and(|p| p.last_sync.is_some())
+    })
+    .await;
+
+    // Erst jetzt kommt C dazu.
+    pair(&b, &c).await;
+    b.connect(&c);
+    wait_until(DONE, "Datei bei A", || {
+        att_bytes(&a.store.lock().unwrap(), &hash).is_some()
+    })
+    .await;
+    let got = att_bytes(&a.store.lock().unwrap(), &hash).unwrap();
+    assert_eq!(sha256_hex(&got), hash);
+    assert_eq!(a.run.session_epoch(&ib), 1, "ohne neue Verbindung");
+    // Kein Hin und Her: zwei Fragen am Anfang, zwei Stücke, sonst nichts.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(missing(), 2);
+    assert_eq!(a.hooks.stats.att_requests.load(Ordering::SeqCst), 4);
+    let sent = b.hooks.stats.sent_counts();
+    assert_eq!(sent.get("files_arrived"), Some(&1));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hash_without_metadata_waits() {
     let d = tmp("att");

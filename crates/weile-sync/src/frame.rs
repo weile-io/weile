@@ -89,7 +89,9 @@ mod tests {
         let msgs = vec![
             Msg::Bye,
             Msg::DigestReq { bucket: 7 },
-            Msg::FilesArrived,
+            Msg::FilesArrived {
+                hashes: vec!["ab".into()],
+            },
             Msg::DigestRoot {
                 digest: weile_core::SyncDigest {
                     root: "r".into(),
@@ -98,6 +100,7 @@ mod tests {
                 vector: [("dev-a".to_string(), 3)].into(),
                 reply: false,
                 integrity: true,
+                thorough: true,
             },
             Msg::RepairReq {
                 keys: vec!["doc:x".into()],
