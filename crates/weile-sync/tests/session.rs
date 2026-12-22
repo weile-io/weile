@@ -804,3 +804,138 @@ async fn too_large_want_answer_is_not_marked_unservable() {
     a.run.stop().await;
     b.run.stop().await;
 }
+
+/// Wie gerade gründlich geprüft: Die Prüfung beim Verbinden vergleicht nur und repariert nichts.
+fn checked(a: &Node, b: &Node) {
+    for (n, other) in [(a, b), (b, a)] {
+        let mut p = n.peer(other);
+        p.last_check = Some(now_ms());
+        n.store.lock().unwrap().update_sync_peer(&p).unwrap();
+    }
+}
+
+fn wants(n: &Node) -> usize {
+    n.hooks.stats.wants_sent.load(Ordering::SeqCst)
+}
+
+/// B hat bearbeitet, A es bekommen und endgültig gelöscht; C antwortet „behalten“, während B nicht
+/// da ist. A und C fragen einander einmal, haben aber beide nichts. B wird gefragt, sobald es da ist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kept_note_is_asked_from_a_peer_that_comes_later() {
+    let lib = lib();
+    let dir = &lib.dir.0;
+    let mut sa = twin(&lib.seed, dir, "dev-a");
+    let t = now_ms() - 5 * MIN;
+    let id = note(&mut sa, "eins", t);
+    let mut sb = twin(&sa, dir, "dev-b");
+    let mut sc = twin(&sa, dir, "dev-c");
+    for (s, text) in [(&mut sb, "von B"), (&mut sc, "von C")] {
+        s.save_document(&id, &[para("b0", text)], t + 2 * MIN)
+            .unwrap();
+    }
+    sync_stores(&sb, &mut sa);
+    sa.trash(&id, t + 3 * MIN).unwrap();
+    sa.purge(&id, t + 3 * MIN + 1).unwrap();
+    sync_stores(&sa, &mut sc);
+    let q = sc.purge_questions().unwrap().remove(0);
+    sc.answer_purge_question(&q, true, t + 4 * MIN).unwrap();
+
+    let a = node_from(dir, sa, "dev-a", TestHooks::default()).await;
+    let b = node_from(dir, sb, "dev-b", TestHooks::default()).await;
+    let c = node_from(dir, sc, "dev-c", TestHooks::default()).await;
+    for (x, y) in [(&a, &b), (&a, &c), (&b, &c)] {
+        pair(x, y).await;
+        checked(x, y);
+    }
+    a.connect(&c);
+    synced(&a, &c).await;
+    assert_eq!((wants(&a), wants(&c)), (1, 1));
+    // Neue Sitzung: Dieselbe Gegenstelle wird nicht noch einmal gefragt.
+    let c = c.restart(dir, TestHooks::default()).await;
+    let before = a.peer(&c).last_sync.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    c.connect(&a);
+    wait_until(Duration::from_secs(10), "zweite Sitzung", || {
+        a.peer(&c).last_sync.is_some_and(|t| t > before)
+    })
+    .await;
+    assert_eq!((wants(&a), wants(&c)), (1, 0));
+
+    b.connect(&a);
+    b.connect(&c);
+    synced(&a, &b).await;
+    synced(&b, &c).await;
+    converge(&[&a, &b, &c]).await;
+    for n in [&a, &b, &c] {
+        assert!(!n.hooks.stats.sent_counts().contains_key("repair_req"));
+        assert!(has_doc(n, &id));
+        assert_eq!(n.store.lock().unwrap().sync_conflicts().unwrap().len(), 1);
+        clean(n);
+    }
+}
+
+/// C konnte nichts liefern, D geht, bevor es geantwortet hat: Der Wunsch bleibt nicht offen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn want_is_settled_when_the_last_open_peer_leaves() {
+    let lib = lib();
+    let dir = &lib.dir.0;
+    let (mut sa, mut sb, id) = purge_vs_edit(&lib, 2);
+    let t = now_ms() - 60 * MIN;
+    let qa = sa.purge_questions().unwrap().remove(0);
+    let qb = sb.purge_questions().unwrap().remove(0);
+    sb.answer_purge_question(&qb, true, t + 20 * MIN).unwrap();
+    sa.answer_purge_question(&qa, false, t + 30 * MIN).unwrap();
+    sync_stores(&sb, &mut sa);
+    drop(sb);
+    let sc = twin(&sa, dir, "dev-c");
+    let sd = twin(&sa, dir, "dev-d");
+    let a = node_from(dir, sa, "dev-a", TestHooks::default()).await;
+    let c = node_from(dir, sc, "dev-c", TestHooks::default()).await;
+    let hold = TestHooks {
+        hold_session: Some(Arc::new(Mutex::new(Some("dev-a".into())))),
+        ..TestHooks::default()
+    };
+    let d = node_from(dir, sd, "dev-d", hold).await;
+    pair(&a, &c).await;
+    pair(&a, &d).await;
+    checked(&a, &c);
+    a.connect(&d);
+    wait_until(Duration::from_secs(5), "D verbunden", || {
+        a.run.sessions().contains(&d.id())
+    })
+    .await;
+    a.connect(&c);
+    synced(&a, &c).await;
+    let wanted = |n: &Node| n.store.lock().unwrap().wanted_objects().unwrap();
+    assert_eq!(wanted(&a), vec![SyncObject::Document(id)]);
+    // Beendet die Sitzung, ohne dass das stehende D noch antworten könnte.
+    a.run.remove_peer(&d.id()).unwrap();
+    wait_until(Duration::from_secs(5), "gemerkt", || wanted(&a).is_empty()).await;
+    d.run.stop().await;
+}
+
+/// Die Wünsche werden nach einer Bestätigung nur neu gesucht, wenn das Paket einen Löschdatensatz
+/// trug (die eigene Antwort „behalten“), nicht nach jeder eigenen Bearbeitung.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn own_edit_does_not_search_for_wants() {
+    let lib = lib();
+    let a = node(&lib, "dev-a").await;
+    let b = node(&lib, "dev-b").await;
+    pair(&a, &b).await;
+    a.connect(&b);
+    synced(&a, &b).await;
+    let scans = |n: &Node| n.hooks.stats.want_scans.load(Ordering::SeqCst);
+    let before = scans(&a);
+    let id = notes(&a, 1, "neu").remove(0);
+    wait_until(LIVE, "Notiz auf B", || has_doc(&b, &id)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(scans(&a), before);
+    {
+        let mut s = a.store.lock().unwrap();
+        let t = now_ms();
+        s.trash(&id, t).unwrap();
+        s.purge(&id, t + 1).unwrap();
+    }
+    a.run.notify_changed();
+    wait_until(LIVE, "gesucht", || scans(&a) > before).await;
+}

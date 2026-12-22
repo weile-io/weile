@@ -115,6 +115,10 @@ pub struct Stats {
     conflicts_resolved: usize,
     /// Bearbeitungen an einem Objekt mit offenem Konflikt (also neben anderen Köpfen).
     pub edits_beside_conflict: usize,
+    /// Anfragen nach Objekten (`objects_to_request`).
+    pub requests: usize,
+    /// Grabsteine, deren `known` hinter dem Vektor des löschenden Geräts bleibt.
+    pub cautious_purges: usize,
     questions_answered: usize,
     purges: usize,
     remembered: usize,
@@ -124,6 +128,32 @@ pub struct Stats {
     pub mail_imports: usize,
     /// Mengenschlüssel mit mehreren Datensätzen (offline doppelt erzeugt).
     pub set_duplicates: usize,
+}
+
+/// Was ein Lauf außer den üblichen Schritten enthält (eigener Seed-Raum je Art).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Plain,
+    Sets,
+    Conflicts,
+    Absences,
+}
+
+fn peer(name: &str, n: usize) -> SyncPeer {
+    SyncPeer {
+        device_id: name.into(),
+        name: name.into(),
+        fingerprint: format!("{n:064}"),
+        address: String::new(),
+        acked: BTreeMap::new(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 0,
+        paired_at: 1,
+        last_check: None,
+    }
 }
 
 struct Run {
@@ -141,6 +171,13 @@ struct Run {
     sets: bool,
     /// Jede zweite Aktion trifft ein Objekt mit offenem Konflikt (sonst selten).
     focus: bool,
+    /// Sitzungen mitten im Lauf (mit Wünschen, je zwei Geräte), und jede zweite Aktion löscht,
+    /// bearbeitet oder beantwortet Löschabfragen: Nach „Behalten“ fehlt oft ein Gerät.
+    absences: bool,
+    /// Eigener Zufall für Verbindungen, damit die Aktionen der übrigen Läufe gleich bleiben.
+    links: Rng,
+    /// Versionen eines Ziels, die ein Gerät hatte, als es das Ziel ausdrücklich endgültig löschte.
+    erased: BTreeSet<String>,
     stats: Stats,
     /// Letzte Aktion (Nummer in `try_act`), für die Spur.
     action: usize,
@@ -225,7 +262,7 @@ fn package_between(from: &Store, to: &Store, limit: usize) -> ChangePackage {
 }
 
 impl Run {
-    fn new(seed: u64, devices: usize, via_files: bool, sets: bool, focus: bool) -> Run {
+    fn new(seed: u64, devices: usize, via_files: bool, mode: Mode) -> Run {
         let dir = tmp();
         let mut rng = Rng::new(seed);
         let path0 = dir.0.join("dev-0.db");
@@ -258,6 +295,12 @@ impl Run {
                 seen: 0,
             },
         );
+        let names: Vec<String> = devs.iter().map(|d| d.name.clone()).collect();
+        for d in &mut devs {
+            for (i, name) in names.iter().enumerate().filter(|(_, n)| **n != d.name) {
+                d.store.add_sync_peer(&peer(name, i)).unwrap();
+            }
+        }
         Run {
             seed,
             rng,
@@ -267,8 +310,11 @@ impl Run {
             counter: 0,
             memory: BTreeMap::new(),
             via_files,
-            sets,
-            focus,
+            sets: mode == Mode::Sets,
+            focus: mode == Mode::Conflicts,
+            absences: mode == Mode::Absences,
+            links: Rng::new(!seed),
+            erased: BTreeSet::new(),
             stats: Stats::default(),
             action: 0,
             trace: std::env::var_os("WEILE_SYNC_TRACE").is_some(),
@@ -503,7 +549,11 @@ impl Run {
             self.action = EDIT_CONFLICTED;
             return self.edit_conflicted(d, now);
         }
-        let action = self.rng.below(if self.sets { 21 } else { 19 });
+        let action = if self.absences && self.rng.coin() {
+            *self.rng.pick(&[2, 11, 11, 12, 12, 18]).unwrap()
+        } else {
+            self.rng.below(if self.sets { 21 } else { 19 })
+        };
         self.action = action;
         match action {
             19 => self.remind(d, now),
@@ -642,8 +692,7 @@ impl Run {
                 let Some(id) = self.rng.pick(&docs).cloned() else {
                     return false;
                 };
-                self.devs[d].store.purge(&id, now).unwrap();
-                self.stats.purges += 1;
+                self.purge(d, SyncObject::Document(id), now);
                 true
             }
             // Leeres Dokument anlegen bzw. später verwerfen.
@@ -714,8 +763,7 @@ impl Run {
                         let Some(id) = self.rng.pick(&people).cloned() else {
                             return false;
                         };
-                        self.devs[d].store.purge_person(&id, now).unwrap();
-                        self.stats.purges += 1;
+                        self.purge(d, SyncObject::Person(id), now);
                     }
                 }
                 true
@@ -753,7 +801,11 @@ impl Run {
 
     /// Paket von `from` an `to` (mit `limit`), auf Wunsch über eine Datei.
     fn transport(&mut self, from: usize, to: usize, limit: usize) {
-        let pkg = package_between(&self.devs[from].store, &self.devs[to].store, limit);
+        let mut pkg = package_between(&self.devs[from].store, &self.devs[to].store, limit);
+        if limit == usize::MAX {
+            // Wie die Sitzung: Auch was der Absender endgültig gelöscht hat, gilt als geschickt.
+            pkg.covers = self.devs[from].store.version_vector().unwrap();
+        }
         self.deliver(pkg, to);
     }
 
@@ -829,9 +881,124 @@ impl Run {
         }
     }
 
+    /// Versionen des Ziels auf Gerät `d`: `uid` → (Ursprung, `seq`).
+    fn versions(&self, d: usize, target: &SyncObject) -> BTreeMap<String, (String, i64)> {
+        self.devs[d]
+            .store
+            .export_objects(std::slice::from_ref(target))
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|e| e.kind != ChangeKind::Deletion)
+            .map(|e| (e.uid, (e.origin_device, e.seq)))
+            .collect()
+    }
+
+    /// Gerät `d` löscht das Ziel ausdrücklich endgültig. Der Grabstein darf keine Version decken, die
+    /// ein anderes Gerät noch hat, `d` aber fehlt (sie würde dort ohne Frage gelöscht), außer eine
+    /// Löschung, die `d` schon kannte, deckt sie.
+    fn purge(&mut self, d: usize, target: SyncObject, now: i64) {
+        let own = self.versions(d, &target);
+        let vector = self.devs[d].store.version_vector().unwrap();
+        let mut unseen: Vec<(String, String, i64)> = Vec::new();
+        for o in (0..self.devs.len()).filter(|o| *o != d) {
+            for (uid, (origin, seq)) in self.versions(o, &target) {
+                let deleted = self.devs[d]
+                    .store
+                    .deletion_covers(&target, &origin, seq)
+                    .unwrap();
+                if !own.contains_key(&uid) && !deleted {
+                    unseen.push((uid, origin, seq));
+                }
+            }
+        }
+        self.erased.extend(own.into_keys());
+        let store = &mut self.devs[d].store;
+        match &target {
+            SyncObject::Document(id) => store.purge(id, now).unwrap(),
+            SyncObject::Person(id) => store.purge_person(id, now).unwrap(),
+        }
+        self.stats.purges += 1;
+        for (uid, origin, seq) in unseen {
+            if self.devs[d]
+                .store
+                .deletion_covers(&target, &origin, seq)
+                .unwrap()
+            {
+                self.fail(format!(
+                    "{} löscht {target:?} und deckt {uid} ({origin}/{seq}), ohne es je gehabt zu haben",
+                    self.devs[d].name
+                ));
+            }
+        }
+        let cautious = vector.iter().any(|(origin, &seq)| {
+            !self.devs[d]
+                .store
+                .deletion_covers(&target, origin, seq)
+                .unwrap()
+        });
+        // Eine gehaltene leere Notiz bekommt keinen Grabstein.
+        let tombstone = self.devs[d].store.version_vector().unwrap() != vector;
+        self.stats.cautious_purges += usize::from(cautious && tombstone);
+    }
+
+    /// `to` fragt `from` wie die Sitzung, sobald beide denselben Stand haben: jedes Ziel einzeln,
+    /// danach gilt `from` nach einer möglichen Lücke als gefragt.
+    fn ask(&mut self, from: usize, to: usize) {
+        let name = self.devs[from].name.clone();
+        let requests = self.devs[to].store.objects_to_request(&name).unwrap();
+        let now = self.at(to);
+        for r in requests {
+            self.stats.requests += 1;
+            let pkg = self.devs[from]
+                .store
+                .export_objects(std::slice::from_ref(&r.object))
+                .unwrap();
+            let report = match self.devs[to].store.import_repair(&pkg, now) {
+                Ok(report) => report,
+                Err(e) => self.fail(format!("Antwort von {name}: {e}")),
+            };
+            if let Some(gap) = r.gap.filter(|_| report.ahead == 0) {
+                self.devs[to]
+                    .store
+                    .mark_asked(&r.object, &gap, &name)
+                    .unwrap();
+            }
+        }
+    }
+
+    /// Eine Sitzung unter den verbundenen Paaren: erst der Paketstrom, dann die Wünsche. Was danach
+    /// noch gewünscht ist, konnte keine verbundene Gegenstelle liefern.
+    fn session(&mut self, pairs: &[(usize, usize)]) {
+        for &(from, to) in pairs {
+            self.transport(from, to, usize::MAX);
+        }
+        for &(from, to) in pairs {
+            // Steht zwischen beiden noch etwas aus, fragt die Sitzung nicht.
+            let (a, b) = (&self.devs[from].store, &self.devs[to].store);
+            if a.version_vector().unwrap() == b.version_vector().unwrap() {
+                self.ask(from, to);
+            }
+        }
+        let connected: BTreeSet<usize> = pairs.iter().map(|p| p.1).collect();
+        for d in connected {
+            let left = self.devs[d].store.wanted_objects().unwrap();
+            self.devs[d].store.mark_unservable(&left).unwrap();
+        }
+    }
+
     fn step(&mut self) {
         self.tick();
         let n = self.devs.len();
+        if self.absences && self.links.below(8) == 0 {
+            let a = self.links.below(n);
+            let b = (a + 1 + self.links.below(n - 1)) % n;
+            if self.trace {
+                eprintln!("t={} Sitzung dev-{a} dev-{b}", self.now - T0);
+            }
+            self.session(&[(a, b), (b, a)]);
+            return;
+        }
         let d = self.rng.below(n);
         // Etwa jeder vierte Schritt ist ein Paket.
         if self.rng.below(4) == 0 {
@@ -869,41 +1036,23 @@ impl Run {
             .collect()
     }
 
-    fn wanted(&self) -> Vec<Vec<SyncObject>> {
-        self.devs
-            .iter()
-            .map(|d| d.store.objects_to_request().unwrap())
-            .collect()
-    }
-
-    /// Abgleichen bis zur Ruhe: keine offene Frage, Wurzeln und gewünschte Objekte über eine
-    /// ganze Runde unverändert. (Ein Wunsch, den niemand bedienen kann, ist stabil, keine Unruhe:
-    /// siehe R9 im Report.)
+    /// Abgleichen bis zur Ruhe: keine offene Frage, nichts mehr zu erfragen, Wurzeln über eine ganze
+    /// Runde unverändert. In der ersten Runde ist nur ein Teil der Paare verbunden.
     fn settle(&mut self) {
         let n = self.devs.len();
-        let mut prev: Option<(Vec<String>, Vec<Vec<SyncObject>>)> = None;
-        for _ in 0..MAX_ROUNDS {
+        let mut prev: Option<Vec<String>> = None;
+        for round in 0..MAX_ROUNDS {
             self.stats.rounds += 1;
             self.tick();
+            let mut pairs = Vec::new();
             for from in 0..n {
-                for to in 0..n {
-                    if from != to {
-                        self.transport(from, to, usize::MAX);
+                for to in from + 1..n {
+                    if round > 0 || self.links.coin() {
+                        pairs.extend([(from, to), (to, from)]);
                     }
                 }
             }
-            for d in 0..n {
-                let wanted = self.devs[d].store.objects_to_request().unwrap();
-                if wanted.is_empty() {
-                    continue;
-                }
-                for o in 0..n {
-                    if o != d {
-                        let pkg = self.devs[o].store.export_objects(&wanted).unwrap();
-                        self.deliver(pkg, d);
-                    }
-                }
-            }
+            self.session(&pairs);
             let mut asked = false;
             for d in 0..n {
                 let qs = self.devs[d].store.purge_questions().unwrap();
@@ -920,8 +1069,9 @@ impl Run {
                     self.remember(d);
                 }
             }
-            let state = (self.roots(), self.wanted());
-            if !asked && prev.as_ref() == Some(&state) {
+            let state = self.roots();
+            let open = self.devs.iter().any(|d| d.store.requests_open().unwrap());
+            if round > 0 && !asked && !open && prev.as_ref() == Some(&state) {
                 return;
             }
             prev = Some(state);
@@ -988,15 +1138,20 @@ impl Run {
             if held == present.len() {
                 continue;
             }
-            // Regel R11: Eine Version, die auf keinem Gerät mehr steht, ist nur dann zu Recht
-            // weg, wenn auf jedem Gerät ein Grabstein oder eine Antwort „löschen“ ihres Ziels sie
-            // deckt (endgültiges Löschen ist eine ausdrückliche Entscheidung). Ein späteres,
-            // gewinnendes „behalten“ holt nur zurück, was noch existiert. Eine Version, die keine
-            // Löschentscheidung deckt, geht nie verloren.
+            // Ein Gerät, das sie hatte, hat das Ziel ausdrücklich endgültig gelöscht (sein Grabstein
+            // deckt sie nicht immer, siehe `tombstone_known`).
+            if held == 0 && self.erased.contains(uid) {
+                continue;
+            }
+            // Regel R11: Eine Version, die auf keinem Gerät mehr steht und die kein löschendes Gerät
+            // hatte, ist nur dann zu Recht weg, wenn auf jedem Gerät eine Antwort „löschen“ auf eine
+            // Löschabfrage ihres Ziels sie deckt. Ein Grabstein allein genügt nicht: Er behauptet
+            // nichts, was sein Gerät nie sah. Ein späteres, gewinnendes „behalten“ holt nur zurück,
+            // was noch existiert.
             if held == 0
                 && conns
                     .iter()
-                    .all(|c| covered_by_record(c, &m.target, &m.origin, m.seq))
+                    .all(|c| covered_by_answer(c, &m.target, &m.origin, m.seq))
             {
                 // Nur für die Statistik: Ist die Löschung noch gültig, oder wurde sie aufgehoben
                 // – durch R9 (Antworten „behalten“ und „löschen“ auf dieselbe Löschung) oder
@@ -1065,8 +1220,8 @@ impl Run {
     }
 }
 
-/// Deckt irgendein Löschdatensatz des Ziels (Grabstein oder Antwort) den Eintrag `(origin, seq)`?
-fn covered_by_record(
+/// Deckt eine Antwort „löschen“ zum Ziel den Eintrag `(origin, seq)`?
+fn covered_by_answer(
     c: &rusqlite::Connection,
     target: &SyncObject,
     origin: &str,
@@ -1078,7 +1233,7 @@ fn covered_by_record(
     };
     c.query_row(
         "SELECT EXISTS(SELECT 1 FROM sync_deletions, json_each(known) j \
-         WHERE target_kind = ?1 AND target_id = ?2 AND (decision IS NULL OR decision = 'purge') \
+         WHERE target_kind = ?1 AND target_id = ?2 AND decision = 'purge' \
          AND j.key = ?3 AND j.value >= ?4)",
         rusqlite::params![kind, id, origin, seq],
         |r| r.get::<_, bool>(0),
@@ -1102,8 +1257,8 @@ fn r9_pattern(c: &rusqlite::Connection, target: &SyncObject) -> bool {
     .unwrap()
 }
 
-pub fn run_seed(seed: u64, devices: usize, via_files: bool, sets: bool, focus: bool) -> Stats {
-    let mut run = Run::new(seed, devices, via_files, sets, focus);
+pub fn run_seed(seed: u64, devices: usize, via_files: bool, mode: Mode) -> Stats {
+    let mut run = Run::new(seed, devices, via_files, mode);
     for _ in 0..STEPS {
         run.step();
     }
@@ -1134,16 +1289,20 @@ fn seeds(base: u64, default: u64) -> Vec<u64> {
 }
 
 /// Läuft alle Seeds durch, sammelt die gescheiterten und meldet sie am Ende gemeinsam.
-pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool, focus: bool) -> Stats {
+pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> Stats {
     let start = Instant::now();
     let mut total = Stats::default();
     let mut failed = Vec::new();
     // Eigene Seed-Räume je Geräteanzahl, mit Mengen und mit Konflikten getrennt.
-    let space = devices as u64 + if sets { 10 } else { 0 } + if focus { 20 } else { 0 };
+    let space = devices as u64
+        + match mode {
+            Mode::Plain => 0,
+            Mode::Sets => 10,
+            Mode::Conflicts => 20,
+            Mode::Absences => 30,
+        };
     for seed in seeds(SEED_SPACE * space, default_seeds) {
-        match catch_unwind(AssertUnwindSafe(|| {
-            run_seed(seed, devices, false, sets, focus)
-        })) {
+        match catch_unwind(AssertUnwindSafe(|| run_seed(seed, devices, false, mode))) {
             Ok(s) => {
                 total.seeds += s.seeds;
                 total.rounds += s.rounds;
@@ -1152,6 +1311,8 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool, focu
                 total.edits_beside_conflict += s.edits_beside_conflict;
                 total.questions_answered += s.questions_answered;
                 total.purges += s.purges;
+                total.requests += s.requests;
+                total.cautious_purges += s.cautious_purges;
                 total.remembered += s.remembered;
                 total.r9_cases += s.r9_cases;
                 total.keep_lifted += s.keep_lifted;
@@ -1166,7 +1327,8 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool, focu
         "{name}: {} Seeds in {:.1?}, {} Runden, {} Pakete, {} Konflikte aufgelöst, \
          {} Bearbeitungen neben anderen Köpfen, \
          {} Löschabfragen beantwortet, {} endgültig gelöscht, {} Versionen gemerkt, \
-         {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} doppelte Mengenschlüssel",
+         {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} doppelte Mengenschlüssel, \
+         {} Anfragen, {} vorsichtige Grabsteine",
         total.seeds,
         start.elapsed(),
         total.rounds,
@@ -1180,7 +1342,9 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool, focu
         total.keep_lifted,
         total.reminders,
         total.mail_imports,
-        total.set_duplicates
+        total.set_duplicates,
+        total.requests,
+        total.cautious_purges
     );
     assert!(failed.is_empty(), "{name}: gescheiterte Seeds {failed:?}");
     total

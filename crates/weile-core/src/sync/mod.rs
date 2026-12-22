@@ -18,7 +18,7 @@ pub(crate) mod stamp;
 pub(crate) mod tree;
 
 pub use conflicts::SyncConflict;
-pub use deletion::PurgeQuestion;
+pub use deletion::{ObjectRequest, PurgeQuestion};
 pub use digest::{
     bucket_of, differing_buckets, digest_from_objects, DigestState, LibraryView, SyncDigest,
 };

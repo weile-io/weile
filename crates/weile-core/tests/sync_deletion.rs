@@ -590,20 +590,39 @@ fn open_question_is_no_difference() {
     }
 }
 
-/// Vergleicht nach dem Paketstrom die Wünsche: Jedes Gerät fragt jedes andere, wie die Sitzung.
-/// Ein Wunsch, den niemand mehr weiter erfüllt, wird gemerkt. Danach haben alle denselben Stand.
+/// `to` fragt `from` wie die Sitzung: jedes Ziel einzeln, danach gilt `from` als gefragt. Gibt die
+/// Zahl der Anfragen zurück.
+fn ask(from: &Store, to: &mut Store) -> usize {
+    let requests = to.objects_to_request(from.device_id()).unwrap();
+    for r in &requests {
+        let pkg = from
+            .export_objects(std::slice::from_ref(&r.object))
+            .unwrap();
+        to.import_repair(&pkg, T0 + 40 * MIN).unwrap();
+        if let Some(gap) = &r.gap {
+            to.mark_asked(&r.object, gap, from.device_id()).unwrap();
+        }
+    }
+    requests.len()
+}
+
+/// Nach dem Paketstrom fragt jedes Gerät jedes andere. Danach haben alle denselben Stand, und
+/// niemand fragt noch einmal.
 fn wishes_converge(devs: &mut [&mut Store], id: &str) {
-    for i in 0..devs.len() {
-        for j in 0..devs.len() {
-            let wanted = devs[i].objects_to_request().unwrap();
-            if i != j && !wanted.is_empty() {
-                let pkg = devs[j].export_objects(&wanted).unwrap();
-                devs[i].import_repair(&pkg, T0 + 40 * MIN).unwrap();
+    for again in [false, true] {
+        for i in 0..devs.len() {
+            for j in (0..devs.len()).filter(|j| *j != i) {
+                let (from, to) = if i < j {
+                    let (l, r) = devs.split_at_mut(j);
+                    (&*r[0], &mut *l[i])
+                } else {
+                    let (l, r) = devs.split_at_mut(i);
+                    (&*l[j], &mut *r[0])
+                };
+                let n = ask(from, to);
+                assert!(!again || n == 0, "noch einmal gefragt");
             }
         }
-        let left = devs[i].objects_to_request().unwrap();
-        devs[i].mark_unservable(&left).unwrap();
-        assert!(devs[i].objects_to_request().unwrap().is_empty());
     }
     let root = devs[0].sync_digest().unwrap().root;
     for s in devs.iter() {
@@ -650,6 +669,7 @@ fn keep_brings_back_versions_dropped_on_arrival() {
     c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
     sync(&c, &mut a).unwrap();
     sync(&c, &mut b).unwrap();
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
     wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
 }
 
@@ -674,5 +694,134 @@ fn keep_brings_back_versions_missing_in_the_stream() {
     sync(&a, &mut b).unwrap();
     sync(&b, &mut c).unwrap();
     assert!(doc_entries(&c, &id) < doc_entries(&b, &id));
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
     wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
+
+/// Trägt auf jedem Gerät die anderen als gekoppelt ein.
+fn know_each_other(devs: &mut [&mut Store]) {
+    let ids: Vec<String> = devs.iter().map(|s| s.device_id().to_string()).collect();
+    for (i, s) in devs.iter_mut().enumerate() {
+        for (j, id) in ids.iter().enumerate().filter(|(j, _)| *j != i) {
+            s.add_sync_peer(&SyncPeer {
+                device_id: id.clone(),
+                name: id.clone(),
+                fingerprint: format!("{j:064}"),
+                address: String::new(),
+                acked: BTreeMap::new(),
+                last_seen: None,
+                last_sync: None,
+                last_error: String::new(),
+                app_version: String::new(),
+                schema_version: 0,
+                paired_at: 1,
+                last_check: None,
+            })
+            .unwrap();
+        }
+    }
+}
+
+/// Paketstrom wie in der Sitzung: Reicht der Vektor des Absenders weiter als seine Einträge
+/// (endgültig gelöscht), nennt `covers` auch diesen Rest.
+fn stream(from: &Store, to: &mut Store) {
+    let mut pkg = from
+        .export_changes(&to.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    pkg.covers = from.version_vector().unwrap();
+    to.import_changes(&pkg, T0 + 40 * MIN).unwrap();
+}
+
+/// B bearbeitet, A bekommt es und löscht endgültig; C hat nebenläufig bearbeitet und antwortet
+/// „behalten“, während B nicht da ist. Nur B hat seine Bearbeitung noch.
+fn kept_while_holder_is_away() -> (TempDir, Store, Store, Store, String) {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "von B")],
+        T0 + 4 * MIN,
+    )
+    .unwrap();
+    c.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "von C")],
+        T0 + 5 * MIN,
+    )
+    .unwrap();
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    stream(&b, &mut a);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    stream(&a, &mut c);
+    stream(&c, &mut a);
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    stream(&c, &mut a);
+    (d, a, b, c, id)
+}
+
+#[test]
+fn second_purge_asks_about_an_edit_this_device_never_had() {
+    for keep in [true, false] {
+        let (_d, mut a, mut b, mut c, id) = kept_while_holder_is_away();
+        let before = doc_entries(&b, &id);
+        c.trash(&id, T0 + 25 * MIN).unwrap();
+        c.purge(&id, T0 + 26 * MIN).unwrap();
+        stream(&c, &mut a);
+        stream(&c, &mut b);
+        // Nichts verloren: B behält seine Bearbeitung, zeigt die Notiz und fragt.
+        assert_eq!(doc_entries(&b, &id), before);
+        assert!(question(&b).present_here);
+        stream(&b, &mut a);
+        stream(&b, &mut c);
+        let q = question(&b);
+        b.answer_purge_question(&q, keep, T0 + 30 * MIN).unwrap();
+        stream(&b, &mut a);
+        stream(&b, &mut c);
+        wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+        assert_eq!(b.get_document(&id).is_ok(), keep);
+    }
+}
+
+#[test]
+fn kept_target_is_asked_from_every_peer_even_a_late_one() {
+    let (_d, mut a, mut b, mut c, id) = kept_while_holder_is_away();
+    assert_eq!((ask(&c, &mut a), ask(&a, &mut c)), (1, 1));
+    assert_eq!((ask(&c, &mut a), ask(&a, &mut c)), (0, 0));
+    assert!(a.requests_open().unwrap() && c.requests_open().unwrap());
+    // Bearbeiten macht daraus keine neue Lücke.
+    c.save_document(
+        &id,
+        &[para("b0", "weiter"), para("b1", "von C")],
+        T0 + 30 * MIN,
+    )
+    .unwrap();
+    stream(&c, &mut a);
+    assert_eq!((ask(&c, &mut a), ask(&a, &mut c)), (0, 0));
+    // B kommt zurück.
+    stream(&c, &mut b);
+    stream(&b, &mut a);
+    stream(&b, &mut c);
+    assert_eq!((ask(&b, &mut a), ask(&b, &mut c)), (1, 1));
+    assert!(!a.requests_open().unwrap() && !c.requests_open().unwrap());
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
+
+#[test]
+fn second_purge_needs_no_question_once_every_peer_was_asked() {
+    let (_d, mut a, mut b, mut c, id) = kept_while_holder_is_away();
+    stream(&c, &mut b);
+    stream(&b, &mut a);
+    stream(&b, &mut c);
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+    c.trash(&id, T0 + 45 * MIN).unwrap();
+    c.purge(&id, T0 + 46 * MIN).unwrap();
+    for s in [&mut a, &mut b] {
+        stream(&c, s);
+        assert_eq!(doc_entries(s, &id), 0);
+        assert!(s.purge_questions().unwrap().is_empty());
+    }
 }

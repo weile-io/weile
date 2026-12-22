@@ -23,6 +23,8 @@
 //!    Rahmen, antwortet die Gegenstelle mit `Error { code: "too_large" }` (vermerkt, nicht
 //!    gemerkt, Sitzung läuft weiter). Liefert die Gegenstelle nichts, was den Wunsch erfüllt, und
 //!    gilt das für alle verbundenen Gegenstellen, wird das Objekt mit `mark_unservable` gemerkt.
+//!    Nach „Behalten“ könnte auch ein Objekt unvollständig sein, dem man es nicht ansieht; danach
+//!    wird jede Gegenstelle einmal gefragt (`mark_asked`), auch eine, die erst später kommt.
 //!    Eingespielt wird nur, was der eigene Versionsvektor schon deckt (`import_repair`): Der
 //!    Vektor heißt „alles bis hier über den Paketstrom erhalten“ und darf durch eine Antwort nicht
 //!    steigen, sonst überspränge ein späterer Abgleich Einträge, die noch unterwegs sind. Enthielt
@@ -89,7 +91,9 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHa
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_rustls::TlsStream;
-use weile_core::{tr, ChangeKind, ChangePackage, PackageEntry, SyncObject, SyncPeer};
+use weile_core::{
+    tr, ChangeKind, ChangePackage, ObjectRequest, PackageEntry, SyncObject, SyncPeer,
+};
 
 use crate::attachments::Fetch;
 use crate::check::{CheckState, Job, AUTO_CHECK_QUIET};
@@ -320,9 +324,10 @@ async fn session(
         reported,
         own: BTreeMap::new(),
         in_flight: None,
+        in_flight_deletion: false,
         nothing_to_send: false,
         want: None,
-        asked: BTreeSet::new(),
+        asked: Vec::new(),
         deferred: BTreeSet::new(),
         want_ahead: 0,
         check_wants: true,
@@ -342,6 +347,9 @@ async fn session(
         }
         r => r,
     };
+    if let Err(e) = node.settle_wants().await {
+        eprintln!("weile-sync: Wünsche nicht gemerkt: {e}");
+    }
     ex.note_unrepaired(&result).await;
     ex.fail_jobs(&result);
     if let Err(e) = &result {
@@ -733,12 +741,14 @@ pub(crate) struct Exchange {
     pub(crate) own: BTreeMap<String, i64>,
     /// `covers` des gesendeten, noch nicht bestätigten Pakets.
     pub(crate) in_flight: Option<BTreeMap<String, i64>>,
+    /// Dieses Paket trägt einen Löschdatensatz.
+    in_flight_deletion: bool,
     /// Letzte Prüfung: Der Gegenstelle fehlt nichts.
     pub(crate) nothing_to_send: bool,
     /// Offener Wunsch.
-    want: Option<SyncObject>,
-    /// In dieser Sitzung schon gewünscht.
-    asked: BTreeSet<SyncObject>,
+    want: Option<ObjectRequest>,
+    /// In dieser Sitzung schon gewünscht (eine andere Lücke ist eine neue Anfrage).
+    asked: Vec<ObjectRequest>,
     /// Gewünscht, aber die Antwort enthielt Einträge jenseits des eigenen Vektors: nach dem
     /// nächsten eingespielten Paket wieder fragen.
     deferred: BTreeSet<SyncObject>,
@@ -1029,10 +1039,12 @@ impl Exchange {
             };
             let covers = pkg.covers.clone();
             let entries = pkg.entries.len();
+            let deletion = pkg.entries.iter().any(|e| e.kind == ChangeKind::Deletion);
             match encode(&Msg::Package(pkg)) {
                 Ok(body) if body.len() <= cap => {
                     self.write_package(body).await?;
                     self.in_flight = Some(covers);
+                    self.in_flight_deletion = deletion;
                     self.nothing_to_send = false;
                     return Ok(());
                 }
@@ -1070,22 +1082,27 @@ impl Exchange {
     }
 
     async fn next_want(&mut self) -> Result<()> {
-        let wanted = with_store(&self.node.store, |s| Ok(s.objects_to_request()?)).await?;
-        let next = wanted
-            .into_iter()
-            .find(|o| !self.asked.contains(o) && !self.node.want_failed_by(o, &self.peer));
+        let stats = &self.node.hooks.stats;
+        stats.want_scans.fetch_add(1, Ordering::SeqCst);
+        let peer = self.peer.clone();
+        let wanted =
+            with_store(&self.node.store, move |s| Ok(s.objects_to_request(&peer)?)).await?;
+        let next = wanted.into_iter().find(|r| {
+            !self.asked.contains(r)
+                && (r.gap.is_some() || !self.node.want_failed_by(&r.object, &self.peer))
+        });
         match next {
-            Some(o) => {
+            Some(request) => {
                 self.send(&Msg::Want {
-                    objects: vec![o.clone()],
+                    objects: vec![request.object.clone()],
                 })?;
                 self.node
                     .hooks
                     .stats
                     .wants_sent
                     .fetch_add(1, Ordering::SeqCst);
-                self.asked.insert(o.clone());
-                self.want = Some(o);
+                self.asked.push(request.clone());
+                self.want = Some(request);
             }
             None => self.check_wants = false,
         }
@@ -1100,7 +1117,7 @@ impl Exchange {
                 let covers = pkg.covers.clone();
                 let vector = self.import(pkg).await?;
                 for o in std::mem::take(&mut self.deferred) {
-                    self.asked.remove(&o);
+                    self.asked.retain(|r| r.object != o);
                 }
                 merge(&mut self.known, &covers);
                 self.send(&Msg::Ack { covers, vector })?;
@@ -1119,7 +1136,7 @@ impl Exchange {
                     .collect();
                 merge(&mut self.known, &confirmed);
                 // Auch die eigene Antwort „behalten“ weckt Wünsche, ohne dass ein Paket ankommt.
-                self.check_wants = true;
+                self.check_wants |= self.in_flight_deletion;
                 self.node
                     .update_peer(&self.peer, move |p| merge(&mut p.acked, &confirmed))
                     .await?;
@@ -1133,7 +1150,7 @@ impl Exchange {
                 self.answer_want(objects).await?;
             }
             Msg::Objects(pkg) => {
-                let Some(obj) = self.want.clone() else {
+                let Some(request) = self.want.clone() else {
                     return Err(unexpected());
                 };
                 self.check_sender(&pkg)?;
@@ -1146,16 +1163,27 @@ impl Exchange {
                 }
                 self.want = None;
                 let ahead = std::mem::take(&mut self.want_ahead);
-                let o = obj.clone();
-                let still = with_store(&self.node.store, move |s| {
-                    Ok(s.objects_to_request()?.contains(&o))
+                let ObjectRequest { object: obj, gap } = request;
+                let (o, peer) = (obj.clone(), self.peer.clone());
+                let (wanted, open) = with_store(&self.node.store, move |s| {
+                    let wanted = s.wanted_objects()?.contains(&o);
+                    let mut open = wanted;
+                    if let Some(gap) = gap {
+                        if ahead > 0 {
+                            let requests = s.objects_to_request(&peer)?;
+                            open |= requests.iter().any(|r| r.object == o);
+                        } else {
+                            s.mark_asked(&o, &gap, &peer)?;
+                        }
+                    }
+                    Ok((wanted, open))
                 })
                 .await?;
-                if still && ahead > 0 {
+                if open && ahead > 0 {
                     // Die Antwort enthielt Neueres, das erst der Paketstrom bringt: kein Versagen
                     // der Gegenstelle. Nach dem nächsten eingespielten Paket wieder fragen.
                     self.deferred.insert(obj);
-                } else if still {
+                } else if wanted {
                     self.node.want_failed(obj, &self.peer).await?;
                 } else {
                     self.node.want_served(&obj);

@@ -1347,7 +1347,7 @@ async fn kept_note(connected: bool) {
     assert!(r.equal && r.repaired == 0, "{r:?}");
     for n in [&b, &c] {
         let s = n.store.lock().unwrap();
-        assert!(s.objects_to_request().unwrap().is_empty());
+        assert!(!s.requests_open().unwrap());
         assert_eq!(s.sync_conflicts().unwrap().len(), 1);
     }
 }

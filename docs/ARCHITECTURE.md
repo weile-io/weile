@@ -1475,8 +1475,12 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   fetches the object again: `wanted_objects` lists targets that are alive according to the
   records, have deletion records but no local versions, and `export_objects` answers.
   A version dropped on arrival while the target was deleted, or skipped by the package stream because
-  the sender had erased it, may be referenced by nothing; `objects_to_request` therefore adds kept
-  targets with missing log numbers in the range their deletion records cover (asked once, see R9).
+  the sender had erased it, may be referenced by nothing; `objects_to_request(peer)` therefore adds
+  kept targets with missing log numbers in the range their deletion records cover, once per peer and
+  gap (`mark_asked`; a peer that connects later is still asked). Until every paired peer was asked, a
+  new tombstone for such a target claims less than the version vector (`tombstone_known`: it stops
+  before the first missing number), so an edit this device never had leads to a deletion question.
+  Limit: if C reaches B only through A and A gets the version after C asked A, only the check heals it.
   `materialize_*` first asks the **deletion gate** (`deletion::gate`), which has three outcomes:
   *erase* (deleted and no version outside the deleting device's `known`: remove versions and
   state), *hide* (deleted and only uncovered versions are left: keep the versions, show nothing
@@ -1577,7 +1581,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
 - **Wants (R9):** if a side is level with the peer it asks `objects_to_request` with `Want`; the
   answer is a series of `Objects` frames under the frame limit ended by an empty one. A single
   version that does not fit → `Error too_large` (recorded, not remembered). If no connected peer
-  delivers anything that fulfils a want, the target is remembered in `sync_unservable` with a
+  delivers anything that fulfils a want (peers that disconnect no longer count), the target is
+  remembered in `sync_unservable` with a
   fingerprint of its versions and asked again only when the versions change. Answers are
   imported with `import_repair`: only entries up to the own vector, `sync_seq` is never raised.
 - **Attachments:** missing files (`missing_attachments`) are requested with `AttReq { hash,

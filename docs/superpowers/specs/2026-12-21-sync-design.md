@@ -504,10 +504,15 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
    Gegenstelle zu einem gewünschten Objekt etwas Neues, steht es mit dem Fingerabdruck seiner
    Versionen in `sync_unservable` und wird erst wieder gewünscht, wenn sich die Versionen ändern
    (Verlust entsteht nur, wenn jemand ausdrücklich „Endgültig löschen“ wählte).
-   **Nachtrag 22.12.2026:** Nach „Behalten“ fragt ein Gerät das Objekt auch dann einmal an, wenn unter
-   den von der Löschung gedeckten Protokollnummern welche fehlen (`objects_to_request`): Eine beim
-   Eintreffen verworfene oder vom Paketstrom übersprungene Version, auf die keine andere verweist,
-   ist sonst nicht zu bemerken. Dafür steht ein zweiter Fingerabdruck in derselben Spalte.
+   **Nachtrag 22.12.2026:** Nach „Behalten“ fragt ein Gerät ein Objekt auch dann an, wenn unter den von
+   der Löschung gedeckten Protokollnummern welche fehlen (`objects_to_request`): Eine beim Eintreffen
+   verworfene oder vom Paketstrom übersprungene Version, auf die keine andere verweist, ist sonst
+   nicht zu bemerken. Jede gekoppelte Gegenstelle wird je Lücke höchstens einmal gefragt, auch eine,
+   die erst später kommt; wer gefragt wurde, steht in derselben Spalte. Sind noch nicht alle gefragt
+   und wird die Notiz erneut endgültig gelöscht, endet `known` des Grabsteins vor der ersten
+   fehlenden Nummer: Eine nie gesehene Bearbeitung führt so zur Löschabfrage (4.6), selten auch
+   eine unnötige. **Grenze:** Ist C mit B nur über A verbunden und bekommt A die Version erst, nachdem
+   C dort gefragt hat, holt sie erst die Prüfung (12); C weiß dann auch beim erneuten Löschen nichts von ihr.
 6. **`gc_attachments` im Verbund** (`gc_attachments_synced`) löscht nur direkt nach einem
    vollständigen Abgleich mit allen gekoppelten Geräten (beide Richtungen bestätigt), sonst nichts
    (4.8: „erst nach vollständigem Abgleich“). **Umgesetzt (U7):** Der Knoten ruft es auf, sobald
