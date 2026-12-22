@@ -15,9 +15,9 @@ impl Drop for TempDir {
 
 fn open(name: &str) -> (Connection, TempDir) {
     let dir = std::env::temp_dir().join(format!(
-        "weile-syncmig-{name}-{}-{:?}",
+        "weile-syncmig-{name}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
+        uuid::Uuid::now_v7()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = Connection::open(dir.join("w.db")).unwrap();
