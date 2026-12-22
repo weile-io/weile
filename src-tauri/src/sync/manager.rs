@@ -5,7 +5,9 @@
 //! Jeder richtet sich nach dem gespeicherten Wunsch ([`Inner::reconcile`]); was zuletzt gerufen
 //! wurde, gilt. Wer anhalten will, wartet nicht auf einen Dialog des Schlüsselbunds: Er unterbricht
 //! alle vor ihm. Unterbrechen und Einreihen sind ein Schritt; ein Unterbrochener darf deshalb
-//! einfach aufhören, denn hinter ihm steht immer einer, der den Knoten richtet.
+//! einfach aufhören, denn hinter ihm steht immer einer, der den Knoten richtet. Jeder andere endet in
+//! [`Inner::reconcile`], auch wenn er scheitert: Schon mit dem Einreihen hat er Versuche beendet, die
+//! sonst von selbst weitergegangen wären.
 //!
 //! **Von selbst** versucht es der Manager nur bei belegtem Port noch einmal ([`Inner::retry_port`]), mit
 //! dem schon geladenen Schlüssel. Den Schlüsselbund fragt er nie von selbst erneut: Jedes Mal könnte
@@ -33,7 +35,7 @@ use weile_core::{tr, Store, SyncObject};
 use weile_sync::{Announce, Discovery, Found, Identity, NodeEvent, PeerStatus, Running, SyncError};
 
 use super::dial::{Dialer, EVERY};
-use super::keys::{discard_prepared, load_identity, prepare_identity, KeyError, KeyStore};
+use super::keys::{account, create_identity, load_identity, KeyError, KeyStore};
 use super::{Paths, Sink, StartProblem, SyncEvent, SyncFound, SyncPeerView, SyncStatus};
 use crate::env::Env;
 use crate::SharedStore;
@@ -139,6 +141,8 @@ struct State {
     /// Die Bibliothek wird gerade gewechselt: Bis zu `start_if_enabled` startet nichts.
     suspended: bool,
     error: Option<StartError>,
+    /// Schlüssel für die weiteren Versuche, solange der Port belegt ist.
+    waiting: Option<Loaded>,
     discovery_error: Option<String>,
     found: Vec<Found>,
     /// Zuletzt gelesen.
@@ -192,20 +196,72 @@ impl<E: Into<StartError>> From<E> for Halt {
     }
 }
 
-/// Ein geladener Schlüssel und wozu er gehört.
-struct Loaded {
+/// Bibliothek und Gerätekennung: Dazu gehört ein Schlüssel.
+#[derive(Debug, Clone, PartialEq)]
+struct Pair {
     library: String,
     device: String,
+}
+
+impl Pair {
+    fn of(facts: &Facts) -> Self {
+        Self {
+            library: facts.library.clone(),
+            device: facts.device.clone(),
+        }
+    }
+
+    /// Ist noch dieselbe Bibliothek offen wie beim Beginn des Ablaufs?
+    fn check(&self, s: &Store) -> Result<(), String> {
+        let library = s.library_id().map_err(|e| e.to_string())?;
+        if library.as_ref() == Some(&self.library) && s.device_id() == self.device {
+            return Ok(());
+        }
+        Err(tr!(
+            "Die Bibliothek wurde inzwischen gewechselt. Bitte noch einmal versuchen.",
+            "The library was switched in the meantime. Please try again."
+        ))
+    }
+}
+
+/// Ein geladener Schlüssel und wozu er gehört.
+struct Loaded {
+    pair: Pair,
     identity: Identity,
 }
 
-/// Womit [`Inner::reconcile`] startet.
+impl Loaded {
+    fn new(facts: &Facts, identity: Identity) -> Self {
+        Self {
+            pair: Pair::of(facts),
+            identity,
+        }
+    }
+
+    fn fits(&self, facts: &Facts) -> bool {
+        self.pair == Pair::of(facts)
+    }
+}
+
+/// Was [`Inner::reconcile`] darf.
 #[derive(Default)]
 struct With {
-    /// Spart den Blick in den Schlüsselbund.
+    /// Schon geladener Schlüssel.
     loaded: Option<Loaded>,
+    /// Ohne Schlüssel zur Hand nicht den Schlüsselbund fragen, sondern alles lassen, wie es ist, auch
+    /// den Fehler: Der Versuch kommt von selbst, oder der Ablauf ist gerade gescheitert.
+    no_dialog: bool,
     /// Versuch von selbst nach dieser Wartezeit ([`Inner::retry_port`]).
     waited: Option<Duration>,
+}
+
+impl With {
+    fn after_failure() -> Self {
+        Self {
+            no_dialog: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// Platz eines Ablaufs in der Reihe.
@@ -320,6 +376,7 @@ impl Manager {
                 active: None,
                 suspended: false,
                 error: None,
+                waiting: None,
                 discovery_error: None,
                 found: Vec::new(),
                 view,
@@ -368,7 +425,12 @@ impl Manager {
         self.op(Entry::Wait, |inner, turn| async move {
             let done = inner.enable(turn).await;
             if let Err(Halt::Failed(e)) = &done {
-                inner.state().error = Some(e.clone());
+                inner.reconcile(turn, With::after_failure()).await;
+                let mut state = inner.state();
+                // Läuft er trotzdem oder wartet auf den Port, gilt das.
+                if state.active.is_none() && state.waiting.is_none() {
+                    state.error = Some(e.clone());
+                }
             }
             done.map_err(halted)
         })
@@ -637,68 +699,86 @@ impl Inner {
             return Ok(());
         }
         check_ids(&facts)?;
-        let identity = self
-            .load(&facts, !facts.paired, turn)
-            .await?
-            .ok_or_else(|| missing_key(facts.paired))?;
-        let (library, first) = (facts.library.clone(), !facts.settings.enabled);
+        let waiting = self.state().waiting.take();
+        let loaded = match waiting.filter(|l| l.fits(&facts)) {
+            Some(loaded) => loaded,
+            None => {
+                let identity = self.load(&facts, !facts.paired, turn).await?;
+                Loaded::new(&facts, identity.ok_or_else(missing_key)?)
+            }
+        };
+        let (pair, first) = (Pair::of(&facts), !facts.settings.enabled);
         self.with_store(move |s| {
-            same_library(s, &library)?;
+            pair.check(s)?;
             // Eine Pause von früher gilt beim Einschalten nicht mehr.
             switch_on(s, first)
         })
         .await?;
-        let loaded = Some(Loaded {
-            library: facts.library,
-            device: facts.device,
-            identity,
-        });
         let with = With {
-            loaded,
-            waited: None,
+            loaded: Some(loaded),
+            ..With::default()
         };
         self.reconcile(turn, with).await;
         Ok(())
     }
 
-    /// Siehe [`Manager::new_key`]. Zuerst steht der Schlüssel im Schlüsselbund, an die neue
-    /// Gerätekennung gebunden (`keys::prepare_identity`); er gilt mit dem einen Schritt, in dem die
-    /// Bibliothek sie bekommt und ihre Gegenstellen vergisst ([`device::renew`]).
+    /// Siehe [`Manager::new_key`]. Zuerst steht der neue Schlüssel im Schlüsselbund, unter der neuen
+    /// Gerätekennung; er gilt mit dem einen Schritt, in dem die Bibliothek sie bekommt und ihre
+    /// Gegenstellen vergisst ([`device::renew`]). Danach ist der alte überflüssig.
     async fn new_key(self: &Arc<Self>, turn: Turn) -> Result<(), Halt> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(Halt::Interrupted);
-        }
-        let facts = self.facts().await?;
-        check_ids(&facts)?;
-        let (library, id) = (facts.library, device::new_id());
-        let account = (library.clone(), id.clone());
-        let interrupts = self.interrupts.subscribe();
-        self.with_keys(turn, move |keys| {
-            let abandoned = || *interrupts.borrow() != turn.seen;
-            prepare_identity(keys, &account.0, &account.1, &abandoned).map(drop)
-        })
-        .await?;
+        let (old, id) = match self.prepare_key(turn).await {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                self.reconcile(turn, With::after_failure()).await;
+                return Err(e);
+            }
+        };
         // Der Knoten kennt nur die alte Kennung.
         self.stop().await;
         let config_dir = (self.paths)().config_dir;
-        let (lib, new) = (library.clone(), id.clone());
+        let (pair, new) = (old.clone(), id.clone());
         let renewed = self
             .with_store(move |s| {
-                same_library(s, &lib)?;
+                pair.check(s)?;
                 device::renew(&config_dir, s, &new).map_err(|e| e.to_string())?;
                 // Ab hier gilt der neue Schlüssel, auch wenn das Einschalten scheitert.
                 Ok(switch_on(s, true))
             })
             .await;
-        if renewed.is_err() {
-            let discard = move |keys: &dyn KeyStore| {
-                discard_prepared(keys, &library, &id);
-                Ok(())
-            };
-            let _ = self.with_keys(turn, discard).await;
-        }
         self.reconcile(turn, With::default()).await;
+        let unused = if renewed.is_ok() { old.device } else { id };
+        let unused = account(&old.library, &unused);
+        // Gelingt das nicht, bleibt ein Eintrag liegen, den niemand mehr liest.
+        let _ = self
+            .with_keys(turn, move |keys| {
+                let _ = keys.delete(&unused);
+                Ok(())
+            })
+            .await;
         Ok(renewed??)
+    }
+
+    /// Legt den Schlüssel für eine neue Gerätekennung ab. Liefert, wozu der bisherige gehört, und die
+    /// neue Kennung.
+    async fn prepare_key(&self, turn: Turn) -> Result<(Pair, String), Halt> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(Halt::Interrupted);
+        }
+        let facts = self.facts().await?;
+        check_ids(&facts)?;
+        let (pair, id) = (Pair::of(&facts), device::new_id());
+        let account = account(&pair.library, &id);
+        let interrupts = self.interrupts.subscribe();
+        self.with_keys(turn, move |keys| {
+            create_identity(keys, &account)?;
+            // Niemand wartet mehr darauf.
+            if *interrupts.borrow() != turn.seen {
+                let _ = keys.delete(&account);
+            }
+            Ok(())
+        })
+        .await?;
+        Ok((pair, id))
     }
 
     /// Bringt den Knoten auf den gespeicherten Stand: starten, neu starten oder anhalten.
@@ -723,14 +803,17 @@ impl Inner {
         if keep == Some(true) {
             return;
         }
-        let fits = |l: &Loaded| (&l.library, &l.device) == (&facts.library, &facts.device);
-        let identity = with.loaded.filter(fits).map(|l| l.identity);
-        if with.waited.is_some() && identity.is_none() {
-            // Von selbst nie in den Schlüsselbund.
+        let waiting = self.state().waiting.take();
+        let identity = with
+            .loaded
+            .or(waiting)
+            .filter(|l| l.fits(&facts))
+            .map(|l| l.identity);
+        if with.no_dialog && keep.is_some() && identity.is_none() {
             return;
         }
         self.stop().await;
-        if with.waited.is_none() || keep.is_none() {
+        if !with.no_dialog {
             self.state().error = None;
         }
         if keep.is_none() {
@@ -743,9 +826,22 @@ impl Inner {
         }
     }
 
+    /// Eingeschaltet, aber weder Schlüssel noch Gegenstellen: Die Bibliothek ist unter dieser
+    /// Gerätekennung neu (ältere Kopie, Sicherung, anderer Rechner) und brachte die Einstellung nur
+    /// mit. Der Abgleich ist hier aus, bis der Nutzer ihn einschaltet.
+    async fn switch_off(&self, facts: &Facts) -> Result<(), String> {
+        let pair = Pair::of(facts);
+        self.with_store(move |s| {
+            pair.check(s)?;
+            s.set_setting(ENABLED_SETTING, &Value::Bool(false))
+                .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
     /// Der Port war belegt: Nach einer Wartezeit, die sich jedes Mal verdoppelt, noch einmal
     /// versuchen, außer inzwischen gab es irgendeinen anderen Ablauf.
-    fn retry_port(self: &Arc<Self>, turn: Turn, loaded: Loaded, waited: Option<Duration>) {
+    fn retry_port(self: &Arc<Self>, turn: Turn, waited: Option<Duration>) {
         let (first, longest) = self.net.port_retry;
         let wait = waited.map_or(first, |w| (w * 2).min(longest));
         let inner = Arc::downgrade(self);
@@ -755,8 +851,9 @@ impl Inner {
                 return;
             };
             let with = With {
-                loaded: Some(loaded),
+                no_dialog: true,
                 waited: Some(wait),
+                ..With::default()
             };
             inner.enqueue(Entry::After(turn.number), move |inner, turn| async move {
                 inner.reconcile(turn, with).await;
@@ -777,7 +874,11 @@ impl Inner {
             Some(identity) => Some(identity),
             None => self.load(&facts, false, turn).await?,
         };
-        let identity = identity.ok_or_else(|| missing_key(facts.paired))?;
+        let identity = match identity {
+            Some(identity) => identity,
+            None if facts.paired => return Err(missing_key().into()),
+            None => return Ok(self.switch_off(&facts).await?),
+        };
         // Für weitere Versuche, falls der Port belegt ist: Der Knoten verbraucht den Schlüssel.
         let copy = Identity::from_pkcs8(&identity.to_pkcs8()).map_err(|_| KeyError::Unusable)?;
         let fingerprint = identity.fingerprint();
@@ -798,12 +899,8 @@ impl Inner {
             Err(e) => {
                 let e = start_error(port, &e);
                 if e.problem == StartProblem::PortInUse {
-                    let loaded = Loaded {
-                        library: facts.library,
-                        device: facts.device,
-                        identity: copy,
-                    };
-                    self.retry_port(turn, loaded, waited);
+                    self.state().waiting = Some(Loaded::new(&facts, copy));
+                    self.retry_port(turn, waited);
                 }
                 return Err(e.into());
             }
@@ -859,6 +956,7 @@ impl Inner {
             let mut state = self.state();
             state.found.clear();
             state.discovery_error = None;
+            state.waiting = None;
             state.active.take()
         };
         let Some(active) = active else {
@@ -884,11 +982,9 @@ impl Inner {
         create: bool,
         turn: Turn,
     ) -> Result<Option<Identity>, Halt> {
-        let (library, device) = (facts.library.clone(), facts.device.clone());
-        self.with_keys(turn, move |keys| {
-            load_identity(keys, &library, &device, create)
-        })
-        .await
+        let account = account(&facts.library, &facts.device);
+        self.with_keys(turn, move |keys| load_identity(keys, &account, create))
+            .await
     }
 
     /// Zugriff auf den Schlüsselbund. Er kann beliebig lange dauern (Dialog des Systems); eine
@@ -1048,17 +1144,6 @@ fn halted(halt: Halt) -> String {
     }
 }
 
-/// Der Schlüssel gehört zu der Bibliothek, die beim Beginn des Ablaufs offen war.
-fn same_library(s: &Store, library: &str) -> Result<(), String> {
-    if s.library_id().map_err(|e| e.to_string())?.as_deref() == Some(library) {
-        return Ok(());
-    }
-    Err(tr!(
-        "Die Bibliothek wurde inzwischen gewechselt. Bitte noch einmal versuchen.",
-        "The library was switched in the meantime. Please try again."
-    ))
-}
-
 /// Merkt sich, dass der Abgleich eingeschaltet ist, mit `resume` auch nicht pausiert.
 fn switch_on(s: &mut Store, resume: bool) -> Result<(), String> {
     if resume {
@@ -1092,28 +1177,27 @@ fn check_ids(facts: &Facts) -> Result<(), StartError> {
     Ok(())
 }
 
-fn missing_key(paired: bool) -> StartError {
-    let text = if paired {
+/// Der Schlüssel fehlt, obwohl Gegenstellen eingetragen sind.
+fn missing_key() -> StartError {
+    StartError::new(
+        StartProblem::KeyMissing,
         tr!(
             "Der Sync-Schlüssel dieses Geräts fehlt im Schlüsselbund, die gekoppelten Geräte erkennen es nicht mehr. Bitte einen neuen Schlüssel erstellen und die Geräte danach mit „Wieder verbinden“ neu koppeln.",
             "This device's sync key is missing from the keychain, the paired devices no longer recognise it. Please create a new key and then pair the devices again with “Reconnect”."
-        )
-    } else {
-        tr!(
-            "Der Sync-Schlüssel dieses Geräts fehlt im Schlüsselbund. Bitte Sync noch einmal einschalten, dabei entsteht ein neuer.",
-            "This device's sync key is missing from the keychain. Please turn on sync again, this creates a new one."
-        )
-    };
-    StartError::new(StartProblem::KeyMissing, text)
+        ),
+    )
 }
 
 fn start_error(port: u16, e: &SyncError) -> StartError {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
     match e {
-        SyncError::Io(e) if e.kind() == std::io::ErrorKind::AddrInUse => StartError::new(
+        // „Zugriff verweigert“ meldet Windows, wenn ein Programm den Port allein benutzt oder das System
+        // ihn reserviert hat.
+        SyncError::Io(e) if matches!(e.kind(), AddrInUse | PermissionDenied) => StartError::new(
             StartProblem::PortInUse,
             tr!(
-                "Port {port} ist schon belegt (anderes Programm?). Weile versucht es weiter; sonst bitte einen anderen Port wählen.",
-                "Port {port} is already in use (another program?). Weile keeps trying; otherwise please choose another port."
+                "Port {port} ist belegt oder vom System gesperrt. Weile versucht es weiter; hilft das nicht, bitte einen anderen Port wählen.",
+                "Port {port} is in use or blocked by the system. Weile keeps trying; if that does not help, please choose another port."
             ),
         ),
         e => StartError::from(tr!(
@@ -1261,7 +1345,7 @@ mod tests {
     use weile_core::{SyncPeer, LIBRARY_ID_SETTING};
     use weile_sync::library_hash;
 
-    use super::super::keys::{prepare_identity, MemoryKeys};
+    use super::super::keys::MemoryKeys;
     use super::super::SyncPeerProblem;
     use super::*;
 
@@ -1322,7 +1406,9 @@ mod tests {
         }
 
         fn key(&self) -> Option<Vec<u8>> {
-            self.keys.keys.lock().unwrap().get(&self.library).cloned()
+            let account = account(&self.library, &self.device());
+            let keys = self.keys.keys.lock().unwrap();
+            keys.get(&account).cloned()
         }
 
         fn fingerprint(&self) -> String {
@@ -1417,13 +1503,21 @@ mod tests {
         rig_with(Env::Dev, local(), |_| {})
     }
 
-    /// Port, den das System nicht von selbst vergibt; andere Tests kommen so nicht dazwischen.
+    /// Port, den das System nicht von selbst vergibt. Jeder Testlauf nimmt sich einen eigenen Bereich
+    /// von 50, belegt durch einen Port, den er bis zum Ende hält: Gleichzeitige Läufe kommen sich so
+    /// nicht in die Quere.
     fn free_port() -> u16 {
+        static RANGE: std::sync::OnceLock<(std::net::TcpListener, u16)> =
+            std::sync::OnceLock::new();
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        let bind = |port| std::net::TcpListener::bind(("127.0.0.1", port));
+        let (_, first) = RANGE.get_or_init(|| {
+            let mut ranges = (20_000..30_000).step_by(50);
+            ranges.find_map(|p| Some((bind(p).ok()?, p))).unwrap()
+        });
         loop {
-            let n = std::process::id() as u64 * 37 + NEXT.fetch_add(1, SeqCst);
-            let port = 20_000 + (n % 10_000) as u16;
-            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            let port = first + 1 + (NEXT.fetch_add(1, SeqCst) % 49) as u16;
+            if bind(port).is_ok() {
                 return port;
             }
         }
@@ -1498,9 +1592,7 @@ mod tests {
         // Entsperrt: Den Schlüsselbund fragt Weile nie von selbst noch einmal, erst auf Wunsch.
         *r.keys.error.lock().unwrap() = None;
         let asked = r.keys.loads.load(SeqCst);
-        r.keys
-            .save(&r.library, &Identity::generate().unwrap().to_pkcs8())
-            .unwrap();
+        create_identity(&*r.keys, &account(&r.library, &r.device())).unwrap();
         r.manager.retry().await;
         assert!(r.keys.loads.load(SeqCst) > asked);
         assert!(r.listens());
@@ -1513,13 +1605,10 @@ mod tests {
     async fn missing_key_is_reported_at_start() {
         let r = rig();
         r.save(ENABLED_SETTING, Value::Bool(true));
-        r.manager.start_if_enabled().await;
-        let alone = r.manager.status().error.unwrap();
         r.add_peer("dev-b", &"b".repeat(64));
         r.manager.start_if_enabled().await;
         let paired = r.manager.status().error.unwrap();
         assert_eq!(r.manager.status().problem, Some(StartProblem::KeyMissing));
-        assert_ne!(alone, paired);
         assert!(
             paired.contains("Wieder verbinden") || paired.contains("Reconnect"),
             "{paired}"
@@ -1747,7 +1836,8 @@ mod tests {
             r.add_peer("dev-b", &"b".repeat(64));
             r.save(ENABLED_SETTING, Value::Bool(true));
             if let Some(old) = &old {
-                r.keys.save(&r.library, old).unwrap();
+                let account = account(&r.library, &r.device());
+                r.keys.save(&account, old).unwrap();
             }
             r.manager.start_if_enabled().await;
             let expected = match old {
@@ -1811,6 +1901,127 @@ mod tests {
         assert_eq!(r.key().map(|_| ()), Some(()));
     }
 
+    /// Eine Kopie bringt „eingeschaltet“ mit, aber weder Schlüssel noch Gegenstellen: Der Abgleich ist
+    /// dort still aus.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn enabled_without_key_and_peers_is_quietly_off() {
+        let r = rig();
+        r.save(ENABLED_SETTING, Value::Bool(true));
+        r.manager.start_if_enabled().await;
+        let s = r.manager.status();
+        assert!(!s.enabled && !s.running);
+        assert_eq!((s.error, s.problem), (None, None));
+        assert_eq!(r.saved(ENABLED_SETTING), Some(Value::Bool(false)));
+        assert_eq!(r.keys.saves.load(SeqCst), 0);
+        r.manager.enable().await.unwrap();
+        assert!(r.listens());
+    }
+
+    /// Zwei Kopien einer Bibliothek auf einem Rechner: Was die eine mit ihrem Schlüssel macht, geht die
+    /// andere nichts an.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn copies_of_a_library_have_their_own_keys() {
+        let r = rig();
+        r.manager.enable().await.unwrap();
+        r.add_peer("dev-b", &"b".repeat(64));
+        let (lib, copy, cfg) = (
+            r.dir().join("lib"),
+            r.dir().join("kopie"),
+            r.dir().join("cfg"),
+        );
+        r.store.lock().unwrap().copy_library(&lib, &copy).unwrap();
+        r.store
+            .lock()
+            .unwrap()
+            .create_topic(crate::now(), "Europe/Berlin", "Später")
+            .unwrap();
+        let original = (state_of(&r), r.fingerprint());
+
+        let switch = async |dir: &Path| {
+            r.manager.suspend().await;
+            {
+                let mut open = r.store.lock().unwrap();
+                device::record(&cfg, &open).unwrap();
+                *open = device::open_library_store(dir, &dir.join("backups"), &cfg, 0)
+                    .unwrap()
+                    .0;
+            }
+            r.manager.start_if_enabled().await;
+        };
+        for step in 0..4 {
+            switch(&copy).await;
+            assert_ne!(r.device(), original.0 .0);
+            assert_eq!(r.manager.status().error, None, "Schritt {step}");
+            match step {
+                0 => assert!(!r.manager.status().enabled),
+                1 => r.manager.enable().await.unwrap(),
+                2 => r.manager.new_key().await.unwrap(),
+                _ => {
+                    r.manager.suspend().await;
+                    r.keys.delete(&account(&r.library, &r.device())).unwrap();
+                }
+            }
+            if step == 1 || step == 2 {
+                assert!(r.listens());
+                assert_ne!(r.fingerprint(), original.1);
+            }
+            switch(&lib).await;
+            assert_eq!((state_of(&r), r.fingerprint()), original, "Schritt {step}");
+            assert!(r.listens());
+            let s = r.manager.status();
+            assert!(s.running && !s.removed_here && s.peers.len() == 1);
+        }
+        // Es bleibt nur der des Originals.
+        assert_eq!(r.keys.keys.lock().unwrap().len(), 1);
+    }
+
+    /// Scheitert ein Ablauf vorzeitig, geht es mit dem belegten Port trotzdem weiter, ohne den
+    /// Schlüsselbund dafür noch einmal zu fragen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_call_does_not_end_the_retries() {
+        let net = Net {
+            port: None,
+            port_retry: (Duration::from_millis(5), Duration::from_millis(5)),
+            ..local()
+        };
+        let r = rig_with(Env::Dev, net, |_| {});
+        let port = free_port();
+        let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        r.save(PORT_SETTING, Value::from(port));
+        r.manager.enable().await.unwrap();
+        *r.keys.save_error.lock().unwrap() = Some("voll".into());
+        *r.keys.error.lock().unwrap() = Some("gesperrt".into());
+        let asked = r.keys.loads.load(SeqCst);
+        assert!(r.manager.new_key().await.is_err());
+        assert_eq!(r.manager.status().problem, Some(StartProblem::PortInUse));
+        let tries = r.log.errors.lock().unwrap().len();
+        wait("weitere Versuche", || {
+            r.log.errors.lock().unwrap().len() > tries + 3
+        })
+        .await;
+        // Noch einmal eingeschaltet: Der Schlüssel ist schon da.
+        r.manager.enable().await.unwrap();
+        drop(other);
+        wait("läuft", || r.manager.status().running).await;
+        assert_eq!(r.manager.status().error, None);
+        assert_eq!(r.keys.loads.load(SeqCst), asked);
+    }
+
+    /// Windows meldet einen reservierten oder allein benutzten Port als „Zugriff verweigert“.
+    #[test]
+    fn denied_port_counts_as_in_use() {
+        use std::io::ErrorKind::{AddrInUse, AddrNotAvailable, PermissionDenied};
+        let problem = |kind: std::io::ErrorKind| {
+            let e = start_error(47_333, &SyncError::Io(kind.into()));
+            assert!(e.text.contains("47333"), "{}", e.text);
+            let hint = e.text.contains("anderen Port") || e.text.contains("another port");
+            (e.problem, hint)
+        };
+        assert_eq!(problem(AddrInUse), (StartProblem::PortInUse, true));
+        assert_eq!(problem(PermissionDenied), (StartProblem::PortInUse, true));
+        assert_eq!(problem(AddrNotAvailable), (StartProblem::Other, false));
+    }
+
     /// Absturz mitten in `new_key`: Ein Schlüssel gilt nur zusammen mit seiner Gerätekennung.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_prepared_key_counts_only_with_its_device_id() {
@@ -1818,19 +2029,20 @@ mod tests {
         r.manager.enable().await.unwrap();
         r.manager.suspend().await;
         let old = r.fingerprint();
+        let running = || {
+            let state = r.manager.inner.state();
+            state.active.as_ref().map(|a| a.fingerprint.clone())
+        };
         let id = device::new_id();
-        let prepared = prepare_identity(&*r.keys, &r.library, &id, &|| false).unwrap();
+        let new = create_identity(&*r.keys, &account(&r.library, &id)).unwrap();
         // Vor der neuen Kennung abgestürzt: alter Schlüssel.
         r.manager.start_if_enabled().await;
-        assert!(r.listens());
-        assert_eq!(r.fingerprint(), old);
+        assert_eq!(running(), Some(old));
         r.manager.suspend().await;
-        // Danach abgestürzt, bevor der Schlüssel an seinem Platz war: der neue.
+        // Danach abgestürzt: der neue.
         device::renew(&r.dir().join("cfg"), &mut r.store.lock().unwrap(), &id).unwrap();
         r.manager.start_if_enabled().await;
-        assert!(r.listens());
-        assert_eq!(r.fingerprint(), prepared.fingerprint());
-        assert_eq!(r.keys.keys.lock().unwrap().len(), 1);
+        assert_eq!(running(), Some(new.fingerprint()));
     }
 
     /// `device.json` ist nicht zu lesen: Die Bibliothek läuft ohne Gerätekennung.
@@ -1915,7 +2127,12 @@ mod tests {
         assert!(!r.manager.status().enabled && r.manager.addr().is_none());
         r.manager.enable().await.unwrap();
         assert_eq!(r.keys.keys.lock().unwrap().len(), 2);
-        assert!(r.keys.keys.lock().unwrap().contains_key(&other.library));
+        assert!(r
+            .keys
+            .keys
+            .lock()
+            .unwrap()
+            .contains_key(&account(&other.library, &r.device())));
     }
 
     /// Der Dialog des Schlüsselbunds steht offen: Anhalten und Beenden warten nicht darauf, und was
@@ -2247,7 +2464,7 @@ mod tests {
         b.save(LIBRARY_ID_SETTING, library);
         a.manager.enable().await.unwrap();
         b.manager.enable().await.unwrap();
-        let b_key = b.keys.keys.lock().unwrap()[&a.library].clone();
+        let b_key = b.keys.keys.lock().unwrap()[&account(&a.library, &b.device())].clone();
         let b_fp = Identity::from_pkcs8(&b_key).unwrap().fingerprint();
         a.add_peer(&b.device(), &b_fp);
         b.add_peer(&a.device(), &a.fingerprint());

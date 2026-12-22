@@ -106,11 +106,12 @@ pub struct SyncStatus {
 pub enum StartProblem {
     /// Gesperrt oder nicht vorhanden: [`Manager::retry`].
     KeychainUnavailable,
-    /// Kein Schlüssel. Mit Gegenstellen: [`Manager::new_key`], sonst [`Manager::enable`].
+    /// Kein Schlüssel, obwohl Gegenstellen eingetragen sind: [`Manager::new_key`]. Ohne Gegenstellen
+    /// ist der Abgleich dann einfach aus.
     KeyMissing,
     /// Der Eintrag im Schlüsselbund ist kein Schlüssel: [`Manager::new_key`].
     KeyUnusable,
-    /// Weile versucht es von selbst weiter; oder [`Manager::set_port`].
+    /// Belegt oder vom System gesperrt. Weile versucht es von selbst weiter; oder [`Manager::set_port`].
     PortInUse,
     /// `device.json` war beim Öffnen nicht zu lesen.
     NoDeviceId,
