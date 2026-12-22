@@ -409,14 +409,15 @@ impl Running {
     /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). Der Code erscheint
     /// auf beiden Seiten als [`PairingRequest`].
     pub async fn pair(&self, address: SocketAddr) -> Result<()> {
-        self.pair_with(address, &Cancel::default()).await
+        self.pair_with(address, &Cancel::default()).await?;
+        Ok(())
     }
 
     /// Wie [`Running::pair`], lässt sich mit `cancel` abbrechen, solange nicht beide bestätigt
-    /// haben; sonst ist die Kopplung gelungen (`Ok`).
-    pub async fn pair_with(&self, address: SocketAddr, cancel: &Cancel) -> Result<()> {
-        self.node.pair(address, false, cancel).await?;
-        Ok(())
+    /// haben; sonst ist die Kopplung gelungen (`Ok`). Liefert die neue Gegenstelle; abgeglichen wird
+    /// erst nach [`Running::connect`].
+    pub async fn pair_with(&self, address: SocketAddr, cancel: &Cancel) -> Result<SyncPeer> {
+        self.node.pair(address, false, cancel).await
     }
 
     /// Kopplungsanfragen zum Bestätigen. Nur einmal abholbar; jeder weitere Aufruf liefert einen
