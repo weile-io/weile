@@ -906,7 +906,8 @@ fn second_purge_asks_about_a_person_edited_before_the_root_was_extended() {
     person_edit_before_coalesced_root(0);
 }
 
-/// B's Uhr geht nach: Seine Bearbeitung trägt dieselbe Millisekunde wie das Anlegen auf A.
+/// B's Uhr geht nach: Seine Bearbeitung trägt dieselbe Millisekunde wie das Anlegen auf A,
+/// dessen genauer `hlc` durch das Fortschreiben verloren ist.
 #[test]
 fn second_purge_asks_about_an_edit_from_a_slow_clock() {
     person_edit_before_coalesced_root(MIN);
@@ -970,4 +971,80 @@ fn second_purge_does_not_name_the_deleting_device_as_editor() {
     assert_eq!(known["dev-c"], own);
     stream(&c, &mut b);
     assert_eq!(question(&b).edited_by, ["dev-b"]);
+}
+
+/// B löscht `target` endgültig, C hat nebenläufig bearbeitet und antwortet „behalten“, ohne A gefragt zu
+/// haben, und löscht dann selbst; A bekommt alles erst danach. Liefert die Zahl der Einträge auf A davor.
+fn second_purge_reaches_the_creator(
+    a: &mut Store,
+    b: &mut Store,
+    c: &mut Store,
+    target: &SyncObject,
+) -> usize {
+    let SyncObject::Person(id) = target else {
+        unreachable!()
+    };
+    c.update_person(id, &person("von", "C"), T0 + 5 * MIN)
+        .unwrap();
+    stream(a, b);
+    remove(b, target, T0 + 6 * MIN);
+    stream(b, c);
+    let q = question(c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    let before = target_entries(a, target).0;
+    remove(c, target, T0 + 25 * MIN);
+    stream(c, a);
+    before
+}
+
+/// Die Uhr des Anlegenden wird zurückgestellt: Seine nächsten Bearbeitungen tragen weiter die
+/// Millisekunde des Anlegens, nur der Zähler steigt.
+#[test]
+fn second_purge_asks_about_an_edit_after_the_creators_clock_was_set_back() {
+    let (d, mut a, mut b) = pair();
+    let t = T0 + 2 * MIN;
+    let id = a.create_person(&person("Ada", "neu"), t).unwrap().id;
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    a.update_person(&id, &person("von", "A"), t - 35_000)
+        .unwrap();
+    filled_at(&mut a, "andere", t - 30_000);
+    let target = SyncObject::Person(id);
+    let before = second_purge_reaches_the_creator(&mut a, &mut b, &mut c, &target);
+    assert_eq!(before, 2);
+    // Dazu kommt nichts: C hat seine eigene Version selbst gelöscht.
+    assert_eq!(target_entries(&a, &target).0, before);
+    assert_eq!(question(&a).edited_by, ["dev-a"]);
+}
+
+/// Der Anlegende hatte gerade Änderungen eines vorgehenden Geräts bekommen: Sein `hlc` liegt vor
+/// seiner Uhr. Lücken in seinem Protokoll von vor dem Anlegen führen trotzdem zu keiner Frage.
+#[test]
+fn second_purge_needs_no_question_for_gaps_before_a_creation_ahead_of_the_clock() {
+    let (d, mut a, mut b) = pair();
+    let t = T0 + MIN;
+    filled_at(&mut b, "Uhr geht vor", t + MIN);
+    stream(&b, &mut a);
+    // Zusammengefasst: Im Protokoll von A fehlen Nummern.
+    let other = filled_at(&mut a, "erst", t);
+    a.save_document(&other, &[para("x", "dann")], t + 1_000)
+        .unwrap();
+    assert!(target_entries(&a, &SyncObject::Document(other)).1 >= 2);
+    let id = a
+        .create_person(&person("Ada", "neu"), t + 2_000)
+        .unwrap()
+        .id;
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    let target = SyncObject::Person(id);
+    let before = second_purge_reaches_the_creator(&mut a, &mut b, &mut c, &target);
+    assert_eq!(before, 1);
+    assert_eq!(a.purge_questions().unwrap(), []);
+    assert_eq!(target_entries(&a, &target).0, 0);
+}
+
+fn filled_at(s: &mut Store, text: &str, now: i64) -> String {
+    let id = s.create_document(now, TZ, None).unwrap().id;
+    s.save_document(&id, &[para("x", text)], now).unwrap();
+    id
 }

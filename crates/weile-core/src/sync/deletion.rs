@@ -13,7 +13,6 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::clock::wall_ms;
 use super::log::{log_change, vector_of, ChangeEntry, ChangeKind};
 use super::materialize::{materialize_document, materialize_person, ParseCounter};
 use super::package::{ChangePackage, SyncObject};
@@ -356,23 +355,16 @@ fn tombstone_known(
     if paired(conn)?.iter().all(|p| mark.was_asked(&gap, p)) {
         return Ok(known);
     }
-    // Lücken vor dem Anlegen des Ziels gehören nicht zu ihm: Fehlt keine Basis, ist der Anfang der
-    // Historie da. So bleibt die Notiz auf den anderen Geräten sichtbar (`Gate::Normal`).
-    let (creator, oldest) = if incomplete(conn)?.contains(target) {
-        (String::new(), i64::MIN)
+    // Was sicher vor dem Anlegen des Ziels entstand, gehört nicht zu ihm: Fehlt keine Basis, ist der
+    // Anfang der Historie da. So bleibt die Notiz auf den anderen Geräten sichtbar (`Gate::Normal`).
+    let created = if incomplete(conn)?.contains(target) {
+        i64::MIN
     } else {
         creation(conn, target)?
     };
     let (range, _) = lifted_range(conn, target)?;
     for (dev, upto) in range.into_iter().filter(|(dev, _)| dev != me) {
-        // Geht die Uhr eines anderen Geräts nach, trägt seine Bearbeitung noch die Millisekunde des
-        // Anlegens; beim Anlegenden selbst liegen da nur seine eigenen ersten Versionen.
-        let before = if dev == creator {
-            oldest
-        } else {
-            oldest.saturating_sub(1)
-        };
-        if let Some(first) = first_missing(conn, &dev, upto, before)? {
+        if let Some(first) = first_missing(conn, &dev, upto, created)? {
             if let Some(seq) = known.get_mut(&dev) {
                 *seq = (*seq).min(first - 1);
             }
@@ -382,32 +374,43 @@ fn tombstone_known(
     Ok(known)
 }
 
-/// Gerät und Millisekunde der ältesten Version des Ziels. Nicht ihr `hlc`: Den erhöht jedes
-/// Fortschreiben, und eine Bearbeitung davor sähe älter aus als das Ziel.
-fn creation(conn: &Connection, target: &SyncObject) -> Result<(String, i64)> {
-    let sql = match target {
-        SyncObject::Document(_) => {
-            "SELECT origin_device, valid_from FROM block_versions WHERE document_id = ?1 \
-             UNION ALL SELECT origin_device, valid_from FROM structure_versions WHERE document_id = ?1 \
-             UNION ALL SELECT origin_device, valid_from FROM document_versions WHERE document_id = ?1"
-        }
-        SyncObject::Person(_) => {
-            "SELECT origin_device, valid_from FROM person_versions WHERE person_id = ?1"
-        }
+/// Höchster `hlc`, der sicher nicht nach dem Anlegen des Ziels vergeben wurde. Genau ist das der der
+/// ersten Version, solange sie nicht fortgeschrieben ist. Sonst ist er verloren (Fortschreiben erhöht
+/// ihn), und es bleibt die Zeit des Anlegens (`valid_from`): Schon ihre erste Millisekunde zählt als
+/// danach, denn bei nachgehender oder zurückgestellter Uhr tragen spätere Bearbeitungen sie auch.
+fn creation(conn: &Connection, target: &SyncObject) -> Result<i64> {
+    let (roots, times) = match target {
+        SyncObject::Document(_) => (
+            "document_versions WHERE document_id = ?1",
+            "SELECT valid_from FROM block_versions WHERE document_id = ?1 \
+             UNION ALL SELECT valid_from FROM structure_versions WHERE document_id = ?1 \
+             UNION ALL SELECT valid_from FROM document_versions WHERE document_id = ?1",
+        ),
+        SyncObject::Person(_) => (
+            "person_versions WHERE person_id = ?1",
+            "SELECT valid_from FROM person_versions WHERE person_id = ?1",
+        ),
     };
-    let first = conn
-        .query_row(
-            &format!("{sql} ORDER BY valid_from LIMIT 1"),
-            [target_parts(target).1],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(first.unwrap_or_default())
+    let id = target_parts(target).1;
+    let exact: Option<i64> = conn.query_row(
+        &format!("SELECT CASE WHEN MAX(rev) = 1 THEN MIN(hlc) END FROM {roots} AND bases = '[]'"),
+        [id],
+        |r| r.get(0),
+    )?;
+    if let Some(hlc) = exact {
+        return Ok(hlc);
+    }
+    let ms: i64 = conn.query_row(
+        &format!("SELECT COALESCE(MIN(valid_from), 0) FROM ({times})"),
+        [id],
+        |r| r.get(0),
+    )?;
+    Ok((ms << 16) - 1)
 }
 
-/// Kleinste fehlende Protokollnummer von `dev` bis `upto`; Lücken, auf die ein Eintrag bis zur
-/// Millisekunde `oldest` folgt, zählen nicht (Einträge eines Geräts sind nach `hlc` geordnet).
-fn first_missing(conn: &Connection, dev: &str, upto: i64, oldest: i64) -> Result<Option<i64>> {
+/// Kleinste fehlende Protokollnummer von `dev` bis `upto`; Lücken, auf die ein Eintrag mit `hlc` bis
+/// `created` folgt, zählen nicht (Einträge eines Geräts sind nach `hlc` geordnet).
+fn first_missing(conn: &Connection, dev: &str, upto: i64, created: i64) -> Result<Option<i64>> {
     let mut stmt = conn.prepare_cached(
         "SELECT seq, hlc FROM sync_changes WHERE origin_device = ?1 ORDER BY seq",
     )?;
@@ -415,7 +418,7 @@ fn first_missing(conn: &Connection, dev: &str, upto: i64, oldest: i64) -> Result
     let mut next = 1;
     while let Some(r) = rows.next()? {
         let (seq, hlc): (i64, i64) = (r.get(0)?, r.get(1)?);
-        if next > upto || (seq > next && wall_ms(hlc) > oldest) {
+        if next > upto || (seq > next && hlc > created) {
             break;
         }
         next = seq + 1;

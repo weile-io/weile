@@ -1495,8 +1495,9 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   gap (`mark_asked`; a peer that connects later is still asked). Until every paired peer was asked, a
   new tombstone for such a target claims less than the version vector (`tombstone_known`: it stops
   before the first missing number), so an edit this device never had leads to a deletion question. Its
-  own numbers stay, and gaps from before the target was created (`valid_from`, not the `hlc`, which
-  coalescing raises) do not count.
+  own numbers stay. Gaps are skipped only if they certainly date from before the target was created: up
+  to the exact `hlc` of its first version, or, once coalescing has raised that, before the millisecond of
+  `valid_from`. In the second case an older gap can count too and lead to an unnecessary question.
   Limit: if C reaches B only through A and A gets the version after C asked A, only the check heals it.
   `materialize_*` first asks the **deletion gate** (`deletion::gate`), which has three outcomes:
   *erase* (deleted and no version outside the deleting device's `known`: remove versions and
