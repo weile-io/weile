@@ -13,13 +13,16 @@
 //! je Gerät, Länge des Namens und die Häufigkeit neuer Listen.
 //!
 //! **Mehrere Einträge zu einer Kennung** (Fälschung, umbenannte Ankündigung nach einem Neustart)
-//! werden zusammengelegt: Von jedem kommen reihum Adressen dazu, vom ältesten zuerst. So kann ein
-//! falscher Eintrag die Adressen des echten nicht verdrängen; welche stimmt, zeigt der Handshake.
+//! werden zusammengelegt: Von jedem kommen reihum Adressen dazu, vom ältesten zuerst. Sind es zu
+//! viele, bleiben die schon bekannten, solange sie noch gemeldet werden. Das hilft gegen Zufall und
+//! einfache Störer, nicht gegen einen Angreifer: Der kann schon vor dem echten Gerät da sein oder
+//! dessen Einträge überschreiben und so dessen Adressen verdrängen. Mehr als das Finden verhindert
+//! er damit nicht; welche Adresse stimmt, zeigt der Handshake.
 //!
 //! Ohne mDNS (Port 5353 belegt, Multicast gesperrt) scheitert [`Discovery::start`]; verbinden geht
 //! dann mit einer von Hand eingegebenen Adresse.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -58,6 +61,9 @@ const GATHER: Duration = Duration::from_millis(200);
 const BROWSE_AGAIN: Duration = Duration::from_secs(1);
 /// So lange wartet `start` auf die Auskunft und `stop` auf jeden seiner Schritte.
 const STEP: Duration = Duration::from_millis(500);
+/// Ist die Warteschlange des Dienstes voll: so oft und in diesem Abstand erneut.
+const QUEUE_TRIES: u32 = 5;
+const QUEUE_PAUSE: Duration = Duration::from_millis(20);
 /// Der Abschied geht zweimal raus, das zweite Mal nach 120 ms (Vorgabe von `mdns-sd`).
 const GOODBYE_AGAIN: Duration = Duration::from_millis(150);
 
@@ -154,7 +160,8 @@ fn rank(ip: IpAddr) -> Option<u8> {
 }
 
 /// Prüft die Angaben eines Eintrags. `None`: das eigene Gerät, eine andere Umgebung oder Fassung,
-/// unbrauchbare Angaben oder keine brauchbare Adresse.
+/// unbrauchbare Angaben oder keine brauchbare Adresse. Gekürzt wird erst in [`Entries::set`]; bis
+/// dahin bleiben gleichrangige Adressen in ihrer Reihenfolge.
 fn parse(
     txt: &BTreeMap<String, String>,
     addrs: &[IpAddr],
@@ -168,15 +175,14 @@ fn parse(
     let device_id = get("d").filter(|d| valid_device_id(d) && *d != own.device_id)?;
     let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
     let library_hash = get("l").filter(|l| l.len() == 16 && l.bytes().all(hex))?;
-    // Sortiert, damit dieselben Angaben immer dieselbe Liste ergeben.
+    let mut seen = HashSet::new();
     let mut addrs: Vec<(u8, IpAddr)> = addrs
         .iter()
         .map(IpAddr::to_canonical)
         .filter_map(|ip| Some((rank(ip)?, ip)))
+        .filter(|(_, ip)| seen.insert(*ip))
         .collect();
-    addrs.sort();
-    addrs.dedup();
-    addrs.truncate(MAX_ENTRY_ADDRS);
+    addrs.sort_by_key(|(rank, _)| *rank);
     if addrs.is_empty() {
         return None;
     }
@@ -201,7 +207,9 @@ fn parse_resolved(s: &ResolvedService, own: &Announce) -> Option<Found> {
     parse(&txt, &addrs, s.port, own)
 }
 
-/// Bekannte Einträge in der Reihenfolge ihres Erscheinens, je Instanzname einer.
+/// Bekannte Einträge in der Reihenfolge ihres Erscheinens, je Instanzname einer. Auch die
+/// Adressen eines Eintrags stehen so, die am längsten bekannten zuerst; sortiert ist erst
+/// [`Entries::list`].
 #[derive(Default)]
 struct Entries(Vec<(String, Found)>);
 
@@ -219,6 +227,16 @@ impl Entries {
     /// nicht: Sonst verdrängte eine Flut die Geräte, die schon da sind.
     fn set(&mut self, instance: &str, found: Option<Found>) {
         let at = self.0.iter().position(|(i, _)| i == instance);
+        let found = found.map(|mut f| {
+            let known = at.map(|at| &self.0[at].1.addrs[..]).unwrap_or_default();
+            // Bekannte in ihrer Reihenfolge nach vorn (stabil sortiert); der Port darf neu sein.
+            f.addrs.sort_by_key(|a| {
+                let at = known.iter().position(|k| k.ip() == a.ip());
+                at.unwrap_or(known.len())
+            });
+            f.addrs.truncate(MAX_ENTRY_ADDRS);
+            f
+        });
         match (at, found) {
             (Some(at), Some(f)) => self.0[at].1 = f,
             (Some(at), None) => {
@@ -247,7 +265,8 @@ impl Entries {
     }
 }
 
-/// Legt die Einträge einer Kennung zusammen (siehe Moduldoku); der älteste gibt den Namen.
+/// Legt die Einträge einer Kennung zusammen (siehe Moduldoku); der älteste gibt den Namen. Das
+/// Ergebnis ist sortiert, damit dieselben Angaben dieselbe Liste ergeben.
 fn merge(same: &[&Found]) -> Found {
     let mut addrs = Vec::new();
     for turn in 0..MAX_ENTRY_ADDRS {
@@ -289,7 +308,12 @@ fn follow(
         let mut quiet = false;
         match next(due) {
             Next::Event(e) => entries.apply(e, own),
-            Next::Again => entries = Entries::default(),
+            Next::Again => {
+                // Den bekannten Einträgen Zeit lassen, sonst ginge eine leere Liste raus.
+                entries = Entries::default();
+                due = Some(Instant::now() + gather);
+                continue;
+            }
             Next::Quiet => quiet = true,
             Next::End => break,
         }
@@ -327,44 +351,86 @@ fn next_event(
         Err(RecvTimeoutError::Timeout) => Next::Quiet,
         Err(RecvTimeoutError::Disconnected) => {
             std::thread::sleep(BROWSE_AGAIN);
-            match daemon.browse(SERVICE) {
-                Ok(new) => {
+            match insist(u32::MAX, BROWSE_AGAIN, || daemon.browse(SERVICE)) {
+                Some(new) => {
                     *rx = new;
                     Next::Again
                 }
-                Err(_) => Next::End,
+                None => Next::End,
             }
         }
     }
 }
 
-/// Fehler, wenn der Dienst auf keiner Netzkarte in die Multicast-Gruppe kam. Ohne Netzkarte
-/// (noch kein Netz) ist es keiner; `mdns-sd` sieht alle 5 s nach neuen.
+/// Fehler, wenn mDNS auf diesem Rechner nicht geht, siehe [`multicast_problem`].
 fn check_multicast(daemon: &ServiceDaemon) -> Result<()> {
     let status = daemon.status().map_err(unavailable)?;
     let Ok(DaemonStatus::Running(state)) = status.recv_timeout(STEP) else {
         return Ok(());
     };
-    let tried: Vec<_> = state
+    let memberships: Vec<_> = state
         .enabled_intfs()
         .iter()
         .flat_map(|i| [i.ipv4(), i.ipv6()])
         .flatten()
+        .map(|m| (m.addrs(), m.join_error()))
         .collect();
-    match tried.iter().find_map(|m| m.join_error()) {
-        Some(e) if tried.iter().all(|m| !m.is_joined()) => Err(unavailable(e)),
-        _ => Ok(()),
+    match multicast_problem(state.ipv4_socket().bind_error(), &memberships) {
+        Some(e) => Err(unavailable(e)),
+        None => Ok(()),
     }
+}
+
+/// Warum sich hier niemand finden lässt: IPv4 ging nicht auf (`ipv4`; die Adressen der anderen
+/// sind fast immer welche), oder der Beitritt zur Multicast-Gruppe scheiterte auf jeder Netzkarte.
+/// `memberships`: Adressen einer Karte und der Fehler beim Beitritt. Die Schleife zählt nicht, dort
+/// gelingt er immer; gibt es nur sie, ist noch kein Netz da, und das ist kein Fehler (`mdns-sd`
+/// sieht alle 5 s nach neuen Karten).
+fn multicast_problem<'a>(
+    ipv4: Option<&'a str>,
+    memberships: &[(&[IpAddr], Option<&'a str>)],
+) -> Option<&'a str> {
+    let mut cards = memberships
+        .iter()
+        .filter(|(addrs, _)| !addrs.iter().all(IpAddr::is_loopback))
+        .map(|(_, error)| *error);
+    ipv4.or_else(|| {
+        let first = cards.next()??;
+        cards.all(|e| e.is_some()).then_some(first)
+    })
+}
+
+/// Ruft `call`, bis es gelingt, höchstens `tries`-mal: Die Warteschlange des Dienstes kann kurz
+/// voll sein. Ist er beendet, hilft Warten nicht.
+fn insist<T>(
+    tries: u32,
+    pause: Duration,
+    mut call: impl FnMut() -> mdns_sd::Result<T>,
+) -> Option<T> {
+    for _ in 0..tries {
+        match call() {
+            Ok(v) => return Some(v),
+            Err(mdns_sd::Error::DaemonShutdown) => return None,
+            Err(_) => std::thread::sleep(pause),
+        }
+    }
+    None
 }
 
 /// Der Dienst von `mdns-sd`. Er endet nicht von selbst, wenn niemand ihn mehr benutzt; beim
 /// Fallenlassen verabschiedet er sich, und damit endet auch der Thread, der ihm zuhört.
 struct Daemon(ServiceDaemon);
 
+impl Daemon {
+    /// `None`, wenn der Dienst schon beendet ist.
+    fn shutdown(&self) -> Option<Receiver<DaemonStatus>> {
+        insist(QUEUE_TRIES, QUEUE_PAUSE, || self.0.shutdown())
+    }
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
-        // Nach `stop` ist das ein Fehler ohne Bedeutung.
-        let _ = self.0.shutdown();
+        let _ = self.shutdown();
     }
 }
 
@@ -418,12 +484,13 @@ impl Discovery {
     pub fn stop(self) {
         // Einzeln abmelden statt gleich beenden: Nur so geht der Abschied zweimal raus (im WLAN
         // gehen einzelne Multicast-Pakete leicht verloren).
-        if let Ok(done) = self.daemon.0.unregister(&self.fullname) {
+        let leave = || self.daemon.0.unregister(&self.fullname);
+        if let Some(done) = insist(QUEUE_TRIES, QUEUE_PAUSE, leave) {
             if done.recv_timeout(STEP).is_ok() {
                 std::thread::sleep(GOODBYE_AGAIN);
             }
         }
-        if let Ok(done) = self.daemon.0.shutdown() {
+        if let Some(done) = self.daemon.shutdown() {
             let _ = done.recv_timeout(STEP);
         }
         // Der Thread endet damit auch. Nicht mit `join` warten: Steht er gerade in der Pause von
@@ -542,6 +609,7 @@ mod tests {
 
     #[test]
     fn addresses_are_filtered_and_ordered() {
+        let mut e = Entries::default();
         let f = device(
             "dev-b",
             &[
@@ -564,10 +632,10 @@ mod tests {
                 "10.0.0.2",
                 "172.17.0.1",
             ],
-        )
-        .unwrap();
+        );
+        e.set("b", f);
         assert_eq!(
-            shown(&f),
+            shown(&e.list()[0]),
             [
                 "10.0.0.2",
                 "10.0.0.9",
@@ -582,7 +650,8 @@ mod tests {
         assert_eq!(device("dev-b", &[]), None);
         let many: Vec<String> = (1..=250).map(|i| format!("10.0.0.{i}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert_eq!(device("dev-b", &many).unwrap().addrs.len(), MAX_ENTRY_ADDRS);
+        e.set("b", device("dev-b", &many));
+        assert_eq!(e.list()[0].addrs.len(), MAX_ENTRY_ADDRS);
     }
 
     /// Was dieses Gerät ankündigt, lesen die anderen richtig; der Rechnername verrät nichts.
@@ -701,6 +770,131 @@ mod tests {
         // Der echte Eintrag geht: Die übrigen bleiben.
         e.set("echt", None);
         assert_eq!(e.list()[0].name, "Falsch");
+    }
+
+    /// Wer für den Rechnernamen des echten Geräts weitere Adressen meldet, verdrängt die nicht, die
+    /// schon bekannt ist und weiter gemeldet wird, auch nicht mit kleineren.
+    #[test]
+    fn known_addresses_stay() {
+        let forged: Vec<String> = (1..=8).map(|i| format!("10.6.6.{i}")).collect();
+        let mut both: Vec<&str> = forged.iter().map(String::as_str).collect();
+        both.push("192.168.1.5");
+        both.push("fd00::5");
+        let mut e = Entries::default();
+        e.set("echt", device("dev-b", &["fd00::5", "192.168.1.5"]));
+        e.set("echt", device("dev-b", &both));
+        let left = shown(&e.list()[0]);
+        assert_eq!(left.len(), MAX_ENTRY_ADDRS);
+        assert!(left.contains(&"192.168.1.5".into()) && left.contains(&"fd00::5".into()));
+
+        // Auch unter vielen Einträgen kommen die am längsten bekannten zuerst dran.
+        for i in 0..20 {
+            let more = format!("10.7.7.{i}");
+            e.set(&format!("falsch {i}"), device("dev-b", &[&more]));
+        }
+        let left = shown(&e.list()[0]);
+        assert_eq!(left.len(), MAX_ADDRS);
+        assert!(left.contains(&"192.168.1.5".into()), "{left:?}");
+
+        // Nicht mehr gemeldet: weg, die neuen rücken nach.
+        both.retain(|a| *a != "192.168.1.5");
+        let mut e = Entries::default();
+        e.set("echt", device("dev-b", &["192.168.1.5"]));
+        e.set("echt", device("dev-b", &both));
+        assert!(!shown(&e.list()[0]).contains(&"192.168.1.5".into()));
+        // Ein neuer Port ändert daran nichts.
+        let mut e = Entries::default();
+        e.set("echt", device("dev-b", &["192.168.1.5"]));
+        both.push("192.168.1.5");
+        e.set(
+            "echt",
+            parse(&txt("dev-b"), &ips(&both), 2, &announce("own")),
+        );
+        assert!(e.list()[0]
+            .addrs
+            .contains(&"192.168.1.5:2".parse().unwrap()));
+    }
+
+    /// Beim ersten Mal entscheidet nicht die Zahl, wer von zu vielen Adressen bleibt.
+    #[test]
+    fn numeric_order_does_not_decide() {
+        let mut addrs = vec!["192.168.1.5".to_string()];
+        addrs.extend((1..=20).map(|i| format!("10.6.6.{i}")));
+        let addrs: Vec<&str> = addrs.iter().map(String::as_str).collect();
+        let mut e = Entries::default();
+        e.set("echt", device("dev-b", &addrs));
+        assert!(shown(&e.list()[0]).contains(&"192.168.1.5".into()));
+    }
+
+    /// `mdns-sd` tritt der Gruppe auch auf der Schleife bei; das sagt nichts über das Netz.
+    #[test]
+    fn multicast_needs_a_real_card() {
+        let (lo4, lo6) = (ips(&["127.0.0.1"]), ips(&["::1"]));
+        let (lan, vpn) = (ips(&["192.168.1.5"]), ips(&["10.8.0.2", "10.8.0.3"]));
+        let no = Some("no buffer space");
+        assert_eq!(multicast_problem(None, &[]), None);
+        assert_eq!(multicast_problem(None, &[(&lo4, None), (&lo6, None)]), None);
+        assert_eq!(multicast_problem(None, &[(&lo4, no)]), None);
+        assert_eq!(multicast_problem(None, &[(&lo4, None), (&lan, None)]), None);
+        assert_eq!(multicast_problem(None, &[(&lan, no), (&vpn, None)]), None);
+        assert_eq!(
+            multicast_problem(None, &[(&lo4, None), (&lan, no), (&vpn, no)]),
+            no
+        );
+        // Ohne IPv4 fände sich fast niemand, auch wenn IPv6 geht.
+        let used = Some("address in use");
+        assert_eq!(multicast_problem(used, &[(&ips(&["fd00::5"]), None)]), used);
+        assert_eq!(multicast_problem(used, &[]), used);
+    }
+
+    /// Eine volle Warteschlange ist kein Ende; ein beendeter Dienst schon.
+    #[test]
+    fn full_queue_is_retried() {
+        use mdns_sd::Error;
+        let run = |tries, answers: Vec<mdns_sd::Result<u8>>| {
+            let mut answers = answers.into_iter();
+            let mut calls = 0;
+            let r = insist(tries, Duration::ZERO, || {
+                calls += 1;
+                answers.next().unwrap_or(Err(Error::Again))
+            });
+            (r, calls)
+        };
+        assert_eq!(run(5, vec![Ok(1)]), (Some(1), 1));
+        assert_eq!(
+            run(5, vec![Err(Error::Again), Err(Error::Again), Ok(1)]),
+            (Some(1), 3)
+        );
+        assert_eq!(run(5, vec![Err(Error::DaemonShutdown), Ok(1)]), (None, 1));
+        assert_eq!(run(5, vec![]), (None, 5));
+    }
+
+    /// Nach einem neuen Abonnement (die Pause davor ist länger als `gather`) kommt keine leere
+    /// Liste, bevor die bekannten Einträge wieder da sind.
+    #[test]
+    fn no_empty_list_after_subscribing_again() {
+        let event = || {
+            let mut info = service_info(&announce("a")).unwrap().as_resolved_service();
+            info.addresses = ips(&["10.0.0.2"]).into_iter().map(Into::into).collect();
+            Next::Event(ServiceEvent::ServiceResolved(Box::new(info)))
+        };
+        let mut steps = [
+            event(),
+            Next::Quiet,
+            event(),
+            Next::Again,
+            event(),
+            Next::Quiet,
+            Next::End,
+        ]
+        .into_iter();
+        let (tx, rx) = watch::channel(Vec::new());
+        let mut lens = Vec::new();
+        follow(&announce("own"), Duration::ZERO, &tx, |_| {
+            lens.push(rx.borrow().len());
+            steps.next().unwrap()
+        });
+        assert_eq!(lens, [0, 0, 1, 1, 1, 1, 1]);
     }
 
     #[test]

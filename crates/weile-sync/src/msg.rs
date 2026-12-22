@@ -144,9 +144,9 @@ pub enum RejectCode {
 }
 
 impl RejectCode {
-    const ALL: [RejectCode; 8] = [
+    /// Arten, die eine Gegenstelle nennen kann. `UnknownThere` gehört nicht dazu.
+    const ALL: [RejectCode; 7] = [
         RejectCode::NotPaired,
-        RejectCode::UnknownThere,
         RejectCode::Removed,
         RejectCode::OtherLibrary,
         RejectCode::KeyConflict,
@@ -159,7 +159,8 @@ impl RejectCode {
     pub(crate) fn wire(self) -> &'static str {
         match self {
             RejectCode::NotPaired => "not_paired",
-            RejectCode::UnknownThere => "unknown_there",
+            // Wird nicht verschickt; falls doch, versteht es niemand als diese Art.
+            RejectCode::UnknownThere => "rejected",
             RejectCode::Removed => "removed",
             RejectCode::OtherLibrary => "other_library",
             RejectCode::KeyConflict => "key_conflict",
@@ -264,7 +265,16 @@ mod tests {
                 "{message}"
             );
         }
-        for evil in ["böser Text", "", "too_large", "Removed"] {
+        // `UnknownThere` stellt nur dieses Gerät selbst fest.
+        let local = RejectCode::UnknownThere.wire();
+        for evil in [
+            "böser Text",
+            "",
+            "too_large",
+            "Removed",
+            "unknown_there",
+            local,
+        ] {
             let SyncError::Rejected { code, message } = peer_error(evil) else {
                 panic!("{evil}")
             };

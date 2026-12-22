@@ -1386,6 +1386,82 @@ fn merge(into: &mut BTreeMap<String, i64>, from: &BTreeMap<String, i64>) {
 mod tests {
     use super::*;
 
+    /// Schreiben scheitert immer.
+    struct Broken;
+
+    impl AsyncWrite for Broken {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Lesen liefert die Abweisung, wie `tokio-rustls` sie meldet.
+    struct Refused;
+
+    impl AsyncRead for Refused {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                rustls::Error::AlertReceived(rustls::AlertDescription::AccessDenied),
+            )))
+        }
+    }
+
+    /// Ist die Verbindung schon zu, bevor die eigene Begrüßung raus ist, zählt der Grund, den die
+    /// Gegenstelle vorher geschickt hat. Nur wenn sie keinen nennt, bleibt der Schreibfehler.
+    #[tokio::test]
+    async fn answer_counts_even_if_the_hello_cannot_be_sent() {
+        let own = Hello {
+            protocol: 1,
+            schema_version: 18,
+            app_version: "0.2.0".into(),
+            library_id: None,
+            device_id: "dev-a".into(),
+            name: "A".into(),
+            wall_ms: 0,
+            vector: BTreeMap::new(),
+            joining: false,
+        };
+        let code = |r: Result<Hello>| match r {
+            Err(SyncError::Rejected { code, .. }) => code,
+            r => panic!("{r:?}"),
+        };
+        let r = exchange_hello(&mut Refused, &mut Broken, &own).await;
+        assert_eq!(code(r), Some(RejectCode::UnknownThere));
+
+        let mut sent = Vec::new();
+        let busy = Msg::Error {
+            code: "busy".into(),
+        };
+        write_msg(&mut sent, &busy).await.unwrap();
+        let r = exchange_hello(&mut &sent[..], &mut Broken, &own).await;
+        assert_eq!(code(r), Some(RejectCode::Busy));
+
+        let mut sent = Vec::new();
+        write_msg(&mut sent, &Msg::Hello(own.clone()))
+            .await
+            .unwrap();
+        let r = exchange_hello(&mut &sent[..], &mut Broken, &own).await;
+        assert!(
+            matches!(&r, Err(SyncError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe),
+            "{r:?}"
+        );
+    }
+
     fn v(pairs: &[(&str, i64)]) -> BTreeMap<String, i64> {
         pairs.iter().map(|(d, s)| (d.to_string(), *s)).collect()
     }

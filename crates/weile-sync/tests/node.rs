@@ -1750,6 +1750,85 @@ async fn new_addresses_reach_a_hanging_attempt() {
     b.run.stop().await;
 }
 
+/// Adresse, unter der jemand annimmt und schweigt (solange der Lauscher lebt).
+async fn mute(held: &mut Vec<TcpListener>) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    held.push(l);
+    addr
+}
+
+/// Ankündigungen im Netz sind fälschbar: Ständig neue Adressen, unter denen jemand annimmt und
+/// schweigt, halten die echte nicht auf, auch wenn deren Handshake länger dauert als der Abstand
+/// zwischen zwei Änderungen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changing_addresses_do_not_starve_the_real_one() {
+    let d = tmp("node-flap");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    assert_eq!(b.peer(&a).unwrap().address, "", "noch keine gespeichert");
+    // Träger Weg zu A: jedes Stück braucht 100 ms, der Handshake also mehrere davon.
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (slow, target) = (l.local_addr().unwrap(), a.run.addr);
+    tokio::spawn(async move {
+        while let Ok((from, _)) = l.accept().await {
+            let to = TcpStream::connect(target).await.unwrap();
+            let ((fr, fw), (tr, tw)) = (from.into_split(), to.into_split());
+            for (mut r, mut w) in [(fr, tw), (tr, fw)] {
+                tokio::spawn(async move {
+                    let mut buf = vec![0; 16 * 1024];
+                    while let Ok(n @ 1..) = r.read(&mut buf).await {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        if w.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+    });
+    let mut held = Vec::new();
+    let start = Instant::now();
+    while !(a.connected(&b) && b.connected(&a)) {
+        assert!(start.elapsed() < CONVERGE, "echte Adresse nie erreicht");
+        b.run.connect(
+            &a.id(),
+            vec![mute(&mut held).await, slow, mute(&mut held).await],
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Die gespeicherte Adresse führte schon einmal zum richtigen Gerät: Sie kommt zuerst dran, egal
+/// wie viele andere annehmen und schweigen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stored_address_goes_first() {
+    let d = tmp("node-stored");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    let mut row = b.peer(&a).unwrap();
+    row.address = a.run.addr.to_string();
+    b.store.lock().unwrap().update_sync_peer(&row).unwrap();
+    let mut held = Vec::new();
+    let mut addrs = Vec::new();
+    for _ in 0..60 {
+        addrs.push(mute(&mut held).await);
+    }
+    addrs.insert(30, a.run.addr);
+    let start = Instant::now();
+    b.run.connect(&a.id(), addrs);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+    assert!(start.elapsed() < Duration::from_secs(8));
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_is_not_a_rejected_attempt() {
     let d = tmp("node-probe");

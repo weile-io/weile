@@ -20,10 +20,11 @@
 //! laufende Sitzung bleibt dabei bestehen.
 //!
 //! **Mehrere Adressen.** Ein Gerät mit Docker, WSL oder VPN nennt mehrere, und die meisten sind von
-//! hier aus tot. Jeder Versuch probiert alle zugleich ([`first_reachable`]) und baut die Sitzung
-//! unter der ersten auf, die antwortet. Antwortet dort ein anderer Rechner (Docker-Adressen gibt es
-//! auf jedem Gerät), scheitert der Handshake am Schlüssel, und die übrigen kommen dran. Die Adresse,
-//! unter der die Sitzung zustande kam, steht danach in der Zeile der Gegenstelle.
+//! hier aus tot; aus mDNS können sie auch gefälscht sein. Jeder Versuch probiert alle zugleich
+//! ([`dial`]) und baut die Sitzung unter der ersten auf, die mit dem richtigen Schlüssel antwortet.
+//! Antwortet dort ein anderer Rechner (Docker-Adressen gibt es auf jedem Gerät) oder schweigt er,
+//! kommen die übrigen dran. Die Adresse, unter der die Sitzung zustande kam, steht danach in der
+//! Zeile der Gegenstelle und kommt beim nächsten Mal zuerst dran.
 //!
 //! **Ereignisse.** Mit [`Config::events`] meldet der Knoten Änderungen ([`NodeEvent`]). Sie sind nur
 //! ein Hinweis für die Oberfläche; der Abgleich hängt nie daran.
@@ -44,7 +45,7 @@
 //! entfernt den Schlüssel dieser TLS-Sitzung und bestätigt danach mit `Left` ([`Node::peer_left`]); ein `Bye` ist keine
 //! Bestätigung.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -94,8 +95,12 @@ const MAX_ERROR_TEXT: usize = 400;
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Längste Wartezeit zwischen zwei Verbindungsversuchen.
 const RETRY_MAX: Duration = Duration::from_secs(60);
-/// So lange darf eine Adresse in [`first_reachable`] bis zur Verbindung brauchen.
+/// So lange darf eine von mehreren Adressen bis zur Verbindung brauchen.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Abstand zwischen zwei Handshakes desselben Versuchs (siehe [`dial`]).
+const STAGGER: Duration = Duration::from_millis(250);
+/// Kommen während eines Versuchs Adressen dazu, höchstens bis zu so vielen.
+const MAX_DIAL: usize = 64;
 /// Kleinster Abstand zwischen zwei [`NodeEvent::StatusChanged`].
 const STATUS_EVERY: Duration = Duration::from_millis(250);
 
@@ -1472,8 +1477,9 @@ impl Node {
         true
     }
 
-    /// Adressen für die Gegenstelle: die aus `connect` und die gespeicherte. Leer, wenn sie nicht
-    /// (mehr) gekoppelt ist oder keine Adresse hat.
+    /// Adressen für die Gegenstelle: zuerst die gespeicherte (unter ihr kam schon eine Sitzung
+    /// zustande), dann die aus `connect`. Leer, wenn sie nicht (mehr) gekoppelt ist oder keine
+    /// Adresse hat.
     async fn dial_targets(&self, device_id: &str) -> Result<Vec<SocketAddr>> {
         let id = device_id.to_string();
         let stored = with_store(&self.store, move |s| {
@@ -1489,14 +1495,9 @@ impl Node {
         let Some(stored) = stored else {
             return Ok(Vec::new());
         };
-        let mut addrs = lock_plain(&self.dial)
-            .get(device_id)
-            .cloned()
-            .unwrap_or_default();
-        if let Ok(a) = stored.parse() {
-            if !addrs.contains(&a) {
-                addrs.push(a);
-            }
+        let mut addrs: Vec<SocketAddr> = stored.parse().into_iter().collect();
+        if let Some(more) = lock_plain(&self.dial).get(device_id) {
+            addrs.extend(more);
         }
         Ok(addrs)
     }
@@ -1649,14 +1650,13 @@ async fn keep(node: Arc<Node>, id: String, mut wake: watch::Receiver<u64>, mut n
 }
 
 /// Ein Versuch des Wächters: verbinden und die Sitzung führen. Kommen vorher neue Adressen
-/// (`wake`), beginnt das Verbinden mit ihnen von vorn, statt an toten hängen zu bleiben. Läuft
-/// inzwischen eine (eingehende) Sitzung, endet der Versuch still: `register` hielte ihn sonst für
-/// den Ersatz einer abgerissenen und beendete sie. Verbinden sich beide wirklich gleichzeitig,
-/// entscheidet weiterhin `register`.
+/// (`wake`), kommen sie zu den laufenden dazu. Läuft inzwischen eine (eingehende) Sitzung, endet
+/// der Versuch still: `register` hielte ihn sonst für den Ersatz einer abgerissenen und beendete
+/// sie. Verbinden sich beide wirklich gleichzeitig, entscheidet weiterhin `register`.
 async fn attempt_session(
     node: Arc<Node>,
     id: &str,
-    mut addrs: Vec<SocketAddr>,
+    addrs: Vec<SocketAddr>,
     mut wake: watch::Receiver<u64>,
 ) -> Result<()> {
     let peer = paired_peer(&node, id).await?;
@@ -1665,79 +1665,140 @@ async fn attempt_session(
     if node.has_session(id) {
         return Ok(());
     }
-    let (tls, fp, address) = 'dial: loop {
-        let dialing = dial(&node, &peer.fingerprint, addrs.clone());
-        tokio::pin!(dialing);
-        loop {
-            tokio::select! {
-                _ = stop.changed() => return Ok(()),
-                _ = sessions.changed() => {
-                    if node.has_session(id) {
-                        return Ok(());
-                    }
+    let (more, added) = mpsc::unbounded_channel();
+    let dialing = dial(&node, &peer.fingerprint, addrs, added);
+    tokio::pin!(dialing);
+    let (tls, fp, address) = loop {
+        tokio::select! {
+            _ = stop.changed() => return Ok(()),
+            _ = sessions.changed() => {
+                if node.has_session(id) {
+                    return Ok(());
                 }
-                r = &mut dialing => match r {
-                    Ok(connected) => break 'dial connected,
-                    Err(_) if node.has_session(id) => return Ok(()),
-                    Err(e) => return Err(e),
-                },
-                r = wake.changed() => {
-                    let latest = node.dial_targets(id).await?;
-                    // Entfernt: Der Wächter endet auch.
-                    if r.is_err() || latest.is_empty() {
-                        return Ok(());
-                    }
-                    if latest.iter().any(|a| !addrs.contains(a)) {
-                        addrs = latest;
-                        break;
-                    }
+            }
+            r = &mut dialing => match r {
+                Ok(connected) => break connected,
+                Err(_) if node.has_session(id) => return Ok(()),
+                Err(e) => return Err(e),
+            },
+            r = wake.changed() => {
+                let latest = node.dial_targets(id).await?;
+                // Entfernt: Der Wächter endet auch.
+                if r.is_err() || latest.is_empty() {
+                    return Ok(());
                 }
+                let _ = more.send(latest);
             }
         }
     };
     if node.has_session(id) {
         return Ok(());
     }
-    session::run(node, tls, fp, true, Some(address)).await
+    session::run(node.clone(), tls, fp, true, Some(address)).await
 }
 
-/// Festgenagelte Verbindung unter einer von `addrs`. Eine Adresse, unter der zwar jemand antwortet,
-/// aber nicht mit diesem Schlüssel (oder gar nichts sagt), scheidet aus; dann kommen die übrigen
-/// dran. Ihr Fehler sagt nichts über die Gegenstelle und wird nicht gemeldet.
+type Dialed = (tokio_rustls::TlsStream<TcpStream>, String, SocketAddr);
+
+/// Festgenagelte Verbindung unter einer von `addrs`; `added` bringt weitere, während es läuft.
+///
+/// Verbunden wird mit allen zugleich, tote kosten also keine Zeit. Wer annimmt, bekommt einen
+/// Handshake, in der Reihenfolge der Verbindungen und um [`STAGGER`] versetzt: Schweigt einer,
+/// läuft seiner weiter, hält die übrigen aber nicht auf. Die erste Adresse in `addrs` hat so lange
+/// Vorsprung. Antwortet jemand nicht mit dem richtigen Schlüssel, scheidet er aus; sein Fehler
+/// sagt nichts über die Gegenstelle und wird nicht gemeldet.
+///
+/// Neue Adressen zählen nur in den ersten [`HANDSHAKE_TIMEOUT`] und bis [`MAX_DIAL`]: So endet der
+/// Versuch auch dann, wenn ständig welche dazukommen, und der nächste beginnt wieder mit allen.
 async fn dial(
-    node: &Node,
+    node: &Arc<Node>,
     fingerprint: &str,
-    mut addrs: Vec<SocketAddr>,
-) -> Result<(tokio_rustls::TlsStream<TcpStream>, String, SocketAddr)> {
-    let mut last = None;
-    while !addrs.is_empty() {
-        let address = match addrs[..] {
-            // Ohne Auswahl keine Probe.
-            [only] => only,
-            _ => match first_reachable(&addrs).await {
-                Some(a) => a,
-                None => break,
-            },
+    addrs: Vec<SocketAddr>,
+    mut added: mpsc::UnboundedReceiver<Vec<SocketAddr>>,
+) -> Result<Dialed> {
+    let start = tokio::time::Instant::now();
+    // Beim Fallenlassen brechen beide ab und schließen ihre Verbindungen.
+    let mut connects = tokio::task::JoinSet::new();
+    let mut shakes = tokio::task::JoinSet::new();
+    let mut ready: VecDeque<(SocketAddr, TcpStream)> = VecDeque::new();
+    let first = addrs.first().copied();
+    let mut seen: HashSet<SocketAddr> = HashSet::new();
+    // Ohne Auswahl gilt die volle Frist.
+    let limit = match addrs[..] {
+        [_] => HANDSHAKE_TIMEOUT,
+        _ => PROBE_TIMEOUT,
+    };
+    let connect = |a: SocketAddr, limit| async move {
+        let tcp = match tokio::time::timeout(limit, TcpStream::connect(a)).await {
+            Ok(r) => r.map_err(SyncError::from),
+            Err(_) => Err(unreachable_anywhere()),
         };
-        match connect_tcp(address).await {
-            Ok(tcp) => {
-                if let Ok((tls, fp)) = handshake_pinned(&node.identity, fingerprint, tcp).await {
-                    return Ok((tls, fp, address));
+        (a, tcp)
+    };
+    for a in addrs {
+        if seen.insert(a) {
+            connects.spawn(connect(a, limit));
+        }
+    }
+    // Ab wann der nächste Handshake beginnen darf.
+    let mut gate = start + STAGGER;
+    let mut last = None;
+    loop {
+        if tokio::time::Instant::now() >= gate {
+            if let Some((a, tcp)) = ready.pop_front() {
+                let (n, fp) = (node.clone(), fingerprint.to_string());
+                shakes.spawn(async move {
+                    let (tls, fp) = handshake_pinned(&n.identity, &fp, tcp).await?;
+                    Ok::<Dialed, SyncError>((tls, fp, a))
+                });
+                gate = tokio::time::Instant::now() + STAGGER;
+            }
+        }
+        if connects.is_empty() && shakes.is_empty() && ready.is_empty() {
+            break;
+        }
+        tokio::select! {
+            Some(r) = connects.join_next() => {
+                let Ok((a, r)) = r else { continue };
+                if Some(a) == first {
+                    gate = tokio::time::Instant::now();
+                }
+                match r {
+                    Ok(tcp) if Some(a) == first => ready.push_front((a, tcp)),
+                    Ok(tcp) => ready.push_back((a, tcp)),
+                    Err(e) => last = Some(e),
                 }
             }
-            Err(e) => last = Some(e),
+            Some(r) = shakes.join_next() => match r {
+                Ok(Ok(connected)) => return Ok(connected),
+                _ => {
+                    last = None;
+                    gate = tokio::time::Instant::now();
+                }
+            },
+            Some(more) = added.recv(), if start.elapsed() < HANDSHAKE_TIMEOUT => {
+                for a in more {
+                    if seen.len() < MAX_DIAL && seen.insert(a) {
+                        connects.spawn(connect(a, PROBE_TIMEOUT));
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(gate), if !ready.is_empty() => {}
         }
-        addrs.retain(|a| *a != address);
     }
-    Err(last.unwrap_or_else(|| {
-        SyncError::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            tr!(
-                "Das Gerät ist unter keiner Adresse erreichbar",
-                "The device cannot be reached at any address"
-            ),
-        ))
-    }))
+    // Der Fehler einer einzelnen Adresse sagt mehr, bei mehreren ist er beliebig.
+    Err(last
+        .filter(|_| seen.len() == 1)
+        .unwrap_or_else(unreachable_anywhere))
+}
+
+fn unreachable_anywhere() -> SyncError {
+    SyncError::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        tr!(
+            "Das Gerät ist unter keiner Adresse erreichbar",
+            "The device cannot be reached at any address"
+        ),
+    ))
 }
 
 /// Die erste der Adressen, unter der eine TCP-Verbindung gelingt; `None`, wenn keine in 2 s
