@@ -73,7 +73,7 @@ impl App {
     async fn syncs(&self) {
         wait("Abgleich läuft", || {
             let s = self.manager.status();
-            s.running && !s.busy && s.generation == self.generation()
+            s.running && !s.busy && s.generation == Some(self.generation())
         })
         .await;
     }
@@ -294,7 +294,7 @@ async fn stale_windows_cannot_write_into_the_new_library() {
     assert_eq!(get(), 2);
     // Neu geladen: Speichern geht wieder.
     let now = b.invoke("library_generation", Value::Null, None).unwrap();
-    assert_eq!(now, b.manager.status().generation);
+    assert_eq!(now, serde_json::json!(b.manager.status().generation));
     save(
         serde_json::json!([block("x", "nach dem Laden")]),
         now.as_u64(),
@@ -340,7 +340,7 @@ async fn library_commands_resume_sync() {
         .await
         .unwrap();
     wait("angelaufen", || !b.manager.status().busy).await;
-    assert_eq!(b.manager.status().generation, b.generation());
+    assert_eq!(b.manager.status().generation, Some(b.generation()));
     b.manager.enable().await.unwrap();
     b.syncs().await;
 
@@ -414,4 +414,38 @@ async fn library_commands_resume_sync() {
     drop(running);
     b.syncs().await;
     assert!(b.keys.loads.load(SeqCst) > 0);
+}
+
+/// Scheitert das Zurückspielen erst, wenn der Inhalt schon ersetzt ist, zeigt das Fenster eine Bibliothek,
+/// die es nicht mehr gibt: Es muss neu laden, und der Fehler steht danach als Meldung da.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restore_failing_after_the_replacement_reloads_with_a_warning() {
+    let b = app(TestHooks::default());
+    b.manager.enable().await.unwrap();
+    b.syncs().await;
+    let lib = b.dir.0.join("lib");
+    let backup = {
+        let store = b.store();
+        let mut s = store.lock().unwrap();
+        s.add_attachment("a.txt", "text/plain", b"Anhang", crate::now())
+            .unwrap();
+        s.backup_now(&lib.join("backups"), Reason::Manual, crate::now())
+            .unwrap()
+    };
+    // Der Anhang lässt sich nicht zurückholen: Statt des Ordners liegt dort eine Datei.
+    let attachments = lib.join("attachments");
+    std::fs::remove_dir_all(&attachments).unwrap();
+    std::fs::write(&attachments, "im Weg").unwrap();
+    let before = b.generation();
+    crate::restore_backup(b.handle.clone(), b.db(), backup.file_name)
+        .await
+        .unwrap();
+    assert_ne!(b.generation(), before);
+    let state = b.handle.state::<backups::State>();
+    let warnings = state.warnings.lock().unwrap().clone();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("zurückgespielt"), "{warnings:?}");
+    wait("angelaufen", || !b.manager.status().busy).await;
+    // Ein neues Gerät außerhalb des Verbunds, wie nach jedem Zurückspielen.
+    assert!(!b.manager.status().enabled);
 }

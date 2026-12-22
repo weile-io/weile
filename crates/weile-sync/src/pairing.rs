@@ -1146,7 +1146,7 @@ mod tests {
             };
             assert_eq!(code, Some(RejectCode::Removed));
             assert!(
-                text.contains("entfernt") && text.contains("Neu koppeln"),
+                text.contains("entfernt") && text.contains("Neuen Schlüssel erzeugen"),
                 "{text}"
             );
             assert!(!text.contains("Gegenstelle meldet"), "{text}");

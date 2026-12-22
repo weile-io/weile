@@ -665,10 +665,11 @@ joining: SyncJoinProgress | null,
  */
 busy: boolean, 
 /**
- * Welche Bibliothek offen ist. Weicht das von `libraryGeneration()` dieses Fensters ab, wurde sie
- * ersetzt, seit es geladen hat.
+ * Welche Bibliothek offen ist; `None`, wenn das gerade nicht zu erfahren ist (sie ist gesperrt). Ist
+ * die Zahl größer als `libraryGeneration()` dieses Fensters, wurde sie ersetzt, seit es geladen hat:
+ * neu laden.
  */
-generation: number, peers: Array<SyncPeerView>, 
+generation: number | null, peers: Array<SyncPeerView>, 
 /**
  * Geräte, die sich im Netz melden. Ungeprüfte Angaben.
  */

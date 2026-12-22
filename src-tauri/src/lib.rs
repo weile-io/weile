@@ -833,7 +833,9 @@ async fn close_doc_windows<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> CmdR
 
 /// Spielt ein Backup zurück. Die Oberfläche lädt danach neu. Notizfenster werden vorher
 /// geschlossen; was sie noch speichern, landet im Backup „vor Wiederherstellung“. Der Abgleich ist
-/// danach aus: Die Bibliothek ist ein neues Gerät außerhalb jedes Verbunds.
+/// danach aus: Die Bibliothek ist ein neues Gerät außerhalb jedes Verbunds. Scheitert etwas erst, wenn
+/// der Inhalt schon ersetzt ist, gilt das als gelungen, damit die Oberfläche neu lädt; der Fehler steht
+/// danach als Meldung bei den Backups.
 #[tauri::command]
 async fn restore_backup<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -844,8 +846,19 @@ async fn restore_backup<R: tauri::Runtime>(
     close_doc_windows(&app).await?;
     alone.rest().await;
     let mut store = db.lock()?;
-    let before = sync::Before::of(&store);
-    backups::restore(&app, &mut store, &file_name, now())?;
+    let (before, generation) = (sync::Before::of(&store), store.generation());
+    if let Err(reason) = backups::restore(&app, &mut store, &file_name, now()) {
+        if store.generation() == generation {
+            return Err(reason.into());
+        }
+        backups::add_warning(
+            &app,
+            tr!(
+                "Die Sicherung wurde zurückgespielt, aber danach ist etwas gescheitert. Bitte Weile einmal neu starten und prüfen, ob alles da ist. {reason}",
+                "The backup was restored, but something failed afterwards. Please restart Weile once and check that everything is there. {reason}"
+            ),
+        );
+    }
     alone.restored(&mut store, before);
     // Die Sicherung „vor Wiederherstellung“ gleich mitnehmen.
     second_backup::kick(&app);

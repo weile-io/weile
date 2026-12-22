@@ -19,7 +19,7 @@ use weile_core::tr;
 use weile_mail::config::{self, MailConfig, MailStatus};
 
 use crate::db::{Checked, CmdError, WriteResult};
-use crate::sync::SyncFailure;
+use crate::sync::{SyncFailure, SyncFailureKind};
 
 pub const EVENT_CHANGED: &str = "mail-inbox-changed";
 pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -258,6 +258,16 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>) -> WriteResult<()> {
     }
 }
 
+/// Wartet bis zum nächsten Abruf: `every`; kam dem letzten eine Pause dazwischen, nur bis zu deren Ende.
+async fn next_check(last: &WriteResult<()>, every: Duration) {
+    match last {
+        Err(CmdError::Typed(e)) if e.kind == SyncFailureKind::Busy => {
+            let _ = PAUSED.subscribe().wait_for(|p| !*p).await;
+        }
+        _ => tokio::time::sleep(every).await,
+    }
+}
+
 /// Hintergrund-Abruf: kurz nach dem Start, dann alle [`INTERVAL`].
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
@@ -265,10 +275,13 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         // Erst die Oberfläche starten lassen; der Schlüsselbund fragt evtl. nach.
         std::thread::sleep(Duration::from_secs(10));
         loop {
-            if let Err(e) = tauri::async_runtime::block_on(check(&app)) {
-                eprintln!("weile: Mail-Eingang: {e:?}");
-            }
-            std::thread::sleep(INTERVAL);
+            tauri::async_runtime::block_on(async {
+                let done = check(&app).await;
+                if let Err(e) = &done {
+                    eprintln!("weile: Mail-Eingang: {e:?}");
+                }
+                next_check(&done, INTERVAL).await;
+            });
         }
     });
 }
@@ -404,6 +417,30 @@ mod tests {
             assert!(run_alone().await.is_err());
             drop(pause);
             drop(run_alone().await.unwrap());
+        });
+    }
+
+    /// Kam ein Beitritt dazwischen, geht es gleich danach weiter, nicht erst nach [`INTERVAL`].
+    #[test]
+    fn a_pause_delays_only_until_it_ends() {
+        tauri::async_runtime::block_on(async {
+            let _one = ONE_TEST.lock().await;
+            let pausing = tauri::async_runtime::spawn_blocking(pause_blocking);
+            let pause = pausing.await.unwrap().unwrap();
+            let busy: WriteResult<()> = run_alone().await.map(drop).map_err(Into::into);
+            let hour = Duration::from_secs(3600);
+            let next = tauri::async_runtime::spawn(async move { next_check(&busy, hour).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!next.inner().is_finished(), "wartet das Ende der Pause ab");
+            drop(pause);
+            let ended = tokio::time::timeout(Duration::from_secs(5), next).await;
+            ended.expect("nicht erst nach dem Abstand").unwrap();
+            // Sonst gilt der Abstand.
+            for other in [Ok(()), Err("Server weg".to_string().into())] {
+                let next = next_check(&other, hour);
+                let early = tokio::time::timeout(Duration::from_millis(50), next).await;
+                assert!(early.is_err());
+            }
         });
     }
 

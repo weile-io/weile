@@ -9,8 +9,8 @@
 //!
 //! **Entfernen ist endgültig** (Entscheidung U4): Kein Datensatz hebt eine Entfernung auf, ein
 //! fremder Datensatz mit `removed = 0` wird abgewiesen, und ein entfernter Schlüssel lässt sich
-//! nicht wieder koppeln ([`Store::save_paired_peer`]). Wer zurück will, erzeugt einen neuen
-//! Schlüssel („Neu koppeln“) und koppelt damit wie ein neues Gerät; die Gerätekennung bleibt.
+//! nicht wieder koppeln ([`Store::save_paired_peer`]). Wer zurück will, wählt „Neuen Schlüssel
+//! erzeugen“ und koppelt damit wie ein neues Gerät; die Gerätekennung bleibt.
 //! Grund: Woher ein Datensatz stammt (`origin_device`), ist nicht authentisiert; ein entferntes
 //! Gerät (etwa ein gestohlener Laptop) könnte sonst eine „Rücknahme“ fälschen und bei Geräten,
 //! die von der Entfernung noch nichts wissen, wieder hineinkommen. Umgekehrt kann jedes

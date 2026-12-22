@@ -244,9 +244,10 @@ pub struct SyncStatus {
     /// Beitreten, Wieder verbinden, Verlassen oder ein Wechsel der Bibliothek läuft; alles andere
     /// scheitert so lange mit `busy`.
     pub busy: bool,
-    /// Welche Bibliothek offen ist. Weicht das von `libraryGeneration()` dieses Fensters ab, wurde sie
-    /// ersetzt, seit es geladen hat.
-    pub generation: u64,
+    /// Welche Bibliothek offen ist; `None`, wenn das gerade nicht zu erfahren ist (sie ist gesperrt). Ist
+    /// die Zahl größer als `libraryGeneration()` dieses Fensters, wurde sie ersetzt, seit es geladen hat:
+    /// neu laden.
+    pub generation: Option<u64>,
     pub peers: Vec<SyncPeerView>,
     /// Geräte, die sich im Netz melden. Ungeprüfte Angaben.
     pub found: Vec<SyncFound>,

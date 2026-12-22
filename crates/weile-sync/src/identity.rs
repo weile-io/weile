@@ -6,7 +6,7 @@
 //! keine Rolle; deshalb wird es bei jedem Laden neu ausgestellt und nur der Schlüssel gespeichert.
 //! Die Gerätekennung `deviceId` aus `device.json` ist davon getrennt.
 //!
-//! **Neu koppeln.** Ein im Verbund entfernter Schlüssel bleibt entfernt (`Store::peer_removed`,
+//! **Neuen Schlüssel erzeugen.** Ein im Verbund entfernter Schlüssel bleibt entfernt (`Store::peer_removed`,
 //! `Running::removed_here`). Zurück kommt das Gerät nur mit einem neuen Schlüssel
 //! ([`Identity::generate`]) und wie ein neues Gerät: auch mit neuer Gerätekennung
 //! (`weile_core::sync::device::renew`). Unter der alten wiese ein Gerät, das von der Entfernung noch

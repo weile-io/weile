@@ -752,7 +752,7 @@ impl Running {
     }
 
     /// Ist der Entfernen-Datensatz für den eigenen Schlüssel hier angekommen? Dann ist dieses
-    /// Gerät im Verbund entfernt; zurück geht es nur mit „Neu koppeln“ (neuer Schlüssel, siehe
+    /// Gerät im Verbund entfernt; zurück geht es nur mit „Neuen Schlüssel erzeugen“ (siehe
     /// `Identity::generate`). Ist die Bibliothek nicht lesbar: `false`.
     pub fn removed_here(&self) -> bool {
         let fp = self.node.identity.fingerprint();

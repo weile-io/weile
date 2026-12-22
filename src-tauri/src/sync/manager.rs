@@ -166,7 +166,6 @@ struct View {
     open_questions: usize,
     documents: usize,
     removed_here: bool,
-    generation: u64,
 }
 
 struct State {
@@ -231,8 +230,8 @@ impl From<KeyError> for StartError {
             KeyError::Unusable => Self::new(
                 StartProblem::KeyUnusable,
                 tr!(
-                    "Der Sync-Schlüssel im Schlüsselbund ist unbrauchbar. Bitte einen neuen Schlüssel erstellen und die Geräte danach mit „Wieder verbinden“ neu koppeln.",
-                    "The sync key in the keychain is unusable. Please create a new key and then pair the devices again with “Reconnect”."
+                    "Der Sync-Schlüssel im Schlüsselbund ist unbrauchbar. Bitte „Neuen Schlüssel erzeugen“ wählen und die Geräte danach mit „Wieder verbinden“ neu koppeln.",
+                    "The sync key in the keychain is unusable. Please choose “Create new key” and then pair the devices again with “Reconnect”."
                 ),
             ),
         }
@@ -459,7 +458,6 @@ impl Manager {
             open_questions: 0,
             documents: 0,
             removed_here: false,
-            generation: 0,
         };
         let inner = Inner {
             store,
@@ -640,9 +638,7 @@ impl Manager {
     pub fn status(&self) -> SyncStatus {
         let inner = &self.inner;
         let available = inner.env.sync_available();
-        if available {
-            inner.refresh();
-        }
+        let generation = if available { inner.refresh() } else { None };
         let busy = inner.queue().exclusive;
         let state = inner.state();
         let (view, run) = (&state.view, state.active.as_ref().map(|a| &a.run));
@@ -676,7 +672,7 @@ impl Manager {
             pairing: state.pairing.as_ref().map(|p| p.view.clone()),
             joining: state.joining.map(Into::into),
             busy,
-            generation: view.generation,
+            generation,
             found: found.collect(),
             open_conflicts: view.open_conflicts,
             open_questions: view.open_questions,
@@ -1187,8 +1183,9 @@ impl Inner {
         }
     }
 
-    /// Liest den Teil des Zustands aus der Bibliothek neu, wenn sie bald frei ist.
-    fn refresh(&self) {
+    /// Liest den Teil des Zustands aus der Bibliothek neu, wenn sie bald frei ist. Liefert dann, welche
+    /// offen ist ([`Store::generation`]).
+    fn refresh(&self) -> Option<u64> {
         let until = Instant::now() + STATUS_WAIT;
         let store = loop {
             match self.store.try_lock() {
@@ -1196,13 +1193,14 @@ impl Inner {
                 Err(TryLockError::WouldBlock) if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Err(_) => return,
+                Err(_) => return None,
             }
         };
         let mut state = self.state();
         if let Ok(view) = self.read_view(&store, state.active.as_ref()) {
             state.view = view;
         }
+        Some(store.generation())
     }
 
     fn read_view(&self, s: &Store, active: Option<&Active>) -> weile_sync::Result<View> {
@@ -1222,7 +1220,6 @@ impl Inner {
             open_questions,
             documents: s.document_count()?,
             removed_here,
-            generation: s.generation(),
         })
     }
 
@@ -1348,8 +1345,8 @@ fn missing_key() -> StartError {
     StartError::new(
         StartProblem::KeyMissing,
         tr!(
-            "Der Sync-Schlüssel dieses Geräts fehlt im Schlüsselbund, die gekoppelten Geräte erkennen es nicht mehr. Bitte einen neuen Schlüssel erstellen und die Geräte danach mit „Wieder verbinden“ neu koppeln.",
-            "This device's sync key is missing from the keychain, the paired devices no longer recognise it. Please create a new key and then pair the devices again with “Reconnect”."
+            "Der Sync-Schlüssel dieses Geräts fehlt im Schlüsselbund, die gekoppelten Geräte erkennen es nicht mehr. Bitte „Neuen Schlüssel erzeugen“ wählen und die Geräte danach mit „Wieder verbinden“ neu koppeln.",
+            "This device's sync key is missing from the keychain, the paired devices no longer recognise it. Please choose “Create new key” and then pair the devices again with “Reconnect”."
         ),
     )
 }
@@ -2459,6 +2456,7 @@ mod tests {
         r.add_peer("dev-b", &"b".repeat(64));
         let before = r.manager.status();
         assert_eq!(before.peers.len(), 1);
+        let generation = r.store.lock().unwrap().generation();
         let locked = lock_store(&r.store);
         let m = r.manager.clone();
         let status = tokio::task::spawn_blocking(move || {
@@ -2466,7 +2464,14 @@ mod tests {
             (m.status(), start.elapsed())
         });
         let (s, took) = ends(status).await.unwrap();
-        assert_eq!(s, before);
+        // Welche Bibliothek offen ist, weiß dann niemand: lieber nichts als eine veraltete Zahl.
+        assert_eq!(before.generation, Some(generation));
+        assert_eq!(s.generation, None);
+        let expected = SyncStatus {
+            generation: None,
+            ..before
+        };
+        assert_eq!(s, expected);
         assert!(took < Duration::from_secs(1), "{took:?}");
         // Anhalten kommt ohne die Bibliothek aus, und der alte Stand gilt nicht als verbunden.
         ends(r.manager.suspend()).await;

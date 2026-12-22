@@ -208,8 +208,8 @@ impl RejectCode {
                 "The other device does not know this device (any more)"
             ),
             RejectCode::Removed => tr!(
-                "Dieses Gerät wurde aus dem Verbund entfernt; bitte „Neu koppeln“ (neuer Schlüssel)",
-                "This device was removed from the group; please choose “Pair again” (new key)"
+                "Dieses Gerät wurde aus dem Verbund entfernt; bitte „Neuen Schlüssel erzeugen“ wählen und dann neu koppeln",
+                "This device was removed from the group; please choose “Create new key” and then pair again"
             ),
             RejectCode::PeerRemoved => weile_core::sync::peers::removed_text(),
             RejectCode::OtherLibrary => tr!(

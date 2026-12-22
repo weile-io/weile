@@ -595,7 +595,7 @@ async fn removal_propagates_to_all_devices() {
         };
         // Wer von beiden einen neuen Schlüssel braucht, sagt schon die Art.
         let (expected, text) = if from.id() == c.id() {
-            (RejectCode::Removed, "Neu koppeln")
+            (RejectCode::Removed, "Neuen Schlüssel erzeugen")
         } else {
             (RejectCode::PeerRemoved, "auf dem anderen Gerät")
         };
@@ -616,7 +616,7 @@ async fn removal_propagates_to_all_devices() {
     }
     assert!(c.run.removed_here());
 
-    // „Neu koppeln“: C bekommt einen neuen Schlüssel (Kennung bleibt) und koppelt normal.
+    // „Neuen Schlüssel erzeugen“: C bekommt einen neuen Schlüssel (Kennung bleibt) und koppelt normal.
     let old_fp = c.fp();
     let (store, _, name, _) = c.stop().await;
     let key = Identity::generate().unwrap().to_pkcs8();

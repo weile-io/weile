@@ -293,12 +293,12 @@ export interface WeileApi {
   language(): Promise<{ choice: LangChoice; system: string }>;
   /** Wahl speichern; die App (Tray, Meldungen, Dialoge) folgt sofort. */
   setLanguage(choice: LangChoice): Promise<void>;
-  /** `null` in der Browser-Vorschau. */
   /**
-   * Welche Bibliothek dieses Fenster zeigt, seit es geladen hat. Weicht `SyncStatus.generation` davon ab,
-   * wurde sie ersetzt: neu laden.
+   * Welche Bibliothek dieses Fenster zeigt, seit es geladen hat. Ist `SyncStatus.generation` größer,
+   * wurde sie ersetzt: neu laden. `null` dort heißt nur, dass es gerade nicht zu erfahren ist.
    */
   libraryGeneration(): Promise<number>;
+  /** `null` in der Browser-Vorschau. */
   libraryStatus(): Promise<LibraryStatus | null>;
   /** In einen leeren Ordner verschieben (Ordnerdialog); `null` bei Abbruch. Danach neu laden. */
   moveLibrary(): Promise<LibraryStatus | null>;
