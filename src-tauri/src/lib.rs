@@ -717,7 +717,13 @@ async fn open_library(
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     let old = second_backup::paths(&app, &mut store);
-    let result = library::open_other(&app, &mut store, &target, false)?;
+    let result = library::open_other(
+        &app,
+        &mut store,
+        &target,
+        false,
+        weile_core::sync::device::Origin::Existing,
+    )?;
     if matches!(result, library::OpenResult::Opened { .. }) {
         second_backup::sync_closed(&app, old);
         second_backup::kick(&app);
@@ -734,7 +740,13 @@ async fn confirm_open_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<li
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     let old = second_backup::paths(&app, &mut store);
-    let result = library::open_other(&app, &mut store, &target, true)?;
+    let result = library::open_other(
+        &app,
+        &mut store,
+        &target,
+        true,
+        weile_core::sync::device::Origin::Existing,
+    )?;
     second_backup::sync_closed(&app, old);
     second_backup::kick(&app);
     Ok(result)
@@ -947,7 +959,13 @@ async fn create_library_from_backup(
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
     let old = second_backup::paths(&app, &mut store);
-    let result = library::open_other(&app, &mut store, &target, true)?;
+    let result = library::open_other(
+        &app,
+        &mut store,
+        &target,
+        true,
+        weile_core::sync::device::Origin::Backup,
+    )?;
     second_backup::sync_closed(&app, old);
     second_backup::kick(&app);
     if report.attachments_missing {

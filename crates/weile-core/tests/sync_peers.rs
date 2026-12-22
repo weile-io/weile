@@ -599,6 +599,184 @@ fn restore_then_resync_converges() {
     same(&a, &b);
 }
 
+/// Gerät B mit `device.json` und eine Gegenstelle A, die von B mehr kennt als dessen Sicherung.
+struct Behind {
+    a: Store,
+    lib: PathBuf,
+    cfg: PathBuf,
+    backups: PathBuf,
+    saved: String,
+    id: String,
+}
+
+impl Behind {
+    fn new(d: &Path) -> Behind {
+        let (lib, cfg, backups) = (d.join("lib"), d.join("cfg"), d.join("bk"));
+        std::fs::create_dir_all(&lib).unwrap();
+        let mut b = Self::open_in(&lib, &backups, &cfg);
+        let id = b.device_id().to_string();
+        note(&mut b, "Alt", T0);
+        let saved = b.backup_now(&backups, Reason::Manual, T0 + 100).unwrap();
+        for i in 0..5 {
+            note(&mut b, &format!("Neu {i}"), T0 + 1000 + i);
+        }
+        b.sync_snapshot(&d.join("a.db"), &[]).unwrap();
+        let a = open(&d.join("a.db"), "dev-a");
+        Behind {
+            a,
+            saved: saved.file_name,
+            lib,
+            cfg,
+            backups,
+            id,
+        }
+    }
+
+    fn open_in(lib: &Path, backups: &Path, cfg: &Path) -> Store {
+        let opened = sync::device::open_library_store(lib, backups, cfg, T0);
+        opened.unwrap().0
+    }
+
+    fn open(&self) -> Store {
+        Self::open_in(&self.lib, &self.backups, &self.cfg)
+    }
+
+    /// Eine neue Bearbeitung auf B kommt bei A an.
+    fn edit_arrives(&mut self, mut b: Store) {
+        let fresh = b.create_document(T0 + 9000, TZ, None).unwrap().id;
+        b.set_title(&fresh, "Frisch", T0 + 9000).unwrap();
+        sync(&b, &mut self.a, T0 + 9000);
+        assert!(self.a.get_document(&fresh).is_ok(), "kommt nicht an");
+        assert_ne!(b.device_id(), self.id);
+        assert!(!b.device_id().is_empty());
+    }
+}
+
+/// War `device.json` beim Start nicht zu lesen, läuft die Bibliothek ohne Gerät. Eine Sicherung
+/// zurückzuspielen braucht auch dann eine neue Kennung: Sonst gälte beim nächsten Start die alte für
+/// den älteren Stand, und neue Einträge bekämen `seq`, die A schon kennt.
+#[test]
+fn restore_without_a_device_never_brings_the_old_id_back() {
+    for readable_again in [true, false] {
+        let d = tmp("restore-nodev");
+        let mut t = Behind::new(&d.0);
+        let (file, aside) = (t.cfg.join("device.json"), d.0.join("device.json"));
+        std::fs::rename(&file, &aside).unwrap();
+        // Ein Verweis auf einen Ordner lässt sich nicht lesen, aber ersetzen.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&d.0, &file).unwrap();
+        #[cfg(not(unix))]
+        std::fs::create_dir(&file).unwrap();
+        let mut b = t.open();
+        assert_eq!(b.device_id(), "");
+        if readable_again {
+            #[cfg(unix)]
+            std::fs::remove_file(&file).unwrap();
+            #[cfg(not(unix))]
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(&aside, &file).unwrap();
+        } else if cfg!(not(unix)) {
+            continue;
+        }
+        b.restore_backup(&t.backups, &t.cfg, &t.saved, T0 + 5000)
+            .unwrap();
+        assert_eq!(titles(&b), ["Alt"]);
+        drop(b);
+        let b = t.open();
+        t.edit_arrives(b);
+        let former = sync::device::former_ids(&t.cfg);
+        assert_eq!(former.contains(&t.id), readable_again);
+    }
+}
+
+/// Lässt sich `device.json` weder lesen noch ersetzen, könnte die alte Kennung später wiederkommen:
+/// Dann wird nicht zurückgespielt.
+#[test]
+fn restore_is_refused_if_the_old_id_could_come_back() {
+    let d = tmp("restore-refused");
+    let t = Behind::new(&d.0);
+    let (file, aside) = (t.cfg.join("device.json"), d.0.join("device.json"));
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let mut b = t.open();
+    assert_eq!(b.device_id(), "");
+    let before = titles(&b);
+    let e = b
+        .restore_backup(&t.backups, &t.cfg, &t.saved, T0 + 5000)
+        .unwrap_err();
+    assert!(matches!(e, Error::Invalid(_)), "{e:?}");
+    assert_eq!(titles(&b), before);
+    // Wieder lesbar: Es geht mit der alten Kennung weiter, nichts ist geändert.
+    drop(b);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    assert_eq!(t.open().device_id(), t.id);
+}
+
+/// Andere Wege zu einem älteren Stand: eine Bibliothek aus einer Sicherung anlegen oder eine ältere
+/// Kopie derselben Bibliothek öffnen. Auch dort gilt nie die Kennung, von der A schon mehr kennt.
+#[test]
+fn opening_an_older_state_gets_a_new_device_id() {
+    use sync::device::{open_instead, Origin};
+    // Die offene Bibliothek kennt ihr Gerät oder (nicht lesbare `device.json`) gerade nicht.
+    for (origin, known) in [
+        (Origin::Backup, true),
+        (Origin::Backup, false),
+        (Origin::Existing, true),
+        (Origin::Existing, false),
+    ] {
+        let d = tmp("older");
+        let mut t = Behind::new(&d.0);
+        let file = t.backups.join(&t.saved);
+        let older = d.0.join("aelter");
+        library::create_from_backup(&file, &older, &[]).unwrap();
+        let (json, aside) = (t.cfg.join("device.json"), d.0.join("device.json"));
+        std::fs::rename(&json, &aside).unwrap();
+        if !known {
+            std::fs::create_dir(&json).unwrap();
+        } else {
+            std::fs::copy(&aside, &json).unwrap();
+        }
+        let b = t.open();
+        assert_eq!(b.device_id().is_empty(), !known);
+        let go = |t: &Behind| open_instead(&b, &older, origin, &t.backups, &t.cfg, T0 + 5000);
+        if !known {
+            // Weder lesbar noch ersetzbar: nicht öffnen.
+            assert!(go(&t).is_err(), "{origin:?}");
+            std::fs::remove_dir(&json).unwrap();
+            std::fs::copy(&aside, &json).unwrap();
+        }
+        let (opened, _) = go(&t).unwrap();
+        assert_eq!(titles(&opened), ["Alt"]);
+        assert!(opened.sync_peers().unwrap().is_empty());
+        t.edit_arrives(opened);
+    }
+}
+
+/// Umzug, Wechsel zu einer anderen Bibliothek und ein gescheitertes Öffnen behalten die Kennung.
+#[test]
+fn opening_another_library_keeps_the_device_id() {
+    use sync::device::{load_or_create, open_instead, Origin};
+    let d = tmp("other");
+    let t = Behind::new(&d.0);
+    let b = t.open();
+    let moved = d.0.join("umzug");
+    b.copy_library(&t.lib, &moved).unwrap();
+    let foreign = d.0.join("fremd");
+    std::fs::create_dir_all(&foreign).unwrap();
+    drop(Store::open(&foreign.join("weile.db")).map(|mut s| s.ensure_library_id().unwrap()));
+    let go = |dir: &Path, origin| open_instead(&b, dir, origin, &t.backups, &t.cfg, T0 + 5000);
+    for dir in [&moved, &foreign] {
+        let (opened, _) = go(dir, Origin::Existing).unwrap();
+        assert_eq!(opened.device_id(), t.id);
+    }
+    let broken = d.0.join("kaputt");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("weile.db"), vec![7u8; 5000]).unwrap();
+    assert!(go(&broken, Origin::Backup).is_err());
+    assert_eq!(load_or_create(&t.cfg).unwrap(), t.id);
+}
+
 #[test]
 fn rejoin_with_known_device_id_gets_a_new_one() {
     let d = tmp("rejoin");

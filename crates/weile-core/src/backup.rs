@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
+use crate::sync::device::Renewed;
 use crate::{Error, Result};
 
 /// Einstellung mit dem gewählten Zielordner (fehlt sie, gilt der Standardordner).
@@ -542,8 +543,11 @@ impl crate::Store {
     /// bevor die Bibliothek ersetzt ist, behält das Gerät Kennung und Gegenstellen. Andere Geräte kennen vom Protokoll dieses Geräts
     /// womöglich mehr als die Sicherung; unter der alten Kennung stießen neue Einträge auf schon
     /// vergebene `seq` und kämen nie an. Was nach der Sicherung unter der alten Kennung entstand,
-    /// kommt beim erneuten Koppeln als fremder Eintrag zurück. Ohne Gerät (`device_id() == ""`)
-    /// bleibt es dabei. Liefert die Gerätekennung, mit der der Store jetzt arbeitet.
+    /// kommt beim erneuten Koppeln als fremder Eintrag zurück. Das gilt auch, wenn der Store
+    /// gerade ohne Gerät läuft, weil `device.json` beim Start nicht zu lesen war: Lässt sie sich
+    /// weder lesen noch ersetzen, wird nicht zurückgespielt. Ohne Gerät bleibt es nur, wenn es die
+    /// Datei nicht gibt und sie sich nicht anlegen lässt. Liefert die Gerätekennung, mit der der
+    /// Store jetzt arbeitet.
     pub fn restore_backup(
         &mut self,
         default_dir: &Path,
@@ -582,38 +586,29 @@ impl crate::Store {
         // Kennung behalten: Mit einer neuen wiesen ihre Gegenstellen sie ab. Scheitert das
         // Speichern, ist nichts geändert; scheitert das Ersetzen (SQLite nimmt es dann ganz
         // zurück), kommt die alte Kennung wieder nach `device.json`.
-        let old_device = self.device_id().to_string();
-        let new_device = if old_device.is_empty() {
-            None
-        } else {
-            Some(crate::sync::device::renew(config_dir).map_err(|e| {
-                Error::Invalid(tr!(
-                    "Die neue Gerätekennung ließ sich nicht speichern, die Sicherung wurde nicht zurückgespielt: {e}",
-                    "The new device ID could not be saved, the backup was not restored: {e}"
-                ))
-            })?)
-        };
+        let renewed = Renewed::save(config_dir, self.device_id()).map_err(|e| {
+            Error::Invalid(tr!(
+                "Die neue Gerätekennung ließ sich nicht speichern, die Sicherung wurde nicht zurückgespielt: {e}",
+                "The new device ID could not be saved, the backup was not restored: {e}"
+            ))
+        })?;
         let replaced = self.conn.restore(
             rusqlite::MAIN_DB,
             &src,
             None::<fn(rusqlite::backup::Progress)>,
         );
         if let Err(e) = replaced {
-            if new_device.is_some() {
-                if let Err(again) = crate::sync::device::take_back(config_dir, &old_device) {
-                    // Ab dem nächsten Start gilt die neue Kennung: Es geht nichts verloren, aber
-                    // die Gegenstellen weisen das Gerät ab, bis es neu gekoppelt ist.
-                    eprintln!("Bisherige Gerätekennung nicht zurückgeschrieben: {again}");
-                }
+            if let Some(renewed) = &renewed {
+                renewed.undo(config_dir);
             }
             return Err(e.into());
         }
         // Sofort und ohne Fehlerweg; `refresh_after_restore` lädt danach die Uhr dazu.
-        if let Some(id) = &new_device {
-            self.stamper.rename(id);
+        if let Some(Renewed { id, previous }) = renewed {
+            self.stamper.rename(&id);
             self.former_devices = crate::sync::device::former_ids(config_dir);
-            if !self.former_devices.contains(&old_device) {
-                self.former_devices.push(old_device);
+            if let Some(previous) = previous.filter(|p| !self.former_devices.contains(p)) {
+                self.former_devices.push(previous);
             }
         }
         crate::db::migrate(&mut self.conn)?;

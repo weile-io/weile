@@ -1610,7 +1610,11 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
 - **Restore and cloned databases (decision U6):** `restore_backup` leaves the group and gives the
   device a new device ID (`device.json`), so `seq` values already handed out are never reused. The
   ID is written after the "before restore" backup and right before the library is replaced; if a
-  step up to the replacement fails, the device keeps its ID and its peers. A
+  step up to the replacement fails, the device keeps its ID and its peers. This also holds while
+  the store runs without a device because `device.json` could not be read at start: the file is then
+  replaced, and if that fails the restore is refused. `device::open_instead` does the same when a
+  library made from a backup, or an older copy of the open library, is opened in its place. Joining
+  is refused without a device ID. A
   session whose peer knows a higher `seq` of the own device ID than the device itself pauses with
   "join again".
 - **Sets, calendars, event notes (4.10, 4.11):** `mail_import`, `reminder` and `attachment`

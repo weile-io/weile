@@ -8,8 +8,10 @@
 
 use std::path::Path;
 
+use rusqlite::OpenFlags;
 use serde::{Deserialize, Serialize};
 
+use super::log::vector_of;
 use crate::{library, tr, Error, Result, Store};
 
 pub const DEVICE_FILE: &str = "device.json";
@@ -59,6 +61,113 @@ pub fn renew(config_dir: &Path) -> Result<String> {
     let id = new_id();
     save(config_dir, &id)?;
     Ok(id)
+}
+
+/// Eine neue Kennung, bevor eine Bibliothek mit womöglich älterem Stand an die Stelle der offenen
+/// tritt (R23).
+pub(crate) struct Renewed {
+    pub(crate) id: String,
+    /// Die Kennung davor, falls bekannt.
+    pub(crate) previous: Option<String>,
+}
+
+impl Renewed {
+    /// Speichert eine neue Kennung. `running` ist die, mit der die offene Bibliothek läuft (`""`,
+    /// wenn `device.json` beim Start nicht zu lesen war). Danach kann keine alte wiederkommen:
+    /// Lässt sich die Datei ohne bekannte Kennung noch immer nicht lesen, wird sie ersetzt, und
+    /// geht auch das nicht, gibt es einen Fehler. `None`: Es gibt keine Datei, und es lässt sich
+    /// keine anlegen; dann bleibt das Gerät ohne Kennung.
+    pub(crate) fn save(config_dir: &Path, running: &str) -> Result<Option<Renewed>> {
+        let known = Some(running.to_string()).filter(|id| !id.is_empty());
+        let current = match read(config_dir) {
+            Ok(file) => file.and_then(|(id, _)| id),
+            Err(e) if known.is_some() => return Err(e),
+            Err(_) => {
+                let id = new_id();
+                write(config_dir, &id, Vec::new())?;
+                return Ok(Some(Renewed { id, previous: None }));
+            }
+        };
+        let previous = known.or(current);
+        match renew(config_dir) {
+            Ok(id) => Ok(Some(Renewed { id, previous })),
+            Err(_) if previous.is_none() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Die Bibliothek ist nicht ersetzt worden: Die Kennung davor gilt weiter. Gelingt das nicht,
+    /// gilt ab dem nächsten Start die neue; es geht nichts verloren, aber die Gegenstellen weisen
+    /// das Gerät ab, bis es neu gekoppelt ist.
+    pub(crate) fn undo(&self, config_dir: &Path) {
+        if let Some(previous) = &self.previous {
+            if let Err(e) = take_back(config_dir, previous) {
+                eprintln!("Bisherige Gerätekennung nicht zurückgeschrieben: {e}");
+            }
+        }
+    }
+}
+
+/// Woher die Bibliothek kommt, die [`open_instead`] öffnet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Eine Bibliothek, die es schon gab.
+    Existing,
+    /// Gerade aus einer Sicherung angelegt ([`library::create_from_backup`]).
+    Backup,
+}
+
+/// Öffnet die Bibliothek in `db_dir` anstelle von `open` (wie [`open_library_store`]). Ist sie
+/// womöglich ein älterer Stand von `open`, bekommt das Gerät vorher eine neue Kennung (R23), wie
+/// beim Zurückspielen, und sie verlässt den Verbund: immer, wenn sie aus einer Sicherung stammt,
+/// sonst, wenn sie eine Kopie derselben Bibliothek ist, die von diesem Gerät weniger kennt (etwa
+/// der alte Ordner nach einem Umzug). Scheitert das Öffnen, gilt die bisherige Kennung weiter.
+///
+/// Nicht erkannt wird eine ältere Kopie, wenn dazwischen eine andere Bibliothek offen war; dann
+/// pausiert erst der Abgleich („hinter seinem eigenen Stand“).
+pub fn open_instead(
+    open: &Store,
+    db_dir: &Path,
+    origin: Origin,
+    backups_dir: &Path,
+    config_dir: &Path,
+    now: i64,
+) -> Result<(Store, Vec<String>)> {
+    let behind = origin == Origin::Backup || is_older_copy(open, &db_dir.join(library::DB_FILE))?;
+    if !behind {
+        return open_library_store(db_dir, backups_dir, config_dir, now);
+    }
+    let renewed = Renewed::save(config_dir, open.device_id()).map_err(|e| {
+        Error::Invalid(tr!(
+            "Die neue Gerätekennung ließ sich nicht speichern, die Bibliothek wurde nicht geöffnet: {e}",
+            "The new device ID could not be saved, the library was not opened: {e}"
+        ))
+    })?;
+    let opened = (|| {
+        let (mut store, warnings) = open_library_store(db_dir, backups_dir, config_dir, now)?;
+        store.leave_sync()?;
+        Ok((store, warnings))
+    })();
+    if let (Err(_), Some(renewed)) = (&opened, &renewed) {
+        renewed.undo(config_dir);
+    }
+    opened
+}
+
+/// Ist die Datenbank `db` eine Kopie der Bibliothek `open`, die von diesem Gerät weniger kennt? Ohne
+/// Gerätekennung zählt jedes Gerät: Welches dieses hier ist, steht dann nicht fest.
+fn is_older_copy(open: &Store, db: &Path) -> Result<bool> {
+    let library_id = open.library_id()?;
+    if library_id.is_none() || crate::backup::library_id_of(db) != library_id {
+        return Ok(false);
+    }
+    // Hat sie noch kein Protokoll (älteres Schema) oder ist es nicht zu lesen, kennt sie nichts.
+    let conn = rusqlite::Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let theirs = vector_of(&conn).unwrap_or_default();
+    let running = open.device_id();
+    Ok(open.version_vector()?.iter().any(|(device, seq)| {
+        (running.is_empty() || device == running) && theirs.get(device).copied().unwrap_or(0) < *seq
+    }))
 }
 
 /// Frühere Kennungen dieses Geräts, älteste zuerst (höchstens 10). Leer, wenn es keine gibt oder

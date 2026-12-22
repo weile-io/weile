@@ -174,7 +174,8 @@ fn remove_stale_tmp(second_dir: &Path) {
 
 /// Gleicht den zweiten Ordner mit dem lokalen Backup-Ordner ab: Anhänge ergänzen, fehlende (oder
 /// unvollständige) eigene Sicherungen kopieren und prüfen, dann eigene Sicherungen aufräumen.
-/// `device_tags`: die Kürzel dieses Geräts ([`crate::Store::device_tags`]).
+/// `device_tags`: die Kürzel dieses Geräts ([`crate::Store::device_tags`]); leer, wenn seine Kennung
+/// gerade nicht bekannt ist.
 pub fn sync(
     library_id: &str,
     device_tags: &[String],
@@ -189,17 +190,13 @@ pub fn sync(
     let mut report = SyncReport::default();
     // Im zweiten Ordner liegen vielleicht Sicherungen anderer Geräte derselben Bibliothek (nach
     // einem Beitritt tragen sie dieselbe Kennung): aufgeräumt wird nur, was ein Kürzel dieses
-    // Geräts trägt. Ohne Kürzel ist nicht zu sagen, von wem eine ist; solche gehören nur einem
-    // Gerät ohne Kennung.
-    let own = |b: &BackupInfo| match backup::device_of(&b.file_name) {
-        Some(tag) => device_tags.contains(&tag),
-        None => device_tags.is_empty(),
+    // Geräts trägt. Ohne Kürzel ist nicht zu sagen, von wem eine ist.
+    let own = |b: &BackupInfo| {
+        backup::device_of(&b.file_name).is_some_and(|tag| device_tags.contains(&tag))
     };
     // Älter als jede Aufbewahrung: Die braucht auch ein anderes Gerät nicht mehr.
     let expired = |b: &BackupInfo| {
-        !device_tags.is_empty()
-            && backup::device_of(&b.file_name).is_none()
-            && now - b.created_at > backup::LONGEST_KEEP_MS
+        backup::device_of(&b.file_name).is_none() && now - b.created_at > backup::LONGEST_KEEP_MS
     };
     // Erst die Sicherungen (das Wichtigste), dann die Anhänge: Ein Anhang, den der Sync-Dienst
     // gerade festhält, soll die Kopie der Datenbank nicht verhindern.

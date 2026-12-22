@@ -138,11 +138,21 @@ fn prune_leaves_foreign_library_alone() {
 
     // Eigene Bibliothek, ebenfalls 10 Tage.
     let (own, own_local, own_id) = library(&d.0, "own");
+    let own = own
+        .with_device("aaaaaaaa-0000-7000-8000-00000000000a")
+        .unwrap();
     for i in 0..10 {
         own.backup_now(&own_local, Reason::Daily, T0 + i * DAY + 1000)
             .unwrap();
     }
-    second::sync(&own_id, &[], &own_local, &second_dir, T0 + 10 * DAY).unwrap();
+    second::sync(
+        &own_id,
+        &own.device_tags(),
+        &own_local,
+        &second_dir,
+        T0 + 10 * DAY,
+    )
+    .unwrap();
     let after = names(&second_dir);
     for f in &foreign {
         assert!(after.contains(f), "fremde Sicherung {f} gelöscht");
@@ -155,10 +165,13 @@ fn own_backups_are_pruned_in_second_dir() {
     let (s, local, id) = library(&d.0, "lib");
     let second_dir = d.0.join("cloud");
     std::fs::create_dir_all(&second_dir).unwrap();
+    let s = s
+        .with_device("aaaaaaaa-0000-7000-8000-00000000000a")
+        .unwrap();
     // Täglich kopieren, so dass der zweite Ordner zunächst alles bekommt.
     for i in 0..10 {
         s.backup_now(&local, Reason::Daily, T0 + i * DAY).unwrap();
-        second::sync(&id, &[], &local, &second_dir, T0 + i * DAY).unwrap();
+        second::sync(&id, &s.device_tags(), &local, &second_dir, T0 + i * DAY).unwrap();
     }
     // Gleiche Regel wie lokal: dieselben Dateien bleiben.
     assert_eq!(names(&second_dir), names(&local));
@@ -401,6 +414,12 @@ fn prune_in_second_folder_spares_other_devices_of_the_same_library() {
 /// Aufbewahrung braucht sie niemand mehr.
 #[test]
 fn untagged_copies_go_after_the_longest_retention() {
+    for known in [true, false] {
+        untagged_copies(known);
+    }
+}
+
+fn untagged_copies(known: bool) {
     let d = tmp("untagged");
     let (s, local, id) = library(&d.0, "lib");
     let (_, _, other) = library(&d.0, "andere");
@@ -421,12 +440,24 @@ fn untagged_copies_go_after_the_longest_retention() {
     let foreign_device = old.replace(".db", "-bbbbbbbb.db");
     std::fs::copy(local.join(&old), second_dir.join(&foreign_device)).unwrap();
 
-    let tags = [backup::device_tag("aaaaaaaa-0000-7000-8000-00000000000a")];
+    // Am selben Tag noch eine: Die übliche Aufbewahrung behielte davon nur eine.
+    let same_day = newer.file_name.replace("taeglich", "taeglich-2");
+    std::fs::copy(
+        second_dir.join(&newer.file_name),
+        second_dir.join(&same_day),
+    )
+    .unwrap();
+
+    // Auch wenn das eigene Kürzel gerade nicht bekannt ist (`device.json` nicht lesbar).
+    let tags = match known {
+        true => vec![backup::device_tag("aaaaaaaa-0000-7000-8000-00000000000a")],
+        false => Vec::new(),
+    };
     let report = second::sync(&id, &tags, &local, &second_dir, now).unwrap();
     assert_eq!(report.removed, [old.as_str()]);
     let mut left = names(&second_dir);
     left.sort();
-    let mut expected = vec![newer.file_name, foreign, foreign_device];
+    let mut expected = vec![newer.file_name, same_day, foreign, foreign_device];
     expected.sort();
     assert_eq!(left, expected);
     // Die alte lokale kommt nicht bei jedem Abgleich wieder.

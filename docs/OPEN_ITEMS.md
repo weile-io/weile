@@ -523,6 +523,10 @@ order; details in the sections named.
   library with the old ID). If replacing fails, the old ID is written back, so the peers still
   accept the device; only if that write fails too does the old library continue with the new ID
   (after the next start) and has to be paired again.
+- **An older copy of a library keeps the device ID** if it is opened after another library or at
+  start (chosen folder, files copied by hand): Weile only compares with the library that is open at
+  that moment. The session then pauses ("behind its own history") until the copy has made more
+  entries than the peers know. A high-water mark per library in `device.json` would close this.
 - **Purged attachment reused at about the same time (U7):** if a note with an attachment is
   purged on one device while another device reuses the same attachment in another note, a device
   that already cleaned up can end up with a reference but no metadata or file until the next

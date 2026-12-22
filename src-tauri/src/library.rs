@@ -14,6 +14,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
 use weile_core::backup::Reason;
 use weile_core::library::{self, Location, Lock};
+use weile_core::sync::device::{self, Origin};
 use weile_core::Store;
 
 pub struct State {
@@ -120,22 +121,28 @@ pub fn check<R: Runtime>(app: &AppHandle<R>) -> Option<Problem> {
 /// Öffnet die Bibliothek im aktuellen Ordner und setzt die Sperre.
 pub fn open<R: Runtime>(app: &AppHandle<R>) -> Result<(Store, Vec<String>), String> {
     let d = dir(app);
-    open_at(app, &d)
+    open_at(app, &d, None)
 }
 
-fn open_at<R: Runtime>(app: &AppHandle<R>, d: &Path) -> Result<(Store, Vec<String>), String> {
+/// Öffnet die Bibliothek in `d`; `instead` ist die bisher offene, an deren Stelle sie tritt. Ist die
+/// neue ein älterer Stand davon, bekommt das Gerät eine neue Kennung (`device::open_instead`).
+fn open_at<R: Runtime>(
+    app: &AppHandle<R>,
+    d: &Path,
+    instead: Option<(&Store, Origin)>,
+) -> Result<(Store, Vec<String>), String> {
     let st = app.state::<State>();
     if *d == st.default_dir {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    let (store, warnings) = weile_core::sync::device::open_library_store(
-        d,
-        &d.join("backups"),
-        &st.config_dir,
-        crate::now(),
-    )
-    .map_err(|e| e.to_string())?;
-    let mut store = store;
+    let (backups, now) = (d.join("backups"), crate::now());
+    let opened = match instead {
+        Some((open, origin)) => {
+            device::open_instead(open, d, origin, &backups, &st.config_dir, now)
+        }
+        None => device::open_library_store(d, &backups, &st.config_dir, now),
+    };
+    let (mut store, warnings) = opened.map_err(|e| e.to_string())?;
     // Leere Notizen, die nach einem Absturz oder Beenden übrig sind (nie Inhalt gehabt).
     match store.discard_empty_documents() {
         Ok(0) => {}
@@ -185,9 +192,10 @@ fn switch<R: Runtime>(
     store: &mut Store,
     new_dir: &Path,
     previous: Option<&Path>,
+    origin: Origin,
 ) -> Result<(), String> {
     let old = dir(app);
-    let (new_store, warnings) = open_at(app, new_dir)?;
+    let (new_store, warnings) = open_at(app, new_dir, Some((store, origin)))?;
     *store = new_store;
     let st = app.state::<State>();
     library::release_lock(&old, &st.host);
@@ -230,15 +238,17 @@ pub fn move_to<R: Runtime>(
     store
         .copy_library(&old, target)
         .map_err(|e| e.to_string())?;
-    switch(app, store, target, Some(&old))
+    switch(app, store, target, Some(&old), Origin::Existing)
 }
 
-/// Öffnet eine vorhandene Bibliothek. Bei fremder Sperre ohne `force`: Rückfrage.
+/// Öffnet eine vorhandene oder gerade aus einer Sicherung angelegte Bibliothek (`origin`). Bei
+/// fremder Sperre ohne `force`: Rückfrage.
 pub fn open_other<R: Runtime>(
     app: &AppHandle<R>,
     store: &mut Store,
     target: &Path,
     force: bool,
+    origin: Origin,
 ) -> Result<OpenResult, String> {
     if target == dir(app) {
         return Err(tr!(
@@ -272,7 +282,7 @@ pub fn open_other<R: Runtime>(
                 "Backup before switching failed: {e}"
             )
         })?;
-    switch(app, store, target, None)?;
+    switch(app, store, target, None, origin)?;
     Ok(OpenResult::Opened {
         status: status(app),
     })
