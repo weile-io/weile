@@ -718,8 +718,8 @@ pub(crate) struct Exchange {
     /// Versionsvektor, den die Gegenstelle zuletzt selbst gemeldet hat (Begrüßung, `Ack`); darf
     /// dem eigenen voraus sein, solange sie etwas noch nicht geschickt hat.
     reported: BTreeMap<String, i64>,
-    /// Eigener Versionsvektor bei der letzten Prüfung.
-    own: BTreeMap<String, i64>,
+    /// Eigener Versionsvektor, als zuletzt nach Neuem für die Gegenstelle gesehen wurde.
+    pub(crate) own: BTreeMap<String, i64>,
     /// `covers` des gesendeten, noch nicht bestätigten Pakets.
     pub(crate) in_flight: Option<BTreeMap<String, i64>>,
     /// Letzte Prüfung: Der Gegenstelle fehlt nichts.
@@ -943,6 +943,8 @@ impl Exchange {
             // bringen; der Knoten prüft dann das Aufräumen der Anhänge erneut (U7).
             self.arm_quiet();
             self.report_synced(true).await;
+        } else if self.difference_may_be_gone() {
+            self.arm_quiet();
         } else if self
             .quiet_deadline
             .is_some_and(|at| tokio::time::Instant::now() >= at)
@@ -963,7 +965,7 @@ impl Exchange {
     }
 
     /// Ruhezeit vor der nächsten automatischen Prüfung (neu) beginnen.
-    fn arm_quiet(&mut self) {
+    pub(crate) fn arm_quiet(&mut self) {
         let quiet = self
             .node
             .hooks
@@ -1187,10 +1189,15 @@ impl Exchange {
             Msg::Error { code } => return Err(peer_error(&code)),
             Msg::DigestRoot {
                 digest,
+                vector,
                 reply,
                 integrity,
-            } => self.on_digest_root(digest, reply, integrity).await?,
-            Msg::DigestReq { bucket } => self.on_digest_req(bucket).await?,
+            } => {
+                self.on_digest_root(digest, vector, reply, integrity)
+                    .await?
+            }
+            Msg::FilesArrived => self.on_files_arrived(),
+            Msg::DigestReq { bucket } => self.on_digest_req(bucket)?,
             Msg::DigestObjects { bucket, objects } => {
                 self.on_digest_objects(bucket, objects).await?
             }
@@ -1386,6 +1393,11 @@ pub(crate) fn unexpected() -> SyncError {
 pub(crate) fn covers(a: &BTreeMap<String, i64>, b: &BTreeMap<String, i64>) -> bool {
     b.iter()
         .all(|(d, s)| d.is_empty() || a.get(d).copied().unwrap_or(0) >= *s)
+}
+
+/// Gleicher Stand: Jeder deckt den anderen.
+pub(crate) fn same_state(a: &BTreeMap<String, i64>, b: &BTreeMap<String, i64>) -> bool {
+    covers(a, b) && covers(b, a)
 }
 
 /// Erhöht `into` je Gerät auf das Maximum.

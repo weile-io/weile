@@ -953,3 +953,111 @@ fn failing_cleanup_after_commit_keeps_import_and_removed_peers() {
     assert!(b.sync_peers().unwrap().is_empty());
     same(&a, &b);
 }
+
+/// Prüfwerte über eine zweite Verbindung stehen für den Versionsvektor, der mit ihnen kommt: Was
+/// währenddessen geschrieben wird, steckt in keinem von beiden.
+#[test]
+fn digest_over_a_reader_is_one_state() {
+    let d = tmp("view");
+    let mut s = open_dir(&d.0.join("a"), DEV_A);
+    let id = s.create_document(T0, "Europe/Berlin", None).unwrap().id;
+    s.set_title(&id, "alt", T0).unwrap();
+    let expected = s.object_digests(None).unwrap();
+    let vector = s.version_vector().unwrap();
+    let reader = s.open_reader().unwrap();
+    let dir = s.attachments_dir().unwrap().to_path_buf();
+    let view = LibraryView::new(&reader, Some(&dir));
+    let state = view
+        .digest_state(|| {
+            s.set_title(&id, "neu", T0 + 60_000).unwrap();
+        })
+        .unwrap();
+    assert_eq!(state.objects, expected);
+    assert_eq!(state.vector, vector);
+    assert!(!state.files_missing);
+    let after = view.digest_state(|| ()).unwrap();
+    assert_ne!(after.vector, vector);
+    assert_eq!(after.objects, s.object_digests(None).unwrap());
+    assert_eq!(view.integrity_problems().unwrap(), Vec::<String>::new());
+}
+
+/// Eine abgebrochene Abfrage ist als solche zu erkennen.
+#[test]
+fn interrupted_digest_says_so() {
+    let d = tmp("interrupt");
+    let mut s = open_dir(&d.0.join("a"), DEV_A);
+    for i in 0..20 {
+        note(&mut s, "Notiz", T0 + i * 1000);
+    }
+    let reader = s.open_reader().unwrap();
+    let handle = reader.get_interrupt_handle();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let order = std::sync::atomic::Ordering::SeqCst;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(order) {
+                handle.interrupt();
+            }
+        });
+        let start = std::time::Instant::now();
+        let view = LibraryView::new(&reader, None);
+        let e = loop {
+            if let Err(e) = view.digest_state(|| ()) {
+                break Some(e);
+            }
+            if start.elapsed().as_secs() > 20 {
+                break None;
+            }
+        };
+        stop.store(true, order);
+        assert!(e.expect("nie abgebrochen").is_interrupted());
+    });
+    assert!(!Error::NotFound("x".into()).is_interrupted());
+}
+
+/// Ob eine Anhangdatei da ist, liest der Prüfwert vom Datenträger. Eine, die währenddessen ankommt
+/// oder umbenannt wird, zählt als da: Sonst wäre das ein Unterschied bei gleichem Vektor.
+#[test]
+fn files_moving_during_the_digest_count_as_present() {
+    let d = tmp("present");
+    let mut s = open_dir(&d.0.join("a"), DEV_A);
+    let added = s.add_attachment("a.txt", "", b"inhalt", T0).unwrap();
+    let hash = added.attachment.hash;
+    let id = s.create_document(T0, "Europe/Berlin", None).unwrap().id;
+    let block = Block {
+        id: "f".into(),
+        kind: "file".into(),
+        props: json!({"url": added.url, "name": "a.txt", "caption": ""}),
+        content: None,
+        children: vec![],
+    };
+    s.save_document(&id, &[block], T0 + 1).unwrap();
+    let expected = s.object_digests(None).unwrap();
+    let path = s.attachment_path(&hash).unwrap().1;
+    let away = path.with_extension("weg");
+    let reader = s.open_reader().unwrap();
+    let dir = s.attachments_dir().unwrap().to_path_buf();
+    let view = LibraryView::new(&reader, Some(&dir));
+
+    // Sie fehlt wirklich.
+    std::fs::rename(&path, &away).unwrap();
+    let state = view.digest_state(|| ()).unwrap();
+    assert!(state.files_missing);
+    assert_ne!(state.objects, expected);
+    assert_eq!(state.objects, s.object_digests(None).unwrap());
+    std::fs::rename(&away, &path).unwrap();
+
+    // Die Endung wechselt, nachdem der Stand feststeht (wie nach dem Einspielen).
+    let other = path.with_extension("md");
+    let writer = rusqlite::Connection::open(d.0.join("a/weile.db")).unwrap();
+    let state = view
+        .digest_state(|| {
+            writer
+                .execute("UPDATE attachments SET ext = 'md'", [])
+                .unwrap();
+            std::fs::rename(&path, &other).unwrap();
+        })
+        .unwrap();
+    assert!(!state.files_missing);
+    assert_eq!(state.objects, expected);
+}

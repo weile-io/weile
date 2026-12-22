@@ -58,9 +58,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
-use weile_core::{tr, ImportReport, Store, SyncObject, SyncPeer};
+use weile_core::{tr, ImportReport, LibraryView, Store, SyncObject, SyncPeer};
 
-use crate::attachments::blocking;
+use crate::attachments::{blocking, blocking_result};
 use crate::check::{CheckReport, Job, JobKind};
 use crate::hello::{clean, Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
 use crate::leftovers::sweep;
@@ -293,6 +293,12 @@ pub struct TestHooks {
     /// Solange gesetzt, kommt das Hashen eines vollständigen Anhangs nicht voran; nur `stop`
     /// beendet es dann (`TestStats::held_hashes` zählt mit).
     pub stall_hash: Option<Arc<AtomicBool>>,
+    /// Solange gesetzt, dauert das Berechnen der Prüfwerte an; ihr Stand steht dann schon fest
+    /// (`TestStats::held_digests` zählt die wartenden).
+    pub hold_digest: Option<Arc<AtomicBool>>,
+    /// Solange gesetzt, dauert `integrity_check` an (`TestStats::held_integrity` zählt die
+    /// wartenden).
+    pub hold_integrity: Option<Arc<AtomicBool>>,
     /// Sammelt alle Phasen eines Beitritts (`watch` behält nur die letzte).
     pub join_phases: Option<Arc<Mutex<Vec<crate::JoinPhase>>>>,
     pub stats: Arc<TestStats>,
@@ -340,6 +346,12 @@ pub struct TestStats {
     pub held_snapshots: AtomicUsize,
     /// Anhänge, deren Prüfung wegen `hold_hash` oder `stall_hash` gewartet hat.
     pub held_hashes: AtomicUsize,
+    /// Berechnungen der Prüfwerte, die wegen `hold_digest` gewartet haben.
+    pub held_digests: AtomicUsize,
+    /// `integrity_check`, die wegen `hold_integrity` gewartet haben.
+    pub held_integrity: AtomicUsize,
+    /// Vergleiche, die nicht zählten, weil die Prüfwerte für verschiedene Vektoren standen.
+    pub uneven_checks: AtomicUsize,
     /// Gesendete Nachrichten je Art (`t`).
     pub sent: Mutex<BTreeMap<String, usize>>,
 }
@@ -409,7 +421,8 @@ impl Running {
     /// Prüft die Bibliothek gegen die Gegenstelle `device_id` über die laufende Sitzung und
     /// repariert Abweichungen (Stufe 1 und 2, siehe `check`).
     /// Braucht eine laufende Sitzung zu `device_id` (sonst `Err`); sie beginnt, sobald die
-    /// Sitzung abgeglichen ist. Vergehen [`CHECK_TIMEOUT`] ohne Fortschritt → `Err`; die Prüfung
+    /// Sitzung abgeglichen ist. Wird währenddessen auf einer Seite etwas geändert, vergleicht sie
+    /// erneut, sobald beide wieder denselben Stand haben. Vergehen [`CHECK_TIMEOUT`] ohne Fortschritt → `Err`; die Prüfung
     /// wird dann nicht mehr begonnen. Fortschritt ist jedes Anhang-Stück, das über diese
     /// Verbindung geht (etwa beim erneuten Anfordern in Stufe 2): Eine lange, aber laufende
     /// Übertragung bricht die Prüfung nicht ab, eine hängende schon.
@@ -800,6 +813,8 @@ pub(crate) struct Node {
     /// Testhaken `drop_after_chunks` / `corrupt_chunk` schon ausgelöst.
     pub(crate) chunk_dropped: AtomicBool,
     pub(crate) chunk_corrupted: AtomicBool,
+    /// Zähler: Anhangdateien, die eine Sitzung abgelegt hat.
+    pub(crate) att_arrived: AtomicU64,
     /// Zähler für Fortschritt beim Holen (empfangene Stücke und Einspielungen).
     pub(crate) progress: AtomicU64,
     /// Es wird gerade ein Schnappschuss geliefert (höchstens einer je Knoten).
@@ -956,6 +971,7 @@ impl Node {
             att_wake: watch::channel(0).0,
             chunk_dropped: AtomicBool::new(false),
             chunk_corrupted: AtomicBool::new(false),
+            att_arrived: AtomicU64::new(0),
             progress: AtomicU64::new(0),
             snapshot_busy: AtomicBool::new(false),
             work: Arc::default(),
@@ -1391,11 +1407,50 @@ impl Node {
         }
     }
 
+    /// Führt eine lange Abfrage in einem Blocking-Thread über eine eigene Leseverbindung aus: Die
+    /// Bibliothek ist nur gesperrt, während die Verbindung entsteht. `stop` bricht die Abfrage ab
+    /// und wartet, bis die Verbindung zu ist. Ohne zweite Verbindung (kein WAL) läuft sie unter der
+    /// Sperre und lässt sich nicht abbrechen.
+    pub(crate) async fn read_library<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(LibraryView<'_>) -> Result<T> + Send + 'static,
+    {
+        let work = self.begin_work();
+        let store = self.store.clone();
+        blocking_result(move || {
+            // Zuerst angelegt, zuletzt fallen gelassen: Danach ist die Verbindung zu.
+            let work = work;
+            let (reader, attachments) = {
+                let s = lock(&store)?;
+                let Ok(reader) = s.open_reader() else {
+                    return f(s.view());
+                };
+                (reader, s.attachments_dir().map(Path::to_path_buf).ok())
+            };
+            let interrupt = reader.get_interrupt_handle();
+            work.interruptible(move || interrupt.interrupt());
+            f(LibraryView::new(&reader, attachments.as_deref()))
+        })
+        .await
+    }
+
     /// `integrity_check` der eigenen Datenbank. Bei Problemen ist der Knoten von nun an
     /// beschädigt (kein Abgleich mehr) und es kommt `Err(Damaged)`.
     pub(crate) async fn check_integrity(&self) -> Result<()> {
         self.check_damaged()?;
-        let problems = with_store(&self.store, |s| Ok(s.integrity_problems()?)).await?;
+        let hooks = self.hooks.clone();
+        let problems = self
+            .read_library(move |library| {
+                if let Some(hold) = hooks.hold_integrity.as_ref() {
+                    hooks.stats.held_integrity.fetch_add(1, Ordering::SeqCst);
+                    while hold.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                Ok(library.integrity_problems()?)
+            })
+            .await?;
         if problems.is_empty() {
             return Ok(());
         }

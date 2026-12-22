@@ -6,6 +6,8 @@
 //!    schickt `DigestRoot { reply: false }` mit Wurzel und Fachwerten; G prüft dann ebenso ihre
 //!    Datenbank und antwortet mit ihren Prüfwerten (`reply: true`), sobald bei ihr kein Anhang
 //!    mehr unterwegs ist. Gleiche Wurzel: fertig, ein Wert je Richtung.
+//!    Mit den Prüfwerten kommt der Versionsvektor, für den sie stehen. Verglichen wird nur, wenn
+//!    beide gleich sind (siehe „Nebenbei“).
 //! 2. Sonst fragt P die abweichenden Fächer einzeln ab (`DigestReq` → `DigestObjects`) und
 //!    vergleicht die Objekt-Prüfwerte.
 //! 3. **Stufe 1:** P schickt für die abweichenden Schlüssel alle eigenen Datensätze
@@ -25,6 +27,19 @@
 //! Beschädigte Datenbank (eine Seite): kein Abgleich, die Sitzung endet, `last_error` auf beiden
 //! Seiten; an die Gegenstelle geht nur `Error { code: "integrity" }` ohne Einzelheiten. Der
 //! Knoten mit der beschädigten Datenbank nimmt bis zum Neustart keine Sitzung mehr an.
+//!
+//! **Nebenbei.** Prüfwerte und `integrity_check` laufen über eine eigene Leseverbindung
+//! (`Node::read_library`): Die Bibliothek bleibt frei, und was der Nutzer währenddessen ändert,
+//! steckt nicht in den Prüfwerten. Prüfwerte und Vektor einer Seite stammen aus einer
+//! Lesetransaktion; die Prüfwerte der Fächer sind dieselben, aus denen die Wurzel entstand. Hat
+//! sich auf einer Seite etwas geändert, unterscheiden sich die Vektoren, und der Vergleich zählt
+//! nicht: kein Bericht, keine Reparatur, kein `last_check`. Ein Auftrag (`check_now`, `resync_all`)
+//! vergleicht erneut, sobald die Sitzung den Stand der Gegenstelle erreicht hat und wieder
+//! abgeglichen ist; eine automatische Prüfung entfällt und kommt nach der nächsten Ruhezeit wieder.
+//!
+//! Ob eine Anhangdatei da ist, zeigt kein Vektor. Kommt eine an, nachdem ein Vergleich deshalb
+//! einen Unterschied fand, beginnt die Ruhezeit neu, und die nächste Prüfung stellt es richtig. Der
+//! prüfenden Seite sagt die Gegenstelle das mit `FilesArrived`.
 //!
 //! **Neuabgleich** (`resync_all`): P prüft die eigene Datenbank und schickt `Resync`; G prüft ihre.
 //! Dann vergessen beide, was die andere Seite hat (`known`), und schicken über den normalen Weg
@@ -56,7 +71,7 @@ use weile_core::{
 use crate::frame::encode;
 use crate::msg::Msg;
 use crate::node::{lock_plain, now_ms, with_store};
-use crate::session::{unexpected, Exchange, MAX_QUEUED};
+use crate::session::{covers, same_state, unexpected, Exchange, MAX_QUEUED};
 use crate::{Result, SyncError};
 
 /// Nach dem ersten Abgleich einer Verbindung prüft die Sitzung automatisch erst, wenn sich so
@@ -151,20 +166,34 @@ pub(crate) struct CheckState {
     /// Wartende Aufträge.
     pub(crate) queue: VecDeque<Job>,
     active: Option<Active>,
-    /// Die Gegenstelle hat Prüfwerte angefragt (`Some(integrity)`); die Antwort geht, sobald kein
-    /// Anhang mehr unterwegs ist.
-    answer: Option<bool>,
+    /// Die Gegenstelle hat Prüfwerte angefragt; die Antwort geht, sobald kein Anhang mehr
+    /// unterwegs ist.
+    answer: Option<Question>,
     /// Neuabgleich für die Gegenstelle: `ResyncDone`, sobald sie alles bestätigt hat.
     resync_for_peer: bool,
-    /// Eigene Objekt-Prüfwerte für `DigestReq`, berechnet für die letzte Antwort auf
-    /// `DigestRoot`.
+    /// Eigene Objekt-Prüfwerte für `DigestReq`: die der letzten Antwort auf `DigestRoot`.
     cache: Option<BTreeMap<String, String>>,
+    /// Bei der letzten Antwort auf `DigestRoot` fehlte hier eine Anhangdatei; Zähler der
+    /// angekommenen (`Node::att_arrived`) von davor.
+    answered_incomplete: Option<u64>,
+    /// Die letzte eigene Prüfung fand Unterschiede; derselbe Zähler von davor.
+    unequal: Option<u64>,
+    /// Die Gegenstelle hat seit der letzten Anfrage `FilesArrived` gemeldet.
+    peer_files_arrived: bool,
+}
+
+/// Anfrage der Gegenstelle nach Prüfwerten.
+struct Question {
+    /// Vorher die Datenbank prüfen.
+    integrity: bool,
+    /// Vektor, für den die Prüfwerte der Gegenstelle stehen.
+    vector: BTreeMap<String, i64>,
 }
 
 /// Laufender Auftrag dieser Seite.
 struct Active {
     reply: Option<oneshot::Sender<Result<CheckReport>>>,
-    /// Die Gegenstelle soll ihre Datenbank prüfen (nur bei der ersten Anfrage).
+    /// Prüfung mit `integrity_check` auf beiden Seiten.
     integrity: bool,
     repair: bool,
     /// Gründlich: setzt `last_check`.
@@ -174,15 +203,22 @@ struct Active {
     first: Option<Diff>,
     /// Dokumente, Personen, Anhänge beim letzten eigenen Prüfwert.
     counts: (usize, usize, usize),
+    /// `Node::att_arrived` vor dem letzten eigenen Prüfwert.
+    arrived: u64,
 }
 
 enum Phase {
     /// Neuabgleich läuft; `peer_done` = Gegenstelle hat `ResyncDone` gemeldet.
     Resync { peer_done: bool },
-    /// Warten, bis kein Anhang mehr unterwegs ist, dann Prüfwerte anfragen (Stufe 1 oder 2).
-    Wait { stage: u8 },
+    /// Warten, bis die Sitzung abgeglichen (also auch kein Anhang mehr unterwegs) ist und der
+    /// eigene Vektor `until` deckt, dann Prüfwerte anfragen (Stufe 1 oder 2).
+    Wait {
+        stage: u8,
+        until: BTreeMap<String, i64>,
+    },
     Root {
         stage: u8,
+        vector: BTreeMap<String, i64>,
         local: SyncDigest,
         objects: BTreeMap<String, String>,
     },
@@ -199,7 +235,52 @@ enum Phase {
     Repair { rest: Vec<String> },
 }
 
+impl Phase {
+    fn wait(stage: u8) -> Phase {
+        Phase::Wait {
+            stage,
+            until: BTreeMap::new(),
+        }
+    }
+}
+
+/// Ergebnis von [`Exchange::own_digest`].
+struct OwnDigest {
+    digest: SyncDigest,
+    vector: BTreeMap<String, i64>,
+    objects: BTreeMap<String, String>,
+    files_missing: bool,
+    /// `Node::att_arrived` von davor.
+    arrived: u64,
+}
+
 impl Exchange {
+    /// Eigene Prüfwerte mit dem Vektor, für den sie stehen.
+    async fn own_digest(&self) -> Result<OwnDigest> {
+        let arrived = self.node.att_arrived.load(Ordering::SeqCst);
+        let hooks = self.node.hooks.clone();
+        let hold = move || {
+            if let Some(hold) = hooks.hold_digest.as_ref() {
+                hooks.stats.held_digests.fetch_add(1, Ordering::SeqCst);
+                while hold.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        self.node
+            .read_library(move |library| {
+                let state = library.digest_state(hold)?;
+                Ok(OwnDigest {
+                    digest: digest_from_objects(&state.objects),
+                    vector: state.vector,
+                    objects: state.objects,
+                    files_missing: state.files_missing,
+                    arrived,
+                })
+            })
+            .await
+    }
+
     /// Beim Übergang in „abgeglichen“: automatische Prüfung einplanen (nur die Seite mit der
     /// kleineren Gerätekennung, nur ohne laufenden oder wartenden Auftrag).
     pub(crate) async fn schedule_auto_check(&mut self) -> Result<()> {
@@ -211,18 +292,19 @@ impl Exchange {
         }
         let peer = self.peer.clone();
         let now = now_ms();
-        let deep = with_store(&self.node.store, move |s| {
-            let due = s
-                .sync_peers()?
-                .into_iter()
-                .find(|p| p.device_id == peer)
-                .is_some_and(|p| {
-                    p.last_check
-                        .is_none_or(|t| now.saturating_sub(t) >= DEEP_CHECK_INTERVAL_MS)
-                });
-            Ok(due && s.missing_attachments()?.is_empty())
+        let due = with_store(&self.node.store, move |s| {
+            let peer = s.sync_peers()?.into_iter().find(|p| p.device_id == peer);
+            Ok(peer.is_some_and(|p| {
+                p.last_check
+                    .is_none_or(|t| now.saturating_sub(t) >= DEEP_CHECK_INTERVAL_MS)
+            }))
         })
         .await?;
+        let deep = due
+            && self
+                .node
+                .read_library(|library| Ok(library.missing_attachments()?.is_empty()))
+                .await?;
         self.check.queue.push_back(Job {
             kind: JobKind::Check {
                 integrity: deep,
@@ -236,15 +318,26 @@ impl Exchange {
     /// Nach jedem Schritt der Sitzung: Antworten an die Gegenstelle und eigene Aufträge
     /// voranbringen. `synced` = Sitzung ist abgeglichen.
     pub(crate) async fn check_step(&mut self, synced: bool) -> Result<()> {
-        if let Some(integrity) = self.check.answer {
-            if self.fetch.idle() {
-                self.check.answer = None;
-                self.answer_root(integrity).await?;
+        if self.fetch.idle() {
+            if let Some(question) = self.check.answer.take() {
+                self.answer_root(question).await?;
             }
+        }
+        let arrived = self.node.att_arrived.load(Ordering::SeqCst);
+        if self.check.answered_incomplete.is_some_and(|n| n != arrived) {
+            self.check.answered_incomplete = None;
+            self.send(&Msg::FilesArrived)?;
         }
         if self.check.resync_for_peer && self.in_flight.is_none() && self.nothing_to_send {
             self.check.resync_for_peer = false;
             self.send(&Msg::ResyncDone)?;
+        }
+        // Ein Auftrag, der gerade nur wartet, entfällt, wenn niemand mehr das Ergebnis will.
+        if self.check.active.as_ref().is_some_and(|a| {
+            matches!(a.phase, Phase::Wait { .. })
+                && a.reply.as_ref().is_some_and(|tx| tx.is_closed())
+        }) {
+            self.check.active = None;
         }
         if self.check.active.is_none() && synced {
             // Aufträge, auf deren Ergebnis niemand mehr wartet (Zeitüberschreitung), entfallen.
@@ -263,7 +356,9 @@ impl Exchange {
             {
                 Some(1)
             }
-            Some(Phase::Wait { stage }) if idle => Some(*stage),
+            Some(Phase::Wait { stage, until }) if synced && covers(&self.own, until) => {
+                Some(*stage)
+            }
             _ => None,
         };
         if let Some(stage) = start {
@@ -287,10 +382,11 @@ impl Exchange {
             phase: if resync {
                 Phase::Resync { peer_done: false }
             } else {
-                Phase::Wait { stage: 1 }
+                Phase::wait(1)
             },
             first: None,
             counts: (0, 0, 0),
+            arrived: 0,
         });
         if integrity || resync {
             // Fehler beendet die Sitzung; der Auftrag bekommt ihn über `fail_jobs`.
@@ -312,61 +408,106 @@ impl Exchange {
 
     /// Eigene Prüfwerte an die Gegenstelle (Anfrage für Stufe `stage`).
     async fn ask_root(&mut self, stage: u8) -> Result<()> {
-        let (objects, digest) = with_store(&self.node.store, |s| {
-            let objects = s.object_digests(None)?;
-            let digest = digest_from_objects(&objects);
-            Ok((objects, digest))
-        })
-        .await?;
-        let counts = counts(&objects);
+        self.check.peer_files_arrived = false;
+        let own = self.own_digest().await?;
         let Some(active) = self.check.active.as_mut() else {
             return Ok(());
         };
-        active.counts = counts;
-        let integrity = std::mem::take(&mut active.integrity);
+        active.counts = counts(&own.objects);
+        active.arrived = own.arrived;
+        let integrity = active.integrity && stage == 1;
         active.phase = Phase::Root {
             stage,
-            local: digest.clone(),
-            objects,
+            vector: own.vector.clone(),
+            local: own.digest.clone(),
+            objects: own.objects,
         };
         self.send(&Msg::DigestRoot {
-            digest,
+            digest: own.digest,
+            vector: own.vector,
             reply: false,
             integrity,
         })
     }
 
     /// Antwort auf eine Anfrage `DigestRoot` der Gegenstelle.
-    async fn answer_root(&mut self, integrity: bool) -> Result<()> {
-        if integrity {
+    async fn answer_root(&mut self, question: Question) -> Result<()> {
+        if question.integrity {
             self.node.check_integrity().await?;
+        }
+        let own = self.own_digest().await?;
+        // Als gründlich geprüft gilt nur ein Vergleich, der auch bei der Gegenstelle zählt.
+        if question.integrity && same_state(&own.vector, &question.vector) {
             let now = now_ms();
             self.node
                 .update_peer(&self.peer, move |p| p.last_check = Some(now))
                 .await?;
         }
-        let (objects, digest) = with_store(&self.node.store, |s| {
-            let objects = s.object_digests(None)?;
-            let digest = digest_from_objects(&objects);
-            Ok((objects, digest))
-        })
-        .await?;
-        self.check.cache = Some(objects);
+        self.check.answered_incomplete = own.files_missing.then_some(own.arrived);
+        self.check.cache = Some(own.objects);
         self.send(&Msg::DigestRoot {
-            digest,
+            digest: own.digest,
+            vector: own.vector,
             reply: true,
-            integrity,
+            integrity: question.integrity,
         })
+    }
+
+    /// Die Prüfwerte stehen für verschiedene Vektoren (`theirs` ist der der Gegenstelle): Der
+    /// Vergleich zählt nicht. Ein Auftrag wiederholt ihn, sobald alles angekommen ist, die
+    /// automatische Prüfung wartet auf die nächste Ruhezeit.
+    fn not_comparable(&mut self, stage: u8, theirs: BTreeMap<String, i64>) {
+        self.node
+            .hooks
+            .stats
+            .uneven_checks
+            .fetch_add(1, Ordering::SeqCst);
+        match self.check.active.as_mut() {
+            Some(active) if active.reply.is_some() => {
+                active.phase = Phase::Wait {
+                    stage,
+                    until: theirs,
+                };
+            }
+            _ => {
+                self.check.active = None;
+                self.arm_quiet();
+            }
+        }
+    }
+
+    /// Die Gegenstelle hat eine Anhangdatei bekommen, die bei ihrem letzten Prüfwert fehlte.
+    pub(crate) fn on_files_arrived(&mut self) {
+        self.check.peer_files_arrived = true;
+    }
+
+    /// Fand die letzte Prüfung einen Unterschied, und ist seither auf einer Seite eine Anhangdatei
+    /// angekommen? Sagt das nur einmal je Prüfung.
+    pub(crate) fn difference_may_be_gone(&mut self) -> bool {
+        let arrived = self.node.att_arrived.load(Ordering::SeqCst);
+        let gone = self
+            .check
+            .unequal
+            .is_some_and(|n| n != arrived || self.check.peer_files_arrived);
+        if gone {
+            self.check.unequal = None;
+        }
+        gone
     }
 
     pub(crate) async fn on_digest_root(
         &mut self,
         digest: SyncDigest,
+        vector: BTreeMap<String, i64>,
         reply: bool,
         integrity: bool,
     ) -> Result<()> {
         if !reply {
-            self.check.answer = Some(self.check.answer.unwrap_or(false) || integrity);
+            let before = self.check.answer.take().is_some_and(|q| q.integrity);
+            self.check.answer = Some(Question {
+                integrity: integrity || before,
+                vector,
+            });
             return Ok(());
         }
         let Some(active) = self.check.active.as_mut() else {
@@ -377,9 +518,10 @@ impl Exchange {
         }
         let Phase::Root {
             stage,
+            vector: own,
             local,
             objects,
-        } = std::mem::replace(&mut active.phase, Phase::Wait { stage: 0 })
+        } = std::mem::replace(&mut active.phase, Phase::wait(0))
         else {
             unreachable!("oben geprüft");
         };
@@ -388,6 +530,10 @@ impl Exchange {
                 "Prüfwerte der Gegenstelle unvollständig",
                 "Incomplete digest from the peer"
             )));
+        }
+        if !same_state(&own, &vector) {
+            self.not_comparable(stage, vector);
+            return Ok(());
         }
         if digest.root == local.root {
             return self.finish(true, Diff::new()).await;
@@ -409,19 +555,17 @@ impl Exchange {
         Ok(())
     }
 
-    pub(crate) async fn on_digest_req(&mut self, bucket: u8) -> Result<()> {
+    pub(crate) fn on_digest_req(&mut self, bucket: u8) -> Result<()> {
         if self.backlog() > MAX_QUEUED {
             return Err(unexpected());
         }
-        if self.check.cache.is_none() {
-            let objects = with_store(&self.node.store, |s| Ok(s.object_digests(None)?)).await?;
-            self.check.cache = Some(objects);
-        }
-        let objects: BTreeMap<String, String> = self
-            .check
-            .cache
+        // Nur die Prüfwerte, für deren Wurzel und Vektor die Gegenstelle fragt; ohne eine Antwort
+        // auf `DigestRoot` gibt es keine.
+        let Some(cache) = self.check.cache.as_ref() else {
+            return Err(unexpected());
+        };
+        let objects: BTreeMap<String, String> = cache
             .iter()
-            .flatten()
             .filter(|(k, _)| bucket_of(k) == bucket)
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
@@ -456,7 +600,7 @@ impl Exchange {
             buckets,
             remote,
             ..
-        } = std::mem::replace(&mut active.phase, Phase::Wait { stage: 0 })
+        } = std::mem::replace(&mut active.phase, Phase::wait(0))
         else {
             unreachable!("oben geprüft");
         };
@@ -522,7 +666,6 @@ impl Exchange {
         if !pkg.entries.is_empty() {
             // Nur verlorene Versionen; Neueres kommt mit dem Paketstrom.
             self.import_repair(pkg).await?;
-            self.check.cache = None;
             self.fetch.recheck();
             return Ok(());
         }
@@ -539,7 +682,7 @@ impl Exchange {
         }
         // Stufe 2, sobald die neu angeforderten Anhänge da sind.
         if let Some(active) = self.check.active.as_mut() {
-            active.phase = Phase::Wait { stage: 2 };
+            active.phase = Phase::wait(2);
         }
         self.fetch.recheck();
         Ok(())
@@ -572,6 +715,7 @@ impl Exchange {
             .first
             .as_ref()
             .map_or(0, |f| f.keys().filter(|k| !diff.contains_key(*k)).count());
+        self.check.unequal = (!equal).then_some(active.arrived);
         let now = now_ms();
         let (documents, people, attachments) = active.counts;
         let report = CheckReport {

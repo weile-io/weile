@@ -569,10 +569,13 @@ order; details in the sections named.
   next change or reconnect; and for as long as any referenced file cannot be obtained from a peer.
 - `leave_sync` runs last in `restore_backup`; after `migrate` would be
   cleaner. `device::save` does not fsync.
-- **`sync_digest()` holds the store mutex for about 0.77 s in a large library** (5,000 notes with 20
-  blocks and 3 versions each, 252 MiB; release build, 4 cores Xeon 2.3 GHz; `sync_bench`). The scan
-  for attachment references is only 0.05 s of that. Above the 500 ms set for stage 3b: decide
-  whether to compute it over `Store::open_reader` or to cache digests per object.
+- **Checks run in the background (3b):** check values and `integrity_check` go over a separate read
+  connection, so the store mutex is only held to open it. In a large library (5,000 notes with 20
+  blocks and 3 versions each, 252 MiB; release build, 4 cores Xeon 2.1 GHz; `sync_bench`) one side
+  computes for about 1.1 s, and during five checks nobody waited longer than 0.15 ms for the mutex.
+  Still under it: `missing_attachments` after every import (0.07 s there), and reading and importing
+  the records when a check really repairs something. Without WAL (some network drives) everything
+  runs under the mutex as before.
 - **Smaller points deferred from the task reviews of stage 3a:**
   - Tests missing: reference equality for the 5000-sibling case, long lists in the random LCS test,
     `Replaced` for kinds other than Block, rejection of `:` in reminder IDs and of `rev != 1`,

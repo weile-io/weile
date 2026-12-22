@@ -1,11 +1,13 @@
 //! Messung der Prüfwerte an einer großen Bibliothek; läuft nur auf Wunsch:
 //! `cargo test --release -p weile-core --test sync_bench -- --ignored --nocapture`
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use weile_core::attachments::URL_PREFIX;
-use weile_core::{Block, Store};
+use weile_core::{Block, LibraryView, Store};
 
 const NOTES: i64 = 5_000;
 const BLOCKS: i64 = 20;
@@ -91,6 +93,41 @@ fn sync_digest_of_a_large_library() {
 
     let digest = measure(|| s.sync_digest().unwrap());
     let references = measure(|| s.referenced_attachments().unwrap());
+    let missing = measure(|| s.missing_attachments().unwrap());
+    // Wie eine Prüfung in der Sitzung: Unter der Sperre wird nur die Leseverbindung geöffnet.
+    let attachments = dir.join("attachments");
+    let with_reader = |s: &Store| {
+        let reader = s.open_reader().unwrap();
+        let view = LibraryView::new(&reader, Some(&attachments));
+        view.digest_state(|| ()).unwrap()
+    };
+    let background = measure(|| with_reader(&s));
+    let integrity = measure(|| s.integrity_problems().unwrap());
+    let open = measure(|| s.open_reader().unwrap());
+    // Längstes Warten auf die Sperre, während im Hintergrund fünfmal gerechnet wird.
+    let shared = Mutex::new(s);
+    let done = AtomicBool::new(false);
+    let longest = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..5 {
+                let reader = shared.lock().unwrap().open_reader().unwrap();
+                let view = LibraryView::new(&reader, Some(&attachments));
+                view.integrity_problems().unwrap();
+                view.digest_state(|| ()).unwrap();
+                view.missing_attachments().unwrap();
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        let mut longest = Duration::ZERO;
+        while !done.load(Ordering::SeqCst) {
+            let start = Instant::now();
+            drop(shared.lock().unwrap());
+            longest = longest.max(start.elapsed());
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        longest
+    });
+    let s = shared.into_inner().unwrap();
     let snapshot = {
         let target = dir.join("snapshot.db");
         let start = Instant::now();
@@ -110,6 +147,10 @@ fn sync_digest_of_a_large_library() {
     println!("angelegt in {built:?}");
     println!("sync_digest (kürzeste, mittlere): {digest:?}");
     println!("davon Verweise auf Anhänge: {references:?}");
+    println!("über eine Leseverbindung, samt Öffnen und Vektor: {background:?}");
+    println!("nur das Öffnen (unter der Sperre): {open:?}");
+    println!("längstes Warten auf die Sperre während fünf Prüfungen: {longest:?}");
+    println!("integrity_check: {integrity:?}, fehlende Anhänge: {missing:?}");
     println!("Schnappschuss: {snapshot:?}");
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);

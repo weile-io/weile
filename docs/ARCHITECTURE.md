@@ -975,7 +975,9 @@ extension).
   `attachments` (migration 0006). Extension from the first file name (for "Open with …").
 - **Accepting:** the frontend sends the content as raw bytes (`invoke` with `Uint8Array`), name
   and type as headers. There is no command that accepts a path. Largest file 512 MB (goes through
-  memory as a whole).
+  memory as a whole). It is hashed and written to `attachments/.part` without the store lock
+  (`PreparedFile`); under the lock it is only renamed and recorded (`Store::add_prepared`). The
+  same goes for files from agents and mails.
 - **Dropping:** `dragDropEnabled: false` on the window, so that HTML5 drop reaches the webview.
   In the text BlockNote handles it (`uploadFile`), next to the text the document view (at the
   end), outside a note the app (new note). Pasting from the clipboard also works in the editor.
@@ -1581,7 +1583,15 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   the short root comparison after the first complete exchange of a session and then only after
   30 s without a change (decision U5, debounced because the root is recomputed over all
   objects), thoroughly at most once per 24 h (`sync_peers.last_check`),
-  not while attachments are missing. `resync_all` resends everything both ways, then `check_now`.
+  not while attachments are missing. The check values and `integrity_check` are computed over a
+  separate read connection (`Node::read_library`, `LibraryView`; fallback under the lock without
+  WAL), so the user can keep writing. Values and version vector come from one read transaction and
+  travel together in `DigestRoot`; a comparison only counts if both vectors are equal. Otherwise a
+  requested check compares again once both sides are level, and an automatic one is dropped until
+  the next quiet period (no report, no repair, no `last_check`). Whether an attachment file is
+  present is not covered by the vector: a file that arrives while computing counts as present, and
+  one that arrives after an unequal comparison starts the quiet period again (`FilesArrived` tells
+  the checking side). `resync_all` resends everything both ways, then `check_now`.
   `CheckReport::diagnostic_json` has IDs and check values only. Stage 3 of the repair ("take
   <device>'s state") is stage 4.
 - **Node:** `start(config) -> Running` with `status() -> Vec<PeerStatus>`, `remove_peer`,

@@ -5,7 +5,8 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
@@ -351,9 +352,11 @@ async fn repair_does_not_raise_vector() {
     let (sa, ids) = library(&d.0, 2);
     let (x, y) = (ids[0].clone(), ids[1].clone());
     let sb = twin(&sa, &d.0, "dev-b");
-    let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (hold, digest) = (flag(false), flag(false));
+    let _release = Release(digest.clone());
     let hooks_a = TestHooks {
         hold_packages: Some(hold.clone()),
+        hold_digest: Some(digest.clone()),
         check_timeout_ms: Some(500),
         ..Default::default()
     };
@@ -362,8 +365,27 @@ async fn repair_does_not_raise_vector() {
     connect(&a, &b, true).await;
     let lost = lose_version(&d.0, "dev-b", &x);
 
-    // A schickt vorerst keine Pakete; erst Y, dann X bearbeitet.
+    // A schickt vorerst keine Pakete, ist also nicht abgeglichen: Die Prüfung beginnt nicht,
+    // `check_now` endet mit Zeitüberschreitung.
     hold.store(true, Ordering::SeqCst);
+    a.run.notify_changed();
+    assert!(a.run.check_now(&b.id()).await.is_err());
+
+    // B prüft; während A antwortet (sein Stand steht schon fest), wird dort erst Y, dann X
+    // bearbeitet. A's Datensätze zu X enthalten dann auch Neueres.
+    digest.store(true, Ordering::SeqCst);
+    let vector = b.store.lock().unwrap().version_vector().unwrap();
+    let held = a.hooks.stats.held_digests.load(Ordering::SeqCst);
+    let ia = a.id();
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let check = tokio::spawn({
+        let b = b.clone();
+        async move { b.run.check_now(&ia).await }
+    });
+    wait_until(DONE, "A rechnet", || {
+        a.hooks.stats.held_digests.load(Ordering::SeqCst) > held
+    })
+    .await;
     let t = now_ms();
     {
         let mut s = a.store.lock().unwrap();
@@ -372,32 +394,295 @@ async fn repair_does_not_raise_vector() {
         s.save_document(&x, &[para("b0", "X neu"), para("b1", "zwei")], t + 1)
             .unwrap();
     }
-    a.run.notify_changed();
-    // A ist nicht abgeglichen: Die Prüfung beginnt nicht, `check_now` endet mit Zeitüberschreitung.
-    assert!(a.run.check_now(&b.id()).await.is_err());
-
-    let vector = b.store.lock().unwrap().version_vector().unwrap();
-    let report = b.run.check_now(&a.id()).await.unwrap();
-    assert!(
-        has_version(&d.0, "dev-b", &lost),
-        "verlorene Version zurück"
-    );
+    digest.store(false, Ordering::SeqCst);
+    wait_until(DONE, "verlorene Version zurück", || {
+        has_version(&d.0, "dev-b", &lost)
+    })
+    .await;
+    // Die zweite Stufe vergleicht verschiedene Stände: Das zählt nicht, B wartet auf A's Pakete.
+    wait_until(DONE, "nicht vergleichbar", || uneven(&b) >= 1).await;
     assert_eq!(
         b.store.lock().unwrap().version_vector().unwrap(),
         vector,
         "die Reparatur hebt den Vektor nicht an"
     );
-    assert!(!report.equal, "die neuen Bearbeitungen fehlen B noch");
+    assert!(!check.is_finished());
 
     // Der Paketstrom liefert beide Bearbeitungen, auch die frühere an Y.
     hold.store(false, Ordering::SeqCst);
     a.run.notify_changed();
-    wait_until(DONE, "gleicher Stand", || a.root() == b.root()).await;
+    let report = check.await.unwrap().unwrap();
+    assert!(report.equal, "{report:?}");
+    assert!(report.repaired >= 1, "{report:?}");
+    assert_eq!(a.root(), b.root());
     let (da, db) = (
         a.store.lock().unwrap().get_document(&y).unwrap(),
         b.store.lock().unwrap().get_document(&y).unwrap(),
     );
     assert_eq!(da, db);
+}
+
+fn flag(on: bool) -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(on))
+}
+
+fn uneven(n: &Node) -> usize {
+    n.hooks.stats.uneven_checks.load(Ordering::SeqCst)
+}
+
+fn held_digests(n: &Node) -> usize {
+    n.hooks.stats.held_digests.load(Ordering::SeqCst)
+}
+
+fn edit(n: &Node, id: &str, text: &str) {
+    let blocks = [para("b0", text), para("b1", "zwei")];
+    let mut s = n.store.lock().unwrap();
+    s.save_document(id, &blocks, now_ms()).unwrap();
+    drop(s);
+    n.run.notify_changed();
+}
+
+/// Während auf beiden Seiten erst `integrity_check` und dann die Prüfwerte laufen, ist die
+/// Bibliothek frei.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn store_is_free_during_a_check() {
+    let d = tmp("check");
+    let (sa, _) = library(&d.0, 2);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let holds = [(flag(false), flag(false)), (flag(false), flag(false))];
+    let _release: Vec<_> = holds
+        .iter()
+        .flat_map(|(i, d)| [Release(i.clone()), Release(d.clone())])
+        .collect();
+    let hooks = |n: usize| TestHooks {
+        hold_integrity: Some(holds[n].0.clone()),
+        hold_digest: Some(holds[n].1.clone()),
+        ..Default::default()
+    };
+    let a = Arc::new(launch(&d.0, sa, "dev-a", hooks(0), true).await);
+    let b = Arc::new(launch(&d.0, sb, "dev-b", hooks(1), true).await);
+    connect(&a, &b, true).await;
+    for (integrity, digest) in &holds {
+        integrity.store(true, Ordering::SeqCst);
+        digest.store(true, Ordering::SeqCst);
+    }
+    let integrity_checks = |n: &Node| n.hooks.stats.held_integrity.load(Ordering::SeqCst);
+    let before = [&a, &b].map(|n| (integrity_checks(n), held_digests(n)));
+    let (first, ib) = (a.clone(), b.id());
+    let check = tokio::spawn(async move { first.run.check_now(&ib).await });
+    // Erst A, dann B.
+    for (i, n) in [&a, &b].into_iter().enumerate() {
+        wait_until(DONE, "integrity_check", || {
+            integrity_checks(n) > before[i].0
+        })
+        .await;
+        wait_until(DONE, "Bibliothek frei", || n.store.try_lock().is_ok()).await;
+        holds[i].0.store(false, Ordering::SeqCst);
+        wait_until(DONE, "Prüfwerte", || held_digests(n) > before[i].1).await;
+        wait_until(DONE, "Bibliothek frei", || n.store.try_lock().is_ok()).await;
+        holds[i].1.store(false, Ordering::SeqCst);
+    }
+    let report = check.await.unwrap().unwrap();
+    assert!(report.equal, "{report:?}");
+}
+
+/// Änderungen auf beiden Seiten, während die Prüfwerte entstehen, sind kein Unterschied: Der
+/// Vergleich zählt nicht und wird mit gleichem Stand wiederholt. Ein echter Unterschied wird
+/// trotzdem gefunden.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_during_a_check_are_no_difference() {
+    let d = tmp("check");
+    let (sa, ids) = library(&d.0, 2);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let (hold_a, hold_b) = (flag(false), flag(false));
+    let _release = (Release(hold_a.clone()), Release(hold_b.clone()));
+    let hooks = |hold: &Arc<AtomicBool>| TestHooks {
+        hold_digest: Some(hold.clone()),
+        ..Default::default()
+    };
+    let a = Arc::new(launch(&d.0, sa, "dev-a", hooks(&hold_a), true).await);
+    let b = launch(&d.0, sb, "dev-b", hooks(&hold_b), true).await;
+    connect(&a, &b, true).await;
+    let repairs = |n: &Node| {
+        let sent = n.hooks.stats.sent_counts();
+        sent.get("repair_req").copied().unwrap_or(0) + sent.get("repair").copied().unwrap_or(0)
+    };
+    for lost in [false, true] {
+        let lost = lost.then(|| lose_version(&d.0, "dev-b", &ids[1]));
+        let (na, nb, bad) = (held_digests(&a), held_digests(&b), uneven(&a));
+        hold_a.store(true, Ordering::SeqCst);
+        hold_b.store(true, Ordering::SeqCst);
+        let (first, ib) = (a.clone(), b.id());
+        let check = tokio::spawn(async move { first.run.check_now(&ib).await });
+        wait_until(DONE, "A rechnet", || held_digests(&a) > na).await;
+        edit(&a, &ids[0], "von A, während A rechnet");
+        edit(&b, &ids[0], "von B, während A rechnet");
+        hold_a.store(false, Ordering::SeqCst);
+        wait_until(DONE, "B rechnet", || held_digests(&b) > nb).await;
+        edit(&b, &ids[0], "von B, während B rechnet");
+        hold_b.store(false, Ordering::SeqCst);
+
+        let report = check.await.unwrap().unwrap();
+        assert!(uneven(&a) > bad, "verschiedene Stände verglichen");
+        assert!(report.equal, "{report:?}");
+        assert!(report.differing.is_empty());
+        assert_eq!(report.repaired >= 1, lost.is_some(), "{report:?}");
+        if let Some(uid) = lost {
+            assert!(has_version(&d.0, "dev-b", &uid));
+        } else {
+            assert_eq!((repairs(&a), repairs(&b)), (0, 0));
+        }
+        wait_until(DONE, "gleicher Stand", || a.root() == b.root()).await;
+    }
+}
+
+/// Ändert sich etwas während der automatischen gründlichen Prüfung, fällt sie aus: kein Ergebnis,
+/// keine Reparatur, und keine Seite hält sich für geprüft. Nach der Ruhezeit kommt sie wieder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_check_with_an_edit_does_not_count() {
+    let d = tmp("check");
+    let (sa, ids) = library(&d.0, 2);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let (hold_a, hold_b) = (flag(true), flag(true));
+    let _release = (Release(hold_a.clone()), Release(hold_b.clone()));
+    let hooks = |hold: &Arc<AtomicBool>| TestHooks {
+        hold_digest: Some(hold.clone()),
+        auto_check_quiet_ms: Some(300),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", hooks(&hold_a), true).await;
+    let b = launch(&d.0, sb, "dev-b", hooks(&hold_b), true).await;
+    pair(&a, &b).await;
+    let (ia, ib) = (a.id(), b.id());
+    let checked =
+        || [(&a, &ib), (&b, &ia)].map(|(n, other)| n.peer(other).unwrap().last_check.is_some());
+    let done = || a.hooks.stats.checks_done.load(Ordering::SeqCst);
+    b.connect(&a);
+    wait_until(DONE, "A rechnet", || held_digests(&a) == 1).await;
+    edit(&b, &ids[0], "von B, während A rechnet");
+    hold_a.store(false, Ordering::SeqCst);
+    wait_until(DONE, "B rechnet", || held_digests(&b) == 1).await;
+    hold_a.store(true, Ordering::SeqCst);
+    hold_b.store(false, Ordering::SeqCst);
+
+    wait_until(DONE, "A rechnet wieder", || held_digests(&a) == 2).await;
+    assert_eq!((uneven(&a), done()), (1, 0));
+    assert_eq!(checked(), [false, false]);
+    hold_a.store(false, Ordering::SeqCst);
+    wait_until(DONE, "geprüft", || done() == 1).await;
+    assert_eq!(checked(), [true, true]);
+    for n in [&a, &b] {
+        assert_eq!(n.hooks.stats.sent_counts().get("repair_req"), None);
+    }
+    assert_eq!(a.root(), b.root());
+}
+
+/// Fehlte einer Seite bei der Prüfung eine Anhangdatei und kommt sie danach von einem dritten Gerät
+/// an, ist der Unterschied erledigt, ohne dass sich ein Vektor ändert: Es wird nach der Ruhezeit
+/// noch einmal geprüft, aber nur dann. A prüft; die Datei fehlt B oder A selbst.
+async fn checked_again_when_the_file_arrives(missing_at_a: bool) {
+    let d = tmp("check");
+    let content = bytes(70_000, 11);
+    let (owner, other) = match missing_at_a {
+        true => ("dev-b", "dev-a"),
+        false => ("dev-a", "dev-b"),
+    };
+    let mut full = open_lib(&d.0, owner);
+    full.ensure_library_id().unwrap();
+    let hash = attach(&mut full, "Plan.bin", &content, now_ms() - MIN);
+    let empty = twin(&full, &d.0, other);
+    let sc = twin(&full, &d.0, "dev-c");
+    copy_dir(
+        &d.0.join(owner).join("attachments"),
+        &d.0.join("dev-c/attachments"),
+    );
+    // Vom Gegenüber kommt die Datei immer falsch an: Wem sie fehlt, der gibt auf.
+    let hooks = || TestHooks {
+        corrupt_every_chunk: true,
+        auto_check_quiet_ms: Some(300),
+        ..Default::default()
+    };
+    let full = launch(&d.0, full, owner, hooks(), true).await;
+    let empty = launch(&d.0, empty, other, hooks(), true).await;
+    let c = launch(&d.0, sc, "dev-c", TestHooks::default(), true).await;
+    let (a, b) = match missing_at_a {
+        true => (&empty, &full),
+        false => (&full, &empty),
+    };
+    connect(a, b, true).await;
+    assert_ne!(a.root(), b.root());
+    let done = || a.hooks.stats.checks_done.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(done(), 1, "ohne Änderung keine weitere Prüfung");
+
+    // `full` hat nur diese eine Sitzung; `empty` prüft womöglich auch mit C.
+    pair(&c, &empty).await;
+    let sent = |n: &Node| n.hooks.stats.sent_counts().get("files_arrived").copied();
+    let roots = || full.hooks.stats.sent_counts()["digest_root"];
+    let before = roots();
+    empty.connect(&c);
+    wait_until(DONE, "Anhang von C", || {
+        att_bytes(&empty.store.lock().unwrap(), &hash).is_some()
+    })
+    .await;
+    wait_until(DONE, "erneut geprüft", || roots() > before).await;
+    assert_eq!(a.root(), b.root());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(roots(), before + 1);
+    assert_eq!(sent(a), None);
+    assert_eq!(sent(b), (!missing_at_a).then_some(1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn difference_is_checked_again_when_the_file_arrives_there() {
+    checked_again_when_the_file_arrives(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn difference_is_checked_again_when_the_file_arrives_here() {
+    checked_again_when_the_file_arrives(true).await;
+}
+
+/// `stop` beendet eine laufende Berechnung oder wartet auf sie; danach ist die Leseverbindung zu.
+/// Ein Fehler der Gegenstelle ist das nicht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_ends_a_running_check() {
+    // Einmal endet sie, während `stop` noch auf die Sitzung wartet, einmal erst danach.
+    for delay in [300, 4000] {
+        let d = tmp("check");
+        let (sa, _) = library(&d.0, 20);
+        let sb = twin(&sa, &d.0, "dev-b");
+        let hold = flag(true);
+        let _release = Release(hold.clone());
+        let hooks = TestHooks {
+            hold_digest: Some(hold.clone()),
+            ..Default::default()
+        };
+        let a = launch(&d.0, sa, "dev-a", hooks, true).await;
+        let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+        pair(&a, &b).await;
+        b.connect(&a);
+        let ib = b.id();
+        wait_until(DONE, "A rechnet", || held_digests(&a) == 1).await;
+        let release = tokio::spawn({
+            let hold = hold.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                hold.store(false, Ordering::SeqCst);
+            }
+        });
+        let store = a.store.clone();
+        a.run.stop().await;
+        assert!(!hold.load(Ordering::SeqCst), "stop kam zu früh zurück");
+        let peers = store.lock().unwrap().sync_peers().unwrap();
+        let peer = peers.iter().find(|p| p.device_id == ib).unwrap();
+        assert_eq!(peer.last_error, "");
+        // SQLite löscht das WAL, wenn die letzte Verbindung schließt.
+        *store.lock().unwrap() = Store::placeholder().unwrap();
+        assert!(!d.0.join("dev-a/weile.db-wal").exists());
+        release.await.unwrap();
+        b.run.stop().await;
+    }
 }
 
 /// Die Zeitgrenze von `check_now` zählt nur Zeit ohne Fortschritt: Solange Anhang-Stücke dieser

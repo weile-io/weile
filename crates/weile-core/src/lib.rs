@@ -25,8 +25,8 @@ mod store;
 pub mod sync;
 pub use sync::{
     bucket_of, differing_buckets, digest_from_objects, ChangeEntry, ChangeKind, ChangePackage,
-    ImportReport, MaterializeStats, PackageEntry, PurgeQuestion, SyncConflict, SyncDigest,
-    SyncObject, SyncPeer,
+    DigestState, ImportReport, LibraryView, MaterializeStats, PackageEntry, PurgeQuestion,
+    SyncConflict, SyncDigest, SyncObject, SyncPeer,
 };
 
 pub use agent_log::{AgentLogEntry, AgentLogRef};

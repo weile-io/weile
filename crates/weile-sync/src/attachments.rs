@@ -271,7 +271,10 @@ impl Exchange {
             Err(e) => Err(e),
         };
         match r {
-            Ok(()) => self.fetch.check = true,
+            Ok(()) => {
+                self.node.att_arrived.fetch_add(1, Ordering::SeqCst);
+                self.fetch.check = true;
+            }
             Err(weile_core::Error::Invalid(_)) => {
                 self.node
                     .hooks
@@ -391,6 +394,17 @@ where
         .await
         .map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?
         .map_err(SyncError::Io)
+}
+
+/// Wie `blocking`, für Arbeit mit eigenem Fehlertyp.
+pub(crate) async fn blocking_result<T, F>(f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?
 }
 
 /// Länge der Teildatei (`None`, wenn es keine gibt). Länger als `size` → gelöscht (`None`).

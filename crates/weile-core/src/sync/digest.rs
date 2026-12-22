@@ -2,16 +2,18 @@
 //! Prüfwerte der Objekte, um zu sehen, worin sie sich nach dem Abgleich noch unterscheiden.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::log::{ChangeEntry, ChangeKind};
+use super::log::{vector_of, ChangeEntry, ChangeKind};
 use super::package::{ChangePackage, SyncObject};
 use super::record::read_entry;
 use super::sets;
-use crate::attachments::{file_path, is_hash};
+use crate::attachments::{file_path, is_hash, missing_in, references_in};
 use crate::blocks::canonical;
 use crate::{Error, Result, Store};
 
@@ -46,11 +48,7 @@ fn parse_opt(s: Option<String>) -> Result<Value> {
 }
 
 /// Ungeordnete Menge von Zeilen als sortierte Liste `"<uid>:<rev>"`.
-fn versions_of(
-    out: &mut BTreeMap<String, Vec<String>>,
-    sql: &str,
-    c: &rusqlite::Connection,
-) -> Result<()> {
+fn versions_of(out: &mut BTreeMap<String, Vec<String>>, sql: &str, c: &Connection) -> Result<()> {
     let mut st = c.prepare(sql)?;
     let rows = st.query_map([], |r| {
         Ok((
@@ -70,10 +68,106 @@ fn digest_of(state: Value, versions: &[String]) -> String {
     sha_hex(canonical(&json!({"state": state, "versions": versions})).as_bytes())
 }
 
-impl Store {
-    /// Prüfwerte aller Objekte (`None`) oder nur die eines Fachs, nach Schlüssel sortiert.
-    pub fn object_digests(&self, bucket: Option<u8>) -> Result<BTreeMap<String, String>> {
-        let c = &self.conn;
+/// Prüfwerte aller Objekte und der Versionsvektor, für den sie stehen, aus demselben Stand.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DigestState {
+    pub vector: BTreeMap<String, i64>,
+    pub objects: BTreeMap<String, String>,
+    /// Zu mindestens einem Anhang fehlt hier die Datei; kommt sie an, ändert sich sein Prüfwert,
+    /// ohne dass der Vektor steigt.
+    pub files_missing: bool,
+}
+
+/// Lesender Blick auf eine Bibliothek über irgendeine Verbindung: die des `Store`
+/// ([`Store::view`]) oder eine eigene ([`Store::open_reader`]), damit der gemeinsame `Store`
+/// währenddessen frei bleibt.
+pub struct LibraryView<'a> {
+    conn: &'a Connection,
+    attachments: Option<&'a Path>,
+}
+
+/// Anhang ohne Datei: Zeile und Versionen, falls sie doch noch da ist.
+struct Absent {
+    key: String,
+    row: Map<String, Value>,
+    versions: Vec<String>,
+}
+
+impl<'a> LibraryView<'a> {
+    /// `attachments` ist der Ordner der Anhänge ([`Store::attachments_dir`]).
+    pub fn new(conn: &'a Connection, attachments: Option<&'a Path>) -> LibraryView<'a> {
+        LibraryView { conn, attachments }
+    }
+
+    /// Prüfwerte und Versionsvektor in einer Lesetransaktion: Was währenddessen geschrieben wird,
+    /// steht in keinem von beiden. `pinned` wird gerufen, sobald der Stand feststeht.
+    ///
+    /// Ob die Datei eines Anhangs da ist, steht nicht in der Datenbank. Kommt eine währenddessen
+    /// an, zählt sie als da; ebenso eine, die inzwischen anders heißt (ein eingespielter Datensatz
+    /// hat die Endung geändert).
+    pub fn digest_state(&self, pinned: impl FnOnce()) -> Result<DigestState> {
+        let tx = self.conn.unchecked_transaction()?;
+        let vector = vector_of(&tx)?;
+        pinned();
+        let (mut objects, mut absent) = self.object_digests(None)?;
+        tx.finish()?;
+        if !absent.is_empty() {
+            // Außerhalb der Transaktion: der Stand von jetzt.
+            let mut st = self
+                .conn
+                .prepare("SELECT ext FROM attachments WHERE hash = ?1")?;
+            let mut still = Vec::new();
+            for mut a in absent {
+                let ext = match &a.row["hash"] {
+                    Value::String(h) => optional(st.query_row([h], |r| r.get::<_, String>(0)))?,
+                    _ => None,
+                };
+                if self.is_present(&a.row["hash"], &ext.into()) {
+                    a.row.insert("present".into(), Value::Bool(true));
+                    objects.insert(a.key, digest_of(Value::Object(a.row), &a.versions));
+                } else {
+                    still.push(a);
+                }
+            }
+            absent = still;
+        }
+        Ok(DigestState {
+            vector,
+            objects,
+            files_missing: !absent.is_empty(),
+        })
+    }
+
+    /// `PRAGMA integrity_check`: leer, wenn die Datenbank in Ordnung ist, sonst die gemeldeten
+    /// Probleme.
+    pub fn integrity_problems(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("PRAGMA integrity_check")?;
+        let rows = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(if rows == ["ok"] { Vec::new() } else { rows })
+    }
+
+    /// Siehe [`Store::missing_attachments`].
+    pub fn missing_attachments(&self) -> Result<Vec<String>> {
+        missing_in(self.conn, self.attachments)
+    }
+
+    fn is_present(&self, hash: &Value, ext: &Value) -> bool {
+        match (self.attachments, hash, ext) {
+            (Some(dir), Value::String(h), Value::String(e)) if is_hash(h) => {
+                file_path(dir, h, e).is_file()
+            }
+            _ => false,
+        }
+    }
+
+    /// Siehe [`Store::object_digests`]; dazu die Anhänge, deren Datei fehlt.
+    fn object_digests(
+        &self,
+        bucket: Option<u8>,
+    ) -> Result<(BTreeMap<String, String>, Vec<Absent>)> {
+        let c = self.conn;
         let want = |key: &str| bucket.is_none_or(|b| bucket_of(key) == b);
         let held: BTreeSet<String> = c
             .prepare("SELECT document_id FROM sync_held")?
@@ -108,7 +202,7 @@ impl Store {
             if !want(&key) {
                 continue;
             }
-            let state = self.document_state(id)?;
+            let state = document_state(c, id)?;
             let mut v = doc_versions.remove(id).unwrap_or_default();
             v.sort();
             out.insert(key, digest_of(state, &v));
@@ -253,11 +347,12 @@ impl Store {
         // Verwaiste Anhänge (kein Block, keine Blockversion verweist darauf) zählen nicht: Wann
         // ein Gerät sie aufräumt, hängt davon ab, welche seiner Gegenstellen gerade abgeglichen
         // sind (U7); die Prüfung soll diesen Zeitpunkt nicht sehen.
-        let referenced = self.referenced_attachments()?;
+        let referenced = references_in(c)?;
         let orphan = |key: &str| {
             key.strip_prefix("att:")
                 .is_some_and(|h| !referenced.contains(h))
         };
+        let mut absent = Vec::new();
         let mut set_versions = sets::versions(c)?;
         for kind in sets::KINDS {
             for (key, mut row) in sets::visible_rows(c, kind)? {
@@ -268,17 +363,18 @@ impl Store {
                     set_versions.remove(&key);
                     continue;
                 }
-                if kind == ChangeKind::Attachment {
-                    let present = match (self.attachments_dir.as_deref(), &row["hash"], &row["ext"])
-                    {
-                        (Some(dir), Value::String(h), Value::String(e)) if is_hash(h) => {
-                            file_path(dir, h, e).is_file()
-                        }
-                        _ => false,
-                    };
-                    row.insert("present".into(), Value::Bool(present));
-                }
                 let v = set_versions.remove(&key).unwrap_or_default();
+                if kind == ChangeKind::Attachment {
+                    let present = self.is_present(&row["hash"], &row["ext"]);
+                    row.insert("present".into(), Value::Bool(present));
+                    if !present {
+                        absent.push(Absent {
+                            key: key.clone(),
+                            row: row.clone(),
+                            versions: v.clone(),
+                        });
+                    }
+                }
                 out.insert(key, digest_of(Value::Object(row), &v));
             }
         }
@@ -288,48 +384,59 @@ impl Store {
                 out.insert(key, digest_of(Value::Null, &v));
             }
         }
-        Ok(out)
+        Ok((out, absent))
+    }
+}
+
+/// Zustand eines Dokuments aus den Zustandszeilen (ohne lokale und abgeleitete Felder).
+fn document_state(c: &Connection, id: &str) -> Result<Value> {
+    let meta: Option<(String, i64, String, String, Option<i64>)> = optional(c.query_row(
+        "SELECT title, anchor_at, anchor_tz, kind, deleted_at FROM documents WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    ))?;
+    let Some((title, anchor_at, anchor_tz, kind, deleted_at)) = meta else {
+        return Ok(Value::Null);
+    };
+    let structure: Option<String> = optional(c.query_row(
+        "SELECT structure FROM document_structure WHERE document_id = ?1",
+        [id],
+        |r| r.get(0),
+    ))?;
+    let mut blocks = Map::new();
+    let mut st =
+        c.prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
+    let rows = st.query_map([id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (bid, btype, props, content) = row?;
+        blocks.insert(
+            bid,
+            json!({"type": btype, "props": parse(&props)?, "content": parse_opt(content)?}),
+        );
+    }
+    Ok(json!({
+        "title": title, "anchor_at": anchor_at, "anchor_tz": anchor_tz,
+        "kind": kind, "deleted_at": deleted_at,
+        "structure": parse_opt(structure)?, "blocks": blocks,
+    }))
+}
+
+impl Store {
+    /// Blick über die Verbindung dieses `Store`.
+    pub fn view(&self) -> LibraryView<'_> {
+        LibraryView::new(&self.conn, self.attachments_dir.as_deref())
     }
 
-    /// Zustand eines Dokuments aus den Zustandszeilen (ohne lokale und abgeleitete Felder).
-    fn document_state(&self, id: &str) -> Result<Value> {
-        let c = &self.conn;
-        let meta: Option<(String, i64, String, String, Option<i64>)> = optional(c.query_row(
-            "SELECT title, anchor_at, anchor_tz, kind, deleted_at FROM documents WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        ))?;
-        let Some((title, anchor_at, anchor_tz, kind, deleted_at)) = meta else {
-            return Ok(Value::Null);
-        };
-        let structure: Option<String> = optional(c.query_row(
-            "SELECT structure FROM document_structure WHERE document_id = ?1",
-            [id],
-            |r| r.get(0),
-        ))?;
-        let mut blocks = Map::new();
-        let mut st =
-            c.prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
-        let rows = st.query_map([id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-            ))
-        })?;
-        for row in rows {
-            let (bid, btype, props, content) = row?;
-            blocks.insert(
-                bid,
-                json!({"type": btype, "props": parse(&props)?, "content": parse_opt(content)?}),
-            );
-        }
-        Ok(json!({
-            "title": title, "anchor_at": anchor_at, "anchor_tz": anchor_tz,
-            "kind": kind, "deleted_at": deleted_at,
-            "structure": parse_opt(structure)?, "blocks": blocks,
-        }))
+    /// Prüfwerte aller Objekte (`None`) oder nur die eines Fachs, nach Schlüssel sortiert.
+    pub fn object_digests(&self, bucket: Option<u8>) -> Result<BTreeMap<String, String>> {
+        Ok(self.view().object_digests(bucket)?.0)
     }
 
     /// Wurzel und 256 Fachwerte über alle Objekte.
@@ -447,14 +554,9 @@ impl Store {
         Ok(pkg)
     }
 
-    /// `PRAGMA integrity_check`: leer, wenn die Datenbank in Ordnung ist, sonst die gemeldeten
-    /// Probleme.
+    /// Siehe [`LibraryView::integrity_problems`].
     pub fn integrity_problems(&self) -> Result<Vec<String>> {
-        let mut st = self.conn.prepare("PRAGMA integrity_check")?;
-        let rows = st
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(if rows == ["ok"] { Vec::new() } else { rows })
+        self.view().integrity_problems()
     }
 }
 

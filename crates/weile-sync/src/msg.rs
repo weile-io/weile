@@ -26,13 +26,19 @@ pub(crate) enum Msg {
     Objects(ChangePackage),
     /// Prüfung: eigene Prüfwerte (Wurzel und Fächer). `reply = false` ist eine Anfrage; die
     /// Gegenstelle antwortet mit ihren (`reply = true`). Mit `integrity` prüft die Gegenstelle
-    /// vorher ihre Datenbank (`integrity_check`).
+    /// vorher ihre Datenbank (`integrity_check`). `vector` ist der Versionsvektor, für den die
+    /// Prüfwerte stehen: Nur bei gleichen Vektoren sind sie vergleichbar.
     DigestRoot {
         digest: SyncDigest,
+        vector: BTreeMap<String, i64>,
         reply: bool,
         integrity: bool,
     },
-    /// Prüfwerte der Objekte eines Fachs anfragen; Antwort `DigestObjects`.
+    /// Beim letzten beantworteten `DigestRoot` fehlte hier eine Anhangdatei; jetzt ist eine
+    /// angekommen. Der Vektor ändert sich dadurch nicht: Ein Unterschied kann erledigt sein.
+    FilesArrived,
+    /// Prüfwerte der Objekte eines Fachs anfragen, aus denselben wie der letzte beantwortete
+    /// `DigestRoot`; Antwort `DigestObjects`.
     DigestReq {
         bucket: u8,
     },
@@ -98,6 +104,7 @@ impl Msg {
             Msg::Want { .. } => "want",
             Msg::Objects(_) => "objects",
             Msg::DigestRoot { .. } => "digest_root",
+            Msg::FilesArrived => "files_arrived",
             Msg::DigestReq { .. } => "digest_req",
             Msg::DigestObjects { .. } => "digest_objects",
             Msg::RepairReq { .. } => "repair_req",

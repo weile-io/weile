@@ -11,11 +11,12 @@
 //!   Verbund erst nach vollständigem Abgleich, siehe [`crate::Store::gc_attachments_synced`]).
 
 use crate::tr;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -370,6 +371,58 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Siehe [`crate::Store::referenced_attachments`].
+pub(crate) fn references_in(conn: &Connection) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    let mut stmt = conn.prepare(
+        "SELECT props FROM blocks WHERE props LIKE '%attachment:%' \
+         UNION ALL SELECT props FROM block_versions WHERE props LIKE '%attachment:%'",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    for row in rows {
+        let props = row?;
+        let mut rest = props.as_str();
+        while let Some(i) = rest.find(URL_PREFIX) {
+            rest = &rest[i + URL_PREFIX.len()..];
+            if let Some(h) = rest.get(..64).filter(|h| is_hash(h)) {
+                out.insert(h.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Siehe [`crate::Store::missing_attachments`]; `dir` ist der Ordner der Anhänge.
+pub(crate) fn missing_in(conn: &Connection, dir: Option<&Path>) -> Result<Vec<String>> {
+    let Some(dir) = dir else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT u.url, a.ext FROM \
+           (SELECT json_extract(props, '$.url') AS url FROM blocks \
+              WHERE props LIKE '%attachment:%' \
+            UNION SELECT json_extract(props, '$.url') FROM block_versions \
+              WHERE props LIKE '%attachment:%') u \
+         LEFT JOIN attachments a ON a.hash = substr(u.url, 12) \
+         WHERE u.url LIKE 'attachment:%' ORDER BY u.url",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (url, ext) = row?;
+        let Some(hash) = hash_of_url(&url) else {
+            continue;
+        };
+        let present = ext.is_some_and(|ext| file_path(dir, hash, &ext).is_file());
+        if !present {
+            out.push(hash.to_string());
+        }
+    }
+    Ok(out)
+}
+
 impl crate::Store {
     /// Ordner der Anhänge setzen (neben der Datenbank). Ohne ihn gibt es keine Anhänge.
     pub fn with_attachments_dir(mut self, dir: PathBuf) -> Self {
@@ -531,57 +584,15 @@ impl crate::Store {
     /// Regel wie [`Self::gc_attachments`]: `attachment:<hash>` kommt im Text vor). Ein Anhang ohne
     /// Verweis ist verwaist; ob er hier schon aufgeräumt ist, hängt nur vom Zeitpunkt ab (U7).
     #[doc(hidden)]
-    pub fn referenced_attachments(&self) -> Result<std::collections::BTreeSet<String>> {
-        let mut out = std::collections::BTreeSet::new();
-        let mut stmt = self.conn.prepare(
-            "SELECT props FROM blocks WHERE props LIKE '%attachment:%' \
-             UNION ALL SELECT props FROM block_versions WHERE props LIKE '%attachment:%'",
-        )?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        for row in rows {
-            let props = row?;
-            let mut rest = props.as_str();
-            while let Some(i) = rest.find(URL_PREFIX) {
-                rest = &rest[i + URL_PREFIX.len()..];
-                if let Some(h) = rest.get(..64).filter(|h| is_hash(h)) {
-                    out.insert(h.to_string());
-                }
-            }
-        }
-        Ok(out)
+    pub fn referenced_attachments(&self) -> Result<BTreeSet<String>> {
+        references_in(&self.conn)
     }
 
     /// Hashes, auf die ein Block oder eine Blockversion verweist und deren Datei hier fehlt
     /// (auch ohne Metadaten), sortiert. Diese Dateien holt der Abgleich bei den Gegenstellen.
     /// Ohne Anhangordner leer.
     pub fn missing_attachments(&self) -> Result<Vec<String>> {
-        let Some(dir) = self.attachments_dir.as_deref() else {
-            return Ok(Vec::new());
-        };
-        let mut stmt = self.conn.prepare(
-            "SELECT u.url, a.ext FROM \
-               (SELECT json_extract(props, '$.url') AS url FROM blocks \
-                  WHERE props LIKE '%attachment:%' \
-                UNION SELECT json_extract(props, '$.url') FROM block_versions \
-                  WHERE props LIKE '%attachment:%') u \
-             LEFT JOIN attachments a ON a.hash = substr(u.url, 12) \
-             WHERE u.url LIKE 'attachment:%' ORDER BY u.url",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (url, ext) = row?;
-            let Some(hash) = hash_of_url(&url) else {
-                continue;
-            };
-            let present = ext.is_some_and(|ext| file_path(dir, hash, &ext).is_file());
-            if !present {
-                out.push(hash.to_string());
-            }
-        }
-        Ok(out)
+        missing_in(&self.conn, self.attachments_dir.as_deref())
     }
 
     /// Prüft eine empfangene Datei und legt sie als Anhang `hash` ab ([`CheckedFile::check`],

@@ -40,7 +40,7 @@ use weile_core::sync::device;
 use weile_core::sync::peers::write_snapshot;
 use weile_core::{tr, Store, SyncPeer};
 
-use crate::attachments::{b64, blocking, remove_if_exists, CHUNK};
+use crate::attachments::{b64, blocking, blocking_result, remove_if_exists, CHUNK};
 use crate::frame::{read_msg, read_small, write_msg};
 use crate::hello::{check_hello, HelloOutcome};
 use crate::leftovers::snapshot_name;
@@ -457,17 +457,6 @@ fn open_library(
         .with_device(device_id)?
         .with_former_devices(device::former_ids(config_dir))
         .with_attachments_dir(attachments))
-}
-
-/// Wie `blocking`, für Arbeit mit eigenem Fehlertyp.
-async fn blocking_result<T, F>(f: F) -> Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T> + Send + 'static,
-{
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?
 }
 
 /// Festgenagelte Verbindung zu `peer` samt Begrüßung zum Beitreten. Kennt A dieses Gerät noch

@@ -19,7 +19,9 @@ pub(crate) mod tree;
 
 pub use conflicts::SyncConflict;
 pub use deletion::PurgeQuestion;
-pub use digest::{bucket_of, differing_buckets, digest_from_objects, SyncDigest};
+pub use digest::{
+    bucket_of, differing_buckets, digest_from_objects, DigestState, LibraryView, SyncDigest,
+};
 pub use log::{ChangeEntry, ChangeKind};
 #[doc(hidden)]
 pub use materialize::MaterializeStats;

@@ -89,11 +89,13 @@ mod tests {
         let msgs = vec![
             Msg::Bye,
             Msg::DigestReq { bucket: 7 },
+            Msg::FilesArrived,
             Msg::DigestRoot {
                 digest: weile_core::SyncDigest {
                     root: "r".into(),
                     buckets: vec!["b".into()],
                 },
+                vector: [("dev-a".to_string(), 3)].into(),
                 reply: false,
                 integrity: true,
             },
