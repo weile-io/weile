@@ -40,9 +40,10 @@ with a fresh library and made-up notes.
 ## Suggesting a feature
 
 Open an issue that describes the **problem** you want to solve, not only the solution you have
-in mind. Weile has a deliberate focus: time is the point of reference, everything stays local,
-and there is no sync or multi-user mode in the current scope
-([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 1). Suggestions that change that focus are
+in mind. Weile has a deliberate focus: time is the point of reference, and everything stays local.
+Sync between a person's own computers in the same network is in scope and exists in test builds (DEV
+and TEST) so far; a server, an account or a multi-user mode is not
+([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), sections 1 and 6.21). Suggestions that change that focus are
 welcome as a discussion, but may be declined.
 
 ## Pull requests are welcome

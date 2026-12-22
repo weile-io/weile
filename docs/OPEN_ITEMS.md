@@ -506,6 +506,13 @@ order; details in the sections named.
     is opened next, the copy keeps the ID and both can write under it. The same holds for two equally
     new copies opened in turn with a crash before the mark is written. The session pause ("behind its
     own history") is the safety net; it only helps while the copy has fewer entries than its peers know.
+  - **A whole profile set back** (Time Machine, system image, VM snapshot) takes `device.json` and the
+    library back together, so nothing looks wrong. If the device writes more than it lost before it
+    meets the others, the pause does not trigger either, and log entries stand for different content.
+    The check finds that, cannot repair it (`Error::LogTaken`), and both devices show the difference
+    and which device has to join again, until they are equal (ARCHITECTURE.md 6.21b). Not recognised
+    by itself before the first check. If the entries came through a third device, one of the other two
+    has to join again as well; the text says so.
   - Of two equally new copies, the one edited first keeps the ID; the other gets a new one on its next
     opening and has to be paired again. Nothing is lost.
   - Deleting `device.json` gives every library a new ID; all devices have to be paired again.
@@ -516,7 +523,8 @@ order; details in the sections named.
   - A library used alternately by two installations (an external drive between two computers, or DEV
     and TEST) gets a new ID and loses its pairing at each change, even without an edit in between:
     each installation only trusts IDs from its own `device.json`. Accepted; nothing is lost, only
-    pairing is needed again.
+    pairing is needed again. Backups do not pile up because of it: locally the retention counts over
+    all tags, in the second location foreign copies go after 12 months (6.11).
 - **Purged attachment reused at about the same time (U7):** if a note with an attachment is
   purged on one device while another device reuses the same attachment in another note, a device
   that already cleaned up can end up with a reference but no metadata or file until the next
@@ -527,8 +535,10 @@ order; details in the sections named.
   referenced hashes.
 - **From the final review of 3a:** M4, M6, M7 and M9 are done in 3b. M8 remains (`epochs` may get an
   entry after `forget_peer`, `forgotten` grows without bound; harmless).
-- **Backups without a device tag** (made before stage 3a, or at start-up before 3b) stay in the
-  second backup location for 12 months: they could be from another device of the same library.
+- **Backups without a device tag** (made before stage 3a, or at start-up before 3b) and those of other
+  devices stay in the second backup location for 12 months. In the local folder a device that is only
+  known through another one (not paired directly) keeps its copies of the last seven days for sure; older
+  ones count together with this device's, if both use the same folder.
 - **Settings the spec does not mention** are classified provisionally: `graphLocal`, `graphView`,
   `tasks.*`, `timelineAxisZoom` and `timelineEvents` stay on the device, `calendar.myEmails` and
   `unlinkedHidden` are shared, `derived_version` belongs to the database file. Confirm before
@@ -565,7 +575,9 @@ order; details in the sections named.
 - Implemented on 22.12.2026 (ARCHITECTURE.md 6.21b and 6.21c, UI.md 7c6), not part of a release,
   visible only in DEV and TEST builds. Verified with automated tests on Linux: two managers in one
   process over `127.0.0.1` with a keychain in memory, the interface in jsdom and Chromium, mDNS by
-  hand in the container.
+  hand in the container. In addition two real instances of the app were driven against each other in the
+  container (own network namespace, session bus and gnome-keyring each): search, pairing, join, edits
+  both ways, restart, large attachments, an open deletion question, a profile set back, restore.
 - **Only on real devices:** everything in [SYNC_TESTING.md](SYNC_TESTING.md). In particular:
   - The real keychains of Windows and macOS. An ad-hoc signed build may be asked again after every
     update.
@@ -578,7 +590,10 @@ order; details in the sections named.
   - mDNS next to the system's own service on Windows and macOS (port 5353), over real Wi-Fi, and
     sleep, wake and changing networks.
   - A join in the real app: note windows closing, reload, agent and mail pausing, second backup
-    location, quitting in every phase; the native dialogs around the five library commands.
+    location, quitting at the code and while attachments arrive; the native dialogs around the five
+    library commands (restore, create from a backup, open another one, the question about its lock,
+    move). Not in the checklist: quitting while the library itself is loaded or replaced, which is over
+    too quickly with a small library; that was only tried in the container.
   - Bringing the window to the front for a code; `inert`, focus and clipboard in WebView2 and
     WKWebView; the event wiring in `AppSink` (no automated test).
   - Own addresses with a real VPN, WSL, Docker or Hyper-V; the card names are from knowledge.
@@ -590,8 +605,13 @@ order; details in the sections named.
   `missing_attachments` after every import (0.07 s), and reading and importing records when a check
   really repairs something. Without WAL (some network drives) everything runs under the lock.
 - **Known limits until stage 4:** see "Stage 4 has to bring" below. An open note overwrites what
-  arrived from the other device with its next save (V1); only the history keeps it. If a change arrives
-  while the user is typing, the save can come before the notice, so that none appears.
+  arrived from the other device with its next save (V1); only the history keeps it (a version of another
+  device is always a point there). If a change arrives while the user is typing, the save can come before
+  the notice, so that none appears.
+- **Open deletion questions** are left out of the check on all devices until they are answered (stage 4),
+  together with attachments used only there. If a device lost a part of the versions such a question is
+  about, the check would not notice until then. After "keep" on a device that already cleaned up the
+  attachment, its record comes back with the next repair, not at once.
 - **Accepted (rulings):**
   - R13: a library used alternately by two installations loses its pairing at each change (2l).
   - R17: two equally new, never edited copies of a library share device ID and key. "Create new key"
@@ -615,6 +635,10 @@ order; details in the sections named.
   - `Checked` compares the library once before a command, not under the lock of the write (device
     settings, mail, calendar refresh; not notes). `Db::shared()` is safe only by convention.
   - Cancelling waits for a running mail fetch (up to 20 s) and for closing windows.
+  - Fetching mail pauses for a join but not for a library switch (older than sync): a fetch that is
+    running during "Open another library" can put the remaining mails into the new library.
+  - Quitting in the middle of a join can leave an entry on the other device without a message: signing off
+    may take 5 s, quitting allows 1.9 s.
   - PROD builds carry the macOS text about syncing notes, too. A calendar subscription on a local
     address could therefore bring up that sentence.
 - **Deferred, network core:**
@@ -622,13 +646,18 @@ order; details in the sections named.
     that moment costs a needless reconnect. A link that needs more than 30 s for one TLS record (16 KiB)
     counts as dead.
   - A peer with a new key reads as "not reachable at any address", because every failed handshake while
-    dialling does. A library locked for long on the other side can count as rejected attempts.
+    dialling does; the text names the case. A library locked for long on the other side can count as rejected attempts.
   - `leave` with an unreadable library names device IDs instead of names. If the final confirmation of
     a pairing is lost, one side can miss it; pairing again repairs that.
   - A device reachable at two addresses with a slow handshake may show "not reachable" for a moment.
   - A device that vanishes without a goodbye stays in the list until its records expire (120 s).
   - A cancelled join cannot stop the other device from finishing a snapshot it is producing.
-  - A short check can report a false difference once if a third device repairs at the same moment.
+  - If a third device repairs at the same moment, a check with repair can report a difference that is
+    already gone; the next check corrects it. A short check alone reports nothing (R21), except after a
+    repair that failed.
+  - If IPv4 fails for a join on all network cards while IPv6 works, there is no error message of its own.
+  - After joining again, the old entry of the device on the others keeps its red line ("not the same
+    content") until someone removes it there or the app restarts.
   - A file the user adds by hand while another device waits for the same content arrives there only
     after a reconnect.
 - **Deferred, interface:**

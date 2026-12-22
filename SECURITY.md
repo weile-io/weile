@@ -45,7 +45,8 @@ Notes, contact details and the MCP token are stored unencrypted in the database 
 **What it relies on**
 
 - Nothing listens unless sync is turned on and not paused. Then one TCP port is open on all network
-  interfaces (47332 in TEST, 47333 in DEV builds).
+  interfaces (47332 in TEST, 47333 in DEV builds). For the search it also takes part in mDNS: UDP port
+  5353, multicast in the local network, shared with the system's own service.
 - TLS 1.3 only. Both sides present a self-signed Ed25519 key; a device is recognised by the SHA-256
   fingerprint of that key, never by name or address. A key that is not paired is rejected before a
   single sync message is read.

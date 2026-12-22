@@ -398,8 +398,10 @@ preview the view says that sync is only available in the desktop app.
 - **State in one line** at the top, in plain words, with an icon. What the user has to fix comes
   before everything else, then "Syncing with …", "Synced with Mac · 2 min ago", "Mac not reachable
   for 3 hr". With several devices one reachable device is enough for "Synced"; the others show it on
-  their cards. Below it: what waits for a decision (conflicts and deletions, as numbers only until
-  stage 4). A permanent notice says that this is a test version and that the same note must not be
+  their cards. While attachment files are still on their way, both devices say so ("Sending attachments
+  to …", "Loading attachments from …") instead of "Synced". Below it: what waits for a decision
+  (conflicts and deletions, only explained until stage 4; an open deletion question is not a
+  difference). A permanent notice says that this is a test version and that the same note must not be
   edited on both devices at once.
 - **Problems name their way out:** keychain locked → "Try again"; key missing or unusable, or this
   device was removed → "Create new key …"; port taken → a field for another port. The raw error is
@@ -408,7 +410,8 @@ preview the view says that sync is only available in the desktop app.
   key) and **Leave**. Each device is a card with its state, advice, "Check everything now", "Sync
   everything again" and "Remove …". Results stay: "Everything matches: 1,234 notes, 56 people, 789
   attachments, checked at 14:32", or how many entries differ with up to five titles, and "Save
-  diagnostics …" (no note content). A clock difference of five minutes or more is mentioned.
+  diagnostics …" (no note content). A difference that could not be repaired stays until a later check
+  finds none; if only joining again helps, the card says on which device. A clock difference of five minutes or more is mentioned.
 - **Nothing found:** after 15 seconds a checklist, most likely cause first (same network, other device
   on, macOS permission, Windows firewall, address by hand).
 - **"Add device"** opens this device for pairing for five minutes, with a countdown, its name and the
@@ -439,11 +442,12 @@ cannot be saved, nothing starts, and "Copy text" rescues it.
   The focus goes to the heading, never to a button: the dialog can appear in the middle of typing,
   and `Enter` must not confirm it.
 - **Progress:** connecting, preparing, "Loading: 12 MB of 40 MB", replacing (can no longer be
-  cancelled), "Loading 3 more attachments …".
+  cancelled), "Loading 3 more attachments: 25 MB of 210 MB".
 - **Failures** each have their own sentence and next step, and say "Nothing has changed on this
   device." only if that is certain.
 - **Afterwards** a notice names the "before sync" backup (30 days, under Backups) and other devices
-  that still list this one under its old entry.
+  that still list this one under its old entry. Notices from earlier attempts go when a new one starts
+  here or arrives from another device; "… is now connected" also goes when that device leaves again.
 
 **Badge** in the header, only while sync is on: an icon for the state, plus the number of open
 decisions (99+ at most). Tooltip and screen-reader text give the state in words. It opens the view.
@@ -455,8 +459,12 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
   from what was last loaded or saved here.
 - A window that still shows a replaced library says so at the bottom, with "Reload" and, if text is
   unsaved, "Copy text". Not a dialog, so the text stays readable.
-- Restoring a backup warns that this device leaves the group; "Create library from backup" says that
-  the new library is not part of it.
+- Restoring a backup warns that this device leaves the group, and whether "Reconnect" or only joining is
+  possible afterwards: that depends on the library ID in the backup, not on its name. After the reload a
+  notice says that sync is off and leads to the view. "Create library from backup" says that the new
+  library is not part of the group.
+- Texts mention "Reconnect" (nothing is replaced) wherever the library is the same: after leaving, after
+  a new key, and next to "Add device" if every device found has the same library.
 
 ## 7d. Settings (13.12.2026)
 

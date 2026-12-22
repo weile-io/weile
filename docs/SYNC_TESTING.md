@@ -2,8 +2,9 @@
 
 Stand 22.12.2026 (Etappe 3b). Hier steht alles, was sich ohne deine beiden Rechner nicht prüfen
 ließ: das echte Netz, Firewall und Systemabfragen, die Schlüsselbunde, Ruhezustand und echte
-Fenster. Geprüft ist bisher nur mit automatischen Tests auf einem Linux-Rechner; was unter
-„Zu sehen“ steht, folgt aus dem Code und ist auf echten Geräten noch **nicht** gesehen worden.
+Fenster. Geprüft ist bisher nur auf einem Linux-Rechner, mit automatischen Tests und mit zwei echten
+Weile-Fenstern in einem nachgebauten Netz; was unter „Zu sehen“ steht, ist auf Windows und macOS noch
+**nicht** gesehen worden.
 
 - **Kurzer Durchgang:** nur die zehn Schritte mit **★**, in dieser Reihenfolge. Dafür brauchst du
   vorher Teil A.
@@ -32,9 +33,10 @@ Der TEST-Build („Weile Test“, im Fenstertitel „Weile (TEST)“) hat eigene
 echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
 
 - Öffne in „Weile Test“ unter „Speicherort“ **nie** den Ordner deiner echten Bibliothek.
-- Benutze für diesen Test **nicht** `scripts/macos-build-from-source.sh` oder
-  `scripts/windows-build-from-source.ps1`. Beide bauen die PROD-Version: Darin gibt es keinen Sync,
-  und sie öffnet deine echte Bibliothek und hebt sie auf das neue Schema.
+- Benutze für diesen Test **nicht** die Scripts zum Selbstbauen (`scripts/macos-build-from-source.sh`
+  und `windows-build-from-source.ps1`; das zweite gibt es nur in `main`). Sie holen `main` und bauen
+  die PROD-Version: Darin gibt es keinen Sync, und sie öffnet deine echte Bibliothek. Sobald dieser
+  Zweig in `main` ist, hebt sie sie auch auf das neue Schema.
 
 ### TEST-Build besorgen
 
@@ -49,9 +51,10 @@ Umgebung `test` lassen, starten. Nach dem Lauf liegen unten auf seiner Seite `we
 - Mac: `.dmg` öffnen, „Weile Test“ nach „Programme“ ziehen, starten. macOS weigert sich beim ersten
   Mal; dann in den Systemeinstellungen unter „Datenschutz & Sicherheit“ erlauben.
 
-**Weg 2: selbst bauen,** wo nicht signierte Downloads gesperrt sind. Gebraucht wird, was auch die beiden
-Scripts oben brauchen (Git, Rust, Node.js 22; Windows: Visual Studio Build Tools mit C++, Mac: Xcode
-Command Line Tools). Nimm einen eigenen Ordner, nicht `weile-src`.
+**Weg 2: selbst bauen,** wo nicht signierte Downloads gesperrt sind. Gebraucht werden Git, Rust ab 1.94,
+Node.js 22 und unter Windows die Visual Studio Build Tools mit C++, auf dem Mac die Xcode Command Line
+Tools. Welches Rust da ist, zeigt `rustc --version`; ist es älter, hilft `rustup update stable`. Nimm
+einen eigenen Ordner, nicht `weile-src`.
 
 Mac (Terminal):
 
@@ -168,8 +171,8 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ### 7. Dasselbe mit eingeschaltetem VPN
 
-- **Tun:** Falls du ein VPN benutzt: am PC einschalten, Schritt 6 wiederholen, danach am Mac mit VPN.
-  Danach VPN aus.
+- **Tun:** Falls du ein VPN benutzt: am PC einschalten und Schritt 6 wiederholen. Dann am PC aus- und am
+  Mac einschalten und Schritt 6 noch einmal wiederholen. Danach VPN auf beiden aus.
 - **Zu sehen:** Die erste angezeigte Adresse ist weiter die aus deinem WLAN, nicht die des VPN; weitere
   stehen in Klammern. Manche VPN sperren das lokale Netz ganz; dann ist „antwortet nicht“ richtig.
 - **Gesehen:** ☐  VPN-Programm: ____________  erste Adresse: ____________
@@ -206,13 +209,19 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
      nach vorn (bitte einmal so ausprobieren).
   3. Am Mac Fortschritt, dann „Weile lädt neu …“ und die Notizen vom PC. Foto und PDF öffnen sich.
   4. Der Hinweis, dass die alte Bibliothek unter „Backups“ als „vor Sync“ steht. Sie steht dort
-     wirklich, die Datei mit `vor-sync` im Namen liegt im Ordner aus Schritt 8, und eine Kopie am
+     wirklich, und in dem Ordner, den „Backups“ als „Ort“ nennt, liegt eine Datei mit `vor-sync` im
+     Namen. Nur wenn du Schritt 8 gemacht hast: Das ist der Ordner von dort, und eine Kopie liegt am
      zweiten Sicherungsort.
-  5. Das Notizfenster hat sich geschlossen. Der Zugang für KI-Agenten ist wieder an.
+  5. Nur wenn du Schritt 8 gemacht hast: Das Notizfenster hat sich geschlossen, der Zugang für
+     KI-Agenten ist wieder an.
   6. Auf beiden „Abgeglichen mit … · gerade eben“.
-- **Voller Durchgang, mit „Großer Anhang“:** Sobald am Mac „Noch … Anhänge werden geladen“ steht, Weile
-  dort ganz beenden und neu starten. Die Notizen vom PC sind da, Sync ist an, die fehlenden Dateien
-  kommen nach. Der Hinweis aus Punkt 4 erscheint dann nicht, die Sicherung gibt es trotzdem.
+- **Voller Durchgang, mit „Großer Anhang“:** Am Mac steht „Noch … Anhänge werden geladen: … MB von … MB“,
+  am PC „Überträgt Anhänge …“. Jetzt Weile am Mac ganz beenden und neu starten. Die Notizen vom PC
+  sind da, Sync ist an, die fehlenden Dateien kommen nach. Der Hinweis aus Punkt 4 erscheint dann
+  nicht, die Sicherung gibt es trotzdem.
+- **Gut zu wissen:** Beendest du Weile am Mac früher, solange noch die Bibliothek geladen wird, bleibt
+  am Mac alles beim Alten. Am PC kann dann aber ein Eintrag des Macs stehen bleiben, ohne dass es
+  jemand sagt; entferne ihn dort und fange von vorn an.
 - **Gesehen:** 1 ☐  2 ☐  3 ☐  4 ☐  5 ☐  6 ☐  beim Beenden: ☐  ____________________
 
 ### ★ 11. Änderungen gehen in beide Richtungen
@@ -229,7 +238,10 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 - **Zu sehen:** Am PC der Hinweis „Auf einem anderen Gerät geändert. Schließe die Notiz und öffne sie
   neu, bevor du weiterschreibst.“ Nach dem Schließen und Öffnen steht der neue Text da. Beim
   Schreiben in einer Notiz, die sonst niemand ändert, erscheint der Hinweis **nicht**.
-- **Gesehen:** Hauptfenster ☐  eigenes Fenster ☐  ______________________________
+- **Und die Historie:** Ergänze am Mac in der am PC offenen Notiz eine Zeile und schreibe am PC gleich
+  weiter. Die Zeile verschwindet (bekannt, siehe Teil A). In der Historie der Notiz gibt es auf beiden
+  Rechnern einen Stand, der sie zeigt.
+- **Gesehen:** Hauptfenster ☐  eigenes Fenster ☐  Zeile in der Historie ☐  ____________________
 
 ### 13. Prüfen lassen
 
@@ -242,7 +254,8 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 - **Tun:** Am PC eine Notiz mit einer neuen Datei von mehreren hundert MB anlegen. Während sie
   übertragen wird, am Mac Weile ganz beenden, zehn Sekunden warten, neu starten.
-- **Zu sehen:** Bis die Datei da ist, zeigt der Anhang am Mac einen Fehler (ein „wird geladen“ gibt es
+- **Zu sehen:** Am PC „Überträgt Anhänge an …“, am Mac „Lädt Anhänge von …“, bis die Datei da ist. So
+  lange zeigt der Anhang am Mac einen Fehler (ein „wird geladen“ gibt es
   erst ab Etappe 4). Nach dem Neustart geht es von selbst weiter; danach die Notiz schließen und neu
   öffnen, dann öffnet sich die Datei.
 - **Gesehen:** ☐  Größe ____ MB, Dauer etwa ____
@@ -297,7 +310,11 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 - **Tun:** Am PC „Pausieren“ ankreuzen, auf beiden etwas schreiben, nach einer Minute die Pause beenden.
 - **Zu sehen:** In der Pause kommt nichts an, am Mac steht „nicht erreichbar“. Danach kommt alles nach,
   ohne Code.
-- **Gesehen:** ☐  ______________________________
+- **Dasselbe mit einer Löschung:** In der nächsten Pause am PC eine Notiz in den Papierkorb legen und dort
+  „Endgültig löschen …“, am Mac dieselbe Notiz ergänzen, Pause beenden. Auf beiden steht dann „Eine Notiz
+  wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. …“, darüber weiter
+  „Abgeglichen“; die Prüfung aus Schritt 13 sagt „Alles gleich“. Die Notiz gibt es nur noch am Mac.
+- **Gesehen:** ☐  Löschung: ☐  ______________________________
 
 ### 21. Aussehen und Sprache
 
@@ -316,8 +333,10 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   warten, bis sie am PC ist. Am Mac die eben gemachte Sicherung zurückspielen. Danach am Mac „Sync
   einschalten“, am PC „Gerät hinzufügen“, am Mac „Mit einem Gerät verbinden …“ → PC → „Wieder
   verbinden“, Code vergleichen.
-- **Zu sehen:** Vor dem Zurückspielen die Warnung, dass dieses Gerät den Verbund verlässt. Danach fehlt die
-  Notiz am Mac, und Sync ist aus. In der Liste steht der PC mit „Hat dieselbe Bibliothek“, es wird
+- **Zu sehen:** Vor dem Zurückspielen die Warnung, dass dieses Gerät den Verbund verlässt. (Bei der
+  Sicherung „vor Sync“ stünde dort, dass danach nur Beitreten geht: Sie ist eine andere Bibliothek.)
+  Danach fehlt die Notiz am Mac, und ein Hinweis sagt, dass Sync aus ist, mit „Sync öffnen …“. In der
+  Liste steht der PC mit „Hat dieselbe Bibliothek“, es wird
   nichts ersetzt. Nach dem Verbinden ist „Nach der Sicherung“ wieder da.
 - **Danach:** Am PC steht der Mac zweimal in der Liste. Den alten Eintrag (nicht verbunden) entfernen;
   der neue bleibt verbunden.
@@ -329,7 +348,11 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   Ansehen. Dann „Andere Bibliothek öffnen …“ und die bisherige wählen.
 - **Zu sehen:** In der neuen ist Sync aus, und der PC zeigt den Mac als nicht erreichbar. Zurück in der
   bisherigen verbinden sich beide von selbst wieder, ohne Code.
-- **Gesehen:** ☐  ______________________________
+- **Und die Sperre:** Weile fragt nach, wenn eine Bibliothek auf einem anderen Rechner offen ist. Lege
+  dafür, solange die neue offen ist, im Ordner der bisherigen eine Textdatei `weile.lock` mit dem Inhalt
+  `{"host":"anderer-rechner","pid":1,"since":0}` an und öffne sie dann wie oben. Weile nennt den
+  „anderen Rechner“; nach „Trotzdem öffnen“ verbinden sich beide ebenso von selbst.
+- **Gesehen:** ☐  mit Rückfrage ☐  ______________________________
 
 ### 24. Bibliothek verschieben
 
@@ -351,23 +374,29 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ### 26. Neuer Schlüssel von Hand
 
-- **Tun:** Am Mac „Sync → Erweitert → Neuen Schlüssel erzeugen …“ und bestätigen, dann wieder verbinden.
-- **Zu sehen:** Ohne neuen Code kommt der Mac nicht mehr an den PC. Danach steht er dort zweimal; den alten
-  Eintrag entfernen.
+- **Tun:** Am Mac „Sync → Erweitert → Neuen Schlüssel erzeugen …“ und bestätigen. Eine Minute warten. Dann
+  am PC „Gerät hinzufügen“, am Mac „Mit einem Gerät verbinden …“ → PC → „Wieder verbinden“, Code auf
+  beiden bestätigen. Am PC den alten, nicht verbundenen Eintrag des Macs „Entfernen …“.
+- **Zu sehen:** Bis zum neuen Code kommt der Mac nicht mehr an den PC; dort steht „nicht erreichbar“ mit
+  dem Hinweis auf einen neuen Schlüssel. Ersetzt wird nichts. Danach steht der Mac am PC zweimal, bis du
+  den alten Eintrag entfernst.
 - **Gesehen:** ☐  ______________________________
 
 ### 27. Verlassen, wenn der andere da ist
 
-- **Tun:** Am Mac „Verbund verlassen …“.
+- **Tun:** Beide Geräte sind verbunden. Am Mac „Verbund verlassen …“ → „Ja, verlassen“.
 - **Zu sehen:** Sync ist am Mac aus, die Notizen bleiben. Am PC verschwindet der Mac nach wenigen Sekunden
   von selbst.
 - **Gesehen:** ☐  ______________________________
 
 ### 28. Verlassen, wenn der andere aus ist
 
-- **Tun:** Noch einmal verbinden. Am PC Weile beenden, dann am Mac „Verbund verlassen …“.
+- **Tun:** Am Mac „Sync einschalten“, am PC „Gerät hinzufügen“, am Mac „Mit einem Gerät verbinden …“ → PC →
+  „Wieder verbinden“, Code auf beiden bestätigen, bis „Abgeglichen“ dasteht. Dann am PC Weile ganz
+  beenden und am Mac „Verbund verlassen …“ → „Ja, verlassen“. Danach Weile am PC wieder öffnen und dort
+  unter „Sync“ beim Mac „Entfernen …“.
 - **Zu sehen:** Der Mac sagt, dass er den PC nicht erreichen konnte und dass du ihn dort von Hand entfernen
-  sollst. Am PC geht das.
+  sollst. Am PC steht der Mac noch in der Liste und lässt sich entfernen.
 - **Gesehen:** ☐  ______________________________
 
 ---

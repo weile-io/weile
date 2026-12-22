@@ -312,8 +312,11 @@ Known imprecision: because of coalescing, intermediate states within a 30 s wind
 retrieved. That is intended.
 
 History points (for the slider) are the `last_edit` times of all versions; points that fall in the
-middle of another (coalesced) editing phase are dropped, because reconstruction there already
-shows the end of that phase. A `delete` is never coalesced; if another version of the same ID
+middle of another (coalesced) editing phase **of the same device** are dropped, because reconstruction
+there already shows the end of that phase. A version of another device that arrived meanwhile stays a
+point: the end of the phase may already have overwritten it. If other devices wrote in the document,
+phases overlap; `document_at` then orders finished phases by their end. Without versions of other
+devices nothing differs from before. A `delete` is never coalesced; if another version of the same ID
 follows (BlockNote undo, see `docs/spikes/blocknote-ids.md`), it is recorded as a new `create`.
 
 When showing an earlier state, the frontend compares it with the state before:
@@ -906,7 +909,12 @@ backups (so far only a notice in Settings).
   transaction can produce a corrupt copy (howtocorrupt.html 1.2).
 - **When:** on start, if the last backup is older than 24 h, and **always before a schema
   migration** and before a move.
-- **Retention:** 7 daily, 4 weekly, 12 monthly states (proposal).
+- **Retention:** 7 daily, 4 weekly, 12 monthly states (proposal), over all backups of the library in
+  the folder whatever device tag they carry (`backup::prune_library`): a library used in turn on two
+  computers gets a new device ID at each change (6.21), and each computer knows only its last ones. Left
+  alone are backups of paired devices (they prune their own; the folder may be shared) as long as they
+  are younger than 12 months or the newest of their device, and other libraries under a foreign tag. Of
+  an unknown tag the newest also stays for a week.
 - **Verification:** `PRAGMA integrity_check` on every backup; an error is shown in the app.
 - **Target:** default `<library>/backups/`, freely selectable, with a notice that a backup on the
   same disk does not protect against disk failure. Unlike the database itself, a backup may live
@@ -939,8 +947,10 @@ extension).
   store lock: own backups that are missing in the second folder or differ in size are copied via
   `.tmp` + rename and verified (`integrity_check`); attachments are mirrored (only added). Backups
   without the own ID are neither copied nor deleted.
-- **Clean-up** in the second folder with the same retention, restricted to the own ID
-  (`backup::prune_matching`), so several libraries can share one folder.
+- **Clean-up** in the second folder with the same retention, restricted to the own library ID and the
+  tags of this device (`backup::prune_matching`), so several libraries and devices can share one
+  folder. Copies of this library with another tag or none go after 12 months; only the newest of a
+  paired device stays.
 - **Unreachable folder** (drive not mounted) is never created, otherwise the "second" copy would
   silently land on the local disk; attachment folders are created one level at a time, so a drive
   that disappears mid-copy is not recreated either. Error as a backup warning (the same message
@@ -977,7 +987,8 @@ extension).
   and type as headers. There is no command that accepts a path. Largest file 512 MB (goes through
   memory as a whole). It is hashed and written to `attachments/.part` without the store lock
   (`PreparedFile`); under the lock it is only renamed and recorded (`Store::add_prepared`). The
-  same goes for files from agents and mails.
+  same goes for files from agents and mails. What a crash leaves there is deleted when the app opens the
+  library (`Store::sweep_unfinished_attachments`), except files in use and those sync still needs.
 - **Dropping:** `dragDropEnabled: false` on the window, so that HTML5 drop reaches the webview.
   In the text BlockNote handles it (`uploadFile`), next to the text the document view (at the
   end), outside a note the app (new note). Pasting from the clipboard also works in the editor.
@@ -1357,8 +1368,8 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
   store stays without a device (`device_id() == ""`); an unreadable file is never overwritten, and a
   library made from a backup is then not opened and its folder is cleaned up. Unusable content is replaced on opening.
   Backups made while opening already carry the device tag; pruning covers the tags of all IDs listed
-  for the library and of `formerIds` (`device::known_ids`, `Store::device_tags`). In the second backup location nothing else is touched;
-  backups of this library without a tag may be from another device and stay there for 12 months.
+  for the library and of `formerIds` (`device::known_ids`, `Store::device_tags`), and in the local folder also those of nobody
+  known (6.11).
 - **Settings:** every key is in exactly one of `library::DEVICE_SETTINGS`, `SHARED_SETTINGS`
   (named only, synced from stage 5) and `LIBRARY_SETTINGS`. The tests in
   `src-tauri/src/setting_keys.rs` read the sources of all crates, the app and the front end and
@@ -1518,11 +1529,12 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   `weile_sync::start`.
 - **Frames:** 4 bytes length (big endian) + JSON (`{"t": …}`), at most 16 MiB (larger ends the
   connection), protocol version 1. Messages: `hello`, `package`, `ack`, `want`, `objects`,
-  `digest_root`, `digest_req`, `digest_objects`, `repair_req`, `repair`, `check_done`, `resync`,
-  `resync_done`, `att_req`, `att_chunk`, `att_missing`, `files_arrived`, `snapshot_req`,
-  `snapshot_chunk`, `pair`, `ping`, `leave`, `left`, `bye`, `error`. New in 3b: `ping` (sign of
-  life), `leave`/`left` (sign off, confirmed only after the removal is stored), `files_arrived` and
-  `check_done` (below). `error` carries only a code (`RejectCode` or a general one); every text is
+  `digest_root`, `digest_req`, `digest_objects`, `repairing`, `repair_req`, `repair`, `check_done`,
+  `behind`, `resync`, `resync_done`, `att_req`, `att_chunk`, `att_missing`, `fetching`,
+  `files_arrived`, `snapshot_req`, `snapshot_chunk`, `pair`, `ping`, `leave`, `left`, `bye`, `error`.
+  New in 3b: `ping` (sign of life), `leave`/`left` (sign off, confirmed only after the removal is
+  stored), `fetching` (this side is getting attachment files; only for the peer's display),
+  `files_arrived`, `repairing`, `check_done` and `behind` (below). `error` carries only a code (`RejectCode` or a general one); every text is
   made on the device that shows it, so a peer cannot put words on the screen.
   Change log kinds are exactly `block`, `structure`, `document`, `person`, `deletion`,
   `calendar`, `event_note`, `mail_import`, `reminder`, `attachment`, `device_removal`.
@@ -1588,7 +1600,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   library is replaced; on a failed replace the old library goes on with its own ID, decision U6), then a
   pinned session that only does `SnapshotReq`. A checks under the store lock that B is
   still paired, then writes `VACUUM INTO` a temp file over a separate read connection
-  (`Store::open_reader`, WAL only, otherwise under the lock) while the store stays free (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
+  (`Store::open_reader`, WAL only, otherwise under the lock) while the store stays free (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed and overwritten
+  (`secure_delete`),
   `sync_peers` and `sync_unservable` empty), sends it in 1 MiB chunks (at most 8 GiB, one at a
   time, otherwise `busy`); B collects into `weile.db.sync-part`, swaps the shared store for a
   placeholder (closing the old connection), calls `library::join_from_snapshot` (backup "before
@@ -1619,7 +1632,17 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   objects), thoroughly at most once per 24 h (`sync_peers.last_check`),
   not while attachments are missing. A short comparison that finds a difference is provisional and
   not reported: a check with repair follows in the same session, at most one per 10 minutes and peer;
-  only what it cannot repair is reported (decision R21). Only the device with the smaller ID checks
+  only what it cannot repair is reported (decision R21). **A repair that fails** (error, connection lost,
+  app quit) is reported on both sides: `repairing` names the number of differing objects beforehand, and
+  if the session ends without `check_done`, each side stores an unequal report. It outlives new sessions
+  until a comparison is equal. While the next repair has to wait, a short check that still finds a
+  difference descends to the objects without repairing, so both sides show the current number. If an
+  entry cannot be imported because its number in the change log is taken by other content
+  (`Error::LogTaken`), the device named in the entry ran on an older copy of its library; `behind` tells
+  the peer, and `CheckReport::advice` says on each side which device has to join again. A thorough check
+  that fails counts for the 10 minutes, too. **Objects with an open deletion question** (6.21) are not
+  compared: the deleting device holds only the versions the deletion did not know. Whether a question is
+  open follows from records the version vector covers, so all devices leave out the same. Only the device with the smaller ID checks
   by itself; `check_done` (numbers only) tells the other one the result, so both show the same. The check values and `integrity_check` are computed over a
   separate read connection (`Node::read_library`, `LibraryView`; fallback under the lock without
   WAL), so the user can keep writing. Values and version vector come from one read transaction and
