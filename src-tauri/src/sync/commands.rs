@@ -157,7 +157,7 @@ pub async fn sync_save_diagnostic(
 ) -> Done<String> {
     let text = manager(&window)?.diagnostic(&device_id)?;
     let write = move || {
-        let base = crate::export_base(&app, &app.state::<crate::SharedStore>())?;
+        let base = crate::export_base(&app, app.state::<crate::SharedStore>().inner())?;
         let name = format!("weile-sync-{}.json", crate::now());
         weile_core::export::write_file(&base, &name, &text)
             .map(|p| p.display().to_string())

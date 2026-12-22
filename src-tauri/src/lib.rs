@@ -13,6 +13,7 @@ mod backups;
 #[cfg(test)]
 mod bindings;
 mod calendar;
+mod db;
 mod env;
 mod export_dir;
 mod language;
@@ -33,6 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use weile_core::tr;
 
+use db::{Checked, Db, WriteDb, WriteResult};
 use serde_json::Value;
 use tauri::{Manager, State};
 use weile_core::*;
@@ -42,7 +44,6 @@ const PARALLEL_MARGIN_MS: i64 = 5 * 60_000;
 
 /// Der Store, wie er im Tauri-State liegt (geteilt mit dem MCP-Server in agent.rs).
 pub(crate) type SharedStore = Arc<Mutex<Store>>;
-type Db<'a> = State<'a, SharedStore>;
 type CmdResult<T> = std::result::Result<T, String>;
 
 /// Öffnet die Bibliothek (mit Backups, F21) und startet den Rest der App.
@@ -130,26 +131,36 @@ pub(crate) fn now() -> i64 {
         .unwrap_or_default()
 }
 
-fn with<T>(db: &Db, f: impl FnOnce(&mut Store) -> Result<T>) -> CmdResult<T> {
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    f(&mut store).map_err(|e| e.to_string())
+/// Lesen.
+fn with<T>(db: &Db, f: impl FnOnce(&Store) -> Result<T>) -> CmdResult<T> {
+    f(&*db.lock()?).map_err(|e| e.to_string())
+}
+
+/// Schreiben, wenn das Fenster die offene Bibliothek zeigt (siehe `db`).
+fn write<T>(db: &WriteDb, f: impl FnOnce(&mut Store) -> Result<T>) -> WriteResult<T> {
+    Ok(f(&mut *db.lock()?).map_err(|e| e.to_string())?)
+}
+
+/// Welche Bibliothek offen ist (`Store::generation`). Die Oberfläche fragt das einmal beim Laden, vor
+/// allem anderen, und schickt es mit jedem Befehl mit.
+#[tauri::command(async)]
+fn library_generation(db: Db) -> CmdResult<u64> {
+    with(&db, |s| Ok(s.generation()))
 }
 
 #[tauri::command(async)]
-fn create_document(db: Db, tz: String, anchor_at: Option<i64>) -> CmdResult<DocumentMeta> {
-    with(&db, |s| s.create_document(now(), &tz, anchor_at))
+fn create_document(db: WriteDb, tz: String, anchor_at: Option<i64>) -> WriteResult<DocumentMeta> {
+    write(&db, |s| s.create_document(now(), &tz, anchor_at))
 }
 
 #[tauri::command(async)]
-fn create_topic(db: Db, tz: String, title: String) -> CmdResult<DocumentMeta> {
-    with(&db, |s| s.create_topic(now(), &tz, &title))
+fn create_topic(db: WriteDb, tz: String, title: String) -> WriteResult<DocumentMeta> {
+    write(&db, |s| s.create_topic(now(), &tz, &title))
 }
 
 #[tauri::command(async)]
-fn set_kind(db: Db, id: String, kind: DocumentKind) -> CmdResult<DocumentMeta> {
-    with(&db, |s| s.set_kind(&id, kind, now()))
+fn set_kind(db: WriteDb, id: String, kind: DocumentKind) -> WriteResult<DocumentMeta> {
+    write(&db, |s| s.set_kind(&id, kind, now()))
 }
 
 #[tauri::command(async)]
@@ -163,16 +174,18 @@ fn get_document(db: Db, id: String) -> CmdResult<Document> {
 }
 
 #[tauri::command(async)]
-fn save_document(
-    window: tauri::Window,
-    db: Db,
+fn save_document<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
     open: State<open_docs::OpenDocs>,
     id: String,
     mut blocks: Vec<Block>,
-) -> CmdResult<SaveResult> {
+) -> WriteResult<SaveResult> {
+    // Zuerst: Was ausstand, gilt sonst als von diesem Fenster gespeichert.
+    drop(db.lock()?);
     // Angehängte Aufgaben, die der Editor dieses Fensters noch nicht kannte, nicht überschreiben.
     open.merge_pending(window.label(), &id, &mut blocks);
-    with(&db, |s| s.save_document(&id, &blocks, now()))
+    write(&db, |s| s.save_document(&id, &blocks, now()))
 }
 
 /// Payload von `blocks-appended`: Ein offener Editor fügt die Blöcke selbst ein.
@@ -187,15 +200,15 @@ struct BlocksAppended {
 #[tauri::command(async)]
 fn append_blocks(
     app: tauri::AppHandle,
-    db: Db,
+    db: WriteDb,
     open: State<open_docs::OpenDocs>,
     id: String,
     blocks: Vec<Block>,
-) -> CmdResult<SaveResult> {
+) -> WriteResult<SaveResult> {
     // Erst ausstehend vermerken, dann speichern: Eine Editor-Speicherung dazwischen bringt die
     // Blöcke sonst nicht zurück.
     let pending = open.add_pending(&id, open_docs::Op::Append(blocks.clone()));
-    let result = with(&db, |s| s.append_blocks(&id, &blocks, now()));
+    let result = write(&db, |s| s.append_blocks(&id, &blocks, now()));
     match &result {
         Ok(_) => {
             let _ = tauri::Emitter::emit(&app, "blocks-appended", BlocksAppended { id, blocks });
@@ -206,13 +219,13 @@ fn append_blocks(
 }
 
 #[tauri::command(async)]
-fn set_title(db: Db, id: String, title: String) -> CmdResult<DocumentMeta> {
-    with(&db, |s| s.set_title(&id, &title, now()))
+fn set_title(db: WriteDb, id: String, title: String) -> WriteResult<DocumentMeta> {
+    write(&db, |s| s.set_title(&id, &title, now()))
 }
 
 #[tauri::command(async)]
-fn set_anchor(db: Db, id: String, anchor_at: i64, tz: String) -> CmdResult<DocumentMeta> {
-    with(&db, |s| s.set_anchor(&id, anchor_at, &tz, now()))
+fn set_anchor(db: WriteDb, id: String, anchor_at: i64, tz: String) -> WriteResult<DocumentMeta> {
+    write(&db, |s| s.set_anchor(&id, anchor_at, &tz, now()))
 }
 
 #[tauri::command(async)]
@@ -236,8 +249,8 @@ fn document_at(db: Db, id: String, at: i64) -> CmdResult<Vec<Block>> {
 }
 
 #[tauri::command(async)]
-fn restore_version(db: Db, id: String, at: i64) -> CmdResult<SaveResult> {
-    with(&db, |s| s.restore_version(&id, at, now()))
+fn restore_version(db: WriteDb, id: String, at: i64) -> WriteResult<SaveResult> {
+    write(&db, |s| s.restore_version(&id, at, now()))
 }
 
 #[tauri::command(async)]
@@ -246,8 +259,8 @@ fn block_history(db: Db, id: String, block_id: String) -> CmdResult<Vec<BlockVer
 }
 
 #[tauri::command(async)]
-fn restore_block(db: Db, id: String, version_id: i64) -> CmdResult<SaveResult> {
-    with(&db, |s| s.restore_block(&id, version_id, now()))
+fn restore_block(db: WriteDb, id: String, version_id: i64) -> WriteResult<SaveResult> {
+    write(&db, |s| s.restore_block(&id, version_id, now()))
 }
 
 #[tauri::command(async)]
@@ -307,12 +320,12 @@ struct TaskEdited {
 /// nächste Speicherung sie zurückdrehen.
 fn edit_task(
     app: &tauri::AppHandle,
-    db: &Db,
+    db: &WriteDb,
     open: &open_docs::OpenDocs,
     document_id: String,
     block_id: String,
     edit: weile_core::blocks::TaskEdit,
-) -> CmdResult<SaveResult> {
+) -> WriteResult<SaveResult> {
     let pending = open.add_pending(
         &document_id,
         open_docs::Op::Task {
@@ -320,7 +333,7 @@ fn edit_task(
             edit: edit.clone(),
         },
     );
-    let result = with(db, |s| match &edit {
+    let result = write(db, |s| match &edit {
         weile_core::blocks::TaskEdit::Due { due } => {
             s.set_task_due(&document_id, &block_id, due.as_ref(), now())
         }
@@ -346,12 +359,12 @@ fn edit_task(
 #[tauri::command(async)]
 fn set_task_due(
     app: tauri::AppHandle,
-    db: Db,
+    db: WriteDb,
     open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     due: Option<DueInput>,
-) -> CmdResult<SaveResult> {
+) -> WriteResult<SaveResult> {
     let edit = weile_core::blocks::TaskEdit::Due { due };
     edit_task(&app, &db, &open, document_id, block_id, edit)
 }
@@ -367,12 +380,12 @@ fn list_tasks(db: Db, include_done: bool) -> CmdResult<Vec<Task>> {
 #[tauri::command(async)]
 fn set_task_checked(
     app: tauri::AppHandle,
-    db: Db,
+    db: WriteDb,
     open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     checked: bool,
-) -> CmdResult<SaveResult> {
+) -> WriteResult<SaveResult> {
     let status = if checked {
         TaskStatus::Closed
     } else {
@@ -385,12 +398,12 @@ fn set_task_checked(
 #[tauri::command(async)]
 fn set_task_status(
     app: tauri::AppHandle,
-    db: Db,
+    db: WriteDb,
     open: State<open_docs::OpenDocs>,
     document_id: String,
     block_id: String,
     status: TaskStatus,
-) -> CmdResult<SaveResult> {
+) -> WriteResult<SaveResult> {
     let edit = weile_core::blocks::TaskEdit::Status { status };
     edit_task(&app, &db, &open, document_id, block_id, edit)
 }
@@ -406,15 +419,15 @@ fn list_archived_tasks(db: Db) -> CmdResult<Vec<Task>> {
 #[tauri::command(async)]
 fn archive_closed_tasks(
     app: tauri::AppHandle,
-    db: Db,
+    db: WriteDb,
     open: State<open_docs::OpenDocs>,
-) -> CmdResult<usize> {
+) -> WriteResult<usize> {
     let archived = weile_core::blocks::TaskEdit::Status {
         status: TaskStatus::Archived,
     };
     // Je Dokument vor dem Speichern vermerken (wie `edit_task`); gemeldet wird erst danach.
     let mut noted: Vec<(String, String, Option<u64>)> = Vec::new();
-    let result = with(&db, |s| {
+    let result = write(&db, |s| {
         s.archive_closed_tasks_with(now(), &mut |doc, block_ids| {
             for b in block_ids {
                 let op = open_docs::Op::Task {
@@ -443,13 +456,13 @@ fn archive_closed_tasks(
 }
 
 #[tauri::command(async)]
-fn trash(db: Db, id: String) -> CmdResult<DocumentMeta> {
-    with(&db, |s| s.trash(&id, now()))
+fn trash(db: WriteDb, id: String) -> WriteResult<DocumentMeta> {
+    write(&db, |s| s.trash(&id, now()))
 }
 
 #[tauri::command(async)]
-fn restore(db: Db, id: String) -> CmdResult<DocumentMeta> {
-    with(&db, |s| s.restore(&id, now()))
+fn restore(db: WriteDb, id: String) -> WriteResult<DocumentMeta> {
+    write(&db, |s| s.restore(&id, now()))
 }
 
 #[tauri::command(async)]
@@ -458,13 +471,13 @@ fn list_trash(db: Db) -> CmdResult<Vec<DocumentMeta>> {
 }
 
 #[tauri::command(async)]
-fn purge(db: Db, id: String) -> CmdResult<()> {
-    with(&db, |s| s.purge(&id, now()))
+fn purge(db: WriteDb, id: String) -> WriteResult<()> {
+    write(&db, |s| s.purge(&id, now()))
 }
 
 #[tauri::command(async)]
-fn empty_trash(db: Db) -> CmdResult<usize> {
-    with(&db, |s| s.empty_trash(now()))
+fn empty_trash(db: WriteDb) -> WriteResult<usize> {
+    write(&db, |s| s.empty_trash(now()))
 }
 
 #[tauri::command(async)]
@@ -486,18 +499,19 @@ fn is_protected(key: &str) -> bool {
 }
 
 #[tauri::command(async)]
-fn set_setting(db: Db, key: String, value: Value) -> CmdResult<()> {
+fn set_setting(db: WriteDb, key: String, value: Value) -> WriteResult<()> {
     if is_protected(&key) {
         return Err(tr!(
             "Einstellung {key} lässt sich so nicht ändern",
             "Setting {key} cannot be changed this way"
-        ));
+        )
+        .into());
     }
-    with(&db, |s| s.set_setting(&key, &value))
+    write(&db, |s| s.set_setting(&key, &value))
 }
 
 /// Zielordner für Exporte: der gewählte (`export_dir`), sonst Downloads, Dokumente oder Home.
-fn export_base(app: &tauri::AppHandle, db: &Db) -> CmdResult<std::path::PathBuf> {
+fn export_base(app: &tauri::AppHandle, db: &SharedStore) -> CmdResult<std::path::PathBuf> {
     let p = app.path();
     let defaults = [
         p.download_dir().ok(),
@@ -524,7 +538,7 @@ fn export_all(
     files: Vec<ExportFile>,
     vcard: Option<String>,
 ) -> CmdResult<String> {
-    let base = export_base(&app, &db)?;
+    let base = export_base(&app, db.shared())?;
     with(&db, |s| {
         export::write_export(s, &base, &folder, &files, vcard.as_deref())
     })
@@ -535,12 +549,10 @@ fn export_all(
 /// `async`, damit der Dialog nicht auf dem Hauptthread blockiert (dort würde die App einfrieren).
 #[cfg(desktop)]
 #[tauri::command]
-async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<String>> {
+async fn choose_export_dir(app: tauri::AppHandle, db: WriteDb<'_>) -> WriteResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     let start = {
-        let store = db
-            .lock()
-            .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+        let store = db.lock()?;
         let p = app.path();
         export_dir::base(&store, &[p.download_dir().ok(), p.home_dir().ok()])
     };
@@ -558,9 +570,7 @@ async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Optio
         return Ok(None);
     };
     let dir = picked.into_path().map_err(|e| e.to_string())?;
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let mut store = db.lock()?;
     export_dir::remember(&mut store, &dir)?;
     Ok(Some(dir.display().to_string()))
 }
@@ -570,8 +580,19 @@ async fn choose_export_dir(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Optio
 /// Notiz in eigenem Fenster öffnen (oder das vorhandene nach vorn holen). `async`: Fenster dürfen
 /// unter Windows nicht aus einem synchronen Befehl angelegt werden.
 #[tauri::command]
-async fn open_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<()> {
-    windows::open(&app, &id)
+async fn open_doc_window<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    id: String,
+) -> WriteResult<()> {
+    // Gleich steht hier womöglich eine andere Bibliothek.
+    sync::idle(&app)?;
+    windows::open(&app, &id)?;
+    if let Err(busy) = sync::idle(&app) {
+        // Hat eben erst begonnen und dieses Fenster vielleicht noch nicht gesehen.
+        windows::close(&app, &id);
+        return Err(busy.into());
+    }
+    Ok(())
 }
 
 /// Holt das Fenster einer Notiz nach vorn; `false`, wenn sie in keinem eigenen Fenster offen ist.
@@ -593,8 +614,8 @@ fn set_window_title(window: tauri::Window, title: String) -> CmdResult<()> {
 
 /// Verwirft ein Dokument, das nie Inhalt hatte (beim Verlassen nach „+ Neu“). `true`, wenn gelöscht.
 #[tauri::command(async)]
-fn discard_if_empty(db: Db, id: String) -> CmdResult<bool> {
-    with(&db, |s| s.discard_if_empty(&id))
+fn discard_if_empty(db: WriteDb, id: String) -> WriteResult<bool> {
+    write(&db, |s| s.discard_if_empty(&id))
 }
 
 // ---------------------------------------------------------------- Anhänge (F23)
@@ -603,14 +624,15 @@ fn discard_if_empty(db: Db, id: String) -> CmdResult<bool> {
 /// URL-kodiert als Kopfzeilen. `async`, damit große Dateien den Hauptthread nicht blockieren.
 #[tauri::command]
 async fn add_attachment(
-    db: Db<'_>,
+    db: WriteDb<'_>,
     request: tauri::ipc::Request<'_>,
-) -> CmdResult<weile_core::attachments::Added> {
+) -> WriteResult<weile_core::attachments::Added> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(tr!(
             "Erwartet: Dateiinhalt als Rohdaten",
             "Expected: file content as raw bytes"
-        ));
+        )
+        .into());
     };
     let header = |k: &str| {
         request
@@ -675,7 +697,10 @@ fn pick_folder(app: &tauri::AppHandle, title: &str) -> Option<std::path::PathBuf
 /// Bibliothek in einen leeren Ordner verschieben. `None` bei Abbruch. Danach lädt die Oberfläche neu.
 #[cfg(desktop)]
 #[tauri::command]
-async fn move_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<library::Status>> {
+async fn move_library(
+    app: tauri::AppHandle,
+    db: WriteDb<'_>,
+) -> WriteResult<Option<library::Status>> {
     let Some(target) = pick_folder(
         &app,
         &tr!(
@@ -685,16 +710,23 @@ async fn move_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<lib
     ) else {
         return Ok(None);
     };
-    let mut alone = sync::exclusive(&app)?;
-    close_doc_windows(&app).await?;
+    move_library_to(&app, &db, &target).await.map(Some)
+}
+
+#[cfg(desktop)]
+async fn move_library_to<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &WriteDb<'_>,
+    target: &std::path::Path,
+) -> WriteResult<library::Status> {
+    let mut alone = sync::exclusive(app)?;
+    close_doc_windows(app).await?;
     alone.rest().await;
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    library::move_to(&app, &mut store, &target)?;
+    let mut store = db.lock()?;
+    library::move_to(app, &mut store, target)?;
     // Die verschobene Bibliothek nimmt ihre Sicherungen mit (auch die „vor Umzug“).
-    second_backup::kick(&app);
-    Ok(Some(library::status(&app)))
+    second_backup::kick(app);
+    Ok(library::status(app))
 }
 
 /// Vorhandene Bibliothek öffnen (`default`: die im Standardordner, sonst Ordnerdialog).
@@ -702,9 +734,9 @@ async fn move_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<lib
 #[tauri::command]
 async fn open_library(
     app: tauri::AppHandle,
-    db: Db<'_>,
+    db: WriteDb<'_>,
     default: bool,
-) -> CmdResult<library::OpenResult> {
+) -> WriteResult<library::OpenResult> {
     let target = if default {
         library::default_dir(&app)
     } else {
@@ -719,36 +751,39 @@ async fn open_library(
             None => return Ok(library::OpenResult::Cancelled),
         }
     };
-    let mut alone = sync::exclusive(&app)?;
-    close_doc_windows(&app).await?;
+    switch_library(&app, &db, sync::exclusive(&app)?, &target, false).await
+}
+
+/// Wechselt zur Bibliothek in `target`; bei einer fremden Sperre erst nach Rückfrage (`force`).
+#[cfg(desktop)]
+async fn switch_library<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &WriteDb<'_>,
+    mut alone: sync::Exclusive,
+    target: &std::path::Path,
+    force: bool,
+) -> WriteResult<library::OpenResult> {
+    close_doc_windows(app).await?;
     alone.rest().await;
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    let old = second_backup::paths(&app, &mut store);
-    let result = library::open_other(&app, &mut store, &target, false, library::Origin::Existing)?;
+    let mut store = db.lock()?;
+    let old = second_backup::paths(app, &mut store);
+    let result = library::open_other(app, &mut store, target, force, library::Origin::Existing)?;
     if matches!(result, library::OpenResult::Opened { .. }) {
-        second_backup::sync_closed(&app, old);
-        second_backup::kick(&app);
+        second_backup::sync_closed(app, old);
+        second_backup::kick(app);
     }
     Ok(result)
 }
 
 /// Nach der Rückfrage wegen einer fremden Sperre: trotzdem öffnen.
 #[tauri::command]
-async fn confirm_open_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<library::OpenResult> {
-    let mut alone = sync::exclusive(&app)?;
+async fn confirm_open_library<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb<'_>,
+) -> WriteResult<library::OpenResult> {
+    let alone = sync::exclusive(&app)?;
     let target = library::take_pending(&app)?;
-    close_doc_windows(&app).await?;
-    alone.rest().await;
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    let old = second_backup::paths(&app, &mut store);
-    let result = library::open_other(&app, &mut store, &target, true, library::Origin::Existing)?;
-    second_backup::sync_closed(&app, old);
-    second_backup::kick(&app);
-    Ok(result)
+    switch_library(&app, &db, alone, &target, true).await
 }
 
 #[tauri::command]
@@ -776,24 +811,20 @@ fn reveal_library(app: tauri::AppHandle) -> CmdResult<()> {
 
 #[tauri::command]
 fn backup_status(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
-    let store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let store = db.lock()?;
     backups::status(&app, &store)
 }
 
 #[tauri::command]
 fn backup_now(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
-    let store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let store = db.lock()?;
     let status = backups::backup_now(&app, &store, now());
     second_backup::kick(&app);
     status
 }
 
 /// Schließt alle Notizfenster und wartet, bis sie gespeichert haben und weg sind.
-async fn close_doc_windows(app: &tauri::AppHandle) -> CmdResult<()> {
+async fn close_doc_windows<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> CmdResult<()> {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || windows::close_all_blocking(&app))
         .await
@@ -804,13 +835,15 @@ async fn close_doc_windows(app: &tauri::AppHandle) -> CmdResult<()> {
 /// geschlossen; was sie noch speichern, landet im Backup „vor Wiederherstellung“. Der Abgleich ist
 /// danach aus: Die Bibliothek ist ein neues Gerät außerhalb jedes Verbunds.
 #[tauri::command]
-async fn restore_backup(app: tauri::AppHandle, db: Db<'_>, file_name: String) -> CmdResult<()> {
+async fn restore_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb<'_>,
+    file_name: String,
+) -> WriteResult<()> {
     let mut alone = sync::exclusive(&app)?;
     close_doc_windows(&app).await?;
     alone.rest().await;
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let mut store = db.lock()?;
     let before = sync::Before::of(&store);
     backups::restore(&app, &mut store, &file_name, now())?;
     alone.restored(&mut store, before);
@@ -825,12 +858,10 @@ fn clear_backup_warnings(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn reset_backup_dir(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+fn reset_backup_dir(app: tauri::AppHandle, db: WriteDb) -> WriteResult<backups::Status> {
+    let mut store = db.lock()?;
     backups::set_dir(&mut store, None)?;
-    backups::status(&app, &store)
+    Ok(backups::status(&app, &store)?)
 }
 
 /// Ordnerdialog für den Zielordner der Backups. `None` bei Abbruch.
@@ -838,13 +869,11 @@ fn reset_backup_dir(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status>
 #[tauri::command]
 async fn choose_backup_dir(
     app: tauri::AppHandle,
-    db: Db<'_>,
-) -> CmdResult<Option<backups::Status>> {
+    db: WriteDb<'_>,
+) -> WriteResult<Option<backups::Status>> {
     use tauri_plugin_dialog::DialogExt;
     let start = {
-        let store = db
-            .lock()
-            .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+        let store = db.lock()?;
         store.backup_dir(&backups::default_dir(&app)?)
     };
     let mut dialog = app.dialog().file().set_title(&tr!(
@@ -861,9 +890,7 @@ async fn choose_backup_dir(
         return Ok(None);
     };
     let dir = picked.into_path().map_err(|e| e.to_string())?;
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let mut store = db.lock()?;
     // Der Backup-Ordner darf nicht im zweiten Sicherungsort liegen (und umgekehrt).
     if let Some(second) = store.second_backup_dir() {
         second_backup::validate_second_dir(&second, &dir, &library::dir(&app))?;
@@ -878,7 +905,7 @@ async fn choose_backup_dir(
         )
         .map_err(|e| e.to_string())?;
     second_backup::kick(&app);
-    backups::status(&app, &store).map(Some)
+    Ok(Some(backups::status(&app, &store)?))
 }
 
 /// Ordnerdialog für den zweiten Sicherungsort. `None` bei Abbruch. Legt gleich eine Sicherung an
@@ -887,8 +914,8 @@ async fn choose_backup_dir(
 #[tauri::command]
 async fn choose_second_backup_dir(
     app: tauri::AppHandle,
-    db: Db<'_>,
-) -> CmdResult<Option<backups::Status>> {
+    db: WriteDb<'_>,
+) -> WriteResult<Option<backups::Status>> {
     let Some(dir) = pick_folder(
         &app,
         &tr!(
@@ -898,9 +925,7 @@ async fn choose_second_backup_dir(
     ) else {
         return Ok(None);
     };
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let mut store = db.lock()?;
     let default = backups::default_dir(&app)?;
     second_backup::validate_second_dir(&dir, &store.backup_dir(&default), &library::dir(&app))?;
     second_backup::set_dir(&mut store, Some(&dir))?;
@@ -908,17 +933,15 @@ async fn choose_second_backup_dir(
         .backup_now(&default, weile_core::backup::Reason::Manual, now())
         .map_err(|e| e.to_string())?;
     second_backup::kick(&app);
-    backups::status(&app, &store).map(Some)
+    Ok(Some(backups::status(&app, &store)?))
 }
 
 /// Zweiten Sicherungsort abschalten. Die Dateien dort bleiben.
 #[tauri::command]
-fn reset_second_backup_dir(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+fn reset_second_backup_dir(app: tauri::AppHandle, db: WriteDb) -> WriteResult<backups::Status> {
+    let mut store = db.lock()?;
     second_backup::set_dir(&mut store, None)?;
-    backups::status(&app, &store)
+    Ok(backups::status(&app, &store)?)
 }
 
 /// „Bibliothek aus Sicherung anlegen …“: Sicherungsdatei und leeren Ordner wählen, dort eine
@@ -927,8 +950,8 @@ fn reset_second_backup_dir(app: tauri::AppHandle, db: Db) -> CmdResult<backups::
 #[tauri::command]
 async fn create_library_from_backup(
     app: tauri::AppHandle,
-    db: Db<'_>,
-) -> CmdResult<library::OpenResult> {
+    db: WriteDb<'_>,
+) -> WriteResult<library::OpenResult> {
     use tauri_plugin_dialog::DialogExt;
     let mut dialog = app
         .dialog()
@@ -950,34 +973,44 @@ async fn create_library_from_backup(
     ) else {
         return Ok(library::OpenResult::Cancelled);
     };
+    create_library_at(&app, &db, &file, &target).await
+}
+
+#[cfg(desktop)]
+async fn create_library_at<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &WriteDb<'_>,
+    file: &std::path::Path,
+    target: &std::path::Path,
+) -> WriteResult<library::OpenResult> {
     // Vor dem Anlegen: „Beschäftigt“ soll keinen Ordner hinterlassen.
-    let mut alone = sync::exclusive(&app)?;
+    let mut alone = sync::exclusive(app)?;
     // Pfade des alten Rechners gelten hier nicht (der zweite Sicherungsort bleibt: Er ist der Sinn).
     let reset = [
         weile_core::backup::DIR_SETTING,
         export_dir::SETTING,
         agent::KEY_IMPORT_DIR,
     ];
-    let report = weile_core::library::create_from_backup(&file, &target, &reset)
-        .map_err(|e| e.to_string())?;
-    let opened = match close_doc_windows(&app).await {
+    let report =
+        weile_core::library::create_from_backup(file, target, &reset).map_err(|e| e.to_string())?;
+    let opened = match close_doc_windows(app).await {
         Ok(()) => {
             alone.rest().await;
-            open_created_library(&app, &db, &target)
+            open_created_library(app, db, target)
         }
-        Err(e) => Err(e),
+        Err(e) => Err(e.into()),
     };
     let (result, old) = opened.inspect_err(|_| {
         // Nicht geöffnet: Der Ordner soll nicht wie eine Bibliothek aussehen.
-        if let Err(e) = weile_core::library::remove_created(&target, report.dir_existed) {
+        if let Err(e) = weile_core::library::remove_created(target, report.dir_existed) {
             eprintln!("weile: Angelegte Bibliothek nicht aufgeräumt: {e}");
         }
     })?;
-    second_backup::sync_closed(&app, old);
-    second_backup::kick(&app);
+    second_backup::sync_closed(app, old);
+    second_backup::kick(app);
     if report.attachments_missing {
         backups::add_warning(
-            &app,
+            app,
             tr!(
                 "Neben der Sicherung lag kein Ordner attachments/. Anhänge fehlen in der neuen Bibliothek.",
                 "There was no attachments/ folder next to the backup. Attachments are missing in the new library."
@@ -990,14 +1023,12 @@ async fn create_library_from_backup(
 /// Wechselt zur gerade angelegten Bibliothek; dazu, was für den zweiten Sicherungsort der bisherigen
 /// noch zu tun ist. Bei einem Fehler ist die bisherige noch offen.
 #[cfg(desktop)]
-fn open_created_library(
-    app: &tauri::AppHandle,
-    db: &Db,
+fn open_created_library<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &WriteDb,
     target: &std::path::Path,
-) -> CmdResult<(library::OpenResult, second_backup::Paths)> {
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+) -> WriteResult<(library::OpenResult, second_backup::Paths)> {
+    let mut store = db.lock()?;
     let old = second_backup::paths(app, &mut store);
     let origin = library::Origin::Backup;
     let result = library::open_other(app, &mut store, target, true, origin)?;
@@ -1007,7 +1038,7 @@ fn open_created_library(
 /// Eine Textdatei (z. B. `.vcf`) in den Zielordner für Exporte schreiben; gibt den Pfad zurück.
 #[tauri::command]
 fn save_download(app: tauri::AppHandle, db: Db, name: String, text: String) -> CmdResult<String> {
-    let base = export_base(&app, &db)?;
+    let base = export_base(&app, db.shared())?;
     export::write_file(&base, &name, &text)
         .map(|p| p.display().to_string())
         .map_err(|e| e.to_string())
@@ -1016,8 +1047,8 @@ fn save_download(app: tauri::AppHandle, db: Db, name: String, text: String) -> C
 // ---------------------------------------------------------------- Personen
 
 #[tauri::command(async)]
-fn create_person(db: Db, data: PersonData) -> CmdResult<Person> {
-    with(&db, |s| s.create_person(&data, now()))
+fn create_person(db: WriteDb, data: PersonData) -> WriteResult<Person> {
+    write(&db, |s| s.create_person(&data, now()))
 }
 
 #[tauri::command(async)]
@@ -1026,8 +1057,8 @@ fn get_person(db: Db, id: String) -> CmdResult<Person> {
 }
 
 #[tauri::command(async)]
-fn update_person(db: Db, id: String, data: PersonData) -> CmdResult<Person> {
-    with(&db, |s| s.update_person(&id, &data, now()))
+fn update_person(db: WriteDb, id: String, data: PersonData) -> WriteResult<Person> {
+    write(&db, |s| s.update_person(&id, &data, now()))
 }
 
 #[tauri::command(async)]
@@ -1061,13 +1092,13 @@ fn document_people(db: Db, id: String) -> CmdResult<Vec<MentionedPerson>> {
 }
 
 #[tauri::command(async)]
-fn trash_person(db: Db, id: String) -> CmdResult<Person> {
-    with(&db, |s| s.trash_person(&id, now()))
+fn trash_person(db: WriteDb, id: String) -> WriteResult<Person> {
+    write(&db, |s| s.trash_person(&id, now()))
 }
 
 #[tauri::command(async)]
-fn restore_person(db: Db, id: String) -> CmdResult<Person> {
-    with(&db, |s| s.restore_person(&id, now()))
+fn restore_person(db: WriteDb, id: String) -> WriteResult<Person> {
+    write(&db, |s| s.restore_person(&id, now()))
 }
 
 #[tauri::command(async)]
@@ -1076,13 +1107,13 @@ fn list_trashed_people(db: Db) -> CmdResult<Vec<Person>> {
 }
 
 #[tauri::command(async)]
-fn purge_person(db: Db, id: String) -> CmdResult<()> {
-    with(&db, |s| s.purge_person(&id, now()))
+fn purge_person(db: WriteDb, id: String) -> WriteResult<()> {
+    write(&db, |s| s.purge_person(&id, now()))
 }
 
 #[tauri::command(async)]
-fn import_people(db: Db, people: Vec<PersonData>) -> CmdResult<ImportResult> {
-    with(&db, |s| s.import_people(&people, now()))
+fn import_people(db: WriteDb, people: Vec<PersonData>) -> WriteResult<ImportResult> {
+    write(&db, |s| s.import_people(&people, now()))
 }
 
 // ---------------------------------------------------------------- Schnellnotiz und -aufgabe (systemweit)
@@ -1255,17 +1286,17 @@ fn shortcut_status(
 #[cfg(desktop)]
 fn set_shortcut(
     app: &tauri::AppHandle,
-    db: &Db,
+    db: &WriteDb,
     kind: quick_note::Kind,
     shortcut: &str,
-) -> CmdResult<quick_note::Status> {
+) -> WriteResult<quick_note::Status> {
     let shortcut = shortcut.trim();
     if shortcut.is_empty() {
-        return Err(tr!("Kein Tastenkürzel angegeben", "No shortcut given"));
+        return Err(tr!("Kein Tastenkürzel angegeben", "No shortcut given").into());
     }
     let status = quick_note::register(app, kind, shortcut);
     if status.active && status.error.is_none() {
-        with(db, |s| {
+        write(db, |s| {
             s.set_setting(kind.setting(), &Value::String(shortcut.into()))
         })?;
     }
@@ -1282,9 +1313,9 @@ fn quick_note_status(state: tauri::State<quick_note::State>) -> CmdResult<quick_
 #[tauri::command]
 fn set_quick_note_shortcut(
     app: tauri::AppHandle,
-    db: Db,
+    db: WriteDb,
     shortcut: String,
-) -> CmdResult<quick_note::Status> {
+) -> WriteResult<quick_note::Status> {
     set_shortcut(&app, &db, quick_note::Kind::Note, &shortcut)
 }
 
@@ -1298,9 +1329,9 @@ fn quick_task_status(state: tauri::State<quick_note::State>) -> CmdResult<quick_
 #[tauri::command]
 fn set_quick_task_shortcut(
     app: tauri::AppHandle,
-    db: Db,
+    db: WriteDb,
     shortcut: String,
-) -> CmdResult<quick_note::Status> {
+) -> WriteResult<quick_note::Status> {
     set_shortcut(&app, &db, quick_note::Kind::Task, &shortcut)
 }
 
@@ -1314,25 +1345,41 @@ fn agent_status(app: tauri::AppHandle) -> CmdResult<agent::Status> {
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_agent_access(app: tauri::AppHandle, enabled: bool) -> CmdResult<agent::Status> {
+fn set_agent_access(
+    _current: Checked,
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> CmdResult<agent::Status> {
     agent::set_enabled(&app, enabled)
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_agent_allow_write(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+fn set_agent_allow_write(
+    _current: Checked,
+    app: tauri::AppHandle,
+    allowed: bool,
+) -> CmdResult<agent::Status> {
     agent::set_allow_write(&app, allowed)
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_agent_allow_people(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+fn set_agent_allow_people(
+    _current: Checked,
+    app: tauri::AppHandle,
+    allowed: bool,
+) -> CmdResult<agent::Status> {
     agent::set_allow_people(&app, allowed)
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_agent_allow_edit(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+fn set_agent_allow_edit(
+    _current: Checked,
+    app: tauri::AppHandle,
+    allowed: bool,
+) -> CmdResult<agent::Status> {
     agent::set_allow_edit(&app, allowed)
 }
 
@@ -1351,6 +1398,7 @@ fn document_closed(window: tauri::Window, open: State<open_docs::OpenDocs>, id: 
 #[cfg(desktop)]
 #[tauri::command]
 fn set_agent_permission(
+    _current: Checked,
     app: tauri::AppHandle,
     name: String,
     allowed: bool,
@@ -1361,7 +1409,10 @@ fn set_agent_permission(
 /// Ordner wählen, aus dem Agenten Dateien anhängen dürfen; bei Abbruch bleibt alles, wie es war.
 #[cfg(desktop)]
 #[tauri::command]
-async fn choose_agent_import_dir(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+async fn choose_agent_import_dir(
+    _current: Checked,
+    app: tauri::AppHandle,
+) -> CmdResult<agent::Status> {
     match pick_folder(
         &app,
         &tr!(
@@ -1376,19 +1427,23 @@ async fn choose_agent_import_dir(app: tauri::AppHandle) -> CmdResult<agent::Stat
 
 #[cfg(desktop)]
 #[tauri::command]
-fn clear_agent_import_dir(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+fn clear_agent_import_dir(_current: Checked, app: tauri::AppHandle) -> CmdResult<agent::Status> {
     agent::set_import_dir(&app, None)
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_agent_people_details(app: tauri::AppHandle, allowed: bool) -> CmdResult<agent::Status> {
+fn set_agent_people_details(
+    _current: Checked,
+    app: tauri::AppHandle,
+    allowed: bool,
+) -> CmdResult<agent::Status> {
     agent::set_people_details(&app, allowed)
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-fn renew_agent_token(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+fn renew_agent_token(_current: Checked, app: tauri::AppHandle) -> CmdResult<agent::Status> {
     agent::renew_token(&app)
 }
 
@@ -1399,13 +1454,13 @@ fn agent_log(db: Db, limit: usize) -> CmdResult<Vec<weile_core::AgentLogEntry>> 
 }
 
 #[tauri::command(async)]
-fn clear_agent_log(db: Db) -> CmdResult<()> {
-    with(&db, |s| s.clear_agent_log())
+fn clear_agent_log(db: WriteDb) -> WriteResult<()> {
+    write(&db, |s| s.clear_agent_log())
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_agent_port(app: tauri::AppHandle, port: u16) -> CmdResult<agent::Status> {
+fn set_agent_port(_current: Checked, app: tauri::AppHandle, port: u16) -> CmdResult<agent::Status> {
     agent::set_port(&app, port)
 }
 
@@ -1420,7 +1475,11 @@ fn background_status(state: tauri::State<background::State>) -> CmdResult<backgr
 /// Einstellung „Beim Schließen im Hintergrund weiterlaufen“.
 #[cfg(desktop)]
 #[tauri::command]
-fn set_run_in_background(app: tauri::AppHandle, enabled: bool) -> CmdResult<background::Status> {
+fn set_run_in_background(
+    _current: Checked,
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> CmdResult<background::Status> {
     background::set_enabled(&app, enabled)
 }
 
@@ -1461,11 +1520,12 @@ fn reminder_settings(db: Db) -> CmdResult<reminders::Settings> {
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_reminder_settings(db: Db, settings: reminders::Settings) -> CmdResult<reminders::Settings> {
-    let mut store = db
-        .lock()
-        .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
-    reminders::save(&mut store, &settings)
+fn set_reminder_settings(
+    db: WriteDb,
+    settings: reminders::Settings,
+) -> WriteResult<reminders::Settings> {
+    let mut store = db.lock()?;
+    Ok(reminders::save(&mut store, &settings)?)
 }
 
 /// Autostart beim Anmelden (Eintrag beim Betriebssystem).
@@ -1477,7 +1537,11 @@ fn autostart_status(app: tauri::AppHandle) -> CmdResult<autostart::Status> {
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_autostart(app: tauri::AppHandle, enabled: bool) -> CmdResult<autostart::Status> {
+fn set_autostart(
+    _current: Checked,
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> CmdResult<autostart::Status> {
     autostart::set(&app, enabled)
 }
 
@@ -1589,6 +1653,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            library_generation,
             append_blocks,
             calendar::add_calendar,
             calendar::refresh_calendars,

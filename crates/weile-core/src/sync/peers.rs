@@ -118,11 +118,11 @@ pub(crate) fn apply_removals<'a>(
     Ok(out)
 }
 
-/// Text, wenn ein entfernter Schlüssel wieder gekoppelt werden soll.
+/// Text, wenn ein Schlüssel wieder gekoppelt werden soll, den dieses Gerät als entfernt kennt.
 pub fn removed_text() -> String {
     tr!(
-        "Dieses Gerät wurde entfernt. Auf dem Gerät „Neu koppeln“ wählen (neuer Schlüssel).",
-        "This device was removed. Choose “Pair again” on that device (new key)."
+        "Dieses Gerät hat das andere aus dem Verbund entfernt, und das ist endgültig. Bitte auf dem anderen Gerät „Neuen Schlüssel erzeugen“ wählen und dann noch einmal koppeln.",
+        "This device removed the other one from the group, and that is final. Please choose “Create new key” on the other device and then pair again."
     )
 }
 

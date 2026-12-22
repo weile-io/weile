@@ -1,16 +1,24 @@
 import rust from '../../src-tauri/src/lib.rs?raw';
 
-const calls: { cmd: string; done: () => void; fail: () => void }[] = [];
+const calls: { cmd: string; headers: Record<string, string>; done: () => void; fail: (e?: unknown) => void }[] = [];
+// Antwort auf `library_generation`; `null`: Die Bibliothek ist noch nicht offen.
+let library: number | null = null;
+let asked = 0;
 vi.mock('@tauri-apps/api/core', () => ({
   convertFileSrc: (s: string) => s,
-  invoke: (cmd: string) =>
-    new Promise<string>((ok, err) => {
-      calls.push({ cmd, done: () => ok(cmd), fail: () => err(new Error(cmd)) });
-    }),
+  invoke: (cmd: string, _args: unknown, options?: { headers: Record<string, string> }) => {
+    if (cmd === 'library_generation') {
+      asked++;
+      return library === null ? Promise.reject(new Error('state not managed')) : Promise.resolve(library);
+    }
+    return new Promise<string>((ok, err) => {
+      calls.push({ cmd, headers: options!.headers, done: () => ok(cmd), fail: (e = new Error(cmd)) => err(e) });
+    });
+  },
 }));
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(), listen: vi.fn(() => Promise.resolve(() => {})) }));
 
-const { ORDERED_COMMANDS, tauriApi } = await import('./tauri');
+const { ApiError, ORDERED_COMMANDS, tauriApi } = await import('./tauri');
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('Tauri-Commands im Thread-Pool', () => {
@@ -47,5 +55,59 @@ describe('Tauri-Commands im Thread-Pool', () => {
     expect(calls).toHaveLength(2);
     calls[1].done();
     await next;
+  });
+});
+
+describe('Welche Bibliothek das Fenster zeigt', () => {
+  const run = async (start: () => Promise<unknown>) => {
+    calls.length = 0;
+    const p = start();
+    await tick();
+    calls[0].done();
+    await p;
+    return calls[0].headers;
+  };
+
+  it('geht mit jedem Befehl mit und ändert sich bis zum Neuladen nicht', async () => {
+    // Beim Start ist die Bibliothek womöglich noch nicht offen: ohne, und beim nächsten Mal wieder fragen.
+    library = null;
+    expect((await run(() => tauriApi.language()))['x-library']).toBeUndefined();
+    library = 7;
+    const before = asked;
+    expect((await run(() => tauriApi.createDocument('Europe/Berlin')))['x-library']).toBe('7');
+    library = 8;
+    expect((await run(() => tauriApi.saveDocument('a', [])))['x-library']).toBe('7');
+    expect(asked).toBe(before + 1);
+    expect(await tauriApi.libraryGeneration()).toBe(7);
+  });
+
+  it('auch mit eigenen Kopfzeilen (Anhänge)', async () => {
+    const file = { name: 'ä.txt', type: 'text/plain', arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)) };
+    const headers = await run(() => tauriApi.addAttachment(file as unknown as File));
+    expect(headers['x-library']).toBe('7');
+    expect(headers['x-name']).toBe('%C3%A4.txt');
+  });
+
+  it('Fehler mit Art behalten sie und zeigen ihren Text', async () => {
+    calls.length = 0;
+    const saving = tauriApi.saveDocument('a', []);
+    const caught = saving.catch((e: unknown) => e);
+    await tick();
+    calls[0].fail({ kind: 'library_replaced', message: 'Bitte neu laden.', stillPaired: null });
+    const e = await caught;
+    expect(e).toBeInstanceOf(ApiError);
+    expect((e as InstanceType<typeof ApiError>).kind).toBe('library_replaced');
+    expect(String(e)).toBe('Bitte neu laden.');
+  });
+});
+
+describe('Kopfzeilen', () => {
+  it('überstehen auch den Ersatzweg von Tauri, der sie als JSON schickt', async () => {
+    calls.length = 0;
+    const p = tauriApi.saveDocument('a', []);
+    await tick();
+    expect(JSON.parse(JSON.stringify(calls[0].headers))['x-library']).toBe('7');
+    calls[0].done();
+    await p;
   });
 });

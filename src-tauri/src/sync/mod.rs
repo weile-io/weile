@@ -15,7 +15,7 @@ mod keys;
 mod manager;
 mod target;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ use weile_sync::{CheckReport, JoinPhase, PeerProblem, PeerStatus};
 
 use crate::env::Env;
 pub use commands::*;
-pub use failure::SyncFailure;
+pub use failure::{SyncFailure, SyncFailureKind};
 use keys::SystemKeys;
 pub use manager::{is_protected, Before, Exclusive, Manager};
 pub use target::Target;
@@ -43,9 +43,45 @@ const MAX_DOCUMENT_EVENTS: usize = 20;
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub db_dir: PathBuf,
-    pub backups_dir: PathBuf,
     /// Dort liegt `device.json`; der Beitritt braucht ihn.
     pub config_dir: PathBuf,
+}
+
+impl Paths {
+    /// Wo die Sicherungen stehen, solange der Nutzer keinen anderen Ordner gewählt hat.
+    pub fn default_backups(&self) -> PathBuf {
+        self.db_dir.join("backups")
+    }
+
+    /// Wo die App alle Sicherungen dieser Bibliothek ablegt und sucht.
+    pub fn backups(&self, s: &weile_core::Store) -> PathBuf {
+        s.backup_dir(&self.default_backups())
+    }
+
+    /// Lässt sich in `dir` gerade sichern? Ein gewählter Ordner muss da sein: Ist seine Platte
+    /// abgezogen, entstünde er sonst unbemerkt auf einer anderen.
+    pub fn check_backups(&self, dir: &Path) -> Result<(), SyncFailure> {
+        let probe = dir.join(".weile-test");
+        let writable = || {
+            std::fs::write(&probe, b"")?;
+            std::fs::remove_file(&probe)
+        };
+        let ready = if dir == self.default_backups() {
+            std::fs::create_dir_all(dir).and_then(|_| writable())
+        } else {
+            writable()
+        };
+        ready.map_err(|e| {
+            let dir = dir.display();
+            SyncFailure::new(
+                SyncFailureKind::BackupUnavailable,
+                tr!(
+                    "Vor dem Ersetzen sichert Weile diese Bibliothek, aber der Ordner für Sicherungen ist nicht erreichbar oder nicht beschreibbar: {dir}. Bitte die Platte anschließen oder in den Backup-Einstellungen einen anderen Ordner wählen. ({e})",
+                    "Weile backs up this library before replacing it, but the backup folder cannot be reached or written to: {dir}. Please connect the drive or choose another folder in the backup settings. ({e})"
+                ),
+            )
+        })
+    }
 }
 
 /// Die App aus Sicht des Managers: Empfänger der Ereignisse, und was sie um einen Beitritt herum tut.
@@ -60,6 +96,7 @@ pub trait Sink: Send + Sync {
     }
 
     /// Der Beitritt ist zu Ende, die Bibliothek offen; `replaced`: Es ist die neue. Darf blockieren.
+    /// Kommt nach jedem gelungenen [`Sink::join_begins`], außer nach [`Sink::library_unavailable`].
     fn join_ended(&self, _replaced: bool) {}
 
     /// Es ließ sich keine Bibliothek mehr öffnen.
@@ -135,6 +172,9 @@ pub enum ConnectMode {
 pub struct SyncConnected {
     /// Die Bibliothek wurde ersetzt; die Oberfläche lädt neu.
     pub joined: bool,
+    /// Nach einem Beitritt: Namen der Geräte, mit denen die bisherige Bibliothek gekoppelt war. Dort
+    /// steht dieses Gerät noch unter seiner alten Kennung und ist von Hand zu entfernen.
+    pub former_peers: Vec<String>,
     /// Die Bibliothek ist ersetzt, aber danach ging etwas schief. Weile zeigt es auch als Meldung nach
     /// dem Neuladen.
     pub warning: Option<SyncFailure>,
@@ -204,6 +244,9 @@ pub struct SyncStatus {
     /// Beitreten, Wieder verbinden, Verlassen oder ein Wechsel der Bibliothek läuft; alles andere
     /// scheitert so lange mit `busy`.
     pub busy: bool,
+    /// Welche Bibliothek offen ist. Weicht das von `libraryGeneration()` dieses Fensters ab, wurde sie
+    /// ersetzt, seit es geladen hat.
+    pub generation: u64,
     pub peers: Vec<SyncPeerView>,
     /// Geräte, die sich im Netz melden. Ungeprüfte Angaben.
     pub found: Vec<SyncFound>,
@@ -394,6 +437,13 @@ impl<R: Runtime> Sink for AppSink<R> {
 }
 
 impl<R: Runtime> AppSink<R> {
+    fn new(app: &AppHandle<R>) -> Self {
+        Self {
+            app: app.clone(),
+            resting: Mutex::new(None),
+        }
+    }
+
     fn resting(&self) -> std::sync::MutexGuard<'_, Option<Resting>> {
         self.resting
             .lock()
@@ -402,8 +452,20 @@ impl<R: Runtime> AppSink<R> {
 }
 
 /// Beginnt einen Wechsel der Bibliothek, siehe [`Exclusive`].
-pub fn exclusive<R: Runtime>(app: &AppHandle<R>) -> Result<Exclusive, String> {
-    Ok(app.state::<State>().exclusive()?)
+pub fn exclusive<R: Runtime>(app: &AppHandle<R>) -> Result<Exclusive, SyncFailure> {
+    app.state::<State>().exclusive()
+}
+
+/// `Err`, solange etwas läuft, das die Bibliothek ersetzen kann.
+pub fn idle<R: Runtime>(app: &AppHandle<R>) -> Result<(), SyncFailure> {
+    app.state::<State>().idle()
+}
+
+fn paths<R: Runtime>(app: &AppHandle<R>) -> Paths {
+    Paths {
+        db_dir: crate::library::dir(app),
+        config_dir: crate::library::config_dir(app),
+    }
 }
 
 /// Legt den Manager an (die Bibliothek ist offen) und startet den Abgleich im Hintergrund, falls er
@@ -414,21 +476,11 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
         service: format!("{}.sync", app.config().identifier),
     };
     let handle = app.clone();
-    let paths = move || {
-        let db_dir = crate::library::dir(&handle);
-        Paths {
-            backups_dir: db_dir.join("backups"),
-            config_dir: crate::library::config_dir(&handle),
-            db_dir,
-        }
-    };
+    let paths = move || paths(&handle);
     let manager = Manager::new(
         app.state::<crate::SharedStore>().inner().clone(),
         Arc::new(keys),
-        Arc::new(AppSink {
-            app: app.clone(),
-            resting: Mutex::new(None),
-        }),
+        Arc::new(AppSink::new(app)),
         paths,
         env,
         true,

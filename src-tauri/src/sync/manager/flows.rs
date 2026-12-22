@@ -10,7 +10,8 @@
 //!    dort von Hand entfernt.
 //! 4. Den Schlüssel unter der Kennung der neuen Bibliothek und der neuen Gerätekennung ablegen. Geht das
 //!    nicht, wird nichts ersetzt. Absturz: dazu ein Eintrag im Schlüsselbund, den niemand liest.
-//! 5. Ersetzen: Sicherung „vor Sync“, dann in einem Schritt die Datei; sie nennt schon die neue
+//! 5. Ersetzen: Sicherung „vor Sync“ in den Ordner aller Sicherungen (ist er nicht erreichbar, beginnt
+//!    der Beitritt nicht), dann in einem Schritt die Datei; sie nennt schon die neue
 //!    Gerätekennung. Absturz davor: die alte Bibliothek mit ihrem Schlüssel; danach: die neue mit ihrem.
 //!    Zwischen Datei und Eintrag der Gegenstelle fehlt nur diese: Dann hilft „Wieder verbinden“.
 //! 6. Einschalten (sobald die neue Bibliothek offen ist), Anhänge holen. Absturz: Der Knoten holt beim
@@ -18,8 +19,9 @@
 //! 7. Leere Notizen verwerfen, Dienste und Knoten starten, den Schlüssel der alten Bibliothek löschen.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
-use weile_sync::{BeforeReplace, JoinError, JoinOptions, JoinOutcome, PairingRequest, RejectCode};
+use weile_sync::{BeforeReplace, JoinError, JoinOptions, PairingRequest, RejectCode};
 
 use super::super::failure::SyncFailureKind as Kind;
 use super::super::target::{parse_address, Address, Target};
@@ -88,10 +90,56 @@ enum Place {
     Typed(Address),
 }
 
+/// Hält einen Beitritt oder ein Wiederverbinden zusammen. Räumt beim Fallenlassen auf, auch nach einem
+/// Absturz mittendrin.
+struct Connecting {
+    inner: Arc<Inner>,
+    /// Die Dienste der App ruhen; Zahl der Bibliothek von vorher ([`Store::generation`]).
+    resting: Option<u64>,
+    /// Fällt zuletzt.
+    _exclusive: Exclusive,
+}
+
+impl Connecting {
+    /// Die Dienste der App laufen wieder.
+    async fn finish(&mut self, replaced: bool) {
+        self.resting = None;
+        let sink = self.inner.sink.clone();
+        let _ = spawn_blocking(move || sink.join_ended(replaced)).await;
+    }
+}
+
+impl Drop for Connecting {
+    fn drop(&mut self) {
+        {
+            let mut state = self.inner.state();
+            state.cancel = None;
+            state.joining = None;
+        }
+        if let Some(before) = self.resting.take() {
+            let inner = self.inner.clone();
+            spawn_blocking(move || {
+                let now = inner.store.lock().unwrap_or_else(PoisonError::into_inner);
+                let replaced = now.generation() != before;
+                drop(now);
+                inner.sink.join_ended(replaced);
+            });
+            // Der Knoten stand vielleicht schon.
+            self.inner.enqueue(Entry::Wait, |inner, turn| async move {
+                inner.reconcile(turn, With::default()).await;
+            });
+        }
+    }
+}
+
 /// Ein Beitritt kann beginnen.
 struct JoinReady {
     facts: Facts,
     address: SocketAddr,
+    /// Hierhin kommt die Sicherung „vor Sync“.
+    backups: PathBuf,
+    /// Namen der bisherigen Gegenstellen.
+    former: Vec<String>,
     /// Bisheriger Schlüssel, falls es einen gibt.
     old: Option<Loaded>,
 }
@@ -100,7 +148,7 @@ struct JoinReady {
 enum Key {
     /// Der bisherige taugt; geladen, falls der Knoten nicht läuft.
     Keep(Option<Loaded>),
-    /// Er fehlt, ist unbrauchbar oder die anderen Geräte haben ihn entfernt.
+    /// Er fehlt, ist unbrauchbar oder im Verbund entfernt, wie diese Bibliothek schon weiß.
     Renew,
 }
 
@@ -108,7 +156,7 @@ impl Manager {
     /// „Gerät hinzufügen“: nimmt 5 min lang Kopplungen anderer Geräte an, oder sofort keine mehr.
     pub async fn allow_pairing(&self, on: bool) -> Result<(), SyncFailure> {
         self.available()?;
-        self.free()?;
+        self.idle()?;
         self.inner
             .running()?
             .allow_pairing(on.then_some(PAIRING_WINDOW));
@@ -139,11 +187,16 @@ impl Manager {
         }
         let cancel = Cancel::default();
         self.inner.state().cancel = Some(cancel.clone());
+        let mut connecting = Connecting {
+            inner: self.inner.clone(),
+            resting: None,
+            _exclusive: exclusive,
+        };
         let connect = move |inner: Arc<Inner>, turn| async move {
-            let _exclusive = exclusive;
+            let own = &mut connecting;
             let done = match mode {
-                ConnectMode::Join => match inner.prepare_join(turn, place, &cancel).await {
-                    Ok(ready) => inner.join(turn, ready, &cancel).await,
+                ConnectMode::Join => match inner.prepare_join(turn, place, &cancel, own).await {
+                    Ok(ready) => inner.join(turn, ready, &cancel, own).await,
                     Err(e) => Err(inner.not_begun(turn, e).await),
                 },
                 ConnectMode::Reconnect => match inner.reconnect(turn, place, &cancel).await {
@@ -151,11 +204,7 @@ impl Manager {
                     Err(e) => Err(inner.not_begun(turn, e).await),
                 },
             };
-            {
-                let mut state = inner.state();
-                state.cancel = None;
-                state.joining = None;
-            }
+            drop(connecting);
             done.map_err(|e| match cancel.is_cancelled() {
                 // Der eigentliche Fehler ist nur die Folge.
                 true if e.kind != Kind::LibraryUnavailable => SyncFailure {
@@ -167,7 +216,7 @@ impl Manager {
             })
         };
         let task = self.inner.enqueue(Entry::Interrupt, connect);
-        task.await.map_err(|e| SyncFailure::from(e.to_string()))?
+        task.await.map_err(|_| crashed())?
     }
 
     /// Antwort des Nutzers: Stimmen die Codes überein? Ohne wartende Frage geschieht nichts.
@@ -212,7 +261,7 @@ impl Manager {
     /// anderen erfahren es dann beim nächsten Mal.
     pub async fn remove(&self, device_id: &str) -> Result<(), SyncFailure> {
         self.available()?;
-        self.free()?;
+        self.idle()?;
         let (run, id) = (self.inner.run(), device_id.to_string());
         match run {
             Some(run) => spawn_blocking(move || run.remove_peer(&id))
@@ -245,7 +294,7 @@ impl Manager {
             left
         };
         let task = self.inner.enqueue(Entry::Interrupt, leave);
-        task.await.map_err(|e| SyncFailure::from(e.to_string()))?
+        task.await.map_err(|_| crashed())?
     }
 
     /// Prüft gegen die Gegenstelle und repariert Abweichungen.
@@ -262,7 +311,7 @@ impl Manager {
     /// [`Kind::Interrupted`].
     async fn examine(&self, device_id: &str, all: bool) -> Result<SyncCheckReport, SyncFailure> {
         self.available()?;
-        self.free()?;
+        self.idle()?;
         let run = self.inner.running()?;
         let checked = if all {
             run.resync_all(device_id).await
@@ -437,17 +486,30 @@ impl Inner {
         let mut run = self.running()?;
         let address = self.locate(place, cancel).await?;
         let mut paired = run.pair_with(address, cancel).await;
-        if !renewed && self.removed_there(&paired).await? {
+        if !renewed && self.only_removed_there(&paired).await? {
             // Hier noch nicht bekannt, weil beide lange nicht verbunden waren. Einen Code gab es noch
             // nicht.
             self.new_key(turn).await?;
             run = self.running()?;
             paired = run.pair_with(address, cancel).await;
         }
-        let peer = paired.map_err(|e| SyncFailure::from(&e))?;
+        let peer = paired.map_err(|e| {
+            let failure = SyncFailure::from(&e.error);
+            if failure.kind != Kind::Removed {
+                return failure;
+            }
+            SyncFailure::new(
+                Kind::Removed,
+                tr!(
+                    "Das andere Gerät hat dieses aus dem Verbund entfernt. Zum Verbinden braucht dieses Gerät einen neuen Schlüssel. Damit enden auch seine Kopplungen mit den übrigen Geräten; sie sind danach neu zu koppeln.",
+                    "The other device removed this one from the group. To connect, this device needs a new key. That also ends its pairings with the remaining devices; they have to be paired again afterwards."
+                ),
+            )
+        })?;
         run.connect(&peer.device_id, vec![address]);
         Ok(SyncConnected {
             joined: false,
+            former_peers: Vec::new(),
             warning: None,
         })
     }
@@ -475,13 +537,8 @@ impl Inner {
                 let Some(active) = &state.active else {
                     return Ok(false);
                 };
-                let removed = s.peer_removed(&active.fingerprint);
-                let peers = active.run.status_of(s).map_err(|e| e.to_string())?;
-                let refused = matches!(
-                    &peers[..],
-                    [only] if only.problem == Some(weile_sync::PeerProblem::RefusedThere)
-                );
-                Ok(removed.map_err(|e| e.to_string())? || refused)
+                s.peer_removed(&active.fingerprint)
+                    .map_err(|e| e.to_string())
             });
             return Ok(if gone.await? {
                 Key::Renew
@@ -511,24 +568,29 @@ impl Inner {
         })
     }
 
-    /// Das andere Gerät sagt, dass dieses entfernt ist, und es ist das einzige, mit dem dieses
-    /// gekoppelt ist. Bei mehreren entscheidet das nicht ein einzelnes, noch dazu ungeprüftes.
-    async fn removed_there(
+    /// Das andere Gerät sagt, dass dieses entfernt ist, und sonst verliert niemand etwas: Es ist das
+    /// einzige, mit dem dieses gekoppelt ist (bewiesen durch seinen Schlüssel), oder es gibt keines.
+    async fn only_removed_there(
         &self,
-        paired: &weile_sync::Result<weile_core::SyncPeer>,
+        paired: &Result<weile_core::SyncPeer, weile_sync::PairError>,
     ) -> Result<bool, SyncFailure> {
-        let removed = matches!(
-            paired,
-            Err(SyncError::Rejected {
-                code: Some(RejectCode::Removed),
-                ..
-            })
-        );
-        if !removed {
+        let Err(weile_sync::PairError {
+            error:
+                SyncError::Rejected {
+                    code: Some(RejectCode::Removed),
+                    ..
+                },
+            peer_fingerprint,
+        }) = paired
+        else {
             return Ok(false);
-        }
-        let count = |s: &mut Store| Ok(paired_rows(s).map_err(|e| e.to_string())?.len());
-        Ok(self.with_store(count).await? <= 1)
+        };
+        let there = peer_fingerprint.clone();
+        let only = move |s: &mut Store| {
+            let rows = paired_rows(s).map_err(|e| e.to_string())?;
+            Ok(rows.iter().all(|p| Some(&p.fingerprint) == there.as_ref()))
+        };
+        Ok(self.with_store(only).await?)
     }
 
     // -------------------------------------------------------------------------------- Beitreten
@@ -539,8 +601,22 @@ impl Inner {
         turn: Turn,
         place: Place,
         cancel: &Cancel,
+        connecting: &mut Connecting,
     ) -> Result<JoinReady, SyncFailure> {
         let facts = self.ready().await?;
+        let paths = (self.paths)();
+        let folder = paths.clone();
+        let look = move |s: &mut Store| {
+            let backups = folder.backups(s);
+            let rows = paired_rows(s).map_err(|e| e.to_string())?;
+            let former = rows.into_iter().map(|p| p.name).collect::<Vec<_>>();
+            Ok((backups, former, s.generation()))
+        };
+        let (backups, former, generation) = self.with_store(look).await?;
+        // Ohne die Bibliothek zu sperren: Ein Netzlaufwerk kann sich Zeit lassen.
+        let backups = spawn_blocking(move || paths.check_backups(&backups).map(|_| backups))
+            .await
+            .map_err(|e| e.to_string())??;
         let own = account(&facts.library, &facts.device);
         // Fehlt er oder ist er unbrauchbar, stört das den Beitritt nicht. Sonst startet der Knoten damit
         // wieder, falls der Beitritt scheitert, ohne noch einmal zu fragen.
@@ -559,11 +635,16 @@ impl Inner {
             Ok(address)
         };
         match begin.await {
-            Ok(address) => Ok(JoinReady {
-                facts,
-                address,
-                old,
-            }),
+            Ok(address) => {
+                connecting.resting = Some(generation);
+                Ok(JoinReady {
+                    facts,
+                    address,
+                    backups,
+                    former,
+                    old,
+                })
+            }
             Err(e) => {
                 let mut state = self.state();
                 if state.active.is_none() {
@@ -580,15 +661,20 @@ impl Inner {
         turn: Turn,
         ready: JoinReady,
         cancel: &Cancel,
+        connecting: &mut Connecting,
     ) -> Result<SyncConnected, SyncFailure> {
         let JoinReady {
             facts,
             address,
+            backups,
+            former,
             old,
         } = ready;
         self.stop().await;
         let new = NewKey::default();
-        let joined = self.take_library(&facts, address, &new, cancel).await;
+        let joined = self
+            .take_library(&facts, address, backups, &new, cancel)
+            .await;
         let prepared = new
             .pair
             .lock()
@@ -600,10 +686,14 @@ impl Inner {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         let (warning, loaded) = match joined {
-            Ok((outcome, identity)) => self.keep_key(outcome, prepared, identity, turn).await,
+            Ok(identity) => {
+                self.tidy_up().await;
+                (None, prepared.map(|pair| Loaded { pair, identity }))
+            }
             Err(e) => {
                 let failure = refused.unwrap_or_else(|| failure_of(&e));
                 if let SyncError::Unavailable(text) = &e.error {
+                    connecting.resting = None;
                     self.sink.library_unavailable(text);
                     return Err(failure);
                 }
@@ -611,7 +701,7 @@ impl Inner {
                     if let Some(pair) = prepared {
                         self.drop_key(pair);
                     }
-                    self.finish_join(false).await;
+                    connecting.finish(false).await;
                     let with = With {
                         loaded: old,
                         ..With::default()
@@ -632,7 +722,7 @@ impl Inner {
         };
         self.drop_key(Pair::of(&facts));
         self.state().reports.clear();
-        self.finish_join(true).await;
+        connecting.finish(true).await;
         let with = With {
             loaded,
             ..With::default()
@@ -640,6 +730,7 @@ impl Inner {
         self.reconcile(turn, with).await;
         Ok(SyncConnected {
             joined: true,
+            former_peers: former,
             warning,
         })
     }
@@ -649,9 +740,10 @@ impl Inner {
         self: &Arc<Self>,
         facts: &Facts,
         address: SocketAddr,
+        backups: PathBuf,
         new: &NewKey,
         cancel: &Cancel,
-    ) -> Result<(JoinOutcome, Identity), JoinError> {
+    ) -> Result<Identity, JoinError> {
         // Immer ein frischer: Jeder Fehler nach der Kopplung verbraucht ihn.
         let fresh = Identity::generate().and_then(|identity| {
             let copy = Identity::from_pkcs8(&identity.to_pkcs8())?;
@@ -664,7 +756,8 @@ impl Inner {
             replaced: false,
         })?;
         let paths = (self.paths)();
-        let before_replace = self.save_new_key(new, identity.to_pkcs8());
+        let before_replace =
+            self.save_new_key(new, identity.to_pkcs8(), paths.clone(), backups.clone());
         let mut config = weile_sync::Config::new(
             self.store.clone(),
             identity,
@@ -673,7 +766,7 @@ impl Inner {
             // Beim Beitritt lauscht niemand.
             SocketAddr::new(self.net.ip, 0),
             paths.db_dir,
-            paths.backups_dir,
+            backups,
         );
         config.test = self.net.hooks.clone();
         let (requests, asked) = mpsc::channel(1);
@@ -689,52 +782,36 @@ impl Inner {
         let joined = weile_sync::join_with(&config, dir, address, &requests, options).await;
         drop(progress);
         let _ = showing.await;
-        Ok((joined?, copy))
+        joined.map(|_| copy)
     }
 
     /// Legt den neuen Schlüssel ab, sobald beide Kennungen bekannt sind, und merkt sich, wo. Wird das
     /// Warten darauf abgebrochen, läuft der Zugriff weiter; [`Inner::drop_key`] kommt danach dran.
-    fn save_new_key(&self, new: &NewKey, key: Vec<u8>) -> BeforeReplace {
+    ///
+    /// Vorher noch einmal die Frage, ob sich die alte Bibliothek sichern lässt: Seit dem Beginn können
+    /// Minuten vergangen sein.
+    fn save_new_key(
+        &self,
+        new: &NewKey,
+        key: Vec<u8>,
+        paths: Paths,
+        backups: PathBuf,
+    ) -> BeforeReplace {
         let (keys, gate, new) = (self.keys.clone(), self.key_gate.clone(), new.clone());
         Box::new(move |library, device| {
+            let refuse = |failure: SyncFailure| {
+                let text = failure.message.clone();
+                *new.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(failure);
+                text
+            };
+            paths.check_backups(&backups).map_err(refuse)?;
             let _gate = gate.blocking_lock();
             let place = account(&library, &device);
             let pair = Pair { library, device };
             *new.pair.lock().unwrap_or_else(PoisonError::into_inner) = Some(pair);
-            keys.save(&place, &key).inspect_err(|text| {
-                let failure = SyncFailure::new(Kind::KeychainUnavailable, text.clone());
-                *new.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(failure);
-            })
+            keys.save(&place, &key)
+                .map_err(|text| refuse(SyncFailure::new(Kind::KeychainUnavailable, text)))
         })
-    }
-
-    /// Beigetreten: Der Schlüssel liegt schon bereit. Nur wenn die Bibliothek doch eine andere Kennung
-    /// bekommen hat, muss er umziehen; gelingt das nicht, gilt er bis zum Ende des Knotens aus dem
-    /// Speicher, und der Nutzer erfährt es.
-    async fn keep_key(
-        &self,
-        outcome: JoinOutcome,
-        prepared: Option<Pair>,
-        identity: Identity,
-        turn: Turn,
-    ) -> (Option<SyncFailure>, Option<Loaded>) {
-        self.tidy_up().await;
-        let Some(prepared) = prepared else {
-            return (None, None);
-        };
-        let pair = Pair {
-            library: prepared.library.clone(),
-            device: outcome.device_id,
-        };
-        let mut warning = None;
-        if pair != prepared {
-            let (place, key) = (account(&pair.library, &pair.device), identity.to_pkcs8());
-            let save =
-                move |keys: &dyn KeyStore| keys.save(&place, &key).map_err(KeyError::Unavailable);
-            warning = self.with_keys(turn, save).await.err().map(Into::into);
-            self.drop_key(prepared);
-        }
-        (warning, Some(Loaded { pair, identity }))
     }
 
     /// Wie beim Öffnen einer Bibliothek: leere Notizen verwerfen; dazu den Abgleich einschalten.
@@ -748,11 +825,6 @@ impl Inner {
         if let Err(e) = self.with_store(tidy).await {
             eprintln!("weile: Sync nach dem Beitritt nicht eingeschaltet: {e}");
         }
-    }
-
-    async fn finish_join(&self, replaced: bool) {
-        let sink = self.sink.clone();
-        let _ = spawn_blocking(move || sink.join_ended(replaced)).await;
     }
 
     /// Meldet den Fortschritt, höchstens alle [`PROGRESS_EVERY`], bis der Beitritt zu Ende ist. Sobald
@@ -860,6 +932,14 @@ pub(super) async fn ask(inner: Weak<Inner>, mut requests: mpsc::Receiver<Pairing
             inner.sink.emit(SyncEvent::Pairing(None));
         }
     }
+}
+
+/// Der Ablauf ist abgestürzt; aufgeräumt ist.
+fn crashed() -> SyncFailure {
+    SyncFailure::from(tr!(
+        "Weile ist auf einen unerwarteten Fehler gestoßen. Bitte noch einmal versuchen.",
+        "Weile ran into an unexpected error. Please try again."
+    ))
 }
 
 fn not_found() -> SyncFailure {

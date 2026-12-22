@@ -126,6 +126,11 @@ pub(crate) struct PairingStream {
 }
 
 impl PairingStream {
+    /// Fingerabdruck der Gegenstelle. Der Handshake hat bewiesen, dass sie den Schlüssel hat.
+    pub(crate) fn peer_fingerprint(&self) -> &str {
+        &self.peer_fp
+    }
+
     /// Annehmende Seite (A).
     pub(crate) async fn accept(id: &Identity, tcp: TcpStream) -> Result<PairingStream> {
         let tls = TlsAcceptor::from(server_config(id, PeerCheck::Pairing))
@@ -339,7 +344,10 @@ async fn exchange(
     // gekoppelt. Die Gegenstelle bekommt nur die Art und bildet den Text selbst.
     if lock(store)?.peer_removed(&peer_fp)? {
         refuse(&mut w, &mut r, RejectCode::Removed).await;
-        return Err(SyncError::rejected_as(RejectCode::Removed, removed_text()));
+        return Err(SyncError::rejected_as(
+            RejectCode::PeerRemoved,
+            removed_text(),
+        ));
     }
 
     // Festlegung und Zufallswerte.
@@ -516,7 +524,7 @@ fn save_peer(
     match s.save_paired_peer(&fresh) {
         Err(weile_core::Error::Invalid(text)) => {
             let code = if s.peer_removed(fingerprint)? {
-                RejectCode::Removed
+                RejectCode::PeerRemoved
             } else {
                 RejectCode::KeyConflict
             };
@@ -1123,13 +1131,20 @@ mod tests {
             let ra = run(sa, role_a, &a.hello, &a.store, &a.tx, 20, T, [1; 32]);
             let rx = run(sx, role_x, &x.hello, &x.store, &x.tx, 20, T, [2; 32]);
             let (ra, rx) = tokio::join!(ra, rx);
-            let Err(SyncError::Rejected { message: text, .. }) = ra else {
+            // Wer von beiden den neuen Schlüssel braucht, sagt die Art.
+            let Err(SyncError::Rejected { message, code }) = ra else {
                 panic!("{ra:?}")
             };
-            assert!(text.contains("Neu koppeln"), "{text}");
-            let Err(SyncError::Rejected { message: text, .. }) = rx else {
+            assert_eq!(code, Some(RejectCode::PeerRemoved));
+            assert!(message.contains("auf dem anderen Gerät"), "{message}");
+            let Err(SyncError::Rejected {
+                message: text,
+                code,
+            }) = rx
+            else {
                 panic!("{rx:?}")
             };
+            assert_eq!(code, Some(RejectCode::Removed));
             assert!(
                 text.contains("entfernt") && text.contains("Neu koppeln"),
                 "{text}"

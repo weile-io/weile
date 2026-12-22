@@ -143,8 +143,11 @@ pub enum RejectCode {
     /// Die Gegenstelle hat den Schlüssel dieses Geräts schon im TLS-Handshake abgewiesen: Sie
     /// kennt es nicht oder hat es entfernt. Geht nie über die Leitung, sondern entsteht hier.
     UnknownThere,
-    /// Der Schlüssel ist im Verbund entfernt; nur ein neuer Schlüssel hilft.
+    /// Das andere Gerät kennt den Schlüssel dieses Geräts als entfernt; nur ein neuer hilft.
     Removed,
+    /// Umgekehrt: Dieses Gerät hat den Schlüssel des anderen entfernt; das andere braucht einen neuen.
+    /// Geht nie über die Leitung, sondern entsteht hier.
+    PeerRemoved,
     /// Beide Geräte haben verschiedene Bibliotheken.
     OtherLibrary,
     /// Die Gerätekennung ist schon mit einem anderen Schlüssel gekoppelt.
@@ -161,7 +164,7 @@ pub enum RejectCode {
 }
 
 impl RejectCode {
-    /// Arten, die eine Gegenstelle nennen kann. `UnknownThere` gehört nicht dazu.
+    /// Arten, die eine Gegenstelle nennen kann. `UnknownThere` und `PeerRemoved` gehören nicht dazu.
     const ALL: [RejectCode; 8] = [
         RejectCode::NotPaired,
         RejectCode::Removed,
@@ -178,7 +181,7 @@ impl RejectCode {
         match self {
             RejectCode::NotPaired => "not_paired",
             // Wird nicht verschickt; falls doch, versteht es niemand als diese Art.
-            RejectCode::UnknownThere => "rejected",
+            RejectCode::UnknownThere | RejectCode::PeerRemoved => "rejected",
             RejectCode::Removed => "removed",
             RejectCode::OtherLibrary => "other_library",
             RejectCode::KeyConflict => "key_conflict",
@@ -208,6 +211,7 @@ impl RejectCode {
                 "Dieses Gerät wurde aus dem Verbund entfernt; bitte „Neu koppeln“ (neuer Schlüssel)",
                 "This device was removed from the group; please choose “Pair again” (new key)"
             ),
+            RejectCode::PeerRemoved => weile_core::sync::peers::removed_text(),
             RejectCode::OtherLibrary => tr!(
                 "Das Gerät gehört zu einer anderen Bibliothek.",
                 "The device belongs to a different library."

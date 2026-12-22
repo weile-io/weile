@@ -593,8 +593,14 @@ async fn removal_propagates_to_all_devices() {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
-        assert_eq!(code(&e), Some(RejectCode::Removed), "{e}");
-        assert!(e.to_string().contains("Neu koppeln"), "{e}");
+        // Wer von beiden einen neuen Schlüssel braucht, sagt schon die Art.
+        let (expected, text) = if from.id() == c.id() {
+            (RejectCode::Removed, "Neu koppeln")
+        } else {
+            (RejectCode::PeerRemoved, "auf dem anderen Gerät")
+        };
+        assert_eq!(code(&e), Some(expected), "{e}");
+        assert!(e.to_string().contains(text), "{e}");
     }
     assert!(a.peer(&c).is_none() && b.peer(&c).is_none());
     assert!(!a.run.removed_here() && !b.run.removed_here());

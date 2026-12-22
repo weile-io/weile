@@ -409,14 +409,18 @@ impl Running {
     /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). Der Code erscheint
     /// auf beiden Seiten als [`PairingRequest`].
     pub async fn pair(&self, address: SocketAddr) -> Result<()> {
-        self.pair_with(address, &Cancel::default()).await?;
-        Ok(())
+        let paired = self.pair_with(address, &Cancel::default()).await;
+        paired.map(|_| ()).map_err(|e| e.error)
     }
 
     /// Wie [`Running::pair`], lässt sich mit `cancel` abbrechen, solange nicht beide bestätigt
     /// haben; sonst ist die Kopplung gelungen (`Ok`). Liefert die neue Gegenstelle; abgeglichen wird
     /// erst nach [`Running::connect`].
-    pub async fn pair_with(&self, address: SocketAddr, cancel: &Cancel) -> Result<SyncPeer> {
+    pub async fn pair_with(
+        &self,
+        address: SocketAddr,
+        cancel: &Cancel,
+    ) -> std::result::Result<SyncPeer, PairError> {
         self.node.pair(address, false, cancel).await
     }
 
@@ -502,6 +506,25 @@ impl Running {
     #[doc(hidden)]
     pub fn session_epoch(&self, device_id: &str) -> u64 {
         self.node.epoch(device_id)
+    }
+}
+
+/// Gescheiterte Kopplung.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct PairError {
+    pub error: SyncError,
+    /// Mit wem: Fingerabdruck des Schlüssels, den das andere Gerät im Handshake bewiesen hat. `None`:
+    /// Es kam nicht so weit.
+    pub peer_fingerprint: Option<String>,
+}
+
+impl From<SyncError> for PairError {
+    fn from(error: SyncError) -> Self {
+        Self {
+            error,
+            peer_fingerprint: None,
+        }
     }
 }
 
@@ -1127,7 +1150,7 @@ impl Node {
         address: SocketAddr,
         joining: bool,
         cancel: &Cancel,
-    ) -> Result<SyncPeer> {
+    ) -> std::result::Result<SyncPeer, PairError> {
         let _slot = self.pairing_slot().ok_or_else(pairing_busy)?;
         let connect = async {
             let mut tcp = timed(TcpStream::connect(address)).await??;
@@ -1143,6 +1166,11 @@ impl Node {
         // Bis hierher weiß das andere Gerät von nichts.
         let (stream, hello) = cancel.or(connect).await?;
         let (store, requests) = (&self.store, &self.pair_tx);
+        let peer_fingerprint = Some(stream.peer_fingerprint().to_string());
+        let failed = |error| PairError {
+            error,
+            peer_fingerprint,
+        };
         let pairing = pair_as_initiator(stream, &hello, store, requests, now_ms(), cancel);
         // Der Abbruch soll geordnet enden; antwortet niemand mehr, dann eben so.
         let too_long = async {
@@ -1150,15 +1178,16 @@ impl Node {
             tokio::time::sleep(CANCEL_WAIT).await;
         };
         let peer = tokio::select! {
-            r = pairing => r.map_err(|e| {
-                if cancel.is_cancelled() {
-                    SyncError::Cancelled
-                } else {
-                    e
-                }
-            })?,
-            _ = too_long => return Err(SyncError::Cancelled),
+            r = pairing => r,
+            _ = too_long => Err(SyncError::Cancelled),
         };
+        let peer = peer.map_err(|e| {
+            failed(if cancel.is_cancelled() {
+                SyncError::Cancelled
+            } else {
+                e
+            })
+        })?;
         self.close_pairing();
         Ok(peer)
     }

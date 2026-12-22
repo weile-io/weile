@@ -44,8 +44,11 @@ pub enum SyncFailureKind {
     PeerBusy,
     /// Der Code wurde auf einem der Geräte abgelehnt.
     Declined,
-    /// Der Schlüssel dieses Geräts oder des anderen ist im Verbund entfernt.
+    /// Das andere Gerät hat dieses entfernt. Es braucht einen neuen Schlüssel (`sync_new_key`), und der
+    /// löst alle seine Kopplungen, auch die mit weiteren Geräten; deshalb vorher fragen.
     Removed,
+    /// Dieses Gerät hat das andere entfernt: Das andere braucht einen neuen Schlüssel.
+    PeerRemoved,
     /// Ein Gerät steht beim anderen noch unter einem früheren Schlüssel und ist dort zu entfernen.
     KeyConflict,
     /// Das andere Gerät hat dieses nicht (mehr) gekoppelt.
@@ -70,6 +73,10 @@ pub enum SyncFailureKind {
     PortInUse,
     NoDeviceId,
     NoLibraryId,
+    /// Der Ordner für die Sicherung vor dem Beitritt ist nicht erreichbar.
+    BackupUnavailable,
+    /// Die Bibliothek wurde ersetzt, seit das Fenster geladen hat; es muss neu laden.
+    LibraryReplaced,
     /// Es ist keine Bibliothek mehr offen; die App meldet das selbst und beendet sich.
     LibraryUnavailable,
     /// Nur `message` hilft weiter.
@@ -163,6 +170,7 @@ impl From<&SyncError> for SyncFailure {
                 let kind = match code {
                     Some(RejectCode::NotPaired | RejectCode::UnknownThere) => Kind::NotPaired,
                     Some(RejectCode::Removed) => Kind::Removed,
+                    Some(RejectCode::PeerRemoved) => Kind::PeerRemoved,
                     Some(RejectCode::OtherLibrary) => Kind::OtherLibrary,
                     Some(RejectCode::KeyConflict | RejectCode::DeviceIdChanged) => {
                         Kind::KeyConflict

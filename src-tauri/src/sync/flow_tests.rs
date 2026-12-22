@@ -52,7 +52,7 @@ impl Rig {
         s.create_topic(crate::now(), TZ, title).unwrap().id
     }
 
-    fn has(&self, id: &str) -> bool {
+    pub fn has(&self, id: &str) -> bool {
         self.store.lock().unwrap().get_document(id).is_ok()
     }
 
@@ -107,7 +107,7 @@ impl Rig {
             .collect()
     }
 
-    fn target(&self) -> Target {
+    pub fn target(&self) -> Target {
         let text = self.manager.addr().unwrap().to_string();
         Target::Address { text }
     }
@@ -124,7 +124,7 @@ impl Rig {
         code().unwrap().code
     }
 
-    async fn answer(&self, ok: bool) {
+    pub async fn answer(&self, ok: bool) {
         self.code().await;
         self.manager.answer_pairing(ok);
     }
@@ -845,4 +845,189 @@ async fn running_check_blocks_nothing() {
         Kind::Interrupted
     );
     hold.store(false, SeqCst);
+}
+
+/// Eigener Ordner für Sicherungen: Dort landet „vor Sync“ samt Anhängen, die App findet sie und kann sie
+/// zurückspielen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_before_joining_goes_to_the_chosen_folder() {
+    let (a, b) = (rig(), rig());
+    let chosen = b.dir().join("Platte/Sicherungen");
+    std::fs::create_dir_all(&chosen).unwrap();
+    let text = chosen.to_str().unwrap().to_string();
+    b.save(weile_core::backup::DIR_SETTING, Value::String(text));
+    let (note, hash) = {
+        let mut s = b.store.lock().unwrap();
+        let added = s.add_attachment("a.bin", "", b"Inhalt", crate::now());
+        let added = added.unwrap();
+        let id = s.create_document(crate::now(), TZ, None).unwrap().id;
+        let file = weile_core::Block {
+            id: "f".into(),
+            kind: "file".into(),
+            props: serde_json::json!({"url": added.url, "name": "a.bin", "caption": ""}),
+            content: None,
+            children: vec![],
+        };
+        s.save_document(&id, &[file], crate::now()).unwrap();
+        (id, added.attachment.hash)
+    };
+    a.manager.enable().await.unwrap();
+    // Die Platte ist abgezogen: Es beginnt nicht erst, und der Ordner entsteht nicht neu.
+    let away = b.dir().join("Platte.weg");
+    std::fs::rename(b.dir().join("Platte"), &away).unwrap();
+    let before = b.snapshot();
+    let e = ends(b.connect(a.target(), ConnectMode::Join))
+        .await
+        .unwrap();
+    let e = e.unwrap_err();
+    assert_eq!(e.kind, Kind::BackupUnavailable);
+    assert!(e.message.contains(chosen.to_str().unwrap()), "{e}");
+    assert_eq!(b.snapshot(), before);
+    assert!(b.services().is_empty() && !chosen.exists());
+    // Erst während des Beitritts abgezogen: auch dann wird nichts ersetzt.
+    std::fs::rename(&away, b.dir().join("Platte")).unwrap();
+    a.manager.allow_pairing(true).await.unwrap();
+    let joining = b.connect(a.target(), ConnectMode::Join);
+    b.code().await;
+    std::fs::rename(b.dir().join("Platte"), &away).unwrap();
+    both_answer(&a, true, &b, true).await;
+    let e = ends(joining).await.unwrap().unwrap_err();
+    assert_eq!(e.kind, Kind::BackupUnavailable);
+    assert_eq!(b.snapshot(), before);
+    assert!(!chosen.exists() && a.peer_ids().is_empty());
+
+    std::fs::rename(&away, b.dir().join("Platte")).unwrap();
+    connect(&b, &a, ConnectMode::Join).await.unwrap();
+    assert!(b.backups("sync").is_empty(), "im Standardordner");
+    let (default, cfg) = (b.dir().join("lib/backups"), b.dir().join("cfg"));
+    let mut s = b.store.lock().unwrap();
+    // Wo die App ihre Sicherungen auflistet.
+    let listed = weile_core::backup::list(&s.backup_dir(&default)).unwrap();
+    let saved: Vec<_> = listed
+        .iter()
+        .filter(|i| i.reason == Reason::BeforeSync)
+        .collect();
+    assert_eq!(saved.len(), 1, "{listed:?}");
+    // Auch der Anhang kommt aus der Sicherung.
+    let _ = std::fs::remove_dir_all(b.dir().join("lib/attachments"));
+    s.restore_backup(&default, &cfg, &saved[0].file_name, crate::now())
+        .unwrap();
+    assert!(s.get_document(&note).is_ok());
+    let (_, file) = s.attachment_path(&hash).unwrap();
+    assert_eq!(std::fs::read(file).unwrap(), b"Inhalt");
+}
+
+/// B hat A entfernt und ist nur noch mit C gekoppelt. A braucht den neuen Schlüssel, nicht B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_the_other_does_not_cost_the_own_key() {
+    let (a, b) = ends(joined_with(rig(), rig())).await;
+    b.add_peer("dev-c", &"c".repeat(64));
+    b.manager.remove(&a.device()).await.unwrap();
+    let before = b.snapshot();
+    a.manager.allow_pairing(true).await.unwrap();
+    let e = ends(b.connect(a.target(), ConnectMode::Reconnect)).await;
+    let e = e.unwrap().unwrap_err();
+    assert_eq!(e.kind, Kind::PeerRemoved, "{e}");
+    assert!(e.message.contains("auf dem anderen Gerät"), "{e}");
+    assert_eq!(b.snapshot(), before);
+}
+
+/// A hat B entfernt; B ist aber nur mit C gekoppelt, nicht mit A. Auch dann keine Entscheidung ohne den
+/// Nutzer; mit einem neuen Schlüssel klappt es.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_uninvolved_pairing_is_not_given_up() {
+    let (a, b) = ends(joined_with(rig(), rig())).await;
+    b.manager.set_paused(true).await.unwrap();
+    a.manager.remove(&b.device()).await.unwrap();
+    {
+        let mut s = b.store.lock().unwrap();
+        s.remove_sync_peer(&a.device()).unwrap();
+    }
+    b.add_peer("dev-c", &"c".repeat(64));
+    b.manager.set_paused(false).await.unwrap();
+    let before = b.snapshot();
+    a.manager.allow_pairing(true).await.unwrap();
+    let e = ends(b.connect(a.target(), ConnectMode::Reconnect)).await;
+    let e = e.unwrap().unwrap_err();
+    assert_eq!(e.kind, Kind::Removed);
+    assert!(e.message.contains("neuen Schlüssel"), "{e}");
+    assert_eq!(b.snapshot(), before);
+    b.manager.new_key().await.unwrap();
+    connect(&b, &a, ConnectMode::Reconnect).await.unwrap();
+    connected(&a, &b).await;
+}
+
+/// Nach einem Beitritt erfährt der Nutzer, wo dieses Gerät noch unter der alten Kennung steht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn join_names_the_former_peers() {
+    let (a, b) = (rig(), rig());
+    a.manager.enable().await.unwrap();
+    b.add_peer("dev-c", &"c".repeat(64));
+    let old = b.manager.status().generation;
+    let done = connect(&b, &a, ConnectMode::Join).await.unwrap();
+    assert_eq!(done.former_peers, ["Mac"]);
+    // Auch ein Fenster, das inzwischen neu geladen hat, sieht, dass es eine andere Bibliothek ist.
+    assert_ne!(b.manager.status().generation, old);
+}
+
+/// Scheitert der Beitritt, zeigen offene Fenster weiter das Richtige und dürfen speichern.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_join_keeps_the_generation() {
+    let hooks = TestHooks {
+        before_replace: Some(Arc::new(|| Err("Platte voll".into()))),
+        ..Default::default()
+    };
+    let (a, b) = (rig(), with_hooks(hooks));
+    a.manager.enable().await.unwrap();
+    let old = b.store.lock().unwrap().generation();
+    connect(&b, &a, ConnectMode::Join).await.unwrap_err();
+    assert_eq!(b.store.lock().unwrap().generation(), old);
+}
+
+/// Stürzt der Beitritt ab, laufen die Dienste der App wieder und der nächste Versuch kann beginnen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crashed_join_cleans_up() {
+    let (a, b) = (rig(), rig());
+    a.manager.enable().await.unwrap();
+    b.manager.enable().await.unwrap();
+    let before = b.snapshot();
+    let bad = b.bad_paths.clone();
+    *b.log.on_begin.lock().unwrap() = Some(Box::new(move || bad.store(true, SeqCst)));
+    let e = ends(b.connect(a.target(), ConnectMode::Join))
+        .await
+        .unwrap();
+    assert_eq!(e.unwrap_err().kind, Kind::Other);
+    wait("Dienste laufen", || {
+        *b.log.services.lock().unwrap() == ["ruht", "wie vorher"]
+    })
+    .await;
+    wait("Knoten läuft", || b.listens()).await;
+    let s = b.manager.status();
+    assert!(!s.busy && s.joining.is_none());
+    b.manager.cancel_connect().unwrap();
+    assert_eq!(b.snapshot(), before);
+    connect(&b, &a, ConnectMode::Join).await.unwrap();
+}
+
+/// Der Port wird frei, während etwas allein läuft: Der Versuch, der dabei fällig war, geht nicht verloren.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn port_retry_survives_an_exclusive_section() {
+    let net = Net {
+        port: None,
+        port_retry: (Duration::from_millis(20), Duration::from_millis(20)),
+        ..local()
+    };
+    let r = rig_with(Env::Dev, net, |_| {});
+    let port = super::tests::free_port();
+    let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    r.save(PORT_SETTING, Value::from(port));
+    r.manager.enable().await.unwrap();
+    let asked = r.keys.loads.load(SeqCst);
+    let alone = r.manager.exclusive().unwrap();
+    // Reichlich Zeit für den fälligen Versuch.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(other);
+    drop(alone);
+    wait("läuft", || r.listens()).await;
+    assert_eq!(r.keys.loads.load(SeqCst), asked);
 }

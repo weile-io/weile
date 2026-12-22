@@ -735,6 +735,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       calls.push(`setLanguage:${choice}`);
       languageChoice = choice;
     },
+    async libraryGeneration() {
+      return 1;
+    },
     async libraryStatus() {
       return null;
     },

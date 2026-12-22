@@ -32,7 +32,8 @@ pub use identity::{fingerprint_of, Identity};
 pub use join::{join, join_with, BeforeReplace, JoinError, JoinOptions, JoinOutcome, JoinPhase};
 pub use msg::RejectCode;
 pub use node::{
-    first_reachable, start, Config, NodeEvent, PeerProblem, PeerStatus, Running, DEFAULT_POLL_MS,
+    first_reachable, start, Config, NodeEvent, PairError, PeerProblem, PeerStatus, Running,
+    DEFAULT_POLL_MS,
 };
 #[doc(hidden)]
 pub use node::{TestHooks, TestStats};

@@ -43,6 +43,20 @@ impl State {
     }
 }
 
+#[cfg(test)]
+impl State {
+    /// Offene Bibliothek im Standardordner `default_dir`.
+    pub fn at(default_dir: PathBuf, config_dir: PathBuf) -> Self {
+        Self {
+            dir: Mutex::new(default_dir.clone()),
+            default_dir,
+            config_dir,
+            host: "hier".into(),
+            pending: Mutex::new(None),
+        }
+    }
+}
+
 /// Konfigurationsordner der App (dort liegt `device.json`).
 pub fn config_dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
     app.state::<State>().config_dir.clone()
@@ -523,13 +537,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("weile-switch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("neu")).unwrap();
-        let st = State {
-            dir: Mutex::new(root.join("std")),
-            default_dir: root.join("std"),
-            config_dir: root.join("cfg"),
-            host: "hier".into(),
-            pending: Mutex::new(None),
-        };
+        let st = State::at(root.join("std"), root.join("cfg"));
         let (store, _) = open_at(&st, &root.join("std"), Origin::Existing).unwrap();
         lock_dir(&st, &root.join("std"));
         (Dir(root), st, store)

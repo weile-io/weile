@@ -37,7 +37,9 @@ jiff = "1.1.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "charset", "http2", "system-proxy", "gzip"] }
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "test-util"] }
+# App ohne Fenster (Tests der Befehle und des Beitritts).
+tauri = { version = "2", features = ["test"] }
 # Erzeugt src/api/generated.ts aus den Rust-Typen (Test `bindings`).
 ts-rs.workspace = true
 weile-core = { path = "../crates/weile-core", features = ["ts"] }

@@ -28,6 +28,9 @@
 //! [`SyncStatus::problem`].
 
 #[cfg(test)]
+#[path = "app_tests.rs"]
+mod app_tests;
+#[cfg(test)]
 #[path = "flow_tests.rs"]
 mod flow_tests;
 mod flows;
@@ -53,7 +56,9 @@ pub use flows::Before;
 use super::dial::{Dialer, EVERY};
 use super::failure::{SyncFailure, SyncFailureKind};
 use super::keys::{account, create_identity, load_identity, KeyError, KeyStore};
-use super::{Paths, Sink, StartProblem, SyncEvent, SyncFound, SyncPeerView, SyncStatus};
+use super::{
+    Paths, Sink, StartProblem, SyncEvent, SyncFound, SyncPeerView, SyncStatus, MAX_DOCUMENT_EVENTS,
+};
 use crate::env::Env;
 use crate::SharedStore;
 
@@ -73,6 +78,8 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_millis(1_900);
 const STATUS_WAIT: Duration = Duration::from_millis(50);
 /// Kleinster Abstand zwischen zwei Blicken in die Bibliothek wegen gefundener Geräte.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// Kleinster Abstand zwischen zwei Meldungen über Eingespieltes.
+const CHANGES_EVERY: Duration = Duration::from_secs(1);
 /// Belegter Port: erste und längste Wartezeit bis zum nächsten Versuch; dazwischen verdoppelt sie sich.
 const PORT_RETRY: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(60));
 /// Höchstlänge (Zeichen) des Gerätenamens, wie in `weile-sync`.
@@ -159,6 +166,7 @@ struct View {
     open_questions: usize,
     documents: usize,
     removed_here: bool,
+    generation: u64,
 }
 
 struct State {
@@ -361,10 +369,16 @@ impl Exclusive {
 
 impl Drop for Exclusive {
     fn drop(&mut self) {
-        if self.resting && self.manager.inner.env.sync_available() {
-            self.manager.inner.resume();
+        let inner = &self.manager.inner;
+        if self.resting && inner.env.sync_available() {
+            inner.resume();
+        } else if inner.env.sync_available() {
+            // Ein Versuch, den belegten Port zu öffnen, kann inzwischen ausgefallen sein.
+            inner.enqueue(Entry::Wait, |inner, turn| async move {
+                inner.reconcile(turn, With::after_failure()).await;
+            });
         }
-        self.manager.inner.queue().exclusive = false;
+        inner.queue().exclusive = false;
     }
 }
 
@@ -445,6 +459,7 @@ impl Manager {
             open_questions: 0,
             documents: 0,
             removed_here: false,
+            generation: 0,
         };
         let inner = Inner {
             store,
@@ -506,7 +521,7 @@ impl Manager {
     }
 
     /// `Err`, solange etwas allein läuft.
-    fn free(&self) -> Result<(), SyncFailure> {
+    pub fn idle(&self) -> Result<(), SyncFailure> {
         if self.inner.queue().exclusive {
             return Err(SyncFailure::busy());
         }
@@ -661,6 +676,7 @@ impl Manager {
             pairing: state.pairing.as_ref().map(|p| p.view.clone()),
             joining: state.joining.map(Into::into),
             busy,
+            generation: view.generation,
             found: found.collect(),
             open_conflicts: view.open_conflicts,
             open_questions: view.open_questions,
@@ -1046,8 +1062,9 @@ impl Inner {
             facts.settings.name.clone(),
             env!("CARGO_PKG_VERSION").into(),
             SocketAddr::new(self.net.ip, self.net.port.unwrap_or(port)),
-            paths.db_dir,
-            paths.backups_dir,
+            paths.db_dir.clone(),
+            // Braucht nur der Beitritt.
+            paths.default_backups(),
         );
         let (events, rx) = mpsc::unbounded_channel();
         config.events = Some(events);
@@ -1205,6 +1222,7 @@ impl Inner {
             open_questions,
             documents: s.document_count()?,
             removed_here,
+            generation: s.generation(),
         })
     }
 
@@ -1364,55 +1382,92 @@ fn search(announce: Announce) -> Result<Finder, String> {
     })
 }
 
-/// Reicht die Ereignisse des Knotens weiter; endet mit ihm.
+/// Reicht die Ereignisse des Knotens weiter; endet mit ihm. Eingespieltes wird gesammelt: das Erste
+/// sofort, Weiteres höchstens alle [`CHANGES_EVERY`], das Letzte immer noch. Sonst lüde die Oberfläche
+/// beim Aufholen nach jedem Paket ihre Listen neu.
 async fn forward(
     mut events: mpsc::UnboundedReceiver<NodeEvent>,
     sink: Arc<dyn Sink>,
     nudge: Arc<Notify>,
 ) {
-    while let Some(e) = events.recv().await {
-        for e in translate(e) {
-            sink.emit(e);
+    let mut changes = Changes::default();
+    let mut next = tokio::time::Instant::now();
+    loop {
+        let event = tokio::select! {
+            e = events.recv() => e,
+            _ = tokio::time::sleep_until(next), if !changes.is_empty() => {
+                changes.emit(&*sink);
+                next = tokio::time::Instant::now() + CHANGES_EVERY;
+                continue;
+            }
+        };
+        match event {
+            None => return changes.emit(&*sink),
+            Some(NodeEvent::StatusChanged) => sink.emit(SyncEvent::Status),
+            Some(e) => changes.add(e),
         }
         nudge.notify_one();
     }
 }
 
-/// Hinweise für die Oberfläche zu einem Ereignis des Knotens.
-fn translate(e: NodeEvent) -> Vec<SyncEvent> {
-    let NodeEvent::Imported {
-        mut documents,
-        people,
-        removed,
-        restored_from_trash,
-        calendars,
-    } = e
-    else {
-        // Ein angekommener Anhang ändert nichts am Zustand.
-        let status = matches!(e, NodeEvent::StatusChanged);
-        return status.then_some(SyncEvent::Status).into_iter().collect();
-    };
-    let mut person = !people.is_empty();
-    for o in removed.into_iter().chain(restored_from_trash) {
-        match o {
-            SyncObject::Document(id) if !documents.contains(&id) => documents.push(id),
-            SyncObject::Document(_) => {}
-            SyncObject::Person(_) => person = true,
+/// Eingespieltes, das die Oberfläche noch nicht weiß.
+#[derive(Default)]
+struct Changes {
+    documents: Vec<String>,
+    people: bool,
+    calendars: bool,
+    /// Auch Konflikte, Löschabfragen und die Zahl der Dokumente können sich geändert haben.
+    any: bool,
+}
+
+impl Changes {
+    fn is_empty(&self) -> bool {
+        !self.any
+    }
+
+    fn add(&mut self, e: NodeEvent) {
+        let NodeEvent::Imported {
+            documents,
+            people,
+            removed,
+            restored_from_trash,
+            calendars,
+        } = e
+        else {
+            // Ein angekommener Anhang ändert nichts am Zustand.
+            return;
+        };
+        self.any = true;
+        self.calendars |= calendars;
+        self.people |= !people.is_empty();
+        let objects = removed.into_iter().chain(restored_from_trash);
+        let documents = documents.into_iter().map(SyncObject::Document);
+        for o in documents.chain(objects) {
+            match o {
+                SyncObject::Document(id) if self.documents.contains(&id) => {}
+                // Mehr werden ohnehin nicht einzeln gemeldet.
+                SyncObject::Document(_) if self.documents.len() > MAX_DOCUMENT_EVENTS => {}
+                SyncObject::Document(id) => self.documents.push(id),
+                SyncObject::Person(_) => self.people = true,
+            }
         }
     }
-    let mut out = Vec::new();
-    if !documents.is_empty() {
-        out.push(SyncEvent::Documents(documents));
+
+    fn emit(&mut self, sink: &dyn Sink) {
+        let changes = std::mem::take(self);
+        if !changes.documents.is_empty() {
+            sink.emit(SyncEvent::Documents(changes.documents));
+        }
+        if changes.people {
+            sink.emit(SyncEvent::People);
+        }
+        if changes.calendars {
+            sink.emit(SyncEvent::Calendars);
+        }
+        if changes.any {
+            sink.emit(SyncEvent::Status);
+        }
     }
-    if person {
-        out.push(SyncEvent::People);
-    }
-    if calendars {
-        out.push(SyncEvent::Calendars);
-    }
-    // Konflikte, Löschabfragen und die Zahl der Dokumente können sich geändert haben.
-    out.push(SyncEvent::Status);
-    out
 }
 
 /// Folgt der Suche: hält die gefundenen Geräte für den Zustand fest und verbindet sich mit
@@ -1507,6 +1562,8 @@ mod tests {
         manager: Mutex<Weak<Manager>>,
         /// Was die App um einen Beitritt herum zu tun bekam.
         pub services: Mutex<Vec<String>>,
+        /// Läuft am Ende von [`Sink::join_begins`].
+        pub on_begin: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         /// Damit scheitert [`Sink::join_begins`].
         pub refuse: Mutex<Option<String>>,
     }
@@ -1525,6 +1582,9 @@ mod tests {
                 return Err(e);
             }
             self.services.lock().unwrap().push("ruht".into());
+            if let Some(f) = self.on_begin.lock().unwrap().take() {
+                f();
+            }
             Ok(())
         }
 
@@ -1539,7 +1599,7 @@ mod tests {
         }
     }
 
-    pub struct Dir(PathBuf);
+    pub struct Dir(pub PathBuf);
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -1553,6 +1613,8 @@ mod tests {
         pub log: Arc<Log>,
         /// Kennung der Bibliothek vom Anfang.
         pub library: String,
+        /// Damit stürzt der nächste Ablauf ab, der nach den Ordnern fragt.
+        pub bad_paths: Arc<AtomicBool>,
         dir: Dir,
     }
 
@@ -1647,10 +1709,14 @@ mod tests {
         let store = Arc::new(Mutex::new(store));
         let (keys, log) = (Arc::new(MemoryKeys::default()), Arc::new(Log::default()));
         let root = dir.clone();
-        let paths = move || Paths {
-            db_dir: root.join("lib"),
-            backups_dir: root.join("lib/backups"),
-            config_dir: root.join("cfg"),
+        let bad_paths = Arc::new(AtomicBool::new(false));
+        let bad = bad_paths.clone();
+        let paths = move || {
+            assert!(!bad.swap(false, SeqCst), "Testhaken");
+            Paths {
+                db_dir: root.join("lib"),
+                config_dir: root.join("cfg"),
+            }
         };
         let manager = Manager::with_net(
             store.clone(),
@@ -1667,6 +1733,7 @@ mod tests {
             keys,
             log,
             library,
+            bad_paths,
             dir: Dir(dir),
         }
     }
@@ -1678,7 +1745,7 @@ mod tests {
     /// Port, den das System nicht von selbst vergibt. Jeder Testlauf nimmt sich einen eigenen Bereich
     /// von 50, belegt durch einen Port, den er bis zum Ende hält: Gleichzeitige Läufe kommen sich so
     /// nicht in die Quere.
-    fn free_port() -> u16 {
+    pub fn free_port() -> u16 {
         static RANGE: std::sync::OnceLock<(std::net::TcpListener, u16)> =
             std::sync::OnceLock::new();
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1923,6 +1990,7 @@ mod tests {
             "pairing",
             "joining",
             "busy",
+            "generation",
             "peers",
             "found",
             "openConflicts",
@@ -2674,19 +2742,34 @@ mod tests {
         wait("getrennt", || !b.manager.status().peers[0].connected).await;
     }
 
+    fn imported(documents: &[&str]) -> NodeEvent {
+        NodeEvent::Imported {
+            documents: documents.iter().map(|d| d.to_string()).collect(),
+            people: vec![],
+            removed: vec![],
+            restored_from_trash: vec![],
+            calendars: false,
+        }
+    }
+
     /// Aus einem Ereignis des Knotens werden die Hinweise für die Oberfläche.
     #[test]
     fn imports_name_everything_that_changed() {
         use weile_core::SyncObject::{Document, Person};
-        let e = NodeEvent::Imported {
+        let mut changes = Changes::default();
+        changes.add(NodeEvent::AttachmentArrived { hash: "h".into() });
+        assert!(changes.is_empty());
+        changes.add(NodeEvent::Imported {
             documents: vec!["a".into()],
             people: vec![],
             removed: vec![Document("b".into()), Person("p".into())],
             restored_from_trash: vec![Document("a".into())],
             calendars: true,
-        };
+        });
+        let log = Log::default();
+        changes.emit(&log);
         assert_eq!(
-            translate(e),
+            *log.events.lock().unwrap(),
             [
                 SyncEvent::Documents(vec!["a".into(), "b".into()]),
                 SyncEvent::People,
@@ -2694,8 +2777,40 @@ mod tests {
                 SyncEvent::Status,
             ]
         );
-        assert_eq!(translate(NodeEvent::StatusChanged), [SyncEvent::Status]);
-        let arrived = NodeEvent::AttachmentArrived { hash: "h".into() };
-        assert_eq!(translate(arrived), []);
+        assert!(changes.is_empty());
+    }
+
+    /// Beim Aufholen höchstens eine Meldung je Sekunde; nichts geht verloren, auch das Letzte nicht.
+    #[tokio::test(start_paused = true)]
+    async fn imports_are_reported_at_most_once_a_second() {
+        let log = Arc::new(Log::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        let forwarding = tokio::spawn(forward(rx, log.clone(), Arc::default()));
+        let reported = || {
+            let events = log.events.lock().unwrap();
+            let lists = events.iter().filter_map(|e| match e {
+                SyncEvent::Documents(ids) => Some(ids.clone()),
+                _ => None,
+            });
+            lists.collect::<Vec<_>>()
+        };
+        tx.send(imported(&["0"])).unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(reported(), [["0"]], "das Erste sofort");
+        // 5 s lang alle 100 ms ein Paket.
+        for i in 1..=50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            tx.send(imported(&[&i.to_string()])).unwrap();
+        }
+        assert!((5..=7).contains(&reported().len()), "{:?}", reported());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let all: Vec<String> = reported().concat();
+        assert_eq!(all, (0..=50).map(|i| i.to_string()).collect::<Vec<_>>());
+        // Hört der Knoten auf, kommt der Rest gleich.
+        tx.send(imported(&["x"])).unwrap();
+        tx.send(imported(&["y"])).unwrap();
+        drop(tx);
+        forwarding.await.unwrap();
+        assert!(reported().concat().ends_with(&["x".into(), "y".into()]));
     }
 }

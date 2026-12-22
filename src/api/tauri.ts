@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
+import type { SyncFailure, SyncFailureKind } from './generated';
 import type { BlockJson, TaskEdit, WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
@@ -74,7 +75,62 @@ export const ORDERED_COMMANDS: ReadonlySet<string> = new Set([
   'agent_log',
   'clear_agent_log',
   'reminder_settings',
+  'library_generation',
 ]);
+
+/** Fehler mit Art (`SyncFailure`): Sync-Befehle, „beschäftigt“, ersetzte Bibliothek. */
+export class ApiError extends Error {
+  readonly kind: SyncFailureKind;
+  /** Name des Geräts, auf dem dieses noch von Hand zu entfernen ist. */
+  readonly stillPaired: string | null;
+
+  constructor(e: SyncFailure) {
+    super(e.message);
+    this.name = 'ApiError';
+    this.kind = e.kind;
+    this.stillPaired = e.stillPaired;
+  }
+
+  /** Wie die übrigen Fehler der Befehle, die nur Text sind. */
+  toString() {
+    return this.message;
+  }
+}
+
+function isFailure(e: unknown): e is SyncFailure {
+  return typeof e === 'object' && e !== null && 'kind' in e && 'message' in e;
+}
+
+let generation: Promise<number> | null = null;
+
+/**
+ * Welche Bibliothek dieses Fenster zeigt. Einmal gefragt, vor dem ersten anderen Befehl: Was danach
+ * geladen wird, stammt aus dieser oder einer neueren. Bleibt bis zum Neuladen gleich.
+ */
+function libraryGeneration(): Promise<number> {
+  generation ??= invoke<number>('library_generation').catch((e: unknown) => {
+    // Die Bibliothek ist noch nicht offen (Rückfrage beim Start): beim nächsten Mal wieder.
+    generation = null;
+    throw e;
+  });
+  return generation;
+}
+
+/**
+ * Schickt die Zahl der Bibliothek mit. Ist inzwischen eine andere offen, lehnt die App jedes Schreiben
+ * mit `library_replaced` ab, statt darin zu überschreiben, was dieses Fenster nie gesehen hat.
+ */
+async function send<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  const library = await libraryGeneration().catch(() => null);
+  // Ein einfaches Objekt, kein `Headers`: Der Ersatzweg von Tauri (postMessage) macht daraus JSON.
+  const headers: Record<string, string> = Object.fromEntries(new Headers(options?.headers));
+  if (library !== null) headers['x-library'] = String(library);
+  try {
+    return await invoke<T>(cmd, args, { ...options, headers });
+  } catch (e) {
+    throw isFailure(e) && !(e instanceof Error) ? new ApiError(e) : e;
+  }
+}
 
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -84,8 +140,8 @@ let queue: Promise<unknown> = Promise.resolve();
  * neueres überholen.
  */
 function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
-  if (!ORDERED_COMMANDS.has(cmd)) return invoke<T>(cmd, args, options);
-  const p = queue.then(() => invoke<T>(cmd, args, options));
+  if (!ORDERED_COMMANDS.has(cmd)) return send<T>(cmd, args, options);
+  const p = queue.then(() => send<T>(cmd, args, options));
   queue = p.catch(() => {});
   return p;
 }
@@ -216,6 +272,7 @@ export const tauriApi: WeileApi = {
   openProjectLink: (which) => call('open_project_link', { which }),
   language: () => call('get_language'),
   setLanguage: (choice) => call('set_language', { choice }),
+  libraryGeneration,
   libraryStatus: () => call('library_status'),
   moveLibrary: () => call('move_library'),
   openLibrary: (useDefault) => call('open_library', { default: useDefault }),

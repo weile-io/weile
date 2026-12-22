@@ -237,7 +237,7 @@ pub async fn join_with(
     let peer = node
         .pair(address, true, cancel)
         .await
-        .map_err(not_paired_yet)?;
+        .map_err(|e| not_paired_yet(e.error))?;
     let replaced = Arc::new(AtomicBool::new(false));
     match take_over(
         config,
@@ -419,6 +419,7 @@ impl Swap {
                 "The new device ID could not be saved, not joined: {e}"
             )))
         })?;
+        let generation = guard.generation();
         let old_attachments = guard.attachments_dir().ok().map(Path::to_path_buf);
         // Bisherige Bibliothek schließen, bevor die Datei ersetzt wird.
         *guard = Store::placeholder()?;
@@ -446,7 +447,8 @@ impl Swap {
                         if let Err(e) = device::record(&self.config_dir, &s) {
                             eprintln!("weile: Stand der Gerätekennung nicht gespeichert: {e}");
                         }
-                        *guard = s;
+                        // Dieselbe Bibliothek, kein anderer Inhalt.
+                        *guard = s.continuing(generation);
                         Err(e)
                     }
                     Err(again) => Err(unavailable(&e, &again)),
@@ -465,20 +467,20 @@ impl Swap {
             Ok(s) => s,
             Err(e) => return Err(SyncError::Unavailable(e.to_string())),
         };
-        // `join_from_snapshot` behält die übergebene, schon gespeicherte Kennung (der Schnappschuss
-        // kann sie nicht kennen); nur falls doch nicht, zählt hier ein Fehler.
-        let saved = match device::record(&self.config_dir, &s) {
-            Err(e) if report.device_id != self.device_id => {
-                Err(SyncError::Io(std::io::Error::other(tr!(
-                    "Beigetreten, aber die neue Gerätekennung ließ sich nicht speichern: {e}",
-                    "Joined, but the new device ID could not be saved: {e}"
-                ))))
-            }
-            _ => Ok(()),
-        };
+        if let Err(e) = device::record(&self.config_dir, &s) {
+            eprintln!("weile: Stand der Gerätekennung nicht gespeichert: {e}");
+        }
+        if report.device_id != self.device_id {
+            // Der Schnappschuss kannte die frisch erzeugte Kennung schon. Gekoppelt und der Schlüssel
+            // abgelegt ist unter ihr, also gilt die Kopplung nicht.
+            *guard = s;
+            return Err(SyncError::Protocol(tr!(
+                "Die neue Gerätekennung war schon vergeben",
+                "The new device ID was already taken"
+            )));
+        }
         let paired = s.save_paired_peer(&self.peer);
         *guard = s;
-        saved?;
         paired?;
         if let Some(after) = &self.after {
             after().map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
