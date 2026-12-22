@@ -798,6 +798,39 @@ async fn clone_behind_its_own_history_pauses() {
     b.run.stop().await;
 }
 
+/// B meldet sich mit demselben Schlüssel unter einer anderen Gerätekennung: Beide Seiten sagen, dass
+/// neu zu koppeln ist, und nichts wird ausgetauscht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changed_device_id_is_named_on_both_sides() {
+    let d = tmp("node-newid");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    let (store, key, name, _) = b.stop().await;
+    store.lock().unwrap().set_device("dev-neu").unwrap();
+    let any = "127.0.0.1:0".parse().unwrap();
+    let b = launch_at(&d.0, store, key, &name, any, TestHooks::default()).await;
+    let doc = notes(&b, 1, "B neu")[0].clone();
+    b.connect(&a);
+    let of = |x: &Dev, id: &str| {
+        let mut all = x.run.status().into_iter();
+        all.find(|s| s.device_id == id).unwrap()
+    };
+    wait_until(CONVERGE, "Grund auf beiden Seiten", || {
+        let problem = Some(PeerProblem::DeviceIdChanged);
+        of(&a, "dev-b").problem == problem && of(&b, "dev-a").problem == problem
+    })
+    .await;
+    let (at_a, at_b) = (of(&a, "dev-b").last_error, of(&b, "dev-a").last_error);
+    assert!(at_a.contains("Das andere Gerät"), "{at_a}");
+    assert!(at_b.contains("Dieses Gerät hat eine neue"), "{at_b}");
+    assert!(at_a.contains("neu koppeln") && at_b.contains("neu koppeln"));
+    assert!(!a.has_doc(&doc));
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
 /// Anhangdateien endgültig gelöschter Notizen räumt ein Gerät erst auf, wenn alle seine
 /// gekoppelten Geräte abgeglichen sind (U7); solange eines fehlt, bleiben sie.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

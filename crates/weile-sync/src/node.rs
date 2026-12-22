@@ -503,6 +503,8 @@ pub enum PeerProblem {
     Unreachable,
     /// Das andere Gerät ist da, hat dieses hier aber nicht (mehr) gekoppelt.
     RefusedThere,
+    /// Eines der Geräte hat eine neue Gerätekennung (ältere Kopie, Sicherung): neu koppeln.
+    DeviceIdChanged,
     /// Verschiedene Weile-Versionen.
     Paused,
     /// Pausiert, weil eine Seite hinter ihrem eigenen Stand ist (alte Kopie der Bibliothek).
@@ -534,6 +536,10 @@ impl PeerProblem {
                 code: Some(RejectCode::UnknownThere | RejectCode::NotPaired | RejectCode::Removed),
                 ..
             } => PeerProblem::RefusedThere,
+            SyncError::Rejected {
+                code: Some(RejectCode::DeviceIdChanged),
+                ..
+            } => PeerProblem::DeviceIdChanged,
             SyncError::Paused(_) => PeerProblem::Paused,
             SyncError::BehindOwnHistory(_) => PeerProblem::BehindOwnHistory,
             _ => PeerProblem::Other,

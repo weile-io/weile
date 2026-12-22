@@ -395,10 +395,13 @@ pub(crate) fn error_msg(e: &SyncError) -> Msg {
 /// Begrüßung der Gegenstelle prüfen und bereinigen: Kennung muss die gekoppelte sein.
 pub(crate) fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
     if !valid_device_id(&h.device_id) || h.device_id != peer.device_id {
-        return Err(SyncError::rejected(tr!(
-            "Die Gegenstelle meldet eine andere Gerätekennung als beim Koppeln",
-            "The peer reports a different device ID than when pairing"
-        )));
+        return Err(SyncError::rejected_as(
+            RejectCode::DeviceIdChanged,
+            tr!(
+                "Das andere Gerät meldet sich unter einer neuen Gerätekennung. Bitte neu koppeln.",
+                "The other device reports a new device ID. Please pair again."
+            ),
+        ));
     }
     h.name = clean_name(&h.name);
     h.app_version = clean_version(&h.app_version);

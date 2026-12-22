@@ -149,6 +149,9 @@ pub enum RejectCode {
     OtherLibrary,
     /// Die Gerätekennung ist schon mit einem anderen Schlüssel gekoppelt.
     KeyConflict,
+    /// Das Gerät meldet sich unter einer anderen Gerätekennung als beim Koppeln; nur neu koppeln
+    /// hilft.
+    DeviceIdChanged,
     /// Das Gerät nimmt gerade keine Kopplung an (`Running::allow_pairing`).
     PairingClosed,
     /// Es läuft schon eine Kopplung oder ein Schnappschuss.
@@ -159,11 +162,12 @@ pub enum RejectCode {
 
 impl RejectCode {
     /// Arten, die eine Gegenstelle nennen kann. `UnknownThere` gehört nicht dazu.
-    const ALL: [RejectCode; 7] = [
+    const ALL: [RejectCode; 8] = [
         RejectCode::NotPaired,
         RejectCode::Removed,
         RejectCode::OtherLibrary,
         RejectCode::KeyConflict,
+        RejectCode::DeviceIdChanged,
         RejectCode::PairingClosed,
         RejectCode::Busy,
         RejectCode::Declined,
@@ -178,6 +182,7 @@ impl RejectCode {
             RejectCode::Removed => "removed",
             RejectCode::OtherLibrary => "other_library",
             RejectCode::KeyConflict => "key_conflict",
+            RejectCode::DeviceIdChanged => "device_id_changed",
             RejectCode::PairingClosed => "pairing_closed",
             RejectCode::Busy => "busy",
             RejectCode::Declined => "declined",
@@ -210,6 +215,10 @@ impl RejectCode {
             RejectCode::KeyConflict => tr!(
                 "Auf dem anderen Gerät ist dieses Gerät noch mit einem früheren Schlüssel gekoppelt. Bitte es dort zuerst entfernen.",
                 "The other device still has this device paired with an earlier key. Please remove it there first."
+            ),
+            RejectCode::DeviceIdChanged => tr!(
+                "Dieses Gerät hat eine neue Gerätekennung bekommen, das andere kennt nur die alte. Bitte neu koppeln.",
+                "This device was given a new device ID, the other one only knows the old one. Please pair again."
             ),
             RejectCode::PairingClosed => tr!(
                 "Das andere Gerät nimmt gerade keine Kopplung an. Bitte dort zuerst „Gerät hinzufügen“ wählen.",
