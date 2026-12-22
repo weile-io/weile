@@ -34,14 +34,12 @@ echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
 
 - Öffne in „Weile Test“ unter „Speicherort“ **nie** den Ordner deiner echten Bibliothek.
 - Benutze für diesen Test **nicht** die Scripts zum Selbstbauen (`scripts/macos-build-from-source.sh`
-  und `windows-build-from-source.ps1`; das zweite gibt es nur in `main`). Sie holen `main` und bauen
-  die PROD-Version: Darin gibt es keinen Sync, und sie öffnet deine echte Bibliothek. Sobald dieser
-  Zweig in `main` ist, hebt sie sie auch auf das neue Schema.
+  und `scripts/windows-build-from-source.ps1`). Sie bauen die PROD-Version: Darin gibt es keinen
+  Sync, und sie öffnet deine **echte** Bibliothek und hebt sie auf Schema 18.
 
 ### TEST-Build besorgen
 
-Beide Rechner brauchen **denselben Stand**. Ist der Sync-Zweig noch nicht in `main`, nimm überall den
-Zweig `claude/eloquent-curie-suhxs3`.
+Beide Rechner brauchen **denselben Stand** von `main`.
 
 **Weg 1: fertige Installer von GitHub.** Im Browser: *Actions → Bundle → Run workflow*, Zweig wählen,
 Umgebung `test` lassen, starten. Nach dem Lauf liegen unten auf seiner Seite `weile-test-Windows` und
@@ -59,7 +57,7 @@ einen eigenen Ordner, nicht `weile-src`.
 Mac (Terminal):
 
 ```bash
-git clone --branch claude/eloquent-curie-suhxs3 https://github.com/weile-io/weile.git ~/weile-test-src
+git clone https://github.com/weile-io/weile.git ~/weile-test-src
 cd ~/weile-test-src
 npm ci
 npx tauri build --bundles app
@@ -71,7 +69,7 @@ open "$HOME/Applications/Weile Test.app"
 Windows (PowerShell):
 
 ```powershell
-git clone --branch claude/eloquent-curie-suhxs3 https://github.com/weile-io/weile.git "$env:USERPROFILE\weile-test-src"
+git clone https://github.com/weile-io/weile.git "$env:USERPROFILE\weile-test-src"
 cd "$env:USERPROFILE\weile-test-src"
 npm.cmd ci
 npx.cmd tauri build --bundles nsis
