@@ -610,7 +610,9 @@ order; details in the sections named.
   the notice, so that none appears.
 - **Open deletion questions** are left out of the check on all devices until they are answered (stage 4),
   together with attachments used only there. If a device lost a part of the versions such a question is
-  about, the check would not notice until then. After "keep" on a device that already cleaned up the
+  about, the check would not notice until then. The same if it lost **all** versions the deletion did not
+  know and has no others: it then shows no question while the other device shows one, and the check says
+  equal until the question is answered. After "keep" on a device that already cleaned up the
   attachment, its record comes back with the next repair, not at once.
 - **Accepted (rulings):**
   - R13: a library used alternately by two installations loses its pairing at each change (2l).

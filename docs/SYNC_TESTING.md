@@ -201,6 +201,8 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 - **Tun:** Am PC „Gerät hinzufügen“. Am Mac „Mit einem Gerät verbinden …“ → PC. Lies die Warnung, dann
   „Verstanden“ → „Weiter“. Vergleiche den Code und bestätige auf **beiden** „Stimmt überein“.
+- **Steht der PC nicht in der Liste** (die Suche in Schritt 4 ging nicht), am Mac wieder „Adresse von Hand
+  eingeben“ und die Adresse vom PC neu eintippen; aus Schritt 6 ist sie nicht gemerkt.
 - **Zu sehen, nacheinander:**
   1. Am Mac: beim PC „Die Notizen bleiben.“, beim Mac „3 Notizen werden ersetzt.“ Vor „Verstanden“ geht
      „Weiter“ nicht.
