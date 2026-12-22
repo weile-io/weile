@@ -850,8 +850,11 @@ order; details in the sections named.
   with the bridge as a second process (create and search a note, message after a crash). **Not
   verified:** with Claude Desktop itself on any system; Windows, where the release build is a GUI
   program – the Bundle workflow checks that with `scripts/check-mcp-stdio.sh`, but has not run since;
-  the AppImage; App Translocation on macOS. One blog post reports that the Store version on Windows
-  reads a different configuration file than "Edit Config" opens; not checked.
+  the AppImage; App Translocation on macOS. "Add to Claude Desktop" is tested on
+  files (order, formatting, permissions, links, broken files), not by clicking it in the real app;
+  the Store version's location on Windows comes from user reports. Claude Desktop is said to
+  overwrite its file at times (also user reports); the button then appears again. There is no button
+  to remove the entry.
 - **Known reports about Claude Code:** in individual issues the `Authorization` header is not
   sent, or Claude Code falls back to OAuth. This did not happen with 2.1.340.
 - **Privacy:** whatever an agent reads leaves the machine (provider of the language model).

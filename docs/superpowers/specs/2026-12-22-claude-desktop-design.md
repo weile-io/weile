@@ -32,8 +32,10 @@ C kann später auf B aufsetzen.
 
 1. Einstellungen → KI-Agenten zeigt bei laufendem Zugang neben dem Befehl für Claude Code einen
    JSON-Block für Claude Desktop mit „Kopieren“ und einer kurzen Anleitung. Er enthält den Pfad zum
-   Programm und `--mcp-stdio`, **kein Token**. Weile ändert die Datei nicht selbst (Festlegung:
-   fremde Datei, in der oft schon andere Server stehen).
+   Programm und `--mcp-stdio`, **kein Token**. *Geändert auf Wunsch des Nutzers (22.12.2026):* Ein
+   Knopf „In Claude Desktop eintragen“ ergänzt die Datei; der Block bleibt zum Eintragen von Hand.
+   Alle anderen Einträge bleiben unverändert, vorher entsteht eine Kopie, und eine fehlerhafte Datei
+   wird gemeldet statt überschrieben. Der Eintrag heißt je Umgebung `weile`, `weile-test`, `weile-dev`.
 2. Claude Desktop startet `weile --mcp-stdio`. Es öffnet kein Fenster, holt kein laufendes Fenster
    nach vorn und öffnet die Bibliothek nicht.
 3. Die Werkzeugliste kommt aus dem Programm selbst. Claude Desktop darf also **vor** Weile starten.
@@ -67,8 +69,9 @@ C kann später auf B aufsetzen.
   sie übergibt, ist Trainingswissen. Die Prüfung läuft im Bundle-Workflow am Release-Build.
 - **Windows, Update:** Solange Claude Desktop läuft, läuft auch die Brücke und hält die `.exe`. Vor
   dem Update Claude Desktop beenden.
-- **Windows, Config:** Ein einzelner Blogbeitrag berichtet, die Store-Fassung lese eine andere Datei,
-  als „Edit Config“ öffnet. Ungeprüft.
+- **Windows, Config:** Mehrere Nutzerberichte nennen für die Store-Fassung eine andere Datei, als „Edit
+  Config“ öffnet; der Knopf trägt in beide ein. Laut solchen Berichten überschreibt Claude Desktop die
+  Datei gelegentlich selbst; dann zeigt Weile den Knopf wieder. Ungeprüft.
 - **macOS:** Aus dem Download-Ordner gestartet, läuft die App unter einem wechselnden Pfad
   („App Translocation“). Dann zeigt Weile statt des Blocks den Hinweis, es erst in „Programme“ zu
   verschieben.

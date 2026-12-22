@@ -418,9 +418,16 @@ export const en: Record<string, string> = {
   'Neu erzeugen': 'Regenerate',
   'Für Claude Code (im Terminal ausführen):': 'For Claude Code (run in a terminal):',
   'Für Claude Desktop (Konfigurationsdatei):': 'For Claude Desktop (configuration file):',
+  'In Claude Desktop eintragen': 'Add to Claude Desktop',
+  'Weile ist in Claude Desktop eingetragen.': 'Weile is set up in Claude Desktop.',
+  'Claude Desktop einmal ganz beenden und neu starten, damit es Weile findet. Weile muss laufen.':
+    'Quit Claude Desktop completely once and start it again so that it finds Weile. Weile must be running.',
+  'Vorher Claude Desktop ganz beenden. Andere Einträge in seiner Konfiguration bleiben, und daneben entsteht eine Kopie der bisherigen Datei.':
+    'Quit Claude Desktop completely first. Other entries in its configuration are kept, and a copy of the previous file is saved next to it.',
+  'Von Hand in Claude Desktop eintragen': 'Add to Claude Desktop by hand',
   'Konfiguration für Claude Desktop kopieren': 'Copy configuration for Claude Desktop',
-  'In Claude Desktop: Einstellungen → Entwickler → Konfiguration bearbeiten. Gibt es dort schon „mcpServers“, nur den Eintrag „weile“ ergänzen. Danach Claude Desktop ganz beenden und neu starten. Weile muss laufen.':
-    'In Claude Desktop: Settings → Developer → Edit Config. If “mcpServers” is already there, add only the “weile” entry. Then quit Claude Desktop completely and start it again. Weile must be running.',
+  'In Claude Desktop: Einstellungen → Entwickler → Konfiguration bearbeiten. Gibt es dort schon „mcpServers“, nur den Eintrag „{name}“ ergänzen. Danach Claude Desktop ganz beenden und neu starten. Weile muss laufen.':
+    'In Claude Desktop: Settings → Developer → Edit Config. If “mcpServers” is already there, add only the “{name}” entry. Then quit Claude Desktop completely and start it again. Weile must be running.',
   'Für Claude Desktop Weile zuerst in den Ordner „Programme“ verschieben und neu starten.':
     'For Claude Desktop, first move Weile to the Applications folder and restart it.',
   'Kopiert': 'Copied',

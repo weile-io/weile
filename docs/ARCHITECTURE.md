@@ -643,8 +643,18 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
   - A call is sent at most once. If the connection breaks after sending, the agent is told that the
     call may have been carried out; repeating it could write twice.
   - System proxies are ignored: they cannot reach this machine and would see the token.
-  - Weile only shows the configuration block and does not edit Claude Desktop's file. The path in it
-    is `APPIMAGE` for an AppImage; for a macOS app running from a random path (App Translocation)
+  - **"Add to Claude Desktop"** (`src-tauri/src/claude_desktop.rs`) writes the entry into
+    `claude_desktop_config.json`. The file belongs to another program and often lists other servers,
+    so only Weile's own entry under `mcpServers` changes and every other value keeps its exact text
+    and order (`RawValue`); a file that is not valid JSON is reported and left alone; the previous
+    version is kept as `….weile-backup`; the new one replaces it in one step with the same
+    permissions. On Windows, user reports (anthropics/claude-code issues 26073, 34359) say that the
+    Store version reads `%LOCALAPPDATA%\\Packages\\Claude_…\\LocalCache\\Roaming\\Claude` instead of
+    `%APPDATA%\\Claude`; every location that exists gets the entry. According to such reports Claude
+    Desktop itself sometimes overwrites the file, so Settings read the current state from it each
+    time instead of remembering it. The entry is called `weile`, `weile-test` or `weile-dev`, so
+    environments do not replace each other's.
+  - The path in the entry is `APPIMAGE` for an AppImage; for a macOS app running from a random path (App Translocation)
     Settings ask to move it to Applications first.
   - Rejected for now: `mcp-remote` (needs Node, third-party code sees all data) and a desktop
     extension (`.mcpb`; one more package per release, would build on this bridge).

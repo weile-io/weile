@@ -28,7 +28,7 @@ function desktopApi() {
     defaultPort: 47323,
     url: 'http://127.0.0.1:47321/mcp',
     token: 'a'.repeat(64),
-    program: '/usr/bin/weile',
+    claudeDesktop: { name: 'weile', program: '/usr/bin/weile', found: true, added: false },
     error: null,
   };
   const library: LibraryStatus = {

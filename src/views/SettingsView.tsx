@@ -235,8 +235,8 @@ export function claudeCodeCommand(url: string, token: string): string {
  * Inhalt von `claude_desktop_config.json`: Claude Desktop startet Weile als Brücke zum laufenden
  * Weile. Adresse und Token findet sie selbst.
  */
-export function claudeDesktopConfig(program: string): string {
-  return JSON.stringify({ mcpServers: { weile: { command: program, args: ['--mcp-stdio'] } } }, null, 2);
+export function claudeDesktopConfig(name: string, program: string): string {
+  return JSON.stringify({ mcpServers: { [name]: { command: program, args: ['--mcp-stdio'] } } }, null, 2);
 }
 
 /** Zugang für KI-Agenten über MCP: ein/aus, Schreibrecht, Adresse und Token. */
@@ -279,7 +279,8 @@ function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: Ag
     if (status && n !== status.port) void run(() => api.setAgentPort(n));
   };
   const command = status?.url && status.token ? claudeCodeCommand(status.url, status.token) : null;
-  const desktopConfig = command && status?.program ? claudeDesktopConfig(status.program) : null;
+  const desktop = command ? status?.claudeDesktop : null;
+  const desktopConfig = desktop?.program ? claudeDesktopConfig(desktop.name, desktop.program) : null;
   const copy = async (what: 'code' | 'desktop', text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -491,35 +492,63 @@ function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: Ag
               </div>
             </div>
           )}
-          {desktopConfig && (
+          {desktop && desktopConfig && (
             <div className="wl-help__command">
-              <label htmlFor="wl-agent-desktop" className="wl-hint">
-                {t('Für Claude Desktop (Konfigurationsdatei):')}
-              </label>
-              <div className="wl-help__quickstate">
-                <textarea
-                  id="wl-agent-desktop"
-                  readOnly
-                  rows={desktopConfig.split('\n').length}
-                  wrap="off"
-                  className="wl-help__commandfield wl-help__commandfield--block"
-                  value={desktopConfig}
-                  onFocus={(e) => e.currentTarget.select()}
-                />
-                <button
-                  type="button"
-                  className="wl-btn wl-btn--small"
-                  aria-label={t('Konfiguration für Claude Desktop kopieren')}
-                  onClick={() => void copy('desktop', desktopConfig)}
-                >
-                  {copied === 'desktop' ? t('Kopiert') : t('Kopieren')}
-                </button>
-              </div>
-              <p className="wl-hint">
-                {t(
-                  'In Claude Desktop: Einstellungen → Entwickler → Konfiguration bearbeiten. Gibt es dort schon „mcpServers“, nur den Eintrag „weile“ ergänzen. Danach Claude Desktop ganz beenden und neu starten. Weile muss laufen.',
-                )}
-              </p>
+              {desktop.found && (
+                <>
+                  <div className="wl-help__quickstate">
+                    {desktop.added ? (
+                      <span>{t('Weile ist in Claude Desktop eingetragen.')}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="wl-btn wl-btn--small"
+                        onClick={() => void run(() => api.addToClaudeDesktop())}
+                      >
+                        {t('In Claude Desktop eintragen')}
+                      </button>
+                    )}
+                  </div>
+                  <p className="wl-hint">
+                    {desktop.added
+                      ? t('Claude Desktop einmal ganz beenden und neu starten, damit es Weile findet. Weile muss laufen.')
+                      : t(
+                          'Vorher Claude Desktop ganz beenden. Andere Einträge in seiner Konfiguration bleiben, und daneben entsteht eine Kopie der bisherigen Datei.',
+                        )}
+                  </p>
+                </>
+              )}
+              <details open={!desktop.found}>
+                <summary className="wl-hint">{t('Von Hand in Claude Desktop eintragen')}</summary>
+                <label htmlFor="wl-agent-desktop" className="wl-hint">
+                  {t('Für Claude Desktop (Konfigurationsdatei):')}
+                </label>
+                <div className="wl-help__quickstate">
+                  <textarea
+                    id="wl-agent-desktop"
+                    readOnly
+                    rows={desktopConfig.split('\n').length}
+                    wrap="off"
+                    className="wl-help__commandfield wl-help__commandfield--block"
+                    value={desktopConfig}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                  <button
+                    type="button"
+                    className="wl-btn wl-btn--small"
+                    aria-label={t('Konfiguration für Claude Desktop kopieren')}
+                    onClick={() => void copy('desktop', desktopConfig)}
+                  >
+                    {copied === 'desktop' ? t('Kopiert') : t('Kopieren')}
+                  </button>
+                </div>
+                <p className="wl-hint">
+                  {t(
+                    'In Claude Desktop: Einstellungen → Entwickler → Konfiguration bearbeiten. Gibt es dort schon „mcpServers“, nur den Eintrag „{name}“ ergänzen. Danach Claude Desktop ganz beenden und neu starten. Weile muss laufen.',
+                    { name: desktop.name },
+                  )}
+                </p>
+              </details>
             </div>
           )}
           {command && !desktopConfig && (

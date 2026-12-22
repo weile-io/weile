@@ -13,6 +13,8 @@ mod backups;
 #[cfg(test)]
 mod bindings;
 mod calendar;
+#[cfg(desktop)]
+mod claude_desktop;
 mod db;
 mod env;
 mod export_dir;
@@ -1471,6 +1473,12 @@ fn renew_agent_token(_current: Checked, app: tauri::AppHandle) -> CmdResult<agen
     agent::renew_token(&app)
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+fn add_to_claude_desktop(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+    agent::add_to_claude_desktop(&app)
+}
+
 /// Zugriffsprotokoll der KI-Agenten, neueste Einträge zuerst.
 #[tauri::command(async)]
 fn agent_log(db: Db, limit: usize) -> CmdResult<Vec<weile_core::AgentLogEntry>> {
@@ -1830,6 +1838,7 @@ pub fn run() {
             clear_agent_import_dir,
             #[cfg(desktop)]
             renew_agent_token,
+            add_to_claude_desktop,
             #[cfg(desktop)]
             set_agent_port,
             agent_log,

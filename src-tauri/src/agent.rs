@@ -10,7 +10,6 @@
 //! (Kontaktdaten von Personen, standardmäßig aus), `agentPort`, `agentToken` (wird beim ersten
 //! Einschalten erzeugt).
 
-use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,9 +59,7 @@ pub struct Status {
     pub default_port: u16,
     pub url: Option<String>,
     pub token: Option<String>,
-    /// Programm, das Claude Desktop startet (mit `--mcp-stdio`). `None`: macOS führt die App unter
-    /// einem wechselnden Pfad aus, weil sie noch nicht verschoben wurde.
-    pub program: Option<String>,
+    pub claude_desktop: crate::claude_desktop::Status,
     pub error: Option<String>,
 }
 
@@ -144,11 +141,11 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
         // Rest nach einem Absturz.
         Endpoint::remove(&crate::library::config_dir(app));
     }
-    refresh(&store, &mut agent);
+    refresh(app, &store, &mut agent);
 }
 
 /// Übernimmt Port, Token und Schreibrecht in den Status.
-fn refresh(store: &SharedStore, agent: &mut Agent) {
+fn refresh<R: Runtime>(app: &AppHandle<R>, store: &SharedStore, agent: &mut Agent) {
     agent.status.port = port(store, agent.status.default_port);
     agent.status.token = setting(store, KEY_TOKEN).and_then(|v| v.as_str().map(String::from));
     agent.status.allow_write = agent.allow_write.load(Ordering::Relaxed);
@@ -166,18 +163,7 @@ fn refresh(store: &SharedStore, agent: &mut Agent) {
         .and_then(|d| d.as_ref().map(|p| p.display().to_string()));
     agent.status.running = agent.running.is_some();
     agent.status.url = agent.running.as_ref().map(|r| r.url());
-    agent.status.program = std::env::current_exe()
-        .ok()
-        .and_then(|exe| program_from(std::env::var_os("APPIMAGE"), exe));
-}
-
-/// Pfad zu Weile, der auch beim nächsten Start noch gilt. Ein AppImage hängt sich bei jedem Start
-/// woanders ein und nennt seine Datei in `APPIMAGE`; macOS startet eine App aus dem Download-Ordner
-/// aus einer Kopie an zufälliger Stelle („App Translocation“).
-fn program_from(appimage: Option<OsString>, exe: PathBuf) -> Option<String> {
-    let path = appimage.map(PathBuf::from).unwrap_or(exe);
-    let moved = path.iter().any(|part| part == "AppTranslocation");
-    (!moved).then(|| path.display().to_string())
+    agent.status.claude_desktop = crate::claude_desktop::status(crate::env::Env::of(app.config()));
 }
 
 fn port(store: &SharedStore, default: u16) -> u16 {
@@ -301,7 +287,7 @@ pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
 pub fn status<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
     let state = app.state::<State>();
     let mut agent = state.lock().map_err(|e| e.to_string())?;
-    refresh(&store_of(app), &mut agent);
+    refresh(app, &store_of(app), &mut agent);
     Ok(agent.status.clone())
 }
 
@@ -412,6 +398,12 @@ pub(crate) fn validate_port(port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// Trägt Weile in die Konfiguration von Claude Desktop ein.
+pub fn add_to_claude_desktop<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
+    crate::claude_desktop::install(crate::env::Env::of(app.config()))?;
+    status(app)
+}
+
 /// Neues Token; ein laufender Server wird damit neu gestartet (alte Verbindungen enden).
 pub fn renew_token<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
     let store = store_of(app);
@@ -429,24 +421,7 @@ pub fn renew_token<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{program_from, validate_port};
-
-    #[test]
-    fn program_for_claude_desktop_has_a_lasting_path() {
-        let from =
-            |appimage: Option<&str>, exe: &str| program_from(appimage.map(Into::into), exe.into());
-        let mounted = "/tmp/.mount_W/usr/bin/weile";
-        assert_eq!(
-            from(Some("/home/x/Weile.AppImage"), mounted).as_deref(),
-            Some("/home/x/Weile.AppImage")
-        );
-        assert_eq!(
-            from(None, "/usr/bin/weile").as_deref(),
-            Some("/usr/bin/weile")
-        );
-        let moved = "/private/var/folders/a/AppTranslocation/B/d/Weile.app/Contents/MacOS/weile";
-        assert_eq!(from(None, moved), None);
-    }
+    use super::validate_port;
 
     #[test]
     fn port_below_1024_is_refused() {
