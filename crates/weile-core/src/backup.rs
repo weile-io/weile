@@ -612,6 +612,7 @@ impl crate::Store {
             }
             return Err(e.into());
         }
+        self.renew_generation();
         // Sofort und ohne Fehlerweg; `refresh_after_restore` lädt danach die Uhr dazu.
         if assigned {
             self.stamper.rename(&new);

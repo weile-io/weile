@@ -151,6 +151,14 @@ pub struct Store {
     /// Frühere Gerätekennungen (siehe [`crate::sync::device::known_ids`]); ihre Sicherungen räumt
     /// dieses Gerät mit auf.
     pub(crate) former_devices: Vec<String>,
+    /// Siehe [`Store::generation`].
+    generation: u64,
+}
+
+/// Nächster Wert von [`Store::generation`], eindeutig in diesem Prozess.
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Nach so vielen geänderten Zeilen frischt der Store die Planer-Statistiken selbst auf.
@@ -174,10 +182,29 @@ impl Store {
             parsed: ParseCounter::default(),
             gc_pending: true,
             former_devices: Vec::new(),
+            generation: next_generation(),
         };
         store.refresh_derived()?;
         db::optimize(&store.conn);
         Ok(store)
+    }
+
+    /// Welche Bibliothek das ist, als Zahl: Jedes Öffnen und jedes Zurückspielen einer Sicherung gibt
+    /// eine neue, nie eine schon vergebene. Wer etwas in ihr speichern will, das er vorher gelesen hat,
+    /// erkennt daran, ob inzwischen eine andere (oder ein anderer Stand) an ihre Stelle getreten ist.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Dieselbe Bibliothek mit demselben Inhalt noch einmal geöffnet: Sie behält ihre Zahl.
+    pub fn continuing(mut self, generation: u64) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    /// Der Inhalt ist ausgetauscht.
+    pub(crate) fn renew_generation(&mut self) {
+        self.generation = next_generation();
     }
 
     /// Nach dem Zurückspielen eines Backups: abgeleitete Daten ggf. neu berechnen.
@@ -243,6 +270,7 @@ impl Store {
             parsed: ParseCounter::default(),
             gc_pending: true,
             former_devices: Vec::new(),
+            generation: next_generation(),
         })
     }
 

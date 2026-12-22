@@ -81,6 +81,28 @@ fn restore_brings_back_the_old_state_and_saves_the_current_one() {
     doc(&mut back, "x", T0); // Backups sind eigenständige Datenbanken
 }
 
+/// Ein Fenster mit dem Stand von vorher erkennt an der Zahl, dass es nicht mehr speichern darf.
+#[test]
+fn generation_changes_with_the_content() {
+    let d = tmp("generation");
+    let dir = &d.0;
+    let mut s = Store::open(&dir.join("weile.db")).unwrap();
+    let first = s.generation();
+    s.create_document(1, "Europe/Berlin", None).unwrap();
+    assert_eq!(s.generation(), first);
+    let backup = s.backup_now(dir, Reason::Manual, 1_000).unwrap();
+    let missing = s.restore_backup(dir, dir, "weile-gibtsnicht.db", 2_000);
+    assert!(missing.is_err());
+    assert_eq!(s.generation(), first);
+    s.restore_backup(dir, dir, &backup.file_name, 3_000)
+        .unwrap();
+    let restored = s.generation();
+    assert_ne!(restored, first);
+    let other = Store::open(&dir.join("andere.db")).unwrap();
+    assert!(![first, restored].contains(&other.generation()));
+    assert_eq!(other.continuing(first).generation(), first);
+}
+
 #[test]
 fn restore_rejects_foreign_or_broken_files() {
     let d = tmp("reject");
