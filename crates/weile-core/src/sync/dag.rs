@@ -68,6 +68,72 @@ pub(crate) fn bases_json(heads: &[(&str, i64)]) -> String {
     serde_json::to_string(&list).expect("Basen serialisieren")
 }
 
+/// Welche Köpfe eine neue lokale Version ablöst (ihre `bases`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bases {
+    /// Bearbeitung: Bei offenem Konflikt nur der Gewinner, die anderen Fassungen bleiben Köpfe und
+    /// damit wählbar. Sonst alle Köpfe.
+    Edit,
+    /// Entscheidung (Wahl einer Fassung, Löschen eines Blocks): alle Köpfe. Nie zusammengefasst.
+    Resolve,
+}
+
+/// Wählt aus den Köpfen `hs` (aufsteigend, wie von `heads`) die Basen einer neuen Version. Nennen
+/// mehrere Konfliktzeilen verschiedene Gewinner (Felder einer Person), zählt die späteste Fassung:
+/// Mehr als eine Basis löste einen der Konflikte auf.
+pub(crate) fn choose_bases<'a>(
+    conn: &Connection,
+    kind: ChangeKind,
+    object_id: &str,
+    block_id: Option<&str>,
+    hs: &[&'a VersionNode],
+    bases: Bases,
+) -> Result<Vec<&'a VersionNode>> {
+    if bases == Bases::Resolve || hs.len() < 2 {
+        return Ok(hs.to_vec());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT winner_uid FROM sync_conflicts WHERE object_kind = ?1 AND object_id = ?2 \
+         AND (?3 IS NULL OR target = ?3)",
+    )?;
+    let winners: BTreeSet<String> = stmt
+        .query_map(params![kind.as_str(), object_id, block_id], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(match hs.iter().rfind(|h| winners.contains(&h.uid)) {
+        Some(winner) => vec![*winner],
+        None => hs.to_vec(),
+    })
+}
+
+/// Lässt die eben geschriebene, noch nicht übertragene eigene Version `uid` nachträglich auch alle
+/// anderen Köpfe ablösen. Nötig, wenn das Zusammenführen neben ihnen die Eingabe nicht ergäbe:
+/// Setzt sie ein Feld auf den Wert der gemeinsamen Basis zurück, gälte es als hier unverändert, und
+/// der Wert einer anderen Fassung käme wieder. Der Graph kann „gesehen und verworfen“ nicht je Feld
+/// ausdrücken, und eine Eingabe geht vor.
+pub(crate) fn supersede_heads(
+    conn: &Connection,
+    kind: ChangeKind,
+    object_id: &str,
+    block_id: Option<&str>,
+    uid: &str,
+) -> Result<()> {
+    let nodes = load_nodes(conn, kind, object_id, block_id)?;
+    let own = nodes
+        .iter()
+        .find(|n| n.uid == uid)
+        .expect("eben geschriebene Version");
+    let mut bases: BTreeMap<&str, i64> = own.bases.iter().map(|(u, r)| (u.as_str(), *r)).collect();
+    for h in heads(&nodes).into_iter().filter(|h| h.uid != uid) {
+        bases.insert(&h.uid, h.rev);
+    }
+    let pairs: Vec<(&str, i64)> = bases.into_iter().collect();
+    conn.execute(
+        &format!("UPDATE {} SET bases = ?2 WHERE uid = ?1", kind.table()),
+        params![uid, bases_json(&pairs)],
+    )?;
+    Ok(())
+}
+
 /// Köpfe: nicht abgelöste Versionen, aufsteigend nach `order_key`. V ist abgelöst, wenn eine
 /// andere Version `[V.uid, r]` mit `r ≥ V.rev` in `bases` hat. Linear in der Zahl der Basen.
 pub(crate) fn heads(nodes: &[VersionNode]) -> Vec<&VersionNode> {

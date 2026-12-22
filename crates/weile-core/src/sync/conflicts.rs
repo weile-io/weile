@@ -3,6 +3,7 @@
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use super::dag::Bases;
 use super::materialize::{materialize_document, materialize_person, resolved_block};
 use crate::model::PersonData;
 use crate::people::{load_person, write_row, write_version};
@@ -88,11 +89,6 @@ impl Store {
             )));
         }
         let doc = c.object_id.as_str();
-        // Nie zusammenfassen: Das Fenster ist so negativ, dass keine Fassung hineinfällt.
-        let fresh = Window {
-            ms: i64::MIN,
-            agent: false,
-        };
         match c.object_kind.as_str() {
             "block" => {
                 // Feldweise wie beim Zusammenführen: nur die strittigen Felder aus der Wahl.
@@ -106,7 +102,12 @@ impl Store {
                     op,
                     block.as_ref(),
                     now,
-                    fresh,
+                    // Ohne Fenster: `Resolve` fasst nie zusammen.
+                    Window {
+                        ms: 0,
+                        agent: false,
+                    },
+                    Bases::Resolve,
                 )?;
             }
             "document" if c.target == "title" => {
@@ -126,7 +127,7 @@ impl Store {
                 // Übrige Metadaten wie zusammengeführt (Zeile in `documents`).
                 let mut meta = load_meta(&tx, doc)?;
                 meta.title = title;
-                write_document_version(&tx, &mut self.stamper, &meta, now, i64::MIN)?;
+                write_document_version(&tx, &mut self.stamper, &meta, now, 0, Bases::Resolve)?;
             }
             "person" => {
                 let data: Option<String> = tx
@@ -154,7 +155,7 @@ impl Store {
                 }
                 p.data = serde_json::from_value::<PersonData>(now_data)?;
                 write_row(&tx, doc, &p.data, now)?;
-                write_version(&tx, &mut self.stamper, &p, now, i64::MIN)?;
+                write_version(&tx, &mut self.stamper, &p, now, 0, Bases::Resolve)?;
             }
             _ => {
                 return Err(Error::Invalid(tr!(

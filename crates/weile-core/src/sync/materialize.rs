@@ -3,7 +3,8 @@
 //! Der Stand hängt nur von den lokal vorhandenen Versionen ab, nicht von der Ankunftsreihenfolge
 //! oder der Uhrzeit: Aus den Köpfen jedes Objekts wird mit der gemeinsamen Basis feldweise bzw.
 //! als Baum zusammengeführt. Das Ergebnis wird **nicht** als Version gespeichert; die nächste
-//! lokale Bearbeitung nennt alle Köpfe als Basis. Konflikte sind abgeleitete Daten.
+//! lokale Bearbeitung nennt alle Köpfe als Basis, bei offenem Konflikt nur den Gewinner
+//! (`dag::Bases`). Konflikte sind abgeleitete Daten.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
