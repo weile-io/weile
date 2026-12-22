@@ -1210,8 +1210,8 @@ impl Inner {
         }
     }
 
-    /// Liest den Teil des Zustands aus der Bibliothek neu, wenn sie bald frei ist. Liefert dann, welche
-    /// offen ist ([`Store::generation`]).
+    /// Liest den Teil des Zustands aus der Bibliothek neu, wenn sie bald frei ist. Gelang das, kommt
+    /// zurück, welche offen ist ([`Store::generation`]); sonst gilt der alte Stand weiter.
     fn refresh(&self) -> Option<u64> {
         let until = Instant::now() + STATUS_WAIT;
         let store = loop {
@@ -1224,9 +1224,8 @@ impl Inner {
             }
         };
         let mut state = self.state();
-        if let Ok(view) = self.read_view(&store, state.active.as_ref()) {
-            state.view = view;
-        }
+        let view = self.read_view(&store, state.active.as_ref());
+        let fresh = view.map(|view| state.view = view).is_ok();
         if let Some(run) = state.active.as_ref().map(|a| a.run.clone()) {
             let ids: Vec<String> = state
                 .view
@@ -1240,7 +1239,7 @@ impl Inner {
                 }
             }
         }
-        Some(store.generation())
+        fresh.then(|| store.generation())
     }
 
     fn read_view(&self, s: &Store, active: Option<&Active>) -> weile_sync::Result<View> {
@@ -2487,6 +2486,25 @@ mod tests {
         });
         is_ready.recv().unwrap();
         Locked(Some(tx), Some(t))
+    }
+
+    /// Ließ sich der Zustand nicht lesen, sind auch die Zahlen darin alt.
+    #[test]
+    fn unreadable_library_has_no_generation() {
+        let r = rig_with(Env::Dev, local(), |dir| {
+            let mut s = open(dir);
+            s.set_setting(NAME_SETTING, &Value::String("unleserlich".into()))
+                .unwrap();
+            drop(s);
+            let file = dir.join("lib").join(weile_core::library::DB_FILE);
+            let mut bytes = std::fs::read(&file).unwrap();
+            let text = b"\"unleserlich\"";
+            let at = bytes.windows(text.len()).position(|w| w == text).unwrap();
+            bytes[at] = b'?';
+            std::fs::write(&file, bytes).unwrap();
+        });
+        assert!(r.store.lock().unwrap().get_setting(NAME_SETTING).is_err());
+        assert_eq!(r.manager.status().generation, None);
     }
 
     /// Ist die Bibliothek gerade gesperrt (Sicherung, langes Einspielen), kommt der letzte Stand.

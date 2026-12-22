@@ -657,15 +657,7 @@ impl Inner {
             Ok((backups, former, s.generation(), notes))
         };
         let (backups, former, generation, notes) = self.with_store(look).await?;
-        if notes > confirmed {
-            return Err(SyncFailure::new(
-                Kind::MoreNotes,
-                tr!(
-                    "Auf diesem Gerät gibt es inzwischen {notes} Notizen. Bitte noch einmal bestätigen.",
-                    "There are {notes} notes on this device by now. Please confirm again."
-                ),
-            ));
-        }
+        not_more_than(notes, confirmed)?;
         // Ohne die Bibliothek zu sperren: Ein Netzlaufwerk kann sich Zeit lassen.
         let backups = spawn_blocking(move || paths.check_backups(&backups).map(|_| backups))
             .await
@@ -685,20 +677,25 @@ impl Inner {
             spawn_blocking(move || sink.join_begins())
                 .await
                 .map_err(|e| e.to_string())??;
+            connecting.resting = Some(generation);
+            // Schlüsselbund und Suche können Minuten gedauert haben, und erst jetzt ruhen Agent und
+            // Mail-Eingang.
+            let count = |s: &mut Store| s.document_count().map_err(|e| e.to_string());
+            not_more_than(self.with_store(count).await?, confirmed)?;
             Ok(address)
         };
         match begin.await {
-            Ok(address) => {
-                connecting.resting = Some(generation);
-                Ok(JoinReady {
-                    facts,
-                    address,
-                    backups,
-                    former,
-                    old,
-                })
-            }
+            Ok(address) => Ok(JoinReady {
+                facts,
+                address,
+                backups,
+                former,
+                old,
+            }),
             Err(e) => {
+                if connecting.resting.is_some() {
+                    connecting.finish(false).await;
+                }
                 let mut state = self.state();
                 if state.active.is_none() {
                     state.waiting = old;
@@ -1008,6 +1005,20 @@ pub(super) fn pairing_result(paired: bool, declined: bool, waited: Duration) -> 
         _ if waited >= limit => PairingResult::TimedOut,
         _ => PairingResult::Cancelled,
     }
+}
+
+/// Ein Beitritt ersetzt nie mehr Notizen, als der Nutzer bestätigt hat.
+fn not_more_than(notes: usize, confirmed: usize) -> Result<(), SyncFailure> {
+    if notes <= confirmed {
+        return Ok(());
+    }
+    Err(SyncFailure::new(
+        Kind::MoreNotes,
+        tr!(
+            "Auf diesem Gerät gibt es inzwischen {notes} Notizen. Bitte noch einmal bestätigen.",
+            "There are {notes} notes on this device by now. Please confirm again."
+        ),
+    ))
 }
 
 /// Fehler beim Wiederverbinden.

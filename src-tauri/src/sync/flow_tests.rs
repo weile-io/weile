@@ -289,6 +289,36 @@ async fn join_replaces_no_more_notes_than_confirmed() {
     assert!(ends(joining).await.unwrap().unwrap().joined);
 }
 
+/// Bis die Dienste ruhen, vergehen womöglich Minuten (Schlüsselbund, Suche); was bis dahin dazukam, hat
+/// niemand bestätigt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn notes_added_before_the_services_rest_are_counted() {
+    let (a, b) = (rig(), rig());
+    a.manager.enable().await.unwrap();
+    a.manager.allow_pairing(true).await.unwrap();
+    b.note("B vorher");
+    let late = Arc::new(Mutex::new(None));
+    let (store, id) = (b.store.clone(), late.clone());
+    *b.log.on_begin.lock().unwrap() = Some(Box::new(move || {
+        let mut s = store.lock().unwrap();
+        let note = s.create_topic(crate::now(), TZ, "B noch schnell").unwrap();
+        *id.lock().unwrap() = Some(note.id);
+    }));
+    let before = (b.library(), b.device(), b.accounts());
+    let connecting = b
+        .manager
+        .connect_new(a.target(), ConnectMode::Join, Some(1));
+    let e = ends(connecting).await.unwrap_err();
+    assert_eq!(e.kind, Kind::MoreNotes);
+    assert!(e.message.contains("2 Notizen"), "{e}");
+    // Das andere Gerät hat davon nichts bemerkt, und hier läuft alles weiter.
+    assert_eq!((b.library(), b.device(), b.accounts()), before);
+    assert!(b.has(&late.lock().unwrap().clone().unwrap()));
+    assert_eq!(b.services(), ["ruht", "wie vorher"]);
+    assert_eq!((a.manager.status().pairing, outcomes(&a)), (None, vec![]));
+    assert!(!b.manager.status().busy);
+}
+
 /// Gemeldete Ausgänge von Kopplungen, die ein anderes Gerät begann.
 fn outcomes(r: &Rig) -> Vec<PairingResult> {
     let events = r.log.events.lock().unwrap();

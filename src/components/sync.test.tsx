@@ -678,6 +678,37 @@ describe('Aus einem Notizfenster', () => {
     expect(await screen.findByLabelText(`Text ${m.id}`)).toBeInTheDocument();
   });
 
+  /** Eine Notiz wartet, bis der Code verschwindet; dann gilt `after`. */
+  const queued = async (after: Partial<SyncStatus>) => {
+    let send: (r: { view: 'doc'; id: string; moved: boolean }) => void = () => {};
+    const a = await app(syncStatus({ pairing: code({ incoming: true }) }), (x) => (x.onOpenInMain = (h) => ((send = h), () => {})));
+    const { id } = await a.api.createTopic('Europe/Berlin', 'Garten');
+    act(() => send({ view: 'doc', id, moved: true }));
+    await a.put({ pairing: null, ...after });
+    return { ...a, text: () => screen.queryByLabelText(`Text ${id}`) };
+  };
+
+  it('fällt weg, wenn die Bibliothek inzwischen eine andere ist', async () => {
+    const { put, text } = await queued({ generation: 2 });
+    await act(async () => {});
+    expect(text()).toBeNull();
+    await put({ pairing: null, generation: 2 });
+    expect(text()).toBeNull();
+  });
+
+  it('wartet weiter, solange niemand weiß, welche Bibliothek offen ist', async () => {
+    const { put, text } = await queued({ generation: null });
+    expect(text()).toBeNull();
+    await put({ pairing: null });
+    await waitFor(() => expect(text()).toBeInTheDocument());
+    cleanup();
+    // Auch ohne ein Ereignis: Die App sieht selbst noch einmal nach.
+    const again = await queued({ generation: null });
+    expect(again.text()).toBeNull();
+    again.api.syncStatus = async () => syncStatus();
+    await waitFor(() => expect(again.text()).toBeInTheDocument(), { timeout: 3000 });
+  });
+
   it('kann das Hauptfenster nicht, bleibt das Notizfenster offen', async () => {
     const api = createMemoryApi(() => NOW);
     const m = await api.createTopic('Europe/Berlin', 'Garten');

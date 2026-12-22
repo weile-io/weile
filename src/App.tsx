@@ -80,7 +80,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   const theme = useColorScheme();
   useLang(); // Sprachwechsel (Einstellungen): alles neu rendern
   // Den Menüpunkt gibt es auch im Browser (mit Hinweis), aber nicht, wo die App Sync ausschließt.
-  const { status: sync } = useSync(api);
+  const { status: sync, load: loadSync } = useSync(api);
   const syncAvailable = sync === null || sync?.available === true;
   // Verlauf wie im Browser: back/forward-Stapel. Stapel und Position in *einem* Zustand, damit jede
   // Änderung beide aus demselben Stand berechnet. Getrennt konnte `go` mit einer veralteten
@@ -220,13 +220,23 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   );
   // Was währenddessen kommt, wartet, bis die App wieder frei ist. Ist die Bibliothek dann eine andere,
   // gibt es die Notiz womöglich nicht mehr.
-  const waiting = useRef<MainRoute[]>([]);
-  useEffect(() => api.onOpenInMain((r) => void (coveredRef.current ? waiting.current.push(r) : openInMain(r))), [api, openInMain]);
+  const waiting = useRef<{ to: MainRoute; library: number | null }[]>([]);
+  const library = useRef<number | null>(null);
+  library.current = sync?.generation ?? library.current;
+  useEffect(
+    () => api.onOpenInMain((to) => void (coveredRef.current ? waiting.current.push({ to, library: library.current }) : openInMain(to))),
+    [api, openInMain],
+  );
   useEffect(() => {
-    if (covered) return;
+    if (covered || !waiting.current.length) return;
+    // Gerade gesperrt: Welche Bibliothek offen ist, steht gleich fest.
+    if (sync && sync.generation === null) {
+      const again = setTimeout(() => void loadSync(), 1000);
+      return () => clearTimeout(again);
+    }
     const routes = waiting.current.splice(0);
-    if (!replaced) routes.forEach(openInMain);
-  }, [covered, replaced, openInMain]);
+    if (!replaced) routes.filter((r) => r.library === library.current).forEach((r) => openInMain(r.to));
+  }, [covered, replaced, sync, loadSync, openInMain]);
   // Zweites Dokument neben dem Hauptdokument öffnen (nie dasselbe zweimal: zwei Editoren würden sich überschreiben).
   const openSide = useCallback(
     (id: string) => {
