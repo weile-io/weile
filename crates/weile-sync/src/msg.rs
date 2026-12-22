@@ -60,13 +60,24 @@ pub(crate) enum Msg {
     },
     /// Datensätze zur Reparatur (Teil einer Antwort oder unaufgefordert vor `RepairReq`).
     Repair(ChangePackage),
+    /// Vor den ersten Datensätzen einer Reparatur: `open` Objekte weichen ab. Kommt danach kein
+    /// `CheckDone`, ist sie gescheitert.
+    Repairing {
+        open: usize,
+    },
     /// Ergebnis einer Prüfung für die Seite, die nur geantwortet hat: `open` Objekte weichen nach der
-    /// Reparatur noch ab. Nur Zahlen, keine Schlüssel oder Titel.
+    /// Reparatur noch ab. Nur Zahlen, keine Schlüssel oder Titel. `behind`: siehe `Behind`.
     CheckDone {
         equal: bool,
         repaired: usize,
         open: usize,
         checked_at: i64,
+        behind: Option<String>,
+    },
+    /// Wie `Error`: Die Bibliothek dieses Geräts (`device`) war auf einem älteren Stand, deshalb lässt
+    /// sich etwas nicht einspielen. Der Text dazu entsteht auf jeder Seite selbst.
+    Behind {
+        device: String,
     },
     /// Vollständiger Neuabgleich: Die Gegenstelle schickt alles erneut und meldet danach
     /// `ResyncDone`.
@@ -124,7 +135,9 @@ impl Msg {
             Msg::DigestObjects { .. } => "digest_objects",
             Msg::RepairReq { .. } => "repair_req",
             Msg::Repair(_) => "repair",
+            Msg::Repairing { .. } => "repairing",
             Msg::CheckDone { .. } => "check_done",
+            Msg::Behind { .. } => "behind",
             Msg::Resync => "resync",
             Msg::ResyncDone => "resync_done",
             Msg::AttReq { .. } => "att_req",

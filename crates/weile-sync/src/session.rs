@@ -97,8 +97,8 @@ use crate::frame::{encode, read_msg, read_small, write_frame, write_msg, MAX_FRA
 use crate::hello::{check_hello, clean_name, clean_version, valid_device_id, Hello, HelloOutcome};
 use crate::msg::{peer_error, rejected_by_peer, Msg};
 use crate::node::{
-    lock_plain, not_paired, now_ms, with_store, Node, PeerProblem, PeerState, Registration,
-    HANDSHAKE_TIMEOUT, LEAVE_WAIT,
+    lock_plain, not_paired, now_ms, older_copy_here, older_copy_there, with_store, Node,
+    PeerProblem, PeerState, Registration, HANDSHAKE_TIMEOUT, LEAVE_WAIT,
 };
 use crate::{RejectCode, Result, SyncError};
 
@@ -212,10 +212,10 @@ async fn session(
     // Sicherheitsnetz (R23): Eine Seite ist hinter ihrem eigenen Protokoll. Beide Seiten sehen
     // dieselben Vektoren und pausieren gleich; die Gegenstelle bildet ihren Text selbst.
     if !theirs.joining {
-        if let Some(text) = behind_own_history(&own, &theirs, &name) {
+        if let Some((device, text)) = behind_own_history(&own, &theirs, &name) {
             node.note_hello(&peer.device_id, Some(text.clone()), None);
             farewell_early(&mut w, &mut r, None).await;
-            return Err(SyncError::BehindOwnHistory(text));
+            return Err(SyncError::BehindOwnHistory { device, text });
         }
     }
     if theirs.joining {
@@ -336,7 +336,13 @@ async fn session(
         att_progress,
         check: CheckState::default(),
     };
-    let result = ex.run(reg).await;
+    let result = match ex.run(reg).await {
+        Err(SyncError::Core(weile_core::Error::LogTaken { origin, seq })) => {
+            Err(ex.older_copy(origin, Some(seq)).await)
+        }
+        r => r,
+    };
+    ex.note_unrepaired(&result).await;
     ex.fail_jobs(&result);
     if let Err(e) = &result {
         if !matches!(e, SyncError::Io(_)) {
@@ -347,6 +353,9 @@ async fn session(
         // Eine tote Verbindung bekommt keinen Abschied: Es liest niemand mehr.
         if !timed_out(e) {
             ex.close().await;
+            // Weiterlesen, bis auch die Gegenstelle fertig ist: Bliebe Ungelesenes liegen, risse die
+            // Verbindung ab, und die Meldung von eben ginge verloren.
+            ex.drain(false, FAREWELL).await;
         }
     }
     drop(reader);
@@ -361,19 +370,13 @@ async fn session(
 /// andere schon kennt, und kämen nie an. Dann pausiert der Abgleich mit Text, sonst `None`.
 /// Zurückspielen über die App und Beitreten geben dem Gerät eine neue Kennung; dort greift das
 /// nie (R23).
-fn behind_own_history(own: &Hello, theirs: &Hello, name: &str) -> Option<String> {
+fn behind_own_history(own: &Hello, theirs: &Hello, name: &str) -> Option<(String, String)> {
     let seq = |h: &Hello, d: &str| h.vector.get(d).copied().unwrap_or(0);
     if seq(theirs, &own.device_id) > seq(own, &own.device_id) {
-        return Some(tr!(
-            "Dieses Gerät benutzt eine ältere Kopie der Bibliothek, etwa aus einer von Hand zurückgespielten Sicherung. Bitte auf diesem Gerät der Bibliothek von {name} neu beitreten.",
-            "This device is using an older copy of the library, for example from a backup restored by hand. Please join the library of {name} again on this device."
-        ));
+        return Some((own.device_id.clone(), older_copy_here(name)));
     }
     if seq(own, &theirs.device_id) > seq(theirs, &theirs.device_id) {
-        return Some(tr!(
-            "{name} benutzt eine ältere Kopie der Bibliothek, etwa aus einer von Hand zurückgespielten Sicherung. Bitte auf {name} der Bibliothek neu beitreten.",
-            "{name} is using an older copy of the library, for example from a backup restored by hand. Please join the library again on {name}."
-        ));
+        return Some((theirs.device_id.clone(), older_copy_there(name)));
     }
     None
 }
@@ -381,7 +384,12 @@ fn behind_own_history(own: &Hello, theirs: &Hello, name: &str) -> Option<String>
 /// Fehlermeldung für die Gegenstelle: nur die Art (siehe `msg::peer_error`).
 pub(crate) fn error_msg(e: &SyncError) -> Msg {
     let code = match e {
-        SyncError::Paused(_) | SyncError::BehindOwnHistory(_) => "paused",
+        SyncError::BehindOwnHistory { device, .. } => {
+            return Msg::Behind {
+                device: device.clone(),
+            }
+        }
+        SyncError::Paused(_) => "paused",
         SyncError::Rejected { code: Some(c), .. } => c.wire(),
         SyncError::Rejected { code: None, .. } => "rejected",
         SyncError::Protocol(_) => "protocol",
@@ -1195,6 +1203,12 @@ impl Exchange {
             }
             Msg::Left => self.node.left_received(&self.peer, self.conn),
             Msg::Error { code } => return Err(peer_error(&code)),
+            Msg::Behind { device } => {
+                if !valid_device_id(&device) {
+                    return Err(unexpected());
+                }
+                return Err(self.older_copy(device, None).await);
+            }
             Msg::DigestRoot {
                 digest,
                 vector,
@@ -1212,13 +1226,15 @@ impl Exchange {
             }
             Msg::RepairReq { keys } => self.on_repair_req(keys).await?,
             Msg::Repair(pkg) => self.on_repair(pkg).await?,
+            Msg::Repairing { open } => self.on_repairing(open)?,
             Msg::CheckDone {
                 equal,
                 repaired,
                 open,
                 checked_at,
+                behind,
             } => {
-                self.on_check_done(equal, repaired, open, checked_at)
+                self.on_check_done(equal, repaired, open, checked_at, behind)
                     .await?
             }
             Msg::Resync => self.on_resync().await?,
@@ -1298,6 +1314,12 @@ impl Exchange {
         self.node.hooks.stats.imports.fetch_add(1, Ordering::SeqCst);
         self.node.progress.fetch_add(1, Ordering::SeqCst);
         self.hold_import_for_test().await;
+        let fail = self.node.hooks.fail_repair.as_ref();
+        if fail.is_some_and(|f| f.load(Ordering::SeqCst)) {
+            return Err(SyncError::Core(weile_core::Error::Invalid(
+                "Testhaken".into(),
+            )));
+        }
         let events = self.node.events.clone();
         let report = with_store(&self.node.store, move |s| {
             let report = s.import_repair(&pkg, now_ms())?;
@@ -1624,9 +1646,11 @@ mod tests {
         let a = hello("a", &[("a", 5), ("b", 9)]);
         let b_clone = hello("b", &[("a", 5), ("b", 7)]);
         // Der Klon sieht sich selbst hinten, A sieht den Klon hinten.
-        let t = behind_own_history(&b_clone, &a, "A").unwrap();
+        let (who, t) = behind_own_history(&b_clone, &a, "A").unwrap();
+        assert_eq!(who, "b");
         assert!(t.contains("Dieses Gerät benutzt eine ältere Kopie"), "{t}");
-        let t = behind_own_history(&a, &b_clone, "B").unwrap();
+        let (who, t) = behind_own_history(&a, &b_clone, "B").unwrap();
+        assert_eq!(who, "b");
         assert!(t.contains("B benutzt eine ältere Kopie"), "{t}");
         // Im Betrieb: Was A von B kennt, hat B selbst auch.
         let b = hello("b", &[("a", 3), ("b", 9), ("c", 4)]);

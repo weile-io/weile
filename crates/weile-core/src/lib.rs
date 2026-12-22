@@ -46,6 +46,13 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{}", tr!("Ungültig: {0}", "Invalid: {0}", .0))]
     Invalid(String),
+    /// Eine Protokollnummer eines Geräts steht hier schon für etwas anderes: Seine Bibliothek war auf
+    /// einem älteren Stand und hat Nummern ein zweites Mal vergeben.
+    #[error("{}", tr!(
+        "Protokolleintrag {origin}/{seq} ist schon mit anderem Inhalt belegt",
+        "Change log entry {origin}/{seq} is already taken by other content"
+    ))]
+    LogTaken { origin: String, seq: i64 },
 }
 
 impl Error {

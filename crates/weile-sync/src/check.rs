@@ -58,8 +58,18 @@
 //! Anhangdatei fehlt; sonst nur die Wurzel (ein Wert je Richtung). Findet dieser kurze Vergleich
 //! einen Unterschied, folgt in derselben Sitzung von selbst eine Prüfung mit Reparatur, je
 //! Gegenstelle höchstens eine in [`AUTO_REPAIR_INTERVAL`]; bis dahin gilt der Unterschied als
-//! vorläufig und wird nicht gemeldet. Was die Reparatur nicht behebt, wird gemeldet und erst nach der
-//! nächsten Änderung wieder geprüft. Das Ergebnis steht für die Statusanzeige im Knoten.
+//! vorläufig und wird nicht gemeldet, sofern die letzte Reparatur gelang. Was sie nicht behebt, wird
+//! gemeldet und erst nach der nächsten Änderung wieder geprüft. Das Ergebnis steht für die
+//! Statusanzeige im Knoten.
+//!
+//! **Gescheiterte Reparatur.** P nennt G vor dem ersten Datensatz die Zahl der Abweichungen
+//! (`Repairing`). Endet die Sitzung, bevor ein Ergebnis feststeht (`CheckDone`), melden beide Seiten
+//! diese Abweichungen (`note_unrepaired`). Der Bericht übersteht neue Sitzungen, bis ein Vergleich
+//! gleiche Wurzeln ergibt. Findet die kurze Prüfung den Unterschied wieder und darf noch nicht
+//! repariert werden, vergleicht sie die Fächer und Objekte, ohne zu reparieren: Beide Seiten kennen
+//! dann die aktuelle Zahl. Scheitert die Reparatur, weil ein Gerät Protokollnummern zweimal vergeben
+//! hat (seine Bibliothek war auf einem älteren Stand), nennt der Bericht das Gerät; da hilft nur
+//! neu beitreten.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,8 +86,9 @@ use weile_core::{
 
 use crate::attachments::MAX_TOLD;
 use crate::frame::encode;
+use crate::hello::valid_device_id;
 use crate::msg::Msg;
-use crate::node::{lock_plain, now_ms, with_store};
+use crate::node::{lock_plain, not_paired, now_ms, with_store};
 use crate::session::{covers, same_state, unexpected, Exchange, MAX_QUEUED};
 use crate::{Result, SyncError};
 
@@ -114,6 +125,11 @@ pub struct CheckReport {
     /// Ihre Schlüssel; leer, wenn die Gegenstelle geprüft hat: Sie nennt nur die Zahl.
     pub differing: Vec<String>,
     pub checked_at: i64,
+    /// Warum Reparieren nicht hilft und was stattdessen zu tun ist, falls bekannt.
+    pub advice: Option<String>,
+    /// Gerät mit der älteren Kopie der Bibliothek, zu `advice`.
+    #[serde(skip)]
+    behind: Option<String>,
     /// Prüfwerte der abweichenden Objekte (dieses Gerät, Gegenstelle) für die Diagnose.
     #[serde(skip)]
     digests: BTreeMap<String, (Option<String>, Option<String>)>,
@@ -132,6 +148,8 @@ impl CheckReport {
             open: diff.len(),
             differing: diff.keys().cloned().collect(),
             checked_at: now_ms(),
+            advice: None,
+            behind: None,
             digests: diff,
         }
     }
@@ -155,6 +173,7 @@ impl CheckReport {
             "repaired": self.repaired,
             "open": self.open,
             "checked_at": self.checked_at,
+            "behind": self.behind,
             "differing": objects,
         })
         .to_string()
@@ -216,6 +235,8 @@ pub(crate) struct CheckState {
     unequal: Option<usize>,
     /// Die Gegenstelle hat seit der letzten Anfrage `FilesArrived` gemeldet.
     peer_files_arrived: bool,
+    /// Die Gegenstelle repariert so viele Abweichungen; ihr Ergebnis steht noch aus.
+    peer_repairs: Option<usize>,
 }
 
 /// Anfrage der Gegenstelle nach Prüfwerten.
@@ -238,6 +259,9 @@ struct Active {
     /// wiederholt wird).
     integrity: bool,
     repair: bool,
+    /// Repariert werden darf noch nicht, aber die letzte Reparatur ließ etwas übrig: Fächer und Objekte
+    /// nur vergleichen.
+    only_look: bool,
     /// Gründlich: setzt `last_check`.
     deep: bool,
     phase: Phase,
@@ -342,7 +366,10 @@ impl Exchange {
             }))
         })
         .await?;
+        // Eine gründliche Prüfung repariert auch. Scheitert das, endet die Sitzung, ohne dass sie als
+        // gemacht gilt; ohne die Frist begänne die nächste Sitzung gleich wieder damit.
         let deep = due
+            && self.node.auto_repair_in(&self.peer).is_none()
             && self
                 .node
                 .read_library(|library| Ok(library.missing_attachments()?.is_empty()))
@@ -425,6 +452,7 @@ impl Exchange {
             thorough: integrity,
             integrity,
             repair,
+            only_look: false,
             deep: integrity || resync,
             phase: if resync {
                 Phase::Resync { peer_done: false }
@@ -484,8 +512,13 @@ impl Exchange {
             self.node.check_integrity().await?;
         }
         let own = self.own_digest().await?;
+        let counts = same_state(&own.vector, &question.vector);
+        if !counts {
+            // Die Reparatur ging durch; ob sie half, zeigt erst der nächste Vergleich.
+            self.check.peer_repairs = None;
+        }
         // Als gründlich geprüft gilt nur ein Vergleich, der auch bei der Gegenstelle zählt.
-        if question.thorough && same_state(&own.vector, &question.vector) {
+        if question.thorough && counts {
             let now = now_ms();
             self.node
                 .update_peer(&self.peer, move |p| p.last_check = Some(now))
@@ -599,10 +632,13 @@ impl Exchange {
             return self.finish(true, Diff::new()).await;
         }
         let buckets: BTreeSet<u8> = differing_buckets(&local, &digest).into_iter().collect();
-        if !active.repair || buckets.is_empty() {
+        active.only_look = !active.repair
+            && self.node.unrepaired(&self.peer)
+            && self.node.auto_repair_in(&self.peer).is_some();
+        if !(active.repair || active.only_look) || buckets.is_empty() {
             return self.finish(false, Diff::new()).await;
         }
-        if stage == 1 {
+        if stage == 1 && active.repair {
             self.node.repair_started(&self.peer);
         }
         active.phase = Phase::Buckets {
@@ -687,6 +723,7 @@ impl Exchange {
     /// Stufe 1: eigene Datensätze schicken und die der Gegenstelle anfragen.
     async fn repair(&mut self, diff: Diff) -> Result<()> {
         let keys: Vec<String> = diff.keys().cloned().collect();
+        self.send(&Msg::Repairing { open: diff.len() })?;
         if let Some(active) = self.check.active.as_mut() {
             active.first = Some(diff);
         }
@@ -780,10 +817,22 @@ impl Exchange {
             .map_or(0, |f| f.keys().filter(|k| !diff.contains_key(*k)).count());
         self.check.unequal = (!equal).then_some(active.arrived);
         if !equal && !active.repair {
-            self.repair_later();
-            return Ok(());
+            let postponed = self.repair_later();
+            if !active.only_look {
+                if postponed {
+                    let stats = &self.node.hooks.stats;
+                    stats.checks_done.fetch_add(1, Ordering::SeqCst);
+                }
+                return Ok(());
+            }
         }
-        let report = CheckReport::new(equal, active.counts, repaired, diff);
+        let mut report = CheckReport::new(equal, active.counts, repaired, diff);
+        if equal || active.repair {
+            self.node.repair_settled(&self.peer);
+        } else if let Some(before) = self.last_unequal() {
+            // Warum die letzte Reparatur scheiterte, gilt weiter.
+            (report.behind, report.advice) = (before.behind, before.advice);
+        }
         if active.deep {
             let now = report.checked_at;
             self.node
@@ -801,6 +850,7 @@ impl Exchange {
             repaired: report.repaired,
             open: report.open,
             checked_at: report.checked_at,
+            behind: report.behind.clone(),
         })?;
         if let Some(tx) = active.reply {
             let _ = tx.send(Ok(report));
@@ -809,13 +859,12 @@ impl Exchange {
     }
 
     /// Der kurze Vergleich fand einen Unterschied: Die Prüfung mit Reparatur folgt gleich, oder, wenn
-    /// die letzte noch nicht lange her ist, sobald sie wieder darf. Gemeldet wird erst ihr Ergebnis.
-    fn repair_later(&mut self) {
+    /// die letzte noch nicht lange her ist, sobald sie wieder darf.
+    /// `true`: Sie muss noch warten.
+    fn repair_later(&mut self) -> bool {
         if let Some(wait) = self.node.auto_repair_in(&self.peer) {
-            let stats = &self.node.hooks.stats;
-            stats.checks_done.fetch_add(1, Ordering::SeqCst);
             self.arm_check(wait);
-            return;
+            return true;
         }
         // Ein wartender Auftrag repariert ohnehin.
         if self.check.queue.is_empty() {
@@ -828,6 +877,74 @@ impl Exchange {
                 discarded: Arc::default(),
             });
         }
+        false
+    }
+
+    /// Die Gegenstelle beginnt eine Reparatur. Davor hat sie die Prüfwerte dieses Geräts gelesen.
+    pub(crate) fn on_repairing(&mut self, open: usize) -> Result<()> {
+        if self.check.cache.is_none() {
+            return Err(unexpected());
+        }
+        self.check.peer_repairs = Some(open);
+        Ok(())
+    }
+
+    /// Letzter Bericht zu dieser Gegenstelle, falls er einen Unterschied nennt.
+    fn last_unequal(&self) -> Option<CheckReport> {
+        lock_plain(&self.node.reports)
+            .get(&self.peer)
+            .filter(|r| !r.equal)
+            .cloned()
+    }
+
+    /// Fehler dazu, dass die Bibliothek von `device` auf einem älteren Stand war.
+    pub(crate) async fn older_copy(&self, device: String, seq: Option<i64>) -> SyncError {
+        match self.node.older_copy_text(&device, &self.peer).await {
+            Ok(Some(text)) => SyncError::BehindOwnHistory { device, text },
+            Ok(None) => not_paired(),
+            Err(_) => SyncError::Core(weile_core::Error::LogTaken {
+                origin: device,
+                seq: seq.unwrap_or(0),
+            }),
+        }
+    }
+
+    /// Die Sitzung ist zu Ende. Stand das Ergebnis einer Reparatur noch aus, gleich welche Seite sie
+    /// begann, weicht weiter ab, was sie beheben sollte. Dasselbe gilt für einen schon gemeldeten
+    /// Unterschied, wenn sich etwas grundsätzlich nicht einspielen lässt.
+    pub(crate) async fn note_unrepaired(&mut self, result: &Result<()>) {
+        let found = self
+            .check
+            .active
+            .as_mut()
+            .and_then(|a| Some((a.counts, a.first.take()?)));
+        let mut report = match (found, self.check.peer_repairs.take()) {
+            (Some((counts, diff)), _) => CheckReport::new(false, counts, 0, diff),
+            (None, Some(open)) => {
+                let counts = self.check.cache.as_ref().map_or((0, 0, 0), counts);
+                let mut report = CheckReport::new(false, counts, 0, Diff::new());
+                report.open = open;
+                report
+            }
+            (None, None) => match (result, self.last_unequal()) {
+                (Err(SyncError::BehindOwnHistory { .. }), Some(known)) => CheckReport {
+                    number: NEXT_REPORT.fetch_add(1, Ordering::SeqCst),
+                    ..known
+                },
+                _ => return,
+            },
+        };
+        if let Err(SyncError::BehindOwnHistory { device, text }) = result {
+            (report.behind, report.advice) = (Some(device.clone()), Some(text.clone()));
+        }
+        // Eine inzwischen entfernte Gegenstelle hat keinen Bericht mehr.
+        let peer = self.peer.clone();
+        let paired = with_store(&self.node.store, move |s| {
+            Ok(s.sync_peers()?.iter().any(|p| p.device_id == peer))
+        });
+        if paired.await.unwrap_or(false) {
+            let _ = self.note_report(report).await;
+        }
     }
 
     /// Die Gegenstelle hat geprüft und nennt das Ergebnis. Die Zahlen der Objekte sind die eigenen, aus
@@ -838,7 +955,9 @@ impl Exchange {
         repaired: usize,
         open: usize,
         checked_at: i64,
+        behind: Option<String>,
     ) -> Result<()> {
+        let repaired_now = self.check.peer_repairs.take().is_some();
         let Some(cache) = self.check.cache.as_ref() else {
             return Err(unexpected());
         };
@@ -846,6 +965,13 @@ impl Exchange {
         report.open = open;
         // Eine vorgehende Uhr dort soll hier keine Zeit in der Zukunft zeigen.
         report.checked_at = checked_at.clamp(0, report.checked_at);
+        if let Some(device) = behind.filter(|d| !equal && valid_device_id(d)) {
+            report.advice = self.node.older_copy_text(&device, &self.peer).await?;
+            report.behind = Some(device);
+        } else if let Some(before) = self.last_unequal().filter(|_| !equal && !repaired_now) {
+            // Die Gegenstelle hat nur nachgesehen; was hier vom letzten Versuch bekannt ist, gilt weiter.
+            (report.behind, report.advice) = (before.behind, before.advice);
+        }
         self.note_report(report).await
     }
 
@@ -951,7 +1077,10 @@ fn copy_error(e: &SyncError) -> SyncError {
             message: message.clone(),
         },
         SyncError::Paused(t) => SyncError::Paused(t.clone()),
-        SyncError::BehindOwnHistory(t) => SyncError::BehindOwnHistory(t.clone()),
+        SyncError::BehindOwnHistory { device, text } => SyncError::BehindOwnHistory {
+            device: device.clone(),
+            text: text.clone(),
+        },
         SyncError::Damaged(t) => SyncError::Damaged(t.clone()),
         SyncError::Unavailable(t) => SyncError::Unavailable(t.clone()),
         SyncError::StillEditing => SyncError::StillEditing,

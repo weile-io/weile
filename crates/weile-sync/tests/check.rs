@@ -982,3 +982,253 @@ async fn unrepairable_difference_is_reported_once() {
     let [na, nb] = [(&a, b.id()), (&b, a.id())].map(|(n, o)| n.run.last_report(&o).unwrap());
     assert_eq!((na.number, nb.number), (ra.number, rb.number));
 }
+
+/// Überträgt, was `to` von `from` fehlt, ohne Netz.
+fn hand_over(from: &Store, to: &mut Store) {
+    let pkg = from
+        .export_changes(&to.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    to.import_changes(&pkg, now_ms()).unwrap();
+}
+
+/// A und B. Das ganze Profil von `who` war auf einem älteren Stand (Time Machine, VM), und es entstand
+/// dort mehr Neues, als verloren ging: Protokollnummern stehen auf den Geräten für Verschiedenes, ohne
+/// dass es an den Vektoren zu sehen ist.
+fn rolled_back(dir: &Path, who: &str) -> (Store, Store) {
+    let (sa, _) = library(dir, 2);
+    let mut old = twin(&sa, &dir.join("alt"), who);
+    let t = now_ms() - 5 * MIN;
+    let mut lost = twin(&sa, &dir.join("neu"), who);
+    for i in 0..3 {
+        note(&mut lost, &format!("verloren {i}"), t + i);
+    }
+    for i in 0..6 {
+        note(&mut old, &format!("danach {i}"), t + MIN + i);
+    }
+    // Wer danach noch vom verlorenen Stand weiß, hat `lost` bekommen, der andere `old`.
+    let mut sb = twin(&sa, dir, "dev-b");
+    let mut sa = sa;
+    match who {
+        "dev-b" => {
+            hand_over(&lost, &mut sa);
+            sb = {
+                drop(sb);
+                std::fs::remove_dir_all(dir.join("dev-b")).unwrap();
+                twin(&old, dir, "dev-b")
+            };
+        }
+        _ => {
+            hand_over(&lost, &mut sa);
+            hand_over(&old, &mut sb);
+        }
+    }
+    (sa, sb)
+}
+
+/// Lässt sich ein Unterschied nicht reparieren, zeigen ihn beide Seiten, auch nach neuen Verbindungen,
+/// und nennen das Gerät mit der älteren Kopie; „Jetzt vollständig prüfen“ und „Alles neu abgleichen“
+/// sagen dasselbe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reused_log_entries_stay_visible() {
+    for who in ["dev-b", "dev-c"] {
+        let d = tmp("check");
+        let (sa, sb) = rolled_back(&d.0, who);
+        let a = launch(&d.0, sa, "dev-a", quick(None), true).await;
+        let b = launch(&d.0, sb, "dev-b", quick(None), true).await;
+        pair(&a, &b).await;
+        let (ia, ib) = (a.id(), b.id());
+        b.connect(&a);
+        let advice = |n: &Node, other: &str| {
+            let r = n
+                .run
+                .last_report(other)
+                .filter(|r| !r.equal && r.open > 0)?;
+            r.advice
+        };
+        let right = |text: &str, here: &str| match who {
+            "dev-b" if here == "dev-b" => {
+                text.starts_with("Dieses Gerät benutzt eine ältere Kopie")
+            }
+            "dev-b" => text.starts_with("dev-b benutzt eine ältere Kopie"),
+            _ => text.starts_with("Ein weiteres Gerät benutzte eine ältere Kopie"),
+        };
+        let both = || {
+            advice(&a, &ib).is_some_and(|t| right(&t, "dev-a"))
+                && advice(&b, &ia).is_some_and(|t| right(&t, "dev-b"))
+        };
+        wait_until(DONE, "beide melden den Unterschied", both).await;
+        // Die nächste Sitzung repariert noch nicht, sieht aber nach.
+        let looked = || sent(&a, "check_done") >= 1;
+        wait_until(DONE, "neue Sitzung hat nachgesehen", looked).await;
+        assert_eq!(sent(&a, "repairing"), 1);
+        assert!(both());
+        let [na, nb] = [(&a, &ib), (&b, &ia)].map(|(n, o)| n.run.last_report(o).unwrap());
+        assert_eq!(na.open, nb.open);
+        assert_eq!(na.differing.len(), na.open);
+
+        for (n, other, here) in [(&a, &ib, "dev-a"), (&b, &ia, "dev-b")] {
+            for resync in [false, true] {
+                wait_until(DONE, "verbunden", || {
+                    n.run.sessions() == [other.clone()] && !n.run.last_report(other).unwrap().equal
+                })
+                .await;
+                let r = match resync {
+                    false => n.run.check_now(other).await,
+                    true => n.run.resync_all(other).await,
+                };
+                let e = r.unwrap_err();
+                assert!(
+                    matches!(&e, SyncError::BehindOwnHistory { text, .. } if right(text, here)),
+                    "{here}, {resync}: {e:?}"
+                );
+                assert!(both());
+            }
+        }
+    }
+}
+
+/// Scheitert eine Reparatur, gilt der Unterschied auf beiden Seiten über neue Verbindungen hinweg, bis
+/// eine spätere gelingt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_repair_stays_visible_until_one_succeeds() {
+    let d = tmp("check");
+    let (sa, ids) = library(&d.0, 2);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let fail = flag(true);
+    let hooks_b = TestHooks {
+        fail_repair: Some(fail.clone()),
+        ..quick(None)
+    };
+    let a = launch(&d.0, sa, "dev-a", quick(Some(4000)), true).await;
+    let b = launch(&d.0, sb, "dev-b", hooks_b, true).await;
+    connect(&a, &b, true).await;
+    wait_until(DONE, "beide gleich", || {
+        outcomes(&a, &b) == [Some((true, 0, 0)); 2]
+    })
+    .await;
+    let (ib, epoch) = (b.id(), a.run.session_epoch(&b.id()));
+    lose_version(&d.0, "dev-b", &ids[0]);
+    note(&mut b.store.lock().unwrap(), "neu", now_ms());
+    b.run.notify_changed();
+    let differs = || outcomes(&a, &b) == [Some((false, 0, 1)); 2];
+    wait_until(DONE, "beide melden den Unterschied", differs).await;
+    // Die nächste Sitzung darf noch nicht reparieren, sieht aber nach.
+    let done = sent(&a, "check_done");
+    wait_until(DONE, "nachgesehen", || sent(&a, "check_done") > done).await;
+    assert!(a.run.session_epoch(&ib) > epoch);
+    assert!(differs());
+    assert!(a.run.last_report(&ib).unwrap().advice.is_none());
+
+    fail.store(false, Ordering::SeqCst);
+    wait_until(DONE, "von selbst nachgeholt", || {
+        outcomes(&a, &b) == [Some((true, 1, 0)); 2]
+    })
+    .await;
+    assert_eq!(a.root(), b.root());
+}
+
+/// Geht ein Gerät mitten in der Reparatur aus, bleibt der Unterschied auf beiden stehen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_repair_stays_visible() {
+    let d = tmp("check");
+    let (sa, ids) = library(&d.0, 2);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let hold = flag(false);
+    let _release = Release(hold.clone());
+    let hooks_b = TestHooks {
+        hold_import: Some(hold.clone()),
+        ..quick(None)
+    };
+    let a = launch(&d.0, sa, "dev-a", quick(None), true).await;
+    let b = launch(&d.0, sb, "dev-b", hooks_b, true).await;
+    connect(&a, &b, true).await;
+    lose_version(&d.0, "dev-b", &ids[0]);
+    let ib = b.id();
+    let imports = || b.hooks.stats.imports.load(Ordering::SeqCst);
+    let before = imports();
+    hold.store(true, Ordering::SeqCst);
+    let stop = async {
+        wait_until(DONE, "B spielt ein", || imports() > before).await;
+        a.run.stop().await;
+    };
+    let (result, ()) = tokio::join!(a.run.check_now(&ib), stop);
+    assert!(result.is_err());
+    hold.store(false, Ordering::SeqCst);
+    wait_until(DONE, "beide wissen es", || {
+        outcomes(&a, &b) == [Some((false, 0, 1)); 2]
+    })
+    .await;
+}
+
+/// Eine offene Löschabfrage ist kein Unterschied und löst keine Reparatur aus, auch zwischen drei
+/// Geräten; nach der Antwort wird die Notiz wieder verglichen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open_question_raises_no_alarm() {
+    let d = tmp("check");
+    let (mut sa, ids) = library(&d.0, 2);
+    let hash = attach(&mut sa, "Plan.bin", &bytes(5000, 3), now_ms() - 9 * MIN);
+    let with_file = sa.documents_with_attachment(&hash).unwrap().remove(0);
+    let mut sb = twin(&sa, &d.0, "dev-b");
+    let sc = twin(&sa, &d.0, "dev-c");
+    for device in ["dev-b", "dev-c"] {
+        let from = d.0.join("dev-a/attachments");
+        copy_dir(&from, &d.0.join(device).join("attachments"));
+    }
+    let t = now_ms() - 5 * MIN;
+    for id in [&ids[0], &with_file] {
+        sa.trash(id, t).unwrap();
+        sa.purge(id, t + 1).unwrap();
+        sb.save_document(id, &[para("b0", "weiter bearbeitet")], t + 2)
+            .unwrap();
+    }
+    let a = launch(&d.0, sa, "dev-a", quick(None), true).await;
+    let b = launch(&d.0, sb, "dev-b", quick(None), true).await;
+    let c = launch(&d.0, sc, "dev-c", quick(None), true).await;
+    connect(&a, &b, true).await;
+    connect(&b, &c, true).await;
+    let questions = |n: &Node| n.store.lock().unwrap().purge_questions().unwrap().len();
+    wait_until(DONE, "alle kennen die Fragen", || {
+        [&a, &b, &c].iter().all(|n| questions(n) == 2)
+    })
+    .await;
+    for (n, other) in [(&a, &b), (&b, &a), (&b, &c), (&c, &b)] {
+        let r = n.run.check_now(&other.id()).await.unwrap();
+        assert!(r.equal && r.repaired == 0, "{r:?}");
+    }
+    assert!(outcomes(&a, &b)
+        .iter()
+        .chain(&outcomes(&b, &c))
+        .all(|o| o.is_some_and(|o| o.0)));
+    for n in [&a, &b, &c] {
+        assert_eq!((sent(n, "repairing"), sent(n, "repair_req")), (0, 0));
+    }
+    // Alles andere wird weiter verglichen.
+    lose_version(&d.0, "dev-b", &ids[1]);
+    let r = a.run.check_now(&b.id()).await.unwrap();
+    assert!(r.equal && r.repaired == 1, "{r:?}");
+
+    let answers = c.store.lock().unwrap().purge_questions().unwrap();
+    for q in answers {
+        let keep = q.target != weile_core::SyncObject::Document(ids[0].clone());
+        let mut s = c.store.lock().unwrap();
+        s.answer_purge_question(&q, keep, now_ms()).unwrap();
+    }
+    c.run.notify_changed();
+    wait_until(DONE, "beantwortet", || {
+        [&a, &b, &c].iter().all(|n| questions(n) == 0)
+    })
+    .await;
+    for (n, other) in [(&a, &b), (&b, &c)] {
+        assert!(n.run.check_now(&other.id()).await.unwrap().equal);
+    }
+    assert_eq!((a.root(), b.root()), (b.root(), c.root()));
+    for n in [&a, &b, &c] {
+        let s = n.store.lock().unwrap();
+        assert!(s.get_document(&ids[0]).is_err());
+        assert!(s.get_document(&with_file).is_ok());
+        let digests = s.object_digests(None).unwrap();
+        assert!(digests.contains_key(&format!("doc:{with_file}")));
+        assert!(digests.contains_key(&format!("att:{hash}")));
+        assert!(att_bytes(&s, &hash).is_some());
+    }
+}

@@ -204,7 +204,7 @@ impl From<&SyncError> for SyncFailure {
                 return Self::new(kind, message.clone());
             }
             SyncError::Paused(_) => Kind::VersionMismatch,
-            SyncError::BehindOwnHistory(_) => Kind::BehindOwnHistory,
+            SyncError::BehindOwnHistory { .. } => Kind::BehindOwnHistory,
             SyncError::Damaged(_) => Kind::Damaged,
             SyncError::StillEditing => Kind::StillEditing,
             SyncError::Cancelled => return Self::cancelled(),

@@ -317,7 +317,7 @@ pub(crate) fn vector_of(conn: &Connection) -> Result<BTreeMap<String, i64>> {
 
 /// Trägt einen fremden Protokolleintrag mit `(origin, seq)` des Ursprungsgeräts ein. Ein Eintrag
 /// derselben `uid` wird ersetzt; `sync_seq[origin]` steigt auf `max(alt, seq)`. Ist `(origin, seq)`
-/// schon mit einer anderen `uid` belegt, ist das Paket widersprüchlich: `Error::Invalid`.
+/// schon mit einer anderen `uid` belegt, ist das Paket widersprüchlich: `Error::LogTaken`.
 pub(crate) fn log_foreign(
     tx: &Transaction,
     origin: &str,
@@ -339,12 +339,10 @@ pub(crate) fn log_foreign(
             e => Err(e),
         })?;
     if holder.is_some_and(|h| h != uid) {
-        return Err(Error::Invalid(tr!(
-            "Protokolleintrag {0}/{1} ist schon mit anderem Inhalt belegt",
-            "Change log entry {0}/{1} is already taken by other content",
-            origin,
-            seq
-        )));
+        return Err(Error::LogTaken {
+            origin: origin.to_string(),
+            seq,
+        });
     }
     tx.execute("DELETE FROM sync_changes WHERE uid = ?1", params![uid])?;
     tx.execute(
@@ -870,7 +868,10 @@ mod tests {
         let mut s = store("dev-a");
         foreign(&mut s, 41, "u1", 1).unwrap();
         let err = foreign(&mut s, 41, "u2", 1).unwrap_err();
-        assert!(matches!(err, Error::Invalid(_)), "war {err:?}");
+        assert!(
+            matches!(err, Error::LogTaken { seq: 41, .. }),
+            "war {err:?}"
+        );
     }
 
     #[test]

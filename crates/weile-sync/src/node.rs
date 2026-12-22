@@ -276,6 +276,8 @@ pub struct TestHooks {
     /// Solange gesetzt, bleibt jedes Einspielen stehen (langes Einspielen; `TestStats::imports`
     /// zählt auch die stehenden).
     pub hold_import: Option<Arc<AtomicBool>>,
+    /// Solange gesetzt, scheitert das Einspielen von Reparatur-Datensätzen.
+    pub fail_repair: Option<Arc<AtomicBool>>,
     /// Anderer Abstand (ms) der Lebenszeichen (sonst `session::PING_EVERY`).
     pub ping_ms: Option<u64>,
     /// Andere Zeit (ms) ohne empfangenes Byte, nach der eine Verbindung tot ist (sonst
@@ -583,7 +585,7 @@ impl PeerProblem {
                 ..
             } => PeerProblem::DeviceIdChanged,
             SyncError::Paused(_) => PeerProblem::Paused,
-            SyncError::BehindOwnHistory(_) => PeerProblem::BehindOwnHistory,
+            SyncError::BehindOwnHistory { .. } => PeerProblem::BehindOwnHistory,
             _ => PeerProblem::Other,
         }
     }
@@ -888,8 +890,8 @@ pub(crate) struct Node {
     damaged: Mutex<Option<String>>,
     /// Ergebnis der letzten Prüfung je Gegenstelle (für die Statusanzeige).
     pub(crate) reports: Mutex<HashMap<String, CheckReport>>,
-    /// Beginn der letzten Reparatur je Gegenstelle.
-    repairs: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// Letzte Reparatur je Gegenstelle.
+    repairs: Mutex<HashMap<String, LastRepair>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// Abgewiesene Verbindungen insgesamt und je gekoppelter Gegenstelle.
     rejected: AtomicU32,
@@ -940,6 +942,12 @@ struct Slot {
     out: mpsc::UnboundedSender<Out>,
     /// `Leave` ist unterwegs: Das `Left` der Gegenstelle bestätigt es.
     leaving: Option<oneshot::Sender<()>>,
+}
+
+struct LastRepair {
+    begun: tokio::time::Instant,
+    /// Ihr Ergebnis steht fest und ist gemeldet.
+    settled: bool,
 }
 
 /// Ein angenommener Auftrag ([`Node::start_job`]).
@@ -1683,7 +1691,46 @@ impl Node {
 
     /// Eine Reparatur mit dieser Gegenstelle beginnt.
     pub(crate) fn repair_started(&self, device_id: &str) {
-        lock_plain(&self.repairs).insert(device_id.to_string(), tokio::time::Instant::now());
+        let repair = LastRepair {
+            begun: tokio::time::Instant::now(),
+            settled: false,
+        };
+        lock_plain(&self.repairs).insert(device_id.to_string(), repair);
+    }
+
+    /// Das Ergebnis der letzten Reparatur mit dieser Gegenstelle ist gemeldet.
+    pub(crate) fn repair_settled(&self, device_id: &str) {
+        if let Some(repair) = lock_plain(&self.repairs).get_mut(device_id) {
+            repair.settled = true;
+        }
+    }
+
+    /// Weicht nach allem, was bekannt ist, etwas ab, das die letzte Reparatur nicht behoben hat?
+    pub(crate) fn unrepaired(&self, device_id: &str) -> bool {
+        let differs = lock_plain(&self.reports)
+            .get(device_id)
+            .is_some_and(|r| !r.equal);
+        differs
+            || lock_plain(&self.repairs)
+                .get(device_id)
+                .is_some_and(|r| !r.settled)
+    }
+
+    /// Text dazu, dass die Bibliothek von `device` auf einem älteren Stand war, für den Abgleich mit
+    /// `peer`; `None`, wenn `peer` nicht mehr gekoppelt ist.
+    pub(crate) async fn older_copy_text(&self, device: &str, peer: &str) -> Result<Option<String>> {
+        let peers = with_store(&self.store, |s| Ok(s.sync_peers()?)).await?;
+        let name = |id: &str| peers.iter().find(|p| p.device_id == id).map(|p| &p.name);
+        let Some(peer_name) = name(peer) else {
+            return Ok(None);
+        };
+        Ok(Some(if device == self.device_id {
+            older_copy_here(peer_name)
+        } else if device == peer {
+            older_copy_there(peer_name)
+        } else {
+            older_copy_elsewhere(name(device).map(String::as_str), peer_name)
+        }))
     }
 
     /// Wie lange die nächste automatische Reparatur mit dieser Gegenstelle noch warten muss; `None`: sie
@@ -1693,7 +1740,7 @@ impl Node {
             .hooks
             .auto_repair_ms
             .map_or(AUTO_REPAIR_INTERVAL, Duration::from_millis);
-        let last = lock_plain(&self.repairs).get(device_id)?.elapsed();
+        let last = lock_plain(&self.repairs).get(device_id)?.begun.elapsed();
         every.checked_sub(last).filter(|left| !left.is_zero())
     }
 
@@ -1818,7 +1865,7 @@ impl Node {
             return;
         }
         let text = match e {
-            SyncError::Paused(text) | SyncError::BehindOwnHistory(text) => text.clone(),
+            SyncError::Paused(text) | SyncError::BehindOwnHistory { text, .. } => text.clone(),
             e => e.to_string(),
         };
         // Texte des Kerns nennen Kennungen aus dem Paket der Gegenstelle.
@@ -1839,6 +1886,38 @@ impl Node {
             lock_plain(&problems).insert(p.device_id.clone(), problem);
         })
         .await
+    }
+}
+
+/// Die eigene Bibliothek ist auf einem älteren Stand; `peer` ist der Name der Gegenstelle.
+pub(crate) fn older_copy_here(peer: &str) -> String {
+    tr!(
+        "Dieses Gerät benutzt eine ältere Kopie der Bibliothek, etwa aus einer von Hand zurückgespielten Sicherung. Bitte auf diesem Gerät der Bibliothek von {peer} neu beitreten.",
+        "This device is using an older copy of the library, for example from a backup restored by hand. Please join the library of {peer} again on this device."
+    )
+}
+
+/// Die Bibliothek der Gegenstelle ist auf einem älteren Stand.
+pub(crate) fn older_copy_there(peer: &str) -> String {
+    tr!(
+        "{peer} benutzt eine ältere Kopie der Bibliothek, etwa aus einer von Hand zurückgespielten Sicherung. Bitte auf {peer} der Bibliothek neu beitreten.",
+        "{peer} is using an older copy of the library, for example from a backup restored by hand. Please join the library again on {peer}."
+    )
+}
+
+/// Die Bibliothek eines dritten Geräts war auf einem älteren Stand (`name`, falls es hier gekoppelt
+/// ist). Dieses Gerät und die Gegenstelle haben von ihm Verschiedenes bekommen; das behebt erst, wenn
+/// auch eines von ihnen neu beitritt.
+fn older_copy_elsewhere(name: Option<&str>, peer: &str) -> String {
+    match name {
+        Some(name) => tr!(
+            "{name} benutzte eine ältere Kopie der Bibliothek, etwa aus einer von Hand zurückgespielten Sicherung. Bitte auf {name} der Bibliothek neu beitreten, danach auch auf diesem Gerät oder auf {peer}.",
+            "{name} was using an older copy of the library, for example from a backup restored by hand. Please join the library again on {name}, then also on this device or on {peer}."
+        ),
+        None => tr!(
+            "Ein weiteres Gerät benutzte eine ältere Kopie der Bibliothek, etwa aus einer von Hand zurückgespielten Sicherung. Bitte dort der Bibliothek neu beitreten, danach auch auf diesem Gerät oder auf {peer}.",
+            "Another device was using an older copy of the library, for example from a backup restored by hand. Please join the library again there, then also on this device or on {peer}."
+        ),
     }
 }
 

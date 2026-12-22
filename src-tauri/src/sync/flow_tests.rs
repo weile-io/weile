@@ -1165,6 +1165,8 @@ async fn status_knows_the_check() {
     let (a, b) = ends(joined_with(with_hooks(hooks.clone()), rig())).await;
     same(&a, &b).await;
     let id = a.device();
+    // Die Prüfung beim Verbinden käme sonst vielleicht erst nach der hier angestoßenen.
+    wait("beim Verbinden geprüft", || checked(&b, &id).1.is_some()).await;
     assert!(!checked(&b, &id).0);
     hold.store(true, SeqCst);
     let before = hooks.stats.held_digests.load(SeqCst);

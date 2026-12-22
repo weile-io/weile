@@ -60,10 +60,10 @@ pub enum SyncError {
     },
     #[error("{}", tr!("Pausiert: {0}", "Paused: {0}", .0))]
     Paused(String),
-    /// Wie `Paused`, weil eine Seite hinter ihrem eigenen Protokoll ist (alte Kopie der
-    /// Bibliothek); hier hilft kein Aktualisieren, nur neu beitreten.
-    #[error("{}", tr!("Pausiert: {0}", "Paused: {0}", .0))]
-    BehindOwnHistory(String),
+    /// Die Bibliothek des Geräts `device` war hinter ihrem eigenen Protokoll (alte Kopie). Hier hilft
+    /// kein Aktualisieren, nur neu beitreten. `text` sagt das für dieses Gerät.
+    #[error("{text}")]
+    BehindOwnHistory { device: String, text: String },
     /// Die eigene Datenbank ist beschädigt (`integrity_check`); es wird nicht abgeglichen.
     #[error("{}", tr!(
         "Bibliothek beschädigt, Abgleich angehalten. Bitte aus einer Sicherung wiederherstellen ({0})",
