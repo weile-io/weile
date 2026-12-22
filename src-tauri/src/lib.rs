@@ -1866,7 +1866,10 @@ pub fn run() {
         // freigeben (F22).
         if let tauri::RunEvent::Exit = _event {
             #[cfg(desktop)]
-            sync::shutdown(_app);
+            {
+                agent::shutdown(_app);
+                sync::shutdown(_app);
+            }
             library::release(_app);
         }
         // macOS: Klick aufs Dock-Symbol, während das Fenster versteckt ist.

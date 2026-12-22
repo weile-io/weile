@@ -13,6 +13,7 @@
 //! markiert und steht als eigene Fassung in der Historie (`Store::as_agent`).
 
 pub mod edit;
+pub mod endpoint;
 pub mod files;
 pub mod http;
 pub mod markdown;

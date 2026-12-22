@@ -19,6 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use weile_core::Store;
+use weile_mcp::endpoint::Endpoint;
 
 pub const EVENT_CHANGED: &str = "documents-changed";
 /// Ein Agent hat ein Werkzeug aufgerufen (Zugriffsprotokoll neu laden).
@@ -135,6 +136,9 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     };
     if enabled {
         start(app, &mut agent);
+    } else {
+        // Rest nach einem Absturz.
+        Endpoint::remove(&crate::library::config_dir(app));
     }
     refresh(&store, &mut agent);
 }
@@ -180,8 +184,7 @@ fn token(store: &SharedStore) -> Result<String, String> {
 }
 
 fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
-    agent.running = None;
-    agent.status.error = None;
+    stop(app, agent);
     let store = store_of(app);
     let token = match token(&store) {
         Ok(t) => t,
@@ -231,7 +234,15 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
         }
     }
     match result {
-        Ok(running) => agent.running = Some(running),
+        Ok(running) => {
+            // Für die Brücke (`mcp_stdio`). Ohne die Datei geht nur Claude Desktop nicht.
+            let url = running.url();
+            let endpoint = Endpoint { url, token };
+            if let Err(e) = endpoint.write(&crate::library::config_dir(app)) {
+                eprintln!("agent.json: {e}");
+            }
+            agent.running = Some(running);
+        }
         Err(e) => {
             agent.status.error = Some(if e.kind() == std::io::ErrorKind::AddrInUse {
                 tr!(
@@ -248,7 +259,8 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
     }
 }
 
-fn stop(agent: &mut Agent) {
+fn stop<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
+    Endpoint::remove(&crate::library::config_dir(app));
     if let Some(r) = agent.running.take() {
         r.stop();
     }
@@ -259,8 +271,15 @@ fn stop(agent: &mut Agent) {
 /// [`init`] startet ihn danach wieder, falls er eingeschaltet ist.
 pub fn pause<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let state = app.state::<State>();
-    stop(&mut *state.lock().map_err(|e| e.to_string())?);
+    stop(app, &mut *state.lock().map_err(|e| e.to_string())?);
     Ok(())
+}
+
+/// Beim Beenden der App, auch wenn sie wegen eines Fehlers beim Öffnen nie so weit kam.
+pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+    if app.try_state::<State>().is_some() {
+        let _ = pause(app);
+    }
 }
 
 pub fn status<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
@@ -280,7 +299,7 @@ pub fn set_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<Stat
         if enabled {
             start(app, &mut agent);
         } else {
-            stop(&mut agent);
+            stop(app, &mut agent);
         }
     }
     status(app)
@@ -360,7 +379,7 @@ pub fn set_port<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<Status, Str
         let state = app.state::<State>();
         let mut agent = state.lock().map_err(|e| e.to_string())?;
         if agent.status.enabled {
-            stop(&mut agent);
+            stop(app, &mut agent);
             start(app, &mut agent);
         }
     }
@@ -385,7 +404,7 @@ pub fn renew_token<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
         let state = app.state::<State>();
         let mut agent = state.lock().map_err(|e| e.to_string())?;
         if agent.status.enabled {
-            stop(&mut agent);
+            stop(app, &mut agent);
             start(app, &mut agent);
         }
     }
