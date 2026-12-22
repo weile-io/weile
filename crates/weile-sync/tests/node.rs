@@ -194,7 +194,13 @@ fn code(e: &SyncError) -> Option<RejectCode> {
 /// `b` koppelt sich mit `a`.
 async fn couple(a: &Dev, b: &Dev) {
     a.run.allow_pairing(Some(Duration::from_secs(60)));
-    b.run.pair(a.run.addr).await.unwrap();
+    // Die vorige Kopplung kann ihren Platz noch einen Moment belegen.
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    while let Err(e) = b.run.pair(a.run.addr).await {
+        let busy = code(&e) == Some(RejectCode::Busy) && tokio::time::Instant::now() < end;
+        assert!(busy, "{e}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     wait_until(Duration::from_secs(5), "Kopplung auf beiden Seiten", || {
         a.peer(b).is_some() && b.peer(a).is_some()
     })

@@ -123,6 +123,8 @@ async fn connect(a: &Node, b: &Node, checked: bool) {
         a.peer(&ib).is_some_and(|p| p.last_sync.is_some())
             && b.peer(&ia).is_some_and(|p| p.last_sync.is_some())
             && a.hooks.stats.checks_done.load(Ordering::SeqCst) >= 1
+            // Das Ergebnis geht erst nach dem Zählen an B; sonst zählte es ein Test schon als seines.
+            && a.hooks.stats.sent_counts().contains_key("check_done")
     })
     .await;
 }

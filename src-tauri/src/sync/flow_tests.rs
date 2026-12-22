@@ -560,7 +560,16 @@ async fn cancelled_join_leaves_nothing_behind() {
     }
     assert!(b.backups("sync").is_empty());
     drop(release);
-    let done = connect(&b, &a, ConnectMode::Join).await.unwrap();
+    // A räumt den abgebrochenen Schnappschuss noch auf und meldet sich so lange als beschäftigt.
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let done = loop {
+        match connect(&b, &a, ConnectMode::Join).await {
+            Err(e) if e.kind == Kind::PeerBusy && std::time::Instant::now() < end => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            r => break r.unwrap(),
+        }
+    };
     assert!(done.joined && b.has(&note));
 }
 

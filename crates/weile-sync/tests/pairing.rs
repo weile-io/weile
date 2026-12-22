@@ -173,6 +173,31 @@ async fn one_successful_pairing_closes_the_window() {
     b.run.stop().await;
 }
 
+/// „Gerät hinzufügen“ während einer laufenden Kopplung öffnet ein neues Fenster. Gelingt die alte,
+/// schließt sie es nicht mit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pairing_closes_only_its_own_window() {
+    let d = tmp("pair-reopen");
+    let (mut a, mut b) = same_library(&d).await;
+    a.run.allow_pairing(MINUTE);
+    let addr = a.run.addr;
+    let on_a = async {
+        let request = a.requests.recv().await.unwrap();
+        a.run.allow_pairing(Some(Duration::from_secs(120)));
+        request.confirm(true);
+    };
+    let on_b = async { b.requests.recv().await.unwrap().confirm(true) };
+    let (r, (), ()) = tokio::join!(b.run.pair(addr), on_a, on_b);
+    r.unwrap();
+    wait_until(Duration::from_secs(5), "gekoppelt", || a.peers() == 1).await;
+    // Ist die Kopplung auf A ganz zu Ende, ist ihr Platz frei: Ein weiterer Versuch wird dann nicht mehr
+    // mit `Busy` abgewiesen, sondern kommt durch das neue Fenster bis zum Code.
+    let e = attempt(&mut a, &mut b, false).await.unwrap_err();
+    assert_eq!(code(&e), Some(RejectCode::Declined), "{e}");
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn joining_also_needs_allow_pairing() {
     let d = tmp("pair-join");

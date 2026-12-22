@@ -852,6 +852,9 @@ pub(crate) fn own_device_id(store: &Arc<Mutex<Store>>) -> Result<String> {
     Ok(device_id)
 }
 
+/// Ende des Fensters, in dem Kopplungen angenommen werden: monotone Uhr und ms seit 1970.
+type PairingWindow = (tokio::time::Instant, i64);
+
 /// Gemeinsamer Zustand aller Verbindungen eines Knotens.
 pub(crate) struct Node {
     pub(crate) store: Arc<Mutex<Store>>,
@@ -911,7 +914,7 @@ pub(crate) struct Node {
     pairing: AtomicBool,
     /// Kopplungen werden angenommen bis: monoton und als Uhrzeit (ms), siehe
     /// [`Node::pairing_allowed_until`].
-    pairing_window: Mutex<Option<(tokio::time::Instant, i64)>>,
+    pairing_window: Mutex<Option<PairingWindow>>,
     /// Je Gegenstelle: Pausiert-Text und Uhrenunterschied der letzten Begrüßung.
     paused: Mutex<HashMap<String, String>>,
     /// Je Gegenstelle die Art zu `last_error`. Nur unter der Sperre der Bibliothek geändert,
@@ -1190,6 +1193,7 @@ impl Node {
         cancel: &Cancel,
     ) -> std::result::Result<SyncPeer, PairError> {
         let _slot = self.pairing_slot().ok_or_else(pairing_busy)?;
+        let window = *lock_plain(&self.pairing_window);
         let connect = async {
             let mut tcp = timed(TcpStream::connect(address)).await??;
             timed(tcp.write_all(&[PREFACE_PAIR])).await??;
@@ -1226,7 +1230,7 @@ impl Node {
                 e
             })
         })?;
-        self.close_pairing();
+        self.close_pairing(window);
         Ok(peer)
     }
 
@@ -1469,9 +1473,15 @@ impl Node {
     }
 
     /// Eine Kopplung ist gelungen (neue Gegenstelle): keine weitere annehmen. Aufrufen, bevor der
-    /// Platz der Kopplung frei wird, damit keine zweite dazwischenkommt.
-    fn close_pairing(&self) {
-        *lock_plain(&self.pairing_window) = None;
+    /// Platz der Kopplung frei wird, damit keine zweite dazwischenkommt. Geschlossen wird nur
+    /// `window`, das zu Beginn der Kopplung galt: Hat der Nutzer inzwischen erneut „Gerät hinzufügen“
+    /// gedrückt, bleibt das neue offen.
+    fn close_pairing(&self, window: Option<PairingWindow>) {
+        let mut current = lock_plain(&self.pairing_window);
+        if *current == window {
+            *current = None;
+        }
+        drop(current);
         self.status_changed();
     }
 
@@ -2377,9 +2387,10 @@ async fn incoming(node: Arc<Node>, mut tcp: TcpStream, permit: OwnedSemaphorePer
                 refuse_stream(stream, RejectCode::PairingClosed).await;
                 return Ok(());
             }
+            let window = *lock_plain(&node.pairing_window);
             let hello = node.hello(false).await?;
             pair_as_responder(stream, &hello, &node.store, &node.pair_tx, now_ms()).await?;
-            node.close_pairing();
+            node.close_pairing(window);
             Ok(())
         }
         _ => Ok(()),
