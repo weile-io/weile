@@ -695,8 +695,8 @@ fn parse_nonce(s: &str) -> Result<[u8; 32]> {
         return Err(bad());
     }
     let mut out = [0u8; 32];
-    for (i, pair) in b.chunks_exact(2).enumerate() {
-        out[i] = (digit(pair[0]).ok_or_else(bad)? << 4) | digit(pair[1]).ok_or_else(bad)?;
+    for (byte, [high, low]) in out.iter_mut().zip(b.as_chunks::<2>().0) {
+        *byte = (digit(*high).ok_or_else(bad)? << 4) | digit(*low).ok_or_else(bad)?;
     }
     Ok(out)
 }
