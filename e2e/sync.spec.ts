@@ -83,3 +83,35 @@ test('ersetzte Bibliothek: Der Text der Notiz lässt sich kopieren', async ({ pa
   await expect(item).toContainText('neue Spielkarten');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^Einkauf\n\n- \[ \] Kaffee .*\n- \[ \] neue Spielkarten \[Wartet\]/);
 });
+
+/** Liegt das Element unter dem Dialog, und ist es gesperrt? */
+const underneath = (page: Page, selector: string) =>
+  page.evaluate((s) => {
+    const el = document.querySelector(s)!;
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(20, r.height / 2));
+    return { inert: !!el.closest('[inert]'), covered: !!top?.closest('.wl-palette__backdrop') };
+  }, selector);
+const askCode = async (page: Page) => {
+  await put(page, { pairing: { code: '012345', name: 'Mac', confirmed: false, incoming: true, joining: true } });
+  await expect(page.getByRole('dialog', { name: /derselbe Code/ })).toBeVisible();
+};
+
+test('Datumswahl des Editors liegt unter dem Dialog und ist gesperrt', async ({ page }) => {
+  await openNote(page);
+  await page.locator('.wl-editor .wl-due').first().click();
+  await expect(page.locator('.wl-popover--due input').first()).toBeFocused();
+  await askCode(page);
+  expect(await underneath(page, '.wl-popover--due')).toEqual({ inert: true, covered: true });
+});
+
+test('Menü des Editors liegt unter dem Dialog und ist gesperrt', async ({ page }) => {
+  const item = await openNote(page);
+  await page.keyboard.type('neue /');
+  await expect(page.locator('.bn-suggestion-menu')).toBeVisible();
+  await askCode(page);
+  // Es darf auch zugegangen sein.
+  if (await page.locator('.bn-suggestion-menu').count()) expect(await underneath(page, '.bn-suggestion-menu')).toEqual({ inert: true, covered: true });
+  await page.keyboard.press('Enter');
+  await expect(item).toContainText('neue /');
+});

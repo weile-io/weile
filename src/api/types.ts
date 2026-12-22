@@ -349,7 +349,8 @@ export interface WeileApi {
   /** Fünf Minuten lang Kopplungen annehmen oder sofort keine mehr. */
   syncAllowPairing(on: boolean): Promise<SyncStatus>;
   /** Kommt erst am Ende zurück, bei einem Beitritt nach Minuten. Nach `joined` neu laden. */
-  syncConnect(target: SyncTarget, mode: SyncConnectMode): Promise<SyncConnected>;
+  /** `confirmed`: So viele Notizen darf ein Beitritt ersetzen; gibt es mehr, endet er mit `more_notes`. */
+  syncConnect(target: SyncTarget, mode: SyncConnectMode, confirmed?: number): Promise<SyncConnected>;
   syncAnswerPairing(ok: boolean): Promise<void>;
   /** `syncConnect` endet danach mit `cancelled`; hier `too_late`, wenn es nicht mehr geht. */
   syncCancelConnect(): Promise<void>;

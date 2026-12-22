@@ -14,6 +14,8 @@ pub struct SyncFailure {
     pub message: String,
     /// Name des Geräts, auf dem dieses noch in der Liste steht und von Hand zu entfernen ist.
     pub still_paired: Option<String>,
+    /// Kennung des gekoppelten Geräts, das abgewiesen hat, falls sein Schlüssel es verriet.
+    pub peer: Option<String>,
 }
 
 /// Art eines [`SyncFailure`].
@@ -77,6 +79,8 @@ pub enum SyncFailureKind {
     NoLibraryId,
     /// Der Ordner für die Sicherung vor dem Beitritt ist nicht erreichbar.
     BackupUnavailable,
+    /// Beim Beitritt: Hier gibt es inzwischen mehr Notizen, als der Nutzer zum Ersetzen freigab.
+    MoreNotes,
     /// Die Bibliothek wurde ersetzt, seit das Fenster geladen hat; es muss neu laden.
     LibraryReplaced,
     /// Es ist keine Bibliothek mehr offen; die App meldet das selbst und beendet sich.
@@ -93,7 +97,21 @@ impl SyncFailure {
             kind,
             message,
             still_paired: None,
+            peer: None,
         }
+    }
+
+    /// Text mit dem Hinweis, was auf dem anderen Gerät zu tun ist. Die Oberfläche zeigt ihn selbst.
+    pub fn with_hint(&self) -> String {
+        let text = &self.message;
+        let Some(name) = &self.still_paired else {
+            return text.clone();
+        };
+        let hint = tr!(
+            "Auf „{name}“ steht dieses Gerät noch in der Liste. Bitte es dort entfernen.",
+            "This device is still listed on “{name}”. Please remove it there."
+        );
+        format!("{text} {hint}")
     }
 
     pub fn busy() -> Self {
@@ -209,7 +227,7 @@ mod tests {
         };
         let v = serde_json::to_value(SyncFailure::from(&e)).unwrap();
         let expected = serde_json::json!({
-            "kind": "other_library", "message": "anders", "stillPaired": null
+            "kind": "other_library", "message": "anders", "stillPaired": null, "peer": null
         });
         assert_eq!(v, expected);
         let kind = |e: SyncError| SyncFailure::from(&e).kind;

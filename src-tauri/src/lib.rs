@@ -603,8 +603,10 @@ fn focus_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<bool> {
 
 /// Aus einem Notizfenster: im Hauptfenster öffnen (Link, Person).
 #[tauri::command]
-fn show_in_main(app: tauri::AppHandle, route: Value) -> CmdResult<()> {
-    windows::show_in_main(&app, route)
+fn show_in_main<R: tauri::Runtime>(app: tauri::AppHandle<R>, route: Value) -> WriteResult<()> {
+    // Dort lässt sich gerade nichts öffnen; das Notizfenster soll es wissen und bleiben.
+    sync::idle(&app)?;
+    Ok(windows::show_in_main(&app, route)?)
 }
 
 #[tauri::command]

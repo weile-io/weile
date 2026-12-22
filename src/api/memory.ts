@@ -261,8 +261,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     emit('sync-changed');
   };
   const pairingEndHandlers = new Set<(end: SyncPairingEnd) => void>();
+  // Reihenfolge wie im Backend: erst „kein Code mehr“, gleich danach der Ausgang.
   const endPairing = (end: SyncPairingEnd) => {
-    if (sync) putSync({ ...sync, pairing: null });
+    if (sync) sync = { ...sync, pairing: null };
+    emit('sync-pairing');
     pairingEndHandlers.forEach((h) => h(end));
   };
   const changeSync = (call: string, change: (s: SyncStatus) => Partial<SyncStatus> = () => ({})): SyncStatus => {

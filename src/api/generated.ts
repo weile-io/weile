@@ -566,12 +566,16 @@ message: string,
 /**
  * Name des Geräts, auf dem dieses noch in der Liste steht und von Hand zu entfernen ist.
  */
-stillPaired: string | null, };
+stillPaired: string | null, 
+/**
+ * Kennung des gekoppelten Geräts, das abgewiesen hat, falls sein Schlüssel es verriet.
+ */
+peer: string | null, };
 
 /**
  * Art eines [`SyncFailure`].
  */
-export type SyncFailureKind = "not_available" | "busy" | "cancelled" | "too_late" | "interrupted" | "bad_address" | "not_found" | "unreachable" | "other_library" | "pairing_closed" | "peer_busy" | "declined" | "pairing_timed_out" | "removed" | "peer_removed" | "key_conflict" | "not_paired" | "version_mismatch" | "behind_own_history" | "damaged" | "still_editing" | "not_running" | "not_connected" | "no_report" | "keychain_unavailable" | "key_missing" | "key_unusable" | "port_in_use" | "no_device_id" | "no_library_id" | "backup_unavailable" | "library_replaced" | "library_unavailable" | "other";
+export type SyncFailureKind = "not_available" | "busy" | "cancelled" | "too_late" | "interrupted" | "bad_address" | "not_found" | "unreachable" | "other_library" | "pairing_closed" | "peer_busy" | "declined" | "pairing_timed_out" | "removed" | "peer_removed" | "key_conflict" | "not_paired" | "version_mismatch" | "behind_own_history" | "damaged" | "still_editing" | "not_running" | "not_connected" | "no_report" | "keychain_unavailable" | "key_missing" | "key_unusable" | "port_in_use" | "no_device_id" | "no_library_id" | "backup_unavailable" | "more_notes" | "library_replaced" | "library_unavailable" | "other";
 
 /**
  * Ein Gerät im Netz.

@@ -174,12 +174,16 @@ impl Manager {
     ///   zusammengeführt. Schaltet den Abgleich dazu ein und erneuert den Schlüssel, wenn der alte nichts
     ///   mehr taugt; beides bleibt so, auch wenn die Kopplung dann scheitert.
     ///
+    /// `confirmed`: So viele Notizen darf ein Beitritt ersetzen (fehlt es, keine). Gibt es hier mehr, geht
+    /// nichts an das andere Gerät, und es endet mit [`Kind::MoreNotes`].
+    ///
     /// Wartet auf das Ende, also auch auf die Antwort zum Code (Ereignis [`SyncEvent::Pairing`]). Läuft
     /// weiter, auch wenn der Aufrufer nicht mehr wartet; beenden kann es [`Manager::cancel_connect`].
     pub async fn connect_new(
         &self,
         target: Target,
         mode: ConnectMode,
+        confirmed: Option<usize>,
     ) -> Result<SyncConnected, SyncFailure> {
         self.available()?;
         let exclusive = self.exclusive()?;
@@ -197,7 +201,10 @@ impl Manager {
         let connect = move |inner: Arc<Inner>, turn| async move {
             let own = &mut connecting;
             let done = match mode {
-                ConnectMode::Join => match inner.prepare_join(turn, place, &cancel, own).await {
+                ConnectMode::Join => match inner
+                    .prepare_join(turn, place, confirmed.unwrap_or(0), &cancel, own)
+                    .await
+                {
                     Ok(ready) => inner.join(turn, ready, &cancel, own).await,
                     Err(e) => Err(inner.not_begun(turn, e).await),
                 },
@@ -211,7 +218,8 @@ impl Manager {
                 // Der eigentliche Fehler ist nur die Folge.
                 true if e.kind != Kind::LibraryUnavailable => SyncFailure {
                     still_paired: e.still_paired.clone(),
-                    message: with_hint(tr!("Abgebrochen", "Cancelled"), &e.still_paired),
+                    message: tr!("Abgebrochen", "Cancelled"),
+                    peer: None,
                     kind: Kind::Cancelled,
                 },
                 _ => e,
@@ -523,19 +531,23 @@ impl Inner {
             run = self.running()?;
             paired = run.pair_with(address, cancel).await;
         }
-        let peer = paired.map_err(|e| {
-            let failure = SyncFailure::from(&e.error);
-            if failure.kind != Kind::Removed {
-                return failure;
+        let peer = match paired {
+            Ok(peer) => peer,
+            Err(e) => {
+                let there = e.peer_fingerprint.clone();
+                let who = move |s: &mut Store| {
+                    let rows = paired_rows(s).map_err(|e| e.to_string())?;
+                    let row = rows
+                        .into_iter()
+                        .find(|p| Some(&p.fingerprint) == there.as_ref());
+                    Ok(row.map(|p| p.device_id))
+                };
+                return Err(SyncFailure {
+                    peer: self.with_store(who).await?,
+                    ..refused(&e.error)
+                });
             }
-            SyncFailure::new(
-                Kind::Removed,
-                tr!(
-                    "Das andere Gerät hat dieses aus dem Verbund entfernt. Zum Verbinden braucht dieses Gerät einen neuen Schlüssel. Damit enden auch seine Kopplungen mit den übrigen Geräten; sie sind danach neu zu koppeln.",
-                    "The other device removed this one from the group. To connect, this device needs a new key. That also ends its pairings with the remaining devices; they have to be paired again afterwards."
-                ),
-            )
-        })?;
+        };
         run.connect(&peer.device_id, vec![address]);
         Ok(SyncConnected {
             joined: false,
@@ -630,6 +642,7 @@ impl Inner {
         &self,
         turn: Turn,
         place: Place,
+        confirmed: usize,
         cancel: &Cancel,
         connecting: &mut Connecting,
     ) -> Result<JoinReady, SyncFailure> {
@@ -640,9 +653,19 @@ impl Inner {
             let backups = folder.backups(s);
             let rows = paired_rows(s).map_err(|e| e.to_string())?;
             let former = rows.into_iter().map(|p| p.name).collect::<Vec<_>>();
-            Ok((backups, former, s.generation()))
+            let notes = s.document_count().map_err(|e| e.to_string())?;
+            Ok((backups, former, s.generation(), notes))
         };
-        let (backups, former, generation) = self.with_store(look).await?;
+        let (backups, former, generation, notes) = self.with_store(look).await?;
+        if notes > confirmed {
+            return Err(SyncFailure::new(
+                Kind::MoreNotes,
+                tr!(
+                    "Auf diesem Gerät gibt es inzwischen {notes} Notizen. Bitte noch einmal bestätigen.",
+                    "There are {notes} notes on this device by now. Please confirm again."
+                ),
+            ));
+        }
         // Ohne die Bibliothek zu sperren: Ein Netzlaufwerk kann sich Zeit lassen.
         let backups = spawn_blocking(move || paths.check_backups(&backups).map(|_| backups))
             .await
@@ -987,6 +1010,21 @@ pub(super) fn pairing_result(paired: bool, declined: bool, waited: Duration) -> 
     }
 }
 
+/// Fehler beim Wiederverbinden.
+fn refused(e: &SyncError) -> SyncFailure {
+    let failure = SyncFailure::from(e);
+    if failure.kind != Kind::Removed {
+        return failure;
+    }
+    SyncFailure::new(
+                Kind::Removed,
+                tr!(
+                    "Das andere Gerät hat dieses aus dem Verbund entfernt. Zum Verbinden braucht dieses Gerät einen neuen Schlüssel. Damit enden auch seine Kopplungen mit den übrigen Geräten; sie sind danach neu zu koppeln.",
+                    "The other device removed this one from the group. To connect, this device needs a new key. That also ends its pairings with the remaining devices; they have to be paired again afterwards."
+                ),
+            )
+}
+
 /// Der Ablauf ist abgestürzt; aufgeräumt ist.
 fn crashed() -> SyncFailure {
     SyncFailure::from(tr!(
@@ -1005,25 +1043,13 @@ fn not_found() -> SyncFailure {
     )
 }
 
-/// Fehler eines Beitritts, mit dem Hinweis, was auf dem anderen Gerät zu tun ist.
+/// Fehler eines Beitritts; `still_paired` nennt das Gerät, auf dem noch etwas zu tun ist.
 fn failure_of(e: &JoinError) -> SyncFailure {
     let failure = SyncFailure::from(&e.error);
     SyncFailure {
-        message: with_hint(failure.message, &e.still_paired),
         still_paired: e.still_paired.clone(),
         ..failure
     }
-}
-
-fn with_hint(text: String, still_paired: &Option<String>) -> String {
-    let Some(name) = still_paired else {
-        return text;
-    };
-    let hint = tr!(
-        "Auf „{name}“ steht dieses Gerät noch in der Liste. Bitte es dort entfernen.",
-        "This device is still listed on “{name}”. Please remove it there."
-    );
-    format!("{text} {hint}")
 }
 
 fn switch_off(s: &mut Store) -> Result<(), String> {

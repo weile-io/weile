@@ -727,6 +727,10 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-connect__modes { border: 0; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
 .wl-connect__modes label { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
 
+/* Über allem in der App, auch über Menüs und Datumswahl des Editors; die Frage beim Schließen darüber. */
+.wl-palette__backdrop:has(.wl-connect) { z-index: 10000; }
+.wl-palette__backdrop:has(.wl-close-question) { z-index: 10001; }
+
 /* Zeichen für den Abgleich in der Kopfzeile */
 .wl-syncbadge { position: relative; min-width: 36px; padding: 0 6px; justify-content: center; }
 .wl-syncbadge__count { position: absolute; top: 1px; right: -3px; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--danger); color: var(--surface); font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }

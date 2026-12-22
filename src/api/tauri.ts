@@ -83,12 +83,15 @@ export class ApiError extends Error {
   readonly kind: SyncFailureKind;
   /** Name des Geräts, auf dem dieses noch von Hand zu entfernen ist. */
   readonly stillPaired: string | null;
+  /** Kennung des gekoppelten Geräts, das abgewiesen hat. */
+  readonly peer: string | null;
 
   constructor(e: SyncFailure) {
     super(e.message);
     this.name = 'ApiError';
     this.kind = e.kind;
     this.stillPaired = e.stillPaired;
+    this.peer = e.peer;
   }
 
   /** Wie die übrigen Fehler der Befehle, die nur Text sind. */
@@ -303,7 +306,7 @@ export const tauriApi: WeileApi = {
   syncSetPort: (port) => call('sync_set_port', { port }),
   syncSetName: (name) => call('sync_set_name', { name }),
   syncAllowPairing: (on) => call('sync_allow_pairing', { on }),
-  syncConnect: (target, mode) => call('sync_connect', { target, mode }),
+  syncConnect: (target, mode, confirmed) => call('sync_connect', { target, mode, confirmed: confirmed ?? null }),
   syncAnswerPairing: (ok) => call('sync_answer_pairing', { ok }),
   syncCancelConnect: () => call('sync_cancel_connect'),
   syncRemovePeer: (deviceId) => call('sync_remove_peer', { deviceId }),

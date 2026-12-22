@@ -131,7 +131,8 @@ fn app(hooks: TestHooks) -> App {
                 crate::save_document,
                 crate::get_document,
                 crate::set_setting,
-                crate::open_doc_window
+                crate::open_doc_window,
+                crate::show_in_main
             ])
             .build(context)
             .unwrap();
@@ -192,7 +193,8 @@ fn kind(e: CmdError) -> Kind {
 async fn join(b: &App, a: &Rig, during: impl FnOnce()) -> Result<SyncConnected, SyncFailure> {
     a.manager.allow_pairing(true).await.unwrap();
     let (m, target) = (b.manager.clone(), a.target());
-    let joining = tokio::spawn(async move { m.connect_new(target, ConnectMode::Join).await });
+    let joining =
+        tokio::spawn(async move { m.connect_new(target, ConnectMode::Join, Some(100)).await });
     wait("Code", || b.manager.status().pairing.is_some()).await;
     during();
     a.answer(true).await;
@@ -230,6 +232,10 @@ async fn services_rest_during_a_join() {
             let e = b.invoke("open_doc_window", id, Some(before)).unwrap_err();
             assert_eq!(e["kind"], "busy");
             assert_eq!(b.notes_open(), 0);
+            // Ein Notizfenster, das ins Hauptfenster will, erfährt es und bleibt.
+            let route = serde_json::json!({"route": {"view": "doc", "id": "x", "moved": true}});
+            let e = b.invoke("show_in_main", route, None).unwrap_err();
+            assert_eq!(e["kind"], "busy");
         })
         .await;
         assert_eq!(done.is_err(), fails, "{done:?}");

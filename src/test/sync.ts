@@ -64,4 +64,4 @@ export const syncStatus = (over: Partial<SyncStatus> = {}): SyncStatus => ({
 export const syncOff = (over: Partial<SyncStatus> = {}) => syncStatus({ enabled: false, running: false, ...over });
 
 /** Fehler eines Sync-Befehls, wie `ApiError` in tauri.ts. */
-export const syncError = (kind: string, message: string) => Object.assign(new Error(message), { kind, stillPaired: null });
+export const syncError = (kind: string, message: string) => Object.assign(new Error(message), { kind, stillPaired: null, peer: null });

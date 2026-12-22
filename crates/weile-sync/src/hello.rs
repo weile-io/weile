@@ -95,10 +95,18 @@ pub(crate) fn check_hello(own: &Hello, peer: &Hello) -> Result<HelloOutcome> {
     }
     if own.protocol != peer.protocol || own.schema_version != peer.schema_version {
         let (name, theirs, mine) = (&peer.name, &peer.app_version, &own.app_version);
-        return Ok(HelloOutcome::Paused(tr!(
-            "Sync pausiert: {name} hat Weile {theirs}, dieses Gerät {mine}. Bitte aktualisieren.",
-            "Sync paused: {name} runs Weile {theirs}, this device {mine}. Please update."
-        )));
+        let age = |h: &Hello| (h.protocol, h.schema_version);
+        return Ok(HelloOutcome::Paused(if age(peer) < age(own) {
+            tr!(
+                "{name} hat Weile {theirs}, dieses Gerät {mine}. Bitte Weile auf {name} aktualisieren.",
+                "{name} runs Weile {theirs}, this device {mine}. Please update Weile on {name}."
+            )
+        } else {
+            tr!(
+                "{name} hat Weile {theirs}, dieses Gerät {mine}. Bitte Weile auf diesem Gerät aktualisieren.",
+                "{name} runs Weile {theirs}, this device {mine}. Please update Weile on this device."
+            )
+        }));
     }
     Ok(HelloOutcome::Ok {
         clock_skew_ms: (own.wall_ms - peer.wall_ms).abs(),
@@ -133,6 +141,13 @@ mod tests {
             t.contains("0.2.0") && t.contains("0.3.1") && t.contains("Laptop"),
             "{t}"
         );
+        // Aktualisieren muss das ältere.
+        assert!(t.contains("auf diesem Gerät aktualisieren"), "{t}");
+        let r = check_hello(&hello("0.3.1", 19, None, 0), &hello("0.2.0", 18, None, 0)).unwrap();
+        let HelloOutcome::Paused(t) = r else {
+            panic!("{r:?}")
+        };
+        assert!(t.contains("auf Laptop aktualisieren"), "{t}");
     }
 
     #[test]

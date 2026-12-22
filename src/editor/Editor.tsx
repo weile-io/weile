@@ -31,7 +31,7 @@ import { formatDay, localTimeZone } from '../lib/time';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { attachmentBlock } from './attachments';
 import { plainText } from './plainText';
-import { popoverPosition, schema } from './schema';
+import { popoverPosition, popoverRoot, schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
 
@@ -475,7 +475,7 @@ export function Editor({
               }}
             />
           </div>,
-          document.body,
+          popoverRoot(),
         )}
     </BlockNoteView>
   );

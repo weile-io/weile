@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { WeileApi, DocumentMeta } from './api/types';
+import type { WeileApi, DocumentMeta, MainRoute } from './api/types';
 import { useColorScheme } from './App';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
@@ -54,13 +54,26 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
     void base.setWindowTitle(title ? `${title} – Weile` : 'Weile');
   }, [base, title]);
 
+  // Im Hauptfenster öffnen; `false`, wenn es das gerade nicht übernehmen kann.
+  const inMain = useCallback(
+    (route: MainRoute) =>
+      base.showInMain(route).then(
+        () => true,
+        (e) => {
+          setError(t('Im Hauptfenster lässt sich gerade nichts öffnen: {e}', { e: String(e) }));
+          return false;
+        },
+      ),
+    [base],
+  );
+
   // Links in der Notiz öffnen im Hauptfenster.
   useEffect(() => {
-    docLinkStore.setOpenHandler((doc) => void base.showInMain({ view: 'doc', id: doc }));
+    docLinkStore.setOpenHandler((doc) => void inMain({ view: 'doc', id: doc }));
     docLinkStore.setLoader((doc) => base.getDocument(doc));
-    personStore.setOpenHandler((person) => void base.showInMain({ view: 'person', id: person }));
+    personStore.setOpenHandler((person) => void inMain({ view: 'person', id: person }));
     personStore.setLoader((person) => base.getPerson(person));
-  }, [base]);
+  }, [base, inMain]);
 
   // Beim Schließen speichern; eine Notiz, die nie Inhalt hatte, verschwindet (wie im Hauptfenster).
   useEffect(
@@ -81,9 +94,9 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const toMain = useCallback(async () => {
     moving.current = true;
     await flushAll();
-    await base.showInMain({ view: 'doc', id, moved: true });
-    onClose();
-  }, [base, id, onClose]);
+    if (await inMain({ view: 'doc', id, moved: true })) onClose();
+    else moving.current = false; // die Notiz bleibt hier offen
+  }, [inMain, id, onClose]);
 
   return (
     <div className={`wl-app wl-app--${theme} wl-docwindow`}>
@@ -110,8 +123,8 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
         id={id}
         now={now}
         theme={theme}
-        onOpen={(doc) => void base.showInMain({ view: 'doc', id: doc })}
-        onOpenPerson={(person) => void base.showInMain({ view: 'person', id: person })}
+        onOpen={(doc) => void inMain({ view: 'doc', id: doc })}
+        onOpenPerson={(person) => void inMain({ view: 'person', id: person })}
         onTrashed={() => {
           void base.notifyDocumentsChanged(id);
           onClose();

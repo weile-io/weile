@@ -114,7 +114,7 @@ impl Rig {
 
     fn connect(&self, to: Target, mode: ConnectMode) -> JoinHandle<Connected> {
         let m = self.manager.clone();
-        tokio::spawn(async move { m.connect_new(to, mode).await })
+        tokio::spawn(async move { m.connect_new(to, mode, Some(100)).await })
     }
 
     /// Wartet auf den Code.
@@ -256,6 +256,37 @@ async fn join_replaces_the_library_and_syncs_both_ways() {
     b.manager.suspend().await;
     b.manager.start_if_enabled().await;
     connected(&a, &b).await;
+}
+
+/// Mehr Notizen als bestätigt: Es geht nichts an das andere Gerät, auch wenn niemand eine Zahl nennt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn join_replaces_no_more_notes_than_confirmed() {
+    let (a, b) = (rig(), rig());
+    a.manager.enable().await.unwrap();
+    a.manager.allow_pairing(true).await.unwrap();
+    for i in 0..3 {
+        b.note(&format!("B {i}"));
+    }
+    let before = b.snapshot();
+    for confirmed in [None, Some(0), Some(2)] {
+        let e = b
+            .manager
+            .connect_new(a.target(), ConnectMode::Join, confirmed)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, Kind::MoreNotes);
+        assert!(e.message.contains("3 Notizen"), "{e}");
+        assert_eq!(b.snapshot(), before);
+        assert_eq!(b.services(), [] as [String; 0]);
+    }
+    assert_eq!(a.manager.status().pairing, None);
+    assert_eq!(outcomes(&a), []);
+    // Genau so viele, oder weniger als bestätigt, sind in Ordnung.
+    let m = b.manager.clone();
+    let to = a.target();
+    let joining = tokio::spawn(async move { m.connect_new(to, ConnectMode::Join, Some(3)).await });
+    both_answer(&a, true, &b, true).await;
+    assert!(ends(joining).await.unwrap().unwrap().joined);
 }
 
 /// Gemeldete Ausgänge von Kopplungen, die ein anderes Gerät begann.
@@ -759,7 +790,8 @@ async fn one_of_many_cannot_cost_the_key() {
     a.manager.allow_pairing(true).await.unwrap();
     let old = b.device();
     let e = ends(b.connect(a.target(), ConnectMode::Reconnect)).await;
-    assert_eq!(e.unwrap().unwrap_err().kind, Kind::Removed);
+    let e = e.unwrap().unwrap_err();
+    assert_eq!((e.kind, e.peer), (Kind::Removed, Some(a.device())));
     assert_eq!((b.device(), b.peer_ids().len()), (old, 2));
 }
 
@@ -792,7 +824,7 @@ async fn switching_library_stops_the_node_first() {
         m.check("x").await.unwrap_err(),
     ];
     busy.push(
-        m.connect_new(anywhere, ConnectMode::Join)
+        m.connect_new(anywhere, ConnectMode::Join, Some(100))
             .await
             .unwrap_err(),
     );

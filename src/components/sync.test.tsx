@@ -142,22 +142,23 @@ describe('Gerät wählen und Folgen bestätigen', () => {
     const [there, here] = [...dialog().querySelectorAll('dl > div')];
     expect(there).toHaveTextContent('„Mac“Die Notizen bleiben.');
     expect(here).toHaveTextContent('„Büro-PC“ (dieses Gerät)1.234 Notizen werden ersetzt.');
-    expect(dialog()).toHaveTextContent('Die 1.234 Notizen auf diesem Gerät werden durch die Bibliothek von „Mac“ ersetzt');
+    expect(dialog().textContent!.match(/1\.234/g)).toHaveLength(1);
+    expect(dialog()).toHaveTextContent('Die Bibliothek von „Mac“ tritt an die Stelle der hiesigen');
     expect(dialog()).toHaveTextContent('Sicherung „vor Sync“');
     expect(dialog()).toHaveTextContent('nach 30 Tagen gelöscht');
     // Der Ausweg bei falscher Richtung.
-    expect(dialog()).toHaveTextContent('drücke hier „Gerät hinzufügen“ und auf „Mac“ „Mit einem Gerät verbinden …“');
+    expect(dialog()).toHaveTextContent('hier „Gerät hinzufügen“, auf „Mac“ „Mit einem Gerät verbinden …“');
     expect(button('Weiter')).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Verstanden' }));
     expect(connect).not.toHaveBeenCalled();
     await click('Weiter');
-    await waitFor(() => expect(connect).toHaveBeenCalledWith({ kind: 'found', deviceId: 'dev-mac' }, 'join'));
+    await waitFor(() => expect(connect).toHaveBeenCalledWith({ kind: 'found', deviceId: 'dev-mac' }, 'join', 1234));
   });
 
   it('ohne Notizen: dieselben Angaben, keine Schreckensmeldung', async () => {
     await toJoin({ documents: 0 });
     expect(dialog()).toHaveTextContent('Hier gibt es noch keine Notizen.');
-    expect(dialog()).toHaveTextContent('Dieses Gerät übernimmt die Bibliothek von „Mac“');
+    expect(dialog()).toHaveTextContent('Die Bibliothek von „Mac“ tritt an die Stelle der hiesigen');
     expect(dialog()).toHaveTextContent('Sicherung „vor Sync“');
     expect(dialog().querySelector('.wl-connect__replaced')).toBeNull();
     expect(within(dialog()).queryByRole('checkbox')).toBeNull();
@@ -174,7 +175,7 @@ describe('Gerät wählen und Folgen bestätigen', () => {
     // Beitreten gibt es nur für eine alte Kopie, zugeklappt.
     expect(screen.getByText('Neu beitreten …').closest('details')).not.toHaveAttribute('open');
     await click('Wieder verbinden');
-    await waitFor(() => expect(connect).toHaveBeenCalledWith({ kind: 'found', deviceId: 'dev-mac' }, 'reconnect'));
+    await waitFor(() => expect(connect).toHaveBeenCalledWith({ kind: 'found', deviceId: 'dev-mac' }, 'reconnect', undefined));
     await end('done', { joined: false, formerPeers: [], warning: null });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText('Mit „Mac“ verbunden. Beide Stände werden jetzt zusammengeführt.')).toBeInTheDocument();
@@ -209,10 +210,78 @@ describe('Gerät wählen und Folgen bestätigen', () => {
     expect(dialog()).toHaveTextContent('Bibliothek von „192.168.1“');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Verstanden' }));
     await click('Weiter');
-    await waitFor(() => expect(connect).toHaveBeenCalledWith({ kind: 'address', text: '192.168.1' }, 'join'));
+    await waitFor(() => expect(connect).toHaveBeenCalledWith({ kind: 'address', text: '192.168.1' }, 'join', 12));
     await end('fail', syncError('bad_address', 'Das ist keine Adresse.'));
     expect(screen.getByRole('alert')).toHaveTextContent('Das ist keine Adresse.');
     expect(screen.getByLabelText('Adresse des anderen Geräts')).toBeInvalid();
+    expect(screen.getByLabelText('Adresse des anderen Geräts')).toHaveValue(' 192.168.1 ');
+  });
+
+  it('Adresse und Weg bleiben, auch wenn ein Gerät auftaucht oder niemand antwortet', async () => {
+    const { put, end } = await app(syncStatus({ found: [] }));
+    await click('Mit einem Gerät verbinden …');
+    fireEvent.change(screen.getByLabelText('Adresse des anderen Geräts'), { target: { value: '10.0.0.7' } });
+    fireEvent.click(screen.getByRole('radio', { name: /^Wieder verbinden/ }));
+    const kept = () => {
+      expect(screen.getByLabelText('Adresse des anderen Geräts')).toHaveValue('10.0.0.7');
+      expect(screen.getByRole('radio', { name: /^Wieder verbinden/ })).toBeChecked();
+      expect(screen.getByLabelText('Adresse des anderen Geräts').closest('details')).toHaveAttribute('open');
+    };
+    await put({ found: [mac] });
+    kept();
+    await click('Weiter');
+    await click('Wieder verbinden');
+    await end('fail', syncError('unreachable', 'roh'));
+    await click('Adresse ändern');
+    kept();
+  });
+
+  it('zählt die Notizen frisch: Eine alte 0 lässt die Warnung nicht verschwinden', async () => {
+    const { api, connect } = await app(syncStatus({ found: [mac], documents: 0 }));
+    // Seit dem letzten Ereignis kamen drei dazu.
+    let answer: (s: SyncStatus) => void = () => {};
+    api.syncStatus = vi.fn(() => new Promise<SyncStatus>((ok) => (answer = ok)));
+    await click('Mit einem Gerät verbinden …');
+    expect(api.syncStatus).toHaveBeenCalledTimes(1);
+    await click(/^Mac/);
+    expect(dialog()).toHaveTextContent('werden gezählt');
+    noButton('Weiter');
+    const now = syncStatus({ found: [mac], documents: 3 });
+    // Gesperrt: Die Zahl ist von früher und zählt nicht.
+    await act(async () => answer({ ...now, documents: 0, generation: null }));
+    expect(dialog()).toHaveTextContent('werden gezählt');
+    await waitFor(() => expect(api.syncStatus).toHaveBeenCalledTimes(3));
+    await act(async () => answer(now));
+    expect(dialog()).toHaveTextContent('3 Notizen werden ersetzt.');
+    expect(button('Weiter')).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Verstanden' }));
+    await click('Weiter');
+    expect(connect).toHaveBeenCalledWith(expect.anything(), 'join', 3);
+  });
+
+  it('lässt sich die Zahl nicht lesen, gibt es keine Bestätigung', async () => {
+    const { api } = await app(syncStatus({ found: [mac] }));
+    await click('Mit einem Gerät verbinden …');
+    const read = api.syncStatus;
+    api.syncStatus = async () => Promise.reject(new Error('kaputt'));
+    await click(/^Mac/);
+    expect(screen.getByRole('alert')).toHaveTextContent('nicht zählen: kaputt');
+    noButton('Weiter');
+    api.syncStatus = read;
+    await click('Erneut versuchen');
+    expect(dialog()).toHaveTextContent('12 Notizen werden ersetzt.');
+  });
+
+  it('kamen seit der Bestätigung Notizen dazu, wird mit der neuen Zahl noch einmal gefragt', async () => {
+    const { put, end, connect } = await joining();
+    await put({ documents: 1240 });
+    await end('fail', syncError('more_notes', 'roh'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Notizen dazugekommen');
+    expect(dialog()).toHaveTextContent('1.240 Notizen werden ersetzt.');
+    expect(screen.getByRole('checkbox', { name: 'Verstanden' })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Verstanden' }));
+    await click('Weiter');
+    expect(connect).toHaveBeenLastCalledWith(expect.anything(), 'join', 1240);
   });
 
   it('ein schon verbundenes Gerät steht nicht zur Wahl', async () => {
@@ -227,6 +296,7 @@ describe('Gerät wählen und Folgen bestätigen', () => {
     button('Mit einem Gerät verbinden …').focus();
     await click('Mit einem Gerät verbinden …');
     expect(screen.getByRole('heading', { name: 'Mit einem Gerät verbinden' })).toHaveFocus();
+    await click(/^Mac/); // auch über mehrere Schritte
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(button('Mit einem Gerät verbinden …')).toHaveFocus();
@@ -286,6 +356,27 @@ describe('Code vergleichen', () => {
     await act(async () => api.endPairing({ name: 'Mac', result }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText(new RegExp(text.replace(/[.„“]/g, '.')))).toBeInTheDocument();
+  });
+
+  it('ein geschlossener Code blitzt am Ende nicht wieder auf', async () => {
+    const { api } = await app(syncStatus({ pairing: code({ incoming: true, confirmed: true }) }));
+    await click('Schließen');
+    // Der neue Zustand ist noch unterwegs, der Ausgang schon da.
+    let answer: (s: SyncStatus) => void = () => {};
+    api.syncStatus = () => new Promise((ok) => (answer = ok));
+    await act(async () => api.endPairing({ name: 'Mac', result: 'paired' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => answer(syncStatus()));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(page()).not.toHaveAttribute('inert');
+  });
+
+  it('kommt die Antwort nicht an, steht das da, und es geht noch einmal', async () => {
+    const { api } = await app(syncStatus({ pairing: code({ incoming: true }) }));
+    api.syncAnswerPairing = vi.fn(async () => Promise.reject(new Error('weg')));
+    await click('Stimmt überein');
+    expect(screen.getByRole('alert')).toHaveTextContent('Die Antwort kam nicht an. Bitte noch einmal: weg');
+    expect(button('Stimmt überein')).toBeEnabled();
   });
 
   it('nach der Bestätigung bleibt der Code zum Vergleichen stehen', async () => {
@@ -416,6 +507,59 @@ describe('Beitritt läuft', () => {
     expect(screen.getByText('Abgebrochen. Auf diesem Gerät hat sich nichts geändert.')).toBeInTheDocument();
   });
 
+  it('Abbrechen während des Speicherns: Es beginnt gar nicht erst', async () => {
+    const { api, connect } = await toJoin();
+    let saved: () => void = () => {};
+    const off = registerFlusher(() => new Promise<void>((ok) => (saved = ok)));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Verstanden' }));
+    await click('Weiter');
+    await click('Abbrechen');
+    expect(dialog()).toHaveTextContent('Wird abgebrochen …');
+    await act(async () => saved());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(connect).not.toHaveBeenCalled();
+    expect(api.calls).toEqual([]);
+    expect(screen.getByText('Abgebrochen. Auf diesem Gerät hat sich nichts geändert.')).toBeInTheDocument();
+    off();
+  });
+
+  it('kommt nach dem Abbrechen doch noch ein Code, wird noch einmal abgebrochen', async () => {
+    const { api, put } = await joining();
+    await click('Abbrechen');
+    await put({ pairing: code() });
+    expect(api.calls).toEqual(['syncCancelConnect', 'syncCancelConnect']);
+    noButton('Stimmt überein');
+  });
+
+  it('lädt die Seite nicht neu, gibt es einen Knopf', async () => {
+    const { end, reload } = await joining();
+    vi.useFakeTimers();
+    await end('done', { joined: true, formerPeers: [], warning: null });
+    noButton('Neu laden');
+    await act(async () => vi.advanceTimersByTime(6000));
+    vi.useRealTimers();
+    await click('Neu laden');
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it('scheitert er nach dem Ersetzen, wird trotzdem neu geladen und gesagt, was ist', async () => {
+    const { put, end, reload } = await joining();
+    await put({ generation: 2 });
+    await end('fail', Object.assign(syncError('other', 'Unerwarteter Fehler.'), { stillPaired: 'Mac' }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(document.body).not.toHaveTextContent('nichts geändert');
+    cleanup();
+    await app(syncStatus());
+    expect(screen.getByText(/hat die Bibliothek von „Mac“ übernommen/)).toHaveTextContent('Danach ging etwas schief: Unerwarteter Fehler.');
+  });
+
+  it('ohne Gewissheit heißt es nicht, es habe sich nichts geändert', async () => {
+    const { put, end } = await joining();
+    await put({ generation: null });
+    await end('fail', syncError('unreachable', 'roh'));
+    expect(dialog()).not.toHaveTextContent('nichts geändert');
+  });
+
   it('zu spät zum Abbrechen: läuft weiter', async () => {
     const { api, put } = await joining();
     api.syncCancelConnect = async () => Promise.reject(syncError('too_late', 'zu spät'));
@@ -446,12 +590,33 @@ describe('Gescheitert: jede Ursache mit nächstem Schritt', () => {
     ['backup_unavailable', 'ohne Sicherung ersetzt Weile nichts'],
     ['keychain_unavailable', 'Schlüsselbund'],
     ['peer_removed', '„Neuen Schlüssel erzeugen …“'],
-    ['version_mismatch', 'nur der Text'],
+    ['interrupted', 'unterbrochen'],
+    ['key_conflict', 'nur der Text'],
   ])('%s', async (kind, text) => {
     const { end } = await joining();
     await end('fail', syncError(kind, 'nur der Text'));
     expect(screen.getByRole('alert')).toHaveTextContent(text);
     expect(button('Erneut versuchen')).toBeInTheDocument();
+  });
+
+  it('hilft kein neuer Versuch, gibt es auch keinen Knopf dafür', async () => {
+    const { end } = await joining();
+    await end('fail', syncError('version_mismatch', 'Bitte Weile auf Mac aktualisieren.'));
+    expect(screen.getByRole('alert')).toHaveTextContent('auf Mac aktualisieren');
+    noButton('Erneut versuchen');
+    cleanup();
+    const again = await joining();
+    await again.end('fail', syncError('damaged', 'roh'));
+    noButton('Erneut versuchen');
+    await click('Backups öffnen');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('das andere Gerät steht hier noch mit altem Schlüssel: hier entfernen', async () => {
+    const { end } = await joining({ peers: [peer({ connected: false, lastSeen: NOW - HOUR })] });
+    await end('fail', syncError('key_conflict', 'roh'));
+    expect(screen.getByRole('alert')).toHaveTextContent('entferne „Mac“ unter „Geräte“');
+    noButton('Erneut versuchen');
   });
 
   it('nach dem Code heißt „nicht erreichbar“ abgerissen, und der eigene Rückzieher ist einer', async () => {
@@ -461,7 +626,7 @@ describe('Gescheitert: jede Ursache mit nächstem Schritt', () => {
     await put({ pairing: null });
     await end('fail', { ...syncError('unreachable', 'roh'), stillPaired: 'Mac' });
     expect(screen.getByRole('alert')).toHaveTextContent('abgerissen');
-    expect(dialog()).toHaveTextContent('Auf „Mac“ steht dieses Gerät schon in der Liste');
+    expect(dialog().textContent!.match(/schon in der Liste/g)).toHaveLength(1);
     await click('Erneut versuchen');
     await put({ pairing: code({ code: '111222' }) });
     await click('Nein, abbrechen');
@@ -493,11 +658,36 @@ describe('Gescheitert: jede Ursache mit nächstem Schritt', () => {
       peers: [peer({ connected: false, lastSeen: NOW - HOUR }), peer({ deviceId: 'dev-nas', name: 'NAS', lastSync: NOW })],
     });
     await end('fail', syncError('removed', 'roh'));
-    expect(screen.getByRole('alert')).toHaveTextContent('Damit enden auch seine Verbindungen mit NAS');
+    expect(screen.getByRole('alert')).toHaveTextContent('Damit enden auch die Verbindungen dieses Geräts mit NAS.');
     expect(api.calls).toEqual([]);
     await click('Neuen Schlüssel erzeugen und verbinden');
     expect(api.calls).toEqual(['syncNewKey']);
     expect(connect).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Aus einem Notizfenster', () => {
+  it('wartet, solange die App gesperrt ist, und öffnet danach', async () => {
+    let send: (r: { view: 'doc' | 'person'; id: string; moved?: boolean }) => void = () => {};
+    const { api } = await app(syncStatus({ pairing: null }), (x) => (x.onOpenInMain = (h) => ((send = h), () => {})));
+    const m = await api.createTopic('Europe/Berlin', 'Garten');
+    await act(async () => api.putSync(syncStatus({ pairing: code({ incoming: true }) })));
+    act(() => send({ view: 'doc', id: m.id, moved: true }));
+    expect(screen.queryByLabelText(`Text ${m.id}`)).toBeNull();
+    await act(async () => api.endPairing({ name: 'Mac', result: 'cancelled' }));
+    expect(await screen.findByLabelText(`Text ${m.id}`)).toBeInTheDocument();
+  });
+
+  it('kann das Hauptfenster nicht, bleibt das Notizfenster offen', async () => {
+    const api = createMemoryApi(() => NOW);
+    const m = await api.createTopic('Europe/Berlin', 'Garten');
+    api.showInMain = async () => Promise.reject(syncError('busy', 'Bitte warten.'));
+    const onClose = vi.fn();
+    render(<DocWindow api={api} id={m.id} now={() => NOW} onClose={onClose} />);
+    await screen.findByLabelText(`Text ${m.id}`);
+    await click('Im Hauptfenster öffnen');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Im Hauptfenster lässt sich gerade nichts öffnen');
   });
 });
 
@@ -707,6 +897,20 @@ describe('Bibliothek ersetzt', () => {
     await put({ generation: 2 });
     expect(banner()).toHaveTextContent('Lade neu, um weiterzuarbeiten');
     noButton('Text kopieren');
+  });
+
+  it('ein eigener Wechsel, der nach dem Ersetzen scheitert, zählt', async () => {
+    let fail: (e: unknown) => void = () => {};
+    const { put } = await app(syncStatus(), (x) => {
+      x.libraryStatus = async () => ({ dir: '/w', isDefault: true, syncService: null, previous: null, defaultHasLibrary: false, host: 'pc' });
+      x.moveLibrary = () => new Promise((_, no) => (fail = no));
+    });
+    await appMenu('Speicherort');
+    fireEvent.click(await screen.findByRole('button', { name: 'Verschieben …' }));
+    await put({ generation: 2 });
+    expect(banner()).toBeNull();
+    await act(async () => fail(new Error('Platte voll')));
+    expect(banner()).not.toBeNull();
   });
 
   it('der eigene Beitritt löst sie nicht aus', async () => {

@@ -88,7 +88,7 @@ pub async fn sync_allow_pairing(window: tauri::Window, on: bool) -> Done<SyncSta
     status(m).await
 }
 
-/// Beitreten oder wieder verbinden. Kommt erst am Ende zurück; bis dahin gibt es die Ereignisse
+/// Beitreten oder wieder verbinden; `confirmed`: so viele Notizen darf der Beitritt ersetzen. Kommt erst am Ende zurück; bis dahin gibt es die Ereignisse
 /// `sync-pairing` und `sync-join-progress`. Nach einem Beitritt lädt die Oberfläche neu.
 #[tauri::command]
 pub async fn sync_connect(
@@ -96,11 +96,14 @@ pub async fn sync_connect(
     window: tauri::Window,
     target: Target,
     mode: ConnectMode,
+    confirmed: Option<usize>,
 ) -> Done<SyncConnected> {
-    let connected = manager(&window)?.connect_new(target, mode).await?;
+    let connected = manager(&window)?
+        .connect_new(target, mode, confirmed)
+        .await?;
     if let Some(warning) = &connected.warning {
         // Übersteht das Neuladen.
-        let reason = &warning.message;
+        let reason = warning.with_hint();
         crate::backups::add_warning(
             &app,
             tr!(

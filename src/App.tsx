@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, Person, SyncPeerView } from './api/types';
+import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, MainRoute, Person, SyncPeerView } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
@@ -9,7 +9,7 @@ import { LibraryReplaced } from './components/LibraryReplaced';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { SyncBadge } from './components/SyncBadge';
 import { JoinedNotice, SyncConnect, SyncProgress, useJoined } from './components/SyncConnect';
-import { SyncPairing } from './components/SyncPairing';
+import { ReturnFocus, SyncPairing } from './components/SyncPairing';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
@@ -94,7 +94,9 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   // Verbinden mit einem anderen Gerät; `peer`: „Wieder verbinden …“.
-  const [connect, setConnect] = useState<{ peer?: SyncPeerView } | null>(null);
+  const [connectTo, setConnect] = useState<{ peer?: SyncPeerView } | null>(null);
+  // Ohne Zustand gibt es keinen Dialog, also auch keine Sperre.
+  const connect = sync ? connectTo : null;
   const [joined, forgetJoined] = useJoined();
   const replaced = useLibraryReplaced(api, sync?.generation);
   // Kopplung, die ein anderes Gerät begann (sonst zeigt sie der Dialog oben), oder nach einem Neuladen des
@@ -109,11 +111,15 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   const covered = connect !== null || pairing !== null || joining !== null;
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
+  // Erst wenn auch der Zustand keinen Code mehr nennt: Das Ereignis vom Ende kommt vorher.
+  const noCode = !sync?.pairing;
+  useEffect(() => {
+    if (noCode) setHidden(null);
+  }, [noCode]);
   useEffect(
     () =>
       api.onSyncPairingEnded(({ name, result }) => {
         const it = { name };
-        setHidden(null);
         setNotice({
           text: {
             paired: t('„{name}“ ist jetzt mit diesem Gerät verbunden.', it),
@@ -203,17 +209,24 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     [api, go],
   );
   // Aus einem Notizfenster: Link oder Person im Hauptfenster öffnen.
-  useEffect(
-    () =>
-      api.onOpenInMain((r) => {
-        if (coveredRef.current) return;
-        // Aus dem eigenen Fenster zurück: direkt hier zeigen (das Fenster schließt gerade).
-        if (r.view === 'doc' && r.moved) go({ view: 'doc', id: r.id });
-        else if (r.view === 'doc') openDoc(r.id);
-        else go({ view: 'person', id: r.id });
-      }),
-    [api, openDoc, go],
+  const openInMain = useCallback(
+    (r: MainRoute) => {
+      // Aus dem eigenen Fenster zurück: direkt hier zeigen (das Fenster schließt gerade).
+      if (r.view === 'doc' && r.moved) go({ view: 'doc', id: r.id });
+      else if (r.view === 'doc') openDoc(r.id);
+      else go({ view: 'person', id: r.id });
+    },
+    [openDoc, go],
   );
+  // Was währenddessen kommt, wartet, bis die App wieder frei ist. Ist die Bibliothek dann eine andere,
+  // gibt es die Notiz womöglich nicht mehr.
+  const waiting = useRef<MainRoute[]>([]);
+  useEffect(() => api.onOpenInMain((r) => void (coveredRef.current ? waiting.current.push(r) : openInMain(r))), [api, openInMain]);
+  useEffect(() => {
+    if (covered) return;
+    const routes = waiting.current.splice(0);
+    if (!replaced) routes.forEach(openInMain);
+  }, [covered, replaced, openInMain]);
   // Zweites Dokument neben dem Hauptdokument öffnen (nie dasselbe zweimal: zwei Editoren würden sich überschreiben).
   const openSide = useCallback(
     (id: string) => {
@@ -854,6 +867,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   return (
     <>
       {app}
+      {covered && <ReturnFocus />}
       {connect && sync && (
         <SyncConnect
           api={api}
@@ -876,7 +890,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           key={pairing.code}
           pairing={pairing}
           documents={sync!.documents}
-          onAnswer={(ok) => void api.syncAnswerPairing(ok).catch((e) => setError(String(e)))}
+          onAnswer={(ok) => api.syncAnswerPairing(ok)}
           onCancel={() => void api.syncCancelConnect().catch(() => {})}
           onHide={() => setHidden(pairing.code)}
         />
