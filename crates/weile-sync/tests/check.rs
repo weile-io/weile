@@ -1087,6 +1087,62 @@ async fn reused_log_entries_stay_visible() {
     }
 }
 
+/// Die doppelt vergebenen Nummern liegen mitten in einer Notiz: A fehlt dann die Grundlage einer
+/// Fassung, es fragt danach, und schon die Antwort lässt sich nicht einspielen, bevor je verglichen
+/// wurde. Auch das melden beide, statt mit jeder Verbindung zwischen zwei Zuständen zu wechseln.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reused_log_entries_are_reported_before_the_first_check() {
+    // So viele, dass die Nummern der verlorenen Notiz mitten in der zweiten neuen enden.
+    for edits in [6, 8] {
+        let d = tmp("check");
+        let (mut sa, _) = library(&d.0, 2);
+        let mut old = twin(&sa, &d.0.join("alt"), "dev-b");
+        let mut lost = twin(&sa, &d.0.join("neu"), "dev-b");
+        let t = now_ms() - 60 * MIN;
+        let id = note(&mut lost, "verloren", t);
+        for i in 1..=edits {
+            let blocks = [para("b0", &format!("verloren {i}")), para("b1", "zwei")];
+            lost.save_document(&id, &blocks, t + i * MIN).unwrap();
+        }
+        for i in 0..6 {
+            let id = note(&mut old, &format!("danach {i}"), t + (10 + 2 * i) * MIN);
+            let blocks = [para("b0", &format!("danach {i}!")), para("b1", "zwei")];
+            old.save_document(&id, &blocks, t + (11 + 2 * i) * MIN)
+                .unwrap();
+        }
+        hand_over(&lost, &mut sa);
+        let sb = twin(&old, &d.0, "dev-b");
+        let a = launch(&d.0, sa, "dev-a", quick(None), true).await;
+        let b = launch(&d.0, sb, "dev-b", quick(None), true).await;
+        pair(&a, &b).await;
+        let (ia, ib) = (a.id(), b.id());
+        b.connect(&a);
+        let told = || {
+            [(&a, &ib), (&b, &ia)].map(|(n, other)| {
+                let r = n.run.last_report(other).filter(|r| !r.equal)?;
+                Some((r.advice?, r.documents))
+            })
+        };
+        wait_until(DONE, "beide melden es", || {
+            told().iter().all(Option::is_some)
+        })
+        .await;
+        assert_eq!(sent(&a, "digest_root"), 0, "noch nie verglichen");
+        let epoch = a.run.session_epoch(&ib);
+        wait_until(DONE, "neu verbunden", || {
+            a.run.session_epoch(&ib) >= epoch + 2
+        })
+        .await;
+        let [ta, tb] = told().map(Option::unwrap);
+        assert!(
+            ta.0.starts_with("dev-b benutzt eine ältere Kopie"),
+            "{ta:?}"
+        );
+        assert!(tb.0.starts_with("Dieses Gerät benutzt"), "{tb:?}");
+        assert!(ta.1 > 0 && tb.1 > 0);
+    }
+}
+
 /// Scheitert eine Reparatur, gilt der Unterschied auf beiden Seiten über neue Verbindungen hinweg, bis
 /// eine spätere gelingt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

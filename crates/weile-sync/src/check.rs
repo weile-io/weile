@@ -910,8 +910,9 @@ impl Exchange {
     }
 
     /// Die Sitzung ist zu Ende. Stand das Ergebnis einer Reparatur noch aus, gleich welche Seite sie
-    /// begann, weicht weiter ab, was sie beheben sollte. Dasselbe gilt für einen schon gemeldeten
-    /// Unterschied, wenn sich etwas grundsätzlich nicht einspielen lässt.
+    /// begann, weicht weiter ab, was sie beheben sollte. Lässt sich etwas grundsätzlich nicht einspielen,
+    /// ist auch das ein Unterschied, selbst wenn noch nie verglichen wurde (etwa bei der Antwort auf
+    /// `Want`); wie viel abweicht, ist dann nicht bekannt.
     pub(crate) async fn note_unrepaired(&mut self, result: &Result<()>) {
         let found = self
             .check
@@ -931,6 +932,12 @@ impl Exchange {
                     number: NEXT_REPORT.fetch_add(1, Ordering::SeqCst),
                     ..known
                 },
+                (Err(SyncError::BehindOwnHistory { .. }), None) => {
+                    // Nur für die Anzeige, was es hier gibt.
+                    let own = self.own_digest().await;
+                    let counts = own.map_or((0, 0, 0), |own| counts(&own.objects));
+                    CheckReport::new(false, counts, 0, Diff::new())
+                }
                 _ => return,
             },
         };
