@@ -683,7 +683,8 @@ order; details in the sections named.
      the per-field question and the empty title).
   4. "Is being loaded from …" in the attachment block (spec 4.8); until then it shows its error state,
      and the file appears when the note is opened again.
-  5. Repair stage 3, "take <device>'s state", for entries that still differ after a check.
+  5. Repair stage 3, "take <device>'s state", for entries that still differ after a check. Left out
+     of stage 4 (user decision V4, 22.12.2026): the message, the diagnostic and joining again stay.
 
 ## 3. Platforms and distribution
 
