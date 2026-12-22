@@ -7,11 +7,11 @@
 //! Die Gerätekennung `deviceId` aus `device.json` ist davon getrennt.
 //!
 //! **Neu koppeln.** Ein im Verbund entfernter Schlüssel bleibt entfernt (`Store::peer_removed`,
-//! `Running::removed_here`). Zurück kommt das Gerät nur mit einem neuen Schlüssel: Die App ruft
-//! [`Identity::generate`] auf, speichert ihn, startet den Knoten neu und koppelt wie ein neues
-//! Gerät; die Gerätekennung bleibt. Ein Gerät, das von der Entfernung noch nichts weiß, hat die
-//! Kennung noch mit dem alten Schlüssel gekoppelt und weist die Kopplung mit „schon gekoppelt
-//! (anderer Schlüssel), bitte zuerst entfernen“ ab (Oberfläche: Etappe 3b).
+//! `Running::removed_here`). Zurück kommt das Gerät nur mit einem neuen Schlüssel
+//! ([`Identity::generate`]) und wie ein neues Gerät: auch mit neuer Gerätekennung
+//! (`weile_core::sync::device::renew`). Unter der alten wiese ein Gerät, das von der Entfernung noch
+//! nichts weiß, die Kopplung ab („schon gekoppelt (anderer Schlüssel), bitte zuerst entfernen“). In
+//! der App macht das `Manager::new_key` (`src-tauri/src/sync`).
 
 use std::fmt;
 use std::fmt::Write as _;

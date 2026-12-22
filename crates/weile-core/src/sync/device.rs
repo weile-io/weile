@@ -12,7 +12,8 @@
 //! Bibliothek nicht hinter dem Höchststand liegt. Sonst (ältere Kopie, Kopie von einem anderen
 //! Rechner, aus einer Sicherung angelegt) gibt es eine neue, und die Bibliothek verlässt den
 //! Verbund: Ihre Gegenstellen kennen eine andere. Andere Kennungen aus der Liste kommen nie in
-//! Frage. Zurückspielen und Beitreten geben immer eine neue.
+//! Frage. Zurückspielen und Beitreten geben immer eine neue, ebenso [`renew`] (neuer Schlüssel für
+//! den Abgleich).
 //!
 //! Den Höchststand schreibt [`record`] beim Öffnen, vor jedem Wechsel, beim Beenden und mit der
 //! täglichen Sicherung, nicht bei jeder Änderung. Nach einem Absturz kann er zurückliegen; dann
@@ -26,6 +27,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::log::vector_of;
+use super::stamp::Stamper;
 use crate::{library, tr, Error, Result, Store};
 
 pub const DEVICE_FILE: &str = "device.json";
@@ -218,6 +220,31 @@ pub fn assign_new(config_dir: &Path, open: &Store, library: &str, id: &str) -> R
         Err(_) if !exists && !running => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// Gibt der offenen Bibliothek die Kennung `id` ([`new_id`]) und vergisst alle Gegenstellen: Sie ist
+/// danach für jeden Verbund ein neues Gerät; der Inhalt bleibt. Entweder ganz oder gar nicht: Ein
+/// Fehler und ein Absturz vor dem Schreiben in die Bibliothek lassen Kennung und Gegenstellen, wie sie
+/// waren (in `device.json` steht dann höchstens eine ungenutzte Kennung mehr).
+pub fn renew(config_dir: &Path, store: &mut Store, id: &str) -> Result<()> {
+    let library = store.library_id()?.unwrap_or_default();
+    if library.is_empty() || store.device_id().is_empty() || !valid(id) {
+        return Err(Error::Invalid(tr!(
+            "Ohne Gerätekennung und Bibliothekskennung gibt es keine neue",
+            "There is no new device ID without a device ID and a library ID"
+        )));
+    }
+    // Alles, was scheitern kann, vor dem Schreiben in die Bibliothek.
+    let stamper = Stamper::load(&store.conn, id)?;
+    assign_new(config_dir, store, &library, id)?;
+    if let Err(e) = begin(&store.conn, id) {
+        // Die bisherige ist wieder die zuletzt benutzte.
+        let _ = record(config_dir, store);
+        return Err(e);
+    }
+    store.stamper = stamper;
+    store.former_devices = known_ids(config_dir, &library);
+    Ok(())
 }
 
 /// Öffnet die Bibliothek in `db_dir` (mit Backups, siehe `Store::open_with_backups`) unter ihrer
@@ -613,6 +640,60 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(open(&root, "x").device_id(), id);
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Neue Kennung für die offene Bibliothek: Gegenstellen weg, Inhalt und Zählung bleiben heil.
+    /// Scheitert `device.json` oder stürzt es vor der Bibliothek ab, ist alles beim Alten.
+    #[test]
+    fn renewed_library_is_a_new_device_or_unchanged() {
+        let root = temp_dir();
+        let cfg = root.join("cfg");
+        let mut x = open(&root, "x");
+        let old = x.device_id().to_string();
+        x.create_topic(1_000_000, "Europe/Berlin", "Vorher")
+            .unwrap();
+        let peer = |x: &Store, id: &str, fp: &str| {
+            let sql = "INSERT INTO sync_peers (device_id, name, fingerprint, paired_at) \
+                       VALUES (?1, 'B', ?2, 1)";
+            x.conn.execute(sql, [id, &fp.repeat(64)]).unwrap();
+        };
+        peer(&x, "dev-b", "b");
+        let peers = |x: &Store| x.sync_peers().unwrap().len();
+
+        let tmp = cfg.join(format!("{DEVICE_FILE}.tmp"));
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(renew(&cfg, &mut x, &new_id()).is_err());
+        std::fs::remove_dir(&tmp).unwrap();
+        assert_eq!((x.device_id(), peers(&x)), (old.as_str(), 1));
+
+        // Absturz nach `device.json`.
+        let library = x.library_id().unwrap().unwrap();
+        assert!(assign_new(&cfg, &x, &library, &new_id()).unwrap());
+        drop(x);
+        let mut x = open(&root, "x");
+        assert_eq!((x.device_id(), peers(&x)), (old.as_str(), 1));
+
+        // Die Bibliothek selbst lässt sich nicht schreiben.
+        x.conn.execute_batch("PRAGMA query_only = 1").unwrap();
+        assert!(renew(&cfg, &mut x, &new_id()).is_err());
+        x.conn.execute_batch("PRAGMA query_only = 0").unwrap();
+        assert_eq!((x.device_id(), peers(&x)), (old.as_str(), 1));
+
+        let new = new_id();
+        renew(&cfg, &mut x, &new).unwrap();
+        assert_eq!((x.device_id(), peers(&x)), (new.as_str(), 0));
+        let before = x.version_vector().unwrap()[&old];
+        x.create_topic(2_000_000, "Europe/Berlin", "Nachher")
+            .unwrap();
+        let vector = x.version_vector().unwrap();
+        assert_eq!(vector[&old], before);
+        assert!(vector[&new] > 0);
+        drop(x);
+        let x = open(&root, "x");
+        assert_eq!((x.device_id(), peers(&x)), (new.as_str(), 0));
+        assert_eq!(x.document_count().unwrap(), 2);
+        drop(x);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

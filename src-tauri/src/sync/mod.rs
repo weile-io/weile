@@ -80,6 +80,8 @@ pub struct SyncStatus {
     pub name: String,
     /// Warum der Abgleich nicht läuft, obwohl er soll, oder nicht einzuschalten war.
     pub error: Option<String>,
+    /// Art zu `error`, wird mit ihm gesetzt und gelöscht.
+    pub problem: Option<StartProblem>,
     /// Der Abgleich läuft, aber Geräte finden sich hier nicht von selbst (mDNS geht nicht).
     pub discovery_error: Option<String>,
     /// Ein anderes Gerät hat dieses aus dem Verbund entfernt. Nur bei laufendem Knoten bekannt.
@@ -95,6 +97,25 @@ pub struct SyncStatus {
     pub open_questions: usize,
     /// Dokumente in dieser Bibliothek (ohne Papierkorb).
     pub documents: usize,
+}
+
+/// Warum der Abgleich nicht läuft, damit die Oberfläche den passenden Ausweg anbieten kann.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SyncStartProblem"))]
+#[serde(rename_all = "snake_case")]
+pub enum StartProblem {
+    /// Gesperrt oder nicht vorhanden: [`Manager::retry`].
+    KeychainUnavailable,
+    /// Kein Schlüssel. Mit Gegenstellen: [`Manager::new_key`], sonst [`Manager::enable`].
+    KeyMissing,
+    /// Der Eintrag im Schlüsselbund ist kein Schlüssel: [`Manager::new_key`].
+    KeyUnusable,
+    /// Weile versucht es von selbst weiter; oder [`Manager::set_port`].
+    PortInUse,
+    /// `device.json` war beim Öffnen nicht zu lesen.
+    NoDeviceId,
+    NoLibraryId,
+    Other,
 }
 
 /// Eine gekoppelte Gegenstelle, siehe [`PeerStatus`].
