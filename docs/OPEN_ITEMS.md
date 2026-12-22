@@ -533,6 +533,12 @@ order; details in the sections named.
   - Deleting `device.json` gives every library a new ID; all devices have to be paired again.
   - An older Weile version that rewrites `device.json` drops the lists; afterwards only the library
     that ran under its `deviceId` keeps its ID, the others get new ones (pair again).
+    If an older copy of a library is the first one opened after that, the copy can keep the ID,
+    because the mark it would be compared with is gone; the session pause is the safety net again.
+  - A library used alternately by two installations (an external drive between two computers, or DEV
+    and TEST) gets a new ID and loses its pairing at each change, even without an edit in between:
+    each installation only trusts IDs from its own `device.json`. Accepted; nothing is lost, only
+    pairing is needed again.
 - **Purged attachment reused at about the same time (U7):** if a note with an attachment is
   purged on one device while another device reuses the same attachment in another note, a device
   that already cleaned up can end up with a reference but no metadata or file until the next

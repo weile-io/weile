@@ -19,6 +19,7 @@
 //! fällt eine ältere Kopie erst in der Sitzung auf („hinter seinem eigenen Stand“).
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension};
@@ -306,13 +307,20 @@ impl Choice {
         }))
     }
 
-    /// Ordnet die geöffnete, migrierte Bibliothek der Kennung zu. Erst `device.json`, dann die
-    /// Bibliothek: Bricht es dazwischen ab, führt die Liste eine Kennung, die niemand benutzt hat,
-    /// und das nächste Öffnen nimmt wieder eine neue (oder dieselbe, wenn sie bleiben durfte).
+    /// Ordnet die geöffnete, migrierte Bibliothek der Kennung zu. Was zuerst geschrieben wird,
+    /// entscheidet, was ein Absturz dazwischen anrichtet:
+    /// - Die Kennung bleibt (auch bei der Übernahme aus einer Datei von vor der Einführung): erst
+    ///   die Bibliothek, dann `device.json`. Umgekehrt wäre die Datei schon auf dem neuen Stand und
+    ///   die Bibliothek ohne Merkwert; sie bekäme beim nächsten Öffnen eine neue.
+    /// - Eine neue: erst `device.json`, dann die Bibliothek. Die Liste führt dann eine Kennung, die
+    ///   niemand benutzt hat, und das nächste Öffnen nimmt wieder eine neue.
     pub(crate) fn apply(mut self, config_dir: &Path, store: &mut Store) -> Result<()> {
         if store.library_id()?.is_none() {
             let id = serde_json::Value::String(self.library.clone());
             store.set_setting(crate::LIBRARY_ID_SETTING, &id)?;
+        }
+        if self.keep {
+            set_last_device(&store.conn, &self.id)?;
         }
         if self.file.mark(&self.library, &self.id).is_none() {
             self.file.touch(&self.library, &self.id, 0);
@@ -321,9 +329,7 @@ impl Choice {
                 return Ok(());
             }
         }
-        if self.keep {
-            set_last_device(&store.conn, &self.id)?;
-        } else {
+        if !self.keep {
             begin(&store.conn, &self.id)?;
         }
         store.set_device(&self.id)?;
@@ -391,7 +397,12 @@ fn write(config_dir: &Path, file: &DeviceFile) -> Result<()> {
     std::fs::create_dir_all(config_dir)?;
     // Temporärdatei und Umbenennen, wie bei `location.json`: ein Absturz lässt keine halbe Datei zurück.
     let tmp = config_dir.join(format!("{DEVICE_FILE}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(file)?)?;
+    // Erst auf den Datenträger, dann umbenennen: Sonst kann nach einem Stromausfall der neue Name
+    // auf eine leere Datei zeigen, und jede Bibliothek bekäme eine neue Kennung.
+    let mut out = std::fs::File::create(&tmp)?;
+    out.write_all(&serde_json::to_vec_pretty(file)?)?;
+    out.sync_all()?;
+    drop(out);
     std::fs::rename(&tmp, config_dir.join(DEVICE_FILE))?;
     Ok(())
 }
@@ -578,6 +589,30 @@ mod tests {
         let id = open(&root, "x").device_id().to_string();
         assert!(!file.ids(&library).iter().any(|u| u.id == id));
         assert_eq!(open(&root, "x").device_id(), id);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Übernahme der Kennung aus einer Datei von vor der Einführung, Absturz nach dem ersten
+    /// Schreibvorgang: Die Bibliothek merkt sich die Kennung zuerst und behält sie beim nächsten
+    /// Mal. Stünde zuerst `device.json`, bekäme sie eine neue und verlöre ihre Kopplung.
+    #[test]
+    fn crash_while_taking_over_the_old_id_keeps_it() {
+        let root = temp_dir();
+        let id = new_id();
+        let old = serde_json::json!({ "deviceId": id }).to_string();
+        write_raw(&root, &old);
+        // Der Schreibvorgang für `device.json` kommt nicht durch (Ordner statt Temporärdatei).
+        let tmp = root.join("cfg").join(format!("{DEVICE_FILE}.tmp"));
+        std::fs::create_dir(&tmp).unwrap();
+        let x = open(&root, "x");
+        let text = std::fs::read_to_string(root.join("cfg").join(DEVICE_FILE)).unwrap();
+        assert_eq!(text, old);
+        assert_eq!(last_device(&x.conn).unwrap(), Some(id.clone()));
+        drop(x);
+        std::fs::remove_dir(&tmp).unwrap();
+        for _ in 0..2 {
+            assert_eq!(open(&root, "x").device_id(), id);
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
