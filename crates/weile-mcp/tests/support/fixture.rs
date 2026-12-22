@@ -31,7 +31,9 @@ pub struct Fixture {
 }
 
 pub async fn fixture() -> Fixture {
-    let files = std::env::temp_dir().join(format!("weile-mcp-http-{}", uuid_v7()));
+    // Zufällig, nicht nach der Uhrzeit: Gleichzeitig gestartete Tests bekämen unter Windows sonst
+    // manchmal denselben Ordner, und einer löschte dem anderen die Dateien.
+    let files = std::env::temp_dir().join(format!("weile-mcp-http-{}", new_token()));
     let parts = files.join(".part");
     let mut store = Store::open_in_memory().unwrap().with_attachments_dir(files);
     let m = store.create_document(1_000, "Europe/Berlin", None).unwrap();
@@ -94,17 +96,6 @@ pub async fn fixture() -> Fixture {
         doc_id,
         _server: server,
     }
-}
-
-fn uuid_v7() -> String {
-    format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    )
 }
 
 impl Fixture {
