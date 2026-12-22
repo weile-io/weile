@@ -27,6 +27,8 @@ const T0: i64 = 1_796_000_000_000;
 const STEPS: usize = 60;
 const MAX_ROUNDS: usize = 20;
 const SEED_SPACE: u64 = 1_000_000;
+/// Nummer der Aktion `edit_conflicted` (nicht gewürfelt).
+const EDIT_CONFLICTED: usize = 100;
 
 // ------------------------------------------------------------------ Zufall
 
@@ -111,6 +113,8 @@ pub struct Stats {
     rounds: usize,
     pub packages: usize,
     conflicts_resolved: usize,
+    /// Bearbeitungen an einem Objekt mit offenem Konflikt (also neben anderen Köpfen).
+    pub edits_beside_conflict: usize,
     questions_answered: usize,
     purges: usize,
     remembered: usize,
@@ -135,6 +139,8 @@ struct Run {
     via_files: bool,
     /// Auch Erinnerungen und Mail-Importe erzeugen.
     sets: bool,
+    /// Jede zweite Aktion trifft ein Objekt mit offenem Konflikt (sonst selten).
+    focus: bool,
     stats: Stats,
     /// Letzte Aktion (Nummer in `try_act`), für die Spur.
     action: usize,
@@ -219,7 +225,7 @@ fn package_between(from: &Store, to: &Store, limit: usize) -> ChangePackage {
 }
 
 impl Run {
-    fn new(seed: u64, devices: usize, via_files: bool, sets: bool) -> Run {
+    fn new(seed: u64, devices: usize, via_files: bool, sets: bool, focus: bool) -> Run {
         let dir = tmp();
         let mut rng = Rng::new(seed);
         let path0 = dir.0.join("dev-0.db");
@@ -262,6 +268,7 @@ impl Run {
             memory: BTreeMap::new(),
             via_files,
             sets,
+            focus,
             stats: Stats::default(),
             action: 0,
             trace: std::env::var_os("WEILE_SYNC_TRACE").is_some(),
@@ -386,7 +393,99 @@ impl Run {
         if let Err(e) = self.devs[d].store.save_document(&id, &blocks, now) {
             self.fail(format!("save_document {id} auf {}: {e}", self.devs[d].name));
         }
+        // Auch neben anderen Köpfen gilt genau, was eingegeben wurde.
+        let shown = self.devs[d].store.get_document(&id).unwrap().blocks;
+        if shown != blocks {
+            self.fail(format!(
+                "save_document {id} auf {}: gesendet {blocks:?}, danach {shown:?}",
+                self.devs[d].name
+            ));
+        }
         true
+    }
+
+    /// Bearbeitet ein Objekt mit offenem Konflikt, ohne ihn zu entscheiden; gibt es keinen, das älteste
+    /// Dokument bzw. die älteste Person, damit auf allen Geräten dasselbe Objekt getroffen wird.
+    fn edit_conflicted(&mut self, d: usize, now: i64) -> bool {
+        let open: Vec<(String, String)> = self
+            .winners(d)
+            .into_iter()
+            .map(|(kind, id, _, _)| (kind, id))
+            .collect();
+        let person = match self.rng.pick(&open) {
+            Some((kind, _)) => kind == "person",
+            None => self.rng.below(4) == 0,
+        };
+        let mut live = if person {
+            self.live_people(d)
+        } else {
+            self.live_docs(d)
+        };
+        live.sort();
+        let hot: Vec<String> = live
+            .iter()
+            .filter(|id| open.iter().any(|(_, o)| o == *id))
+            .cloned()
+            .collect();
+        let Some(id) = self.rng.pick(&hot).or(live.first()).cloned() else {
+            return false;
+        };
+        let w = self.word();
+        let store = &mut self.devs[d].store;
+        if person {
+            let mut data = store.get_person(&id).unwrap().data;
+            match self.rng.below(3) {
+                0 => data.company = w,
+                1 => data.note = w,
+                // Leeren: oft zurück auf den gemeinsamen Stand.
+                _ => data.note = String::new(),
+            }
+            let saved = store.update_person(&id, &data, now).unwrap();
+            if saved.data != data {
+                self.fail(format!("update_person {id}: {data:?}, danach {saved:?}"));
+            }
+            return true;
+        }
+        match self.rng.below(6) {
+            0 => {
+                let m = store.set_title(&id, &w, now).unwrap();
+                assert_eq!(m.title, w, "Seed {}", self.seed);
+            }
+            1 => {
+                let anchor = T0 + self.rng.range(-3, 3) * 86_400_000;
+                let m = store.set_anchor(&id, anchor, TZ, now).unwrap();
+                assert_eq!(m.anchor_at, anchor, "Seed {}", self.seed);
+            }
+            n => {
+                let mut blocks = store.get_document(&id).unwrap().blocks;
+                let Some(b) = blocks.first_mut() else {
+                    return false;
+                };
+                if n == 2 {
+                    let done = b.kind == TASK_TYPE && blocks::is_checked(&b.props);
+                    b.kind = TASK_TYPE.into();
+                    b.props = json!({ "checked": !done });
+                } else {
+                    b.content = Some(text_content(&w));
+                }
+                store.save_document(&id, &blocks, now).unwrap();
+                let shown = store.get_document(&id).unwrap().blocks;
+                assert_eq!(shown, blocks, "Seed {}", self.seed);
+            }
+        }
+        true
+    }
+
+    /// Gewinner je Konflikt auf Gerät `d`. Schreibt `d` neben anderen Köpfen, wechselt er oder der
+    /// Konflikt endet.
+    fn winners(&self, d: usize) -> BTreeSet<(String, String, String, String)> {
+        self.devs[d]
+            .store
+            .sync_conflicts()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.object_kind, c.object_id, c.target, c.winner_uid))
+            .collect()
     }
 
     /// Ein zufälliger Bearbeitungsschritt auf Gerät `d` (kein Transport).
@@ -400,6 +499,10 @@ impl Run {
 
     fn try_act(&mut self, d: usize) -> bool {
         let now = self.at(d);
+        if self.focus && self.rng.coin() {
+            self.action = EDIT_CONFLICTED;
+            return self.edit_conflicted(d, now);
+        }
         let action = self.rng.below(if self.sets { 21 } else { 19 });
         self.action = action;
         match action {
@@ -745,7 +848,13 @@ impl Run {
             }
             self.transport(d, to, limit);
         } else {
+            let before = self.winners(d);
             self.act(d);
+            // 2–10: Blöcke und Metadaten, 15: Person (nicht Wählen, Löschen und Papierkorb).
+            if matches!(self.action, 2..=6 | 8..=10 | 15 | EDIT_CONFLICTED) {
+                let after = self.winners(d);
+                self.stats.edits_beside_conflict += before.difference(&after).count();
+            }
             if self.trace {
                 eprintln!("t={} dev-{d} Aktion {}", self.now - T0, self.action);
             }
@@ -993,8 +1102,8 @@ fn r9_pattern(c: &rusqlite::Connection, target: &SyncObject) -> bool {
     .unwrap()
 }
 
-pub fn run_seed(seed: u64, devices: usize, via_files: bool, sets: bool) -> Stats {
-    let mut run = Run::new(seed, devices, via_files, sets);
+pub fn run_seed(seed: u64, devices: usize, via_files: bool, sets: bool, focus: bool) -> Stats {
+    let mut run = Run::new(seed, devices, via_files, sets, focus);
     for _ in 0..STEPS {
         run.step();
     }
@@ -1025,19 +1134,22 @@ fn seeds(base: u64, default: u64) -> Vec<u64> {
 }
 
 /// Läuft alle Seeds durch, sammelt die gescheiterten und meldet sie am Ende gemeinsam.
-pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool) -> Stats {
+pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool, focus: bool) -> Stats {
     let start = Instant::now();
     let mut total = Stats::default();
     let mut failed = Vec::new();
-    // Eigene Seed-Räume je Geräteanzahl, mit Mengen getrennt.
-    let space = devices as u64 + if sets { 10 } else { 0 };
+    // Eigene Seed-Räume je Geräteanzahl, mit Mengen und mit Konflikten getrennt.
+    let space = devices as u64 + if sets { 10 } else { 0 } + if focus { 20 } else { 0 };
     for seed in seeds(SEED_SPACE * space, default_seeds) {
-        match catch_unwind(AssertUnwindSafe(|| run_seed(seed, devices, false, sets))) {
+        match catch_unwind(AssertUnwindSafe(|| {
+            run_seed(seed, devices, false, sets, focus)
+        })) {
             Ok(s) => {
                 total.seeds += s.seeds;
                 total.rounds += s.rounds;
                 total.packages += s.packages;
                 total.conflicts_resolved += s.conflicts_resolved;
+                total.edits_beside_conflict += s.edits_beside_conflict;
                 total.questions_answered += s.questions_answered;
                 total.purges += s.purges;
                 total.remembered += s.remembered;
@@ -1052,6 +1164,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool) -> S
     }
     println!(
         "{name}: {} Seeds in {:.1?}, {} Runden, {} Pakete, {} Konflikte aufgelöst, \
+         {} Bearbeitungen neben anderen Köpfen, \
          {} Löschabfragen beantwortet, {} endgültig gelöscht, {} Versionen gemerkt, \
          {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} doppelte Mengenschlüssel",
         total.seeds,
@@ -1059,6 +1172,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool) -> S
         total.rounds,
         total.packages,
         total.conflicts_resolved,
+        total.edits_beside_conflict,
         total.questions_answered,
         total.purges,
         total.remembered,

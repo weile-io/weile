@@ -3,7 +3,7 @@
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::dag::Bases;
+use super::dag::{Bases, Beside};
 use super::materialize::{materialize_document, materialize_person, resolved_block};
 use crate::model::PersonData;
 use crate::people::{load_person, write_row, write_version};
@@ -89,7 +89,8 @@ impl Store {
             )));
         }
         let doc = c.object_id.as_str();
-        match c.object_kind.as_str() {
+        // `Resolve` löst alle Köpfe ab; neu zusammengeführt wird unten in jedem Fall.
+        let Beside(_) = match c.object_kind.as_str() {
             "block" => {
                 // Feldweise wie beim Zusammenführen: nur die strittigen Felder aus der Wahl.
                 let block = resolved_block(&tx, doc, &c.target, pick_uid)?;
@@ -101,6 +102,7 @@ impl Store {
                     &c.target,
                     op,
                     block.as_ref(),
+                    None,
                     now,
                     // Ohne Fenster: `Resolve` fasst nie zusammen.
                     Window {
@@ -108,7 +110,7 @@ impl Store {
                         agent: false,
                     },
                     Bases::Resolve,
-                )?;
+                )?
             }
             "document" if c.target == "title" => {
                 let title: Option<String> = tx
@@ -127,7 +129,7 @@ impl Store {
                 // Übrige Metadaten wie zusammengeführt (Zeile in `documents`).
                 let mut meta = load_meta(&tx, doc)?;
                 meta.title = title;
-                write_document_version(&tx, &mut self.stamper, &meta, now, 0, Bases::Resolve)?;
+                write_document_version(&tx, &mut self.stamper, &meta, None, now, 0, Bases::Resolve)?
             }
             "person" => {
                 let data: Option<String> = tx
@@ -155,7 +157,7 @@ impl Store {
                 }
                 p.data = serde_json::from_value::<PersonData>(now_data)?;
                 write_row(&tx, doc, &p.data, now)?;
-                write_version(&tx, &mut self.stamper, &p, now, 0, Bases::Resolve)?;
+                write_version(&tx, &mut self.stamper, &p, None, now, 0, Bases::Resolve)?
             }
             _ => {
                 return Err(Error::Invalid(tr!(
@@ -164,7 +166,7 @@ impl Store {
                     c.object_kind
                 )))
             }
-        }
+        };
         // Alle Köpfe sind jetzt Basis der neuen Version; neu berechnen.
         if c.object_kind == "person" {
             materialize_person(&tx, doc)?;

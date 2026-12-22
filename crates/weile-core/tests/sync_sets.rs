@@ -285,7 +285,7 @@ fn migration_18_backfills_uids() {
 
 #[test]
 fn sets_converge_in_property_run() {
-    let s = property_run::property("sets_converge_in_property_run", 3, 30, true);
+    let s = property_run::property("sets_converge_in_property_run", 3, 30, true, false);
     if s.seeds > 1 {
         assert!(s.reminders > 0 && s.mail_imports > 0);
         assert!(

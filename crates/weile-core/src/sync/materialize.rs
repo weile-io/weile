@@ -14,12 +14,12 @@ use serde_json::{Map, Value};
 
 use super::dag::{common_base, heads, load_nodes, parse_bases, VersionNode};
 use super::deletion::{erase, gate, Gate};
-use super::fields::{merge_fields, FieldConflict, Side};
+use super::fields::{merge_fields, own_fields, FieldConflict, Side};
 use super::log::ChangeKind;
 use super::package::SyncObject;
 use super::tree::{merge_structure, TreeSide};
 use crate::blocks::canonical;
-use crate::model::{FlatBlock, PersonData, StructureNode};
+use crate::model::{DocumentKind, DocumentMeta, FlatBlock, PersonData, StructureNode};
 use crate::people::write_row;
 use crate::store::{
     clear_derived, document_title, reindex_document, reindex_linking, reindex_mentions,
@@ -416,6 +416,117 @@ pub(crate) fn resolved_block(
         };
     }
     flat_from_fields(doc, block_id, &merged).map(Some)
+}
+
+/// Was eine Bearbeitung neben anderen Köpfen speichert (`fields::own_fields`): `fb` ist die Eingabe,
+/// `shown` der Block davor. Ein Feld, in dem eine andere Fassung als `winner` gewann, macht diese zum
+/// Gewinner des Blocks; die gemeinsame Basis spielt hier deshalb keine Rolle.
+pub(crate) fn own_block(
+    tx: &Transaction,
+    doc: &str,
+    fb: &FlatBlock,
+    shown: &FlatBlock,
+    winner: &VersionNode,
+) -> Result<FlatBlock> {
+    let fields = |b: &FlatBlock| {
+        block_fields(
+            doc,
+            Some(b.kind.clone()),
+            Some(b.props.clone()),
+            b.content.clone(),
+        )
+    };
+    let (kind, props, content) = raw_block(tx, winner.version_id)?;
+    let winner = block_fields(doc, kind, props, content)?;
+    let own = own_fields(&fields(fb)?, &fields(shown)?, &winner, None);
+    flat_from_fields(doc, &fb.id, &own)
+}
+
+/// Wie `own_block` für die Metadaten. `deleted_at` bleibt, wie es ist: Den Papierkorb regelt 4.5 nach
+/// der Bearbeitung (`deleted_at` NULL), nicht nach dem Feldwert eines Kopfes.
+pub(crate) fn own_meta(
+    tx: &Transaction,
+    m: &DocumentMeta,
+    shown: &DocumentMeta,
+    winner: &VersionNode,
+    base: Option<&VersionNode>,
+) -> Result<DocumentMeta> {
+    let of_meta = |m: &DocumentMeta| {
+        document_fields(
+            m.title.clone(),
+            m.anchor_at,
+            m.anchor_tz.clone(),
+            m.kind.as_str().to_string(),
+            m.deleted_at,
+        )
+    };
+    let of_version = |n: &VersionNode| -> Result<Fields> {
+        Ok(tx.query_row(
+            "SELECT title, anchor_at, anchor_tz, kind, deleted_at \
+             FROM document_versions WHERE version_id = ?1",
+            [n.version_id],
+            |r| {
+                Ok(document_fields(
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                ))
+            },
+        )?)
+    };
+    let base = base.map(of_version).transpose()?;
+    let own = own_fields(
+        &of_meta(m),
+        &of_meta(shown),
+        &of_version(winner)?,
+        base.as_ref(),
+    );
+    let text = |k: &str| own.get(k).and_then(Value::as_str);
+    Ok(DocumentMeta {
+        title: text("title").ok_or_else(|| bad_version(&m.id))?.to_string(),
+        anchor_at: own
+            .get("anchor_at")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| bad_version(&m.id))?,
+        anchor_tz: text("anchor_tz")
+            .ok_or_else(|| bad_version(&m.id))?
+            .to_string(),
+        kind: text("kind")
+            .and_then(DocumentKind::parse)
+            .ok_or_else(|| bad_version(&m.id))?,
+        ..m.clone()
+    })
+}
+
+/// Wie `own_block` für die Angaben einer Person (`data` in Speicherform). Der Papierkorb gehört
+/// nicht dazu, siehe `own_meta`.
+pub(crate) fn own_person_data(
+    tx: &Transaction,
+    id: &str,
+    data: &PersonData,
+    shown: &PersonData,
+    winner: &VersionNode,
+) -> Result<String> {
+    let fields = |v: Value| -> Result<Fields> {
+        match v {
+            Value::Object(o) => Ok(o.into_iter().collect()),
+            _ => Err(bad_version(id)),
+        }
+    };
+    let stored: String = tx.query_row(
+        "SELECT data FROM person_versions WHERE version_id = ?1",
+        [winner.version_id],
+        |r| r.get(0),
+    )?;
+    let own = own_fields(
+        &fields(serde_json::to_value(data)?)?,
+        &fields(serde_json::to_value(shown)?)?,
+        &fields(serde_json::from_str(&stored).map_err(|_| bad_version(id))?)?,
+        None,
+    );
+    Ok(canonical(&Value::Object(own.into_iter().collect())))
 }
 
 /// IDs aller Knoten eines Baums.

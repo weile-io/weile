@@ -78,6 +78,12 @@ pub(crate) enum Bases {
     Resolve,
 }
 
+/// Ergebnis der Schreibfunktionen: `uid` der geschriebenen Fassung, wenn neben ihr weitere Köpfe
+/// bleiben. Dann muss der Aufrufer neu zusammenführen (`rejoin_*`).
+#[must_use = "bleiben andere Köpfe, muss neu zusammengeführt werden"]
+#[derive(Debug)]
+pub(crate) struct Beside(pub Option<String>);
+
 /// Wählt aus den Köpfen `hs` (aufsteigend, wie von `heads`) die Basen einer neuen Version. Nennen
 /// mehrere Konfliktzeilen verschiedene Gewinner (Felder einer Person), zählt die späteste Fassung:
 /// Mehr als eine Basis löste einen der Konflikte auf.
@@ -109,7 +115,8 @@ pub(crate) fn choose_bases<'a>(
 /// anderen Köpfe ablösen. Nötig, wenn das Zusammenführen neben ihnen die Eingabe nicht ergäbe:
 /// Setzt sie ein Feld auf den Wert der gemeinsamen Basis zurück, gälte es als hier unverändert, und
 /// der Wert einer anderen Fassung käme wieder. Der Graph kann „gesehen und verworfen“ nicht je Feld
-/// ausdrücken, und eine Eingabe geht vor.
+/// ausdrücken, und eine Eingabe geht vor. Der Aufrufer schreibt dazu den vollständigen Stand in die
+/// Version; bis dahin enthält sie nur die eigenen Änderungen (`fields::own_fields`).
 pub(crate) fn supersede_heads(
     conn: &Connection,
     kind: ChangeKind,

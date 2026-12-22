@@ -91,6 +91,17 @@ fn blocks(s: &Store, id: &str) -> Vec<Block> {
 
 /// Beide Geräte ändern `base` nebenläufig; `b` später, seine Fassung gewinnt.
 fn conflict(base: &[Block], on_a: &[Block], on_b: &[Block]) -> (TempDir, Store, Store, String) {
+    let (d, mut a, b, id) = conflict_only_on_b(base, on_a, on_b);
+    arrives(&b, &mut a);
+    (d, a, b, id)
+}
+
+/// Wie `conflict`, aber `a` kennt die Fassung von `b` noch nicht.
+fn conflict_only_on_b(
+    base: &[Block],
+    on_a: &[Block],
+    on_b: &[Block],
+) -> (TempDir, Store, Store, String) {
     let d = tmp();
     let mut a = store_a();
     let id = a.create_document(T0, TZ, None).unwrap().id;
@@ -99,7 +110,6 @@ fn conflict(base: &[Block], on_a: &[Block], on_b: &[Block]) -> (TempDir, Store, 
     a.save_document(&id, on_a, T0 + 2 * MIN).unwrap();
     b.save_document(&id, on_b, T0 + 3 * MIN).unwrap();
     pull(&a, &mut b);
-    arrives(&b, &mut a);
     (d, a, b, id)
 }
 
@@ -340,6 +350,12 @@ fn choosing_settles_it_after_more_typing() {
 
 /// Titelkonflikt; `a` hat zusätzlich den Zeitpunkt geändert, `b` gewinnt.
 fn title_conflict() -> (TempDir, Store, Store, String) {
+    let (d, mut a, b, id) = title_conflict_only_on_b();
+    arrives(&b, &mut a);
+    (d, a, b, id)
+}
+
+fn title_conflict_only_on_b() -> (TempDir, Store, Store, String) {
     let d = tmp();
     let mut a = store_a();
     let id = a.create_document(T0, TZ, None).unwrap().id;
@@ -350,7 +366,6 @@ fn title_conflict() -> (TempDir, Store, Store, String) {
     a.set_anchor(&id, T0 - DAY, TZ, T0 + 2 * MIN + SEC).unwrap();
     b.set_title(&id, "Titel B", T0 + 3 * MIN).unwrap();
     pull(&a, &mut b);
-    arrives(&b, &mut a);
     (d, a, b, id)
 }
 
@@ -396,6 +411,13 @@ fn resetting_the_anchor_of_the_other_variant_holds() {
 
 /// Konflikt am Feld `company`; `a` hat zusätzlich die Notiz geändert, `b` gewinnt.
 fn person_conflict() -> (TempDir, Store, Store, Person) {
+    let (d, mut a, b, _) = person_conflict_only_on_b();
+    arrives(&b, &mut a);
+    let p = a.list_people(None, None).unwrap().remove(0);
+    (d, a, b, p)
+}
+
+fn person_conflict_only_on_b() -> (TempDir, Store, Store, Person) {
     let d = tmp();
     let mut a = store_a();
     let data = PersonData {
@@ -413,7 +435,6 @@ fn person_conflict() -> (TempDir, Store, Store, Person) {
     on_b.company = "Firma B".into();
     b.update_person(&id, &on_b, T0 + 3 * MIN).unwrap();
     pull(&a, &mut b);
-    arrives(&b, &mut a);
     let p = a.get_person(&id).unwrap();
     (d, a, b, p)
 }
@@ -462,4 +483,238 @@ fn clearing_a_person_field_of_the_other_variant_holds() {
     assert_eq!(saved.data, data);
     arrives(&a, &mut b);
     assert_eq!(b.get_person(&p.id).unwrap().data, data);
+}
+
+// ------------------------------------------------------------------ Nur eigene Änderungen
+//
+// Eine Version neben anderen Köpfen enthält nur, was hier geändert wurde. Übernähme sie auch die
+// angezeigten Werte der unterlegenen Fassung, überstimmte sie deren nächste Änderung still.
+
+/// Zwei Eingaben auf `b`: zusammengefasst in die eigene Gewinnerfassung bzw. neue Version und
+/// darin zusammengefasst.
+const TYPING: [[i64; 2]; 2] = [
+    [T0 + 3 * MIN + SEC, T0 + 3 * MIN + 2 * SEC],
+    [T0 + 4 * MIN, T0 + 4 * MIN + SEC],
+];
+
+fn exchange(a: &mut Store, b: &mut Store) {
+    pull(a, b);
+    arrives(b, a);
+}
+
+/// Wie `task`, mit Textfarbe.
+fn colored(s: &str, color: &str) -> Block {
+    block("x", "paragraph", json!({ "textColor": color }), s)
+}
+
+#[test]
+fn a_later_untick_by_the_other_author_counts() {
+    for times in TYPING {
+        for untick_at in [T0 + 3 * MIN + 30 * SEC, T0 + 5 * MIN] {
+            let (_d, mut a, mut b, id) = conflict_only_on_b(
+                &[task("x", "eins", false)],
+                &[task("x", "Variante A", true)],
+                &[task("x", "Variante B", false)],
+            );
+            for (t, at) in ["Variante B!", "Variante B!!"].iter().zip(times) {
+                b.save_document(&id, &[task("x", t, true)], at).unwrap();
+                assert_eq!(blocks(&b, &id), [task("x", t, true)]);
+                assert_eq!(only(&b).kind, "edit");
+            }
+            a.set_task_checked(&id, "x", false, untick_at).unwrap();
+            exchange(&mut a, &mut b);
+            assert_eq!(only(&a).other_uids.len(), 1);
+            let text = if untick_at > times[1] {
+                "Variante A"
+            } else {
+                "Variante B!!"
+            };
+            for s in [&a, &b] {
+                assert_eq!(blocks(s, &id), [task("x", text, false)]);
+            }
+        }
+    }
+}
+
+/// `b` ändert dasselbe Feld selbst und schreibt dann weiter: Seine Änderung bleibt in seiner
+/// Fassung und steht gegen die neue von `a` zur Wahl.
+#[test]
+fn a_field_changed_on_both_sides_stays_a_conflict() {
+    for times in TYPING {
+        for (a_at, shown) in [(T0 + 3 * MIN + 1, "blue"), (T0 + 5 * MIN, "green")] {
+            let (_d, mut a, mut b, id) = conflict_only_on_b(
+                &[colored("eins", "default")],
+                &[colored("Variante A", "red")],
+                &[colored("Variante B", "default")],
+            );
+            b.save_document(&id, &[colored("Variante B", "blue")], times[0])
+                .unwrap();
+            b.save_document(&id, &[colored("Variante B!", "blue")], times[1])
+                .unwrap();
+            let on_b = only(&b).winner_uid;
+            a.save_document(&id, &[colored("Variante A", "green")], a_at)
+                .unwrap();
+            exchange(&mut a, &mut b);
+            let c = only(&a);
+            assert!(c.winner_uid == on_b || c.other_uids.contains(&on_b));
+            for s in [&a, &b] {
+                assert_eq!(blocks(s, &id)[0].props["textColor"], shown);
+            }
+            // Die andere Fassung ist mit Farbe und Text wählbar.
+            a.resolve_conflict(&c, &c.other_uids[0], T0 + 6 * MIN)
+                .unwrap();
+            let want = if shown == "blue" {
+                colored("Variante A", "green")
+            } else {
+                colored("Variante B!", "blue")
+            };
+            assert_eq!(blocks(&a, &id), [want]);
+            arrives(&a, &mut b);
+        }
+    }
+}
+
+#[test]
+fn a_later_anchor_by_the_other_author_counts() {
+    for times in TYPING {
+        let (_d, mut a, mut b, id) = title_conflict_only_on_b();
+        for (t, at) in ["Titel B!", "Titel B!!"].iter().zip(times) {
+            let m = b.set_title(&id, t, at).unwrap();
+            assert_eq!((m.title.as_str(), m.anchor_at), (*t, T0 - DAY));
+        }
+        // Vor der letzten Eingabe auf `b`, dort noch nicht bekannt.
+        a.set_anchor(&id, T0 - 3 * DAY, TZ, T0 + 3 * MIN).unwrap();
+        exchange(&mut a, &mut b);
+        assert_eq!(only(&a).target, "title");
+        for s in [&a, &b] {
+            let m = s.get_meta(&id).unwrap();
+            assert_eq!((m.title.as_str(), m.anchor_at), ("Titel B!!", T0 - 3 * DAY));
+        }
+    }
+}
+
+/// Auch auf `b` verschoben: Der spätere Zeitpunkt gilt, weiteres Tippen ändert daran nichts.
+#[test]
+fn an_anchor_moved_on_both_sides_follows_the_later_one() {
+    for times in TYPING {
+        for (a_at, shown) in [(T0 + 3 * MIN, 4), (T0 + 5 * MIN, 3)] {
+            let (_d, mut a, mut b, id) = title_conflict_only_on_b();
+            b.set_anchor(&id, T0 - 4 * DAY, TZ, times[0]).unwrap();
+            b.set_title(&id, "Titel B!", times[1]).unwrap();
+            a.set_anchor(&id, T0 - 3 * DAY, TZ, a_at).unwrap();
+            exchange(&mut a, &mut b);
+            only(&a);
+            for s in [&a, &b] {
+                assert_eq!(s.get_meta(&id).unwrap().anchor_at, T0 - shown * DAY);
+            }
+        }
+    }
+}
+
+/// Um den Zeitpunkt streiten Fassungen ohne Konfliktzeile. Gewinnt ihn ein drittes Gerät, lässt
+/// eine Eingabe im Titel ihn stehen, beendet den Titelkonflikt nicht und überstimmt auch dessen
+/// nächste Änderung nicht.
+#[test]
+fn an_anchor_won_by_a_third_device_stays_its_own() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[para("x", "eins")], T0 + MIN)
+        .unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    a.set_title(&id, "Titel A", T0 + 2 * MIN).unwrap();
+    b.set_title(&id, "Titel B", T0 + 3 * MIN).unwrap();
+    b.set_anchor(&id, T0 - DAY, TZ, T0 + 3 * MIN + SEC).unwrap();
+    c.set_anchor(&id, T0 - 2 * DAY, TZ, T0 + 4 * MIN).unwrap();
+    pull(&a, &mut b);
+    pull(&c, &mut b);
+    let m = b.set_title(&id, "Titel B!", T0 + 6 * MIN).unwrap();
+    assert_eq!((m.title.as_str(), m.anchor_at), ("Titel B!", T0 - 2 * DAY));
+    only(&b);
+    c.set_anchor(&id, T0 - 3 * DAY, TZ, T0 + 5 * MIN).unwrap();
+    pull(&b, &mut a);
+    pull(&c, &mut b);
+    pull(&c, &mut a);
+    arrives(&b, &mut a);
+    arrives(&b, &mut c);
+    only(&b);
+    let m = b.get_meta(&id).unwrap();
+    assert_eq!((m.title.as_str(), m.anchor_at), ("Titel B!", T0 - 3 * DAY));
+}
+
+#[test]
+fn a_later_person_field_by_the_other_author_counts() {
+    for times in TYPING {
+        let (_d, mut a, mut b, p) = person_conflict_only_on_b();
+        let mut on_b = b.get_person(&p.id).unwrap().data;
+        assert_eq!(on_b.note, "Notiz A");
+        for (job, at) in ["Leitung", "Leitung Einkauf"].iter().zip(times) {
+            on_b.job_title = (*job).into();
+            assert_eq!(b.update_person(&p.id, &on_b, at).unwrap().data, on_b);
+        }
+        let mut on_a = a.get_person(&p.id).unwrap().data;
+        on_a.note = "Notiz A, neu".into();
+        a.update_person(&p.id, &on_a, T0 + 3 * MIN).unwrap();
+        exchange(&mut a, &mut b);
+        assert_eq!(only(&a).target, "company");
+        on_b.note = "Notiz A, neu".into();
+        for s in [&a, &b] {
+            assert_eq!(s.get_person(&p.id).unwrap().data, on_b);
+        }
+    }
+}
+
+#[test]
+fn a_person_field_changed_on_both_sides_becomes_a_conflict() {
+    for times in TYPING {
+        let (_d, mut a, mut b, p) = person_conflict_only_on_b();
+        let mut on_b = b.get_person(&p.id).unwrap().data;
+        on_b.note = "Notiz B".into();
+        b.update_person(&p.id, &on_b, times[0]).unwrap();
+        on_b.job_title = "Leitung".into();
+        b.update_person(&p.id, &on_b, times[1]).unwrap();
+        let mut on_a = a.get_person(&p.id).unwrap().data;
+        on_a.note = "Notiz A, neu".into();
+        a.update_person(&p.id, &on_a, T0 + 3 * MIN).unwrap();
+        exchange(&mut a, &mut b);
+        let targets: Vec<String> = a
+            .sync_conflicts()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.target)
+            .collect();
+        assert_eq!(targets, ["company", "note"]);
+        assert_eq!(a.get_person(&p.id).unwrap().data, on_b);
+    }
+}
+
+/// Unverändert gespeichert: keine neue Fassung, auch nicht neben anderen Köpfen.
+#[test]
+fn saving_without_a_change_writes_no_version() {
+    let (_d, mut a, _b, id) = conflict(
+        &[task("x", "eins", false)],
+        &[task("x", "Variante A", true)],
+        &[task("x", "Variante B", false)],
+    );
+    let before = a.version_vector().unwrap();
+    let shown = blocks(&a, &id);
+    a.save_document(&id, &shown, T0 + 4 * MIN).unwrap();
+    assert_eq!(a.version_vector().unwrap(), before);
+
+    let (_d, mut a, _b, id) = title_conflict();
+    let before = a.version_vector().unwrap();
+    let m = a.get_meta(&id).unwrap();
+    a.set_title(&id, &m.title, T0 + 4 * MIN).unwrap();
+    a.set_anchor(&id, m.anchor_at, &m.anchor_tz, T0 + 4 * MIN)
+        .unwrap();
+    a.restore(&id, T0 + 4 * MIN).unwrap();
+    assert_eq!(a.version_vector().unwrap(), before);
+    assert_eq!(a.get_meta(&id).unwrap(), m);
+
+    let (_d, mut a, _b, p) = person_conflict();
+    let before = a.version_vector().unwrap();
+    a.update_person(&p.id, &p.data, T0 + 4 * MIN).unwrap();
+    a.restore_person(&p.id, T0 + 4 * MIN).unwrap();
+    assert_eq!(a.version_vector().unwrap(), before);
 }

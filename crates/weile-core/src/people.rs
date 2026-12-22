@@ -12,11 +12,11 @@ use crate::blocks::canonical;
 use crate::model::*;
 use crate::store::{drop_conflicts, load_meta, meta_from_row, reindex_mentions, META_COLS};
 use crate::sync::dag::{
-    bases_of_heads, choose_bases, heads, load_nodes, supersede_heads, trash_known, Bases,
+    bases_of_heads, choose_bases, heads, load_nodes, supersede_heads, trash_known, Bases, Beside,
 };
 use crate::sync::deletion::write_tombstone;
 use crate::sync::log::{log_change, ChangeKind};
-use crate::sync::materialize::materialize_person;
+use crate::sync::materialize::{materialize_person, own_person_data};
 use crate::sync::stamp::Stamper;
 use crate::sync::SyncObject;
 use crate::{Error, Result, Store};
@@ -273,9 +273,10 @@ pub(crate) fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) ->
 
 /// Führt die Person `p` neu zusammen, wenn neben der eben geschriebenen Fassung weitere Köpfe
 /// geblieben sind (`open`, Rückgabe von `write_version`). Ergäbe das etwas anderes als eingegeben,
-/// löst die Fassung auch die übrigen Köpfe ab (siehe `supersede_heads`).
-fn rejoin_person(tx: &Transaction, p: Person, open: Option<String>) -> Result<Person> {
-    let Some(uid) = open else {
+/// löst die Fassung auch die übrigen Köpfe ab (siehe `supersede_heads`) und enthält dann die ganze
+/// Eingabe.
+fn rejoin_person(tx: &Transaction, p: Person, open: Beside) -> Result<Person> {
+    let Some(uid) = open.0 else {
         return Ok(p);
     };
     materialize_person(tx, &p.id)?;
@@ -284,26 +285,41 @@ fn rejoin_person(tx: &Transaction, p: Person, open: Option<String>) -> Result<Pe
         return Ok(merged);
     }
     supersede_heads(tx, ChangeKind::Person, &p.id, None, &uid)?;
+    tx.execute(
+        "UPDATE person_versions SET data = ?2, deleted_at = ?3 WHERE uid = ?1",
+        params![
+            uid,
+            canonical(&serde_json::to_value(&p.data)?),
+            p.deleted_at
+        ],
+    )?;
     materialize_person(tx, &p.id)?;
     load_person(tx, &p.id)
 }
 
 /// Wie `write_document_version`: innerhalb des Fensters und bei gleichem Papierkorb-Zustand
-/// wird die letzte Fassung überschrieben. Bleiben neben ihr weitere Köpfe, kommt ihre `uid`
-/// zurück, und der Aufrufer führt neu zusammen (`rejoin_person`).
+/// wird die letzte Fassung überschrieben. Bleiben neben ihr weitere Köpfe, enthält sie nur die
+/// eigenen Änderungen gegen `shown`, die Person davor (`own_person_data`), und der Aufrufer führt neu
+/// zusammen (`rejoin_person`).
 pub(crate) fn write_version(
     tx: &Transaction,
     stamper: &mut Stamper,
     p: &Person,
+    shown: Option<&Person>,
     now: i64,
     window: i64,
     bases: Bases,
-) -> Result<Option<String>> {
-    let data = canonical(&serde_json::to_value(&p.data)?);
+) -> Result<Beside> {
     let nodes = load_nodes(tx, ChangeKind::Person, &p.id, None)?;
     let hs = heads(&nodes);
     let base = choose_bases(tx, ChangeKind::Person, &p.id, None, &hs, bases)?;
     let others_stay = base.len() < hs.len();
+    let data = match (shown, base.as_slice()) {
+        (Some(shown), [winner]) if others_stay => {
+            own_person_data(tx, &p.id, &p.data, &shown.data, winner)?
+        }
+        _ => canonical(&serde_json::to_value(&p.data)?),
+    };
     if let ([h], Bases::Edit) = (base.as_slice(), bases) {
         let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
             "SELECT last_edit, deleted_at FROM person_versions WHERE version_id = ?1",
@@ -324,7 +340,7 @@ pub(crate) fn write_version(
                 h.rev + 1,
                 hlc,
             )?;
-            return Ok(others_stay.then(|| h.uid.clone()));
+            return Ok(Beside(others_stay.then(|| h.uid.clone())));
         }
     }
     let known = trash_known(tx, ChangeKind::Person, &hs, p.deleted_at)?;
@@ -340,7 +356,7 @@ pub(crate) fn write_version(
         drop_conflicts(tx, "person", &p.id, None)?;
     }
     log_change(tx, stamper.device(), ChangeKind::Person, &uid, 1, hlc)?;
-    Ok(others_stay.then_some(uid))
+    Ok(Beside(others_stay.then_some(uid)))
 }
 
 fn like_pattern(s: &str) -> String {
@@ -364,7 +380,8 @@ impl Store {
         )?;
         write_row(&tx, &id, &d, now)?;
         let p = load_person(&tx, &id)?;
-        write_version(&tx, &mut self.stamper, &p, now, 0, Bases::Edit)?;
+        // Neu, also ohne andere Köpfe.
+        let Beside(_) = write_version(&tx, &mut self.stamper, &p, None, now, 0, Bases::Edit)?;
         tx.commit()?;
         Ok(p)
     }
@@ -392,7 +409,15 @@ impl Store {
         }
         write_row(&tx, id, &d, now)?;
         let p = load_person(&tx, id)?;
-        let open = write_version(&tx, &mut self.stamper, &p, now, window, Bases::Edit)?;
+        let open = write_version(
+            &tx,
+            &mut self.stamper,
+            &p,
+            Some(&old),
+            now,
+            window,
+            Bases::Edit,
+        )?;
         let p = rejoin_person(&tx, p, open)?;
         if p.display_name != old.display_name {
             reindex_mentions(&tx, id)?;
@@ -531,13 +556,16 @@ impl Store {
 
     fn set_person_deleted(&mut self, id: &str, deleted: Option<i64>, now: i64) -> Result<Person> {
         let tx = self.conn.transaction()?;
-        load_person(&tx, id)?;
+        let old = load_person(&tx, id)?;
+        if old.deleted_at == deleted {
+            return Ok(old);
+        }
         tx.execute(
             "UPDATE people SET deleted_at = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, deleted, now],
         )?;
         let p = load_person(&tx, id)?;
-        let open = write_version(&tx, &mut self.stamper, &p, now, 0, Bases::Edit)?;
+        let open = write_version(&tx, &mut self.stamper, &p, Some(&old), now, 0, Bases::Edit)?;
         let p = rejoin_person(&tx, p, open)?;
         reindex_mentions(&tx, id)?;
         tx.commit()?;
@@ -620,7 +648,8 @@ impl Store {
             )?;
             write_row(&tx, &id, d, now)?;
             let p = load_person(&tx, &id)?;
-            write_version(&tx, &mut self.stamper, &p, now, 0, Bases::Edit)?;
+            // Neu, also ohne andere Köpfe.
+            let Beside(_) = write_version(&tx, &mut self.stamper, &p, None, now, 0, Bases::Edit)?;
             result.created.push(p);
         }
         tx.commit()?;

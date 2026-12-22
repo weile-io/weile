@@ -77,6 +77,37 @@ pub(crate) fn merge_fields(
     (merged, conflicts)
 }
 
+/// Felder einer Version, die nur den Gewinner `winner` ablöst: Geänderte Felder (`input` ≠ `shown`,
+/// dem angezeigten Stand davor) kommen aus der Eingabe, die übrigen aus der gespeicherten Fassung des
+/// Gewinners. Stünde dort der angezeigte Wert einer anderen Fassung, gälte er als hier geändert und
+/// überstimmte still deren nächste Änderung.
+///
+/// Weicht der Gewinner in einem nicht geänderten Feld selbst vom angezeigten Stand ab, weil dort eine
+/// andere Fassung gewann (Felder ohne Konfliktzeile, etwa der Zeitpunkt), zählt der Wert der
+/// gemeinsamen Basis `base`: Mit dem des Gewinners gewänne die neue, spätere Version das Feld.
+pub(crate) fn own_fields(
+    input: &BTreeMap<String, Value>,
+    shown: &BTreeMap<String, Value>,
+    winner: &BTreeMap<String, Value>,
+    base: Option<&BTreeMap<String, Value>>,
+) -> BTreeMap<String, Value> {
+    let keys: BTreeSet<&String> = [input, shown, winner]
+        .into_iter()
+        .chain(base)
+        .flat_map(|m| m.keys())
+        .collect();
+    keys.into_iter()
+        .filter_map(|k| {
+            let value = match base {
+                _ if input.get(k) != shown.get(k) => input.get(k),
+                Some(b) if winner.get(k) != shown.get(k) => b.get(k),
+                _ => winner.get(k),
+            };
+            value.map(|v| (k.clone(), v.clone()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +210,22 @@ mod tests {
         );
         assert_eq!(m, map(json!({"a":2})));
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn own_fields_leaves_foreign_values_out() {
+        let shown = map(json!({"text":"w","tick":true,"at":3,"gone":1}));
+        let input = map(json!({"text":"w!","tick":true,"at":3}));
+        let winner = map(json!({"text":"w","tick":false,"at":2,"gone":1}));
+        let base = map(json!({"text":"p","tick":false,"at":1,"gone":1}));
+        assert_eq!(
+            own_fields(&input, &shown, &winner, Some(&base)),
+            map(json!({"text":"w!","tick":false,"at":1}))
+        );
+        assert_eq!(
+            own_fields(&input, &shown, &winner, None),
+            map(json!({"text":"w!","tick":false,"at":2}))
+        );
     }
 
     #[test]
