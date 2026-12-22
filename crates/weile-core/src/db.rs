@@ -47,6 +47,13 @@ pub fn open_unmigrated(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Was auf dieser Verbindung gelöscht wird, überschreibt SQLite mit Nullen. Sonst stünde es weiter in der
+/// Datei, bis der Platz gebraucht wird: für Kopien, die an andere gehen.
+pub(crate) fn overwrite_deleted(conn: &Connection) -> Result<()> {
+    conn.pragma_update_and_check(None, "secure_delete", "ON", |_| Ok(()))?;
+    Ok(())
+}
+
 /// Aktuelle Schema-Version der Datenbank (`PRAGMA user_version`).
 pub fn schema_version(conn: &Connection) -> Result<i64> {
     Ok(conn.pragma_query_value(None, "user_version", |r| r.get(0))?)

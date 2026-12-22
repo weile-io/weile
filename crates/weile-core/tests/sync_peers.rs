@@ -1519,3 +1519,47 @@ fn files_moving_during_the_digest_count_as_present() {
     assert!(!state.files_missing);
     assert_eq!(state.objects, expected);
 }
+
+/// Was eine Kopie für ein anderes Gerät oder eine andere Bibliothek nicht enthalten soll, steht auch
+/// nicht mehr als gelöschter Rest in der Datei.
+#[test]
+fn deleted_settings_leave_no_bytes_in_the_copies() {
+    let d = tmp("reste");
+    let token = |name: &str| format!("geheimes-token-von-{name}");
+    let holds = |file: &Path, text: &str| {
+        let bytes = std::fs::read(file).unwrap();
+        bytes.windows(text.len()).any(|w| w == text.as_bytes())
+    };
+    let make = |name: &str, device: &str| {
+        let lib = d.0.join(name);
+        std::fs::create_dir_all(&lib).unwrap();
+        let mut s = open(&lib.join("weile.db"), device);
+        s.set_setting("agentToken", &json!(token(name))).unwrap();
+        s
+    };
+    let a = make("a", DEV_A);
+    let snapshot = d.0.join("snapshot.db");
+    let settings = library::DEVICE_SETTINGS;
+    a.sync_snapshot(&snapshot, settings).unwrap();
+    assert!(!holds(&snapshot, &token("a")), "Schnappschuss");
+
+    let backup = a
+        .backup_now(&d.0.join("backups"), Reason::Manual, T0)
+        .unwrap();
+    let backup = d.0.join("backups").join(backup.file_name);
+    assert!(holds(&backup, &token("a")), "Gegenprobe");
+    let created = d.0.join("aus-sicherung");
+    library::create_from_backup(&backup, &created, settings).unwrap();
+    assert!(
+        !holds(&created.join("weile.db"), &token("a")),
+        "neue Bibliothek"
+    );
+
+    // Die Sicherung statt des Schnappschusses: So hat die Quelle etwas zu verlieren.
+    let b = make("b", DEV_B);
+    drop(b);
+    let (dir, saved) = (d.0.join("b"), d.0.join("b/backups"));
+    library::join_from_snapshot(&backup, None, &dir, &saved, DEV_B, T0).unwrap();
+    assert!(holds(&dir.join("weile.db"), &token("b")));
+    assert!(!holds(&dir.join("weile.db"), &token("a")), "Beitritt");
+}

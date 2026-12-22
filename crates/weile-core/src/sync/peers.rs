@@ -29,6 +29,7 @@ use serde_json::{Map, Value};
 
 use super::log::{log_change, ChangeKind};
 use super::stamp::Stamper;
+use crate::db::overwrite_deleted;
 use crate::tr;
 use crate::{Error, Result, Store};
 
@@ -412,6 +413,7 @@ pub fn write_snapshot(
     reader.execute("VACUUM INTO ?1", [path])?;
     let result = (|| {
         let mut copy = rusqlite::Connection::open(target)?;
+        overwrite_deleted(&copy)?;
         let tx = copy.transaction()?;
         let last_device = super::device::LAST_DEVICE_SETTING;
         for key in reset_settings.iter().chain([&last_device]) {

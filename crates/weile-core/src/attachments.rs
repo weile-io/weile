@@ -311,7 +311,7 @@ pub struct PreparedFile {
     size: i64,
     taken_at: Option<String>,
     file: PathBuf,
-    /// Das Aufräumen beim Start des Abgleichs verschont die Datei.
+    /// Das Aufräumen beim Öffnen und beim Start des Abgleichs verschont die Datei.
     _in_use: InUse,
 }
 
@@ -607,6 +607,37 @@ impl crate::Store {
         missing_in(&self.conn, self.attachments_dir.as_deref())
     }
 
+    /// Löscht, was von einem Absturz beim Anhängen in [`PART_DIR`] liegen blieb (`*.tmp`, je bis 512 MB).
+    /// Aufzurufen, wenn die App eine Bibliothek öffnet. Es bleibt, was dieses Programm gerade benutzt
+    /// ([`crate::in_use`]), und was zu einer hier fehlenden Datei gehört: Damit setzt der Abgleich eine
+    /// Übertragung fort. Liefert die Zahl der gelöschten.
+    pub fn sweep_unfinished_attachments(&self) -> Result<usize> {
+        let Ok(entries) = std::fs::read_dir(self.attachments_dir()?.join(PART_DIR)) else {
+            return Ok(0);
+        };
+        let left: Vec<(PathBuf, String)> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| (e.path(), e.file_name().to_string_lossy().into_owned()))
+            .filter(|(_, name)| name.ends_with(".tmp"))
+            .collect();
+        if left.is_empty() {
+            return Ok(0);
+        }
+        let missing = self.missing_attachments()?;
+        let busy = crate::in_use::busy();
+        let mut removed = 0;
+        for (path, name) in left {
+            let hash = name.split('.').next().unwrap_or_default();
+            let used = busy.contains(&path) || busy.contains(&path.with_file_name(hash));
+            if !used && !missing.iter().any(|h| h == hash) {
+                std::fs::remove_file(&path)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Prüft eine empfangene Datei und legt sie als Anhang `hash` ab ([`CheckedFile::check`],
     /// dann [`Self::place_attachment_file`]). Scheitert eines davon, bleibt `src` liegen, sonst
     /// ist sie danach weg.
@@ -734,6 +765,39 @@ impl crate::Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Eine Datei, die hier noch fehlt, holt der Abgleich weiter; ihr Rest bleibt, bis er sie hat.
+    #[test]
+    fn sweep_spares_what_the_transfer_still_needs() {
+        let dir = std::env::temp_dir().join(format!("weile-sweep-{}", uuid::Uuid::now_v7()));
+        let parts = dir.join(PART_DIR);
+        let mut s = crate::Store::open_in_memory()
+            .unwrap()
+            .with_attachments_dir(dir.clone());
+        assert_eq!(s.sweep_unfinished_attachments().unwrap(), 0);
+        let added = s.add_attachment("a.bin", "", b"inhalt", 1).unwrap();
+        let id = s.create_document(1, "Europe/Berlin", None).unwrap().id;
+        let file = crate::Block {
+            id: "f".into(),
+            kind: "file".into(),
+            props: serde_json::json!({"url": added.url}),
+            content: None,
+            children: vec![],
+        };
+        s.save_document(&id, &[file], 2).unwrap();
+        let hash = &added.attachment.hash;
+        std::fs::remove_file(s.attachment_path(hash).unwrap().1).unwrap();
+        let (needed, left) = (
+            parts.join(temp_name(hash)),
+            parts.join(temp_name(&"1".repeat(64))),
+        );
+        for f in [&needed, &left] {
+            std::fs::write(f, b"halb").unwrap();
+        }
+        assert_eq!(s.sweep_unfinished_attachments().unwrap(), 1);
+        assert!(needed.exists() && !left.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn names_and_types() {

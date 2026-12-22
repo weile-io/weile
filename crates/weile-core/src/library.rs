@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::PART_DIR;
+use crate::db::overwrite_deleted;
 use crate::sync::device;
 use crate::{backup, Error, Result};
 
@@ -300,6 +301,7 @@ pub fn create_from_backup(
         backup::verify(&db)?;
         {
             let conn = rusqlite::Connection::open(&db)?;
+            overwrite_deleted(&conn)?;
             for key in reset_settings {
                 conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
@@ -679,6 +681,7 @@ pub fn join_from_snapshot(
         let joined_id;
         {
             let copy = rusqlite::Connection::open(&tmp)?;
+            overwrite_deleted(&copy)?;
             let known: bool = copy.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sync_seq WHERE origin_device = ?1)
                      OR EXISTS(SELECT 1 FROM sync_changes WHERE origin_device = ?1)",

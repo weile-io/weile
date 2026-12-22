@@ -357,10 +357,7 @@ impl DropCheck {
 
 /// Zuletzt gültige Löschung des Ziels und die Geräte der Versionen, die sie nicht kannte; `None`,
 /// wenn keine Löschabfrage offen ist.
-fn undecided(
-    conn: &Connection,
-    target: &SyncObject,
-) -> Result<Option<(String, BTreeSet<String>)>> {
+fn undecided(conn: &Connection, target: &SyncObject) -> Result<Option<(String, BTreeSet<String>)>> {
     let DeletionState::Deleted { covered, head_uid } = deletion_state(conn, target)? else {
         return Ok(None);
     };

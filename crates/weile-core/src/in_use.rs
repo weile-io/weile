@@ -1,6 +1,7 @@
-//! Zwischendateien, die in diesem Programm gerade benutzt werden. Beim Start des Abgleichs
-//! verschwinden Reste abgebrochener Arbeit (`weile_sync`, `leftovers`); was hier gemeldet ist,
-//! bleibt dabei verschont.
+//! Zwischendateien, die in diesem Programm gerade benutzt werden. Beim Öffnen einer
+//! Bibliothek ([`crate::Store::sweep_unfinished_attachments`]) und beim Start des Abgleichs
+//! (`weile_sync`, `leftovers`) verschwinden Reste abgebrochener Arbeit; was hier gemeldet ist, bleibt
+//! dabei verschont.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

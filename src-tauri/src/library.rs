@@ -179,7 +179,13 @@ fn open_at(st: &State, d: &Path, origin: Origin) -> Result<(Store, Vec<String>),
         Ok(n) => eprintln!("weile: {n} leere Notiz(en) verworfen"),
         Err(e) => eprintln!("weile: Leere Notizen nicht aufgeräumt: {e}"),
     }
-    Ok((store.with_attachments_dir(d.join("attachments")), warnings))
+    let store = store.with_attachments_dir(d.join("attachments"));
+    match store.sweep_unfinished_attachments() {
+        Ok(0) => {}
+        Ok(n) => eprintln!("weile: {n} angefangene Anhangdatei(en) gelöscht"),
+        Err(e) => eprintln!("weile: Angefangene Anhangdateien nicht aufgeräumt: {e}"),
+    }
+    Ok((store, warnings))
 }
 
 /// Beim Beenden: Stand der Gerätekennung festhalten ([`device::record`]) und die Sperre freigeben.
@@ -563,6 +569,27 @@ mod tests {
         switch(&st, &mut store, &old, None, Origin::Existing).unwrap();
         assert_eq!(store.device_id(), id);
         assert!(locked(&old) && !locked(&new));
+    }
+
+    /// Was ein Absturz beim Anhängen liegen ließ, ist nach dem Öffnen weg, auch ohne Sync; was gerade
+    /// geschrieben wird und was der Abgleich noch braucht, bleibt.
+    #[test]
+    fn opening_sweeps_unfinished_attachments() {
+        let (d, st, store) = setup("sweep");
+        let att = d.0.join("std/attachments");
+        let parts = att.join(weile_core::attachments::PART_DIR);
+        let adding =
+            weile_core::attachments::PreparedFile::write(&att, "a.txt", "", b"neu").unwrap();
+        let left = parts.join(format!("{}.x.tmp", "1".repeat(64)));
+        let partial = parts.join("2".repeat(64));
+        for f in [&left, &partial] {
+            std::fs::write(f, b"halb").unwrap();
+        }
+        drop(store);
+        let (mut store, _) = open_at(&st, &d.0.join("std"), Origin::Existing).unwrap();
+        assert!(!left.exists());
+        assert!(partial.exists(), "Teildateien räumt der Abgleich auf");
+        store.add_prepared(adding, 1).unwrap();
     }
 
     /// Lässt sich der neue Ort oder der Stand der Kennung nicht speichern, bleibt alles bei der
