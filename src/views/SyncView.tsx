@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SyncCheckReport, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
 import { SyncIcon } from '../components/icons';
 import { useMinuteTick } from '../lib/clock';
@@ -27,13 +27,14 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
   // Was nach „Verlassen“ oder einem neuen Schlüssel noch von Hand zu tun ist.
   const [notice, setNotice] = useState<string | null>(null);
   /** Inhalt des einen Bereichs, den Vorleseprogramme beobachten. */
-  const [said, setSaid] = useState('');
+  const [said, setSaid] = useState({ text: '', n: 0 });
+  const say = useCallback((text: string) => setSaid(({ n }) => ({ text, n: n + 1 })), []);
   // Wo die Rückfrage zum neuen Schlüssel offen ist: Sie bleibt dort, auch wenn sich der Zustand ändert.
   const [asking, setAsking] = useState<'trouble' | 'advanced' | null>(null);
   /** Der Knopf ist weg oder steht jetzt für etwas anderes: von oben weiterlesen. */
   const done = (text: string | null = null) => {
     setNotice(text);
-    if (text) setSaid(text);
+    if (text) say(text);
     heading.current?.focus();
   };
 
@@ -55,9 +56,9 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
   // Erst bei einer Änderung: Beim Öffnen liest das Vorleseprogramm die Ansicht ohnehin.
   const last = useRef(plain);
   useEffect(() => {
-    if (last.current !== null && plain !== null && plain !== last.current) setSaid(plain);
+    if (last.current !== null && plain !== null && plain !== last.current) say(plain);
     last.current = plain;
-  }, [plain]);
+  }, [plain, say]);
 
   const frame = (children: React.ReactNode) => (
     <main className="wl-trash wl-sync" aria-label={t('Sync')} aria-busy={status === undefined && !failure}>
@@ -66,14 +67,15 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
       </h1>
       {children}
       <div className="wl-visually-hidden" role="status">
-        {said}
+        {/* Ein neues Element, damit auch derselbe Text noch einmal vorgelesen wird. */}
+        <span key={said.n}>{said.text}</span>
       </div>
     </main>
   );
 
   const unread = failure && (
     <p className="wl-hint wl-hint--error" role="alert">
-      {t('Der Stand ließ sich nicht lesen: {e}', { e: failure })}{' '}
+      {t('Weile konnte nicht feststellen, wie es um den Sync steht: {e}', { e: failure })}{' '}
       <button type="button" className="wl-btn wl-btn--small" onClick={() => void load()}>
         {t('Erneut versuchen')}
       </button>
@@ -82,7 +84,7 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
   if (!status) return frame(unread || (status === null && <p className="wl-hint">{t('Sync gibt es nur in der Desktop-App.')}</p>));
   if (!line) return frame(<p className="wl-hint">{t('Sync gibt es in dieser Version noch nicht.')}</p>);
 
-  const common = { api, status, now, adopt, load, done, say: setSaid };
+  const common = { api, status, now, adopt, load, done, say };
   const stuck = status.problem !== null || status.removedHere;
   const keyHelps = status.removedHere || status.problem === 'key_missing' || status.problem === 'key_unusable';
   const known = status.enabled || status.peers.length > 0;
@@ -506,11 +508,17 @@ function Devices({ pairing, onConnect, checks, check, ...common }: DevicesProps)
           <Details text={status.discoveryError} />
         </>
       )}
-      {status.enabled && !status.paused && (
-        <p>
-          {t('„Gerät hinzufügen“ gehört auf das Gerät, dessen Notizen bleiben sollen. Die Bibliothek des Geräts, auf dem du „Mit einem Gerät verbinden …“ drückst, wird beim ersten Mal ersetzt; vorher legt Weile eine Sicherung an.')}
-        </p>
-      )}
+      {/* Nur solange der Knopf so heißt. */}
+      {status.running &&
+        !pairing &&
+        (status.peers.length > 0 ? (
+          <details className="wl-sync__details">
+            <summary>{t('Weiteres Gerät')}</summary>
+            <p>{which()}</p>
+          </details>
+        ) : (
+          <p>{which()}</p>
+        ))}
       {pairing && <Ready status={status} now={now} />}
       {status.enabled && !status.paused && (
         <div className="wl-sync__actions">
@@ -529,6 +537,8 @@ function Devices({ pairing, onConnect, checks, check, ...common }: DevicesProps)
     </section>
   );
 }
+
+const which = () => t('Drücke „Gerät hinzufügen“ auf dem Gerät, dessen Notizen bleiben sollen, und „Mit einem Gerät verbinden …“ auf dem anderen. Dessen Notizen werden beim ersten Verbinden ersetzt; vorher legt Weile eine Sicherung an.');
 
 /** Läuft nur, solange nichts gefunden ist; danach fängt die Zeit neu an. */
 function Search() {
@@ -674,7 +684,7 @@ function useCheck({ api, status, now, say, adopt, load }: Common, peer: SyncPeer
   const [saved, setSaved] = useState<{ path: string; of: number } | null>(null);
   const report = peer.lastCheck;
   const doing = own?.doing ?? (peer.checking ? 'check' : null);
-  const error = own && !own.doing && own.before === (report?.checkedAt ?? null) ? own.error : null;
+  const error = own && !own.doing && own.before === (report?.number ?? null) ? own.error : null;
   const editing = errorKind(error) === 'still_editing';
 
   const spoken = doing ? null : editing ? editingText() : !error && report ? outcome(report) : null;
@@ -712,11 +722,11 @@ function useCheck({ api, status, now, say, adopt, load }: Common, peer: SyncPeer
       )}
       {error === null && report && <Report report={report} now={now()} />}
       {report && !report.equal && report.differing > 0 && (
-        <Button busy={busy} onClick={() => void run(async () => setSaved({ path: await api.syncSaveDiagnostic(peer.deviceId), of: report.checkedAt }))}>
+        <Button busy={busy} onClick={() => void run(async () => setSaved({ path: await api.syncSaveDiagnostic(peer.deviceId), of: report.number }))}>
           {t('Diagnose speichern …')}
         </Button>
       )}
-      {saved && saved.of === report?.checkedAt && <p className="wl-hint">{t('Gespeichert: {path}', { path: saved.path })}</p>}
+      {saved && saved.of === report?.number && <p className="wl-hint">{t('Gespeichert: {path}', { path: saved.path })}</p>}
       {failure}
     </>
   );
@@ -768,7 +778,7 @@ function Report({ report: r, now }: { report: SyncCheckReport; now: number }) {
       <p className="wl-hint">
         {r.differing > 0
           ? t('Versuche es mit „Alles neu abgleichen“. Hilft das nicht, speichere die Diagnose, damit sich der Fehler finden lässt. Sie enthält keine Inhalte deiner Notizen.')
-          : t('„Jetzt vollständig prüfen“ zeigt ihn und behebt ihn meistens.')}
+          : t('„Jetzt vollständig prüfen“ zeigt, was abweicht, und behebt es meistens.')}
       </p>
     </>
   );

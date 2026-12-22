@@ -32,8 +32,8 @@
 //! 5. **Laufend.** Die Verbindung bleibt offen; alle `poll_ms` und sofort nach
 //!    `Running::notify_changed` wird der eigene Vektor neu geprüft und Neues nachgeschoben.
 //! 6. **Prüfung.** Beim Verbinden und danach nach 30 s ohne Änderung (U5) vergleicht die Seite
-//!    mit der kleineren Gerätekennung die Wurzel, höchstens einmal je 24 h gründlich mit
-//!    Reparatur; dazu Aufträge von `Running::check_now` und `resync_all` (`check`).
+//!    mit der kleineren Gerätekennung die Wurzel und repariert bei einem Unterschied, höchstens
+//!    einmal je 24 h gründlich; dazu Aufträge von `Running::check_now` und `resync_all` (`check`).
 //!
 //! Geschrieben wird in einer eigenen Aufgabe, gelesen in einer anderen (Puffer: 4 Nachrichten);
 //! die Sitzung wartet nie auf das Schreiben, deshalb blockieren sich zwei Seiten nicht, die
@@ -365,14 +365,14 @@ fn behind_own_history(own: &Hello, theirs: &Hello, name: &str) -> Option<String>
     let seq = |h: &Hello, d: &str| h.vector.get(d).copied().unwrap_or(0);
     if seq(theirs, &own.device_id) > seq(own, &own.device_id) {
         return Some(tr!(
-            "Abgleich mit {name} pausiert: Dieses Gerät ist hinter seinem eigenen Stand (Kopie der Bibliothek oder Sicherung von Hand zurückgespielt?). Bitte auf diesem Gerät der Bibliothek neu beitreten.",
-            "Sync with {name} paused: this device is behind its own history (copy of the library or backup restored by hand?). Please rejoin the library on this device."
+            "Dieses Gerät benutzt eine ältere Kopie der Bibliothek, etwa aus einer von Hand zurückgespielten Sicherung. Bitte auf diesem Gerät der Bibliothek von {name} neu beitreten.",
+            "This device is using an older copy of the library, for example from a backup restored by hand. Please join the library of {name} again on this device."
         ));
     }
     if seq(own, &theirs.device_id) > seq(theirs, &theirs.device_id) {
         return Some(tr!(
-            "Abgleich mit {name} pausiert: {name} ist hinter seinem eigenen Stand (Kopie der Bibliothek oder Sicherung von Hand zurückgespielt?). Bitte auf {name} der Bibliothek neu beitreten.",
-            "Sync with {name} paused: {name} is behind its own history (copy of the library or backup restored by hand?). Please rejoin the library on {name}."
+            "{name} benutzt eine ältere Kopie der Bibliothek, etwa aus einer von Hand zurückgespielten Sicherung. Bitte auf {name} der Bibliothek neu beitreten.",
+            "{name} is using an older copy of the library, for example from a backup restored by hand. Please join the library again on {name}."
         ));
     }
     None
@@ -974,7 +974,12 @@ impl Exchange {
             .hooks
             .auto_check_quiet_ms
             .map_or(AUTO_CHECK_QUIET, Duration::from_millis);
-        self.quiet_deadline = Some(tokio::time::Instant::now() + quiet);
+        self.arm_check(quiet);
+    }
+
+    /// Nächste automatische Prüfung in `wait`, sofern sich bis dahin nichts ändert.
+    pub(crate) fn arm_check(&mut self, wait: Duration) {
+        self.quiet_deadline = Some(tokio::time::Instant::now() + wait);
         self.quiet_vectors = (self.own.clone(), self.known.clone());
     }
 
@@ -1207,6 +1212,15 @@ impl Exchange {
             }
             Msg::RepairReq { keys } => self.on_repair_req(keys).await?,
             Msg::Repair(pkg) => self.on_repair(pkg).await?,
+            Msg::CheckDone {
+                equal,
+                repaired,
+                open,
+                checked_at,
+            } => {
+                self.on_check_done(equal, repaired, open, checked_at)
+                    .await?
+            }
             Msg::Resync => self.on_resync().await?,
             Msg::ResyncDone => self.on_resync_done()?,
             // Ein Schnappschuss wird nur auf eine Begrüßung mit `joining` geliefert, nie mitten in
@@ -1611,9 +1625,9 @@ mod tests {
         let b_clone = hello("b", &[("a", 5), ("b", 7)]);
         // Der Klon sieht sich selbst hinten, A sieht den Klon hinten.
         let t = behind_own_history(&b_clone, &a, "A").unwrap();
-        assert!(t.contains("Dieses Gerät ist hinter"), "{t}");
+        assert!(t.contains("Dieses Gerät benutzt eine ältere Kopie"), "{t}");
         let t = behind_own_history(&a, &b_clone, "B").unwrap();
-        assert!(t.contains("B ist hinter"), "{t}");
+        assert!(t.contains("B benutzt eine ältere Kopie"), "{t}");
         // Im Betrieb: Was A von B kennt, hat B selbst auch.
         let b = hello("b", &[("a", 3), ("b", 9), ("c", 4)]);
         assert_eq!(behind_own_history(&a, &b, "B"), None);

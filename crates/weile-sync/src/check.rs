@@ -19,6 +19,7 @@
 //!    steigt nie. Danach prüfen beide fehlende Anhänge neu; geholt wird wie sonst.
 //! 4. **Stufe 2:** Ist bei P kein Anhang mehr unterwegs, vergleicht P erneut (Schritt 1 und 2
 //!    ohne `integrity_check`). Was dann noch abweicht, steht in [`CheckReport::differing`].
+//! 5. P schickt G das Ergebnis (`CheckDone`, nur Zahlen): Beide Seiten zeigen denselben Stand.
 //!
 //! Zurückgehaltene Dokumente (Regel 4.9) stehen nicht in den Prüfwerten der haltenden Seite und
 //! werden nicht repariert (`objects_for_keys` liefert sie nicht); kennt die Gegenstelle ein solches
@@ -54,11 +55,14 @@
 //! Änderung startet die Ruhezeit neu. Ohne Änderung wird nicht erneut geprüft. Gründlich (mit
 //! `integrity_check` und Reparatur) wird geprüft, wenn die letzte gründliche
 //! Prüfung mit dieser Gegenstelle (`sync_peers.last_check`) 24 h oder länger her ist und keine
-//! Anhangdatei fehlt; sonst nur die Wurzel (ein Wert je Richtung, ohne Reparatur). Das Ergebnis
-//! steht für die Statusanzeige im Knoten.
+//! Anhangdatei fehlt; sonst nur die Wurzel (ein Wert je Richtung). Findet dieser kurze Vergleich
+//! einen Unterschied, folgt in derselben Sitzung von selbst eine Prüfung mit Reparatur, je
+//! Gegenstelle höchstens eine in [`AUTO_REPAIR_INTERVAL`]; bis dahin gilt der Unterschied als
+//! vorläufig und wird nicht gemeldet. Was die Reparatur nicht behebt, wird gemeldet und erst nach der
+//! nächsten Änderung wieder geprüft. Das Ergebnis steht für die Statusanzeige im Knoten.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,12 +87,20 @@ use crate::{Result, SyncError};
 pub(crate) const AUTO_CHECK_QUIET: Duration = Duration::from_secs(30);
 /// Höchstens alle 24 h automatisch gründlich prüfen.
 pub(crate) const DEEP_CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+/// Eine automatische Reparatur je Gegenstelle höchstens so oft.
+pub(crate) const AUTO_REPAIR_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Höchstens so viele Schlüssel je `RepairReq`.
 const MAX_REPAIR_KEYS: usize = 1000;
+
+/// Nummer des nächsten Berichts seit dem Start der App.
+static NEXT_REPORT: AtomicU64 = AtomicU64::new(1);
 
 /// Ergebnis einer Prüfung.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CheckReport {
+    /// Laufende Nummer seit dem Start der App: Der größere Bericht ist der neuere, auch wenn die Uhr
+    /// inzwischen zurückgestellt wurde.
+    pub number: u64,
     /// Beide Seiten haben dieselbe Wurzel (nach der Reparatur).
     pub equal: bool,
     /// Geprüfte Objekte dieses Geräts: Dokumente (auch im Papierkorb), Personen, Anhänge.
@@ -97,7 +109,9 @@ pub struct CheckReport {
     pub attachments: usize,
     /// Objekte, die nach Stufe 1 nicht mehr abweichen.
     pub repaired: usize,
-    /// Objektschlüssel, die nach der Reparatur noch abweichen.
+    /// So viele Objekte weichen nach der Reparatur noch ab.
+    pub open: usize,
+    /// Ihre Schlüssel; leer, wenn die Gegenstelle geprüft hat: Sie nennt nur die Zahl.
     pub differing: Vec<String>,
     pub checked_at: i64,
     /// Prüfwerte der abweichenden Objekte (dieses Gerät, Gegenstelle) für die Diagnose.
@@ -106,6 +120,22 @@ pub struct CheckReport {
 }
 
 impl CheckReport {
+    fn new(equal: bool, counts: (usize, usize, usize), repaired: usize, diff: Diff) -> Self {
+        let (documents, people, attachments) = counts;
+        CheckReport {
+            number: NEXT_REPORT.fetch_add(1, Ordering::SeqCst),
+            equal,
+            documents,
+            people,
+            attachments,
+            repaired,
+            open: diff.len(),
+            differing: diff.keys().cloned().collect(),
+            checked_at: now_ms(),
+            digests: diff,
+        }
+    }
+
     /// Bericht und die Prüfwerte der abweichenden Objekte als JSON, ohne Inhalt: nur Kennungen
     /// und Prüfwerte. Schlüssel, die fremde Kennungen enthalten (Mail-Kennung, iCalendar-UID),
     /// erscheinen gehasht.
@@ -123,6 +153,7 @@ impl CheckReport {
             "people": self.people,
             "attachments": self.attachments,
             "repaired": self.repaired,
+            "open": self.open,
             "checked_at": self.checked_at,
             "differing": objects,
         })
@@ -195,8 +226,6 @@ struct Question {
     thorough: bool,
     /// Vektor, für den die Prüfwerte der Gegenstelle stehen.
     vector: BTreeMap<String, i64>,
-    /// Ihre Wurzel.
-    root: String,
 }
 
 /// Laufender Auftrag dieser Seite.
@@ -462,22 +491,6 @@ impl Exchange {
                 .update_peer(&self.peer, move |p| p.last_check = Some(now))
                 .await?;
         }
-        // Auch wer nur antwortet, weiß dann, dass alles gleich ist. Bei einem Unterschied steht das
-        // Ergebnis erst nach der Reparatur fest, und das kennt nur die prüfende Seite.
-        if own.digest.root == question.root && same_state(&own.vector, &question.vector) {
-            let (documents, people, attachments) = counts(&own.objects);
-            self.note_report(CheckReport {
-                equal: true,
-                documents,
-                people,
-                attachments,
-                repaired: 0,
-                differing: Vec::new(),
-                checked_at: now_ms(),
-                digests: Diff::new(),
-            })
-            .await?;
-        }
         self.check.answered_incomplete = own.files_missing.then_some(own.arrived);
         self.check.cache = Some(own.objects);
         self.send(&Msg::DigestRoot {
@@ -551,7 +564,6 @@ impl Exchange {
                 integrity: integrity || before,
                 thorough,
                 vector,
-                root: digest.root,
             });
             return Ok(());
         }
@@ -589,6 +601,9 @@ impl Exchange {
         let buckets: BTreeSet<u8> = differing_buckets(&local, &digest).into_iter().collect();
         if !active.repair || buckets.is_empty() {
             return self.finish(false, Diff::new()).await;
+        }
+        if stage == 1 {
+            self.node.repair_started(&self.peer);
         }
         active.phase = Phase::Buckets {
             stage,
@@ -764,19 +779,13 @@ impl Exchange {
             .as_ref()
             .map_or(0, |f| f.keys().filter(|k| !diff.contains_key(*k)).count());
         self.check.unequal = (!equal).then_some(active.arrived);
-        let now = now_ms();
-        let (documents, people, attachments) = active.counts;
-        let report = CheckReport {
-            equal,
-            documents,
-            people,
-            attachments,
-            repaired,
-            differing: diff.keys().cloned().collect(),
-            checked_at: now,
-            digests: diff,
-        };
+        if !equal && !active.repair {
+            self.repair_later();
+            return Ok(());
+        }
+        let report = CheckReport::new(equal, active.counts, repaired, diff);
         if active.deep {
+            let now = report.checked_at;
             self.node
                 .update_peer(&self.peer, move |p| p.last_check = Some(now))
                 .await?;
@@ -787,10 +796,57 @@ impl Exchange {
             .checks_done
             .fetch_add(1, Ordering::SeqCst);
         self.note_report(report.clone()).await?;
+        self.send(&Msg::CheckDone {
+            equal,
+            repaired: report.repaired,
+            open: report.open,
+            checked_at: report.checked_at,
+        })?;
         if let Some(tx) = active.reply {
             let _ = tx.send(Ok(report));
         }
         Ok(())
+    }
+
+    /// Der kurze Vergleich fand einen Unterschied: Die Prüfung mit Reparatur folgt gleich, oder, wenn
+    /// die letzte noch nicht lange her ist, sobald sie wieder darf. Gemeldet wird erst ihr Ergebnis.
+    fn repair_later(&mut self) {
+        if let Some(wait) = self.node.auto_repair_in(&self.peer) {
+            let stats = &self.node.hooks.stats;
+            stats.checks_done.fetch_add(1, Ordering::SeqCst);
+            self.arm_check(wait);
+            return;
+        }
+        // Ein wartender Auftrag repariert ohnehin.
+        if self.check.queue.is_empty() {
+            self.check.queue.push_back(Job {
+                kind: JobKind::Check {
+                    integrity: true,
+                    repair: true,
+                },
+                reply: None,
+                discarded: Arc::default(),
+            });
+        }
+    }
+
+    /// Die Gegenstelle hat geprüft und nennt das Ergebnis. Die Zahlen der Objekte sind die eigenen, aus
+    /// denen die letzte Antwort auf `DigestRoot` entstand.
+    pub(crate) async fn on_check_done(
+        &mut self,
+        equal: bool,
+        repaired: usize,
+        open: usize,
+        checked_at: i64,
+    ) -> Result<()> {
+        let Some(cache) = self.check.cache.as_ref() else {
+            return Err(unexpected());
+        };
+        let mut report = CheckReport::new(equal, counts(cache), repaired, Diff::new());
+        report.open = open;
+        // Eine vorgehende Uhr dort soll hier keine Zeit in der Zukunft zeigen.
+        report.checked_at = checked_at.clamp(0, report.checked_at);
+        self.note_report(report).await
     }
 
     /// Merkt sich das Ergebnis für die Statusanzeige. Ist alles gleich, ist auch erledigt, was sich

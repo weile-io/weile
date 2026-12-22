@@ -61,7 +61,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use weile_core::{tr, ImportReport, LibraryView, Store, SyncObject, SyncPeer};
 
 use crate::attachments::{blocking, blocking_result};
-use crate::check::{CheckReport, Job, JobKind};
+use crate::check::{CheckReport, Job, JobKind, AUTO_REPAIR_INTERVAL};
 use crate::hello::{clean, Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
 use crate::leftovers::sweep;
 use crate::pairing::{
@@ -268,6 +268,8 @@ pub struct TestHooks {
     pub clock_offset_ms: Option<i64>,
     /// Andere Ruhezeit (ms) vor der automatischen Prüfung (sonst `AUTO_CHECK_QUIET`).
     pub auto_check_quiet_ms: Option<u64>,
+    /// Anderer Abstand (ms) zwischen automatischen Reparaturen (sonst `AUTO_REPAIR_INTERVAL`).
+    pub auto_repair_ms: Option<u64>,
     /// Die laufende Sitzung zu dieser Gerätekennung bleibt vor ihrem nächsten Schritt stehen,
     /// solange sie hier steht (`TestStats::held_sessions` zählt die stehenden).
     pub hold_session: Option<Arc<Mutex<Option<String>>>>,
@@ -495,7 +497,7 @@ impl Running {
     }
 
     /// Ergebnis der letzten Prüfung mit dieser Gegenstelle seit dem Start, gleich wer sie begonnen hat.
-    /// Von einer Prüfung der Gegenstelle ist hier nur bekannt, wenn alles gleich war.
+    /// Von einer Prüfung der Gegenstelle ist hier nur die Zahl der Abweichungen bekannt.
     pub fn last_report(&self, device_id: &str) -> Option<CheckReport> {
         lock_plain(&self.node.reports).get(device_id).cloned()
     }
@@ -884,8 +886,10 @@ pub(crate) struct Node {
     /// Die eigene Datenbank ist beschädigt (Text von `integrity_check`): kein Abgleich mehr, bis
     /// der Knoten neu startet.
     damaged: Mutex<Option<String>>,
-    /// Ergebnis der letzten automatischen Prüfung je Gegenstelle (für die Statusanzeige).
+    /// Ergebnis der letzten Prüfung je Gegenstelle (für die Statusanzeige).
     pub(crate) reports: Mutex<HashMap<String, CheckReport>>,
+    /// Beginn der letzten Reparatur je Gegenstelle.
+    repairs: Mutex<HashMap<String, tokio::time::Instant>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// Abgewiesene Verbindungen insgesamt und je gekoppelter Gegenstelle.
     rejected: AtomicU32,
@@ -1046,6 +1050,7 @@ impl Node {
             work: Arc::default(),
             damaged: Mutex::new(None),
             reports: Mutex::new(HashMap::new()),
+            repairs: Mutex::default(),
             tasks: Mutex::new(Vec::new()),
             rejected: AtomicU32::new(0),
             rejected_by: Mutex::new(HashMap::new()),
@@ -1676,6 +1681,22 @@ impl Node {
         (!self.pairing.swap(true, Ordering::SeqCst)).then_some(PairingSlot(&self.pairing))
     }
 
+    /// Eine Reparatur mit dieser Gegenstelle beginnt.
+    pub(crate) fn repair_started(&self, device_id: &str) {
+        lock_plain(&self.repairs).insert(device_id.to_string(), tokio::time::Instant::now());
+    }
+
+    /// Wie lange die nächste automatische Reparatur mit dieser Gegenstelle noch warten muss; `None`: sie
+    /// darf sofort.
+    pub(crate) fn auto_repair_in(&self, device_id: &str) -> Option<Duration> {
+        let every = self
+            .hooks
+            .auto_repair_ms
+            .map_or(AUTO_REPAIR_INTERVAL, Duration::from_millis);
+        let last = lock_plain(&self.repairs).get(device_id)?.elapsed();
+        every.checked_sub(last).filter(|left| !left.is_zero())
+    }
+
     /// Die Gegenstelle ist entfernt (hier oder im Verbund): Sitzung beenden, Wächter wecken (er
     /// endet dann), Statusangaben vergessen.
     pub(crate) fn forget_peer(&self, device_id: &str) {
@@ -1691,6 +1712,7 @@ impl Node {
         }
         lock_plain(&self.epochs).remove(device_id);
         lock_plain(&self.reports).remove(device_id);
+        lock_plain(&self.repairs).remove(device_id);
         for failed in lock_plain(&self.wants).values_mut() {
             failed.remove(device_id);
         }

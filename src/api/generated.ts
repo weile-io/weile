@@ -514,16 +514,20 @@ error: string | null, };
  */
 export type SyncCheckReport = { 
 /**
+ * Laufende Nummer seit dem Start der App: Die größere ist das neuere Ergebnis.
+ */
+number: number, 
+/**
  * Beide Geräte haben (nach der Reparatur) denselben Stand.
  */
 equal: boolean, documents: number, people: number, attachments: number, repaired: number, 
 /**
- * So viele Einträge weichen weiter ab. 0 trotz Unterschied: Die kurze automatische Prüfung stellt nur
- * fest, dass es einen gibt.
+ * So viele Einträge weichen weiter ab.
  */
 differing: number, 
 /**
- * Bis zu [`MAX_TITLES`] davon, die Notizen oder Themen sind: Titel, sonst Anfang des Textes.
+ * Bis zu [`MAX_TITLES`] davon, die Notizen oder Themen sind: Titel, sonst Anfang des Textes. Leer,
+ * wenn das andere Gerät geprüft hat: Es nennt nur die Zahl.
  */
 titles: Array<string>, checkedAt: number, };
 

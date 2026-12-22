@@ -60,6 +60,14 @@ pub(crate) enum Msg {
     },
     /// Datensätze zur Reparatur (Teil einer Antwort oder unaufgefordert vor `RepairReq`).
     Repair(ChangePackage),
+    /// Ergebnis einer Prüfung für die Seite, die nur geantwortet hat: `open` Objekte weichen nach der
+    /// Reparatur noch ab. Nur Zahlen, keine Schlüssel oder Titel.
+    CheckDone {
+        equal: bool,
+        repaired: usize,
+        open: usize,
+        checked_at: i64,
+    },
     /// Vollständiger Neuabgleich: Die Gegenstelle schickt alles erneut und meldet danach
     /// `ResyncDone`.
     Resync,
@@ -116,6 +124,7 @@ impl Msg {
             Msg::DigestObjects { .. } => "digest_objects",
             Msg::RepairReq { .. } => "repair_req",
             Msg::Repair(_) => "repair",
+            Msg::CheckDone { .. } => "check_done",
             Msg::Resync => "resync",
             Msg::ResyncDone => "resync_done",
             Msg::AttReq { .. } => "att_req",

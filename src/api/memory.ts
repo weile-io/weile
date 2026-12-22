@@ -264,8 +264,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     return clone(sync);
   };
   const running = { enabled: true, paused: false, running: true, error: null, problem: null };
+  let reports = 0;
   const checked = (call: string, deviceId: string) => {
-    const report = { equal: true, documents: docs.size, people: people.size, attachments: attachments.size, repaired: 0, differing: 0, titles: [], checkedAt: clock() };
+    const report = { number: ++reports, equal: true, documents: docs.size, people: people.size, attachments: attachments.size, repaired: 0, differing: 0, titles: [], checkedAt: clock() };
     changeSync(`${call}:${deviceId}`, (s) => ({ peers: s.peers.map((p) => (p.deviceId === deviceId ? { ...p, lastCheck: report } : p)) }));
     return report;
   };

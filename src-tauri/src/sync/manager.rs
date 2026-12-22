@@ -197,7 +197,7 @@ impl State {
     /// Behält den neueren Bericht.
     fn note_report(&mut self, s: &Store, id: &str, report: CheckReport) {
         let known = self.reports.get(id);
-        if known.is_none_or(|(r, _)| r.checked_at < report.checked_at) {
+        if known.is_none_or(|(r, _)| r.number < report.number) {
             let view = SyncCheckReport::new(s, &report);
             self.reports.insert(id.to_string(), (report, view));
         }
@@ -695,7 +695,9 @@ impl Manager {
             busy,
             generation,
             addresses: match run {
-                Some(_) => own_addresses(state.found.iter().flat_map(|f| &f.addrs)),
+                Some(_) => {
+                    super::addresses::own_addresses(state.found.iter().flat_map(|f| &f.addrs))
+                }
                 None => Vec::new(),
             },
             found: found.collect(),
@@ -1277,39 +1279,6 @@ impl Inner {
         })
         .await
     }
-}
-
-/// Private IPv4-Adressen dieses Geräts, die wahrscheinlichste zuerst: die, über die das System die
-/// gefundenen Geräte erreichte, dann die für die Suche im Netz, dann die der üblichen Heimnetze.
-/// `connect` legt bei UDP nur den Weg fest und schickt nichts.
-fn own_addresses<'a>(found: impl Iterator<Item = &'a SocketAddr>) -> Vec<String> {
-    let usual = [
-        [224, 0, 0, 251],
-        [192, 168, 0, 1],
-        [192, 168, 1, 1],
-        [192, 168, 178, 1],
-        [10, 0, 0, 1],
-        [172, 16, 0, 1],
-    ];
-    let found = found.filter(|a| a.is_ipv4()).take(8).copied();
-    let through = |to: SocketAddr| {
-        let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-        socket.connect(to).ok()?;
-        Some(socket.local_addr().ok()?.ip())
-    };
-    let to = found.chain(usual.map(|ip| (ip, 5353).into()));
-    private_ipv4(to.filter_map(through))
-}
-
-/// Nur private IPv4-Adressen, jede einmal, in der gegebenen Reihenfolge.
-fn private_ipv4(ips: impl Iterator<Item = IpAddr>) -> Vec<String> {
-    let mut own = Vec::new();
-    for ip in ips {
-        if matches!(ip, IpAddr::V4(ip) if ip.is_private()) && !own.contains(&ip) {
-            own.push(ip);
-        }
-    }
-    own.iter().map(IpAddr::to_string).collect()
 }
 
 fn load_settings(s: &Store, env: Env, host: &str) -> weile_core::Result<Settings> {
@@ -2033,21 +2002,6 @@ mod tests {
             let v = r2.get_setting(k).unwrap().unwrap_or_default().to_string();
             assert!(!v.contains(&hex[hex.len() - 16..]));
         }
-    }
-
-    #[test]
-    fn own_addresses_are_private_and_unique() {
-        let ips = [
-            "192.168.1.5",
-            "127.0.0.1",
-            "10.8.0.2",
-            "192.168.1.5",
-            "169.254.1.1",
-            "203.0.113.7",
-            "fe80::1",
-        ];
-        let own = private_ipv4(ips.iter().map(|ip| ip.parse().unwrap()));
-        assert_eq!(own, ["192.168.1.5", "10.8.0.2"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

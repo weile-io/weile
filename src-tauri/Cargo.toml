@@ -30,6 +30,8 @@ serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 # Abläufe des Abgleichs (src/sync); dieselbe Laufzeit wie die von Tauri.
 tokio = { version = "1.54.1", features = ["rt", "sync", "macros", "time"] }
+# Netzkarten mit ihren Adressen (steckt über mdns-sd ohnehin im Programm).
+if-addrs = "0.15"
 sys-locale = "0.3.2"
 jiff = "1.1.1"
 # Kalender-Abos (ICS-URL): HTTPS mit rustls (Krypto-Backend aws-lc-rs, siehe ARCHITECTURE.md

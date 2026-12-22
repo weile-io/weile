@@ -148,10 +148,21 @@ describe('Ansicht „Sync“', () => {
     const { api } = await show(syncStatus());
     const both = () => screen.getByText(/dessen Notizen bleiben sollen/);
     expect(both()).toHaveTextContent('„Mit einem Gerät verbinden …“');
-    expect(both()).toHaveTextContent('wird beim ersten Mal ersetzt');
+    expect(both()).toHaveTextContent('werden beim ersten Verbinden ersetzt');
     expect(both()).toHaveTextContent('Sicherung');
     await act(async () => api.putSync(syncStatus({ pairingUntil: NOW + MINUTE })));
-    expect(both()).toBeInTheDocument();
+    // Der Knopf heißt jetzt anders.
+    noButton('Gerät hinzufügen');
+    expect(screen.queryByText(/dessen Notizen bleiben sollen/, { selector: 'p' })).toBeNull();
+    await act(async () => api.putSync(syncStatus({ running: false })));
+    expect(screen.queryByText(/dessen Notizen bleiben sollen/, { selector: 'p' })).toBeNull();
+  });
+
+  it('ist ein Gerät gekoppelt, steht der Hinweis hinter „Weiteres Gerät“', async () => {
+    await show(syncStatus({ peers: [synced()] }));
+    const more = screen.getByText('Weiteres Gerät').closest('details')!;
+    expect(more).not.toHaveAttribute('open');
+    expect(more).toHaveTextContent('Dessen Notizen werden beim ersten Verbinden ersetzt');
   });
 
   it('Reihenfolge: Geräte, dieses Gerät, Erweitert, Verlassen', async () => {
@@ -362,6 +373,19 @@ describe('Prüfen', () => {
     noButton('Diagnose speichern …');
   });
 
+  it('dasselbe Ergebnis noch einmal wird noch einmal vorgelesen', async () => {
+    const { api } = await show(syncStatus({ peers: [synced()] }));
+    let number = 1;
+    api.syncCheck = vi.fn(async () => report({ checkedAt, number: number++ }));
+    const said = () => document.querySelector('[role=status]')!.firstElementChild!;
+    await click('Jetzt vollständig prüfen');
+    const first = said();
+    expect(first).toHaveTextContent('Alles gleich');
+    await click('Jetzt vollständig prüfen');
+    expect(said()).toHaveTextContent('Alles gleich');
+    expect(said()).not.toBe(first);
+  });
+
   it('Abweichungen, mit Diagnose', async () => {
     const { api } = await show(syncStatus({ peers: [synced()] }));
     api.syncResync = vi.fn(async () => differs);
@@ -370,7 +394,7 @@ describe('Prüfen', () => {
     expect(card).toHaveTextContent('7 Einträge weichen noch ab');
     expect(card).toHaveTextContent('Darunter: „Steuer“, „Garten“');
     // Der grüne Zustand daneben wäre falsch.
-    expect(state()).toBe('Mac und dieses Gerät haben nicht denselben Stand');
+    expect(state()).toBe('Mac und dieses Gerät haben nicht denselben Inhalt');
     expect(card).not.toHaveTextContent('Abgeglichen');
     expect(card).toHaveTextContent('2 Abweichungen wurden behoben');
     api.syncSaveDiagnostic = vi.fn(async () => '/home/a/weile-sync-1.json');

@@ -155,9 +155,11 @@ async fn equal_libraries_check_with_one_value() {
     assert_eq!(report.repaired, 0);
     assert!(report.differing.is_empty());
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let one = vec![("digest_root".to_string(), 1)];
-    assert_eq!(delta(&a.hooks.stats.sent_counts(), &sa0), one, "A");
-    assert_eq!(delta(&b.hooks.stats.sent_counts(), &sb0), one, "B");
+    let root = ("digest_root".to_string(), 1);
+    // A sagt B danach noch das Ergebnis.
+    let asked = vec![("check_done".to_string(), 1), root.clone()];
+    assert_eq!(delta(&a.hooks.stats.sent_counts(), &sa0), asked, "A");
+    assert_eq!(delta(&b.hooks.stats.sent_counts(), &sb0), [root], "B");
     assert!(a.peer(&b.id()).unwrap().last_check.unwrap() >= before_check);
     assert!(a.peer(&b.id()).unwrap().last_check.unwrap() >= report.checked_at);
 
@@ -246,20 +248,18 @@ async fn corrupt_database_refuses_sync() {
     assert!(!sb.integrity_problems().unwrap().is_empty());
     let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
     let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
-    connect(&a, &b, true).await;
-    assert!(
-        !has_version(&d.0, "dev-b", &uid),
-        "der normale Abgleich holt sie nicht"
-    );
-    let imports_b = b.hooks.stats.imports.load(Ordering::SeqCst);
-
-    let err = a.run.check_now(&b.id()).await.unwrap_err();
+    // Schon die kurze Prüfung beim Verbinden findet den Unterschied und will reparieren; davor prüfen
+    // beide ihre Datenbank.
+    pair(&a, &b).await;
     let (ia, ib) = (a.id(), b.id());
+    b.connect(&a);
     // Beide Seiten vermerken den Fehler; über die Leitung gehen keine Einzelheiten.
     wait_until(DONE, "Fehler vermerkt", || {
         !a.peer(&ib).unwrap().last_error.is_empty() && !b.peer(&ia).unwrap().last_error.is_empty()
     })
     .await;
+    let imports_b = b.hooks.stats.imports.load(Ordering::SeqCst);
+    let err = a.run.check_now(&ib).await.unwrap_err();
     let remote = a.peer(&ib).unwrap().last_error;
     assert!(!remote.contains("idx_bv_span"), "{remote}");
     assert!(!err.to_string().contains("idx_bv_span"), "{err}");
@@ -852,4 +852,133 @@ async fn automatic_check_waits_for_quiet() {
     let report = a.run.check_now(&b.id()).await.unwrap();
     assert!(report.equal);
     assert_eq!(done(), 3);
+}
+
+/// Schnell prüfen; Reparaturen im Abstand `repair` (sonst wie im Betrieb).
+fn quick(repair: Option<u64>) -> TestHooks {
+    TestHooks {
+        auto_check_quiet_ms: Some(300),
+        auto_repair_ms: repair,
+        ..TestHooks::default()
+    }
+}
+
+fn sent(n: &Node, kind: &str) -> usize {
+    let sent = n.hooks.stats.sent_counts();
+    sent.get(kind).copied().unwrap_or(0)
+}
+
+/// Letztes Ergebnis beider Seiten: gleich, repariert, offen.
+fn outcomes(a: &Node, b: &Node) -> [Option<(bool, usize, usize)>; 2] {
+    [(a, b.id()), (b, a.id())].map(|(n, other)| {
+        let r = n.run.last_report(&other)?;
+        Some((r.equal, r.repaired, r.open))
+    })
+}
+
+/// Ein Schaden heilt ohne Zutun, gleich auf welcher Seite; bis dahin meldet keine Seite einen
+/// Unterschied, und danach kennen beide das Ergebnis.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_check_repairs_by_itself() {
+    for damaged in ["dev-a", "dev-b"] {
+        let d = tmp("check");
+        let (sa, ids) = library(&d.0, 2);
+        let sb = twin(&sa, &d.0, "dev-b");
+        let a = launch(&d.0, sa, "dev-a", quick(None), true).await;
+        let b = launch(&d.0, sb, "dev-b", quick(None), true).await;
+        connect(&a, &b, true).await;
+        let uid = lose_version(&d.0, damaged, &ids[0]);
+        // Eine Änderung stößt die kurze Prüfung an.
+        note(&mut b.store.lock().unwrap(), "neu", now_ms());
+        b.run.notify_changed();
+        wait_until(DONE, "von selbst repariert", || {
+            let now = outcomes(&a, &b);
+            for (equal, _, open) in now.into_iter().flatten() {
+                assert!(equal && open == 0, "vorläufiger Unterschied gemeldet");
+            }
+            now.iter().all(|o| o.is_some_and(|(_, n, _)| n >= 1))
+        })
+        .await;
+        assert!(has_version(&d.0, damaged, &uid));
+        assert_eq!(a.root(), b.root());
+        assert_eq!((sent(&a, "repair_req"), sent(&b, "repair_req")), (1, 0));
+        let [ra, rb] = [(&a, b.id()), (&b, a.id())].map(|(n, o)| n.run.last_report(&o).unwrap());
+        assert_eq!((ra.documents, ra.checked_at), (3, rb.checked_at));
+        assert_eq!(rb.documents, 3);
+    }
+}
+
+/// Der nächste Schaden innerhalb der Frist wartet; gemeldet wird er so lange nicht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_repair_has_a_limit() {
+    let d = tmp("check");
+    let (sa, ids) = library(&d.0, 2);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let a = launch(&d.0, sa, "dev-a", quick(None), true).await;
+    let b = launch(&d.0, sb, "dev-b", quick(None), true).await;
+    connect(&a, &b, true).await;
+    lose_version(&d.0, "dev-b", &ids[0]);
+    assert_eq!(a.run.check_now(&b.id()).await.unwrap().repaired, 1);
+    let uid = lose_version(&d.0, "dev-b", &ids[1]);
+    let done = || a.hooks.stats.checks_done.load(Ordering::SeqCst);
+    let before = done();
+    note(&mut b.store.lock().unwrap(), "neu", now_ms());
+    b.run.notify_changed();
+    wait_until(DONE, "kurz geprüft", || done() > before).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!((done(), sent(&a, "repair_req")), (before + 1, 1));
+    assert!(!has_version(&d.0, "dev-b", &uid));
+    assert_eq!(outcomes(&a, &b), [Some((true, 1, 0)); 2]);
+}
+
+/// Ist die Frist um, folgt die Reparatur ohne eine weitere Änderung.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postponed_repair_follows_by_itself() {
+    let d = tmp("check");
+    let (sa, ids) = library(&d.0, 2);
+    let sb = twin(&sa, &d.0, "dev-b");
+    let a = launch(&d.0, sa, "dev-a", quick(Some(2500)), true).await;
+    let b = launch(&d.0, sb, "dev-b", quick(None), true).await;
+    connect(&a, &b, true).await;
+    a.run.check_now(&b.id()).await.unwrap();
+    lose_version(&d.0, "dev-b", &ids[0]);
+    assert_eq!(a.run.check_now(&b.id()).await.unwrap().repaired, 1);
+    let uid = lose_version(&d.0, "dev-b", &ids[1]);
+    note(&mut b.store.lock().unwrap(), "neu", now_ms());
+    b.run.notify_changed();
+    wait_until(DONE, "nachgeholt", || has_version(&d.0, "dev-b", &uid)).await;
+    wait_until(DONE, "beide wissen es", || {
+        a.root() == b.root() && outcomes(&a, &b).iter().all(|o| o.is_some_and(|o| o.0))
+    })
+    .await;
+}
+
+/// Was sich nicht beheben lässt, melden beide Seiten einmal; danach ist Ruhe, und die Seiten schaukeln
+/// sich nicht auf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unrepairable_difference_is_reported_once() {
+    let d = tmp("check");
+    let (mut sa, _) = library(&d.0, 1);
+    attach(&mut sa, "Plan.bin", &bytes(70_000, 11), now_ms() - MIN);
+    let sb = twin(&sa, &d.0, "dev-b");
+    // Der Anhang kommt immer falsch an.
+    let hooks = || TestHooks {
+        corrupt_every_chunk: true,
+        ..quick(Some(300))
+    };
+    let a = launch(&d.0, sa, "dev-a", hooks(), true).await;
+    let b = launch(&d.0, sb, "dev-b", hooks(), true).await;
+    connect(&a, &b, true).await;
+    wait_until(DONE, "beide kennen den Unterschied", || {
+        outcomes(&a, &b) == [Some((false, 0, 1)); 2]
+    })
+    .await;
+    let [ra, rb] = [(&a, b.id()), (&b, a.id())].map(|(n, o)| n.run.last_report(&o).unwrap());
+    assert_eq!((ra.differing.len(), rb.differing.len()), (1, 0));
+    // Reichlich Zeit für weitere Prüfungen.
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!((sent(&a, "repair_req"), sent(&b, "repair_req")), (1, 0));
+    assert_eq!((sent(&a, "check_done"), sent(&b, "check_done")), (1, 0));
+    let [na, nb] = [(&a, b.id()), (&b, a.id())].map(|(n, o)| n.run.last_report(&o).unwrap());
+    assert_eq!((na.number, nb.number), (ra.number, rb.number));
 }

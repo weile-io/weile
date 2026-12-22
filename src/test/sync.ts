@@ -21,6 +21,7 @@ export const peer = (over: Partial<SyncPeerView> = {}): SyncPeerView => ({
 
 /** Ergebnis einer Prüfung ohne Abweichungen. */
 export const report = (over: Partial<SyncCheckReport> = {}): SyncCheckReport => ({
+  number: 1,
   equal: true,
   documents: 1234,
   people: 56,

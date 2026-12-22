@@ -1087,6 +1087,47 @@ async fn automatic_check_replaces_the_result() {
     }
 }
 
+/// Welches Ergebnis das neuere ist, sagt die laufende Nummer: Eine zurückgestellte Uhr lässt kein altes
+/// stehen, und eine vorgehende kein altes gewinnen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn newer_result_wins_whatever_the_clock_says() {
+    let (a, b) = ends(joined_with(rig(), rig())).await;
+    same(&a, &b).await;
+    let id = a.device();
+    let first = ends(b.manager.check(&id)).await.unwrap();
+    let run = b.manager.inner.state().active.as_ref().unwrap().run.clone();
+    let mut later = run.last_report(&id).unwrap();
+    assert!(later.number >= first.number);
+    let note = |r| {
+        let s = b.store.lock().unwrap();
+        b.manager.inner.state().note_report(&s, &id, r);
+    };
+    let old = later.clone();
+    later.number = u64::MAX;
+    later.checked_at -= 3_600_000;
+    note(later.clone());
+    note(old);
+    let shown = checked(&b, &id).1.unwrap();
+    assert_eq!(
+        (shown.number, shown.checked_at),
+        (later.number, later.checked_at)
+    );
+}
+
+/// Wer nur antwortet, zeigt dasselbe Ergebnis.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_devices_know_the_result() {
+    let (a, b) = ends(joined_with(rig(), rig())).await;
+    a.note("eins");
+    same(&a, &b).await;
+    let own = ends(b.manager.check(&a.device())).await.unwrap();
+    wait("A weiß es", || {
+        let known = checked(&a, &b.device()).1;
+        known.is_some_and(|c| (c.equal, c.documents) == (own.equal, 1))
+    })
+    .await;
+}
+
 /// Bis zu fünf abweichende Notizen mit Titel, ohne Titel mit dem Anfang des Textes; die Zahl gilt für alles.
 #[tokio::test]
 async fn differing_notes_get_titles() {

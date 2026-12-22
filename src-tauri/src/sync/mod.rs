@@ -8,6 +8,7 @@
 //! Einstellungen je Bibliothek und Gerät: `syncEnabled`, `syncPaused`, `syncPort`, `syncName`
 //! (`library::DEVICE_SETTINGS`). Der private Schlüssel steht nie dort.
 
+mod addresses;
 mod commands;
 mod dial;
 mod failure;
@@ -185,16 +186,18 @@ pub struct SyncConnected {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SyncCheckReport {
+    /// Laufende Nummer seit dem Start der App: Die größere ist das neuere Ergebnis.
+    pub number: u64,
     /// Beide Geräte haben (nach der Reparatur) denselben Stand.
     pub equal: bool,
     pub documents: usize,
     pub people: usize,
     pub attachments: usize,
     pub repaired: usize,
-    /// So viele Einträge weichen weiter ab. 0 trotz Unterschied: Die kurze automatische Prüfung stellt nur
-    /// fest, dass es einen gibt.
+    /// So viele Einträge weichen weiter ab.
     pub differing: usize,
-    /// Bis zu [`MAX_TITLES`] davon, die Notizen oder Themen sind: Titel, sonst Anfang des Textes.
+    /// Bis zu [`MAX_TITLES`] davon, die Notizen oder Themen sind: Titel, sonst Anfang des Textes. Leer,
+    /// wenn das andere Gerät geprüft hat: Es nennt nur die Zahl.
     pub titles: Vec<String>,
     pub checked_at: i64,
 }
@@ -202,12 +205,13 @@ pub struct SyncCheckReport {
 impl SyncCheckReport {
     fn new(s: &weile_core::Store, r: &CheckReport) -> Self {
         Self {
+            number: r.number,
             equal: r.equal,
             documents: r.documents,
             people: r.people,
             attachments: r.attachments,
             repaired: r.repaired,
-            differing: r.differing.len(),
+            differing: r.open,
             titles: titles(s, &r.differing),
             checked_at: r.checked_at,
         }

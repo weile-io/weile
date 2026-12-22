@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import type { SyncPeerProblem, SyncStartProblem, SyncStatus } from '../api/types';
 import { peer, report, syncOff, syncStatus } from '../test/sync';
@@ -40,7 +40,7 @@ describe('Zustandszeile', () => {
     ['Pause, dann entfernt', syncStatus({ peers: [away({ problem: 'refused_there', paused: 'Bitte aktualisieren' })] }), 'action', 'Dieses Gerät ist auf Mac nicht mehr eingetragen'],
     ['Pause, Grund noch nicht gemeldet', syncStatus({ peers: [away({ problem: null, paused: 'Bitte aktualisieren' })] }), 'action', 'Abgleich mit Mac ruht'],
     ['verbunden mit Fehler', syncStatus({ peers: [synced({ problem: 'other', lastError: 'x' })] }), 'action', 'Mit Mac verbunden, aber etwas ließ sich nicht übertragen'],
-    ['Prüfung fand Unterschiede', syncStatus({ peers: [synced({ lastCheck: report({ equal: false, differing: 3 }) })] }), 'action', 'Mac und dieses Gerät haben nicht denselben Stand'],
+    ['Prüfung fand Unterschiede', syncStatus({ peers: [synced({ lastCheck: report({ equal: false, differing: 3 }) })] }), 'action', 'Mac und dieses Gerät haben nicht denselben Inhalt'],
     ['danach wieder gleich', syncStatus({ peers: [synced({ lastCheck: report() })] }), 'synced', 'Abgeglichen mit Mac · vor 2 Min.'],
   ])('%s', (_name, status, kind, text) => {
     expect(line(status)).toMatchObject({ kind, text });
@@ -98,6 +98,34 @@ describe('useSync', () => {
     expect(await screen.findByText('neu')).toBeInTheDocument();
     await act(async () => late(syncStatus({ name: 'alt' })));
     expect(screen.getByText('neu')).toBeInTheDocument();
+  });
+
+  it('das neuere Ergebnis sagt die laufende Nummer, nicht die Uhr; ein entferntes Gerät nimmt seines mit', async () => {
+    const api = createMemoryApi(() => NOW);
+    const With = () => {
+      const { status, checks, check } = useSync(api);
+      const p = status?.peers[0];
+      return (
+        <button type="button" onClick={() => void check('dev-mac', 'check')}>
+          {p ? `${p.lastCheck?.number ?? 'keins'} ${checks['dev-mac'] ? 'geprüft' : ''}` : 'leer'}
+        </button>
+      );
+    };
+    render(<With />);
+    const shown = (text: string) => waitFor(() => expect(screen.getByRole('button')).toHaveTextContent(text));
+    // Der Zustand nennt das Ergebnis noch nicht; die Uhr wurde inzwischen zurückgestellt.
+    const old = syncStatus({ peers: [synced({ lastCheck: report({ number: 1, checkedAt: NOW + HOUR }) })] });
+    await act(async () => api.putSync(old));
+    api.syncCheck = async () => report({ number: 2, checkedAt: NOW });
+    await act(async () => screen.getByRole('button').click());
+    await shown('2 geprüft');
+    await act(async () => api.putSync(syncStatus({ peers: [synced({ lastCheck: report({ number: 3, checkedAt: NOW - HOUR }) })] })));
+    await shown('3 geprüft');
+    await act(async () => api.putSync(syncStatus()));
+    await shown('leer');
+    await act(async () => api.putSync(syncStatus({ peers: [synced()] })));
+    await shown('keins');
+    expect(screen.getByRole('button')).not.toHaveTextContent('geprüft');
   });
 
   it('reißt die Verbindung ab, zählt „nicht erreichbar seit“ ab jetzt', async () => {

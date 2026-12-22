@@ -19,7 +19,7 @@ export interface Check {
   doing: CheckKind | null;
   /** Warum es kein Ergebnis gibt. */
   error: unknown;
-  /** Zeitpunkt des Ergebnisses, das bei einem Fehler schon da war: Ein anderes überholt den Fehler. */
+  /** Nummer des Ergebnisses, das bei einem Fehler schon da war: Ein anderes überholt den Fehler. */
   before: number | null;
 }
 
@@ -54,7 +54,7 @@ function createShared(api: WeileApi): Shared {
   const reports = new Map<string, SyncCheckReport>();
   const withReport = (p: SyncPeerView): SyncPeerView => {
     const own = reports.get(p.deviceId);
-    return own && (p.lastCheck?.checkedAt ?? -1) < own.checkedAt ? { ...p, lastCheck: own } : p;
+    return own && (p.lastCheck?.number ?? -1) < own.number ? { ...p, lastCheck: own } : p;
   };
 
   const set = (next: SyncState) => {
@@ -64,12 +64,16 @@ function createShared(api: WeileApi): Shared {
   const adopt = (status: SyncStatus | null) => {
     asked++; // was noch unterwegs ist, ist älter
     const before = state.status?.peers ?? [];
+    // Ein entferntes Gerät kann mit derselben Kennung wiederkommen; Altes gilt dann nicht mehr.
+    const known = new Set(status?.peers.map((p) => p.deviceId));
+    for (const kept of [reports, lost]) for (const id of kept.keys()) if (!known.has(id)) kept.delete(id);
+    const checks = Object.fromEntries(Object.entries(state.checks).filter(([id]) => known.has(id)));
     const peers = status?.peers.map(withReport).map((p) => {
       if (!p.connected && before.some((b) => b.deviceId === p.deviceId && b.connected)) lost.set(p.deviceId, Date.now());
       const at = p.connected ? undefined : lost.get(p.deviceId);
       return at === undefined ? p : { ...p, lastSeen: Math.max(p.lastSeen ?? 0, at) };
     });
-    set({ ...state, status: status && { ...status, peers: peers! }, failure: null });
+    set({ ...state, checks, status: status && { ...status, peers: peers! }, failure: null });
   };
   const load = async () => {
     const mine = ++asked;
@@ -81,7 +85,7 @@ function createShared(api: WeileApi): Shared {
     }
   };
   const check = async (deviceId: string, what: CheckKind) => {
-    const last = () => state.status?.peers.find((p) => p.deviceId === deviceId)?.lastCheck?.checkedAt ?? null;
+    const last = () => state.status?.peers.find((p) => p.deviceId === deviceId)?.lastCheck?.number ?? null;
     const note = (c: Check) => set({ ...state, checks: { ...state.checks, [deviceId]: c } });
     note({ doing: what, error: null, before: null });
     try {
@@ -198,7 +202,7 @@ function peerTrouble(p: SyncPeerView): string | null {
 }
 
 /** Die letzte Prüfung fand Unterschiede; das gilt, bis eine spätere keine mehr findet. */
-const uneven = (p: SyncPeerView) => (p.lastCheck?.equal === false ? t('{name} und dieses Gerät haben nicht denselben Stand', { name: p.name }) : null);
+const uneven = (p: SyncPeerView) => (p.lastCheck?.equal === false ? t('{name} und dieses Gerät haben nicht denselben Inhalt', { name: p.name }) : null);
 
 /** Nach der Begrüßung (`lastSeen`) ist der Abgleich erst fertig, wenn auch `lastSync` so weit ist. */
 const syncing = (p: SyncPeerView) => p.connected && (p.lastSync === null || (p.lastSeen ?? 0) > p.lastSync);
