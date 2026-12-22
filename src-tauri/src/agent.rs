@@ -358,7 +358,7 @@ pub fn set_port<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<Status, Str
     status(app)
 }
 
-fn validate_port(port: u16) -> Result<(), String> {
+pub(crate) fn validate_port(port: u16) -> Result<(), String> {
     if port < 1024 {
         return Err(tr!(
             "Der Port muss zwischen 1024 und 65535 liegen.",

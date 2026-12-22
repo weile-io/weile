@@ -576,27 +576,29 @@ pub struct PeerStatus {
 impl Running {
     /// Zustand aller gekoppelten Gegenstellen (Reihenfolge wie `sync_peers`). `open_conflicts`
     /// und `open_questions` gelten für die ganze Bibliothek, stehen also bei jeder Gegenstelle
-    /// gleich. Ist die Bibliothek nicht lesbar, ist die Liste leer.
+    /// gleich. Ist die Bibliothek nicht lesbar, ist die Liste leer. Wartet, bis sie frei ist; wer
+    /// das nicht darf, sperrt sie selbst und ruft [`Running::status_of`].
     pub fn status(&self) -> Vec<PeerStatus> {
-        let read = || -> Result<_> {
-            let s = lock(&self.node.store)?;
-            let mut peers = Vec::new();
-            for p in s.sync_peers()? {
-                if !s.peer_removed(&p.fingerprint)? {
-                    peers.push(p);
-                }
+        let read = || self.status_of(&*lock(&self.node.store)?);
+        read().unwrap_or_default()
+    }
+
+    /// Wie [`Running::status`] für Aufrufer, die die Bibliothek dieses Knotens (`Config::store`)
+    /// schon gesperrt haben.
+    pub fn status_of(&self, s: &Store) -> Result<Vec<PeerStatus>> {
+        let mut peers = Vec::new();
+        for p in s.sync_peers()? {
+            if !s.peer_removed(&p.fingerprint)? {
+                peers.push(p);
             }
-            Ok((peers, s.sync_conflicts()?.len(), s.purge_questions()?.len()))
-        };
-        let Ok((peers, conflicts, questions)) = read() else {
-            return Vec::new();
-        };
+        }
+        let (conflicts, questions) = (s.sync_conflicts()?.len(), s.purge_questions()?.len());
         let connected: HashSet<String> = lock_plain(&self.node.sessions).keys().cloned().collect();
         let paused = lock_plain(&self.node.paused).clone();
         let problems = lock_plain(&self.node.problems).clone();
         let skew = lock_plain(&self.node.skew).clone();
         let rejected = lock_plain(&self.node.rejected_by).clone();
-        peers
+        Ok(peers
             .into_iter()
             .map(|p| PeerStatus {
                 connected: connected.contains(&p.device_id),
@@ -612,7 +614,7 @@ impl Running {
                 name: p.name,
                 device_id: p.device_id,
             })
-            .collect()
+            .collect())
     }
 
     /// Nimmt für die Zeit `for_` Kopplungen anderer Geräte an (höchstens einen Tag; `None` =
@@ -743,7 +745,8 @@ impl Drop for Running {
 /// was von abgebrochener Arbeit liegen geblieben ist und niemand mehr braucht (siehe `leftovers`);
 /// lässt sich die Bibliothek nicht lesen, bleibt alles liegen.
 pub async fn start(config: Config) -> Result<Running> {
-    let device_id = own_device_id(&config.store)?;
+    let store = config.store.clone();
+    let device_id = blocking_result(move || own_device_id(&store)).await?;
     let listener = TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
     let db_dir = config.db_dir.clone();
@@ -767,6 +770,9 @@ pub async fn start(config: Config) -> Result<Running> {
     }
     let accept = node.clone();
     node.spawn(async move { accept_loop(accept, listener).await });
+    // Schon hier: Scheitert der Rest oder wird der Start abgebrochen, hört der Knoten auf.
+    let running = Running { addr, node };
+    let node = &running.node;
     let known: Vec<String> = with_store(&node.store, |s| {
         Ok(s.sync_peers()?
             .into_iter()
@@ -778,7 +784,7 @@ pub async fn start(config: Config) -> Result<Running> {
     for id in known {
         node.keep(&id, false);
     }
-    Ok(Running { addr, node })
+    Ok(running)
 }
 
 /// Eigene Gerätekennung; ohne sie kein Abgleich.
@@ -2051,7 +2057,7 @@ where
 /// letzte Änderung folgt immer noch eine Meldung.
 async fn announce_status(node: Arc<Node>, mut dirty: watch::Receiver<u64>) {
     let mut stop = node.stop_signal();
-    loop {
+    while !*stop.borrow() {
         tokio::select! {
             _ = stop.changed() => return,
             _ = dirty.changed() => node.events.send(NodeEvent::StatusChanged),
@@ -2070,7 +2076,8 @@ fn backoff(previous: Duration) -> Duration {
 
 async fn accept_loop(node: Arc<Node>, listener: TcpListener) {
     let mut stop = node.stop_signal();
-    loop {
+    // Der Knoten kann schon angehalten sein, bevor diese Aufgabe das erste Mal läuft.
+    while !*stop.borrow() {
         tokio::select! {
             _ = stop.changed() => break,
             r = listener.accept() => match r {

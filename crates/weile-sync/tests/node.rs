@@ -524,6 +524,26 @@ async fn stop_closes_port() {
     b.run.stop().await;
 }
 
+/// Scheitert der Start, nachdem der Port schon offen ist, bleibt nichts liegen, das weiter lauscht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_start_frees_the_port() {
+    let d = tmp("node");
+    let store = Arc::new(Mutex::new(open_lib(&d.0, "dev-a")));
+    let mut config = config(&d.0, store, "dev-a", TestHooks::default());
+    let addr = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr();
+    config.listen = addr.unwrap();
+    let addr = config.listen;
+    rusqlite::Connection::open(d.0.join("dev-a/weile.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE sync_peers")
+        .unwrap();
+    assert!(start(config).await.is_err());
+    wait_until(Duration::from_secs(5), "Port frei", || {
+        std::net::TcpListener::bind(addr).is_ok()
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removal_propagates_to_all_devices() {
     let d = tmp("node-trio");

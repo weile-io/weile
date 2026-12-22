@@ -25,6 +25,10 @@ mod reminders;
 mod second_backup;
 #[cfg(test)]
 mod setting_keys;
+// Bis die Befehle für die Oberfläche da sind, ist ein Teil unbenutzt.
+#[cfg(desktop)]
+#[allow(dead_code)]
+mod sync;
 mod windows;
 
 use std::sync::{Arc, Mutex};
@@ -98,6 +102,7 @@ fn open_and_start(app: &tauri::AppHandle) {
         autostart::refresh(app);
         calendar::start(app);
         mail::start(app);
+        sync::init(app);
     }
 }
 
@@ -1723,8 +1728,11 @@ pub fn run() {
         .build(context)
         .expect("Fehler beim Start von Weile");
     app.run(|_app, _event| {
-        // Stand der Gerätekennung festhalten, Sperre der Bibliothek freigeben (F22).
+        // Abgleich anhalten; danach Stand der Gerätekennung festhalten, Sperre der Bibliothek
+        // freigeben (F22).
         if let tauri::RunEvent::Exit = _event {
+            #[cfg(desktop)]
+            sync::shutdown(_app);
             library::release(_app);
         }
         // macOS: Klick aufs Dock-Symbol, während das Fenster versteckt ist.

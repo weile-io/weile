@@ -57,7 +57,7 @@ fn entry<R: Runtime>(app: &AppHandle<R>, config: &MailConfig) -> Result<keyring:
     keyring::Entry::new(&service(app), &config.credential_user()).map_err(keyring_message)
 }
 
-fn keyring_message(e: keyring::Error) -> String {
+pub(crate) fn keyring_message(e: keyring::Error) -> String {
     match e {
         keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => tr!(
             "Kein Zugriff auf den Schlüsselbund des Systems ({e}). Unter Linux braucht Weile einen Secret-Service-Dienst wie GNOME Keyring oder KWallet.",
