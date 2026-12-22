@@ -14,6 +14,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-webpki = { version = "0.103", default-features = false, features = ["alloc", "std"] }
 tokio-rustls = { version = "0.26", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
+# Geräte im lokalen Netz finden; reines Rust, ein eigener Thread, kein Systemdienst nötig.
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 base64 = "0.23.1"
 getrandom = "0.4.4"
 serde.workspace = true

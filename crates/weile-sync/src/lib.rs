@@ -5,10 +5,12 @@
 //! Zusammenführens bleiben in `weile_core::sync`.
 //!
 //! [`start`] öffnet den einzigen Port; über ihn laufen Kopplung (`pairing`) und Sitzungen
-//! (`session`). Ohne Aufruf von `start` lauscht nichts.
+//! (`session`). Ohne Aufruf von `start` lauscht nichts. [`Discovery`] findet andere Geräte im
+//! Netz und macht dieses sichtbar; sie ist unabhängig vom Knoten.
 
 mod attachments;
 mod check;
+mod discovery;
 mod frame;
 mod hello;
 pub mod identity;
@@ -22,6 +24,7 @@ mod session;
 pub mod tls;
 
 pub use check::CheckReport;
+pub use discovery::{library_hash, Announce, Discovery, Found, SERVICE};
 pub use identity::{fingerprint_of, Identity};
 pub use join::{join, JoinError, JoinOutcome, JoinPhase};
 pub use msg::RejectCode;
