@@ -1722,11 +1722,7 @@ async fn dial(
     let mut ready: VecDeque<(SocketAddr, TcpStream)> = VecDeque::new();
     let first = addrs.first().copied();
     let mut seen: HashSet<SocketAddr> = HashSet::new();
-    // Ohne Auswahl gilt die volle Frist.
-    let limit = match addrs[..] {
-        [_] => HANDSHAKE_TIMEOUT,
-        _ => PROBE_TIMEOUT,
-    };
+    let (addrs, limit) = distinct(addrs);
     let connect = |a: SocketAddr, limit| async move {
         let tcp = match tokio::time::timeout(limit, TcpStream::connect(a)).await {
             Ok(r) => r.map_err(SyncError::from),
@@ -1735,9 +1731,8 @@ async fn dial(
         (a, tcp)
     };
     for a in addrs {
-        if seen.insert(a) {
-            connects.spawn(connect(a, limit));
-        }
+        seen.insert(a);
+        connects.spawn(connect(a, limit));
     }
     // Ab wann der nächste Handshake beginnen darf.
     let mut gate = start + STAGGER;
@@ -1789,6 +1784,18 @@ async fn dial(
     Err(last
         .filter(|_| seen.len() == 1)
         .unwrap_or_else(unreachable_anywhere))
+}
+
+/// `addrs` ohne Wiederholungen (die gespeicherte Adresse ist meist auch gemeldet) und die Frist je
+/// Adresse: Ohne Auswahl gilt die volle.
+fn distinct(mut addrs: Vec<SocketAddr>) -> (Vec<SocketAddr>, Duration) {
+    let mut seen = HashSet::new();
+    addrs.retain(|a| seen.insert(*a));
+    let limit = match addrs[..] {
+        [_] => HANDSHAKE_TIMEOUT,
+        _ => PROBE_TIMEOUT,
+    };
+    (addrs, limit)
 }
 
 fn unreachable_anywhere() -> SyncError {
@@ -2331,6 +2338,17 @@ mod tests {
         assert_eq!(first_of(&addrs[..7], connect).await, None);
         let took = start.elapsed();
         assert!(took >= PROBE_TIMEOUT && took < PROBE_TIMEOUT * 3 / 2);
+    }
+
+    /// Nur wer eine Auswahl hat, gibt eine Adresse schon nach 2 s auf. Dieselbe Adresse
+    /// gespeichert und gemeldet ist keine.
+    #[test]
+    fn repeated_address_keeps_the_full_limit() {
+        let [a, b]: [SocketAddr; 2] = [([10, 0, 0, 1], 1).into(), ([10, 0, 0, 2], 1).into()];
+        assert_eq!(distinct(vec![a, a]), (vec![a], HANDSHAKE_TIMEOUT));
+        assert_eq!(distinct(vec![a]), (vec![a], HANDSHAKE_TIMEOUT));
+        // Die Reihenfolge bleibt: Die erste hat Vorsprung.
+        assert_eq!(distinct(vec![b, a, b]), (vec![b, a], PROBE_TIMEOUT));
     }
 
     /// Ein abgewiesener Versuch einer Gegenstelle steht im Status, also gibt es ein Ereignis.

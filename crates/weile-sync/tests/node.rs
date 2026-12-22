@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use weile_core::backup::Reason;
@@ -1906,38 +1906,34 @@ async fn connect_during_an_attempt_keeps_the_incoming_session() {
     b.run.stop().await;
 }
 
-/// Dasselbe ohne zweites `connect`: Die stumme Adresse scheidet aus, die nächste ginge.
+/// Eine während des Versuchs gemeldete Adresse führt über einen langsamen Weg zu B, und bevor der
+/// Handshake durch ist, kommt eine Sitzung von B: Sie bleibt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn next_address_does_not_replace_the_incoming_session() {
+async fn address_added_during_an_attempt_does_not_replace_the_incoming_session() {
     let d = tmp("node-attempt-next");
     let s = seed(&d.0);
     let a = dev(&d.0, &s, "dev-a").await;
     let b = dev(&d.0, &s, "dev-b").await;
     couple(&a, &b).await;
     let mute = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    // Belegt, aber noch taub: lehnt ab, bis `listen` kommt. Die stumme Adresse gewinnt so sicher.
-    let later = TcpSocket::new_v4().unwrap();
-    later.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let good = later.local_addr().unwrap();
-    a.run
-        .connect(&b.id(), vec![mute.local_addr().unwrap(), good]);
-    let held = silent_handshake(&mute).await;
+    a.run.connect(&b.id(), vec![mute.local_addr().unwrap()]);
+    let _held = silent_handshake(&mute).await;
+    // Langsamer Weg zu B: Der Handshake von A ist angekommen, geht aber erst später weiter.
+    let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut addrs = vec![mute.local_addr().unwrap()];
+    addrs.push(slow.local_addr().unwrap());
+    a.run.connect(&b.id(), addrs);
+    let mut from = silent_handshake(&slow).await;
     let before = connected_while_a_hangs(&a, &b).await;
-    let relay = later.listen(16).unwrap();
-    let target = b.run.addr;
-    tokio::spawn(async move {
-        while let Ok((mut from, _)) = relay.accept().await {
-            tokio::spawn(async move {
-                let mut to = TcpStream::connect(target).await.unwrap();
-                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
-            });
-        }
+    let mut to = TcpStream::connect(b.run.addr).await.unwrap();
+    to.write_all(b"S").await.unwrap();
+    let relay = tokio::spawn(async move {
+        let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
     });
-    // Steht für das Zeitlimit des Handshakes (10 s): Die stumme Adresse scheidet aus.
-    drop(held);
     undisturbed(&a, &b, before).await;
     a.run.stop().await;
     b.run.stop().await;
+    relay.abort();
 }
 
 /// Eine überzählige Verbindung der Gegenstelle, die vor der Begrüßung wieder schließt, ist kein

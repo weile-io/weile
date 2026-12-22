@@ -381,19 +381,25 @@ fn check_multicast(daemon: &ServiceDaemon) -> Result<()> {
     }
 }
 
-/// Warum sich hier niemand finden lässt: IPv4 ging nicht auf (`ipv4`; die Adressen der anderen
-/// sind fast immer welche), oder der Beitritt zur Multicast-Gruppe scheiterte auf jeder Netzkarte.
-/// `memberships`: Adressen einer Karte und der Fehler beim Beitritt. Die Schleife zählt nicht, dort
+/// Warum sich hier niemand finden lässt: IPv4 ging nicht auf (`ipv4`), oder der Beitritt zur
+/// Multicast-Gruppe scheiterte auf jeder Netzkarte. Die anderen findet man fast immer über IPv4:
+/// Hat eine Karte eine solche Adresse, zählt nur IPv4, sonst IPv6.
+/// `memberships`: Adressen einer Karte (nur IPv4 oder nur IPv6) und der Fehler beim Beitritt. Die Schleife zählt nicht, dort
 /// gelingt er immer; gibt es nur sie, ist noch kein Netz da, und das ist kein Fehler (`mdns-sd`
 /// sieht alle 5 s nach neuen Karten).
 fn multicast_problem<'a>(
     ipv4: Option<&'a str>,
     memberships: &[(&[IpAddr], Option<&'a str>)],
 ) -> Option<&'a str> {
-    let mut cards = memberships
-        .iter()
-        .filter(|(addrs, _)| !addrs.iter().all(IpAddr::is_loopback))
-        .map(|(_, error)| *error);
+    let real = |v4: bool| {
+        memberships
+            .iter()
+            .filter(move |(addrs, _)| {
+                addrs.iter().any(|a| a.is_ipv4() == v4) && !addrs.iter().all(IpAddr::is_loopback)
+            })
+            .map(|(_, error)| *error)
+    };
+    let mut cards = real(real(true).next().is_some());
     ipv4.or_else(|| {
         let first = cards.next()??;
         cards.all(|e| e.is_some()).then_some(first)
@@ -845,6 +851,16 @@ mod tests {
         let used = Some("address in use");
         assert_eq!(multicast_problem(used, &[(&ips(&["fd00::5"]), None)]), used);
         assert_eq!(multicast_problem(used, &[]), used);
+        // Dasselbe, wenn es für IPv4 auf keiner Karte geht.
+        let v6 = ips(&["fe80::5"]);
+        assert_eq!(multicast_problem(None, &[(&v6, None), (&lan, no)]), no);
+        assert_eq!(
+            multicast_problem(None, &[(&lan, None), (&vpn, no), (&v6, no)]),
+            None
+        );
+        // Nur IPv6 (IPv4 höchstens auf der Schleife): kein Fehler, solange das geht.
+        assert_eq!(multicast_problem(None, &[(&lo4, None), (&v6, None)]), None);
+        assert_eq!(multicast_problem(None, &[(&lo4, None), (&v6, no)]), no);
     }
 
     /// Eine volle Warteschlange ist kein Ende; ein beendeter Dienst schon.

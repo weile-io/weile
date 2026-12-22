@@ -1328,7 +1328,7 @@ mod tests {
         // (Zeitüberschreitung), B sieht danach nur noch das Ende der Verbindung. Mit derselben
         // Frist hinge es vom Zufall ab, welche Seite zuerst abbricht.
         let short = Duration::from_millis(300);
-        let long = Duration::from_secs(4);
+        let long = Duration::from_secs(120);
         let ra = run(
             sa,
             Role::Responder,
@@ -1350,21 +1350,23 @@ mod tests {
             [2; 32],
         );
         let ui = async {
-            // Anfragen annehmen, aber nie bestätigen.
-            let qa = a.rx.recv().await.unwrap();
-            let qb = b.rx.recv().await.unwrap();
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            (qa, qb)
+            // Anfragen festhalten, aber nie bestätigen. Bricht A früh genug ab, kommt auf einer
+            // oder beiden Seiten keine: nicht darauf warten.
+            let _held = tokio::join!(a.rx.recv(), b.rx.recv());
+            std::future::pending::<()>().await
         };
         let started = std::time::Instant::now();
-        let (ra, rb, _held) = tokio::join!(ra, rb, ui);
+        let (ra, rb) = tokio::select! {
+            r = async { tokio::join!(ra, rb) } => r,
+            () = ui => unreachable!(),
+        };
         assert!(matches!(ra, Err(SyncError::Rejected { .. })), "{ra:?}");
         // B endet mit A, nicht erst mit seiner eigenen Frist: abgewiesen oder Netzwerkfehler.
         assert!(
             matches!(rb, Err(SyncError::Rejected { .. }) | Err(SyncError::Io(_))),
             "{rb:?}"
         );
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < long);
         assert!(peers(&a).is_empty() && peers(&b).is_empty());
     }
 
