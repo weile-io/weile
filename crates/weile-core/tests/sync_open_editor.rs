@@ -44,12 +44,33 @@ fn tmp() -> TempDir {
     TempDir(d)
 }
 
+/// Eine Gegenstelle: Die Geräte dieser Tests sind gekoppelt (zählt beim Zusammenfassen). Kopien
+/// übernehmen die Zeile.
+fn pair_with_someone(s: &mut Store) {
+    s.add_sync_peer(&SyncPeer {
+        device_id: "dev-x".into(),
+        name: "x".into(),
+        fingerprint: "f".repeat(64),
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 0,
+        paired_at: 1,
+        last_check: None,
+    })
+    .unwrap();
+}
+
 fn store_a() -> Store {
     let mut a = Store::open_in_memory()
         .unwrap()
         .with_device("dev-a")
         .unwrap();
     a.ensure_library_id().unwrap();
+    pair_with_someone(&mut a);
     a
 }
 
@@ -524,13 +545,9 @@ fn a_later_untick_by_the_other_author_counts() {
             a.set_task_checked(&id, "x", false, untick_at).unwrap();
             exchange(&mut a, &mut b);
             assert_eq!(only(&a).other_uids.len(), 1);
-            let text = if untick_at > times[1] {
-                "Variante A"
-            } else {
-                "Variante B!!"
-            };
+            // Auch wenn später: `a` hat den Text nicht angefasst, der von `b` bleibt der spätere.
             for s in [&a, &b] {
-                assert_eq!(blocks(s, &id), [task("x", text, false)]);
+                assert_eq!(blocks(s, &id), [task("x", "Variante B!!", false)]);
             }
         }
     }
@@ -717,4 +734,384 @@ fn saving_without_a_change_writes_no_version() {
     a.update_person(&p.id, &p.data, T0 + 4 * MIN).unwrap();
     a.restore_person(&p.id, T0 + 4 * MIN).unwrap();
     assert_eq!(a.version_vector().unwrap(), before);
+}
+
+// ------------------------------------------------------------------ Herkunft der Werte
+//
+// Ein Wert, den eine Version nur mitschreibt, überstimmt keine Änderung eines anderen Geräts.
+
+/// Zeitpunkte einer Eingabe auf `a`: vor, zwischen und nach denen aus `TYPING`.
+const ON_A: [i64; 3] = [T0 + 3 * MIN + 1, T0 + 3 * MIN + SEC + 1, T0 + 5 * MIN];
+
+/// `n` Geräte mit demselben Dokument (ein Block `x`).
+fn devices(n: usize) -> (TempDir, Vec<Store>, String) {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[task("x", "eins", false)], T0 + MIN)
+        .unwrap();
+    let mut all = vec![];
+    for name in ["dev-b", "dev-c"].iter().take(n - 1) {
+        all.push(twin(&a, &d.0, name));
+    }
+    all.insert(0, a);
+    (d, all, id)
+}
+
+/// Alle tauschen mit allen aus; danach zeigen alle dasselbe.
+fn exchange_all(all: &mut [Store]) {
+    for _ in 0..2 {
+        for i in 0..all.len() {
+            for j in 0..all.len() {
+                if i != j {
+                    let pkg = all[i]
+                        .export_changes(&all[j].version_vector().unwrap(), usize::MAX)
+                        .unwrap();
+                    all[j].import_changes(&pkg, T0 + 10 * DAY).unwrap();
+                }
+            }
+        }
+    }
+    for s in &all[1..] {
+        assert_eq!(s.sync_digest().unwrap(), all[0].sync_digest().unwrap());
+        assert_eq!(
+            s.sync_conflicts().unwrap(),
+            all[0].sync_conflicts().unwrap()
+        );
+    }
+}
+
+fn days(s: &Store, id: &str) -> i64 {
+    (s.get_meta(id).unwrap().anchor_at - T0) / DAY
+}
+
+/// T1: Das Häkchen stammt von `b`; `a` kennt es, nimmt es zurück, `b` schreibt weiter.
+#[test]
+fn unticking_the_winner_holds_against_typing() {
+    for times in TYPING {
+        for at in ON_A {
+            let (_d, mut a, mut b, id) = conflict(
+                &[task("x", "eins", false)],
+                &[task("x", "Variante A", false)],
+                &[task("x", "Variante B", true)],
+            );
+            let others = only(&a).other_uids;
+            a.set_task_checked(&id, "x", false, at).unwrap();
+            for (t, at) in ["Variante B!", "Variante B!!"].iter().zip(times) {
+                b.save_document(&id, &[task("x", t, true)], at).unwrap();
+            }
+            exchange(&mut a, &mut b);
+            for s in [&a, &b] {
+                assert_eq!(blocks(s, &id), [task("x", "Variante B!!", false)]);
+                assert!(only(s).other_uids.contains(&others[0]));
+            }
+        }
+    }
+}
+
+/// T2: wie T1 mit Titel und Zeitpunkt.
+#[test]
+fn moving_the_winners_anchor_holds_against_typing_the_title() {
+    for times in TYPING {
+        for at in ON_A {
+            let (_d, mut all, id) = devices(2);
+            all[0].set_title(&id, "Titel A", T0 + 2 * MIN).unwrap();
+            all[1]
+                .set_title(&id, "Titel B", T0 + 3 * MIN - SEC)
+                .unwrap();
+            all[1].set_anchor(&id, T0 - DAY, TZ, T0 + 3 * MIN).unwrap();
+            exchange_all(&mut all);
+            let others = only(&all[0]).other_uids;
+            all[0].set_anchor(&id, T0 - 3 * DAY, TZ, at).unwrap();
+            for (t, at) in ["Titel B!", "Titel B!!"].iter().zip(times) {
+                all[1].set_title(&id, t, at).unwrap();
+            }
+            exchange_all(&mut all);
+            let m = all[0].get_meta(&id).unwrap();
+            assert_eq!((m.title.as_str(), days(&all[0], &id)), ("Titel B!!", -3));
+            assert!(only(&all[0]).other_uids.contains(&others[0]));
+        }
+    }
+}
+
+/// T3: `a` legt in den Papierkorb und holt zurück, `b` hat nur den Papierkorb gesehen.
+#[test]
+fn restoring_holds_against_a_title_typed_in_the_trash() {
+    for times in TYPING {
+        for at in ON_A {
+            let (_d, mut a, mut b, id) = title_conflict();
+            a.trash(&id, T0 + 3 * MIN).unwrap();
+            arrives(&a, &mut b);
+            a.restore(&id, at).unwrap();
+            for (t, at) in ["Titel B!", "Titel B!!"].iter().zip(times) {
+                b.set_title(&id, t, at).unwrap();
+            }
+            exchange(&mut a, &mut b);
+            for s in [&a, &b] {
+                let m = s.get_meta(&id).unwrap();
+                assert_eq!((m.title.as_str(), m.deleted_at), ("Titel B!!", None));
+                only(s);
+            }
+        }
+    }
+}
+
+/// T4: Drei Geräte; `a` wählt einen Titel, `b` tippt darin weiter, den Zeitpunkt hatte `c` verschoben.
+#[test]
+fn an_anchor_everyone_saw_survives_choosing_and_typing() {
+    for times in TYPING {
+        for at in ON_A {
+            for pick_winner in [false, true] {
+                let (_d, mut all, id) = devices(3);
+                all[0].set_title(&id, "Titel A", T0 + 2 * MIN).unwrap();
+                all[1].set_title(&id, "Titel B", T0 + 3 * MIN - 2).unwrap();
+                all[1]
+                    .set_anchor(&id, T0 - DAY, TZ, T0 + 3 * MIN - 1)
+                    .unwrap();
+                exchange_all(&mut all);
+                all[2]
+                    .set_anchor(&id, T0 - 2 * DAY, TZ, T0 + 3 * MIN)
+                    .unwrap();
+                exchange_all(&mut all);
+                let c = only(&all[0]);
+                let pick = if pick_winner {
+                    &c.winner_uid
+                } else {
+                    &c.other_uids[0]
+                };
+                all[0].resolve_conflict(&c, pick, at).unwrap();
+                for (t, at) in ["Titel B!", "Titel B!!"].iter().zip(times) {
+                    all[1].set_title(&id, t, at).unwrap();
+                }
+                exchange_all(&mut all);
+                assert_eq!(days(&all[0], &id), -2);
+                only(&all[0]);
+            }
+        }
+    }
+}
+
+/// Um den Zeitpunkt streiten zwei Fassungen ohne Konfliktzeile. Ein Titel auf `a` ändert ihn nicht.
+#[test]
+fn an_unrelated_edit_does_not_vote_on_a_contested_anchor() {
+    let (_d, mut all, id) = devices(2);
+    all[0].set_anchor(&id, T0 - DAY, TZ, T0 + 2 * MIN).unwrap();
+    all[1]
+        .set_anchor(&id, T0 - 2 * DAY, TZ, T0 + 3 * MIN)
+        .unwrap();
+    exchange_all(&mut all);
+    all[1]
+        .set_anchor(&id, T0 - 3 * DAY, TZ, T0 + 4 * MIN)
+        .unwrap();
+    all[0].set_title(&id, "Titel", T0 + 5 * MIN).unwrap();
+    exchange_all(&mut all);
+    assert_eq!(days(&all[0], &id), -3);
+    assert_eq!(all[1].get_meta(&id).unwrap().title, "Titel");
+}
+
+/// Ohne offenen Konflikt: Zeitpunkt, dann gleich der Titel auf demselben Gerät.
+#[test]
+fn typing_a_title_right_after_moving_does_not_move_again() {
+    let (_d, mut all, id) = devices(2);
+    all[1].set_anchor(&id, T0 - DAY, TZ, T0 + 3 * MIN).unwrap();
+    exchange_all(&mut all);
+    all[0]
+        .set_anchor(&id, T0 - 3 * DAY, TZ, T0 + 3 * MIN + SEC)
+        .unwrap();
+    all[1]
+        .set_title(&id, "Titel", T0 + 3 * MIN + 2 * SEC)
+        .unwrap();
+    exchange_all(&mut all);
+    assert_eq!(days(&all[0], &id), -3);
+}
+
+#[test]
+fn deleting_and_undoing_keeps_the_others_text() {
+    let (_d, mut all, id) = devices(2);
+    all[1]
+        .save_document(&id, &[task("x", "neu", false)], T0 + 2 * MIN)
+        .unwrap();
+    all[0].save_document(&id, &[], T0 + 3 * MIN).unwrap();
+    all[0]
+        .save_document(&id, &[task("x", "eins", false)], T0 + 4 * MIN)
+        .unwrap();
+    exchange_all(&mut all);
+    assert_eq!(blocks(&all[0], &id), [task("x", "neu", false)]);
+    assert!(all[0].sync_conflicts().unwrap().is_empty());
+}
+
+/// Gleich zurückgenommen: Die Rücknahme gilt, auch wenn `b` den Text schon hatte und dann nur abhakt.
+#[test]
+fn undoing_within_the_window_holds() {
+    let (_d, mut all, id) = devices(2);
+    all[0]
+        .save_document(&id, &[task("x", "neu", false)], T0 + 5 * MIN)
+        .unwrap();
+    exchange_all(&mut all);
+    all[0]
+        .save_document(&id, &[task("x", "eins", false)], T0 + 5 * MIN + SEC)
+        .unwrap();
+    all[1]
+        .set_task_checked(&id, "x", true, T0 + 5 * MIN + 2 * SEC)
+        .unwrap();
+    exchange_all(&mut all);
+    assert_eq!(blocks(&all[0], &id), [task("x", "eins", true)]);
+    assert!(all[0].sync_conflicts().unwrap().is_empty());
+}
+
+/// Wählen ändert nur die strittige Stelle; das Häkchen des anderen Geräts gilt.
+#[test]
+fn choosing_keeps_a_concurrent_change_of_another_field() {
+    for pick_winner in [false, true] {
+        for at in ON_A {
+            let (_d, mut a, mut b, id) = conflict(
+                &[task("x", "eins", false)],
+                &[task("x", "Variante A", false)],
+                &[task("x", "Variante B", false)],
+            );
+            b.set_task_checked(&id, "x", true, T0 + 4 * MIN).unwrap();
+            let c = only(&a);
+            let (pick, text) = if pick_winner {
+                (&c.winner_uid, "Variante B")
+            } else {
+                (&c.other_uids[0], "Variante A")
+            };
+            a.resolve_conflict(&c, pick, at).unwrap();
+            exchange(&mut a, &mut b);
+            for s in [&a, &b] {
+                assert_eq!(blocks(s, &id), [task("x", text, true)]);
+                assert!(s.sync_conflicts().unwrap().is_empty());
+            }
+        }
+    }
+}
+
+/// `c` arbeitet an einem anderen Feld einer unberührten Kopie weiter: Die Wahl bleibt getroffen, auch
+/// wenn sie den schon geltenden Wert bestätigt.
+#[test]
+fn a_choice_does_not_come_back_with_an_untouched_copy() {
+    for from in [0, 1] {
+        for pick_winner in [false, true] {
+            let (_d, mut all, id) = devices(3);
+            for (i, t) in ["A", "B"].iter().enumerate() {
+                all[i]
+                    .save_document(&id, &[task("x", t, false)], T0 + (2 + i as i64) * MIN)
+                    .unwrap();
+            }
+            // `c` kennt nur eine der beiden Fassungen und hakt ab, später als die Wahl.
+            let (from, c) = if from == 0 {
+                let (l, r) = all.split_at_mut(2);
+                (&l[0], &mut r[0])
+            } else {
+                let (l, r) = all.split_at_mut(2);
+                (&l[1], &mut r[0])
+            };
+            pull(from, c);
+            c.set_task_checked(&id, "x", true, T0 + 9 * MIN).unwrap();
+            let (l, r) = all.split_at_mut(1);
+            pull(&r[0], &mut l[0]);
+            let c = only(&all[0]);
+            let (pick, text) = if pick_winner {
+                (&c.winner_uid, "B")
+            } else {
+                (&c.other_uids[0], "A")
+            };
+            all[0].resolve_conflict(&c, pick, T0 + 5 * MIN).unwrap();
+            exchange_all(&mut all);
+            assert_eq!(blocks(&all[0], &id), [task("x", text, true)]);
+            assert!(all[0].sync_conflicts().unwrap().is_empty());
+        }
+    }
+}
+
+/// Beide ändern gleich, ein Gerät nimmt es zurück: strittig, solange es die andere Änderung nicht
+/// kannte, sonst gilt die Rücknahme.
+#[test]
+fn an_equal_change_undone_on_one_side_is_never_silent() {
+    for undo_at in [T0 + 2 * MIN + SEC, T0 + 6 * MIN] {
+        for seen in [false, true] {
+            let (_d, mut all, id) = devices(2);
+            for (i, s) in all.iter_mut().enumerate() {
+                s.save_document(&id, &[task("x", "neu", false)], T0 + (2 + i as i64) * MIN)
+                    .unwrap();
+            }
+            if seen {
+                exchange_all(&mut all);
+                assert!(all[0].sync_conflicts().unwrap().is_empty());
+            }
+            all[0]
+                .save_document(&id, &[task("x", "eins", false)], undo_at)
+                .unwrap();
+            exchange_all(&mut all);
+            if seen {
+                assert_eq!(blocks(&all[0], &id), [task("x", "eins", false)]);
+                assert!(all[0].sync_conflicts().unwrap().is_empty());
+            } else {
+                assert_eq!(only(&all[0]).other_uids.len(), 1);
+            }
+        }
+    }
+}
+
+/// Beide legten in den Papierkorb, der Titel ist strittig. `b` holt zurück, `a` verschiebt ungesehen.
+#[test]
+fn restoring_survives_an_anchor_moved_in_the_trash() {
+    let (_d, mut all, id) = devices(2);
+    all[0].trash(&id, T0 + 2 * MIN).unwrap();
+    all[1].set_title(&id, "Titel B", T0 + 3 * MIN).unwrap();
+    all[0].set_title(&id, "Titel A", T0 + 4 * MIN).unwrap();
+    all[1].trash(&id, T0 + 5 * MIN).unwrap();
+    exchange_all(&mut all);
+    only(&all[0]);
+    all[1].restore(&id, T0 + 6 * MIN).unwrap();
+    all[0].set_anchor(&id, T0 - DAY, TZ, T0 + 7 * MIN).unwrap();
+    exchange_all(&mut all);
+    let m = all[0].get_meta(&id).unwrap();
+    assert_eq!((m.deleted_at, days(&all[0], &id)), (None, -1));
+}
+
+/// Eine veraltete Kopie des Textes kann gelten, aber nie ohne Konflikt.
+#[test]
+fn an_outdated_copy_is_always_marked() {
+    for at in [T0 + 4 * MIN + 1, T0 + 5 * MIN] {
+        let (_d, mut all, id) = devices(2);
+        all[1]
+            .save_document(&id, &[task("x", "B", false)], T0 + 4 * MIN)
+            .unwrap();
+        exchange_all(&mut all);
+        all[0].set_task_checked(&id, "x", true, at).unwrap();
+        all[1]
+            .save_document(&id, &[task("x", "B!", false)], T0 + 4 * MIN + SEC)
+            .unwrap();
+        exchange_all(&mut all);
+        only(&all[0]);
+        assert_eq!(blocks(&all[0], &id)[0].props, json!({ "checked": true }));
+    }
+}
+
+/// Fassungen je Block bei „abhaken, gleich danach tippen“: gekoppelt getrennt, sonst wie immer eine.
+#[test]
+fn only_paired_devices_split_versions_by_field() {
+    for paired in [false, true] {
+        let mut s = Store::open_in_memory()
+            .unwrap()
+            .with_device("dev-a")
+            .unwrap();
+        s.ensure_library_id().unwrap();
+        if paired {
+            pair_with_someone(&mut s);
+        }
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[task("x", "eins", false)], T0 + MIN)
+            .unwrap();
+        for (i, (t, done)) in [("eins", true), ("zwei", true), ("drei", true)]
+            .into_iter()
+            .enumerate()
+        {
+            s.save_document(&id, &[task("x", t, done)], T0 + 5 * MIN + i as i64 * SEC)
+                .unwrap();
+        }
+        let versions = s.block_history(&id, "x").unwrap().len();
+        assert_eq!(versions, if paired { 3 } else { 2 });
+    }
 }

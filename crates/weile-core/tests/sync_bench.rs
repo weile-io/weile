@@ -155,3 +155,128 @@ fn sync_digest_of_a_large_library() {
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn one_block(text: &str, checked: bool) -> Vec<Block> {
+    vec![Block {
+        id: "x".into(),
+        kind: "checkListItem".into(),
+        props: json!({ "checked": checked, "textColor": "default" }),
+        content: Some(json!([{"type": "text", "text": text, "styles": {}}])),
+        children: vec![],
+    }]
+}
+
+fn pull(from: &Store, to: &mut Store) {
+    let pkg = from
+        .export_changes(&to.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    to.import_changes(&pkg, T0 + 1_000 * LATER).unwrap();
+}
+
+/// Weiterschreiben in einem Block mit offenem Konflikt: drei Köpfe, einer davon eine lange Kette.
+#[test]
+#[ignore = "Messung"]
+fn typing_in_a_block_with_a_long_divergence() {
+    let dir = std::env::temp_dir().join(format!("weile-bench-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut stores = vec![];
+    {
+        let mut a = Store::open(&dir.join("a.db"))
+            .unwrap()
+            .with_device("dev-a")
+            .unwrap()
+            .with_coalesce_ms(0);
+        a.ensure_library_id().unwrap();
+        let id = a.create_document(T0, "Europe/Berlin", None).unwrap().id;
+        a.save_document(&id, &one_block("eins", false), T0).unwrap();
+        for d in ["b", "c"] {
+            let info = a
+                .backup_now(&dir, weile_core::backup::Reason::Manual, T0)
+                .unwrap();
+            let path = dir.join(format!("{d}.db"));
+            std::fs::rename(a.backup_dir(&dir).join(&info.file_name), &path).unwrap();
+            let mut s = Store::open(&path)
+                .unwrap()
+                .with_device(&format!("dev-{d}"))
+                .unwrap();
+            s.save_document(&id, &one_block(d, false), T0 + LATER)
+                .unwrap();
+            stores.push(s);
+        }
+        a.save_document(&id, &one_block("a", false), T0 + 2 * LATER)
+            .unwrap();
+        for s in &stores {
+            pull(s, &mut a);
+        }
+        let text = "Ein Satz von üblicher Länge, an dem gerade jemand schreibt. ".repeat(3);
+        for i in 0..=500 {
+            let start = Instant::now();
+            a.save_document(
+                &id,
+                &one_block(&format!("{text}{i}"), false),
+                T0 + (3 + i) * LATER,
+            )
+            .unwrap();
+            if [0, 1, 100, 250, 500].contains(&i) {
+                println!(
+                    "Kette {i}: Speichern samt Zusammenführen {:?}",
+                    start.elapsed()
+                );
+            }
+        }
+        assert_eq!(a.sync_conflicts().unwrap()[0].other_uids.len(), 2);
+    }
+    drop(stores);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fassungen je Minute: alle 2 s gespeichert, dazwischen `ticks`-mal abgehakt bzw. zurückgenommen.
+#[test]
+#[ignore = "Messung"]
+fn versions_per_minute_of_typing() {
+    for ticks in [0, 1, 4] {
+        for paired in [false, true] {
+            let mut s = Store::open_in_memory()
+                .unwrap()
+                .with_device("dev-a")
+                .unwrap();
+            s.ensure_library_id().unwrap();
+            if paired {
+                s.add_sync_peer(&weile_core::SyncPeer {
+                    device_id: "dev-b".into(),
+                    name: "b".into(),
+                    fingerprint: "b".repeat(64),
+                    address: String::new(),
+                    acked: Default::default(),
+                    last_seen: None,
+                    last_sync: None,
+                    last_error: String::new(),
+                    app_version: String::new(),
+                    schema_version: 0,
+                    paired_at: 1,
+                    last_check: None,
+                })
+                .unwrap();
+            }
+            let id = s.create_document(T0, "Europe/Berlin", None).unwrap().id;
+            let mut checked = false;
+            for i in 0..30 {
+                let now = T0 + i * 2_000;
+                s.save_document(
+                    &id,
+                    &one_block(&"wort".repeat(i as usize + 1), checked),
+                    now,
+                )
+                .unwrap();
+                if ticks > 0 && i % (30 / ticks) == 5 {
+                    checked = !checked;
+                    s.set_task_checked(&id, "x", checked, now + 1_000).unwrap();
+                }
+            }
+            println!(
+                "{ticks} Haken, gekoppelt {paired}: {} Fassungen",
+                s.block_history(&id, "x").unwrap().len()
+            );
+        }
+    }
+}

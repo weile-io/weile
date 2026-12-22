@@ -16,7 +16,8 @@ use crate::sync::dag::{
 };
 use crate::sync::deletion::write_tombstone;
 use crate::sync::log::{log_change, ChangeKind};
-use crate::sync::materialize::{materialize_person, own_person_data};
+use crate::sync::materialize::{materialize_person, own_person, person_extendable};
+use crate::sync::peers::has_peers;
 use crate::sync::stamp::Stamper;
 use crate::sync::SyncObject;
 use crate::{Error, Result, Store};
@@ -299,7 +300,7 @@ fn rejoin_person(tx: &Transaction, p: Person, open: Beside) -> Result<Person> {
 
 /// Wie `write_document_version`: innerhalb des Fensters und bei gleichem Papierkorb-Zustand
 /// wird die letzte Fassung überschrieben. Bleiben neben ihr weitere Köpfe, enthält sie nur die
-/// eigenen Änderungen gegen `shown`, die Person davor (`own_person_data`), und der Aufrufer führt neu
+/// eigenen Änderungen gegen `shown`, die Person davor (`own_person`), und der Aufrufer führt neu
 /// zusammen (`rejoin_person`).
 pub(crate) fn write_version(
     tx: &Transaction,
@@ -314,11 +315,9 @@ pub(crate) fn write_version(
     let hs = heads(&nodes);
     let base = choose_bases(tx, ChangeKind::Person, &p.id, None, &hs, bases)?;
     let others_stay = base.len() < hs.len();
-    let data = match (shown, base.as_slice()) {
-        (Some(shown), [winner]) if others_stay => {
-            own_person_data(tx, &p.id, &p.data, &shown.data, winner)?
-        }
-        _ => canonical(&serde_json::to_value(&p.data)?),
+    let (data, deleted_at) = match (shown, base.as_slice()) {
+        (Some(shown), [winner]) if others_stay => own_person(tx, p, shown, winner)?,
+        _ => (canonical(&serde_json::to_value(&p.data)?), p.deleted_at),
     };
     if let ([h], Bases::Edit) = (base.as_slice(), bases) {
         let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
@@ -326,7 +325,15 @@ pub(crate) fn write_version(
             [h.version_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if now - last_edit < window && deleted == p.deleted_at && h.origin == stamper.device() {
+        if now - last_edit < window
+            && deleted == deleted_at
+            && h.origin == stamper.device()
+            && (!has_peers(tx)?
+                || match shown {
+                    Some(shown) => person_extendable(tx, &nodes, p, shown, (&data, deleted_at), h)?,
+                    None => false,
+                })
+        {
             let hlc = stamper.next(now);
             tx.execute(
                 "UPDATE person_versions SET data = ?2, last_edit = ?3, hlc = ?4, rev = ?5 WHERE version_id = ?1",
@@ -343,13 +350,13 @@ pub(crate) fn write_version(
             return Ok(Beside(others_stay.then(|| h.uid.clone())));
         }
     }
-    let known = trash_known(tx, ChangeKind::Person, &hs, p.deleted_at)?;
+    let known = trash_known(tx, ChangeKind::Person, &hs, deleted_at)?;
     let uid = uuid::Uuid::now_v7().to_string();
     let hlc = stamper.next(now);
     tx.execute(
         "INSERT INTO person_versions (person_id, data, deleted_at, valid_from, last_edit, uid, origin_device, hlc, rev, bases, known) \
          VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, ?8, ?9)",
-        params![p.id, data, p.deleted_at, now, uid, stamper.device(), hlc, bases_of_heads(&base), known],
+        params![p.id, data, deleted_at, now, uid, stamper.device(), hlc, bases_of_heads(&base), known],
     )?;
     if hs.len() > 1 && !others_stay {
         // Die neue Version löst alle Köpfe ab: kein Feldkonflikt mehr an der Person.

@@ -588,6 +588,23 @@ nur den Bau betraf, fehlt hier):
   er nicht erreichbar, wird nichts ersetzt. Die alte Bibliothek erfährt von einem Beitritt nichts, bis
   sie ersetzt wird.
 
+## Abweichungen in Etappe 4 (Stand 22.12.2026, in Arbeit)
+
+1. **Weiterschreiben löst einen Konflikt nicht auf** (4.1). Eine Bearbeitung löst bei offenem Konflikt nur die
+   angezeigte Fassung ab; entschieden wird durch Wählen oder durch Löschen des Blocks. Ausnahme: Nimmt man einen
+   unstrittigen Wert der unterlegenen Fassung zurück (etwa ihr Häkchen), gilt die Eingabe, und der Konflikt endet.
+2. **Zusammengeführt wird nach Herkunft** (4.1, 4.4, 4.7). Je Feld zählt, welche Version den Wert eingeführt hat,
+   nicht, in welcher er steht. Wer ein Feld nicht anfasst, überstimmt darin niemanden, auch bei drei Geräten und
+   wenn neben anderen Fassungen weitergeschrieben wird. Einzelheiten: `docs/ARCHITECTURE.md` 6.21a.
+3. **Ein gelöschter Block** fasst kein Feld an (4.2): Wird das Löschen rückgängig gemacht, gilt eine gleichzeitige
+   Änderung des anderen Geräts weiter.
+4. **Mit gekoppelten Geräten entstehen mehr Fassungen.** Zusammengefasst wird nur, was dieselben Felder ändert
+   („abhaken, dann tippen“ gibt zwei). Sonst wäre nicht zu erkennen, was ein anderes Gerät schon kannte. Ohne
+   Kopplung bleibt die Historie wie bisher.
+5. **Hingenommen:** Eine veraltete Kopie eines Textes, den das andere Gerät gerade weiterschreibt, kann gelten,
+   aber immer als Konflikt markiert. Geben beide Geräte unabhängig denselben Wert ein, während eines
+   zusammenfasst, kann eine spätere Änderung ohne Markierung gelten.
+
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 
 1. **Fundament, unsichtbar:** `deviceId`, HLC, `uid`/`origin_device`/`hlc`/`rev`/`bases` an allen

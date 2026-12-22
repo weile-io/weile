@@ -37,12 +37,33 @@ fn tmp() -> TempDir {
     TempDir(d)
 }
 
+/// Eine Gegenstelle: Die Geräte dieser Tests sind gekoppelt (zählt beim Zusammenfassen). Kopien
+/// übernehmen die Zeile.
+fn pair_with_someone(s: &mut Store) {
+    s.add_sync_peer(&SyncPeer {
+        device_id: "dev-x".into(),
+        name: "x".into(),
+        fingerprint: "f".repeat(64),
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 0,
+        paired_at: 1,
+        last_check: None,
+    })
+    .unwrap();
+}
+
 fn store_a() -> Store {
     let mut a = Store::open_in_memory()
         .unwrap()
         .with_device("dev-a")
         .unwrap();
     a.ensure_library_id().unwrap();
+    pair_with_someone(&mut a);
     a
 }
 
@@ -1133,6 +1154,9 @@ fn rejects_covers_below_delivered_seq() {
 fn rejects_replacement_moving_block() {
     let (_d, mut a, mut b) = pair();
     let id = filled(&mut a, &["eins"]);
+    // Die erste Fassung beansprucht jedes Feld; ersetzt wird erst die zweite.
+    a.save_document(&id, &[para("b0", "zw")], T0 + MIN + 500)
+        .unwrap();
     sync(&a, &mut b).unwrap();
     a.save_document(&id, &[para("b0", "zwei")], T0 + MIN + 1000)
         .unwrap();

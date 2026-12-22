@@ -25,6 +25,16 @@ fn edits_beside_conflicts_converge() {
     }
 }
 
+/// Schlag auf Schlag am selben Objekt, zusammengefasst, mit wiederkehrenden Werten und
+/// rückgängig gemachtem Löschen: Keine Eingabe geht still verloren (`origin`).
+#[test]
+fn rapid_edits_lose_nothing() {
+    let s = property("rapid_edits_lose_nothing", 2, 60, Mode::Rapid);
+    if s.seeds >= 60 {
+        assert!(s.edits_beside_conflict > s.seeds);
+    }
+}
+
 /// Löschen, „Behalten“ und noch einmal Löschen, während immer wieder ein Gerät fehlt.
 #[test]
 fn keeps_with_absent_devices_converge() {

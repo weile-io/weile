@@ -10,6 +10,9 @@
 
 #![allow(dead_code)]
 
+#[path = "origin.rs"]
+mod origin;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -122,6 +125,8 @@ pub struct Stats {
     questions_answered: usize,
     purges: usize,
     remembered: usize,
+    /// Hingenommen: derselbe Wert unabhängig auf zwei Geräten eingegeben, siehe `origin`.
+    pub coincidences: usize,
     r9_cases: usize,
     keep_lifted: usize,
     pub reminders: usize,
@@ -137,6 +142,9 @@ pub enum Mode {
     Sets,
     Conflicts,
     Absences,
+    /// Wie `Conflicts`, aber Schlag auf Schlag (Zusammenfassen), mit wiederkehrenden Werten und
+    /// zurückgenommenem Löschen.
+    Rapid,
 }
 
 fn peer(name: &str, n: usize) -> SyncPeer {
@@ -161,16 +169,24 @@ struct Run {
     rng: Rng,
     /// Zuerst die Geräte, dann das Verzeichnis: so werden die Stores vor dem Löschen geschlossen.
     devs: Vec<Device>,
+    /// Je Gerät eine lesende Verbindung, für `history`.
+    conns: Vec<rusqlite::Connection>,
     dir: TempDir,
     now: i64,
     counter: u64,
     memory: BTreeMap<String, Remembered>,
+    /// Alle Eingaben (`origin`).
+    history: origin::History,
     /// Pakete über Dateien (`write_to`/`read_from`) transportieren.
     via_files: bool,
     /// Auch Erinnerungen und Mail-Importe erzeugen.
     sets: bool,
     /// Jede zweite Aktion trifft ein Objekt mit offenem Konflikt (sonst selten).
     focus: bool,
+    /// Kurze Abstände und wiederkehrende Werte, siehe `Mode::Rapid`.
+    rapid: bool,
+    /// Zuletzt gelöschter Block je Gerät (Dokument, Block), fürs Rückgängigmachen.
+    removed: BTreeMap<usize, (String, Block)>,
     /// Sitzungen mitten im Lauf (mit Wünschen, je zwei Geräte), und jede zweite Aktion löscht,
     /// bearbeitet oder beantwortet Löschabfragen: Nach „Behalten“ fehlt oft ein Gerät.
     absences: bool,
@@ -301,6 +317,10 @@ impl Run {
                 d.store.add_sync_peer(&peer(name, i)).unwrap();
             }
         }
+        let conns = devs
+            .iter()
+            .map(|d| rusqlite::Connection::open(&d.path).unwrap())
+            .collect();
         Run {
             seed,
             rng,
@@ -309,9 +329,13 @@ impl Run {
             now: T0,
             counter: 0,
             memory: BTreeMap::new(),
+            history: origin::History::default(),
+            conns,
             via_files,
             sets: mode == Mode::Sets,
-            focus: mode == Mode::Conflicts,
+            focus: matches!(mode, Mode::Conflicts | Mode::Rapid),
+            rapid: mode == Mode::Rapid,
+            removed: BTreeMap::new(),
             absences: mode == Mode::Absences,
             links: Rng::new(!seed),
             erased: BTreeSet::new(),
@@ -326,7 +350,8 @@ impl Run {
     }
 
     fn tick(&mut self) {
-        self.now += self.rng.range(SEC, 2 * MIN);
+        let most = if self.rapid { 15 * SEC } else { 2 * MIN };
+        self.now += self.rng.range(SEC, most);
     }
 
     fn at(&self, d: usize) -> i64 {
@@ -476,7 +501,14 @@ impl Run {
         let Some(id) = self.rng.pick(&hot).or(live.first()).cloned() else {
             return false;
         };
-        let w = self.word();
+        let w = if self.rapid && self.rng.coin() {
+            self.rng.pick(&["", "Apfel", "Birke"]).unwrap().to_string()
+        } else {
+            self.word()
+        };
+        if self.rapid && !person && self.rng.below(5) == 0 {
+            return self.remove_or_undo(d, &id, now);
+        }
         let store = &mut self.devs[d].store;
         if person {
             let mut data = store.get_person(&id).unwrap().data;
@@ -519,6 +551,31 @@ impl Run {
                 assert_eq!(shown, blocks, "Seed {}", self.seed);
             }
         }
+        true
+    }
+
+    /// Löscht den ersten Block oder macht das letzte Löschen auf diesem Gerät rückgängig.
+    fn remove_or_undo(&mut self, d: usize, id: &str, now: i64) -> bool {
+        let mut blocks = self.devs[d].store.get_document(id).unwrap().blocks;
+        match self.removed.remove(&d) {
+            Some((doc, b))
+                if doc == id
+                    && paths(&blocks)
+                        .iter()
+                        .all(|p| block_at(&mut blocks, p).id != b.id) =>
+            {
+                blocks.insert(0, b);
+            }
+            _ if blocks.is_empty() => return false,
+            _ => {
+                let b = Block {
+                    children: vec![],
+                    ..blocks.remove(0)
+                };
+                self.removed.insert(d, (id.to_string(), b));
+            }
+        }
+        self.devs[d].store.save_document(id, &blocks, now).unwrap();
         true
     }
 
@@ -853,7 +910,8 @@ impl Run {
             if self.trace {
                 let r = &e.record;
                 eprintln!(
-                    "    {}/{} {:?} {} rev {} hlc {} -> {:?} op={} block={} title={} del={} bases={}                      dec={} known={}",
+                    "    {}/{} {:?} {} rev {} hlc {} -> {:?} op={} block={} title={} del={} bases={} \
+                     dec={} known={} props={} text={}",
                     name,
                     e.seq,
                     e.kind,
@@ -868,6 +926,8 @@ impl Run {
                     r.get("bases").unwrap_or(&Value::Null),
                     r.get("decision").unwrap_or(&Value::Null),
                     r.get("known").unwrap_or(&Value::Null),
+                    r.get("props").unwrap_or(&Value::Null),
+                    r.get("content").unwrap_or(&Value::Null),
                 );
             }
             self.memory.insert(
@@ -1016,7 +1076,9 @@ impl Run {
             self.transport(d, to, limit);
         } else {
             let before = self.winners(d);
+            let known = origin::before(&self.conns[d]);
             self.act(d);
+            self.history.record(&self.conns[d], &known);
             // 2–10: Blöcke und Metadaten, 15: Person (nicht Wählen, Löschen und Papierkorb).
             if matches!(self.action, 2..=6 | 8..=10 | 15 | EDIT_CONFLICTED) {
                 let after = self.winners(d);
@@ -1179,7 +1241,12 @@ impl Run {
                 present.len()
             ));
         }
-        // (e) Mengen: gleiche sichtbare Zeilen.
+        // (e) Keine Eingabe still verloren.
+        match self.history.check(&conns[0]) {
+            Ok(n) => self.stats.coincidences += n,
+            Err(e) => self.fail(e),
+        }
+        // (f) Mengen: gleiche sichtbare Zeilen.
         if self.sets {
             let visible = |c: &rusqlite::Connection| -> Vec<String> {
                 c.prepare(
@@ -1300,6 +1367,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
             Mode::Sets => 10,
             Mode::Conflicts => 20,
             Mode::Absences => 30,
+            Mode::Rapid => 40,
         };
     for seed in seeds(SEED_SPACE * space, default_seeds) {
         match catch_unwind(AssertUnwindSafe(|| run_seed(seed, devices, false, mode))) {
@@ -1314,6 +1382,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
                 total.requests += s.requests;
                 total.cautious_purges += s.cautious_purges;
                 total.remembered += s.remembered;
+                total.coincidences += s.coincidences;
                 total.r9_cases += s.r9_cases;
                 total.keep_lifted += s.keep_lifted;
                 total.reminders += s.reminders;
@@ -1328,7 +1397,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
          {} Bearbeitungen neben anderen Köpfen, \
          {} Löschabfragen beantwortet, {} endgültig gelöscht, {} Versionen gemerkt, \
          {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} doppelte Mengenschlüssel, \
-         {} Anfragen, {} vorsichtige Grabsteine",
+         {} Anfragen, {} vorsichtige Grabsteine, {} gleiche Werte unabhängig eingegeben",
         total.seeds,
         start.elapsed(),
         total.rounds,
@@ -1344,7 +1413,8 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
         total.mail_imports,
         total.set_duplicates,
         total.requests,
-        total.cautious_purges
+        total.cautious_purges,
+        total.coincidences
     );
     assert!(failed.is_empty(), "{name}: gescheiterte Seeds {failed:?}");
     total

@@ -113,8 +113,8 @@ pub(crate) fn choose_bases<'a>(
 
 /// Lässt die eben geschriebene, noch nicht übertragene eigene Version `uid` nachträglich auch alle
 /// anderen Köpfe ablösen. Nötig, wenn das Zusammenführen neben ihnen die Eingabe nicht ergäbe:
-/// Setzt sie ein Feld auf den Wert der gemeinsamen Basis zurück, gälte es als hier unverändert, und
-/// der Wert einer anderen Fassung käme wieder. Der Graph kann „gesehen und verworfen“ nicht je Feld
+/// Nimmt sie einen Wert zurück, der nur aus einer anderen Fassung kam, steht danach der gespeicherte des
+/// Gewinners da; das Feld gälte als nicht angefasst, und der andere Wert käme wieder. Der Graph kann „gesehen und verworfen“ nicht je Feld
 /// ausdrücken, und eine Eingabe geht vor. Der Aufrufer schreibt dazu den vollständigen Stand in die
 /// Version; bis dahin enthält sie nur die eigenen Änderungen (`fields::own_fields`).
 pub(crate) fn supersede_heads(
@@ -233,7 +233,11 @@ pub(crate) fn bases_of_heads(heads: &[&VersionNode]) -> String {
 }
 
 /// Index `uid` -> Version; einmal je Aufruf aufgebaut.
-type ByUid<'a> = BTreeMap<&'a str, &'a VersionNode>;
+pub(crate) type ByUid<'a> = BTreeMap<&'a str, &'a VersionNode>;
+
+pub(crate) fn by_uid(nodes: &[VersionNode]) -> ByUid<'_> {
+    nodes.iter().map(|n| (n.uid.as_str(), n)).collect()
+}
 
 /// Läuft von den Startversionen über deren `bases` und sammelt die Vorfahren in `out`
 /// (ohne die Startversionen selbst, außer sie sind Vorfahre einer anderen). Zeigt eine Kante
@@ -260,7 +264,7 @@ fn collect_strict<'a>(by_uid: &ByUid<'a>, starts: &[&'a VersionNode]) -> BTreeSe
 }
 
 /// Vorfahren einer Version: sie selbst und transitiv alle lokal vorhandenen Basen.
-fn ancestors<'a>(by_uid: &ByUid<'a>, start: &'a VersionNode) -> BTreeSet<&'a str> {
+pub(crate) fn ancestors<'a>(by_uid: &ByUid<'a>, start: &'a VersionNode) -> BTreeSet<&'a str> {
     let mut out = collect_strict(by_uid, &[start]);
     out.insert(start.uid.as_str());
     out
@@ -275,7 +279,7 @@ pub(crate) fn common_base<'a>(
     if heads.len() < 2 {
         return None;
     }
-    let by_uid: ByUid<'a> = nodes.iter().map(|n| (n.uid.as_str(), n)).collect();
+    let by_uid = by_uid(nodes);
     let mut common: Option<BTreeSet<&str>> = None;
     for h in heads {
         let a = ancestors(&by_uid, h);

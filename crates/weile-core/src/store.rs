@@ -11,13 +11,15 @@ use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, trunc
 use crate::db;
 use crate::model::*;
 use crate::sync::dag::{
-    bases_of_heads, choose_bases, common_base, heads, load_nodes, supersede_heads, trash_known,
-    Bases, Beside,
+    bases_of_heads, choose_bases, heads, load_nodes, supersede_heads, trash_known, Bases, Beside,
 };
 use crate::sync::deletion::tombstone_document;
 use crate::sync::held::{hold, release_if_content};
 use crate::sync::log::{log_change, ChangeKind};
-use crate::sync::materialize::{materialize_document, own_block, own_meta, ParseCounter};
+use crate::sync::materialize::{
+    block_extendable, materialize_document, meta_extendable, own_block, own_meta, ParseCounter,
+};
+use crate::sync::peers::has_peers;
 use crate::sync::sets;
 use crate::sync::stamp::{claim_unassigned, Stamper};
 use crate::{Error, Result};
@@ -1827,7 +1829,8 @@ impl Window {
 }
 
 /// Schreibt eine Block-Version. Folgt ein `create`/`update` auf eine `create`/`update`-Version
-/// desselben Blocks innerhalb von `window` ms, wird diese überschrieben (Zusammenfassen).
+/// desselben Blocks innerhalb von `window` ms, wird diese überschrieben (Zusammenfassen). Mit
+/// Gegenstellen nur, wenn sie dieselben Felder ändert (`fields::Origins::extendable`).
 ///
 /// `shown` ist der angezeigte Block davor (`None`: hier neu, oder `Bases::Resolve`). Bleiben neben der
 /// Fassung weitere Köpfe, enthält sie nur die eigenen Änderungen gegen `shown` (`own_block`), und
@@ -1855,6 +1858,7 @@ pub(crate) fn write_block_version(
         }
         _ => None,
     };
+    let input = fb;
     let fb = own.as_ref().or(fb);
     // Zusammenfassen nur bei Bearbeitungen mit genau einer Basis vom eigenen Gerät.
     if op != "delete" && bases == Bases::Edit {
@@ -1867,6 +1871,13 @@ pub(crate) fn write_block_version(
             if last_op != "delete"
                 && window.joins(now, last_edit, last_agent)
                 && h.origin == stamper.device()
+                && (!has_peers(tx)?
+                    || match (input, shown, fb) {
+                        (Some(input), Some(shown), Some(fb)) => {
+                            block_extendable(tx, doc, input, shown, fb, h)?
+                        }
+                        _ => false,
+                    })
             {
                 let fb = fb.expect("create/update hat immer Inhalt");
                 let hlc = stamper.next(now);
@@ -2029,7 +2040,7 @@ fn rejoin_meta(
 }
 
 /// Schreibt eine Fassung der Metadaten; innerhalb von `window` ms und bei gleichem
-/// Papierkorb-Zustand wird die letzte überschrieben.
+/// Papierkorb-Zustand wird die letzte überschrieben (mit Gegenstellen wie in `write_block_version`).
 ///
 /// `shown` sind die Metadaten davor. Bleiben neben der Fassung weitere Köpfe, enthält sie nur die
 /// eigenen Änderungen dagegen (`own_meta`), und der Aufrufer führt neu zusammen (`rejoin_meta`),
@@ -2048,11 +2059,10 @@ pub(crate) fn write_document_version(
     let base = choose_bases(tx, ChangeKind::Document, &m.id, None, &hs, bases)?;
     let others_stay = base.len() < hs.len();
     let own = match (shown, base.as_slice()) {
-        (Some(shown), [winner]) if others_stay => {
-            Some(own_meta(tx, m, shown, winner, common_base(&nodes, &hs))?)
-        }
+        (Some(shown), [winner]) if others_stay => Some(own_meta(tx, m, shown, winner)?),
         _ => None,
     };
+    let input = m;
     let m = own.as_ref().unwrap_or(m);
     if let ([h], Bases::Edit) = (base.as_slice(), bases) {
         let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
@@ -2060,7 +2070,15 @@ pub(crate) fn write_document_version(
             [h.version_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if now - last_edit < window && deleted == m.deleted_at && h.origin == stamper.device() {
+        if now - last_edit < window
+            && deleted == m.deleted_at
+            && h.origin == stamper.device()
+            && (!has_peers(tx)?
+                || match shown {
+                    Some(shown) => meta_extendable(tx, &nodes, input, shown, m, h)?,
+                    None => false,
+                })
+        {
             let hlc = stamper.next(now);
             tx.execute(
                 "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5, kind = ?6, hlc = ?7, rev = ?8 WHERE version_id = ?1",

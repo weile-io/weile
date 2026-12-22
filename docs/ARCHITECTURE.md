@@ -1404,7 +1404,7 @@ afterwards, with conflict marks, trash and delete rules, digests and property te
 [docs/superpowers/plans/2026-12-21-sync-etappe-2-zusammenfuehren.md](superpowers/plans/2026-12-21-sync-etappe-2-zusammenfuehren.md),
 design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
 
-- **Where:** `weile_core::sync`: `dag` (heads, common base), `fields` (field-wise three-way merge),
+- **Where:** `weile_core::sync`: `dag` (heads, common base), `fields` (field-wise merge by origin),
   `tree` (structure merge), `materialize` (current state as a function of the versions), `record`
   (read and store foreign versions), `package` (`ChangePackage`, `export_changes`,
   `import_changes`, `ImportReport`), `held` (empty new notes), `conflicts` (`sync_conflicts`,
@@ -1415,14 +1415,29 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   metadata, person) has a version graph through `bases`. A version is superseded if another
   version of the same object names `[uid, r]` with `r ≥ rev` in its `bases`; the heads are the
   non-superseded versions. The current state is a deterministic function of the versions present:
-  from the heads and their common base it is merged field by field (three-way) or as a tree.
-  Merging writes **no** new version; the next local edit (or conflict resolution) names all heads
-  as `bases`. Reason: if both devices stored a merge version, two different ones would arise that
+  from the heads it is merged field by field by origin (below) or, against their common base, as a tree.
+  Merging writes **no** new version; the next local edit names all heads as `bases`, or only the
+  winner while a conflict is open (stage 4, `dag::Bases`); resolving names all heads. Reason: if both devices stored a merge version, two different ones would arise that
   would have to be merged again (ping-pong). Causality only through `bases`, never through HLC or
   `seq`; the order between versions is `(hlc, origin_device, uid)`.
-- **Block content (`fields`):** type, `content` and every `props` key are merged separately
-  against the common base; only one side changed → that one; both changed differently → higher
-  version wins and a conflict is marked (target: the block). Same content = no conflict.
+- **Fields by origin (`fields`, stage 4):** type, `content` and every `props` key of a block, and every field of a
+  document or person, are merged separately. What counts is which version introduced a value (its *claim*), not
+  which head stores it. For a version and a field: (1) without bases, or if a base is missing here, it claims the
+  field; (2) otherwise it collects the claims of its bases, without those whose version is an ancestor of another
+  one (a reference to an older revision does not count, as for heads); (3) if all of these have its value, it passes
+  them on (not touched); (4) if they are contested and it holds the value that wins anyway, it supersedes them but
+  keeps the winning claim's place in the order; (5) otherwise the claim is its own. A deletion touches no field.
+  Merging does (2) over the heads: one value → that one; several → the latest claim wins and a conflict is marked
+  (target: the block). `winner_uid` and `other_uids` name **heads** carrying the claims, not the claiming versions: a
+  head can be picked and can be the base of the next edit. Only versions back to the point all heads share are read.
+  References that close a cycle (a version later named one that knew its older revision) count as missing bases.
+- **What an edit stores (stage 4):** beside other heads, changed fields come from the input and all others from the
+  winner's stored version (`own_fields`). If merging would undo the input (a value of the losing head set back), the
+  version supersedes all heads (`supersede_heads`), and the conflict ends.
+- **Coalescing with paired devices (`Origins::extendable`):** another device may already name the current revision
+  and cannot see what a later one changed. With at least one row in `sync_peers`, an edit therefore only joins
+  the last version if it changes every field that version claims, and the version still claims every changed field
+  afterwards. This is a writing rule only; without peers nothing changes.
 - **Block order (`tree`):** the ID tree of the heads is merged against the base. A block counts as
   "changed" if it is new, has a different parent, or is not in the longest common subsequence
   (LCS) of the sibling lists (base filtered to the same parent in the head, head filtered to the
@@ -1440,7 +1455,7 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   `ImportReport.restored_from_trash`).
 - **Conflicts (`sync_conflicts`):** derived data, not transferred. `kind` is `edit` or `deleted`
   (block deleted on one side, edited on the other: the edit wins, the block stays).
-  `FieldConflict.others` are the changed heads whose value differs from the winner's.
+  `FieldConflict.others` are the heads with an open claim to a value other than the winner's.
   Resolving (`resolve_conflict`) is an ordinary version that names all heads as `bases`. For a
   block it is field-wise like the merge: the new version starts from the merged state of the live
   heads and takes only the fields that the picked version contests from it (ticking a task on one
@@ -1494,7 +1509,8 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   index, links, tags, tasks) is not compared.
 - **Property tests (`sync_property.rs`):** random edits on two or three stores with a fixed seed
   (own SplitMix64, no new crate), exchange in random order, then identical roots (convergence)
-  and no version lost that no deletion decision covers. 150 seeds with two and 60 with three
+  and no version lost that no deletion decision covers. `property_run/origin.rs` also compares with the true
+  history of inputs: none may disappear without a conflict mark, unless a later one followed. 150 seeds with two and 60 with three
   devices take about 58 s serially in debug (target 60 s); `WEILE_SYNC_SEEDS` sets the number,
   `WEILE_SYNC_SEED` replays one seed.
 - **Deviations from the spec** (decided in the plan): no stored merge result (4.1/4.3, see

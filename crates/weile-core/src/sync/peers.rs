@@ -178,6 +178,12 @@ fn finish((mut p, acked): (SyncPeer, String)) -> Result<SyncPeer> {
     Ok(p)
 }
 
+/// Gibt es eine gekoppelte Gegenstelle? Ohne sie kann niemand einen früheren Stand einer Version nennen.
+pub(crate) fn has_peers(conn: &rusqlite::Connection) -> Result<bool> {
+    let mut stmt = conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM sync_peers)")?;
+    Ok(stmt.query_row([], |r| r.get(0))?)
+}
+
 impl Store {
     /// Alle Gegenstellen, nach Kopplungszeit.
     pub fn sync_peers(&self) -> Result<Vec<SyncPeer>> {
