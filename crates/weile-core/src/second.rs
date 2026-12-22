@@ -87,6 +87,9 @@ fn mirror_tree(src: &Path, dst: &Path) -> Result<usize> {
         let entry = entry?;
         let (from, to) = (entry.path(), dst.join(entry.file_name()));
         let kind = entry.file_type()?;
+        if entry.file_name() == crate::attachments::PART_DIR {
+            continue;
+        }
         if kind.is_dir() {
             copied += mirror_tree(&from, &to)?;
         } else if kind.is_file() && !entry.file_name().to_string_lossy().ends_with(".tmp") {
@@ -169,9 +172,10 @@ fn remove_stale_tmp(second_dir: &Path) {
 
 /// Gleicht den zweiten Ordner mit dem lokalen Backup-Ordner ab: Anhänge ergänzen, fehlende (oder
 /// unvollständige) eigene Sicherungen kopieren und prüfen, dann eigene Sicherungen aufräumen.
+/// `device_tags`: die Kürzel dieses Geräts ([`crate::Store::device_tags`]).
 pub fn sync(
     library_id: &str,
-    device_id: &str,
+    device_tags: &[String],
     local_dir: &Path,
     second_dir: &Path,
     now: i64,
@@ -182,9 +186,13 @@ pub fn sync(
     remove_stale_tmp(second_dir);
     let mut report = SyncReport::default();
     // Im zweiten Ordner liegen vielleicht Sicherungen anderer Geräte derselben Bibliothek (nach
-    // einem Beitritt tragen sie dieselbe Kennung): aufgeräumt wird nur, was das Gerätekürzel
-    // dieses Geräts (aus `device_id`) trägt (oder keines, aus der Zeit davor).
-    let own_tag = backup::device_tag(device_id);
+    // einem Beitritt tragen sie dieselbe Kennung): aufgeräumt wird nur, was ein Kürzel dieses
+    // Geräts trägt. Ohne Kürzel ist nicht zu sagen, von wem eine ist; solche gehören nur einem
+    // Gerät ohne Kennung.
+    let own = |b: &BackupInfo| match backup::device_of(&b.file_name) {
+        Some(tag) => device_tags.contains(&tag),
+        None => device_tags.is_empty(),
+    };
     // Erst die Sicherungen (das Wichtigste), dann die Anhänge: Ein Anhang, den der Sync-Dienst
     // gerade festhält, soll die Kopie der Datenbank nicht verhindern.
     for b in backup::list(local_dir)? {
@@ -203,8 +211,7 @@ pub fn sync(
         report.copied.push(name);
     }
     report.removed = backup::prune_matching(second_dir, now, |b| {
-        backup::device_of(&b.file_name).is_none_or(|t| t == own_tag)
-            && is_ours(second_dir, b, library_id)
+        own(b) && is_ours(second_dir, b, library_id)
     })?;
     report.attachments_copied = mirror_tree(
         &local_dir.join("attachments"),

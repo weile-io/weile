@@ -10,23 +10,28 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{library, Result, Store};
+use crate::{library, tr, Error, Result, Store};
 
 pub const DEVICE_FILE: &str = "device.json";
+/// So viele frühere Kennungen merkt sich `device.json` höchstens.
+const MAX_FORMER: usize = 10;
 
 /// Inhalt von `device.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceFile {
     device_id: String,
+    /// Frühere Kennungen dieses Geräts, älteste zuerst. Seine Sicherungen tragen ihr Kürzel.
+    #[serde(default)]
+    former_ids: Vec<String>,
 }
 
 /// Liefert die Gerätekennung aus `device.json`. Fehlt die Datei oder ist sie unbrauchbar, wird
 /// eine neue UUID v7 erzeugt und atomar geschrieben. Der Konfigurationsordner wird bei Bedarf
 /// angelegt.
 pub fn load_or_create(config_dir: &Path) -> Result<String> {
-    if let Some(id) = read_id(config_dir) {
-        return Ok(id);
+    if let Some(file) = read(config_dir) {
+        return Ok(file.device_id);
     }
     renew(config_dir)
 }
@@ -42,19 +47,67 @@ pub fn new_id() -> String {
 /// (Sicherung zurückgespielt, Beitritt; Entscheidung R23): Die anderen Geräte kennen vom
 /// bisherigen Protokoll dieses Geräts womöglich mehr als die Bibliothek jetzt. Mit neuer Kennung
 /// stoßen neue Einträge nie auf eine `seq`, die anderswo schon vergeben ist; die Einträge der
-/// alten Kennung laufen wie die eines fremden Geräts weiter zusammen.
+/// alten Kennung laufen wie die eines fremden Geräts weiter zusammen. Die bisherige Kennung steht
+/// danach in [`former_ids`].
 pub fn renew(config_dir: &Path) -> Result<String> {
     let id = new_id();
     save(config_dir, &id)?;
     Ok(id)
 }
 
-/// Schreibt `device_id` atomar nach `device.json`; der Konfigurationsordner wird bei Bedarf
-/// angelegt.
+/// Frühere Kennungen dieses Geräts, älteste zuerst (höchstens 10). Leer, wenn es keine gibt oder
+/// `device.json` nicht lesbar ist.
+pub fn former_ids(config_dir: &Path) -> Vec<String> {
+    read(config_dir).map(|f| f.former_ids).unwrap_or_default()
+}
+
+/// Macht `device_id` zur Kennung dieses Geräts (atomar in `device.json`, der Konfigurationsordner
+/// wird bei Bedarf angelegt) und merkt sich die bisherige als frühere. Eine frühere Kennung wird
+/// nie wieder zur aktuellen: Dann gibt es einen Fehler, und nichts ändert sich.
 pub fn save(config_dir: &Path, device_id: &str) -> Result<()> {
+    let (current, mut former) = match read(config_dir) {
+        Some(f) => (Some(f.device_id), f.former_ids),
+        None => (None, Vec::new()),
+    };
+    if former.iter().any(|f| f == device_id) {
+        return Err(reused(device_id));
+    }
+    former.extend(current.filter(|c| c != device_id));
+    write(config_dir, device_id, former)
+}
+
+/// Nimmt einen Wechsel der Kennung zurück, dem die Bibliothek nicht gefolgt ist: `device_id` (die
+/// Kennung davor) gilt weiter. Die aufgegebene zählt als frühere, denn unter ihr kann schon eine
+/// Sicherung liegen. Geht nur für den letzten Wechsel; eine ältere Kennung kommt nie zurück.
+pub fn take_back(config_dir: &Path, device_id: &str) -> Result<()> {
+    let (given_up, mut former) = match read(config_dir) {
+        Some(f) => (Some(f.device_id), f.former_ids),
+        None => (None, Vec::new()),
+    };
+    if former.last().is_some_and(|f| f == device_id) {
+        former.pop();
+    }
+    if former.iter().any(|f| f == device_id) {
+        return Err(reused(device_id));
+    }
+    former.extend(given_up.filter(|g| g != device_id));
+    write(config_dir, device_id, former)
+}
+
+fn reused(device_id: &str) -> Error {
+    Error::Invalid(tr!(
+        "Die Gerätekennung {device_id} wurde schon ersetzt",
+        "The device ID {device_id} has already been replaced"
+    ))
+}
+
+fn write(config_dir: &Path, device_id: &str, mut former_ids: Vec<String>) -> Result<()> {
+    let surplus = former_ids.len().saturating_sub(MAX_FORMER);
+    former_ids.drain(..surplus);
     std::fs::create_dir_all(config_dir)?;
     let file = DeviceFile {
         device_id: device_id.to_string(),
+        former_ids,
     };
     // Temporärdatei und Umbenennen, wie bei `location.json`: ein Absturz lässt keine halbe Datei zurück.
     let tmp = config_dir.join(format!("{DEVICE_FILE}.tmp"));
@@ -73,25 +126,29 @@ pub fn open_library_store(
     config_dir: &Path,
     now: i64,
 ) -> Result<(Store, Vec<String>)> {
-    let (store, warnings) =
-        Store::open_with_backups(&db_dir.join(library::DB_FILE), backups_dir, now)?;
-    match load_or_create(config_dir) {
-        Ok(id) => Ok((store.with_device(&id)?, warnings)),
+    // Vor dem Öffnen: Schon die Sicherungen dabei tragen das Kürzel des Geräts.
+    let device = match load_or_create(config_dir) {
+        Ok(id) => Some((id, former_ids(config_dir))),
         Err(e) => {
             eprintln!(
                 "weile: Gerätekennung nicht verfügbar, die Bibliothek bleibt ohne Gerät: {e}"
             );
-            Ok((store, warnings))
+            None
         }
-    }
+    };
+    Store::open_with_backups_as(&db_dir.join(library::DB_FILE), backups_dir, now, device)
 }
 
-/// Gültige Kennung aus der Datei, sonst `None` (fehlend, kaputt oder keine UUID).
-fn read_id(config_dir: &Path) -> Option<String> {
+/// Inhalt von `device.json`, sonst `None` (fehlend, kaputt oder die Kennung ist keine UUID).
+fn read(config_dir: &Path) -> Option<DeviceFile> {
     let text = std::fs::read_to_string(config_dir.join(DEVICE_FILE)).ok()?;
-    let file: DeviceFile = serde_json::from_str(&text).ok()?;
-    uuid::Uuid::parse_str(&file.device_id).ok()?;
-    Some(file.device_id)
+    let mut file: DeviceFile = serde_json::from_str(&text).ok()?;
+    let valid = |id: &str| uuid::Uuid::parse_str(id).is_ok();
+    if !valid(&file.device_id) {
+        return None;
+    }
+    file.former_ids.retain(|f| valid(f));
+    Some(file)
 }
 
 #[cfg(test)]
@@ -125,6 +182,56 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(second.len(), 36);
         assert_eq!(load_or_create(&dir).unwrap(), second);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn device_json_without_former_ids_loads() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = new_id();
+        let old = serde_json::json!({ "deviceId": id }).to_string();
+        std::fs::write(dir.join(DEVICE_FILE), old).unwrap();
+        assert_eq!(load_or_create(&dir).unwrap(), id);
+        assert_eq!(former_ids(&dir), Vec::<String>::new());
+        renew(&dir).unwrap();
+        assert_eq!(former_ids(&dir), [id]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn former_ids_are_kept_and_never_come_back() {
+        let dir = temp_dir();
+        assert!(former_ids(&dir).is_empty());
+        let mut ids = vec![load_or_create(&dir).unwrap()];
+        for _ in 0..12 {
+            ids.push(renew(&dir).unwrap());
+        }
+        let current = ids.pop().unwrap();
+        // Die jüngsten zehn, älteste zuerst.
+        assert_eq!(former_ids(&dir), ids[2..]);
+        // Die aktuelle erneut zu speichern ändert nichts.
+        save(&dir, &current).unwrap();
+        assert_eq!(former_ids(&dir), ids[2..]);
+        for id in [&ids[2], &ids[11]] {
+            assert!(save(&dir, id).is_err());
+        }
+        assert!(take_back(&dir, &ids[2]).is_err());
+        assert_eq!(load_or_create(&dir).unwrap(), current);
+        assert_eq!(former_ids(&dir), ids[2..]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Der Wechsel ist gescheitert: Die alte Kennung gilt weiter, die neue war nur ein Versuch.
+    #[test]
+    fn failed_change_is_taken_back() {
+        let dir = temp_dir();
+        let old = load_or_create(&dir).unwrap();
+        let tried = renew(&dir).unwrap();
+        take_back(&dir, &old).unwrap();
+        assert_eq!(load_or_create(&dir).unwrap(), old);
+        assert_eq!(former_ids(&dir), [tried.as_str()]);
+        assert!(save(&dir, &tried).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

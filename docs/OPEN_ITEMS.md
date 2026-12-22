@@ -517,8 +517,8 @@ order; details in the sections named.
 - **Restore and join get a new device ID (U6), done in the final fix round:** so `seq` values are
   never reused. A session whose peer knows more of the own ID than the device itself (cloned
   database) pauses and asks to join again. Open for 3b: also create a new key after a restore;
-  the old device row stays on the other devices until removed; backups named with the old device
-  ID are no longer pruned by `prune_matching`. The new ID is written to `device.json` right
+  the old device row stays on the other devices until removed. Backups named with the old device
+  ID are pruned since 3b (`formerIds` in `device.json`). The new ID is written to `device.json` right
   before the library is replaced; if that fails, nothing is restored or joined (never the new
   library with the old ID). If replacing fails, the old ID is written back, so the peers still
   accept the device; only if that write fails too does the old library continue with the new ID
@@ -531,12 +531,14 @@ order; details in the sections named.
   not arrived yet (`Ack.vector`); what remains is a reuse after the peer's confirmation, and
   devices that are not paired directly (star). Possible remedy: a targeted metadata request for
   referenced hashes.
-- **For 3b (final review):** M4 (`store_attachment_file` hashes large files and `VACUUM INTO`
-  runs while the store mutex is held), M6 (pairing hello sends `library_id` in plaintext; compare
+- **For 3b (final review):** M4 (hashing received files and `VACUUM INTO` under the store mutex)
+  and M9 (sweeping leftovers on `start`, `.part` in backups) are done in 3b. Still under the mutex:
+  `add_attachment` hashes and writes a file the user or an agent adds. M6 (pairing hello sends `library_id` in plaintext; compare
   a salted hash instead), M7 (`Running::status()` / `remove_peer()` take the store mutex on the
   caller's thread; document or add async variants), M8 (`epochs` may get an entry after
-  `forget_peer`, `forgotten` grows without bound; harmless), M9 (sweep `.snapshot-*.tmp` and
-  `attachments/.part/*` orphans on `start`; `.part` files currently end up in backups).
+  `forget_peer`, `forgotten` grows without bound; harmless).
+- **Backups without a device tag** (made before stage 3a, or at start-up before 3b) are never pruned
+  in the second backup location: they could be from another device of the same library.
 - **A failed join leaves the pairing in place** on both sides although the libraries differ
   (sessions are rejected for different library IDs). The UI (3b) must show this and offer to
   remove the device or join again.
@@ -551,8 +553,10 @@ order; details in the sections named.
   characters before showing them (3b). Check the locale of the pairing refusal text ("already
   paired, remove first").
 - **Clock skew and rejected attempts** are available (`PeerStatus`) but not shown anywhere yet.
-- **Test still missing (spec 5):** every settings key must be classified as shared or device-local
-  (`library::DEVICE_SETTINGS`).
+- **Settings the spec does not mention** are classified provisionally: `graphLocal`, `graphView`,
+  `tasks.*`, `timelineAxisZoom` and `timelineEvents` stay on the device, `calendar.myEmails` and
+  `unlinkedHidden` are shared, `derived_version` belongs to the database file. Confirm before
+  stage 5 syncs `SHARED_SETTINGS`. The spec's `contextWindow` is the key `contextWindowHours`.
 - **Stage 4:** repair stage 3 ("take <device>'s state") for objects that stay in `differing` after
   `check_now`, with UI and diagnostic export.
 - **Fix before the protocol ships:** an `Ack` without `vector` is read as an empty vector and
@@ -561,11 +565,12 @@ order; details in the sections named.
 - **Attachment clean-up can stay pending (no data loss, only disk space):** after the last paired
   device is removed, until the next purge; after a purge that arrives through a repair, until the
   next change or reconnect; and for as long as any referenced file cannot be obtained from a peer.
-- **"Before restore" backups carry the old device ID** and are therefore never pruned: one database
-  copy stays per restore. `leave_sync` runs last in `restore_backup`; after `migrate` would be
+- `leave_sync` runs last in `restore_backup`; after `migrate` would be
   cleaner. `device::save` does not fsync.
-- **Cost not measured:** each check scans all blocks and versions for attachment references once or
-  twice per side while holding the store mutex. Measure with a large library.
+- **`sync_digest()` holds the store mutex for about 0.77 s in a large library** (5,000 notes with 20
+  blocks and 3 versions each, 252 MiB; release build, 4 cores Xeon 2.3 GHz; `sync_bench`). The scan
+  for attachment references is only 0.05 s of that. Above the 500 ms set for stage 3b: decide
+  whether to compute it over `Store::open_reader` or to cache digests per object.
 - **Smaller points deferred from the task reviews of stage 3a:**
   - Tests missing: reference equality for the 5000-sibling case, long lists in the random LCS test,
     `Replaced` for kinds other than Block, rejection of `:` in reminder IDs and of `rev != 1`,

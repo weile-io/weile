@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde_json::json;
+use weile_core::attachments::{self, CheckedFile};
 use weile_core::backup::Reason;
 use weile_core::*;
 
@@ -376,6 +377,53 @@ fn missing_attachment_listed_and_stored() {
         .collect();
     assert_eq!(names, vec![format!("{hash}.pdf")]);
     assert_in_sync(&a, &b);
+}
+
+/// Geprüft wird ohne den `Store`. Was bis zum Ablegen geschieht, schadet nicht: Der alte Name wird
+/// überschrieben, es wird aufgeräumt, dieselbe Datei kommt ein zweites Mal an.
+#[test]
+fn checked_file_survives_until_it_is_placed() {
+    let (d, mut a, mut b) = pair();
+    let hash = attachment_on_a_only(&mut a, &mut b);
+    let dir = d.0.join("att-b");
+    let part = dir.join(attachments::PART_DIR).join(&hash);
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    let arrive = || {
+        std::fs::write(&part, b"%PDF-1.4 Plan").unwrap();
+        CheckedFile::check(&dir, &hash, &part).unwrap()
+    };
+    let (first, second) = (arrive(), arrive());
+    std::fs::write(&part, b"ganz etwas anderes").unwrap();
+    assert!(b.gc_attachments().unwrap().is_empty());
+    b.place_attachment_file(first).unwrap();
+    let (_, path) = b.attachment_path(&hash).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.4 Plan");
+    b.place_attachment_file(second).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.4 Plan");
+    // Übrig ist nur, was jemand am alten Platz abgelegt hat.
+    assert_eq!(std::fs::read(&part).unwrap(), b"ganz etwas anderes");
+    let left = std::fs::read_dir(part.parent().unwrap()).unwrap().count();
+    assert_eq!(left, 1);
+}
+
+/// Ist der Anhang inzwischen aufgeräumt (niemand verweist mehr auf ihn), entsteht keine
+/// herrenlose Datei.
+#[test]
+fn checked_file_of_a_forgotten_attachment_is_not_placed() {
+    let (d, mut a, mut b) = pair();
+    let hash = attachment_on_a_only(&mut a, &mut b);
+    let (dir, part) = (d.0.join("att-b"), d.0.join("teil"));
+    std::fs::write(&part, b"%PDF-1.4 Plan").unwrap();
+    let checked = CheckedFile::check(&dir, &hash, &part).unwrap();
+    for doc in b.documents_with_attachment(&hash).unwrap() {
+        b.trash(&doc, T0 + MIN).unwrap();
+        b.purge(&doc, T0 + MIN).unwrap();
+    }
+    b.gc_attachments().unwrap();
+    let err = b.place_attachment_file(checked).unwrap_err();
+    assert!(matches!(err, Error::NotFound(_)), "war {err:?}");
+    assert!(!att_file(&dir, &hash, "pdf").exists());
+    assert!(part.is_file());
 }
 
 fn peer(id: &str) -> SyncPeer {

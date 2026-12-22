@@ -9,8 +9,9 @@
 //! antwortet mit genau einem `AttChunk` (höchstens 1 MiB) oder `AttMissing`; die nächste
 //! Anforderung folgt erst nach dem Stück (Flusskontrolle ohne Puffer). Die Stücke landen in
 //! `attachments/.part/<hash>`; `offset` ist deren vorhandene Länge, eine abgerissene Übertragung
-//! geht also dort weiter. Nach dem letzten Stück legt `store_attachment_file` die Datei ab (prüft
-//! den SHA-256); erst dann erscheint sie am Zielpfad. Stimmt der Hash nicht, wird die Teildatei
+//! geht also dort weiter. Nach dem letzten Stück wird der SHA-256 geprüft, ohne Sperre der
+//! Bibliothek (`CheckedFile`), dann die Datei abgelegt; erst dann erscheint sie am Zielpfad.
+//! Stimmt der Hash nicht, wird die Teildatei
 //! gelöscht und neu angefordert, höchstens [`MAX_RETRIES`]-mal je Hash und Verbindung, danach
 //! `last_error`. `AttMissing` merkt sich die Sitzung (in dieser Verbindung nicht erneut) und gibt
 //! den Anhang frei, damit eine Sitzung zu einem anderen Gerät ihn holt.
@@ -25,10 +26,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use weile_core::attachments::{is_hash, MAX_SIZE};
+use weile_core::attachments::{is_hash, CheckedFile, MAX_SIZE, PART_DIR};
 use weile_core::tr;
 
 use crate::frame::encode;
+use crate::leftovers::InUse;
 use crate::msg::Msg;
 use crate::node::{with_store, Node, NodeEvent, PeerProblem};
 use crate::session::Exchange;
@@ -38,8 +40,6 @@ use crate::{Result, SyncError};
 pub(crate) const CHUNK: usize = 1024 * 1024;
 /// So oft wird ein Anhang mit falschem Hash je Verbindung neu angefordert.
 pub(crate) const MAX_RETRIES: u32 = 3;
-/// Unterordner der Anhänge für Teildateien.
-pub(crate) const PART_DIR: &str = ".part";
 
 pub(crate) fn b64() -> &'static base64::engine::GeneralPurpose {
     &base64::engine::general_purpose::STANDARD
@@ -49,6 +49,7 @@ pub(crate) fn b64() -> &'static base64::engine::GeneralPurpose {
 struct Claim {
     node: Arc<Node>,
     hash: String,
+    _part: InUse,
 }
 
 impl Drop for Claim {
@@ -60,6 +61,8 @@ impl Drop for Claim {
 /// Laufende Anforderung.
 struct Current {
     claim: Claim,
+    /// Ordner der Anhänge.
+    dir: PathBuf,
     part: PathBuf,
     /// Erwarteter Beginn des nächsten Stücks (= Länge der Teildatei).
     offset: u64,
@@ -131,15 +134,17 @@ impl Exchange {
             if self.fetch.skip.contains(&hash) || !self.node.att_claim(&hash) {
                 continue;
             }
+            let part = dir.join(PART_DIR).join(&hash);
             let claim = Claim {
                 node: self.node.clone(),
                 hash: hash.clone(),
+                _part: InUse::new(part.clone()),
             };
-            let part = dir.join(PART_DIR).join(&hash);
             let p = part.clone();
             let have = blocking(move || part_len(&p, size)).await?;
             self.fetch.current = Some(Current {
                 claim,
+                dir,
                 part,
                 offset: have.unwrap_or(0),
             });
@@ -216,23 +221,45 @@ impl Exchange {
         Ok(())
     }
 
-    /// Teildatei vollständig: ablegen (mit Hash-Prüfung).
+    /// Teildatei vollständig: prüfen (die Bibliothek bleibt dabei frei), dann ablegen.
     async fn finish_attachment(&mut self) -> Result<()> {
         let Some(cur) = self.fetch.current.take() else {
             return Ok(());
         };
-        let (hash, part) = (cur.claim.hash.clone(), cur.part.clone());
-        let r = {
-            let (hash, part) = (hash.clone(), part.clone());
-            let events = self.node.events.clone();
-            with_store(&self.node.store, move |s| {
-                let r = s.store_attachment_file(&hash, &part);
-                if r.is_ok() {
-                    events.send(NodeEvent::AttachmentArrived { hash });
+        let Current {
+            claim, dir, part, ..
+        } = cur;
+        let hash = claim.hash.clone();
+        let work = self.node.begin_work();
+        let (h, d, p) = (hash.clone(), dir.clone(), part.clone());
+        let hooks = self.node.hooks.clone();
+        // Die Belegung wandert mit: Endet die Sitzung hier, bleibt der Anhang belegt, bis die
+        // Teildatei wieder an ihrem Platz ist (`checked` geht zuerst).
+        let (checked, claim, _work) = blocking(move || {
+            let checked = CheckedFile::check(&d, &h, &p);
+            if let Some(hold) = hooks.hold_hash.as_ref() {
+                hooks.stats.held_hashes.fetch_add(1, Ordering::SeqCst);
+                while hold.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                Ok(r)
-            })
-            .await?
+            }
+            Ok((checked, claim, work))
+        })
+        .await?;
+        let r = match checked {
+            Ok(checked) => {
+                let events = self.node.events.clone();
+                let h = hash.clone();
+                with_store(&self.node.store, move |s| {
+                    let r = s.place_attachment_file(checked);
+                    if r.is_ok() {
+                        events.send(NodeEvent::AttachmentArrived { hash: h });
+                    }
+                    Ok(r)
+                })
+                .await?
+            }
+            Err(e) => Err(e),
         };
         match r {
             Ok(()) => self.fetch.check = true,
@@ -258,7 +285,8 @@ impl Exchange {
                         .await?;
                 } else {
                     self.fetch.current = Some(Current {
-                        claim: cur.claim,
+                        claim,
+                        dir,
                         part,
                         offset: 0,
                     });

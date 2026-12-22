@@ -533,3 +533,94 @@ async fn slow_snapshot_production_is_not_death() {
     joining.await.unwrap().unwrap();
     a.run.stop().await;
 }
+
+/// Während der Schnappschuss entsteht, bleibt die Bibliothek frei, auch zum Schreiben. Wird der
+/// Beitretende dabei entfernt, bekommt er nichts; sonst gelingt der Beitritt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn store_is_free_while_a_snapshot_is_written() {
+    let d = tmp("live-free");
+    let hold = Arc::new(AtomicBool::new(true));
+    let _release = Release(hold.clone());
+    let ha = TestHooks {
+        hold_snapshot: Some(hold.clone()),
+        ..join_hooks()
+    };
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    let a = launch(&d.0, sa, "dev-a", ha, true).await;
+    for (i, remove) in [(1, true), (2, false)] {
+        hold.store(true, Ordering::SeqCst);
+        a.allow();
+        let (dir, addr) = (d.0.clone(), a.run.addr);
+        let name = format!("dev-b{i}");
+        let joining = tokio::spawn(async move { join_as(&dir, &name, addr, join_hooks()).await });
+        wait_until(CONVERGE, "A erzeugt den Schnappschuss", || {
+            a.hooks.stats.held_snapshots.load(Ordering::SeqCst) == i
+        })
+        .await;
+        wait_until(CONVERGE, "Bibliothek frei", || {
+            a.store.try_lock().is_ok_and(|mut s| {
+                note(&mut s, "währenddessen", now_ms());
+                true
+            })
+        })
+        .await;
+        if remove {
+            let joiner = a.store.lock().unwrap().sync_peers().unwrap()[0].clone();
+            a.run.remove_peer(&joiner.device_id).unwrap();
+        }
+        hold.store(false, Ordering::SeqCst);
+        let r = joining.await.unwrap();
+        if remove {
+            let e = r.unwrap_err().error;
+            assert!(matches!(e, SyncError::Rejected { .. }), "{e:?}");
+            assert_eq!(a.hooks.stats.snapshot_chunks.load(Ordering::SeqCst), 0);
+        } else {
+            r.unwrap();
+        }
+    }
+    a.run.stop().await;
+    let left: Vec<_> = std::fs::read_dir(&a.db_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("snapshot"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
+}
+
+/// `stop` bricht einen Schnappschuss in Arbeit ab und wartet auf sein Ende: Danach ist die
+/// Bibliothek nicht mehr offen, und es liegt keine halbe Kopie herum.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_waits_for_a_snapshot_in_the_making() {
+    let d = tmp("live-stop");
+    let hold = Arc::new(AtomicBool::new(true));
+    let _release = Release(hold.clone());
+    let ha = TestHooks {
+        hold_snapshot: Some(hold.clone()),
+        ..join_hooks()
+    };
+    let a = launch(&d.0, big_library(&d.0), "dev-a", ha, true).await;
+    a.allow();
+    let (dir, addr) = (d.0.clone(), a.run.addr);
+    let joining = tokio::spawn(async move { join_as(&dir, "dev-b", addr, join_hooks()).await });
+    wait_until(CONVERGE, "A erzeugt den Schnappschuss", || {
+        a.hooks.stats.held_snapshots.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    let release = tokio::spawn({
+        let hold = hold.clone();
+        async move {
+            // Länger als `stop` auf seine Aufgaben wartet.
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            hold.store(false, Ordering::SeqCst);
+        }
+    });
+    a.run.stop().await;
+    assert!(!hold.load(Ordering::SeqCst), "stop kam zu früh zurück");
+    for e in std::fs::read_dir(&a.db_dir).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.contains("snapshot"), "{name}");
+    }
+    release.await.unwrap();
+    joining.await.unwrap().unwrap_err();
+}

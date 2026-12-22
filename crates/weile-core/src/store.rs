@@ -4,7 +4,7 @@ use crate::tr;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
 use serde_json::Value;
 
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
@@ -130,7 +130,7 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
 /// 2: Titel verlinkter Dokumente (`docLink`) als `@Titel` im Text (Aufgaben, Textanfang, Suche).
 /// 3: Notizen ohne Titel dort mit ihrem Zeitpunkt (`@2026-12-16 19:40`).
 const DERIVED_VERSION: i64 = 3;
-const DERIVED_VERSION_KEY: &str = "derived_version";
+pub(crate) const DERIVED_VERSION_KEY: &str = "derived_version";
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -148,6 +148,9 @@ pub struct Store {
     /// Im Verbund steht ein Aufräumen der Anhänge aus (seit dem Öffnen oder seit etwas endgültig
     /// gelöscht wurde), siehe [`Store::gc_attachments_synced`].
     pub(crate) gc_pending: bool,
+    /// Frühere Gerätekennungen (siehe [`crate::sync::device::former_ids`]); ihre Sicherungen räumt
+    /// dieses Gerät mit auf.
+    pub(crate) former_devices: Vec<String>,
 }
 
 /// Nach so vielen geänderten Zeilen frischt der Store die Planer-Statistiken selbst auf.
@@ -170,6 +173,7 @@ impl Store {
             optimized_at: 0,
             parsed: ParseCounter::default(),
             gc_pending: true,
+            former_devices: Vec::new(),
         };
         store.refresh_derived()?;
         db::optimize(&store.conn);
@@ -238,6 +242,7 @@ impl Store {
             optimized_at: 0,
             parsed: ParseCounter::default(),
             gc_pending: true,
+            former_devices: Vec::new(),
         })
     }
 
@@ -249,6 +254,37 @@ impl Store {
         let s = Self::open_in_memory()?;
         s.conn.pragma_update(None, "query_only", true)?;
         Ok(s)
+    }
+
+    /// Eigene Verbindung zur Bibliotheksdatei, nur zum Lesen: Lange Abfragen darüber halten weder
+    /// diesen `Store` noch das Schreiben auf (WAL), und jede sieht einen festen Stand. Fehler, wenn
+    /// es keine Datei gibt oder sie nicht im WAL-Modus ist (manche Netzlaufwerke können ihn nicht):
+    /// Dann stünden sich Lesen und Schreiben im Weg.
+    pub fn open_reader(&self) -> Result<Connection> {
+        let mode: String = self
+            .conn
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        let path = self.conn.path().filter(|p| !p.is_empty() && mode == "wal");
+        let path = path.ok_or_else(|| {
+            Error::Invalid(tr!(
+                "Die Bibliothek erlaubt keine zweite Verbindung",
+                "The library does not allow a second connection"
+            ))
+        })?;
+        Ok(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?)
+    }
+
+    /// Zahl der Dokumente ohne den Papierkorb.
+    pub fn document_count(&self) -> Result<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT count(*) FROM documents WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
     }
 
     pub fn with_coalesce_ms(mut self, ms: i64) -> Self {

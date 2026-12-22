@@ -4,7 +4,8 @@
 mod common;
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
@@ -244,4 +245,106 @@ async fn always_corrupted_gives_up_after_retries() {
     assert!(att_bytes(&b.store.lock().unwrap(), &hash).is_none());
     assert!(!part_file(&b, &hash).exists());
     assert_eq!(b.run.sessions(), vec![ia]);
+}
+
+/// Beim Prüfen eines vollständigen Anhangs bleibt die Bibliothek frei. Was währenddessen mit der
+/// Teildatei geschieht, ändert den geprüften Inhalt nicht mehr.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn store_is_free_while_a_big_attachment_is_hashed() {
+    let d = tmp("att");
+    let content = bytes(2 * MIB, 6);
+    let (sa, sb, hash) = a_with_attachment(&d.0, &content);
+    let hold = Arc::new(AtomicBool::new(true));
+    let _release = Release(hold.clone());
+    let hooks = TestHooks {
+        hold_hash: Some(hold.clone()),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let b = launch(&d.0, sb, "dev-b", hooks, true).await;
+    pair(&a, &b).await;
+    b.connect(&a);
+    wait_until(DONE, "beim Prüfen", || {
+        b.hooks.stats.held_hashes.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    wait_until(DONE, "Bibliothek frei", || {
+        b.store.try_lock().is_ok_and(|mut s| {
+            // Aufräumen stört nicht: Metadaten und Teildatei bleiben.
+            s.gc_attachments().unwrap();
+            assert!(att_bytes(&s, &hash).is_none());
+            true
+        })
+    })
+    .await;
+    std::fs::write(part_file(&b, &hash), b"vertauscht").unwrap();
+    hold.store(false, Ordering::SeqCst);
+    wait_until(DONE, "abgelegt", || {
+        att_bytes(&b.store.lock().unwrap(), &hash).is_some()
+    })
+    .await;
+    let got = att_bytes(&b.store.lock().unwrap(), &hash).unwrap();
+    assert_eq!(sha256_hex(&got), hash);
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// `stop` wartet auf eine laufende Prüfung: Danach fasst niemand mehr die Dateien der Bibliothek
+/// an. Der vollständige Teil ist nicht verloren.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_waits_for_a_running_check() {
+    let d = tmp("att");
+    let (sa, sb, hash) = a_with_attachment(&d.0, &bytes(MIB, 7));
+    let hold = Arc::new(AtomicBool::new(true));
+    let _release = Release(hold.clone());
+    let hooks = TestHooks {
+        hold_hash: Some(hold.clone()),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let b = launch(&d.0, sb, "dev-b", hooks, true).await;
+    pair(&a, &b).await;
+    b.connect(&a);
+    wait_until(DONE, "beim Prüfen", || {
+        b.hooks.stats.held_hashes.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    let part = part_file(&b, &hash);
+    let release = tokio::spawn({
+        let hold = hold.clone();
+        async move {
+            // Länger als `stop` auf seine Aufgaben wartet.
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            hold.store(false, Ordering::SeqCst);
+        }
+    });
+    b.run.stop().await;
+    assert!(!hold.load(Ordering::SeqCst), "stop kam zu früh zurück");
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), MIB as u64);
+    let left = std::fs::read_dir(part.parent().unwrap()).unwrap().count();
+    assert_eq!(left, 1);
+    release.await.unwrap();
+    a.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leftover_part_files_are_swept_on_start() {
+    let d = tmp("att");
+    let s = open_lib(&d.0, "dev-a");
+    let dir = d.0.join("dev-a");
+    let parts = dir.join("attachments/.part");
+    std::fs::create_dir_all(&parts).unwrap();
+    let gone = [
+        parts.join("a".repeat(64)),
+        dir.join("weile.db.snapshot-0011223344556677.tmp"),
+    ];
+    for f in &gone {
+        std::fs::write(f, b"halb").unwrap();
+    }
+    let a = launch(&d.0, s, "dev-a", TestHooks::default(), true).await;
+    for f in &gone {
+        assert!(!f.exists(), "{}", f.display());
+    }
+    assert!(dir.join("weile.db").is_file());
+    a.run.stop().await;
 }

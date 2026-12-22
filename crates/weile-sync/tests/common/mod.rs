@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,15 @@ use weile_sync::{start, Config, Identity, Running, TestHooks};
 pub const TZ: &str = "Europe/Berlin";
 pub const MIN: i64 = 60_000;
 pub const MIB: usize = 1024 * 1024;
+
+/// Gibt einen Testhaken am Testende frei. Sonst hinge ein gescheiterter Test: Die Laufzeit wartet
+/// beim Beenden auf den Thread, der daran steht.
+pub struct Release(pub Arc<AtomicBool>);
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()

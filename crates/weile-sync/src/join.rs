@@ -36,15 +36,17 @@ use tokio::io::{AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot, watch};
 use weile_core::library::{self, JoinReport, DB_FILE, DEVICE_SETTINGS};
 use weile_core::sync::device;
+use weile_core::sync::peers::write_snapshot;
 use weile_core::{tr, Store, SyncPeer};
 
 use crate::attachments::{b64, blocking, remove_if_exists, CHUNK};
 use crate::frame::{read_msg, read_small, write_msg};
 use crate::hello::{check_hello, HelloOutcome};
+use crate::leftovers::{snapshot_name, InUse};
 use crate::msg::{peer_error, Msg};
 use crate::node::{
     connect_pinned, connect_session, lock, lock_plain, not_paired, now_ms, own_device_id, timed,
-    with_store, Node, LEAVE_WAIT,
+    with_store, Node, Work, LEAVE_WAIT,
 };
 use crate::session::{
     checked_hello, exchange_hello, farewell_early, unexpected, Alive, Io, Moving,
@@ -379,13 +381,13 @@ impl Swap {
                 // neuen, unverbrauchten weiter (passt zu `device.json`, harmlos).
                 let att = old_attachments.unwrap_or_else(|| self.db_dir.join(ATTACHMENTS));
                 let id = if !self.old_id.is_empty()
-                    && device::save(&self.config_dir, &self.old_id).is_ok()
+                    && device::take_back(&self.config_dir, &self.old_id).is_ok()
                 {
                     &self.old_id
                 } else {
                     &self.device_id
                 };
-                return match open_library(&self.db_dir, id, att) {
+                return match open_library(&self.db_dir, &self.config_dir, id, att) {
                     Ok(s) => {
                         *guard = s;
                         Err(e)
@@ -409,6 +411,7 @@ impl Swap {
         };
         let opened = open_library(
             &self.db_dir,
+            &self.config_dir,
             &report.device_id,
             self.db_dir.join(ATTACHMENTS),
         );
@@ -440,9 +443,15 @@ fn unavailable(first: &SyncError, again: &SyncError) -> SyncError {
     ))
 }
 
-fn open_library(db_dir: &Path, device_id: &str, attachments: PathBuf) -> Result<Store> {
+fn open_library(
+    db_dir: &Path,
+    config_dir: &Path,
+    device_id: &str,
+    attachments: PathBuf,
+) -> Result<Store> {
     Ok(Store::open(&db_dir.join(DB_FILE))?
         .with_device(device_id)?
+        .with_former_devices(device::former_ids(config_dir))
         .with_attachments_dir(attachments))
 }
 
@@ -667,7 +676,7 @@ impl Drop for SnapshotSlot {
     }
 }
 
-/// Löscht die Datei beim Fallenlassen.
+/// Löscht die Datei beim Fallenlassen. Anlegen, bevor sie entsteht.
 struct RemoveOnDrop(PathBuf);
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
@@ -680,8 +689,9 @@ impl Drop for RemoveOnDrop {
 /// festgenagelte Sitzungsverbindung zu einem gekoppelten Gerät erreichbar.
 ///
 /// `peer` ist die beitretende Gegenstelle, `since` der Vergessens-Zähler von vor ihrem
-/// Nachschlagen: Ist sie beim Erzeugen nicht mehr gekoppelt (geprüft unter derselben Sperre wie
-/// `VACUUM INTO`) oder wird sie während der Übertragung entfernt, gibt es `Err(not_paired)`. Nimmt
+/// Nachschlagen: Ist sie vor dem Erzeugen nicht mehr gekoppelt oder wird sie währenddessen oder
+/// während der Übertragung entfernt, gibt es `Err(not_paired)`. Erzeugt wird über eine eigene
+/// Leseverbindung, die Bibliothek bleibt dabei frei. Nimmt
 /// sie [`Node::dead_after`] lang nichts mehr ab, endet die Übertragung mit `Io(TimedOut)`.
 pub(crate) async fn serve_snapshot(
     node: &Arc<Node>,
@@ -720,31 +730,22 @@ pub(crate) async fn serve_snapshot(
     let mut rnd = [0u8; 8];
     getrandom::fill(&mut rnd).map_err(|e| SyncError::Io(std::io::Error::other(e.to_string())))?;
     let name: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
-    let tmp = node.db_dir.join(format!("{DB_FILE}.snapshot-{name}.tmp"));
-    let _cleanup = RemoveOnDrop(tmp.clone());
+    let tmp = node.db_dir.join(snapshot_name(&name));
+    let file = SnapshotFile {
+        _in_use: InUse::new(tmp.clone()),
+        path: RemoveOnDrop(tmp.clone()),
+        work: node.begin_work(),
+    };
     let dir = node.db_dir.clone();
     blocking(move || std::fs::create_dir_all(dir)).await?;
-    let (t, fp) = (tmp.clone(), peer.fingerprint.clone());
-    let hooks = node.hooks.clone();
-    let build = with_store(&node.store, move |s| {
-        if let Some(hold) = hooks.hold_snapshot.as_ref() {
-            hooks.stats.held_snapshots.fetch_add(1, Ordering::SeqCst);
-            while hold.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+    let build = write_snapshot_file(node, file, peer.fingerprint.clone());
+    let _file = match keep_alive(&mut w, node.ping_every(), build).await {
+        Ok(file) => file,
+        Err(e) => {
+            farewell_early(&mut w, &mut r, Some(&e)).await;
+            return Err(e);
         }
-        if s.peer_by_fingerprint(&fp)?.is_none() {
-            return Err(not_paired());
-        }
-        // Ohne Kennung bekäme der Beitretende keine; mit ihr erkennen sich beide später wieder.
-        s.ensure_library_id()?;
-        s.sync_snapshot(&t, DEVICE_SETTINGS)?;
-        Ok(())
-    });
-    if let Err(e) = keep_alive(&mut w, node.ping_every(), build).await {
-        farewell_early(&mut w, &mut r, Some(&e)).await;
-        return Err(e);
-    }
+    };
     let t = tmp.clone();
     let (mut file, total) = blocking(move || {
         let f = std::fs::File::open(&t)?;
@@ -788,9 +789,66 @@ pub(crate) async fn serve_snapshot(
     Ok(())
 }
 
+/// Schnappschuss in Arbeit. Die Reihenfolge der Felder zählt beim Fallenlassen: erst löschen, dann
+/// freigeben.
+struct SnapshotFile {
+    path: RemoveOnDrop,
+    _in_use: InUse,
+    work: Work,
+}
+
+/// Schreibt den Schnappschuss für das Gerät mit dem Schlüssel `fingerprint`. Unter der Sperre der
+/// Bibliothek wird nur geprüft, ob es noch gekoppelt ist. `file` geht an den schreibenden Thread
+/// und kommt mit dem Ergebnis zurück: Wartet niemand mehr darauf, verschwindet die Datei trotzdem,
+/// und erst nach dem Schreiben.
+async fn write_snapshot_file(
+    node: &Arc<Node>,
+    file: SnapshotFile,
+    fingerprint: String,
+) -> Result<SnapshotFile> {
+    let hooks = node.hooks.clone();
+    let hold = move || {
+        if let Some(hold) = hooks.hold_snapshot.as_ref() {
+            hooks.stats.held_snapshots.fetch_add(1, Ordering::SeqCst);
+            while hold.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    };
+    let late = hold.clone();
+    let (reader, file) = with_store(&node.store, move |s| {
+        if s.peer_by_fingerprint(&fingerprint)?.is_none() {
+            return Err(not_paired());
+        }
+        // Ohne Kennung bekäme der Beitretende keine; mit ihr erkennen sich beide später wieder.
+        s.ensure_library_id()?;
+        let reader = s.open_reader();
+        if reader.is_err() {
+            // Ohne zweite Verbindung (kein WAL) geht es nur unter der Sperre.
+            late();
+            s.sync_snapshot(&file.path.0, DEVICE_SETTINGS)?;
+        }
+        Ok((reader.ok(), file))
+    })
+    .await?;
+    let Some(reader) = reader else {
+        return Ok(file);
+    };
+    let interrupt = reader.get_interrupt_handle();
+    file.work.interruptible(move || interrupt.interrupt());
+    blocking_result(move || {
+        // Bei einem Fehler zuerst die Verbindung schließen, dann `file` fallen lassen.
+        let (file, reader) = (file, reader);
+        hold();
+        write_snapshot(&reader, &file.path.0, DEVICE_SETTINGS)?;
+        drop(reader);
+        Ok(file)
+    })
+    .await
+}
+
 /// Wartet auf `work` und schickt währenddessen Lebenszeichen. Reißt die Verbindung ab, kommt der
-/// Fehler erst nach `work`: `VACUUM INTO` lässt sich nicht abbrechen, und seine Datei kann vorher
-/// niemand löschen.
+/// Fehler erst nach `work`: So belegt ein Schnappschuss seinen Platz, bis er wirklich fertig ist.
 async fn keep_alive<W: AsyncWrite + Unpin, T>(
     w: &mut W,
     every: Duration,

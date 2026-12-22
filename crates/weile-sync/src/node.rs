@@ -47,7 +47,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -60,8 +60,10 @@ use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use weile_core::{tr, ImportReport, Store, SyncObject, SyncPeer};
 
+use crate::attachments::blocking;
 use crate::check::{CheckReport, Job, JobKind};
 use crate::hello::{clean, Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
+use crate::leftovers::sweep;
 use crate::pairing::{
     pair_as_initiator, pair_as_responder, refuse_stream, PairingRequest, PairingStream,
 };
@@ -81,6 +83,9 @@ const PREFACE_PAIR: u8 = b'P';
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange wartet `stop` auf das geordnete Ende der Verbindungen, dann wird abgebrochen.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// So lange wartet `stop` höchstens auf Arbeit an Dateien, die sich nicht abbrechen lässt (die
+/// Prüfung eines großen Anhangs dauert wenige Sekunden).
+const WORK_WAIT: Duration = Duration::from_secs(30);
 /// So lange wartet eine Abmeldung (`Leave`) höchstens auf das `Left` der Gegenstellen.
 pub(crate) const LEAVE_WAIT: Duration = Duration::from_secs(5);
 /// So lange darf der letzte Blick in die Bibliothek am Ende von [`Running::leave`] dauern.
@@ -282,6 +287,9 @@ pub struct TestHooks {
     /// Solange gesetzt, dauert das Erzeugen eines Schnappschusses an
     /// (`TestStats::held_snapshots` zählt die wartenden).
     pub hold_snapshot: Option<Arc<AtomicBool>>,
+    /// Solange gesetzt, gilt ein vollständiger Anhang als noch nicht fertig geprüft
+    /// (`TestStats::held_hashes` zählt die wartenden).
+    pub hold_hash: Option<Arc<AtomicBool>>,
     /// Sammelt alle Phasen eines Beitritts (`watch` behält nur die letzte).
     pub join_phases: Option<Arc<Mutex<Vec<crate::JoinPhase>>>>,
     pub stats: Arc<TestStats>,
@@ -327,6 +335,8 @@ pub struct TestStats {
     pub gc_runs: AtomicUsize,
     /// Schnappschüsse, deren Erzeugen wegen `hold_snapshot` gewartet hat.
     pub held_snapshots: AtomicUsize,
+    /// Anhänge, deren Prüfung wegen `hold_hash` gewartet hat.
+    pub held_hashes: AtomicUsize,
     /// Gesendete Nachrichten je Art (`t`).
     pub sent: Mutex<BTreeMap<String, usize>>,
 }
@@ -692,11 +702,22 @@ impl Drop for Running {
     }
 }
 
-/// Startet den Knoten: lauscht auf `config.listen` und nimmt Verbindungen an.
+/// Startet den Knoten: lauscht auf `config.listen` und nimmt Verbindungen an. Räumt vorher weg,
+/// was von abgebrochenen Übertragungen liegen geblieben ist (siehe `leftovers`).
 pub async fn start(config: Config) -> Result<Running> {
     let device_id = own_device_id(&config.store)?;
     let listener = TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
+    let db_dir = config.db_dir.clone();
+    let attachments = lock(&config.store)?
+        .attachments_dir()
+        .map(Path::to_path_buf)
+        .ok();
+    let _ = blocking(move || {
+        sweep(&db_dir, attachments.as_deref());
+        Ok(())
+    })
+    .await;
     let (pair_tx, pair_rx) = mpsc::channel(4);
     let node = Node::new(config, device_id, pair_tx);
     *lock_plain(&node.pair_rx) = Some(pair_rx);
@@ -770,6 +791,8 @@ pub(crate) struct Node {
     pub(crate) progress: AtomicU64,
     /// Es wird gerade ein Schnappschuss geliefert (höchstens einer je Knoten).
     pub(crate) snapshot_busy: AtomicBool,
+    /// Laufende Arbeit an Dateien der Bibliothek ohne ihre Sperre, siehe [`Node::begin_work`].
+    work: Arc<Works>,
     /// Die eigene Datenbank ist beschädigt (Text von `integrity_check`): kein Abgleich mehr, bis
     /// der Knoten neu startet.
     damaged: Mutex<Option<String>>,
@@ -825,6 +848,35 @@ struct Slot {
     out: mpsc::UnboundedSender<Out>,
     /// `Leave` ist unterwegs: Das `Left` der Gegenstelle bestätigt es.
     leaving: Option<oneshot::Sender<()>>,
+}
+
+/// Laufende Arbeiten je Nummer, mit dem Weg, sie abzubrechen (falls es einen gibt).
+#[derive(Default)]
+struct Works {
+    next: AtomicU64,
+    running: Mutex<HashMap<u64, Option<Interrupt>>>,
+}
+
+type Interrupt = Box<dyn Fn() + Send>;
+
+/// Eine laufende Arbeit, siehe [`Node::begin_work`].
+pub(crate) struct Work {
+    works: Arc<Works>,
+    id: u64,
+}
+
+impl Work {
+    /// `stop` darf die Arbeit abbrechen. `interrupt` wird mehrmals gerufen und darf auch ins Leere
+    /// gehen.
+    pub(crate) fn interruptible(&self, interrupt: impl Fn() + Send + 'static) {
+        lock_plain(&self.works.running).insert(self.id, Some(Box::new(interrupt)));
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        lock_plain(&self.works.running).remove(&self.id);
+    }
 }
 
 /// Was die Sitzung über den Stand der Gegenstelle weiß.
@@ -892,6 +944,7 @@ impl Node {
             chunk_corrupted: AtomicBool::new(false),
             progress: AtomicU64::new(0),
             snapshot_busy: AtomicBool::new(false),
+            work: Arc::default(),
             damaged: Mutex::new(None),
             reports: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
@@ -930,7 +983,21 @@ impl Node {
         self.status_dirty.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// Hält den Knoten an und wartet kurz auf das Ende seiner Aufgaben.
+    /// Meldet Arbeit an Dateien der Bibliothek an, die ohne ihre Sperre in einem Blocking-Thread
+    /// läuft. Gehört in diesen Thread: Er läuft weiter, auch wenn seine Aufgabe abgebrochen wird.
+    /// [`Node::stop_and_wait`] wartet darauf; danach darf die App die Bibliothek verschieben
+    /// oder ersetzen.
+    pub(crate) fn begin_work(&self) -> Work {
+        let id = self.work.next.fetch_add(1, Ordering::Relaxed);
+        lock_plain(&self.work.running).insert(id, None);
+        Work {
+            works: self.work.clone(),
+            id,
+        }
+    }
+
+    /// Hält den Knoten an und wartet kurz auf das Ende seiner Aufgaben, etwas länger auf das der
+    /// Arbeit an Dateien ([`Node::begin_work`]).
     pub(crate) async fn stop_and_wait(&self) {
         self.shutdown();
         let mut handles = std::mem::take(&mut *lock_plain(&self.tasks));
@@ -950,6 +1017,19 @@ impl Node {
                 let _ = tokio::time::timeout(Duration::from_millis(500), h).await;
             }
         }
+        let _ = tokio::time::timeout(WORK_WAIT, async {
+            loop {
+                {
+                    let running = lock_plain(&self.work.running);
+                    if running.is_empty() {
+                        return;
+                    }
+                    running.values().flatten().for_each(|interrupt| interrupt());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
     }
 
     /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). `joining`: Dieses

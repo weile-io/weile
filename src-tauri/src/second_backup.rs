@@ -138,7 +138,7 @@ pub fn set_dir(store: &mut Store, dir: Option<&Path>) -> Result<(), String> {
 /// Ein Abgleich: Pfade unter dem Lock lesen, dann ohne Lock kopieren. Das Ergebnis landet im
 /// Zwischenspeicher, auch ein Fehler.
 fn run<R: Runtime>(app: &AppHandle<R>) -> Result<Option<SecondStatus>, String> {
-    let (id, device, local, dir): (String, String, PathBuf, PathBuf) = {
+    let (id, tags, local, dir): (String, Vec<String>, PathBuf, PathBuf) = {
         let db = app.state::<crate::SharedStore>();
         let mut store = db
             .lock()
@@ -149,13 +149,13 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Result<Option<SecondStatus>, String> {
         let id = store.ensure_library_id().map_err(|e| e.to_string())?;
         (
             id,
-            store.device_id().to_string(),
+            store.device_tags(),
             store.backup_dir(&crate::backups::default_dir(app)?),
             dir,
         )
     };
     let now = crate::now();
-    let synced = second::sync(&id, &device, &local, &dir, now).map_err(|e| e.to_string());
+    let synced = second::sync(&id, &tags, &local, &dir, now).map_err(|e| e.to_string());
     let mut st = second::status(&id, &dir, now);
     if let Err(e) = &synced {
         st.error.get_or_insert_with(|| e.clone());
@@ -166,30 +166,30 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Result<Option<SecondStatus>, String> {
     synced.map(|_| Some(st))
 }
 
-/// Was ein Abgleich der gerade offenen Bibliothek braucht: Kennung der Bibliothek und des Geräts, lokaler Backup-Ordner, zweiter
-/// Ordner. `None`, wenn kein zweiter Ordner eingerichtet ist.
+/// Was ein Abgleich der gerade offenen Bibliothek braucht: Kennung der Bibliothek, Kürzel dieses
+/// Geräts (auch die früheren), lokaler Backup-Ordner, zweiter Ordner. `None`, wenn kein zweiter Ordner eingerichtet ist.
 pub fn paths<R: Runtime>(
     app: &AppHandle<R>,
     store: &mut Store,
-) -> Option<(String, String, PathBuf, PathBuf)> {
+) -> Option<(String, Vec<String>, PathBuf, PathBuf)> {
     let dir = store.second_backup_dir()?;
     let id = store.ensure_library_id().ok()?;
     let local = store.backup_dir(&crate::backups::default_dir(app).ok()?);
-    Some((id, store.device_id().to_string(), local, dir))
+    Some((id, store.device_tags(), local, dir))
 }
 
 /// Gleicht eine Bibliothek ab, die nicht mehr offen ist (die Sicherung „vor Wechsel“ der alten
 /// Bibliothek beim Wechsel zu einer anderen). Braucht keinen Store.
 pub fn sync_closed<R: Runtime>(
     app: &AppHandle<R>,
-    paths: Option<(String, String, PathBuf, PathBuf)>,
+    paths: Option<(String, Vec<String>, PathBuf, PathBuf)>,
 ) {
-    let Some((id, device, local, dir)) = paths else {
+    let Some((id, tags, local, dir)) = paths else {
         return;
     };
     let app = app.clone();
     std::thread::spawn(move || {
-        if let Err(e) = second::sync(&id, &device, &local, &dir, crate::now()) {
+        if let Err(e) = second::sync(&id, &tags, &local, &dir, crate::now()) {
             crate::backups::add_warning(
                 &app,
                 tr!(

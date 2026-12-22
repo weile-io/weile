@@ -391,40 +391,50 @@ impl Store {
     /// Das Änderungsprotokoll bleibt sonst vollständig; die Gerätekennung steht nicht in der
     /// Datenbank (`device.json`).
     pub fn sync_snapshot(&self, target: &Path, reset_settings: &[&str]) -> Result<()> {
-        let path = target.to_str().ok_or_else(|| {
-            Error::Invalid(tr!(
-                "Pfad ist kein gültiges UTF-8: {}",
-                "Path is not valid UTF-8: {}",
-                target.display()
-            ))
-        })?;
-        self.conn.execute("VACUUM INTO ?1", [path])?;
-        let result = (|| {
-            let mut copy = rusqlite::Connection::open(target)?;
-            let tx = copy.transaction()?;
-            for key in reset_settings {
-                tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
-            }
-            tx.execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;
-            // Gehaltene leere Notizen (Regel 4.9) gehören nur diesem Gerät: nicht mitgeben. Sonst
-            // protokollierte das beitretende Gerät sie beim ersten Tippen unter seiner Kennung
-            // neu, obwohl die Versionen von hier stammen. `sync_seq` bleibt; die Einträge
-            // galten ohnehin als gedeckt.
-            let held: Vec<String> = tx
-                .prepare("SELECT document_id FROM sync_held")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            for doc in held {
-                crate::store::purge_rows(&tx, &doc)?;
-            }
-            tx.commit()?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(target);
-        }
-        result
+        write_snapshot(&self.conn, target, reset_settings)
     }
+}
+
+/// [`Store::sync_snapshot`] über eine eigene Verbindung ([`Store::open_reader`]): Der `Store`
+/// bleibt währenddessen frei. Die Kopie zeigt den Stand vom Beginn des Schreibens.
+pub fn write_snapshot(
+    reader: &rusqlite::Connection,
+    target: &Path,
+    reset_settings: &[&str],
+) -> Result<()> {
+    let path = target.to_str().ok_or_else(|| {
+        Error::Invalid(tr!(
+            "Pfad ist kein gültiges UTF-8: {}",
+            "Path is not valid UTF-8: {}",
+            target.display()
+        ))
+    })?;
+    reader.execute("VACUUM INTO ?1", [path])?;
+    let result = (|| {
+        let mut copy = rusqlite::Connection::open(target)?;
+        let tx = copy.transaction()?;
+        for key in reset_settings {
+            tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        }
+        tx.execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;
+        // Gehaltene leere Notizen (Regel 4.9) gehören nur diesem Gerät: nicht mitgeben. Sonst
+        // protokollierte das beitretende Gerät sie beim ersten Tippen unter seiner Kennung
+        // neu, obwohl die Versionen von hier stammen. `sync_seq` bleibt; die Einträge
+        // galten ohnehin als gedeckt.
+        let held: Vec<String> = tx
+            .prepare("SELECT document_id FROM sync_held")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for doc in held {
+            crate::store::purge_rows(&tx, &doc)?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(target);
+    }
+    result
 }
 
 #[cfg(test)]

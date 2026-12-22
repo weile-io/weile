@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::attachments::PART_DIR;
 use crate::{backup, Error, Result};
 
 pub const DB_FILE: &str = "weile.db";
@@ -181,6 +182,7 @@ pub fn format_utc(ms: i64) -> String {
     )
 }
 
+/// Kopiert einen Ordner rekursiv, ohne angefangene Dateien (`.tmp`, [`PART_DIR`]).
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     if !from.is_dir() {
         return Ok(());
@@ -190,6 +192,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         let entry = entry?;
         let (src, dst) = (entry.path(), to.join(entry.file_name()));
         let kind = entry.file_type()?;
+        if entry.file_name() == PART_DIR {
+            continue;
+        }
         if kind.is_dir() {
             copy_tree(&src, &dst)?;
         } else if kind.is_file() && !entry.file_name().to_string_lossy().ends_with(".tmp") {
@@ -486,8 +491,10 @@ mod tests {
 /// Einstellungen, die pro Gerät bleiben und nie zwischen Geräten wandern (Spec 5, „Was pro Gerät
 /// bleibt“). Der Absender eines Schnappschusses übergibt sie als `reset_settings` an
 /// [`crate::Store::sync_snapshot`]; [`join_from_snapshot`] behält dafür die Werte des
-/// Beitretenden. Neue Einstellungen gehören ausdrücklich in diese Liste oder zu den
-/// synchronisierten.
+/// Beitretenden.
+///
+/// Jede Einstellung steht in genau einer der drei Listen; `every_setting_key_is_classified` in
+/// `src-tauri` schlägt sonst an.
 pub const DEVICE_SETTINGS: &[&str] = &[
     "backupDir",
     "secondBackupDir",
@@ -513,7 +520,34 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "mail",
     "mailInbox",
     "mailInboxStatus",
+    "syncEnabled",
+    "syncPaused",
+    "syncPort",
+    "syncName",
+    // Ansichten; in der Spec nicht genannt, vorläufig hier.
+    "graphLocal",
+    "graphView",
+    "tasks.collapsed",
+    "tasks.layout",
+    "tasks.sort",
+    "timelineAxisZoom",
+    "timelineEvents",
 ];
+
+/// Einstellungen, die auf allen Geräten gleich sein sollen (Spec 5). Bisher nur benannt: Sie
+/// kommen mit dem Schnappschuss, einzeln überträgt sie erst Etappe 5.
+pub const SHARED_SETTINGS: &[&str] = &[
+    "contextWindowHours",
+    "reminders",
+    // Betreffen den Inhalt der Bibliothek; in der Spec nicht genannt, vorläufig hier.
+    "calendar.myEmails",
+    "unlinkedHidden",
+];
+
+/// Einstellungen, die zur Datenbankdatei gehören: Sie kommen mit dem Schnappschuss, dürfen danach
+/// aber nie übertragen werden.
+pub const LIBRARY_SETTINGS: &[&str] =
+    &[crate::LIBRARY_ID_SETTING, crate::store::DERIVED_VERSION_KEY];
 
 /// Ergebnis von [`join_from_snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -529,7 +563,7 @@ pub struct JoinReport {
     pub device_id: String,
 }
 
-/// Ergänzt in `dst` die Dateien aus `src`, die dort fehlen (rekursiv).
+/// Ergänzt in `dst` die Dateien aus `src`, die dort fehlen (rekursiv, ohne angefangene Dateien).
 fn mirror_missing(src: &Path, dst: &Path) -> Result<()> {
     if !src.is_dir() {
         return Ok(());
@@ -538,6 +572,9 @@ fn mirror_missing(src: &Path, dst: &Path) -> Result<()> {
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let (from, to) = (entry.path(), dst.join(entry.file_name()));
+        if entry.file_name() == PART_DIR {
+            continue;
+        }
         if entry.file_type()?.is_dir() {
             mirror_missing(&from, &to)?;
         } else if !to.exists() && !entry.file_name().to_string_lossy().ends_with(".tmp") {

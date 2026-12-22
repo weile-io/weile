@@ -6,7 +6,8 @@
 //! - Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>-<dev8>.db` (UTC), damit die Liste ohne Datenbank
 //!   auskommt und sich nach Namen sortieren lässt. `<dev8>` sind die letzten 8 Hex-Zeichen der
 //!   Gerätekennung ohne Bindestriche (bei UUID v7 der Zufallsteil, der Anfang ist ein Zeitstempel); so überschreiben sich zwei Geräte im selben Ordner nicht und
-//!   räumen einander nichts weg. Ältere Namen ohne Kürzel bleiben lesbar (und gelten für alle).
+//!   räumen einander nichts weg. Ältere Namen ohne Kürzel bleiben lesbar (am lokalen Ort räumt sie
+//!   jedes Gerät auf, am zweiten nur eines ohne Kennung).
 //! - Aufbewahrung: je Tag, Woche und Monat der jüngste Stand (7/4/12). Sicherungen vor einer
 //!   Migration, vor einer Wiederherstellung und von Hand bleiben zusätzlich 30 Tage.
 //! - Wiederherstellen über die Backup-API von SQLite in die laufende Verbindung; vorher wird der
@@ -251,11 +252,12 @@ pub fn device_of(file_name: &str) -> Option<String> {
     parse_full(file_name).and_then(|p| p.2)
 }
 
-/// Wie [`prune`], aber nur Sicherungen mit dem Kürzel `tag` und alte ohne Kürzel; Sicherungen
-/// anderer Geräte im selben Ordner bleiben unangetastet.
-pub fn prune_device(dir: &Path, now: i64, tag: &str) -> Result<Vec<String>> {
+/// Wie [`prune`], aber nur Sicherungen mit einem Kürzel aus `tags`
+/// ([`crate::Store::device_tags`]) und alte ohne Kürzel; Sicherungen anderer Geräte im selben
+/// Ordner bleiben unangetastet.
+pub fn prune_device(dir: &Path, now: i64, tags: &[String]) -> Result<Vec<String>> {
     prune_matching(dir, now, |b| {
-        device_of(&b.file_name).is_none_or(|t| t == tag)
+        device_of(&b.file_name).is_none_or(|t| tags.contains(&t))
     })
 }
 
@@ -419,11 +421,23 @@ impl crate::Store {
         default_dir: &Path,
         now: i64,
     ) -> Result<(Self, Vec<String>)> {
+        Self::open_with_backups_as(path, default_dir, now, None)
+    }
+
+    /// Wie [`Self::open_with_backups`], aber gleich für das Gerät (Kennung und frühere
+    /// Kennungen): Auch die Sicherungen beim Öffnen tragen sein Kürzel.
+    pub(crate) fn open_with_backups_as(
+        path: &Path,
+        default_dir: &Path,
+        now: i64,
+        device: Option<(String, Vec<String>)>,
+    ) -> Result<(Self, Vec<String>)> {
+        let device_id = device.as_ref().map_or("", |(id, _)| id);
         let mut conn = crate::db::open_unmigrated(path)?;
         let version = crate::db::schema_version(&conn)?;
         if version > 0 && version < crate::db::SCHEMA_VERSION {
             let dir = configured_dir(&conn, default_dir);
-            create(&conn, &dir, Reason::BeforeMigration, now, "").map_err(|e| {
+            create(&conn, &dir, Reason::BeforeMigration, now, device_id).map_err(|e| {
                 Error::Invalid(tr!(
                     "Vor dem Aktualisieren der Datenbank ließ sich kein Backup anlegen, deshalb wurde nichts geändert. {e}", "No backup could be made before updating the database, so nothing was changed. {e}"
                 ))
@@ -432,6 +446,9 @@ impl crate::Store {
         crate::db::migrate(&mut conn)?;
         let mut store = Self::from_connection(conn)?;
         store.ensure_library_id()?;
+        if let Some((id, former)) = device {
+            store = store.with_device(&id)?.with_former_devices(former);
+        }
         let mut warnings = Vec::new();
         if let Err(e) = store.daily_backup(default_dir, now) {
             warnings.push(tr!(
@@ -440,6 +457,25 @@ impl crate::Store {
             ));
         }
         Ok((store, warnings))
+    }
+
+    /// Frühere Kennungen dieses Geräts ([`crate::sync::device::former_ids`]) setzen.
+    pub fn with_former_devices(mut self, ids: Vec<String>) -> Self {
+        self.former_devices = ids;
+        self
+    }
+
+    /// Kürzel aller Sicherungen dieses Geräts: das der aktuellen Kennung und die der früheren.
+    /// Leer ohne Gerät.
+    pub fn device_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = std::iter::once(self.device_id())
+            .chain(self.former_devices.iter().map(String::as_str))
+            .map(device_tag)
+            .filter(|t| !t.is_empty())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        tags
     }
 
     /// Zielordner der Sicherungen: der gewählte, sonst `default_dir`.
@@ -453,7 +489,7 @@ impl crate::Store {
         // Anhänge zuerst: Sie ändern sich nie und werden nur ergänzt, nie neu kopiert.
         self.mirror_attachments(&dir)?;
         let info = create(&self.conn, &dir, reason, now, self.device_id())?;
-        prune_device(&dir, now, &device_tag(self.device_id()))?;
+        prune_device(&dir, now, &self.device_tags())?;
         Ok(info)
     }
 
@@ -562,7 +598,7 @@ impl crate::Store {
         );
         if let Err(e) = replaced {
             if new_device.is_some() {
-                if let Err(again) = crate::sync::device::save(config_dir, &old_device) {
+                if let Err(again) = crate::sync::device::take_back(config_dir, &old_device) {
                     // Ab dem nächsten Start gilt die neue Kennung: Es geht nichts verloren, aber
                     // die Gegenstellen weisen das Gerät ab, bis es neu gekoppelt ist.
                     eprintln!("Bisherige Gerätekennung nicht zurückgeschrieben: {again}");
@@ -573,6 +609,10 @@ impl crate::Store {
         // Sofort und ohne Fehlerweg; `refresh_after_restore` lädt danach die Uhr dazu.
         if let Some(id) = &new_device {
             self.stamper.rename(id);
+            self.former_devices = crate::sync::device::former_ids(config_dir);
+            if !self.former_devices.contains(&old_device) {
+                self.former_devices.push(old_device);
+            }
         }
         crate::db::migrate(&mut self.conn)?;
         if let (Some(id), None) = (id, self.library_id()?) {
@@ -584,7 +624,7 @@ impl crate::Store {
         }
         self.refresh_after_restore()?;
         self.restore_attachments(&dir)?;
-        prune_device(&dir, now, &device_tag(self.device_id()))?;
+        prune_device(&dir, now, &self.device_tags())?;
         // Der zurückgespielte Stand kennt Gegenstellen, die es nicht mehr gibt (oder nie gab).
         self.leave_sync()?;
         Ok(self.device_id().to_string())

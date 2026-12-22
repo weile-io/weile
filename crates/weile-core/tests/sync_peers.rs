@@ -34,6 +34,11 @@ fn open(path: &Path, device: &str) -> Store {
     Store::open(path).unwrap().with_device(device).unwrap()
 }
 
+fn open_dir(dir: &Path, device: &str) -> Store {
+    std::fs::create_dir_all(dir).unwrap();
+    open(&dir.join("weile.db"), device).with_attachments_dir(dir.join("attachments"))
+}
+
 fn note(s: &mut Store, title: &str, now: i64) {
     let id = s.create_document(now, TZ, None).unwrap().id;
     s.set_title(&id, title, now).unwrap();
@@ -314,6 +319,157 @@ fn backup_names_carry_device_and_prune_only_own() {
         backup::device_of("weile-2025-12-13_120501Z-vor-sync-00000001-2.db").as_deref(),
         Some("00000001")
     );
+}
+
+/// Sicherungen von vor einem Wechsel der Gerätekennung zählen mit, die anderer Geräte und solche
+/// ohne Kürzel (von wem auch immer) am zweiten Ort nicht.
+#[test]
+fn old_device_backups_are_pruned_too() {
+    let d = tmp("prune-former");
+    let (lib, bdir, cfg) = (d.0.join("lib"), d.0.join("backups"), d.0.join("cfg"));
+    let cloud = d.0.join("cloud");
+    for dir in [&lib, &bdir, &cloud] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    sync::device::save(&cfg, DEV_A).unwrap();
+    let day = |i: i64| T0 + i * DAY;
+    let (s, _) = sync::device::open_library_store(&lib, &bdir, &cfg, day(0)).unwrap();
+    for i in 1..10 {
+        s.backup_now(&bdir, Reason::Daily, day(i)).unwrap();
+    }
+    let id = s.library_id().unwrap().unwrap();
+    // Am zweiten Ort liegen zusätzlich die von Gerät B und eine ohne Kürzel, alle gleich alt.
+    let mut others = Vec::new();
+    for b in backup::list(&bdir).unwrap() {
+        for tag in ["-00000002", ""] {
+            let name = b.file_name.replace("-00000001", tag);
+            std::fs::copy(bdir.join(&b.file_name), cloud.join(&name)).unwrap();
+            others.push(name);
+        }
+    }
+    second::sync(&id, &s.device_tags(), &bdir, &cloud, day(9)).unwrap();
+    drop(s);
+
+    let new = sync::device::renew(&cfg).unwrap();
+    // Die tägliche beim Öffnen trägt schon das neue Kürzel und räumt die alten mit auf.
+    let (s, _) = sync::device::open_library_store(&lib, &bdir, &cfg, day(10)).unwrap();
+    assert_eq!(s.device_id(), new);
+    let mut tags = vec!["00000001".to_string(), backup::device_tag(&new)];
+    tags.sort();
+    assert_eq!(s.device_tags(), tags);
+    for i in 11..40 {
+        s.backup_now(&bdir, Reason::Daily, day(i)).unwrap();
+        second::sync(&id, &s.device_tags(), &bdir, &cloud, day(i)).unwrap();
+    }
+    let with_tag = |dir: &Path, tag: &str| {
+        let all = backup::list(dir).unwrap();
+        all.into_iter()
+            .filter(|b| backup::device_of(&b.file_name).as_deref() == Some(tag))
+            .count()
+    };
+    for dir in [&bdir, &cloud] {
+        // Übrig sind höchstens die Wochen- und Monatsstände.
+        assert!(with_tag(dir, "00000001") <= 3, "{}", dir.display());
+        assert!(backup::list(dir).unwrap().len() < 20 + others.len());
+        assert!(with_tag(dir, &backup::device_tag(&new)) >= 7);
+    }
+    for name in others {
+        assert!(cloud.join(&name).is_file(), "{name}");
+    }
+}
+
+/// Nach dem Zurückspielen gehören die Sicherungen unter der bisherigen Kennung weiter dazu.
+#[test]
+fn restore_remembers_the_former_device() {
+    let d = tmp("restore-former");
+    let (bdir, cfg) = (d.0.join("backups"), d.0.join("cfg"));
+    sync::device::save(&cfg, DEV_A).unwrap();
+    let mut s = open(&d.0.join("c.db"), DEV_A);
+    let saved = s.backup_now(&bdir, Reason::Manual, T0).unwrap();
+    s.restore_backup(&bdir, &cfg, &saved.file_name, T0 + 1000)
+        .unwrap();
+    assert_eq!(sync::device::former_ids(&cfg), [DEV_A]);
+    assert!(s.device_tags().contains(&"00000001".to_string()));
+    assert_eq!(s.device_tags().len(), 2);
+}
+
+/// Die eigene Leseverbindung zeigt denselben Stand wie der `Store`, und der bleibt frei, auch zum
+/// Schreiben.
+#[test]
+fn snapshot_from_a_separate_reader() {
+    let d = tmp("reader");
+    let mut a = open(&d.0.join("a.db"), DEV_A);
+    note(&mut a, "Eins", T0);
+    a.set_setting("backupDir", &json!("/irgendwo")).unwrap();
+    a.add_sync_peer(&peer("p1", &"a".repeat(64))).unwrap();
+    let reader = a.open_reader().unwrap();
+    // Ein fester Stand, solange gelesen wird; geschrieben werden kann trotzdem.
+    reader.execute_batch("BEGIN").unwrap();
+    let count = |c: &rusqlite::Connection| -> i64 {
+        c.query_row("SELECT count(*) FROM documents", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(&reader), 1);
+    note(&mut a, "Zwei", T0 + 1000);
+    assert_eq!(count(&reader), 1);
+    reader.execute_batch("COMMIT").unwrap();
+    assert!(reader.execute("DELETE FROM documents", []).is_err());
+
+    let target = d.0.join("snapshot.db");
+    sync::peers::write_snapshot(&reader, &target, library::DEVICE_SETTINGS).unwrap();
+    let snap = Store::open(&target).unwrap();
+    assert_eq!(titles(&snap), ["Eins", "Zwei"]);
+    assert_eq!(
+        snap.sync_digest().unwrap().root,
+        a.sync_digest().unwrap().root
+    );
+    assert_eq!(snap.get_setting("backupDir").unwrap(), None);
+    assert!(snap.sync_peers().unwrap().is_empty());
+
+    assert!(Store::open_in_memory().unwrap().open_reader().is_err());
+}
+
+#[test]
+fn document_count_leaves_out_the_trash() {
+    let d = tmp("count");
+    let mut s = open(&d.0.join("a.db"), DEV_A);
+    assert_eq!(s.document_count().unwrap(), 0);
+    note(&mut s, "Eins", T0);
+    let id = s.create_document(T0, TZ, None).unwrap().id;
+    s.set_title(&id, "Zwei", T0).unwrap();
+    assert_eq!(s.document_count().unwrap(), 2);
+    s.trash(&id, T0 + 1).unwrap();
+    assert_eq!(s.document_count().unwrap(), 1);
+}
+
+/// Angefangene Übertragungen kommen in keine Sicherung und keine Kopie der Bibliothek.
+#[test]
+fn part_files_are_never_copied() {
+    let d = tmp("parts");
+    let (lib, bdir) = (d.0.join("lib"), d.0.join("backups"));
+    let mut s = open_dir(&lib, DEV_A);
+    s.ensure_library_id().unwrap();
+    s.add_attachment("a.txt", "", b"ganz", T0).unwrap();
+    let part = lib.join("attachments/.part/halb");
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, b"ha").unwrap();
+    s.backup_now(&bdir, Reason::Manual, T0).unwrap();
+    s.copy_library(&lib, &d.0.join("umzug")).unwrap();
+    let snapshot = d.0.join("snapshot.db");
+    s.sync_snapshot(&snapshot, &[]).unwrap();
+    drop(s);
+    library::join_from_snapshot(&snapshot, None, &lib, &d.0.join("bk"), DEV_A, T0).unwrap();
+    // Am zweiten Ort auch dann nicht, wenn im ersten schon eine liegt.
+    let cloud = d.0.join("cloud");
+    std::fs::create_dir_all(&cloud).unwrap();
+    std::fs::create_dir_all(bdir.join("attachments/.part")).unwrap();
+    std::fs::write(bdir.join("attachments/.part/halb"), b"ha").unwrap();
+    second::sync("x", &[], &bdir, &cloud, T0).unwrap();
+    for copy in ["umzug", "bk", "cloud"] {
+        let att = d.0.join(copy).join("attachments");
+        assert_eq!(std::fs::read_dir(&att).unwrap().count(), 1, "{copy}");
+        assert!(!att.join(".part").exists(), "{copy}");
+    }
 }
 
 #[test]

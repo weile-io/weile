@@ -1336,8 +1336,16 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
   database, so a copied or restored database does not carry it along. `device::load_or_create`
   creates it atomically (temp file, rename). `device::open_library_store` opens the library and
   assigns the device (`Store::with_device`); the app calls it in `open_at` (`src-tauri/src/library.rs`).
-  If `device.json` cannot be read or written, a warning is returned and the store stays without a
-  device (`device_id() == ""`).
+  If `device.json` cannot be read or written, the store stays without a device
+  (`device_id() == ""`). `formerIds` keeps the last 10 replaced IDs; none of them can become the
+  current one again (only a change the library did not follow is undone, `device::take_back`).
+  Backups made while opening already carry the device tag; pruning covers the tags of the current
+  and former IDs (`Store::device_tags`). In the second backup location nothing else is touched, not
+  even backups without a tag.
+- **Settings:** every key is in exactly one of `library::DEVICE_SETTINGS`, `SHARED_SETTINGS`
+  (named only, synced from stage 5) and `LIBRARY_SETTINGS`. The tests in
+  `src-tauri/src/setting_keys.rs` read the sources of all crates, the app and the front end and
+  fail for an unclassified key.
 - **Stamping:** the five write paths (`write_block_version`, `write_structure_version`,
   `write_document_version`, `people::write_version`, `create_topic`) stamp through the `Stamper`
   in the `Store`: `uid` (UUIDv7), `origin_device`, `hlc`, `rev`, `bases`, plus a log entry.
@@ -1530,7 +1538,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   imported with `import_repair`: only entries up to the own vector, `sync_seq` is never raised.
 - **Attachments:** missing files (`missing_attachments`) are requested with `AttReq { hash,
   offset }` in 1 MiB chunks, parked in `attachments/.part/<hash>`, resumable at the existing
-  length; after the last chunk `store_attachment_file` checks the hash. A wrong hash deletes the
+  length; after the last chunk `CheckedFile` checks the hash without the store lock (under a private
+  name in `.part`), then `place_attachment_file` renames it under the lock. A wrong hash deletes the
   part and requests again (at most 3 times per connection, then `last_error`); a peer without the
   file answers `AttMissing` and another device is tried. `gc_attachments_synced` deletes orphans
   only directly after a complete exchange with every paired device (both directions confirmed):
@@ -1544,7 +1553,9 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
 - **Joining:** `join(config, config_dir, address, requests)` on B: pairing in joining mode
   (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` before the
   library is replaced; on a failed replace the old ID is written back, decision U6), then a
-  pinned session that only does `SnapshotReq`. A writes `VACUUM INTO` a temp file (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
+  pinned session that only does `SnapshotReq`. A checks under the store lock that B is
+  still paired, then writes `VACUUM INTO` a temp file over a separate read connection
+  (`Store::open_reader`, WAL only, otherwise under the lock) while the store stays free (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
   `sync_peers` and `sync_unservable` empty), sends it in 1 MiB chunks (at most 8 GiB, one at a
   time, otherwise `busy`); B collects into `weile.db.sync-part`, swaps the shared store for a
   placeholder (closing the old connection), calls `library::join_from_snapshot` (backup "before
@@ -1552,7 +1563,10 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   settings kept) and puts the new store into the same `Mutex`; on failure the old library is
   reopened (swap, replace and reopen in one blocking step; if reopening fails too, `join` reports
   "library not available" and the placeholder refuses writes). A checks before the snapshot and
-  before every chunk that B was not removed meanwhile. B then stores A as a peer in the new library and fetches the attachments. If joining
+  before every chunk that B was not removed meanwhile. B then stores A as a peer in the new library and fetches the attachments. `Running::stop` waits
+  for (and interrupts) a snapshot or hash check that runs without the lock, so the app may move the
+  library afterwards. `start` sweeps leftover `.snapshot-*.tmp` and `attachments/.part/*` except
+  files in use in this process; `.part` is never copied into backups or library copies. If joining
   fails after pairing, the pairing stays on both sides (see OPEN_ITEMS 2l).
 - **Check and repair:** `Running::check_now(device)` runs `PRAGMA integrity_check` on both sides
   (damaged → nothing is compared, `last_error`), compares the root, descends through the buckets

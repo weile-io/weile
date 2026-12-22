@@ -23,6 +23,8 @@ mod open_docs;
 #[cfg(desktop)]
 mod reminders;
 mod second_backup;
+#[cfg(test)]
+mod setting_keys;
 mod windows;
 
 use std::sync::{Arc, Mutex};
@@ -1064,6 +1066,9 @@ mod quick_note {
         Task,
     }
 
+    const NOTE_SETTING: &str = "quickNoteShortcut";
+    const TASK_SETTING: &str = "quickTaskShortcut";
+
     impl Kind {
         pub fn default_shortcut(self) -> &'static str {
             match self {
@@ -1074,8 +1079,8 @@ mod quick_note {
 
         pub fn setting(self) -> &'static str {
             match self {
-                Self::Note => "quickNoteShortcut",
-                Self::Task => "quickTaskShortcut",
+                Self::Note => NOTE_SETTING,
+                Self::Task => TASK_SETTING,
             }
         }
 

@@ -25,6 +25,8 @@ use crate::{Error, Result};
 pub const URL_PREFIX: &str = "attachment:";
 /// Größter Anhang (die Datei geht als Ganzes durch den Speicher).
 pub const MAX_SIZE: usize = 512 * 1024 * 1024;
+/// Unterordner der Anhänge für angefangene Übertragungen. Kommt nie in Sicherungen und Kopien.
+pub const PART_DIR: &str = ".part";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -201,48 +203,74 @@ fn sha256_file(path: &Path, mut copy: Option<&mut std::fs::File>) -> Result<Stri
         .collect())
 }
 
-/// Verschiebt `src` nach `path`, wenn ihr SHA-256 `hash` ist (sonst `Error::Invalid`, `src`
-/// bleibt). Erst Umbenennen (`try_rename`), sonst Kopie in eine Temporärdatei neben `path`, die
-/// beim Kopieren erneut geprüft und dann umbenannt wird: Am Zielpfad liegt nie eine halbe Datei.
-fn place_verified(src: &Path, path: &Path, hash: &str, try_rename: bool) -> Result<()> {
-    let mismatch = || {
-        Error::Invalid(tr!(
-            "Die Datei passt nicht zum Anhang {hash}",
-            "The file does not match attachment {hash}"
-        ))
-    };
-    if sha256_file(src, None)? != hash {
-        return Err(mismatch());
+/// Empfangene Datei, deren SHA-256 geprüft ist, bereit zum Ablegen mit
+/// [`crate::Store::place_attachment_file`]. Prüfen dauert bei großen Dateien und braucht den
+/// `Store` nicht; das Ablegen ist nur noch ein Umbenennen.
+///
+/// Die Datei liegt so lange unter einem eigenen Namen in [`PART_DIR`]: Wer den alten Namen
+/// beschreibt oder löscht, ändert die geprüfte nicht mehr. Wird sie nicht abgelegt, kommt sie beim
+/// Fallenlassen dorthin zurück, wo sie herkam.
+#[derive(Debug)]
+pub struct CheckedFile {
+    hash: String,
+    file: PathBuf,
+    origin: PathBuf,
+    /// `file` ist eine Kopie (anderes Dateisystem): `origin` bleibt bis zum Ablegen.
+    copied: bool,
+}
+
+impl CheckedFile {
+    /// Prüft `src`; passt ihr SHA-256 nicht zu `hash`, kommt `Error::Invalid`, und `src` bleibt.
+    /// `dir` ist der Ordner der Anhänge.
+    pub fn check(dir: &Path, hash: &str, src: &Path) -> Result<CheckedFile> {
+        Self::check_by(dir, hash, src, true)
     }
-    if path.is_file() {
-        // Gleicher Inhalt liegt schon da.
-        std::fs::remove_file(src)?;
-        return Ok(());
-    }
-    let parent = path.parent().expect("Unterordner");
-    std::fs::create_dir_all(parent)?;
-    if try_rename && std::fs::rename(src, path).is_ok() {
-        return Ok(());
-    }
-    // Anderes Dateisystem: kopieren und dabei erneut prüfen (die Quelle könnte sich seit der
-    // ersten Prüfung geändert haben).
-    let tmp = parent.join(format!(".{hash}.{}.tmp", uuid::Uuid::now_v7()));
-    let copied = (|| {
-        let mut out = std::fs::File::create(&tmp)?;
-        let got = sha256_file(src, Some(&mut out))?;
-        out.sync_all()?;
-        if got != hash {
-            return Err(mismatch());
+
+    /// `try_rename = false` tut so, als läge `src` auf einem anderen Dateisystem: Dann wird
+    /// kopiert und die Kopie geprüft.
+    fn check_by(dir: &Path, hash: &str, src: &Path, try_rename: bool) -> Result<CheckedFile> {
+        if !is_hash(hash) {
+            return Err(not_an_attachment(hash));
         }
-        std::fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-    if copied.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return copied;
+        let parts = dir.join(PART_DIR);
+        std::fs::create_dir_all(&parts)?;
+        let mut checked = CheckedFile {
+            hash: hash.to_string(),
+            file: parts.join(format!("{hash}.{}.tmp", uuid::Uuid::now_v7())),
+            origin: src.to_path_buf(),
+            copied: false,
+        };
+        checked.copied = !try_rename || std::fs::rename(src, &checked.file).is_err();
+        let got = if !checked.copied {
+            sha256_file(&checked.file, None)?
+        } else {
+            let mut out = std::fs::File::create(&checked.file)?;
+            let got = sha256_file(src, Some(&mut out))?;
+            out.sync_all()?;
+            got
+        };
+        if got != hash {
+            return Err(Error::Invalid(tr!(
+                "Die Datei passt nicht zum Anhang {hash}",
+                "The file does not match attachment {hash}"
+            )));
+        }
+        Ok(checked)
     }
-    std::fs::remove_file(src)?;
-    Ok(())
+}
+
+impl Drop for CheckedFile {
+    fn drop(&mut self) {
+        // Abgelegt ist sie nicht mehr hier. Liegt am alten Platz etwas, gilt das.
+        if self.copied || self.origin.exists() || std::fs::rename(&self.file, &self.origin).is_err()
+        {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+}
+
+fn not_an_attachment(hash: &str) -> Error {
+    Error::Invalid(tr!("Kein Anhang: {hash}", "Not an attachment: {hash}"))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -329,10 +357,7 @@ impl crate::Store {
 
     pub fn attachment(&self, hash: &str) -> Result<Attachment> {
         if !is_hash(hash) {
-            return Err(Error::Invalid(tr!(
-                "Kein Anhang: {hash}",
-                "Not an attachment: {hash}"
-            )));
+            return Err(not_an_attachment(hash));
         }
         self.conn
             .query_row(
@@ -429,7 +454,8 @@ impl crate::Store {
     /// Hashes, auf die ein Block oder eine Blockversion irgendwo in `props` verweist (dieselbe
     /// Regel wie [`Self::gc_attachments`]: `attachment:<hash>` kommt im Text vor). Ein Anhang ohne
     /// Verweis ist verwaist; ob er hier schon aufgeräumt ist, hängt nur vom Zeitpunkt ab (U7).
-    pub(crate) fn referenced_attachments(&self) -> Result<std::collections::BTreeSet<String>> {
+    #[doc(hidden)]
+    pub fn referenced_attachments(&self) -> Result<std::collections::BTreeSet<String>> {
         let mut out = std::collections::BTreeSet::new();
         let mut stmt = self.conn.prepare(
             "SELECT props FROM blocks WHERE props LIKE '%attachment:%' \
@@ -482,23 +508,32 @@ impl crate::Store {
         Ok(out)
     }
 
-    /// Legt eine empfangene Datei als Anhang `hash` ab. Die Metadaten müssen schon da sein
-    /// (sonst `Error::NotFound`), der SHA-256 der Datei muss `hash` sein (sonst
-    /// `Error::Invalid`, `src` bleibt dann liegen). Am Zielpfad erscheint die Datei nur
-    /// vollständig: per Umbenennen, über Dateisystemgrenzen per Kopie in eine Temporärdatei im
-    /// Zielordner, die erst nach erneuter Prüfung umbenannt wird. Danach ist `src` weg.
+    /// Prüft eine empfangene Datei und legt sie als Anhang `hash` ab ([`CheckedFile::check`],
+    /// dann [`Self::place_attachment_file`]). Scheitert eines davon, bleibt `src` liegen, sonst
+    /// ist sie danach weg.
     pub fn store_attachment_file(&mut self, hash: &str, src: &Path) -> Result<()> {
-        if !is_hash(hash) {
-            return Err(Error::Invalid(tr!(
-                "Kein Anhang: {hash}",
-                "Not an attachment: {hash}"
-            )));
-        }
-        let dir = self.attachments_dir()?.to_path_buf();
-        // Die Metadaten müssen schon da sein (sonst `NotFound`).
         self.attachment(hash)?;
-        let path = file_path(&dir, hash, &self.attachment_ext(hash)?);
-        place_verified(src, &path, hash, true)
+        let dir = self.attachments_dir()?.to_path_buf();
+        self.place_attachment_file(CheckedFile::check(&dir, hash, src)?)
+    }
+
+    /// Legt eine geprüfte Datei ab. Die Metadaten müssen da sein (sonst `Error::NotFound`). Am
+    /// Zielpfad erscheint die Datei nur vollständig (Umbenennen); liegt der Anhang schon dort,
+    /// bleibt er.
+    pub fn place_attachment_file(&mut self, checked: CheckedFile) -> Result<()> {
+        self.attachment(&checked.hash)?;
+        let ext = self.attachment_ext(&checked.hash)?;
+        let path = file_path(self.attachments_dir()?, &checked.hash, &ext);
+        if path.is_file() {
+            std::fs::remove_file(&checked.file)?;
+        } else {
+            std::fs::create_dir_all(path.parent().expect("Unterordner"))?;
+            std::fs::rename(&checked.file, &path)?;
+        }
+        if checked.copied {
+            std::fs::remove_file(&checked.origin)?;
+        }
+        Ok(())
     }
 
     /// Aufräumen im Verbund (Spec 4.8): Ohne gekoppelte Geräte wie [`Self::gc_attachments`].
@@ -612,28 +647,34 @@ mod tests {
         assert_eq!(hash_of_url("https://x"), None);
     }
 
+    fn files(dir: &Path) -> Vec<String> {
+        let entries = std::fs::read_dir(dir).unwrap();
+        entries
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// `try_rename = false`: Die Quelle liegt auf einem anderen Dateisystem.
     #[test]
-    fn place_by_copy_checks_and_leaves_no_temp() {
+    fn check_leaves_the_source_or_nothing() {
         let dir = std::env::temp_dir().join(format!("weile-place-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
-        let hash = sha256_hex(b"inhalt");
-        let dest = file_path(&dir.join("att"), &hash, "txt");
-        let src = dir.join("quelle");
-        std::fs::write(&src, b"anders").unwrap();
-        assert!(matches!(
-            place_verified(&src, &dest, &hash, false),
-            Err(Error::Invalid(_))
-        ));
-        assert!(src.is_file() && !dest.exists());
-        std::fs::write(&src, b"inhalt").unwrap();
-        place_verified(&src, &dest, &hash, false).unwrap();
-        assert!(!src.exists());
-        assert_eq!(std::fs::read(&dest).unwrap(), b"inhalt");
-        let names: Vec<_> = std::fs::read_dir(dest.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names.len(), 1, "{names:?}");
+        let (hash, att, src) = (sha256_hex(b"inhalt"), dir.join("att"), dir.join("quelle"));
+        let parts = att.join(PART_DIR);
+        for try_rename in [true, false] {
+            std::fs::write(&src, b"anders").unwrap();
+            let wrong = CheckedFile::check_by(&att, &hash, &src, try_rename).unwrap_err();
+            assert!(matches!(wrong, Error::Invalid(_)));
+            assert_eq!(std::fs::read(&src).unwrap(), b"anders");
+            assert_eq!(files(&parts), Vec::<String>::new());
+
+            std::fs::write(&src, b"inhalt").unwrap();
+            let checked = CheckedFile::check_by(&att, &hash, &src, try_rename).unwrap();
+            // Nicht abgelegt: zurück.
+            drop(checked);
+            assert_eq!(std::fs::read(&src).unwrap(), b"inhalt");
+            assert_eq!(files(&parts), Vec::<String>::new());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
