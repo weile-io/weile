@@ -27,6 +27,10 @@ und `docs/OPEN_ITEMS.md` 2l.
 - **V2:** „Pause“ und „Verbund verlassen …“ sind getrennt. Pause: kein Lauschen, kein Abgleich, die
   Kopplung bleibt. Verlassen: endgültig, mit Rückfrage.
 
+- **V3 (22.12.2026, nach Messung):** Prüfungen (Wurzelvergleich, gründlich, von Hand) laufen im
+  Hintergrund über eine eigene Leseverbindung, ohne die Bibliothek zu sperren; kein Merken von
+  Prüfwerten.
+
 ## Abweichungen von der Spec (vom Nutzer mit diesem Plan zu bestätigen)
 
 1. **Nur in DEV und TEST sichtbar** (folgt aus V1). In PROD gibt es weder Ansicht noch Befehle mit
@@ -53,7 +57,7 @@ und `docs/OPEN_ITEMS.md` 2l.
 
 - Branch `claude/eloquent-curie-suhxs3`, nur dorthin pushen, kein Pull Request.
 - Commits auf Deutsch, Ende exakt:
-  `Co-Authored-By: Claude Code <noreply@anthropic.com>` und
+  `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>` und
   `Claude-Session: https://claude.ai/code/session_01Ru8SfBwjEUEfNiX5F1V75z`.
 - Kommentare Deutsch. Texte: Rust über `tr!("deutsch", "english")`; Oberfläche über `t('deutsch')`
   mit Eintrag in `src/i18n/en.ts`. `docs/UI.md`, `ARCHITECTURE.md`, `OPEN_ITEMS.md`, `CHANGELOG.md`
