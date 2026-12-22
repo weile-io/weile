@@ -9,7 +9,7 @@ use weile_sync::TestHooks;
 
 use super::super::failure::SyncFailureKind as Kind;
 use super::super::target::Target;
-use super::super::{ConnectMode, SyncConnected};
+use super::super::{titles, ConnectMode, SyncCheckReport, SyncConnected};
 use super::tests::{ends, local, rig, rig_with, wait, Rig};
 use super::*;
 
@@ -1030,4 +1030,104 @@ async fn port_retry_survives_an_exclusive_section() {
     drop(alone);
     wait("läuft", || r.listens()).await;
     assert_eq!(r.keys.loads.load(SeqCst), asked);
+}
+
+/// Was bei B zuletzt über die Prüfung mit A bekannt ist.
+fn checked(b: &Rig, id: &str) -> (bool, Option<SyncCheckReport>) {
+    let peers = b.manager.status().peers;
+    let p = peers.into_iter().find(|p| p.device_id == id).unwrap();
+    (p.checking, p.last_check)
+}
+
+/// Fortschritt und Ergebnis stehen im Zustand, nicht nur in der Antwort; das Ergebnis übersteht eine Pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_knows_the_check() {
+    let hold = Arc::new(AtomicBool::new(false));
+    let _release = Release(hold.clone());
+    let hooks = TestHooks {
+        hold_digest: Some(hold.clone()),
+        ..Default::default()
+    };
+    let (a, b) = ends(joined_with(with_hooks(hooks.clone()), rig())).await;
+    same(&a, &b).await;
+    let id = a.device();
+    assert!(!checked(&b, &id).0);
+    hold.store(true, SeqCst);
+    let before = hooks.stats.held_digests.load(SeqCst);
+    let (m, i) = (b.manager.clone(), id.clone());
+    let checking = tokio::spawn(async move { m.check(&i).await });
+    wait("prüft", || hooks.stats.held_digests.load(SeqCst) > before).await;
+    assert!(checked(&b, &id).0);
+    hold.store(false, SeqCst);
+    let report = ends(checking).await.unwrap().unwrap();
+    wait("Ergebnis", || {
+        checked(&b, &id) == (false, Some(report.clone()))
+    })
+    .await;
+    b.manager.set_paused(true).await.unwrap();
+    assert_eq!(checked(&b, &id), (false, Some(report)));
+}
+
+/// Eine Prüfung, die von selbst lief, löst das ältere Ergebnis ab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_check_replaces_the_result() {
+    let hooks = || TestHooks {
+        auto_check_quiet_ms: Some(300),
+        ..Default::default()
+    };
+    let (a, b) = ends(joined_with(with_hooks(hooks()), with_hooks(hooks()))).await;
+    a.note("eins");
+    for (r, other) in [(&a, b.device()), (&b, a.device())] {
+        wait("von selbst geprüft", || {
+            checked(r, &other)
+                .1
+                .is_some_and(|c| c.equal && c.documents == 1)
+        })
+        .await;
+    }
+}
+
+/// Bis zu fünf abweichende Notizen mit Titel, ohne Titel mit dem Anfang des Textes; die Zahl gilt für alles.
+#[tokio::test]
+async fn differing_notes_get_titles() {
+    let r = rig();
+    let mut s = r.store.lock().unwrap();
+    let mut ids = Vec::new();
+    for i in 0..6 {
+        let id = s.create_document(crate::now(), TZ, None).unwrap().id;
+        if i > 0 {
+            s.set_title(&id, &format!("Titel {i}"), crate::now())
+                .unwrap();
+        } else {
+            let block = weile_core::Block {
+                id: "p".into(),
+                kind: "paragraph".into(),
+                props: serde_json::json!({}),
+                content: Some(
+                    serde_json::json!([{"type": "text", "text": "Nur Text ".repeat(20), "styles": {}}]),
+                ),
+                children: vec![],
+            };
+            s.save_document(&id, &[block], crate::now()).unwrap();
+        }
+        ids.push(format!("doc:{id}"));
+    }
+    let titles = titles(&s, &[vec!["att:x".into(), "doc:weg".into()], ids].concat());
+    assert_eq!(titles.len(), 5);
+    assert!(titles[0].starts_with("Nur Text Nur Text"), "{titles:?}");
+    assert!(titles[0].ends_with('…') && titles[0].chars().count() <= 61);
+    assert_eq!(titles[1..], ["Titel 1", "Titel 2", "Titel 3", "Titel 4"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn addresses_only_while_running() {
+    let r = rig();
+    assert!(r.manager.status().addresses.is_empty());
+    r.manager.enable().await.unwrap();
+    // Welche es sind, hängt vom Rechner ab; in einer Umgebung ohne Netz keine.
+    for a in r.manager.status().addresses {
+        assert!(a.parse::<std::net::Ipv4Addr>().unwrap().is_private(), "{a}");
+    }
+    r.manager.set_paused(true).await.unwrap();
+    assert!(r.manager.status().addresses.is_empty());
 }

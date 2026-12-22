@@ -518,9 +518,14 @@ export type SyncCheckReport = {
  */
 equal: boolean, documents: number, people: number, attachments: number, repaired: number, 
 /**
- * So viele Einträge weichen weiter ab.
+ * So viele Einträge weichen weiter ab. 0 trotz Unterschied: Die kurze automatische Prüfung stellt nur
+ * fest, dass es einen gibt.
  */
-differing: number, checkedAt: number, };
+differing: number, 
+/**
+ * Bis zu [`MAX_TITLES`] davon, die Notizen oder Themen sind: Titel, sonst Anfang des Textes.
+ */
+titles: Array<string>, checkedAt: number, };
 
 /**
  * Weg, auf dem sich dieses Gerät mit einem anderen verbindet.
@@ -604,7 +609,15 @@ paused: string | null,
  * Rohtext für „Einzelheiten“; was los ist, sagt `problem`. Er bleibt nach einem Neustart
  * stehen, `problem` nicht.
  */
-lastError: string, problem: SyncPeerProblem | null, clockSkewMs: number | null, openConflicts: number, openQuestions: number, rejectedAttempts: number, };
+lastError: string, problem: SyncPeerProblem | null, clockSkewMs: number | null, openConflicts: number, openQuestions: number, rejectedAttempts: number, 
+/**
+ * Eine Prüfung von hier aus läuft.
+ */
+checking: boolean, 
+/**
+ * Letztes Ergebnis seit dem Start der App, auch von einer automatischen Prüfung.
+ */
+lastCheck: SyncCheckReport | null, };
 
 /**
  * Warum der Abgleich nicht läuft, damit die Oberfläche den passenden Ausweg anbieten kann.
@@ -669,7 +682,12 @@ busy: boolean,
  * die Zahl größer als `libraryGeneration()` dieses Fensters, wurde sie ersetzt, seit es geladen hat:
  * neu laden.
  */
-generation: number | null, peers: Array<SyncPeerView>, 
+generation: number | null, 
+/**
+ * Adressen dieses Geräts im eigenen Netz (IPv4), die wahrscheinlichste zuerst; leer, solange der
+ * Knoten nicht läuft. Bei jedem Lesen neu bestimmt.
+ */
+addresses: Array<string>, peers: Array<SyncPeerView>, 
 /**
  * Geräte, die sich im Netz melden. Ungeprüfte Angaben.
  */

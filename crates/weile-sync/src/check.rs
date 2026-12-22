@@ -195,6 +195,8 @@ struct Question {
     thorough: bool,
     /// Vektor, für den die Prüfwerte der Gegenstelle stehen.
     vector: BTreeMap<String, i64>,
+    /// Ihre Wurzel.
+    root: String,
 }
 
 /// Laufender Auftrag dieser Seite.
@@ -460,6 +462,22 @@ impl Exchange {
                 .update_peer(&self.peer, move |p| p.last_check = Some(now))
                 .await?;
         }
+        // Auch wer nur antwortet, weiß dann, dass alles gleich ist. Bei einem Unterschied steht das
+        // Ergebnis erst nach der Reparatur fest, und das kennt nur die prüfende Seite.
+        if own.digest.root == question.root && same_state(&own.vector, &question.vector) {
+            let (documents, people, attachments) = counts(&own.objects);
+            self.note_report(CheckReport {
+                equal: true,
+                documents,
+                people,
+                attachments,
+                repaired: 0,
+                differing: Vec::new(),
+                checked_at: now_ms(),
+                digests: Diff::new(),
+            })
+            .await?;
+        }
         self.check.answered_incomplete = own.files_missing.then_some(own.arrived);
         self.check.cache = Some(own.objects);
         self.send(&Msg::DigestRoot {
@@ -533,6 +551,7 @@ impl Exchange {
                 integrity: integrity || before,
                 thorough,
                 vector,
+                root: digest.root,
             });
             return Ok(());
         }
@@ -767,14 +786,28 @@ impl Exchange {
             .stats
             .checks_done
             .fetch_add(1, Ordering::SeqCst);
-        match active.reply {
-            Some(tx) => {
-                let _ = tx.send(Ok(report));
-            }
-            None => {
-                lock_plain(&self.node.reports).insert(self.peer.clone(), report);
-            }
+        self.note_report(report.clone()).await?;
+        if let Some(tx) = active.reply {
+            let _ = tx.send(Ok(report));
         }
+        Ok(())
+    }
+
+    /// Merkt sich das Ergebnis für die Statusanzeige. Ist alles gleich, ist auch erledigt, was sich
+    /// in dieser Sitzung zunächst nicht übertragen ließ.
+    async fn note_report(&mut self, report: CheckReport) -> Result<()> {
+        let equal = report.equal;
+        lock_plain(&self.node.reports).insert(self.peer.clone(), report);
+        if equal {
+            let problems = self.node.problems.clone();
+            self.node
+                .update_peer(&self.peer, move |p| {
+                    lock_plain(&problems).remove(&p.device_id);
+                    p.last_error.clear();
+                })
+                .await?;
+        }
+        self.node.status_changed();
         Ok(())
     }
 

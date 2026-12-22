@@ -494,6 +494,12 @@ impl Running {
         self.node.run_job(device_id, JobKind::Resync).await
     }
 
+    /// Ergebnis der letzten Prüfung mit dieser Gegenstelle seit dem Start, gleich wer sie begonnen hat.
+    /// Von einer Prüfung der Gegenstelle ist hier nur bekannt, wenn alles gleich war.
+    pub fn last_report(&self, device_id: &str) -> Option<CheckReport> {
+        lock_plain(&self.node.reports).get(device_id).cloned()
+    }
+
     /// Gerätekennungen der Gegenstellen mit laufender Sitzung (sortiert). Nur für Tests.
     #[doc(hidden)]
     pub fn sessions(&self) -> Vec<String> {
@@ -1072,7 +1078,7 @@ impl Node {
     }
 
     /// Der Zustand für die Anzeige ist neu; aufrufen, nachdem er zu lesen ist.
-    fn status_changed(&self) {
+    pub(crate) fn status_changed(&self) {
         self.status_dirty.send_modify(|n| *n = n.wrapping_add(1));
     }
 

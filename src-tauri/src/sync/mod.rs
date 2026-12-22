@@ -191,13 +191,16 @@ pub struct SyncCheckReport {
     pub people: usize,
     pub attachments: usize,
     pub repaired: usize,
-    /// So viele Einträge weichen weiter ab.
+    /// So viele Einträge weichen weiter ab. 0 trotz Unterschied: Die kurze automatische Prüfung stellt nur
+    /// fest, dass es einen gibt.
     pub differing: usize,
+    /// Bis zu [`MAX_TITLES`] davon, die Notizen oder Themen sind: Titel, sonst Anfang des Textes.
+    pub titles: Vec<String>,
     pub checked_at: i64,
 }
 
-impl From<&CheckReport> for SyncCheckReport {
-    fn from(r: &CheckReport) -> Self {
+impl SyncCheckReport {
+    fn new(s: &weile_core::Store, r: &CheckReport) -> Self {
         Self {
             equal: r.equal,
             documents: r.documents,
@@ -205,9 +208,31 @@ impl From<&CheckReport> for SyncCheckReport {
             attachments: r.attachments,
             repaired: r.repaired,
             differing: r.differing.len(),
+            titles: titles(s, &r.differing),
             checked_at: r.checked_at,
         }
     }
+}
+
+pub const MAX_TITLES: usize = 5;
+/// So viele Zeichen vom Text einer Notiz ohne Titel.
+const TITLE_CHARS: usize = 60;
+
+/// Woran der Nutzer die Notizen unter den Objektschlüsseln `keys` erkennt. Was es hier nicht gibt oder
+/// weder Titel noch Text hat, fehlt.
+fn titles(s: &weile_core::Store, keys: &[String]) -> Vec<String> {
+    let ids = keys.iter().filter_map(|k| k.strip_prefix("doc:"));
+    let name = |id: &str| {
+        let meta = s.get_meta(id).ok()?;
+        let title = [&meta.title, &meta.snippet].map(|t| t.trim());
+        let title = title.into_iter().find(|t| !t.is_empty())?;
+        let mut short: String = title.chars().take(TITLE_CHARS).collect();
+        if short.len() < title.len() {
+            short.push('…');
+        }
+        Some(short)
+    };
+    ids.filter_map(name).take(MAX_TITLES).collect()
 }
 
 /// Zustand für die Ansicht „Sync“.
@@ -248,6 +273,9 @@ pub struct SyncStatus {
     /// die Zahl größer als `libraryGeneration()` dieses Fensters, wurde sie ersetzt, seit es geladen hat:
     /// neu laden.
     pub generation: Option<u64>,
+    /// Adressen dieses Geräts im eigenen Netz (IPv4), die wahrscheinlichste zuerst; leer, solange der
+    /// Knoten nicht läuft. Bei jedem Lesen neu bestimmt.
+    pub addresses: Vec<String>,
     pub peers: Vec<SyncPeerView>,
     /// Geräte, die sich im Netz melden. Ungeprüfte Angaben.
     pub found: Vec<SyncFound>,
@@ -297,6 +325,10 @@ pub struct SyncPeerView {
     pub open_conflicts: usize,
     pub open_questions: usize,
     pub rejected_attempts: u32,
+    /// Eine Prüfung von hier aus läuft.
+    pub checking: bool,
+    /// Letztes Ergebnis seit dem Start der App, auch von einer automatischen Prüfung.
+    pub last_check: Option<SyncCheckReport>,
 }
 
 /// Wie [`PeerProblem`], mit Typ für die Oberfläche.
@@ -340,6 +372,8 @@ impl From<PeerStatus> for SyncPeerView {
             open_conflicts: p.open_conflicts,
             open_questions: p.open_questions,
             rejected_attempts: p.rejected_attempts,
+            checking: false,
+            last_check: None,
         }
     }
 }

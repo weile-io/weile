@@ -313,23 +313,28 @@ impl Manager {
         self.available()?;
         self.idle()?;
         let run = self.inner.running()?;
+        let _checking = Checking::begin(&self.inner, device_id);
         let checked = if all {
             run.resync_all(device_id).await
         } else {
             run.check_now(device_id).await
         };
-        let mut state = self.inner.state();
-        let still = state
-            .active
-            .as_ref()
-            .is_some_and(|a| Arc::ptr_eq(&a.run, &run));
+        let still = {
+            let state = self.inner.state();
+            let active = state.active.as_ref();
+            active.is_some_and(|a| Arc::ptr_eq(&a.run, &run))
+        };
         match checked {
             Ok(report) => {
-                let view = SyncCheckReport::from(&report);
-                if still {
-                    state.reports.insert(device_id.to_string(), report);
-                }
-                Ok(view)
+                let (inner, id) = (self.inner.clone(), device_id.to_string());
+                let note = move |s: &mut Store| {
+                    let view = SyncCheckReport::new(s, &report);
+                    if still {
+                        inner.state().note_report(s, &id, report);
+                    }
+                    Ok(view)
+                };
+                Ok(self.inner.with_store(note).await?)
             }
             Err(_) if !still => Err(SyncFailure::interrupted()),
             Err(SyncError::Rejected {
@@ -345,7 +350,7 @@ impl Manager {
     pub fn diagnostic(&self, device_id: &str) -> Result<String, SyncFailure> {
         self.available()?;
         let state = self.inner.state();
-        let report = state.reports.get(device_id).ok_or_else(|| {
+        let (report, _) = state.reports.get(device_id).ok_or_else(|| {
             SyncFailure::new(
                 Kind::NoReport,
                 tr!(
@@ -355,6 +360,29 @@ impl Manager {
             )
         })?;
         Ok(report.diagnostic_json())
+    }
+}
+
+/// Solange es das gibt, zeigt der Zustand, dass geprüft wird.
+struct Checking<'a>(&'a Inner, &'a str);
+
+impl<'a> Checking<'a> {
+    fn begin(inner: &'a Inner, device_id: &'a str) -> Self {
+        inner.state().checking.push(device_id.to_string());
+        inner.sink.emit(SyncEvent::Status);
+        Checking(inner, device_id)
+    }
+}
+
+impl Drop for Checking<'_> {
+    fn drop(&mut self) {
+        {
+            let mut state = self.0.state();
+            if let Some(at) = state.checking.iter().position(|id| id == self.1) {
+                state.checking.swap_remove(at);
+            }
+        }
+        self.0.sink.emit(SyncEvent::Status);
     }
 }
 

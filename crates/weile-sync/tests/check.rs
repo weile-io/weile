@@ -350,6 +350,18 @@ async fn automatic_check_after_first_sync() {
     .await;
     assert_eq!(a.peer(&ib).unwrap().last_check, checked);
     assert_eq!(a.root(), b.root());
+    // Beide Seiten kennen das Ergebnis, auch die, die nur geantwortet hat.
+    let ia = a.id();
+    wait_until(DONE, "Ergebnis auf beiden Seiten", || {
+        let known = [a.run.last_report(&ib), b.run.last_report(&ia)];
+        known
+            .iter()
+            .flatten()
+            .filter(|r| r.equal && r.documents == 3)
+            .count()
+            == 2
+    })
+    .await;
 }
 
 /// Reparatur außerhalb des Paketstroms: Hat A eine Version, die noch in keinem Paket an B ging,

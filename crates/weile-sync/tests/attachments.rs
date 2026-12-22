@@ -292,7 +292,27 @@ async fn always_corrupted_gives_up_after_retries() {
     assert_eq!(a.hooks.stats.chunks_sent.load(Ordering::SeqCst), 4);
     assert!(att_bytes(&b.store.lock().unwrap(), &hash).is_none());
     assert!(!part_file(&b, &hash).exists());
-    assert_eq!(b.run.sessions(), vec![ia]);
+    assert_eq!(b.run.sessions(), vec![ia.clone()]);
+    // Bei stehender Verbindung sichtbar, bis beide gleich sind.
+    let state = || {
+        let p = b.run.status().remove(0);
+        (p.connected, p.problem)
+    };
+    assert_eq!(state(), (true, Some(weile_sync::PeerProblem::Other)));
+    let good = a.store.lock().unwrap().attachment_path(&hash).unwrap().1;
+    let folder = good.parent().unwrap().file_name().unwrap();
+    let place = b
+        .store
+        .lock()
+        .unwrap()
+        .attachments_dir()
+        .unwrap()
+        .join(folder);
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::copy(&good, place.join(good.file_name().unwrap())).unwrap();
+    assert!(b.run.check_now(&ia).await.unwrap().equal);
+    assert_eq!(state(), (true, None));
+    assert_eq!(b.peer(&ia).unwrap().last_error, "");
 }
 
 /// Beim Prüfen eines vollständigen Anhangs bleibt die Bibliothek frei. Was währenddessen mit der

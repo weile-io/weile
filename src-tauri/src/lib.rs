@@ -854,8 +854,8 @@ async fn restore_backup<R: tauri::Runtime>(
         backups::add_warning(
             &app,
             tr!(
-                "Die Sicherung wurde zurückgespielt, aber danach ist etwas gescheitert. Bitte Weile einmal neu starten und prüfen, ob alles da ist. {reason}",
-                "The backup was restored, but something failed afterwards. Please restart Weile once and check that everything is there. {reason}"
+                "Die Sicherung wurde zurückgespielt, aber danach ist etwas gescheitert. Bitte Weile ganz beenden, wieder öffnen und prüfen, ob alles da ist. {reason}",
+                "The backup was restored, but something failed afterwards. Please quit Weile completely, open it again and check that everything is there. {reason}"
             ),
         );
     }

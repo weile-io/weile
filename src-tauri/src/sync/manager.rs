@@ -57,7 +57,8 @@ use super::dial::{Dialer, EVERY};
 use super::failure::{SyncFailure, SyncFailureKind};
 use super::keys::{account, create_identity, load_identity, KeyError, KeyStore};
 use super::{
-    Paths, Sink, StartProblem, SyncEvent, SyncFound, SyncPeerView, SyncStatus, MAX_DOCUMENT_EVENTS,
+    Paths, Sink, StartProblem, SyncCheckReport, SyncEvent, SyncFound, SyncPeerView, SyncStatus,
+    MAX_DOCUMENT_EVENTS,
 };
 use crate::env::Env;
 use crate::SharedStore;
@@ -185,8 +186,22 @@ struct State {
     joining: Option<JoinPhase>,
     /// Bricht den laufenden Beitritt oder das laufende Wiederverbinden ab.
     cancel: Option<Cancel>,
-    /// Letzter Prüfbericht je Gegenstelle, bis zum nächsten Wechsel der Bibliothek.
-    reports: HashMap<String, CheckReport>,
+    /// Letzter Prüfbericht je Gegenstelle, bis zum nächsten Wechsel der Bibliothek, und wie ihn die
+    /// Oberfläche bekommt.
+    reports: HashMap<String, (CheckReport, SyncCheckReport)>,
+    /// Gegenstellen, mit denen gerade eine Prüfung von hier aus läuft; je Prüfung ein Eintrag.
+    checking: Vec<String>,
+}
+
+impl State {
+    /// Behält den neueren Bericht.
+    fn note_report(&mut self, s: &Store, id: &str, report: CheckReport) {
+        let known = self.reports.get(id);
+        if known.is_none_or(|(r, _)| r.checked_at < report.checked_at) {
+            let view = SyncCheckReport::new(s, &report);
+            self.reports.insert(id.to_string(), (report, view));
+        }
+    }
 }
 
 /// Warum der Knoten nicht läuft: Art und Text.
@@ -483,6 +498,7 @@ impl Manager {
                 joining: None,
                 cancel: None,
                 reports: HashMap::new(),
+                checking: Vec::new(),
             }),
         };
         if env.sync_available() {
@@ -646,6 +662,11 @@ impl Manager {
         for p in &mut peers {
             // Der letzte Stand kann von vor dem Anhalten sein.
             p.connected &= run.is_some();
+            p.checking = state.checking.contains(&p.device_id);
+            p.last_check = state
+                .reports
+                .get(&p.device_id)
+                .map(|(_, view)| view.clone());
         }
         let paired: HashSet<&str> = peers.iter().map(|p| p.device_id.as_str()).collect();
         let own = weile_sync::library_hash(&view.library);
@@ -673,6 +694,10 @@ impl Manager {
             joining: state.joining.map(Into::into),
             busy,
             generation,
+            addresses: match run {
+                Some(_) => own_addresses(state.found.iter().flat_map(|f| &f.addrs)),
+                None => Vec::new(),
+            },
             found: found.collect(),
             open_conflicts: view.open_conflicts,
             open_questions: view.open_questions,
@@ -1200,6 +1225,19 @@ impl Inner {
         if let Ok(view) = self.read_view(&store, state.active.as_ref()) {
             state.view = view;
         }
+        if let Some(run) = state.active.as_ref().map(|a| a.run.clone()) {
+            let ids: Vec<String> = state
+                .view
+                .peers
+                .iter()
+                .map(|p| p.device_id.clone())
+                .collect();
+            for id in ids {
+                if let Some(report) = run.last_report(&id) {
+                    state.note_report(&store, &id, report);
+                }
+            }
+        }
         Some(store.generation())
     }
 
@@ -1239,6 +1277,39 @@ impl Inner {
         })
         .await
     }
+}
+
+/// Private IPv4-Adressen dieses Geräts, die wahrscheinlichste zuerst: die, über die das System die
+/// gefundenen Geräte erreichte, dann die für die Suche im Netz, dann die der üblichen Heimnetze.
+/// `connect` legt bei UDP nur den Weg fest und schickt nichts.
+fn own_addresses<'a>(found: impl Iterator<Item = &'a SocketAddr>) -> Vec<String> {
+    let usual = [
+        [224, 0, 0, 251],
+        [192, 168, 0, 1],
+        [192, 168, 1, 1],
+        [192, 168, 178, 1],
+        [10, 0, 0, 1],
+        [172, 16, 0, 1],
+    ];
+    let found = found.filter(|a| a.is_ipv4()).take(8).copied();
+    let through = |to: SocketAddr| {
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        socket.connect(to).ok()?;
+        Some(socket.local_addr().ok()?.ip())
+    };
+    let to = found.chain(usual.map(|ip| (ip, 5353).into()));
+    private_ipv4(to.filter_map(through))
+}
+
+/// Nur private IPv4-Adressen, jede einmal, in der gegebenen Reihenfolge.
+fn private_ipv4(ips: impl Iterator<Item = IpAddr>) -> Vec<String> {
+    let mut own = Vec::new();
+    for ip in ips {
+        if matches!(ip, IpAddr::V4(ip) if ip.is_private()) && !own.contains(&ip) {
+            own.push(ip);
+        }
+    }
+    own.iter().map(IpAddr::to_string).collect()
 }
 
 fn load_settings(s: &Store, env: Env, host: &str) -> weile_core::Result<Settings> {
@@ -1964,6 +2035,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn own_addresses_are_private_and_unique() {
+        let ips = [
+            "192.168.1.5",
+            "127.0.0.1",
+            "10.8.0.2",
+            "192.168.1.5",
+            "169.254.1.1",
+            "203.0.113.7",
+            "fe80::1",
+        ];
+        let own = private_ipv4(ips.iter().map(|ip| ip.parse().unwrap()));
+        assert_eq!(own, ["192.168.1.5", "10.8.0.2"]);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn status_json_shape() {
         let r = rig();
@@ -1988,6 +2074,7 @@ mod tests {
             "joining",
             "busy",
             "generation",
+            "addresses",
             "peers",
             "found",
             "openConflicts",

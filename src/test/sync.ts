@@ -1,4 +1,4 @@
-import type { SyncPeerView, SyncStatus } from '../api/types';
+import type { SyncCheckReport, SyncPeerView, SyncStatus } from '../api/types';
 
 /** Gekoppeltes, verbundenes und abgeglichenes Gerät. */
 export const peer = (over: Partial<SyncPeerView> = {}): SyncPeerView => ({
@@ -14,6 +14,21 @@ export const peer = (over: Partial<SyncPeerView> = {}): SyncPeerView => ({
   openConflicts: 0,
   openQuestions: 0,
   rejectedAttempts: 0,
+  checking: false,
+  lastCheck: null,
+  ...over,
+});
+
+/** Ergebnis einer Prüfung ohne Abweichungen. */
+export const report = (over: Partial<SyncCheckReport> = {}): SyncCheckReport => ({
+  equal: true,
+  documents: 1234,
+  people: 56,
+  attachments: 789,
+  repaired: 0,
+  differing: 0,
+  titles: [],
+  checkedAt: 0,
   ...over,
 });
 
@@ -36,6 +51,7 @@ export const syncStatus = (over: Partial<SyncStatus> = {}): SyncStatus => ({
   joining: null,
   busy: false,
   generation: 1,
+  addresses: ['192.168.1.5'],
   peers: [],
   found: [],
   openConflicts: 0,

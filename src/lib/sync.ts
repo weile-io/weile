@@ -2,7 +2,7 @@
 // Zeile in einfachen Worten (`syncLine`), für die Ansicht „Sync“, die Einstellungen und die Kopfzeile.
 
 import { useSyncExternalStore } from 'react';
-import type { SyncFailureKind, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
+import type { SyncCheckReport, SyncFailureKind, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
 import { dateLocale, t, tn } from '../i18n';
 import { DAY, HOUR, MINUTE } from './time';
 
@@ -11,11 +11,25 @@ export const CLOCK_SKEW_MS = 5 * MINUTE;
 
 // ------------------------------------------------------------------------------------ Gemeinsamer Stand
 
+export type CheckKind = 'check' | 'resync';
+
+/** Eine Prüfung aus diesem Fenster. Sie läuft weiter, wenn der Nutzer die Ansicht verlässt. */
+export interface Check {
+  /** `null`: zu Ende. */
+  doing: CheckKind | null;
+  /** Warum es kein Ergebnis gibt. */
+  error: unknown;
+  /** Zeitpunkt des Ergebnisses, das bei einem Fehler schon da war: Ein anderes überholt den Fehler. */
+  before: number | null;
+}
+
 export interface SyncState {
   /** `undefined`: noch nicht gelesen. `null`: hier gibt es keinen Sync (Browser). */
   status: SyncStatus | null | undefined;
   /** Der Zustand ließ sich nicht lesen; `status` ist der letzte bekannte. */
   failure: string | null;
+  /** Je Gerätekennung. */
+  checks: Readonly<Record<string, Check>>;
 }
 
 interface Shared {
@@ -23,16 +37,25 @@ interface Shared {
   get: () => SyncState;
   adopt: (status: SyncStatus | null) => void;
   load: () => Promise<void>;
+  /** Prüft; Fortschritt und Fehler stehen in `checks`, das Ergebnis im Zustand (`lastCheck`). */
+  check: (deviceId: string, what: CheckKind) => Promise<void>;
 }
 
 function createShared(api: WeileApi): Shared {
-  let state: SyncState = { status: undefined, failure: null };
+  let state: SyncState = { status: undefined, failure: null, checks: {} };
   let asked = 0;
   let off: (() => void)[] = [];
   const listeners = new Set<() => void>();
   // Wann hier eine Verbindung abriss. `lastSeen` ist der Beginn der Sitzung oder der letzte Abgleich;
   // nach Stunden ohne Änderung hieße es sonst sofort „nicht erreichbar seit 3 Std.“.
   const lost = new Map<string, number>();
+
+  /** Was hier geprüft wurde, falls der Zustand es noch nicht nennt. */
+  const reports = new Map<string, SyncCheckReport>();
+  const withReport = (p: SyncPeerView): SyncPeerView => {
+    const own = reports.get(p.deviceId);
+    return own && (p.lastCheck?.checkedAt ?? -1) < own.checkedAt ? { ...p, lastCheck: own } : p;
+  };
 
   const set = (next: SyncState) => {
     state = next;
@@ -41,12 +64,12 @@ function createShared(api: WeileApi): Shared {
   const adopt = (status: SyncStatus | null) => {
     asked++; // was noch unterwegs ist, ist älter
     const before = state.status?.peers ?? [];
-    const peers = status?.peers.map((p) => {
+    const peers = status?.peers.map(withReport).map((p) => {
       if (!p.connected && before.some((b) => b.deviceId === p.deviceId && b.connected)) lost.set(p.deviceId, Date.now());
       const at = p.connected ? undefined : lost.get(p.deviceId);
       return at === undefined ? p : { ...p, lastSeen: Math.max(p.lastSeen ?? 0, at) };
     });
-    set({ status: status && { ...status, peers: peers! }, failure: null });
+    set({ ...state, status: status && { ...status, peers: peers! }, failure: null });
   };
   const load = async () => {
     const mine = ++asked;
@@ -57,8 +80,22 @@ function createShared(api: WeileApi): Shared {
       if (mine === asked) set({ ...state, failure: errorText(e) });
     }
   };
+  const check = async (deviceId: string, what: CheckKind) => {
+    const last = () => state.status?.peers.find((p) => p.deviceId === deviceId)?.lastCheck?.checkedAt ?? null;
+    const note = (c: Check) => set({ ...state, checks: { ...state.checks, [deviceId]: c } });
+    note({ doing: what, error: null, before: null });
+    try {
+      reports.set(deviceId, await (what === 'check' ? api.syncCheck(deviceId) : api.syncResync(deviceId)));
+      if (state.status) state = { ...state, status: { ...state.status, peers: state.status.peers.map(withReport) } };
+      note({ doing: null, error: null, before: null });
+    } catch (error) {
+      note({ doing: null, error, before: last() });
+    }
+    void load();
+  };
   return {
     get: () => state,
+    check,
     adopt,
     load,
     subscribe: (listener) => {
@@ -86,11 +123,11 @@ const shared = new WeakMap<WeileApi, Shared>();
  * Zustand des Abgleichs, der den Ereignissen folgt; alle Stellen teilen sich einen. `adopt` übernimmt,
  * was ein Befehl zurückgibt, `load` liest neu.
  */
-export function useSync(api: WeileApi): SyncState & Pick<Shared, 'adopt' | 'load'> {
+export function useSync(api: WeileApi): SyncState & Pick<Shared, 'adopt' | 'load' | 'check'> {
   let s = shared.get(api);
   if (!s) shared.set(api, (s = createShared(api)));
   const state = useSyncExternalStore(s.subscribe, s.get);
-  return { ...state, adopt: s.adopt, load: s.load };
+  return { ...state, adopt: s.adopt, load: s.load, check: s.check };
 }
 
 // ------------------------------------------------------------------------------------------------ Fehler
@@ -133,11 +170,15 @@ export interface SyncLine {
 
 const same = (kind: SyncKind, text: string): SyncLine => ({ kind, text, plain: text });
 
-/** Was der Nutzer selbst beheben muss; sonst `null`. */
+/**
+ * Was der Nutzer selbst beheben muss; sonst `null`. Es zählt `problem`: Der Text in `paused` kommt bei
+ * verschiedenen Versionen ebenso wie bei einer älteren Kopie und bleibt bis zur nächsten Sitzung stehen,
+ * auch wenn das Gerät inzwischen nur aus ist.
+ */
 function peerTrouble(p: SyncPeerView): string | null {
-  if (p.connected) return null;
   const name = { name: p.name };
-  if (p.paused) return t('Abgleich mit {name} ruht: verschiedene Weile-Versionen', name);
+  // Während einer Sitzung gibt es nur diese Art (Anhang beschädigt, Eintrag zu groß).
+  if (p.connected) return p.problem === 'other' ? t('Mit {name} verbunden, aber etwas ließ sich nicht übertragen', name) : null;
   switch (p.problem) {
     case 'refused_there':
       return t('Dieses Gerät ist auf {name} nicht mehr eingetragen', name);
@@ -146,13 +187,18 @@ function peerTrouble(p: SyncPeerView): string | null {
     case 'paused':
       return t('Abgleich mit {name} ruht: verschiedene Weile-Versionen', name);
     case 'behind_own_history':
-      return t('Abgleich mit {name} ruht: älterer Stand der Bibliothek', name);
+      return t('Abgleich mit {name} ruht: ältere Kopie der Bibliothek', name);
     case 'other':
       return t('Abgleich mit {name} ist gestört', name);
-    default:
+    case 'unreachable':
       return null;
+    case null:
+      return p.paused ? t('Abgleich mit {name} ruht', name) : null;
   }
 }
+
+/** Die letzte Prüfung fand Unterschiede; das gilt, bis eine spätere keine mehr findet. */
+const uneven = (p: SyncPeerView) => (p.lastCheck?.equal === false ? t('{name} und dieses Gerät haben nicht denselben Stand', { name: p.name }) : null);
 
 /** Nach der Begrüßung (`lastSeen`) ist der Abgleich erst fertig, wenn auch `lastSync` so weit ist. */
 const syncing = (p: SyncPeerView) => p.connected && (p.lastSync === null || (p.lastSeen ?? 0) > p.lastSync);
@@ -188,9 +234,9 @@ export function syncLine(s: SyncStatus, now: number): SyncLine {
   if (!s.running) return same('busy', t('Sync startet …'));
   if (!s.peers.length) return same('waiting', t('Wartet auf ein anderes Gerät'));
 
-  const trouble = s.peers.map(peerTrouble).find((text) => text !== null);
+  const trouble = [...s.peers.map(peerTrouble), ...s.peers.map(uneven)].find((text) => text !== null);
   if (trouble) return same('action', trouble);
-  const names = (peers: SyncPeerView[]) => ({ name: peers.map((p) => p.name).join(', ') });
+  const names = (peers: SyncPeerView[]) => ({ name: peers.length > 2 ? t('{n} Geräten', { n: peers.length }) : peers.map((p) => p.name).join(', ') });
   const busy = s.peers.filter(syncing);
   if (busy.length) return same('syncing', t('Gleicht mit {name} ab …', names(busy)));
   const here = s.peers.filter((p) => p.connected);
@@ -225,6 +271,8 @@ export function peerLine(p: SyncPeerView, s: SyncStatus, now: number): SyncLine 
     const text = p.lastSync === null ? t('Noch nicht abgeglichen') : t('Zuletzt abgeglichen {ago}', { ago: ago(p.lastSync, now) });
     return same(s.paused ? 'paused' : 'off', text);
   }
+  const differs = uneven(p);
+  if (differs) return same('action', differs);
   if (syncing(p)) return same('syncing', t('Gleicht ab …'));
   if (p.connected) return { kind: 'synced', plain: t('Abgeglichen'), text: `${t('Abgeglichen')} · ${ago(p.lastSync!, now)}` };
   return away(p, now, false);

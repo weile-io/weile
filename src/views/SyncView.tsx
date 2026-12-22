@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import type { SyncCheckReport, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
 import { SyncIcon } from '../components/icons';
 import { useMinuteTick } from '../lib/clock';
-import { CLOCK_SKEW_MS, count, errorKind, errorText, peerLine, syncLine, useSync } from '../lib/sync';
-import { formatTime, MINUTE } from '../lib/time';
-import { t, tn } from '../i18n';
+import { keyLabel } from '../lib/keys';
+import { CLOCK_SKEW_MS, count, errorKind, errorText, peerLine, syncLine, useSync, type Check, type CheckKind } from '../lib/sync';
+import { daysBetween, formatDay, formatTime, MINUTE } from '../lib/time';
+import { t, tj, tn } from '../i18n';
 
 /** So lange darf die Suche dauern, bevor die Prüfliste erscheint. */
 const SEARCH_MS = 15_000;
+/** So oft liest die Ansicht die eigene Adresse neu, solange sie dasteht. */
+const ADDRESS_MS = 10_000;
 
 interface Props {
   api: WeileApi;
@@ -18,21 +21,43 @@ interface Props {
 
 /** Abgleich mit anderen Geräten im lokalen Netz (nur Desktop): Stand, Geräte, Prüfen, Verlassen. */
 export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
-  const sync = useSync(api);
-  const { status, failure, adopt, load } = sync;
+  const { status, failure, checks, adopt, load, check } = useSync(api);
   useMinuteTick();
   const heading = useRef<HTMLHeadingElement>(null);
   // Was nach „Verlassen“ oder einem neuen Schlüssel noch von Hand zu tun ist.
   const [notice, setNotice] = useState<string | null>(null);
+  /** Inhalt des einen Bereichs, den Vorleseprogramme beobachten. */
+  const [said, setSaid] = useState('');
+  // Wo die Rückfrage zum neuen Schlüssel offen ist: Sie bleibt dort, auch wenn sich der Zustand ändert.
+  const [asking, setAsking] = useState<'trouble' | 'advanced' | null>(null);
   /** Der Knopf ist weg oder steht jetzt für etwas anderes: von oben weiterlesen. */
   const done = (text: string | null = null) => {
     setNotice(text);
+    if (text) setSaid(text);
     heading.current?.focus();
   };
 
   const pairing = !!status?.running && status.pairingUntil !== null && status.pairingUntil > now();
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!pairing) return;
+    const second = setInterval(() => tick((n) => n + 1), 1000);
+    // Einen Netzwechsel meldet niemand; angezeigt wird hier die eigene Adresse.
+    const address = setInterval(() => void load(), ADDRESS_MS);
+    return () => {
+      clearInterval(second);
+      clearInterval(address);
+    };
+  }, [pairing, load]);
+
   const line = status?.available ? syncLine(status, now()) : null;
-  const said = useAnnounced(line && (pairing ? t('Bereit zum Koppeln') : line.plain));
+  const plain = line && (pairing ? t('Bereit zum Koppeln') : line.plain);
+  // Erst bei einer Änderung: Beim Öffnen liest das Vorleseprogramm die Ansicht ohnehin.
+  const last = useRef(plain);
+  useEffect(() => {
+    if (last.current !== null && plain !== null && plain !== last.current) setSaid(plain);
+    last.current = plain;
+  }, [plain]);
 
   const frame = (children: React.ReactNode) => (
     <main className="wl-trash wl-sync" aria-label={t('Sync')} aria-busy={status === undefined && !failure}>
@@ -40,6 +65,9 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
         {t('Sync')}
       </h1>
       {children}
+      <div className="wl-visually-hidden" role="status">
+        {said}
+      </div>
     </main>
   );
 
@@ -54,9 +82,12 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
   if (!status) return frame(unread || (status === null && <p className="wl-hint">{t('Sync gibt es nur in der Desktop-App.')}</p>));
   if (!line) return frame(<p className="wl-hint">{t('Sync gibt es in dieser Version noch nicht.')}</p>);
 
-  const common = { api, status, now, adopt, load, done };
-  const newKey = <NewKey {...common} />;
+  const common = { api, status, now, adopt, load, done, say: setSaid };
   const stuck = status.problem !== null || status.removedHere;
+  const keyHelps = status.removedHere || status.problem === 'key_missing' || status.problem === 'key_unusable';
+  const known = status.enabled || status.peers.length > 0;
+  const newKey = (where: 'trouble' | 'advanced', offered: boolean) =>
+    (asking === where || (asking === null && offered)) && <NewKey {...common} onAsk={(open) => setAsking(open ? where : null)} />;
 
   return frame(
     <>
@@ -69,37 +100,50 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
         <SyncIcon kind={line.kind} />
         <strong className="wl-sync__state">{line.text}</strong>
       </p>
-      <p className="wl-visually-hidden" role="status">
-        {said}
-      </p>
+      {(status.openConflicts > 0 || status.openQuestions > 0) && <Open conflicts={status.openConflicts} questions={status.openQuestions} />}
       {unread}
       {notice && (
-        <p className="wl-notice wl-sync__notice" role="status">
+        <p className="wl-notice">
           <span>{notice}</span>
           <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => done()}>
             ×
           </button>
         </p>
       )}
-      {stuck && <Trouble {...common} newKey={newKey} />}
+      {(stuck || asking === 'trouble') && <Trouble {...common} newKey={newKey('trouble', keyHelps)} />}
       {!status.enabled && !status.problem && <TurnOn {...common} />}
+      {known && <Devices {...common} pairing={pairing} onConnect={onConnect} checks={checks} check={check} />}
       {status.enabled && <ThisDevice {...common} />}
-      {(status.enabled || status.peers.length > 0) && <Devices {...common} pairing={pairing} onConnect={onConnect} />}
-      {status.enabled && <Advanced {...common} newKey={stuck ? null : newKey} />}
-      {(status.enabled || status.peers.length > 0) && <Leave {...common} />}
+      {(status.enabled || asking === 'advanced') && <Advanced {...common} newKey={newKey('advanced', !stuck)} />}
+      {known && <Leave {...common} />}
     </>,
   );
 }
 
-/** Der Text, sobald er sich ändert: Beim Öffnen liest das Vorleseprogramm die Ansicht ohnehin. */
-function useAnnounced(text: string | null): string {
-  const last = useRef(text);
-  const [said, setSaid] = useState('');
-  useEffect(() => {
-    if (last.current !== null && text !== null && text !== last.current) setSaid(text);
-    last.current = text;
-  }, [text]);
-  return said;
+/** Was auf eine Entscheidung wartet. Auflösen lässt es sich noch nicht (Etappe 4). */
+function Open({ conflicts, questions }: { conflicts: number; questions: number }) {
+  return (
+    <div className="wl-notice wl-sync__open">
+      {conflicts > 0 && (
+        <p>
+          {tn(
+            conflicts,
+            '{n} Stelle wurde auf zwei Geräten geändert. Weile zeigt eine der Fassungen, die andere steht in der Historie. Auswählen lässt sie sich in dieser Testversion noch nicht.',
+            '{n} Stellen wurden auf zwei Geräten geändert. Weile zeigt je eine der Fassungen, die andere steht in der Historie. Auswählen lässt sie sich in dieser Testversion noch nicht.',
+          )}
+        </p>
+      )}
+      {questions > 0 && (
+        <p>
+          {tn(
+            questions,
+            '{n} Löschung wartet, weil auf einem anderen Gerät noch etwas daran geändert wurde. Entscheiden lässt sie sich in dieser Testversion noch nicht.',
+            '{n} Löschungen warten, weil auf einem anderen Gerät noch etwas daran geändert wurde. Entscheiden lassen sie sich in dieser Testversion noch nicht.',
+          )}
+        </p>
+      )}
+    </div>
+  );
 }
 
 interface Common {
@@ -109,6 +153,27 @@ interface Common {
   adopt: (status: SyncStatus | null) => void;
   load: () => Promise<void>;
   done: (text?: string | null) => void;
+  /** Lässt es vorlesen. */
+  say: (text: string) => void;
+}
+
+/**
+ * Knopf, der während `busy` nichts tut, aber den Fokus behält: Einen mit `disabled` verlöre die
+ * Tastatur, und nach dem Ende stünde sie am Anfang der Seite.
+ */
+function Button({ busy, onClick, className = 'wl-btn wl-btn--small', ...rest }: { busy: boolean; onClick?: () => void } & React.ComponentProps<'button'>) {
+  return (
+    <button
+      type="button"
+      {...rest}
+      className={className}
+      aria-disabled={busy || undefined}
+      onClick={(e) => {
+        if (busy) e.preventDefault(); // auch kein Absenden des Formulars
+        else onClick?.();
+      }}
+    />
+  );
 }
 
 /** Führt einen Befehl aus und merkt sich seinen Fehler; `true`, wenn er gelang. */
@@ -160,10 +225,12 @@ interface ConfirmProps {
   busy: boolean;
   /** `true`: gelungen, der Aufrufer setzt den Fokus. */
   onYes: () => Promise<boolean>;
+  /** Die Rückfrage geht auf oder zu. */
+  onAsk?: (open: boolean) => void;
 }
 
 /** Knopf mit Rückfrage an derselben Stelle. Der Fokus geht auf „Abbrechen“ und danach zurück auf den Knopf. */
-function Confirm({ label, name, question, yes, busy, onYes }: ConfirmProps) {
+function Confirm({ label, name, question, yes, busy, onYes, onAsk }: ConfirmProps) {
   const [open, setOpen] = useState(false);
   const back = useRef(false);
   const opener = useRef<HTMLButtonElement>(null);
@@ -176,6 +243,7 @@ function Confirm({ label, name, question, yes, busy, onYes }: ConfirmProps) {
   const close = (refocus: boolean) => {
     back.current = refocus;
     setOpen(false);
+    onAsk?.(false);
   };
   return open ? (
     <div
@@ -183,25 +251,32 @@ function Confirm({ label, name, question, yes, busy, onYes }: ConfirmProps) {
       role="group"
       aria-label={name}
       onKeyDown={(e) => {
-        if (e.key !== 'Escape' || busy) return;
+        if (e.key !== 'Escape') return;
         e.stopPropagation(); // nicht zusätzlich zur Timeline zurück
-        close(true);
+        if (!busy) close(true);
       }}
     >
       <p className="wl-hint">{question}</p>
       <div className="wl-confirm">
-        <button type="button" className="wl-btn wl-btn--small wl-btn--danger" disabled={busy} onClick={() => void onYes().then((ok) => close(!ok))}>
+        <Button className="wl-btn wl-btn--small wl-btn--danger" busy={busy} onClick={() => void onYes().then((ok) => close(!ok))}>
           {yes}
-        </button>
-        <button ref={cancel} type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => close(true)}>
+        </Button>
+        <Button ref={cancel} busy={busy} onClick={() => close(true)}>
           {t('Abbrechen')}
-        </button>
+        </Button>
       </div>
     </div>
   ) : (
-    <button ref={opener} type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => setOpen(true)}>
+    <Button
+      ref={opener}
+      busy={busy}
+      onClick={() => {
+        setOpen(true);
+        onAsk?.(true);
+      }}
+    >
       {label}
-    </button>
+    </Button>
   );
 }
 
@@ -214,9 +289,9 @@ function TurnOn(common: Common) {
       <p className="wl-hint">
         {t('Beim ersten Mal fragt macOS nach dem Zugriff auf das lokale Netzwerk und Windows nach der Firewall. Bitte beides erlauben, sonst finden sich die Geräte nicht.')}
       </p>
-      <button type="button" className="wl-btn wl-btn--primary" disabled={busy} onClick={() => void run(() => api.syncEnable()).then((ok) => ok && done())}>
+      <Button className="wl-btn wl-btn--primary" busy={busy} onClick={() => void run(() => api.syncEnable()).then((ok) => ok && done())}>
         {busy ? t('Wird eingeschaltet …') : t('Sync einschalten')}
-      </button>
+      </Button>
       {failure}
     </section>
   );
@@ -240,11 +315,13 @@ function Trouble({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
     else setFailed(true);
   };
   const retry = (
-    <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void again()}>
+    <Button busy={busy} onClick={() => void again()}>
       {busy ? t('Wird versucht …') : t('Erneut versuchen')}
-    </button>
+    </Button>
   );
-  const [text, way] = ((): [string, React.ReactNode] => {
+  // „Neu starten“ allein führte in die Irre: Das Fenster zu schließen lässt Weile weiterlaufen.
+  const quit = { key: keyLabel('Mod+Q') };
+  const [text, way] = ((): [string | null, React.ReactNode] => {
     switch (status.problem) {
       case 'keychain_unavailable':
         return [
@@ -254,12 +331,12 @@ function Trouble({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
       case 'key_missing':
         return [
           t('Der Schlüssel, an dem die anderen Geräte dieses erkennen, ist nicht mehr im Schlüsselbund. Deine Notizen sind davon nicht betroffen. Mit einem neuen Schlüssel kannst du die Geräte wieder verbinden.'),
-          newKey,
+          null,
         ];
       case 'key_unusable':
         return [
           t('Im Schlüsselbund steht an der Stelle des Schlüssels, an dem die anderen Geräte dieses erkennen, etwas Unbrauchbares. Deine Notizen sind davon nicht betroffen. Mit einem neuen Schlüssel kannst du die Geräte wieder verbinden.'),
-          newKey,
+          null,
         ];
       case 'port_in_use':
         return [
@@ -268,24 +345,26 @@ function Trouble({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
         ];
       case 'no_device_id':
         return [
-          t('Weile kann in seinem Einstellungsordner nicht lesen oder schreiben und erkennt dieses Gerät deshalb nicht wieder. Bitte die Zugriffsrechte des Ordners prüfen und Weile neu starten.'),
+          t('Weile kann in seinem Einstellungsordner nicht lesen oder schreiben und erkennt dieses Gerät deshalb nicht wieder. Bitte die Zugriffsrechte des Ordners prüfen, dann Weile ganz beenden ({key}) und wieder öffnen.', quit),
           null,
         ];
       case 'no_library_id':
-        return [t('Diese Bibliothek ist noch nicht für Sync vorbereitet. Das geschieht beim Öffnen: Bitte Weile neu starten.'), null];
+        return [t('Diese Bibliothek ist noch nicht für Sync vorbereitet. Das geschieht beim Öffnen: Bitte Weile ganz beenden ({key}) und wieder öffnen.', quit), null];
       case 'other':
-        return [t('Sync konnte nicht starten. Bitte noch einmal versuchen; bleibt es dabei, hilft ein Neustart von Weile.'), retry];
+        return [t('Sync konnte nicht starten. Bitte noch einmal versuchen; bleibt es dabei, Weile ganz beenden ({key}) und wieder öffnen.', quit), retry];
       default:
+        if (!status.removedHere) return [null, null];
         return [
           t('Ein anderes Gerät hat dieses entfernt, und das ist endgültig. Deine Notizen bleiben hier, werden aber nicht mehr abgeglichen. Zurück geht es mit einem neuen Schlüssel; danach verbindest du die Geräte neu.'),
-          newKey,
+          null,
         ];
     }
   })();
   return (
     <section className="wl-sync__group wl-sync__group--trouble" role="group" aria-label={t('Störung')}>
-      <p>{text}</p>
+      {text && <p>{text}</p>}
       {way}
+      {newKey}
       {failure ||
         (failed && (
           <p className="wl-hint wl-hint--error" role="alert">
@@ -297,7 +376,7 @@ function Trouble({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
   );
 }
 
-function NewKey(common: Common) {
+function NewKey({ onAsk, ...common }: Common & { onAsk: (open: boolean) => void }) {
   const { api, done } = common;
   const { busy, run, failure } = useAction(common);
   return (
@@ -308,6 +387,7 @@ function NewKey(common: Common) {
         question={t('Deine Notizen bleiben. Alle Geräte müssen danach neu gekoppelt werden, und auf den anderen Geräten solltest du den alten Eintrag dieses Geräts entfernen.')}
         yes={busy ? t('Wird erzeugt …') : t('Ja, neuen Schlüssel erzeugen')}
         busy={busy}
+        onAsk={onAsk}
         onYes={async () => {
           const ok = await run(() => api.syncNewKey());
           if (ok) done(t('Der neue Schlüssel ist da. Verbinde die Geräte jetzt neu und entferne auf den anderen den alten Eintrag dieses Geräts.'));
@@ -346,9 +426,9 @@ function PortForm(common: Common) {
       >
         <label htmlFor="wl-sync-port">{t('Port')}</label>
         <input id="wl-sync-port" inputMode="numeric" className="wl-input wl-input--port" value={port ?? String(status.port)} onChange={(e) => setPort(e.target.value)} />
-        <button type="submit" className="wl-btn wl-btn--small" disabled={busy || port === null || port === String(status.port)}>
+        <Button type="submit" busy={busy || port === null || port === String(status.port)}>
           {t('Port übernehmen')}
-        </button>
+        </Button>
         <span className="wl-hint">{t('Standard {port}; nur ändern, wenn ein anderes Programm ihn belegt.', { port: status.defaultPort })}</span>
       </form>
       {failure}
@@ -360,6 +440,7 @@ function ThisDevice(common: Common) {
   const { api, status } = common;
   const { busy, run, failure } = useAction(common);
   const [name, setName] = useState<string | null>(null); // `null`: nichts eingegeben
+  const changed = !busy && !!name?.trim() && name.trim() !== status.name;
   const apply = () => void run(() => api.syncSetName(name!.trim())).then((ok) => ok && setName(null));
   return (
     <section className="wl-sync__group" aria-labelledby="wl-sync-own">
@@ -370,17 +451,17 @@ function ThisDevice(common: Common) {
         className="wl-help__check"
         onSubmit={(e) => {
           e.preventDefault();
-          if (name?.trim()) apply();
+          if (changed) apply();
         }}
       >
         <label htmlFor="wl-sync-name">{t('Name dieses Geräts')}</label>
         <input id="wl-sync-name" className="wl-input wl-sync__name" maxLength={64} spellCheck={false} value={name ?? status.name} onChange={(e) => setName(e.target.value)} />
-        <button type="submit" className="wl-btn wl-btn--small" disabled={busy || !name?.trim() || name.trim() === status.name}>
+        <Button type="submit" busy={!changed}>
           {t('Übernehmen')}
-        </button>
+        </Button>
       </form>
       <label className="wl-help__check">
-        <input type="checkbox" checked={status.paused} disabled={busy} onChange={(e) => void run(() => api.syncSetPaused(e.target.checked))} />
+        <input type="checkbox" checked={status.paused} aria-disabled={busy || undefined} onChange={(e) => !busy && void run(() => api.syncSetPaused(e.target.checked))} />
         {t('Pausieren')}
       </label>
       <p className="wl-hint">{t('In der Pause wird nichts abgeglichen. Die Geräte bleiben gekoppelt, und danach kommt alles nach.')}</p>
@@ -389,7 +470,14 @@ function ThisDevice(common: Common) {
   );
 }
 
-function Devices({ pairing, onConnect, ...common }: Common & { pairing: boolean; onConnect: (peer?: SyncPeerView) => void }) {
+interface DevicesProps extends Common {
+  pairing: boolean;
+  onConnect: (peer?: SyncPeerView) => void;
+  checks: Readonly<Record<string, Check>>;
+  check: (deviceId: string, what: CheckKind) => Promise<void>;
+}
+
+function Devices({ pairing, onConnect, checks, check, ...common }: DevicesProps) {
   const { api, status, now } = common;
   const { busy, run, failure } = useAction(common);
   const found = status.found.filter((f) => !f.paired);
@@ -402,7 +490,7 @@ function Devices({ pairing, onConnect, ...common }: Common & { pairing: boolean;
       {status.peers.length > 0 && (
         <ul className="wl-sync__peers">
           {status.peers.map((p) => (
-            <Peer key={p.deviceId} {...common} peer={p} onConnect={onConnect} />
+            <Peer key={p.deviceId} {...common} peer={p} own={checks[p.deviceId]} check={(what) => void check(p.deviceId, what)} onConnect={onConnect} />
           ))}
         </ul>
       )}
@@ -418,42 +506,26 @@ function Devices({ pairing, onConnect, ...common }: Common & { pairing: boolean;
           <Details text={status.discoveryError} />
         </>
       )}
-      {pairing && <Ready until={status.pairingUntil!} name={status.name} port={status.port} now={now} />}
+      {status.enabled && !status.paused && (
+        <p>
+          {t('„Gerät hinzufügen“ gehört auf das Gerät, dessen Notizen bleiben sollen. Die Bibliothek des Geräts, auf dem du „Mit einem Gerät verbinden …“ drückst, wird beim ersten Mal ersetzt; vorher legt Weile eine Sicherung an.')}
+        </p>
+      )}
+      {pairing && <Ready status={status} now={now} />}
       {status.enabled && !status.paused && (
         <div className="wl-sync__actions">
           {status.running && (
             // Ein Knopf für beides, damit der Fokus bleibt.
-            <button type="button" className="wl-btn" disabled={busy} onClick={() => void run(() => api.syncAllowPairing(!pairing))}>
+            <Button className="wl-btn" busy={busy} onClick={() => void run(() => api.syncAllowPairing(!pairing))}>
               {pairing ? t('Nicht mehr annehmen') : t('Gerät hinzufügen')}
-            </button>
+            </Button>
           )}
-          <button type="button" className="wl-btn" disabled={busy} onClick={() => onConnect()}>
+          <Button className="wl-btn" busy={busy} onClick={() => onConnect()}>
             {t('Mit einem Gerät verbinden …')}
-          </button>
+          </Button>
         </div>
       )}
-      {status.enabled && !status.paused && status.running && !pairing && (
-        <p className="wl-hint">{t('Auf dem einen Gerät „Gerät hinzufügen“ drücken, auf dem anderen „Mit einem Gerät verbinden …“.')}</p>
-      )}
       {failure}
-      {status.openConflicts > 0 && (
-        <p className="wl-hint">
-          {tn(
-            status.openConflicts,
-            '{n} Stelle wurde auf zwei Geräten geändert. Weile zeigt eine der Fassungen, die andere steht in der Historie. Auswählen lässt sie sich in dieser Testversion noch nicht.',
-            '{n} Stellen wurden auf zwei Geräten geändert. Weile zeigt je eine der Fassungen, die andere steht in der Historie. Auswählen lässt sie sich in dieser Testversion noch nicht.',
-          )}
-        </p>
-      )}
-      {status.openQuestions > 0 && (
-        <p className="wl-hint">
-          {tn(
-            status.openQuestions,
-            '{n} Löschung wartet, weil auf einem anderen Gerät noch etwas daran geändert wurde. Entscheiden lässt sie sich in dieser Testversion noch nicht.',
-            '{n} Löschungen warten, weil auf einem anderen Gerät noch etwas daran geändert wurde. Entscheiden lassen sie sich in dieser Testversion noch nicht.',
-          )}
-        </p>
-      )}
     </section>
   );
 }
@@ -474,7 +546,7 @@ function Search() {
       <ol className="wl-hint">
         {/* Die Reihenfolge ist die Wahrscheinlichkeit. */}
         <li>{t('Sind beide Geräte im selben Netz? Ein Gast-WLAN oder ein VPN trennt sie.')}</li>
-        <li>{t('Ist Weile auf dem anderen Gerät offen, Sync dort eingeschaltet und auf einem der beiden „Gerät hinzufügen“ gedrückt?')}</li>
+        <li>{t('Ist Weile auf dem anderen Gerät offen und Sync dort eingeschaltet? „Gerät hinzufügen“ muss auf dem Gerät gedrückt sein, dessen Notizen bleiben sollen.')}</li>
         <li>{t('macOS: In den Systemeinstellungen unter Datenschutz & Sicherheit → Lokales Netzwerk muss Weile erlaubt sein.')}</li>
         <li>{t('Windows: Die Firewall muss Weile in privaten Netzen durchlassen.')}</li>
         <li>{t('Hilft das nicht, gib beim Verbinden die Adresse des anderen Geräts von Hand ein.')}</li>
@@ -483,30 +555,40 @@ function Search() {
   );
 }
 
-/** Dieses Gerät nimmt gerade Kopplungen an; zählt herunter. */
-function Ready({ until, name, port, now }: { until: number; name: string; port: number; now: () => number }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  const left = Math.max(0, Math.ceil((until - now()) / 1000));
-  return left > 0 ? (
+/** Dieses Gerät nimmt gerade Kopplungen an. Neu gezeichnet wird es jede Sekunde von der Ansicht. */
+function Ready({ status, now }: { status: SyncStatus; now: () => number }) {
+  const { name, port } = status;
+  const left = Math.max(0, Math.ceil((status.pairingUntil! - now()) / 1000));
+  // Ohne Port nimmt das andere Gerät die Vorgabe.
+  const [address, ...others] = status.addresses.map((a) => (port === status.defaultPort ? a : `${a}:${port}`));
+  const typed = <strong className="wl-sync__address">{address}</strong>;
+  return (
     <div className="wl-sync__ready">
       <p role="timer">
         <strong>{t('Bereit zum Koppeln, noch {time}', { time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` })}</strong>
       </p>
-      <p className="wl-hint">
-        {t('Jetzt auf dem anderen Gerät „Mit einem Gerät verbinden …“ wählen und „{name}“ aussuchen. Steht es dort nicht, gib die IP-Adresse dieses Rechners ein (sie steht in den Netzwerkeinstellungen des Systems), dahinter :{port}', { name, port })}
+      <p>
+        {!address
+          ? t('Jetzt auf dem anderen Gerät „Mit einem Gerät verbinden …“ wählen und „{name}“ aussuchen. Steht es dort nicht, gib dort die IP-Adresse dieses Rechners ein (sie steht in den Netzwerkeinstellungen des Systems), dahinter :{port}', { name, port })
+          : others.length
+            ? tj('Jetzt auf dem anderen Gerät „Mit einem Gerät verbinden …“ wählen und „{name}“ aussuchen. Steht es dort nicht, gib dort die Adresse {address} ein (oder {others}).', { name, address: typed, others: others.join(', ') })
+            : tj('Jetzt auf dem anderen Gerät „Mit einem Gerät verbinden …“ wählen und „{name}“ aussuchen. Steht es dort nicht, gib dort die Adresse {address} ein.', { name, address: typed })}
       </p>
     </div>
-  ) : null;
+  );
 }
 
-function Peer({ peer, onConnect, ...common }: Common & { peer: SyncPeerView; onConnect: (peer: SyncPeerView) => void }) {
+interface PeerProps extends Common {
+  peer: SyncPeerView;
+  own: Check | undefined;
+  check: (what: CheckKind) => void;
+  onConnect: (peer: SyncPeerView) => void;
+}
+
+function Peer({ peer, own, check: start, onConnect, ...common }: PeerProps) {
   const { api, status, now, done } = common;
   const { busy, run, failure } = useAction(common);
-  const check = useCheck(common, peer.deviceId);
+  const check = useCheck(common, peer, own, start);
   const line = peerLine(peer, status, now());
   const name = { name: peer.name };
   const skew = Math.abs(peer.clockSkewMs ?? 0);
@@ -518,14 +600,14 @@ function Peer({ peer, onConnect, ...common }: Common & { peer: SyncPeerView; onC
         <span>{line.text}</span>
       </p>
       <PeerAdvice peer={peer} status={status} onConnect={() => onConnect(peer)} />
-      {!peer.connected && <Details text={peer.lastError} />}
+      {(!peer.connected || peer.problem) && <Details text={peer.lastError} />}
       {skew >= CLOCK_SKEW_MS && (
         <p className="wl-hint">
           {t('Die Uhren der beiden Geräte gehen {n} Minuten auseinander. Bitte auf beiden die Uhrzeit automatisch einstellen lassen, sonst kann eine ältere Änderung als die neuere gelten.', { n: Math.round(skew / MINUTE) })}
         </p>
       )}
       <div className="wl-sync__actions">
-        {status.running && check.buttons(!peer.connected)}
+        {status.running && check.buttons}
         <Confirm
           label={t('Entfernen …')}
           name={t('{name} entfernen', name)}
@@ -547,12 +629,14 @@ function Peer({ peer, onConnect, ...common }: Common & { peer: SyncPeerView; onC
 
 /** Was der Zustand bedeutet und was zu tun ist. */
 function PeerAdvice({ peer, status, onConnect }: { peer: SyncPeerView; status: SyncStatus; onConnect: () => void }) {
-  if (peer.connected || !status.running) return null;
+  if (!status.running) return null;
   const name = { name: peer.name };
+  const quit = { key: keyLabel('Mod+Q') };
   const [text, reconnect] = ((): [string | null, boolean] => {
-    // Der Text vom Kern nennt die Versionen.
-    if (peer.paused || peer.problem === 'paused')
-      return [peer.paused || t('Auf den beiden Geräten laufen verschiedene Versionen von Weile. Bitte Weile auf beiden aktualisieren.'), false];
+    if (peer.connected)
+      return peer.problem === 'other'
+        ? [t('Ein Teil kam nicht an, etwa ein beschädigter Anhang oder ein sehr großer Eintrag. Alles andere wird weiter abgeglichen. Versuche es mit „Alles neu abgleichen“; was nicht ankam, steht unter „Einzelheiten“.'), false]
+        : [null, false];
     switch (peer.problem) {
       case 'unreachable':
         return [t('Es ist aus, in einem anderen Netz, oder Sync ist dort ausgeschaltet oder pausiert. Sobald es wieder da ist, geht es von selbst weiter.'), false];
@@ -560,115 +644,131 @@ function PeerAdvice({ peer, status, onConnect }: { peer: SyncPeerView; status: S
         return [t('{name} ist nicht nur ausgeschaltet: Dieses Gerät wurde dort entfernt, oder {name} hat inzwischen neu angefangen. Von selbst kommen die beiden nicht wieder zusammen. Deine Notizen bleiben hier; damit es weitergeht, verbinde die beiden wieder.', name), true];
       case 'device_id_changed':
         return [t('Eines der beiden Geräte hat neu angefangen, etwa mit einer zurückgespielten Sicherung, und gilt für das andere als neues Gerät. Bitte die beiden neu verbinden.'), true];
+      // Die Texte vom Kern nennen die Versionen bzw. das Gerät, das neu beitreten muss.
+      case 'paused':
+        return [peer.paused ?? t('Auf den beiden Geräten laufen verschiedene Versionen von Weile. Bitte Weile auf beiden aktualisieren.'), false];
       case 'behind_own_history':
-        return [t('Eines der beiden Geräte öffnet eine ältere Kopie seiner Bibliothek, etwa eine von Hand zurückkopierte. Damit nichts verloren geht, ruht der Abgleich. Bitte auf dem Gerät mit der älteren Kopie den Verbund verlassen und neu beitreten; welches das ist, steht unter „Einzelheiten“.'), false];
+        return [peer.paused ?? t('Eines der beiden Geräte öffnet eine ältere Kopie seiner Bibliothek. Damit nichts verloren geht, ruht der Abgleich. Bitte auf dem Gerät mit der älteren Kopie der Bibliothek neu beitreten.'), false];
       case 'other':
-        return [t('Weile versucht es von selbst weiter. Bleibt es dabei, starte Weile auf beiden Geräten neu.'), false];
-      default:
-        return [null, false];
+        return [t('Weile versucht es von selbst weiter. Bleibt es dabei, Weile auf beiden Geräten ganz beenden ({key}) und wieder öffnen.', quit), false];
+      case null:
+        return [peer.paused, false];
     }
   })();
   return (
     <>
       {text && <p className="wl-hint">{text}</p>}
+      {!peer.connected && peer.problem === 'unreachable' && peer.paused && <p className="wl-hint">{t('Beim letzten Mal: {text}', { text: peer.paused })}</p>}
       {reconnect && (
-        <button type="button" className="wl-btn wl-btn--small" disabled={status.busy} onClick={onConnect}>
+        <Button busy={status.busy} onClick={onConnect}>
           {t('Wieder verbinden …')}
-        </button>
+        </Button>
       )}
     </>
   );
 }
 
-type Checked = { report: SyncCheckReport } | { editing: true } | null;
-
 /** „Jetzt vollständig prüfen“ und „Alles neu abgleichen“ mit Fortschritt und Ergebnis. */
-function useCheck({ api, status, adopt, load }: Common, deviceId: string) {
+function useCheck({ api, status, now, say, adopt, load }: Common, peer: SyncPeerView, own: Check | undefined, check: (what: CheckKind) => void) {
   const { busy, run, failure } = useAction({ status, adopt, load });
-  const [doing, setDoing] = useState<'check' | 'resync' | null>(null);
-  const [checked, setChecked] = useState<Checked>(null);
-  const [saved, setSaved] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ path: string; of: number } | null>(null);
+  const report = peer.lastCheck;
+  const doing = own?.doing ?? (peer.checking ? 'check' : null);
+  const error = own && !own.doing && own.before === (report?.checkedAt ?? null) ? own.error : null;
+  const editing = errorKind(error) === 'still_editing';
 
-  const start = async (what: 'check' | 'resync') => {
-    setDoing(what);
-    setChecked(null);
+  const spoken = doing ? null : editing ? editingText() : !error && report ? outcome(report) : null;
+  const was = useRef(doing);
+  useEffect(() => {
+    if (was.current && !doing && spoken) say(spoken);
+    was.current = doing;
+  }, [doing, spoken, say]);
+
+  const start = (what: CheckKind) => {
     setSaved(null);
-    await run(async () => {
-      try {
-        setChecked({ report: await (what === 'check' ? api.syncCheck(deviceId) : api.syncResync(deviceId)) });
-      } catch (e) {
-        if (errorKind(e) !== 'still_editing') throw e;
-        setChecked({ editing: true });
-      }
-    });
-    setDoing(null);
+    check(what);
   };
-
-  const buttons = (away: boolean) => (
+  const blocked = busy || doing !== null || !peer.connected;
+  const buttons = (
     <>
-      <button type="button" className="wl-btn wl-btn--small" disabled={busy || away} onClick={() => void start('check')}>
+      <Button busy={blocked} onClick={() => start('check')}>
         {doing === 'check' ? t('Wird geprüft …') : t('Jetzt vollständig prüfen')}
-      </button>
-      <button
-        type="button"
-        className="wl-btn wl-btn--small"
-        title={t('Schickt alles noch einmal in beide Richtungen und prüft danach')}
-        disabled={busy || away}
-        onClick={() => void start('resync')}
-      >
+      </Button>
+      <Button busy={blocked} title={t('Schickt alles noch einmal in beide Richtungen und prüft danach')} onClick={() => start('resync')}>
         {doing === 'resync' ? t('Wird abgeglichen …') : t('Alles neu abgleichen')}
-      </button>
+      </Button>
     </>
   );
 
-  const result = (
+  const result = doing ? (
+    <p className="wl-hint">{t('Das kann bei vielen Notizen einige Minuten dauern. Weile bleibt dabei benutzbar; das Ergebnis erscheint hier.')}</p>
+  ) : (
     <>
-      <div role="status">
-        {doing && <p className="wl-hint">{t('Das kann bei vielen Notizen einige Minuten dauern. Weile bleibt dabei benutzbar; das Ergebnis erscheint hier.')}</p>}
-        {checked && 'editing' in checked && (
-          <p className="wl-hint">{t('Hier oder auf dem anderen Gerät werden gerade Notizen bearbeitet, deshalb gibt es kein sicheres Ergebnis. Bitte noch einmal prüfen, wenn beide kurz ruhen.')}</p>
-        )}
-        {checked && 'report' in checked && <Report report={checked.report} />}
-        {saved && <p className="wl-hint">{t('Gespeichert: {path}', { path: saved })}</p>}
-      </div>
-      {checked && 'report' in checked && !checked.report.equal && (
-        <button type="button" className="wl-btn wl-btn--small" disabled={busy} onClick={() => void run(async () => setSaved(await api.syncSaveDiagnostic(deviceId)))}>
-          {t('Diagnose speichern …')}
-        </button>
+      {editing && <p className="wl-hint">{editingText()}</p>}
+      {error !== null && !editing && (
+        <p className="wl-hint wl-hint--error" role="alert">
+          {errorText(error)}
+        </p>
       )}
+      {error === null && report && <Report report={report} now={now()} />}
+      {report && !report.equal && report.differing > 0 && (
+        <Button busy={busy} onClick={() => void run(async () => setSaved({ path: await api.syncSaveDiagnostic(peer.deviceId), of: report.checkedAt }))}>
+          {t('Diagnose speichern …')}
+        </Button>
+      )}
+      {saved && saved.of === report?.checkedAt && <p className="wl-hint">{t('Gespeichert: {path}', { path: saved.path })}</p>}
       {failure}
     </>
   );
   return { buttons, result };
 }
 
-function Report({ report: r }: { report: SyncCheckReport }) {
+const editingText = () => t('Hier oder auf dem anderen Gerät werden gerade Notizen bearbeitet, deshalb gibt es kein sicheres Ergebnis. Bitte noch einmal prüfen, wenn beide kurz ruhen.');
+
+/** Das Ergebnis in einem Satz. */
+function outcome(r: SyncCheckReport): string {
+  if (r.equal) return t('Alles gleich');
+  return r.differing > 0
+    ? tn(r.differing, '{n} Eintrag weicht noch ab.', '{n} Einträge weichen noch ab.', { n: count(r.differing) })
+    : t('Eine kurze Prüfung hat einen Unterschied gefunden.');
+}
+
+function Report({ report: r, now }: { report: SyncCheckReport; now: number }) {
+  const time = formatTime(r.checkedAt);
   const counted = {
     notes: tn(r.documents, '{n} Notiz', '{n} Notizen', { n: count(r.documents) }),
     people: tn(r.people, '{n} Person', '{n} Personen', { n: count(r.people) }),
     files: tn(r.attachments, '{n} Anhang', '{n} Anhänge', { n: count(r.attachments) }),
-    time: formatTime(r.checkedAt),
+    when: daysBetween(r.checkedAt, now) === 0 ? t('um {time}', { time }) : t('am {day}, {time}', { day: formatDay(r.checkedAt), time }),
   };
   const repaired = r.repaired > 0 && ` ${tn(r.repaired, '{n} Abweichung wurde behoben.', '{n} Abweichungen wurden behoben.', { n: count(r.repaired) })}`;
+  const included = <p className="wl-hint">{t('Themen und der Papierkorb sind bei den Notizen mitgezählt.')}</p>;
   if (r.equal)
     return (
-      <p>
-        {t('Alles gleich: {notes}, {people}, {files}, geprüft um {time}', counted)}
-        {repaired && `.${repaired}`}
-      </p>
+      <>
+        <p>
+          {t('Alles gleich: {notes}, {people}, {files}, geprüft {when}', counted)}
+          {repaired && `.${repaired}`}
+        </p>
+        {included}
+      </>
     );
+  const titles = r.titles.map((title) => t('„{title}“', { title })).join(', ');
   return (
     <>
       <p>
-        <strong>
-          {r.differing > 0
-            ? tn(r.differing, '{n} Eintrag weicht noch ab.', '{n} Einträge weichen noch ab.', { n: count(r.differing) })
-            : t('Die beiden Geräte haben noch nicht denselben Stand.')}
-        </strong>
-        {repaired} {t('Geprüft um {time}: {notes}, {people}, {files}.', counted)}
+        <strong>{outcome(r)}</strong>
+        {titles && ` ${t('Darunter: {titles}', { titles })}`}
       </p>
       <p className="wl-hint">
-        {t('Versuche es mit „Alles neu abgleichen“. Hilft das nicht, speichere die Diagnose, damit sich der Fehler finden lässt. Sie enthält keine Inhalte deiner Notizen.')}
+        {t('Geprüft {when}: {notes}, {people}, {files}.', counted)}
+        {repaired}
+      </p>
+      {included}
+      <p className="wl-hint">
+        {r.differing > 0
+          ? t('Versuche es mit „Alles neu abgleichen“. Hilft das nicht, speichere die Diagnose, damit sich der Fehler finden lässt. Sie enthält keine Inhalte deiner Notizen.')
+          : t('„Jetzt vollständig prüfen“ zeigt ihn und behebt ihn meistens.')}
       </p>
     </>
   );
@@ -701,41 +801,54 @@ function Advanced({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
 }
 
 function Leave(common: Common) {
-  const { api, load, done } = common;
+  const { api, status, load, done } = common;
   const { busy, run, failure } = useAction(common);
+  const leave = async (left: string) => {
+    let missed: string[] = [];
+    const ok = await run(async () => {
+      missed = await api.syncLeave();
+      await load();
+    });
+    const names = missed.join(', ');
+    if (ok)
+      done(
+        missed.length
+          ? tn(
+              missed.length,
+              'Dieses Gerät hat den Verbund verlassen. {names} war nicht zu erreichen; bitte dieses Gerät dort von Hand entfernen.',
+              'Dieses Gerät hat den Verbund verlassen. {names} waren nicht zu erreichen; bitte dieses Gerät dort von Hand entfernen.',
+              { names },
+            )
+          : left,
+      );
+    return ok;
+  };
+  const alone = status.peers.length === 0;
   return (
     <section className="wl-sync__group" aria-labelledby="wl-sync-leave">
       <h2 id="wl-sync-leave" className="wl-tasks__heading">
-        {t('Verlassen')}
+        {alone ? t('Ausschalten') : t('Verlassen')}
       </h2>
-      <p className="wl-hint">{t('Der Verbund sind alle Geräte, die sich miteinander abgleichen. Verlassen schaltet Sync auf diesem Gerät aus.')}</p>
-      <Confirm
-        label={t('Verbund verlassen …')}
-        name={t('Verbund verlassen')}
-        question={t('Deine Notizen bleiben auf diesem Gerät. Was noch nicht abgeglichen ist, bleibt nur hier. Willst du später wieder dabei sein, musst du neu beitreten.')}
-        yes={busy ? t('Wird verlassen …') : t('Ja, verlassen')}
-        busy={busy}
-        onYes={async () => {
-          let missed: string[] = [];
-          const ok = await run(async () => {
-            missed = await api.syncLeave();
-            await load();
-          });
-          const names = missed.join(', ');
-          if (ok)
-            done(
-              missed.length
-                ? tn(
-                    missed.length,
-                    'Dieses Gerät hat den Verbund verlassen. {names} war nicht zu erreichen; bitte dieses Gerät dort von Hand entfernen.',
-                    'Dieses Gerät hat den Verbund verlassen. {names} waren nicht zu erreichen; bitte dieses Gerät dort von Hand entfernen.',
-                    { names },
-                  )
-                : t('Dieses Gerät hat den Verbund verlassen.'),
-            );
-          return ok;
-        }}
-      />
+      {alone ? (
+        <>
+          <p className="wl-hint">{t('Deine Notizen bleiben. Einschalten kannst du Sync jederzeit wieder.')}</p>
+          <Button busy={busy} onClick={() => void leave(t('Sync ist ausgeschaltet.'))}>
+            {busy ? t('Wird ausgeschaltet …') : t('Sync ausschalten')}
+          </Button>
+        </>
+      ) : (
+        <>
+          <p className="wl-hint">{t('Der Verbund sind alle Geräte, die sich miteinander abgleichen. Verlassen schaltet Sync auf diesem Gerät aus.')}</p>
+          <Confirm
+            label={t('Verbund verlassen …')}
+            name={t('Verbund verlassen')}
+            question={t('Deine Notizen bleiben auf diesem Gerät. Was noch nicht abgeglichen ist, bleibt nur hier. Willst du später wieder dabei sein, musst du neu beitreten.')}
+            yes={busy ? t('Wird verlassen …') : t('Ja, verlassen')}
+            busy={busy}
+            onYes={() => leave(t('Dieses Gerät hat den Verbund verlassen.'))}
+          />
+        </>
+      )}
       {failure}
     </section>
   );

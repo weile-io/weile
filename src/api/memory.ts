@@ -264,9 +264,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     return clone(sync);
   };
   const running = { enabled: true, paused: false, running: true, error: null, problem: null };
-  const checked = (call: string) => {
-    changeSync(call);
-    return { equal: true, documents: docs.size, people: people.size, attachments: attachments.size, repaired: 0, differing: 0, checkedAt: clock() };
+  const checked = (call: string, deviceId: string) => {
+    const report = { equal: true, documents: docs.size, people: people.size, attachments: attachments.size, repaired: 0, differing: 0, titles: [], checkedAt: clock() };
+    changeSync(`${call}:${deviceId}`, (s) => ({ peers: s.peers.map((p) => (p.deviceId === deviceId ? { ...p, lastCheck: report } : p)) }));
+    return report;
   };
   // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
   const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
@@ -843,10 +844,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return names;
     },
     async syncCheck(deviceId) {
-      return checked(`syncCheck:${deviceId}`);
+      return checked('syncCheck', deviceId);
     },
     async syncResync(deviceId) {
-      return checked(`syncResync:${deviceId}`);
+      return checked('syncResync', deviceId);
     },
     async syncSaveDiagnostic(deviceId) {
       changeSync(`syncSaveDiagnostic:${deviceId}`);

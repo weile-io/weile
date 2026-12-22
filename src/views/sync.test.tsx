@@ -6,7 +6,7 @@ import { App } from '../App';
 import { setLang } from '../i18n';
 import { HOUR, MINUTE } from '../lib/time';
 import { appMenu } from '../test/menu';
-import { peer, syncError, syncOff, syncStatus } from '../test/sync';
+import { peer, report, syncError, syncOff, syncStatus } from '../test/sync';
 import { SyncView } from './SyncView';
 
 vi.mock('../editor/Editor', () => ({ Editor: () => <div data-testid="editor" /> }));
@@ -58,8 +58,9 @@ describe('Ansicht „Sync“', () => {
     const { api } = await show(syncOff());
     expect(state()).toBe('Sync ist aus');
     expect(screen.getByText(/lokale Netzwerk/)).toHaveTextContent('Firewall');
+    expect(document.querySelectorAll('[role=status]')).toHaveLength(1);
     noButton('Gerät hinzufügen');
-    noButton(/verlassen/);
+    noButton(/verlassen|ausschalten/);
     await click('Sync einschalten');
     expect(api.calls).toEqual(['syncEnable']);
     expect(state()).toBe('Wartet auf ein anderes Gerät');
@@ -104,10 +105,86 @@ describe('Ansicht „Sync“', () => {
     expect(screen.getByRole('timer')).toHaveTextContent('Bereit zum Koppeln, noch 5:00');
     await act(async () => vi.advanceTimersByTime(1000));
     expect(screen.getByRole('timer')).toHaveTextContent('noch 4:59');
-    expect(screen.getByText(/„Büro-PC“ aussuchen/)).toHaveTextContent(':47332');
-    await act(async () => vi.advanceTimersByTime(5 * MINUTE));
+    const ready = screen.getByText(/„Büro-PC“ aussuchen/);
+    // Der Port ist die Vorgabe und steht deshalb nicht dabei.
+    expect(ready).toHaveTextContent('die Adresse 192.168.1.5 ein');
+    expect(ready).not.toHaveTextContent('47332');
+  });
+
+  it('ist die Zeit zum Koppeln um, wechselt der Knopf sofort', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const api = createMemoryApi(() => Date.now());
+    api.putSync(syncStatus({ pairingUntil: NOW + 10_000 }));
+    await act(async () => {
+      render(<SyncView api={api} now={() => Date.now()} />);
+    });
+    expect(button('Nicht mehr annehmen')).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTime(10_100));
     expect(screen.queryByRole('timer')).toBeNull();
     expect(button('Gerät hinzufügen')).toBeInTheDocument();
+  });
+
+  it('eigene Adresse: mit anderem Port, mit mehreren, ohne', async () => {
+    const pairingUntil = NOW + MINUTE;
+    const { api } = await show(syncStatus({ pairingUntil, port: 47400, addresses: ['192.168.1.5', '10.8.0.2'] }));
+    expect(screen.getByText(/aussuchen/)).toHaveTextContent('die Adresse 192.168.1.5:47400 ein (oder 10.8.0.2:47400)');
+    await act(async () => api.putSync(syncStatus({ pairingUntil, addresses: [] })));
+    expect(screen.getByText(/aussuchen/)).toHaveTextContent('Netzwerkeinstellungen');
+  });
+
+  it('die Adresse folgt einem Netzwechsel', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const api = createMemoryApi(() => Date.now());
+    api.putSync(syncStatus({ pairingUntil: NOW + 5 * MINUTE }));
+    await act(async () => {
+      render(<SyncView api={api} now={() => Date.now()} />);
+    });
+    api.syncStatus = async () => syncStatus({ pairingUntil: NOW + 5 * MINUTE, addresses: ['10.0.0.7'] });
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(screen.getByText(/aussuchen/)).toHaveTextContent('10.0.0.7');
+  });
+
+  it('sagt vor dem Klick, wessen Notizen bleiben', async () => {
+    const { api } = await show(syncStatus());
+    const both = () => screen.getByText(/dessen Notizen bleiben sollen/);
+    expect(both()).toHaveTextContent('„Mit einem Gerät verbinden …“');
+    expect(both()).toHaveTextContent('wird beim ersten Mal ersetzt');
+    expect(both()).toHaveTextContent('Sicherung');
+    await act(async () => api.putSync(syncStatus({ pairingUntil: NOW + MINUTE })));
+    expect(both()).toBeInTheDocument();
+  });
+
+  it('Reihenfolge: Geräte, dieses Gerät, Erweitert, Verlassen', async () => {
+    await show(syncStatus({ peers: [synced()] }));
+    const text = document.querySelector('main')!.textContent!;
+    const at = ['Mit einem Gerät verbinden …', 'Name dieses Geräts', 'Erweitert', 'Verbund verlassen …'].map((x) => text.indexOf(x));
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(at[0]).toBeGreaterThan(0);
+  });
+
+  it('der Fokus bleibt auf dem Knopf, während etwas läuft', async () => {
+    const { api } = await show(syncStatus({ peers: [synced()] }));
+    let go: () => void = () => {};
+    const wait = new Promise<void>((ok) => (go = ok));
+    const allow = vi.fn(async () => (await wait, syncStatus({ peers: [synced()], pairingUntil: NOW + MINUTE })));
+    api.syncAllowPairing = allow;
+    const b = button('Gerät hinzufügen');
+    b.focus();
+    fireEvent.click(b);
+    expect(b).toHaveAttribute('aria-disabled', 'true');
+    expect(b).not.toBeDisabled();
+    fireEvent.click(b);
+    expect(allow).toHaveBeenCalledOnce();
+    await act(async () => go());
+    expect(document.activeElement).toBe(button('Nicht mehr annehmen'));
+
+    api.syncSetPaused = vi.fn(() => new Promise<SyncStatus>(() => {}));
+    const pause = screen.getByRole('checkbox', { name: 'Pausieren' });
+    pause.focus();
+    fireEvent.click(pause);
+    expect(pause).not.toBeDisabled();
+    fireEvent.click(pause);
+    expect(api.syncSetPaused).toHaveBeenCalledOnce();
   });
 
   it('nach 15 s ohne Fund erscheint die Prüfliste', async () => {
@@ -153,7 +230,7 @@ describe('Geräte', () => {
     expect(mac).toHaveTextContent('Abgeglichen · vor 2 Min.');
     expect(imac).toHaveTextContent('Nicht erreichbar seit 3 Std.');
     expect(alt).toHaveTextContent('Alt hat Weile 0.1, dieses Gerät 0.2. Bitte aktualisieren.');
-    expect(within(imac).getByRole('button', { name: 'Jetzt vollständig prüfen' })).toBeDisabled();
+    expect(within(imac).getByRole('button', { name: 'Jetzt vollständig prüfen' })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('die Zeit läuft von selbst weiter', async () => {
@@ -193,6 +270,38 @@ describe('Geräte', () => {
     expect(onConnect).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'dev-mac' }));
   });
 
+  it('ältere Kopie: der Text vom Kern sagt, welches Gerät neu beitreten muss', async () => {
+    const paused = 'Abgleich mit Mac pausiert: Mac ist hinter seinem eigenen Stand. Bitte auf Mac der Bibliothek neu beitreten.';
+    await show(syncStatus({ peers: [away({ problem: 'behind_own_history', paused, lastError: paused })] }));
+    const card = screen.getByRole('listitem');
+    expect(card).toHaveTextContent('ältere Kopie');
+    expect(within(card).getAllByText(paused)[0].closest('details')).toBeNull();
+    expect(card).not.toHaveTextContent('Versionen');
+  });
+
+  it('Fehler bei stehender Verbindung: sichtbar, mit Neuabgleich und Einzelheiten', async () => {
+    const { api } = await show(syncStatus({ peers: [synced({ problem: 'other', lastError: 'Anhang ab12 kam 3-mal beschädigt an' })] }));
+    const card = screen.getByRole('listitem');
+    expect(card).toHaveTextContent('etwas ließ sich nicht übertragen');
+    expect(card).toHaveTextContent('„Alles neu abgleichen“');
+    expect(within(card).getByText(/beschädigt an/).closest('details')).not.toHaveAttribute('open');
+    await click('Alles neu abgleichen');
+    expect(api.calls).toEqual(['syncResync:dev-mac']);
+  });
+
+  it('Esc während einer bestätigten Aktion erreicht die App nicht', async () => {
+    const outside = vi.fn();
+    window.addEventListener('keydown', outside);
+    const { api } = await show(syncStatus({ peers: [synced()] }));
+    api.syncRemovePeer = vi.fn(() => new Promise<SyncStatus>(() => {}));
+    await click('Entfernen …');
+    await click('Ja, entfernen');
+    fireEvent.keyDown(button('Abbrechen'), { key: 'Escape' });
+    expect(outside).not.toHaveBeenCalled();
+    expect(screen.getByRole('group', { name: 'Mac entfernen' })).toBeInTheDocument();
+    window.removeEventListener('keydown', outside);
+  });
+
   it('Entfernen fragt nach', async () => {
     const { api } = await show(syncStatus({ peers: [synced()] }));
     await click('Entfernen …');
@@ -222,44 +331,104 @@ describe('Geräte', () => {
 
   it('nennt offene Konflikte und Löschfragen als Zahl', async () => {
     await show(syncStatus({ peers: [synced()], openConflicts: 3, openQuestions: 1 }));
+    // Direkt unter der Zustandszeile, nicht zwischen den Hinweisen.
+    expect(document.querySelector('.wl-sync__line')!.nextElementSibling).toHaveTextContent('3 Stellen');
     expect(screen.getByText(/3 Stellen wurden auf zwei Geräten geändert/)).toBeInTheDocument();
     expect(screen.getByText(/1 Löschung wartet/)).toBeInTheDocument();
   });
 });
 
 describe('Prüfen', () => {
-  const report = { equal: true, documents: 1234, people: 56, attachments: 789, repaired: 0, differing: 0, checkedAt: new Date(2026, 11, 22, 14, 32).getTime() };
+  const checkedAt = new Date(2026, 11, 22, 14, 32).getTime();
+  const same = report({ checkedAt });
+  const differs = report({ checkedAt, equal: false, repaired: 2, differing: 7, titles: ['Steuer', 'Garten'] });
+  type Report = typeof same;
 
   it('alles gleich', async () => {
     const { api } = await show(syncStatus({ peers: [synced()] }));
-    let done: (r: typeof report) => void = () => {};
-    api.syncCheck = vi.fn(() => new Promise<typeof report>((ok) => (done = ok)));
+    let done: (r: Report) => void = () => {};
+    api.syncCheck = vi.fn(() => new Promise<Report>((ok) => (done = ok)));
+    button('Jetzt vollständig prüfen').focus();
     await click('Jetzt vollständig prüfen');
-    expect(button('Wird geprüft …')).toBeDisabled();
-    expect(button('Alles neu abgleichen')).toBeDisabled();
-    await act(async () => done(report));
-    expect(screen.getByText(/Alles gleich/)).toHaveTextContent('Alles gleich: 1.234 Notizen, 56 Personen, 789 Anhänge, geprüft um 14:32');
+    expect(button('Wird geprüft …')).toHaveAttribute('aria-disabled', 'true');
+    expect(button('Alles neu abgleichen')).toHaveAttribute('aria-disabled', 'true');
+    await act(async () => done(same));
+    expect(document.activeElement).toBe(button('Jetzt vollständig prüfen'));
+    const card = screen.getByRole('listitem');
+    expect(card).toHaveTextContent('Alles gleich: 1.234 Notizen, 56 Personen, 789 Anhänge, geprüft um 14:32');
+    expect(card).toHaveTextContent('Themen und der Papierkorb');
+    expect(document.querySelector('[role=status]')).toHaveTextContent('Alles gleich');
     expect(api.syncCheck).toHaveBeenCalledWith('dev-mac');
     noButton('Diagnose speichern …');
   });
 
   it('Abweichungen, mit Diagnose', async () => {
     const { api } = await show(syncStatus({ peers: [synced()] }));
-    api.syncResync = vi.fn(async () => ({ ...report, equal: false, repaired: 2, differing: 3 }));
+    api.syncResync = vi.fn(async () => differs);
     await click('Alles neu abgleichen');
     const card = screen.getByRole('listitem');
-    expect(card).toHaveTextContent('3 Einträge weichen noch ab');
+    expect(card).toHaveTextContent('7 Einträge weichen noch ab');
+    expect(card).toHaveTextContent('Darunter: „Steuer“, „Garten“');
+    // Der grüne Zustand daneben wäre falsch.
+    expect(state()).toBe('Mac und dieses Gerät haben nicht denselben Stand');
+    expect(card).not.toHaveTextContent('Abgeglichen');
     expect(card).toHaveTextContent('2 Abweichungen wurden behoben');
     api.syncSaveDiagnostic = vi.fn(async () => '/home/a/weile-sync-1.json');
     await click('Diagnose speichern …');
     expect(card).toHaveTextContent('Gespeichert: /home/a/weile-sync-1.json');
   });
 
+  it('Fortschritt und Ergebnis überstehen das Verlassen der Ansicht', async () => {
+    const api = createMemoryApi(() => NOW);
+    api.putSync(syncStatus({ peers: [synced()] }));
+    let done: (r: Report) => void = () => {};
+    api.syncCheck = vi.fn(() => new Promise<Report>((ok) => (done = ok)));
+    const view = () => render(<SyncView api={api} now={() => NOW} />);
+    let shown = view();
+    fireEvent.click(await screen.findByRole('button', { name: 'Jetzt vollständig prüfen' }));
+    shown.unmount();
+    shown = view();
+    expect(await screen.findByRole('button', { name: 'Wird geprüft …' })).toBeInTheDocument();
+    shown.unmount();
+    await act(async () => done(differs));
+    shown = view();
+    expect(await screen.findByText('7 Einträge weichen noch ab.')).toBeInTheDocument();
+    button('Diagnose speichern …');
+    shown.unmount();
+    // Auch ein Ausgang ohne Ergebnis.
+    api.syncCheck = vi.fn(async () => Promise.reject(syncError('still_editing', 'roh')));
+    shown = view();
+    fireEvent.click(await screen.findByRole('button', { name: 'Jetzt vollständig prüfen' }));
+    shown.unmount();
+    view();
+    expect(await screen.findByText(/werden gerade Notizen bearbeitet/, { selector: 'p' })).toBeInTheDocument();
+  });
+
+  it('nach dem Neuladen des Fensters sagt es der Zustand', async () => {
+    const { api } = await show(syncStatus({ peers: [synced({ checking: true })] }));
+    expect(button('Wird geprüft …')).toBeInTheDocument();
+    await act(async () => api.putSync(syncStatus({ peers: [synced({ lastCheck: same })] })));
+    expect(button('Jetzt vollständig prüfen')).toBeInTheDocument();
+    expect(screen.getByText(/Alles gleich/, { selector: 'li *' })).toBeInTheDocument();
+    expect(document.querySelector('[role=status]')).toHaveTextContent('Alles gleich');
+  });
+
+  it('die kurze Prüfung weiß nur, dass es einen Unterschied gibt', async () => {
+    await show(syncStatus({ peers: [synced({ lastCheck: report({ checkedAt, equal: false }) })] }));
+    expect(screen.getByRole('listitem')).toHaveTextContent('„Jetzt vollständig prüfen“');
+    expect(screen.getByRole('listitem')).not.toHaveTextContent('0 Einträge');
+  });
+
+  it('ein Ergebnis von gestern nennt den Tag', async () => {
+    await show(syncStatus({ peers: [synced({ lastCheck: report({ checkedAt: checkedAt - 24 * HOUR }) })] }));
+    expect(screen.getByRole('listitem')).toHaveTextContent('geprüft am Mo., 21. Dez., 14:32');
+  });
+
   it('es wird noch geschrieben: eigener Text, kein Fehler', async () => {
     const { api } = await show(syncStatus({ peers: [synced()] }));
     api.syncCheck = vi.fn(async () => Promise.reject(syncError('still_editing', 'roh')));
     await click('Jetzt vollständig prüfen');
-    expect(screen.getByText(/werden gerade Notizen bearbeitet/)).toBeInTheDocument();
+    expect(screen.getByText(/werden gerade Notizen bearbeitet/, { selector: 'p' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -331,18 +500,49 @@ describe('Störungen beim Start', () => {
     expect(api.calls).toEqual([]);
     await click('Ja, neuen Schlüssel erzeugen');
     expect(api.calls).toEqual(['syncNewKey']);
-    expect(screen.getByText(/Der neue Schlüssel ist da/)).toBeInTheDocument();
+    expect(screen.getByText(/Der neue Schlüssel ist da/, { selector: 'p *' })).toBeInTheDocument();
   });
 
-  it.each(['no_device_id', 'no_library_id', 'other'] as const)('%s hat Text und Einzelheiten', async (problem) => {
+  it.each([
+    ['no_device_id', /Zugriffsrechte .* prüfen/],
+    ['no_library_id', /noch nicht für Sync vorbereitet/],
+    ['other', /noch einmal versuchen/],
+  ] as const)('%s sagt, was los und was zu tun ist', async (problem, text) => {
     await show(broken({ problem }));
     const box = screen.getByRole('group', { name: 'Störung' });
-    expect(box.querySelector('p')?.textContent?.length).toBeGreaterThan(40);
+    expect(box).toHaveTextContent(text);
+    // Das Fenster zu schließen genügt nicht: Weile läuft im Hintergrund weiter.
+    expect(box).toHaveTextContent('ganz beenden (Strg+Q) und wieder öffnen');
     expect(within(box).getByText('Rohtext').closest('details')).not.toHaveAttribute('open');
   });
 });
 
+it('die Rückfrage zum neuen Schlüssel übersteht eine Änderung des Zustands', async () => {
+  const removed = syncStatus({ removedHere: true });
+  const { api } = await show(removed);
+  const ask = () => screen.getAllByRole('group', { name: 'Neuen Schlüssel erzeugen' });
+  await click('Neuen Schlüssel erzeugen …');
+  for (const next of [syncStatus(), syncStatus({ running: false, problem: 'keychain_unavailable', error: 'x' }), removed]) {
+    await act(async () => api.putSync(next));
+    expect(ask()).toHaveLength(1);
+  }
+  await click('Abbrechen');
+  // Auch aus „Erweitert“ heraus.
+  await act(async () => api.putSync(syncStatus()));
+  await click('Neuen Schlüssel erzeugen …');
+  await act(async () => api.putSync(removed));
+  expect(ask()).toHaveLength(1);
+});
+
 describe('Verlassen', () => {
+  it('ohne gekoppeltes Gerät heißt es „Sync ausschalten“ und fragt nicht', async () => {
+    const { api } = await show(syncStatus());
+    noButton(/verlassen/);
+    await click('Sync ausschalten');
+    expect(api.calls).toEqual(['syncLeave']);
+    expect(state()).toBe('Sync ist aus');
+  });
+
   it('fragt nach und nennt, wen es nicht erreicht hat', async () => {
     const { api } = await show(syncStatus({ peers: [synced(), away({ deviceId: 'b', name: 'iMac' })] }));
     await click('Verbund verlassen …');
@@ -355,7 +555,7 @@ describe('Verlassen', () => {
       return ['iMac'];
     });
     await click('Ja, verlassen');
-    expect(screen.getByText(/iMac war nicht zu erreichen/)).toHaveTextContent('dort von Hand entfernen');
+    expect(screen.getByText(/iMac war nicht zu erreichen/, { selector: 'p *' })).toHaveTextContent('dort von Hand entfernen');
     expect(state()).toBe('Sync ist aus');
     expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));
   });
@@ -409,5 +609,6 @@ it('auf Englisch', async () => {
   api.putSync(syncStatus({ peers: [away()] }));
   render(<SyncView api={api} now={() => NOW} />);
   await screen.findByRole('heading', { name: 'Devices' });
+  expect(screen.getByRole('main')).toHaveTextContent('whose notes should stay');
   expect(state()).toBe('Mac not reachable for 3 hr');
 });

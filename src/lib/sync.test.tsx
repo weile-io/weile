@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import type { SyncPeerProblem, SyncStartProblem, SyncStatus } from '../api/types';
-import { peer, syncOff, syncStatus } from '../test/sync';
+import { peer, report, syncOff, syncStatus } from '../test/sync';
 import { syncLine, useSync } from './sync';
 import { HOUR, MINUTE } from './time';
 
@@ -30,6 +30,18 @@ describe('Zustandszeile', () => {
     ['Einschalten scheitert', syncOff({ problem: 'keychain_unavailable', error: 'x' }), 'action', 'Sync läuft nicht: kein Zugriff auf den Schlüsselbund'],
     ['startet', syncStatus({ running: false }), 'busy', 'Sync startet …'],
     ['Beitritt', syncStatus({ busy: true, running: false }), 'busy', 'Weile verbindet oder trennt gerade Geräte oder wechselt die Bibliothek …'],
+    ['drei Geräte da', syncStatus({ peers: ['a', 'b', 'c'].map((id) => synced({ deviceId: id, name: id })) }), 'synced', 'Abgeglichen mit 3 Geräten · vor 2 Min.'],
+    ['zwei Geräte da', syncStatus({ peers: ['a', 'b'].map((id) => synced({ deviceId: id, name: id })) }), 'synced', 'Abgeglichen mit a, b · vor 2 Min.'],
+    // Der Kern setzt `paused` bei beiden Arten der Pause; was es ist, sagt nur `problem`.
+    ['ältere Kopie', syncStatus({ peers: [away({ problem: 'behind_own_history', paused: 'Bitte neu beitreten', lastError: 'x' })] }), 'action', 'Abgleich mit Mac ruht: ältere Kopie der Bibliothek'],
+    ['verschiedene Versionen', syncStatus({ peers: [away({ problem: 'paused', paused: 'Bitte aktualisieren', lastError: 'x' })] }), 'action', 'Abgleich mit Mac ruht: verschiedene Weile-Versionen'],
+    // `paused` bleibt bis zur nächsten Sitzung stehen, auch wenn das Gerät danach weg ist.
+    ['Pause, dann weg', syncStatus({ peers: [away({ paused: 'Bitte aktualisieren' })] }), 'unreachable', 'Mac nicht erreichbar seit 3 Std.'],
+    ['Pause, dann entfernt', syncStatus({ peers: [away({ problem: 'refused_there', paused: 'Bitte aktualisieren' })] }), 'action', 'Dieses Gerät ist auf Mac nicht mehr eingetragen'],
+    ['Pause, Grund noch nicht gemeldet', syncStatus({ peers: [away({ problem: null, paused: 'Bitte aktualisieren' })] }), 'action', 'Abgleich mit Mac ruht'],
+    ['verbunden mit Fehler', syncStatus({ peers: [synced({ problem: 'other', lastError: 'x' })] }), 'action', 'Mit Mac verbunden, aber etwas ließ sich nicht übertragen'],
+    ['Prüfung fand Unterschiede', syncStatus({ peers: [synced({ lastCheck: report({ equal: false, differing: 3 }) })] }), 'action', 'Mac und dieses Gerät haben nicht denselben Stand'],
+    ['danach wieder gleich', syncStatus({ peers: [synced({ lastCheck: report() })] }), 'synced', 'Abgeglichen mit Mac · vor 2 Min.'],
   ])('%s', (_name, status, kind, text) => {
     expect(line(status)).toMatchObject({ kind, text });
   });
