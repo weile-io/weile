@@ -3,7 +3,8 @@
 //! Ablauf ([`join`], auf B):
 //! 1. **Kopplung** mit A wie in `pairing`, beide Menschen bestätigen den Code. B schickt dabei
 //!    keine Bibliothekskennung (Beitritt: B übernimmt die von A); eine normale Kopplung schickt
-//!    sie immer. Die Kopplung landet in Bs **alter** Bibliothek.
+//!    sie immer. In Bs **alter** Bibliothek wird sie nicht eingetragen: Deren Gegenstellen bleiben,
+//!    wie sie waren, auch wenn der Beitritt scheitert.
 //! 2. **Schnappschuss** über eine neue, festgenagelte Sitzungsverbindung (Vorspann `S`; A nagelt
 //!    B jetzt fest): `Hello { joining: true }`, dann `SnapshotReq`. A liefert Schnappschüsse nur
 //!    so, an gekoppelte Geräte, nie über die Kopplungsverbindung. A erzeugt ihn mit
@@ -52,7 +53,7 @@ use crate::node::{
 use crate::session::{
     checked_hello, exchange_hello, farewell_early, unexpected, Alive, Io, Moving,
 };
-use crate::{Config, PairingRequest, RejectCode, Result, SyncError};
+use crate::{Cancel, Config, PairingRequest, RejectCode, Result, SyncError};
 
 /// Teildatei des Schnappschusses neben der Datenbank.
 pub(crate) const PART_FILE: &str = "weile.db.sync-part";
@@ -138,6 +139,22 @@ pub struct JoinError {
     pub replaced: bool,
 }
 
+/// Aufgerufen, sobald der Schnappschuss da ist und bevor etwas ersetzt wird, mit der Kennung der neuen
+/// Bibliothek und der neuen Gerätekennung; darf blockieren. Bei einem Fehler wird nichts ersetzt.
+pub type BeforeReplace = Box<dyn FnOnce(String, String) -> std::result::Result<(), String> + Send>;
+
+/// Zusätze für [`join_with`].
+#[derive(Default)]
+pub struct JoinOptions<'a> {
+    pub progress: Option<&'a watch::Sender<JoinPhase>>,
+    /// Abbrechen, bis [`JoinPhase::Replacing`] beginnt. Wie bei jedem Fehler nach der Kopplung meldet
+    /// sich dieses Gerät dann beim anderen ab.
+    pub cancel: Option<&'a Cancel>,
+    /// Hier legt die App den Schlüssel ab: Nach einem Absturz soll die neue Bibliothek nie gekoppelt,
+    /// aber ohne ihren Schlüssel dastehen.
+    pub before_replace: Option<BeforeReplace>,
+}
+
 /// Tritt der Bibliothek des Geräts unter `address` bei (siehe Moduldoku). Die Kopplungsanfrage
 /// dieses Geräts (Code zum Vergleichen) kommt über `requests`, der Fortschritt über `progress`
 /// ([`JoinPhase`]; als `watch` sieht ein langsamer Empfänger nur den letzten Stand).
@@ -169,7 +186,7 @@ pub struct JoinError {
 /// mit `config.store` neu.
 ///
 /// Scheitert der Beitritt nach der Kopplung (Schnappschuss, Ersetzen), nimmt `join` sie zurück: Es
-/// meldet dieses Gerät beim anderen ab (`Leave`, höchstens 5 s) und vergisst das andere hier. Nur
+/// meldet dieses Gerät beim anderen ab (`Leave`, höchstens 5 s). Nur
 /// wenn das andere nicht erreichbar ist, bleibt dort die Kopplung stehen
 /// ([`JoinError::still_paired`]). Weil Entfernen endgültig ist, ist der Schlüssel danach
 /// verbraucht ([`JoinError::key_given_up`]): Der nächste Versuch braucht einen neuen.
@@ -177,7 +194,8 @@ pub struct JoinError {
 ///
 /// Wird das Future nach der Kopplung fallen gelassen, meldet niemand ab. Der Schlüssel gilt auch
 /// dann als verbraucht (die Abmeldung kann gerade gelaufen sein), und auf dem anderen Gerät
-/// bleibt der Eintrag stehen, bis ihn jemand entfernt.
+/// bleibt der Eintrag stehen, bis ihn jemand entfernt. Zum Abbrechen gibt es
+/// [`JoinOptions::cancel`].
 pub async fn join(
     config: &Config,
     config_dir: &Path,
@@ -185,8 +203,25 @@ pub async fn join(
     requests: &mpsc::Sender<PairingRequest>,
     progress: Option<&watch::Sender<JoinPhase>>,
 ) -> std::result::Result<JoinOutcome, JoinError> {
+    let options = JoinOptions {
+        progress,
+        ..Default::default()
+    };
+    join_with(config, config_dir, address, requests, options).await
+}
+
+/// Wie [`join`], mit Zusätzen.
+pub async fn join_with(
+    config: &Config,
+    config_dir: &Path,
+    address: SocketAddr,
+    requests: &mpsc::Sender<PairingRequest>,
+    options: JoinOptions<'_>,
+) -> std::result::Result<JoinOutcome, JoinError> {
+    let never = Cancel::default();
+    let cancel = options.cancel.unwrap_or(&never);
     let progress = Progress {
-        to: progress,
+        to: options.progress,
         record: config.test.join_phases.as_deref(),
     };
     progress.set(JoinPhase::WaitingForCode);
@@ -199,7 +234,10 @@ pub async fn join(
     let old_id = own_device_id(&config.store).map_err(not_paired_yet)?;
     let device_id = device::new_id();
     let node = join_node(config, &device_id, requests).map_err(not_paired_yet)?;
-    let peer = node.pair(address, true).await.map_err(not_paired_yet)?;
+    let peer = node
+        .pair(address, true, cancel)
+        .await
+        .map_err(not_paired_yet)?;
     let replaced = Arc::new(AtomicBool::new(false));
     match take_over(
         config,
@@ -210,17 +248,20 @@ pub async fn join(
         peer.clone(),
         replaced.clone(),
         progress,
+        cancel,
+        options.before_replace,
     )
     .await
     {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
-            let confirmed = give_up(&node, &peer, address).await;
+            let replaced = replaced.load(Ordering::SeqCst);
+            let confirmed = give_up(&node, &peer, address, replaced).await;
             Err(JoinError {
                 error,
                 key_given_up: true,
                 still_paired: (!confirmed).then_some(peer.name),
-                replaced: replaced.load(Ordering::SeqCst),
+                replaced,
             })
         }
     }
@@ -228,9 +269,9 @@ pub async fn join(
 
 /// Nimmt die Kopplung eines gescheiterten Beitritts zurück: meldet dieses Gerät bei `peer` ab
 /// (`Leave` über eine festgenagelte Verbindung mit `joining`, höchstens [`LEAVE_WAIT`]) und
-/// vergisst sie hier. Nur hier, ohne Entfernen-Datensatz: Der Schlüssel der Gegenstelle ist in
-/// Ordnung. `true`, wenn sie bestätigt hat.
-async fn give_up(node: &Arc<Node>, peer: &SyncPeer, address: SocketAddr) -> bool {
+/// vergisst sie in der neuen Bibliothek, falls die schon da ist (`replaced`). Nur hier, ohne
+/// Entfernen-Datensatz: Der Schlüssel der Gegenstelle ist in Ordnung. `true`, wenn sie bestätigt hat.
+async fn give_up(node: &Arc<Node>, peer: &SyncPeer, address: SocketAddr, replaced: bool) -> bool {
     let left = async {
         let (mut r, mut w) = greet(node, peer, address).await?;
         write_msg(&mut w, &Msg::Leave).await?;
@@ -241,9 +282,11 @@ async fn give_up(node: &Arc<Node>, peer: &SyncPeer, address: SocketAddr) -> bool
         }
     };
     let confirmed = matches!(tokio::time::timeout(LEAVE_WAIT, left).await, Ok(Ok(())));
-    let id = peer.device_id.clone();
-    // Scheitert, wenn keine Bibliothek offen ist (Platzhalter); dann gibt es nichts zu vergessen.
-    let _ = with_store(&node.store, move |s| Ok(s.remove_sync_peer(&id)?)).await;
+    if replaced {
+        let id = peer.device_id.clone();
+        // Scheitert, wenn keine Bibliothek offen ist (Platzhalter); dann gibt es nichts zu vergessen.
+        let _ = with_store(&node.store, move |s| Ok(s.remove_sync_peer(&id)?)).await;
+    }
     confirmed
 }
 
@@ -272,6 +315,8 @@ async fn take_over(
     peer: SyncPeer,
     replaced: Arc<AtomicBool>,
     progress: Progress<'_>,
+    cancel: &Cancel,
+    before_replace: Option<BeforeReplace>,
 ) -> Result<JoinOutcome> {
     let part = config.db_dir.join(PART_FILE);
     // Auch bei Abbruch (Future fallen gelassen) bleibt keine Teildatei liegen. Ab dem Ersetzen
@@ -281,11 +326,22 @@ async fn take_over(
         _in_use: [part.clone(), config.db_dir.join(JOIN_TMP_FILE)].map(InUse::new),
     };
     let max = config.test.max_snapshot.unwrap_or(MAX_SNAPSHOT);
-    receive_snapshot(node, &peer, address, &part, max, progress).await?;
+    let receive = receive_snapshot(node, &peer, address, &part, max, progress);
+    cancel.or(receive).await?;
+    if let Some(prepare) = before_replace {
+        let (p, device_id) = (part.clone(), node.device_id.clone());
+        let prepare = blocking_result(move || {
+            let library = backup::library_id_of(&p).ok_or_else(bad_snapshot)?;
+            prepare(library, device_id).map_err(|e| weile_core::Error::Invalid(e).into())
+        });
+        cancel.or(prepare).await?;
+    }
+    if !cancel.close() {
+        return Err(SyncError::Cancelled);
+    }
     progress.set(JoinPhase::Replacing);
 
-    // Die Kopplung steht in der alten Bibliothek; in der neuen fehlt sie (der Schnappschuss
-    // enthält keine Gegenstellen).
+    // Der Schnappschuss enthält keine Gegenstellen.
     let peer_id = peer.device_id.clone();
     let fresh = SyncPeer {
         address: address.to_string(),

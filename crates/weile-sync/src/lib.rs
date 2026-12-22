@@ -9,6 +9,7 @@
 //! Netz und macht dieses sichtbar; sie ist unabhängig vom Knoten.
 
 mod attachments;
+mod cancel;
 mod check;
 mod discovery;
 mod frame;
@@ -24,10 +25,11 @@ mod session;
 #[doc(hidden)]
 pub mod tls;
 
+pub use cancel::Cancel;
 pub use check::CheckReport;
 pub use discovery::{library_hash, Announce, Discovery, Found, SERVICE};
 pub use identity::{fingerprint_of, Identity};
-pub use join::{join, JoinError, JoinOutcome, JoinPhase};
+pub use join::{join, join_with, BeforeReplace, JoinError, JoinOptions, JoinOutcome, JoinPhase};
 pub use msg::RejectCode;
 pub use node::{
     first_reachable, start, Config, NodeEvent, PeerProblem, PeerStatus, Running, DEFAULT_POLL_MS,
@@ -79,6 +81,9 @@ pub enum SyncError {
         "Notes are being edited right now. Please check again in a moment."
     ))]
     StillEditing,
+    /// Auf Wunsch dieses Geräts abgebrochen ([`Cancel`]).
+    #[error("{}", tr!("Abgebrochen", "Cancelled"))]
+    Cancelled,
     #[error(transparent)]
     Core(#[from] weile_core::Error),
 }

@@ -12,7 +12,9 @@
 //! 4. Beide: `code = u32::from_be_bytes(SHA-256("weile-pair-code" ‖ X ‖ fpA ‖ fpB ‖ nA ‖ nB)[0..4])
 //!    % 1_000_000`, sechsstellig mit Nullen.
 //! 5. Beide Seiten zeigen den Code (`PairingRequest`), `Confirm { ok }` in beide Richtungen; nur
-//!    wenn beide `true` sind, trägt jede Seite die andere in `sync_peers` ein.
+//!    wenn beide `true` sind, trägt jede Seite die andere in `sync_peers` ein. Wer bestätigt hat,
+//!    hält die Verbindung bis zur Antwort offen; schließt er vorher, nimmt er die Bestätigung
+//!    zurück, und die andere Seite bricht ab.
 //!
 //! Warum die Festlegung: Ohne sie könnte ein Angreifer in der Mitte so lange Schlüssel oder
 //! Zufallswerte probieren, bis die Codes auf beiden Seiten übereinstimmen. B legt sich auf `nB`
@@ -52,7 +54,7 @@ use crate::frame::{read_small, write_msg};
 use crate::hello::{check_hello, clean_name, clean_version, valid_device_id, Hello, HelloOutcome};
 use crate::msg::{peer_error, rejected_by_peer, Msg};
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
-use crate::{Identity, RejectCode, Result, SyncError};
+use crate::{Cancel, Identity, RejectCode, Result, SyncError};
 
 /// Domänentrennung für die Festlegung.
 const COMMIT_LABEL: &[u8] = b"weile-pair-commit";
@@ -85,13 +87,31 @@ pub struct PairingRequest {
     pub code: String,
     pub peer_name: String,
     pub peer_fingerprint: String,
-    confirm: oneshot::Sender<bool>,
+    confirm: Option<oneshot::Sender<bool>>,
+    /// Schließt mit dem Ende der Kopplung.
+    over: Option<oneshot::Receiver<()>>,
 }
 
 impl PairingRequest {
-    pub fn confirm(self, ok: bool) {
-        // Ist die Kopplung schon abgebrochen (Zeitlimit, Verbindung weg), hört niemand mehr zu.
-        let _ = self.confirm.send(ok);
+    pub fn confirm(mut self, ok: bool) {
+        self.answer(ok);
+    }
+
+    /// Wie [`PairingRequest::confirm`] für Aufrufer, die danach noch auf [`PairingRequest::ended`]
+    /// warten. Es zählt die erste Antwort.
+    pub fn answer(&mut self, ok: bool) {
+        if let Some(confirm) = self.confirm.take() {
+            // Ist die Kopplung schon abgebrochen (Zeitlimit, Verbindung weg), hört niemand mehr zu.
+            let _ = confirm.send(ok);
+        }
+    }
+
+    /// Kehrt zurück, sobald die Kopplung vorbei ist: gelungen, abgelehnt, abgebrochen oder Zeitlimit.
+    pub async fn ended(&mut self) {
+        if let Some(over) = &mut self.over {
+            let _ = over.await;
+        }
+        self.over = None;
     }
 }
 
@@ -148,26 +168,32 @@ enum Role {
     Initiator,
 }
 
-/// Koppeln als verbindende Seite (B).
+/// Koppeln als verbindende Seite (B). Beim Beitritt (`own.joining`) wird die Gegenstelle nur
+/// geliefert, nicht eingetragen: Die Bibliothek, zu der sie gehört, gibt es hier noch nicht.
+///
+/// Nach `cancel` endet die Kopplung geordnet: Vor der eigenen Bestätigung gilt der Abbruch als
+/// Ablehnung. Danach schließt B seine Seite und wartet noch auf die Antwort; hat A im selben
+/// Augenblick bestätigt, kommt `Ok`, und der Aufrufer weiß, dass er sich dort abmelden muss.
 pub(crate) async fn pair_as_initiator(
     stream: PairingStream,
     own: &Hello,
     store: &Arc<Mutex<Store>>,
     requests: &mpsc::Sender<PairingRequest>,
     now: i64,
+    cancel: &Cancel,
 ) -> Result<SyncPeer> {
     let nonce = random_nonce()?;
-    run(
+    let exchange = exchange(
         stream,
         Role::Initiator,
         own,
         store,
         requests,
         now,
-        PAIRING_TIMEOUT,
         nonce,
-    )
-    .await
+        cancel,
+    );
+    limited(PAIRING_TIMEOUT, exchange).await
 }
 
 /// Koppeln als annehmende Seite (A).
@@ -223,7 +249,15 @@ async fn run(
     timeout: Duration,
     nonce: [u8; 32],
 ) -> Result<SyncPeer> {
-    let exchange = exchange(stream, role, own, store, requests, now, nonce);
+    let never = Cancel::default();
+    let exchange = exchange(stream, role, own, store, requests, now, nonce, &never);
+    limited(timeout, exchange).await
+}
+
+async fn limited(
+    timeout: Duration,
+    exchange: impl std::future::Future<Output = Result<SyncPeer>>,
+) -> Result<SyncPeer> {
     match tokio::time::timeout(timeout, exchange).await {
         Ok(r) => r,
         Err(_) => {
@@ -236,6 +270,7 @@ async fn run(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn exchange(
     stream: PairingStream,
     role: Role,
@@ -244,6 +279,7 @@ async fn exchange(
     requests: &mpsc::Sender<PairingRequest>,
     now: i64,
     nonce: [u8; 32],
+    cancel: &Cancel,
 ) -> Result<SyncPeer> {
     let PairingStream {
         io,
@@ -351,27 +387,53 @@ async fn exchange(
     // Bestätigung durch den Menschen. Die Antwort der Gegenstelle wird parallel gelesen: Lehnt
     // sie zuerst ab, bricht die Kopplung sofort ab.
     let (tx, mut rx) = oneshot::channel();
+    // Fällt mit dieser Funktion.
+    let (_running, over) = oneshot::channel();
     let request = PairingRequest {
         code,
         peer_name: peer.name.clone(),
         peer_fingerprint: peer_fp.clone(),
-        confirm: tx,
+        confirm: Some(tx),
+        over: Some(over),
     };
-    let peer_confirm = read_confirm(&mut r);
-    tokio::pin!(peer_confirm);
-    let mut peer_early = None;
+    // Nach einer Bestätigung schickt und schließt die Gegenstelle nichts, bis sie die Antwort hat.
+    // Kommt trotzdem etwas, ist sie weg: abgebrochen oder abgestürzt.
+    let (first_tx, mut first) = oneshot::channel();
+    let listen = async {
+        let answer = read_confirm(&mut r).await;
+        let confirmed = matches!(answer, Ok(true));
+        let _ = first_tx.send(answer);
+        if confirmed {
+            let _ = read_small(&mut r).await;
+        }
+    };
+    tokio::pin!(listen);
+    let (mut peer_early, mut listened) = (false, false);
     let own_ok = if requests.send(request).await.is_err() {
         // Niemand nimmt Anfragen an: Ablehnung.
         false
     } else {
-        tokio::select! {
-            ok = &mut rx => ok.unwrap_or(false),
-            peer_ok = &mut peer_confirm => {
-                if !peer_ok? {
-                    return Err(rejected_by_peer(RejectCode::Declined));
+        loop {
+            if peer_early && listened {
+                return Err(SyncError::rejected_as(
+                    RejectCode::Declined,
+                    tr!(
+                        "Das andere Gerät hat die Kopplung abgebrochen",
+                        "The other device cancelled the pairing"
+                    ),
+                ));
+            }
+            tokio::select! {
+                biased;
+                ok = &mut rx => break ok.unwrap_or(false),
+                _ = cancel.cancelled() => break false,
+                ok = &mut first, if !peer_early => {
+                    if !ok.unwrap_or_else(|_| Err(unexpected()))? {
+                        return Err(rejected_by_peer(RejectCode::Declined));
+                    }
+                    peer_early = true;
                 }
-                peer_early = Some(true);
-                rx.await.unwrap_or(false)
+                _ = &mut listen, if !listened => listened = true,
             }
         }
     };
@@ -379,9 +441,21 @@ async fn exchange(
     // Auch nach eigener Ablehnung die Antwort der Gegenstelle abwarten (oder ihr Ende): Wer
     // schließt, während ihre Nachricht ungelesen im Puffer liegt, setzt die Verbindung zurück,
     // und die Gegenstelle sähe nur einen Netzwerkfehler statt der Ablehnung.
-    let peer_ok = match peer_early {
-        Some(ok) => Ok(ok),
-        None => peer_confirm.await,
+    let mut withdrawn = false;
+    let peer_ok = if peer_early {
+        Ok(true)
+    } else {
+        loop {
+            tokio::select! {
+                biased;
+                ok = &mut first => break ok.unwrap_or_else(|_| Err(unexpected())),
+                _ = &mut listen, if !listened => listened = true,
+                _ = cancel.cancelled(), if !withdrawn => {
+                    withdrawn = true;
+                    let _ = w.shutdown().await;
+                }
+            }
+        }
     };
     let _ = w.shutdown().await;
     if !own_ok {
@@ -396,6 +470,9 @@ async fn exchange(
     // Restrisiko: Reißt die Verbindung ab, nachdem diese Seite `Confirm { true }` der
     // Gegenstelle gelesen hat, aber bevor die Gegenstelle unseres gelesen hat, ist nur diese
     // Seite gekoppelt. Erneutes Koppeln behebt das (vorhandener Eintrag wird aktualisiert).
+    if own.joining {
+        return Ok(new_peer(&peer, &peer_fp, now));
+    }
     save_peer(store, &peer, &peer_fp, now)
 }
 
@@ -432,21 +509,7 @@ fn save_peer(
     fingerprint: &str,
     now: i64,
 ) -> Result<SyncPeer> {
-    let fresh = SyncPeer {
-        device_id: peer.device_id.clone(),
-        name: peer.name.clone(),
-        fingerprint: fingerprint.to_string(),
-        // Leer: Eine schon bekannte Adresse bleibt erhalten (`save_paired_peer`).
-        address: String::new(),
-        acked: Default::default(),
-        last_seen: None,
-        last_sync: None,
-        last_error: String::new(),
-        app_version: peer.app_version.clone(),
-        schema_version: peer.schema_version,
-        paired_at: now,
-        last_check: None,
-    };
+    let fresh = new_peer(peer, fingerprint, now);
     // Prüft Entfernung und Übernahme einer fremden Kennung erneut, in derselben Transaktion wie
     // das Schreiben.
     let mut s = lock(store)?;
@@ -460,6 +523,25 @@ fn save_peer(
             Err(SyncError::rejected_as(code, text))
         }
         r => Ok(r?),
+    }
+}
+
+/// Eintrag für eine gerade gekoppelte Gegenstelle.
+fn new_peer(peer: &Hello, fingerprint: &str, now: i64) -> SyncPeer {
+    SyncPeer {
+        device_id: peer.device_id.clone(),
+        name: peer.name.clone(),
+        fingerprint: fingerprint.to_string(),
+        // Leer: Eine schon bekannte Adresse bleibt erhalten (`save_paired_peer`).
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: peer.app_version.clone(),
+        schema_version: peer.schema_version,
+        paired_at: now,
+        last_check: None,
     }
 }
 

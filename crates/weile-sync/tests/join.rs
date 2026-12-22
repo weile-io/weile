@@ -9,8 +9,8 @@ use common::*;
 use tokio::sync::mpsc;
 use weile_core::Store;
 use weile_sync::{
-    join, Identity, JoinError, JoinOutcome, JoinPhase, PairingRequest, RejectCode, SyncError,
-    TestHooks,
+    join, join_with, Cancel, Identity, JoinError, JoinOptions, JoinOutcome, JoinPhase,
+    PairingRequest, RejectCode, Running, SyncError, TestHooks,
 };
 
 /// Beantwortet die Kopplungsanfragen des Beitretenden mit `ok`.
@@ -722,4 +722,178 @@ async fn retry_reports_the_first_phase_again() {
             .unwrap_err();
         assert_eq!(*rx.borrow(), JoinPhase::WaitingForCode);
     }
+}
+
+/// A ohne automatische Antwort: Knoten, Bibliothek, Schlüssel und die ankommenden Anfragen.
+async fn undecided(
+    d: &Dir,
+    hooks: TestHooks,
+) -> (
+    Running,
+    Arc<Mutex<Store>>,
+    String,
+    mpsc::Receiver<PairingRequest>,
+) {
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    note(&mut sa, "A", now_ms() - MIN);
+    let store = Arc::new(Mutex::new(sa));
+    let config = config(&d.0, store.clone(), "dev-a", hooks);
+    let fingerprint = config.identity.fingerprint();
+    let run = weile_sync::start(config).await.unwrap();
+    run.allow_pairing(Some(Duration::from_secs(60)));
+    let requests = run.pairing_requests();
+    (run, store, fingerprint, requests)
+}
+
+/// B, schon früher unter anderem Schlüssel mit A gekoppelt. Die Prüfung sagt, ob alles ist wie vorher.
+fn paired_before(d: &Dir, fingerprint: &str) -> (Arc<Mutex<Store>>, impl Fn(&Store)) {
+    let mut s = open_lib(&d.0, "dev-b");
+    let library = s.ensure_library_id().unwrap();
+    let id = note(&mut s, "B", now_ms() - MIN);
+    s.add_sync_peer(&weile_core::SyncPeer {
+        device_id: "dev-a".into(),
+        name: "alt".into(),
+        fingerprint: fingerprint.into(),
+        address: "192.0.2.1:1".into(),
+        acked: Default::default(),
+        last_seen: Some(7),
+        last_sync: Some(6),
+        last_error: String::new(),
+        app_version: "0.2.0".into(),
+        schema_version: 18,
+        paired_at: 1,
+        last_check: None,
+    })
+    .unwrap();
+    let peers = s.sync_peers().unwrap();
+    let unchanged = move |s: &Store| {
+        assert_eq!(s.library_id().unwrap().as_ref(), Some(&library));
+        assert_eq!(s.device_id(), "dev-b");
+        assert!(s.get_document(&id).is_ok());
+        assert_eq!(s.sync_peers().unwrap(), peers);
+    };
+    (Arc::new(Mutex::new(s)), unchanged)
+}
+
+/// Abbruch, während beide noch überlegen, nachdem B schon bestätigt hat und während des
+/// Schnappschusses: A behält B nie, und Bs Bibliothek samt ihren Gegenstellen ist wie vorher.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancel_leaves_nothing_behind() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for (confirmed, snapshot) in [(false, false), (true, false), (true, true)] {
+        let d = tmp("join-cancel");
+        let hold = Arc::new(AtomicBool::new(true));
+        let _release = Release(hold.clone());
+        let hooks = TestHooks {
+            hold_snapshot: Some(hold.clone()),
+            ..Default::default()
+        };
+        let (a, store_a, fp, mut at_a) = undecided(&d, hooks.clone()).await;
+        let (store_b, unchanged) = paired_before(&d, &fp);
+        let config_b = config(&d.0, store_b.clone(), "dev-b", TestHooks::default());
+        let (tx, mut at_b) = mpsc::channel(1);
+        let cancel = Cancel::default();
+        let (c, cfg, addr) = (cancel.clone(), d.0.join("cfg-b"), a.addr);
+        let joining = tokio::spawn(async move {
+            let options = JoinOptions {
+                cancel: Some(&c),
+                ..Default::default()
+            };
+            join_with(&config_b, &cfg, addr, &tx, options).await
+        });
+        let asked_a: PairingRequest = at_a.recv().await.unwrap();
+        let mut asked_b: PairingRequest = at_b.recv().await.unwrap();
+        if confirmed {
+            asked_b.confirm(true);
+            // Meist ist die Bestätigung dann drüben; richtig ist das Ergebnis so oder so.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        } else {
+            tokio::spawn(async move { asked_b.ended().await });
+        }
+        let asked_a = if snapshot {
+            asked_a.confirm(true);
+            wait_until(Duration::from_secs(10), "Schnappschuss verlangt", || {
+                hooks.stats.held_snapshots.load(Ordering::SeqCst) >= 1
+            })
+            .await;
+            assert_eq!(store_a.lock().unwrap().sync_peers().unwrap().len(), 1);
+            None
+        } else {
+            Some(asked_a)
+        };
+        assert!(cancel.cancel());
+        let e = tokio::time::timeout(Duration::from_secs(20), joining)
+            .await
+            .expect("kein Hängen")
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(e.error, SyncError::Cancelled), "{e:?}");
+        assert_eq!((e.key_given_up, e.replaced), (snapshot, false));
+        assert_eq!(e.still_paired, None);
+        if let Some(mut asked) = asked_a {
+            // Die Frage auf A verschwindet; eine späte Antwort ändert nichts mehr.
+            tokio::time::timeout(Duration::from_secs(20), asked.ended())
+                .await
+                .expect("Frage auf A bleibt stehen");
+            asked.confirm(true);
+        }
+        assert!(store_a.lock().unwrap().sync_peers().unwrap().is_empty());
+        unchanged(&store_b.lock().unwrap());
+        assert!(!d.0.join("backups").exists());
+        assert!(!d.0.join("dev-b/weile.db.sync-part").exists());
+    }
+}
+
+/// Der Haken vor dem Ersetzen bekommt beide neuen Kennungen, solange noch nichts ersetzt ist. Lehnt
+/// er ab, bleibt alles wie vorher; danach lässt sich der Beitritt nicht mehr abbrechen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn before_replace_comes_first_and_can_refuse() {
+    let d = tmp("join-prepare");
+    let (a, store_b, _id_b, library_b) = two(&d).await;
+    let cfg = d.0.join("cfg-b");
+    let cancel = Cancel::default();
+    let late = cancel.clone();
+    let hooks = TestHooks {
+        before_replace: Some(Arc::new(move || {
+            assert!(!late.cancel(), "Abbruch beim Ersetzen");
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks.clone());
+    let refuse = JoinOptions {
+        before_replace: Some(Box::new(|_, _| Err("Schlüsselbund voll".into()))),
+        ..Default::default()
+    };
+    let e = join_with(&config_b, &cfg, a.run.addr, &confirmer(true), refuse)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("Schlüsselbund voll"), "{e}");
+    assert!(e.key_given_up && !e.replaced && e.still_paired.is_none());
+    assert_eq!(store_b.lock().unwrap().library_id().unwrap(), library_b);
+    assert!(!d.0.join("backups").exists());
+
+    a.allow();
+    let config_b = config(&d.0, store_b.clone(), "dev-b", hooks);
+    let seen = Arc::new(Mutex::new(None));
+    let (s, store) = (seen.clone(), store_b.clone());
+    let options = JoinOptions {
+        cancel: Some(&cancel),
+        before_replace: Some(Box::new(move |library, device| {
+            let open = store.lock().unwrap().library_id().unwrap();
+            *s.lock().unwrap() = Some((library, device, open));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let outcome = join_with(&config_b, &cfg, a.run.addr, &confirmer(true), options)
+        .await
+        .unwrap();
+    let (library, device, open) = seen.lock().unwrap().take().unwrap();
+    assert_eq!(open, library_b, "noch die bisherige");
+    assert_eq!(device, outcome.device_id);
+    let s = store_b.lock().unwrap();
+    assert_eq!(s.library_id().unwrap(), Some(library));
+    assert_eq!(s.device_id(), device);
 }

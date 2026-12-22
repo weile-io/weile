@@ -866,6 +866,7 @@ fn copy_error(e: &SyncError) -> SyncError {
         SyncError::Damaged(t) => SyncError::Damaged(t.clone()),
         SyncError::Unavailable(t) => SyncError::Unavailable(t.clone()),
         SyncError::StillEditing => SyncError::StillEditing,
+        SyncError::Cancelled => SyncError::Cancelled,
         SyncError::Core(c) => SyncError::Protocol(c.to_string()),
     }
 }

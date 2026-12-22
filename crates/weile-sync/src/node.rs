@@ -69,7 +69,7 @@ use crate::pairing::{
 };
 use crate::session::{self, covers, Out, DEAD_AFTER, FAREWELL, PING_EVERY};
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
-use crate::{Identity, RejectCode, Result, SyncError};
+use crate::{Cancel, Identity, RejectCode, Result, SyncError};
 
 /// Vorgabe für [`Config::poll_ms`]: So oft prüft eine Sitzung den eigenen Versionsvektor.
 pub const DEFAULT_POLL_MS: u64 = 250;
@@ -94,6 +94,8 @@ const LEAVE_RECHECK: Duration = Duration::from_secs(1);
 const MAX_PAIRING_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// Höchstens so viele eingehende Verbindungen zugleich vor dem Ende des TLS-Handshakes.
 pub const MAX_PRE_AUTH: usize = 16;
+/// So lange wartet eine abgebrochene Kopplung noch auf die Antwort der Gegenstelle.
+const CANCEL_WAIT: Duration = Duration::from_secs(3);
 /// Höchstlänge (Zeichen) von `last_error`.
 const MAX_ERROR_TEXT: usize = 400;
 /// Wartezeit vor dem ersten erneuten Verbindungsversuch; sie verdoppelt sich je Fehlschlag.
@@ -383,7 +385,9 @@ impl Running {
     ///
     /// Der Aufrufer darf die Bibliothek (`Config::store`) dabei nicht gesperrt halten: Die
     /// Sitzungen brauchen sie, um zu enden, und `stop` liefe in seine Zeitgrenzen.
-    pub async fn stop(self) {
+    ///
+    /// Andere Aufrufe dürfen dabei laufen; sie enden dann mit einem Fehler.
+    pub async fn stop(&self) {
         self.node.stop_and_wait().await;
     }
 
@@ -405,7 +409,13 @@ impl Running {
     /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). Der Code erscheint
     /// auf beiden Seiten als [`PairingRequest`].
     pub async fn pair(&self, address: SocketAddr) -> Result<()> {
-        self.node.pair(address, false).await?;
+        self.pair_with(address, &Cancel::default()).await
+    }
+
+    /// Wie [`Running::pair`], lässt sich mit `cancel` abbrechen, solange nicht beide bestätigt
+    /// haben; sonst ist die Kopplung gelungen (`Ok`).
+    pub async fn pair_with(&self, address: SocketAddr, cancel: &Cancel) -> Result<()> {
+        self.node.pair(address, false, cancel).await?;
         Ok(())
     }
 
@@ -1111,17 +1121,43 @@ impl Node {
     /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). `joining`: Dieses
     /// Gerät will die Bibliothek der Gegenstelle übernehmen; die Begrüßung trägt dann keine
     /// eigene Bibliothekskennung. Eine normale Kopplung schickt sie immer mit.
-    pub(crate) async fn pair(&self, address: SocketAddr, joining: bool) -> Result<SyncPeer> {
+    pub(crate) async fn pair(
+        &self,
+        address: SocketAddr,
+        joining: bool,
+        cancel: &Cancel,
+    ) -> Result<SyncPeer> {
         let _slot = self.pairing_slot().ok_or_else(pairing_busy)?;
-        let mut tcp = timed(TcpStream::connect(address)).await??;
-        timed(tcp.write_all(&[PREFACE_PAIR])).await??;
-        let stream = timed(PairingStream::connect(&self.identity, tcp)).await??;
-        let hello = if joining {
-            self.hello_joining()
-        } else {
-            self.hello(false).await?
+        let connect = async {
+            let mut tcp = timed(TcpStream::connect(address)).await??;
+            timed(tcp.write_all(&[PREFACE_PAIR])).await??;
+            let stream = timed(PairingStream::connect(&self.identity, tcp)).await??;
+            let hello = if joining {
+                self.hello_joining()
+            } else {
+                self.hello(false).await?
+            };
+            Ok((stream, hello))
         };
-        let peer = pair_as_initiator(stream, &hello, &self.store, &self.pair_tx, now_ms()).await?;
+        // Bis hierher weiß das andere Gerät von nichts.
+        let (stream, hello) = cancel.or(connect).await?;
+        let (store, requests) = (&self.store, &self.pair_tx);
+        let pairing = pair_as_initiator(stream, &hello, store, requests, now_ms(), cancel);
+        // Der Abbruch soll geordnet enden; antwortet niemand mehr, dann eben so.
+        let too_long = async {
+            cancel.cancelled().await;
+            tokio::time::sleep(CANCEL_WAIT).await;
+        };
+        let peer = tokio::select! {
+            r = pairing => r.map_err(|e| {
+                if cancel.is_cancelled() {
+                    SyncError::Cancelled
+                } else {
+                    e
+                }
+            })?,
+            _ = too_long => return Err(SyncError::Cancelled),
+        };
         self.close_pairing();
         Ok(peer)
     }
