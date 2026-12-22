@@ -844,9 +844,14 @@ order; details in the sections named.
   hidden). **Not verified:** turning it on and off via the UI in the real app, "Regenerate"
   (restart on the same port, with up to 1 s of retries), reloading the timeline in the real app,
   macOS and Windows (Linux only).
-- **Claude Desktop:** custom connectors there are (training knowledge, not verified) connected
-  from the provider's servers and cannot reach `127.0.0.1`. Locally it would work via the config
-  file with a stdio bridge such as `mcp-remote`. Not tried.
+- **Claude Desktop (22.12.2026):** `weile --mcp-stdio` (ARCHITECTURE.md 6.9). Verified: tests of
+  the bridge against the real HTTP server (started before Weile, new token and port, proxy, 10 MB
+  attachment, broken connection) and of the program over stdin/stdout; on Linux/Xvfb the real app
+  with the bridge as a second process (create and search a note, message after a crash). **Not
+  verified:** with Claude Desktop itself on any system; Windows, where the release build is a GUI
+  program – the Bundle workflow checks that with `scripts/check-mcp-stdio.sh`, but has not run since;
+  the AppImage; App Translocation on macOS. One blog post reports that the Store version on Windows
+  reads a different configuration file than "Edit Config" opens; not checked.
 - **Known reports about Claude Code:** in individual issues the `Authorization` header is not
   sent, or Claude Code falls back to OAuth. This did not happen with 2.1.340.
 - **Privacy:** whatever an agent reads leaves the machine (provider of the language model).

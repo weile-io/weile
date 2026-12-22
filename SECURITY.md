@@ -38,7 +38,8 @@ Weile is a local desktop app, but some parts accept input from outside the app's
   pairing, the handshake or the checks of received data are very welcome.
 
 Notes, contact details and the MCP token are stored unencrypted in the database by design
-(6.9, 6.11); Weile relies on disk encryption. Reports that only restate this are out of scope.
+(6.9, 6.11), and while agent access is on, the token is also in `agent.json` in the app's config
+folder; Weile relies on disk encryption. Reports that only restate this are out of scope.
 
 ## Sync between devices
 

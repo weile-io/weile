@@ -16,6 +16,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Added
 
+- **Claude Desktop** can use the notes: Settings → AI agents shows a block for its configuration
+  file. Claude Desktop then starts Weile as a bridge (`--mcp-stdio`, no window) to the running app;
+  nothing else has to be installed, and the same permissions and access log apply. A new token or
+  port needs no change in Claude Desktop.
 - **Second backup location** (Settings → Data → Backups, desktop): a verified copy of every
   backup, with attachments, in a second folder – typically a cloud folder (iCloud Drive, Dropbox,
   OneDrive, Nextcloud …) or another disk – so a failed disk no longer takes the backups with it.

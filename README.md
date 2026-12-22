@@ -125,6 +125,23 @@ ready-made command for Claude Code:
 claude mcp add --transport http weile http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"
 ```
 
+For **Claude Desktop**, Settings show a ready-made block for its configuration file (Claude
+Desktop: Settings → Developer → Edit Config):
+
+```json
+{
+  "mcpServers": {
+    "weile": { "command": "<path to Weile>", "args": ["--mcp-stdio"] }
+  }
+}
+```
+
+If `mcpServers` is already there, add only the `weile` entry; then quit Claude Desktop completely
+and start it again. It starts Weile a second time without a window, as a bridge to the running app,
+so nothing else has to be installed and the token stays out of the file. Weile has to be running
+for the tools to work; the order of starting does not matter. On Windows, quit Claude Desktop before
+updating Weile, because the bridge keeps the program file in use.
+
 Tools: `search_notes`, `list_notes`, `read_note` (Markdown; earlier states with `at`),
 `context_around` (close in time, edited in parallel, backlinks), `note_history`, `list_topics`,
 `list_tasks` (phase, due date, overdue; filter by phase, due date or text), `list_tags`,
