@@ -1,8 +1,9 @@
 //! Anhänge (ARCHITECTURE.md 6.11, F23).
 //!
 //! - Dateien liegen unveränderlich unter `<attachments>/<ab>/<sha256>.<endung>`; Doppeltes liegt
-//!   nur einmal da. Erst die Datei schreiben (über eine Temporärdatei und Umbenennen), dann den
-//!   Datenbankeintrag.
+//!   nur einmal da. Erst die Datei schreiben (über eine Temporärdatei in [`PART_DIR`] und
+//!   Umbenennen), dann den Datenbankeintrag. Hashen und Schreiben brauchen den `Store` nicht
+//!   ([`PreparedFile`]).
 //! - Blöcke verweisen mit `url = "attachment:<sha256>"`. Alte Fassungen verweisen dauerhaft auf
 //!   den richtigen Inhalt.
 //! - Eine Datei wird erst gelöscht, wenn kein Block und keine Fassung mehr auf sie verweist
@@ -12,11 +13,13 @@
 use crate::tr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::in_use::InUse;
 use crate::sync::log::ChangeKind;
 use crate::sync::sets;
 use crate::{Error, Result};
@@ -25,7 +28,7 @@ use crate::{Error, Result};
 pub const URL_PREFIX: &str = "attachment:";
 /// Größter Anhang (die Datei geht als Ganzes durch den Speicher).
 pub const MAX_SIZE: usize = 512 * 1024 * 1024;
-/// Unterordner der Anhänge für angefangene Übertragungen. Kommt nie in Sicherungen und Kopien.
+/// Unterordner der Anhänge für alles, was noch nicht fertig abgelegt ist. Kommt nie in Sicherungen und Kopien.
 pub const PART_DIR: &str = ".part";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,13 +183,21 @@ pub fn exif_taken_at(bytes: &[u8]) -> Option<String> {
     })
 }
 
-/// SHA-256 einer Datei in Hex, gelesen in Stücken; schreibt die Bytes nebenbei nach `copy`.
-fn sha256_file(path: &Path, mut copy: Option<&mut std::fs::File>) -> Result<String> {
+/// SHA-256 einer Datei in Hex, gelesen in Stücken; schreibt die Bytes nebenbei nach `copy`. Ist
+/// `stopped` gesetzt, endet es nach dem laufenden Stück mit `Error::Io` (`Interrupted`).
+fn sha256_file(
+    path: &Path,
+    mut copy: Option<&mut std::fs::File>,
+    stopped: &AtomicBool,
+) -> Result<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
+        if stopped.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
         let n = f.read(&mut buf)?;
         if n == 0 {
             break;
@@ -223,14 +234,21 @@ pub struct CheckedFile {
 
 impl CheckedFile {
     /// Prüft `src`; passt ihr SHA-256 nicht zu `hash`, kommt `Error::Invalid`, und `src` bleibt.
-    /// `dir` ist der Ordner der Anhänge.
-    pub fn check(dir: &Path, hash: &str, src: &Path) -> Result<CheckedFile> {
-        Self::check_by(dir, hash, src, true)
+    /// `dir` ist der Ordner der Anhänge. Wird `stopped` gesetzt, endet die Prüfung bald mit
+    /// `Error::Io` (`Interrupted`); auch dann bleibt `src`.
+    pub fn check(dir: &Path, hash: &str, src: &Path, stopped: &AtomicBool) -> Result<CheckedFile> {
+        Self::check_by(dir, hash, src, true, stopped)
     }
 
     /// `try_rename = false` tut so, als läge `src` auf einem anderen Dateisystem: Dann wird
     /// kopiert und die Kopie geprüft.
-    fn check_by(dir: &Path, hash: &str, src: &Path, try_rename: bool) -> Result<CheckedFile> {
+    fn check_by(
+        dir: &Path,
+        hash: &str,
+        src: &Path,
+        try_rename: bool,
+        stopped: &AtomicBool,
+    ) -> Result<CheckedFile> {
         if !is_hash(hash) {
             return Err(not_an_attachment(hash));
         }
@@ -238,17 +256,17 @@ impl CheckedFile {
         std::fs::create_dir_all(&parts)?;
         let mut checked = CheckedFile {
             hash: hash.to_string(),
-            file: parts.join(format!("{hash}.{}.tmp", uuid::Uuid::now_v7())),
+            file: parts.join(temp_name(hash)),
             origin: src.to_path_buf(),
             copied: false,
             placed: false,
         };
         checked.copied = !try_rename || std::fs::rename(src, &checked.file).is_err();
         let got = if !checked.copied {
-            sha256_file(&checked.file, None)?
+            sha256_file(&checked.file, None, stopped)?
         } else {
             let mut out = std::fs::File::create(&checked.file)?;
-            let got = sha256_file(src, Some(&mut out))?;
+            let got = sha256_file(src, Some(&mut out), stopped)?;
             out.sync_all()?;
             got
         };
@@ -272,6 +290,72 @@ impl Drop for CheckedFile {
         {
             let _ = std::fs::remove_file(&self.file);
         }
+    }
+}
+
+/// Name in [`PART_DIR`] für eine Datei mit dem Inhalt `hash` in Arbeit.
+fn temp_name(hash: &str) -> String {
+    format!("{hash}.{}.tmp", uuid::Uuid::now_v7())
+}
+
+/// Neuer Anhang: schon gehasht und in den Ordner der Anhänge geschrieben ([`PART_DIR`]), bereit
+/// für [`crate::Store::add_prepared`]. Beides dauert bei großen Dateien und braucht den `Store`
+/// nicht. Wird er nicht aufgenommen, verschwindet die Datei beim Fallenlassen.
+#[derive(Debug)]
+pub struct PreparedFile {
+    hash: String,
+    name: String,
+    mime: String,
+    ext: String,
+    size: i64,
+    taken_at: Option<String>,
+    file: PathBuf,
+    /// Das Aufräumen beim Start des Abgleichs verschont die Datei.
+    _in_use: InUse,
+}
+
+impl PreparedFile {
+    /// `dir` ist der Ordner der Anhänge ([`crate::Store::attachments_dir`]).
+    pub fn write(dir: &Path, name: &str, mime: &str, bytes: &[u8]) -> Result<PreparedFile> {
+        if bytes.len() > MAX_SIZE {
+            return Err(Error::Invalid(tr!(
+                "„{name}“ ist zu groß (höchstens {} MB)",
+                "“{name}” is too large (at most {} MB)",
+                MAX_SIZE / 1024 / 1024
+            )));
+        }
+        let hash = sha256_hex(bytes);
+        let name = name.trim();
+        let name = if name.is_empty() { "Datei" } else { name };
+        let ext = extension(name);
+        let mime = match mime.trim() {
+            "" | "application/octet-stream" => guess_mime(&ext).to_string(),
+            m => m.to_string(),
+        };
+        let parts = dir.join(PART_DIR);
+        std::fs::create_dir_all(&parts)?;
+        let file = parts.join(temp_name(&hash));
+        let prepared = PreparedFile {
+            _in_use: InUse::new(file.clone()),
+            hash,
+            name: name.to_string(),
+            mime,
+            ext,
+            size: bytes.len() as i64,
+            taken_at: exif_taken_at(bytes),
+            file,
+        };
+        let mut f = std::fs::File::create(&prepared.file)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(prepared)
+    }
+}
+
+impl Drop for PreparedFile {
+    fn drop(&mut self) {
+        // Aufgenommen ist sie nicht mehr hier.
+        let _ = std::fs::remove_file(&self.file);
     }
 }
 
@@ -302,7 +386,9 @@ impl crate::Store {
         })
     }
 
-    /// Speichert eine Datei als Anhang (oder findet die vorhandene mit gleichem Inhalt).
+    /// Speichert eine Datei als Anhang (oder findet die vorhandene mit gleichem Inhalt). Hasht und
+    /// schreibt sie dabei: Wer einen gemeinsamen `Store` gesperrt hält, nimmt für Dateien des
+    /// Nutzers [`PreparedFile::write`] vor der Sperre und darunter [`Self::add_prepared`].
     pub fn add_attachment(
         &mut self,
         name: &str,
@@ -310,54 +396,38 @@ impl crate::Store {
         bytes: &[u8],
         now: i64,
     ) -> Result<Added> {
-        if bytes.len() > MAX_SIZE {
-            return Err(Error::Invalid(tr!(
-                "„{name}“ ist zu groß (höchstens {} MB)",
-                "“{name}” is too large (at most {} MB)",
-                MAX_SIZE / 1024 / 1024
-            )));
-        }
-        let dir = self.attachments_dir()?.to_path_buf();
-        let hash = sha256_hex(bytes);
-        let name = name.trim();
-        let name = if name.is_empty() { "Datei" } else { name };
-        let ext = extension(name);
-        let mime = match mime.trim() {
-            "" | "application/octet-stream" => guess_mime(&ext).to_string(),
-            m => m.to_string(),
+        let file = PreparedFile::write(self.attachments_dir()?, name, mime, bytes)?;
+        self.add_prepared(file, now)
+    }
+
+    /// Nimmt eine geschriebene Datei als Anhang auf (oder findet den vorhandenen mit gleichem
+    /// Inhalt): nur noch Umbenennen und Eintragen.
+    pub fn add_prepared(&mut self, file: PreparedFile, now: i64) -> Result<Added> {
+        let hash = file.hash.as_str();
+        let existing = self.attachment(hash).ok();
+        let ext = match &existing {
+            Some(_) => self.attachment_ext(hash)?,
+            None => file.ext.clone(),
         };
-        let existing = self.attachment(&hash).ok();
-        let ext_on_disk = match &existing {
-            Some(_) => self.attachment_ext(&hash)?,
-            None => ext.clone(),
-        };
-        let path = file_path(&dir, &hash, &ext_on_disk);
+        let path = file_path(self.attachments_dir()?, hash, &ext);
         if !path.is_file() {
-            // Erst die Datei, dann der Eintrag; Umbenennen macht das Schreiben atomar.
-            let parent = path.parent().expect("Unterordner");
-            std::fs::create_dir_all(parent)?;
-            let tmp = parent.join(format!(".{hash}.tmp"));
-            {
-                let mut f = std::fs::File::create(&tmp)?;
-                f.write_all(bytes)?;
-                f.sync_all()?;
-            }
-            std::fs::rename(&tmp, &path)?;
+            // Erst die Datei, dann der Eintrag; Umbenennen lässt sie nur vollständig erscheinen.
+            std::fs::create_dir_all(path.parent().expect("Unterordner"))?;
+            std::fs::rename(&file.file, &path)?;
         }
         if existing.is_none() {
             let tx = self.conn.transaction()?;
             let rec = serde_json::json!({
-                "hash": hash, "name": name, "mime": mime, "ext": ext_on_disk,
-                "size": bytes.len() as i64, "created_at": now,
+                "hash": hash, "name": file.name, "mime": file.mime, "ext": ext,
+                "size": file.size, "created_at": now,
             });
             sets::insert_local(&tx, &mut self.stamper, ChangeKind::Attachment, rec, now)?;
             tx.commit()?;
         }
-        let attachment = self.attachment(&hash)?;
         Ok(Added {
             url: format!("{URL_PREFIX}{hash}"),
-            taken_at: exif_taken_at(bytes),
-            attachment,
+            taken_at: file.taken_at.clone(),
+            attachment: self.attachment(hash)?,
         })
     }
 
@@ -520,7 +590,12 @@ impl crate::Store {
     pub fn store_attachment_file(&mut self, hash: &str, src: &Path) -> Result<()> {
         self.attachment(hash)?;
         let dir = self.attachments_dir()?.to_path_buf();
-        self.place_attachment_file(CheckedFile::check(&dir, hash, src)?)
+        self.place_attachment_file(CheckedFile::check(
+            &dir,
+            hash,
+            src,
+            &AtomicBool::new(false),
+        )?)
     }
 
     /// Legt eine geprüfte Datei ab. Die Metadaten müssen da sein (sonst `Error::NotFound`). Am
@@ -654,6 +729,9 @@ mod tests {
         assert_eq!(hash_of_url("https://x"), None);
     }
 
+    /// Niemand hält an.
+    static RUN: AtomicBool = AtomicBool::new(false);
+
     fn files(dir: &Path) -> Vec<String> {
         let entries = std::fs::read_dir(dir).unwrap();
         entries
@@ -670,13 +748,13 @@ mod tests {
         let parts = att.join(PART_DIR);
         for try_rename in [true, false] {
             std::fs::write(&src, b"anders").unwrap();
-            let wrong = CheckedFile::check_by(&att, &hash, &src, try_rename).unwrap_err();
+            let wrong = CheckedFile::check_by(&att, &hash, &src, try_rename, &RUN).unwrap_err();
             assert!(matches!(wrong, Error::Invalid(_)));
             assert_eq!(std::fs::read(&src).unwrap(), b"anders");
             assert_eq!(files(&parts), Vec::<String>::new());
 
             std::fs::write(&src, b"inhalt").unwrap();
-            let checked = CheckedFile::check_by(&att, &hash, &src, try_rename).unwrap();
+            let checked = CheckedFile::check_by(&att, &hash, &src, try_rename, &RUN).unwrap();
             // Nicht abgelegt: zurück.
             drop(checked);
             assert_eq!(std::fs::read(&src).unwrap(), b"inhalt");
@@ -703,7 +781,7 @@ mod tests {
                 std::fs::remove_file(&target).unwrap();
             }
             std::fs::write(&src, b"inhalt").unwrap();
-            let checked = CheckedFile::check_by(&att, &hash, &src, false).unwrap();
+            let checked = CheckedFile::check_by(&att, &hash, &src, false, &RUN).unwrap();
             // Beides lässt sich danach nicht mehr löschen: Es ist schon weg.
             std::fs::remove_file(&src).unwrap();
             if present {
@@ -711,6 +789,48 @@ mod tests {
             }
             s.place_attachment_file(checked).unwrap();
             assert_eq!(std::fs::read(&target).unwrap(), b"inhalt");
+            assert_eq!(files(&att.join(PART_DIR)), Vec::<String>::new());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Eine geschriebene Datei gilt bis zur Aufnahme als benutzt und verschwindet, wenn sie nicht
+    /// aufgenommen wird.
+    #[test]
+    fn prepared_files_are_in_use_until_added() {
+        let dir = std::env::temp_dir().join(format!("weile-prep-{}", uuid::Uuid::now_v7()));
+        let mut s = crate::Store::open_in_memory()
+            .unwrap()
+            .with_attachments_dir(dir.clone());
+        let write = || PreparedFile::write(&dir, " a.TXT", "", b"inhalt").unwrap();
+        let dropped = write();
+        let file = dropped.file.clone();
+        assert!(file.is_file() && crate::in_use::busy().contains(&file));
+        drop(dropped);
+        assert!(!file.exists() && !crate::in_use::busy().contains(&file));
+        let first = s.add_prepared(write(), 1).unwrap();
+        assert_eq!(first.attachment.name, "a.TXT");
+        assert_eq!(first.attachment.mime, "text/plain");
+        // Der gleiche Inhalt noch einmal: Der vorhandene bleibt.
+        assert_eq!(s.add_prepared(write(), 2).unwrap(), first);
+        let path = s.attachment_path(&first.attachment.hash).unwrap().1;
+        assert_eq!(std::fs::read(path).unwrap(), b"inhalt");
+        assert_eq!(files(&dir.join(PART_DIR)), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Angehalten: Die Prüfung endet, die Quelle bleibt.
+    #[test]
+    fn check_stops_between_two_reads() {
+        let dir = std::env::temp_dir().join(format!("weile-stop-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (hash, att, src) = (sha256_hex(b"inhalt"), dir.join("att"), dir.join("quelle"));
+        std::fs::write(&src, b"inhalt").unwrap();
+        for try_rename in [true, false] {
+            let stopped = AtomicBool::new(true);
+            let e = CheckedFile::check_by(&att, &hash, &src, try_rename, &stopped).unwrap_err();
+            assert!(matches!(e, Error::Io(e) if e.kind() == std::io::ErrorKind::Interrupted));
+            assert_eq!(std::fs::read(&src).unwrap(), b"inhalt");
             assert_eq!(files(&att.join(PART_DIR)), Vec::<String>::new());
         }
         let _ = std::fs::remove_dir_all(&dir);

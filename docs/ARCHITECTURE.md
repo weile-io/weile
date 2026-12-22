@@ -1337,11 +1337,11 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
   creates it atomically (temp file, rename). `device::open_library_store` opens the library and
   assigns the device (`Store::with_device`); the app calls it in `open_at` (`src-tauri/src/library.rs`).
   If `device.json` cannot be read or written, the store stays without a device
-  (`device_id() == ""`). `formerIds` keeps the last 10 replaced IDs; none of them can become the
+  (`device_id() == ""`); an unreadable file is never overwritten, because it holds the former IDs. `formerIds` keeps the last 10 replaced IDs; none of them can become the
   current one again (only a change the library did not follow is undone, `device::take_back`).
   Backups made while opening already carry the device tag; pruning covers the tags of the current
-  and former IDs (`Store::device_tags`). In the second backup location nothing else is touched, not
-  even backups without a tag.
+  and former IDs (`Store::device_tags`). In the second backup location nothing else is touched;
+  backups of this library without a tag may be from another device and stay there for 12 months.
 - **Settings:** every key is in exactly one of `library::DEVICE_SETTINGS`, `SHARED_SETTINGS`
   (named only, synced from stage 5) and `LIBRARY_SETTINGS`. The tests in
   `src-tauri/src/setting_keys.rs` read the sources of all crates, the app and the front end and
@@ -1565,8 +1565,13 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   "library not available" and the placeholder refuses writes). A checks before the snapshot and
   before every chunk that B was not removed meanwhile. B then stores A as a peer in the new library and fetches the attachments. `Running::stop` waits
   for (and interrupts) a snapshot or hash check that runs without the lock, so the app may move the
-  library afterwards. `start` sweeps leftover `.snapshot-*.tmp` and `attachments/.part/*` except
-  files in use in this process; `.part` is never copied into backups or library copies. If joining
+  library afterwards; the caller must not hold the store mutex during `stop`. `start` sweeps
+  leftover `.snapshot-*.tmp`, `weile.db.sync-part`, `weile.db.join.tmp` and those files in
+  `attachments/.part/` whose attachment is not missing any more, except files in use in this
+  process (`weile_core::in_use`). Parts that are still needed stay, so a transfer resumes after an
+  app restart; a file stranded while it was hashed (`<hash>.<uuid>.tmp`) goes back to `<hash>`. If
+  the library cannot be read, nothing is swept. `.part` is never copied into backups or library
+  copies. If joining
   fails after pairing, the pairing stays on both sides (see OPEN_ITEMS 2l).
 - **Check and repair:** `Running::check_now(device)` runs `PRAGMA integrity_check` on both sides
   (damaged → nothing is compared, `last_error`), compares the root, descends through the buckets

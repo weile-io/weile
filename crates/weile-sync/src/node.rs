@@ -83,8 +83,8 @@ const PREFACE_PAIR: u8 = b'P';
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange wartet `stop` auf das geordnete Ende der Verbindungen, dann wird abgebrochen.
 const STOP_GRACE: Duration = Duration::from_secs(2);
-/// So lange wartet `stop` höchstens auf Arbeit an Dateien, die sich nicht abbrechen lässt (die
-/// Prüfung eines großen Anhangs dauert wenige Sekunden).
+/// So lange wartet `stop` höchstens auf Arbeit an Dateien, nachdem es sie abgebrochen hat. Meist
+/// endet sie sofort; nicht abbrechen lässt sich nur, was SQLite oder das Dateisystem gerade tut.
 const WORK_WAIT: Duration = Duration::from_secs(30);
 /// So lange wartet eine Abmeldung (`Leave`) höchstens auf das `Left` der Gegenstellen.
 pub(crate) const LEAVE_WAIT: Duration = Duration::from_secs(5);
@@ -290,6 +290,9 @@ pub struct TestHooks {
     /// Solange gesetzt, gilt ein vollständiger Anhang als noch nicht fertig geprüft
     /// (`TestStats::held_hashes` zählt die wartenden).
     pub hold_hash: Option<Arc<AtomicBool>>,
+    /// Solange gesetzt, kommt das Hashen eines vollständigen Anhangs nicht voran; nur `stop`
+    /// beendet es dann (`TestStats::held_hashes` zählt mit).
+    pub stall_hash: Option<Arc<AtomicBool>>,
     /// Sammelt alle Phasen eines Beitritts (`watch` behält nur die letzte).
     pub join_phases: Option<Arc<Mutex<Vec<crate::JoinPhase>>>>,
     pub stats: Arc<TestStats>,
@@ -335,7 +338,7 @@ pub struct TestStats {
     pub gc_runs: AtomicUsize,
     /// Schnappschüsse, deren Erzeugen wegen `hold_snapshot` gewartet hat.
     pub held_snapshots: AtomicUsize,
-    /// Anhänge, deren Prüfung wegen `hold_hash` gewartet hat.
+    /// Anhänge, deren Prüfung wegen `hold_hash` oder `stall_hash` gewartet hat.
     pub held_hashes: AtomicUsize,
     /// Gesendete Nachrichten je Art (`t`).
     pub sent: Mutex<BTreeMap<String, usize>>,
@@ -359,8 +362,15 @@ pub struct Running {
 }
 
 impl Running {
-    /// Beendet Lauschen und Sitzungen (Sitzungen verabschieden sich mit `Bye`) und wartet kurz
-    /// auf ihr Ende.
+    /// Beendet Lauschen und Sitzungen und wartet auf ihr Ende: Sitzungen verabschieden sich mit
+    /// `Bye` (höchstens 2 s, dann werden sie abgebrochen). Arbeit an Dateien der Bibliothek ohne
+    /// ihre Sperre (Hashen, Schnappschuss, Prüfung) wird abgebrochen und meist sofort fertig;
+    /// gewartet wird darauf höchstens 30 s. Danach fasst der Knoten die Bibliothek nicht mehr an.
+    /// Nur wenn diese Zeit nicht reicht (Datenträger antwortet nicht), kann noch Arbeit laufen; das
+    /// meldet `stop` nicht.
+    ///
+    /// Der Aufrufer darf die Bibliothek (`Config::store`) dabei nicht gesperrt halten: Die
+    /// Sitzungen brauchen sie, um zu enden, und `stop` liefe in seine Zeitgrenzen.
     pub async fn stop(self) {
         self.node.stop_and_wait().await;
     }
@@ -703,21 +713,24 @@ impl Drop for Running {
 }
 
 /// Startet den Knoten: lauscht auf `config.listen` und nimmt Verbindungen an. Räumt vorher weg,
-/// was von abgebrochenen Übertragungen liegen geblieben ist (siehe `leftovers`).
+/// was von abgebrochener Arbeit liegen geblieben ist und niemand mehr braucht (siehe `leftovers`);
+/// lässt sich die Bibliothek nicht lesen, bleibt alles liegen.
 pub async fn start(config: Config) -> Result<Running> {
     let device_id = own_device_id(&config.store)?;
     let listener = TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
     let db_dir = config.db_dir.clone();
-    let attachments = lock(&config.store)?
-        .attachments_dir()
-        .map(Path::to_path_buf)
-        .ok();
-    let _ = blocking(move || {
-        sweep(&db_dir, attachments.as_deref());
-        Ok(())
-    })
-    .await;
+    let library = with_store(&config.store, |s| {
+        let needed: BTreeSet<String> = s.missing_attachments()?.into_iter().collect();
+        Ok((s.attachments_dir().map(Path::to_path_buf).ok(), needed))
+    });
+    if let Ok((attachments, needed)) = library.await {
+        let _ = blocking(move || {
+            sweep(&db_dir, attachments.as_deref(), &needed);
+            Ok(())
+        })
+        .await;
+    }
     let (pair_tx, pair_rx) = mpsc::channel(4);
     let node = Node::new(config, device_id, pair_tx);
     *lock_plain(&node.pair_rx) = Some(pair_rx);
@@ -866,8 +879,9 @@ pub(crate) struct Work {
 }
 
 impl Work {
-    /// `stop` darf die Arbeit abbrechen. `interrupt` wird mehrmals gerufen und darf auch ins Leere
-    /// gehen.
+    /// `stop` darf die Arbeit abbrechen; sie endet dann mit einem Fehler, für den
+    /// `weile_core::Error::is_interrupted` gilt. `interrupt` wird mehrmals gerufen und darf auch ins
+    /// Leere gehen.
     pub(crate) fn interruptible(&self, interrupt: impl Fn() + Send + 'static) {
         lock_plain(&self.works.running).insert(self.id, Some(Box::new(interrupt)));
     }
@@ -996,10 +1010,20 @@ impl Node {
         }
     }
 
-    /// Hält den Knoten an und wartet kurz auf das Ende seiner Aufgaben, etwas länger auf das der
-    /// Arbeit an Dateien ([`Node::begin_work`]).
+    /// Hält den Knoten an und wartet auf das Ende seiner Aufgaben und der Arbeit an Dateien
+    /// ([`Node::begin_work`]), siehe [`Running::stop`]. Die Arbeit wird von Anfang an abgebrochen:
+    /// Sitzungen warten auf sie.
     pub(crate) async fn stop_and_wait(&self) {
         self.shutdown();
+        tokio::select! {
+            _ = self.end_tasks() => {}
+            _ = self.interrupt_work(false) => {}
+        }
+        let _ = tokio::time::timeout(WORK_WAIT, self.interrupt_work(true)).await;
+    }
+
+    /// Wartet kurz auf die Aufgaben, dann werden sie abgebrochen.
+    async fn end_tasks(&self) {
         let mut handles = std::mem::take(&mut *lock_plain(&self.tasks));
         let all = async {
             for h in &mut handles {
@@ -1017,19 +1041,26 @@ impl Node {
                 let _ = tokio::time::timeout(Duration::from_millis(500), h).await;
             }
         }
-        let _ = tokio::time::timeout(WORK_WAIT, async {
-            loop {
-                {
-                    let running = lock_plain(&self.work.running);
-                    if running.is_empty() {
-                        return;
-                    }
-                    running.values().flatten().for_each(|interrupt| interrupt());
+    }
+
+    /// Bricht laufende Arbeit an Dateien immer wieder ab; endet mit `until_done`, wenn keine mehr
+    /// läuft, sonst nie.
+    async fn interrupt_work(&self, until_done: bool) {
+        loop {
+            {
+                let running = lock_plain(&self.work.running);
+                if until_done && running.is_empty() {
+                    return;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                running.values().flatten().for_each(|interrupt| interrupt());
             }
-        })
-        .await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Hat `stop` die Arbeit abgebrochen, an der `e` scheiterte? Dann ist das kein Fehler.
+    pub(crate) fn stopped_by(&self, e: &SyncError) -> bool {
+        *self.stop.borrow() && matches!(e, SyncError::Core(c) if c.is_interrupted())
     }
 
     /// Koppelt mit dem Gerät unter `address` (dieses Gerät verbindet sich). `joining`: Dieses

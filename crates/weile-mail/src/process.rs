@@ -2,6 +2,7 @@
 //!
 //! Getrennt vom IMAP-Protokoll ([`Inbox`]), damit sich die Entscheidungen ohne Server prüfen lassen.
 
+use std::path::Path;
 use std::sync::Mutex;
 
 use weile_core::{tr, Store};
@@ -129,17 +130,21 @@ pub async fn run<I: Inbox>(
             continue;
         }
         let head = head.expect("geprüft");
-        let known = lock(store).and_then(|s| s.mail_import(&head.key).map_err(|e| e.to_string()));
-        match known {
-            Ok(Some(_)) => {
-                report.already += 1;
-                if let Err(e) = inbox.move_to(s.uid, Target::Imported).await {
-                    return Err((report, e));
-                }
-                continue;
-            }
-            Ok(None) => {}
+        let looked = lock(store).and_then(|s| {
+            let known = s.mail_import(&head.key).map_err(|e| e.to_string())?;
+            let dir = s.attachments_dir().map(Path::to_path_buf);
+            Ok((known, dir.map_err(|e| e.to_string())))
+        });
+        let (known, attachments) = match looked {
+            Ok(l) => l,
             Err(e) => return Err((report, e)),
+        };
+        if known.is_some() {
+            report.already += 1;
+            if let Err(e) = inbox.move_to(s.uid, Target::Imported).await {
+                return Err((report, e));
+            }
+            continue;
         }
         let raw = match inbox.fetch(s.uid).await {
             Ok(r) => r,
@@ -169,8 +174,15 @@ pub async fn run<I: Inbox>(
             });
             continue;
         }
-        let created = lock(store).and_then(|mut st| {
-            note::create_note(&mut st, &mail, s.received, tz, now()).map_err(|e| e.to_string())
+        // Anhänge schreiben, solange die Bibliothek frei ist; darunter nur noch eintragen.
+        let files = if mail.files.is_empty() {
+            Ok(Vec::new())
+        } else {
+            attachments.and_then(|dir| note::write_files(&dir, &mail).map_err(|e| e.to_string()))
+        };
+        let created = files.and_then(|files| {
+            note::create_note(&mut *lock(store)?, &mail, files, s.received, tz, now())
+                .map_err(|e| e.to_string())
         });
         match created {
             Ok(meta) => report.imported.push(meta.id),
@@ -203,6 +215,8 @@ mod tests {
         moved: Vec<(u32, Target)>,
         fail_move: bool,
         sizes: HashMap<u32, u32>,
+        /// Läuft beim Laden jeder Mail.
+        on_fetch: Option<Box<dyn Fn()>>,
     }
 
     impl Inbox for FakeInbox {
@@ -220,6 +234,9 @@ mod tests {
                 .collect())
         }
         async fn fetch(&mut self, uid: u32) -> Result<Vec<u8>, String> {
+            if let Some(f) = &self.on_fetch {
+                f();
+            }
             Ok(self
                 .mails
                 .iter()
@@ -327,6 +344,59 @@ mod tests {
         assert!(report.imported.is_empty());
         assert_eq!(report.rejected.len(), 2);
         assert!(report.rejected[1].reason.contains("DMARC"));
+    }
+
+    /// Anhänge werden gehasht und geschrieben, ohne dass die Bibliothek dafür frei sein muss: Hier
+    /// hält sie jemand vom Laden der Mail an fest, bis die Datei daliegt.
+    #[test]
+    fn attachments_are_written_without_the_library() {
+        use std::sync::{mpsc, Arc};
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("weile-mail-{}", uuid::Uuid::now_v7()));
+        let store = Store::open_in_memory()
+            .unwrap()
+            .with_attachments_dir(dir.clone());
+        let store = Arc::new(Mutex::new(store));
+        let (seen_tx, seen) = mpsc::channel();
+        let (st, parts) = (store.clone(), dir.join(".part"));
+        let hold = move || {
+            let (st, parts, seen) = (st.clone(), parts.clone(), seen_tx.clone());
+            let (held_tx, held) = mpsc::channel();
+            std::thread::spawn(move || {
+                let guard = st.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let start = Instant::now();
+                let there = || std::fs::read_dir(&parts).is_ok_and(|mut d| d.next().is_some());
+                while !there() && start.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                seen.send(there()).unwrap();
+                drop(guard);
+            });
+            held.recv().unwrap();
+        };
+        let mail = "From: me@example.org\r\nSubject: S\r\nMessage-ID: <f@x>\r\n\
+             MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\nText\r\n\
+             --b\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\n\
+             Content-Disposition: attachment; filename=\"a.pdf\"\r\n\r\n%PDF-1.4 x\r\n--b--\r\n";
+        let mut inbox = FakeInbox {
+            mails: vec![(1, mail.into())],
+            on_fetch: Some(Box::new(hold)),
+            ..Default::default()
+        };
+        let report = block_on(run(&mut inbox, &store, &config(), "UTC", || 1_000)).unwrap();
+        assert!(
+            seen.recv().unwrap(),
+            "Datei erst unter der Sperre geschrieben"
+        );
+        let s = store.lock().unwrap();
+        let blocks = s.get_document(&report.imported[0]).unwrap().blocks;
+        let url = blocks.iter().find_map(|b| b.props["url"].as_str());
+        let hash = weile_core::attachments::hash_of_url(url.unwrap()).unwrap();
+        let path = s.attachment_path(hash).unwrap().1;
+        assert_eq!(std::fs::read(path).unwrap(), b"%PDF-1.4 x");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

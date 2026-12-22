@@ -19,7 +19,7 @@ use base64::Engine;
 use rmcp::model::{CallToolResult, ContentBlock as Content, ResourceContents};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
-use weile_core::attachments::{self, block_kind, guess_mime, URL_PREFIX};
+use weile_core::attachments::{self, block_kind, guess_mime, PreparedFile, URL_PREFIX};
 use weile_core::{Block, Store};
 
 use crate::edit::{editable, path_of, siblings};
@@ -252,11 +252,20 @@ fn shared_file(path: &str, import_dir: Option<&Path>) -> Result<PathBuf, String>
     Ok(file)
 }
 
-/// Speichert die Datei und hängt sie als Block an das Dokument.
+/// Hasht die Datei und schreibt sie in den Ordner der Anhänge `dir`, wie [`load_source`] ohne
+/// Datenbank.
+pub fn write_file(dir: &Path, src: &Source) -> Result<PreparedFile, String> {
+    let mime = guess_mime(&attachments::extension(&src.name));
+    PreparedFile::write(dir, &src.name, mime, &src.bytes).map_err(err)
+}
+
+/// Nimmt die geschriebene Datei ([`write_file`]) auf und hängt sie als Block namens `name` an das
+/// Dokument.
 pub fn attach_file(
     store: &mut Store,
     a: AttachFileArgs,
-    src: Source,
+    name: &str,
+    file: PreparedFile,
     is_open: &dyn Fn(&str) -> bool,
     now: i64,
 ) -> Result<(String, String), String> {
@@ -271,17 +280,14 @@ pub fn attach_file(
         })?),
         None => None,
     };
-    let mime = guess_mime(&attachments::extension(&src.name));
-    let added = store
-        .add_attachment(&src.name, mime, &src.bytes, now)
-        .map_err(err)?;
-    let kind = block_kind(&added.attachment.mime, &src.name);
+    let added = store.add_prepared(file, now).map_err(err)?;
+    let kind = block_kind(&added.attachment.mime, name);
     let block = Block {
         id: uuid::Uuid::now_v7().to_string(),
         kind: kind.into(),
         props: serde_json::json!({
             "url": added.url,
-            "name": src.name,
+            "name": name,
             "caption": a.caption.as_deref().map(str::trim).unwrap_or(""),
         }),
         content: None,
@@ -302,7 +308,7 @@ pub fn attach_file(
         format!(
             "Attached **{}** ({}, {}) to **{}** · id: `{}` · attachment: `{hash}`. The previous \
              state stays in the history.",
-            src.name,
+            name,
             added.attachment.mime,
             size_text(added.attachment.size),
             title(&meta),
@@ -367,7 +373,8 @@ mod tests {
 
     fn attach(s: &mut Store, a: AttachFileArgs, dir: Option<&Path>) -> Result<String, String> {
         let src = load_source(&a, dir)?;
-        attach_file(s, a, src, &closed, T0 + 1).map(|(out, _)| out)
+        let file = write_file(s.attachments_dir().unwrap(), &src)?;
+        attach_file(s, a, &src.name, file, &closed, T0 + 1).map(|(out, _)| out)
     }
 
     const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 13, 10, 26, 10, 1, 2, 3];
@@ -581,9 +588,10 @@ mod tests {
         );
         let a = args(&doc, json!({ "name": "a.txt", "text": "x" }));
         let src = load_source(&a, None).unwrap();
+        let file = write_file(s.attachments_dir().unwrap(), &src).unwrap();
         let open = |id: &str| id == doc;
         assert_eq!(
-            attach_file(&mut s, a, src, &open, T0).unwrap_err(),
+            attach_file(&mut s, a, &src.name, file, &open, T0).unwrap_err(),
             crate::edit::OPEN_IN_APP
         );
         assert_eq!(s.get_document(&doc).unwrap().blocks.len(), 1);

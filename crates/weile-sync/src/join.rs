@@ -34,7 +34,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use tokio::io::{AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot, watch};
-use weile_core::library::{self, JoinReport, DB_FILE, DEVICE_SETTINGS};
+use weile_core::in_use::InUse;
+use weile_core::library::{self, JoinReport, DB_FILE, DEVICE_SETTINGS, JOIN_TMP_FILE};
 use weile_core::sync::device;
 use weile_core::sync::peers::write_snapshot;
 use weile_core::{tr, Store, SyncPeer};
@@ -42,7 +43,7 @@ use weile_core::{tr, Store, SyncPeer};
 use crate::attachments::{b64, blocking, remove_if_exists, CHUNK};
 use crate::frame::{read_msg, read_small, write_msg};
 use crate::hello::{check_hello, HelloOutcome};
-use crate::leftovers::{snapshot_name, InUse};
+use crate::leftovers::snapshot_name;
 use crate::msg::{peer_error, Msg};
 use crate::node::{
     connect_pinned, connect_session, lock, lock_plain, not_paired, now_ms, own_device_id, timed,
@@ -275,7 +276,10 @@ async fn take_over(
     let part = config.db_dir.join(PART_FILE);
     // Auch bei Abbruch (Future fallen gelassen) bleibt keine Teildatei liegen. Ab dem Ersetzen
     // gehört sie dem Blocking-Abschnitt, damit sie nicht verschwindet, während er sie liest.
-    let part_guard = RemoveOnDrop(part.clone());
+    let part_guard = PartFile {
+        path: RemoveOnDrop(part.clone()),
+        _in_use: [part.clone(), config.db_dir.join(JOIN_TMP_FILE)].map(InUse::new),
+    };
     let max = config.test.max_snapshot.unwrap_or(MAX_SNAPSHOT);
     receive_snapshot(node, &peer, address, &part, max, progress).await?;
     progress.set(JoinPhase::Replacing);
@@ -330,7 +334,7 @@ type ReplaceHook = Arc<dyn Fn() -> std::result::Result<(), String> + Send + Sync
 struct Swap {
     store: Arc<Mutex<Store>>,
     /// Teildatei; wird am Ende des Abschnitts gelöscht.
-    part: RemoveOnDrop,
+    part: PartFile,
     db_dir: PathBuf,
     backups_dir: PathBuf,
     config_dir: PathBuf,
@@ -365,7 +369,7 @@ impl Swap {
                 hook().map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
             }
             Ok(library::join_from_snapshot(
-                &self.part.0,
+                &self.part.path.0,
                 None,
                 &self.db_dir,
                 &self.backups_dir,
@@ -682,6 +686,14 @@ impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         let _ = remove_if_exists(&self.0);
     }
+}
+
+/// Teildatei des Beitretenden. Solange es sie gibt, sind sie und die Arbeitskopie
+/// ([`JOIN_TMP_FILE`]) als benutzt gemeldet. Die Reihenfolge der Felder zählt beim Fallenlassen: erst
+/// löschen, dann freigeben.
+struct PartFile {
+    path: RemoveOnDrop,
+    _in_use: [InUse; 2],
 }
 
 /// Seite A: Auf `SnapshotReq` den Schnappschuss liefern, dann verabschieden; auf `Leave` die

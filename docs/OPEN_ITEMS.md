@@ -532,8 +532,8 @@ order; details in the sections named.
   devices that are not paired directly (star). Possible remedy: a targeted metadata request for
   referenced hashes.
 - **For 3b (final review):** M4 (hashing received files and `VACUUM INTO` under the store mutex)
-  and M9 (sweeping leftovers on `start`, `.part` in backups) are done in 3b. Still under the mutex:
-  `add_attachment` hashes and writes a file the user or an agent adds. M6 (pairing hello sends `library_id` in plaintext; compare
+  and M9 (sweeping leftovers on `start`, `.part` in backups) are done in 3b; files added by the
+  user, an agent or a mail are hashed and written outside the mutex too (`PreparedFile`). M6 (pairing hello sends `library_id` in plaintext; compare
   a salted hash instead), M7 (`Running::status()` / `remove_peer()` take the store mutex on the
   caller's thread; document or add async variants), M8 (`epochs` may get an entry after
   `forget_peer`, `forgotten` grows without bound; harmless).
@@ -581,7 +581,7 @@ order; details in the sections named.
   - Merge: corrupt JSON in versions that are not read no longer fails `materialize`; orphans can
     still parse the whole history; `canonical_calendar` maps a deleted ID to a live calendar with
     the same URL; the calendar cache can be stale; a calendar's `rev` can decrease.
-  - Attachments: an old file extension or `.tmp` file can be left behind; a file with the wrong
+  - Attachments: an old file extension can be left behind; a file with the wrong
     content is not detected by the check; the "damaged" flag is kept in memory only.
   - Protocol: the last `Ack` or `Bye` can be lost on a slow link when closing; an object that is too
     large is requested again in every session; an unanswered request is only repeated after a new

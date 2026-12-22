@@ -31,8 +31,8 @@ struct DeviceFile {
 /// angelegt. Lässt sich die Datei nur gerade nicht lesen, bleibt sie, und es gibt einen Fehler.
 pub fn load_or_create(config_dir: &Path) -> Result<String> {
     match read(config_dir) {
-        Ok(Some(file)) => Ok(file.device_id),
-        Ok(None) => renew(config_dir),
+        Ok(Some((Some(id), _))) => Ok(id),
+        Ok(_) => renew(config_dir),
         Err(Error::Io(e)) => Err(e.into()),
         Err(_) => {
             let id = new_id();
@@ -65,7 +65,7 @@ pub fn renew(config_dir: &Path) -> Result<String> {
 /// `device.json` nicht lesbar ist.
 pub fn former_ids(config_dir: &Path) -> Vec<String> {
     let file = read(config_dir).ok().flatten();
-    file.map(|f| f.former_ids).unwrap_or_default()
+    file.map(|(_, former)| former).unwrap_or_default()
 }
 
 /// Macht `device_id` zur Kennung dieses Geräts (atomar in `device.json`, der Konfigurationsordner
@@ -73,10 +73,7 @@ pub fn former_ids(config_dir: &Path) -> Vec<String> {
 /// nie wieder zur aktuellen: Dann gibt es einen Fehler, und nichts ändert sich. Ebenso, wenn
 /// `device.json` da, aber nicht zu lesen ist: Sonst gingen die früheren Kennungen verloren.
 pub fn save(config_dir: &Path, device_id: &str) -> Result<()> {
-    let (current, mut former) = match read(config_dir)? {
-        Some(f) => (Some(f.device_id), f.former_ids),
-        None => (None, Vec::new()),
-    };
+    let (current, mut former) = read(config_dir)?.unwrap_or_default();
     if former.iter().any(|f| f == device_id) {
         return Err(reused(device_id));
     }
@@ -89,10 +86,7 @@ pub fn save(config_dir: &Path, device_id: &str) -> Result<()> {
 /// Sicherung liegen. Geht nur für den letzten Wechsel; eine ältere Kennung kommt nie zurück.
 /// Lässt sich `device.json` nicht lesen, bleibt sie, und es gibt einen Fehler.
 pub fn take_back(config_dir: &Path, device_id: &str) -> Result<()> {
-    let (given_up, mut former) = match read(config_dir)? {
-        Some(f) => (Some(f.device_id), f.former_ids),
-        None => (None, Vec::new()),
-    };
+    let (given_up, mut former) = read(config_dir)?.unwrap_or_default();
     if former.last().is_some_and(|f| f == device_id) {
         former.pop();
     }
@@ -148,24 +142,18 @@ pub fn open_library_store(
     Store::open_with_backups_as(&db_dir.join(library::DB_FILE), backups_dir, now, device)
 }
 
-/// Inhalt von `device.json`; `None` nur, wenn es die Datei nicht gibt. `Error::Io`: nicht lesbar;
-/// andere Fehler: unbrauchbarer Inhalt (kein passendes JSON oder die Kennung ist keine UUID).
-fn read(config_dir: &Path) -> Result<Option<DeviceFile>> {
+/// Aktuelle (`None`, wenn sie keine UUID ist) und frühere Kennungen aus `device.json`; `None` nur,
+/// wenn es die Datei nicht gibt. `Error::Io`: nicht lesbar; andere Fehler: unbrauchbarer Inhalt.
+fn read(config_dir: &Path) -> Result<Option<(Option<String>, Vec<String>)>> {
     let bytes = match std::fs::read(config_dir.join(DEVICE_FILE)) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     let mut file: DeviceFile = serde_json::from_slice(&bytes)?;
-    let valid = |id: &str| uuid::Uuid::parse_str(id).is_ok();
-    if !valid(&file.device_id) {
-        return Err(Error::Invalid(tr!(
-            "Keine Gerätekennung in {DEVICE_FILE}",
-            "No device ID in {DEVICE_FILE}"
-        )));
-    }
-    file.former_ids.retain(|f| valid(f));
-    Ok(Some(file))
+    let valid = |id: &String| uuid::Uuid::parse_str(id).is_ok();
+    file.former_ids.retain(valid);
+    Ok(Some((Some(file.device_id).filter(valid), file.former_ids)))
 }
 
 #[cfg(test)]
@@ -280,6 +268,13 @@ mod tests {
         assert!(take_back(&dir, &new_id()).is_err());
         let text = std::fs::read_to_string(dir.join(DEVICE_FILE)).unwrap();
         assert_eq!(text, "das ist Müll {");
+        // Ist nur die aktuelle Kennung unbrauchbar, bleiben die früheren auch beim Start.
+        let former = new_id();
+        let half = serde_json::json!({ "deviceId": "x", "formerIds": [former] }).to_string();
+        std::fs::write(dir.join(DEVICE_FILE), half).unwrap();
+        let id = load_or_create(&dir).unwrap();
+        assert_eq!(former_ids(&dir), [former]);
+        assert_eq!(load_or_create(&dir).unwrap(), id);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -68,9 +68,16 @@ async fn join_takes_over_library() {
     assert!(wal.exists());
     let wal_at_replace = Arc::new(Mutex::new(None));
     let seen = wal_at_replace.clone();
+    // Die Zwischendateien sind als benutzt gemeldet: Startet jetzt ein Knoten, lässt er sie liegen.
+    let files = ["weile.db.sync-part", "weile.db.join.tmp"].map(|f| d.0.join("dev-b").join(f));
+    let (part, in_use) = (files[0].clone(), files.clone());
     let hooks = TestHooks {
         before_replace: Some(Arc::new(move || {
             *seen.lock().unwrap() = Some(wal.exists());
+            let busy = weile_core::in_use::busy();
+            if !part.is_file() || !in_use.iter().all(|f| busy.contains(f)) {
+                return Err("Zwischendateien nicht gemeldet".into());
+            }
             Ok(())
         })),
         ..Default::default()
@@ -86,6 +93,9 @@ async fn join_takes_over_library() {
     )
     .await
     .unwrap();
+    for f in &files {
+        assert!(!f.exists() && !weile_core::in_use::busy().contains(f));
+    }
     assert_eq!(
         *wal_at_replace.lock().unwrap(),
         Some(false),

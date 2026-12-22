@@ -616,7 +616,7 @@ async fn add_attachment(
             .unwrap_or_default()
     };
     let (name, mime) = (header("x-name"), header("x-mime"));
-    with(&db, |s| s.add_attachment(&name, &mime, bytes, now()))
+    attachments::add(&db, &name, &mime, bytes, now())
 }
 
 /// Öffnet einen Anhang im zugehörigen Programm (über eine Kopie im Temp-Ordner).

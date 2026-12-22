@@ -327,16 +327,22 @@ async fn stop_waits_for_a_running_check() {
     a.run.stop().await;
 }
 
+/// Nach einem Absturz: Was niemand mehr braucht, geht beim Start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn leftover_part_files_are_swept_on_start() {
+async fn leftovers_are_swept_on_start() {
     let d = tmp("att");
     let s = open_lib(&d.0, "dev-a");
     let dir = d.0.join("dev-a");
     let parts = dir.join("attachments/.part");
     std::fs::create_dir_all(&parts).unwrap();
+    let unneeded = "a".repeat(64);
     let gone = [
-        parts.join("a".repeat(64)),
+        parts.join(&unneeded),
+        parts.join(format!("{unneeded}.0198.tmp")),
         dir.join("weile.db.snapshot-0011223344556677.tmp"),
+        dir.join("weile.db.sync-part"),
+        dir.join("weile.db.join.tmp"),
+        dir.join("weile.db.join.tmp-journal"),
     ];
     for f in &gone {
         std::fs::write(f, b"halb").unwrap();
@@ -346,5 +352,121 @@ async fn leftover_part_files_are_swept_on_start() {
         assert!(!f.exists(), "{}", f.display());
     }
     assert!(dir.join("weile.db").is_file());
+    a.run.stop().await;
+}
+
+/// Ein angefangener Anhang, der noch fehlt, übersteht den Neustart: Es geht dort weiter, wo die
+/// Übertragung stand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn needed_part_file_survives_a_restart_and_resumes() {
+    let d = tmp("att");
+    let content = bytes(5 * MIB, 8);
+    let (sa, sb, hash) = a_with_attachment(&d.0, &content);
+    let part = d.0.join("dev-b/attachments/.part").join(&hash);
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, &content[..3 * MIB]).unwrap();
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 3 * MIB as u64);
+    pair(&a, &b).await;
+    b.connect(&a);
+    wait_until(DONE, "Anhang vollständig", || {
+        att_bytes(&b.store.lock().unwrap(), &hash).is_some()
+    })
+    .await;
+    let got = att_bytes(&b.store.lock().unwrap(), &hash).unwrap();
+    assert_eq!(sha256_hex(&got), hash);
+    assert_eq!(a.hooks.stats.chunks_sent.load(Ordering::SeqCst), 2);
+}
+
+/// Absturz während der Prüfung: Die vollständige Datei liegt unter ihrem Zwischennamen und muss
+/// nicht noch einmal geladen werden.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_stranded_while_hashing_is_recovered() {
+    let d = tmp("att");
+    let content = bytes(2 * MIB, 9);
+    let (sa, sb, hash) = a_with_attachment(&d.0, &content);
+    let parts = d.0.join("dev-b/attachments/.part");
+    std::fs::create_dir_all(&parts).unwrap();
+    let stranded = parts.join(format!("{hash}.0198aaaa-0000-7000-8000-000000000001.tmp"));
+    std::fs::write(&stranded, &content).unwrap();
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    assert!(!stranded.exists());
+    pair(&a, &b).await;
+    b.connect(&a);
+    wait_until(DONE, "Anhang abgelegt", || {
+        att_bytes(&b.store.lock().unwrap(), &hash).is_some()
+    })
+    .await;
+    let got = att_bytes(&b.store.lock().unwrap(), &hash).unwrap();
+    assert_eq!(sha256_hex(&got), hash);
+    assert_eq!(a.hooks.stats.chunks_sent.load(Ordering::SeqCst), 0);
+}
+
+/// Weiß der Knoten beim Start nicht, was noch fehlt, räumt er nichts weg.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unreadable_library_keeps_all_leftovers() {
+    let d = tmp("att");
+    let s = open_lib(&d.0, "dev-a");
+    let dir = d.0.join("dev-a");
+    let parts = dir.join("attachments/.part");
+    std::fs::create_dir_all(&parts).unwrap();
+    let stays = [
+        parts.join("a".repeat(64)),
+        dir.join("weile.db.snapshot-0011223344556677.tmp"),
+        dir.join("weile.db.sync-part"),
+    ];
+    for f in &stays {
+        std::fs::write(f, b"halb").unwrap();
+    }
+    rusqlite::Connection::open(dir.join("weile.db"))
+        .unwrap()
+        .execute_batch("ALTER TABLE block_versions RENAME TO weg")
+        .unwrap();
+    assert!(s.missing_attachments().is_err());
+    let a = launch(&d.0, s, "dev-a", TestHooks::default(), true).await;
+    for f in &stays {
+        assert!(f.exists(), "{}", f.display());
+    }
+    a.run.stop().await;
+}
+
+/// `stop` bricht das Hashen eines großen Anhangs ab, statt darauf zu warten. Die Teildatei bleibt,
+/// und als Fehler zählt das nicht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_interrupts_hashing() {
+    let d = tmp("att");
+    let (sa, sb, hash) = a_with_attachment(&d.0, &bytes(MIB, 10));
+    // Bleibt gesetzt: Nur `stop` beendet das Hashen.
+    let stall = Arc::new(AtomicBool::new(true));
+    let _release = Release(stall.clone());
+    let hooks = TestHooks {
+        stall_hash: Some(stall.clone()),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let b = launch(&d.0, sb, "dev-b", hooks, true).await;
+    pair(&a, &b).await;
+    b.connect(&a);
+    let ia = a.id();
+    wait_until(DONE, "beim Hashen", || {
+        b.hooks.stats.held_hashes.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    let part = part_file(&b, &hash);
+    let store = b.store.clone();
+    let start = std::time::Instant::now();
+    b.run.stop().await;
+    // `stop` wartet sonst bis zu 30 s auf solche Arbeit.
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), MIB as u64);
+    let peers = store.lock().unwrap().sync_peers().unwrap();
+    let peer = peers.iter().find(|p| p.device_id == ia).unwrap();
+    assert_eq!(peer.last_error, "");
     a.run.stop().await;
 }

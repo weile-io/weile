@@ -5,6 +5,7 @@
 mod property_run;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use rusqlite::Connection;
 use serde_json::json;
@@ -390,7 +391,7 @@ fn checked_file_survives_until_it_is_placed() {
     std::fs::create_dir_all(part.parent().unwrap()).unwrap();
     let arrive = || {
         std::fs::write(&part, b"%PDF-1.4 Plan").unwrap();
-        CheckedFile::check(&dir, &hash, &part).unwrap()
+        CheckedFile::check(&dir, &hash, &part, &AtomicBool::new(false)).unwrap()
     };
     let (first, second) = (arrive(), arrive());
     std::fs::write(&part, b"ganz etwas anderes").unwrap();
@@ -414,7 +415,7 @@ fn checked_file_of_a_forgotten_attachment_is_not_placed() {
     let hash = attachment_on_a_only(&mut a, &mut b);
     let (dir, part) = (d.0.join("att-b"), d.0.join("teil"));
     std::fs::write(&part, b"%PDF-1.4 Plan").unwrap();
-    let checked = CheckedFile::check(&dir, &hash, &part).unwrap();
+    let checked = CheckedFile::check(&dir, &hash, &part, &AtomicBool::new(false)).unwrap();
     for doc in b.documents_with_attachment(&hash).unwrap() {
         b.trash(&doc, T0 + MIN).unwrap();
         b.purge(&doc, T0 + MIN).unwrap();

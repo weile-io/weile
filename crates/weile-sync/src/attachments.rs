@@ -22,15 +22,15 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use base64::Engine as _;
 use weile_core::attachments::{is_hash, CheckedFile, MAX_SIZE, PART_DIR};
+use weile_core::in_use::InUse;
 use weile_core::tr;
 
 use crate::frame::encode;
-use crate::leftovers::InUse;
 use crate::msg::Msg;
 use crate::node::{with_store, Node, NodeEvent, PeerProblem};
 use crate::session::Exchange;
@@ -233,10 +233,19 @@ impl Exchange {
         let work = self.node.begin_work();
         let (h, d, p) = (hash.clone(), dir.clone(), part.clone());
         let hooks = self.node.hooks.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
+        work.interruptible(move || stop.store(true, Ordering::SeqCst));
         // Die Belegung wandert mit: Endet die Sitzung hier, bleibt der Anhang belegt, bis die
         // Teildatei wieder an ihrem Platz ist (`checked` geht zuerst).
         let (checked, claim, _work) = blocking(move || {
-            let checked = CheckedFile::check(&d, &h, &p);
+            if let Some(stall) = hooks.stall_hash.as_ref() {
+                hooks.stats.held_hashes.fetch_add(1, Ordering::SeqCst);
+                while stall.load(Ordering::SeqCst) && !stopped.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            let checked = CheckedFile::check(&d, &h, &p, &stopped);
             if let Some(hold) = hooks.hold_hash.as_ref() {
                 hooks.stats.held_hashes.fetch_add(1, Ordering::SeqCst);
                 while hold.load(Ordering::SeqCst) {

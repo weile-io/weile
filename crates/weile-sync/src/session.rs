@@ -140,8 +140,10 @@ pub(crate) async fn run(
         .await?
         .ok_or_else(not_paired)?;
     let result = session(&node, io, &peer, initiated, address, since).await;
-    if let Err(e) = &result {
-        node.record_error(&peer.device_id, e).await;
+    match &result {
+        Err(e) if node.stopped_by(e) => return Ok(()),
+        Err(e) => node.record_error(&peer.device_id, e).await,
+        Ok(()) => {}
     }
     result
 }
@@ -760,7 +762,19 @@ impl Drop for Exchange {
 }
 
 impl Exchange {
+    /// Bricht `stop` die Arbeit ab, auf die die Sitzung gerade wartet, verabschiedet sie sich wie
+    /// sonst beim Anhalten.
     async fn run(&mut self, reg: Registration) -> Result<()> {
+        match self.exchange(&reg).await {
+            Err(e) if self.node.stopped_by(&e) => {
+                self.farewell().await;
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    async fn exchange(&mut self, reg: &Registration) -> Result<()> {
         let mut cancel = reg.cancel.clone();
         let mut stop = self.node.stop_signal();
         let mut changed = self.node.changed_signal();

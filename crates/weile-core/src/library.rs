@@ -549,6 +549,9 @@ pub const SHARED_SETTINGS: &[&str] = &[
 pub const LIBRARY_SETTINGS: &[&str] =
     &[crate::LIBRARY_ID_SETTING, crate::store::DERIVED_VERSION_KEY];
 
+/// Kopie des Schnappschusses, an der [`join_from_snapshot`] arbeitet, neben der Datenbank.
+pub const JOIN_TMP_FILE: &str = "weile.db.join.tmp";
+
 /// Ergebnis von [`join_from_snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinReport {
@@ -622,7 +625,7 @@ pub fn join_from_snapshot(
     }
     std::fs::create_dir_all(db_dir)?;
     let db = db_dir.join(DB_FILE);
-    let tmp = db_dir.join(format!("{DB_FILE}.join.tmp"));
+    let tmp = db_dir.join(JOIN_TMP_FILE);
     let result = (|| {
         std::fs::copy(snapshot, &tmp)?;
         // Die Kopie wird ersetzt, nicht das Original: Sie selbst muss in Ordnung sein.

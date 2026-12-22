@@ -15,6 +15,7 @@ pub mod export;
 pub mod graph;
 pub mod i18n;
 pub mod ical;
+pub mod in_use;
 pub mod library;
 pub mod mail;
 pub mod model;
@@ -45,6 +46,19 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{}", tr!("Ungültig: {0}", "Invalid: {0}", .0))]
     Invalid(String),
+}
+
+impl Error {
+    /// Wurde die Arbeit von außen angehalten (Abfrage abgebrochen, Hashen beendet)?
+    pub fn is_interrupted(&self) -> bool {
+        match self {
+            Error::Db(e) => {
+                e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            }
+            Error::Io(e) => e.kind() == std::io::ErrorKind::Interrupted,
+            _ => false,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
