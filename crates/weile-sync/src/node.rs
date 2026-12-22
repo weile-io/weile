@@ -593,6 +593,8 @@ impl PeerProblem {
 
 /// Zustand einer Gegenstelle für die Anzeige.
 ///
+/// - `sending_files`: Die Gegenstelle holt gerade Anhangdateien von hier. `last_sync` sagt dazu nichts:
+///   Für dieses Gerät ist der Abgleich dann schon fertig;
 /// - `problem`: Art zu `last_error`, wird mit ihm gesetzt und gelöscht. Anders als der Text
 ///   übersteht sie keinen Neustart: `None` bis zum nächsten Versuch;
 /// - `paused`: Text, wenn die letzte Begrüßung verschiedene Versionen ergab (bis zur nächsten
@@ -606,6 +608,7 @@ pub struct PeerStatus {
     pub device_id: String,
     pub name: String,
     pub connected: bool,
+    pub sending_files: bool,
     pub last_sync: Option<i64>,
     pub last_seen: Option<i64>,
     pub paused: Option<String>,
@@ -637,7 +640,10 @@ impl Running {
             }
         }
         let (conflicts, questions) = (s.sync_conflicts()?.len(), s.purge_questions()?.len());
-        let connected: HashSet<String> = lock_plain(&self.node.sessions).keys().cloned().collect();
+        let connected: HashMap<String, bool> = lock_plain(&self.node.sessions)
+            .iter()
+            .map(|(id, slot)| (id.clone(), slot.fetches))
+            .collect();
         let paused = lock_plain(&self.node.paused).clone();
         let problems = lock_plain(&self.node.problems).clone();
         let skew = lock_plain(&self.node.skew).clone();
@@ -645,7 +651,8 @@ impl Running {
         Ok(peers
             .into_iter()
             .map(|p| PeerStatus {
-                connected: connected.contains(&p.device_id),
+                connected: connected.contains_key(&p.device_id),
+                sending_files: connected.get(&p.device_id).copied().unwrap_or(false),
                 paused: paused.get(&p.device_id).cloned(),
                 problem: problems.get(&p.device_id).copied(),
                 clock_skew_ms: skew.get(&p.device_id).copied(),
@@ -940,6 +947,8 @@ struct Slot {
     /// Zur Schreibaufgabe, am Ablauf der Sitzung vorbei: `Leave` geht auch raus, während sie
     /// beschäftigt ist.
     out: mpsc::UnboundedSender<Out>,
+    /// Die Gegenstelle holt gerade Anhangdateien von hier.
+    fetches: bool,
     /// `Leave` ist unterwegs: Das `Left` der Gegenstelle bestätigt es.
     leaving: Option<oneshot::Sender<()>>,
 }
@@ -1355,6 +1364,7 @@ impl Node {
                 att_progress: att_progress.clone(),
                 synced: None,
                 out,
+                fetches: false,
                 leaving: None,
             },
         );
@@ -1388,6 +1398,16 @@ impl Node {
             }
         }
         waiting
+    }
+
+    /// Die Gegenstelle meldet über die Sitzung `conn`, ob sie Anhangdateien von hier holt.
+    pub(crate) fn peer_fetches(&self, peer: &str, conn: u64, on: bool) {
+        let mut map = lock_plain(&self.sessions);
+        if let Some(slot) = map.get_mut(peer).filter(|s| s.conn == conn) {
+            slot.fetches = on;
+        }
+        drop(map);
+        self.status_changed();
     }
 
     /// `Left` der Gegenstelle über die Sitzung `conn`: Sie hat dieses Gerät entfernt.

@@ -321,6 +321,8 @@ export interface WeileApi {
   /** `null` in der Browser-Vorschau. */
   backupStatus(): Promise<BackupStatus | null>;
   backupNow(): Promise<BackupStatus>;
+  /** Ist das Backup eine andere Bibliothek als die offene? Dann führt „Wieder verbinden“ nicht zu den gekoppelten Geräten zurück. */
+  backupIsOtherLibrary(fileName: string): Promise<boolean>;
   /** Spielt ein Backup zurück (der aktuelle Stand wird vorher gesichert). Danach neu laden. */
   restoreBackup(fileName: string): Promise<void>;
   /** Ordnerdialog; `null` bei Abbruch. Sichert gleich in den neuen Ordner. */

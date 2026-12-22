@@ -825,6 +825,13 @@ fn backup_now(app: tauri::AppHandle, db: Db) -> CmdResult<backups::Status> {
     status
 }
 
+/// Vor dem Wiederherstellen: siehe [`backups::is_other_library`].
+#[tauri::command]
+fn backup_is_other_library(app: tauri::AppHandle, db: Db, file_name: String) -> CmdResult<bool> {
+    let store = db.lock()?;
+    backups::is_other_library(&store, &backups::default_dir(&app)?, &file_name)
+}
+
 /// Schließt alle Notizfenster und wartet, bis sie gespeichert haben und weg sind.
 async fn close_doc_windows<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> CmdResult<()> {
     let app = app.clone();
@@ -1756,6 +1763,7 @@ pub fn run() {
             delete_previous_library,
             reveal_library,
             backup_status,
+            backup_is_other_library,
             backup_now,
             restore_backup,
             clear_backup_warnings,

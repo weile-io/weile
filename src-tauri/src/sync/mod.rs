@@ -169,8 +169,8 @@ pub enum JoinProgress {
     Snapshot { done: u64, total: u64 },
     /// Sichern und Ersetzen; ab hier lässt sich nicht mehr abbrechen.
     Replacing,
-    /// So viele Anhänge fehlen noch.
-    Attachments { left: usize },
+    /// `left` Anhänge fehlen noch; `done` von `total` Byte sind da.
+    Attachments { left: usize, done: u64, total: u64 },
 }
 
 impl From<JoinPhase> for JoinProgress {
@@ -179,7 +179,7 @@ impl From<JoinPhase> for JoinProgress {
             JoinPhase::WaitingForCode => Self::WaitingForCode,
             JoinPhase::Snapshot { done, total } => Self::Snapshot { done, total },
             JoinPhase::Replacing => Self::Replacing,
-            JoinPhase::Attachments { left } => Self::Attachments { left },
+            JoinPhase::Attachments { left, done, total } => Self::Attachments { left, done, total },
         }
     }
 }
@@ -229,6 +229,9 @@ pub struct SyncCheckReport {
     /// wenn das andere Gerät geprüft hat: Es nennt nur die Zahl.
     pub titles: Vec<String>,
     pub checked_at: i64,
+    /// Warum erneutes Abgleichen nicht hilft und was stattdessen zu tun ist (ein Gerät benutzt eine
+    /// ältere Kopie seiner Bibliothek); fertiger Text.
+    pub advice: Option<String>,
 }
 
 impl SyncCheckReport {
@@ -243,6 +246,7 @@ impl SyncCheckReport {
             differing: r.open,
             titles: titles(s, &r.differing),
             checked_at: r.checked_at,
+            advice: r.advice.clone(),
         }
     }
 }
@@ -346,6 +350,8 @@ pub struct SyncPeerView {
     pub device_id: String,
     pub name: String,
     pub connected: bool,
+    /// Es holt gerade Anhänge von hier. Der Abgleich selbst kann dabei schon fertig sein.
+    pub sending_files: bool,
     pub last_sync: Option<i64>,
     pub last_seen: Option<i64>,
     /// Text, wenn die Versionen nicht zusammenpassen.
@@ -396,6 +402,7 @@ impl From<PeerStatus> for SyncPeerView {
             device_id: p.device_id,
             name: p.name,
             connected: p.connected,
+            sending_files: p.sending_files,
             last_sync: p.last_sync,
             last_seen: p.last_seen,
             paused: p.paused,

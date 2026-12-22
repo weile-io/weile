@@ -1333,6 +1333,7 @@ fn resting_peers(s: &Store) -> weile_core::Result<Vec<PeerStatus>> {
         device_id: p.device_id,
         name: p.name,
         connected: false,
+        sending_files: false,
         last_sync: p.last_sync,
         last_seen: p.last_seen,
         paused: None,

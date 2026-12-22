@@ -155,6 +155,7 @@ mod tests {
         "agent_log",
         "all_tags",
         "backlinks",
+        "backup_is_other_library",
         "backup_now",
         "backup_status",
         "block_history",

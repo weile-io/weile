@@ -5,6 +5,7 @@ export const peer = (over: Partial<SyncPeerView> = {}): SyncPeerView => ({
   deviceId: 'dev-mac',
   name: 'Mac',
   connected: true,
+  sendingFiles: false,
   lastSync: null,
   lastSeen: over.lastSync ?? null,
   paused: null,
@@ -30,6 +31,7 @@ export const report = (over: Partial<SyncCheckReport> = {}): SyncCheckReport => 
   differing: 0,
   titles: [],
   checkedAt: 0,
+  advice: null,
   ...over,
 });
 

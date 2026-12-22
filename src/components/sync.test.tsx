@@ -347,6 +347,25 @@ describe('Code vergleichen', () => {
     expect(screen.getByText('„Mac“ ist jetzt mit diesem Gerät verbunden.')).toBeInTheDocument();
   });
 
+  it('„ist jetzt verbunden“ geht, wenn das Gerät wieder weg ist oder ein neuer Versuch beginnt', async () => {
+    const incoming = syncStatus({ pairing: code({ incoming: true }) });
+    const { api, put } = await app(incoming);
+    const notice = () => screen.queryByText('„Mac“ ist jetzt mit diesem Gerät verbunden.');
+    await act(async () => api.endPairing({ name: 'Mac', result: 'paired' }));
+    expect(notice()).toBeInTheDocument(); // noch nicht in der Liste
+    await put({ pairing: null, peers: [peer()] });
+    expect(notice()).toBeInTheDocument();
+    // Dort beim Laden abgebrochen: Der Eintrag verschwindet wieder.
+    await put({ pairing: null, peers: [] });
+    expect(notice()).toBeNull();
+
+    await put({ pairing: code({ incoming: true }) });
+    await act(async () => api.endPairing({ name: 'Mac', result: 'cancelled' }));
+    expect(screen.getByText(/Auf „Mac“ wurde abgebrochen/)).toBeInTheDocument();
+    await put({ pairing: code({ incoming: true, code: '999999' }) });
+    expect(screen.queryByText(/Auf „Mac“ wurde abgebrochen/)).toBeNull();
+  });
+
   it.each([
     ['cancelled', 'Auf „Mac“ wurde abgebrochen.'],
     ['timed_out', 'nicht innerhalb von zwei Minuten'],
@@ -440,8 +459,9 @@ describe('Beitritt läuft', () => {
     noButton('Abbrechen');
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(dialog()).toBeInTheDocument();
-    await put({ busy: true, joining: { phase: 'attachments', left: 3 } });
-    expect(dialog()).toHaveTextContent('Noch 3 Anhänge werden geladen');
+    await put({ busy: true, joining: { phase: 'attachments', left: 3, done: 25 * 1024 * 1024, total: 210 * 1024 * 1024 } });
+    expect(dialog()).toHaveTextContent('Noch 3 Anhänge werden geladen: 25 MB von 210 MB');
+    expect(screen.getByRole('progressbar')).toHaveAttribute('value', String(25 * 1024 * 1024));
     noButton('Abbrechen');
     expect(api.calls).toEqual([]);
   });
@@ -486,6 +506,13 @@ describe('Beitritt läuft', () => {
     expect(notice).toHaveTextContent('In der Geräteliste von NAS, Laptop steht noch ein alter Eintrag dieses Geräts');
     next.api.emit('backup-warning' as never); // andere Meldungen verdrängen ihn nicht
     expect(notice).toBeInTheDocument();
+    // Beginnt ein neuer Versuch, ist er überholt; bloßes Öffnen des Dialogs genügt nicht.
+    await next.put({ found: [again] });
+    await click('Mit einem Gerät verbinden …');
+    await click(/^Mac/);
+    expect(screen.getByText(/hat die Bibliothek von „MacBook“ übernommen/)).toBeInTheDocument();
+    await click('Wieder verbinden');
+    expect(screen.queryByText(/hat die Bibliothek von/)).toBeNull();
     cleanup();
     await app(syncStatus());
     expect(screen.queryByText(/hat die Bibliothek von/)).toBeNull();
@@ -954,8 +981,10 @@ describe('Bibliothek ersetzt', () => {
 });
 
 describe('Wiederherstellen und Wechseln', () => {
-  const backups = async (status: SyncStatus | null) => {
+  const backups = async (status: SyncStatus | null, other = false) => {
     const api = createMemoryApi(() => NOW);
+    api.backupIsOtherLibrary = async () => other;
+    api.restoreBackup = async () => {};
     api.putSync(status);
     api.backupStatus = async () => ({
       dir: '/b',
@@ -964,9 +993,43 @@ describe('Wiederherstellen und Wechseln', () => {
       warnings: [],
       second: null,
     });
-    render(<BackupSettings api={api} page />);
+    const restored = vi.fn();
+    render(<BackupSettings api={api} page onRestored={restored} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Wiederherstellen …' }));
+    await act(async () => {});
+    return restored;
   };
+
+  it('eine andere Bibliothek: danach geht nur Beitreten; der Name der Sicherung zählt nicht', async () => {
+    await backups(syncStatus({ peers: [peer()] }), true);
+    expect(screen.getByRole('note')).toHaveTextContent('geht nur Beitreten');
+    expect(screen.getByRole('note')).not.toHaveTextContent('Wieder verbinden');
+  });
+
+  it('nach dem Wiederherstellen sagt die App einmal, dass Sync aus ist, und führt hin', async () => {
+    const restored = await backups(syncStatus({ peers: [peer()] }));
+    await click('Ja, wiederherstellen');
+    await waitFor(() => expect(restored).toHaveBeenCalled());
+    cleanup(); // neu geladen
+    const api = createMemoryApi(() => NOW);
+    api.putSync(syncOff());
+    render(<App api={api} now={() => NOW} reload={() => {}} />);
+    const notice = await screen.findByText('Die Sicherung ist wiederhergestellt. Sync ist auf diesem Gerät jetzt aus.');
+    await click('Sync öffnen …');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Sync' })).toBeInTheDocument();
+    expect(notice).not.toBeInTheDocument();
+    cleanup();
+    render(<App api={api} now={() => NOW} reload={() => {}} />);
+    await screen.findByRole('button', { name: 'Themen' });
+    expect(screen.queryByText(/Sync ist auf diesem Gerät jetzt aus/)).toBeNull();
+  });
+
+  it('war Sync schon aus, gibt es dazu nichts zu sagen', async () => {
+    const restored = await backups(syncOff());
+    await click('Ja, wiederherstellen');
+    await waitFor(() => expect(restored).toHaveBeenCalled());
+    expect(sessionStorage.getItem('weile-restored')).toBeNull();
+  });
 
   it('restore_warns_when_synced', async () => {
     await backups(syncStatus({ peers: [peer()] }));

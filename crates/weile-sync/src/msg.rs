@@ -97,6 +97,11 @@ pub(crate) enum Msg {
     AttMissing {
         hash: String,
     },
+    /// Dieses Gerät holt gerade Anhangdateien bei der Gegenstelle (`on`) oder ist damit fertig. Nur
+    /// für deren Anzeige.
+    Fetching {
+        on: bool,
+    },
     SnapshotReq,
     SnapshotChunk {
         offset: u64,
@@ -143,6 +148,7 @@ impl Msg {
             Msg::AttReq { .. } => "att_req",
             Msg::AttChunk { .. } => "att_chunk",
             Msg::AttMissing { .. } => "att_missing",
+            Msg::Fetching { .. } => "fetching",
             Msg::SnapshotReq => "snapshot_req",
             Msg::SnapshotChunk { .. } => "snapshot_chunk",
             Msg::Pair(_) => "pair",

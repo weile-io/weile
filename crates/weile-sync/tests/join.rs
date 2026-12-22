@@ -695,12 +695,23 @@ async fn join_reports_progress() {
     let left: Vec<usize> = seen
         .iter()
         .filter_map(|p| match p {
-            JoinPhase::Attachments { left } => Some(*left),
+            JoinPhase::Attachments { left, .. } => Some(*left),
             _ => None,
         })
         .collect();
+    let files: Vec<(u64, u64)> = seen
+        .iter()
+        .filter_map(|p| match p {
+            JoinPhase::Attachments { done, total, .. } => Some((*done, *total)),
+            _ => None,
+        })
+        .collect();
+    let all = files[0].1;
+    assert!(files[0].0 == 0 && all > 0, "{files:?}");
+    assert!(files.is_sorted() && files.iter().all(|f| f.1 == all));
+    assert_eq!(files.last(), Some(&(all, all)), "{files:?}");
     assert_eq!((left[0], left[left.len() - 1]), (3, 0), "{left:?}");
-    assert!(left.is_sorted_by(|a, b| a > b), "{left:?}");
+    assert!(left.is_sorted_by(|a, b| a >= b), "{left:?}");
 }
 
 /// Ein neuer Versuch mit derselben `Config` meldet auch die erste Phase wieder.

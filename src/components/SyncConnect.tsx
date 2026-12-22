@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { SyncConnected, SyncConnectMode, SyncFailureKind, SyncFound, SyncJoinProgress, SyncPeerView, SyncStatus, SyncTarget, WeileApi } from '../api/types';
 import { replacingLibrary } from '../lib/libraryReplaced';
 import { clearLost, flushAll, unsavedTexts } from '../lib/pendingSaves';
+import { keepForReload, useKept } from '../lib/afterReload';
 import { count, errorKind, errorText, useSync } from '../lib/sync';
 import { t, tn } from '../i18n';
 import { formatSize } from './BackupSettings';
@@ -60,8 +61,10 @@ interface Props {
   status: SyncStatus;
   /** „Wieder verbinden …“ zu diesem Gerät. */
   peer?: SyncPeerView;
-  /** `notice`: was danach in der App stehen soll. */
-  onClose: (notice?: string) => void;
+  /** Ein Versuch beginnt: Meldungen von früheren sind überholt. */
+  onStart: () => void;
+  /** `notice`: was danach in der App stehen soll; `connected`: mit diesem Gerät besteht jetzt eine Verbindung. */
+  onClose: (notice?: string, connected?: string) => void;
   onBackups: () => void;
   /** Nach einem Beitritt: Oberfläche neu laden. */
   reload: () => void;
@@ -76,7 +79,7 @@ interface Props {
  * Solange der Dialog da ist, ist die App darunter gesperrt (`inert` und Tastenkürzel, siehe App): vom
  * Speichern vor dem Beitritt bis zum Neuladen darf niemand mehr in die alte Bibliothek schreiben.
  */
-export function SyncConnect({ api, status, peer, onClose, onBackups, reload }: Props) {
+export function SyncConnect({ api, status, peer, onStart, onClose, onBackups, reload }: Props) {
   const { load, adopt } = useSync(api);
   // Zahl der Notizen und gefundene Geräte: Bisher las sie nur ein Ereignis des Abgleichs neu.
   useEffect(() => void load(), [load]);
@@ -103,6 +106,7 @@ export function SyncConnect({ api, status, peer, onClose, onBackups, reload }: P
     cancelled.current = false;
     started.current = false;
     setCancelling(false);
+    onStart();
     setStep({ at: 'running', ...attempt });
     const stopped = mode === 'join' ? t('Abgebrochen. Auf diesem Gerät hat sich nichts geändert.') : t('Abgebrochen.');
     await flushAll();
@@ -143,7 +147,7 @@ export function SyncConnect({ api, status, peer, onClose, onBackups, reload }: P
       });
     }
     const name = met.current ?? place.name;
-    if (!done.joined) return onClose(t('Mit „{name}“ verbunden. Beide Stände werden jetzt zusammengeführt.', { name }));
+    if (!done.joined) return onClose(t('Mit „{name}“ verbunden. Beide Stände werden jetzt zusammengeführt.', { name }), name);
     joined(name, done.formerPeers);
   };
 
@@ -582,7 +586,12 @@ export function SyncProgress({ name: known, joining, cancelling, onCancel }: Pro
       case 'replacing':
         return [t('Die bisherige Bibliothek wird gesichert und ersetzt. Das lässt sich nicht mehr abbrechen.'), undefined, 1];
       case 'attachments':
-        return [tn(p.left, 'Noch {n} Anhang wird geladen …', 'Noch {n} Anhänge werden geladen …', { n: count(p.left) }), undefined, 1];
+        if (p.total === 0) return [tn(p.left, 'Noch {n} Anhang wird geladen …', 'Noch {n} Anhänge werden geladen …', { n: count(p.left) }), undefined, 1];
+        return [
+          tn(p.left, 'Noch {n} Anhang wird geladen: {done} von {total}', 'Noch {n} Anhänge werden geladen: {done} von {total}', { n: count(p.left), done: formatSize(p.done), total: formatSize(p.total) }),
+          p.done,
+          p.total,
+        ];
     }
   })();
   const cancellable = p.phase === 'waiting_for_code' || p.phase === 'snapshot';
@@ -734,32 +743,10 @@ export interface Joined {
   problem?: string;
 }
 
-function keepJoined(joined: Joined) {
-  try {
-    sessionStorage.setItem(JOINED, JSON.stringify(joined));
-  } catch {
-    // Dann fehlt nur der Hinweis.
-  }
-}
+const keepJoined = (joined: Joined) => keepForReload(JOINED, joined);
 
 /** Einmal nach dem Neuladen. */
-export function useJoined(): [Joined | null, () => void] {
-  const [joined, setJoined] = useState<Joined | null>(() => {
-    try {
-      return JSON.parse(sessionStorage.getItem(JOINED) ?? 'null') as Joined | null;
-    } catch {
-      return null;
-    }
-  });
-  useEffect(() => {
-    try {
-      sessionStorage.removeItem(JOINED);
-    } catch {
-      // siehe oben
-    }
-  }, []);
-  return [joined, () => setJoined(null)];
-}
+export const useJoined = () => useKept<Joined>(JOINED);
 
 export function JoinedNotice({ joined, onBackups, onClose }: { joined: Joined; onBackups: () => void; onClose: () => void }) {
   return (

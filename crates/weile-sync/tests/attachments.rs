@@ -538,3 +538,62 @@ async fn stop_interrupts_hashing() {
     assert_eq!(peer.last_error, "");
     a.run.stop().await;
 }
+
+/// Auch wer liefert, weiß, dass noch Anhänge unterwegs sind: über Pausen und mehrere Dateien hinweg, bis
+/// die letzte da ist. Reißt die Verbindung ab, gilt es nicht mehr.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sender_knows_that_files_are_on_their_way() {
+    let d = tmp("att");
+    let mut sa = open_lib(&d.0, "dev-a");
+    sa.ensure_library_id().unwrap();
+    let hashes = [1, 2].map(|i| {
+        let name = format!("{i}.bin");
+        attach(&mut sa, &name, &bytes(2 * MIB, i), now_ms() - MIN)
+    });
+    let sb = twin(&sa, &d.0, "dev-b");
+    let hold = Arc::new(AtomicBool::new(true));
+    let _release = Release(hold.clone());
+    let hooks_b = TestHooks {
+        hold_hash: Some(hold.clone()),
+        ..Default::default()
+    };
+    let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
+    let b = launch(&d.0, sb, "dev-b", hooks_b, true).await;
+    pair(&a, &b).await;
+    let sending = |n: &Node| {
+        let status = n.run.status();
+        status.iter().any(|p| p.sending_files)
+    };
+    let has = |i: usize| att_bytes(&b.store.lock().unwrap(), &hashes[i]).is_some();
+    b.connect(&a);
+    // Alle Stücke der ersten Datei sind draußen, B prüft sie noch.
+    wait_until(DONE, "B prüft die erste", || {
+        b.hooks.stats.held_hashes.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    wait_until(DONE, "A liefert", || sending(&a)).await;
+    assert!(!sending(&b), "B liefert nichts");
+    hold.store(false, Ordering::SeqCst);
+    wait_until(DONE, "alles da", || has(0) && has(1)).await;
+    wait_until(DONE, "A ist fertig", || !sending(&a)).await;
+
+    // Beim nächsten Mal reißt die Verbindung mittendrin ab.
+    hold.store(true, Ordering::SeqCst);
+    let held = b.hooks.stats.held_hashes.load(Ordering::SeqCst);
+    let more = attach(
+        &mut a.store.lock().unwrap(),
+        "3.bin",
+        &bytes(9000, 3),
+        now_ms(),
+    );
+    a.run.notify_changed();
+    wait_until(DONE, "B prüft die nächste", || {
+        b.hooks.stats.held_hashes.load(Ordering::SeqCst) > held
+    })
+    .await;
+    wait_until(DONE, "A liefert wieder", || sending(&a)).await;
+    b.run.remove_peer(&a.id()).unwrap();
+    hold.store(false, Ordering::SeqCst);
+    wait_until(DONE, "getrennt", || a.run.sessions().is_empty()).await;
+    assert!(!sending(&a), "{more}");
+}

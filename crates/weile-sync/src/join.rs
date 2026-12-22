@@ -35,6 +35,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use tokio::io::{AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot, watch};
+use weile_core::attachments::PART_DIR;
 use weile_core::in_use::InUse;
 use weile_core::library::{self, JoinReport, DB_FILE, DEVICE_SETTINGS, JOIN_TMP_FILE};
 use weile_core::sync::device;
@@ -84,9 +85,9 @@ pub enum JoinPhase {
     Snapshot { done: u64, total: u64 },
     /// Die Bibliothek wird gesichert und ersetzt; das lässt sich nicht mehr abbrechen.
     Replacing,
-    /// Die neue Bibliothek ist da, `left` Anhänge fehlen noch. Was hier nicht mehr ankommt, holt
-    /// später der laufende Knoten.
-    Attachments { left: usize },
+    /// Die neue Bibliothek ist da, `left` Anhänge fehlen noch; `done` von `total` Byte aller Anhänge,
+    /// die zu Beginn fehlten, sind da. Was hier nicht mehr ankommt, holt später der laufende Knoten.
+    Attachments { left: usize, done: u64, total: u64 },
 }
 
 /// Wohin [`join`] seinen Fortschritt meldet.
@@ -644,6 +645,17 @@ async fn receive_snapshot(
     Ok(())
 }
 
+/// Zahl der fehlenden Anhänge und wie viele Byte davon noch nicht da sind.
+fn missing_bytes(s: &mut Store) -> Result<(usize, u64)> {
+    let (missing, dir) = (s.missing_attachments()?, s.attachments_dir()?);
+    let open = missing.iter().filter_map(|hash| {
+        let size = u64::try_from(s.attachment(hash).ok()?.size).ok()?;
+        let part = std::fs::metadata(dir.join(PART_DIR).join(hash));
+        Some(size.saturating_sub(part.map_or(0, |m| m.len())))
+    });
+    Ok((missing.len(), open.sum()))
+}
+
 fn bad_snapshot() -> SyncError {
     SyncError::Protocol(tr!(
         "Ungültiges Stück des Schnappschusses",
@@ -660,12 +672,22 @@ async fn fetch_attachments(
     address: SocketAddr,
     progress: Progress<'_>,
 ) -> Result<()> {
+    // (Byte insgesamt, davon da)
+    let bytes = Mutex::new((0u64, 0u64));
     let count = async || {
         // Nur Anzeige: Ein Lesefehler hält den Beitritt nicht auf.
-        let left = with_store(&config.store, |s| Ok(s.missing_attachments()?.len())).await;
-        if let Ok(left) = left {
-            progress.set(JoinPhase::Attachments { left });
-        }
+        let Ok((left, open)) = with_store(&config.store, missing_bytes).await else {
+            return;
+        };
+        let mut bytes = lock_plain(&bytes);
+        bytes.0 = bytes.0.max(open);
+        // Nie zurück: Während der Prüfung heißt eine vollständige Teildatei anders.
+        bytes.1 = bytes.1.max(bytes.0 - open);
+        progress.set(JoinPhase::Attachments {
+            left,
+            done: bytes.1,
+            total: bytes.0,
+        });
     };
     count().await;
     let (tx, _rx) = mpsc::channel(1);

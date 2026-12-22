@@ -276,7 +276,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const running = { enabled: true, paused: false, running: true, error: null, problem: null };
   let reports = 0;
   const checked = (call: string, deviceId: string) => {
-    const report = { number: ++reports, equal: true, documents: docs.size, people: people.size, attachments: attachments.size, repaired: 0, differing: 0, titles: [], checkedAt: clock() };
+    const report = { number: ++reports, equal: true, documents: docs.size, people: people.size, attachments: attachments.size, repaired: 0, differing: 0, titles: [], checkedAt: clock(), advice: null };
     changeSync(`${call}:${deviceId}`, (s) => ({ peers: s.peers.map((p) => (p.deviceId === deviceId ? { ...p, lastCheck: report } : p)) }));
     return report;
   };
@@ -792,6 +792,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async backupNow(): Promise<never> {
       throw new Error(t('Backups gibt es nur in der Desktop-App'));
+    },
+    async backupIsOtherLibrary() {
+      return false;
     },
     async restoreBackup(): Promise<never> {
       throw new Error(t('Backups gibt es nur in der Desktop-App'));

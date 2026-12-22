@@ -290,6 +290,7 @@ export const tauriApi: WeileApi = {
   revealLibrary: () => call('reveal_library'),
   backupStatus: () => call('backup_status'),
   backupNow: () => call('backup_now'),
+  backupIsOtherLibrary: (fileName) => call('backup_is_other_library', { fileName }),
   restoreBackup: (fileName) => call('restore_backup', { fileName }),
   chooseBackupDir: () => call('choose_backup_dir'),
   resetBackupDir: () => call('reset_backup_dir'),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { SyncCheckReport, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
+import type { SyncCheckReport, SyncFound, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
 import { SyncIcon } from '../components/icons';
 import { useMinuteTick } from '../lib/clock';
 import { keyLabel } from '../lib/keys';
@@ -26,6 +26,11 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   // Was nach „Verlassen“ oder einem neuen Schlüssel noch von Hand zu tun ist.
   const [notice, setNotice] = useState<string | null>(null);
+  // Beginnt eine neue Verbindung, ist er überholt.
+  const connecting = !!(status?.pairing || status?.joining);
+  useEffect(() => {
+    if (connecting) setNotice(null);
+  }, [connecting]);
   /** Inhalt des einen Bereichs, den Vorleseprogramme beobachten. */
   const [said, setSaid] = useState({ text: '', n: 0 });
   const say = useCallback((text: string) => setSaid(({ n }) => ({ text, n: n + 1 })), []);
@@ -139,8 +144,8 @@ function Open({ conflicts, questions }: { conflicts: number; questions: number }
         <p>
           {tn(
             questions,
-            '{n} Löschung wartet, weil auf einem anderen Gerät noch etwas daran geändert wurde. Entscheiden lässt sie sich in dieser Testversion noch nicht.',
-            '{n} Löschungen warten, weil auf einem anderen Gerät noch etwas daran geändert wurde. Entscheiden lassen sie sich in dieser Testversion noch nicht.',
+            'Eine Notiz wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleibt, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.',
+            '{n} Notizen wurden auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleiben, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.',
           )}
         </p>
       )}
@@ -204,7 +209,8 @@ function useAction({ status, adopt, load }: Pick<Common, 'status' | 'adopt' | 'l
       {errorText(error)}
     </p>
   );
-  return { busy: busy || status.busy, run, failure, setError };
+  // `mine`: der Befehl von hier läuft; `busy` ist auch wahr, solange anderswo etwas läuft.
+  return { busy: busy || status.busy, mine: busy, run, failure, setError };
 }
 
 /** Rohtext eines Fehlers, zugeklappt. */
@@ -284,7 +290,7 @@ function Confirm({ label, name, question, yes, busy, onYes, onAsk }: ConfirmProp
 
 function TurnOn(common: Common) {
   const { api, done } = common;
-  const { busy, run, failure } = useAction(common);
+  const { busy, mine, run, failure } = useAction(common);
   return (
     <section className="wl-sync__group" aria-label={t('Sync einschalten')}>
       <p>{t('Gleicht deine Notizen mit deinen anderen Rechnern ab, direkt im eigenen Netz und verschlüsselt, ohne Server dazwischen.')}</p>
@@ -292,7 +298,7 @@ function TurnOn(common: Common) {
         {t('Beim ersten Mal fragt macOS nach dem Zugriff auf das lokale Netzwerk und Windows nach der Firewall. Bitte beides erlauben, sonst finden sich die Geräte nicht.')}
       </p>
       <Button className="wl-btn wl-btn--primary" busy={busy} onClick={() => void run(() => api.syncEnable()).then((ok) => ok && done())}>
-        {busy ? t('Wird eingeschaltet …') : t('Sync einschalten')}
+        {mine ? t('Wird eingeschaltet …') : t('Sync einschalten')}
       </Button>
       {failure}
     </section>
@@ -302,7 +308,7 @@ function TurnOn(common: Common) {
 /** Warum der Abgleich nicht läuft, und der Ausweg. */
 function Trouble({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
   const { api, status, done } = common;
-  const { busy, run, failure } = useAction(common);
+  const { busy, mine, run, failure } = useAction(common);
   const [failed, setFailed] = useState(false);
   const again = async () => {
     setFailed(false);
@@ -318,7 +324,7 @@ function Trouble({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
   };
   const retry = (
     <Button busy={busy} onClick={() => void again()}>
-      {busy ? t('Wird versucht …') : t('Erneut versuchen')}
+      {mine ? t('Wird versucht …') : t('Erneut versuchen')}
     </Button>
   );
   // „Neu starten“ allein führte in die Irre: Das Fenster zu schließen lässt Weile weiterlaufen.
@@ -380,19 +386,19 @@ function Trouble({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
 
 function NewKey({ onAsk, ...common }: Common & { onAsk: (open: boolean) => void }) {
   const { api, done } = common;
-  const { busy, run, failure } = useAction(common);
+  const { busy, mine, run, failure } = useAction(common);
   return (
     <div>
       <Confirm
         label={t('Neuen Schlüssel erzeugen …')}
         name={t('Neuen Schlüssel erzeugen')}
-        question={t('Deine Notizen bleiben. Alle Geräte müssen danach neu gekoppelt werden, und auf den anderen Geräten solltest du den alten Eintrag dieses Geräts entfernen.')}
-        yes={busy ? t('Wird erzeugt …') : t('Ja, neuen Schlüssel erzeugen')}
+        question={t('Deine Notizen bleiben. Alle Geräte müssen danach neu gekoppelt werden („Wieder verbinden“, ersetzt wird dabei nichts), und auf den anderen Geräten solltest du den alten Eintrag dieses Geräts entfernen.')}
+        yes={mine ? t('Wird erzeugt …') : t('Ja, neuen Schlüssel erzeugen')}
         busy={busy}
         onAsk={onAsk}
         onYes={async () => {
           const ok = await run(() => api.syncNewKey());
-          if (ok) done(t('Der neue Schlüssel ist da. Verbinde die Geräte jetzt neu und entferne auf den anderen den alten Eintrag dieses Geräts.'));
+          if (ok) done(t('Der neue Schlüssel ist da. Verbinde die Geräte jetzt mit „Wieder verbinden“ (ersetzt wird dabei nichts) und entferne auf den anderen den alten Eintrag dieses Geräts.'));
           return ok;
         }}
       />
@@ -514,10 +520,10 @@ function Devices({ pairing, onConnect, checks, check, ...common }: DevicesProps)
         (status.peers.length > 0 ? (
           <details className="wl-sync__details">
             <summary>{t('Weiteres Gerät')}</summary>
-            <p>{which()}</p>
+            <p>{which(found)}</p>
           </details>
         ) : (
-          <p>{which()}</p>
+          <p>{which(found)}</p>
         ))}
       {pairing && <Ready status={status} now={now} />}
       {status.enabled && !status.paused && (
@@ -538,7 +544,11 @@ function Devices({ pairing, onConnect, checks, check, ...common }: DevicesProps)
   );
 }
 
-const which = () => t('Drücke „Gerät hinzufügen“ auf dem Gerät, dessen Notizen bleiben sollen, und „Mit einem Gerät verbinden …“ auf dem anderen. Dessen Notizen werden beim ersten Verbinden ersetzt; vorher legt Weile eine Sicherung an.');
+/** Haben alle gefundenen Geräte dieselbe Bibliothek, etwa nach dem Verlassen, wird nichts ersetzt. */
+const which = (found: SyncFound[]) =>
+  found.length > 0 && found.every((f) => f.sameLibrary)
+    ? t('{names}: dieselbe Bibliothek. Drücke „Gerät hinzufügen“ auf einem der Geräte und „Mit einem Gerät verbinden …“ auf dem anderen, dort „Wieder verbinden“. Beide Stände werden zusammengeführt, ersetzt wird nichts.', { names: found.map((f) => f.name).join(', ') })
+    : t('Drücke „Gerät hinzufügen“ auf dem Gerät, dessen Notizen bleiben sollen, und „Mit einem Gerät verbinden …“ auf dem anderen. Dessen Notizen werden beim ersten Verbinden ersetzt; vorher legt Weile eine Sicherung an.');
 
 /** Läuft nur, solange nichts gefunden ist; danach fängt die Zeit neu an. */
 function Search() {
@@ -649,7 +659,7 @@ function PeerAdvice({ peer, status, onConnect }: { peer: SyncPeerView; status: S
         : [null, false];
     switch (peer.problem) {
       case 'unreachable':
-        return [t('Es ist aus, in einem anderen Netz, oder Sync ist dort ausgeschaltet oder pausiert. Sobald es wieder da ist, geht es von selbst weiter.'), false];
+        return [t('Es ist aus, in einem anderen Netz, oder Sync ist dort ausgeschaltet oder pausiert. Sobald es wieder da ist, geht es von selbst weiter. Hat es inzwischen einen neuen Schlüssel, verbinde die beiden neu.'), false];
       case 'refused_there':
         return [t('{name} ist nicht nur ausgeschaltet: Dieses Gerät wurde dort entfernt, oder {name} hat inzwischen neu angefangen. Von selbst kommen die beiden nicht wieder zusammen. Deine Notizen bleiben hier; damit es weitergeht, verbinde die beiden wieder.', name), true];
       case 'device_id_changed':
@@ -776,9 +786,10 @@ function Report({ report: r, now }: { report: SyncCheckReport; now: number }) {
       </p>
       {included}
       <p className="wl-hint">
-        {r.differing > 0
-          ? t('Versuche es mit „Alles neu abgleichen“. Hilft das nicht, speichere die Diagnose, damit sich der Fehler finden lässt. Sie enthält keine Inhalte deiner Notizen.')
-          : t('„Jetzt vollständig prüfen“ zeigt, was abweicht, und behebt es meistens.')}
+        {r.advice ??
+          (r.differing > 0
+            ? t('Versuche es mit „Alles neu abgleichen“. Hilft das nicht, speichere die Diagnose, damit sich der Fehler finden lässt. Sie enthält keine Inhalte deiner Notizen.')
+            : t('„Jetzt vollständig prüfen“ zeigt, was abweicht, und behebt es meistens.'))}
       </p>
     </>
   );
@@ -812,7 +823,7 @@ function Advanced({ newKey, ...common }: Common & { newKey: React.ReactNode }) {
 
 function Leave(common: Common) {
   const { api, status, load, done } = common;
-  const { busy, run, failure } = useAction(common);
+  const { busy, mine, run, failure } = useAction(common);
   const leave = async (left: string) => {
     let missed: string[] = [];
     const ok = await run(async () => {
@@ -843,7 +854,7 @@ function Leave(common: Common) {
         <>
           <p className="wl-hint">{t('Deine Notizen bleiben. Einschalten kannst du Sync jederzeit wieder.')}</p>
           <Button busy={busy} onClick={() => void leave(t('Sync ist ausgeschaltet.'))}>
-            {busy ? t('Wird ausgeschaltet …') : t('Sync ausschalten')}
+            {mine ? t('Wird ausgeschaltet …') : t('Sync ausschalten')}
           </Button>
         </>
       ) : (
@@ -852,8 +863,8 @@ function Leave(common: Common) {
           <Confirm
             label={t('Verbund verlassen …')}
             name={t('Verbund verlassen')}
-            question={t('Deine Notizen bleiben auf diesem Gerät. Was noch nicht abgeglichen ist, bleibt nur hier. Willst du später wieder dabei sein, musst du neu beitreten.')}
-            yes={busy ? t('Wird verlassen …') : t('Ja, verlassen')}
+            question={t('Deine Notizen bleiben auf diesem Gerät. Was noch nicht abgeglichen ist, bleibt nur hier. Willst du später wieder dabei sein, geht das mit „Wieder verbinden“; ersetzt wird dabei nichts.')}
+            yes={mine ? t('Wird verlassen …') : t('Ja, verlassen')}
             busy={busy}
             onYes={() => leave(t('Dieses Gerät hat den Verbund verlassen.'))}
           />

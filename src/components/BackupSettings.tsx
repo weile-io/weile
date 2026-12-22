@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BackupInfo, BackupReason, BackupStatus, WeileApi } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
+import { keepForReload } from '../lib/afterReload';
 import { replacingLibrary } from '../lib/libraryReplaced';
 import { useSync } from '../lib/sync';
 import { dateLocale, t } from '../i18n';
@@ -13,6 +14,9 @@ const REASON: Record<BackupReason, string> = {
   beforeMove: 'vor Umzug/Wechsel',
   beforeSync: 'vor Sync',
 };
+
+/** Für den Hinweis nach dem Neuladen: Das Wiederherstellen hat Sync ausgeschaltet. */
+export const RESTORED = 'weile-restored';
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -40,6 +44,21 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
   // Die Sicherung läuft danach als neues Gerät ohne Kopplungen.
   const { status: sync } = useSync(api);
   const leaves = !!sync?.available && sync.peers.length > 0;
+  /** Ist die Sicherung, nach der gefragt wird, eine andere Bibliothek? `null`: noch nicht bekannt. */
+  const [other, setOther] = useState<boolean | null>(null);
+  useEffect(() => {
+    setOther(null);
+    if (!leaves || confirm === null) return;
+    let alive = true;
+    // Lässt sie sich nicht lesen, sagt das Wiederherstellen selbst, was los ist.
+    api.backupIsOtherLibrary(confirm).then(
+      (o) => alive && setOther(o),
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, leaves, confirm]);
 
   useEffect(() => {
     const load = () =>
@@ -80,7 +99,9 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
     setFailure(null);
     setBusy(true);
     try {
+      const stops = !!sync?.available && (sync.enabled || leaves);
       await replacingLibrary(api, () => api.restoreBackup(fileName));
+      if (stops) keepForReload(RESTORED, true);
       onRestored();
     } catch (e) {
       setFailure(String(e));
@@ -150,7 +171,11 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
                         <span className="wl-hint">{t('Aktuellen Stand vorher sichern und diesen zurückholen?')}</span>
                         {leaves && (
                           <span className="wl-help__leaves" role="note">
-                            {t('Dieses Gerät verlässt dabei den Verbund. „Wieder verbinden“ holt danach auch das Neuere zurück.')}
+                            {other === null
+                              ? t('Dieses Gerät verlässt dabei den Verbund.')
+                              : other
+                                ? t('Dieses Gerät verlässt dabei den Verbund. Diese Sicherung ist eine andere Bibliothek als die der anderen Geräte. Willst du danach wieder abgleichen, geht nur Beitreten: Die Bibliothek eines der Geräte ersetzt dann die hier.')
+                                : t('Dieses Gerät verlässt dabei den Verbund. „Wieder verbinden“ holt danach auch das Neuere zurück.')}
                           </span>
                         )}
                         <button type="button" className="wl-btn wl-btn--small wl-btn--danger" disabled={busy} onClick={() => void restore(b.fileName)}>

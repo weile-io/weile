@@ -4,7 +4,7 @@
 //! Der Zielordner wird wie beim Export nur über den nativen Ordnerdialog gewählt; `set_setting`
 //! lehnt den Schlüssel ab (siehe `is_protected` in lib.rs).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use weile_core::tr;
@@ -88,6 +88,19 @@ pub fn backup_now<R: Runtime>(
     status(app, store)
 }
 
+/// Ist die Sicherung eine andere Bibliothek als die offene (etwa die von vor einem Beitritt)? Es zählt
+/// ihre Kennung; ältere Sicherungen haben keine und gehören zur offenen.
+pub fn is_other_library(
+    store: &Store,
+    default_dir: &Path,
+    file_name: &str,
+) -> Result<bool, String> {
+    let dir = store.backup_dir(default_dir);
+    let path = backup::path_of(&dir, file_name).map_err(|e| e.to_string())?;
+    let own = store.library_id().map_err(|e| e.to_string())?;
+    Ok(backup::library_id_of(&path).is_some_and(|id| Some(id) != own))
+}
+
 pub fn restore<R: Runtime>(
     app: &AppHandle<R>,
     store: &mut Store,
@@ -107,7 +120,7 @@ pub fn restore<R: Runtime>(
 }
 
 /// Speichert den gewählten Ordner (`None` = zurück zum Standard).
-pub fn set_dir(store: &mut Store, dir: Option<&std::path::Path>) -> Result<(), String> {
+pub fn set_dir(store: &mut Store, dir: Option<&Path>) -> Result<(), String> {
     let value = match dir {
         Some(d) => Value::String(
             d.to_str()
@@ -156,4 +169,34 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Es zählt die Kennung in der Sicherung, nicht der Anlass im Namen.
+    #[test]
+    fn other_library_is_known_by_its_id() {
+        let dir = std::env::temp_dir().join(format!("weile-backups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut own, mut other) = (
+            Store::open_in_memory().unwrap(),
+            Store::open_in_memory().unwrap(),
+        );
+        let old = Store::open_in_memory().unwrap();
+        own.ensure_library_id().unwrap();
+        other.ensure_library_id().unwrap();
+        let check = |from: &Store, reason, at, expected| {
+            let b = from.backup_now(&dir, reason, at).unwrap();
+            let got = is_other_library(&own, &dir, &b.file_name).unwrap();
+            assert_eq!(got, expected, "{}", b.file_name);
+        };
+        check(&own, Reason::BeforeSync, 1_000, false);
+        check(&other, Reason::Daily, 2_000, true);
+        check(&other, Reason::BeforeSync, 3_000, true);
+        check(&old, Reason::Manual, 4_000, false);
+        assert!(is_other_library(&own, &dir, "../fremd.db").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

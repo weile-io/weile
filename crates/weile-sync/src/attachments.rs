@@ -91,6 +91,8 @@ pub(crate) struct Fetch {
     told: BTreeSet<String>,
     /// So viele Ankünfte ([`Node::files_arrived`]) sind für `told` schon angesehen.
     seen: usize,
+    /// Was die Gegenstelle zuletzt mit `Fetching` erfuhr.
+    announced: bool,
 }
 
 impl Fetch {
@@ -105,6 +107,7 @@ impl Fetch {
             again: HashMap::new(),
             told: BTreeSet::new(),
             seen: 0,
+            announced: false,
         }
     }
 
@@ -149,6 +152,17 @@ impl Fetch {
 }
 
 impl Exchange {
+    /// Sagt der Gegenstelle, ob hier gerade Dateien von ihr ankommen. Aufzurufen, wenn feststeht, ob
+    /// eine weitere folgt: Zwischen zweien ändert sich nichts.
+    pub(crate) fn announce_fetching(&mut self) -> Result<()> {
+        let on = self.fetch.current.is_some();
+        if on == self.fetch.announced {
+            return Ok(());
+        }
+        self.fetch.announced = on;
+        self.send(&Msg::Fetching { on })
+    }
+
     /// Fordert den nächsten fehlenden Anhang an, falls keiner läuft und neu zu prüfen ist.
     pub(crate) async fn next_attachment(&mut self) -> Result<()> {
         if self.fetch.current.is_some() || !self.fetch.check {

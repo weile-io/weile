@@ -923,6 +923,7 @@ impl Exchange {
             self.next_want().await?;
         }
         self.next_attachment().await?;
+        self.announce_fetching()?;
         let synced = caught_up && self.want.is_none() && !self.check_wants && self.fetch.idle();
         if synced && !self.in_sync {
             let now = now_ms();
@@ -1188,6 +1189,7 @@ impl Exchange {
                 data,
             } => self.on_chunk(hash, offset, total, data).await?,
             Msg::AttMissing { hash } => self.on_att_missing(hash)?,
+            Msg::Fetching { on } => self.node.peer_fetches(&self.peer, self.conn, on),
             // Verwirft schon die Leseaufgabe.
             Msg::Ping => {}
             Msg::Leave => {

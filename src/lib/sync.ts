@@ -207,6 +207,9 @@ const uneven = (p: SyncPeerView) => (p.lastCheck?.equal === false ? t('{name} un
 /** Nach der Begrüßung (`lastSeen`) ist der Abgleich erst fertig, wenn auch `lastSync` so weit ist. */
 const syncing = (p: SyncPeerView) => p.connected && (p.lastSync === null || (p.lastSeen ?? 0) > p.lastSync);
 
+/** Es holt noch Anhänge von hier; der Abgleich selbst ist vielleicht schon fertig. */
+const sending = (p: SyncPeerView) => p.connected && p.sendingFiles;
+
 const contact = (p: SyncPeerView) => p.lastSeen ?? p.lastSync;
 
 function startTrouble(s: SyncStatus): string {
@@ -243,6 +246,8 @@ export function syncLine(s: SyncStatus, now: number): SyncLine {
   const names = (peers: SyncPeerView[]) => ({ name: peers.length > 2 ? t('{n} Geräten', { n: peers.length }) : peers.map((p) => p.name).join(', ') });
   const busy = s.peers.filter(syncing);
   if (busy.length) return same('syncing', t('Gleicht mit {name} ab …', names(busy)));
+  const files = s.peers.filter(sending);
+  if (files.length) return same('syncing', t('Überträgt Anhänge an {name} …', names(files)));
   const here = s.peers.filter((p) => p.connected);
   if (here.length) {
     const plain = t('Abgeglichen mit {name}', names(here));
@@ -278,6 +283,7 @@ export function peerLine(p: SyncPeerView, s: SyncStatus, now: number): SyncLine 
   const differs = uneven(p);
   if (differs) return same('action', differs);
   if (syncing(p)) return same('syncing', t('Gleicht ab …'));
+  if (sending(p)) return same('syncing', t('Überträgt Anhänge …'));
   if (p.connected) return { kind: 'synced', plain: t('Abgeglichen'), text: `${t('Abgeglichen')} · ${ago(p.lastSync!, now)}` };
   return away(p, now, false);
 }

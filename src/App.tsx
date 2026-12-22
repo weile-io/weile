@@ -11,6 +11,7 @@ import { SyncBadge } from './components/SyncBadge';
 import { JoinedNotice, SyncConnect, SyncProgress, useJoined } from './components/SyncConnect';
 import { ReturnFocus, SyncPairing } from './components/SyncPairing';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { useKept } from './lib/afterReload';
 import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
@@ -25,7 +26,7 @@ import { TasksView } from './views/TasksView';
 import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 import { LibraryView } from './views/LibraryView';
-import { BackupSettings } from './components/BackupSettings';
+import { BackupSettings, RESTORED } from './components/BackupSettings';
 import { SettingsView } from './views/SettingsView';
 import { SyncView } from './views/SyncView';
 import { AboutView } from './views/AboutView';
@@ -50,6 +51,10 @@ type Route =
 interface Notice {
   text: string;
   action?: { label: string; run: () => void };
+  /** Vom Koppeln oder Verbinden: gilt nur bis zum nächsten Versuch. */
+  sync?: true;
+  /** Name des Geräts, mit dem laut Meldung jetzt eine Verbindung besteht. */
+  connected?: string;
 }
 
 export function useColorScheme(): 'light' | 'dark' {
@@ -98,6 +103,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   // Ohne Zustand gibt es keinen Dialog, also auch keine Sperre.
   const connect = sync ? connectTo : null;
   const [joined, forgetJoined] = useJoined();
+  const [restored, forgetRestored] = useKept<true>(RESTORED);
   const replaced = useLibraryReplaced(api, sync?.generation);
   // Kopplung, die ein anderes Gerät begann (sonst zeigt sie der Dialog oben), oder nach einem Neuladen des
   // Fensters mitten in einer eigenen. `hidden`: Code, dem hier nur noch die Antwort von dort fehlt.
@@ -121,6 +127,8 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       api.onSyncPairingEnded(({ name, result }) => {
         const it = { name };
         setNotice({
+          sync: true,
+          connected: result === 'paired' ? name : undefined,
           text: {
             paired: t('„{name}“ ist jetzt mit diesem Gerät verbunden.', it),
             declined: t('Abgebrochen. „{name}“ wurde nicht verbunden.', it),
@@ -131,6 +139,27 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       }),
     [api],
   );
+  // Ein neuer Versuch, hier oder von einem anderen Gerät: Was über frühere dasteht, ist überholt.
+  const newAttempt = () => {
+    setNotice((n) => (n?.sync ? null : n));
+    forgetJoined();
+  };
+  const attempt = useRef(newAttempt);
+  attempt.current = newAttempt;
+  const pairingCode = sync?.pairing?.code;
+  useEffect(() => {
+    if (pairingCode) attempt.current();
+  }, [pairingCode]);
+  // „… ist jetzt verbunden“ stimmt nicht mehr, wenn das Gerät wieder weg ist, etwa weil dort abgebrochen
+  // wurde. Die Meldung kommt manchmal vor dem Eintrag in der Liste.
+  const announced = notice?.connected;
+  const listed = announced !== undefined && !!sync?.peers.some((p) => p.name === announced);
+  const wasListed = useRef<string | null>(null);
+  useEffect(() => {
+    if (listed) wasListed.current = announced!;
+    else if (announced !== undefined && wasListed.current === announced) setNotice(null);
+    if (announced === undefined) wasListed.current = null;
+  }, [announced, listed]);
   // Überlagerung (Palette oder Tastenkürzel-Hilfe). Beim Schließen kehrt der Fokus dorthin zurück,
   // wo er beim Öffnen war (z. B. in den Editor).
   const [overlay, setOverlayState] = useState<'palette' | 'help' | 'task' | null>(null);
@@ -722,6 +751,24 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         </div>
       )}
       {joined && <JoinedNotice joined={joined} onBackups={() => go({ view: 'backups' })} onClose={forgetJoined} />}
+      {restored && (
+        <div className="wl-notice wl-notice--app" role="status">
+          <span>{t('Die Sicherung ist wiederhergestellt. Sync ist auf diesem Gerät jetzt aus.')}</span>
+          <button
+            type="button"
+            className="wl-btn"
+            onClick={() => {
+              forgetRestored();
+              go({ view: 'sync' });
+            }}
+          >
+            {t('Sync öffnen …')}
+          </button>
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={forgetRestored}>
+            ×
+          </button>
+        </div>
+      )}
       {notice && (
         <div className="wl-notice wl-notice--app" role="status">
           <span>{notice.text}</span>
@@ -883,9 +930,10 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           api={api}
           status={sync}
           peer={connect.peer}
-          onClose={(text) => {
+          onStart={newAttempt}
+          onClose={(text, connected) => {
             setConnect(null);
-            if (text) setNotice({ text });
+            if (text) setNotice({ text, sync: true, connected });
           }}
           onBackups={() => {
             setConnect(null);

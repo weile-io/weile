@@ -41,6 +41,9 @@ describe('Zustandszeile', () => {
     ['Pause, Grund noch nicht gemeldet', syncStatus({ peers: [away({ problem: null, paused: 'Bitte aktualisieren' })] }), 'action', 'Abgleich mit Mac ruht'],
     ['verbunden mit Fehler', syncStatus({ peers: [synced({ problem: 'other', lastError: 'x' })] }), 'action', 'Mit Mac verbunden, aber etwas ließ sich nicht übertragen'],
     ['Prüfung fand Unterschiede', syncStatus({ peers: [synced({ lastCheck: report({ equal: false, differing: 3 }) })] }), 'action', 'Mac und dieses Gerät haben nicht denselben Inhalt'],
+    ['holt noch Anhänge von hier', syncStatus({ peers: [synced({ sendingFiles: true })] }), 'syncing', 'Überträgt Anhänge an Mac …'],
+    ['Anhänge an eines von zweien', syncStatus({ peers: [synced({ sendingFiles: true }), synced({ deviceId: 'x', name: 'iMac' })] }), 'syncing', 'Überträgt Anhänge an Mac …'],
+    ['Anhänge, Verbindung weg', syncStatus({ peers: [away({ sendingFiles: true })] }), 'unreachable', 'Mac nicht erreichbar seit 3 Std.'],
     ['danach wieder gleich', syncStatus({ peers: [synced({ lastCheck: report() })] }), 'synced', 'Abgeglichen mit Mac · vor 2 Min.'],
   ])('%s', (_name, status, kind, text) => {
     expect(line(status)).toMatchObject({ kind, text });

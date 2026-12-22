@@ -529,7 +529,12 @@ differing: number,
  * Bis zu [`MAX_TITLES`] davon, die Notizen oder Themen sind: Titel, sonst Anfang des Textes. Leer,
  * wenn das andere Gerät geprüft hat: Es nennt nur die Zahl.
  */
-titles: Array<string>, checkedAt: number, };
+titles: Array<string>, checkedAt: number, 
+/**
+ * Warum erneutes Abgleichen nicht hilft und was stattdessen zu tun ist (ein Gerät benutzt eine
+ * ältere Kopie seiner Bibliothek); fertiger Text.
+ */
+advice: string | null, };
 
 /**
  * Weg, auf dem sich dieses Gerät mit einem anderen verbindet.
@@ -589,7 +594,7 @@ sameLibrary: boolean, paired: boolean, };
 /**
  * Stand eines Beitritts, siehe [`JoinPhase`].
  */
-export type SyncJoinProgress = { "phase": "waiting_for_code" } | { "phase": "snapshot", done: number, total: number, } | { "phase": "replacing" } | { "phase": "attachments", left: number, };
+export type SyncJoinProgress = { "phase": "waiting_for_code" } | { "phase": "snapshot", done: number, total: number, } | { "phase": "replacing" } | { "phase": "attachments", left: number, done: number, total: number, };
 
 /**
  * Eine Kopplung, deren Code der Nutzer vergleicht.
@@ -623,7 +628,11 @@ export type SyncPeerProblem = "unreachable" | "refused_there" | "device_id_chang
 /**
  * Eine gekoppelte Gegenstelle, siehe [`PeerStatus`].
  */
-export type SyncPeerView = { deviceId: string, name: string, connected: boolean, lastSync: number | null, lastSeen: number | null, 
+export type SyncPeerView = { deviceId: string, name: string, connected: boolean, 
+/**
+ * Es holt gerade Anhänge von hier. Der Abgleich selbst kann dabei schon fertig sein.
+ */
+sendingFiles: boolean, lastSync: number | null, lastSeen: number | null, 
 /**
  * Text, wenn die Versionen nicht zusammenpassen.
  */

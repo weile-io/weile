@@ -345,7 +345,25 @@ describe('Geräte', () => {
     // Direkt unter der Zustandszeile, nicht zwischen den Hinweisen.
     expect(document.querySelector('.wl-sync__line')!.nextElementSibling).toHaveTextContent('3 Stellen');
     expect(screen.getByText(/3 Stellen wurden auf zwei Geräten geändert/)).toBeInTheDocument();
-    expect(screen.getByText(/1 Löschung wartet/)).toBeInTheDocument();
+    expect(screen.getByText('Eine Notiz wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleibt, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.')).toBeInTheDocument();
+  });
+
+  it('offene Löschfragen sind kein Unterschied, und mehrere nennt die Ansicht als Zahl', async () => {
+    await show(syncStatus({ peers: [synced({ openQuestions: 2, lastCheck: report() })], openQuestions: 2 }));
+    expect(screen.getByText(/2 Notizen wurden auf einem Gerät endgültig gelöscht/)).toBeInTheDocument();
+    expect(state()).toMatch(/^Abgeglichen mit Mac/);
+  });
+
+  it('holt das andere Gerät noch Anhänge, heißt es nicht „Abgeglichen“', async () => {
+    await show(syncStatus({ peers: [synced({ sendingFiles: true })] }));
+    expect(state()).toBe('Überträgt Anhänge an Mac …');
+    expect(screen.getByRole('listitem')).toHaveTextContent('Überträgt Anhänge …');
+    expect(screen.getByRole('listitem')).not.toHaveTextContent('Abgeglichen');
+  });
+
+  it('nicht erreichbar nennt auch den neuen Schlüssel', async () => {
+    await show(syncStatus({ peers: [away()] }));
+    expect(screen.getByRole('listitem')).toHaveTextContent('Hat es inzwischen einen neuen Schlüssel, verbinde die beiden neu.');
   });
 });
 
@@ -400,6 +418,20 @@ describe('Prüfen', () => {
     api.syncSaveDiagnostic = vi.fn(async () => '/home/a/weile-sync-1.json');
     await click('Diagnose speichern …');
     expect(card).toHaveTextContent('Gespeichert: /home/a/weile-sync-1.json');
+  });
+
+  it('hilft Abgleichen nicht, steht da, was hilft, auch wenn die Prüfung mit einem Fehler endete', async () => {
+    const advice = 'Dieses Gerät benutzt eine ältere Kopie der Bibliothek. Bitte neu beitreten.';
+    const { api } = await show(syncStatus({ peers: [synced()] }));
+    api.syncCheck = vi.fn(async () => Promise.reject(syncError('behind_own_history', advice)));
+    await click('Jetzt vollständig prüfen');
+    const card = screen.getByRole('listitem');
+    expect(card).toHaveTextContent(advice);
+    // Der Bericht dazu überholt den Fehler, sagt aber dasselbe.
+    await act(async () => api.putSync(syncStatus({ peers: [synced({ lastCheck: { ...differs, number: 9, advice } })] })));
+    expect(card).toHaveTextContent('7 Einträge weichen noch ab');
+    expect(card).toHaveTextContent(advice);
+    expect(card).not.toHaveTextContent('Versuche es mit');
   });
 
   it('Fortschritt und Ergebnis überstehen das Verlassen der Ansicht', async () => {
@@ -573,7 +605,8 @@ describe('Verlassen', () => {
     const ask = screen.getByRole('group', { name: 'Verbund verlassen' });
     expect(ask).toHaveTextContent('Notizen bleiben auf diesem Gerät');
     expect(ask).toHaveTextContent('noch nicht abgeglichen');
-    expect(ask).toHaveTextContent('neu beitreten');
+    expect(ask).toHaveTextContent('„Wieder verbinden“; ersetzt wird dabei nichts');
+    expect(ask).not.toHaveTextContent('beitreten');
     api.syncLeave = vi.fn(async () => {
       api.putSync(syncOff());
       return ['iMac'];
@@ -582,6 +615,39 @@ describe('Verlassen', () => {
     expect(screen.getByText(/iMac war nicht zu erreichen/, { selector: 'p *' })).toHaveTextContent('dort von Hand entfernen');
     expect(state()).toBe('Sync ist aus');
     expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));
+  });
+
+  it('„Wird ausgeschaltet …“ nur, solange es geschieht', async () => {
+    const { api } = await show(syncStatus());
+    await act(async () => api.putSync(syncStatus({ busy: true })));
+    expect(button('Sync ausschalten')).toHaveAttribute('aria-disabled', 'true');
+    noButton('Wird ausgeschaltet …');
+    await act(async () => api.putSync(syncStatus()));
+    let left: (names: string[]) => void = () => {};
+    api.syncLeave = () => new Promise((ok) => (left = ok));
+    await click('Sync ausschalten');
+    expect(button('Wird ausgeschaltet …')).toBeInTheDocument();
+    await act(async () => left([]));
+  });
+
+  it('nach dem Verlassen: gleiche Bibliothek heißt „Wieder verbinden“, und ein neuer Versuch räumt den Hinweis weg', async () => {
+    const { api } = await show(syncStatus({ peers: [synced()] }));
+    api.syncLeave = async () => {
+      api.putSync(syncOff());
+      return [];
+    };
+    await click('Verbund verlassen …');
+    await click('Ja, verlassen');
+    const left = () => screen.queryByText('Dieses Gerät hat den Verbund verlassen.', { selector: '.wl-notice *' });
+    expect(left()).toBeInTheDocument();
+    const mac = { deviceId: 'dev-mac', name: 'Mac', sameLibrary: true, paired: false };
+    await act(async () => api.putSync(syncStatus({ found: [mac] })));
+    expect(screen.getByText(/Mac: dieselbe Bibliothek/)).toHaveTextContent('ersetzt wird nichts');
+    expect(screen.queryByText(/Notizen werden beim ersten Verbinden ersetzt/)).toBeNull();
+    await act(async () => api.putSync(syncStatus({ found: [mac, { ...mac, deviceId: 'x', name: 'iMac', sameLibrary: false }] })));
+    expect(screen.getByText(/Notizen werden beim ersten Verbinden ersetzt/)).toBeInTheDocument();
+    await act(async () => api.putSync(syncStatus({ pairing: { code: '012345', name: 'Mac', confirmed: false, incoming: true, joining: false } })));
+    expect(left()).toBeNull();
   });
 
   it('scheitert es, steht der Fehler da und der Fokus auf dem Knopf', async () => {

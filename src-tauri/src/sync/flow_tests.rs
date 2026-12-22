@@ -250,8 +250,9 @@ async fn join_replaces_the_library_and_syncs_both_ways() {
         SyncEvent::JoinProgress(p) => Some(*p),
         _ => None,
     });
-    let last = super::super::JoinProgress::Attachments { left: 0 };
-    assert_eq!(progress.next_back(), Some(last));
+    let last = progress.next_back();
+    let done = |p| matches!(p, super::super::JoinProgress::Attachments { left: 0, done, total } if done == total);
+    assert!(last.is_some_and(done), "{last:?}");
     // Nach einem Neustart der App läuft es mit dem abgelegten Schlüssel weiter.
     b.manager.suspend().await;
     b.manager.start_if_enabled().await;
