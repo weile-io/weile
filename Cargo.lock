@@ -3962,6 +3962,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "rand 0.10.5",
+ "reqwest",
  "rmcp-macros",
  "schemars 1.2.3",
  "serde",
@@ -6015,6 +6016,7 @@ dependencies = [
 name = "weile-app"
 version = "0.2.0"
 dependencies = [
+ "dirs 7.0.0",
  "if-addrs",
  "jiff 1.1.1",
  "keyring",

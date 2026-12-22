@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createMemoryApi } from '../api/memory';
 import type { AgentStatus } from '../api/types';
 import { App } from '../App';
-import { claudeCodeCommand } from './SettingsView';
+import { claudeCodeCommand, claudeDesktopConfig } from './SettingsView';
 import { argsText } from '../components/AgentLog';
 import { completePerson } from '../lib/people';
 
@@ -12,6 +12,7 @@ vi.mock('../editor/Editor', () => ({
 
 const BASE = new Date(2026, 11, 6, 14, 0).getTime();
 const TOKEN = 'a'.repeat(64);
+const DESKTOP = { name: 'weile', program: '/usr/bin/weile', found: true, added: false };
 
 function agentApi(initial: Partial<AgentStatus> = {}) {
   const api = createMemoryApi(() => BASE);
@@ -31,6 +32,7 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
     defaultPort: 47321,
     url: null,
     token: null,
+    claudeDesktop: DESKTOP,
     error: null,
     ...initial,
   };
@@ -46,6 +48,7 @@ function agentApi(initial: Partial<AgentStatus> = {}) {
   api.setAgentAllowPeople = vi.fn(async (allowPeople: boolean) => on({ allowPeople }));
   api.setAgentAllowEdit = vi.fn(async (allowEdit: boolean) => on({ allowEdit }));
   api.setAgentPeopleDetails = vi.fn(async (peopleDetails: boolean) => on({ peopleDetails }));
+  api.addToClaudeDesktop = vi.fn(async () => on({ claudeDesktop: { ...DESKTOP, added: true } }));
   api.renewAgentToken = vi.fn(async () => on({ token: 'b'.repeat(64) }));
   const keys = { trash: 'allowTrash', peopleEdit: 'allowPeopleEdit', filesRead: 'allowFilesRead', files: 'allowFiles' } as const;
   api.setAgentPermission = vi.fn(async (name: keyof typeof keys, allowed: boolean) => on({ [keys[name]]: allowed }));
@@ -91,6 +94,83 @@ describe('Zugang für KI-Agenten', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Neu erzeugen' }));
     expect(await screen.findByText('b'.repeat(64))).toBeInTheDocument();
+  });
+
+  it('Konfiguration für Claude Desktop startet Weile als Brücke, auch mit Sonderzeichen im Pfad', () => {
+    const p = 'C:\\Program Files\\Weile für mich\\weile.exe';
+    expect(JSON.parse(claudeDesktopConfig('weile', p))).toEqual({
+      mcpServers: { weile: { command: p, args: ['--mcp-stdio'] } },
+    });
+  });
+
+  it('zeigt und kopiert die Konfiguration für Claude Desktop, ohne Token', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+      render(<App api={api} now={() => BASE} />);
+      openSettings();
+      const field = (await screen.findByLabelText(/Für Claude Desktop/)) as HTMLTextAreaElement;
+      fireEvent.click(screen.getByRole('button', { name: 'Anzeigen' }));
+      expect(field.value).toBe(claudeDesktopConfig('weile', '/usr/bin/weile'));
+      expect(field.value).not.toContain(TOKEN);
+      const copy = screen.getByRole('button', { name: 'Konfiguration für Claude Desktop kopieren' });
+      fireEvent.click(copy);
+      await waitFor(() => expect(copy).toHaveTextContent('Kopiert'));
+      expect(writeText).toHaveBeenCalledWith(field.value);
+      // Der Knopf für Claude Code bleibt, wie er war.
+      expect(screen.getByRole('button', { name: 'Kopieren' })).toBeInTheDocument();
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('trägt Weile auf Knopfdruck in Claude Desktop ein', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'In Claude Desktop eintragen' }));
+    expect(await screen.findByText(/Weile ist in Claude Desktop eingetragen/)).toBeInTheDocument();
+    expect(api.addToClaudeDesktop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'In Claude Desktop eintragen' })).toBeNull();
+  });
+
+  it('zeigt den Grund, wenn das Eintragen scheitert, und lässt den Knopf stehen', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN });
+    api.addToClaudeDesktop = vi.fn(async () => Promise.reject(new Error('Datei enthält einen Fehler')));
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    const button = await screen.findByRole('button', { name: 'In Claude Desktop eintragen' });
+    fireEvent.click(button);
+    expect(await screen.findByText(/Datei enthält einen Fehler/)).toBeInTheDocument();
+    expect(button).toBeInTheDocument();
+  });
+
+  it('bietet ohne gefundenes Claude Desktop nur das Eintragen von Hand an', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN, claudeDesktop: { ...DESKTOP, found: false } });
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    const field = await screen.findByLabelText(/Für Claude Desktop/);
+    expect(field.closest('details')).toHaveAttribute('open');
+    expect(screen.queryByRole('button', { name: 'In Claude Desktop eintragen' })).toBeNull();
+  });
+
+  it('rät zum Verschieben, wenn Weile unter macOS keinen festen Pfad hat', async () => {
+    const api = agentApi({ enabled: true, running: true, url: 'http://127.0.0.1:47321/mcp', token: TOKEN, claudeDesktop: { ...DESKTOP, program: null } });
+    render(<App api={api} now={() => BASE} />);
+    openSettings();
+    expect(await screen.findByText(/in den Ordner „Programme“ verschieben/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Für Claude Desktop/)).toBeNull();
+  });
+
+  it('zeigt ohne Zugang nichts für Claude Desktop', async () => {
+    for (const program of ['/usr/bin/weile', null]) {
+      const { unmount } = render(<App api={agentApi({ claudeDesktop: { ...DESKTOP, program } })} now={() => BASE} />);
+      openSettings();
+      await screen.findByRole('checkbox', { name: /KI-Agenten dürfen/ });
+      expect(screen.queryByText(/Claude Desktop/)).toBeNull();
+      unmount();
+    }
   });
 
   it('Anlegen von Notizen, Anlegen von Personen und Ändern sind getrennt zu erlauben', async () => {

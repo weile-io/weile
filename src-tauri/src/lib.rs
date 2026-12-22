@@ -13,6 +13,8 @@ mod backups;
 #[cfg(test)]
 mod bindings;
 mod calendar;
+#[cfg(desktop)]
+mod claude_desktop;
 mod db;
 mod env;
 mod export_dir;
@@ -20,6 +22,8 @@ mod language;
 mod library;
 #[cfg(desktop)]
 mod mail;
+#[cfg(desktop)]
+mod mcp_stdio;
 mod open_docs;
 #[cfg(desktop)]
 mod reminders;
@@ -1469,6 +1473,12 @@ fn renew_agent_token(_current: Checked, app: tauri::AppHandle) -> CmdResult<agen
     agent::renew_token(&app)
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+fn add_to_claude_desktop(app: tauri::AppHandle) -> CmdResult<agent::Status> {
+    agent::add_to_claude_desktop(&app)
+}
+
 /// Zugriffsprotokoll der KI-Agenten, neueste Einträge zuerst.
 #[tauri::command(async)]
 fn agent_log(db: Db, limit: usize) -> CmdResult<Vec<weile_core::AgentLogEntry>> {
@@ -1600,6 +1610,12 @@ pub fn run() {
     // Umgebung zuerst: Der Identifier bestimmt Ordner und Einzelinstanz (env.rs).
     let mut context = tauri::generate_context!();
     env::configure(&mut context);
+    // Als Brücke für Claude Desktop: kein Fenster, keine Einzelinstanz. `exit`, weil ein noch offenes
+    // stdin die Laufzeit sonst aufhielte.
+    #[cfg(desktop)]
+    if mcp_stdio::requested() {
+        std::process::exit(mcp_stdio::run(&context.config().identifier));
+    }
     let builder = tauri::Builder::default();
     // Einzelinstanz zuerst registrieren (Plugin-Doku). Ein zweiter Start holt das vorhandene
     // Fenster nach vorn, statt einen zweiten Prozess auf derselben Datenbank zu starten.
@@ -1822,6 +1838,7 @@ pub fn run() {
             clear_agent_import_dir,
             #[cfg(desktop)]
             renew_agent_token,
+            add_to_claude_desktop,
             #[cfg(desktop)]
             set_agent_port,
             agent_log,
@@ -1866,7 +1883,10 @@ pub fn run() {
         // freigeben (F22).
         if let tauri::RunEvent::Exit = _event {
             #[cfg(desktop)]
-            sync::shutdown(_app);
+            {
+                agent::shutdown(_app);
+                sync::shutdown(_app);
+            }
             library::release(_app);
         }
         // macOS: Klick aufs Dock-Symbol, während das Fenster versteckt ist.
