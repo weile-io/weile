@@ -95,11 +95,12 @@ use crate::attachments::Fetch;
 use crate::check::{CheckState, Job, AUTO_CHECK_QUIET};
 use crate::frame::{encode, read_msg, read_small, write_frame, write_msg, MAX_FRAME};
 use crate::hello::{check_hello, clean_name, clean_version, valid_device_id, Hello, HelloOutcome};
-use crate::msg::{peer_error, Msg};
+use crate::msg::{peer_error, rejected_by_peer, Msg};
 use crate::node::{
-    not_paired, now_ms, with_store, Node, PeerState, Registration, HANDSHAKE_TIMEOUT, LEAVE_WAIT,
+    lock_plain, not_paired, now_ms, with_store, Node, PeerProblem, PeerState, Registration,
+    HANDSHAKE_TIMEOUT, LEAVE_WAIT,
 };
-use crate::{Result, SyncError};
+use crate::{RejectCode, Result, SyncError};
 
 /// Höchstens so viele Einträge je Paket.
 pub(crate) const MAX_ENTRIES: usize = 500;
@@ -113,8 +114,8 @@ const INCOMING_QUEUE: usize = 4;
 pub(crate) const MAX_QUEUED: usize = 64 * 1024 * 1024;
 /// Fehlerart: Eine gewünschte Version passt nicht in einen Rahmen.
 const TOO_LARGE: &str = "too_large";
-/// So lange wird nach `Bye` noch auf das Ende der Gegenstelle gewartet.
-const FAREWELL: Duration = Duration::from_secs(1);
+/// So lange wird nach `Bye` oder einer Abweisung noch auf das Ende der Gegenstelle gewartet.
+pub(crate) const FAREWELL: Duration = Duration::from_secs(1);
 /// Hat die Schreibaufgabe so lange nichts geschrieben, schickt sie ein Lebenszeichen.
 pub(crate) const PING_EVERY: Duration = Duration::from_secs(10);
 /// So lange ohne ein empfangenes Byte, dann gilt die Verbindung als tot.
@@ -155,15 +156,7 @@ async fn session(
 ) -> Result<()> {
     let (mut r, mut w) = tokio::io::split(io);
     let own = node.hello(true).await?;
-    write_msg(&mut w, &Msg::Hello(own.clone())).await?;
-    let theirs = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_hello(&mut r))
-        .await
-        .map_err(|_| {
-            SyncError::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                tr!("Keine Begrüßung erhalten", "No hello received"),
-            ))
-        })??;
+    let theirs = exchange_hello(&mut r, &mut w, &own).await?;
     let theirs = match checked_hello(theirs, peer) {
         Ok(h) => h,
         Err(e) => {
@@ -220,7 +213,7 @@ async fn session(
         if let Some(text) = behind_own_history(&own, &theirs, &name) {
             node.note_hello(&peer.device_id, Some(text.clone()), None);
             farewell_early(&mut w, &mut r, None).await;
-            return Err(SyncError::Paused(text));
+            return Err(SyncError::BehindOwnHistory(text));
         }
     }
     if theirs.joining {
@@ -282,7 +275,9 @@ async fn session(
         return Err(e);
     }
     let mut reg = reg;
+    let problems = node.problems.clone();
     node.update_peer(&peer.device_id, move |p| {
+        lock_plain(&problems).remove(&p.device_id);
         p.name = name;
         p.app_version = app;
         p.schema_version = schema;
@@ -384,7 +379,7 @@ fn behind_own_history(own: &Hello, theirs: &Hello, name: &str) -> Option<String>
 /// Fehlermeldung für die Gegenstelle: nur die Art (siehe `msg::peer_error`).
 pub(crate) fn error_msg(e: &SyncError) -> Msg {
     let code = match e {
-        SyncError::Paused(_) => "paused",
+        SyncError::Paused(_) | SyncError::BehindOwnHistory(_) => "paused",
         SyncError::Rejected { code: Some(c), .. } => c.wire(),
         SyncError::Rejected { code: None, .. } => "rejected",
         SyncError::Protocol(_) => "protocol",
@@ -409,7 +404,7 @@ pub(crate) fn checked_hello(mut h: Hello, peer: &SyncPeer) -> Result<Hello> {
 }
 
 /// Begrüßung der Gegenstelle (kleine Rahmengrenze, siehe `frame`).
-pub(crate) async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
+async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello> {
     match read_small(r).await? {
         Msg::Hello(h) => Ok(h),
         Msg::Error { code } => Err(peer_error(&code)),
@@ -418,6 +413,44 @@ pub(crate) async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> Result<Hello>
             "Expected a hello message"
         ))),
     }
+}
+
+/// Schickt die eigene Begrüßung und liest die der Gegenstelle.
+///
+/// Bei TLS 1.3 ist der Handshake für die verbindende Seite fertig, bevor die andere ihren
+/// Schlüssel geprüft hat. Kennt die ihn nicht, zeigt sich das erst hier, und oft scheitert dann
+/// schon das Schreiben, weil sie die Verbindung geschlossen hat. Der Grund steht in dem, was sie
+/// vorher geschickt hat: Deshalb wird trotzdem gelesen, und der Fehler von dort geht vor.
+pub(crate) async fn exchange_hello<R, W>(r: &mut R, w: &mut W, own: &Hello) -> Result<Hello>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let written = write_msg(w, &Msg::Hello(own.clone())).await;
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, read_hello(r)).await {
+        Ok(Ok(theirs)) => written.map(|()| theirs),
+        Ok(Err(SyncError::Io(e))) if key_refused(&e) => {
+            Err(rejected_by_peer(RejectCode::UnknownThere))
+        }
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(written.err().unwrap_or_else(|| {
+            SyncError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                tr!("Keine Begrüßung erhalten", "No hello received"),
+            ))
+        })),
+    }
+}
+
+/// Hat die Gegenstelle den Schlüssel dieses Geräts abgewiesen? Das meldet ihr Prüfer
+/// (`tls::PeerVerifier`) als `access_denied`.
+fn key_refused(e: &std::io::Error) -> bool {
+    matches!(
+        e.get_ref().and_then(|e| e.downcast_ref()),
+        Some(rustls::Error::AlertReceived(
+            rustls::AlertDescription::AccessDenied
+        ))
+    )
 }
 
 /// Vor dem Austausch beenden: `Error` (nur die Art, wenn `e` gesetzt), `Bye`, Schreibseite
@@ -1106,7 +1139,7 @@ impl Exchange {
                     "A wanted entry is too large to transfer"
                 );
                 self.node
-                    .update_peer(&self.peer, move |p| p.last_error = text)
+                    .set_error(&self.peer, text, PeerProblem::Other)
                     .await?;
             }
             Msg::AttReq { hash, offset } => {

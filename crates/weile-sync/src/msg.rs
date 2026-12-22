@@ -126,6 +126,9 @@ impl Msg {
 pub enum RejectCode {
     /// Nicht (mehr) gekoppelt.
     NotPaired,
+    /// Die Gegenstelle hat den Schlüssel dieses Geräts schon im TLS-Handshake abgewiesen: Sie
+    /// kennt es nicht oder hat es entfernt. Geht nie über die Leitung, sondern entsteht hier.
+    UnknownThere,
     /// Der Schlüssel ist im Verbund entfernt; nur ein neuer Schlüssel hilft.
     Removed,
     /// Beide Geräte haben verschiedene Bibliotheken.
@@ -141,8 +144,9 @@ pub enum RejectCode {
 }
 
 impl RejectCode {
-    const ALL: [RejectCode; 7] = [
+    const ALL: [RejectCode; 8] = [
         RejectCode::NotPaired,
+        RejectCode::UnknownThere,
         RejectCode::Removed,
         RejectCode::OtherLibrary,
         RejectCode::KeyConflict,
@@ -155,6 +159,7 @@ impl RejectCode {
     pub(crate) fn wire(self) -> &'static str {
         match self {
             RejectCode::NotPaired => "not_paired",
+            RejectCode::UnknownThere => "unknown_there",
             RejectCode::Removed => "removed",
             RejectCode::OtherLibrary => "other_library",
             RejectCode::KeyConflict => "key_conflict",
@@ -174,6 +179,10 @@ impl RejectCode {
             RejectCode::NotPaired => tr!(
                 "Auf dem anderen Gerät ist dieses Gerät nicht (mehr) gekoppelt",
                 "The other device is not paired with this device (any more)"
+            ),
+            RejectCode::UnknownThere => tr!(
+                "Das andere Gerät kennt dieses Gerät nicht (mehr)",
+                "The other device does not know this device (any more)"
             ),
             RejectCode::Removed => tr!(
                 "Dieses Gerät wurde aus dem Verbund entfernt; bitte „Neu koppeln“ (neuer Schlüssel)",

@@ -46,7 +46,9 @@ use crate::node::{
     connect_pinned, connect_session, lock, lock_plain, not_paired, now_ms, own_device_id, timed,
     with_store, Node, LEAVE_WAIT,
 };
-use crate::session::{checked_hello, farewell_early, read_hello, unexpected, Alive, Io, Moving};
+use crate::session::{
+    checked_hello, exchange_hello, farewell_early, unexpected, Alive, Io, Moving,
+};
 use crate::{Config, PairingRequest, RejectCode, Result, SyncError};
 
 /// Teildatei des Schnappschusses neben der Datenbank.
@@ -458,7 +460,7 @@ where
 /// Festgenagelte Verbindung zu `peer` samt Begrüßung zum Beitreten. Kennt A dieses Gerät noch
 /// nicht, bricht es den Handshake ab; bei TLS 1.3 zeigt sich das hier erst beim Lesen der
 /// Begrüßung. Deshalb wird beides zusammen wiederholt.
-async fn greet(
+pub(crate) async fn greet(
     node: &Arc<Node>,
     peer: &SyncPeer,
     address: SocketAddr,
@@ -467,8 +469,7 @@ async fn greet(
         let (tls, _) = connect_pinned(node.identity(), &peer.fingerprint, address).await?;
         let (mut r, mut w) = tokio::io::split(tls);
         let own = node.hello_joining();
-        write_msg(&mut w, &Msg::Hello(own.clone())).await?;
-        let theirs = checked_hello(timed(read_hello(&mut r)).await??, peer)?;
+        let theirs = checked_hello(exchange_hello(&mut r, &mut w, &own).await?, peer)?;
         if let HelloOutcome::Paused(text) = check_hello(&own, &theirs)? {
             return Err(SyncError::Paused(text));
         }
@@ -477,8 +478,8 @@ async fn greet(
     retry(GREET_WAIT, attempt).await
 }
 
-/// Führt `attempt` bei Netz- und TLS-Fehlern erneut aus, höchstens [`CONNECT_TRIES`]-mal und
-/// zusammen höchstens `limit` lang.
+/// Führt `attempt` bei Netz- und TLS-Fehlern und bei abgewiesenem Schlüssel erneut aus, höchstens
+/// [`CONNECT_TRIES`]-mal und zusammen höchstens `limit` lang.
 async fn retry<T, F: std::future::Future<Output = Result<T>>>(
     limit: Duration,
     mut attempt: impl FnMut() -> F,
@@ -496,7 +497,14 @@ async fn retry<T, F: std::future::Future<Output = Result<T>>>(
             }));
         };
         match r {
-            Err(e @ (SyncError::Io(_) | SyncError::Tls(_))) if tries < CONNECT_TRIES => {
+            Err(
+                e @ (SyncError::Io(_)
+                | SyncError::Tls(_)
+                | SyncError::Rejected {
+                    code: Some(RejectCode::UnknownThere),
+                    ..
+                }),
+            ) if tries < CONNECT_TRIES => {
                 last = Some(e);
                 tries += 1;
                 tokio::time::sleep(CONNECT_PAUSE).await;

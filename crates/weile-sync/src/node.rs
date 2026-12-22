@@ -64,7 +64,7 @@ use crate::hello::{clean, Hello, CLOCK_SKEW_WARN_MS, PROTOCOL_VERSION};
 use crate::pairing::{
     pair_as_initiator, pair_as_responder, refuse_stream, PairingRequest, PairingStream,
 };
-use crate::session::{self, covers, Out, DEAD_AFTER, PING_EVERY};
+use crate::session::{self, covers, Out, DEAD_AFTER, FAREWELL, PING_EVERY};
 use crate::tls::{client_config, peer_fingerprint, server_config, PeerCheck};
 use crate::{Identity, RejectCode, Result, SyncError};
 
@@ -448,8 +448,57 @@ impl Running {
     }
 }
 
+/// Art des letzten Problems mit einer Gegenstelle, damit die Oberfläche keinen Text zerlegen
+/// muss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerProblem {
+    /// Keine Verbindung oder sie ist abgerissen: Das Gerät ist aus oder nicht im selben Netz.
+    Unreachable,
+    /// Das andere Gerät ist da, hat dieses hier aber nicht (mehr) gekoppelt.
+    RefusedThere,
+    /// Verschiedene Weile-Versionen.
+    Paused,
+    /// Pausiert, weil eine Seite hinter ihrem eigenen Stand ist (alte Kopie der Bibliothek).
+    BehindOwnHistory,
+    /// Alles andere; Einzelheiten nur in `last_error`.
+    Other,
+}
+
+impl PeerProblem {
+    fn of(e: &SyncError) -> PeerProblem {
+        use std::io::ErrorKind as K;
+        match e {
+            // Auch Dateifehler sind `Io`; hierher gehören nur die der Verbindung.
+            SyncError::Io(e) => match e.kind() {
+                K::ConnectionRefused
+                | K::ConnectionReset
+                | K::ConnectionAborted
+                | K::NotConnected
+                | K::BrokenPipe
+                | K::TimedOut
+                | K::UnexpectedEof
+                | K::HostUnreachable
+                | K::NetworkUnreachable
+                | K::NetworkDown
+                | K::AddrNotAvailable => PeerProblem::Unreachable,
+                _ => PeerProblem::Other,
+            },
+            SyncError::Rejected {
+                code: Some(RejectCode::UnknownThere | RejectCode::NotPaired | RejectCode::Removed),
+                ..
+            } => PeerProblem::RefusedThere,
+            SyncError::Paused(_) => PeerProblem::Paused,
+            SyncError::BehindOwnHistory(_) => PeerProblem::BehindOwnHistory,
+            _ => PeerProblem::Other,
+        }
+    }
+}
+
 /// Zustand einer Gegenstelle für die Anzeige.
 ///
+/// - `problem`: Art zu `last_error`, wird mit ihm gesetzt und gelöscht. Anders als der Text
+///   übersteht sie keinen Neustart: `None` bis zum nächsten Versuch;
 /// - `paused`: Text, wenn die letzte Begrüßung verschiedene Versionen ergab (bis zur nächsten
 ///   zustande gekommenen Sitzung);
 /// - `clock_skew_ms`: Uhrenunterschied laut letzter Begrüßung, nur ab 5 min (Hinweis);
@@ -465,6 +514,7 @@ pub struct PeerStatus {
     pub last_seen: Option<i64>,
     pub paused: Option<String>,
     pub last_error: String,
+    pub problem: Option<PeerProblem>,
     pub clock_skew_ms: Option<i64>,
     pub open_conflicts: usize,
     pub open_questions: usize,
@@ -491,6 +541,7 @@ impl Running {
         };
         let connected: HashSet<String> = lock_plain(&self.node.sessions).keys().cloned().collect();
         let paused = lock_plain(&self.node.paused).clone();
+        let problems = lock_plain(&self.node.problems).clone();
         let skew = lock_plain(&self.node.skew).clone();
         let rejected = lock_plain(&self.node.rejected_by).clone();
         peers
@@ -498,6 +549,7 @@ impl Running {
             .map(|p| PeerStatus {
                 connected: connected.contains(&p.device_id),
                 paused: paused.get(&p.device_id).cloned(),
+                problem: problems.get(&p.device_id).copied(),
                 clock_skew_ms: skew.get(&p.device_id).copied(),
                 rejected_attempts: rejected.get(&p.device_id).copied().unwrap_or(0),
                 open_conflicts: conflicts,
@@ -731,6 +783,9 @@ pub(crate) struct Node {
     pairing_window: Mutex<Option<(tokio::time::Instant, i64)>>,
     /// Je Gegenstelle: Pausiert-Text und Uhrenunterschied der letzten Begrüßung.
     paused: Mutex<HashMap<String, String>>,
+    /// Je Gegenstelle die Art zu `last_error`. Nur unter der Sperre der Bibliothek geändert,
+    /// zusammen mit dem Text ([`Node::set_error`]); `forget_peer` räumt danach auf.
+    pub(crate) problems: Arc<Mutex<HashMap<String, PeerProblem>>>,
     skew: Mutex<HashMap<String, i64>>,
     /// Wächter je Gegenstelle (Weckruf = sofort verbinden).
     keepers: Mutex<HashMap<String, watch::Sender<u64>>>,
@@ -841,6 +896,7 @@ impl Node {
             pairing: AtomicBool::new(false),
             pairing_window: Mutex::new(None),
             paused: Mutex::new(HashMap::new()),
+            problems: Arc::default(),
             skew: Mutex::new(HashMap::new()),
             keepers: Mutex::new(HashMap::new()),
             dial: Mutex::new(HashMap::new()),
@@ -1272,8 +1328,10 @@ impl Node {
         f: impl FnOnce(&mut SyncPeer) + Send + 'static,
     ) -> Result<()> {
         let id = device_id.to_string();
-        let shown = |p: &SyncPeer| {
+        let problems = self.problems.clone();
+        let shown = move |p: &SyncPeer| {
             (
+                lock_plain(&problems).get(&p.device_id).copied(),
                 p.name.clone(),
                 p.last_sync,
                 p.last_seen,
@@ -1347,6 +1405,7 @@ impl Node {
         }
         lock_plain(&self.dial).remove(device_id);
         lock_plain(&self.paused).remove(device_id);
+        lock_plain(&self.problems).remove(device_id);
         lock_plain(&self.skew).remove(device_id);
         lock_plain(&self.rejected_by).remove(device_id);
         self.status_changed();
@@ -1450,14 +1509,27 @@ impl Node {
             return;
         }
         let text = match e {
-            SyncError::Paused(text) => text.clone(),
+            SyncError::Paused(text) | SyncError::BehindOwnHistory(text) => text.clone(),
             e => e.to_string(),
         };
         // Texte des Kerns nennen Kennungen aus dem Paket der Gegenstelle.
         let text = clean(&text, MAX_ERROR_TEXT);
-        let _ = self
-            .update_peer(device_id, move |p| p.last_error = text)
-            .await;
+        let _ = self.set_error(device_id, text, PeerProblem::of(e)).await;
+    }
+
+    /// Setzt `last_error` und die Art dazu.
+    pub(crate) async fn set_error(
+        &self,
+        device_id: &str,
+        text: String,
+        problem: PeerProblem,
+    ) -> Result<()> {
+        let problems = self.problems.clone();
+        self.update_peer(device_id, move |p| {
+            p.last_error = text;
+            lock_plain(&problems).insert(p.device_id.clone(), problem);
+        })
+        .await
     }
 }
 
@@ -1782,18 +1854,19 @@ async fn incoming(node: Arc<Node>, mut tcp: TcpStream, permit: OwnedSemaphorePer
                 }
                 ok
             }));
-            let accepted =
-                timed(TlsAcceptor::from(server_config(&node.identity, check)).accept(tcp)).await?;
-            drop(permit);
-            let tls = match accepted {
+            let acceptor = TlsAcceptor::from(server_config(&node.identity, check));
+            let tls = match timed(acceptor.accept(tcp).into_fallible()).await? {
                 Ok(tls) => tls,
-                Err(e) => {
-                    if let Some(fp) = lock_plain(&refused).take() {
+                Err((e, tcp)) => {
+                    let fp = lock_plain(&refused).take();
+                    if let Some(fp) = fp {
                         node.count_rejected(stale.get(&fp).map(String::as_str));
+                        linger(tcp).await;
                     }
                     return Err(e.into());
                 }
             };
+            drop(permit);
             let fp = peer_fingerprint(tls.get_ref().1)?;
             session::run(node, tls.into(), fp, false, None).await
         }
@@ -1825,6 +1898,18 @@ async fn incoming(node: Arc<Node>, mut tcp: TcpStream, permit: OwnedSemaphorePer
         }
         _ => Ok(()),
     }
+}
+
+/// Schließt nach einer Abweisung im Handshake, ohne die Verbindung zurückzusetzen: Die Gegenstelle
+/// schickt gerade noch ihre Begrüßung, und ein Zurücksetzen könnte ihr den Grund nehmen. Wartet
+/// höchstens [`FAREWELL`]; so lange bleibt der Platz vor der Anmeldung belegt.
+async fn linger(mut tcp: TcpStream) {
+    let _ = tcp.shutdown().await;
+    let mut rest = [0u8; 4096];
+    let _ = tokio::time::timeout(FAREWELL, async {
+        while matches!(tcp.read(&mut rest).await, Ok(1..)) {}
+    })
+    .await;
 }
 
 pub(crate) async fn connect_session(
@@ -1990,6 +2075,163 @@ mod tests {
         node.peer_left(&new).await.unwrap();
         let s = lock(&node.store).unwrap();
         assert!(s.sync_peers().unwrap().is_empty() && s.peer_removed(&new).unwrap());
+    }
+
+    /// Laufender Knoten „dev-b“ und ein Knoten „dev-a“, der ihn gekoppelt hat, aber nicht
+    /// umgekehrt: So steht es, nachdem „dev-b“ das andere Gerät entfernt hat.
+    async fn unknown_to_peer() -> (Running, Arc<Node>, SyncPeer) {
+        let store = Store::open_in_memory()
+            .unwrap()
+            .with_device("dev-b")
+            .unwrap();
+        let config = Config::new(
+            Arc::new(Mutex::new(store)),
+            Identity::generate().unwrap(),
+            "B".into(),
+            "0.2.0".into(),
+            "127.0.0.1:0".parse().unwrap(),
+            PathBuf::new(),
+            PathBuf::new(),
+        );
+        let fingerprint = config.identity.fingerprint();
+        let there = start(config).await.unwrap();
+        let (node, mut peer) = node_with_peer();
+        peer.fingerprint = fingerprint;
+        let mut s = lock(&node.store).unwrap();
+        s.remove_sync_peer(&peer.device_id).unwrap();
+        s.add_sync_peer(&peer).unwrap();
+        drop(s);
+        (there, node, peer)
+    }
+
+    /// Vermittler vor `target`, der jedes Stück in beide Richtungen `delay` aufhält.
+    async fn slow_relay(target: SocketAddr, delay: Duration) -> SocketAddr {
+        async fn pump(
+            mut r: tokio::net::tcp::OwnedReadHalf,
+            mut w: tokio::net::tcp::OwnedWriteHalf,
+            delay: Duration,
+        ) {
+            let mut buf = vec![0; 16 * 1024];
+            while let Ok(n @ 1..) = r.read(&mut buf).await {
+                tokio::time::sleep(delay).await;
+                if w.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((from, _)) = listener.accept().await {
+                let to = TcpStream::connect(target).await.unwrap();
+                let ((fr, fw), (tr, tw)) = (from.into_split(), to.into_split());
+                tokio::spawn(pump(fr, tw, delay));
+                tokio::spawn(pump(tr, fw, delay));
+            }
+        });
+        addr
+    }
+
+    /// Kennt das andere Gerät diesen Schlüssel nicht (mehr), ist das jedes Mal zu erkennen, auch
+    /// wenn es die Verbindung schon vor unserer Begrüßung schließt oder das Netz träge ist.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn refused_key_is_recognised_every_time() {
+        let (there, node, peer) = unknown_to_peer().await;
+        let relay = slow_relay(there.addr, Duration::from_millis(3)).await;
+        let mut wrong = Vec::new();
+        for (address, times) in [(there.addr, 200), (relay, 50)] {
+            for i in 0..times {
+                lock_plain(&node.problems).clear();
+                let e = connect_session(node.clone(), &peer.device_id, address)
+                    .await
+                    .unwrap_err();
+                let code = match &e {
+                    SyncError::Rejected { code, .. } => *code,
+                    _ => None,
+                };
+                let problem = lock_plain(&node.problems).get(&peer.device_id).copied();
+                if code != Some(RejectCode::UnknownThere)
+                    || problem != Some(PeerProblem::RefusedThere)
+                {
+                    wrong.push(format!("{address} {i}: {e} ({problem:?})"));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} mal: {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(5)]
+        );
+        there.stop().await;
+    }
+
+    /// Der Abweisende schließt nicht, solange unsere Begrüßung noch unterwegs ist: Das setzte die
+    /// Verbindung zurück, und etwa Windows verwirft dabei auch den schon empfangenen Grund.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn refusal_waits_for_the_other_side() {
+        let (there, node, peer) = unknown_to_peer().await;
+        let (tls, _) = connect_pinned(node.identity(), &peer.fingerprint, there.addr)
+            .await
+            .unwrap();
+        let (tcp, _) = tls.get_ref();
+        // Die Abweisung ist da.
+        tcp.peek(&mut [0]).await.unwrap();
+        for _ in 0..3 {
+            tcp.writable().await.unwrap();
+            tcp.try_write(b"x").unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(tls);
+        there.stop().await;
+    }
+
+    /// Dasselbe in der Begrüßung zum Beitreten (nach allen Wiederholungen).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn refused_key_is_recognised_when_joining() {
+        let (there, node, peer) = unknown_to_peer().await;
+        let e = crate::join::greet(&node, &peer, there.addr)
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                SyncError::Rejected {
+                    code: Some(RejectCode::UnknownThere),
+                    ..
+                }
+            ),
+            "{e}"
+        );
+        // Direkt nach der Kopplung kennt das andere Gerät dieses womöglich noch nicht: Es blieb
+        // nicht beim ersten Versuch.
+        assert!(there.rejected_attempts() > 1);
+        there.stop().await;
+    }
+
+    /// Dateifehler sind auch `Io`, sagen aber nichts über die Gegenstelle.
+    #[test]
+    fn problems_by_error() {
+        use std::io::ErrorKind as K;
+        let io = |k: K| PeerProblem::of(&SyncError::Io(k.into()));
+        for k in [
+            K::ConnectionRefused,
+            K::BrokenPipe,
+            K::TimedOut,
+            K::UnexpectedEof,
+        ] {
+            assert_eq!(io(k), PeerProblem::Unreachable, "{k:?}");
+        }
+        for k in [K::StorageFull, K::PermissionDenied, K::Other] {
+            assert_eq!(io(k), PeerProblem::Other, "{k:?}");
+        }
+        for c in [RejectCode::OtherLibrary, RejectCode::Busy] {
+            let e = SyncError::rejected_as(c, String::new());
+            assert_eq!(PeerProblem::of(&e), PeerProblem::Other, "{c:?}");
+        }
+        let json = serde_json::to_string(&PeerProblem::BehindOwnHistory).unwrap();
+        assert_eq!(json, "\"behind_own_history\"");
     }
 
     /// Texte aus Einspielfehlern nennen Kennungen aus dem Paket: ungeprüfter Text.

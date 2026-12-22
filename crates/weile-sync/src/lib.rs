@@ -25,7 +25,9 @@ pub use check::CheckReport;
 pub use identity::{fingerprint_of, Identity};
 pub use join::{join, JoinError, JoinOutcome, JoinPhase};
 pub use msg::RejectCode;
-pub use node::{first_reachable, start, Config, NodeEvent, PeerStatus, Running, DEFAULT_POLL_MS};
+pub use node::{
+    first_reachable, start, Config, NodeEvent, PeerProblem, PeerStatus, Running, DEFAULT_POLL_MS,
+};
 #[doc(hidden)]
 pub use node::{TestHooks, TestStats};
 pub use pairing::PairingRequest;
@@ -51,6 +53,10 @@ pub enum SyncError {
     },
     #[error("{}", tr!("Pausiert: {0}", "Paused: {0}", .0))]
     Paused(String),
+    /// Wie `Paused`, weil eine Seite hinter ihrem eigenen Protokoll ist (alte Kopie der
+    /// Bibliothek); hier hilft kein Aktualisieren, nur neu beitreten.
+    #[error("{}", tr!("Pausiert: {0}", "Paused: {0}", .0))]
+    BehindOwnHistory(String),
     /// Die eigene Datenbank ist beschädigt (`integrity_check`); es wird nicht abgeglichen.
     #[error("{}", tr!(
         "Bibliothek beschädigt, Abgleich angehalten. Bitte aus einer Sicherung wiederherstellen ({0})",

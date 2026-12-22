@@ -19,8 +19,8 @@ use weile_core::backup::Reason;
 use weile_core::{Store, SyncObject, SyncPeer};
 use weile_sync::tls::{client_config, server_config, PeerCheck};
 use weile_sync::{
-    first_reachable, start, Config, Identity, NodeEvent, PeerStatus, RejectCode, Running,
-    SyncError, TestHooks, TestStats,
+    first_reachable, start, Config, Identity, NodeEvent, PeerProblem, PeerStatus, RejectCode,
+    Running, SyncError, TestHooks, TestStats,
 };
 
 const CONVERGE: Duration = Duration::from_secs(20);
@@ -309,6 +309,12 @@ async fn status_shows_clock_skew_and_paused() {
     let st = a.status_of(&c).unwrap();
     assert!(!st.connected);
     assert!(st.paused.unwrap().contains("dev-c"));
+    wait_until(CONVERGE, "Grund auf beiden Seiten", || {
+        [(&a, &c), (&c, &a)]
+            .iter()
+            .all(|(x, y)| x.status_of(y).unwrap().problem == Some(PeerProblem::Paused))
+    })
+    .await;
     for x in [a, b, c] {
         x.run.stop().await;
     }
@@ -329,12 +335,21 @@ async fn reconnects_after_restart_of_peer() {
         a.status_of_id("dev-b").is_some_and(|s| !s.connected)
     })
     .await;
+    wait_until(Duration::from_secs(10), "nicht erreichbar", || {
+        a.status_of_id("dev-b").unwrap().problem == Some(PeerProblem::Unreachable)
+    })
+    .await;
     // B ist eine Weile weg; A versucht es weiter (1, 2, 4 … s).
     tokio::time::sleep(Duration::from_millis(2500)).await;
     let b = launch_at(&d.0, store, key, &name, addr, TestHooks::default()).await;
     // Ohne erneutes `connect`: A verbindet sich von selbst.
     wait_until(Duration::from_secs(10), "wieder verbunden", || {
         a.connected(&b) && b.connected(&a)
+    })
+    .await;
+    wait_until(Duration::from_secs(5), "Problem vorbei", || {
+        let s = a.status_of(&b).unwrap();
+        s.problem.is_none() && s.last_error.is_empty()
     })
     .await;
     let id = notes(&b, 1, "nach Neustart")[0].clone();
@@ -375,6 +390,13 @@ async fn removed_peer_is_rejected() {
             .is_some_and(|s| !s.connected && !s.last_error.is_empty())
     })
     .await;
+    // Der Nutzer erfährt, dass A ihn nicht mehr kennt, nicht nur „nicht erreichbar“.
+    wait_until(Duration::from_secs(10), "Grund auf B", || {
+        b.status_of(&a).unwrap().problem == Some(PeerProblem::RefusedThere)
+    })
+    .await;
+    let text = b.status_of(&a).unwrap().last_error;
+    assert!(text.contains("kennt dieses Gerät nicht"), "{text}");
     assert!(a.run.status().is_empty());
     assert!(a.peer(&b).is_none());
     a.run.stop().await;
@@ -763,6 +785,12 @@ async fn clone_behind_its_own_history_pauses() {
     .await;
     let text = b.status_of(&a).unwrap().paused.unwrap();
     assert!(text.contains("neu beitreten"), "{text}");
+    wait_until(CONVERGE, "Grund auf beiden Seiten", || {
+        [(&a, &b), (&b, &a)]
+            .iter()
+            .all(|(x, y)| x.status_of(y).unwrap().problem == Some(PeerProblem::BehindOwnHistory))
+    })
+    .await;
     assert!(!a.connected(&b));
     assert_eq!(hooks.stats.packages_sent.load(Ordering::SeqCst), 0);
     assert!(!a.has_doc(&id));

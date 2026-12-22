@@ -689,6 +689,7 @@ fn copy_error(e: &SyncError) -> SyncError {
             message: message.clone(),
         },
         SyncError::Paused(t) => SyncError::Paused(t.clone()),
+        SyncError::BehindOwnHistory(t) => SyncError::BehindOwnHistory(t.clone()),
         SyncError::Damaged(t) => SyncError::Damaged(t.clone()),
         SyncError::Unavailable(t) => SyncError::Unavailable(t.clone()),
         SyncError::Core(c) => SyncError::Protocol(c.to_string()),

@@ -30,7 +30,7 @@ use weile_core::tr;
 
 use crate::frame::encode;
 use crate::msg::Msg;
-use crate::node::{with_store, Node, NodeEvent};
+use crate::node::{with_store, Node, NodeEvent, PeerProblem};
 use crate::session::Exchange;
 use crate::{Result, SyncError};
 
@@ -254,7 +254,7 @@ impl Exchange {
                         "Attachment {hash} arrived damaged {MAX_RETRIES} times"
                     );
                     self.node
-                        .update_peer(&self.peer, move |p| p.last_error = text)
+                        .set_error(&self.peer, text, PeerProblem::Other)
                         .await?;
                 } else {
                     self.fetch.current = Some(Current {
