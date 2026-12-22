@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use weile_core::backup::Reason;
 use weile_core::{Block, Store, SyncObject};
-use weile_sync::{start, Config, Identity, Running, TestHooks};
+use weile_sync::{start, Config, Identity, RejectCode, Running, SyncError, TestHooks};
 
 const TZ: &str = "Europe/Berlin";
 const MIN: i64 = 60_000;
@@ -181,7 +181,19 @@ async fn node(lib: &Lib, name: &str) -> Node {
 /// Koppelt `b` mit `a` (B verbindet sich, beide bestätigen automatisch).
 async fn pair(a: &Node, b: &Node) {
     a.run.allow_pairing(Some(Duration::from_secs(60)));
-    b.run.pair(a.run.addr).await.unwrap();
+    // Die vorige Kopplung kann ihren Platz noch einen Moment belegen.
+    let end = Instant::now() + Duration::from_secs(5);
+    while let Err(e) = b.run.pair(a.run.addr).await {
+        let busy = matches!(
+            &e,
+            SyncError::Rejected {
+                code: Some(RejectCode::Busy),
+                ..
+            }
+        );
+        assert!(busy && Instant::now() < end, "{e}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let (ia, ib) = (a.id(), b.id());
     wait_until(Duration::from_secs(5), "Kopplung auf beiden Seiten", || {
         let has = |n: &Node, id: &str| {

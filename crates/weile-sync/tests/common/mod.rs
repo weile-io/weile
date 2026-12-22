@@ -10,7 +10,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use weile_core::{Block, PersonData, Store, SyncPeer};
-use weile_sync::{start, Config, Identity, Running, TestHooks};
+use weile_sync::{start, Config, Identity, RejectCode, Running, SyncError, TestHooks};
 
 pub const TZ: &str = "Europe/Berlin";
 pub const MIN: i64 = 60_000;
@@ -139,7 +139,19 @@ impl Node {
 /// Koppelt `b` mit `a` (beide bestätigen automatisch).
 pub async fn pair(a: &Node, b: &Node) {
     a.allow();
-    b.run.pair(a.run.addr).await.unwrap();
+    // Die vorige Kopplung kann ihren Platz noch einen Moment belegen.
+    let end = Instant::now() + Duration::from_secs(5);
+    while let Err(e) = b.run.pair(a.run.addr).await {
+        let busy = matches!(
+            &e,
+            SyncError::Rejected {
+                code: Some(RejectCode::Busy),
+                ..
+            }
+        );
+        assert!(busy && Instant::now() < end, "{e}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let (ia, ib) = (a.id(), b.id());
     wait_until(Duration::from_secs(5), "Kopplung auf beiden Seiten", || {
         a.peer(&ib).is_some() && b.peer(&ia).is_some()
