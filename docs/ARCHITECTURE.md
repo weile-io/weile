@@ -20,7 +20,7 @@ A local desktop app for notes/documents where the **point in time** is the prima
 - **Full history per block:** for any point in time, it can be reconstructed what a document
   looked like.
 
-Non-goals for v1: multiple users, sync between devices, server, mobile.
+Non-goals for v1: multiple users, server, mobile.
 (The mail inbox, 6.20, is not sync: it only brings text and files from a phone into the
 library, one way, through a mailbox the user already has.)
 
@@ -224,6 +224,34 @@ CREATE VIRTUAL TABLE blocks_fts USING fts5(
 );
 ```
 
+Sync groundwork (migration 0016, schema 16; details in 6.21): `block_versions`,
+`structure_versions`, `document_versions` and `person_versions` each have the extra columns
+`uid TEXT UNIQUE`, `origin_device TEXT` (`''` = not assigned to a device), `hlc INTEGER`
+(`(wall_ms << 16) | counter`), `rev INTEGER` and `bases TEXT` (JSON `[["<uid>", <rev>], …]`).
+Two new tables: `sync_changes(origin_device, seq, kind, uid UNIQUE, rev, hlc)` is the change log,
+`sync_seq(origin_device PRIMARY KEY, last_seq)` the high-water mark per device.
+
+Sync merge (migration 0017, schema 17; details in 6.21): `sync_changes.kind` additionally allows
+`deletion` (the table was rebuilt, content unchanged); `document_versions` and `person_versions`
+get `known TEXT` (version vector at the time of a trash version, otherwise NULL). New tables:
+`sync_deletions(uid PRIMARY KEY, target_kind, target_id, parent_uid, decision, known,
+origin_device, hlc, at)` holds tombstones (`parent_uid` NULL) and answers to deletion questions
+(`decision` `purge`/`keep`); `sync_held(document_id)` the empty new notes that are held back;
+`sync_conflicts(object_kind, object_id, target, kind, winner_uid, other_uids)` the derived
+conflicts (not transferred, every device computes them from the same versions).
+
+Sync network core (migration 0018, schema 18; details in 6.21b): `sync_changes.kind` additionally
+allows `calendar`, `event_note`, `mail_import`, `reminder`, `attachment` and `device_removal`.
+`reminders_sent`, `mail_imports` and `attachments` get `uid`, `origin_device`, `hlc` (immutable
+records, all of them in `sync_set_records(uid, kind, key, record, origin_device, hlc)`);
+`calendars` gets `deleted_at`, `origin_device`, `hlc`, `rev`; `event_notes` is rebuilt with
+`row_uid` (primary key), `origin_device`, `hlc` and no foreign key; `mail_imports.document_id`
+loses its foreign key. New tables: `sync_peers` (paired devices: `device_id`, `name`,
+`fingerprint` UNIQUE, `address`, `acked`, `last_seen`, `last_sync`, `last_error`, `app_version`,
+`schema_version`, `paired_at`, `last_check`), `sync_unservable` (wants nobody can fulfil, with a
+fingerprint of the versions) and `sync_removals` (removal records per key fingerprint). The three
+peer tables are not transferred; the snapshot for joining empties them.
+
 ### Why content per block, structure per document?
 
 If the position were part of every block version, inserting a paragraph at the top would create a
@@ -284,8 +312,11 @@ Known imprecision: because of coalescing, intermediate states within a 30 s wind
 retrieved. That is intended.
 
 History points (for the slider) are the `last_edit` times of all versions; points that fall in the
-middle of another (coalesced) editing phase are dropped, because reconstruction there already
-shows the end of that phase. A `delete` is never coalesced; if another version of the same ID
+middle of another (coalesced) editing phase **of the same device** are dropped, because reconstruction
+there already shows the end of that phase. A version of another device that arrived meanwhile stays a
+point: the end of the phase may already have overwritten it. If other devices wrote in the document,
+phases overlap; `document_at` then orders finished phases by their end. Without versions of other
+devices nothing differs from before. A `delete` is never coalesced; if another version of the same ID
 follows (BlockNote undo, see `docs/spikes/blocknote-ids.md`), it is recorded as a new `create`.
 
 When showing an earlier state, the frontend compares it with the state before:
@@ -878,7 +909,12 @@ backups (so far only a notice in Settings).
   transaction can produce a corrupt copy (howtocorrupt.html 1.2).
 - **When:** on start, if the last backup is older than 24 h, and **always before a schema
   migration** and before a move.
-- **Retention:** 7 daily, 4 weekly, 12 monthly states (proposal).
+- **Retention:** 7 daily, 4 weekly, 12 monthly states (proposal), over all backups of the library in
+  the folder whatever device tag they carry (`backup::prune_library`): a library used in turn on two
+  computers gets a new device ID at each change (6.21), and each computer knows only its last ones. Left
+  alone are backups of paired devices (they prune their own; the folder may be shared) as long as they
+  are younger than 12 months or the newest of their device, and other libraries under a foreign tag. Of
+  an unknown tag the newest also stays for a week.
 - **Verification:** `PRAGMA integrity_check` on every backup; an error is shown in the app.
 - **Target:** default `<library>/backups/`, freely selectable, with a notice that a backup on the
   same disk does not protect against disk failure. Unlike the database itself, a backup may live
@@ -911,8 +947,10 @@ extension).
   store lock: own backups that are missing in the second folder or differ in size are copied via
   `.tmp` + rename and verified (`integrity_check`); attachments are mirrored (only added). Backups
   without the own ID are neither copied nor deleted.
-- **Clean-up** in the second folder with the same retention, restricted to the own ID
-  (`backup::prune_matching`), so several libraries can share one folder.
+- **Clean-up** in the second folder with the same retention, restricted to the own library ID and the
+  tags of this device (`backup::prune_matching`), so several libraries and devices can share one
+  folder. Copies of this library with another tag or none go after 12 months; only the newest of a
+  paired device stays.
 - **Unreachable folder** (drive not mounted) is never created, otherwise the "second" copy would
   silently land on the local disk; attachment folders are created one level at a time, so a drive
   that disappears mid-copy is not recreated either. Error as a backup warning (the same message
@@ -947,7 +985,10 @@ extension).
   `attachments` (migration 0006). Extension from the first file name (for "Open with …").
 - **Accepting:** the frontend sends the content as raw bytes (`invoke` with `Uint8Array`), name
   and type as headers. There is no command that accepts a path. Largest file 512 MB (goes through
-  memory as a whole).
+  memory as a whole). It is hashed and written to `attachments/.part` without the store lock
+  (`PreparedFile`); under the lock it is only renamed and recorded (`Store::add_prepared`). The
+  same goes for files from agents and mails. What a crash leaves there is deleted when the app opens the
+  library (`Store::sweep_unfinished_attachments`), except files in use and those sync still needs.
 - **Dropping:** `dragDropEnabled: false` on the window, so that HTML5 drop reaches the webview.
   In the text BlockNote handles it (`uploadFile`), next to the text the document view (at the
   end), outside a note the app (new note). Pasting from the clipboard also works in the editor.
@@ -1294,6 +1335,458 @@ data.
   paragraph and `#mail` make the origin visible. The mail sits unencrypted at the provider until
   it is fetched, and stays there afterwards in `Weile-Imported`.
 
+### 6.21 Sync between devices (stage 1: foundation, 21.12.2026, unreleased)
+
+Nothing visible changes yet and sync cannot be used. Stage 1 only prepares the data so that
+versions can later be exchanged between devices. Design:
+[docs/superpowers/specs/2026-12-21-sync-design.md](superpowers/specs/2026-12-21-sync-design.md),
+plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers/plans/2026-12-21-sync-etappe-1-fundament.md).
+
+- **Where:** module `weile_core::sync`: `clock` (hybrid logical clock), `device` (device ID,
+  `open_library_store`), `log` (`ChangeEntry`, `ChangeKind`), `stamp` (`Stamper`, `Store::with_device`);
+  migration `0016_sync_foundation.sql`.
+- **Device ID (per library since 3b, decision R12):** the change log is identified by
+  (device ID, `seq`), so two diverged states must never write under one ID. Two places decide
+  together. `<app_config_dir>/device.json` lists per `libraryId` the IDs this installation has used,
+  each with the highest own `seq` seen (high-water mark, never falls):
+  `{"deviceId": "<last used>", "formerIds": [...], "libraries": {"<libraryId>": [{"id": "…", "seq": 1234}]}}`
+  (both levels ordered by last use; at most 20 IDs per library, 200 libraries). The library remembers
+  the ID it last ran with (setting `lastDevice`, in `LIBRARY_SETTINGS`, not writable from the UI, left
+  out of join snapshots; it travels with every other copy of the file).
+  `device::open_library_store` is the only place that decides on opening: the library keeps its ID if
+  `device.json` lists it for this library and the library is not behind the mark; otherwise it gets a
+  new one and leaves the sync group, because its peers know another. No other listed ID is tried. So an
+  older copy, a folder from another computer and a library made from a backup (`lastDevice` is
+  emptied there) get their own ID, while moving or visiting another library changes nothing.
+  Restore and join always take a new ID (`device::assign_new`). A new ID goes to `device.json` first,
+  then into the library together with deleting the peers; a crash in between ends in another new ID.
+  `device::record` writes the mark on opening, before every switch, restore or join, on exit and
+  with the daily backup, not on every edit. After a crash it may lag behind; then the session pause
+  "behind its own history" is the safety net. A library without a `libraryId` gets one while opening.
+  A `device.json` from before `libraries` hands its ID to the first library opened, which keeps its
+  peers; every later one gets its own. If the file cannot be read, or a new ID cannot be saved, the
+  store stays without a device (`device_id() == ""`); an unreadable file is never overwritten, and a
+  library made from a backup is then not opened and its folder is cleaned up. Unusable content is replaced on opening.
+  Backups made while opening already carry the device tag; pruning covers the tags of all IDs listed
+  for the library and of `formerIds` (`device::known_ids`, `Store::device_tags`), and in the local folder also those of nobody
+  known (6.11).
+- **Settings:** every key is in exactly one of `library::DEVICE_SETTINGS`, `SHARED_SETTINGS`
+  (named only, synced from stage 5) and `LIBRARY_SETTINGS`. The tests in
+  `src-tauri/src/setting_keys.rs` read the sources of all crates, the app and the front end and
+  fail for an unclassified key.
+- **Stamping:** the five write paths (`write_block_version`, `write_structure_version`,
+  `write_document_version`, `people::write_version`, `create_topic`) stamp through the `Stamper`
+  in the `Store`: `uid` (UUIDv7), `origin_device`, `hlc`, `rev`, `bases`, plus a log entry.
+  `Store::changes_since` and `Store::version_vector` read the log.
+- **Rules:**
+  - HLC `(wall_ms << 16) | counter`; ties are broken by `origin_device`. A new version always gets
+    a higher HLC than every existing one, also after the system clock jumped back or a backup was
+    restored. `Clock::observe` does not yet guard against implausible remote values (later stage).
+  - `seq` is strictly increasing per device; gaps are allowed and a value is never reused, not
+    even after a purge (`sync_seq` keeps the high-water mark, the purge removes only log entries).
+    Exception: restoring a backup brings back the backup's lower `sync_seq`. By design (spec
+    section 9) a restore takes the device out of the sync group (stage 3), so this is harmless.
+  - Own versions are still coalesced within 30 s: `rev + 1` and a new, higher `seq` (same `uid`).
+    Foreign versions (`origin_device` ≠ own device) are never coalesced.
+  - Existing data: `uid` is a random 32-character hex string, `origin_device = ''`, HLC
+    `last_edit << 16`, `bases` the previous version of the same object, `rev` 1; `seq` is
+    back-filled in the order `(hlc, kind, version_id)`. `with_device` assigns unassigned versions
+    to the device. A database copied to another device keeps the device of existing versions;
+    new ones get the new device.
+- **`kind`** in the log is exactly `block`, `structure`, `document`, `person` or `deletion`
+  (`deletion` since stage 2; stage 3a adds six more, see 6.21b).
+
+### 6.21a Sync between devices (stage 2: merging without a network, 21.12.2026, unreleased)
+
+Still nothing visible: no UI, no MCP tool, no export change, no transport. Two or three stores of
+the same library exchange change packages (in tests through files) and show the same state
+afterwards, with conflict marks, trash and delete rules, digests and property tests. Plan:
+[docs/superpowers/plans/2026-12-21-sync-etappe-2-zusammenfuehren.md](superpowers/plans/2026-12-21-sync-etappe-2-zusammenfuehren.md),
+design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
+
+- **Where:** `weile_core::sync`: `dag` (heads, common base), `fields` (field-wise three-way merge),
+  `tree` (structure merge), `materialize` (current state as a function of the versions), `record`
+  (read and store foreign versions), `package` (`ChangePackage`, `export_changes`,
+  `import_changes`, `ImportReport`), `held` (empty new notes), `conflicts` (`sync_conflicts`,
+  `resolve_conflict`), `deletion` (tombstones, deletion questions, `wanted_objects`,
+  `export_objects`), `digest` (check values). Tests: `tests/sync_exchange.rs`,
+  `tests/sync_deletion.rs`, `tests/sync_property.rs`.
+- **Heads, no stored merge result:** every object (block, block order of a document, document
+  metadata, person) has a version graph through `bases`. A version is superseded if another
+  version of the same object names `[uid, r]` with `r ≥ rev` in its `bases`; the heads are the
+  non-superseded versions. The current state is a deterministic function of the versions present:
+  from the heads and their common base it is merged field by field (three-way) or as a tree.
+  Merging writes **no** new version; the next local edit (or conflict resolution) names all heads
+  as `bases`. Reason: if both devices stored a merge version, two different ones would arise that
+  would have to be merged again (ping-pong). Causality only through `bases`, never through HLC or
+  `seq`; the order between versions is `(hlc, origin_device, uid)`.
+- **Block content (`fields`):** type, `content` and every `props` key are merged separately
+  against the common base; only one side changed → that one; both changed differently → higher
+  version wins and a conflict is marked (target: the block). Same content = no conflict.
+- **Block order (`tree`):** the ID tree of the heads is merged against the base. A block counts as
+  "changed" if it is new, has a different parent, or is not in the longest common subsequence
+  (LCS) of the sibling lists (base filtered to the same parent in the head, head filtered to the
+  same parent in the base; on ties the lexicographically smallest sequence of base indexes).
+  Moving a block therefore does not mark its neighbours as changed. Both move the same block →
+  the higher version wins. Blocks that rule 4.2 keeps (edit beats delete) but that are in no
+  structure head (the deleting side wrote the only head) are added as extra "orphan" sides: they
+  take the structure version with the highest `order_key` that contained the block, sort before
+  all real heads and never become the primary side. Orphan sides only **insert** nodes that are
+  absent from the result, they never move nodes already in it. Order conflicts are not marked
+  (nothing is lost).
+- **Documents and people:** title, time, kind: per field the higher version wins; only a
+  concurrently differently changed title (document) or data field (person) is marked.
+  Trash against edit: a concurrent edit takes the document out of the trash (reported only in
+  `ImportReport.restored_from_trash`).
+- **Conflicts (`sync_conflicts`):** derived data, not transferred. `kind` is `edit` or `deleted`
+  (block deleted on one side, edited on the other: the edit wins, the block stays).
+  `FieldConflict.others` are the changed heads whose value differs from the winner's.
+  Resolving (`resolve_conflict`) is an ordinary version that names all heads as `bases`. For a
+  block it is field-wise like the merge: the new version starts from the merged state of the live
+  heads and takes only the fields that the picked version contests from it (ticking a task on one
+  side and a text conflict on another: picking the other text keeps the tick). In a `deleted`
+  conflict picking the delete writes a delete, picking the edit writes the merged live state.
+  Title and person-field conflicts overlay only the conflicting field in the same way.
+- **Packages (`package`):** `ChangePackage {format, schema_version, library_id, from_device,
+  covers, entries}`; `covers` is the version vector the sender covers with it (also for held
+  entries). `export_changes(known, limit)` takes log entries after the vector; foreign entries
+  keep `(origin_device, seq)` of the origin. `write_to` writes `<uuid>.json` through a temp file
+  and rename. `import_changes` runs in one transaction and is idempotent: duplicates, a different
+  order or a package cut off by `limit` (even between the block and the structure version of one
+  save) give the same final state, because the state only depends on the versions present. The
+  device `""` neither exports nor appears in packages. **Clock:** an entry with
+  `wall_ms(hlc) > now + 1 day` makes the whole package fail (error naming the device, nothing is
+  imported); up to one day is accepted and the own clock follows (`Stamper::observe`).
+- **Empty new notes (`held`, rule 4.9):** a document that never had content stays in
+  `sync_held` and is not exported; only when it gets content are its versions logged again and
+  become visible to the exchange. `discard_if_empty` (and the start-up sweep
+  `discard_empty_documents`) only discards held notes: they were never exported and need no
+  tombstone. A foreign note whose document version arrived before its blocks looks empty but is
+  not held, so it stays.
+- **Foreign structure versions** are checked on import: a structure with a duplicated block id
+  (same check as a local save) makes the whole package fail.
+- **Deletion (`deletion`):** permanent deletion (`purge`, `empty_trash`, `purge_person`, these now
+  take `now`) leaves a **tombstone** in `sync_deletions` with the version vector `known` of the
+  deleting device (ids only, no content). Versions covered by `known` are erased everywhere. If
+  there are uncovered ones (an edit the deleting device never saw), nothing is erased and a
+  **deletion question** arises (`purge_questions`): "purge" erases everywhere, "keep" lifts the
+  tombstone. The first answer wins (smallest `(hlc, origin_device, uid)`); the state of a target is
+  a function of all its deletion records. After a winning "keep" a device that had already erased
+  fetches the object again: `wanted_objects` lists targets that are alive according to the
+  records, have deletion records but no local versions, and `export_objects` answers.
+  `materialize_*` first asks the **deletion gate** (`deletion::gate`), which has three outcomes:
+  *erase* (deleted and no version outside the deleting device's `known`: remove versions and
+  state), *hide* (deleted and only uncovered versions are left: keep the versions, show nothing
+  until the deletion question is decided) and *normal* (not deleted, or covered and uncovered
+  versions side by side while the question is open: merge as usual).
+  `claim_unassigned` also rewrites the `""` key in the `known` vectors (shifted by the claim
+  offset), because `""` must never appear in packages.
+- **Check values (`digest`):** `object_digests` per object (blocks, order, document, person,
+  deletion records), 256 buckets by the first byte of SHA-256 of the object key, and a root.
+  `sync_digest` gives root and buckets, `differing_buckets` compares two. Derived data (search
+  index, links, tags, tasks) is not compared.
+- **Property tests (`sync_property.rs`):** random edits on two or three stores with a fixed seed
+  (own SplitMix64, no new crate), exchange in random order, then identical roots (convergence)
+  and no version lost that no deletion decision covers. 150 seeds with two and 60 with three
+  devices take about 58 s serially in debug (target 60 s); `WEILE_SYNC_SEEDS` sets the number,
+  `WEILE_SYNC_SEED` replays one seed.
+- **Deviations from the spec** (decided in the plan): no stored merge result (4.1/4.3, see
+  above); conflicts are derived instead of synchronised (2); people already in stage 2 (spec:
+  stage 5); a device clock more than one day ahead rejects the package (spec: only a hint, stage
+  3); `sync_deletions` replaces the planned `purged` and `purge_questions`.
+- **Accepted losses:** versions covered by a tombstone or a purge answer can be gone everywhere
+  after a later winning "keep" (also with contradictory offline answers: keep first on the purging
+  device, purge later on the editing one). The guarantee that stays: a version that no deletion
+  decision covers is never lost. See OPEN_ITEMS 2k.
+
+### 6.21b Sync between devices (stage 3a: network core, 21.12.2026, unreleased)
+
+The network core is the crate `crates/weile-sync` (tokio, rustls). It knows neither Tauri nor the
+system keychain; the app side is in 6.21c. This section describes the core as it is after stage 3b,
+which hardened the protocol before its first use. All network tests run over `127.0.0.1`.
+Plan: [docs/superpowers/plans/2026-12-21-sync-etappe-3a-netzkern.md](superpowers/plans/2026-12-21-sync-etappe-3a-netzkern.md),
+design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and "Deviations in stage
+3a" and "stage 3b").
+
+- **Where:** `weile-sync`: `identity`, `tls`, `frame`, `msg`, `hello`, `pairing`, `session`,
+  `attachments`, `join`, `check`, `node`, `discovery` (mDNS), `cancel`, `leftovers`. `weile-core` keeps all merge rules: `sync::peers`
+  (peers, `leave_sync`, snapshot), `sync::sets` (sets), calendars and event notes in `sync`,
+  `Store::import_repair`, `gc_attachments_synced`, `library::join_from_snapshot`.
+  Tests: `crates/weile-sync/tests/{tls,session,join,attachments,check,node,pairing,liveness}.rs`,
+  `crates/weile-core/tests/sync_{peers,sets,calendar,migration}.rs`.
+- **Identity and TLS:** one Ed25519 key per device (PKCS#8; the self-signed certificate is issued
+  anew on every load). A device is recognised by its **fingerprint**: SHA-256 over the DER of the
+  SubjectPublicKeyInfo, lower-case hex, 64 characters (Syncthing model); name and validity of the
+  certificate do not matter. TLS 1.3 only, rustls with aws-lc-rs (as in `src-tauri`, 6.19), the
+  client certificate is mandatory, no session resumption. Two verifiers: `Pinned` (fingerprint
+  must be in `sync_peers`, asked on every handshake) and `Pairing` (any key that signs the
+  handshake validly). The device ID from `device.json` stays separate from the fingerprint.
+- **One port:** before the TLS handshake the connecting side sends one plaintext byte: `S`
+  session (pinned) or `P` pairing; anything else is closed. A `Pairing` connection can never
+  reach a session (`PairingStream` is a separate type that is consumed at the end). Handshake
+  timeout 10 s, at most 16 connections before the end of the handshake (more are closed and
+  counted), one pairing at a time (a second gets `Error busy`). Nothing listens until
+  `weile_sync::start`.
+- **Frames:** 4 bytes length (big endian) + JSON (`{"t": …}`), at most 16 MiB (larger ends the
+  connection), protocol version 1. Messages: `hello`, `package`, `ack`, `want`, `objects`,
+  `digest_root`, `digest_req`, `digest_objects`, `repairing`, `repair_req`, `repair`, `check_done`,
+  `behind`, `resync`, `resync_done`, `att_req`, `att_chunk`, `att_missing`, `fetching`,
+  `files_arrived`, `snapshot_req`, `snapshot_chunk`, `pair`, `ping`, `leave`, `left`, `bye`, `error`.
+  New in 3b: `ping` (sign of life), `leave`/`left` (sign off, confirmed only after the removal is
+  stored), `fetching` (this side is getting attachment files; only for the peer's display),
+  `files_arrived`, `repairing`, `check_done` and `behind` (below). `error` carries only a code (`RejectCode` or a general one); every text is
+  made on the device that shows it, so a peer cannot put words on the screen.
+  Change log kinds are exactly `block`, `structure`, `document`, `person`, `deletion`,
+  `calendar`, `event_note`, `mail_import`, `reminder`, `attachment`, `device_removal`.
+- **Pairing with commitment:** B (initiator) sends `Commit = SHA-256(label ‖ nB)`, A answers
+  `nA`, B reveals `nB`, A checks the commitment. Code = first 4 bytes (big endian) of
+  `SHA-256(label ‖ X ‖ fpA ‖ fpB ‖ nA ‖ nB)` mod 10⁶, six digits with leading zeros; `X` is the
+  TLS exporter of this session. A device accepts pairings only while `Running::allow_pairing` is
+  open (in the app: five minutes after "Add device"); it closes after one success. Otherwise the
+  answer is `pairing_closed`, before any code appears and before this device says anything about
+  itself. The hello carries only a hash of the library ID, bound to `X`. Names and versions from
+  peers are stripped of control and bidi characters. Both humans compare the code (`PairingRequest`) and confirm; only
+  if both say yes does each side store the other in `sync_peers`. Without the commitment a
+  man in the middle could try keys until both codes match (about 10⁶ attempts); with it he has
+  one attempt (1 : 10⁶), and a forwarder shows different codes on both sides (different `X`
+  and fingerprints). The fingerprint always comes from the TLS connection, never from a message.
+  Whoever confirmed keeps the connection open until the answer; closing it retracts the
+  confirmation. Timeout 120 s. A device ID that is already paired with a **different** fingerprint is refused
+  ("remove it first"): the device ID is the origin in the change log. The same fingerprint
+  updates the entry.
+- **Session:** `Hello` (protocol, schema, app version, library ID, device ID, name, wall clock,
+  version vector); the device ID must match the `sync_peers` row for the fingerprint. Different
+  library → rejected; different protocol or schema → nothing transferred, status "paused" naming
+  both versions; clock difference ≥ 300,000 ms is reported (`clock_skew_ms`). Then each side
+  sends `export_changes` after the peer's vector (≤ 500 entries, fewer if the frame would exceed
+  16 MiB), one package at a time, the receiver imports and answers `Ack { covers, vector }`
+  (`vector` is its own state afterwards, used only for the attachment clean-up below); only then
+  does the sender advance and store `acked`. A connection that breaks before the `Ack` resends
+  from the vector reported next time (import is idempotent). Forwarding follows from the vector
+  covering all origin devices (three devices work through a middle one). If the own vector
+  reaches further than the entries still present (purged), an entry-less package whose `covers`
+  names the remainder is sent. Local saves are pushed on `notify_changed` and otherwise polled
+  every 250 ms (`poll_ms`). One session per peer; if both connect at once the connection made by
+  the device with the smaller ID stays. **Dead connections:** the writer sends `ping` after 10 s of
+  silence; 30 s without a byte end the session (time in which this side is blocked by its own import
+  does not count), so a closed laptop frees its slot and can come back. `last_sync` is set on the transition to "in sync" (both
+  vectors equal and acknowledged, no want, no attachment pending).
+- **Wants (R9):** if a side is level with the peer it asks `wanted_objects` with `Want`; the
+  answer is a series of `Objects` frames under the frame limit ended by an empty one. A single
+  version that does not fit → `Error too_large` (recorded, not remembered). If no connected peer
+  delivers anything that fulfils a want, the target is remembered in `sync_unservable` with a
+  fingerprint of its versions and asked again only when the versions change. Answers are
+  imported with `import_repair`: only entries up to the own vector, `sync_seq` is never raised.
+- **Attachments:** missing files (`missing_attachments`) are requested with `AttReq { hash,
+  offset }` in 1 MiB chunks, parked in `attachments/.part/<hash>`, resumable at the existing
+  length; after the last chunk `CheckedFile` checks the hash without the store lock (under a private
+  name in `.part`), then `place_attachment_file` renames it under the lock. A wrong hash deletes the
+  part and requests again (at most 3 times per connection, then `last_error`); a peer without the
+  file answers `AttMissing` and another device is tried. When the file reaches that peer later (from
+  a third device), it names the hash in `FilesArrived` and the session requests it again (at most 3
+  times per file and connection). `gc_attachments_synced` deletes orphans
+  only directly after a complete exchange with every paired device (both directions confirmed):
+  the node (`Node::set_synced`) calls it with `true` only if every paired, not removed device has
+  a synced session whose confirmed vector covers the own `version_vector()` and whose last
+  reported vector is covered by it, compared under the same store lock as the clean-up (decision
+  U7). Otherwise it stays pending, and the last missing confirmation triggers it. It searches only if something was purged since its last
+  run (`Store::gc_pending`, set on open and by every call with `false`). Orphan attachment
+  records (referenced by no block or block version) are left out of `object_digests` and
+  `objects_for_keys`, so a device that cleaned up earlier than its peer compares equal.
+- **Joining:** `join_with(config, config_dir, address, requests, options)` on B (`JoinOptions`:
+  progress, `Cancel`, and `before_replace`, which runs once the snapshot is there and can still
+  refuse; `join` is the short form): pairing in joining mode
+  (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` before the
+  library is replaced; on a failed replace the old library goes on with its own ID, decision U6), then a
+  pinned session that only does `SnapshotReq`. A checks under the store lock that B is
+  still paired, then writes `VACUUM INTO` a temp file over a separate read connection
+  (`Store::open_reader`, WAL only, otherwise under the lock) while the store stays free (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed and overwritten
+  (`secure_delete`),
+  `sync_peers` and `sync_unservable` empty), sends it in 1 MiB chunks (at most 8 GiB, one at a
+  time, otherwise `busy`); B collects into `weile.db.sync-part`, swaps the shared store for a
+  placeholder (closing the old connection), calls `library::join_from_snapshot` (backup "before
+  sync" named with the **last** 8 hex digits of the device ID, `integrity_check`, own device
+  settings kept) and puts the new store into the same `Mutex`; on failure the old library is
+  reopened (swap, replace and reopen in one blocking step; if reopening fails too, `join` reports
+  "library not available" and the placeholder refuses writes). A checks before the snapshot and
+  before every chunk that B was not removed meanwhile. B then stores A as a peer in the new library and fetches the attachments. `Running::stop` waits
+  for (and interrupts) a snapshot or hash check that runs without the lock, so the app may move the
+  library afterwards; the caller must not hold the store mutex during `stop`. `start` sweeps
+  leftover `.snapshot-*.tmp`, `weile.db.sync-part`, `weile.db.join.tmp` and those files in
+  `attachments/.part/` whose attachment is not missing any more, except files in use in this
+  process (`weile_core::in_use`). Parts that are still needed stay, so a transfer resumes after an
+  app restart; a file stranded while it was hashed (`<hash>.<uuid>.tmp`) goes back to `<hash>`. If
+  the library cannot be read, nothing is swept. `.part` is never copied into backups or library
+  copies. B never writes the pairing into its **old** library. If joining fails after pairing, B
+  sends `leave` with the new key, so A removes it again; that key is then used up, and every attempt
+  takes a fresh one. If A cannot be reached for that, `JoinError::still_paired` names it, and the
+  user removes the entry there. The transfer has the same limit of 30 s without progress; while A
+  still produces the snapshot it sends `ping`.
+- **Check and repair:** `Running::check_now(device)` runs `PRAGMA integrity_check` on both sides
+  (damaged → nothing is compared, `last_error`), compares the root, descends through the buckets
+  to object keys, sends all records of the differing objects both ways (`objects_for_keys`,
+  stage 1), requests missing attachments again and compares once more (stage 2); `differing` is
+  what remains. Time limit 60 s, paused while an attachment transfer makes progress. Automatically:
+  the short root comparison after the first complete exchange of a session and then only after
+  30 s without a change (decision U5, debounced because the root is recomputed over all
+  objects), thoroughly at most once per 24 h (`sync_peers.last_check`),
+  not while attachments are missing. A short comparison that finds a difference is provisional and
+  not reported: a check with repair follows in the same session, at most one per 10 minutes and peer;
+  only what it cannot repair is reported (decision R21). **A repair that fails** (error, connection lost,
+  app quit) is reported on both sides: `repairing` names the number of differing objects beforehand, and
+  if the session ends without `check_done`, each side stores an unequal report. It outlives new sessions
+  until a comparison is equal. While the next repair has to wait, a short check that still finds a
+  difference descends to the objects without repairing, so both sides show the current number. If an
+  entry cannot be imported because its number in the change log is taken by other content
+  (`Error::LogTaken`), the device named in the entry ran on an older copy of its library; `behind` tells
+  the peer, and `CheckReport::advice` says on each side which device has to join again. A thorough check
+  that fails counts for the 10 minutes, too. **Objects with an open deletion question** (6.21) are not
+  compared: the deleting device holds only the versions the deletion did not know. Whether a question is
+  open follows from records the version vector covers, so all devices leave out the same. Only the device with the smaller ID checks
+  by itself; `check_done` (numbers only) tells the other one the result, so both show the same. The check values and `integrity_check` are computed over a
+  separate read connection (`Node::read_library`, `LibraryView`; fallback under the lock without
+  WAL), so the user can keep writing. Values and version vector come from one read transaction and
+  travel together in `DigestRoot`; a comparison only counts if both vectors are equal. Otherwise a
+  requested check compares again once both sides are level (`integrity_check` runs once per check; if
+  editing never stops until the time limit, the error is `SyncError::StillEditing`), and an automatic one is dropped until
+  the next quiet period (no report, no repair, no `last_check`). Whether an attachment file is
+  present is not covered by the vector: a file that arrives while computing counts as present, and
+  one that arrives after an unequal comparison starts the quiet period again (`FilesArrived` tells
+  the checking side). `resync_all` resends everything both ways, then `check_now`.
+  `CheckReport::diagnostic_json` has IDs and check values only. Stage 3 of the repair ("take
+  <device>'s state") is stage 4.
+- **Node:** `start(config) -> Running` with `status() -> Vec<PeerStatus>`, `remove_peer`, `leave`,
+  `allow_pairing`, `pair_with`, `pairing_requests`, `connect`, `check_now`, `resync_all`,
+  `last_report`, `notify_changed` (the app does not call it; the 250 ms poll is enough),
+  `rejected_attempts`, `stop`. A watcher per peer reconnects after 1, 2, 4 … at most 60 s.
+  `connect` takes a list of addresses: all are tried at once, the stored one with a head start, and
+  only the pinned handshake decides which is the right device (the same Docker, VPN and WSL addresses
+  exist on many machines). A running session is never replaced. `PeerStatus.problem` types what is
+  wrong (`Unreachable`, `RefusedThere`, `DeviceIdChanged`, `Paused`, `BehindOwnHistory`, `Other`).
+  `Config::events` reports `Imported`, `AttachmentArrived` and `StatusChanged` (at most every
+  250 ms). Connections rejected before any data count only (`rejected_attempts`, no message
+  per attempt).
+- **Discovery (`Discovery`, mDNS):** service `_weile-sync._tcp` through `mdns-sd` (pure Rust, one
+  thread, no system service). The TXT record has a format version, device ID, device name, a hash of
+  the library ID and the environment; other environments are ignored. The host name is derived from
+  the device ID. Announcements are unauthenticated hints for addresses and display, so everything is
+  capped (50 devices shown, 200 entries, 16 addresses per device). If port 5353 is taken or multicast
+  is blocked, starting fails with a text, and sync goes on with stored and typed addresses.
+- **Removing a device (`device_removal`):** `remove_peer` writes a record per fingerprint
+  (`sync_removals`, check value prefix `rmv:`, `removed` always 1) that travels to all paired
+  devices; each forgets the key, closes its session and rejects it afterwards. A record about the
+  own key is rejected. Decision U4: a removal is final per fingerprint; a record with
+  `removed = 0` is rejected and pairing a removed key is refused in both roles ("re-pair"). A
+  removed device can only return with a **new key** and normal pairing, because `origin_device` of
+  a record is not authenticated and a forged "undo" would otherwise be possible. Any paired device
+  can therefore remove any other for good (SECURITY.md).
+- **Restore and cloned databases (decision U6):** `restore_backup` leaves the group and gives the
+  device a new device ID (`device.json`), so `seq` values already handed out are never reused. The
+  ID is written after the "before restore" backup and right before the library is replaced; if a
+  step up to the replacement fails, the device keeps its ID and its peers. This also holds while
+  the store runs without a device because `device.json` could not be read at start: the file is then
+  replaced, and if that fails the restore is refused. Joining is refused without a device ID. If a peer
+  reports a different device ID than when pairing, both sides show `PeerProblem::DeviceIdChanged`
+  with a text that asks to pair again (reject code `device_id_changed`). A
+  session whose peer knows a higher `seq` of the own device ID than the device itself pauses with
+  "join again".
+- **Sets, calendars, event notes (4.10, 4.11):** `mail_import`, `reminder` and `attachment`
+  records are immutable; purging keeps `reminders_sent` (sets only grow). Calendar subscriptions
+  merge per row (higher `(hlc, origin_device, id)`), among non-removed ones with the same URL the
+  smallest `(created_at, id)` is canonical. Event notes are a union of immutable rows; both rows
+  stay when two devices create the same link, reading counts it once and ignores rows whose
+  document is missing or in the trash. `record_mail_import` is immutable; `:` in an incoming
+  reminder ID is rejected.
+- **Hardening and speed (from stage 2):** incoming package checks (Task 1), import with short
+  history (Task 2), `serde_json` with `float_roundtrip` so canonical JSON is idempotent.
+- **Backups:** `BackupReason::BeforeSync` ("before sync", label in the UI); the backup is local
+  only and subject to the normal 30-day rule.
+- **Deviations from the spec** (decided in the plan, user to confirm): 3 split into 3a and 3b;
+  pairing with commitment; TLS 1.3 with pinned keys instead of Noise; calendars, event notes,
+  mail imports and reminders already now; R9 = remember unfulfillable wants; `gc_attachments`
+  only after a complete exchange; removal is global and final per key. See the spec section
+  "Deviations in stage 3a".
+
+### 6.21c Sync between devices (stage 3b: in the app, 22.12.2026, unreleased)
+
+Sync can be used, but **only in DEV and TEST builds** (`Env::sync_available`): notes open in an
+editor are not protected yet (stage 4). In PROD the node never starts, nothing listens, there is no
+menu item or view, `sync_status` only says "not available" and every other `sync_*` command fails.
+Plan: [docs/superpowers/plans/2026-12-21-sync-etappe-3b-app.md](superpowers/plans/2026-12-21-sync-etappe-3b-app.md);
+checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md 7c6.
+
+- **Where:** `src-tauri/src/sync/`: `mod` (types, events, `AppSink`), `manager` (life of the node,
+  status), `manager/flows` (pairing, joining, reconnecting, leaving, checking), `keys`, `dial`,
+  `addresses`, `target` (typed addresses), `failure` (typed errors), `commands`; and
+  `src-tauri/src/db.rs` (write guard). The manager does not know Tauri; the app gives it a `Sink`.
+  Tests run two managers in one process (`flow_tests.rs`) and, for the services around a join, a
+  Tauri mock app (`app_tests.rs`).
+- **Manager:** one node at most. Every operation is queued and runs to its end in its own task, even
+  if the caller goes away; then `reconcile` compares the saved wish (`syncEnabled`, `syncPaused`,
+  `syncPort`, `syncName`; device settings that `set_setting` refuses) with what runs. Whoever wants
+  to stop interrupts an operation that waits for the keychain; interrupting and queuing are one
+  step, so no call is lost. An error means the wish was not saved. If it was saved but the node does
+  not start, the reason is in `SyncStatus.error`/`problem`. Only a taken port is retried by itself
+  (every 5 to 60 s, with the key already loaded); the keychain is never asked again unasked, because
+  each time a dialog could open. `status()` waits at most 50 ms for the library and otherwise shows
+  the last values with `generation: null`.
+- **Ports:** 47331 PROD, 47332 TEST, 47333 DEV, on `0.0.0.0`, only while sync is on and not paused.
+- **Key storage:** the private key (PKCS#8) is only in the system keychain: service
+  `<identifier>.sync`, user `<libraryId>/<deviceId>`. One key per library **and** device ID (R16), so
+  a copy of a library with its own ID never touches the key of the other. A new key is never created
+  over an unreadable entry, nor silently while peers are stored (`KeyMissing`, R15). "Create new
+  key" saves the new key first, then gives the library a new device ID and forgets the peers in one
+  transaction, then deletes the old key (R14). Without a key and without peers, sync is quietly off.
+  Device IDs per library: 6.21.
+- **What must run alone** (`Manager::exclusive`): joining, reconnecting, leaving, and moving,
+  opening, creating or restoring a library. Everything else that would collide gets the typed error
+  `busy` at once instead of waiting for minutes; answering a code, cancelling, status and quitting
+  still work. Every library command first stops the node; afterwards it starts on whatever library is
+  open.
+- **Joining, in order** (what a crash leaves at each point is in the head of `flows.rs`): count the
+  notes against the number the user confirmed; check the backup folder; ask for the old key; find a
+  reachable address; close the note windows, wait for a running mail fetch, stop the agent server;
+  count again; stop the node; pair with a fresh key that exists only in memory; load the snapshot;
+  save the key under the new library and device ID (if that fails, nothing is replaced); "before
+  sync" backup in the folder the user chose; replace the file; turn sync on; fetch the attachments;
+  restart the services; delete the old key. Until the replacement, a failure or crash leaves the old
+  library as it was. A join that would replace more notes than confirmed ends with `more_notes`.
+- **Reconnecting** pairs with a device that has the same library and merges; nothing is replaced. It
+  takes a new key by itself if the old one is missing, unusable or known to be removed, or if the
+  only paired device says it removed this one; if other pairings would be lost, the user is asked.
+- **Generation guard:** `Store::generation` is a number that every opened store and every restored
+  backup gets anew. A window learns it once when it loads and sends it with every command (header
+  `x-library`). Writing commands take `WriteDb`, which compares it under the library lock before
+  anything is written; `Db` only gives `&Store`, so a reading command that writes does not compile.
+  Commands that reach the library another way take `Checked` (compared once, before they start). A
+  stale window gets `library_replaced` and must reload: its editor would otherwise delete in the new
+  library what it never saw. The test `every_command_is_guarded_or_reads` lists the exceptions.
+- **Background checks (V3):** all comparisons, automatic or by hand, run over their own read
+  connection and do not hold the library lock (6.21b). The manager keeps the newest result per
+  device, by number, until the app quits, and adds up to five titles of differing notes for the view.
+- **Discovery in the app:** found devices are passed to `connect` only if they are paired, have no
+  session and their addresses changed, at most every 5 s per device (`dial`), because announcements
+  are easy to forge. The own addresses for typing by hand come from `if-addrs`: private IPv4 only,
+  without the networks of Docker, WSL and virtual machines, tunnels last (R22).
+- **Events:** `sync-changed`, `sync-pairing`, `sync-pairing-ended`, `sync-join-progress`; imported
+  changes come as `documents-changed` (one per document, `""` once for more than 20; collected for a
+  second) and `calendar-changed`.
+- **Quitting** cancels a join while that is still possible and waits at most 2 s for the node. If the
+  app ends while attachments are still missing, the next start fetches them.
+- **macOS local network privacy** (Apple TN3179; macOS 15 and later): Bonjour, multicast and outgoing
+  TCP to local addresses need the user's permission; accepting incoming TCP does not. So connecting
+  *to* a Mac can work without it. `src-tauri/Info.plist` has `NSLocalNetworkUsageDescription` (one
+  plain string, so both languages stand in it; there are no localised `InfoPlist.strings`) and
+  `NSBonjourServices`. Tauri looks for that file next to `tauri.conf.json` and merges it into the
+  generated one; `--config` only overlays values and does not change where it looks, so TEST and PROD
+  get the same keys (read in the sources of `tauri-cli` 2.13.0 and the `tauri-bundler` 2.11.0 it
+  locks). The first operation can be refused before the user has answered, and macOS recognises an
+  app by its code signature, which is not reliable for ad-hoc signed builds. **Not checked on a
+  Mac:** the finished bundle, the prompt, and whether `mdns-sd` recovers once permission is given.
+- **Windows firewall:** no manifest entry is involved. According to Microsoft, Windows asks when a
+  program without a rule listens; declining, or answering without administrator rights, creates
+  block rules. Tauri's installers and Weile add no rule. **Not checked on Windows.**
+
 ## 7. Project structure & tools
 
 ```
@@ -1302,12 +1795,13 @@ weile/
 │                             links/tags, search, trash), fully verified with cargo test
 ├─ crates/weile-mcp/        MCP server for AI agents (tools, Markdown, HTTP + token)
 ├─ crates/weile-mail/       Mail inbox: IMAP over TLS, parsing, mail → note (6.20)
+├─ crates/weile-sync/       Sync network core: TLS 1.3 with pinned keys, pairing, mDNS, session (6.21b)
 ├─ src-tauri/               Tauri shell: thin commands → weile-core, app data directory
 ├─ src/                     React app
 │  ├─ api/                  WeileApi (Tauri) + in-memory variant for browser and tests
 │  ├─ editor/               EditorAdapter: BlockNote schema (docLink, tag), saving
 │  ├─ views/ components/ lib/
-├─ docs/                    ARCHITECTURE.md, UI.md, OPEN_ITEMS.md, spikes/
+├─ docs/                    ARCHITECTURE.md, UI.md, OPEN_ITEMS.md, SYNC_TESTING.md, spikes/
 └─ spikes/                  throwaway experiments
 ```
 
@@ -1425,6 +1919,10 @@ Decisive: adoption/funding (bus factor), documented ID stability and the ready-m
   an independent indication of practical suitability is its use in Tolaria.
 - Blok: <https://blokeditor.com/docs/> and <https://github.com/JackUait/blok>, read on
   06.12.2026.
+- Sync in the app (6.21c), read on 22.12.2026: Apple
+  [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+  (revision of 06.10.2026) and Microsoft's
+  [Windows Firewall rules](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules).
 - SQLite/FTS5, rusqlite, Tauri internals: from training knowledge, not separately verified.
 - Library location, backups, attachments (6.11): sqlite.org, read on 10.12.2026 –
   <https://www.sqlite.org/wal.html>, <https://www.sqlite.org/howtocorrupt.html>,

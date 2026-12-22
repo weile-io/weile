@@ -10,7 +10,12 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
 use crate::blocks::canonical;
 use crate::model::*;
-use crate::store::{load_meta, meta_from_row, reindex_mentions, META_COLS};
+use crate::store::{drop_conflicts, load_meta, meta_from_row, reindex_mentions, META_COLS};
+use crate::sync::dag::{bases_of_heads, heads, load_nodes, trash_known};
+use crate::sync::deletion::write_tombstone;
+use crate::sync::log::{log_change, ChangeKind};
+use crate::sync::stamp::Stamper;
+use crate::sync::SyncObject;
 use crate::{Error, Result, Store};
 
 const PERSON_COLS: &str =
@@ -218,7 +223,23 @@ pub(crate) fn mentioned_ids(conn: &Connection, doc: &str) -> Result<BTreeSet<Str
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn load_person(conn: &Connection, id: &str) -> Result<Person> {
+/// Entfernt eine Person samt Versionen, Protokolleinträgen und Konflikten (lokales endgültiges
+/// Löschen und Löschung von einem anderen Gerät). `sync_deletions` bleibt; Erwähnungen in
+/// Dokumenten bleiben stehen.
+pub(crate) fn purge_person_rows(tx: &Transaction, id: &str) -> Result<()> {
+    for sql in [
+        // Protokoll zuerst: danach sind die `uid`s der Versionen nicht mehr auffindbar.
+        "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM person_versions WHERE person_id = ?1)",
+        "DELETE FROM person_versions WHERE person_id = ?1",
+        "DELETE FROM sync_conflicts WHERE object_kind = 'person' AND object_id = ?1",
+        "DELETE FROM people WHERE id = ?1",
+    ] {
+        tx.execute(sql, [id])?;
+    }
+    reindex_mentions(tx, id)
+}
+
+pub(crate) fn load_person(conn: &Connection, id: &str) -> Result<Person> {
     conn.query_row(
         &format!("SELECT {PERSON_COLS} FROM people WHERE id = ?1"),
         [id],
@@ -229,7 +250,7 @@ fn load_person(conn: &Connection, id: &str) -> Result<Person> {
 }
 
 /// Schreibt die abgeleiteten Spalten und die aktuelle Fassung.
-fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) -> Result<()> {
+pub(crate) fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) -> Result<()> {
     tx.execute(
         "UPDATE people SET data = ?2, display_name = ?3, sort_key = ?4, company = ?5, department = ?6, \
          search_text = ?7, updated_at = ?8 WHERE id = ?1",
@@ -249,32 +270,51 @@ fn write_row(tx: &Transaction, id: &str, d: &PersonData, now: i64) -> Result<()>
 
 /// Wie `write_document_version`: innerhalb des Fensters und bei gleichem Papierkorb-Zustand
 /// wird die letzte Fassung überschrieben.
-fn write_version(tx: &Transaction, p: &Person, now: i64, window: i64) -> Result<()> {
+pub(crate) fn write_version(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    p: &Person,
+    now: i64,
+    window: i64,
+) -> Result<()> {
     let data = canonical(&serde_json::to_value(&p.data)?);
-    let last: Option<(i64, i64, Option<i64>)> = tx
-        .query_row(
-            "SELECT version_id, last_edit, deleted_at FROM person_versions WHERE person_id = ?1 \
-             ORDER BY version_id DESC LIMIT 1",
-            [&p.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    match last {
-        Some((vid, last_edit, deleted)) if now - last_edit < window && deleted == p.deleted_at => {
+    let nodes = load_nodes(tx, ChangeKind::Person, &p.id, None)?;
+    let hs = heads(&nodes);
+    if let [h] = hs.as_slice() {
+        let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
+            "SELECT last_edit, deleted_at FROM person_versions WHERE version_id = ?1",
+            [h.version_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if now - last_edit < window && deleted == p.deleted_at && h.origin == stamper.device() {
+            let hlc = stamper.next(now);
             tx.execute(
-                "UPDATE person_versions SET data = ?2, last_edit = ?3 WHERE version_id = ?1",
-                params![vid, data, now],
+                "UPDATE person_versions SET data = ?2, last_edit = ?3, hlc = ?4, rev = ?5 WHERE version_id = ?1",
+                params![h.version_id, data, now, hlc, h.rev + 1],
             )?;
-        }
-        _ => {
-            tx.execute(
-                "INSERT INTO person_versions (person_id, data, deleted_at, valid_from, last_edit) \
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![p.id, data, p.deleted_at, now],
-            )?;
+            return log_change(
+                tx,
+                stamper.device(),
+                ChangeKind::Person,
+                &h.uid,
+                h.rev + 1,
+                hlc,
+            );
         }
     }
-    Ok(())
+    let known = trash_known(tx, ChangeKind::Person, &hs, p.deleted_at)?;
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
+    tx.execute(
+        "INSERT INTO person_versions (person_id, data, deleted_at, valid_from, last_edit, uid, origin_device, hlc, rev, bases, known) \
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, ?8, ?9)",
+        params![p.id, data, p.deleted_at, now, uid, stamper.device(), hlc, bases_of_heads(&hs), known],
+    )?;
+    if hs.len() > 1 {
+        // Die neue Version löst alle Köpfe ab: kein Feldkonflikt mehr an der Person.
+        drop_conflicts(tx, "person", &p.id, None)?;
+    }
+    log_change(tx, stamper.device(), ChangeKind::Person, &uid, 1, hlc)
 }
 
 fn like_pattern(s: &str) -> String {
@@ -298,7 +338,7 @@ impl Store {
         )?;
         write_row(&tx, &id, &d, now)?;
         let p = load_person(&tx, &id)?;
-        write_version(&tx, &p, now, 0)?;
+        write_version(&tx, &mut self.stamper, &p, now, 0)?;
         tx.commit()?;
         Ok(p)
     }
@@ -326,7 +366,7 @@ impl Store {
         }
         write_row(&tx, id, &d, now)?;
         let p = load_person(&tx, id)?;
-        write_version(&tx, &p, now, window)?;
+        write_version(&tx, &mut self.stamper, &p, now, window)?;
         if p.display_name != old.display_name {
             reindex_mentions(&tx, id)?;
         }
@@ -470,7 +510,7 @@ impl Store {
             params![id, deleted, now],
         )?;
         let p = load_person(&tx, id)?;
-        write_version(&tx, &p, now, 0)?;
+        write_version(&tx, &mut self.stamper, &p, now, 0)?;
         reindex_mentions(&tx, id)?;
         tx.commit()?;
         Ok(p)
@@ -486,7 +526,8 @@ impl Store {
 
     /// Löscht eine Person aus dem Papierkorb endgültig, samt Historie. Erwähnungen in Dokumenten
     /// bleiben stehen und werden als „gelöschte Person“ angezeigt.
-    pub fn purge_person(&mut self, id: &str) -> Result<()> {
+    /// Vorher wird ein Grabstein geschrieben (Regel 4.7).
+    pub fn purge_person(&mut self, id: &str, now: i64) -> Result<()> {
         if load_person(&self.conn, id)?.deleted_at.is_none() {
             return Err(Error::Invalid(tr!(
                 "Person {id} ist nicht im Papierkorb",
@@ -494,9 +535,13 @@ impl Store {
             )));
         }
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM person_versions WHERE person_id = ?1", [id])?;
-        tx.execute("DELETE FROM people WHERE id = ?1", [id])?;
-        reindex_mentions(&tx, id)?;
+        write_tombstone(
+            &tx,
+            &mut self.stamper,
+            &SyncObject::Person(id.to_string()),
+            now,
+        )?;
+        purge_person_rows(&tx, id)?;
         tx.commit()?;
         self.erase_deleted()?;
         Ok(())
@@ -547,7 +592,7 @@ impl Store {
             )?;
             write_row(&tx, &id, d, now)?;
             let p = load_person(&tx, &id)?;
-            write_version(&tx, &p, now, 0)?;
+            write_version(&tx, &mut self.stamper, &p, now, 0)?;
             result.created.push(p);
         }
         tx.commit()?;

@@ -95,7 +95,8 @@ fn save(store: &SharedStore, key: &str, value: Value) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Liest die Einstellungen und startet den Server, falls eingeschaltet. Aufruf beim Start.
+/// Liest die Einstellungen und startet den Server, falls eingeschaltet. Aufruf beim Start und nach
+/// [`pause`].
 pub fn init<R: Runtime>(app: &AppHandle<R>) {
     let store = store_of(app);
     let enabled = setting(&store, KEY_ACCESS)
@@ -116,13 +117,13 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     agent
         .people_details
         .store(flag(KEY_PEOPLE_DETAILS).unwrap_or(false), Ordering::Relaxed);
-    for (key, f) in [
-        (KEY_TRASH, &agent.allow_trash),
-        (KEY_PEOPLE_EDIT, &agent.allow_people_edit),
-        (KEY_FILES_READ, &agent.allow_files_read),
-        (KEY_FILES, &agent.allow_files),
+    for (allowed, f) in [
+        (flag(KEY_TRASH), &agent.allow_trash),
+        (flag(KEY_PEOPLE_EDIT), &agent.allow_people_edit),
+        (flag(KEY_FILES_READ), &agent.allow_files_read),
+        (flag(KEY_FILES), &agent.allow_files),
     ] {
-        f.store(flag(key).unwrap_or(false), Ordering::Relaxed);
+        f.store(allowed.unwrap_or(false), Ordering::Relaxed);
     }
     if let Ok(mut d) = agent.import_dir.lock() {
         *d = setting(&store, KEY_IMPORT_DIR).and_then(|v| v.as_str().map(PathBuf::from));
@@ -254,6 +255,14 @@ fn stop(agent: &mut Agent) {
     agent.status.error = None;
 }
 
+/// Hält den Server an, ohne die Einstellung zu ändern: Gleich wird die Bibliothek ersetzt (Beitritt).
+/// [`init`] startet ihn danach wieder, falls er eingeschaltet ist.
+pub fn pause<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let state = app.state::<State>();
+    stop(&mut *state.lock().map_err(|e| e.to_string())?);
+    Ok(())
+}
+
 pub fn status<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
     let state = app.state::<State>();
     let mut agent = state.lock().map_err(|e| e.to_string())?;
@@ -282,13 +291,13 @@ fn set_flag<R: Runtime>(
     app: &AppHandle<R>,
     key: &str,
     allowed: bool,
-    flag: fn(&Agent) -> &Arc<AtomicBool>,
+    field: fn(&Agent) -> &Arc<AtomicBool>,
 ) -> Result<Status, String> {
     save(&store_of(app), key, Value::Bool(allowed))?;
     {
         let state = app.state::<State>();
         let agent = state.lock().map_err(|e| e.to_string())?;
-        flag(&agent).store(allowed, Ordering::Relaxed);
+        field(&agent).store(allowed, Ordering::Relaxed);
     }
     status(app)
 }
@@ -358,7 +367,7 @@ pub fn set_port<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<Status, Str
     status(app)
 }
 
-fn validate_port(port: u16) -> Result<(), String> {
+pub(crate) fn validate_port(port: u16) -> Result<(), String> {
     if port < 1024 {
         return Err(tr!(
             "Der Port muss zwischen 1024 und 65535 liegen.",

@@ -52,6 +52,14 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Schließt das Fenster einer Notiz, falls es offen ist.
+pub fn close<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    let window = label(id).ok().and_then(|l| app.get_webview_window(&l));
+    if let Some(w) = window {
+        let _ = w.close();
+    }
+}
+
 /// Im Hauptfenster etwas öffnen (`route` wie im Frontend, z. B. `{view: "doc", id}`).
 pub fn show_in_main<R: Runtime>(
     app: &AppHandle<R>,

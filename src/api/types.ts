@@ -35,6 +35,14 @@ import type {
   ReminderSettings,
   SaveResult,
   SearchHit,
+  SyncCheckReport,
+  SyncConnected,
+  SyncConnectMode,
+  SyncJoinProgress,
+  SyncPairing,
+  SyncPairingEnd,
+  SyncStatus,
+  SyncTarget,
   Task,
   TaskEdit,
   TaskStatus,
@@ -293,6 +301,13 @@ export interface WeileApi {
   language(): Promise<{ choice: LangChoice; system: string }>;
   /** Wahl speichern; die App (Tray, Meldungen, Dialoge) folgt sofort. */
   setLanguage(choice: LangChoice): Promise<void>;
+  /**
+   * Welche Bibliothek dieses Fenster zeigt, seit es geladen hat. Ist `SyncStatus.generation` größer,
+   * wurde sie ersetzt: neu laden. `null` dort heißt nur, dass es gerade nicht zu erfahren ist.
+   */
+  libraryGeneration(): Promise<number>;
+  /** Ein Befehl dieses Fensters wurde mit `library_replaced` abgelehnt: Es zeigt eine ersetzte Bibliothek. */
+  onLibraryReplaced(handler: () => void): () => void;
   /** `null` in der Browser-Vorschau. */
   libraryStatus(): Promise<LibraryStatus | null>;
   /** In einen leeren Ordner verschieben (Ordnerdialog); `null` bei Abbruch. Danach neu laden. */
@@ -306,6 +321,8 @@ export interface WeileApi {
   /** `null` in der Browser-Vorschau. */
   backupStatus(): Promise<BackupStatus | null>;
   backupNow(): Promise<BackupStatus>;
+  /** Ist das Backup eine andere Bibliothek als die offene? Dann führt „Wieder verbinden“ nicht zu den gekoppelten Geräten zurück. */
+  backupIsOtherLibrary(fileName: string): Promise<boolean>;
   /** Spielt ein Backup zurück (der aktuelle Stand wird vorher gesichert). Danach neu laden. */
   restoreBackup(fileName: string): Promise<void>;
   /** Ordnerdialog; `null` bei Abbruch. Sichert gleich in den neuen Ordner. */
@@ -320,6 +337,44 @@ export interface WeileApi {
   clearBackupWarnings(): Promise<void>;
   /** Ein Backup ist fehlgeschlagen (Details in `backupStatus().warnings`). */
   onBackupWarning(handler: () => void): () => void;
+  /** Abgleich mit anderen Geräten. `null` in der Browser-Vorschau. Fehler der Befehle haben eine Art (`ApiError`). */
+  syncStatus(): Promise<SyncStatus | null>;
+  syncEnable(): Promise<SyncStatus>;
+  /** Noch einmal starten, wenn er eingeschaltet ist und nicht läuft; ob es klappte, sagt der Zustand. */
+  syncRetry(): Promise<SyncStatus>;
+  /** Neuer Schlüssel: Alle Kopplungen enden, die Notizen bleiben. Vorher fragen. */
+  syncNewKey(): Promise<SyncStatus>;
+  syncSetPaused(paused: boolean): Promise<SyncStatus>;
+  syncSetPort(port: number): Promise<SyncStatus>;
+  /** Name, unter dem andere Geräte dieses sehen. */
+  syncSetName(name: string): Promise<SyncStatus>;
+  /** Fünf Minuten lang Kopplungen annehmen oder sofort keine mehr. */
+  syncAllowPairing(on: boolean): Promise<SyncStatus>;
+  /**
+   * Kommt erst am Ende zurück, bei einem Beitritt nach Minuten. Nach `joined` neu laden.
+   * `confirmed`: So viele Notizen darf ein Beitritt ersetzen; gibt es mehr, endet er mit `more_notes`.
+   */
+  syncConnect(target: SyncTarget, mode: SyncConnectMode, confirmed?: number): Promise<SyncConnected>;
+  syncAnswerPairing(ok: boolean): Promise<void>;
+  /** `syncConnect` endet danach mit `cancelled`; hier `too_late`, wenn es nicht mehr geht. */
+  syncCancelConnect(): Promise<void>;
+  /** Entfernt ein Gerät endgültig, auf allen Geräten. */
+  syncRemovePeer(deviceId: string): Promise<SyncStatus>;
+  /** Verlässt den Verbund; Namen der Geräte, auf denen dieses noch von Hand zu entfernen ist. */
+  syncLeave(): Promise<string[]>;
+  /** Vergleicht alles mit dem anderen Gerät und behebt Abweichungen; kann Minuten dauern. */
+  syncCheck(deviceId: string): Promise<SyncCheckReport>;
+  /** Schickt alles noch einmal in beide Richtungen und prüft danach. */
+  syncResync(deviceId: string): Promise<SyncCheckReport>;
+  /** Schreibt den letzten Prüfbericht in den Zielordner für Exporte; gibt den Pfad zurück. */
+  syncSaveDiagnostic(deviceId: string): Promise<string>;
+  /** `syncStatus` liefert etwas Neues. */
+  onSyncChanged(handler: () => void): () => void;
+  /** Ein Code ist zu vergleichen; `null`: nicht mehr. Steht auch in `SyncStatus.pairing`. */
+  onSyncPairing(handler: (pairing: SyncPairing | null) => void): () => void;
+  /** Eine Kopplung, die ein anderes Gerät begann, ist vorbei. */
+  onSyncPairingEnded(handler: (end: SyncPairingEnd) => void): () => void;
+  onSyncJoinProgress(handler: (progress: SyncJoinProgress) => void): () => void;
 }
 
 /** Feste Adressen des Projekts für „Über Weile“. */

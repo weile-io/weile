@@ -4,12 +4,19 @@ use crate::tr;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
 use serde_json::Value;
 
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
+use crate::sync::dag::{bases_of_heads, heads, load_nodes, trash_known};
+use crate::sync::deletion::tombstone_document;
+use crate::sync::held::{hold, release_if_content};
+use crate::sync::log::{log_change, ChangeKind};
+use crate::sync::materialize::ParseCounter;
+use crate::sync::sets;
+use crate::sync::stamp::{claim_unassigned, Stamper};
 use crate::{Error, Result};
 
 /// Änderungen am selben Block innerhalb dieses Fensters werden zu einer Version zusammengefasst.
@@ -123,17 +130,35 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
 /// 2: Titel verlinkter Dokumente (`docLink`) als `@Titel` im Text (Aufgaben, Textanfang, Suche).
 /// 3: Notizen ohne Titel dort mit ihrem Zeitpunkt (`@2026-12-16 19:40`).
 const DERIVED_VERSION: i64 = 3;
-const DERIVED_VERSION_KEY: &str = "derived_version";
+pub(crate) const DERIVED_VERSION_KEY: &str = "derived_version";
 
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) coalesce_ms: i64,
+    /// Gerät und Uhr, mit denen neue Versionen gestempelt werden.
+    pub(crate) stamper: Stamper,
     /// Ordner der Anhänge (F23); ohne ihn keine Anhänge.
     pub(crate) attachments_dir: Option<std::path::PathBuf>,
     /// Schreibt gerade ein KI-Agent (siehe [`Store::as_agent`])?
     pub(crate) agent_write: bool,
     /// `total_changes()` beim letzten [`Store::optimize`] (siehe [`Store::optimize_after_writes`]).
     optimized_at: u64,
+    /// Gelesene Strukturbäume und Blockinhalte beim Zusammenführen (nur für Tests).
+    pub(crate) parsed: ParseCounter,
+    /// Im Verbund steht ein Aufräumen der Anhänge aus (seit dem Öffnen oder seit etwas endgültig
+    /// gelöscht wurde), siehe [`Store::gc_attachments_synced`].
+    pub(crate) gc_pending: bool,
+    /// Frühere Gerätekennungen (siehe [`crate::sync::device::known_ids`]); ihre Sicherungen räumt
+    /// dieses Gerät mit auf.
+    pub(crate) former_devices: Vec<String>,
+    /// Siehe [`Store::generation`].
+    generation: u64,
+}
+
+/// Nächster Wert von [`Store::generation`], eindeutig in diesem Prozess.
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Nach so vielen geänderten Zeilen frischt der Store die Planer-Statistiken selbst auf.
@@ -146,20 +171,48 @@ impl Store {
 
     /// Store über einer schon migrierten Verbindung.
     pub(crate) fn from_connection(conn: Connection) -> Result<Self> {
+        let stamper = Stamper::load(&conn, "")?;
         let mut store = Self {
             conn,
             coalesce_ms: DEFAULT_COALESCE_MS,
+            stamper,
             attachments_dir: None,
             agent_write: false,
             optimized_at: 0,
+            parsed: ParseCounter::default(),
+            gc_pending: true,
+            former_devices: Vec::new(),
+            generation: next_generation(),
         };
         store.refresh_derived()?;
         db::optimize(&store.conn);
         Ok(store)
     }
 
+    /// Welche Bibliothek das ist, als Zahl: Jedes Öffnen und jedes Zurückspielen einer Sicherung gibt
+    /// eine neue, nie eine schon vergebene. Wer etwas in ihr speichern will, das er vorher gelesen hat,
+    /// erkennt daran, ob inzwischen eine andere (oder ein anderer Stand) an ihre Stelle getreten ist.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Dieselbe Bibliothek mit demselben Inhalt noch einmal geöffnet: Sie behält ihre Zahl.
+    pub fn continuing(mut self, generation: u64) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    /// Der Inhalt ist ausgetauscht.
+    pub(crate) fn renew_generation(&mut self) {
+        self.generation = next_generation();
+    }
+
     /// Nach dem Zurückspielen eines Backups: abgeleitete Daten ggf. neu berechnen.
     pub(crate) fn refresh_after_restore(&mut self) -> Result<()> {
+        // Die Uhr muss zur wiederhergestellten Datenbank passen; das Gerät bleibt.
+        let device = self.stamper.device().to_string();
+        claim_unassigned(&mut self.conn, &device)?;
+        self.stamper = Stamper::load(&self.conn, &device)?;
         self.refresh_derived()
     }
 
@@ -205,13 +258,61 @@ impl Store {
     }
 
     pub fn open_in_memory() -> Result<Self> {
+        let conn = db::open_in_memory()?;
+        let stamper = Stamper::load(&conn, "")?;
         Ok(Self {
-            conn: db::open_in_memory()?,
+            conn,
             coalesce_ms: DEFAULT_COALESCE_MS,
+            stamper,
             attachments_dir: None,
             agent_write: false,
             optimized_at: 0,
+            parsed: ParseCounter::default(),
+            gc_pending: true,
+            former_devices: Vec::new(),
+            generation: next_generation(),
         })
+    }
+
+    /// Leerer, schreibgeschützter Platzhalter im Speicher: Jedes Schreiben scheitert. Steht
+    /// im gemeinsamen Mutex, während die Bibliotheksdatei ersetzt wird, und bleibt dort, wenn
+    /// sie danach nicht wieder geöffnet werden kann (dann geht nichts in eine Bibliothek, die
+    /// beim Neustart fehlt).
+    pub fn placeholder() -> Result<Self> {
+        let s = Self::open_in_memory()?;
+        s.conn.pragma_update(None, "query_only", true)?;
+        Ok(s)
+    }
+
+    /// Eigene Verbindung zur Bibliotheksdatei, nur zum Lesen: Lange Abfragen darüber halten weder
+    /// diesen `Store` noch das Schreiben auf (WAL), und jede sieht einen festen Stand. Fehler, wenn
+    /// es keine Datei gibt oder sie nicht im WAL-Modus ist (manche Netzlaufwerke können ihn nicht):
+    /// Dann stünden sich Lesen und Schreiben im Weg.
+    pub fn open_reader(&self) -> Result<Connection> {
+        let mode: String = self
+            .conn
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        let path = self.conn.path().filter(|p| !p.is_empty() && mode == "wal");
+        let path = path.ok_or_else(|| {
+            Error::Invalid(tr!(
+                "Die Bibliothek erlaubt keine zweite Verbindung",
+                "The library does not allow a second connection"
+            ))
+        })?;
+        Ok(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?)
+    }
+
+    /// Zahl der Dokumente ohne den Papierkorb.
+    pub fn document_count(&self) -> Result<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT count(*) FROM documents WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
     }
 
     pub fn with_coalesce_ms(mut self, ms: i64) -> Self {
@@ -256,7 +357,9 @@ impl Store {
             params![id, now],
         )?;
         let meta = load_meta(&tx, &id)?;
-        write_document_version(&tx, &meta, now, 0)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
+        // Leere neue Notiz: erst mit Inhalt für den Abgleich freigeben (Regel 4.9).
+        hold(&tx, &id)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -279,10 +382,31 @@ impl Store {
         }
         let meta = load_meta(&tx, &meta.id)?;
         // Die eben angelegte Fassung (Notiz ohne Titel) gilt nicht: gleich als Thema festhalten.
-        tx.execute(
-            "UPDATE document_versions SET kind = 'topic', title = ?2 WHERE document_id = ?1",
-            params![meta.id, meta.title],
-        )?;
+        // Alle Fassungen des Dokuments hat dieser Store eben selbst geschrieben (eigenes Gerät).
+        // Das ändert die Fassung: neue Revision und neuer HLC, im Protokoll nachgezogen.
+        let rows: Vec<(i64, String, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT version_id, uid, rev FROM document_versions WHERE document_id = ?1 AND uid IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([&meta.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for (vid, uid, rev) in rows {
+            let hlc = self.stamper.next(now);
+            tx.execute(
+                "UPDATE document_versions SET kind = 'topic', title = ?2, hlc = ?3, rev = ?4 WHERE version_id = ?1",
+                params![vid, meta.title, hlc, rev + 1],
+            )?;
+            log_change(
+                &tx,
+                self.stamper.device(),
+                ChangeKind::Document,
+                &uid,
+                rev + 1,
+                hlc,
+            )?;
+        }
+        release_if_content(&tx, &self.stamper, &meta.id)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -309,7 +433,7 @@ impl Store {
         mark_agent(&tx, id, agent, now)?;
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
-        write_document_version(&tx, &meta, now, 0)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -383,14 +507,7 @@ impl Store {
             )));
         }
         let (flat, structure) = flatten(new_blocks);
-        let mut seen = HashSet::new();
-        if let Some(dup) = flat.iter().find(|f| !seen.insert(f.id.as_str())) {
-            return Err(Error::Invalid(tr!(
-                "Block-ID doppelt: {}",
-                "Duplicate block ID: {}",
-                dup.id
-            )));
-        }
+        check_unique_ids(flat.iter().map(|f| f.id.as_str()))?;
 
         let current = load_blocks(&tx, id)?;
         let mut result = SaveResult::default();
@@ -401,7 +518,16 @@ impl Store {
                         "INSERT INTO blocks (document_id, block_id, type, props, content, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
-                    write_block_version(&tx, id, &fb.id, "create", Some(fb), now, window)?;
+                    write_block_version(
+                        &tx,
+                        &mut self.stamper,
+                        id,
+                        &fb.id,
+                        "create",
+                        Some(fb),
+                        now,
+                        window,
+                    )?;
                     write_derived(&tx, id, fb, Some(now))?;
                     result.created.push(fb.id.clone());
                 }
@@ -410,7 +536,16 @@ impl Store {
                         "UPDATE blocks SET type = ?3, props = ?4, content = ?5, updated_at = ?6 WHERE document_id = ?1 AND block_id = ?2",
                         params![id, fb.id, fb.kind, fb.props, fb.content, now],
                     )?;
-                    write_block_version(&tx, id, &fb.id, "update", Some(fb), now, window)?;
+                    write_block_version(
+                        &tx,
+                        &mut self.stamper,
+                        id,
+                        &fb.id,
+                        "update",
+                        Some(fb),
+                        now,
+                        window,
+                    )?;
                     write_derived(&tx, id, fb, Some(now))?;
                     result.updated.push(fb.id.clone());
                 }
@@ -428,7 +563,16 @@ impl Store {
                 "DELETE FROM blocks WHERE document_id = ?1 AND block_id = ?2",
                 params![id, block_id],
             )?;
-            write_block_version(&tx, id, block_id, "delete", None, now, window)?;
+            write_block_version(
+                &tx,
+                &mut self.stamper,
+                id,
+                block_id,
+                "delete",
+                None,
+                now,
+                window,
+            )?;
             clear_derived(&tx, id, block_id)?;
             result.deleted.push(block_id.clone());
         }
@@ -444,7 +588,7 @@ impl Store {
                 "UPDATE document_structure SET structure = ?2, updated_at = ?3 WHERE document_id = ?1",
                 params![id, structure_json, now],
             )?;
-            write_structure_version(&tx, id, &structure_json, now, window)?;
+            write_structure_version(&tx, &mut self.stamper, id, &structure_json, now, window)?;
             result.structure_changed = true;
         }
 
@@ -455,6 +599,7 @@ impl Store {
                 params![id, snippet_of(&tx, &flat), now, window.agent],
             )?;
         }
+        release_if_content(&tx, &self.stamper, id)?;
         tx.commit()?;
         self.optimize_after_writes();
         Ok(result)
@@ -482,7 +627,8 @@ impl Store {
         }
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
-        write_document_version(&tx, &meta, now, window)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, window)?;
+        release_if_content(&tx, &self.stamper, id)?;
         tx.commit()?;
         self.optimize_after_writes();
         Ok(meta)
@@ -508,7 +654,7 @@ impl Store {
         mark_agent(&tx, id, agent, now)?;
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
-        write_document_version(&tx, &meta, now, 0)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -625,32 +771,81 @@ impl Store {
 
     // ------------------------------------------------------------------ Historie
 
+    /// Kennungen, unter denen dieses Gerät Fassungen geschrieben hat (auch früher, auch ohne Kennung),
+    /// als JSON für `json_each`.
+    fn own_devices(&self) -> Result<String> {
+        let mut ids = vec!["", self.stamper.device()];
+        ids.extend(self.former_devices.iter().map(String::as_str));
+        Ok(serde_json::to_string(&ids)?)
+    }
+
     /// Zeitpunkte, zu denen sich Inhalt oder Struktur geändert haben (aufsteigend).
     /// Jeder Punkt ist das Ende einer (ggf. zusammengefassten) Bearbeitungsphase.
     pub fn history(&self, id: &str) -> Result<Vec<HistoryPoint>> {
         load_meta(&self.conn, id)?;
-        // Punkte, die mitten in einer (zusammengefassten) Bearbeitungsphase liegen, entfallen:
-        // dort zeigt die Rekonstruktion ohnehin schon das Ende der Phase.
+        // Punkte, die mitten in einer (zusammengefassten) Bearbeitungsphase desselben Geräts liegen,
+        // entfallen: dort zeigt die Rekonstruktion ohnehin schon das Ende der Phase. Was währenddessen
+        // von einem anderen Gerät kam, bleibt ein Punkt: Am Ende der Phase ist es vielleicht schon
+        // überschrieben, und nirgends sonst wäre es zu sehen.
         let mut stmt = self.conn.prepare(
-            "SELECT x FROM (SELECT last_edit AS x FROM block_versions WHERE document_id = ?1 \
-             UNION SELECT last_edit FROM structure_versions WHERE document_id = ?1) \
-             WHERE NOT EXISTS (SELECT 1 FROM block_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
-             AND NOT EXISTS (SELECT 1 FROM structure_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
-             ORDER BY x",
+            "SELECT valid_from, last_edit, \
+               CASE WHEN origin_device IN (SELECT value FROM json_each(?2)) THEN '' ELSE origin_device END \
+             FROM (SELECT valid_from, last_edit, origin_device FROM block_versions WHERE document_id = ?1 \
+               UNION SELECT valid_from, last_edit, origin_device FROM structure_versions WHERE document_id = ?1)",
         )?;
-        let rows = stmt.query_map([id], |r| Ok(HistoryPoint { at: r.get(0)? }))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut phases: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+        let mut rows = stmt.query(params![id, self.own_devices()?])?;
+        while let Some(r) = rows.next()? {
+            phases
+                .entry(r.get(2)?)
+                .or_default()
+                .push((r.get(0)?, r.get(1)?));
+        }
+        // Je Gerät ein Durchgang statt eines Vergleichs jeder Phase mit jeder.
+        let mut points = BTreeSet::new();
+        for mut starts in phases.into_values() {
+            starts.sort_unstable();
+            let mut ends: Vec<i64> = starts.iter().map(|p| p.1).collect();
+            ends.sort_unstable();
+            let mut begun = starts.into_iter().peekable();
+            // Spätestes Ende der Phasen, die bis `at` begonnen haben.
+            let mut latest = i64::MIN;
+            for at in ends {
+                while let Some((_, end)) = begun.next_if(|p| p.0 <= at) {
+                    latest = latest.max(end);
+                }
+                if latest <= at {
+                    points.insert(at);
+                }
+            }
+        }
+        Ok(points.into_iter().map(|at| HistoryPoint { at }).collect())
     }
 
-    /// Rekonstruiert den Block-Baum zum Zeitpunkt `at`.
+    /// Rekonstruiert den Block-Baum zum Zeitpunkt `at`: je Block (und für die Struktur) die jüngste
+    /// Fassung, die da schon begonnen hatte, mit ihrem Inhalt vom Ende ihrer Bearbeitungsphase.
+    ///
+    /// Haben auch andere Geräte an dem Dokument geschrieben, überlappen sich ihre Phasen. Dann zählt für
+    /// eine abgeschlossene Phase ihr Ende: Sonst zeigte der Punkt einer Fassung nicht sie, sondern
+    /// eine, die später begann, aber früher endete.
     pub fn document_at(&self, id: &str, at: i64) -> Result<Vec<Block>> {
         load_meta(&self.conn, id)?;
+        let shared: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM (SELECT origin_device FROM block_versions WHERE document_id = ?1 \
+               UNION SELECT origin_device FROM structure_versions WHERE document_id = ?1) \
+             WHERE origin_device NOT IN (SELECT value FROM json_each(?2)))",
+            params![id, self.own_devices()?],
+            |r| r.get(0),
+        )?;
+        const SINCE: &str = "CASE WHEN ?3 AND last_edit <= ?2 THEN last_edit ELSE valid_from END";
         let structure: Option<String> = self
             .conn
             .query_row(
-                "SELECT structure FROM structure_versions WHERE document_id = ?1 AND valid_from <= ?2 \
-                 ORDER BY valid_from DESC, version_id DESC LIMIT 1",
-                params![id, at],
+                &format!(
+                    "SELECT structure FROM structure_versions WHERE document_id = ?1 AND valid_from <= ?2 \
+                     ORDER BY {SINCE} DESC, version_id DESC LIMIT 1"
+                ),
+                params![id, at, shared],
                 |r| r.get(0),
             )
             .optional()?;
@@ -659,12 +854,12 @@ impl Store {
         };
         let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT block_id, op, type, props, content FROM block_versions \
-             WHERE document_id = ?1 AND valid_from <= ?2 ORDER BY valid_from, version_id",
-        )?;
+             WHERE document_id = ?1 AND valid_from <= ?2 ORDER BY {SINCE}, version_id"
+        ))?;
         let mut contents: HashMap<String, FlatBlock> = HashMap::new();
-        let mut rows = stmt.query(params![id, at])?;
+        let mut rows = stmt.query(params![id, at, shared])?;
         while let Some(r) = rows.next()? {
             let block_id: String = r.get(0)?;
             let op: String = r.get(1)?;
@@ -1304,10 +1499,11 @@ impl Store {
         let tx = self.conn.transaction()?;
         for t in tasks {
             if let Some(due) = t.due_at {
-                tx.execute(
-                    "INSERT OR IGNORE INTO reminders_sent (document_id, block_id, due_at, sent_at) VALUES (?1, ?2, ?3, ?4)",
-                    params![t.document_id, t.block_id, due, now],
-                )?;
+                let rec = serde_json::json!({
+                    "document_id": t.document_id, "block_id": t.block_id,
+                    "due_at": due, "sent_at": now,
+                });
+                sets::insert_local(&tx, &mut self.stamper, ChangeKind::Reminder, rec, now)?;
             }
         }
         tx.commit()?;
@@ -1345,7 +1541,7 @@ impl Store {
         mark_agent(&tx, id, agent, now)?;
         reindex_linking(&tx, id)?;
         let meta = load_meta(&tx, id)?;
-        write_document_version(&tx, &meta, now, 0)?;
+        write_document_version(&tx, &mut self.stamper, &meta, now, 0)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -1358,7 +1554,8 @@ impl Store {
     }
 
     /// Löscht ein Dokument aus dem Papierkorb endgültig, samt Historie, und gibt den Platz frei.
-    pub fn purge(&mut self, id: &str) -> Result<()> {
+    /// Vorher wird ein Grabstein geschrieben (Regel 4.6), außer für gehaltene leere Notizen.
+    pub fn purge(&mut self, id: &str, now: i64) -> Result<()> {
         let meta = load_meta(&self.conn, id)?;
         if meta.deleted_at.is_none() {
             return Err(Error::Invalid(tr!(
@@ -1367,10 +1564,12 @@ impl Store {
             )));
         }
         let tx = self.conn.transaction()?;
+        tombstone_document(&tx, &mut self.stamper, id, now)?;
         purge_rows(&tx, id)?;
         tx.commit()?;
-        // Anhänge, auf die jetzt nichts mehr verweist, sind mit weg.
-        self.gc_attachments()?;
+        // Anhänge, auf die jetzt nichts mehr verweist, sind mit weg (im Verbund erst nach dem
+        // nächsten vollständigen Abgleich, Spec 4.8).
+        self.gc_attachments_synced(false)?;
         self.erase_deleted()?;
         Ok(())
     }
@@ -1379,8 +1578,19 @@ impl Store {
     /// Löscht ein Dokument spurlos, wenn es **nie Inhalt hatte**: kein Titel, kein Text, keine
     /// Anhänge – auch in keiner früheren Fassung. Für „+ Neu“, ohne etwas einzugeben. Eine bewusst
     /// leer geräumte Notiz bleibt (sie hat eine Historie). Gibt zurück, ob gelöscht wurde.
+    ///
+    /// Nur gehaltene Notizen (`sync_held`, Regel 4.9) werden verworfen: Sie wurden nie
+    /// übertragen, darum braucht es keinen Grabstein. Eine fremde Notiz, von der erst ein Teil
+    /// angekommen ist, sähe sonst leer aus und verschwände ohne Grabstein; eine einmal
+    /// freigegebene eigene Notiz kann schon drüben sein (auch wenn das Zusammenfassen ihre
+    /// einzige Fassung mit Inhalt wieder geleert hat). Beide sind nie gehalten bzw. nicht mehr.
     pub fn discard_if_empty(&mut self, id: &str) -> Result<bool> {
-        if !never_had_content(&self.conn, id)? {
+        let held: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_held WHERE document_id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !held || !never_had_content(&self.conn, id)? {
             return Ok(false);
         }
         let tx = self.conn.transaction()?;
@@ -1408,14 +1618,16 @@ impl Store {
         Ok(n)
     }
 
-    pub fn empty_trash(&mut self) -> Result<usize> {
+    /// Wie [`Store::purge`] für jedes Dokument im Papierkorb, samt Grabstein.
+    pub fn empty_trash(&mut self, now: i64) -> Result<usize> {
         let ids: Vec<String> = self.list_trash()?.into_iter().map(|m| m.id).collect();
         let tx = self.conn.transaction()?;
         for id in &ids {
+            tombstone_document(&tx, &mut self.stamper, id, now)?;
             purge_rows(&tx, id)?;
         }
         tx.commit()?;
-        self.gc_attachments()?;
+        self.gc_attachments_synced(false)?;
         self.erase_deleted()?;
         Ok(ids.len())
     }
@@ -1544,9 +1756,9 @@ fn parse_content(fb: &FlatBlock) -> Option<Value> {
 /// Zusammenfassungsfenster einer Speicherung: Bearbeitungen innerhalb von `ms` nach der letzten
 /// Fassung ergänzen diese. Fassungen eines Agenten stehen immer für sich.
 #[derive(Clone, Copy)]
-struct Window {
-    ms: i64,
-    agent: bool,
+pub(crate) struct Window {
+    pub(crate) ms: i64,
+    pub(crate) agent: bool,
 }
 
 impl Window {
@@ -1555,8 +1767,10 @@ impl Window {
     }
 }
 
-fn write_block_version(
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub(crate) fn write_block_version(
     tx: &Transaction,
+    stamper: &mut Stamper,
     doc: &str,
     block_id: &str,
     op: &str,
@@ -1564,63 +1778,95 @@ fn write_block_version(
     now: i64,
     window: Window,
 ) -> Result<()> {
+    let nodes = load_nodes(tx, ChangeKind::Block, doc, Some(block_id))?;
+    let hs = heads(&nodes);
+    // Zusammenfassen nur mit genau einem Kopf vom eigenen Gerät; Löschungen nie.
     if op != "delete" {
-        let last: Option<(i64, String, i64, bool)> = tx
-            .query_row(
-                "SELECT version_id, op, last_edit, by_agent FROM block_versions WHERE document_id = ?1 AND block_id = ?2 \
-                 ORDER BY version_id DESC LIMIT 1",
-                params![doc, block_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        if let Some((vid, last_op, last_edit, last_agent)) = last {
-            if last_op != "delete" && window.joins(now, last_edit, last_agent) {
+        if let [h] = hs.as_slice() {
+            let (last_op, last_edit, last_agent): (String, i64, bool) = tx.query_row(
+                "SELECT op, last_edit, by_agent FROM block_versions WHERE version_id = ?1",
+                [h.version_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            if last_op != "delete"
+                && window.joins(now, last_edit, last_agent)
+                && h.origin == stamper.device()
+            {
                 let fb = fb.expect("create/update hat immer Inhalt");
+                let hlc = stamper.next(now);
                 tx.execute(
-                    "UPDATE block_versions SET type = ?2, props = ?3, content = ?4, last_edit = ?5 WHERE version_id = ?1",
-                    params![vid, fb.kind, fb.props, fb.content, now],
+                    "UPDATE block_versions SET type = ?2, props = ?3, content = ?4, last_edit = ?5, \
+                     hlc = ?6, rev = ?7 WHERE version_id = ?1",
+                    params![h.version_id, fb.kind, fb.props, fb.content, now, hlc, h.rev + 1],
                 )?;
-                return Ok(());
+                return log_change(
+                    tx,
+                    stamper.device(),
+                    ChangeKind::Block,
+                    &h.uid,
+                    h.rev + 1,
+                    hlc,
+                );
             }
         }
     }
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
     tx.execute(
-        "INSERT INTO block_versions (document_id, block_id, op, type, props, content, valid_from, last_edit, by_agent) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
-        params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, window.agent],
+        "INSERT INTO block_versions (document_id, block_id, op, type, props, content, valid_from, last_edit, by_agent, \
+         uid, origin_device, hlc, rev, bases) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, 1, ?12)",
+        params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, window.agent,
+            uid, stamper.device(), hlc, bases_of_heads(&hs)],
     )?;
-    Ok(())
+    if hs.len() > 1 {
+        // Die neue Version löst alle Köpfe ab: kein Konflikt mehr an diesem Block.
+        drop_conflicts(tx, "block", doc, Some(block_id))?;
+    }
+    log_change(tx, stamper.device(), ChangeKind::Block, &uid, 1, hlc)
 }
 
+#[allow(clippy::type_complexity)]
 fn write_structure_version(
     tx: &Transaction,
+    stamper: &mut Stamper,
     doc: &str,
     structure: &str,
     now: i64,
     window: Window,
 ) -> Result<()> {
-    let last: Option<(i64, i64, bool)> = tx
-        .query_row(
-            "SELECT version_id, last_edit, by_agent FROM structure_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
-            [doc],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    match last {
-        Some((vid, last_edit, last_agent)) if window.joins(now, last_edit, last_agent) => {
+    let nodes = load_nodes(tx, ChangeKind::Structure, doc, None)?;
+    let hs = heads(&nodes);
+    if let [h] = hs.as_slice() {
+        let (last_edit, last_agent): (i64, bool) = tx.query_row(
+            "SELECT last_edit, by_agent FROM structure_versions WHERE version_id = ?1",
+            [h.version_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if window.joins(now, last_edit, last_agent) && h.origin == stamper.device() {
+            let hlc = stamper.next(now);
             tx.execute(
-                "UPDATE structure_versions SET structure = ?2, last_edit = ?3 WHERE version_id = ?1",
-                params![vid, structure, now],
+                "UPDATE structure_versions SET structure = ?2, last_edit = ?3, hlc = ?4, rev = ?5 WHERE version_id = ?1",
+                params![h.version_id, structure, now, hlc, h.rev + 1],
             )?;
-        }
-        _ => {
-            tx.execute(
-                "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit, by_agent) VALUES (?1, ?2, ?3, ?3, ?4)",
-                params![doc, structure, now, window.agent],
-            )?;
+            return log_change(
+                tx,
+                stamper.device(),
+                ChangeKind::Structure,
+                &h.uid,
+                h.rev + 1,
+                hlc,
+            );
         }
     }
-    Ok(())
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
+    tx.execute(
+        "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit, by_agent, uid, origin_device, hlc, rev, bases) \
+         VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
+        params![doc, structure, now, window.agent, uid, stamper.device(), hlc, bases_of_heads(&hs)],
+    )?;
+    log_change(tx, stamper.device(), ChangeKind::Structure, &uid, 1, hlc)
 }
 
 /// Merkt an einem Dokument, dass ein Agent es gerade geändert hat (Titel, Zeit, Art, Papierkorb).
@@ -1634,33 +1880,71 @@ fn mark_agent(tx: &Transaction, id: &str, agent: bool, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn write_document_version(tx: &Transaction, m: &DocumentMeta, now: i64, window: i64) -> Result<()> {
-    let last: Option<(i64, i64, Option<i64>)> = tx
-        .query_row(
-            "SELECT version_id, last_edit, deleted_at FROM document_versions WHERE document_id = ?1 ORDER BY version_id DESC LIMIT 1",
-            [&m.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    match last {
-        Some((vid, last_edit, deleted)) if now - last_edit < window && deleted == m.deleted_at => {
+pub(crate) fn write_document_version(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    m: &DocumentMeta,
+    now: i64,
+    window: i64,
+) -> Result<()> {
+    let nodes = load_nodes(tx, ChangeKind::Document, &m.id, None)?;
+    let hs = heads(&nodes);
+    if let [h] = hs.as_slice() {
+        let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
+            "SELECT last_edit, deleted_at FROM document_versions WHERE version_id = ?1",
+            [h.version_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if now - last_edit < window && deleted == m.deleted_at && h.origin == stamper.device() {
+            let hlc = stamper.next(now);
             tx.execute(
-                "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5, kind = ?6 WHERE version_id = ?1",
-                params![vid, m.title, m.anchor_at, m.anchor_tz, now, m.kind.as_str()],
+                "UPDATE document_versions SET title = ?2, anchor_at = ?3, anchor_tz = ?4, last_edit = ?5, kind = ?6, hlc = ?7, rev = ?8 WHERE version_id = ?1",
+                params![h.version_id, m.title, m.anchor_at, m.anchor_tz, now, m.kind.as_str(), hlc, h.rev + 1],
             )?;
-        }
-        _ => {
-            tx.execute(
-                "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
-                params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now, m.kind.as_str()],
-            )?;
+            return log_change(
+                tx,
+                stamper.device(),
+                ChangeKind::Document,
+                &h.uid,
+                h.rev + 1,
+                hlc,
+            );
         }
     }
+    let known = trash_known(tx, ChangeKind::Document, &hs, m.deleted_at)?;
+    let uid = uuid::Uuid::now_v7().to_string();
+    let hlc = stamper.next(now);
+    tx.execute(
+        "INSERT INTO document_versions (document_id, title, anchor_at, anchor_tz, deleted_at, valid_from, last_edit, kind, uid, origin_device, hlc, rev, bases, known) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)",
+        params![m.id, m.title, m.anchor_at, m.anchor_tz, m.deleted_at, now, m.kind.as_str(), uid, stamper.device(), hlc,
+            bases_of_heads(&hs), known],
+    )?;
+    if hs.len() > 1 {
+        // Die neue Version löst alle Köpfe ab: kein Konflikt mehr an den Metadaten.
+        drop_conflicts(tx, "document", &m.id, None)?;
+    }
+    log_change(tx, stamper.device(), ChangeKind::Document, &uid, 1, hlc)
+}
+
+/// Entfernt die abgeleiteten Konfliktzeilen eines Objekts (bzw. eines Ziels darin), nachdem eine
+/// lokale Version alle Köpfe abgelöst hat. Ein Kopf hat keinen Konflikt; so zeigt das
+/// bearbeitende Gerät dasselbe wie jedes andere, das die Version erhält.
+pub(crate) fn drop_conflicts(
+    tx: &Transaction,
+    object_kind: &str,
+    object_id: &str,
+    target: Option<&str>,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM sync_conflicts WHERE object_kind = ?1 AND object_id = ?2 \
+         AND (?3 IS NULL OR target = ?3)",
+        params![object_kind, object_id, target],
+    )?;
     Ok(())
 }
 
-fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
+pub(crate) fn clear_derived(tx: &Transaction, doc: &str, block_id: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM links WHERE source_document_id = ?1 AND source_block_id = ?2",
         params![doc, block_id],
@@ -1811,7 +2095,7 @@ pub(crate) fn reindex_all(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-fn reindex_document(tx: &Transaction, doc: &str) -> Result<()> {
+pub(crate) fn reindex_document(tx: &Transaction, doc: &str) -> Result<()> {
     let structure: Option<String> = tx
         .query_row(
             "SELECT structure FROM document_structure WHERE document_id = ?1",
@@ -1907,7 +2191,23 @@ fn write_derived(tx: &Transaction, doc: &str, fb: &FlatBlock, now: Option<i64>) 
 /// Hatte das Dokument nie Titel oder Inhalt (jetzt und in allen Fassungen)? Ein Block zählt als
 /// Inhalt, wenn er Text oder Inline-Elemente hat oder auf einen Anhang verweist; leere Absätze,
 /// Listenpunkte oder Checklisten zählen nicht. Dokumente im Papierkorb gelten nie als leer.
-fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
+/// Jede Block-ID höchstens einmal (lokales Speichern und fremde Strukturversionen): Eine
+/// doppelte ID macht den Baum mehrdeutig, als eigenes Kind sogar zyklisch.
+pub(crate) fn check_unique_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let mut seen = HashSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            return Err(Error::Invalid(tr!(
+                "Block-ID doppelt: {}",
+                "Duplicate block ID: {}",
+                id
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
         .query_row(
             "SELECT coalesce((SELECT title = '' AND deleted_at IS NULL FROM documents WHERE id = ?1), 0) \
@@ -1923,8 +2223,14 @@ fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
         .unwrap_or(false))
 }
 
-fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
+/// Entfernt ein Dokument samt Versionen, Protokolleinträgen und abgeleiteten Zeilen (lokales
+/// endgültiges Löschen und Löschung von einem anderen Gerät). `sync_deletions` bleibt.
+pub(crate) fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
     for sql in [
+        // Vor den Versionen: danach sind ihre `uid`s nicht mehr auffindbar.
+        "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM block_versions WHERE document_id = ?1)",
+        "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM structure_versions WHERE document_id = ?1)",
+        "DELETE FROM sync_changes WHERE uid IN (SELECT uid FROM document_versions WHERE document_id = ?1)",
         "DELETE FROM blocks WHERE document_id = ?1",
         "DELETE FROM document_structure WHERE document_id = ?1",
         "DELETE FROM block_versions WHERE document_id = ?1",
@@ -1935,7 +2241,9 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
         "DELETE FROM mentions WHERE document_id = ?1",
         "DELETE FROM search_text WHERE document_id = ?1",
         "DELETE FROM tasks WHERE document_id = ?1",
-        "DELETE FROM reminders_sent WHERE document_id = ?1",
+        // `reminders_sent` bleibt: Mengen wachsen nur (siehe `sync::sets`).
+        "DELETE FROM sync_held WHERE document_id = ?1",
+        "DELETE FROM sync_conflicts WHERE object_kind IN ('block', 'document') AND object_id = ?1",
         "DELETE FROM documents WHERE id = ?1",
     ] {
         tx.execute(sql, [id])?;
@@ -1946,6 +2254,112 @@ fn purge_rows(tx: &Transaction, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ohne Fassungen eines anderen Geräts ist die Historie dieselbe wie vor dem Abgleich, auch wenn das
+    /// Gerät inzwischen eine andere Kennung hat, Fassungen noch keine tragen oder die Uhr zurückging.
+    /// `before`: die Abfragen von damals.
+    #[test]
+    fn history_without_other_devices_is_unchanged() {
+        fn before(s: &Store, id: &str) -> Vec<(i64, Vec<Block>)> {
+            let c = &s.conn;
+            let points: Vec<i64> = c
+                .prepare(
+                    "SELECT x FROM (SELECT last_edit AS x FROM block_versions WHERE document_id = ?1 \
+                     UNION SELECT last_edit FROM structure_versions WHERE document_id = ?1) \
+                     WHERE NOT EXISTS (SELECT 1 FROM block_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
+                     AND NOT EXISTS (SELECT 1 FROM structure_versions v WHERE v.document_id = ?1 AND v.valid_from <= x AND x < v.last_edit) \
+                     ORDER BY x",
+                )
+                .unwrap()
+                .query_map([id], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let at = |at: i64| {
+                let structure: String = c
+                    .query_row(
+                        "SELECT structure FROM structure_versions WHERE document_id = ?1 AND valid_from <= ?2 \
+                         ORDER BY valid_from DESC, version_id DESC LIMIT 1",
+                        params![id, at],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let mut contents = HashMap::new();
+                let mut st = c
+                    .prepare(
+                        "SELECT block_id, op, type, props, content FROM block_versions \
+                         WHERE document_id = ?1 AND valid_from <= ?2 ORDER BY valid_from, version_id",
+                    )
+                    .unwrap();
+                let mut rows = st.query(params![id, at]).unwrap();
+                while let Some(r) = rows.next().unwrap() {
+                    let block: String = r.get(0).unwrap();
+                    if r.get::<_, String>(1).unwrap() == "delete" {
+                        contents.remove(&block);
+                        continue;
+                    }
+                    let fb = FlatBlock {
+                        id: block.clone(),
+                        kind: r.get(2).unwrap(),
+                        props: r.get(3).unwrap(),
+                        content: r.get(4).unwrap(),
+                    };
+                    contents.insert(block, fb);
+                }
+                blocks::assemble(
+                    &serde_json::from_str::<Vec<_>>(&structure).unwrap(),
+                    &contents,
+                )
+            };
+            points.into_iter().map(|p| (p, at(p))).collect()
+        }
+        let mut s = Store::open_in_memory()
+            .unwrap()
+            .with_device("dev-1")
+            .unwrap();
+        let mut now = 1_796_000_000_000;
+        let id = s.create_document(now, "Europe/Berlin", None).unwrap().id;
+        let seed = std::cell::Cell::new(7_u64);
+        let random = |n: u64| {
+            let next = seed.get().wrapping_mul(6_364_136_223_846_793_005);
+            seed.set(next.wrapping_add(1));
+            (next >> 33) % n
+        };
+        for i in 0..300 {
+            now += [900, 5_000, 29_000, 31_000, 90_000, -20_000][random(6) as usize];
+            let blocks: Vec<Block> = (0..4)
+                .filter(|_| random(4) > 0)
+                .map(|b| Block {
+                    id: format!("b{b}"),
+                    kind: "paragraph".into(),
+                    props: serde_json::json!({}),
+                    content: Some(serde_json::json!([{"type": "text", "text": format!("{i}-{}", random(3)), "styles": {}}])),
+                    children: vec![],
+                })
+                .collect();
+            s.save_document(&id, &blocks, now).unwrap();
+            if i == 100 {
+                for t in ["block_versions", "structure_versions"] {
+                    s.conn
+                        .execute(&format!("UPDATE {t} SET origin_device = ''"), [])
+                        .unwrap();
+                }
+            }
+            if i == 200 {
+                s = s
+                    .with_device("dev-2")
+                    .unwrap()
+                    .with_former_devices(vec!["dev-1".into()]);
+            }
+        }
+        let old = before(&s, &id);
+        assert!(old.len() > 50);
+        let points = s.history(&id).unwrap();
+        let new = points
+            .iter()
+            .map(|p| (p.at, s.document_at(&id, p.at).unwrap()));
+        assert_eq!(new.collect::<Vec<_>>(), old);
+    }
 
     /// Schritte des Abfrageplans (`EXPLAIN QUERY PLAN`), die die Tabelle `tasks` lesen.
     fn task_steps(conn: &Connection, sql: &str) -> Vec<String> {
@@ -2072,7 +2486,7 @@ mod tests {
         // Titel leeren, endgültig löschen
         s.set_title(&a, "", 7_000).unwrap();
         s.trash(&b, 8_000).unwrap();
-        s.purge(&b).unwrap();
+        s.purge(&b, 9_000).unwrap();
         check(&s);
         assert_eq!(found(&s, "Preise"), 0);
         let rows: i64 = s

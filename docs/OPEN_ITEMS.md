@@ -427,6 +427,264 @@ order; details in the sections named.
     library's settings); the next check overwrites them.
   - Forged senders, see ARCHITECTURE.md 6.20, "Risks that stay".
 
+## 2j. Sync between devices, stage 1 (foundation): not verified
+
+- Implemented on 21.12.2026 (ARCHITECTURE.md 6.21), not part of a release. Only the foundation is
+  there (device ID, clock, stamped versions, change log); sync cannot be used yet. Verified with
+  tests in `weile-core`: clock, migration 0016 (including a large library), stamping on all write
+  paths, restore, copied database, `open_library_store` (device from `device.json`; without a
+  usable config folder the store stays without a device, logged only).
+- `src-tauri` builds and is tested in the container since stage 3b (it only needed the GTK packages
+  from `ci.yml`). What a lost or unreadable `device.json` and a restored backup mean for the device ID
+  was settled in stage 3 (ARCHITECTURE.md 6.21, open points in 2l).
+
+## 2k. Sync between devices, stage 2 (merging): not verified
+
+- Implemented on 21.12.2026 (ARCHITECTURE.md 6.21a), not part of a release. Verified with tests in
+  `weile-core` only (exchange, deletion, property tests); no network, no UI.
+- **Accepted loss (decided in stage 3a, R9):** versions covered by a tombstone or a purge answer
+  can be gone everywhere after a later winning "keep" (also with contradictory offline answers).
+  Wants that no connected peer can fulfil are remembered (`sync_unservable`) and asked again only
+  when the versions change; no grace period.
+- `answer_purge_question(keep = false)` does not call `gc_attachments`; in a group the sync
+  node calls `gc_attachments_synced(true)` as soon as every paired (not removed) device has a
+  synced session, has confirmed everything this device has at that moment, and has reported
+  nothing this device still lacks (decision U7, done in stage 3a). Never while one device is missing, so a device
+  that stays offline keeps the files everywhere (disk only grows, no data loss). The search runs
+  only after something was purged since the last run (in-memory flag, set again on every start).
+  A device can clean up before its peers (in a star, a leaf before the hub); attachment records
+  that no block or block version references are left out of the check digest and of repair, so
+  this timing never shows up as a difference. "Every paired device" means the device's own
+  peers. See 2l for an attachment that is reused at about the same time.
+- `covers` in incoming packages is trusted without a check against the delivered `seq` values
+  (stage 3a hardened the import; see 2l for what remains).
+- The purge question's title can be empty on a device that only holds hidden versions; the UI
+  needs a placeholder (stage 4).
+- The property tests (150 and 60 seeds) take about 58 s serially in debug, close to the 60 s
+  target; `WEILE_SYNC_SEEDS` adjusts.
+- **Spec 4.10/4.11: done in stage 3a** (union of `event_notes`, `mail_imports` and
+  `reminders_sent`, calendar subscriptions row-wise; ARCHITECTURE 6.21b). `event_notes` and
+  `mail_imports.document_id` no longer have foreign keys, so hiding or purging a document no longer
+  cascades. See 2l.
+- **Import cost grows with history (stage 3):** materializing parses every structure tree and
+  every block version of an affected document. Measured: releasing a note with ~1,700 blocks and
+  ~1,500 structure versions takes ~200–400 ms (release build), about 10× in debug. Parse only
+  heads, base and orphan candidates lazily; call `reindex_linking` only when the title or
+  `deleted_at` changed.
+- **LCS table in `sync/tree.rs`** is `(n+1)(m+1)` `usize` (about 200 MB for 5,000 siblings).
+  Trim the common prefix and suffix first (stage 3).
+- **`Replaced` in `store_foreign`** (same `uid`, higher `rev`) can move a row to another
+  `document_id`/`block_id` without re-materializing the old document. Validate that a
+  replacement keeps its object (stage 3).
+- `discard_if_empty` now only discards held notes. Empty notes left over from before the sync
+  migration (never held) are no longer swept at start-up; they stay as empty notes.
+- **Conflict rows are per block, not per field (stage 4, conflict UI):** with three concurrent
+  heads, picking a version that did not touch a disputed field settles that field for the
+  merged winner without asking. Likewise a `deleted` conflict shadows field conflicts among the
+  live heads, and resolving it settles them implicitly. Nothing is lost (history keeps all
+  versions), but the UI should offer per-field choices or keep a residual conflict row.
+
+## 2l. Sync between devices, stage 3a (network core): not verified
+
+- Implemented on 21.12.2026 (ARCHITECTURE.md 6.21b), not part of a release. Verified with tests in
+  `weile-core` and `weile-sync` over `127.0.0.1` only (pairing, TLS, session, resume after a
+  break, three devices through a middle one, joining by snapshot, attachments, check and repair).
+  Real networks, firewalls and real devices are untested. The app side is in 2m.
+- **Removal records are final (decision U4), done in the final fix round:** `origin_device` of a
+  `device_removal` record is not authenticated, so a removed (e.g. stolen) device could forge an
+  "undo". `sync_removals.removed` is always 1, a record with 0 is rejected, and pairing a removed
+  key is refused in both roles; re-pairing needs a **new key** ("Create new key"). Flip side:
+  any paired device can remove any other for good (SECURITY.md).
+- **Restore and join get a new device ID (U6), done in the final fix round:** so `seq` values are
+  never reused. A session whose peer knows more of the own ID than the device itself (cloned
+  database) pauses and asks to join again. A restore also takes a new key (3b); the old device row
+  stays on the other devices until someone removes it there. The new ID is written to `device.json`
+  right before the library is replaced; if that fails, nothing is restored or joined (never the new
+  library with the old ID). If replacing fails, the old library goes on with its own ID.
+- **Device IDs per library (R12), done in 3b:** older copies are recognised on every opening
+  (ARCHITECTURE.md 6.21). What remains:
+  - The high-water mark lags after a crash. If a library was edited after the last mark (opening,
+    switch, exit, daily backup), the app crashed, and an older copy that is still at or past that mark
+    is opened next, the copy keeps the ID and both can write under it. The same holds for two equally
+    new copies opened in turn with a crash before the mark is written. The session pause ("behind its
+    own history") is the safety net; it only helps while the copy has fewer entries than its peers know.
+  - **A whole profile set back** (Time Machine, system image, VM snapshot) takes `device.json` and the
+    library back together, so nothing looks wrong. If the device writes more than it lost before it
+    meets the others, the pause does not trigger either, and log entries stand for different content.
+    The check finds that, cannot repair it (`Error::LogTaken`), and both devices show the difference
+    and which device has to join again, until they are equal (ARCHITECTURE.md 6.21b). Not recognised
+    by itself before the first check. If the entries came through a third device, one of the other two
+    has to join again as well; the text says so.
+  - Of two equally new copies, the one edited first keeps the ID; the other gets a new one on its next
+    opening and has to be paired again. Nothing is lost.
+  - Deleting `device.json` gives every library a new ID; all devices have to be paired again.
+  - An older Weile version that rewrites `device.json` drops the lists; afterwards only the library
+    that ran under its `deviceId` keeps its ID, the others get new ones (pair again).
+    If an older copy of a library is the first one opened after that, the copy can keep the ID,
+    because the mark it would be compared with is gone; the session pause is the safety net again.
+  - A library used alternately by two installations (an external drive between two computers, or DEV
+    and TEST) gets a new ID and loses its pairing at each change, even without an edit in between:
+    each installation only trusts IDs from its own `device.json`. Accepted; nothing is lost, only
+    pairing is needed again. Backups do not pile up because of it: locally the retention counts over
+    all tags, in the second location foreign copies go after 12 months (6.11).
+- **Purged attachment reused at about the same time (U7):** if a note with an attachment is
+  purged on one device while another device reuses the same attachment in another note, a device
+  that already cleaned up can end up with a reference but no metadata or file until the next
+  repairing check (manual, or automatic at most every 24 h). No last copy is lost: the device
+  with the reference keeps its file. A device does wait when a peer reports entries that have
+  not arrived yet (`Ack.vector`); what remains is a reuse after the peer's confirmation, and
+  devices that are not paired directly (star). Possible remedy: a targeted metadata request for
+  referenced hashes.
+- **From the final review of 3a:** M4, M6, M7 and M9 are done in 3b. M8 remains (`epochs` may get an
+  entry after `forget_peer`, `forgotten` grows without bound; harmless).
+- **Backups without a device tag** (made before stage 3a, or at start-up before 3b) and those of other
+  devices stay in the second backup location for 12 months. In the local folder a device that is only
+  known through another one (not paired directly) keeps its copies of the last seven days for sure; older
+  ones count together with this device's, if both use the same folder.
+- **Settings the spec does not mention** are classified provisionally: `graphLocal`, `graphView`,
+  `tasks.*`, `timelineAxisZoom` and `timelineEvents` stay on the device, `calendar.myEmails` and
+  `unlinkedHidden` are shared, `derived_version` belongs to the database file. Confirm before
+  stage 5 syncs `SHARED_SETTINGS`. `unlinkedHidden` needs care there: it is one map for all notes
+  (`src/lib/unlinked.ts`), so syncing it as one value would lose one of two changes made at the
+  same time on two devices, even for different notes; it has to be merged per note. The spec's
+  `contextWindow` is the key `contextWindowHours`.
+- **Attachment clean-up can stay pending (no data loss, only disk space):** after the last paired
+  device is removed, until the next purge; after a purge that arrives through a repair, until the
+  next change or reconnect; and for as long as any referenced file cannot be obtained from a peer.
+- `leave_sync` runs last in `restore_backup`; after `migrate` would be cleaner.
+- **Smaller points deferred from the task reviews of stage 3a:**
+  - Tests missing: reference equality for the 5000-sibling case, long lists in the random LCS test,
+    `Replaced` for kinds other than Block, rejection of `:` in reminder IDs and of `rev != 1`,
+    snapshot clearing `sync_unservable`, a busy snapshot server, repair with more than 1000 keys,
+    pairing takeover in the initiator role; the `too_large` and check-timeout tests are weak.
+  - Merge: corrupt JSON in versions that are not read no longer fails `materialize`; orphans can
+    still parse the whole history; `canonical_calendar` maps a deleted ID to a live calendar with
+    the same URL; the calendar cache can be stale; a calendar's `rev` can decrease.
+  - Attachments: an old file extension can be left behind; a file with the wrong
+    content is not detected by the check; the "damaged" flag is kept in memory only.
+  - Protocol: the last `Ack` or `Bye` can be lost on a slow link when closing; an object that is too
+    large is requested again in every session; an unanswered request is only repeated after a new
+    package from the same peer or a reconnect; malformed entries in an answer count as "ahead"; a
+    version whose log row is missing is not restored.
+  - TLS: use `ParsedCertificate` instead of `rustls-webpki`; restrict signature schemes to Ed25519.
+- **Carried over from 2k, still open:** import cost grows with history (stage 2 note; short-history
+  import done), LCS table size in `sync/tree.rs`, `Replaced` in `store_foreign` validation.
+- **Extra crate:** `rustls-webpki` (certificate parsing for the fingerprint); `serde_json` with
+  `float_roundtrip`.
+
+## 2m. Sync between devices, stage 3b (in the app): not verified
+
+- Implemented on 22.12.2026 (ARCHITECTURE.md 6.21b and 6.21c, UI.md 7c6), not part of a release,
+  visible only in DEV and TEST builds. Verified with automated tests on Linux: two managers in one
+  process over `127.0.0.1` with a keychain in memory, the interface in jsdom and Chromium, mDNS by
+  hand in the container. In addition two real instances of the app were driven against each other in the
+  container (own network namespace, session bus and gnome-keyring each): search, pairing, join, edits
+  both ways, restart, large attachments, an open deletion question, a profile set back, restore.
+- **Only on real devices:** everything in [SYNC_TESTING.md](SYNC_TESTING.md). In particular:
+  - The real keychains of Windows and macOS. An ad-hoc signed build may be asked again after every
+    update.
+  - The macOS permission for the local network: whether the prompt appears, whether the search
+    recovers after permission without a restart, and whether an ad-hoc signed build loses it with every
+    update (Apple TN3179 calls tracking such builds unreliable). `Info.plist` in the finished bundle
+    was not looked at; the test only checks the file.
+  - The Windows firewall prompt, also without administrator rights (then block rules are created
+    whatever is clicked, according to Microsoft).
+  - mDNS next to the system's own service on Windows and macOS (port 5353), over real Wi-Fi, and
+    sleep, wake and changing networks.
+  - A join in the real app: note windows closing, reload, agent and mail pausing, second backup
+    location, quitting at the code and while attachments arrive; the native dialogs around the five
+    library commands (restore, create from a backup, open another one, the question about its lock,
+    move). Not in the checklist: quitting while the library itself is loaded or replaced, which is over
+    too quickly with a small library; that was only tried in the container.
+  - Bringing the window to the front for a code; `inert`, focus and clipboard in WebView2 and
+    WKWebView; the event wiring in `AppSink` (no automated test).
+  - Own addresses with a real VPN, WSL, Docker or Hyper-V; the card names are from knowledge.
+  - `PermissionDenied` on binding a port (Windows reserves port ranges) is tested only as a mapping.
+- **Measured** (5,000 notes with 20 blocks and 3 versions each, 252 MiB, release build, 4 cores,
+  `sync_bench`): computing the check values takes 0.8 s to 1.1 s depending on the machine, a full
+  `integrity_check` 1.7 s, a snapshot 0.4 s. All three run over a separate read connection: during
+  five checks nobody waited longer than 0.15 ms for the library (decision V3). Still under its lock:
+  `missing_attachments` after every import (0.07 s), and reading and importing records when a check
+  really repairs something. Without WAL (some network drives) everything runs under the lock.
+- **Known limits until stage 4:** see "Stage 4 has to bring" below. An open note overwrites what
+  arrived from the other device with its next save (V1); only the history keeps it (a version of another
+  device is always a point there). If a change arrives while the user is typing, the save can come before
+  the notice, so that none appears.
+- **Open deletion questions** are left out of the check on all devices until they are answered (stage 4),
+  together with attachments used only there. If a device lost a part of the versions such a question is
+  about, the check would not notice until then. The same if it lost **all** versions the deletion did not
+  know and has no others: it then shows no question while the other device shows one, and the check says
+  equal until the question is answered. After "keep" on a device that already cleaned up the
+  attachment, its record comes back with the next repair, not at once.
+- **Accepted (rulings):**
+  - R13: a library used alternately by two installations loses its pairing at each change (2l).
+  - R17: two equally new, never edited copies of a library share device ID and key. "Create new key"
+    in one takes the key of the other, which must then be paired again. No data is lost.
+  - After a new key, a restore or joining again, the other devices keep the old entry of this device
+    until someone removes it there; the interface says so.
+  - Restoring a backup, a new key and leaving end all pairings of this device.
+  - Leaving while paused, off or unreachable reaches nobody; the names are listed for removal by hand.
+  - `mdns-sd` keeps records without a size limit, only with expiry (about 4 MB for 3,000 forged ones).
+    Forged announcements can hide a real device; the typed address works.
+  - One device can reach the group through another, but a joining device is only paired with the one it
+    joined; direct connections need pairing each pair.
+  - Notes created between the last count and the replacement are replaced uncounted; they are in the
+    "before sync" backup. The window is short since agent and mail rest before the count.
+- **Deferred, app shell:**
+  - After a failed "Create new key" the next attempt reads the keychain again. If switching on fails to
+    save while a port is being retried, the retries end. An old key entry can stay behind if a pause or
+    crash comes before the clean-up; nobody reads it.
+  - Linux: a Secret Service provider that reports a locked keyring as empty would look like a missing
+    key (unverified).
+  - `Checked` compares the library once before a command, not under the lock of the write (device
+    settings, mail, calendar refresh; not notes). `Db::shared()` is safe only by convention.
+  - Cancelling waits for a running mail fetch (up to 20 s) and for closing windows.
+  - Fetching mail pauses for a join but not for a library switch (older than sync): a fetch that is
+    running during "Open another library" can put the remaining mails into the new library.
+  - Quitting in the middle of a join can leave an entry on the other device without a message: signing off
+    may take 5 s, quitting allows 1.9 s.
+  - PROD builds carry the macOS text about syncing notes, too. A calendar subscription on a local
+    address could therefore bring up that sentence.
+- **Deferred, network core:**
+  - No `ping` between the hello and the start of the writer: a library locked for more than 30 s at
+    that moment costs a needless reconnect. A link that needs more than 30 s for one TLS record (16 KiB)
+    counts as dead.
+  - A peer with a new key reads as "not reachable at any address", because every failed handshake while
+    dialling does; the text names the case. A library locked for long on the other side can count as rejected attempts.
+  - `leave` with an unreadable library names device IDs instead of names. If the final confirmation of
+    a pairing is lost, one side can miss it; pairing again repairs that.
+  - A device reachable at two addresses with a slow handshake may show "not reachable" for a moment.
+  - A device that vanishes without a goodbye stays in the list until its records expire (120 s).
+  - A cancelled join cannot stop the other device from finishing a snapshot it is producing.
+  - If a third device repairs at the same moment, a check with repair can report a difference that is
+    already gone; the next check corrects it. A short check alone reports nothing (R21), except after a
+    repair that failed.
+  - If IPv4 fails for a join on all network cards while IPv6 works, there is no error message of its own.
+  - After joining again, the old entry of the device on the others keeps its red line ("not the same
+    content") until someone removes it there or the app restarts.
+  - A file the user adds by hand while another device waits for the same content arrives there only
+    after a reconnect.
+- **Deferred, interface:**
+  - If the other device notices first that its library is damaged or the versions differ, only the
+    general sentence appears. For a typed address, `key_conflict` cannot say on which side the old
+    entry is; the raw text does.
+  - The accepting device cannot withdraw a confirmed code, only stop watching.
+  - Reloading the window in the middle of a join forgets the name of the other device.
+  - A system-wide quick note during a dialog brings up the window but creates nothing.
+- **Deferred, tests:** the 100 and 400 ms margins in the liveness tests are tight (raise them if CI is
+  flaky); the last check right before a session starts has no test of its own; losing the mDNS
+  subscription after an event flood is only tested in parts.
+- **Stage 4 has to bring:**
+  1. Protection of open notes (V1, spec section 6): save, import, reload with cursor and scroll
+     position, never losing input. Events may name documents that did not change, so compare first.
+  2. Then sync in PROD: `Env::sync_available`, remove the notices about the test version, check the
+     macOS and Windows points above first.
+  3. The dialogs for conflicts and deletion questions (spec 4 and 10; so far only numbers, see 2k for
+     the per-field question and the empty title).
+  4. "Is being loaded from …" in the attachment block (spec 4.8); until then it shows its error state,
+     and the file appears when the note is opened again.
+  5. Repair stage 3, "take <device>'s state", for entries that still differ after a check.
+
 ## 3. Platforms and distribution
 
 - **Installers on real devices:** **macOS verified (16.12.2026)** by the project owner with the

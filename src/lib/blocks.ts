@@ -268,6 +268,17 @@ export function changedBlockIds(previous: BlockJson[], current: BlockJson[]): st
   return [...contentById(current).entries()].filter(([id, v]) => before.get(id) !== v).map(([id]) => id);
 }
 
+/** Inhalt zum Vergleichen: Reihenfolge der Schlüssel und leere Angaben zählen nicht. */
+export function contentKey(blocks: BlockJson[]): string {
+  const plain = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(plain);
+    if (!v || typeof v !== 'object') return v;
+    const entries = Object.entries(v).filter(([, x]) => x !== null && x !== undefined);
+    return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, plain(x)]));
+  };
+  return JSON.stringify(plain(blocks));
+}
+
 /** Bezeichnung eines Blocktyps für Menschen (Historie pro Block). */
 export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
   const props = (b.props ?? {}) as Record<string, unknown>;
@@ -297,12 +308,14 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
 
 /**
  * Lesbarer Text eines einzelnen Blocks (ohne Kinder): Text, `#tag`, `@Dokument`, `📅 Datum`, `[Phase]`.
- * `label` liefert den Namen eines verlinkten Dokuments, `due` formatiert eine Fälligkeit.
+ * `label` liefert den Namen eines verlinkten Dokuments, `due` formatiert eine Fälligkeit, `person` liefert
+ * den Namen einer erwähnten Person (fehlt es, fehlt auch die Erwähnung).
  */
 export function blockText(
   b: Pick<BlockJson, 'content'>,
   label: (documentId: string) => string,
   due: (at: number, allDay: boolean) => string,
+  person?: (personId: string) => string,
 ): string {
   const parts: string[] = [];
   const walk = (v: unknown, sep: string): void => {
@@ -319,6 +332,7 @@ export function blockText(
     if (o.type === 'text' && typeof o.text === 'string') parts.push(o.text);
     else if (o.type === 'link') walk(o.content, '');
     else if (o.type === 'docLink') parts.push('@' + label(String(props.documentId ?? '')));
+    else if (o.type === 'personMention' && person) parts.push('@' + person(String(props.personId ?? '')));
     else if (o.type === 'tag') parts.push('#' + normalizeTag(String(props.name ?? '')));
     else if (o.type === 'due') parts.push('📅 ' + due(Number(props.at), Boolean(props.allDay)));
     else if (o.type === 'status') {

@@ -320,10 +320,10 @@ fn trash_restore_and_purge_person() {
 
     s.restore_person(&p.id, T0 + 4 * MIN).unwrap();
     assert_eq!(s.get_meta(&doc).unwrap().snippet, "Mit @Anna Müller");
-    assert!(matches!(s.purge_person(&p.id), Err(Error::Invalid(_))));
+    assert!(matches!(s.purge_person(&p.id, T0), Err(Error::Invalid(_))));
 
     s.trash_person(&p.id, T0 + 5 * MIN).unwrap();
-    s.purge_person(&p.id).unwrap();
+    s.purge_person(&p.id, T0).unwrap();
     assert!(matches!(s.get_person(&p.id), Err(Error::NotFound(_))));
     assert!(s.list_trashed_people().unwrap().is_empty());
     // Die Erwähnung bleibt im Dokument, der Name verschwindet aus dem Text.
@@ -338,7 +338,7 @@ fn trash_restore_and_purge_person() {
 
     // Löschen des Dokuments entfernt dessen Erwähnungen.
     s.trash(&doc, T0 + 6 * MIN).unwrap();
-    s.purge(&doc).unwrap();
+    s.purge(&doc, T0).unwrap();
 }
 
 #[test]

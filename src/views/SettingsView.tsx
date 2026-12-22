@@ -15,6 +15,7 @@ import type {
 import { acceleratorFromEvent, acceleratorLabel, keyLabel } from "../lib/keys";
 import { getLang, resolveLang, setLang, t, tj, tn, type LangChoice } from "../i18n";
 import { AgentLog } from "../components/AgentLog";
+import { SyncSettings } from "./SyncView";
 
 /** Die zwei systemweiten Kürzel: Schnellnotiz und Neue Aufgabe. */
 const SHORTCUTS = {
@@ -690,14 +691,15 @@ function DataSettings({
 
 interface Props {
   api: WeileApi;
-  /** Zu Speicherort oder Backups wechseln (eigene Ansichten mit folgenreichen Aktionen). */
-  onOpen: (view: "library" | "backups") => void;
+  now?: () => number;
+  /** Zu Speicherort, Backups oder Sync wechseln (eigene Ansichten mit folgenreichen Aktionen). */
+  onOpen: (view: "library" | "backups" | "sync") => void;
   /** Ein Dokument oder eine Person aus dem Zugriffsprotokoll öffnen. */
   onOpenRef?: (ref: AgentLogRef) => void;
 }
 
 /** Einstellungen (Strg/⌘ + ,): alles, was sich dauerhaft einstellen lässt, an einem Ort. */
-export function SettingsView({ api, onOpen, onOpenRef }: Props) {
+export function SettingsView({ api, now, onOpen, onOpenRef }: Props) {
   // Browser-Vorschau: die Desktop-Abschnitte blenden sich selbst aus, leere Gruppen per CSS.
   const [preview, setPreview] = useState(false);
   useEffect(() => {
@@ -747,6 +749,7 @@ export function SettingsView({ api, onOpen, onOpenRef }: Props) {
         </h2>
         <DataSettings api={api} onOpen={onOpen} />
       </section>
+      <SyncSettings api={api} now={now} onOpen={() => onOpen("sync")} />
       <section className="wl-settings__group" aria-labelledby="wl-settings-agents">
         <h2 id="wl-settings-agents" className="wl-tasks__heading">
           {t('KI-Agenten')}

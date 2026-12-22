@@ -11,6 +11,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use weile_core::calendar::{normalize_url, Calendar};
 use weile_core::{ical, tr};
 
+use crate::db::{Checked, WriteDb, WriteResult};
+
 pub const EVENT_CHANGED: &str = "calendar-changed";
 pub const INTERVAL: Duration = Duration::from_secs(30 * 60);
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -173,14 +175,18 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 
 /// Prüft die Adresse durch einen Abruf und legt das Abo erst dann an.
 #[tauri::command]
-pub async fn add_calendar(app: AppHandle, name: String, url: String) -> Result<Calendar, String> {
+pub async fn add_calendar(
+    app: AppHandle,
+    db: WriteDb<'_>,
+    name: String,
+    url: String,
+) -> WriteResult<Calendar> {
     let url = normalize_url(&url).map_err(|e| e.to_string())?;
     let text = fetch(&url).await?;
     let now = crate::now();
     let parsed = parse(&text, now);
-    let db = store(&app);
     let cal = {
-        let mut s = lock(&db)?;
+        let mut s = db.lock()?;
         let cal = s
             .add_calendar(&name, &url, now)
             .map_err(|e| e.to_string())?;
@@ -193,7 +199,7 @@ pub async fn add_calendar(app: AppHandle, name: String, url: String) -> Result<C
 }
 
 #[tauri::command]
-pub async fn refresh_calendars(app: AppHandle) -> Result<Vec<Calendar>, String> {
+pub async fn refresh_calendars(_current: Checked, app: AppHandle) -> Result<Vec<Calendar>, String> {
     refresh_all(&app).await
 }
 
@@ -203,18 +209,24 @@ pub fn list_calendars(app: AppHandle) -> Result<Vec<Calendar>, String> {
 }
 
 #[tauri::command]
-pub fn rename_calendar(app: AppHandle, id: String, name: String) -> Result<Calendar, String> {
-    let cal = lock(&store(&app))?
-        .rename_calendar(&id, &name)
+pub fn rename_calendar(
+    app: AppHandle,
+    db: WriteDb,
+    id: String,
+    name: String,
+) -> WriteResult<Calendar> {
+    let cal = db
+        .lock()?
+        .rename_calendar(&id, &name, crate::now())
         .map_err(|e| e.to_string())?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(cal)
 }
 
 #[tauri::command]
-pub fn remove_calendar(app: AppHandle, id: String) -> Result<(), String> {
-    lock(&store(&app))?
-        .remove_calendar(&id)
+pub fn remove_calendar(app: AppHandle, db: WriteDb, id: String) -> WriteResult<()> {
+    db.lock()?
+        .remove_calendar(&id, crate::now())
         .map_err(|e| e.to_string())?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(())
@@ -234,13 +246,14 @@ pub fn calendar_events(
 #[tauri::command]
 pub fn link_event_note(
     app: AppHandle,
+    db: WriteDb,
     calendar_id: String,
     uid: String,
     instance: i64,
     document_id: String,
-) -> Result<(), String> {
-    lock(&store(&app))?
-        .link_event_note(&calendar_id, &uid, instance, &document_id)
+) -> WriteResult<()> {
+    db.lock()?
+        .link_event_note(&calendar_id, &uid, instance, &document_id, crate::now())
         .map_err(|e| e.to_string())?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(())

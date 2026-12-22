@@ -30,7 +30,8 @@ import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '
 import { formatDay, localTimeZone } from '../lib/time';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { attachmentBlock } from './attachments';
-import { popoverPosition, schema } from './schema';
+import { plainText } from './plainText';
+import { popoverPosition, popoverRoot, schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
 
@@ -46,6 +47,12 @@ interface Props {
    */
   onSaved?: (deferred: boolean) => void;
   onError?: (message: string) => void;
+  /** Dieser Inhalt ist jetzt gespeichert. */
+  onStored?: (blocks: BlockJson[]) => void;
+  /** Das Speichern beim Schließen des Editors scheiterte; der Text steht danach nirgends mehr. */
+  onLost?: (text: string) => void;
+  /** Wird mit einer Funktion belegt, die den Text liefert, solange er nicht gespeichert ist. */
+  unsavedRef?: { current: (() => string | null) | null };
   autoFocus?: boolean;
   /** `false`: schreibgeschützte Ansicht (Historie), speichert nichts. */
   editable?: boolean;
@@ -105,6 +112,9 @@ export function Editor({
   theme,
   onSaved,
   onError,
+  onStored,
+  onLost,
+  unsavedRef,
   autoFocus,
   editable = true,
   highlight = [],
@@ -140,8 +150,9 @@ export function Editor({
 
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirty = useRef(false);
-  const cbs = useRef({ onSaved, onError });
-  cbs.current = { onSaved, onError };
+  const gone = useRef(false);
+  const cbs = useRef({ onSaved, onError, onStored, onLost });
+  cbs.current = { onSaved, onError, onStored, onLost };
 
   const flush = useRef(async (_deferred = true) => {});
   flush.current = async (deferred = true) => {
@@ -149,14 +160,17 @@ export function Editor({
     timer.current = null;
     if (!dirty.current) return;
     dirty.current = false;
+    const blocks = editor.document as unknown as BlockJson[];
     try {
-      const result = await trackSave(api.saveDocument(documentId, editor.document as unknown as BlockJson[]));
+      const result = await trackSave(api.saveDocument(documentId, blocks));
+      cbs.current.onStored?.(blocks);
       if (!dirty.current) markSaved(`doc:${documentId}`);
       // Nichts geändert (z. B. getippt und wieder gelöscht): nichts neu zu laden.
       const changed = result.created.length + result.updated.length + result.deleted.length > 0 || result.structureChanged;
       if (changed) cbs.current.onSaved?.(deferred);
     } catch (e) {
       dirty.current = true;
+      if (gone.current) cbs.current.onLost?.(plainText(blocks));
       markFailed(`doc:${documentId}`);
       cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
     }
@@ -169,6 +183,14 @@ export function Editor({
       flushRef.current = null;
     };
   }, [flushRef]);
+
+  useEffect(() => {
+    if (!unsavedRef) return;
+    unsavedRef.current = () => (dirty.current ? plainText(editor.document as unknown as BlockJson[]) : null);
+    return () => {
+      unsavedRef.current = null;
+    };
+  }, [unsavedRef, editor]);
 
   // Dateien, die neben dem Text losgelassen wurden: ans Ende (vor einen leeren letzten Absatz).
   useEffect(() => {
@@ -248,7 +270,9 @@ export function Editor({
     window.addEventListener('beforeunload', save);
     document.addEventListener('visibilitychange', save);
     if (autoFocus) editor.focus();
+    gone.current = false;
     return () => {
+      gone.current = true;
       window.removeEventListener('beforeunload', save);
       document.removeEventListener('visibilitychange', save);
       save(); // beim Verlassen des Dokuments sofort speichern
@@ -451,7 +475,7 @@ export function Editor({
               }}
             />
           </div>,
-          document.body,
+          popoverRoot(),
         )}
     </BlockNoteView>
   );

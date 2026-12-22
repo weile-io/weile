@@ -13,6 +13,9 @@ use weile_core::tr;
 
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, Runtime};
+use weile_core::attachments::{Added, PreparedFile};
+
+use crate::db::{WriteDb, WriteResult};
 
 /// Ein offener Bereich (`bytes=100-`) wird in Stücken dieser Größe geliefert.
 const CHUNK: u64 = 8 * 1024 * 1024;
@@ -34,6 +37,19 @@ pub fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Nimmt eine Datei als Anhang auf. Die Bibliothek ist nur zum Eintragen gesperrt, nicht beim
+/// Hashen und Schreiben.
+pub fn add(db: &WriteDb, name: &str, mime: &str, bytes: &[u8], now: i64) -> WriteResult<Added> {
+    let dir = db
+        .lock()?
+        .attachments_dir()
+        .map_err(|e| e.to_string())?
+        .to_path_buf();
+    let file = PreparedFile::write(&dir, name, mime, bytes).map_err(|e| e.to_string())?;
+    let added = db.lock()?.add_prepared(file, now);
+    Ok(added.map_err(|e| e.to_string())?)
 }
 
 /// `bytes=a-b`, `bytes=a-` oder `bytes=-n` → (Anfang, Ende inklusive); `None` bei Unsinn.
@@ -189,6 +205,57 @@ pub fn open_with_system<R: Runtime>(app: &AppHandle<R>, hash: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wer die Bibliothek gesperrt hält, sieht trotzdem Dateien entstehen: Geschrieben wird ohne
+    /// die Sperre. Aufgenommen wird so lange, bis das einmal zu sehen war.
+    #[test]
+    fn files_are_written_without_the_library() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("weile-app-att-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let parts = dir.join(weile_core::attachments::PART_DIR);
+        std::fs::create_dir_all(&parts).unwrap();
+        let store = weile_core::Store::open_in_memory()
+            .unwrap()
+            .with_attachments_dir(dir.clone());
+        let generation = store.generation();
+        let app = tauri::test::mock_app();
+        app.manage(std::sync::Arc::new(std::sync::Mutex::new(store)));
+        let shared = app.state::<crate::SharedStore>();
+        let (db, seen) = (
+            WriteDb::new(shared.clone(), Some(generation)),
+            AtomicBool::new(false),
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = Instant::now();
+                while !seen.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(20) {
+                    let guard = shared.lock().unwrap();
+                    for _ in 0..20 {
+                        if std::fs::read_dir(&parts).unwrap().next().is_some() {
+                            seen.store(true, Ordering::SeqCst);
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    drop(guard);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // Auch bei einem Fehlschlag hört das Aufnehmen auf.
+                let ok = seen.swap(true, Ordering::SeqCst);
+                assert!(ok, "nur unter der Sperre geschrieben");
+            });
+            for n in 0u64.. {
+                let bytes = n.to_le_bytes();
+                let added = add(&db, "a.bin", "", &bytes, 1).unwrap();
+                assert_eq!(added.attachment.size, 8);
+                if seen.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ranges() {

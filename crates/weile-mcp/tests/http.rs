@@ -17,6 +17,9 @@ struct Fixture {
     allow_people: Arc<AtomicBool>,
     allow_edit: Arc<AtomicBool>,
     allow_files_read: Arc<AtomicBool>,
+    allow_files: Arc<AtomicBool>,
+    /// Bei der letzten Frage, ob ein Dokument offen ist, lag schon eine geschriebene Datei bereit.
+    file_ready: Arc<AtomicBool>,
     people_details: Arc<AtomicBool>,
     /// Dokumente, die „in der App offen“ sind.
     open: Arc<Mutex<Vec<String>>>,
@@ -28,6 +31,7 @@ struct Fixture {
 
 async fn fixture() -> Fixture {
     let files = std::env::temp_dir().join(format!("weile-mcp-http-{}", uuid_v7()));
+    let parts = files.join(".part");
     let mut store = Store::open_in_memory().unwrap().with_attachments_dir(files);
     let m = store.create_document(1_000, "Europe/Berlin", None).unwrap();
     store
@@ -38,6 +42,9 @@ async fn fixture() -> Fixture {
     let allow_people = Arc::new(AtomicBool::new(false));
     let allow_edit = Arc::new(AtomicBool::new(false));
     let allow_files_read = Arc::new(AtomicBool::new(false));
+    let allow_files = Arc::new(AtomicBool::new(false));
+    let file_ready = Arc::new(AtomicBool::new(false));
+    let ready = file_ready.clone();
     let open = Arc::new(Mutex::new(Vec::<String>::new()));
     let open_docs = open.clone();
     let people_details = Arc::new(AtomicBool::new(false));
@@ -54,9 +61,13 @@ async fn fixture() -> Fixture {
         allow_trash: Arc::new(AtomicBool::new(false)),
         allow_people_edit: Arc::new(AtomicBool::new(false)),
         allow_files_read: allow_files_read.clone(),
-        allow_files: Arc::new(AtomicBool::new(false)),
+        allow_files: allow_files.clone(),
         import_dir: Arc::new(Mutex::new(None)),
-        is_open: Arc::new(move |id: &str| open_docs.lock().unwrap().iter().any(|d| d == id)),
+        is_open: Arc::new(move |id: &str| {
+            let there = std::fs::read_dir(&parts).is_ok_and(|mut d| d.next().is_some());
+            ready.store(there, Ordering::Relaxed);
+            open_docs.lock().unwrap().iter().any(|d| d == id)
+        }),
         people_details: people_details.clone(),
         on_change: Arc::new(move |id: &str| log.lock().unwrap().push(id.to_string())),
         on_access: Arc::new(move || {
@@ -73,6 +84,8 @@ async fn fixture() -> Fixture {
         allow_people,
         allow_edit,
         allow_files_read,
+        allow_files,
+        file_ready,
         people_details,
         open,
         changed,
@@ -544,5 +557,31 @@ async fn attachments_are_read_as_images_only_when_allowed() {
         .attachments_dir()
         .unwrap()
         .to_path_buf();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Eine Datei wird gehasht und geschrieben, bevor `attach_file` die Bibliothek belegt: Schon die
+/// erste Prüfung unter ihrer Sperre (ist das Dokument offen?) findet sie fertig vor.
+#[tokio::test]
+async fn attached_files_are_written_before_the_library_is_locked() {
+    let f = fixture().await;
+    f.allow_files.store(true, Ordering::Relaxed);
+    let mut s = Session::open(&f).await;
+    let args = json!({ "document_id": f.doc_id, "name": "a.txt", "text": "Inhalt" });
+    let r = s.call("attach_file", args.clone()).await;
+    assert_ne!(r["isError"], true, "{r}");
+    assert!(f.file_ready.load(Ordering::Relaxed));
+    let dir = {
+        let s = f.store.lock().unwrap();
+        s.attachments_dir().unwrap().to_path_buf()
+    };
+    let left = || std::fs::read_dir(dir.join(".part")).unwrap().count();
+    assert_eq!(left(), 0);
+    // Abgewiesen: Die geschriebene Datei verschwindet wieder.
+    f.open.lock().unwrap().push(f.doc_id.clone());
+    let r = s.call("attach_file", args).await;
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(f.file_ready.load(Ordering::Relaxed));
+    assert_eq!(left(), 0);
     let _ = std::fs::remove_dir_all(dir);
 }

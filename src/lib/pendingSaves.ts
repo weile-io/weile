@@ -46,6 +46,40 @@ export async function flushAll(): Promise<void> {
   await Promise.allSettled([...inflight]);
 }
 
+// ---------------------------------------------------------------- Text, der nicht gespeichert ist
+
+export interface UnsavedText {
+  title: string;
+  text: string;
+}
+
+const sources = new Set<() => UnsavedText | null>();
+const lost: UnsavedText[] = [];
+
+/** Meldet eine offene Ansicht an: Sie liefert ihren Text, solange er nicht gespeichert ist, sonst `null`. */
+export function registerUnsaved(source: () => UnsavedText | null): () => void {
+  sources.add(source);
+  return () => {
+    sources.delete(source);
+  };
+}
+
+/** Das Speichern beim Verlassen einer Ansicht scheiterte: Nirgends sonst steht der Text noch. */
+export function keepLost(text: UnsavedText): void {
+  lost.push(text);
+  notify();
+}
+
+/** Was {@link keepLost} aufhob, ist kopiert. */
+export function clearLost(): void {
+  lost.length = 0;
+  notify();
+}
+
+export function unsavedTexts(): UnsavedText[] {
+  return [...lost, ...[...sources].map((s) => s()).filter((x) => x !== null)];
+}
+
 // ---------------------------------------------------------------- Speicherstatus für die Oberfläche
 
 /** `saved`: nichts offen · `pending`: Änderung wartet aufs Speichern · `saving`: wird geschrieben · `failed`: Fehler. */
@@ -75,6 +109,11 @@ export function markFailed(key: string): void {
   pending.add(key);
   failed.add(key);
   notify();
+}
+
+/** Wartet zu einem dieser Schlüssel eine Änderung, oder wird sie gerade geschrieben? */
+export function isPending(...keys: string[]): boolean {
+  return keys.some((k) => pending.has(k));
 }
 
 export function saveState(): SaveState {

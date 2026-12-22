@@ -15,12 +15,19 @@ pub mod export;
 pub mod graph;
 pub mod i18n;
 pub mod ical;
+pub mod in_use;
 pub mod library;
 pub mod mail;
 pub mod model;
 pub mod people;
 pub mod second;
 mod store;
+pub mod sync;
+pub use sync::{
+    bucket_of, differing_buckets, digest_from_objects, ChangeEntry, ChangeKind, ChangePackage,
+    DigestState, ImportReport, LibraryView, MaterializeStats, PackageEntry, PurgeQuestion,
+    SyncConflict, SyncDigest, SyncObject, SyncPeer,
+};
 
 pub use agent_log::{AgentLogEntry, AgentLogRef};
 pub use graph::{Graph, GraphPerson};
@@ -39,6 +46,26 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{}", tr!("Ungültig: {0}", "Invalid: {0}", .0))]
     Invalid(String),
+    /// Eine Protokollnummer eines Geräts steht hier schon für etwas anderes: Seine Bibliothek war auf
+    /// einem älteren Stand und hat Nummern ein zweites Mal vergeben.
+    #[error("{}", tr!(
+        "Protokolleintrag {origin}/{seq} ist schon mit anderem Inhalt belegt",
+        "Change log entry {origin}/{seq} is already taken by other content"
+    ))]
+    LogTaken { origin: String, seq: i64 },
+}
+
+impl Error {
+    /// Wurde die Arbeit von außen angehalten (Abfrage abgebrochen, Hashen beendet)?
+    pub fn is_interrupted(&self) -> bool {
+        match self {
+            Error::Db(e) => {
+                e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            }
+            Error::Io(e) => e.kind() == std::io::ErrorKind::Interrupted,
+            _ => false,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

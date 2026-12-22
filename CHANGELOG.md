@@ -9,9 +9,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 15 (mail inbox, faster
-> search index, searchable topic titles). Weile 0.2.0 cannot open it afterwards. A backup is made
-> automatically before the upgrade.
+> **Before updating:** this version upgrades the library to database schema 18 (mail inbox, faster
+> search index, searchable topic titles, sync preparation, merging and the network core). Weile
+> 0.2.0 cannot open it afterwards.
+> A backup is made automatically before the upgrade.
 
 ### Added
 
@@ -54,6 +55,27 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - Both build-from-source scripts (macOS, Windows) check before building whether the installed Rust
   is new enough for the chosen source (the `rust-version` of the dependencies, via `cargo metadata`)
   and say `rustup update stable` instead of failing in the middle of the build.
+
+- **Sync between your own computers, only in DEV and TEST builds.** In the normal app (PROD) there is
+  still no sync: no menu item, and nothing listens on the network. The reason: a note that is open
+  in the editor is not protected yet and overwrites what arrives from the other device in the
+  meantime. In test builds, two computers on the same network find each other, pair with a six-digit
+  code, and then keep one library in step, directly and encrypted, without a server. The computer
+  that joins takes over the other one's library; its own is backed up first ("before sync"). There
+  is a view "Sync" with the state, a full check with repair, pause, remove and leave, and an icon in
+  the header. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
+- **Preparation for sync:** versions are now unique across devices (device ID, clock, change
+  log); no visible change. The library is upgraded to database schema 16.
+- **Preparation for sync, merging:** versions can be merged between devices (tested with files, no
+  network yet); permanently deleting a note or person now leaves a tombstone (only IDs, no content)
+  so a later sync can tell a deletion from a missing copy. No visible change. The library is
+  upgraded to database schema 17.
+- **Preparation for sync, network core:** the new crate `weile-sync` lets two or three devices
+  pair with a six-digit code, connect over an encrypted connection (TLS 1.3, pinned keys), join by
+  snapshot, transfer attachments and check each other with repair (tested over `127.0.0.1` only).
+  Calendar subscriptions, event notes, mail imports, sent reminders and attachment records now
+  take part in the sync log. In the normal app nothing of this is visible and nothing listens. The
+  library is upgraded to database schema 18.
 
 ### Changed
 

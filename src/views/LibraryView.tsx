@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { WeileApi, LibraryOpenResult, LibraryStatus } from '../api/types';
 import { isMac } from '../lib/keys';
+import { replacingLibrary } from '../lib/libraryReplaced';
+import { useSync } from '../lib/sync';
 import { t, tj } from '../i18n';
 
 const revealLabel = () =>
@@ -20,6 +22,8 @@ export function LibraryView({ api, onSwitched = () => window.location.reload() }
   const [failure, setFailure] = useState<string | null>(null);
   const [locked, setLocked] = useState<Extract<LibraryOpenResult, { kind: 'locked' }> | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const { status: sync } = useSync(api);
+  const opening = (open: () => Promise<LibraryOpenResult>) => replacingLibrary(api, open, (r) => r.kind === 'opened');
 
   useEffect(() => {
     api.libraryStatus().then(
@@ -91,19 +95,19 @@ export function LibraryView({ api, onSwitched = () => window.location.reload() }
       <section className="wl-library__actions" aria-label={t('Bibliothek ändern')}>
         <button type="button" className="wl-btn" disabled={!!busy} onClick={() =>
             void run('move', async () => {
-              if (await api.moveLibrary()) onSwitched();
+              if (await replacingLibrary(api, () => api.moveLibrary(), (r) => r !== null)) onSwitched();
             })
           }>
           {busy === 'move' ? t('Wird verschoben …') : t('Verschieben …')}
         </button>
-        <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('open', async () => handleOpen(await api.openLibrary(false)))}>
+        <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('open', async () => handleOpen(await opening(() => api.openLibrary(false))))}>
           {t('Andere Bibliothek öffnen …')}
         </button>
-        <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('restore', async () => handleOpen(await api.createLibraryFromBackup()))}>
+        <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('restore', async () => handleOpen(await opening(() => api.createLibraryFromBackup())))}>
           {t('Bibliothek aus Sicherung anlegen …')}
         </button>
         {status.defaultHasLibrary && (
-          <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('default', async () => handleOpen(await api.openLibrary(true)))}>
+          <button type="button" className="wl-btn" disabled={!!busy} onClick={() => void run('default', async () => handleOpen(await opening(() => api.openLibrary(true))))}>
             {t('Bibliothek im Standardordner öffnen')}
           </button>
         )}
@@ -120,6 +124,11 @@ export function LibraryView({ api, onSwitched = () => window.location.reload() }
           { restore: <strong>{t('Bibliothek aus Sicherung anlegen')}</strong> },
         )}
       </p>
+      {!!sync?.available && sync.peers.length > 0 && (
+        <p className="wl-hint" role="note">
+          {t('Eine Bibliothek aus einer Sicherung gehört zunächst nicht zum Verbund, und Sync ist in ihr aus. „Wieder verbinden“ nimmt sie auf. Die jetzige bleibt verbunden, wenn du sie wieder öffnest.')}
+        </p>
+      )}
 
       {locked && (
         <div className="wl-notice" role="alertdialog" aria-label={t('Bibliothek gesperrt')}>
@@ -133,7 +142,7 @@ export function LibraryView({ api, onSwitched = () => window.location.reload() }
             type="button"
             className="wl-btn wl-btn--danger"
             disabled={!!busy}
-            onClick={() => void run('confirm', async () => handleOpen(await api.confirmOpenLibrary()))}
+            onClick={() => void run('confirm', async () => handleOpen(await opening(() => api.confirmOpenLibrary())))}
           >
             {t('Trotzdem öffnen')}
           </button>

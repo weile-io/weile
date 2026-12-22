@@ -9,18 +9,76 @@
 //! - Abgerufen wird beim Start, alle [`INTERVAL`] und mit „Jetzt abrufen“. Ein Abruf zur Zeit
 //!   ([`RUNNING`]): Zwei gleichzeitige könnten dieselbe Mail doppelt anlegen.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tokio::sync::watch;
 use weile_core::tr;
 use weile_mail::config::{self, MailConfig, MailStatus};
+
+use crate::db::{Checked, CmdError, WriteResult};
+use crate::sync::{SyncFailure, SyncFailureKind};
 
 pub const EVENT_CHANGED: &str = "mail-inbox-changed";
 pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// Ein Abruf zur Zeit (Hintergrund und Knopf).
 static RUNNING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+
+/// Es wird gerade ein Beitritt vorbereitet oder er läuft.
+static PAUSED: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+
+/// Solange es das gibt, wird nichts abgerufen.
+pub struct Pause {
+    _running: Option<tokio::sync::MutexGuard<'static, ()>>,
+}
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        PAUSED.send_replace(false);
+    }
+}
+
+/// So lange darf ein laufender Abruf eine Pause aufhalten.
+const PAUSE_WAIT: Duration = Duration::from_secs(20);
+
+/// Hält den Abruf an, wartet dazu auf das Ende eines laufenden. Wer sonst darauf wartet, bekommt
+/// „beschäftigt“. Blockiert; nicht aus `async`.
+pub fn pause_blocking() -> Result<Pause, String> {
+    PAUSED.send_replace(true);
+    // Hebt die Pause auch bei einem Fehler wieder auf.
+    let mut pause = Pause { _running: None };
+    let wait = async { tokio::time::timeout(PAUSE_WAIT, RUNNING.lock()).await };
+    let running = tauri::async_runtime::block_on(wait).map_err(|_| {
+        tr!(
+            "Weile ruft gerade Mail ab. Bitte gleich noch einmal versuchen.",
+            "Weile is fetching mail right now. Please try again in a moment."
+        )
+    })?;
+    pause._running = Some(running);
+    Ok(pause)
+}
+
+/// Die Pause gilt im ganzen Prozess: Tests, die sie brauchen, laufen nacheinander.
+#[cfg(test)]
+pub static ONE_TEST: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+
+#[cfg(test)]
+pub fn paused() -> bool {
+    *PAUSED.borrow()
+}
+
+/// Wartet auf das Ende eines laufenden Abrufs, aber nicht auf das einer Pause.
+async fn run_alone() -> Result<tokio::sync::MutexGuard<'static, ()>, SyncFailure> {
+    let mut paused = PAUSED.subscribe();
+    tokio::select! {
+        biased;
+        _ = paused.wait_for(|p| *p) => Err(SyncFailure::busy()),
+        guard = RUNNING.lock() => Ok(guard),
+    }
+}
 
 /// Was die Einstellungen anzeigen.
 #[derive(Debug, Clone, Serialize)]
@@ -150,8 +208,8 @@ fn system_tz() -> String {
 }
 
 /// Ein Abruf, falls eingeschaltet. Speichert das Ergebnis und meldet neue Notizen.
-pub async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    let _guard = RUNNING.lock().await;
+pub async fn check<R: Runtime>(app: &AppHandle<R>) -> WriteResult<()> {
+    let _guard = run_alone().await?;
     let (config, _, _) = load(app)?;
     if !config.enabled {
         return Ok(());
@@ -196,7 +254,17 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     if error.is_empty() {
         Ok(())
     } else {
-        Err(error)
+        Err(error.into())
+    }
+}
+
+/// Wartet bis zum nächsten Abruf: `every`; kam dem letzten eine Pause dazwischen, nur bis zu deren Ende.
+async fn next_check(last: &WriteResult<()>, every: Duration) {
+    match last {
+        Err(CmdError::Typed(e)) if e.kind == SyncFailureKind::Busy => {
+            let _ = PAUSED.subscribe().wait_for(|p| !*p).await;
+        }
+        _ => tokio::time::sleep(every).await,
     }
 }
 
@@ -207,10 +275,13 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         // Erst die Oberfläche starten lassen; der Schlüsselbund fragt evtl. nach.
         std::thread::sleep(Duration::from_secs(10));
         loop {
-            if let Err(e) = tauri::async_runtime::block_on(check(&app)) {
-                eprintln!("weile: Mail-Eingang: {e}");
-            }
-            std::thread::sleep(INTERVAL);
+            tauri::async_runtime::block_on(async {
+                let done = check(&app).await;
+                if let Err(e) = &done {
+                    eprintln!("weile: Mail-Eingang: {e:?}");
+                }
+                next_check(&done, INTERVAL).await;
+            });
         }
     });
 }
@@ -225,7 +296,7 @@ pub async fn mail_inbox_info(app: AppHandle) -> Result<Info, String> {
 /// Speichert die Einstellungen (und ein neues Passwort). Eingeschaltet wird nur mit vollständigen
 /// Angaben und einem Passwort; danach folgt sofort ein Abruf im Hintergrund.
 #[tauri::command]
-pub async fn mail_inbox_save(app: AppHandle, input: Input) -> Result<Info, String> {
+pub async fn mail_inbox_save(_current: Checked, app: AppHandle, input: Input) -> WriteResult<Info> {
     let config = input.config.normalized()?;
     let (old, _, _) = load(&app)?;
     let new_pw = input.password.filter(|p| !p.is_empty());
@@ -259,11 +330,11 @@ pub async fn mail_inbox_save(app: AppHandle, input: Input) -> Result<Info, Strin
         let a = app.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(e) = check(&a).await {
-                eprintln!("weile: Mail-Eingang: {e}");
+                eprintln!("weile: Mail-Eingang: {e:?}");
             }
         });
     }
-    info(&app).await
+    Ok(info(&app).await?)
 }
 
 /// Prüft Server, Anmeldung und Posteingang, ohne etwas zu importieren. Gibt die Zahl der Mails
@@ -292,17 +363,20 @@ pub async fn mail_inbox_test(app: AppHandle, input: Input) -> Result<u32, String
 
 /// Ruft sofort ab (auch wenn der Hintergrund-Abruf gerade wartet).
 #[tauri::command]
-pub async fn mail_inbox_check(app: AppHandle) -> Result<Info, String> {
+pub async fn mail_inbox_check(_current: Checked, app: AppHandle) -> WriteResult<Info> {
     // Ein Fehler steht danach im Status; die Oberfläche zeigt ihn von dort.
-    let _ = check(&app).await;
-    info(&app).await
+    // Andere Fehler stehen im Ergebnis des letzten Abrufs.
+    if let Err(e @ CmdError::Typed(_)) = check(&app).await {
+        return Err(e);
+    }
+    Ok(info(&app).await?)
 }
 
 /// Mail-Eingang entfernen: Einstellungen leeren, Passwort aus dem Schlüsselbund löschen.
 /// Angelegte Notizen bleiben, ebenso die Liste importierter Mails (gegen Dubletten).
 #[tauri::command]
-pub async fn mail_inbox_remove(app: AppHandle) -> Result<Info, String> {
-    let _guard = RUNNING.lock().await;
+pub async fn mail_inbox_remove(_current: Checked, app: AppHandle) -> WriteResult<Info> {
+    let _guard = run_alone().await?;
     let (old, _, _) = load(&app)?;
     if !old.host.is_empty() && !old.username.is_empty() {
         let a = app.clone();
@@ -316,7 +390,7 @@ pub async fn mail_inbox_remove(app: AppHandle) -> Result<Info, String> {
     }
     drop(_guard);
     let _ = app.emit(EVENT_CHANGED, ());
-    info(&app).await
+    Ok(info(&app).await?)
 }
 
 /// Einstellungen, die nur über die Befehle hier geändert werden.
@@ -327,6 +401,48 @@ pub fn is_protected(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Aus einem Blocking-Thread der Laufzeit, wie beim Beitritt. Wer während der Pause abrufen will,
+    /// wartet nicht, auch wenn er schon vorher anstand.
+    #[test]
+    fn pause_keeps_others_out() {
+        tauri::async_runtime::block_on(async {
+            let _one = ONE_TEST.lock().await;
+            let running = run_alone().await.unwrap();
+            let waiting = tauri::async_runtime::spawn(run_alone());
+            let pausing = tauri::async_runtime::spawn_blocking(pause_blocking);
+            assert!(waiting.await.unwrap().is_err(), "wartet auf die Pause");
+            drop(running);
+            let pause = pausing.await.unwrap().unwrap();
+            assert!(run_alone().await.is_err());
+            drop(pause);
+            drop(run_alone().await.unwrap());
+        });
+    }
+
+    /// Kam ein Beitritt dazwischen, geht es gleich danach weiter, nicht erst nach [`INTERVAL`].
+    #[test]
+    fn a_pause_delays_only_until_it_ends() {
+        tauri::async_runtime::block_on(async {
+            let _one = ONE_TEST.lock().await;
+            let pausing = tauri::async_runtime::spawn_blocking(pause_blocking);
+            let pause = pausing.await.unwrap().unwrap();
+            let busy: WriteResult<()> = run_alone().await.map(drop).map_err(Into::into);
+            let hour = Duration::from_secs(3600);
+            let next = tauri::async_runtime::spawn(async move { next_check(&busy, hour).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!next.inner().is_finished(), "wartet das Ende der Pause ab");
+            drop(pause);
+            let ended = tokio::time::timeout(Duration::from_secs(5), next).await;
+            ended.expect("nicht erst nach dem Abstand").unwrap();
+            // Sonst gilt der Abstand.
+            for other in [Ok(()), Err("Server weg".to_string().into())] {
+                let next = next_check(&other, hour);
+                let early = tokio::time::timeout(Duration::from_millis(50), next).await;
+                assert!(early.is_err());
+            }
+        });
+    }
 
     #[test]
     fn protects_its_settings() {

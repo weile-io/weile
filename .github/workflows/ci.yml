@@ -41,4 +41,5 @@ jobs:
           npm run test:e2e
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      # Alle Fehler einer Plattform in einem Lauf zeigen, nicht nur die der ersten Testdatei.
+      - run: cargo test --workspace --locked --no-fail-fast

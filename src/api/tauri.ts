@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
+import type { SyncFailure, SyncFailureKind } from './generated';
 import type { BlockJson, TaskEdit, WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
@@ -74,7 +75,67 @@ export const ORDERED_COMMANDS: ReadonlySet<string> = new Set([
   'agent_log',
   'clear_agent_log',
   'reminder_settings',
+  'library_generation',
 ]);
+
+/** Fehler mit Art (`SyncFailure`): Sync-Befehle, „beschäftigt“, ersetzte Bibliothek. */
+export class ApiError extends Error {
+  readonly kind: SyncFailureKind;
+  /** Name des Geräts, auf dem dieses noch von Hand zu entfernen ist. */
+  readonly stillPaired: string | null;
+  /** Kennung des gekoppelten Geräts, das abgewiesen hat. */
+  readonly peer: string | null;
+
+  constructor(e: SyncFailure) {
+    super(e.message);
+    this.name = 'ApiError';
+    this.kind = e.kind;
+    this.stillPaired = e.stillPaired;
+    this.peer = e.peer;
+  }
+
+  /** Wie die übrigen Fehler der Befehle, die nur Text sind. */
+  toString() {
+    return this.message;
+  }
+}
+
+function isFailure(e: unknown): e is SyncFailure {
+  return typeof e === 'object' && e !== null && 'kind' in e && 'message' in e;
+}
+
+const replaced = new Set<() => void>();
+let generation: Promise<number> | null = null;
+
+/**
+ * Welche Bibliothek dieses Fenster zeigt. Einmal gefragt, vor dem ersten anderen Befehl: Was danach
+ * geladen wird, stammt aus dieser oder einer neueren. Bleibt bis zum Neuladen gleich.
+ */
+function libraryGeneration(): Promise<number> {
+  generation ??= invoke<number>('library_generation').catch((e: unknown) => {
+    // Die Bibliothek ist noch nicht offen (Rückfrage beim Start): beim nächsten Mal wieder.
+    generation = null;
+    throw e;
+  });
+  return generation;
+}
+
+/**
+ * Schickt die Zahl der Bibliothek mit. Ist inzwischen eine andere offen, lehnt die App jedes Schreiben
+ * mit `library_replaced` ab, statt darin zu überschreiben, was dieses Fenster nie gesehen hat.
+ */
+async function send<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  const library = await libraryGeneration().catch(() => null);
+  // Ein einfaches Objekt, kein `Headers`: Der Ersatzweg von Tauri (postMessage) macht daraus JSON.
+  const headers: Record<string, string> = Object.fromEntries(new Headers(options?.headers));
+  if (library !== null) headers['x-library'] = String(library);
+  try {
+    return await invoke<T>(cmd, args, { ...options, headers });
+  } catch (e) {
+    if (isFailure(e) && e.kind === 'library_replaced') replaced.forEach((h) => h());
+    throw isFailure(e) && !(e instanceof Error) ? new ApiError(e) : e;
+  }
+}
 
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -84,8 +145,8 @@ let queue: Promise<unknown> = Promise.resolve();
  * neueres überholen.
  */
 function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
-  if (!ORDERED_COMMANDS.has(cmd)) return invoke<T>(cmd, args, options);
-  const p = queue.then(() => invoke<T>(cmd, args, options));
+  if (!ORDERED_COMMANDS.has(cmd)) return send<T>(cmd, args, options);
+  const p = queue.then(() => send<T>(cmd, args, options));
   queue = p.catch(() => {});
   return p;
 }
@@ -216,6 +277,11 @@ export const tauriApi: WeileApi = {
   openProjectLink: (which) => call('open_project_link', { which }),
   language: () => call('get_language'),
   setLanguage: (choice) => call('set_language', { choice }),
+  libraryGeneration,
+  onLibraryReplaced: (handler) => {
+    replaced.add(handler);
+    return () => replaced.delete(handler);
+  },
   libraryStatus: () => call('library_status'),
   moveLibrary: () => call('move_library'),
   openLibrary: (useDefault) => call('open_library', { default: useDefault }),
@@ -224,6 +290,7 @@ export const tauriApi: WeileApi = {
   revealLibrary: () => call('reveal_library'),
   backupStatus: () => call('backup_status'),
   backupNow: () => call('backup_now'),
+  backupIsOtherLibrary: (fileName) => call('backup_is_other_library', { fileName }),
   restoreBackup: (fileName) => call('restore_backup', { fileName }),
   chooseBackupDir: () => call('choose_backup_dir'),
   resetBackupDir: () => call('reset_backup_dir'),
@@ -232,4 +299,24 @@ export const tauriApi: WeileApi = {
   createLibraryFromBackup: () => call('create_library_from_backup'),
   clearBackupWarnings: () => call('clear_backup_warnings'),
   onBackupWarning: (handler) => on('backup-warning', () => handler()),
+  syncStatus: () => call('sync_status'),
+  syncEnable: () => call('sync_enable'),
+  syncRetry: () => call('sync_retry'),
+  syncNewKey: () => call('sync_new_key'),
+  syncSetPaused: (paused) => call('sync_set_paused', { paused }),
+  syncSetPort: (port) => call('sync_set_port', { port }),
+  syncSetName: (name) => call('sync_set_name', { name }),
+  syncAllowPairing: (on) => call('sync_allow_pairing', { on }),
+  syncConnect: (target, mode, confirmed) => call('sync_connect', { target, mode, confirmed: confirmed ?? null }),
+  syncAnswerPairing: (ok) => call('sync_answer_pairing', { ok }),
+  syncCancelConnect: () => call('sync_cancel_connect'),
+  syncRemovePeer: (deviceId) => call('sync_remove_peer', { deviceId }),
+  syncLeave: () => call('sync_leave'),
+  syncCheck: (deviceId) => call('sync_check', { deviceId }),
+  syncResync: (deviceId) => call('sync_resync', { deviceId }),
+  syncSaveDiagnostic: (deviceId) => call('sync_save_diagnostic', { deviceId }),
+  onSyncChanged: (handler) => on<null>('sync-changed', () => handler()),
+  onSyncPairing: (handler) => on('sync-pairing', handler),
+  onSyncPairingEnded: (handler) => on('sync-pairing-ended', handler),
+  onSyncJoinProgress: (handler) => on('sync-join-progress', handler),
 };

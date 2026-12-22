@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::attachments::PART_DIR;
+use crate::db::overwrite_deleted;
+use crate::sync::device;
 use crate::{backup, Error, Result};
 
 pub const DB_FILE: &str = "weile.db";
@@ -181,6 +184,7 @@ pub fn format_utc(ms: i64) -> String {
     )
 }
 
+/// Kopiert einen Ordner rekursiv, ohne angefangene Dateien (`.tmp`, [`PART_DIR`]).
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     if !from.is_dir() {
         return Ok(());
@@ -190,6 +194,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         let entry = entry?;
         let (src, dst) = (entry.path(), to.join(entry.file_name()));
         let kind = entry.file_type()?;
+        if entry.file_name() == PART_DIR {
+            continue;
+        }
         if kind.is_dir() {
             copy_tree(&src, &dst)?;
         } else if kind.is_file() && !entry.file_name().to_string_lossy().ends_with(".tmp") {
@@ -238,6 +245,8 @@ pub struct CreateReport {
     pub attachments_copied: usize,
     /// Neben der Sicherung lag kein Ordner `attachments/`: Anhänge fehlen in der neuen Bibliothek.
     pub attachments_missing: bool,
+    /// Den Ordner gab es schon (für [`remove_created`]).
+    pub dir_existed: bool,
 }
 
 /// Zählt die Dateien unter `dir` (rekursiv).
@@ -290,11 +299,16 @@ pub fn create_from_backup(
         std::fs::copy(backup_file, &tmp)?;
         std::fs::rename(&tmp, &db)?;
         backup::verify(&db)?;
-        if !reset_settings.is_empty() {
+        {
             let conn = rusqlite::Connection::open(&db)?;
+            overwrite_deleted(&conn)?;
             for key in reset_settings {
                 conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
+            // Eine eigene Linie, auch wenn sie so neu ist wie das Original: beim Öffnen gibt es auf
+            // jeden Fall eine neue Gerätekennung, und die Gegenstellen des Originals gehen sie
+            // nichts an.
+            device::begin(&conn, "")?;
         }
         let source = backup_file
             .parent()
@@ -306,11 +320,13 @@ pub fn create_from_backup(
                 CreateReport {
                     attachments_copied: count_files(&target_dir.join(ATTACHMENTS))?,
                     attachments_missing: false,
+                    dir_existed: existed,
                 }
             }
             None => CreateReport {
                 attachments_copied: 0,
                 attachments_missing: true,
+                dir_existed: existed,
             },
         })
     })();
@@ -320,15 +336,17 @@ pub fn create_from_backup(
     result
 }
 
-/// Räumt nach einem fehlgeschlagenen [`create_from_backup`] auf: Datenbank (auch `.tmp`), WAL,
-/// Anhänge. Den Ordner selbst nur, wenn er dafür angelegt wurde (`existed == false`): Einen vom
+/// Räumt nach einem fehlgeschlagenen [`create_from_backup`] auf, auch wenn erst das Öffnen der neuen
+/// Bibliothek gescheitert ist: Datenbank (auch `.tmp`), WAL, Sperre, Anhänge und die Sicherungen vom
+/// Öffnen. Der Ordner war vorher leer, also stammt alles davon aus diesem Anlauf. Den Ordner selbst nur, wenn er dafür angelegt wurde (`existed == false`): Einen vom
 /// Nutzer gewählten Ordner löscht Weile nicht, auch wenn darin nur `.DS_Store` liegt.
-fn remove_created(dir: &Path, existed: bool) -> Result<()> {
+pub fn remove_created(dir: &Path, existed: bool) -> Result<()> {
     for f in [
         DB_FILE.to_string(),
         format!("{DB_FILE}.tmp"),
         format!("{DB_FILE}-wal"),
         format!("{DB_FILE}-shm"),
+        LOCK_FILE.to_string(),
     ] {
         match std::fs::remove_file(dir.join(&f)) {
             Ok(()) => {}
@@ -336,9 +354,11 @@ fn remove_created(dir: &Path, existed: bool) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
-    let att = dir.join(ATTACHMENTS);
-    if att.is_dir() {
-        std::fs::remove_dir_all(&att)?;
+    for sub in [ATTACHMENTS, BACKUPS] {
+        let p = dir.join(sub);
+        if p.is_dir() {
+            std::fs::remove_dir_all(&p)?;
+        }
     }
     if !existed && is_empty_dir(dir).unwrap_or(false) {
         let _ = std::fs::remove_dir_all(dir);
@@ -481,4 +501,234 @@ mod tests {
         remove_created(&dir, false).unwrap();
         assert!(!dir.exists(), "selbst angelegter Ordner wird entfernt");
     }
+}
+
+/// Einstellungen, die pro Gerät bleiben und nie zwischen Geräten wandern (Spec 5, „Was pro Gerät
+/// bleibt“). Der Absender eines Schnappschusses übergibt sie als `reset_settings` an
+/// [`crate::Store::sync_snapshot`]; [`join_from_snapshot`] behält dafür die Werte des
+/// Beitretenden.
+///
+/// Jede Einstellung steht in genau einer der drei Listen; `every_setting_key_is_classified` in
+/// `src-tauri` schlägt sonst an.
+pub const DEVICE_SETTINGS: &[&str] = &[
+    "backupDir",
+    "secondBackupDir",
+    "exportDir",
+    "agentImportDir",
+    "agentToken",
+    "agentPort",
+    "agentAccess",
+    "agentAllowEdit",
+    "agentAllowFiles",
+    "agentAllowFilesRead",
+    "agentAllowPeople",
+    "agentAllowPeopleEdit",
+    "agentAllowTrash",
+    "agentAllowWrite",
+    "agentPeopleDetails",
+    "quickNoteShortcut",
+    "quickTaskShortcut",
+    "runInBackground",
+    "backgroundAsked",
+    "autostart",
+    "language",
+    "mail",
+    "mailInbox",
+    "mailInboxStatus",
+    "syncEnabled",
+    "syncPaused",
+    "syncPort",
+    "syncName",
+    // Ansichten; in der Spec nicht genannt, vorläufig hier.
+    "graphLocal",
+    "graphView",
+    "tasks.collapsed",
+    "tasks.layout",
+    "tasks.sort",
+    "timelineAxisZoom",
+    "timelineEvents",
+];
+
+/// Einstellungen, die auf allen Geräten gleich sein sollen (Spec 5). Bisher nur benannt: Sie
+/// kommen mit dem Schnappschuss, einzeln überträgt sie erst Etappe 5.
+pub const SHARED_SETTINGS: &[&str] = &[
+    "contextWindowHours",
+    "reminders",
+    // Betreffen den Inhalt der Bibliothek; in der Spec nicht genannt, vorläufig hier.
+    "calendar.myEmails",
+    "unlinkedHidden",
+];
+
+/// Einstellungen, die zur Datenbankdatei gehören: Sie kommen mit dem Schnappschuss, dürfen danach
+/// aber nie übertragen werden. Ausnahme: [`device::LAST_DEVICE_SETTING`] lässt schon der
+/// Schnappschuss weg, denn die Kennung eines Geräts darf kein anderes übernehmen.
+pub const LIBRARY_SETTINGS: &[&str] = &[
+    crate::LIBRARY_ID_SETTING,
+    crate::store::DERIVED_VERSION_KEY,
+    device::LAST_DEVICE_SETTING,
+];
+
+/// Kopie des Schnappschusses, an der [`join_from_snapshot`] arbeitet, neben der Datenbank.
+pub const JOIN_TMP_FILE: &str = "weile.db.join.tmp";
+
+/// Ergebnis von [`join_from_snapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinReport {
+    /// Dateiname der Sicherung „vor-sync“ im Ordner `backups_dir` (leer, wenn es noch keine
+    /// Bibliothek gab).
+    pub backup_file: String,
+    /// So viele (nicht gelöschte) Dokumente enthielt die bisherige Bibliothek.
+    pub previous_documents: usize,
+    /// Gerätekennung, mit der die neue Bibliothek zu öffnen ist: `device_id`, außer der
+    /// Schnappschuss kennt sie schon (erneuter Beitritt), dann eine neue (R23). Die Bibliothek hat
+    /// sie sich gemerkt; in `device.json` bringt sie der Aufrufer ([`device::assign_new`]).
+    pub device_id: String,
+}
+
+/// Ergänzt in `dst` die Dateien aus `src`, die dort fehlen (rekursiv, ohne angefangene Dateien).
+fn mirror_missing(src: &Path, dst: &Path) -> Result<()> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), dst.join(entry.file_name()));
+        if entry.file_name() == PART_DIR {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            mirror_missing(&from, &to)?;
+        } else if !to.exists() && !entry.file_name().to_string_lossy().ends_with(".tmp") {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Tritt einem Verbund bei: ersetzt die Bibliothek `db_dir/weile.db` durch den Schnappschuss
+/// eines anderen Geräts ([`crate::Store::sync_snapshot`]) und übernimmt dessen Anhänge.
+///
+/// Ablauf: Schnappschuss neben die Datenbank kopieren und dort prüfen (`integrity_check`, Schema
+/// nicht neuer als diese Version), die bisherige Bibliothek samt Anhängen sichern (Anlass
+/// „vor-sync“, Name mit Kürzel von `device_id`), die Geräteeinstellungen des Beitretenden
+/// ([`DEVICE_SETTINGS`]) in die Kopie übertragen (fehlt eine dort, wird sie in der Kopie
+/// entfernt, damit Werte des Absenders nie durchsickern), die Anhänge ergänzen und zuletzt
+/// `weile.db` durch Umbenennen ersetzen. Schlägt etwas vor dem Umbenennen fehl, bleibt die
+/// bisherige Bibliothek unberührt (höchstens liegen zusätzliche, inhaltsadressierte Anhänge im
+/// Ordner).
+///
+/// Der Aufrufer darf `weile.db` währenddessen nicht geöffnet halten und öffnet sie danach neu
+/// (`with_device` mit [`JoinReport::device_id`]). Der Schnappschuss nennt die Kennung des anderen
+/// Geräts nicht, und hier wird sie ohnehin überschrieben: Das beigetretene übernimmt sie nie.
+/// Dessen Protokoll bleibt vollständig erhalten.
+///
+/// Kennt der Schnappschuss `device_id` schon (das Gerät war früher im Verbund), arbeitet die neue
+/// Bibliothek mit einer neuen Kennung: Andere Geräte können von der alten Kennung mehr kennen als
+/// der Schnappschuss, und neue Einträge stießen sonst auf schon vergebene `seq` (R23). Die
+/// Sicherung „vor-sync“ trägt das Kürzel von `device_id`.
+pub fn join_from_snapshot(
+    snapshot: &Path,
+    attachments_src: Option<&Path>,
+    db_dir: &Path,
+    backups_dir: &Path,
+    device_id: &str,
+    now: i64,
+) -> Result<JoinReport> {
+    let version = backup::verify(snapshot)?;
+    if version > crate::db::SCHEMA_VERSION {
+        return Err(Error::Invalid(tr!(
+            "Der Schnappschuss stammt aus einer neueren Version von Weile",
+            "The snapshot comes from a newer version of Weile"
+        )));
+    }
+    std::fs::create_dir_all(db_dir)?;
+    let db = db_dir.join(DB_FILE);
+    let tmp = db_dir.join(JOIN_TMP_FILE);
+    let result = (|| {
+        std::fs::copy(snapshot, &tmp)?;
+        // Die Kopie wird ersetzt, nicht das Original: Sie selbst muss in Ordnung sein.
+        backup::verify(&tmp)?;
+        let (mut backup_file, mut previous_documents) = (String::new(), 0);
+        let mut own_settings: Vec<(&str, Option<String>)> = Vec::new();
+        if db.is_file() {
+            // Verbindung nur in diesem Block: Sie ist vor dem Umbenennen wieder zu.
+            let conn = rusqlite::Connection::open(&db)?;
+            previous_documents = conn.query_row(
+                "SELECT count(*) FROM documents WHERE deleted_at IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+            for key in DEVICE_SETTINGS {
+                let value = conn
+                    .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .ok();
+                own_settings.push((key, value));
+            }
+            // Anhänge zuerst, wie bei `Store::backup_now`: Die Sicherung allein trägt sie nicht.
+            mirror_missing(&db_dir.join(ATTACHMENTS), &backups_dir.join(ATTACHMENTS))?;
+            backup_file = backup::create(
+                &conn,
+                backups_dir,
+                backup::Reason::BeforeSync,
+                now,
+                device_id,
+            )?
+            .file_name;
+        }
+        let joined_id;
+        {
+            let copy = rusqlite::Connection::open(&tmp)?;
+            overwrite_deleted(&copy)?;
+            let known: bool = copy.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_seq WHERE origin_device = ?1)
+                     OR EXISTS(SELECT 1 FROM sync_changes WHERE origin_device = ?1)",
+                [device_id],
+                |r| r.get(0),
+            )?;
+            joined_id = if known && !device_id.is_empty() {
+                crate::sync::device::new_id()
+            } else {
+                device_id.to_string()
+            };
+            // Kommt mit dem Umbenennen an seinen Platz: Nie steht dort eine Bibliothek, die eine
+            // fremde oder die bisherige Kennung nennt.
+            device::set_last_device(&copy, &joined_id)?;
+            for key in DEVICE_SETTINGS {
+                copy.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+            }
+            for (key, value) in &own_settings {
+                if let Some(v) = value {
+                    copy.execute(
+                        "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                        rusqlite::params![key, v],
+                    )?;
+                }
+            }
+        }
+        backup::verify(&tmp)?;
+        if let Some(src) = attachments_src {
+            copy_tree(src, &db_dir.join(ATTACHMENTS))?;
+        }
+        // Reste des Journals der alten Datenbank gehören nicht zur neuen. Lassen sie sich nicht
+        // entfernen, wird nicht ersetzt.
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let side = db_dir.join(format!("{DB_FILE}{suffix}"));
+            if side.exists() {
+                std::fs::remove_file(&side)?;
+            }
+        }
+        std::fs::rename(&tmp, &db)?;
+        Ok(JoinReport {
+            backup_file,
+            previous_documents,
+            device_id: joined_id,
+        })
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }

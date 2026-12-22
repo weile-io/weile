@@ -549,16 +549,27 @@ impl WeileServer {
     fn attach_file(&self, Parameters(a): Parameters<AttachFileArgs>) -> ToolResult {
         let args = summary(&AttachSummary::of(&a));
         let dir = self.shared.import_dir.lock().ok().and_then(|d| d.clone());
-        // Erst die Datei lesen (ohne Datenbanksperre), dann speichern.
+        // Erst die Datei lesen und in die Anhänge schreiben (ohne Datenbanksperre), dann aufnehmen.
         let src = self
             .check_files()
-            .and_then(|_| files::load_source(&a, dir.as_deref()));
+            .and_then(|_| files::load_source(&a, dir.as_deref()))
+            .and_then(|src| {
+                let dir = self.with(|s| {
+                    let dir = s.attachments_dir().map_err(|e| e.to_string())?;
+                    Ok(dir.to_path_buf())
+                })?;
+                let file = files::write_file(&dir, &src)?;
+                Ok((src.name, file))
+            });
         let is_open = self.shared.is_open.clone();
         self.write(
             "attach_file",
             args,
             src.as_ref().map(|_| ()).map_err(Clone::clone),
-            |s| files::attach_file(s, a, src.expect("geprüft"), &*is_open, now()),
+            |s| {
+                let (name, file) = src.expect("geprüft");
+                files::attach_file(s, a, &name, file, &*is_open, now())
+            },
         )
     }
 }

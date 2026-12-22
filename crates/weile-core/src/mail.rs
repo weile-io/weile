@@ -4,36 +4,42 @@
 //! `mail_imports`, die Dubletten verhindert (Migration 0012).
 
 use rusqlite::{params, OptionalExtension};
+use serde_json::json;
 
+use crate::sync::log::ChangeKind;
+use crate::sync::sets;
 use crate::{Result, Store};
 
 impl Store {
     /// Wurde die Mail mit diesem Schlüssel (siehe Migration 0012) schon importiert? Gibt die Notiz
-    /// zurück, falls sie noch existiert (`Some(None)`: importiert, die Notiz ist aber endgültig gelöscht).
+    /// zurück, falls sie noch existiert (`Some(None)`: importiert, die Notiz ist aber endgültig
+    /// gelöscht oder von einem anderen Gerät noch nicht angekommen).
     pub fn mail_import(&self, message_key: &str) -> Result<Option<Option<String>>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT document_id FROM mail_imports WHERE message_key = ?1",
+                "SELECT d.id FROM mail_imports m LEFT JOIN documents d ON d.id = m.document_id \
+                 WHERE m.message_key = ?1",
                 params![message_key],
                 |r| r.get::<_, Option<String>>(0),
             )
             .optional()?)
     }
 
-    /// Merkt sich, dass die Mail importiert wurde.
+    /// Merkt sich, dass die Mail importiert wurde. Ist sie schon vermerkt (auch von einem anderen
+    /// Gerät), bleibt es beim vorhandenen Eintrag: Mengen sind unveränderlich (`sync::sets`).
     pub fn record_mail_import(
         &mut self,
         message_key: &str,
         document_id: &str,
         now: i64,
     ) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO mail_imports (message_key, document_id, imported_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(message_key) DO UPDATE SET document_id = excluded.document_id",
-            params![message_key, document_id, now],
-        )?;
+        let tx = self.conn.transaction()?;
+        let rec = json!({
+            "message_key": message_key, "document_id": document_id, "imported_at": now,
+        });
+        sets::insert_local(&tx, &mut self.stamper, ChangeKind::MailImport, rec, now)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -68,7 +74,7 @@ mod tests {
         let doc = s.create_document(1_000, "Europe/Berlin", None).unwrap();
         s.record_mail_import("<a@b>", &doc.id, 2_000).unwrap();
         s.trash(&doc.id, 3_000).unwrap();
-        s.purge(&doc.id).unwrap();
+        s.purge(&doc.id, 4_000).unwrap();
         // Die Mail kommt nicht wieder, auch wenn die Notiz weg ist.
         assert_eq!(s.mail_import("<a@b>").unwrap(), Some(None));
     }

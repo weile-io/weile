@@ -1,7 +1,9 @@
 //! Aus einer Mail eine Notiz machen.
 
+use std::path::Path;
+
 use serde_json::json;
-use weile_core::attachments::block_kind;
+use weile_core::attachments::{block_kind, PreparedFile};
 use weile_core::{tr, Block, DocumentMeta, Store};
 use weile_mcp::markdown::{from_markdown, Known};
 
@@ -51,20 +53,29 @@ fn origin_block(from: &str) -> Block {
     }
 }
 
-/// Legt die Notiz an: Betreff als Titel, Text, Anhänge, Herkunft. Gibt die Notiz zurück.
+/// Hasht und schreibt die Anhänge der Mail in den Ordner der Anhänge `dir`, ohne den `Store`: Das
+/// dauert bei großen. Scheitert einer, bleibt keiner liegen.
+pub fn write_files(dir: &Path, mail: &Incoming) -> weile_core::Result<Vec<PreparedFile>> {
+    let write = |f: &crate::parse::Part| PreparedFile::write(dir, &f.name, &f.mime, &f.bytes);
+    mail.files.iter().map(write).collect()
+}
+
+/// Legt die Notiz an: Betreff als Titel, Text, Anhänge, Herkunft. `files` sind die geschriebenen
+/// Anhänge von `mail` ([`write_files`]). Gibt die Notiz zurück.
 pub fn create_note(
     store: &mut Store,
     mail: &Incoming,
+    files: Vec<PreparedFile>,
     received: Option<i64>,
     tz: &str,
     now: i64,
 ) -> weile_core::Result<DocumentMeta> {
     let mut blocks = text_blocks(&mail.text);
     // Erst alle Dateien speichern; scheitert eine, entsteht keine halbe Notiz.
-    let mut files = Vec::new();
-    for f in &mail.files {
-        let added = store.add_attachment(&f.name, &f.mime, &f.bytes, now)?;
-        files.push(Block {
+    let mut file_blocks = Vec::new();
+    for (f, file) in mail.files.iter().zip(files) {
+        let added = store.add_prepared(file, now)?;
+        file_blocks.push(Block {
             id: uuid::Uuid::now_v7().to_string(),
             kind: block_kind(&added.attachment.mime, &f.name).into(),
             props: json!({ "url": added.url, "name": f.name, "caption": "" }),
@@ -72,7 +83,7 @@ pub fn create_note(
             children: Vec::new(),
         });
     }
-    blocks.extend(files);
+    blocks.extend(file_blocks);
     let from = if mail.head.from_display.is_empty() {
         tr!("unbekannt", "unknown")
     } else {
@@ -154,7 +165,9 @@ mod tests {
             bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
         };
         let m = mail("- [ ] Milch #einkauf\nBrot", vec![png]);
-        let meta = create_note(&mut s, &m, None, "Europe/Berlin", 2_000_000_000_000).unwrap();
+        let files = write_files(&dir.0, &m).unwrap();
+        let meta =
+            create_note(&mut s, &m, files, None, "Europe/Berlin", 2_000_000_000_000).unwrap();
         assert_eq!(meta.title, "Betreff");
         assert_eq!(meta.anchor_at, 1_000_000_000_000);
         assert_eq!(meta.anchor_tz, "Europe/Berlin");
@@ -178,7 +191,7 @@ mod tests {
         let mut s = Store::open_in_memory().unwrap();
         let other = s.create_document(1, "UTC", None).unwrap();
         let text = format!("Siehe [[Geheim]](weile:{})", other.id);
-        let meta = create_note(&mut s, &mail(&text, vec![]), None, "UTC", 5).unwrap();
+        let meta = create_note(&mut s, &mail(&text, vec![]), vec![], None, "UTC", 5).unwrap();
         assert!(s.backlinks(&other.id).unwrap().is_empty());
         assert!(!s.get_document(&meta.id).unwrap().blocks.iter().any(|b| b
             .content
@@ -191,7 +204,7 @@ mod tests {
         let mut s = Store::open_in_memory().unwrap();
         let mut m = mail("", vec![]);
         m.subject.clear();
-        let meta = create_note(&mut s, &m, None, "UTC", 5).unwrap();
+        let meta = create_note(&mut s, &m, vec![], None, "UTC", 5).unwrap();
         assert_eq!(meta.tags, ["mail"]);
     }
 
@@ -200,7 +213,7 @@ mod tests {
         let raw = "From: me@example.org\r\nSubject: Hi\r\nMessage-ID: <x@y>\r\n\r\nText\r\n";
         let m = incoming(raw.as_bytes()).unwrap();
         let mut s = Store::open_in_memory().unwrap();
-        let meta = create_note(&mut s, &m, Some(42_000_000_000_000), "UTC", 5).unwrap();
+        let meta = create_note(&mut s, &m, vec![], Some(42_000_000_000_000), "UTC", 5).unwrap();
         assert!(meta.snippet.starts_with("Text"), "{}", meta.snippet);
     }
 }

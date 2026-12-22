@@ -774,7 +774,7 @@ fn trash_restore_and_purge() {
     )
     .unwrap();
     assert!(
-        matches!(s.purge(&id), Err(Error::Invalid(_))),
+        matches!(s.purge(&id, T0), Err(Error::Invalid(_))),
         "nur aus dem Papierkorb"
     );
     s.trash(&id, T0 + 1).unwrap();
@@ -786,7 +786,7 @@ fn trash_restore_and_purge() {
     s.restore(&id, T0 + 3).unwrap();
     assert!(s.list_trash().unwrap().is_empty());
     s.trash(&id, T0 + 4).unwrap();
-    s.purge(&id).unwrap();
+    s.purge(&id, T0).unwrap();
     assert!(matches!(s.get_document(&id), Err(Error::NotFound(_))));
     assert!(s.search("geheim", 10).unwrap().is_empty());
     assert!(s.all_tags().unwrap().is_empty());
@@ -800,9 +800,9 @@ fn empty_trash_purges_all_deleted() {
     let keep = s.create_document(T0, TZ, None).unwrap().id;
     s.trash(&a, T0).unwrap();
     s.trash(&b, T0).unwrap();
-    assert_eq!(s.empty_trash().unwrap(), 2);
+    assert_eq!(s.empty_trash(T0).unwrap(), 2);
     assert!(s.get_meta(&keep).is_ok());
-    assert_eq!(s.empty_trash().unwrap(), 0);
+    assert_eq!(s.empty_trash(T0).unwrap(), 0);
 }
 
 /// Datei und WAL einer Bibliothek, kleingeschrieben (der Suchindex speichert Wörter klein).
@@ -840,7 +840,7 @@ fn purged_data_is_gone_from_the_file() {
         s.set_title(&id, "Titelwortqy", T0).unwrap();
         s.save_document(&id, &[p("1", secret)], T0).unwrap();
         s.trash(&id, T0).unwrap();
-        s.purge(&id).unwrap();
+        s.purge(&id, T0).unwrap();
     }
     let bytes = file_bytes_lower(&path);
     assert!(
@@ -866,7 +866,7 @@ fn emptied_trash_is_gone_from_the_file() {
         let id = s.create_document(T0, TZ, None).unwrap().id;
         s.save_document(&id, &[p("1", "Muellwortqz")], T0).unwrap();
         s.trash(&id, T0).unwrap();
-        assert_eq!(s.empty_trash().unwrap(), 1);
+        assert_eq!(s.empty_trash(T0).unwrap(), 1);
         assert_eq!(s.search("kaffee", 10).unwrap().len(), 1);
     }
     assert!(!contains(&file_bytes_lower(&path), "muellwortqz"));
@@ -906,7 +906,7 @@ fn purged_person_is_gone_from_the_file() {
         .unwrap();
         assert_eq!(s.search("nachnamexq", 10).unwrap().len(), 1);
         s.trash_person(&person, T0).unwrap();
-        s.purge_person(&person).unwrap();
+        s.purge_person(&person, T0).unwrap();
         assert!(s.search("nachnamexq", 10).unwrap().is_empty());
     }
     let bytes = file_bytes_lower(&path);
@@ -1273,7 +1273,7 @@ fn task_list_orders_open_by_document_then_position_and_done_by_time() {
     // Papierkorb blendet die Aufgaben aus, endgültiges Löschen entfernt sie.
     s.trash(&old.id, T0 + 3 * MIN).unwrap();
     assert_eq!(s.list_tasks(true, 10).unwrap().len(), 2);
-    s.purge(&old.id).unwrap();
+    s.purge(&old.id, T0).unwrap();
     s.restore(&new.id, T0 + 4 * MIN).unwrap();
     assert_eq!(s.list_tasks(true, 10).unwrap().len(), 2);
 }
@@ -1544,7 +1544,7 @@ fn reminders_fire_once_per_due_date() {
         .pending_reminders(day + 18 * 60 * MIN, NINE_H)
         .unwrap()
         .is_empty());
-    s.purge(&d.id).unwrap();
+    s.purge(&d.id, T0).unwrap();
 }
 
 #[test]
@@ -2072,4 +2072,14 @@ fn append_blocks_adds_at_the_end_with_history() {
     assert_eq!(s.history(&doc.id).unwrap().len(), 2);
     s.trash(&doc.id, 200_000).unwrap();
     assert!(s.append_blocks(&doc.id, &[p("b", "x")], 300_000).is_err());
+}
+
+#[test]
+fn placeholder_refuses_writes() {
+    let mut s = Store::placeholder().unwrap();
+    assert!(s.list_documents(None, None, None).unwrap().is_empty());
+    assert!(s
+        .create_document(1_796_000_000_000, "Europe/Berlin", None)
+        .is_err());
+    assert!(s.set_setting("x", &serde_json::json!(1)).is_err());
 }

@@ -1,5 +1,5 @@
 //! Umgebungen DEV, TEST, PROD: eigene Ordner (Bibliothek, Einstellungen), eigene Einzelinstanz,
-//! eigener Agenten-Port. So kann eine Entwicklungs- oder Testversion neben der echten laufen,
+//! eigene Ports (Agent, Sync). So kann eine Entwicklungs- oder Testversion neben der echten laufen,
 //! ohne deren Daten anzufassen.
 //!
 //! Unterschieden wird über den Identifier, denn an ihm hängen in Tauri die App-Ordner
@@ -49,6 +49,21 @@ impl Env {
             Env::Test => 47_322,
             Env::Dev => 47_323,
         }
+    }
+
+    /// Standardport des Abgleichs zwischen Geräten (`sync`), ebenso je Umgebung verschieden.
+    pub fn default_sync_port(self) -> u16 {
+        match self {
+            Env::Prod => 47_331,
+            Env::Test => 47_332,
+            Env::Dev => 47_333,
+        }
+    }
+
+    /// Gibt es den Abgleich in dieser Umgebung? In PROD erst, wenn offene Notizen geschützt sind
+    /// (Etappe 4).
+    pub fn sync_available(self) -> bool {
+        self != Env::Prod
     }
 }
 
@@ -131,5 +146,15 @@ mod tests {
         assert_eq!(ports, [47_321, 47_322, 47_323]);
         assert_eq!(title(Env::Prod), "Weile");
         assert_eq!(title(Env::Test), "Weile (TEST)");
+    }
+
+    #[test]
+    fn ports_differ_per_environment() {
+        let all = [Env::Prod, Env::Test, Env::Dev];
+        let ports = all.map(Env::default_sync_port);
+        assert_eq!(ports, [47_331, 47_332, 47_333]);
+        let agent = all.map(Env::default_agent_port);
+        assert!(ports.iter().all(|p| !agent.contains(p)));
+        assert_eq!(all.map(Env::sync_available), [false, true, true]);
     }
 }

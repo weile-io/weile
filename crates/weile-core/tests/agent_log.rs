@@ -46,7 +46,7 @@ fn records_resolves_and_forgets_purged_documents() {
         .unwrap();
     s.trash(&note.id, T0 + 2).unwrap();
     s.trash(&gone.id, T0 + 2).unwrap();
-    s.purge(&gone.id).unwrap();
+    s.purge(&gone.id, T0).unwrap();
 
     let log = s.agent_log(10).unwrap();
     assert_eq!(log.len(), 2);

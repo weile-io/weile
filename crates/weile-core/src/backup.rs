@@ -3,8 +3,10 @@
 //! - Sichern mit `VACUUM INTO`: konsistenter Schnappschuss auch der laufenden Datenbank, ohne die
 //!   WAL-Datei getrennt mitkopieren zu müssen. Jede Sicherung wird danach mit
 //!   `PRAGMA integrity_check` geprüft; eine fehlerhafte wird gelöscht und gemeldet.
-//! - Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>.db` (UTC), damit die Liste ohne Datenbank
-//!   auskommt und sich nach Namen sortieren lässt.
+//! - Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>-<dev8>.db` (UTC), damit die Liste ohne Datenbank
+//!   auskommt und sich nach Namen sortieren lässt. `<dev8>` sind die letzten 8 Hex-Zeichen der
+//!   Gerätekennung ohne Bindestriche (bei UUID v7 der Zufallsteil, der Anfang ist ein Zeitstempel); so überschreiben sich zwei Geräte im selben Ordner nicht und
+//!   räumen einander nichts weg (siehe [`prune_library`]). Ältere Namen ohne Kürzel bleiben lesbar.
 //! - Aufbewahrung: je Tag, Woche und Monat der jüngste Stand (7/4/12). Sicherungen vor einer
 //!   Migration, vor einer Wiederherstellung und von Hand bleiben zusätzlich 30 Tage.
 //! - Wiederherstellen über die Backup-API von SQLite in die laufende Verbindung; vorher wird der
@@ -17,6 +19,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
+use crate::sync::device;
 use crate::{Error, Result};
 
 /// Einstellung mit dem gewählten Zielordner (fehlt sie, gilt der Standardordner).
@@ -27,6 +30,8 @@ const PREFIX: &str = "weile-";
 const KEEP_DAYS: usize = 7;
 const KEEP_WEEKS: usize = 4;
 const KEEP_MONTHS: usize = 12;
+/// Älter ist keine Sicherung, die bei regelmäßigem Sichern noch aufbewahrt wird (12 Monate).
+pub(crate) const LONGEST_KEEP_MS: i64 = 366 * DAY;
 /// So lange bleiben Sicherungen vor Migration/Wiederherstellung und von Hand mindestens erhalten.
 const KEEP_SPECIAL_MS: i64 = 30 * DAY;
 
@@ -40,6 +45,8 @@ pub enum Reason {
     BeforeRestore,
     Manual,
     BeforeMove,
+    /// Vor dem Beitritt zu einem Verbund (die bisherige Bibliothek wird ersetzt).
+    BeforeSync,
 }
 
 impl Reason {
@@ -50,20 +57,18 @@ impl Reason {
             Reason::BeforeRestore => "vor-wiederherstellung",
             Reason::Manual => "manuell",
             Reason::BeforeMove => "vor-umzug",
+            Reason::BeforeSync => "vor-sync",
         }
     }
 
-    fn from_slug(s: &str) -> Option<Self> {
-        [
-            Reason::Daily,
-            Reason::BeforeMigration,
-            Reason::BeforeRestore,
-            Reason::Manual,
-            Reason::BeforeMove,
-        ]
-        .into_iter()
-        .find(|r| r.slug() == s)
-    }
+    const ALL: [Reason; 6] = [
+        Reason::Daily,
+        Reason::BeforeMigration,
+        Reason::BeforeRestore,
+        Reason::Manual,
+        Reason::BeforeMove,
+        Reason::BeforeSync,
+    ];
 }
 
 /// Eine vorhandene Sicherung.
@@ -78,10 +83,45 @@ pub struct BackupInfo {
     pub reason: Reason,
 }
 
-/// Sichert die Datenbank von `conn` nach `dir` und prüft die Kopie.
-pub fn create(conn: &Connection, dir: &Path, reason: Reason, now: i64) -> Result<BackupInfo> {
+/// Kürzel der Gerätekennung für Dateinamen: bei einer UUID die letzten 8 Hex-Zeichen ohne
+/// Bindestriche (klein); bei UUID v7 ist das der Zufallsteil, der Anfang wäre ein Zeitstempel und
+/// für gleichzeitig angelegte Geräte gleich. Andere Kennungen (nur in Tests) werden als Hex ihrer
+/// Bytes auf 8 Zeichen gebracht, damit der Name immer lesbar bleibt. Leer für ein Gerät ohne
+/// Kennung (Name ohne Kürzel).
+pub fn device_tag(device_id: &str) -> String {
+    let plain: String = device_id
+        .chars()
+        .filter(|c| *c != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if plain.len() >= 8 && plain.chars().all(|c| c.is_ascii_hexdigit()) {
+        return plain[plain.len() - 8..].to_string();
+    }
+    let hex: String = device_id.bytes().map(|b| format!("{b:02x}")).collect();
+    match hex.len() {
+        0 => hex,
+        n if n >= 8 => hex[n - 8..].to_string(),
+        n => format!("{}{hex}", "0".repeat(8 - n)),
+    }
+}
+
+/// Sichert die Datenbank von `conn` nach `dir` und prüft die Kopie. `device` ist die
+/// Gerätekennung (leer: Name ohne Kürzel).
+pub fn create(
+    conn: &Connection,
+    dir: &Path,
+    reason: Reason,
+    now: i64,
+    device: &str,
+) -> Result<BackupInfo> {
     std::fs::create_dir_all(dir)?;
-    let base = format!("{PREFIX}{}Z-{}", stamp(now), reason.slug());
+    let tag = device_tag(device);
+    let dev = if tag.is_empty() {
+        String::new()
+    } else {
+        format!("-{tag}")
+    };
+    let base = format!("{PREFIX}{}Z-{}{dev}", stamp(now), reason.slug());
     let mut path = dir.join(format!("{base}.db"));
     let mut n = 2;
     while path.exists() {
@@ -209,6 +249,82 @@ pub fn prune(dir: &Path, now: i64) -> Result<Vec<String>> {
     prune_matching(dir, now, |_| true)
 }
 
+/// Kürzel des Geräts im Dateinamen (`None` bei Namen ohne Kürzel).
+pub fn device_of(file_name: &str) -> Option<String> {
+    parse_full(file_name).and_then(|p| p.2)
+}
+
+/// Kürzel in Dateinamen, soweit bekannt ist, zu wem sie gehören ([`crate::Store::backup_tags`]). Alle
+/// übrigen sind verwaist: Wird eine Bibliothek abwechselnd auf zwei Rechnern benutzt, bekommt sie bei
+/// jedem Wechsel eine neue Gerätekennung, und jeder kennt nur seine letzten.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tags {
+    /// Dieses Gerät, auch unter früheren Kennungen. Leer, wenn seine Kennung gerade nicht bekannt ist.
+    pub own: Vec<String>,
+    /// Gekoppelte Geräte; sie räumen ihre Sicherungen selbst auf.
+    pub peers: Vec<String>,
+}
+
+impl Tags {
+    /// Von `list` (neueste zuerst) je gekoppeltem Gerät die neueste Sicherung.
+    pub(crate) fn newest_of_peers(&self, list: &[BackupInfo]) -> HashSet<String> {
+        newest_per_tag(list, |tag| self.peers.iter().any(|p| p == tag))
+    }
+}
+
+/// Von `list` (neueste zuerst) je Kürzel, für das `wanted` zutrifft, die neueste Sicherung.
+fn newest_per_tag(list: &[BackupInfo], wanted: impl Fn(&str) -> bool) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    let newest = list
+        .iter()
+        .filter(|b| device_of(&b.file_name).is_some_and(|tag| wanted(&tag) && seen.insert(tag)));
+    newest.map(|b| b.file_name.clone()).collect()
+}
+
+/// Räumt den Ordner der Bibliothek `library` nach der Aufbewahrung auf, über alle Kürzel zusammen:
+/// Sicherungen dieses Geräts, ohne Kürzel und verwaiste. Unangetastet bleiben die der gekoppelten
+/// Geräte (sie räumen selbst auf; Weile kann denselben Ordner auf mehreren Geräten benutzen), solange
+/// sie jünger als 12 Monate sind oder die neueste ihres Geräts, und verwaiste einer anderen
+/// Bibliothek. Von einem verwaisten Kürzel bleibt eine Woche lang auch die neueste: Vielleicht gehört
+/// es doch einem Gerät, das dieses nur noch nicht kennt.
+pub(crate) fn prune_library(
+    dir: &Path,
+    now: i64,
+    library: Option<&str>,
+    tags: &Tags,
+) -> Result<Vec<String>> {
+    let own = |b: &BackupInfo| device_of(&b.file_name).is_none_or(|t| tags.own.contains(&t));
+    let this = |b: &BackupInfo| {
+        library.is_some() && library_id_of(&dir.join(&b.file_name)).as_deref() == library
+    };
+    let peer = |b: &BackupInfo| device_of(&b.file_name).is_some_and(|t| tags.peers.contains(&t));
+    let all = list(dir)?;
+    let newest = tags.newest_of_peers(&all);
+    let mut removed = Vec::new();
+    for b in all.iter().filter(|b| peer(b) && !own(b)) {
+        if now - b.created_at > LONGEST_KEEP_MS && !newest.contains(&b.file_name) && this(b) {
+            std::fs::remove_file(dir.join(&b.file_name))?;
+            removed.push(b.file_name.clone());
+        }
+    }
+    let recent = newest_per_tag(&all, |tag| !tags.own.iter().any(|t| t == tag));
+    let spared = |b: &BackupInfo| {
+        now - b.created_at < KEEP_DAYS as i64 * DAY && recent.contains(&b.file_name)
+    };
+    let ours: Vec<_> = all
+        .into_iter()
+        .filter(|b| own(b) || (!peer(b) && this(b)))
+        .collect();
+    let keep = keep_set(&ours, now);
+    for b in ours {
+        if !keep.contains(&b.file_name) && !spared(&b) {
+            std::fs::remove_file(dir.join(&b.file_name))?;
+            removed.push(b.file_name);
+        }
+    }
+    Ok(removed)
+}
+
 /// Wie [`prune`], aber nur für die Sicherungen, für die `ours` zutrifft. Alle anderen bleiben
 /// unangetastet und zählen auch nicht für die Aufbewahrung (z. B. Sicherungen einer anderen
 /// Bibliothek im selben zweiten Sicherungsort).
@@ -272,18 +388,40 @@ fn info(path: &Path) -> Option<BackupInfo> {
     })
 }
 
-/// `weile-2026-12-13_120501Z-taeglich(-2).db` → (Zeitpunkt, Anlass).
+/// `weile-2026-12-13_120501Z-taeglich(-<dev8>)(-2).db` → (Zeitpunkt, Anlass).
 fn parse_name(name: &str) -> Option<(i64, Reason)> {
+    parse_full(name).map(|(at, reason, _)| (at, reason))
+}
+
+/// Wie [`parse_name`], dazu das Gerätekürzel (8 Hex-Zeichen), falls der Name eines trägt.
+fn parse_full(name: &str) -> Option<(i64, Reason, Option<String>)> {
     let rest = name.strip_prefix(PREFIX)?.strip_suffix(".db")?;
     let (st, tail) = rest.split_once("Z-")?;
     let at = parse_stamp(st)?;
-    let slug = match tail.rsplit_once('-') {
-        Some((s, n)) if n.chars().all(|c| c.is_ascii_digit()) && Reason::from_slug(s).is_some() => {
-            s
+    // Der Anlass enthält selbst Bindestriche („vor-migration“): erst ihn abtrennen, dann
+    // Kürzel und Zähler.
+    for reason in Reason::ALL {
+        let Some(after) = tail.strip_prefix(reason.slug()) else {
+            continue;
+        };
+        if after.is_empty() {
+            return Some((at, reason, None));
         }
-        _ => tail,
-    };
-    Some((at, Reason::from_slug(slug)?))
+        let mut parts = after.strip_prefix('-')?.split('-').peekable();
+        let tag = parts
+            .next_if(|p| p.len() == 8 && p.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
+            .map(str::to_string);
+        // Danach höchstens ein Zähler für gleiche Sekunde und Anlass.
+        let counter_ok = match (parts.next(), parts.next()) {
+            (None, _) => true,
+            (Some(n), None) => !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()),
+            _ => false,
+        };
+        if counter_ok {
+            return Some((at, reason, tag));
+        }
+    }
+    None
 }
 
 /// `2026-12-13_120501` (UTC, ohne „Z“).
@@ -347,11 +485,27 @@ impl crate::Store {
         default_dir: &Path,
         now: i64,
     ) -> Result<(Self, Vec<String>)> {
+        Self::open_with_backups_as(path, default_dir, now, None)
+    }
+
+    /// Wie [`Self::open_with_backups`], aber gleich für das Gerät aus `config_dir`: Auch die
+    /// Sicherungen beim Öffnen tragen sein Kürzel.
+    pub(crate) fn open_with_backups_as(
+        path: &Path,
+        default_dir: &Path,
+        now: i64,
+        config_dir: Option<&Path>,
+    ) -> Result<(Self, Vec<String>)> {
         let mut conn = crate::db::open_unmigrated(path)?;
+        let device = match config_dir {
+            Some(dir) => device::Choice::new(dir, &conn)?.map(|choice| (dir, choice)),
+            None => None,
+        };
+        let device_id = device.as_ref().map_or("", |(_, choice)| &choice.id);
         let version = crate::db::schema_version(&conn)?;
         if version > 0 && version < crate::db::SCHEMA_VERSION {
             let dir = configured_dir(&conn, default_dir);
-            create(&conn, &dir, Reason::BeforeMigration, now).map_err(|e| {
+            create(&conn, &dir, Reason::BeforeMigration, now, device_id).map_err(|e| {
                 Error::Invalid(tr!(
                     "Vor dem Aktualisieren der Datenbank ließ sich kein Backup anlegen, deshalb wurde nichts geändert. {e}", "No backup could be made before updating the database, so nothing was changed. {e}"
                 ))
@@ -359,6 +513,9 @@ impl crate::Store {
         }
         crate::db::migrate(&mut conn)?;
         let mut store = Self::from_connection(conn)?;
+        if let Some((dir, choice)) = device {
+            choice.apply(dir, &mut store)?;
+        }
         store.ensure_library_id()?;
         let mut warnings = Vec::new();
         if let Err(e) = store.daily_backup(default_dir, now) {
@@ -368,6 +525,45 @@ impl crate::Store {
             ));
         }
         Ok((store, warnings))
+    }
+
+    /// Frühere Kennungen dieses Geräts ([`device::known_ids`]) setzen.
+    pub fn with_former_devices(mut self, ids: Vec<String>) -> Self {
+        self.former_devices = ids;
+        self
+    }
+
+    /// Kürzel aller Sicherungen dieses Geräts: das der aktuellen Kennung und die der früheren.
+    /// Leer ohne Gerät.
+    pub fn device_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = std::iter::once(self.device_id())
+            .chain(self.former_devices.iter().map(String::as_str))
+            .map(device_tag)
+            .filter(|t| !t.is_empty())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        tags
+    }
+
+    /// Zu wem die Kürzel in den Namen der Sicherungen gehören.
+    pub fn backup_tags(&self) -> Result<Tags> {
+        let peers = self.sync_peers()?;
+        let mut tags = Tags {
+            own: self.device_tags(),
+            peers: peers.iter().map(|p| device_tag(&p.device_id)).collect(),
+        };
+        tags.peers.retain(|t| !tags.own.contains(t));
+        Ok(tags)
+    }
+
+    fn prune_backups(&self, dir: &Path, now: i64) -> Result<Vec<String>> {
+        prune_library(
+            dir,
+            now,
+            self.library_id()?.as_deref(),
+            &self.backup_tags()?,
+        )
     }
 
     /// Zielordner der Sicherungen: der gewählte, sonst `default_dir`.
@@ -380,8 +576,8 @@ impl crate::Store {
         let dir = self.backup_dir(default_dir);
         // Anhänge zuerst: Sie ändern sich nie und werden nur ergänzt, nie neu kopiert.
         self.mirror_attachments(&dir)?;
-        let info = create(&self.conn, &dir, reason, now)?;
-        prune(&dir, now)?;
+        let info = create(&self.conn, &dir, reason, now, self.device_id())?;
+        self.prune_backups(&dir, now)?;
         Ok(info)
     }
 
@@ -425,7 +621,26 @@ impl crate::Store {
 
     /// Spielt eine Sicherung in die laufende Datenbank zurück. Vorher wird der aktuelle Stand
     /// gesichert; ein älteres Schema wird danach migriert.
-    pub fn restore_backup(&mut self, default_dir: &Path, file_name: &str, now: i64) -> Result<()> {
+    ///
+    /// Danach ist das Gerät nicht mehr im Verbund und hat eine **neue Gerätekennung**
+    /// (Entscheidung R23): Sie kommt unmittelbar vor dem Ersetzen in die `device.json` in
+    /// `config_dir`, zusammen mit dem Höchststand der bisherigen, und der Store arbeitet sofort
+    /// damit. Scheitert etwas, bevor die Bibliothek ersetzt ist, behält sie Kennung und
+    /// Gegenstellen. Andere Geräte kennen vom Protokoll dieses Geräts
+    /// womöglich mehr als die Sicherung; unter der alten Kennung stießen neue Einträge auf schon
+    /// vergebene `seq` und kämen nie an. Was nach der Sicherung unter der alten Kennung entstand,
+    /// kommt beim erneuten Koppeln als fremder Eintrag zurück. Das gilt auch, wenn der Store
+    /// gerade ohne Gerät läuft, weil `device.json` beim Start nicht zu lesen war: Lässt sie sich
+    /// weder lesen noch ersetzen, wird nicht zurückgespielt. Ohne Gerät bleibt es nur, wenn es die
+    /// Datei nicht gibt und sie sich nicht anlegen lässt. Liefert die Gerätekennung, mit der der
+    /// Store jetzt arbeitet.
+    pub fn restore_backup(
+        &mut self,
+        default_dir: &Path,
+        config_dir: &Path,
+        file_name: &str,
+        now: i64,
+    ) -> Result<String> {
         let dir = self.backup_dir(default_dir);
         let src = path_of(&dir, file_name)?;
         let version = verify(&src)?;
@@ -436,22 +651,58 @@ impl crate::Store {
             )));
         }
         self.mirror_attachments(&dir)?;
-        create(&self.conn, &dir, Reason::BeforeRestore, now)?;
+        create(
+            &self.conn,
+            &dir,
+            Reason::BeforeRestore,
+            now,
+            self.device_id(),
+        )?;
         // Ältere Sicherungen tragen noch keine Kennung; die Bibliothek behält dann ihre. Die
         // Sicherungsorte gelten wie heute eingestellt, nicht wie zur Zeit der Sicherung: Sonst
         // schaltete das Zurückspielen den zweiten Sicherungsort still ab.
-        let id = self.library_id()?;
+        let id = self.ensure_library_id()?;
         let kept: Vec<_> = [DIR_SETTING, crate::second::DIR_SETTING]
             .into_iter()
             .map(|k| Ok((k, self.get_setting(k)?)))
             .collect::<Result<_>>()?;
-        self.conn.restore(
+        // Neue Gerätekennung (R23) erst jetzt, wenn alles Übrige vorbereitet ist, aber vor dem
+        // Ersetzen: Nie darf die zurückgespielte Bibliothek mit der alten Kennung laufen, deren
+        // `seq`-Werte andere Geräte schon kennen. Umgekehrt soll die alte Bibliothek ihre
+        // Kennung behalten: Mit einer neuen wiesen ihre Gegenstellen sie ab. Scheitert das
+        // Speichern, ist nichts geändert; scheitert das Ersetzen (SQLite nimmt es dann ganz
+        // zurück), steht in der Bibliothek weiter die alte Kennung. Die zurückgespielte nennt bis
+        // `begin` ebenfalls eine frühere: Stürzt es dort ab, liegt sie hinter deren Höchststand
+        // und bekommt beim Öffnen wieder eine neue.
+        let restored = library_id_of(&src).unwrap_or_else(|| id.clone());
+        let new = device::new_id();
+        let assigned = device::assign_new(config_dir, self, &restored, &new).map_err(|e| {
+            Error::Invalid(tr!(
+                "Die neue Gerätekennung ließ sich nicht speichern, die Sicherung wurde nicht zurückgespielt: {e}",
+                "The new device ID could not be saved, the backup was not restored: {e}"
+            ))
+        })?;
+        let replaced = self.conn.restore(
             rusqlite::MAIN_DB,
             &src,
             None::<fn(rusqlite::backup::Progress)>,
-        )?;
+        );
+        if let Err(e) = replaced {
+            if let Err(e) = device::record(config_dir, self) {
+                eprintln!("weile: Stand der Gerätekennung nicht gespeichert: {e}");
+            }
+            return Err(e.into());
+        }
+        self.renew_generation();
+        // Sofort und ohne Fehlerweg; `refresh_after_restore` lädt danach die Uhr dazu.
+        if assigned {
+            self.stamper.rename(&new);
+            self.former_devices = device::known_ids(config_dir, &restored);
+        }
+        // Der zurückgespielte Stand kennt Gegenstellen, die es nicht mehr gibt (oder nie gab).
+        device::begin(&self.conn, if assigned { &new } else { "" })?;
         crate::db::migrate(&mut self.conn)?;
-        if let (Some(id), None) = (id, self.library_id()?) {
+        if self.library_id()?.is_none() {
             self.set_setting(crate::LIBRARY_ID_SETTING, &serde_json::Value::String(id))?;
         }
         for (key, value) in kept {
@@ -460,8 +711,8 @@ impl crate::Store {
         }
         self.refresh_after_restore()?;
         self.restore_attachments(&dir)?;
-        prune(&dir, now)?;
-        Ok(())
+        self.prune_backups(&dir, now)?;
+        Ok(self.device_id().to_string())
     }
 }
 

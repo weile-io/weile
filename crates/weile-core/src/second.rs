@@ -7,6 +7,8 @@
 //! - Jede Kopie geht über eine temporäre Datei und wird mit [`backup::verify`] geprüft.
 //! - Aufgeräumt wird im zweiten Ordner nach derselben Regel wie lokal, aber nur unter den eigenen
 //!   Sicherungen. Liegen dort Sicherungen einer anderen Bibliothek, bleiben sie unangetastet.
+//!   Kopien dieser Bibliothek von einem anderen Gerät oder ohne Gerätekürzel bleiben 12 Monate, dann
+//!   gehen auch sie; nur von einem gekoppelten Gerät bleibt die neueste.
 //! - Fehlt der zweite Ordner (Laufwerk nicht eingehängt), wird er **nicht** angelegt: Sonst
 //!   landete die „externe“ Kopie unbemerkt auf der lokalen Platte.
 
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backup::{self, BackupInfo};
+use crate::backup::{self, BackupInfo, Tags};
 use crate::{tr, Error, Result};
 
 /// Einstellung mit dem zweiten Ordner (JSON-String, leer = aus).
@@ -87,6 +89,9 @@ fn mirror_tree(src: &Path, dst: &Path) -> Result<usize> {
         let entry = entry?;
         let (from, to) = (entry.path(), dst.join(entry.file_name()));
         let kind = entry.file_type()?;
+        if entry.file_name() == crate::attachments::PART_DIR {
+            continue;
+        }
         if kind.is_dir() {
             copied += mirror_tree(&from, &to)?;
         } else if kind.is_file() && !entry.file_name().to_string_lossy().ends_with(".tmp") {
@@ -169,16 +174,37 @@ fn remove_stale_tmp(second_dir: &Path) {
 
 /// Gleicht den zweiten Ordner mit dem lokalen Backup-Ordner ab: Anhänge ergänzen, fehlende (oder
 /// unvollständige) eigene Sicherungen kopieren und prüfen, dann eigene Sicherungen aufräumen.
-pub fn sync(library_id: &str, local_dir: &Path, second_dir: &Path, now: i64) -> Result<SyncReport> {
+pub fn sync(
+    library_id: &str,
+    tags: &Tags,
+    local_dir: &Path,
+    second_dir: &Path,
+    now: i64,
+) -> Result<SyncReport> {
     if !second_dir.is_dir() {
         return Err(unreachable(second_dir));
     }
     remove_stale_tmp(second_dir);
     let mut report = SyncReport::default();
+    // Im zweiten Ordner liegen vielleicht Sicherungen anderer Geräte derselben Bibliothek (nach
+    // einem Beitritt tragen sie dieselbe Kennung): Nach der Aufbewahrung aufgeräumt wird nur, was
+    // ein Kürzel dieses Geräts trägt.
+    let own =
+        |b: &BackupInfo| backup::device_of(&b.file_name).is_some_and(|tag| tags.own.contains(&tag));
+    // Älter als jede Aufbewahrung: Die braucht auch ein anderes Gerät nicht mehr. Ist die eigene
+    // Kennung gerade nicht bekannt, könnte jedes Kürzel das eigene sein.
+    let newest = tags.newest_of_peers(&backup::list(second_dir)?);
+    let expired = |b: &BackupInfo| {
+        let foreign = match backup::device_of(&b.file_name) {
+            Some(_) => !tags.own.is_empty() && !own(b) && !newest.contains(&b.file_name),
+            None => true,
+        };
+        foreign && now - b.created_at > backup::LONGEST_KEEP_MS
+    };
     // Erst die Sicherungen (das Wichtigste), dann die Anhänge: Ein Anhang, den der Sync-Dienst
     // gerade festhält, soll die Kopie der Datenbank nicht verhindern.
     for b in backup::list(local_dir)? {
-        if !is_ours(local_dir, &b, library_id) {
+        if expired(&b) || !is_ours(local_dir, &b, library_id) {
             continue;
         }
         let Some(name) = target_name(second_dir, &b, library_id) else {
@@ -192,8 +218,15 @@ pub fn sync(library_id: &str, local_dir: &Path, second_dir: &Path, now: i64) -> 
         }
         report.copied.push(name);
     }
-    report.removed =
-        backup::prune_matching(second_dir, now, |b| is_ours(second_dir, b, library_id))?;
+    report.removed = backup::prune_matching(second_dir, now, |b| {
+        own(b) && is_ours(second_dir, b, library_id)
+    })?;
+    for b in backup::list(second_dir)? {
+        if expired(&b) && is_ours(second_dir, &b, library_id) {
+            std::fs::remove_file(second_dir.join(&b.file_name))?;
+            report.removed.push(b.file_name);
+        }
+    }
     report.attachments_copied = mirror_tree(
         &local_dir.join("attachments"),
         &second_dir.join("attachments"),
