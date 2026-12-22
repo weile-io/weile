@@ -510,6 +510,170 @@ stale: boolean,
 error: string | null, };
 
 /**
+ * Ergebnis einer Prüfung, siehe [`CheckReport`].
+ */
+export type SyncCheckReport = { 
+/**
+ * Beide Geräte haben (nach der Reparatur) denselben Stand.
+ */
+equal: boolean, documents: number, people: number, attachments: number, repaired: number, 
+/**
+ * So viele Einträge weichen weiter ab.
+ */
+differing: number, checkedAt: number, };
+
+/**
+ * Weg, auf dem sich dieses Gerät mit einem anderen verbindet.
+ */
+export type SyncConnectMode = "join" | "reconnect";
+
+/**
+ * Ergebnis des Verbindens.
+ */
+export type SyncConnected = { 
+/**
+ * Die Bibliothek wurde ersetzt; die Oberfläche lädt neu.
+ */
+joined: boolean, 
+/**
+ * Die Bibliothek ist ersetzt, aber danach ging etwas schief. Weile zeigt es auch als Meldung nach
+ * dem Neuladen.
+ */
+warning: SyncFailure | null, };
+
+/**
+ * Was die Oberfläche bekommt, wenn ein Sync-Befehl scheitert.
+ */
+export type SyncFailure = { kind: SyncFailureKind, 
+/**
+ * Fertiger Text für den Nutzer.
+ */
+message: string, 
+/**
+ * Name des Geräts, auf dem dieses noch in der Liste steht und von Hand zu entfernen ist.
+ */
+stillPaired: string | null, };
+
+/**
+ * Art eines [`SyncFailure`].
+ */
+export type SyncFailureKind = "not_available" | "busy" | "cancelled" | "too_late" | "interrupted" | "bad_address" | "not_found" | "unreachable" | "other_library" | "pairing_closed" | "peer_busy" | "declined" | "removed" | "key_conflict" | "not_paired" | "version_mismatch" | "behind_own_history" | "damaged" | "still_editing" | "not_running" | "not_connected" | "no_report" | "keychain_unavailable" | "key_missing" | "key_unusable" | "port_in_use" | "no_device_id" | "no_library_id" | "library_unavailable" | "other";
+
+/**
+ * Ein Gerät im Netz.
+ */
+export type SyncFound = { deviceId: string, name: string, 
+/**
+ * Es hat (nach eigenen Angaben) dieselbe Bibliothek.
+ */
+sameLibrary: boolean, paired: boolean, };
+
+/**
+ * Stand eines Beitritts, siehe [`JoinPhase`].
+ */
+export type SyncJoinProgress = { "phase": "waiting_for_code" } | { "phase": "snapshot", done: number, total: number, } | { "phase": "replacing" } | { "phase": "attachments", left: number, };
+
+/**
+ * Eine Kopplung, deren Code der Nutzer vergleicht.
+ */
+export type SyncPairing = { code: string, name: string, 
+/**
+ * Hier bestätigt; es fehlt nur noch die Antwort auf dem anderen Gerät.
+ */
+confirmed: boolean, };
+
+/**
+ * Wie [`PeerProblem`], mit Typ für die Oberfläche.
+ */
+export type SyncPeerProblem = "unreachable" | "refused_there" | "device_id_changed" | "paused" | "behind_own_history" | "other";
+
+/**
+ * Eine gekoppelte Gegenstelle, siehe [`PeerStatus`].
+ */
+export type SyncPeerView = { deviceId: string, name: string, connected: boolean, lastSync: number | null, lastSeen: number | null, 
+/**
+ * Text, wenn die Versionen nicht zusammenpassen.
+ */
+paused: string | null, 
+/**
+ * Rohtext für „Einzelheiten“; was los ist, sagt `problem`. Er bleibt nach einem Neustart
+ * stehen, `problem` nicht.
+ */
+lastError: string, problem: SyncPeerProblem | null, clockSkewMs: number | null, openConflicts: number, openQuestions: number, rejectedAttempts: number, };
+
+/**
+ * Warum der Abgleich nicht läuft, damit die Oberfläche den passenden Ausweg anbieten kann.
+ */
+export type SyncStartProblem = "keychain_unavailable" | "key_missing" | "key_unusable" | "port_in_use" | "no_device_id" | "no_library_id" | "other";
+
+/**
+ * Zustand für die Ansicht „Sync“.
+ */
+export type SyncStatus = { 
+/**
+ * In dieser Umgebung vorhanden; sonst hat alles Übrige keine Bedeutung.
+ */
+available: boolean, enabled: boolean, paused: boolean, 
+/**
+ * Der Knoten lauscht.
+ */
+running: boolean, port: number, defaultPort: number, 
+/**
+ * Name, unter dem andere dieses Gerät sehen.
+ */
+name: string, 
+/**
+ * Warum der Abgleich nicht läuft, obwohl er soll, oder nicht einzuschalten war.
+ */
+error: string | null, 
+/**
+ * Art zu `error`, wird mit ihm gesetzt und gelöscht.
+ */
+problem: SyncStartProblem | null, 
+/**
+ * Der Abgleich läuft, aber Geräte finden sich hier nicht von selbst (mDNS geht nicht).
+ */
+discoveryError: string | null, 
+/**
+ * Ein anderes Gerät hat dieses aus dem Verbund entfernt. Nur bei laufendem Knoten bekannt.
+ */
+removedHere: boolean, 
+/**
+ * Vor der Anmeldung abgewiesene Verbindungen seit dem Start des Knotens.
+ */
+rejectedAttempts: number, 
+/**
+ * Bis dahin (ms seit 1970) werden Kopplungen angenommen.
+ */
+pairingUntil: number | null, 
+/**
+ * Ein Code ist zu vergleichen, wie im Ereignis `sync-pairing`.
+ */
+pairing: SyncPairing | null, 
+/**
+ * Ein Beitritt läuft, wie im Ereignis `sync-join-progress`.
+ */
+joining: SyncJoinProgress | null, 
+/**
+ * Beitreten, Wieder verbinden, Verlassen oder ein Wechsel der Bibliothek läuft; alles andere
+ * scheitert so lange mit `busy`.
+ */
+busy: boolean, peers: Array<SyncPeerView>, 
+/**
+ * Geräte, die sich im Netz melden. Ungeprüfte Angaben.
+ */
+found: Array<SyncFound>, openConflicts: number, openQuestions: number, 
+/**
+ * Dokumente in dieser Bibliothek (ohne Papierkorb).
+ */
+documents: number, };
+
+/**
+ * Ziel von `Manager::connect_new`.
+ */
+export type SyncTarget = { "kind": "found", deviceId: string, } | { "kind": "address", text: string, };
+
+/**
  * Eine Aufgabe: ein Checklisten-Block (`checkListItem`) in einem Dokument.
  */
 export type Task = { documentId: string, blockId: string, text: string, checked: boolean, 

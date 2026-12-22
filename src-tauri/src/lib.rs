@@ -25,9 +25,7 @@ mod reminders;
 mod second_backup;
 #[cfg(test)]
 mod setting_keys;
-// Bis die Befehle für die Oberfläche da sind, ist ein Teil unbenutzt.
 #[cfg(desktop)]
-#[allow(dead_code)]
 mod sync;
 mod windows;
 
@@ -107,7 +105,7 @@ fn open_and_start(app: &tauri::AppHandle) {
 }
 
 /// Die Datenbank ließ sich nicht öffnen: Meldung zeigen, dann beenden.
-fn fatal(app: &tauri::AppHandle, message: &str) {
+fn fatal<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: &str) {
     #[cfg(desktop)]
     {
         use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -478,7 +476,7 @@ fn get_setting(db: Db, key: String) -> CmdResult<Option<Value>> {
 /// oder gehören (wie `libraryId` und die zuletzt benutzte Gerätekennung) der Bibliothek selbst.
 fn is_protected(key: &str) -> bool {
     #[cfg(desktop)]
-    if mail::is_protected(key) {
+    if mail::is_protected(key) || sync::is_protected(key) {
         return true;
     }
     export_dir::is_protected(key)
@@ -687,7 +685,9 @@ async fn move_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<Option<lib
     ) else {
         return Ok(None);
     };
+    let mut alone = sync::exclusive(&app)?;
     close_doc_windows(&app).await?;
+    alone.rest().await;
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
@@ -719,7 +719,9 @@ async fn open_library(
             None => return Ok(library::OpenResult::Cancelled),
         }
     };
+    let mut alone = sync::exclusive(&app)?;
     close_doc_windows(&app).await?;
+    alone.rest().await;
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
@@ -735,8 +737,10 @@ async fn open_library(
 /// Nach der Rückfrage wegen einer fremden Sperre: trotzdem öffnen.
 #[tauri::command]
 async fn confirm_open_library(app: tauri::AppHandle, db: Db<'_>) -> CmdResult<library::OpenResult> {
+    let mut alone = sync::exclusive(&app)?;
     let target = library::take_pending(&app)?;
     close_doc_windows(&app).await?;
+    alone.rest().await;
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
@@ -797,14 +801,19 @@ async fn close_doc_windows(app: &tauri::AppHandle) -> CmdResult<()> {
 }
 
 /// Spielt ein Backup zurück. Die Oberfläche lädt danach neu. Notizfenster werden vorher
-/// geschlossen; was sie noch speichern, landet im Backup „vor Wiederherstellung“.
+/// geschlossen; was sie noch speichern, landet im Backup „vor Wiederherstellung“. Der Abgleich ist
+/// danach aus: Die Bibliothek ist ein neues Gerät außerhalb jedes Verbunds.
 #[tauri::command]
 async fn restore_backup(app: tauri::AppHandle, db: Db<'_>, file_name: String) -> CmdResult<()> {
+    let mut alone = sync::exclusive(&app)?;
     close_doc_windows(&app).await?;
+    alone.rest().await;
     let mut store = db
         .lock()
         .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+    let before = sync::Before::of(&store);
     backups::restore(&app, &mut store, &file_name, now())?;
+    alone.restored(&mut store, before);
     // Die Sicherung „vor Wiederherstellung“ gleich mitnehmen.
     second_backup::kick(&app);
     Ok(())
@@ -941,6 +950,8 @@ async fn create_library_from_backup(
     ) else {
         return Ok(library::OpenResult::Cancelled);
     };
+    // Vor dem Anlegen: „Beschäftigt“ soll keinen Ordner hinterlassen.
+    let mut alone = sync::exclusive(&app)?;
     // Pfade des alten Rechners gelten hier nicht (der zweite Sicherungsort bleibt: Er ist der Sinn).
     let reset = [
         weile_core::backup::DIR_SETTING,
@@ -950,7 +961,10 @@ async fn create_library_from_backup(
     let report = weile_core::library::create_from_backup(&file, &target, &reset)
         .map_err(|e| e.to_string())?;
     let opened = match close_doc_windows(&app).await {
-        Ok(()) => open_created_library(&app, &db, &target),
+        Ok(()) => {
+            alone.rest().await;
+            open_created_library(&app, &db, &target)
+        }
         Err(e) => Err(e),
     };
     let (result, old) = opened.inspect_err(|_| {
@@ -1723,7 +1737,39 @@ pub fn run() {
             #[cfg(desktop)]
             set_agent_port,
             agent_log,
-            clear_agent_log
+            clear_agent_log,
+            #[cfg(desktop)]
+            sync::sync_status,
+            #[cfg(desktop)]
+            sync::sync_enable,
+            #[cfg(desktop)]
+            sync::sync_retry,
+            #[cfg(desktop)]
+            sync::sync_new_key,
+            #[cfg(desktop)]
+            sync::sync_set_paused,
+            #[cfg(desktop)]
+            sync::sync_set_port,
+            #[cfg(desktop)]
+            sync::sync_set_name,
+            #[cfg(desktop)]
+            sync::sync_allow_pairing,
+            #[cfg(desktop)]
+            sync::sync_connect,
+            #[cfg(desktop)]
+            sync::sync_answer_pairing,
+            #[cfg(desktop)]
+            sync::sync_cancel_connect,
+            #[cfg(desktop)]
+            sync::sync_remove_peer,
+            #[cfg(desktop)]
+            sync::sync_leave,
+            #[cfg(desktop)]
+            sync::sync_check,
+            #[cfg(desktop)]
+            sync::sync_resync,
+            #[cfg(desktop)]
+            sync::sync_save_diagnostic
         ])
         .build(context)
         .expect("Fehler beim Start von Weile");
@@ -1815,5 +1861,13 @@ mod setting_tests {
         }
         assert!(is_protected(weile_core::sync::device::LAST_DEVICE_SETTING));
         assert!(!is_protected("language"));
+    }
+
+    /// Diese Einstellungen haben eigene Befehle, die auch den Knoten richten.
+    #[test]
+    fn sync_settings_are_protected() {
+        for key in ["syncEnabled", "syncPaused", "syncPort", "syncName"] {
+            assert!(is_protected(key), "{key}");
+        }
     }
 }

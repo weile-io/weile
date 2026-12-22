@@ -22,6 +22,22 @@ pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// Ein Abruf zur Zeit (Hintergrund und Knopf).
 static RUNNING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
 
+/// Solange es das gibt, wird nichts abgerufen.
+pub type Pause = tokio::sync::MutexGuard<'static, ()>;
+/// So lange darf ein laufender Abruf eine Pause aufhalten.
+const PAUSE_WAIT: Duration = Duration::from_secs(20);
+
+/// Hält den Abruf an, wartet dazu auf das Ende eines laufenden. Blockiert; nicht aus `async`.
+pub fn pause_blocking() -> Result<Pause, String> {
+    let pause = async { tokio::time::timeout(PAUSE_WAIT, RUNNING.lock()).await };
+    tauri::async_runtime::block_on(pause).map_err(|_| {
+        tr!(
+            "Weile ruft gerade Mail ab. Bitte gleich noch einmal versuchen.",
+            "Weile is fetching mail right now. Please try again in a moment."
+        )
+    })
+}
+
 /// Was die Einstellungen anzeigen.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MailInboxInfo"))]
@@ -327,6 +343,17 @@ pub fn is_protected(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Aus einem Blocking-Thread der Laufzeit, wie beim Beitritt.
+    #[test]
+    fn pause_keeps_others_out() {
+        let task = tauri::async_runtime::spawn_blocking(|| {
+            let pause = pause_blocking().unwrap();
+            assert!(RUNNING.try_lock().is_err());
+            drop(pause);
+        });
+        tauri::async_runtime::block_on(task).unwrap();
+    }
 
     #[test]
     fn protects_its_settings() {

@@ -143,6 +143,11 @@ fn lock_dir(st: &State, d: &Path) {
     }
 }
 
+/// Wie [`lock_dir`] für den aktuellen Ordner: Nach einem Beitritt liegt dort eine andere Bibliothek.
+pub fn lock_current<R: Runtime>(app: &AppHandle<R>) {
+    lock_dir(&app.state::<State>(), &dir(app));
+}
+
 /// Öffnet die Bibliothek in `d` unter ihrer Gerätekennung (`weile_core::sync::device`).
 fn open_at(st: &State, d: &Path, origin: Origin) -> Result<(Store, Vec<String>), String> {
     if *d == st.default_dir {

@@ -77,6 +77,11 @@ fn generate() -> String {
     c.visit::<crate::agent::Status>();
     c.visit::<crate::backups::Status>();
     c.visit::<crate::library::OpenResult>();
+    c.visit::<crate::sync::SyncStatus>();
+    c.visit::<crate::sync::Target>();
+    c.visit::<crate::sync::ConnectMode>();
+    c.visit::<crate::sync::SyncConnected>();
+    c.visit::<crate::sync::SyncCheckReport>();
     let mut out = HEADER.to_string();
     for decl in c.decls.values() {
         out.push('\n');

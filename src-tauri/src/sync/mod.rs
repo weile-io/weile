@@ -8,23 +8,36 @@
 //! Einstellungen je Bibliothek und Gerät: `syncEnabled`, `syncPaused`, `syncPort`, `syncName`
 //! (`library::DEVICE_SETTINGS`). Der private Schlüssel steht nie dort.
 
+mod commands;
 mod dial;
+mod failure;
 mod keys;
 mod manager;
+mod target;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager as _, Runtime};
-use weile_sync::{JoinPhase, PeerProblem, PeerStatus};
+use weile_sync::{CheckReport, JoinPhase, PeerProblem, PeerStatus};
 
 use crate::env::Env;
+pub use commands::*;
+pub use failure::SyncFailure;
 use keys::SystemKeys;
-pub use manager::Manager;
+pub use manager::{is_protected, Before, Exclusive, Manager};
+pub use target::Target;
+use weile_core::tr;
 
 /// Der Zustand (`Manager::status`) ist neu.
 pub const EVENT_CHANGED: &str = "sync-changed";
+/// Ein Code ist zu vergleichen ([`PairingView`]) oder nicht mehr (`null`).
+pub const EVENT_PAIRING: &str = "sync-pairing";
+/// Fortschritt eines Beitritts ([`JoinProgress`]).
+pub const EVENT_JOIN: &str = "sync-join-progress";
+/// Bis zu so viele geänderte Dokumente werden einzeln gemeldet, mehr auf einmal.
+const MAX_DOCUMENT_EVENTS: usize = 20;
 
 /// Ordner der offenen Bibliothek und der App.
 #[derive(Debug, Clone)]
@@ -35,9 +48,22 @@ pub struct Paths {
     pub config_dir: PathBuf,
 }
 
-/// Empfänger der Ereignisse des Managers. `emit` darf nicht blockieren.
+/// Die App aus Sicht des Managers: Empfänger der Ereignisse, und was sie um einen Beitritt herum tut.
 pub trait Sink: Send + Sync {
+    /// Darf nicht blockieren.
     fn emit(&self, e: SyncEvent);
+
+    /// Gleich wird die Bibliothek ersetzt: anhalten, was dabei nicht laufen darf. Darf blockieren. Bei
+    /// einem Fehler läuft alles weiter, und es wird nicht beigetreten.
+    fn join_begins(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Der Beitritt ist zu Ende, die Bibliothek offen; `replaced`: Es ist die neue. Darf blockieren.
+    fn join_ended(&self, _replaced: bool) {}
+
+    /// Es ließ sich keine Bibliothek mehr öffnen.
+    fn library_unavailable(&self, _reason: &str) {}
 }
 
 /// Hinweis, was neu zu lesen ist.
@@ -51,7 +77,7 @@ pub enum SyncEvent {
     Documents(Vec<String>),
     People,
     Calendars,
-    JoinProgress(JoinPhase),
+    JoinProgress(JoinProgress),
 }
 
 /// Eine Kopplung, deren Code der Nutzer vergleicht.
@@ -61,6 +87,87 @@ pub enum SyncEvent {
 pub struct PairingView {
     pub code: String,
     pub name: String,
+    /// Hier bestätigt; es fehlt nur noch die Antwort auf dem anderen Gerät.
+    pub confirmed: bool,
+}
+
+/// Stand eines Beitritts, siehe [`JoinPhase`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SyncJoinProgress"))]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum JoinProgress {
+    /// Verbinden und Code vergleichen.
+    WaitingForCode,
+    /// Bytes; `total` 0: Das andere Gerät bereitet die Bibliothek noch vor.
+    Snapshot { done: u64, total: u64 },
+    /// Sichern und Ersetzen; ab hier lässt sich nicht mehr abbrechen.
+    Replacing,
+    /// So viele Anhänge fehlen noch.
+    Attachments { left: usize },
+}
+
+impl From<JoinPhase> for JoinProgress {
+    fn from(p: JoinPhase) -> Self {
+        match p {
+            JoinPhase::WaitingForCode => Self::WaitingForCode,
+            JoinPhase::Snapshot { done, total } => Self::Snapshot { done, total },
+            JoinPhase::Replacing => Self::Replacing,
+            JoinPhase::Attachments { left } => Self::Attachments { left },
+        }
+    }
+}
+
+/// Weg, auf dem sich dieses Gerät mit einem anderen verbindet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SyncConnectMode"))]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectMode {
+    /// Die Bibliothek des anderen Geräts übernehmen; die hiesige wird ersetzt.
+    Join,
+    /// Gleiche Bibliothek: koppeln und zusammenführen.
+    Reconnect,
+}
+
+/// Ergebnis des Verbindens.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConnected {
+    /// Die Bibliothek wurde ersetzt; die Oberfläche lädt neu.
+    pub joined: bool,
+    /// Die Bibliothek ist ersetzt, aber danach ging etwas schief. Weile zeigt es auch als Meldung nach
+    /// dem Neuladen.
+    pub warning: Option<SyncFailure>,
+}
+
+/// Ergebnis einer Prüfung, siehe [`CheckReport`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SyncCheckReport {
+    /// Beide Geräte haben (nach der Reparatur) denselben Stand.
+    pub equal: bool,
+    pub documents: usize,
+    pub people: usize,
+    pub attachments: usize,
+    pub repaired: usize,
+    /// So viele Einträge weichen weiter ab.
+    pub differing: usize,
+    pub checked_at: i64,
+}
+
+impl From<&CheckReport> for SyncCheckReport {
+    fn from(r: &CheckReport) -> Self {
+        Self {
+            equal: r.equal,
+            documents: r.documents,
+            people: r.people,
+            attachments: r.attachments,
+            repaired: r.repaired,
+            differing: r.differing.len(),
+            checked_at: r.checked_at,
+        }
+    }
 }
 
 /// Zustand für die Ansicht „Sync“.
@@ -90,6 +197,13 @@ pub struct SyncStatus {
     pub rejected_attempts: u32,
     /// Bis dahin (ms seit 1970) werden Kopplungen angenommen.
     pub pairing_until: Option<i64>,
+    /// Ein Code ist zu vergleichen, wie im Ereignis `sync-pairing`.
+    pub pairing: Option<PairingView>,
+    /// Ein Beitritt läuft, wie im Ereignis `sync-join-progress`.
+    pub joining: Option<JoinProgress>,
+    /// Beitreten, Wieder verbinden, Verlassen oder ein Wechsel der Bibliothek läuft; alles andere
+    /// scheitert so lange mit `busy`.
+    pub busy: bool,
     pub peers: Vec<SyncPeerView>,
     /// Geräte, die sich im Netz melden. Ungeprüfte Angaben.
     pub found: Vec<SyncFound>,
@@ -202,16 +316,94 @@ pub struct SyncFound {
 
 pub type State = Arc<Manager>;
 
-/// Reicht Ereignisse an die Oberfläche. Eingespieltes, Kopplung und Beitritt folgen mit den
-/// Befehlen (Aufgabe 7); vorher lässt sich der Abgleich nicht einschalten.
-struct AppSink<R: Runtime>(AppHandle<R>);
+/// Bindet den Manager an die App.
+struct AppSink<R: Runtime> {
+    app: AppHandle<R>,
+    /// Was während eines Beitritts ruht.
+    resting: Mutex<Option<Resting>>,
+}
+
+struct Resting {
+    /// Solange es das gibt, holt niemand Mail ab.
+    _mail: crate::mail::Pause,
+    /// Zweiter Sicherungsort der bisherigen Bibliothek.
+    second: crate::second_backup::Paths,
+}
+
+/// Payloads von `documents-changed` für diese Dokumente; `""` heißt: alles neu laden.
+fn document_events(ids: Vec<String>) -> Vec<String> {
+    if ids.len() > MAX_DOCUMENT_EVENTS {
+        vec![String::new()]
+    } else {
+        ids
+    }
+}
 
 impl<R: Runtime> Sink for AppSink<R> {
     fn emit(&self, e: SyncEvent) {
-        if e == SyncEvent::Status {
-            let _ = self.0.emit(EVENT_CHANGED, ());
+        let app = &self.app;
+        let _ = match e {
+            SyncEvent::Status => app.emit(EVENT_CHANGED, ()),
+            SyncEvent::Pairing(view) => app.emit(EVENT_PAIRING, view),
+            SyncEvent::JoinProgress(progress) => app.emit(EVENT_JOIN, progress),
+            SyncEvent::Documents(ids) => document_events(ids)
+                .into_iter()
+                .try_for_each(|id| app.emit(crate::agent::EVENT_CHANGED, id)),
+            // Dafür gibt es kein eigenes Ereignis; auch die Personen laden darauf neu.
+            SyncEvent::People => app.emit(crate::agent::EVENT_CHANGED, ""),
+            SyncEvent::Calendars => app.emit(crate::calendar::EVENT_CHANGED, ()),
+        };
+    }
+
+    fn join_begins(&self) -> Result<(), String> {
+        let app = &self.app;
+        crate::windows::close_all_blocking(app)?;
+        // Eine Mail, die noch in die alte Bibliothek käme, wäre im Postfach schon wegsortiert.
+        let mail = crate::mail::pause_blocking()?;
+        let second = {
+            let db = app.state::<crate::SharedStore>();
+            let mut store = db
+                .lock()
+                .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+            crate::second_backup::paths(app, &mut store)
+        };
+        // Zuletzt: Danach scheitert nichts mehr.
+        crate::agent::pause(app)?;
+        *self.resting() = Some(Resting {
+            _mail: mail,
+            second,
+        });
+        Ok(())
+    }
+
+    fn join_ended(&self, replaced: bool) {
+        let app = &self.app;
+        crate::library::lock_current(app);
+        crate::agent::init(app);
+        let resting = self.resting().take();
+        if replaced {
+            // Die Sicherung „vor Sync“ gehört noch zur alten Bibliothek.
+            crate::second_backup::sync_closed(app, resting.and_then(|r| r.second));
+            crate::second_backup::kick(app);
         }
     }
+
+    fn library_unavailable(&self, reason: &str) {
+        crate::fatal(&self.app, reason);
+    }
+}
+
+impl<R: Runtime> AppSink<R> {
+    fn resting(&self) -> std::sync::MutexGuard<'_, Option<Resting>> {
+        self.resting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Beginnt einen Wechsel der Bibliothek, siehe [`Exclusive`].
+pub fn exclusive<R: Runtime>(app: &AppHandle<R>) -> Result<Exclusive, String> {
+    Ok(app.state::<State>().exclusive()?)
 }
 
 /// Legt den Manager an (die Bibliothek ist offen) und startet den Abgleich im Hintergrund, falls er
@@ -233,7 +425,10 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     let manager = Manager::new(
         app.state::<crate::SharedStore>().inner().clone(),
         Arc::new(keys),
-        Arc::new(AppSink(app.clone())),
+        Arc::new(AppSink {
+            app: app.clone(),
+            resting: Mutex::new(None),
+        }),
         paths,
         env,
         true,
@@ -248,5 +443,34 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
     if let Some(manager) = app.try_state::<State>() {
         tauri::async_runtime::block_on(manager.shutdown());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_documents_are_one_event() {
+        let ids = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        assert_eq!(document_events(ids(20)), ids(20));
+        assert_eq!(document_events(ids(21)), [""]);
+        assert!(document_events(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn views_as_json() {
+        let json = |v: JoinProgress| serde_json::to_value(v).unwrap();
+        let snapshot = JoinPhase::Snapshot { done: 1, total: 2 };
+        assert_eq!(
+            json(snapshot.into()),
+            serde_json::json!({"phase": "snapshot", "done": 1, "total": 2})
+        );
+        assert_eq!(
+            json(JoinProgress::WaitingForCode),
+            serde_json::json!({"phase": "waiting_for_code"})
+        );
+        let mode: ConnectMode = serde_json::from_str("\"reconnect\"").unwrap();
+        assert_eq!(mode, ConnectMode::Reconnect);
     }
 }

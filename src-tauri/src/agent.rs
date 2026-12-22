@@ -95,7 +95,8 @@ fn save(store: &SharedStore, key: &str, value: Value) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Liest die Einstellungen und startet den Server, falls eingeschaltet. Aufruf beim Start.
+/// Liest die Einstellungen und startet den Server, falls eingeschaltet. Aufruf beim Start und nach
+/// [`pause`].
 pub fn init<R: Runtime>(app: &AppHandle<R>) {
     let store = store_of(app);
     let enabled = setting(&store, KEY_ACCESS)
@@ -252,6 +253,14 @@ fn stop(agent: &mut Agent) {
         r.stop();
     }
     agent.status.error = None;
+}
+
+/// Hält den Server an, ohne die Einstellung zu ändern: Gleich wird die Bibliothek ersetzt (Beitritt).
+/// [`init`] startet ihn danach wieder, falls er eingeschaltet ist.
+pub fn pause<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let state = app.state::<State>();
+    stop(&mut *state.lock().map_err(|e| e.to_string())?);
+    Ok(())
 }
 
 pub fn status<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {

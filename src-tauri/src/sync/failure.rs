@@ -1,0 +1,214 @@
+//! Fehler der Sync-Befehle: Art für die Oberfläche und Text für den Nutzer.
+
+use serde::Serialize;
+use weile_core::tr;
+use weile_sync::{RejectCode, SyncError};
+
+/// Was die Oberfläche bekommt, wenn ein Sync-Befehl scheitert.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFailure {
+    pub kind: SyncFailureKind,
+    /// Fertiger Text für den Nutzer.
+    pub message: String,
+    /// Name des Geräts, auf dem dieses noch in der Liste steht und von Hand zu entfernen ist.
+    pub still_paired: Option<String>,
+}
+
+/// Art eines [`SyncFailure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SyncFailureKind {
+    /// Sync gibt es in dieser Umgebung nicht.
+    NotAvailable,
+    /// Hier läuft gerade ein Beitritt, ein Bibliothekswechsel oder etwas anderes, das allein laufen muss.
+    Busy,
+    /// Vom Nutzer abgebrochen.
+    Cancelled,
+    /// Zum Abbrechen ist es zu spät: Die Bibliothek wird schon ersetzt oder die Geräte sind gekoppelt.
+    TooLate,
+    /// Ein anderer Ablauf oder das Beenden der App kam dazwischen.
+    Interrupted,
+    /// Die eingegebene Adresse ist keine.
+    BadAddress,
+    /// Das gewählte Gerät meldet sich nicht mehr im Netz.
+    NotFound,
+    Unreachable,
+    /// Das andere Gerät hat eine andere Bibliothek: Statt „Wieder verbinden“ hilft nur Beitreten.
+    OtherLibrary,
+    /// Auf dem anderen Gerät ist „Gerät hinzufügen“ nicht (mehr) offen.
+    PairingClosed,
+    /// Auf dem anderen Gerät läuft schon eine Kopplung oder ein Beitritt.
+    PeerBusy,
+    /// Der Code wurde auf einem der Geräte abgelehnt.
+    Declined,
+    /// Der Schlüssel dieses Geräts oder des anderen ist im Verbund entfernt.
+    Removed,
+    /// Ein Gerät steht beim anderen noch unter einem früheren Schlüssel und ist dort zu entfernen.
+    KeyConflict,
+    /// Das andere Gerät hat dieses nicht (mehr) gekoppelt.
+    NotPaired,
+    /// Verschiedene Weile-Versionen.
+    VersionMismatch,
+    /// Eine Seite ist hinter ihrem eigenen Stand (alte Kopie der Bibliothek).
+    BehindOwnHistory,
+    /// Die Datenbank ist beschädigt.
+    Damaged,
+    /// Gerade wird noch geschrieben; gleich noch einmal prüfen.
+    StillEditing,
+    /// Der Abgleich ist aus oder pausiert.
+    NotRunning,
+    /// Zu diesem Gerät besteht keine Verbindung.
+    NotConnected,
+    /// Für dieses Gerät gibt es noch keinen Prüfbericht.
+    NoReport,
+    KeychainUnavailable,
+    KeyMissing,
+    KeyUnusable,
+    PortInUse,
+    NoDeviceId,
+    NoLibraryId,
+    /// Es ist keine Bibliothek mehr offen; die App meldet das selbst und beendet sich.
+    LibraryUnavailable,
+    /// Nur `message` hilft weiter.
+    Other,
+}
+
+use SyncFailureKind as Kind;
+
+impl SyncFailure {
+    pub fn new(kind: SyncFailureKind, message: String) -> Self {
+        Self {
+            kind,
+            message,
+            still_paired: None,
+        }
+    }
+
+    pub fn busy() -> Self {
+        Self::new(
+            Kind::Busy,
+            tr!(
+                "Weile wechselt gerade die Bibliothek oder verbindet Geräte. Bitte warten, bis das fertig ist.",
+                "Weile is switching the library or connecting devices right now. Please wait until that has finished."
+            ),
+        )
+    }
+
+    pub fn cancelled() -> Self {
+        Self::new(Kind::Cancelled, tr!("Abgebrochen", "Cancelled"))
+    }
+
+    pub fn interrupted() -> Self {
+        Self::new(
+            Kind::Interrupted,
+            tr!(
+                "Das wurde unterbrochen. Bitte noch einmal versuchen.",
+                "This was interrupted. Please try again."
+            ),
+        )
+    }
+
+    pub fn unreachable() -> Self {
+        Self::new(
+            Kind::Unreachable,
+            tr!(
+                "Das andere Gerät antwortet nicht. Bitte prüfen, ob beide im selben Netz sind, Sync dort läuft und die Firewall Weile durchlässt.",
+                "The other device does not answer. Please check that both are on the same network, that sync is running there and that the firewall lets Weile through."
+            ),
+        )
+    }
+}
+
+impl std::fmt::Display for SyncFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for SyncFailure {
+    fn from(message: String) -> Self {
+        Self::new(Kind::Other, message)
+    }
+}
+
+impl From<SyncFailure> for String {
+    fn from(e: SyncFailure) -> Self {
+        e.message
+    }
+}
+
+impl From<&SyncError> for SyncFailure {
+    fn from(e: &SyncError) -> Self {
+        use std::io::ErrorKind as K;
+        let kind = match e {
+            // Auch Dateifehler sind `Io`; hierher gehören nur die der Verbindung.
+            SyncError::Io(e) => match e.kind() {
+                K::ConnectionRefused
+                | K::ConnectionReset
+                | K::ConnectionAborted
+                | K::NotConnected
+                | K::BrokenPipe
+                | K::TimedOut
+                | K::UnexpectedEof
+                | K::HostUnreachable
+                | K::NetworkUnreachable
+                | K::NetworkDown
+                | K::AddrNotAvailable => Kind::Unreachable,
+                _ => Kind::Other,
+            },
+            SyncError::Rejected { code, message } => {
+                let kind = match code {
+                    Some(RejectCode::NotPaired | RejectCode::UnknownThere) => Kind::NotPaired,
+                    Some(RejectCode::Removed) => Kind::Removed,
+                    Some(RejectCode::OtherLibrary) => Kind::OtherLibrary,
+                    Some(RejectCode::KeyConflict | RejectCode::DeviceIdChanged) => {
+                        Kind::KeyConflict
+                    }
+                    Some(RejectCode::PairingClosed) => Kind::PairingClosed,
+                    Some(RejectCode::Busy) => Kind::PeerBusy,
+                    Some(RejectCode::Declined) => Kind::Declined,
+                    None => Kind::Other,
+                };
+                return Self::new(kind, message.clone());
+            }
+            SyncError::Paused(_) => Kind::VersionMismatch,
+            SyncError::BehindOwnHistory(_) => Kind::BehindOwnHistory,
+            SyncError::Damaged(_) => Kind::Damaged,
+            SyncError::StillEditing => Kind::StillEditing,
+            SyncError::Cancelled => return Self::cancelled(),
+            SyncError::Unavailable(_) => Kind::LibraryUnavailable,
+            SyncError::Tls(_) | SyncError::Protocol(_) | SyncError::Core(_) => Kind::Other,
+        };
+        Self::new(kind, e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_has_kind_and_text() {
+        let e = SyncError::Rejected {
+            code: Some(RejectCode::OtherLibrary),
+            message: "anders".into(),
+        };
+        let v = serde_json::to_value(SyncFailure::from(&e)).unwrap();
+        let expected = serde_json::json!({
+            "kind": "other_library", "message": "anders", "stillPaired": null
+        });
+        assert_eq!(v, expected);
+        let kind = |e: SyncError| SyncFailure::from(&e).kind;
+        assert_eq!(kind(SyncError::StillEditing), Kind::StillEditing);
+        assert_eq!(
+            kind(SyncError::Io(std::io::ErrorKind::ConnectionRefused.into())),
+            Kind::Unreachable
+        );
+        // Eine volle Platte ist kein Netzproblem.
+        let full = std::io::ErrorKind::StorageFull.into();
+        assert_eq!(kind(SyncError::Io(full)), Kind::Other);
+    }
+}
