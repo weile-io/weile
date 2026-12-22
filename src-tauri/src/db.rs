@@ -215,6 +215,8 @@ mod tests {
         // Speichert nur, ob Weile im Hintergrund weiterläuft. Das Fenster muss sich immer schließen
         // lassen.
         "answer_close",
+        // Schreibt in die Konfiguration von Claude Desktop, nicht in die Bibliothek.
+        "add_to_claude_desktop",
         // Einstellungen des Abgleichs und Kopplungen; nichts davon stammt aus dem Stand eines Fensters,
         // und der Manager reiht sie selbst.
         "sync_allow_pairing",

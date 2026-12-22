@@ -855,6 +855,9 @@ order; details in the sections named.
   the Store version's location on Windows comes from user reports. Claude Desktop is said to
   overwrite its file at times (also user reports); the button then appears again. There is no button
   to remove the entry.
+- **`attach_file` with content directly:** the tool promises 10 MB, but `rmcp` accepts requests of at
+  most 4 MiB (HTTP 413), so about 3 MB of file. Found on 22.12.2026, older than the bridge; through
+  the bridge the message misleadingly says that the call may have been carried out.
 - **Known reports about Claude Code:** in individual issues the `Authorization` header is not
   sent, or Claude Code falls back to OAuth. This did not happen with 2.1.340.
 - **Privacy:** whatever an agent reads leaves the machine (provider of the language model).

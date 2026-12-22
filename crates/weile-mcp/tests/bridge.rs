@@ -189,6 +189,38 @@ async fn large_attachment_comes_through() {
     f.remove_files();
 }
 
+/// Weile wird beendet (oder der Zugang ausgeschaltet), während es noch an einem Aufruf arbeitet. Der
+/// echte Server hat die Antwort dann schon als Ereignisstrom begonnen; die Brücke darf nicht auf
+/// dessen Fortsetzung warten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn call_ends_when_weile_stops_in_the_middle() {
+    let (f, config) = (fixture().await, Config::new());
+    config.points_to(&f);
+    f.allow_write.store(true, Ordering::Relaxed);
+    let c = claude(&config).await;
+    // Belegte Bibliothek: Der Aufruf kommt an, wird aber nicht fertig.
+    let store = f.store.clone();
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _guard = store.lock().unwrap();
+        locked.send(()).unwrap();
+        let _ = released.recv();
+    });
+    is_locked.recv().unwrap();
+    let running =
+        tokio::spawn(async move { call(&c, "create_note", json!({ "text": "x" })).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!running.is_finished());
+    drop(f);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(8), running).await;
+    drop(release);
+    holder.join().unwrap();
+    let r = r.expect("hängt").unwrap();
+    assert!(failed(&r), "{r:?}");
+    assert!(text(&r).contains("may have been carried out"), "{r:?}");
+}
+
 /// Weile nimmt den Aufruf an und stürzt ab, bevor es antwortet: Er kann gewirkt haben und darf
 /// deshalb nicht von selbst wiederholt werden.
 #[tokio::test]

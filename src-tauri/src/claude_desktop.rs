@@ -47,7 +47,7 @@ pub fn status(env: Env) -> Status {
         Env::Dev => "weile-dev",
     };
     let exe = std::env::current_exe().ok();
-    let program = exe.and_then(|exe| program_from(std::env::var_os("APPIMAGE"), exe));
+    let program = exe.and_then(|exe| program_from(appimage(), exe));
     let folders = user_folders();
     let added = |program: &String| folders.iter().all(|dir| contains(dir, name, program));
     Status {
@@ -79,13 +79,27 @@ pub fn install(env: Env) -> Result<(), String> {
         .try_for_each(|dir| add(dir, &status.name, &program))
 }
 
+/// `APPIMAGE` und `APPDIR`: Datei und Einhängepunkt eines AppImage.
+fn appimage() -> Option<(PathBuf, PathBuf)> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    Some((var("APPIMAGE")?, var("APPDIR")?))
+}
+
 /// Pfad zu Weile, der auch beim nächsten Start noch gilt. Ein AppImage hängt sich bei jedem Start
-/// woanders ein und nennt seine Datei in `APPIMAGE`; macOS startet eine App aus dem Download-Ordner
-/// aus einer Kopie an zufälliger Stelle („App Translocation“).
-fn program_from(appimage: Option<std::ffi::OsString>, exe: PathBuf) -> Option<String> {
-    let path = appimage.map(PathBuf::from).unwrap_or(exe);
-    let moved = path.iter().any(|part| part == "AppTranslocation");
-    (!moved).then(|| path.display().to_string())
+/// woanders ein und zählt mit seiner Datei (aber nur, wenn Weile wirklich darin steckt: Die Umgebung
+/// vererbt sich); macOS startet eine App aus dem Download-Ordner aus einer Kopie an zufälliger Stelle
+/// („App Translocation“).
+fn program_from(appimage: Option<(PathBuf, PathBuf)>, exe: PathBuf) -> Option<String> {
+    let path = match appimage {
+        Some((file, mounted)) if exe.starts_with(&mounted) => file,
+        _ => exe,
+    };
+    if path.iter().any(|part| part == "AppTranslocation") {
+        return None;
+    }
+    let path = path.display().to_string();
+    // So nennt Linux ein Programm, das ein Update ersetzt hat, während es läuft.
+    Some(path.strip_suffix(" (deleted)").unwrap_or(&path).into())
 }
 
 fn user_folders() -> Vec<PathBuf> {
@@ -403,7 +417,7 @@ mod tests {
         assert!(folders(&config, Some(&local)).is_empty());
         let usual = config.join("Claude");
         std::fs::create_dir_all(&usual).unwrap();
-        assert_eq!(folders(&config, None), [usual.clone()]);
+        assert_eq!(folders(&config, None), std::slice::from_ref(&usual));
         // Paket ist da, sein Ordner für Claude noch nicht.
         let package = local.join("Packages").join("Claude_pzs8sxrjxfjjc");
         std::fs::create_dir_all(&package).unwrap();
@@ -439,17 +453,23 @@ mod tests {
 
     #[test]
     fn program_for_claude_desktop_has_a_lasting_path() {
-        let from =
-            |appimage: Option<&str>, exe: &str| program_from(appimage.map(Into::into), exe.into());
-        let mounted = "/tmp/.mount_W/usr/bin/weile";
+        let from = |image: Option<(&str, &str)>, exe: &str| {
+            program_from(
+                image.map(|(file, dir)| (file.into(), dir.into())),
+                exe.into(),
+            )
+        };
+        let image = Some(("/home/x/Weile.AppImage", "/tmp/.mount_W"));
         assert_eq!(
-            from(Some("/home/x/Weile.AppImage"), mounted).as_deref(),
+            from(image, "/tmp/.mount_W/usr/bin/weile").as_deref(),
             Some("/home/x/Weile.AppImage")
         );
-        assert_eq!(
-            from(None, "/usr/bin/weile").as_deref(),
-            Some("/usr/bin/weile")
-        );
+        // Aus dem Terminal eines anderen AppImage gestartet, erbt Weile dessen Umgebung.
+        let installed = Some("/usr/bin/weile");
+        assert_eq!(from(image, "/usr/bin/weile").as_deref(), installed);
+        assert_eq!(from(None, "/usr/bin/weile").as_deref(), installed);
+        // Linux nach einem Update, während Weile läuft.
+        assert_eq!(from(None, "/usr/bin/weile (deleted)").as_deref(), installed);
         let moved = "/private/var/folders/a/AppTranslocation/B/d/Weile.app/Contents/MacOS/weile";
         assert_eq!(from(None, moved), None);
     }

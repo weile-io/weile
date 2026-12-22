@@ -641,7 +641,8 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
     reading them from the database (needs the library location and a second connection) and putting
     the token into Claude Desktop's file (breaks on "Regenerate").
   - A call is sent at most once. If the connection breaks after sending, the agent is told that the
-    call may have been carried out; repeating it could write twice.
+    call may have been carried out; repeating it could write twice. `rmcp` would otherwise try to
+    resume a broken event stream forever (`NoResume`).
   - System proxies are ignored: they cannot reach this machine and would see the token.
   - **"Add to Claude Desktop"** (`src-tauri/src/claude_desktop.rs`) writes the entry into
     `claude_desktop_config.json`. The file belongs to another program and often lists other servers,
@@ -649,8 +650,8 @@ Agents (e.g. Claude Code) access the notes via the Model Context Protocol. Crate
     and order (`RawValue`); a file that is not valid JSON is reported and left alone; the previous
     version is kept as `….weile-backup`; the new one replaces it in one step with the same
     permissions. On Windows, user reports (anthropics/claude-code issues 26073, 34359) say that the
-    Store version reads `%LOCALAPPDATA%\\Packages\\Claude_…\\LocalCache\\Roaming\\Claude` instead of
-    `%APPDATA%\\Claude`; every location that exists gets the entry. According to such reports Claude
+    Store version reads `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude` instead of
+    `%APPDATA%\Claude`; every location that exists gets the entry. According to such reports Claude
     Desktop itself sometimes overwrites the file, so Settings read the current state from it each
     time instead of remembering it. The entry is called `weile`, `weile-test` or `weile-dev`, so
     environments do not replace each other's.

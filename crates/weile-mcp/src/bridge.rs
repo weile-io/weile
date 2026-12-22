@@ -10,6 +10,7 @@
 //! Freigaben, `#privat` und Zugriffsprotokoll bleiben Sache des Servers.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -17,6 +18,7 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ServerConfig,
 };
 use rmcp::service::{RequestContext, RunningService, ServiceError};
+use rmcp::transport::common::client_side_sse::SseRetryPolicy;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::{tool_handler, ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt};
@@ -49,6 +51,17 @@ impl Bridge {
     }
 }
 
+/// Bricht der Ereignisstrom einer Antwort ab, versuchte `rmcp` sonst ohne Ende, ihn fortzusetzen, und
+/// Claude wartete mit. Weile setzt nichts fort: Der Aufruf ist dann offen (siehe `call_tool`).
+#[derive(Debug)]
+struct NoResume;
+
+impl SseRetryPolicy for NoResume {
+    fn retry(&self, _current_times: usize) -> Option<Duration> {
+        None
+    }
+}
+
 /// Verbindung zum laufenden Weile.
 async fn connect(endpoint: Endpoint) -> Result<RunningService<RoleClient, ()>, String> {
     // Ohne Proxy: Er erreicht diesen Rechner nicht und bekäme das Token zu sehen.
@@ -57,11 +70,12 @@ async fn connect(endpoint: Endpoint) -> Result<RunningService<RoleClient, ()>, S
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
-    let config = StreamableHttpClientTransportConfig::with_uri(endpoint.url)
+    let mut config = StreamableHttpClientTransportConfig::with_uri(endpoint.url)
         .auth_header(endpoint.token)
         .reinit_on_expired_session(false)
         .max_sse_event_size(MAX_RESPONSE)
         .max_json_response_size(MAX_RESPONSE);
+    config.retry_config = Arc::new(NoResume);
     let transport = StreamableHttpClientTransport::with_client(http, config);
     match tokio::time::timeout(CONNECT_LIMIT, ().serve(transport)).await {
         Ok(connected) => connected.map_err(|e| e.to_string()),
