@@ -231,12 +231,20 @@ export function claudeCodeCommand(url: string, token: string): string {
   return `claude mcp add --transport http weile ${url} --header "Authorization: Bearer ${token}"`;
 }
 
+/**
+ * Inhalt von `claude_desktop_config.json`: Claude Desktop startet Weile als Brücke zum laufenden
+ * Weile. Adresse und Token findet sie selbst.
+ */
+export function claudeDesktopConfig(program: string): string {
+  return JSON.stringify({ mcpServers: { weile: { command: program, args: ['--mcp-stdio'] } } }, null, 2);
+}
+
 /** Zugang für KI-Agenten über MCP: ein/aus, Schreibrecht, Adresse und Token. */
 function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: AgentLogRef) => void }) {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [showToken, setShowToken] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'code' | 'desktop' | null>(null);
   const [port, setPort] = useState("");
 
   useEffect(() => {
@@ -253,7 +261,7 @@ function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: Ag
 
   const run = async (f: () => Promise<AgentStatus>) => {
     setFailure(null);
-    setCopied(false);
+    setCopied(null);
     try {
       const next = await f();
       setStatus(next);
@@ -271,13 +279,13 @@ function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: Ag
     if (status && n !== status.port) void run(() => api.setAgentPort(n));
   };
   const command = status?.url && status.token ? claudeCodeCommand(status.url, status.token) : null;
-  const copy = async () => {
-    if (!command) return;
+  const desktopConfig = command && status?.program ? claudeDesktopConfig(status.program) : null;
+  const copy = async (what: 'code' | 'desktop', text: string) => {
     try {
-      await navigator.clipboard.writeText(command);
-      setCopied(true);
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
     } catch {
-      setFailure(t('Kopieren nicht möglich – den Befehl bitte im Feld markieren.'));
+      setFailure(t('Kopieren nicht möglich – den Text bitte im Feld markieren.'));
     }
   };
 
@@ -477,11 +485,47 @@ function AgentSettings({ api, onOpenRef }: { api: WeileApi; onOpenRef?: (ref: Ag
                     e.currentTarget.select();
                   }}
                 />
-                <button type="button" className="wl-btn wl-btn--small" onClick={() => void copy()}>
-                  {copied ? t('Kopiert') : t('Kopieren')}
+                <button type="button" className="wl-btn wl-btn--small" onClick={() => void copy('code', command)}>
+                  {copied === 'code' ? t('Kopiert') : t('Kopieren')}
                 </button>
               </div>
             </div>
+          )}
+          {desktopConfig && (
+            <div className="wl-help__command">
+              <label htmlFor="wl-agent-desktop" className="wl-hint">
+                {t('Für Claude Desktop (Konfigurationsdatei):')}
+              </label>
+              <div className="wl-help__quickstate">
+                <textarea
+                  id="wl-agent-desktop"
+                  readOnly
+                  rows={desktopConfig.split('\n').length}
+                  wrap="off"
+                  className="wl-help__commandfield wl-help__commandfield--block"
+                  value={desktopConfig}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+                <button
+                  type="button"
+                  className="wl-btn wl-btn--small"
+                  aria-label={t('Konfiguration für Claude Desktop kopieren')}
+                  onClick={() => void copy('desktop', desktopConfig)}
+                >
+                  {copied === 'desktop' ? t('Kopiert') : t('Kopieren')}
+                </button>
+              </div>
+              <p className="wl-hint">
+                {t(
+                  'In Claude Desktop: Einstellungen → Entwickler → Konfiguration bearbeiten. Gibt es dort schon „mcpServers“, nur den Eintrag „weile“ ergänzen. Danach Claude Desktop ganz beenden und neu starten. Weile muss laufen.',
+                )}
+              </p>
+            </div>
+          )}
+          {command && !desktopConfig && (
+            <p className="wl-hint">
+              {t('Für Claude Desktop Weile zuerst in den Ordner „Programme“ verschieben und neu starten.')}
+            </p>
           )}
           {status.error && <p className="wl-hint wl-hint--error">{status.error}</p>}
           <AgentLog api={api} onOpen={onOpenRef} />

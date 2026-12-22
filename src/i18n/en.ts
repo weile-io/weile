@@ -378,7 +378,7 @@ export const en: Record<string, string> = {
   'Beim Schließen des Fensters im Hintergrund weiterlaufen': 'Keep running in the background when the window is closed',
   'Das Fenster kommt über das Tray-Symbol (macOS: Dock oder Menüleiste) oder durch erneutes Starten zurück. Beenden mit': 'The window comes back via the tray icon (macOS: Dock or menu bar) or by starting the app again. Quit with',
   'Der Port muss eine ganze Zahl zwischen 1024 und 65535 sein.': 'The port must be a whole number between 1024 and 65535.',
-  'Kopieren nicht möglich – den Befehl bitte im Feld markieren.': 'Copying is not possible – please select the command in the field.',
+  'Kopieren nicht möglich – den Text bitte im Feld markieren.': 'Copying is not possible – please select the text in the field.',
   'Zugang für KI-Agenten': 'Access for AI agents',
   'Zugang für KI-Agenten (MCP)': 'Access for AI agents (MCP)',
   'KI-Agenten dürfen meine Notizen durchsuchen und lesen': 'AI agents may search and read my notes',
@@ -417,6 +417,12 @@ export const en: Record<string, string> = {
   'Anzeigen': 'Show',
   'Neu erzeugen': 'Regenerate',
   'Für Claude Code (im Terminal ausführen):': 'For Claude Code (run in a terminal):',
+  'Für Claude Desktop (Konfigurationsdatei):': 'For Claude Desktop (configuration file):',
+  'Konfiguration für Claude Desktop kopieren': 'Copy configuration for Claude Desktop',
+  'In Claude Desktop: Einstellungen → Entwickler → Konfiguration bearbeiten. Gibt es dort schon „mcpServers“, nur den Eintrag „weile“ ergänzen. Danach Claude Desktop ganz beenden und neu starten. Weile muss laufen.':
+    'In Claude Desktop: Settings → Developer → Edit Config. If “mcpServers” is already there, add only the “weile” entry. Then quit Claude Desktop completely and start it again. Weile must be running.',
+  'Für Claude Desktop Weile zuerst in den Ordner „Programme“ verschieben und neu starten.':
+    'For Claude Desktop, first move Weile to the Applications folder and restart it.',
   'Kopiert': 'Copied',
   'Kopieren': 'Copy',
   'Beim Anmelden starten (versteckt, nur Tray-Symbol)': 'Start at login (hidden, tray icon only)',

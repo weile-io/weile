@@ -28,6 +28,7 @@ function desktopApi() {
     defaultPort: 47323,
     url: 'http://127.0.0.1:47321/mcp',
     token: 'a'.repeat(64),
+    program: '/usr/bin/weile',
     error: null,
   };
   const library: LibraryStatus = {

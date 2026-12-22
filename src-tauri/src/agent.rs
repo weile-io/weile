@@ -10,6 +10,7 @@
 //! (Kontaktdaten von Personen, standardmäßig aus), `agentPort`, `agentToken` (wird beim ersten
 //! Einschalten erzeugt).
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,6 +60,9 @@ pub struct Status {
     pub default_port: u16,
     pub url: Option<String>,
     pub token: Option<String>,
+    /// Programm, das Claude Desktop startet (mit `--mcp-stdio`). `None`: macOS führt die App unter
+    /// einem wechselnden Pfad aus, weil sie noch nicht verschoben wurde.
+    pub program: Option<String>,
     pub error: Option<String>,
 }
 
@@ -162,6 +166,18 @@ fn refresh(store: &SharedStore, agent: &mut Agent) {
         .and_then(|d| d.as_ref().map(|p| p.display().to_string()));
     agent.status.running = agent.running.is_some();
     agent.status.url = agent.running.as_ref().map(|r| r.url());
+    agent.status.program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| program_from(std::env::var_os("APPIMAGE"), exe));
+}
+
+/// Pfad zu Weile, der auch beim nächsten Start noch gilt. Ein AppImage hängt sich bei jedem Start
+/// woanders ein und nennt seine Datei in `APPIMAGE`; macOS startet eine App aus dem Download-Ordner
+/// aus einer Kopie an zufälliger Stelle („App Translocation“).
+fn program_from(appimage: Option<OsString>, exe: PathBuf) -> Option<String> {
+    let path = appimage.map(PathBuf::from).unwrap_or(exe);
+    let moved = path.iter().any(|part| part == "AppTranslocation");
+    (!moved).then(|| path.display().to_string())
 }
 
 fn port(store: &SharedStore, default: u16) -> u16 {
@@ -413,7 +429,24 @@ pub fn renew_token<R: Runtime>(app: &AppHandle<R>) -> Result<Status, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_port;
+    use super::{program_from, validate_port};
+
+    #[test]
+    fn program_for_claude_desktop_has_a_lasting_path() {
+        let from =
+            |appimage: Option<&str>, exe: &str| program_from(appimage.map(Into::into), exe.into());
+        let mounted = "/tmp/.mount_W/usr/bin/weile";
+        assert_eq!(
+            from(Some("/home/x/Weile.AppImage"), mounted).as_deref(),
+            Some("/home/x/Weile.AppImage")
+        );
+        assert_eq!(
+            from(None, "/usr/bin/weile").as_deref(),
+            Some("/usr/bin/weile")
+        );
+        let moved = "/private/var/folders/a/AppTranslocation/B/d/Weile.app/Contents/MacOS/weile";
+        assert_eq!(from(None, moved), None);
+    }
 
     #[test]
     fn port_below_1024_is_refused() {

@@ -55,7 +55,12 @@ importDir: string | null, port: number,
 /**
  * Standardport dieser Umgebung (PROD 47321, TEST 47322, DEV 47323, siehe `env`).
  */
-defaultPort: number, url: string | null, token: string | null, error: string | null, };
+defaultPort: number, url: string | null, token: string | null, 
+/**
+ * Programm, das Claude Desktop startet (mit `--mcp-stdio`). `None`: macOS führt die App unter
+ * einem wechselnden Pfad aus, weil sie noch nicht verschoben wurde.
+ */
+program: string | null, error: string | null, };
 
 export type Attachment = { hash: string, name: string, mime: string, size: number, createdAt: number, };
 
