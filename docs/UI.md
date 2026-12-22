@@ -387,6 +387,77 @@ Decided on 06.12.2026, the same on all three platforms:
   `#mail`.
 - In a note from mail, the last paragraph is in italics: „Per Mail von Name <address> #mail“.
 
+## 7c6. Sync (22.12.2026, unreleased, DEV and TEST builds only)
+
+Technical side: ARCHITECTURE.md 6.21c. In PROD builds nothing of this is visible. In the browser
+preview the view says that sync is only available in the desktop app.
+
+- **Where:** "…" → "Sync", the palette ("Open sync"), a short group in the settings with the state and
+  "Open sync …", and the badge in the header. A view of its own, for the same reason as Backups:
+  most actions here have consequences.
+- **State in one line** at the top, in plain words, with an icon. What the user has to fix comes
+  before everything else, then "Syncing with …", "Synced with Mac · 2 min ago", "Mac not reachable
+  for 3 hr". With several devices one reachable device is enough for "Synced"; the others show it on
+  their cards. Below it: what waits for a decision (conflicts and deletions, as numbers only until
+  stage 4). A permanent notice says that this is a test version and that the same note must not be
+  edited on both devices at once.
+- **Problems name their way out:** keychain locked → "Try again"; key missing or unusable, or this
+  device was removed → "Create new key …"; port taken → a field for another port. The raw error is
+  folded under "Details" and is never the main text.
+- **Devices** before **This device** (name, pause), then **Advanced** (port, rejected connections, new
+  key) and **Leave**. Each device is a card with its state, advice, "Check everything now", "Sync
+  everything again" and "Remove …". Results stay: "Everything matches: 1,234 notes, 56 people, 789
+  attachments, checked at 14:32", or how many entries differ with up to five titles, and "Save
+  diagnostics …" (no note content). A clock difference of five minutes or more is mentioned.
+- **Nothing found:** after 15 seconds a checklist, most likely cause first (same network, other device
+  on, macOS permission, Windows firewall, address by hand).
+- **"Add device"** opens this device for pairing for five minutes, with a countdown, its name and the
+  address to type on the other one. **"Connect to a device …"** is pressed on the other device.
+- **Pause and leave are separate (V2).** Pause: a checkbox, nothing is lost, the pairing stays. "Leave
+  group …" and "Remove …" ask once inline and say that they are final and that the notes stay.
+
+**Connecting** is one dialog over the whole app: choose a device or type an address → confirm →
+compare the code → progress → reload. Everything under it is locked (`inert`, shortcuts, dropping
+files, quick note), from saving before the join until the page has reloaded, because nothing may be
+written into the library that is about to disappear. Closing and quitting still work. If some text
+cannot be saved, nothing starts, and "Copy text" rescues it.
+
+- **Join or reconnect:** Weile knows from the library which one fits and says it on each device in the
+  list ("Has a different library: the notes here are replaced" / "Has the same library: both versions
+  are merged"). Only for a typed address does the user choose.
+- **The direction is stated three times,** because it is the one mistake that hurts: whoever presses
+  the wrong button on the wrong computer replaces the notes they wanted to keep.
+  1. In the view, before anything is pressed: "Add device" belongs on the device whose notes should
+     stay.
+  2. In the confirmation on the joining device: both devices in two boxes, "The notes stay." and
+     "1,234 notes are replaced.", a way out for the wrong direction, and the checkbox "I understand".
+     The number is read fresh; if there are more notes by the time the join starts, it asks again.
+     Without notes there is no red and no checkbox.
+  3. With the code, on **both** devices: what happens next and to whose notes. This is the last
+     moment, and the only one at which the person at the other device can notice.
+- **Code:** six digits, large, "They match" / "No, cancel", two minutes. The window comes to the front.
+  The focus goes to the heading, never to a button: the dialog can appear in the middle of typing,
+  and `Enter` must not confirm it.
+- **Progress:** connecting, preparing, "Loading: 12 MB of 40 MB", replacing (can no longer be
+  cancelled), "Loading 3 more attachments …".
+- **Failures** each have their own sentence and next step, and say "Nothing has changed on this
+  device." only if that is certain.
+- **Afterwards** a notice names the "before sync" backup (30 days, under Backups) and other devices
+  that still list this one under its old entry.
+
+**Badge** in the header, only while sync is on: an icon for the state, plus the number of open
+decisions (99+ at most). Tooltip and screen-reader text give the state in words. It opens the view.
+
+**Elsewhere:**
+
+- An open note that changed on another device shows "Changed on another device. Close the note and
+  open it again before you continue writing."; only if its title, text or trash state really differ
+  from what was last loaded or saved here.
+- A window that still shows a replaced library says so at the bottom, with "Reload" and, if text is
+  unsaved, "Copy text". Not a dialog, so the text stays readable.
+- Restoring a backup warns that this device leaves the group; "Create library from backup" says that
+  the new library is not part of it.
+
 ## 7d. Settings (13.12.2026)
 
 - A view of its own instead of sections in the keyboard shortcut overview, where they were hard

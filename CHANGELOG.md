@@ -48,6 +48,14 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   bar per week instead of a dot per note, so density stays readable after a year of notes.
   "All" is the previous behaviour.
 
+- **Sync between your own computers, only in DEV and TEST builds.** In the normal app (PROD) there is
+  still no sync: no menu item, and nothing listens on the network. The reason: a note that is open
+  in the editor is not protected yet and overwrites what arrives from the other device in the
+  meantime. In test builds, two computers on the same network find each other, pair with a six-digit
+  code, and then keep one library in step, directly and encrypted, without a server. The computer
+  that joins takes over the other one's library; its own is backed up first ("before sync"). There
+  is a view "Sync" with the state, a full check with repair, pause, remove and leave, and an icon in
+  the header. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
   log); no visible change. The library is upgraded to database schema 16.
 - **Preparation for sync, merging:** versions can be merged between devices (tested with files, no
@@ -58,9 +66,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   pair with a six-digit code, connect over an encrypted connection (TLS 1.3, pinned keys), join by
   snapshot, transfer attachments and check each other with repair (tested over `127.0.0.1` only).
   Calendar subscriptions, event notes, mail imports, sent reminders and attachment records now
-  take part in the sync log. Nothing listens on the network and nothing is visible yet: no UI, no
-  mDNS, no Settings page (stage 3b). The only visible change is the backup label "before sync".
-  The library is upgraded to database schema 18.
+  take part in the sync log. In the normal app nothing of this is visible and nothing listens. The
+  library is upgraded to database schema 18.
 
 ### Changed
 

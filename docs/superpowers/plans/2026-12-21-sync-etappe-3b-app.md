@@ -31,7 +31,7 @@ und `docs/OPEN_ITEMS.md` 2l.
   Hintergrund über eine eigene Leseverbindung, ohne die Bibliothek zu sperren; kein Merken von
   Prüfwerten.
 
-## Abweichungen von der Spec (vom Nutzer mit diesem Plan zu bestätigen)
+## Abweichungen von der Spec (vom Nutzer am 21.12.2026 bestätigt)
 
 1. **Nur in DEV und TEST sichtbar** (folgt aus V1). In PROD gibt es weder Ansicht noch Befehle mit
    Wirkung, es wird nie gelauscht. Etappe 4 hebt das auf.
@@ -474,3 +474,48 @@ mit der erzeugten zusammen.
 
 mDNS über echtes WLAN, Firewall- und macOS-Abfragen, Schlüsselbund von Windows und macOS,
 Ruhezustand. Tests im Container decken das nicht ab; dafür ist `docs/SYNC_TESTING.md`.
+
+## Nachträge aus der Umsetzung (für den Plan von Etappe 4)
+
+Stand 22.12.2026. Alle zehn Aufgaben sind umgesetzt; was gebaut wurde, steht in `docs/ARCHITECTURE.md`
+6.21b und 6.21c, Abweichungen und Entscheidungen in der Spec unter „Abweichungen in Etappe 3b“, Offenes in
+`docs/OPEN_ITEMS.md` 2m.
+
+### Vor Etappe 4
+
+- `docs/SYNC_TESTING.md` auf Windows und Mac durchgehen, mindestens die zehn markierten Schritte. Was dort
+  auffällt (Erlaubnis für das lokale Netz, Suche nach der Erlaubnis, Ruhezustand), geht vor.
+
+### Aufgaben
+
+1. **Schutz offener Notizen (V1, Spec 6).** Das Wichtigste, ohne ihn kein Sync in PROD.
+   - Einstieg: `documents-changed` je Notiz, `""` für viele. Es kann unveränderte Notizen nennen
+     (`NodeEvent::Imported`), also erst vergleichen; das tut `DocumentView` für den heutigen Hinweis
+     schon. Der Hinweis kann fehlen, wenn das Speichern dem Ereignis zuvorkommt: Der Schutz muss
+     deshalb beim Speichern greifen, nicht erst beim Ereignis.
+   - `save_document` behandelt jeden fehlenden Block als gelöscht. Es braucht den Stand, von dem der
+     Editor ausging, um Neues von dort nicht zu löschen.
+   - Gilt auch für Titel und Personen, für Notizfenster und zwei Notizen nebeneinander.
+   - Bereits da: `flushAll`, `CopyUnsaved`, `Store::generation` mit `WriteDb` (schützt nur gegen eine
+     **ersetzte** Bibliothek, nicht gegen eingespielte Änderungen).
+2. **Sync in PROD zeigen.** `Env::sync_available`, dazu die Texte „Testversion“ in `SyncView` und die Tests
+   `prod_is_unavailable` und `ports_differ_per_environment`. Vorher: Teil „Vor Etappe 4“, und klären, ob
+   ohne signierten Mac-Build die Erlaubnis nach jedem Update neu nötig ist.
+3. **Konflikte und Löschabfragen (Spec 4 und 10).** Zahlen, Zeichen und Platz in der Ansicht gibt es; es
+   fehlen Liste, Auswahl und die Fragen. Die Wahl je Feld und der leere Titel stehen in OPEN_ITEMS 2k.
+4. **„Wird von <Gerät> geladen …“ (Spec 4.8).** `NodeEvent::AttachmentArrived { hash }` gibt es, die App
+   reicht es noch nicht weiter.
+5. **Reparatur Stufe 3 (Spec 12).** Titel der abweichenden Notizen und die Diagnose gibt es; es fehlt
+   „Stand von <Gerät> übernehmen“.
+
+### Worauf zu achten ist
+
+- Alles, was die Bibliothek ersetzt oder lange belegt, läuft über `Manager::exclusive`; anderes bekommt
+  `busy`. Ein neuer Dialog über der App gehört in `covered` (`App.tsx`), sonst nimmt er Eingaben an.
+- Schreibende Befehle nehmen `WriteDb`; sonst schlägt `every_command_is_guarded_or_reads` an.
+- Die Bibliothek nie gesperrt halten, während auf den Knoten gewartet wird.
+- Das Protokoll (1) und Schema 18 gingen noch nie an Nutzer. Beides darf sich ändern, bis Sync in PROD
+  erscheint; Schema 18 nur, solange es keine Veröffentlichung enthält.
+- In Etappe 5 kommen Einstellungen und die Regel „Mail-Eingang nur auf einem Gerät“; bis dahin
+  fragt niemand nach, wenn dasselbe Postfach auf zwei Geräten eingestellt ist, und `mail_imports`
+  verhindert Dubletten erst nach dem Abgleich.

@@ -579,6 +579,21 @@ pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
 mod tests {
     use super::*;
 
+    /// Beides verlangt Apple für Programme, die Geräte im lokalen Netz suchen (TN3179). Tauri führt die
+    /// Datei mit der erzeugten zusammen.
+    #[test]
+    fn info_plist_names_the_service() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Info.plist");
+        let text = std::fs::read_to_string(file).unwrap();
+        let text: String = text.split_whitespace().collect();
+        let service = weile_sync::SERVICE.trim_end_matches(".local.");
+        let services =
+            format!("<key>NSBonjourServices</key><array><string>{service}</string></array>");
+        assert!(text.contains(&services), "{text}");
+        assert!(text.contains("<key>NSLocalNetworkUsageDescription</key><string>Weilegleicht"));
+        assert_eq!(text.matches("<key>").count(), 2);
+    }
+
     #[test]
     fn many_documents_are_one_event() {
         let ids = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();

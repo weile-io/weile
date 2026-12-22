@@ -20,7 +20,7 @@ A local desktop app for notes/documents where the **point in time** is the prima
 - **Full history per block:** for any point in time, it can be reconstructed what a document
   looked like.
 
-Non-goals for v1: multiple users, sync between devices (the groundwork is in 6.21), server, mobile.
+Non-goals for v1: multiple users, server, mobile.
 (The mail inbox, 6.20, is not sync: it only brings text and files from a phone into the
 library, one way, through a mailbox the user already has.)
 
@@ -1334,7 +1334,7 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
 - **Where:** module `weile_core::sync`: `clock` (hybrid logical clock), `device` (device ID,
   `open_library_store`), `log` (`ChangeEntry`, `ChangeKind`), `stamp` (`Stamper`, `Store::with_device`);
   migration `0016_sync_foundation.sql`.
-- **Device ID (per library since 3b, decisions R12/R23):** the change log is identified by
+- **Device ID (per library since 3b, decision R12):** the change log is identified by
   (device ID, `seq`), so two diverged states must never write under one ID. Two places decide
   together. `<app_config_dir>/device.json` lists per `libraryId` the IDs this installation has used,
   each with the highest own `seq` seen (high-water mark, never falls):
@@ -1490,17 +1490,18 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
 
 ### 6.21b Sync between devices (stage 3a: network core, 21.12.2026, unreleased)
 
-Still nothing visible and no way to use sync: no UI, no mDNS, no key chain, nothing in `src-tauri`
-starts it. The new crate `crates/weile-sync` (tokio, rustls) is tested over `127.0.0.1` only.
+The network core is the crate `crates/weile-sync` (tokio, rustls). It knows neither Tauri nor the
+system keychain; the app side is in 6.21c. This section describes the core as it is after stage 3b,
+which hardened the protocol before its first use. All network tests run over `127.0.0.1`.
 Plan: [docs/superpowers/plans/2026-12-21-sync-etappe-3a-netzkern.md](superpowers/plans/2026-12-21-sync-etappe-3a-netzkern.md),
 design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and "Deviations in stage
-3a"). Stage 3b (mDNS, Settings page, status bar, key chain, wiring in `src-tauri`) comes next.
+3a" and "stage 3b").
 
 - **Where:** `weile-sync`: `identity`, `tls`, `frame`, `msg`, `hello`, `pairing`, `session`,
-  `attachments`, `join`, `check`, `node`. `weile-core` keeps all merge rules: `sync::peers`
+  `attachments`, `join`, `check`, `node`, `discovery` (mDNS), `cancel`, `leftovers`. `weile-core` keeps all merge rules: `sync::peers`
   (peers, `leave_sync`, snapshot), `sync::sets` (sets), calendars and event notes in `sync`,
   `Store::import_repair`, `gc_attachments_synced`, `library::join_from_snapshot`.
-  Tests: `crates/weile-sync/tests/{tls,session,join,attachments,check,node}.rs`,
+  Tests: `crates/weile-sync/tests/{tls,session,join,attachments,check,node,pairing,liveness}.rs`,
   `crates/weile-core/tests/sync_{peers,sets,calendar,migration}.rs`.
 - **Identity and TLS:** one Ed25519 key per device (PKCS#8; the self-signed certificate is issued
   anew on every load). A device is recognised by its **fingerprint**: SHA-256 over the DER of the
@@ -1517,19 +1518,28 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   `weile_sync::start`.
 - **Frames:** 4 bytes length (big endian) + JSON (`{"t": …}`), at most 16 MiB (larger ends the
   connection), protocol version 1. Messages: `hello`, `package`, `ack`, `want`, `objects`,
-  `digest_root`, `digest_req`, `digest_objects`, `repair_req`, `repair`, `resync`, `resync_done`,
-  `att_req`, `att_chunk`, `att_missing`, `snapshot_req`, `snapshot_chunk`, `pair`, `bye`, `error`.
+  `digest_root`, `digest_req`, `digest_objects`, `repair_req`, `repair`, `check_done`, `resync`,
+  `resync_done`, `att_req`, `att_chunk`, `att_missing`, `files_arrived`, `snapshot_req`,
+  `snapshot_chunk`, `pair`, `ping`, `leave`, `left`, `bye`, `error`. New in 3b: `ping` (sign of
+  life), `leave`/`left` (sign off, confirmed only after the removal is stored), `files_arrived` and
+  `check_done` (below). `error` carries only a code (`RejectCode` or a general one); every text is
+  made on the device that shows it, so a peer cannot put words on the screen.
   Change log kinds are exactly `block`, `structure`, `document`, `person`, `deletion`,
   `calendar`, `event_note`, `mail_import`, `reminder`, `attachment`, `device_removal`.
 - **Pairing with commitment:** B (initiator) sends `Commit = SHA-256(label ‖ nB)`, A answers
   `nA`, B reveals `nB`, A checks the commitment. Code = first 4 bytes (big endian) of
   `SHA-256(label ‖ X ‖ fpA ‖ fpB ‖ nA ‖ nB)` mod 10⁶, six digits with leading zeros; `X` is the
-  TLS exporter of this session. Both humans compare the code (`PairingRequest`) and confirm; only
+  TLS exporter of this session. A device accepts pairings only while `Running::allow_pairing` is
+  open (in the app: five minutes after "Add device"); it closes after one success. Otherwise the
+  answer is `pairing_closed`, before any code appears and before this device says anything about
+  itself. The hello carries only a hash of the library ID, bound to `X`. Names and versions from
+  peers are stripped of control and bidi characters. Both humans compare the code (`PairingRequest`) and confirm; only
   if both say yes does each side store the other in `sync_peers`. Without the commitment a
   man in the middle could try keys until both codes match (about 10⁶ attempts); with it he has
   one attempt (1 : 10⁶), and a forwarder shows different codes on both sides (different `X`
   and fingerprints). The fingerprint always comes from the TLS connection, never from a message.
-  Timeout 120 s. A device ID that is already paired with a **different** fingerprint is refused
+  Whoever confirmed keeps the connection open until the answer; closing it retracts the
+  confirmation. Timeout 120 s. A device ID that is already paired with a **different** fingerprint is refused
   ("remove it first"): the device ID is the origin in the change log. The same fingerprint
   updates the entry.
 - **Session:** `Hello` (protocol, schema, app version, library ID, device ID, name, wall clock,
@@ -1545,7 +1555,9 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   reaches further than the entries still present (purged), an entry-less package whose `covers`
   names the remainder is sent. Local saves are pushed on `notify_changed` and otherwise polled
   every 250 ms (`poll_ms`). One session per peer; if both connect at once the connection made by
-  the device with the smaller ID stays. `last_sync` is set on the transition to "in sync" (both
+  the device with the smaller ID stays. **Dead connections:** the writer sends `ping` after 10 s of
+  silence; 30 s without a byte end the session (time in which this side is blocked by its own import
+  does not count), so a closed laptop frees its slot and can come back. `last_sync` is set on the transition to "in sync" (both
   vectors equal and acknowledged, no want, no attachment pending).
 - **Wants (R9):** if a side is level with the peer it asks `wanted_objects` with `Want`; the
   answer is a series of `Objects` frames under the frame limit ended by an empty one. A single
@@ -1569,7 +1581,9 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   run (`Store::gc_pending`, set on open and by every call with `false`). Orphan attachment
   records (referenced by no block or block version) are left out of `object_digests` and
   `objects_for_keys`, so a device that cleaned up earlier than its peer compares equal.
-- **Joining:** `join(config, config_dir, address, requests)` on B: pairing in joining mode
+- **Joining:** `join_with(config, config_dir, address, requests, options)` on B (`JoinOptions`:
+  progress, `Cancel`, and `before_replace`, which runs once the snapshot is there and can still
+  refuse; `join` is the short form): pairing in joining mode
   (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` before the
   library is replaced; on a failed replace the old library goes on with its own ID, decision U6), then a
   pinned session that only does `SnapshotReq`. A checks under the store lock that B is
@@ -1590,8 +1604,11 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   process (`weile_core::in_use`). Parts that are still needed stay, so a transfer resumes after an
   app restart; a file stranded while it was hashed (`<hash>.<uuid>.tmp`) goes back to `<hash>`. If
   the library cannot be read, nothing is swept. `.part` is never copied into backups or library
-  copies. If joining
-  fails after pairing, the pairing stays on both sides (see OPEN_ITEMS 2l).
+  copies. B never writes the pairing into its **old** library. If joining fails after pairing, B
+  sends `leave` with the new key, so A removes it again; that key is then used up, and every attempt
+  takes a fresh one. If A cannot be reached for that, `JoinError::still_paired` names it, and the
+  user removes the entry there. The transfer has the same limit of 30 s without progress; while A
+  still produces the snapshot it sends `ping`.
 - **Check and repair:** `Running::check_now(device)` runs `PRAGMA integrity_check` on both sides
   (damaged → nothing is compared, `last_error`), compares the root, descends through the buckets
   to object keys, sends all records of the differing objects both ways (`objects_for_keys`,
@@ -1600,7 +1617,10 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   the short root comparison after the first complete exchange of a session and then only after
   30 s without a change (decision U5, debounced because the root is recomputed over all
   objects), thoroughly at most once per 24 h (`sync_peers.last_check`),
-  not while attachments are missing. The check values and `integrity_check` are computed over a
+  not while attachments are missing. A short comparison that finds a difference is provisional and
+  not reported: a check with repair follows in the same session, at most one per 10 minutes and peer;
+  only what it cannot repair is reported (decision R21). Only the device with the smaller ID checks
+  by itself; `check_done` (numbers only) tells the other one the result, so both show the same. The check values and `integrity_check` are computed over a
   separate read connection (`Node::read_library`, `LibraryView`; fallback under the lock without
   WAL), so the user can keep writing. Values and version vector come from one read transaction and
   travel together in `DigestRoot`; a comparison only counts if both vectors are equal. Otherwise a
@@ -1612,11 +1632,23 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   the checking side). `resync_all` resends everything both ways, then `check_now`.
   `CheckReport::diagnostic_json` has IDs and check values only. Stage 3 of the repair ("take
   <device>'s state") is stage 4.
-- **Node:** `start(config) -> Running` with `status() -> Vec<PeerStatus>`, `remove_peer`,
-  `pair`, `pairing_requests`, `connect`, `check_now`, `resync_all`, `notify_changed`,
-  `rejected_attempts`, `stop`. A watcher per peer with a known address reconnects after 1, 2, 4 …
-  at most 60 s. Connections rejected before any data count only (`rejected_attempts`, no message
+- **Node:** `start(config) -> Running` with `status() -> Vec<PeerStatus>`, `remove_peer`, `leave`,
+  `allow_pairing`, `pair_with`, `pairing_requests`, `connect`, `check_now`, `resync_all`,
+  `last_report`, `notify_changed` (the app does not call it; the 250 ms poll is enough),
+  `rejected_attempts`, `stop`. A watcher per peer reconnects after 1, 2, 4 … at most 60 s.
+  `connect` takes a list of addresses: all are tried at once, the stored one with a head start, and
+  only the pinned handshake decides which is the right device (the same Docker, VPN and WSL addresses
+  exist on many machines). A running session is never replaced. `PeerStatus.problem` types what is
+  wrong (`Unreachable`, `RefusedThere`, `DeviceIdChanged`, `Paused`, `BehindOwnHistory`, `Other`).
+  `Config::events` reports `Imported`, `AttachmentArrived` and `StatusChanged` (at most every
+  250 ms). Connections rejected before any data count only (`rejected_attempts`, no message
   per attempt).
+- **Discovery (`Discovery`, mDNS):** service `_weile-sync._tcp` through `mdns-sd` (pure Rust, one
+  thread, no system service). The TXT record has a format version, device ID, device name, a hash of
+  the library ID and the environment; other environments are ignored. The host name is derived from
+  the device ID. Announcements are unauthenticated hints for addresses and display, so everything is
+  capped (50 devices shown, 200 entries, 16 addresses per device). If port 5353 is taken or multicast
+  is blocked, starting fails with a text, and sync goes on with stored and typed addresses.
 - **Removing a device (`device_removal`):** `remove_peer` writes a record per fingerprint
   (`sync_removals`, check value prefix `rmv:`, `removed` always 1) that travels to all paired
   devices; each forgets the key, closes its session and rejects it afterwards. A record about the
@@ -1651,9 +1683,86 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   mail imports and reminders already now; R9 = remember unfulfillable wants; `gc_attachments`
   only after a complete exchange; removal is global and final per key. See the spec section
   "Deviations in stage 3a".
-- **Not verified in the CI container:** `src-tauri` (`calendar.rs`: three calls now pass `now`;
-  `second_backup.rs`: device ID, `paths()` is a 4-tuple) and `src/api/generated.ts` (edited by
-  hand for `BackupReason`). See OPEN_ITEMS 2l.
+
+### 6.21c Sync between devices (stage 3b: in the app, 22.12.2026, unreleased)
+
+Sync can be used, but **only in DEV and TEST builds** (`Env::sync_available`): notes open in an
+editor are not protected yet (stage 4). In PROD the node never starts, nothing listens, there is no
+menu item or view, `sync_status` only says "not available" and every other `sync_*` command fails.
+Plan: [docs/superpowers/plans/2026-12-21-sync-etappe-3b-app.md](superpowers/plans/2026-12-21-sync-etappe-3b-app.md);
+checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md 7c6.
+
+- **Where:** `src-tauri/src/sync/`: `mod` (types, events, `AppSink`), `manager` (life of the node,
+  status), `manager/flows` (pairing, joining, reconnecting, leaving, checking), `keys`, `dial`,
+  `addresses`, `target` (typed addresses), `failure` (typed errors), `commands`; and
+  `src-tauri/src/db.rs` (write guard). The manager does not know Tauri; the app gives it a `Sink`.
+  Tests run two managers in one process (`flow_tests.rs`) and, for the services around a join, a
+  Tauri mock app (`app_tests.rs`).
+- **Manager:** one node at most. Every operation is queued and runs to its end in its own task, even
+  if the caller goes away; then `reconcile` compares the saved wish (`syncEnabled`, `syncPaused`,
+  `syncPort`, `syncName`; device settings that `set_setting` refuses) with what runs. Whoever wants
+  to stop interrupts an operation that waits for the keychain; interrupting and queuing are one
+  step, so no call is lost. An error means the wish was not saved. If it was saved but the node does
+  not start, the reason is in `SyncStatus.error`/`problem`. Only a taken port is retried by itself
+  (every 5 to 60 s, with the key already loaded); the keychain is never asked again unasked, because
+  each time a dialog could open. `status()` waits at most 50 ms for the library and otherwise shows
+  the last values with `generation: null`.
+- **Ports:** 47331 PROD, 47332 TEST, 47333 DEV, on `0.0.0.0`, only while sync is on and not paused.
+- **Key storage:** the private key (PKCS#8) is only in the system keychain: service
+  `<identifier>.sync`, user `<libraryId>/<deviceId>`. One key per library **and** device ID (R16), so
+  a copy of a library with its own ID never touches the key of the other. A new key is never created
+  over an unreadable entry, nor silently while peers are stored (`KeyMissing`, R15). "Create new
+  key" saves the new key first, then gives the library a new device ID and forgets the peers in one
+  transaction, then deletes the old key (R14). Without a key and without peers, sync is quietly off.
+  Device IDs per library: 6.21.
+- **What must run alone** (`Manager::exclusive`): joining, reconnecting, leaving, and moving,
+  opening, creating or restoring a library. Everything else that would collide gets the typed error
+  `busy` at once instead of waiting for minutes; answering a code, cancelling, status and quitting
+  still work. Every library command first stops the node; afterwards it starts on whatever library is
+  open.
+- **Joining, in order** (what a crash leaves at each point is in the head of `flows.rs`): count the
+  notes against the number the user confirmed; check the backup folder; ask for the old key; find a
+  reachable address; close the note windows, wait for a running mail fetch, stop the agent server;
+  count again; stop the node; pair with a fresh key that exists only in memory; load the snapshot;
+  save the key under the new library and device ID (if that fails, nothing is replaced); "before
+  sync" backup in the folder the user chose; replace the file; turn sync on; fetch the attachments;
+  restart the services; delete the old key. Until the replacement, a failure or crash leaves the old
+  library as it was. A join that would replace more notes than confirmed ends with `more_notes`.
+- **Reconnecting** pairs with a device that has the same library and merges; nothing is replaced. It
+  takes a new key by itself if the old one is missing, unusable or known to be removed, or if the
+  only paired device says it removed this one; if other pairings would be lost, the user is asked.
+- **Generation guard:** `Store::generation` is a number that every opened store and every restored
+  backup gets anew. A window learns it once when it loads and sends it with every command (header
+  `x-library`). Writing commands take `WriteDb`, which compares it under the library lock before
+  anything is written; `Db` only gives `&Store`, so a reading command that writes does not compile.
+  Commands that reach the library another way take `Checked` (compared once, before they start). A
+  stale window gets `library_replaced` and must reload: its editor would otherwise delete in the new
+  library what it never saw. The test `every_command_is_guarded_or_reads` lists the exceptions.
+- **Background checks (V3):** all comparisons, automatic or by hand, run over their own read
+  connection and do not hold the library lock (6.21b). The manager keeps the newest result per
+  device, by number, until the app quits, and adds up to five titles of differing notes for the view.
+- **Discovery in the app:** found devices are passed to `connect` only if they are paired, have no
+  session and their addresses changed, at most every 5 s per device (`dial`), because announcements
+  are easy to forge. The own addresses for typing by hand come from `if-addrs`: private IPv4 only,
+  without the networks of Docker, WSL and virtual machines, tunnels last (R22).
+- **Events:** `sync-changed`, `sync-pairing`, `sync-pairing-ended`, `sync-join-progress`; imported
+  changes come as `documents-changed` (one per document, `""` once for more than 20; collected for a
+  second) and `calendar-changed`.
+- **Quitting** cancels a join while that is still possible and waits at most 2 s for the node. If the
+  app ends while attachments are still missing, the next start fetches them.
+- **macOS local network privacy** (Apple TN3179; macOS 15 and later): Bonjour, multicast and outgoing
+  TCP to local addresses need the user's permission; accepting incoming TCP does not. So connecting
+  *to* a Mac can work without it. `src-tauri/Info.plist` has `NSLocalNetworkUsageDescription` (one
+  plain string, so both languages stand in it; there are no localised `InfoPlist.strings`) and
+  `NSBonjourServices`. Tauri looks for that file next to `tauri.conf.json` and merges it into the
+  generated one; `--config` only overlays values and does not change where it looks, so TEST and PROD
+  get the same keys (read in the sources of `tauri-cli` 2.13.0 and the `tauri-bundler` 2.11.0 it
+  locks). The first operation can be refused before the user has answered, and macOS recognises an
+  app by its code signature, which is not reliable for ad-hoc signed builds. **Not checked on a
+  Mac:** the finished bundle, the prompt, and whether `mdns-sd` recovers once permission is given.
+- **Windows firewall:** no manifest entry is involved. According to Microsoft, Windows asks when a
+  program without a rule listens; declining, or answering without administrator rights, creates
+  block rules. Tauri's installers and Weile add no rule. **Not checked on Windows.**
 
 ## 7. Project structure & tools
 
@@ -1663,13 +1772,13 @@ weile/
 │                             links/tags, search, trash), fully verified with cargo test
 ├─ crates/weile-mcp/        MCP server for AI agents (tools, Markdown, HTTP + token)
 ├─ crates/weile-mail/       Mail inbox: IMAP over TLS, parsing, mail → note (6.20)
-├─ crates/weile-sync/       Sync network core: TLS 1.3 with pinned keys, pairing, session (6.21b)
+├─ crates/weile-sync/       Sync network core: TLS 1.3 with pinned keys, pairing, mDNS, session (6.21b)
 ├─ src-tauri/               Tauri shell: thin commands → weile-core, app data directory
 ├─ src/                     React app
 │  ├─ api/                  WeileApi (Tauri) + in-memory variant for browser and tests
 │  ├─ editor/               EditorAdapter: BlockNote schema (docLink, tag), saving
 │  ├─ views/ components/ lib/
-├─ docs/                    ARCHITECTURE.md, UI.md, OPEN_ITEMS.md, spikes/
+├─ docs/                    ARCHITECTURE.md, UI.md, OPEN_ITEMS.md, SYNC_TESTING.md, spikes/
 └─ spikes/                  throwaway experiments
 ```
 
@@ -1787,6 +1896,10 @@ Decisive: adoption/funding (bus factor), documented ID stability and the ready-m
   an independent indication of practical suitability is its use in Tolaria.
 - Blok: <https://blokeditor.com/docs/> and <https://github.com/JackUait/blok>, read on
   06.12.2026.
+- Sync in the app (6.21c), read on 22.12.2026: Apple
+  [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+  (revision of 06.10.2026) and Microsoft's
+  [Windows Firewall rules](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules).
 - SQLite/FTS5, rusqlite, Tauri internals: from training knowledge, not separately verified.
 - Library location, backups, attachments (6.11): sqlite.org, read on 10.12.2026 –
   <https://www.sqlite.org/wal.html>, <https://www.sqlite.org/howtocorrupt.html>,

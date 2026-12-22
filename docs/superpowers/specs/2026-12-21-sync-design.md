@@ -214,8 +214,9 @@ Versionen, nicht der Ankunftsreihenfolge.
    Papierkorb und endgültiges Löschen wie bei Dokumenten.
 8. **Anhänge:** unveränderlich, nach SHA-256 benannt. Metadaten-Zeile mit; die Datei wird
    angefordert, sobald ein Block auf einen fehlenden Hash verweist. Bis sie da ist, zeigt der Block
-   „Wird von <Gerät> geladen …“. Die Bereinigung verwaister Anhänge (`gc_attachments`) darf nichts
-   löschen, worauf eine noch nicht vollständig empfangene Version verweisen könnte (Builder legt die
+   „Wird von <Gerät> geladen …“ (**verschoben auf Etappe 4**, 3b Abweichung 7: Bis dahin zeigt er den
+   vorhandenen Fehlerzustand; die Datei erscheint beim nächsten Öffnen der Notiz). Die Bereinigung
+   verwaister Anhänge (`gc_attachments`) darf nichts löschen, worauf eine noch nicht vollständig empfangene Version verweisen könnte (Builder legt die
    Regel fest; im Zweifel nur Anhänge löschen, die auf allen bekannten Geräten bestätigt verwaist
    sind, oder erst nach vollständigem Abgleich).
 9. **Leere Dokumente:** Ein Dokument, das nie Inhalt hatte (`never_had_content`), wird **nicht**
@@ -259,6 +260,11 @@ zweiter Schutz gegen Dubletten.
 
 ### 6. Offener Editor
 
+**Stand 3b (Nutzerentscheidung V1):** Dieser Abschnitt ist noch **nicht** umgesetzt, er gehört zu
+Etappe 4. Bis dahin überschreibt oder löscht eine offene Notiz beim nächsten Speichern, was
+inzwischen vom anderen Gerät kam; nur die Historie behält es. Eine offene Notiz zeigt lediglich den
+Hinweis, sie zu schließen und neu zu öffnen. Deshalb gibt es Sync vorerst nur in DEV und TEST.
+
 Der Sync kann – anders als Agenten – nicht abgewiesen werden. Trifft eine Änderung für ein
 Dokument ein, das in einem Editor (Hauptfenster, Seite-an-Seite, Notizfenster) offen ist: Der
 Editor speichert zuerst ausstehende Eingaben (wie vor einer Wiederherstellung), dann wird
@@ -277,10 +283,15 @@ bis alle bekannten Geräte den Stand bestätigt haben. Ein entferntes Gerät zä
 
 - **Finden:** mDNS/DNS-SD, Dienst `_weile-sync._tcp`, mit `libraryId`-Hash und `deviceId` im
   TXT-Eintrag (keine Klartext-Namen von Notizen). Zusätzlich manuelle Eingabe „Adresse:Port“ als
-  Rückfall (Netze, in denen mDNS gesperrt ist; Tailscale).
+  Rückfall (Netze, in denen mDNS gesperrt ist; Tailscale). **Umgesetzt (3b):** `mdns-sd`, reines
+  Rust; der TXT-Eintrag nennt auch Gerätename und Umgebung (DEV, TEST, PROD finden sich nur
+  untereinander). Ankündigungen sind ungeprüft und taugen nur zum Anzeigen und als Adresse für einen
+  Versuch. Die eigene Adresse zum Abtippen zeigt die Ansicht (R22: nur private IPv4, ohne Docker, WSL
+  und virtuelle Maschinen, Tunnel zuletzt).
 - **Lauschen:** nur wenn Sync eingeschaltet ist, auf einem festen, in den Einstellungen änderbaren
   Port (TEST/DEV wie beim MCP-Port mit eigenem Vorgabewert). **Umgesetzt (3a):** gelauscht wird nur
-  nach `weile_sync::start`; die Port-Einstellung gehört zu 3b.
+  nach `weile_sync::start`. **3b:** Vorgaben 47331 (PROD), 47332 (TEST), 47333 (DEV); einen belegten
+  Port versucht Weile von selbst weiter.
 - **Kopplung:** Jedes Gerät hat ein Schlüsselpaar (Ed25519 o. ä., privater Schlüssel im
   Schlüsselbund des Systems wie das Mail-Passwort). Kopplung einmalig: Auf beiden Geräten erscheint
   derselbe sechsstellige Code (aus beiden öffentlichen Schlüsseln abgeleitet), der Nutzer bestätigt
@@ -293,6 +304,13 @@ bis alle bekannten Geräte den Stand bestätigt haben. Ein entferntes Gerät zä
   Code also an genau diese Verbindung. Ohne Festlegung könnte jemand in der Mitte so lange
   Schlüssel erzeugen, bis die sechs Ziffern passen (rund 10⁶ Versuche); so hat er einen Versuch
   (1 : 10⁶). Eine Weiterleitung zwischen A und B ergibt auf beiden Seiten verschiedene Codes.
+  **3b, Abweichung 2:** Kopplungen nimmt ein Gerät nur nach „Gerät hinzufügen“ an, 5 Minuten lang und
+  höchstens eine; sonst könnte jeder im Netz Codes auf den Bildschirm bringen. Statt der
+  Bibliothekskennung geht nur ein an die Verbindung gebundener Hash davon hinaus.
+  **Schlüssel (R14–R16):** im Schlüsselbund je Bibliothek **und** Gerätekennung einer. Ein neuer
+  Schlüssel bringt immer eine neue Gerätekennung mit; er entsteht nie still, solange Gegenstellen
+  eingetragen sind, sondern nur auf „Neuen Schlüssel erzeugen“ (früher „Neu koppeln“) oder beim
+  „Wieder verbinden“, wenn sonst niemand verloren geht.
 - **Verbindung:** gegenseitig authentifiziert und verschlüsselt (TLS mit festgenagelten Schlüsseln
   oder Noise; Builder wählt eine etablierte Bibliothek, keine eigene Kryptografie).
   **Umgesetzt (3a), Abweichung 3:** nur TLS 1.3 (rustls, Krypto aws-lc-rs) mit selbst signierten
@@ -308,9 +326,17 @@ bis alle bekannten Geräte den Stand bestätigt haben. Ein entferntes Gerät zä
   sendet, was der anderen fehlt, in Paketen (bestätigt, wiederaufnehmbar nach Abbruch); danach
   bleibt die Verbindung offen und jede lokale Speicherung wird sofort nachgeschoben. Anhänge auf
   Anforderung, gestückelt.
+- **Lebenszeichen (3b, Abweichung 5, R1):** Wer 10 s nichts geschrieben hat, schickt `ping`; nach 30 s ohne
+  ein Byte gilt die Verbindung als tot (zugeklappter Laptop, anderes WLAN). Es gibt keine Antwort
+  darauf: Eine Seite, die gerade einspielt, könnte nicht antworten.
+- **Mehrere Adressen (3b):** Alle bekannten werden zugleich versucht; welche die richtige ist, zeigt der
+  festgenagelte Handshake.
 - **Systemabfragen:** macOS fragt beim ersten Zugriff aufs lokale Netz um Erlaubnis
   (Datenschutz → Lokales Netzwerk), Windows-Firewall beim ersten Lauschen. Die Sync-Einstellungen
   erklären beides und erkennen, wenn kein Gerät gefunden wird, mit dem Hinweis auf diese Stellen.
+  **3b:** `src-tauri/Info.plist` nennt Zweck und Dienst. Nach Apple TN3179 (ab macOS 15) brauchen
+  Suche und ausgehende Verbindungen die Erlaubnis, eingehende nicht. Auf echten Geräten noch nicht
+  geprüft (`docs/SYNC_TESTING.md`).
 
 ### 8. Versionen
 
@@ -320,7 +346,8 @@ sammeln sich lokal und gehen nach dem Update raus.
 
 ### 9. Einschalten, Beitreten, Verlassen
 
-Einstellungen → neue Seite **„Sync“**:
+Einstellungen → neue Seite **„Sync“** (**3b:** eigene Ansicht im Menü „…“, in den Einstellungen nur der
+Stand und ein Knopf dorthin; vorerst nur in DEV und TEST, Abweichung 1):
 
 - **Gerät A:** „Sync einschalten“ → legt `deviceId`, Schlüssel an, beginnt zu lauschen. Zeigt
   „Warte auf ein anderes Gerät …“.
@@ -330,6 +357,13 @@ Einstellungen → neue Seite **„Sync“**:
   Sicherung „vor Sync“ → A schickt einen vollständigen Schnappschuss (`VACUUM INTO`, ohne
   gerätebezogene Einstellungen) und die Anhänge → B prüft (`integrity_check`), übernimmt ihn wie
   „Bibliothek aus Sicherung anlegen“ und setzt ab dann inkrementell fort.
+  **3b, Abweichungen 3 und 4:** Die Warnung kommt **vor** dem Codevergleich, denn `join` lädt und
+  ersetzt direkt nach der Kopplung. Sie nennt beide Geräte und wessen Notizen bleiben; dieselbe
+  Richtung steht noch einmal beim Code, auf beiden Geräten. Kommen bis zum Beginn Notizen dazu, fragt
+  Weile erneut. Es gibt zwei Wege: **Beitreten** (die Bibliothek hier wird ersetzt) und **Wieder
+  verbinden** (gleiche Bibliothek: Es wird zusammengeführt, nichts ersetzt). Weile erkennt an der
+  Bibliothekskennung, welcher passt. Scheitert ein Beitritt nach der Kopplung, nimmt B sie mit
+  `leave` zurück (R2); ist A dann nicht erreichbar, entfernt man den Eintrag dort von Hand.
 - **Status** auf der Seite und unauffällig in der Kopfzeile: „Abgeglichen mit Mac · vor 2 Min.“ /
   „Mac nicht erreichbar seit 3 Std.“ / „Sync pausiert …“ / Zahl offener Konflikte.
 - **Gerät entfernen / Sync ausschalten:** Das Gerät behält seinen Stand als normale Bibliothek;
@@ -347,25 +381,33 @@ Einstellungen → neue Seite **„Sync“**:
   „Neu koppeln“ abgelehnt.) Ein Datensatz über den eigenen Schlüssel wird abgewiesen. Kehrseite:
   Jedes gekoppelte Gerät kann jeden Schlüssel endgültig entfernen (auch ein gestohlenes Gerät,
   solange es selbst noch nicht entfernt ist); Abhilfe ist „Neu koppeln“.
+- **Pause und Verlassen (3b, Nutzerentscheidung V2)** sind getrennt. Pause: kein Lauschen, kein Abgleich,
+  die Kopplung bleibt. Verlassen: endgültig, mit Rückfrage. **Abweichung 6:** Verlassen meldet sich mit
+  `leave` bei den erreichbaren Geräten ab, die das gehende sofort entfernen und es bestätigen; die
+  übrigen nennt die Oberfläche, dort entfernt man es von Hand.
 
 **Zusammenspiel mit vorhandenen Funktionen:**
 - **Sicherung wiederherstellen** auf einem Gerät im Verbund würde dessen Stand zurücksetzen und die
   Zähler durcheinanderbringen. Darum: vorher Warnung, das Gerät verlässt den Verbund; danach kann
   es wieder beitreten (= Stand vom anderen Gerät übernehmen) oder allein weiterarbeiten.
   **Nachtrag 3a (U6, automatisch repariert):** `restore_backup` vergibt dabei eine neue
-  `deviceId`; `join` koppelt immer unter einer neuen Kennung. Offen für 3b: nach dem
-  Wiederherstellen auch den Schlüssel neu erzeugen; der alte Geräteeintrag bleibt auf den anderen
-  Geräten stehen, bis er entfernt wird.
+  `deviceId`; `join` koppelt immer unter einer neuen Kennung. **3b:** Der Schlüssel wird dabei
+  ebenfalls neu. Zurück kommt das Gerät mit „Wieder verbinden“; dabei kommt auch das Neuere wieder. Der
+  alte Geräteeintrag bleibt auf den anderen Geräten stehen, bis man ihn entfernt.
 - **Zweiter Sicherungsort:** Nach dem Beitreten teilen sich die Geräte die `libraryId`. Damit
   zwei Geräte mit demselben zweiten Ordner sich nicht gegenseitig Sicherungen wegräumen, kommt die
   `deviceId` (kurz) in den Dateinamen der Sicherungen, und `prune_matching` räumt nur die eigenen
   auf.
 - **Bibliothek verschieben:** unverändert möglich (gleiche Datenbank, gleiche `deviceId`).
 - **Andere Bibliothek öffnen:** Sync gilt für die geöffnete Bibliothek; eine fremde Bibliothek
-  ist nicht im Verbund.
+  ist nicht im Verbund. **3b:** Jeder Wechsel hält den Knoten vorher an. Ein Fenster, das noch die
+  frühere Bibliothek zeigt, darf in die neue nichts schreiben und bietet das Neuladen an.
 - **Lock-Datei `weile.lock`:** bleibt; sie betrifft einen Ordner, nicht den Sync.
 
 ### 10. Konflikte in der Oberfläche
+
+**Stand 3b (Abweichung 8):** Konflikte und Löschabfragen erscheinen nur als Zahl in der Ansicht „Sync“ und
+am Zeichen in der Kopfzeile. Das Folgende kommt mit Etappe 4.
 
 - Markierter Block: dezente Markierung am Rand „Auf zwei Geräten geändert“. Klick öffnet die
   Blockhistorie (vorhanden, 6.3a) mit beiden Fassungen und Wortdiff, Knöpfe „Diese Fassung nehmen“
@@ -407,9 +449,14 @@ und Weile repariert Abweichungen selbst, soweit möglich.
     neu berechnet; beim Tippen wäre das ein voller Durchlauf je Speichern. Umgesetzt in der
     Abschlussrunde von 3a: erster Vergleich nach dem ersten vollständigen Abgleich der Sitzung,
     danach erst, wenn die Vektoren 30 s lang unverändert abgeglichen bleiben.
+    **3b (R21, R23):** Findet er einen Unterschied, folgt von selbst eine Prüfung mit Reparatur, höchstens
+    eine in 10 Minuten; gemeldet wird erst, was danach bleibt. Beide Geräte erfahren das Ergebnis.
   - **Automatisch gründlich:** einmal täglich, wenn verbunden, der ganze Baum.
   - **Von Hand:** Sync-Seite → „Jetzt vollständig prüfen“, mit Ergebnis „Alles gleich: 1.234 Notizen,
     56 Personen, 789 Anhänge, geprüft um 14:32“ oder einer Liste der Abweichungen.
+- **Im Hintergrund (3b, Nutzerentscheidung V3):** Alle Prüfungen lesen über eine eigene Verbindung und
+  sperren die Bibliothek nicht (gemessen: 0,8 bis 1,1 s bei 5.000 Notizen mit langer Historie). Verglichen
+  wird nur bei gleichem Versionsvektor; Prüfwerte werden nicht zwischengespeichert.
 - **Reparatur in Stufen, automatisch bis Stufe 2:**
   1. **Nachsenden:** Für abweichende Objekte schicken sich beide Geräte **alle** Versionen dieser
      Objekte erneut, unabhängig vom gemerkten Stand (behebt verlorene oder ausgelassene Pakete).
@@ -497,6 +544,41 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
     eine Kopplung zugleich; Wiederverbinden mit Wartezeit 1, 2, 4 … 60 s; abgewiesene Versuche
     werden nur gezählt (`rejected_attempts`).
 
+## Abweichungen in Etappe 3b (Stand 22.12.2026, umgesetzt)
+
+Plan: `docs/superpowers/plans/2026-12-21-sync-etappe-3b-app.md`. Die Abschnitte oben tragen die
+Einzelheiten; hier der Überblick. Mit dem Plan vom Nutzer freigegeben:
+
+1. **Nur in DEV und TEST** (9; folgt aus V1). In PROD lauscht nichts, und es gibt keine Ansicht.
+2. **Kopplung nur nach „Gerät hinzufügen“,** 5 Minuten lang, eine (7).
+3. **Die Warnung „wird ersetzt“ steht vor dem Codevergleich** (9).
+4. **Zwei Wege:** Beitreten und Wieder verbinden (9).
+5. **Lebenszeichen** gegen tote Verbindungen (7).
+6. **Verlassen meldet sich ab** (9).
+7. **„Wird von <Gerät> geladen …“** erst in Etappe 4 (4.8).
+8. **Konflikte und Löschabfragen** nur als Zahl (10).
+
+**Entscheidungen des Nutzers:** V1 Schutz offener Notizen erst in Etappe 4 (6). V2 Pause und Verlassen
+getrennt (9). V3 Prüfungen im Hintergrund, ohne Sperre und ohne Merken von Prüfwerten (12).
+
+**Bei der Umsetzung entschieden** (R-Nummern wie in `docs/ARCHITECTURE.md` und `docs/OPEN_ITEMS.md`; was
+nur den Bau betraf, fehlt hier):
+
+- **R1** Lebenszeichen ohne Antwort (7). **R2** Ein gescheiterter Beitritt nimmt die Kopplung mit `leave`
+  zurück (9).
+- **R8** Teildateien von Anhängen, die noch gebraucht werden, überstehen den Neustart.
+- **R12** Gerätekennung je Bibliothek, mit Höchststand in `device.json` (1). **R13** hingenommen: Eine
+  Bibliothek, die zwei Installationen abwechselnd öffnen, verliert jedes Mal ihre Kopplung.
+- **R14–R16** Schlüssel je Bibliothek und Gerätekennung, neuer Schlüssel nur mit neuer Kennung und nie
+  still, solange Gegenstellen da sind (7). **R17** hingenommen: Zwei gleich neue, nie bearbeitete
+  Kopien teilen sich Kennung und Schlüssel, bis eine geändert wird.
+- **R21, R23** Die kurze Prüfung repariert selbst, und beide Geräte kennen das Ergebnis (12).
+- **R22** Eigene Adressen über `if-addrs` (7).
+- Außerdem: Texte entstehen immer auf dem Gerät, das sie zeigt; über die Leitung geht nur die Art eines
+  Fehlers. Die Sicherung „vor Sync“ kommt in den Ordner, den der Nutzer für Sicherungen gewählt hat; ist
+  er nicht erreichbar, wird nichts ersetzt. Die alte Bibliothek erfährt von einem Beitritt nichts, bis
+  sie ersetzt wird.
+
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 
 1. **Fundament, unsichtbar:** `deviceId`, HLC, `uid`/`origin_device`/`hlc`/`rev`/`bases` an allen
@@ -508,14 +590,16 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
    Reihenfolge → identischer Stand (Konvergenz) und keine verlorene Version. Prüfwerte und Baum
    (12) entstehen hier mit, weil die Tests sie zum Vergleich der Stores ohnehin brauchen.
 3. **Netz** (geteilt, siehe „Abweichungen in Etappe 3a“: 3a Netzkern erledigt, 3b mDNS,
-   Oberfläche, Schlüsselbund): Finden, Kopplung, verschlüsselte Verbindung, Einschalten/Beitreten mit Schnappschuss,
+   Oberfläche, Schlüsselbund, erledigt am 22.12.2026, nur DEV und TEST): Finden, Kopplung,
+   verschlüsselte Verbindung, Einschalten/Beitreten mit Schnappschuss,
    Status, Versionsprüfung, Anhänge, Prüfung mit Reparatur Stufe 1–2 und „Jetzt vollständig
    prüfen“ / „Alles neu abgleichen“.
 4. **Oberfläche für Konflikte und Löschabfragen**, offener Editor.
 5. **Rest von „alles“:** Kalender-Abos (Personen schon in Etappe 2), Einstellungen, Erinnerungen,
    Mail-Eingang-Regel.
 
-Ab Etappe 3 ist Sync für den Nutzer verwendbar (mit Notizen und Anhängen); vorher nur in Tests.
+Ab Etappe 3 ist Sync verwendbar (mit Notizen und Anhängen), wegen V1 aber nur in Testversionen; in der
+normalen App ab Etappe 4.
 
 ## Risiken
 
@@ -528,7 +612,9 @@ Ab Etappe 3 ist Sync für den Nutzer verwendbar (mit Notizen und Anhängen); vor
   Fassung „später“ ist. Weichen die Uhren beim Verbinden um mehr als einige Minuten ab, Hinweis (Etappe 3). **Etappe 2:** Ein Paketeintrag mit Uhr mehr als 1 Tag in der Zukunft lässt das ganze Paket scheitern (Fehler mit Gerätename, nichts wird eingespielt); bis 1 Tag zieht die eigene Uhr nach.
 - **macOS-Erlaubnis für das lokale Netz:** Entwickler berichten von Abfragen, die nicht erscheinen,
   und Rechten, die nach Updates oder Neustarts verloren gehen (Apple Developer Forums). Nicht
-  verifiziert mit Weile; braucht einen Test auf echter Hardware mit signiertem Build.
+  verifiziert mit Weile; braucht einen Test auf echter Hardware mit signiertem Build. **3b:** Nach Apple
+  TN3179 erkennt macOS Programme an ihrer Signatur; bei nur ad hoc signierten ist das unzuverlässig, die
+  Erlaubnis kann also nach jedem Update erneut nötig sein.
 - **Größe des ersten Abgleichs** (Anhänge bis 512 MB je Datei): gestückelt, wiederaufnehmbar,
   Fortschritt anzeigen.
 - **Schema-Migrationen** müssen künftig die Sync-Felder mitführen; Versionen nur gleich synchron.
