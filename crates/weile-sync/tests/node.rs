@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use weile_core::backup::Reason;
 use weile_core::{Store, SyncObject, SyncPeer};
-use weile_sync::tls::{server_config, PeerCheck};
+use weile_sync::tls::{client_config, server_config, PeerCheck};
 use weile_sync::{
     first_reachable, start, Config, Identity, NodeEvent, PeerStatus, RejectCode, Running,
     SyncError, TestHooks, TestStats,
@@ -1740,4 +1740,161 @@ async fn probe_is_not_a_rejected_attempt() {
     let hits = a.run.rejected_attempts();
     assert!(hits < 5, "{hits}");
     a.run.stop().await;
+}
+
+/// Nimmt Verbindungen an, bis eine den Vorspann schickt (die Proben davor schließen ohne ein
+/// Byte), und schweigt dann.
+async fn silent_handshake(l: &TcpListener) -> TcpStream {
+    let find = async {
+        loop {
+            let (mut tcp, _) = l.accept().await.unwrap();
+            if tcp.read(&mut [0; 1]).await.unwrap_or(0) == 1 {
+                return tcp;
+            }
+        }
+    };
+    tokio::time::timeout(CONVERGE, find).await.expect("Versuch")
+}
+
+/// A (die kleinere Kennung, gewinnt sonst jede Doppelverbindung) hängt an einer stummen Adresse,
+/// währenddessen verbindet sich B. Liefert den Stand der Sitzungen danach.
+async fn connected_while_a_hangs(a: &Dev, b: &Dev) -> (u64, u64) {
+    b.connect(a);
+    wait_until(CONVERGE, "B verbunden", || a.connected(b) && b.connected(a)).await;
+    epochs(a, b)
+}
+
+fn epochs(a: &Dev, b: &Dev) -> (u64, u64) {
+    (a.run.session_epoch(&b.id()), b.run.session_epoch(&a.id()))
+}
+
+/// Die Sitzung läuft weiter wie vorher, ohne Fehler auf einer Seite.
+async fn undisturbed(a: &Dev, b: &Dev, before: (u64, u64)) {
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(epochs(a, b), before, "Sitzung ersetzt");
+        assert!(a.connected(b) && b.connected(a));
+    }
+    for (x, y) in [(a, b), (b, a)] {
+        assert_eq!(x.status_of(y).unwrap().last_error, "");
+    }
+}
+
+/// `connect` mit einer guten Adresse, während ein Versuch noch an einer stummen hängt, aber
+/// inzwischen eine Sitzung läuft: Sie bleibt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connect_during_an_attempt_keeps_the_incoming_session() {
+    let d = tmp("node-attempt-wake");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    let mute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    a.run.connect(&b.id(), vec![mute.local_addr().unwrap()]);
+    let _held = silent_handshake(&mute).await;
+    let before = connected_while_a_hangs(&a, &b).await;
+    a.run.connect(&b.id(), vec![b.run.addr]);
+    undisturbed(&a, &b, before).await;
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Dasselbe ohne zweites `connect`: Die stumme Adresse scheidet aus, die nächste ginge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn next_address_does_not_replace_the_incoming_session() {
+    let d = tmp("node-attempt-next");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    couple(&a, &b).await;
+    let mute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // Belegt, aber noch taub: lehnt ab, bis `listen` kommt. Die stumme Adresse gewinnt so sicher.
+    let later = TcpSocket::new_v4().unwrap();
+    later.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let good = later.local_addr().unwrap();
+    a.run
+        .connect(&b.id(), vec![mute.local_addr().unwrap(), good]);
+    let held = silent_handshake(&mute).await;
+    let before = connected_while_a_hangs(&a, &b).await;
+    let relay = later.listen(16).unwrap();
+    let target = b.run.addr;
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = relay.accept().await {
+            tokio::spawn(async move {
+                let mut to = TcpStream::connect(target).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+            });
+        }
+    });
+    // Steht für das Zeitlimit des Handshakes (10 s): Die stumme Adresse scheidet aus.
+    drop(held);
+    undisturbed(&a, &b, before).await;
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Eine überzählige Verbindung der Gegenstelle, die vor der Begrüßung wieder schließt, ist kein
+/// Fehler der laufenden Sitzung.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_extra_connection_leaves_no_error() {
+    let d = tmp("node-extra");
+    let (a, b) = connected_pair(&d.0, TestHooks::default(), TestHooks::default()).await;
+    let before = epochs(&a, &b);
+    for _ in 0..3 {
+        let mut tcp = TcpStream::connect(a.run.addr).await.unwrap();
+        tcp.write_all(b"S").await.unwrap();
+        let key = Identity::from_pkcs8(&b.key).unwrap();
+        let config = client_config(&key, PeerCheck::Pinned(Arc::new(|_: &str| true)));
+        let name = tokio_rustls::rustls::pki_types::ServerName::try_from("weile-sync").unwrap();
+        let mut tls = tokio_rustls::TlsConnector::from(config)
+            .connect(name, tcp)
+            .await
+            .unwrap();
+        // A hat die Sitzung begonnen: Seine Begrüßung ist da.
+        assert_eq!(read_frame(&mut tls).await["t"], "hello");
+        tls.shutdown().await.unwrap();
+    }
+    undisturbed(&a, &b, before).await;
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
+/// Ist die Gegenstelle aus und antwortet unter ihren Adressen nur ein anderer Rechner, heißt es
+/// „nicht erreichbar“, nicht „falscher Schlüssel“.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn foreign_answers_read_as_unreachable() {
+    let d = tmp("node-foreign");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let b = dev(&d.0, &s, "dev-b").await;
+    let x = dev(&d.0, &s, "dev-x").await;
+    couple(&a, &b).await;
+    b.run.stop().await;
+    // Ein fremder und der eigene Knoten antworten, beide mit einem anderen Schlüssel.
+    for addrs in [vec![x.run.addr, a.run.addr], vec![x.run.addr]] {
+        let clean = SyncPeer {
+            last_error: String::new(),
+            ..a.peer_by_id("dev-b")
+        };
+        a.store.lock().unwrap().update_sync_peer(&clean).unwrap();
+        a.run.connect("dev-b", addrs);
+        wait_until(CONVERGE, "Fehler vermerkt", || {
+            !a.peer_by_id("dev-b").last_error.is_empty()
+        })
+        .await;
+        let e = a.peer_by_id("dev-b").last_error;
+        assert!(
+            e.contains("unter keiner Adresse") || e.contains("at any address"),
+            "{e}"
+        );
+    }
+    a.run.stop().await;
+    x.run.stop().await;
+}
+
+impl Dev {
+    fn peer_by_id(&self, id: &str) -> SyncPeer {
+        let peers = self.store.lock().unwrap().sync_peers().unwrap();
+        peers.into_iter().find(|p| p.device_id == id).unwrap()
+    }
 }

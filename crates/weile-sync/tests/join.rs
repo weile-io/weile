@@ -640,8 +640,12 @@ async fn join_reports_progress() {
     let a = launch(&d.0, sa, "dev-a", TestHooks::default(), true).await;
     a.allow();
     let store_b = Arc::new(Mutex::new(open_lib(&d.0, "dev-b")));
-    let hooks = TestHooks::default();
-    let config_b = config(&d.0, store_b, "dev-b", hooks.clone());
+    let phases: Arc<Mutex<Vec<JoinPhase>>> = Arc::default();
+    let hooks = TestHooks {
+        join_phases: Some(phases.clone()),
+        ..Default::default()
+    };
+    let config_b = config(&d.0, store_b, "dev-b", hooks);
     let (tx, rx) = tokio::sync::watch::channel(JoinPhase::WaitingForCode);
     let cfg = d.0.join("cfg-b");
     join(&config_b, &cfg, a.run.addr, &confirmer(true), Some(&tx))
@@ -649,7 +653,8 @@ async fn join_reports_progress() {
         .unwrap();
 
     // `watch` behält nur den letzten Wert; der Haken hat alle.
-    let seen = hooks.stats.join_phases.lock().unwrap().clone();
+    let mut seen = phases.lock().unwrap().clone();
+    seen.dedup();
     assert_eq!(Some(&*rx.borrow()), seen.last());
     let rank = |p: &JoinPhase| match p {
         JoinPhase::WaitingForCode => 0,
@@ -681,4 +686,25 @@ async fn join_reports_progress() {
         .collect();
     assert_eq!((left[0], left[left.len() - 1]), (3, 0), "{left:?}");
     assert!(left.is_sorted_by(|a, b| a > b), "{left:?}");
+}
+
+/// Ein neuer Versuch mit derselben `Config` meldet auch die erste Phase wieder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retry_reports_the_first_phase_again() {
+    let d = tmp("join-again");
+    let store = Arc::new(Mutex::new(open_lib(&d.0, "dev-b")));
+    let config = config(&d.0, store, "dev-b", TestHooks::default());
+    // Niemand da: Beide Versuche enden in der ersten Phase.
+    let nobody = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    };
+    for _ in 0..2 {
+        let (tx, rx) = tokio::sync::watch::channel(JoinPhase::Replacing);
+        let cfg = d.0.join("cfg-b");
+        join(&config, &cfg, nobody, &confirmer(true), Some(&tx))
+            .await
+            .unwrap_err();
+        assert_eq!(*rx.borrow(), JoinPhase::WaitingForCode);
+    }
 }

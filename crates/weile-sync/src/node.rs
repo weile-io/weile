@@ -277,6 +277,8 @@ pub struct TestHooks {
     /// Solange gesetzt, dauert das Erzeugen eines Schnappschusses an
     /// (`TestStats::held_snapshots` zählt die wartenden).
     pub hold_snapshot: Option<Arc<AtomicBool>>,
+    /// Sammelt alle Phasen eines Beitritts (`watch` behält nur die letzte).
+    pub join_phases: Option<Arc<Mutex<Vec<crate::JoinPhase>>>>,
     pub stats: Arc<TestStats>,
 }
 
@@ -320,8 +322,6 @@ pub struct TestStats {
     pub gc_runs: AtomicUsize,
     /// Schnappschüsse, deren Erzeugen wegen `hold_snapshot` gewartet hat.
     pub held_snapshots: AtomicUsize,
-    /// Alle gemeldeten Phasen eines Beitritts (`watch` behält nur die letzte).
-    pub join_phases: Mutex<Vec<crate::JoinPhase>>,
     /// Gesendete Nachrichten je Art (`t`).
     pub sent: Mutex<BTreeMap<String, usize>>,
 }
@@ -1304,6 +1304,7 @@ impl Node {
             *lock_plain(&self.rejected_by)
                 .entry(p.to_string())
                 .or_default() += 1;
+            self.status_changed();
         }
     }
 
@@ -1442,7 +1443,12 @@ impl Node {
     }
 
     /// Fehler einer Verbindung bei der Gegenstelle vermerken (bei „pausiert“ nur der Hinweis).
+    /// Reißt eine überzählige Verbindung ab, während eine Sitzung läuft, ist das keiner: Die
+    /// Gegenstelle gibt ihren Versuch auf, sobald sie die Sitzung sieht (`attempt_session`).
     pub(crate) async fn record_error(&self, device_id: &str, e: &SyncError) {
+        if matches!(e, SyncError::Io(_)) && self.has_session(device_id) {
+            return;
+        }
         let text = match e {
             SyncError::Paused(text) => text.clone(),
             e => e.to_string(),
@@ -1571,7 +1577,10 @@ async fn keep(node: Arc<Node>, id: String, mut wake: watch::Receiver<u64>, mut n
 }
 
 /// Ein Versuch des Wächters: verbinden und die Sitzung führen. Kommen vorher neue Adressen
-/// (`wake`), beginnt das Verbinden mit ihnen von vorn, statt an toten hängen zu bleiben.
+/// (`wake`), beginnt das Verbinden mit ihnen von vorn, statt an toten hängen zu bleiben. Läuft
+/// inzwischen eine (eingehende) Sitzung, endet der Versuch still: `register` hielte ihn sonst für
+/// den Ersatz einer abgerissenen und beendete sie. Verbinden sich beide wirklich gleichzeitig,
+/// entscheidet weiterhin `register`.
 async fn attempt_session(
     node: Arc<Node>,
     id: &str,
@@ -1580,13 +1589,26 @@ async fn attempt_session(
 ) -> Result<()> {
     let peer = paired_peer(&node, id).await?;
     let mut stop = node.stop_signal();
+    let mut sessions = node.session_events.subscribe();
+    if node.has_session(id) {
+        return Ok(());
+    }
     let (tls, fp, address) = 'dial: loop {
         let dialing = dial(&node, &peer.fingerprint, addrs.clone());
         tokio::pin!(dialing);
         loop {
             tokio::select! {
-                r = &mut dialing => break 'dial r?,
                 _ = stop.changed() => return Ok(()),
+                _ = sessions.changed() => {
+                    if node.has_session(id) {
+                        return Ok(());
+                    }
+                }
+                r = &mut dialing => match r {
+                    Ok(connected) => break 'dial connected,
+                    Err(_) if node.has_session(id) => return Ok(()),
+                    Err(e) => return Err(e),
+                },
                 r = wake.changed() => {
                     let latest = node.dial_targets(id).await?;
                     // Entfernt: Der Wächter endet auch.
@@ -1601,12 +1623,15 @@ async fn attempt_session(
             }
         }
     };
+    if node.has_session(id) {
+        return Ok(());
+    }
     session::run(node, tls, fp, true, Some(address)).await
 }
 
 /// Festgenagelte Verbindung unter einer von `addrs`. Eine Adresse, unter der zwar jemand antwortet,
-/// aber keine Sitzung mit diesem Schlüssel zustande kommt, scheidet aus; dann kommen die übrigen
-/// dran.
+/// aber nicht mit diesem Schlüssel (oder gar nichts sagt), scheidet aus; dann kommen die übrigen
+/// dran. Ihr Fehler sagt nichts über die Gegenstelle und wird nicht gemeldet.
 async fn dial(
     node: &Node,
     fingerprint: &str,
@@ -1622,8 +1647,12 @@ async fn dial(
                 None => break,
             },
         };
-        match connect_pinned(&node.identity, fingerprint, address).await {
-            Ok((tls, fp)) => return Ok((tls, fp, address)),
+        match connect_tcp(address).await {
+            Ok(tcp) => {
+                if let Ok((tls, fp)) = handshake_pinned(&node.identity, fingerprint, tcp).await {
+                    return Ok((tls, fp, address));
+                }
+            }
             Err(e) => last = Some(e),
         }
         addrs.retain(|a| *a != address);
@@ -1644,12 +1673,22 @@ async fn dial(
 /// Zeit. Jede Verbindung wird ohne ein gesendetes Byte wieder geschlossen; ein Weile-Knoten zählt
 /// das nicht als abgewiesenen Versuch.
 pub async fn first_reachable(addrs: &[SocketAddr]) -> Option<SocketAddr> {
+    first_of(addrs, TcpStream::connect).await
+}
+
+/// Wettlauf hinter [`first_reachable`] mit austauschbarem Verbindungsaufbau: alle zugleich, je
+/// höchstens [`PROBE_TIMEOUT`].
+async fn first_of<T, F>(
+    addrs: &[SocketAddr],
+    connect: impl Fn(SocketAddr) -> F,
+) -> Option<SocketAddr>
+where
+    F: std::future::Future<Output = std::io::Result<T>> + Send + 'static,
+{
     let mut probes = tokio::task::JoinSet::new();
     for &a in addrs {
-        probes.spawn(async move {
-            let tcp = tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect(a)).await;
-            matches!(tcp, Ok(Ok(_))).then_some(a)
-        });
+        let probe = tokio::time::timeout(PROBE_TIMEOUT, connect(a));
+        probes.spawn(async move { matches!(probe.await, Ok(Ok(_))).then_some(a) });
     }
     while let Some(r) = probes.join_next().await {
         if let Ok(Some(a)) = r {
@@ -1818,7 +1857,19 @@ pub(crate) async fn connect_pinned(
     fingerprint: &str,
     address: SocketAddr,
 ) -> Result<(tokio_rustls::TlsStream<TcpStream>, String)> {
-    let mut tcp = timed(TcpStream::connect(address)).await??;
+    handshake_pinned(identity, fingerprint, connect_tcp(address).await?).await
+}
+
+async fn connect_tcp(address: SocketAddr) -> Result<TcpStream> {
+    Ok(timed(TcpStream::connect(address)).await??)
+}
+
+/// Zweiter Teil von [`connect_pinned`]: Vorspann und TLS.
+async fn handshake_pinned(
+    identity: &Identity,
+    fingerprint: &str,
+    mut tcp: TcpStream,
+) -> Result<(tokio_rustls::TlsStream<TcpStream>, String)> {
     let _ = tcp.set_nodelay(true);
     timed(tcp.write_all(&[PREFACE_SYNC])).await??;
     let expected = fingerprint.to_string();
@@ -1953,6 +2004,41 @@ mod tests {
             .clone();
         assert!(text.contains("Eintrag bx"), "{text}");
         assert_eq!(text.chars().count(), MAX_ERROR_TEXT);
+    }
+
+    /// Tote Adressen kosten keine Zeit: Die letzte gewinnt sofort; sind alle tot, dauert es einmal
+    /// die Zeitgrenze, nicht je Adresse. Angehaltene Uhr, also ohne echte Wartezeit.
+    #[tokio::test(start_paused = true)]
+    async fn dead_addresses_cost_no_time() {
+        let addrs: Vec<SocketAddr> = (1..=8)
+            .map(|p| SocketAddr::from(([192, 0, 2, 1], p)))
+            .collect();
+        let alive = addrs[7];
+        let start = tokio::time::Instant::now();
+        let connect = move |a| async move {
+            if a != alive {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        };
+        assert_eq!(first_of(&addrs, connect).await, Some(alive));
+        assert!(start.elapsed() < PROBE_TIMEOUT / 10);
+
+        let start = tokio::time::Instant::now();
+        assert_eq!(first_of(&addrs[..7], connect).await, None);
+        let took = start.elapsed();
+        assert!(took >= PROBE_TIMEOUT && took < PROBE_TIMEOUT * 3 / 2);
+    }
+
+    /// Ein abgewiesener Versuch einer Gegenstelle steht im Status, also gibt es ein Ereignis.
+    #[tokio::test]
+    async fn rejected_peer_attempt_is_announced() {
+        let (node, peer) = node_with_peer();
+        let dirty = node.status_dirty.subscribe();
+        node.count_rejected(None);
+        assert!(!dirty.has_changed().unwrap());
+        node.count_rejected(Some(&peer.device_id));
+        assert!(dirty.has_changed().unwrap());
     }
 
     /// Viele Änderungen kurz hintereinander: höchstens alle 250 ms eine Meldung, und nach der

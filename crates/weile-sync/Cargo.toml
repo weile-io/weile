@@ -27,4 +27,4 @@ tokio = { version = "1.54.1", features = ["rt", "net", "sync", "macros", "io-uti
 rusqlite.workspace = true
 # Nur für den Test, dass ein TLS-1.2-Client abgewiesen wird.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-util", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-util", "time", "test-util"] }

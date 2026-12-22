@@ -28,7 +28,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -44,7 +44,7 @@ use crate::hello::{check_hello, HelloOutcome};
 use crate::msg::{peer_error, Msg};
 use crate::node::{
     connect_pinned, connect_session, lock, lock_plain, not_paired, now_ms, own_device_id, timed,
-    with_store, Node, TestStats, LEAVE_WAIT,
+    with_store, Node, LEAVE_WAIT,
 };
 use crate::session::{checked_hello, farewell_early, read_hello, unexpected, Alive, Io, Moving};
 use crate::{Config, PairingRequest, RejectCode, Result, SyncError};
@@ -71,7 +71,8 @@ const COUNT_EVERY: Duration = Duration::from_millis(250);
 /// Phase stehen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinPhase {
-    /// Beide Menschen vergleichen den Code.
+    /// Verbinden und koppeln. Den Code gibt es erst mit der [`PairingRequest`]; bis dahin ist das
+    /// andere Gerät womöglich noch gar nicht erreicht.
     WaitingForCode,
     /// Der Schnappschuss wird geladen (Bytes). `total` 0: Das andere Gerät erzeugt ihn noch.
     Snapshot { done: u64, total: u64 },
@@ -86,20 +87,17 @@ pub enum JoinPhase {
 #[derive(Clone, Copy)]
 struct Progress<'a> {
     to: Option<&'a watch::Sender<JoinPhase>>,
-    stats: &'a TestStats,
+    /// Testhaken `join_phases`.
+    record: Option<&'a Mutex<Vec<JoinPhase>>>,
 }
 
 impl Progress<'_> {
     fn set(&self, phase: JoinPhase) {
-        {
-            let mut seen = lock_plain(&self.stats.join_phases);
-            if seen.last() == Some(&phase) {
-                return;
-            }
-            seen.push(phase);
+        if let Some(record) = self.record {
+            lock_plain(record).push(phase);
         }
         if let Some(to) = self.to {
-            to.send_replace(phase);
+            to.send_if_modified(|p| std::mem::replace(p, phase) != phase);
         }
     }
 }
@@ -184,7 +182,7 @@ pub async fn join(
 ) -> std::result::Result<JoinOutcome, JoinError> {
     let progress = Progress {
         to: progress,
-        stats: &config.test.stats,
+        record: config.test.join_phases.as_deref(),
     };
     progress.set(JoinPhase::WaitingForCode);
     let not_paired_yet = |error| JoinError {
@@ -326,7 +324,7 @@ type ReplaceHook = Arc<dyn Fn() -> std::result::Result<(), String> + Send + Sync
 
 /// Tauschen, Ersetzen und Wiederöffnen der Bibliothek in einem Blocking-Abschnitt.
 struct Swap {
-    store: Arc<std::sync::Mutex<Store>>,
+    store: Arc<Mutex<Store>>,
     /// Teildatei; wird am Ende des Abschnitts gelöscht.
     part: RemoveOnDrop,
     db_dir: PathBuf,
