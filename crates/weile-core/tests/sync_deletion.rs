@@ -589,3 +589,90 @@ fn open_question_is_no_difference() {
         }
     }
 }
+
+/// Vergleicht nach dem Paketstrom die Wünsche: Jedes Gerät fragt jedes andere, wie die Sitzung.
+/// Ein Wunsch, den niemand mehr weiter erfüllt, wird gemerkt. Danach haben alle denselben Stand.
+fn wishes_converge(devs: &mut [&mut Store], id: &str) {
+    for i in 0..devs.len() {
+        for j in 0..devs.len() {
+            let wanted = devs[i].objects_to_request().unwrap();
+            if i != j && !wanted.is_empty() {
+                let pkg = devs[j].export_objects(&wanted).unwrap();
+                devs[i].import_repair(&pkg, T0 + 40 * MIN).unwrap();
+            }
+        }
+        let left = devs[i].objects_to_request().unwrap();
+        devs[i].mark_unservable(&left).unwrap();
+        assert!(devs[i].objects_to_request().unwrap().is_empty());
+    }
+    let root = devs[0].sync_digest().unwrap().root;
+    for s in devs.iter() {
+        clean(s);
+        assert!(s.purge_questions().unwrap().is_empty());
+        assert_eq!(doc_entries(s, id), doc_entries(devs[0], id));
+        assert_eq!(
+            s.sync_conflicts().unwrap(),
+            devs[0].sync_conflicts().unwrap()
+        );
+        assert_eq!(s.sync_digest().unwrap().root, root);
+    }
+}
+
+#[test]
+fn keep_brings_back_versions_dropped_on_arrival() {
+    // A kennt B's Bearbeitung und löscht endgültig; C hat nebenläufig bearbeitet. B's Bearbeitung
+    // erreicht C erst nach dem Grabstein und wird dort verworfen. Keine Version auf C nennt sie als
+    // Basis: Nach „Behalten“ ist ihr Fehlen nur an der Lücke im Protokoll zu sehen.
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "von B")],
+        T0 + 4 * MIN,
+    )
+    .unwrap();
+    c.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "von C")],
+        T0 + 5 * MIN,
+    )
+    .unwrap();
+    sync(&b, &mut a).unwrap();
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    sync(&a, &mut c).unwrap();
+    sync(&b, &mut c).unwrap();
+    sync(&c, &mut b).unwrap();
+    assert!(doc_entries(&c, &id) < doc_entries(&b, &id));
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    sync(&c, &mut a).unwrap();
+    sync(&c, &mut b).unwrap();
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
+
+#[test]
+fn keep_brings_back_versions_missing_in_the_stream() {
+    // B hat A's Papierkorb-Version noch bekommen, dann löscht A endgültig. C bekommt alles von A:
+    // Der Paketstrom überspringt die dort gelöschte Version, C's Vektor deckt sie trotzdem.
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    b.save_document(&id, &[para("b0", "eins"), para("b1", "neu")], T0 + 4 * MIN)
+        .unwrap();
+    a.trash(&id, T0 + 5 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    a.purge(&id, T0 + 6 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let q = question(&a);
+    a.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    sync(&a, &mut c).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut c).unwrap();
+    assert!(doc_entries(&c, &id) < doc_entries(&b, &id));
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}

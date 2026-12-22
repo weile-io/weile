@@ -1474,6 +1474,9 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   a function of all its deletion records. After a winning "keep" a device that had already erased
   fetches the object again: `wanted_objects` lists targets that are alive according to the
   records, have deletion records but no local versions, and `export_objects` answers.
+  A version dropped on arrival while the target was deleted, or skipped by the package stream because
+  the sender had erased it, may be referenced by nothing; `objects_to_request` therefore adds kept
+  targets with missing log numbers in the range their deletion records cover (asked once, see R9).
   `materialize_*` first asks the **deletion gate** (`deletion::gate`), which has three outcomes:
   *erase* (deleted and no version outside the deleting device's `known`: remove versions and
   state), *hide* (deleted and only uncovered versions are left: keep the versions, show nothing
@@ -1571,7 +1574,7 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   silence; 30 s without a byte end the session (time in which this side is blocked by its own import
   does not count), so a closed laptop frees its slot and can come back. `last_sync` is set on the transition to "in sync" (both
   vectors equal and acknowledged, no want, no attachment pending).
-- **Wants (R9):** if a side is level with the peer it asks `wanted_objects` with `Want`; the
+- **Wants (R9):** if a side is level with the peer it asks `objects_to_request` with `Want`; the
   answer is a series of `Objects` frames under the frame limit ended by an empty one. A single
   version that does not fit → `Error too_large` (recorded, not remembered). If no connected peer
   delivers anything that fulfils a want, the target is remembered in `sync_unservable` with a

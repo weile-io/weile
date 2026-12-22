@@ -17,7 +17,7 @@
 //!    Weiterleitung ergibt sich von selbst: Der Vektor enthält alle Ursprungsgeräte. Reicht der
 //!    eigene Vektor weiter als die noch vorhandenen Einträge (endgültig gelöscht), geht ein
 //!    Paket ohne Einträge, dessen `covers` diesen Rest nennt.
-//! 3. **Wünsche.** Ist die Seite auf dem Stand der Gegenstelle, fragt sie `wanted_objects` einzeln
+//! 3. **Wünsche.** Ist die Seite auf dem Stand der Gegenstelle, fragt sie `objects_to_request` einzeln
 //!    per `Want` ab. Die Antwort ist eine Folge von `Objects`-Rahmen unter der Rahmengrenze,
 //!    beendet von einem `Objects` ohne Einträge; passt eine einzelne Version nicht in einen
 //!    Rahmen, antwortet die Gegenstelle mit `Error { code: "too_large" }` (vermerkt, nicht
@@ -744,7 +744,7 @@ pub(crate) struct Exchange {
     deferred: BTreeSet<SyncObject>,
     /// Einträge der laufenden Antwort auf `Want` jenseits des eigenen Vektors.
     want_ahead: usize,
-    /// `wanted_objects` muss (wieder) geprüft werden.
+    /// `objects_to_request` muss (wieder) geprüft werden.
     check_wants: bool,
     /// Zustand „abgeglichen“ (siehe Moduldoku).
     in_sync: bool,
@@ -1070,7 +1070,7 @@ impl Exchange {
     }
 
     async fn next_want(&mut self) -> Result<()> {
-        let wanted = with_store(&self.node.store, |s| Ok(s.wanted_objects()?)).await?;
+        let wanted = with_store(&self.node.store, |s| Ok(s.objects_to_request()?)).await?;
         let next = wanted
             .into_iter()
             .find(|o| !self.asked.contains(o) && !self.node.want_failed_by(o, &self.peer));
@@ -1118,6 +1118,8 @@ impl Exchange {
                     .filter_map(|(d, s)| sent.get(&d).map(|&max| (d, s.min(max))))
                     .collect();
                 merge(&mut self.known, &confirmed);
+                // Auch die eigene Antwort „behalten“ weckt Wünsche, ohne dass ein Paket ankommt.
+                self.check_wants = true;
                 self.node
                     .update_peer(&self.peer, move |p| merge(&mut p.acked, &confirmed))
                     .await?;
@@ -1146,7 +1148,7 @@ impl Exchange {
                 let ahead = std::mem::take(&mut self.want_ahead);
                 let o = obj.clone();
                 let still = with_store(&self.node.store, move |s| {
-                    Ok(s.wanted_objects()?.contains(&o))
+                    Ok(s.objects_to_request()?.contains(&o))
                 })
                 .await?;
                 if still && ahead > 0 {

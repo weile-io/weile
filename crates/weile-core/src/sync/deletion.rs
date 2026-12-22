@@ -202,10 +202,64 @@ fn versions_fingerprint(conn: &Connection, target: &SyncObject) -> Result<String
         })?
         .collect::<std::result::Result<_, _>>()?;
     lines.sort();
-    Ok(Sha256::digest(lines.join("\n").as_bytes())
+    Ok(sha256_lines(&lines))
+}
+
+/// Mögliche Lücke nach „Behalten“: Solange das Ziel gelöscht war, nahm dieses Gerät gedeckte
+/// Versionen nicht an ([`DropCheck`]), oder der Absender hatte sie schon gelöscht und sein Paketstrom
+/// übersprang sie. Verweist keine Version auf sie, ist das nur daran zu sehen, dass unter den
+/// Nummern, die ein Löschdatensatz des Ziels deckt, welche fehlen. Das kann auch harmlos sein
+/// (ersetzte Revisionen, andere gelöschte Ziele), deshalb wird höchstens einmal gefragt:
+/// Der Rückgabewert ist der Fingerabdruck über den betroffenen Bereich und die Versionen darin; er
+/// ändert sich nicht durch spätere Bearbeitungen. `None`: nichts kann fehlen. Nur für Ziele,
+/// die nicht (mehr) gelöscht sind.
+fn gap_fingerprint(conn: &Connection, target: &SyncObject) -> Result<Option<String>> {
+    let (kind, id) = target_parts(target);
+    let mut range: BTreeMap<String, i64> = BTreeMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT uid, known FROM sync_deletions WHERE target_kind = ?1 AND target_id = ?2 \
+         AND (decision IS NULL OR decision = 'purge')",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map(params![kind, id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    for (uid, known) in rows {
+        unite(
+            &mut range,
+            serde_json::from_str(&known).map_err(|_| bad_known(&uid))?,
+        );
+    }
+    // Was der eigene Vektor noch nicht deckt, bringt der Paketstrom.
+    let own = vector_of(conn)?;
+    for (dev, seq) in range.iter_mut() {
+        *seq = (*seq).min(own.get(dev).copied().unwrap_or(0));
+    }
+    let mut count = conn.prepare_cached(
+        "SELECT COUNT(*) FROM sync_changes WHERE origin_device = ?1 AND seq BETWEEN 1 AND ?2",
+    )?;
+    let mut gap = false;
+    for (dev, seq) in &range {
+        gap = gap || count.query_row(params![dev, seq], |r| r.get::<_, i64>(0))? < *seq;
+    }
+    if !gap {
+        return Ok(None);
+    }
+    let mut lines: Vec<String> = range.iter().map(|(d, s)| format!("{d}:{s}")).collect();
+    lines.extend(
+        target_versions(conn, target)?
+            .into_iter()
+            .filter(|(_, origin, seq)| covers(&range, origin, *seq))
+            .map(|(uid, _, _)| uid),
+    );
+    Ok(Some(sha256_lines(&lines)))
+}
+
+/// SHA-256 hex über die Zeilen, durch Zeilenumbrüche getrennt.
+fn sha256_lines(lines: &[String]) -> String {
+    Sha256::digest(lines.join("\n").as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect())
+        .collect()
 }
 
 /// Entscheidet, wie das Ziel zusammengeführt wird (Aufruf am Anfang von `materialize_*`).
@@ -518,6 +572,18 @@ impl Store {
     /// „behalten“ ankam). Ohne Ziele mit offener Löschabfrage und ohne Ziele, die
     /// [`Store::mark_unservable`] mit unverändertem Fingerabdruck gemerkt hat. Sortiert.
     pub fn wanted_objects(&self) -> Result<Vec<SyncObject>> {
+        self.wanted(false)
+    }
+
+    /// Was die Sitzung bei den Gegenstellen anfragt: [`Store::wanted_objects`] und dazu nach
+    /// „Behalten“ Ziele, deren Historie unvollständig sein **könnte** ([`gap_fingerprint`]); Regel
+    /// 4.6 verlangt sie vollständig. Ob etwas fehlt, zeigt erst die Antwort; danach bleiben diese
+    /// Ziele in der Liste, bis [`Store::mark_unservable`] sie merkt. Sortiert.
+    pub fn objects_to_request(&self) -> Result<Vec<SyncObject>> {
+        self.wanted(true)
+    }
+
+    fn wanted(&self, with_gaps: bool) -> Result<Vec<SyncObject>> {
         let unknown_base = |table: &str, col: &str| {
             format!(
                 "SELECT DISTINCT v.{col} FROM {table} v, json_each(v.bases) j \
@@ -552,56 +618,75 @@ impl Store {
         );
         // Nach „Behalten“, wenn dieses Gerät vorher schon gelöscht hatte (die Antwort
         // „behalten“ eines anderen Geräts war die frühere): keine Version mehr hier.
+        let mut gaps: BTreeMap<SyncObject, String> = BTreeMap::new();
         for t in deleted_targets(&self.conn)? {
-            if deletion_state(&self.conn, &t)? == DeletionState::Alive
-                && target_versions(&self.conn, &t)?.is_empty()
-            {
+            if deletion_state(&self.conn, &t)? != DeletionState::Alive {
+                continue;
+            }
+            if with_gaps {
+                if let Some(fp) = gap_fingerprint(&self.conn, &t)? {
+                    gaps.insert(t.clone(), fp);
+                }
+            }
+            if target_versions(&self.conn, &t)?.is_empty() {
                 out.insert(t);
             }
         }
         for q in self.purge_questions()? {
             out.remove(&q.target);
         }
-        // Als unerfüllbar gemerkt und seither keine neue Version: nicht erneut fragen.
+        // Als unerfüllbar gemerkt und seither keine neue Version: nicht erneut fragen. Eine mögliche
+        // Lücke hat ihren eigenen Fingerabdruck.
         let mut marked = self.conn.prepare(
             "SELECT fingerprint FROM sync_unservable WHERE target_kind = ?1 AND target_id = ?2",
         )?;
         let mut keep = Vec::with_capacity(out.len());
-        for t in out {
-            let (kind, id) = target_parts(&t);
+        for t in out.iter().chain(gaps.keys().filter(|t| !out.contains(*t))) {
+            let (kind, id) = target_parts(t);
             let fp: Option<String> = marked
                 .query_row(params![kind, id], |r| r.get(0))
                 .optional()?;
-            let unservable = match fp {
-                Some(fp) => fp == versions_fingerprint(&self.conn, &t)?,
-                None => false,
+            let (versions, gap) = match fp.as_deref().map(|f| f.split_once(' ').unwrap_or((f, "")))
+            {
+                Some((v, g)) => (Some(v), Some(g)),
+                None => (None, None),
             };
-            if !unservable {
-                keep.push(t);
+            if (out.contains(t) && versions != Some(&versions_fingerprint(&self.conn, t)?))
+                || gaps.get(t).is_some_and(|g| gap != Some(g))
+            {
+                keep.push(t.clone());
             }
         }
+        keep.sort();
         Ok(keep)
     }
 
-    /// Merkt Ziele aus [`Store::wanted_objects`], zu denen keine verbundene Gegenstelle etwas
+    /// Merkt Ziele aus [`Store::objects_to_request`], zu denen keine verbundene Gegenstelle etwas
     /// Neues liefern konnte (R9): Sie werden erst wieder gewünscht, wenn sich ihre Versionen
-    /// ändern (Fingerabdruck wie bei `sync_unservable`).
+    /// ändern. Gemerkt wird [`versions_fingerprint`], nach „Behalten“ durch ein Leerzeichen getrennt
+    /// dazu [`gap_fingerprint`].
     pub fn mark_unservable(&mut self, objects: &[SyncObject]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for t in objects {
             let (kind, id) = target_parts(t);
+            let mut fp = versions_fingerprint(&tx, t)?;
+            if deletion_state(&tx, t)? == DeletionState::Alive {
+                if let Some(gap) = gap_fingerprint(&tx, t)? {
+                    fp = format!("{fp} {gap}");
+                }
+            }
             tx.execute(
                 "INSERT INTO sync_unservable (target_kind, target_id, fingerprint) \
                  VALUES (?1, ?2, ?3) ON CONFLICT(target_kind, target_id) \
                  DO UPDATE SET fingerprint = excluded.fingerprint",
-                params![kind, id, versions_fingerprint(&tx, t)?],
+                params![kind, id, fp],
             )?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Paket mit allen Versionen und Löschdatensätzen der Ziele (etwa für [`Store::wanted_objects`]
+    /// Paket mit allen Versionen und Löschdatensätzen der Ziele (etwa für [`Store::objects_to_request`]
     /// eines anderen Geräts). Format wie [`Store::export_changes`], `covers` leer; gehaltene leere
     /// Notizen fehlen.
     pub fn export_objects(&self, objects: &[SyncObject]) -> Result<ChangePackage> {

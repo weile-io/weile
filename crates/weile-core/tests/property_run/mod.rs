@@ -763,7 +763,7 @@ impl Run {
     fn wanted(&self) -> Vec<Vec<SyncObject>> {
         self.devs
             .iter()
-            .map(|d| d.store.wanted_objects().unwrap())
+            .map(|d| d.store.objects_to_request().unwrap())
             .collect()
     }
 
@@ -784,7 +784,7 @@ impl Run {
                 }
             }
             for d in 0..n {
-                let wanted = self.devs[d].store.wanted_objects().unwrap();
+                let wanted = self.devs[d].store.objects_to_request().unwrap();
                 if wanted.is_empty() {
                     continue;
                 }
