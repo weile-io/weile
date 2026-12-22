@@ -518,15 +518,21 @@ order; details in the sections named.
   never reused. A session whose peer knows more of the own ID than the device itself (cloned
   database) pauses and asks to join again. Open for 3b: also create a new key after a restore;
   the old device row stays on the other devices until removed. Backups named with the old device
-  ID are pruned since 3b (`formerIds` in `device.json`). The new ID is written to `device.json` right
+  ID are pruned since 3b. The new ID is written to `device.json` right
   before the library is replaced; if that fails, nothing is restored or joined (never the new
-  library with the old ID). If replacing fails, the old ID is written back, so the peers still
-  accept the device; only if that write fails too does the old library continue with the new ID
-  (after the next start) and has to be paired again.
-- **An older copy of a library keeps the device ID** if it is opened after another library or at
-  start (chosen folder, files copied by hand): Weile only compares with the library that is open at
-  that moment. The session then pauses ("behind its own history") until the copy has made more
-  entries than the peers know. A high-water mark per library in `device.json` would close this.
+  library with the old ID). If replacing fails, the old library goes on with its own ID.
+- **Device IDs per library (R12), done in 3b:** older copies are recognised on every opening
+  (ARCHITECTURE.md 6.21). What remains:
+  - The high-water mark lags after a crash. If a library was edited after the last mark (opening,
+    switch, exit, daily backup), the app crashed, and an older copy that is still at or past that mark
+    is opened next, the copy keeps the ID and both can write under it. The same holds for two equally
+    new copies opened in turn with a crash before the mark is written. The session pause ("behind its
+    own history") is the safety net; it only helps while the copy has fewer entries than its peers know.
+  - Of two equally new copies, the one edited first keeps the ID; the other gets a new one on its next
+    opening and has to be paired again. Nothing is lost.
+  - Deleting `device.json` gives every library a new ID; all devices have to be paired again.
+  - An older Weile version that rewrites `device.json` drops the lists; afterwards only the library
+    that ran under its `deviceId` keeps its ID, the others get new ones (pair again).
 - **Purged attachment reused at about the same time (U7):** if a note with an attachment is
   purged on one device while another device reuses the same attachment in another note, a device
   that already cleaned up can end up with a reference but no metadata or file until the next

@@ -1334,15 +1334,30 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
 - **Where:** module `weile_core::sync`: `clock` (hybrid logical clock), `device` (device ID,
   `open_library_store`), `log` (`ChangeEntry`, `ChangeKind`), `stamp` (`Stamper`, `Store::with_device`);
   migration `0016_sync_foundation.sql`.
-- **Device ID:** a UUIDv7 in `<app_config_dir>/device.json` (`{"deviceId": "…"}`), never in the
-  database, so a copied or restored database does not carry it along. `device::load_or_create`
-  creates it atomically (temp file, rename). `device::open_library_store` opens the library and
-  assigns the device (`Store::with_device`); the app calls it in `open_at` (`src-tauri/src/library.rs`).
-  If `device.json` cannot be read or written, the store stays without a device
-  (`device_id() == ""`); an unreadable file is never overwritten, because it holds the former IDs. `formerIds` keeps the last 10 replaced IDs; none of them can become the
-  current one again (only a change the library did not follow is undone, `device::take_back`).
-  Backups made while opening already carry the device tag; pruning covers the tags of the current
-  and former IDs (`Store::device_tags`). In the second backup location nothing else is touched;
+- **Device ID (per library since 3b, decisions R12/R23):** the change log is identified by
+  (device ID, `seq`), so two diverged states must never write under one ID. Two places decide
+  together. `<app_config_dir>/device.json` lists per `libraryId` the IDs this installation has used,
+  each with the highest own `seq` seen (high-water mark, never falls):
+  `{"deviceId": "<last used>", "formerIds": [...], "libraries": {"<libraryId>": [{"id": "…", "seq": 1234}]}}`
+  (both levels ordered by last use; at most 20 IDs per library, 200 libraries). The library remembers
+  the ID it last ran with (setting `lastDevice`, in `LIBRARY_SETTINGS`, not writable from the UI, left
+  out of join snapshots; it travels with every other copy of the file).
+  `device::open_library_store` is the only place that decides on opening: the library keeps its ID if
+  `device.json` lists it for this library and the library is not behind the mark; otherwise it gets a
+  new one and leaves the sync group, because its peers know another. No other listed ID is tried. So an
+  older copy, a folder from another computer and a library made from a backup (`lastDevice` is
+  emptied there) get their own ID, while moving or visiting another library changes nothing.
+  Restore and join always take a new ID (`device::assign_new`). A new ID goes to `device.json` first,
+  then into the library together with deleting the peers; a crash in between ends in another new ID.
+  `device::record` writes the mark on opening, before every switch, restore or join, on exit and
+  with the daily backup, not on every edit. After a crash it may lag behind; then the session pause
+  "behind its own history" is the safety net. A library without a `libraryId` gets one while opening.
+  A `device.json` from before `libraries` hands its ID to the first library opened, which keeps its
+  peers; every later one gets its own. If the file cannot be read, or a new ID cannot be saved, the
+  store stays without a device (`device_id() == ""`); an unreadable file is never overwritten, and a
+  library made from a backup is then not opened and its folder is cleaned up. Unusable content is replaced on opening.
+  Backups made while opening already carry the device tag; pruning covers the tags of all IDs listed
+  for the library and of `formerIds` (`device::known_ids`, `Store::device_tags`). In the second backup location nothing else is touched;
   backups of this library without a tag may be from another device and stay there for 12 months.
 - **Settings:** every key is in exactly one of `library::DEVICE_SETTINGS`, `SHARED_SETTINGS`
   (named only, synced from stage 5) and `LIBRARY_SETTINGS`. The tests in
@@ -1556,7 +1571,7 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   `objects_for_keys`, so a device that cleaned up earlier than its peer compares equal.
 - **Joining:** `join(config, config_dir, address, requests)` on B: pairing in joining mode
   (`Hello.joining`, no library ID) under a **new device ID** (written to `device.json` before the
-  library is replaced; on a failed replace the old ID is written back, decision U6), then a
+  library is replaced; on a failed replace the old library goes on with its own ID, decision U6), then a
   pinned session that only does `SnapshotReq`. A checks under the store lock that B is
   still paired, then writes `VACUUM INTO` a temp file over a separate read connection
   (`Store::open_reader`, WAL only, otherwise under the lock) while the store stays free (device-local settings `library::DEVICE_SETTINGS` such as `quickTaskShortcut` removed,
@@ -1615,9 +1630,9 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   ID is written after the "before restore" backup and right before the library is replaced; if a
   step up to the replacement fails, the device keeps its ID and its peers. This also holds while
   the store runs without a device because `device.json` could not be read at start: the file is then
-  replaced, and if that fails the restore is refused. `device::open_instead` does the same when a
-  library made from a backup, or an older copy of the open library, is opened in its place. Joining
-  is refused without a device ID. A
+  replaced, and if that fails the restore is refused. Joining is refused without a device ID. If a peer
+  reports a different device ID than when pairing, both sides show `PeerProblem::DeviceIdChanged`
+  with a text that asks to pair again (reject code `device_id_changed`). A
   session whose peer knows a higher `seq` of the own device ID than the device itself pauses with
   "join again".
 - **Sets, calendars, event notes (4.10, 4.11):** `mail_import`, `reminder` and `attachment`

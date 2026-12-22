@@ -105,7 +105,13 @@ Nutzer in Ordnung. Ein Server oder Cloud-Dienst ist nicht nötig und nicht gewol
   Beitreten eine **neue `deviceId`** (`device.json` wird neu geschrieben); die alte Kennung bleibt
   als Ursprung im Protokoll der anderen. Eine Sitzung, deren Gegenstelle mehr von der eigenen
   Kennung kennt als das Gerät selbst (geklonte Datenbank), pausiert mit dem Hinweis, neu
-  beizutreten. Jedes
+  beizutreten. **Nachtrag 3b (R12):** Die `deviceId` gilt je Bibliothek. `device.json` führt je
+  `libraryId` die benutzten Kennungen mit dem höchsten gesehenen eigenen `seq` (Höchststand), und die
+  Bibliothek merkt sich in der Einstellung `lastDevice`, unter welcher sie zuletzt lief (nicht im
+  Schnappschuss für andere Geräte). Beim Öffnen behält sie diese nur, wenn sie dort für diese
+  Bibliothek steht und die Bibliothek nicht hinter dem Höchststand liegt; sonst bekommt sie eine neue
+  und verlässt den Verbund. Wiederherstellen, Beitreten und „Bibliothek aus Sicherung anlegen“ geben
+  immer eine neue. Eine Bibliothek zu wechseln oder zu verschieben ändert ihre Kennung nicht. Jedes
   Gerät weiß pro anderem Gerät, bis zu welchem `seq` es alles hat (Versionsvektor).
 
 ### 2. Datenmodell (Migration 0016 ff.)
