@@ -355,8 +355,12 @@ impl DropCheck {
     }
 }
 
-/// Offene Löschabfrage zum Ziel, falls es eine gibt.
-fn question_for(conn: &Connection, target: &SyncObject) -> Result<Option<PurgeQuestion>> {
+/// Zuletzt gültige Löschung des Ziels und die Geräte der Versionen, die sie nicht kannte; `None`,
+/// wenn keine Löschabfrage offen ist.
+fn undecided(
+    conn: &Connection,
+    target: &SyncObject,
+) -> Result<Option<(String, BTreeSet<String>)>> {
     let DeletionState::Deleted { covered, head_uid } = deletion_state(conn, target)? else {
         return Ok(None);
     };
@@ -365,9 +369,25 @@ fn question_for(conn: &Connection, target: &SyncObject) -> Result<Option<PurgeQu
         .filter(|(_, origin, seq)| !covers(&covered, origin, *seq))
         .map(|(_, origin, _)| origin)
         .collect();
-    if edited_by.is_empty() {
-        return Ok(None);
+    Ok((!edited_by.is_empty()).then_some((head_uid, edited_by)))
+}
+
+/// Ziele mit offener Löschabfrage.
+pub(crate) fn open_targets(conn: &Connection) -> Result<BTreeSet<SyncObject>> {
+    let mut out = BTreeSet::new();
+    for t in deleted_targets(conn)? {
+        if undecided(conn, &t)?.is_some() {
+            out.insert(t);
+        }
     }
+    Ok(out)
+}
+
+/// Offene Löschabfrage zum Ziel, falls es eine gibt.
+fn question_for(conn: &Connection, target: &SyncObject) -> Result<Option<PurgeQuestion>> {
+    let Some((head_uid, edited_by)) = undecided(conn, target)? else {
+        return Ok(None);
+    };
     let deleted_by: String = conn.query_row(
         "SELECT origin_device FROM sync_deletions WHERE uid = ?1",
         [&head_uid],

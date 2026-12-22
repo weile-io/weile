@@ -373,14 +373,26 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Siehe [`crate::Store::referenced_attachments`].
 pub(crate) fn references_in(conn: &Connection) -> Result<BTreeSet<String>> {
+    references_except(conn, &BTreeSet::new())
+}
+
+/// Wie [`references_in`], ohne die Verweise aus den Dokumenten `skip`.
+pub(crate) fn references_except(
+    conn: &Connection,
+    skip: &BTreeSet<&str>,
+) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     let mut stmt = conn.prepare(
-        "SELECT props FROM blocks WHERE props LIKE '%attachment:%' \
-         UNION ALL SELECT props FROM block_versions WHERE props LIKE '%attachment:%'",
+        "SELECT document_id, props FROM blocks WHERE props LIKE '%attachment:%' \
+         UNION ALL \
+         SELECT document_id, props FROM block_versions WHERE props LIKE '%attachment:%'",
     )?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
-        let props = row?;
+        let (document, props) = row?;
+        if skip.contains(document.as_str()) {
+            continue;
+        }
         let mut rest = props.as_str();
         while let Some(i) = rest.find(URL_PREFIX) {
             rest = &rest[i + URL_PREFIX.len()..];

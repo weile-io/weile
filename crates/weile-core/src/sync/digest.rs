@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use super::deletion::open_targets;
 use super::log::{vector_of, ChangeEntry, ChangeKind};
 use super::package::{ChangePackage, SyncObject};
 use super::record::read_entry;
 use super::sets;
-use crate::attachments::{file_path, is_hash, missing_in, references_in};
+use crate::attachments::{file_path, is_hash, missing_in, references_except};
 use crate::blocks::canonical;
 use crate::{Error, Result, Store};
 
@@ -163,6 +164,11 @@ impl<'a> LibraryView<'a> {
     }
 
     /// Siehe [`Store::object_digests`]; dazu die Anhänge, deren Datei fehlt.
+    ///
+    /// Ziele mit offener Löschabfrage fehlen, solange sie nicht beantwortet ist: Wer gelöscht hat,
+    /// hat nur die Versionen, die die Löschung nicht kannte, die anderen haben alle. Ob eine Frage
+    /// offen ist, folgt aus Löschdatensätzen und Versionen samt Protokolleintrag; bei gleichem
+    /// Versionsvektor kommen also alle Geräte zum selben Schluss.
     fn object_digests(
         &self,
         bucket: Option<u8>,
@@ -173,6 +179,8 @@ impl<'a> LibraryView<'a> {
             .prepare("SELECT document_id FROM sync_held")?
             .query_map([], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
+        let open = open_targets(c)?;
+        let undecided = |target: SyncObject| open.contains(&target);
 
         let mut doc_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for t in ["document_versions", "block_versions", "structure_versions"] {
@@ -199,7 +207,7 @@ impl<'a> LibraryView<'a> {
         }
         for id in doc_ids.iter().filter(|id| !held.contains(*id)) {
             let key = format!("doc:{id}");
-            if !want(&key) {
+            if !want(&key) || undecided(SyncObject::Document(id.clone())) {
                 continue;
             }
             let state = document_state(c, id)?;
@@ -216,7 +224,7 @@ impl<'a> LibraryView<'a> {
         }
         for id in &person_ids {
             let key = format!("person:{id}");
-            if !want(&key) {
+            if !want(&key) || undecided(SyncObject::Person(id.clone())) {
                 continue;
             }
             let row: Option<(String, Option<i64>)> = optional(c.query_row(
@@ -347,7 +355,13 @@ impl<'a> LibraryView<'a> {
         // Verwaiste Anhänge (kein Block, keine Blockversion verweist darauf) zählen nicht: Wann
         // ein Gerät sie aufräumt, hängt davon ab, welche seiner Gegenstellen gerade abgeglichen
         // sind (U7); die Prüfung soll diesen Zeitpunkt nicht sehen.
-        let referenced = references_in(c)?;
+        // Was nur in Notizen mit offener Löschabfrage steckt, zählt ebenso nicht: Wer gelöscht hat,
+        // hat auch die Verweise der gelöschten Versionen nicht mehr.
+        let undecided_docs = open.iter().filter_map(|t| match t {
+            SyncObject::Document(id) => Some(id.as_str()),
+            SyncObject::Person(_) => None,
+        });
+        let referenced = references_except(c, &undecided_docs.collect())?;
         let orphan = |key: &str| {
             key.strip_prefix("att:")
                 .is_some_and(|h| !referenced.contains(h))

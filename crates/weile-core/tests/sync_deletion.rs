@@ -481,3 +481,111 @@ fn unservable_want_is_not_repeated() {
     clean(&a);
     clean(&b);
 }
+
+/// Tauscht alles aus, auch, was sich die Geräte danach wünschen.
+fn exchange_all(stores: &mut [&mut Store]) {
+    for _ in 0..3 {
+        for from in 0..stores.len() {
+            for to in 0..stores.len() {
+                if from == to {
+                    continue;
+                }
+                let v = stores[to].version_vector().unwrap();
+                let pkg = stores[from].export_changes(&v, usize::MAX).unwrap();
+                stores[to].import_changes(&pkg, T0 + 10 * MIN).unwrap();
+                let wanted = stores[to].wanted_objects().unwrap();
+                let pkg = stores[from].export_objects(&wanted).unwrap();
+                stores[to].import_changes(&pkg, T0 + 10 * MIN).unwrap();
+            }
+        }
+    }
+}
+
+/// Eine offene Löschabfrage ist kein Unterschied: Solange sie nicht beantwortet ist, fehlen das Ziel
+/// und was nur an ihm hängt in den Prüfwerten aller Geräte. Alles andere wird weiter verglichen, und
+/// nach der Antwort auch das Ziel wieder.
+#[test]
+fn open_question_is_no_difference() {
+    for keep in [false, true] {
+        let (d, mut a, mut b) = pair();
+        let mut c = twin(&a, &d.0, "dev-c");
+        // Ein Ordner für alle: Fehlende Dateien sind hier nicht die Frage.
+        for s in [&mut a, &mut b, &mut c] {
+            let bare = std::mem::replace(s, Store::placeholder().unwrap());
+            *s = bare.with_attachments_dir(d.0.join("att"));
+            // Gekoppelt: Aufgeräumt wird erst nach dem vollständigen Abgleich.
+            s.add_sync_peer(&SyncPeer {
+                device_id: "dev-x".into(),
+                name: "X".into(),
+                fingerprint: "b".repeat(64),
+                address: String::new(),
+                acked: BTreeMap::new(),
+                last_seen: None,
+                last_sync: None,
+                last_error: String::new(),
+                app_version: String::new(),
+                schema_version: 18,
+                paired_at: 1,
+                last_check: None,
+            })
+            .unwrap();
+        }
+        let added = a
+            .add_attachment("Bild.png", "image/png", b"bild", T0)
+            .unwrap();
+        // Nur die gelöschte Fassung enthält das Bild; danach verweist bei A nichts mehr darauf.
+        let image = Block {
+            id: "img".into(),
+            kind: "image".into(),
+            props: json!({"url": added.url}),
+            content: None,
+            children: vec![],
+        };
+        let id = filled(&mut a, &["eins", "zwei"]);
+        a.save_document(&id, &[para("b0", "eins"), image], T0 + MIN)
+            .unwrap();
+        let other = filled(&mut a, &["bleibt"]);
+        let p = a.create_person(&person("Erika", "Muster"), T0).unwrap().id;
+        exchange_all(&mut [&mut a, &mut b, &mut c]);
+        a.trash(&id, T0 + 2 * MIN).unwrap();
+        a.purge(&id, T0 + 3 * MIN).unwrap();
+        a.trash_person(&p, T0 + 2 * MIN).unwrap();
+        a.purge_person(&p, T0 + 3 * MIN).unwrap();
+        b.save_document(&id, &[para("b0", "eins"), para("b1", "neu")], T0 + 4 * MIN)
+            .unwrap();
+        b.update_person(&p, &person("Erika", "Neu"), T0 + 4 * MIN)
+            .unwrap();
+        exchange_all(&mut [&mut a, &mut b, &mut c]);
+        let roots = |stores: [&Store; 3]| stores.map(|s| s.sync_digest().unwrap().root);
+        for s in [&a, &b, &c] {
+            assert_eq!(s.purge_questions().unwrap().len(), 2);
+            let keys = s.object_digests(None).unwrap();
+            assert!(!keys.contains_key(&format!("doc:{id}")));
+            assert!(!keys.contains_key(&format!("person:{p}")));
+            assert!(keys.contains_key(&format!("doc:{other}")));
+        }
+        assert!(a.get_document(&id).is_err() && b.get_document(&id).is_ok());
+        let [ra, rb, rc] = roots([&a, &b, &c]);
+        assert_eq!((&ra, &rb), (&rb, &rc));
+
+        for q in c.purge_questions().unwrap() {
+            c.answer_purge_question(&q, keep, T0 + 20 * MIN).unwrap();
+        }
+        exchange_all(&mut [&mut a, &mut b, &mut c]);
+        for s in [&a, &b, &c] {
+            assert_eq!(
+                s.object_digests(None).unwrap(),
+                a.object_digests(None).unwrap(),
+                "{}, keep={keep}",
+                s.device_id()
+            );
+        }
+        for s in [&a, &b, &c] {
+            assert!(s.purge_questions().unwrap().is_empty());
+            let keys = s.object_digests(None).unwrap();
+            assert_eq!(keys.contains_key(&format!("doc:{id}")), keep);
+            assert_eq!(keys.contains_key(&format!("person:{p}")), keep);
+            clean(s);
+        }
+    }
+}
