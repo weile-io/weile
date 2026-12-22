@@ -352,6 +352,8 @@ pub struct SyncPeerView {
     pub connected: bool,
     /// Es holt gerade Anhänge von hier. Der Abgleich selbst kann dabei schon fertig sein.
     pub sending_files: bool,
+    /// Dieses Gerät holt gerade Anhänge von dort.
+    pub fetching_files: bool,
     pub last_sync: Option<i64>,
     pub last_seen: Option<i64>,
     /// Text, wenn die Versionen nicht zusammenpassen.
@@ -403,6 +405,7 @@ impl From<PeerStatus> for SyncPeerView {
             name: p.name,
             connected: p.connected,
             sending_files: p.sending_files,
+            fetching_files: p.fetching_files,
             last_sync: p.last_sync,
             last_seen: p.last_seen,
             paused: p.paused,

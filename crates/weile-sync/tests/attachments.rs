@@ -539,8 +539,8 @@ async fn stop_interrupts_hashing() {
     a.run.stop().await;
 }
 
-/// Auch wer liefert, weiß, dass noch Anhänge unterwegs sind: über Pausen und mehrere Dateien hinweg, bis
-/// die letzte da ist. Reißt die Verbindung ab, gilt es nicht mehr.
+/// Beide wissen, dass noch Anhänge unterwegs sind, auch wer nur liefert: über Pausen und mehrere Dateien
+/// hinweg, bis die letzte da ist. Reißt die Verbindung ab, gilt es nicht mehr.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sender_knows_that_files_are_on_their_way() {
     let d = tmp("att");
@@ -564,6 +564,10 @@ async fn sender_knows_that_files_are_on_their_way() {
         let status = n.run.status();
         status.iter().any(|p| p.sending_files)
     };
+    let fetching = |n: &Node| {
+        let status = n.run.status();
+        status.iter().any(|p| p.fetching_files)
+    };
     let has = |i: usize| att_bytes(&b.store.lock().unwrap(), &hashes[i]).is_some();
     b.connect(&a);
     // Alle Stücke der ersten Datei sind draußen, B prüft sie noch.
@@ -572,10 +576,10 @@ async fn sender_knows_that_files_are_on_their_way() {
     })
     .await;
     wait_until(DONE, "A liefert", || sending(&a)).await;
-    assert!(!sending(&b), "B liefert nichts");
+    assert!(!sending(&b) && fetching(&b) && !fetching(&a));
     hold.store(false, Ordering::SeqCst);
     wait_until(DONE, "alles da", || has(0) && has(1)).await;
-    wait_until(DONE, "A ist fertig", || !sending(&a)).await;
+    wait_until(DONE, "A ist fertig", || !sending(&a) && !fetching(&b)).await;
 
     // Beim nächsten Mal reißt die Verbindung mittendrin ab.
     hold.store(true, Ordering::SeqCst);

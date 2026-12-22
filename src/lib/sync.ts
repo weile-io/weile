@@ -209,6 +209,7 @@ const syncing = (p: SyncPeerView) => p.connected && (p.lastSync === null || (p.l
 
 /** Es holt noch Anhänge von hier; der Abgleich selbst ist vielleicht schon fertig. */
 const sending = (p: SyncPeerView) => p.connected && p.sendingFiles;
+const fetching = (p: SyncPeerView) => p.connected && p.fetchingFiles;
 
 const contact = (p: SyncPeerView) => p.lastSeen ?? p.lastSync;
 
@@ -246,8 +247,10 @@ export function syncLine(s: SyncStatus, now: number): SyncLine {
   const names = (peers: SyncPeerView[]) => ({ name: peers.length > 2 ? t('{n} Geräten', { n: peers.length }) : peers.map((p) => p.name).join(', ') });
   const busy = s.peers.filter(syncing);
   if (busy.length) return same('syncing', t('Gleicht mit {name} ab …', names(busy)));
-  const files = s.peers.filter(sending);
-  if (files.length) return same('syncing', t('Überträgt Anhänge an {name} …', names(files)));
+  const from = s.peers.filter(fetching);
+  if (from.length) return same('syncing', t('Lädt Anhänge von {name} …', names(from)));
+  const to = s.peers.filter(sending);
+  if (to.length) return same('syncing', t('Überträgt Anhänge an {name} …', names(to)));
   const here = s.peers.filter((p) => p.connected);
   if (here.length) {
     const plain = t('Abgeglichen mit {name}', names(here));
@@ -283,6 +286,7 @@ export function peerLine(p: SyncPeerView, s: SyncStatus, now: number): SyncLine 
   const differs = uneven(p);
   if (differs) return same('action', differs);
   if (syncing(p)) return same('syncing', t('Gleicht ab …'));
+  if (fetching(p)) return same('syncing', t('Lädt Anhänge …'));
   if (sending(p)) return same('syncing', t('Überträgt Anhänge …'));
   if (p.connected) return { kind: 'synced', plain: t('Abgeglichen'), text: `${t('Abgeglichen')} · ${ago(p.lastSync!, now)}` };
   return away(p, now, false);

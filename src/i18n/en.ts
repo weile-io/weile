@@ -1082,6 +1082,8 @@ export const en: Record<string, string> = {
   'Noch {n} Anhänge werden geladen …': 'Loading {n} more attachments …',
   'Überträgt Anhänge an {name} …': 'Sending attachments to {name} …',
   'Überträgt Anhänge …': 'Sending attachments …',
+  'Lädt Anhänge von {name} …': 'Loading attachments from {name} …',
+  'Lädt Anhänge …': 'Loading attachments …',
   '{names}: dieselbe Bibliothek. Drücke „Gerät hinzufügen“ auf einem der Geräte und „Mit einem Gerät verbinden …“ auf dem anderen, dort „Wieder verbinden“. Beide Stände werden zusammengeführt, ersetzt wird nichts.': '{names}: the same library. Press “Add device” on one of the devices and “Connect to a device …” on the other, then “Reconnect” there. Both versions are merged, nothing is replaced.',
   'Noch {n} Anhang wird geladen: {done} von {total}': 'Loading {n} more attachment: {done} of {total}',
   'Noch {n} Anhänge werden geladen: {done} von {total}': 'Loading {n} more attachments: {done} of {total}',

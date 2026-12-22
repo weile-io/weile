@@ -43,6 +43,7 @@ describe('Zustandszeile', () => {
     ['Prüfung fand Unterschiede', syncStatus({ peers: [synced({ lastCheck: report({ equal: false, differing: 3 }) })] }), 'action', 'Mac und dieses Gerät haben nicht denselben Inhalt'],
     ['holt noch Anhänge von hier', syncStatus({ peers: [synced({ sendingFiles: true })] }), 'syncing', 'Überträgt Anhänge an Mac …'],
     ['Anhänge an eines von zweien', syncStatus({ peers: [synced({ sendingFiles: true }), synced({ deviceId: 'x', name: 'iMac' })] }), 'syncing', 'Überträgt Anhänge an Mac …'],
+    ['holt selbst Anhänge', syncStatus({ peers: [synced({ fetchingFiles: true })] }), 'syncing', 'Lädt Anhänge von Mac …'],
     ['Anhänge, Verbindung weg', syncStatus({ peers: [away({ sendingFiles: true })] }), 'unreachable', 'Mac nicht erreichbar seit 3 Std.'],
     ['danach wieder gleich', syncStatus({ peers: [synced({ lastCheck: report() })] }), 'synced', 'Abgeglichen mit Mac · vor 2 Min.'],
   ])('%s', (_name, status, kind, text) => {

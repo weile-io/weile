@@ -632,7 +632,11 @@ export type SyncPeerView = { deviceId: string, name: string, connected: boolean,
 /**
  * Es holt gerade Anhänge von hier. Der Abgleich selbst kann dabei schon fertig sein.
  */
-sendingFiles: boolean, lastSync: number | null, lastSeen: number | null, 
+sendingFiles: boolean, 
+/**
+ * Dieses Gerät holt gerade Anhänge von dort.
+ */
+fetchingFiles: boolean, lastSync: number | null, lastSeen: number | null, 
 /**
  * Text, wenn die Versionen nicht zusammenpassen.
  */

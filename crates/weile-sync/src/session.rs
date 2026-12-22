@@ -715,7 +715,7 @@ pub(crate) struct Exchange {
     /// Fingerabdruck der Gegenstelle aus dem TLS-Handshake.
     peer_fp: String,
     /// Kennung der Anmeldung (für den knotenweiten Zustand „abgeglichen“).
-    conn: u64,
+    pub(crate) conn: u64,
     /// Zur Schreibaufgabe.
     out: mpsc::UnboundedSender<Out>,
     /// Noch nicht geschriebene Bytes.
@@ -1189,7 +1189,9 @@ impl Exchange {
                 data,
             } => self.on_chunk(hash, offset, total, data).await?,
             Msg::AttMissing { hash } => self.on_att_missing(hash)?,
-            Msg::Fetching { on } => self.node.peer_fetches(&self.peer, self.conn, on),
+            Msg::Fetching { on } => self
+                .node
+                .note_files(&self.peer, self.conn, |f| f.sending = on),
             // Verwirft schon die Leseaufgabe.
             Msg::Ping => {}
             Msg::Leave => {

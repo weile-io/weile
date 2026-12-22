@@ -160,6 +160,8 @@ impl Exchange {
             return Ok(());
         }
         self.fetch.announced = on;
+        self.node
+            .note_files(&self.peer, self.conn, |f| f.fetching = on);
         self.send(&Msg::Fetching { on })
     }
 

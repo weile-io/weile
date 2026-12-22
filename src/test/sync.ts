@@ -6,6 +6,7 @@ export const peer = (over: Partial<SyncPeerView> = {}): SyncPeerView => ({
   name: 'Mac',
   connected: true,
   sendingFiles: false,
+  fetchingFiles: false,
   lastSync: null,
   lastSeen: over.lastSync ?? null,
   paused: null,
