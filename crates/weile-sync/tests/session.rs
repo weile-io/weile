@@ -915,7 +915,8 @@ async fn want_is_settled_when_the_last_open_peer_leaves() {
 }
 
 /// Die Wünsche werden nach einer Bestätigung nur neu gesucht, wenn das Paket einen Löschdatensatz
-/// trug (die eigene Antwort „behalten“), nicht nach jeder eigenen Bearbeitung.
+/// trug (die eigene Antwort „behalten“) oder Fremdes weiterreichte, nicht nach jeder eigenen
+/// Bearbeitung.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn own_edit_does_not_search_for_wants() {
     let lib = lib();
@@ -938,4 +939,55 @@ async fn own_edit_does_not_search_for_wants() {
     }
     a.run.notify_changed();
     wait_until(LIVE, "gesucht", || scans(&a) > before).await;
+}
+
+/// Y bringt C eine Version, deren Basis Y und C fehlt; nur X hat sie. C fragt X, sobald X die
+/// weitergereichte Version bestätigt hat, auch ohne Löschdatensatz im Paket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forwarded_version_makes_the_middle_ask_for_its_base() {
+    let lib = lib();
+    let dir = &lib.dir.0;
+    let mut sx = twin(&lib.seed, dir, "dev-x");
+    let t = now_ms() - 5 * MIN;
+    let id = note(&mut sx, "eins", t);
+    sx.save_document(&id, &[para("b0", "zwei")], t + MIN)
+        .unwrap();
+    let sc = twin(&sx, dir, "dev-c");
+    let mut sy = twin(&sx, dir, "dev-y");
+    sy.save_document(&id, &[para("b0", "von Y")], t + 2 * MIN)
+        .unwrap();
+    // Die mittlere Fassung von b0 fehlt auf C und Y, ihre Vektoren decken sie.
+    for name in ["dev-c", "dev-y"] {
+        let conn = rusqlite::Connection::open(dir.join(format!("{name}.db"))).unwrap();
+        let uid: String = conn
+            .query_row(
+                "SELECT uid FROM block_versions WHERE document_id = ?1 AND block_id = 'b0' \
+                 AND content LIKE '%zwei%'",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for table in ["block_versions", "sync_changes"] {
+            let sql = format!("DELETE FROM {table} WHERE uid = ?1");
+            assert_eq!(conn.execute(&sql, [&uid]).unwrap(), 1);
+        }
+    }
+    assert!(sc.wanted_objects().unwrap().is_empty());
+    let x = node_from(dir, sx, "dev-x", TestHooks::default()).await;
+    let c = node_from(dir, sc, "dev-c", TestHooks::default()).await;
+    let y = node_from(dir, sy, "dev-y", TestHooks::default()).await;
+    pair(&c, &x).await;
+    pair(&c, &y).await;
+    checked(&c, &x);
+    checked(&c, &y);
+    c.connect(&x);
+    synced(&c, &x).await;
+    assert_eq!(wants(&c), 0);
+    y.connect(&c);
+    converge(&[&x, &c]).await;
+    assert!(c.store.lock().unwrap().wanted_objects().unwrap().is_empty());
+    for n in [&x, &c] {
+        assert!(!n.hooks.stats.sent_counts().contains_key("repair_req"));
+        clean(n);
+    }
 }

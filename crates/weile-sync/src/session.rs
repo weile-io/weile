@@ -324,7 +324,7 @@ async fn session(
         reported,
         own: BTreeMap::new(),
         in_flight: None,
-        in_flight_deletion: false,
+        in_flight_wakes: false,
         nothing_to_send: false,
         want: None,
         asked: Vec::new(),
@@ -741,8 +741,9 @@ pub(crate) struct Exchange {
     pub(crate) own: BTreeMap<String, i64>,
     /// `covers` des gesendeten, noch nicht bestätigten Pakets.
     pub(crate) in_flight: Option<BTreeMap<String, i64>>,
-    /// Dieses Paket trägt einen Löschdatensatz.
-    in_flight_deletion: bool,
+    /// Nach diesem Paket Wünsche suchen: Es trägt einen Löschdatensatz oder reicht den Stand eines
+    /// anderen Geräts weiter. Eine andere Sitzung brachte ihn, und dabei kann etwas fehlen.
+    in_flight_wakes: bool,
     /// Letzte Prüfung: Der Gegenstelle fehlt nichts.
     pub(crate) nothing_to_send: bool,
     /// Offener Wunsch.
@@ -1039,12 +1040,13 @@ impl Exchange {
             };
             let covers = pkg.covers.clone();
             let entries = pkg.entries.len();
-            let deletion = pkg.entries.iter().any(|e| e.kind == ChangeKind::Deletion);
+            let wakes = pkg.covers.keys().any(|d| *d != pkg.from_device)
+                || pkg.entries.iter().any(|e| e.kind == ChangeKind::Deletion);
             match encode(&Msg::Package(pkg)) {
                 Ok(body) if body.len() <= cap => {
                     self.write_package(body).await?;
                     self.in_flight = Some(covers);
-                    self.in_flight_deletion = deletion;
+                    self.in_flight_wakes = wakes;
                     self.nothing_to_send = false;
                     return Ok(());
                 }
@@ -1135,8 +1137,9 @@ impl Exchange {
                     .filter_map(|(d, s)| sent.get(&d).map(|&max| (d, s.min(max))))
                     .collect();
                 merge(&mut self.known, &confirmed);
-                // Auch die eigene Antwort „behalten“ weckt Wünsche, ohne dass ein Paket ankommt.
-                self.check_wants |= self.in_flight_deletion;
+                // Die eigene Antwort „behalten“ und die Lieferung einer anderen Sitzung wecken Wünsche,
+                // ohne dass hier ein Paket ankommt.
+                self.check_wants |= self.in_flight_wakes;
                 self.node
                     .update_peer(&self.peer, move |p| merge(&mut p.acked, &confirmed))
                     .await?;

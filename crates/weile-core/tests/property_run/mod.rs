@@ -192,8 +192,9 @@ struct Run {
     absences: bool,
     /// Eigener Zufall für Verbindungen, damit die Aktionen der übrigen Läufe gleich bleiben.
     links: Rng,
-    /// Versionen eines Ziels, die ein Gerät hatte, als es das Ziel ausdrücklich endgültig löschte.
-    erased: BTreeSet<String>,
+    /// Versionen eines Ziels, die ein Gerät hatte, als es das Ziel ausdrücklich endgültig löschte;
+    /// `true`: Kein anderes Gerät hatte sie da noch.
+    erased: BTreeMap<String, bool>,
     stats: Stats,
     /// Letzte Aktion (Nummer in `try_act`), für die Spur.
     action: usize,
@@ -338,7 +339,7 @@ impl Run {
             removed: BTreeMap::new(),
             absences: mode == Mode::Absences,
             links: Rng::new(!seed),
-            erased: BTreeSet::new(),
+            erased: BTreeMap::new(),
             stats: Stats::default(),
             action: 0,
             trace: std::env::var_os("WEILE_SYNC_TRACE").is_some(),
@@ -955,24 +956,35 @@ impl Run {
     }
 
     /// Gerät `d` löscht das Ziel ausdrücklich endgültig. Der Grabstein darf keine Version decken, die
-    /// ein anderes Gerät noch hat, `d` aber fehlt (sie würde dort ohne Frage gelöscht), außer eine
-    /// Löschung, die `d` schon kannte, deckt sie.
+    /// ein anderes Gerät noch hat, `d` aber fehlt (sie würde dort ohne Frage gelöscht), außer sie
+    /// stammt von `d` selbst oder eine Löschung, die `d` schon kannte, deckt sie.
     fn purge(&mut self, d: usize, target: SyncObject, now: i64) {
-        let own = self.versions(d, &target);
+        let mut own = self.versions(d, &target);
         let vector = self.devs[d].store.version_vector().unwrap();
         let mut unseen: Vec<(String, String, i64)> = Vec::new();
+        let mut elsewhere: BTreeSet<String> = BTreeSet::new();
         for o in (0..self.devs.len()).filter(|o| *o != d) {
             for (uid, (origin, seq)) in self.versions(o, &target) {
                 let deleted = self.devs[d]
                     .store
                     .deletion_covers(&target, &origin, seq)
                     .unwrap();
-                if !own.contains_key(&uid) && !deleted {
+                elsewhere.insert(uid.clone());
+                if own.contains_key(&uid) || deleted {
+                    continue;
+                }
+                // Eigene Bearbeitungen hatte jedes Gerät, auch wenn sie ihm gerade fehlen.
+                if origin == self.devs[d].name {
+                    own.insert(uid, (origin, seq));
+                } else {
                     unseen.push((uid, origin, seq));
                 }
             }
         }
-        self.erased.extend(own.into_keys());
+        for uid in own.into_keys() {
+            let last = !elsewhere.contains(&uid);
+            *self.erased.entry(uid).or_default() |= last;
+        }
         let store = &mut self.devs[d].store;
         match &target {
             SyncObject::Document(id) => store.purge(id, now).unwrap(),
@@ -1200,9 +1212,16 @@ impl Run {
             if held == present.len() {
                 continue;
             }
-            // Ein Gerät, das sie hatte, hat das Ziel ausdrücklich endgültig gelöscht (sein Grabstein
-            // deckt sie nicht immer, siehe `tombstone_known`).
-            if held == 0 && self.erased.contains(uid) {
+            // Ein Gerät, das sie hatte, hat das Ziel ausdrücklich endgültig gelöscht: Entweder stand sie
+            // nur noch dort (der Grabstein deckt sie nicht immer, siehe `tombstone_known`), oder ein
+            // Löschdatensatz deckt sie auf allen Geräten.
+            let excused = |last: &bool| {
+                *last
+                    || conns
+                        .iter()
+                        .all(|c| covered_by(c, m, "decision IS NOT 'keep'"))
+            };
+            if held == 0 && self.erased.get(uid).is_some_and(excused) {
                 continue;
             }
             // Regel R11: Eine Version, die auf keinem Gerät mehr steht und die kein löschendes Gerät
@@ -1210,11 +1229,7 @@ impl Run {
             // Löschabfrage ihres Ziels sie deckt. Ein Grabstein allein genügt nicht: Er behauptet
             // nichts, was sein Gerät nie sah. Ein späteres, gewinnendes „behalten“ holt nur zurück,
             // was noch existiert.
-            if held == 0
-                && conns
-                    .iter()
-                    .all(|c| covered_by_answer(c, &m.target, &m.origin, m.seq))
-            {
+            if held == 0 && conns.iter().all(|c| covered_by(c, m, "decision = 'purge'")) {
                 // Nur für die Statistik: Ist die Löschung noch gültig, oder wurde sie aufgehoben
                 // – durch R9 (Antworten „behalten“ und „löschen“ auf dieselbe Löschung) oder
                 // durch ein schlichtes „behalten“?
@@ -1287,22 +1302,19 @@ impl Run {
     }
 }
 
-/// Deckt eine Antwort „löschen“ zum Ziel den Eintrag `(origin, seq)`?
-fn covered_by_answer(
-    c: &rusqlite::Connection,
-    target: &SyncObject,
-    origin: &str,
-    seq: i64,
-) -> bool {
-    let (kind, id) = match target {
+/// Deckt ein Löschdatensatz des Ziels, auf den `which` zutrifft, die Version?
+fn covered_by(c: &rusqlite::Connection, m: &Remembered, which: &str) -> bool {
+    let (kind, id) = match &m.target {
         SyncObject::Document(id) => ("document", id),
         SyncObject::Person(id) => ("person", id),
     };
     c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sync_deletions, json_each(known) j \
-         WHERE target_kind = ?1 AND target_id = ?2 AND decision = 'purge' \
-         AND j.key = ?3 AND j.value >= ?4)",
-        rusqlite::params![kind, id, origin, seq],
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM sync_deletions, json_each(known) j \
+             WHERE target_kind = ?1 AND target_id = ?2 AND {which} \
+             AND j.key = ?3 AND j.value >= ?4)"
+        ),
+        rusqlite::params![kind, id, m.origin, m.seq],
         |r| r.get::<_, bool>(0),
     )
     .unwrap()

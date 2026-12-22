@@ -825,3 +825,149 @@ fn second_purge_needs_no_question_once_every_peer_was_asked() {
         assert!(s.purge_questions().unwrap().is_empty());
     }
 }
+
+fn remove(s: &mut Store, target: &SyncObject, now: i64) {
+    match target {
+        SyncObject::Document(id) => {
+            s.trash(id, now).unwrap();
+            s.purge(id, now + 1).unwrap();
+        }
+        SyncObject::Person(id) => {
+            s.trash_person(id, now).unwrap();
+            s.purge_person(id, now + 1).unwrap();
+        }
+    }
+}
+
+/// Einträge und größte Revision des Ziels.
+fn target_entries(s: &Store, target: &SyncObject) -> (usize, i64) {
+    let entries = s
+        .export_objects(std::slice::from_ref(target))
+        .unwrap()
+        .entries;
+    let versions = entries.iter().filter(|e| e.kind != ChangeKind::Deletion);
+    let revs: Vec<i64> = versions.map(|e| e.rev).collect();
+    (revs.len(), revs.into_iter().max().unwrap_or(0))
+}
+
+/// A legt an, B bearbeitet nach 10 s (seine Uhr geht um `lag` nach) und schreibt noch eine Notiz, A
+/// bearbeitet nach 20 s: Die älteste Version wird fortgeschrieben und ihr `hlc` größer als der von
+/// B's Bearbeitung. A löscht endgültig, C antwortet ohne B „behalten“ und löscht dann selbst.
+fn purge_after_coalesced_root(
+    create: impl Fn(&mut Store, i64) -> SyncObject,
+    edit: impl Fn(&mut Store, &SyncObject, &str, i64),
+    lag: i64,
+) {
+    const SEC: i64 = 1_000;
+    let (d, mut a, _) = pair();
+    let t = T0 + MIN;
+    let target = create(&mut a, t);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    edit(&mut b, &target, "von B", t + 10 * SEC - lag);
+    let other = b.create_document(t + 15 * SEC - lag, TZ, None).unwrap().id;
+    b.save_document(&other, &[para("x", "andere")], t + 16 * SEC - lag)
+        .unwrap();
+    edit(&mut a, &target, "von A", t + 20 * SEC);
+    assert!(target_entries(&a, &target).1 >= 2, "fortgeschrieben");
+    // Erst jetzt: Mit Gekoppelten wird die erste Version nicht mehr fortgeschrieben.
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    stream(&a, &mut c);
+    edit(&mut c, &target, "von C", T0 + 5 * MIN);
+    stream(&b, &mut a);
+    remove(&mut a, &target, T0 + 6 * MIN);
+    stream(&a, &mut c);
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    stream(&c, &mut a);
+    let before = target_entries(&b, &target);
+    remove(&mut c, &target, T0 + 25 * MIN);
+    stream(&c, &mut b);
+    assert_eq!(target_entries(&b, &target).0, before.0);
+    // „dev-a“ darf mit dastehen: Wegen dessen fortgeschriebener Version fehlt auch dort eine Nummer.
+    assert!(question(&b).edited_by.contains(&"dev-b".to_string()));
+}
+
+fn person_edit_before_coalesced_root(lag: i64) {
+    purge_after_coalesced_root(
+        |s, now| SyncObject::Person(s.create_person(&person("Ada", "neu"), now).unwrap().id),
+        |s, target, text, now| {
+            let SyncObject::Person(id) = target else {
+                unreachable!()
+            };
+            s.update_person(id, &person(text, text), now).unwrap();
+        },
+        lag,
+    );
+}
+
+#[test]
+fn second_purge_asks_about_a_person_edited_before_the_root_was_extended() {
+    person_edit_before_coalesced_root(0);
+}
+
+/// B's Uhr geht nach: Seine Bearbeitung trägt dieselbe Millisekunde wie das Anlegen auf A.
+#[test]
+fn second_purge_asks_about_an_edit_from_a_slow_clock() {
+    person_edit_before_coalesced_root(MIN);
+}
+
+#[test]
+fn second_purge_asks_about_a_note_edited_before_the_root_was_extended() {
+    purge_after_coalesced_root(
+        |s, now| {
+            let id = s.create_document(now, TZ, None).unwrap().id;
+            s.set_title(&id, "neu", now).unwrap();
+            SyncObject::Document(id)
+        },
+        |s, target, text, now| {
+            let SyncObject::Document(id) = target else {
+                unreachable!()
+            };
+            s.set_title(id, text, now).unwrap();
+            s.save_document(id, &[para("b0", text)], now).unwrap();
+        },
+        0,
+    );
+}
+
+/// Zusammengefasste eigene Eingaben hinterlassen im Protokoll immer Lücken. Dem löschenden Gerät
+/// fehlt trotzdem nichts Eigenes: Es deckt alle eigenen Versionen und steht nicht als Bearbeiter da.
+#[test]
+fn second_purge_does_not_name_the_deleting_device_as_editor() {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    let save = |s: &mut Store, text: &str, at: i64| {
+        s.save_document(&id, &[para("b0", "eins"), para("b1", text)], at)
+            .unwrap();
+    };
+    save(&mut b, "von B", T0 + 4 * MIN);
+    for (i, text) in ["von", "von C"].into_iter().enumerate() {
+        save(&mut c, text, T0 + 5 * MIN + i as i64 * 1_000);
+    }
+    assert_eq!(
+        target_entries(&c, &SyncObject::Document(id.clone())).1,
+        2,
+        "zusammengefasst"
+    );
+    stream(&c, &mut a);
+    stream(&b, &mut a);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    save(&mut c, "wieder C", T0 + 8 * MIN);
+    stream(&a, &mut c);
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    // B kennt C's Versionen, C weiterhin nicht die von B.
+    stream(&c, &mut b);
+    c.trash(&id, T0 + 25 * MIN).unwrap();
+    let own = c.version_vector().unwrap()["dev-c"];
+    c.purge(&id, T0 + 26 * MIN).unwrap();
+    let known: serde_json::Value = serde_json::from_str(tombstones(&c).last().unwrap()).unwrap();
+    assert_eq!(known["dev-c"], own);
+    stream(&c, &mut b);
+    assert_eq!(question(&b).edited_by, ["dev-b"]);
+}

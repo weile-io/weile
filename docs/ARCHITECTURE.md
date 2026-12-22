@@ -1494,7 +1494,9 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   kept targets with missing log numbers in the range their deletion records cover, once per peer and
   gap (`mark_asked`; a peer that connects later is still asked). Until every paired peer was asked, a
   new tombstone for such a target claims less than the version vector (`tombstone_known`: it stops
-  before the first missing number), so an edit this device never had leads to a deletion question.
+  before the first missing number), so an edit this device never had leads to a deletion question. Its
+  own numbers stay, and gaps from before the target was created (`valid_from`, not the `hlc`, which
+  coalescing raises) do not count.
   Limit: if C reaches B only through A and A gets the version after C asked A, only the check heals it.
   `materialize_*` first asks the **deletion gate** (`deletion::gate`), which has three outcomes:
   *erase* (deleted and no version outside the deleting device's `known`: remove versions and
@@ -1594,7 +1596,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   silence; 30 s without a byte end the session (time in which this side is blocked by its own import
   does not count), so a closed laptop frees its slot and can come back. `last_sync` is set on the transition to "in sync" (both
   vectors equal and acknowledged, no want, no attachment pending).
-- **Wants (R9):** if a side is level with the peer it asks `objects_to_request` with `Want`; the
+- **Wants (R9):** if a side is level with the peer it asks `objects_to_request` with `Want` (searched
+  after an import and after an `Ack` for a package with a deletion record or another device's state); the
   answer is a series of `Objects` frames under the frame limit ended by an empty one. A single
   version that does not fit → `Error too_large` (recorded, not remembered). If no connected peer
   delivers anything that fulfils a want (peers that disconnect no longer count), the target is

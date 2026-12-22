@@ -511,7 +511,8 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
    die erst später kommt; wer gefragt wurde, steht in derselben Spalte. Sind noch nicht alle gefragt
    und wird die Notiz erneut endgültig gelöscht, endet `known` des Grabsteins vor der ersten
    fehlenden Nummer: Eine nie gesehene Bearbeitung führt so zur Löschabfrage (4.6), selten auch
-   eine unnötige. **Grenze:** Ist C mit B nur über A verbunden und bekommt A die Version erst, nachdem
+   eine unnötige. Eigene Nummern des löschenden Geräts und Lücken aus der Zeit vor dem Anlegen
+   (`valid_from`) zählen nicht. **Grenze:** Ist C mit B nur über A verbunden und bekommt A die Version erst, nachdem
    C dort gefragt hat, holt sie erst die Prüfung (12); C weiß dann auch beim erneuten Löschen nichts von ihr.
 6. **`gc_attachments` im Verbund** (`gc_attachments_synced`) löscht nur direkt nach einem
    vollständigen Abgleich mit allen gekoppelten Geräten (beide Richtungen bestätigt), sonst nichts

@@ -13,6 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::clock::wall_ms;
 use super::log::{log_change, vector_of, ChangeEntry, ChangeKind};
 use super::materialize::{materialize_document, materialize_person, ParseCounter};
 use super::package::{ChangePackage, SyncObject};
@@ -329,8 +330,14 @@ fn paired(conn: &Connection) -> Result<BTreeSet<String>> {
 /// etwas fehlen, und sind noch nicht alle gekoppelten Gegenstellen danach gefragt, behauptet der
 /// Vektor zu viel: Eine nie gesehene Bearbeitung würde ohne Frage gelöscht. Dann endet `known` je
 /// Gerät vor der ersten Nummer, unter der sie stehen könnte. Folge ist schlimmstenfalls eine unnötige
-/// Löschabfrage.
-fn tombstone_known(conn: &Connection, target: &SyncObject) -> Result<BTreeMap<String, i64>> {
+/// Löschabfrage. Die Nummern des eigenen Geräts `me` bleiben: Seine Bearbeitungen hatte es alle (eine
+/// ersetzte oder beigetretene Bibliothek läuft unter neuer Kennung), Lücken stammen dort vom
+/// Zusammenfassen.
+fn tombstone_known(
+    conn: &Connection,
+    target: &SyncObject,
+    me: &str,
+) -> Result<BTreeMap<String, i64>> {
     let mut known = vector_of(conn)?;
     let (kind, id) = target_parts(target);
     let kept: bool = conn.query_row(
@@ -349,24 +356,23 @@ fn tombstone_known(conn: &Connection, target: &SyncObject) -> Result<BTreeMap<St
     if paired(conn)?.iter().all(|p| mark.was_asked(&gap, p)) {
         return Ok(known);
     }
-    // Lücken vor der ältesten Version des Ziels gehören nicht zu ihm: Fehlt keine Basis, ist der
-    // Anfang der Historie da. So bleibt die Notiz auf den anderen Geräten sichtbar (`Gate::Normal`).
-    let oldest: i64 = if incomplete(conn)?.contains(target) {
-        i64::MIN
+    // Lücken vor dem Anlegen des Ziels gehören nicht zu ihm: Fehlt keine Basis, ist der Anfang der
+    // Historie da. So bleibt die Notiz auf den anderen Geräten sichtbar (`Gate::Normal`).
+    let (creator, oldest) = if incomplete(conn)?.contains(target) {
+        (String::new(), i64::MIN)
     } else {
-        let uids: Vec<String> = target_versions(conn, target)?
-            .into_iter()
-            .map(|(uid, _, _)| uid)
-            .collect();
-        conn.query_row(
-            "SELECT COALESCE(MIN(hlc), 0) FROM sync_changes \
-             WHERE uid IN (SELECT value FROM json_each(?1))",
-            [serde_json::to_string(&uids)?],
-            |r| r.get(0),
-        )?
+        creation(conn, target)?
     };
-    for (dev, upto) in lifted_range(conn, target)?.0 {
-        if let Some(first) = first_missing(conn, &dev, upto, oldest)? {
+    let (range, _) = lifted_range(conn, target)?;
+    for (dev, upto) in range.into_iter().filter(|(dev, _)| dev != me) {
+        // Geht die Uhr eines anderen Geräts nach, trägt seine Bearbeitung noch die Millisekunde des
+        // Anlegens; beim Anlegenden selbst liegen da nur seine eigenen ersten Versionen.
+        let before = if dev == creator {
+            oldest
+        } else {
+            oldest.saturating_sub(1)
+        };
+        if let Some(first) = first_missing(conn, &dev, upto, before)? {
             if let Some(seq) = known.get_mut(&dev) {
                 *seq = (*seq).min(first - 1);
             }
@@ -376,8 +382,31 @@ fn tombstone_known(conn: &Connection, target: &SyncObject) -> Result<BTreeMap<St
     Ok(known)
 }
 
-/// Kleinste fehlende Protokollnummer von `dev` bis `upto`; Lücken, auf die ein Eintrag mit `hlc` bis
-/// `oldest` folgt, zählen nicht (Einträge eines Geräts sind nach `hlc` geordnet).
+/// Gerät und Millisekunde der ältesten Version des Ziels. Nicht ihr `hlc`: Den erhöht jedes
+/// Fortschreiben, und eine Bearbeitung davor sähe älter aus als das Ziel.
+fn creation(conn: &Connection, target: &SyncObject) -> Result<(String, i64)> {
+    let sql = match target {
+        SyncObject::Document(_) => {
+            "SELECT origin_device, valid_from FROM block_versions WHERE document_id = ?1 \
+             UNION ALL SELECT origin_device, valid_from FROM structure_versions WHERE document_id = ?1 \
+             UNION ALL SELECT origin_device, valid_from FROM document_versions WHERE document_id = ?1"
+        }
+        SyncObject::Person(_) => {
+            "SELECT origin_device, valid_from FROM person_versions WHERE person_id = ?1"
+        }
+    };
+    let first = conn
+        .query_row(
+            &format!("{sql} ORDER BY valid_from LIMIT 1"),
+            [target_parts(target).1],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(first.unwrap_or_default())
+}
+
+/// Kleinste fehlende Protokollnummer von `dev` bis `upto`; Lücken, auf die ein Eintrag bis zur
+/// Millisekunde `oldest` folgt, zählen nicht (Einträge eines Geräts sind nach `hlc` geordnet).
 fn first_missing(conn: &Connection, dev: &str, upto: i64, oldest: i64) -> Result<Option<i64>> {
     let mut stmt = conn.prepare_cached(
         "SELECT seq, hlc FROM sync_changes WHERE origin_device = ?1 ORDER BY seq",
@@ -386,7 +415,7 @@ fn first_missing(conn: &Connection, dev: &str, upto: i64, oldest: i64) -> Result
     let mut next = 1;
     while let Some(r) = rows.next()? {
         let (seq, hlc): (i64, i64) = (r.get(0)?, r.get(1)?);
-        if next > upto || (seq > next && hlc > oldest) {
+        if next > upto || (seq > next && wall_ms(hlc) > oldest) {
             break;
         }
         next = seq + 1;
@@ -450,7 +479,7 @@ fn write_record(
 ) -> Result<String> {
     let (kind, id) = target_parts(target);
     let known = match answer {
-        None => tombstone_known(tx, target)?,
+        None => tombstone_known(tx, target, stamper.device())?,
         Some(_) => vector_of(tx)?,
     };
     let known = serde_json::to_string(&known)?;
