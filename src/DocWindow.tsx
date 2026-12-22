@@ -3,6 +3,8 @@ import type { WeileApi, DocumentMeta } from './api/types';
 import { useColorScheme } from './App';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { LibraryReplaced } from './components/LibraryReplaced';
+import { useLibraryReplaced } from './lib/libraryReplaced';
 import { flushAll } from './lib/pendingSaves';
 import { t, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
@@ -26,6 +28,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   useLang();
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState<string>('');
+  const replaced = useLibraryReplaced(base);
 
   // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
   const api = useMemo<WeileApi>(() => {
@@ -114,10 +117,11 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
           onClose();
         }}
         onError={setError}
-        onOpenWindow={(doc) => void base.openDocWindow(doc)}
+        onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
         windowButton={false}
         onClose={onClose}
       />
+      {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
     </div>
   );
 }

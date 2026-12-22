@@ -25,7 +25,9 @@ use weile_sync::{BeforeReplace, JoinError, JoinOptions, PairingRequest, RejectCo
 
 use super::super::failure::SyncFailureKind as Kind;
 use super::super::target::{parse_address, Address, Target};
-use super::super::{ConnectMode, PairingView, SyncCheckReport, SyncConnected};
+use super::super::{
+    ConnectMode, PairingEnd, PairingResult, PairingView, SyncCheckReport, SyncConnected,
+};
 use super::*;
 
 /// So lange nimmt „Gerät hinzufügen“ Kopplungen an.
@@ -923,6 +925,8 @@ pub(super) async fn ask(inner: Weak<Inner>, mut requests: mpsc::Receiver<Pairing
             code: request.code.clone(),
             name: request.peer_name.clone(),
             confirmed: false,
+            incoming: request.incoming,
+            joining: request.joining,
         };
         let mark = Arc::new(());
         let show = |view: PairingView, answer| {
@@ -935,19 +939,22 @@ pub(super) async fn ask(inner: Weak<Inner>, mut requests: mpsc::Receiver<Pairing
                 inner.sink.emit(SyncEvent::Pairing(Some(view)));
             }
         };
+        let (shown, end) = (Instant::now(), view.name.clone());
         show(view.clone(), Some(tx));
-        tokio::select! {
+        let mut declined = false;
+        let paired = tokio::select! {
             ok = &mut answer => {
                 let ok = ok.unwrap_or(false);
                 request.answer(ok);
+                declined = !ok;
                 if ok {
                     view.confirmed = true;
                     show(view, None);
                 }
-                request.ended().await;
+                request.ended().await
             }
-            _ = request.ended() => {}
-        }
+            paired = request.ended() => paired,
+        };
         let Some(inner) = inner.upgrade() else {
             return;
         };
@@ -959,6 +966,24 @@ pub(super) async fn ask(inner: Weak<Inner>, mut requests: mpsc::Receiver<Pairing
         if own {
             inner.sink.emit(SyncEvent::Pairing(None));
         }
+        if request.incoming {
+            inner.sink.emit(SyncEvent::PairingEnded(PairingEnd {
+                name: end,
+                result: pairing_result(paired, declined, shown.elapsed()),
+            }));
+        }
+    }
+}
+
+/// `waited`: so lange stand der Code da.
+pub(super) fn pairing_result(paired: bool, declined: bool, waited: Duration) -> PairingResult {
+    // Die Frist begann mit der Verbindung, also etwas vor dem Code.
+    let limit = weile_sync::PAIRING_TIMEOUT - Duration::from_secs(5);
+    match (paired, declined) {
+        (true, _) => PairingResult::Paired,
+        (_, true) => PairingResult::Declined,
+        _ if waited >= limit => PairingResult::TimedOut,
+        _ => PairingResult::Cancelled,
     }
 }
 

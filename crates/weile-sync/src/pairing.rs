@@ -67,7 +67,7 @@ const EXPORTER_LABEL: &[u8] = b"EXPORTER-weile-pairing";
 /// So lange wartet eine Abweisung höchstens auf das Ende der Gegenstelle.
 const REFUSE_WAIT: Duration = Duration::from_secs(1);
 /// Ohne Bestätigung bricht die Kopplung nach dieser Zeit ab.
-pub(crate) const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
+pub const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Kopplungsnachrichten, getaggt mit `p` innerhalb von `Msg::Pair`. Zufallswerte und Festlegung
 /// als hex (klein, 64 Zeichen).
@@ -87,9 +87,14 @@ pub struct PairingRequest {
     pub code: String,
     pub peer_name: String,
     pub peer_fingerprint: String,
+    /// Das andere Gerät hat sich mit diesem verbunden, nicht umgekehrt.
+    pub incoming: bool,
+    /// Das verbindende Gerät tritt bei: Seine Bibliothek wird ersetzt. Sonst wird zusammengeführt.
+    pub joining: bool,
     confirm: Option<oneshot::Sender<bool>>,
-    /// Schließt mit dem Ende der Kopplung.
+    /// Bekommt etwas, wenn die Kopplung gelang; schließt mit ihrem Ende.
     over: Option<oneshot::Receiver<()>>,
+    paired: bool,
 }
 
 impl PairingRequest {
@@ -106,12 +111,14 @@ impl PairingRequest {
         }
     }
 
-    /// Kehrt zurück, sobald die Kopplung vorbei ist: gelungen, abgelehnt, abgebrochen oder Zeitlimit.
-    pub async fn ended(&mut self) {
+    /// Kehrt zurück, sobald die Kopplung vorbei ist: gelungen (`true`), abgelehnt, abgebrochen oder
+    /// Zeitlimit.
+    pub async fn ended(&mut self) -> bool {
         if let Some(over) = &mut self.over {
-            let _ = over.await;
+            self.paired = over.await.is_ok();
         }
         self.over = None;
+        self.paired
     }
 }
 
@@ -267,10 +274,13 @@ async fn limited(
         Ok(r) => r,
         Err(_) => {
             let secs = timeout.as_secs();
-            Err(SyncError::rejected(tr!(
-                "Kopplung abgebrochen: keine Bestätigung innerhalb von {secs} s",
-                "Pairing cancelled: not confirmed within {secs} s"
-            )))
+            Err(SyncError::rejected_as(
+                RejectCode::TimedOut,
+                tr!(
+                    "Kopplung abgebrochen: keine Bestätigung innerhalb von {secs} s",
+                    "Pairing cancelled: not confirmed within {secs} s"
+                ),
+            ))
         }
     }
 }
@@ -396,13 +406,16 @@ async fn exchange(
     // sie zuerst ab, bricht die Kopplung sofort ab.
     let (tx, mut rx) = oneshot::channel();
     // Fällt mit dieser Funktion.
-    let (_running, over) = oneshot::channel();
+    let (paired, over) = oneshot::channel();
     let request = PairingRequest {
         code,
         peer_name: peer.name.clone(),
         peer_fingerprint: peer_fp.clone(),
+        incoming: role == Role::Responder,
+        joining: own.joining || peer.joining,
         confirm: Some(tx),
         over: Some(over),
+        paired: false,
     };
     // Nach einer Bestätigung schickt und schließt die Gegenstelle nichts, bis sie die Antwort hat.
     // Kommt trotzdem etwas, ist sie weg: abgebrochen oder abgestürzt.
@@ -478,10 +491,13 @@ async fn exchange(
     // Restrisiko: Reißt die Verbindung ab, nachdem diese Seite `Confirm { true }` der
     // Gegenstelle gelesen hat, aber bevor die Gegenstelle unseres gelesen hat, ist nur diese
     // Seite gekoppelt. Erneutes Koppeln behebt das (vorhandener Eintrag wird aktualisiert).
-    if own.joining {
-        return Ok(new_peer(&peer, &peer_fp, now));
-    }
-    save_peer(store, &peer, &peer_fp, now)
+    let saved = if own.joining {
+        new_peer(&peer, &peer_fp, now)
+    } else {
+        save_peer(store, &peer, &peer_fp, now)?
+    };
+    let _ = paired.send(());
+    Ok(saved)
 }
 
 /// Weist die Kopplung vor dem Code ab: `Error` mit der Art, Schreibseite schließen, Nachrichten

@@ -37,7 +37,7 @@ pub use node::{
 };
 #[doc(hidden)]
 pub use node::{TestHooks, TestStats};
-pub use pairing::PairingRequest;
+pub use pairing::{PairingRequest, PAIRING_TIMEOUT};
 
 use weile_core::tr;
 

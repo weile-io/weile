@@ -25,6 +25,7 @@ import {
   type ProjectLink,
   type LangChoice,
   type SaveResult,
+  type SyncPairingEnd,
   type SyncStatus,
   type Task,
 } from './types';
@@ -140,7 +141,7 @@ export interface MemoryApiExtras {
   triggerQuickNote: (at: number) => void;
   triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress') => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
@@ -154,6 +155,8 @@ export interface MemoryApiExtras {
   putCalendar: (name: string, events: Omit<CalendarEvent, 'calendarId' | 'calendarName' | 'noteId'>[]) => Calendar;
   /** Zustand des Abgleichs vorgeben und melden (`null`: wie im Browser). Die Befehle landen in `calls`. */
   putSync: (status: SyncStatus | null) => void;
+  /** Eine Kopplung von einem anderen Gerät ist vorbei: Zustand ohne Code, dazu der Ausgang. */
+  endPairing: (end: SyncPairingEnd) => void;
 }
 
 export function createMemoryApi(clock: () => number = Date.now): WeileApi & MemoryApiExtras {
@@ -256,6 +259,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const putSync = (status: SyncStatus | null) => {
     sync = clone(status);
     emit('sync-changed');
+  };
+  const pairingEndHandlers = new Set<(end: SyncPairingEnd) => void>();
+  const endPairing = (end: SyncPairingEnd) => {
+    if (sync) putSync({ ...sync, pairing: null });
+    pairingEndHandlers.forEach((h) => h(end));
   };
   const changeSync = (call: string, change: (s: SyncStatus) => Partial<SyncStatus> = () => ({})): SyncStatus => {
     if (!sync) throw new Error(t('Sync gibt es nur in der Desktop-App.'));
@@ -760,6 +768,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async libraryGeneration() {
       return 1;
     },
+    onLibraryReplaced: (h) => subscribe('library-replaced', h),
     async libraryStatus() {
       return null;
     },
@@ -856,6 +865,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     onSyncChanged: (h) => subscribe('sync-changed', h),
     onSyncPairing: (h) => subscribe('sync-pairing', () => h(sync?.pairing ?? null)),
+    onSyncPairingEnded: (h) => {
+      pairingEndHandlers.add(h);
+      return () => pairingEndHandlers.delete(h);
+    },
     onSyncJoinProgress: (h) => subscribe('sync-join-progress', () => sync?.joining && h(sync.joining)),
     async setAgentAccess() {
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
@@ -1112,5 +1125,5 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     emit('calendar-changed');
     return clone(c);
   };
-  return Object.assign(api, { exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync });
+  return Object.assign(api, { exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, endPairing });
 }

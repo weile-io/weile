@@ -101,6 +101,7 @@ function isFailure(e: unknown): e is SyncFailure {
   return typeof e === 'object' && e !== null && 'kind' in e && 'message' in e;
 }
 
+const replaced = new Set<() => void>();
 let generation: Promise<number> | null = null;
 
 /**
@@ -128,6 +129,7 @@ async function send<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions):
   try {
     return await invoke<T>(cmd, args, { ...options, headers });
   } catch (e) {
+    if (isFailure(e) && e.kind === 'library_replaced') replaced.forEach((h) => h());
     throw isFailure(e) && !(e instanceof Error) ? new ApiError(e) : e;
   }
 }
@@ -273,6 +275,10 @@ export const tauriApi: WeileApi = {
   language: () => call('get_language'),
   setLanguage: (choice) => call('set_language', { choice }),
   libraryGeneration,
+  onLibraryReplaced: (handler) => {
+    replaced.add(handler);
+    return () => replaced.delete(handler);
+  },
   libraryStatus: () => call('library_status'),
   moveLibrary: () => call('move_library'),
   openLibrary: (useDefault) => call('open_library', { default: useDefault }),
@@ -307,5 +313,6 @@ export const tauriApi: WeileApi = {
   syncSaveDiagnostic: (deviceId) => call('sync_save_diagnostic', { deviceId }),
   onSyncChanged: (handler) => on<null>('sync-changed', () => handler()),
   onSyncPairing: (handler) => on('sync-pairing', handler),
+  onSyncPairingEnded: (handler) => on('sync-pairing-ended', handler),
   onSyncJoinProgress: (handler) => on('sync-join-progress', handler),
 };

@@ -44,6 +44,8 @@ pub enum SyncFailureKind {
     PeerBusy,
     /// Der Code wurde auf einem der Geräte abgelehnt.
     Declined,
+    /// Auf den Code hat niemand rechtzeitig geantwortet.
+    PairingTimedOut,
     /// Das andere Gerät hat dieses entfernt. Es braucht einen neuen Schlüssel (`sync_new_key`), und der
     /// löst alle seine Kopplungen, auch die mit weiteren Geräten; deshalb vorher fragen.
     Removed,
@@ -178,6 +180,7 @@ impl From<&SyncError> for SyncFailure {
                     Some(RejectCode::PairingClosed) => Kind::PairingClosed,
                     Some(RejectCode::Busy) => Kind::PeerBusy,
                     Some(RejectCode::Declined) => Kind::Declined,
+                    Some(RejectCode::TimedOut) => Kind::PairingTimedOut,
                     None => Kind::Other,
                 };
                 return Self::new(kind, message.clone());

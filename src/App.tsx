@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, Person } from './api/types';
+import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, Person, SyncPeerView } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
 import { Logo } from './components/Logo';
 import { Menu } from './components/Menu';
+import { LibraryReplaced } from './components/LibraryReplaced';
 import { ShortcutHelp } from './components/ShortcutHelp';
+import { SyncBadge } from './components/SyncBadge';
+import { JoinedNotice, SyncConnect, SyncProgress, useJoined } from './components/SyncConnect';
+import { SyncPairing } from './components/SyncPairing';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
+import { useLibraryReplaced } from './lib/libraryReplaced';
 import { flushAll } from './lib/pendingSaves';
 import { anchorFromFiles, attachmentBlock, attachmentHost, hasFiles } from './lib/attachments';
 import { localTimeZone, parseDay } from './lib/time';
@@ -65,9 +70,13 @@ export function useColorScheme(): 'light' | 'dark' {
 interface Props {
   api: WeileApi;
   now?: () => number;
+  /** Nach einem Beitritt oder dem Ersetzen der Bibliothek (Standard: Seite neu laden). */
+  reload?: () => void;
 }
 
-export function App({ api, now = Date.now }: Props) {
+const reloadPage = () => window.location.reload();
+
+export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Props) {
   const theme = useColorScheme();
   useLang(); // Sprachwechsel (Einstellungen): alles neu rendern
   // Den Menüpunkt gibt es auch im Browser (mit Hinweis), aber nicht, wo die App Sync ausschließt.
@@ -84,6 +93,38 @@ export function App({ api, now = Date.now }: Props) {
   const { stack, pos } = history;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  // Verbinden mit einem anderen Gerät; `peer`: „Wieder verbinden …“.
+  const [connect, setConnect] = useState<{ peer?: SyncPeerView } | null>(null);
+  const [joined, forgetJoined] = useJoined();
+  const replaced = useLibraryReplaced(api, sync?.generation);
+  // Kopplung, die ein anderes Gerät begann (sonst zeigt sie der Dialog oben), oder nach einem Neuladen des
+  // Fensters mitten in einer eigenen. `hidden`: Code, dem hier nur noch die Antwort von dort fehlt.
+  const [hidden, setHidden] = useState<string | null>(null);
+  const pairing = sync?.pairing && (sync.pairing.incoming || !connect) && sync.pairing.code !== hidden ? sync.pairing : null;
+  const joining = !connect && !pairing ? (sync?.joining ?? null) : null;
+  /**
+   * Nichts unter dem Dialog ist zu bedienen, auch nicht über Tastenkürzel, Ziehen oder Ereignisse von außen.
+   * Schließen und Beenden gehen weiter.
+   */
+  const covered = connect !== null || pairing !== null || joining !== null;
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
+  useEffect(
+    () =>
+      api.onSyncPairingEnded(({ name, result }) => {
+        const it = { name };
+        setHidden(null);
+        setNotice({
+          text: {
+            paired: t('„{name}“ ist jetzt mit diesem Gerät verbunden.', it),
+            declined: t('Abgebrochen. „{name}“ wurde nicht verbunden.', it),
+            cancelled: t('Auf „{name}“ wurde abgebrochen. Es wurde nichts verbunden.', it),
+            timed_out: t('„{name}“ wurde nicht verbunden: Der Code wurde nicht innerhalb von zwei Minuten auf beiden Geräten bestätigt.', it),
+          }[result],
+        });
+      }),
+    [api],
+  );
   // Überlagerung (Palette oder Tastenkürzel-Hilfe). Beim Schließen kehrt der Fokus dorthin zurück,
   // wo er beim Öffnen war (z. B. in den Editor).
   const [overlay, setOverlayState] = useState<'palette' | 'help' | 'task' | null>(null);
@@ -165,6 +206,7 @@ export function App({ api, now = Date.now }: Props) {
   useEffect(
     () =>
       api.onOpenInMain((r) => {
+        if (coveredRef.current) return;
         // Aus dem eigenen Fenster zurück: direkt hier zeigen (das Fenster schließt gerade).
         if (r.view === 'doc' && r.moved) go({ view: 'doc', id: r.id });
         else if (r.view === 'doc') openDoc(r.id);
@@ -281,7 +323,7 @@ export function App({ api, now = Date.now }: Props) {
     const over = (e: DragEvent) => {
       if (!hasFiles(e)) return;
       e.preventDefault(); // sonst öffnet das Fenster die Datei
-      if (!outside) return;
+      if (!outside || coveredRef.current) return;
       setDropping(true);
       clearTimeout(off);
       off = setTimeout(() => setDropping(false), 250);
@@ -291,7 +333,7 @@ export function App({ api, now = Date.now }: Props) {
       setDropping(false);
       if (!hasFiles(e) || e.defaultPrevented) return;
       e.preventDefault();
-      if (outside && e.dataTransfer?.files.length) void createFromFiles(Array.from(e.dataTransfer.files));
+      if (outside && !coveredRef.current && e.dataTransfer?.files.length) void createFromFiles(Array.from(e.dataTransfer.files));
     };
     window.addEventListener('dragover', over);
     window.addEventListener('drop', drop);
@@ -408,6 +450,7 @@ export function App({ api, now = Date.now }: Props) {
         void flushAll().finally(() => api.quitApp());
       }),
       api.onOpenTasks(() => {
+        if (coveredRef.current) return;
         toggleOverlay(null);
         goRef.current({ view: 'tasks' });
       }),
@@ -465,6 +508,7 @@ export function App({ api, now = Date.now }: Props) {
         quit();
         return;
       }
+      if (coveredRef.current) return;
       if (e.key === ',') {
         e.preventDefault();
         e.stopPropagation();
@@ -490,13 +534,14 @@ export function App({ api, now = Date.now }: Props) {
   useEffect(
     () =>
       api.onQuickNote((at) => {
+        if (coveredRef.current) return;
         toggleOverlay(null);
         void createRef.current(at);
       }),
     [api, toggleOverlay],
   );
   // Systemweites Kürzel bzw. Tray-Eintrag „Neue Aufgabe“.
-  useEffect(() => api.onQuickTask((at) => openTaskDialog(at)), [api, openTaskDialog]);
+  useEffect(() => api.onQuickTask((at) => coveredRef.current || openTaskDialog(at)), [api, openTaskDialog]);
   const taskCreated = useCallback(
     ({ documentId, blockId, target }: QuickTaskCreated) => {
       toggleOverlay(null);
@@ -532,6 +577,7 @@ export function App({ api, now = Date.now }: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (coveredRef.current) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
@@ -554,8 +600,8 @@ export function App({ api, now = Date.now }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [create, back, forward, go, route.view, overlay, openIsTopic, openTaskDialog, now]);
 
-  return (
-    <div className={`wl-app wl-app--${theme}`}>
+  const app = (
+    <div className={`wl-app wl-app--${theme}`} inert={covered}>
       <header className="wl-topbar">
         <span className="wl-brand">
           <Logo size={26} title="Weile" />
@@ -620,6 +666,7 @@ export function App({ api, now = Date.now }: Props) {
             {t('Suchen …')} <kbd>{keyLabel('Mod+K')}</kbd>
           </button>
         )}
+        <SyncBadge status={sync} now={now} onOpen={() => go({ view: 'sync' })} />
         <Menu
           label={t('Weitere Aktionen')}
           items={[
@@ -651,6 +698,7 @@ export function App({ api, now = Date.now }: Props) {
           </button>
         </div>
       )}
+      {joined && <JoinedNotice joined={joined} onBackups={() => go({ view: 'backups' })} onClose={forgetJoined} />}
       {notice && (
         <div className="wl-notice wl-notice--app" role="status">
           <span>{notice.text}</span>
@@ -706,8 +754,7 @@ export function App({ api, now = Date.now }: Props) {
       ) : route.view === 'library' ? (
         <LibraryView key={`library-${pos}`} api={api} />
       ) : route.view === 'sync' ? (
-        // Platzhalter: Das Verbinden kommt mit dem nächsten Schritt (Aufgabe 9).
-        <SyncView key={`sync-${pos}`} api={api} now={now} onConnect={() => setNotice({ text: t('Das Verbinden ist in dieser Testversion noch nicht eingebaut.') })} />
+        <SyncView key={`sync-${pos}`} api={api} now={now} onConnect={(peer) => setConnect({ peer })} />
       ) : route.view === 'settings' ? (
         <SettingsView
           key={`settings-${pos}`}
@@ -799,7 +846,42 @@ export function App({ api, now = Date.now }: Props) {
       {overlay === 'task' && (
         <QuickTaskDialog api={api} at={taskDialog.at} initialText={taskDialog.text} now={now} onCreated={taskCreated} onClose={() => toggleOverlay(null)} />
       )}
-      {asking && <CloseQuestion onAnswer={answerClose} />}
+      {replaced && <LibraryReplaced reload={reloadApp} />}
     </div>
+  );
+
+  // Neben der App, nicht darin: `inert` gilt für alles darunter.
+  return (
+    <>
+      {app}
+      {connect && sync && (
+        <SyncConnect
+          api={api}
+          status={sync}
+          peer={connect.peer}
+          onClose={(text) => {
+            setConnect(null);
+            if (text) setNotice({ text });
+          }}
+          onBackups={() => {
+            setConnect(null);
+            go({ view: 'backups' });
+          }}
+          reload={reloadApp}
+        />
+      )}
+      {joining && <SyncProgress name={null} joining={joining} cancelling={false} onCancel={() => void api.syncCancelConnect().catch(() => {})} />}
+      {pairing && (
+        <SyncPairing
+          key={pairing.code}
+          pairing={pairing}
+          documents={sync!.documents}
+          onAnswer={(ok) => void api.syncAnswerPairing(ok).catch((e) => setError(String(e)))}
+          onCancel={() => void api.syncCancelConnect().catch(() => {})}
+          onHide={() => setHidden(pairing.code)}
+        />
+      )}
+      {asking && <CloseQuestion onAnswer={answerClose} />}
+    </>
   );
 }

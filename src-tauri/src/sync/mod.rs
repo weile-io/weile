@@ -35,6 +35,7 @@ use weile_core::tr;
 pub const EVENT_CHANGED: &str = "sync-changed";
 /// Ein Code ist zu vergleichen ([`PairingView`]) oder nicht mehr (`null`).
 pub const EVENT_PAIRING: &str = "sync-pairing";
+pub const EVENT_PAIRING_ENDED: &str = "sync-pairing-ended";
 /// Fortschritt eines Beitritts ([`JoinProgress`]).
 pub const EVENT_JOIN: &str = "sync-join-progress";
 /// Bis zu so viele geänderte Dokumente werden einzeln gemeldet, mehr auf einmal.
@@ -111,6 +112,9 @@ pub enum SyncEvent {
     Status,
     /// Eine Kopplung wartet auf den Vergleich des Codes; `None`: nicht mehr.
     Pairing(Option<PairingView>),
+    /// Wie eine Kopplung ausging, die ein anderes Gerät begonnen hat. Wer hier verbindet, erfährt es
+    /// vom Befehl.
+    PairingEnded(PairingEnd),
     /// Diese Dokumente kamen vom anderen Gerät oder wurden dort gelöscht.
     Documents(Vec<String>),
     People,
@@ -127,6 +131,31 @@ pub struct PairingView {
     pub name: String,
     /// Hier bestätigt; es fehlt nur noch die Antwort auf dem anderen Gerät.
     pub confirmed: bool,
+    /// Das andere Gerät verbindet sich mit diesem, nicht umgekehrt.
+    pub incoming: bool,
+    /// Beitritt: Die Bibliothek des verbindenden Geräts wird ersetzt. Sonst wird zusammengeführt.
+    pub joining: bool,
+}
+
+/// Ausgang einer Kopplung, die ein anderes Gerät begonnen hat.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SyncPairingEnd"))]
+#[serde(rename_all = "camelCase")]
+pub struct PairingEnd {
+    pub name: String,
+    pub result: PairingResult,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SyncPairingResult"))]
+#[serde(rename_all = "snake_case")]
+pub enum PairingResult {
+    Paired,
+    /// Hier abgelehnt.
+    Declined,
+    /// Dort abgelehnt oder abgebrochen, oder die Verbindung ist weg.
+    Cancelled,
+    TimedOut,
 }
 
 /// Stand eines Beitritts, siehe [`JoinPhase`].
@@ -426,7 +455,16 @@ impl<R: Runtime> Sink for AppSink<R> {
         let app = &self.app;
         let _ = match e {
             SyncEvent::Status => app.emit(EVENT_CHANGED, ()),
-            SyncEvent::Pairing(view) => app.emit(EVENT_PAIRING, view),
+            SyncEvent::Pairing(view) => {
+                // Der Code ist nur zwei Minuten gültig, und das Hauptfenster ist vielleicht versteckt
+                // oder hinter einem Notizfenster. Fragen kommen nur, solange „Gerät hinzufügen“ offen ist,
+                // oder zu einer Verbindung, die hier begann.
+                if view.as_ref().is_some_and(|v| !v.confirmed) {
+                    crate::background::show_main(app);
+                }
+                app.emit(EVENT_PAIRING, view)
+            }
+            SyncEvent::PairingEnded(end) => app.emit(EVENT_PAIRING_ENDED, end),
             SyncEvent::JoinProgress(progress) => app.emit(EVENT_JOIN, progress),
             SyncEvent::Documents(ids) => document_events(ids)
                 .into_iter()

@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WeileApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
-import { registerFlusher } from '../lib/pendingSaves';
-import { diffPerson, formatBirthday, parseBirthday, personData } from '../lib/people';
+import { keepLost, registerFlusher, registerUnsaved, trackSave, type UnsavedText } from '../lib/pendingSaves';
+import { diffPerson, displayName, formatBirthday, parseBirthday, personData } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
 import { findUnlinkedDocuments, type UnlinkedDocument } from '../lib/unlinked';
@@ -42,6 +42,12 @@ function describe(v: PersonVersion, prev: PersonVersion | undefined): string {
     .join(' · ');
 }
 
+/** Alle Angaben untereinander, zum Kopieren. */
+function unsavedPerson(d: PersonData): UnsavedText {
+  const lines = (v: unknown): string[] => (typeof v === 'string' ? (v.trim() ? [v] : []) : v && typeof v === 'object' ? [Object.values(v).flatMap(lines).join(' ')].filter(Boolean) : []);
+  return { title: displayName(d), text: Object.values(d).flatMap((v) => (Array.isArray(v) ? v.flatMap(lines) : lines(v))).join('\n') };
+}
+
 /** Personenseite: alle Angaben bearbeiten (speichert automatisch), dazu Notizen und Verlauf. */
 export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onError }: Props) {
   const [person, setPerson] = useState<Person | null>(null);
@@ -54,6 +60,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const [departments, setDepartments] = useState<string[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<PersonData | null>(null);
+  const gone = useRef(false);
   const saving = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
@@ -113,24 +120,30 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     const d = pending.current;
     pending.current = null;
     if (!d) return saving.current;
-    saving.current = api
-      .updatePerson(id, d)
+    saving.current = trackSave(api.updatePerson(id, d))
       .then((p) => {
         personStore.remember([p]);
         setPerson(p);
         return api.personHistory(id).then(setHistory);
       })
-      .catch((e) => onError(t('Person nicht gespeichert: {e}', { e: String(e) })));
+      .catch((e) => {
+        // Bleibt offen, bis es gelingt; ist die Seite schon zu, steht es nur noch hier.
+        if (gone.current) keepLost(unsavedPerson(d));
+        else pending.current ??= d;
+        onError(t('Person nicht gespeichert: {e}', { e: String(e) }));
+      });
     return saving.current;
   }, [api, id, onError]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
       void flush();
-    },
-    [flush],
-  );
+    };
+  }, [flush]);
   useEffect(() => registerFlusher(flush), [flush]);
+  useEffect(() => registerUnsaved(() => pending.current && unsavedPerson(pending.current)), []);
 
   if (!person || !data) return <main className="wl-person-page" aria-busy="true" />;
 

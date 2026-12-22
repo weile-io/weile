@@ -9,7 +9,7 @@ use weile_sync::TestHooks;
 
 use super::super::failure::SyncFailureKind as Kind;
 use super::super::target::Target;
-use super::super::{titles, ConnectMode, SyncCheckReport, SyncConnected};
+use super::super::{titles, ConnectMode, PairingResult, SyncCheckReport, SyncConnected};
 use super::tests::{ends, local, rig, rig_with, wait, Rig};
 use super::*;
 
@@ -258,6 +258,50 @@ async fn join_replaces_the_library_and_syncs_both_ways() {
     connected(&a, &b).await;
 }
 
+/// Gemeldete Ausgänge von Kopplungen, die ein anderes Gerät begann.
+fn outcomes(r: &Rig) -> Vec<PairingResult> {
+    let events = r.log.events.lock().unwrap();
+    let ends = events.iter().filter_map(|e| match e {
+        SyncEvent::PairingEnded(end) => Some(end.result),
+        _ => None,
+    });
+    ends.collect()
+}
+
+/// Beide Seiten wissen beim Vergleichen, wessen Bibliothek ersetzt wird, und die annehmende danach, dass
+/// es gelang.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_code_comes_with_the_direction() {
+    let (a, b) = (rig(), rig());
+    a.manager.enable().await.unwrap();
+    for (mode, joining) in [(ConnectMode::Join, true), (ConnectMode::Reconnect, false)] {
+        a.manager.allow_pairing(true).await.unwrap();
+        let connecting = b.connect(a.target(), mode);
+        assert_eq!(a.code().await, b.code().await);
+        let [asked_a, asked_b] = [&a, &b].map(|r| r.manager.status().pairing.unwrap());
+        assert_eq!((asked_a.incoming, asked_b.incoming), (true, false));
+        assert_eq!((asked_a.joining, asked_b.joining), (joining, joining));
+        both_answer(&a, true, &b, true).await;
+        ends(connecting).await.unwrap().unwrap();
+    }
+    wait("Ausgang", || {
+        outcomes(&a) == [PairingResult::Paired, PairingResult::Paired]
+    })
+    .await;
+    assert_eq!(outcomes(&b), []);
+}
+
+#[test]
+fn an_unanswered_code_ends_as_timed_out() {
+    let result = |paired, declined, secs| {
+        super::flows::pairing_result(paired, declined, Duration::from_secs(secs))
+    };
+    assert_eq!(result(false, false, 119), PairingResult::TimedOut);
+    assert_eq!(result(false, false, 60), PairingResult::Cancelled);
+    assert_eq!(result(false, true, 119), PairingResult::Declined);
+    assert_eq!(result(true, false, 119), PairingResult::Paired);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn declined_code_changes_nothing() {
     for (ok_a, ok_b) in [(false, true), (true, false)] {
@@ -279,6 +323,14 @@ async fn declined_code_changes_nothing() {
         for r in [&a, &b] {
             wait("Frage weg", || r.manager.status().pairing.is_none()).await;
         }
+        // Nur A erfährt den Ausgang als Ereignis; B hat ihn vom Befehl.
+        let result = if ok_a {
+            PairingResult::Cancelled
+        } else {
+            PairingResult::Declined
+        };
+        wait("Ausgang", || outcomes(&a) == [result]).await;
+        assert_eq!(outcomes(&b), []);
         // Es lässt sich gleich noch einmal versuchen.
         assert!(!b.manager.status().busy);
     }

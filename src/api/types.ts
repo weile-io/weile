@@ -40,6 +40,7 @@ import type {
   SyncConnectMode,
   SyncJoinProgress,
   SyncPairing,
+  SyncPairingEnd,
   SyncStatus,
   SyncTarget,
   Task,
@@ -305,6 +306,8 @@ export interface WeileApi {
    * wurde sie ersetzt: neu laden. `null` dort heißt nur, dass es gerade nicht zu erfahren ist.
    */
   libraryGeneration(): Promise<number>;
+  /** Ein Befehl dieses Fensters wurde mit `library_replaced` abgelehnt: Es zeigt eine ersetzte Bibliothek. */
+  onLibraryReplaced(handler: () => void): () => void;
   /** `null` in der Browser-Vorschau. */
   libraryStatus(): Promise<LibraryStatus | null>;
   /** In einen leeren Ordner verschieben (Ordnerdialog); `null` bei Abbruch. Danach neu laden. */
@@ -364,6 +367,8 @@ export interface WeileApi {
   onSyncChanged(handler: () => void): () => void;
   /** Ein Code ist zu vergleichen; `null`: nicht mehr. Steht auch in `SyncStatus.pairing`. */
   onSyncPairing(handler: (pairing: SyncPairing | null) => void): () => void;
+  /** Eine Kopplung, die ein anderes Gerät begann, ist vorbei. */
+  onSyncPairingEnded(handler: (end: SyncPairingEnd) => void): () => void;
   onSyncJoinProgress(handler: (progress: SyncJoinProgress) => void): () => void;
 }
 

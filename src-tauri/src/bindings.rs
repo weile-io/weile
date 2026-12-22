@@ -81,6 +81,7 @@ fn generate() -> String {
     c.visit::<crate::sync::Target>();
     c.visit::<crate::sync::ConnectMode>();
     c.visit::<crate::sync::SyncConnected>();
+    c.visit::<crate::sync::PairingEnd>();
     c.visit::<crate::sync::SyncCheckReport>();
     let mut out = HEADER.to_string();
     for decl in c.decls.values() {

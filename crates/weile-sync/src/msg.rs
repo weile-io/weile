@@ -170,10 +170,14 @@ pub enum RejectCode {
     Busy,
     /// Ein Mensch hat den Code abgelehnt.
     Declined,
+    /// Niemand hat rechtzeitig auf den Code geantwortet. Geht nie über die Leitung, sondern entsteht
+    /// hier.
+    TimedOut,
 }
 
 impl RejectCode {
-    /// Arten, die eine Gegenstelle nennen kann. `UnknownThere` und `PeerRemoved` gehören nicht dazu.
+    /// Arten, die eine Gegenstelle nennen kann. `UnknownThere`, `PeerRemoved` und
+    /// `TimedOut` gehören nicht dazu.
     const ALL: [RejectCode; 8] = [
         RejectCode::NotPaired,
         RejectCode::Removed,
@@ -190,7 +194,7 @@ impl RejectCode {
         match self {
             RejectCode::NotPaired => "not_paired",
             // Wird nicht verschickt; falls doch, versteht es niemand als diese Art.
-            RejectCode::UnknownThere | RejectCode::PeerRemoved => "rejected",
+            RejectCode::UnknownThere | RejectCode::PeerRemoved | RejectCode::TimedOut => "rejected",
             RejectCode::Removed => "removed",
             RejectCode::OtherLibrary => "other_library",
             RejectCode::KeyConflict => "key_conflict",
@@ -244,6 +248,10 @@ impl RejectCode {
             RejectCode::Declined => tr!(
                 "Die Gegenstelle hat die Kopplung abgelehnt",
                 "The peer declined pairing"
+            ),
+            RejectCode::TimedOut => tr!(
+                "Kopplung abgebrochen: Niemand hat rechtzeitig geantwortet",
+                "Pairing cancelled: nobody answered in time"
             ),
         }
     }

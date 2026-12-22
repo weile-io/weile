@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { BackupInfo, BackupReason, BackupStatus, WeileApi } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
+import { replacingLibrary } from '../lib/libraryReplaced';
+import { useSync } from '../lib/sync';
 import { dateLocale, t } from '../i18n';
 
 const REASON: Record<BackupReason, string> = {
@@ -35,6 +37,9 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  // Die Sicherung läuft danach als neues Gerät ohne Kopplungen.
+  const { status: sync } = useSync(api);
+  const leaves = !!sync?.available && sync.peers.length > 0;
 
   useEffect(() => {
     const load = () =>
@@ -75,7 +80,7 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
     setFailure(null);
     setBusy(true);
     try {
-      await api.restoreBackup(fileName);
+      await replacingLibrary(api, () => api.restoreBackup(fileName));
       onRestored();
     } catch (e) {
       setFailure(String(e));
@@ -143,6 +148,11 @@ export function BackupSettings({ api, page = false, onRestored = () => window.lo
                     {confirm === b.fileName ? (
                       <span className="wl-confirm" role="group" aria-label={t('Wiederherstellen bestätigen')}>
                         <span className="wl-hint">{t('Aktuellen Stand vorher sichern und diesen zurückholen?')}</span>
+                        {leaves && (
+                          <span className="wl-help__leaves" role="note">
+                            {t('Dieses Gerät verlässt dabei den Verbund. „Wieder verbinden“ holt danach auch das Neuere zurück.')}
+                          </span>
+                        )}
                         <button type="button" className="wl-btn wl-btn--small wl-btn--danger" disabled={busy} onClick={() => void restore(b.fileName)}>
                           {t('Ja, wiederherstellen')}
                         </button>
