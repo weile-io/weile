@@ -7,6 +7,7 @@ import { Logo } from './components/Logo';
 import { Menu } from './components/Menu';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
 import { flushAll } from './lib/pendingSaves';
 import { anchorFromFiles, attachmentBlock, attachmentHost, hasFiles } from './lib/attachments';
@@ -21,6 +22,7 @@ import { TrashView } from './views/TrashView';
 import { LibraryView } from './views/LibraryView';
 import { BackupSettings } from './components/BackupSettings';
 import { SettingsView } from './views/SettingsView';
+import { SyncView } from './views/SyncView';
 import { AboutView } from './views/AboutView';
 import { TopicsView } from './views/TopicsView';
 import { GraphView } from './views/GraphView';
@@ -33,6 +35,7 @@ type Route =
   | { view: 'trash' }
   | { view: 'backups' }
   | { view: 'library' }
+  | { view: 'sync' }
   | { view: 'settings' }
   | { view: 'about' }
   | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
@@ -67,6 +70,9 @@ interface Props {
 export function App({ api, now = Date.now }: Props) {
   const theme = useColorScheme();
   useLang(); // Sprachwechsel (Einstellungen): alles neu rendern
+  // Den Menüpunkt gibt es auch im Browser (mit Hinweis), aber nicht, wo die App Sync ausschließt.
+  const { status: sync } = useSync(api);
+  const syncAvailable = sync === null || sync?.available === true;
   // Verlauf wie im Browser: back/forward-Stapel. Stapel und Position in *einem* Zustand, damit jede
   // Änderung beide aus demselben Stand berechnet. Getrennt konnte `go` mit einer veralteten
   // Position den Stapel kürzen, während die Position weiterzählte: Sie zeigte dann hinter das
@@ -437,6 +443,7 @@ export function App({ api, now = Date.now }: Props) {
     { id: 'trash', label: t('Papierkorb öffnen'), run: () => go({ view: 'trash' }) },
     { id: 'backups', label: t('Backups öffnen'), run: () => go({ view: 'backups' }) },
     { id: 'library', label: t('Speicherort der Bibliothek'), run: () => go({ view: 'library' }) },
+    ...(syncAvailable ? [{ id: 'sync', label: t('Sync öffnen'), run: () => go({ view: 'sync' }) }] : []),
     { id: 'export', label: t('Alles exportieren (JSON + Markdown + vCard) …'), run: () => void runExport() },
     { id: 'export-vcard', label: t('Personen als vCard exportieren'), run: () => void runVcardExport() },
     { id: 'settings', label: t('Einstellungen'), hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
@@ -598,10 +605,11 @@ export function App({ api, now = Date.now }: Props) {
           {(route.view === 'trash' ||
             route.view === 'backups' ||
             route.view === 'library' ||
+            route.view === 'sync' ||
             route.view === 'settings' ||
             route.view === 'about') && (
             <span className="wl-nav__item" aria-current="page">
-              {t({ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort', settings: 'Einstellungen', about: 'Über Weile' }[route.view])}
+              {t({ trash: 'Papierkorb', backups: 'Backups', library: 'Speicherort', sync: 'Sync', settings: 'Einstellungen', about: 'Über Weile' }[route.view])}
             </span>
           )}
         </nav>
@@ -618,6 +626,7 @@ export function App({ api, now = Date.now }: Props) {
             { label: t('Papierkorb'), run: () => go({ view: 'trash' }) },
             { label: t('Backups'), run: () => go({ view: 'backups' }) },
             { label: t('Speicherort'), run: () => go({ view: 'library' }) },
+            ...(syncAvailable ? [{ label: t('Sync'), run: () => go({ view: 'sync' }) }] : []),
             { label: t('Alles exportieren …'), run: () => void runExport() },
             { label: t('Einstellungen'), hint: keyLabel('Mod+,'), run: () => go({ view: 'settings' }) },
             { label: t('Tastenkürzel'), hint: keyLabel('Mod+/'), run: () => toggleOverlay('help') },
@@ -696,10 +705,14 @@ export function App({ api, now = Date.now }: Props) {
         <TrashView key={`trash-${pos}`} api={api} onError={onError} />
       ) : route.view === 'library' ? (
         <LibraryView key={`library-${pos}`} api={api} />
+      ) : route.view === 'sync' ? (
+        // Platzhalter: Das Verbinden kommt mit dem nächsten Schritt (Aufgabe 9).
+        <SyncView key={`sync-${pos}`} api={api} now={now} onConnect={() => setNotice({ text: t('Das Verbinden ist in dieser Testversion noch nicht eingebaut.') })} />
       ) : route.view === 'settings' ? (
         <SettingsView
           key={`settings-${pos}`}
           api={api}
+          now={now}
           onOpen={(view) => go({ view })}
           onOpenRef={(ref) => go(ref.kind === 'person' ? { view: 'person', id: ref.id } : { view: 'doc', id: ref.id })}
         />

@@ -555,8 +555,8 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-about__head { display: flex; align-items: center; gap: 16px; }
 .wl-about__head p { margin: 2px 0; }
 .wl-about__name { font-size: 20px; font-weight: 600; }
-.wl-about__group { padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-xs); }
-.wl-about__group p { margin: 6px 0; }
+.wl-about__group, .wl-sync__group { padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-xs); }
+.wl-about__group p, .wl-sync__group p { margin: 6px 0; }
 .wl-about__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .wl-about__license { max-height: 320px; overflow: auto; margin: 12px 0 0; padding: 12px; font-size: 12px; line-height: 1.45; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 
@@ -662,3 +662,36 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-quick-task__option { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 10px; border: none; border-radius: 8px; background: none; text-align: left; }
 .wl-quick-task__option:hover, .wl-quick-task__option:focus-visible { background: var(--accent-soft); }
 .wl-quick-task .wl-popover--due { width: auto; box-shadow: none; }
+
+/* Sync: Stand, Geräte, Verlassen */
+.wl-sync { display: flex; flex-direction: column; gap: 16px; }
+.wl-sync h1:focus { outline: none; } /* bekommt den Fokus nur vom Programm, zum Weiterlesen */
+.wl-sync .wl-notice, .wl-sync > p { margin: 0; }
+.wl-sync__test { background: var(--surface); border-color: var(--line-strong); color: var(--ink-2); font-size: 14px; }
+.wl-sync__line { display: flex; align-items: flex-start; gap: 8px; line-height: 1.4; }
+.wl-sync__line > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.wl-sync > .wl-sync__line { font-size: 17px; }
+.wl-sync__state { font-weight: 600; }
+.wl-syncicon { flex: none; display: inline-flex; align-items: center; height: 1.4em; color: var(--muted); }
+.wl-syncicon--synced { color: var(--graph-person); }
+.wl-syncicon--syncing, .wl-syncicon--busy, .wl-syncicon--waiting { color: var(--accent); }
+.wl-syncicon--action, .wl-sync__line--action { color: var(--danger); }
+.wl-sync__group > .wl-tasks__heading { margin-bottom: 8px; }
+.wl-sync__group--trouble { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.wl-sync__name { flex: 0 1 260px; min-width: 0; }
+.wl-sync .wl-help__check .wl-input { min-height: 32px; }
+.wl-sync__actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 10px 0 4px; }
+.wl-sync__confirm { flex: 1 1 100%; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line)); border-radius: var(--radius-sm); }
+.wl-sync__confirm .wl-hint { margin: 0 0 8px; color: var(--ink-2); }
+.wl-sync__peers { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.wl-sync__peer { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.wl-sync__peer .wl-help__subtitle { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.wl-sync__ready { padding: 8px 12px; border-radius: var(--radius-sm); background: var(--accent-soft); }
+.wl-sync__ready p { margin: 2px 0; font-variant-numeric: tabular-nums; }
+.wl-sync__checklist ol { margin: 4px 0 0; padding-left: 20px; }
+.wl-sync__checklist li + li { margin-top: 4px; }
+.wl-sync__details { margin: 6px 0; font-size: 13px; color: var(--muted); }
+.wl-sync__details summary, .wl-sync__advanced > summary { cursor: pointer; width: fit-content; }
+.wl-sync__details p { font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+.wl-sync__advanced > summary { display: list-item; }
+.wl-sync__advanced:not([open]) > summary { margin: 0; }

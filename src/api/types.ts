@@ -35,6 +35,13 @@ import type {
   ReminderSettings,
   SaveResult,
   SearchHit,
+  SyncCheckReport,
+  SyncConnected,
+  SyncConnectMode,
+  SyncJoinProgress,
+  SyncPairing,
+  SyncStatus,
+  SyncTarget,
   Task,
   TaskEdit,
   TaskStatus,
@@ -325,6 +332,39 @@ export interface WeileApi {
   clearBackupWarnings(): Promise<void>;
   /** Ein Backup ist fehlgeschlagen (Details in `backupStatus().warnings`). */
   onBackupWarning(handler: () => void): () => void;
+  /** Abgleich mit anderen Geräten. `null` in der Browser-Vorschau. Fehler der Befehle haben eine Art (`ApiError`). */
+  syncStatus(): Promise<SyncStatus | null>;
+  syncEnable(): Promise<SyncStatus>;
+  /** Noch einmal starten, wenn er eingeschaltet ist und nicht läuft; ob es klappte, sagt der Zustand. */
+  syncRetry(): Promise<SyncStatus>;
+  /** Neuer Schlüssel: Alle Kopplungen enden, die Notizen bleiben. Vorher fragen. */
+  syncNewKey(): Promise<SyncStatus>;
+  syncSetPaused(paused: boolean): Promise<SyncStatus>;
+  syncSetPort(port: number): Promise<SyncStatus>;
+  /** Name, unter dem andere Geräte dieses sehen. */
+  syncSetName(name: string): Promise<SyncStatus>;
+  /** Fünf Minuten lang Kopplungen annehmen oder sofort keine mehr. */
+  syncAllowPairing(on: boolean): Promise<SyncStatus>;
+  /** Kommt erst am Ende zurück, bei einem Beitritt nach Minuten. Nach `joined` neu laden. */
+  syncConnect(target: SyncTarget, mode: SyncConnectMode): Promise<SyncConnected>;
+  syncAnswerPairing(ok: boolean): Promise<void>;
+  /** `syncConnect` endet danach mit `cancelled`; hier `too_late`, wenn es nicht mehr geht. */
+  syncCancelConnect(): Promise<void>;
+  /** Entfernt ein Gerät endgültig, auf allen Geräten. */
+  syncRemovePeer(deviceId: string): Promise<SyncStatus>;
+  /** Verlässt den Verbund; Namen der Geräte, auf denen dieses noch von Hand zu entfernen ist. */
+  syncLeave(): Promise<string[]>;
+  /** Vergleicht alles mit dem anderen Gerät und behebt Abweichungen; kann Minuten dauern. */
+  syncCheck(deviceId: string): Promise<SyncCheckReport>;
+  /** Schickt alles noch einmal in beide Richtungen und prüft danach. */
+  syncResync(deviceId: string): Promise<SyncCheckReport>;
+  /** Schreibt den letzten Prüfbericht in den Zielordner für Exporte; gibt den Pfad zurück. */
+  syncSaveDiagnostic(deviceId: string): Promise<string>;
+  /** `syncStatus` liefert etwas Neues. */
+  onSyncChanged(handler: () => void): () => void;
+  /** Ein Code ist zu vergleichen; `null`: nicht mehr. Steht auch in `SyncStatus.pairing`. */
+  onSyncPairing(handler: (pairing: SyncPairing | null) => void): () => void;
+  onSyncJoinProgress(handler: (progress: SyncJoinProgress) => void): () => void;
 }
 
 /** Feste Adressen des Projekts für „Über Weile“. */

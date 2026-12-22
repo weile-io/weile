@@ -1,3 +1,5 @@
+import type { SyncKind } from '../lib/sync';
+
 /** Einfache Strich-Symbole (24er Raster, `currentColor`), passend zu hell und dunkel. */
 const Svg = ({ children, size = 18 }: { children: React.ReactNode; size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -47,4 +49,45 @@ export const SaveIcon = () => (
     <path d="M8 4v5h7V4" />
     <path d="M8 20v-6h8v6" />
   </Svg>
+);
+
+/** Zeichen für den Stand des Abgleichs; die Worte stehen immer daneben oder im Namen des Knopfs. */
+export const SyncIcon = ({ kind }: { kind: SyncKind }) => (
+  <span className={`wl-syncicon wl-syncicon--${kind}`}>
+    <Svg size={18}>
+      {kind === 'synced' ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M8 12.5l2.7 2.7L16 9.5" />
+        </>
+      ) : kind === 'syncing' || kind === 'busy' ? (
+        <>
+          <path d="M20 11a8 8 0 0 0-14.3-4L4 9" />
+          <path d="M4 4v5h5" />
+          <path d="M4 13a8 8 0 0 0 14.3 4L20 15" />
+          <path d="M20 20v-5h-5" />
+        </>
+      ) : kind === 'waiting' ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </>
+      ) : kind === 'paused' ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M10 9v6M14 9v6" />
+        </>
+      ) : kind === 'action' ? (
+        <>
+          <path d="M12 3.5L2.5 20h19z" />
+          <path d="M12 10v4.5M12 17.3v.2" />
+        </>
+      ) : (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M5.6 5.6l12.8 12.8" />
+        </>
+      )}
+    </Svg>
+  </span>
 );

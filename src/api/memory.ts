@@ -25,6 +25,7 @@ import {
   type ProjectLink,
   type LangChoice,
   type SaveResult,
+  type SyncStatus,
   type Task,
 } from './types';
 
@@ -139,7 +140,7 @@ export interface MemoryApiExtras {
   triggerQuickNote: (at: number) => void;
   triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed') => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress') => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
@@ -151,6 +152,8 @@ export interface MemoryApiExtras {
    * abrufen). `noteId` und Kalenderangaben der Termine werden ergänzt.
    */
   putCalendar: (name: string, events: Omit<CalendarEvent, 'calendarId' | 'calendarName' | 'noteId'>[]) => Calendar;
+  /** Zustand des Abgleichs vorgeben und melden (`null`: wie im Browser). Die Befehle landen in `calls`. */
+  putSync: (status: SyncStatus | null) => void;
 }
 
 export function createMemoryApi(clock: () => number = Date.now): WeileApi & MemoryApiExtras {
@@ -248,6 +251,23 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       rejectedFolder: 'Weile-Rejected',
     });
   let languageChoice: LangChoice = 'system';
+  // Abgleich: Die Vorschau erreicht kein anderes Gerät; die Befehle ändern nur den vorgegebenen Zustand.
+  let sync: SyncStatus | null = null;
+  const putSync = (status: SyncStatus | null) => {
+    sync = clone(status);
+    emit('sync-changed');
+  };
+  const changeSync = (call: string, change: (s: SyncStatus) => Partial<SyncStatus> = () => ({})): SyncStatus => {
+    if (!sync) throw new Error(t('Sync gibt es nur in der Desktop-App.'));
+    calls.push(call);
+    putSync({ ...sync, ...change(sync) });
+    return clone(sync);
+  };
+  const running = { enabled: true, paused: false, running: true, error: null, problem: null };
+  const checked = (call: string) => {
+    changeSync(call);
+    return { equal: true, documents: docs.size, people: people.size, attachments: attachments.size, repaired: 0, differing: 0, checkedAt: clock() };
+  };
   // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
   const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
   const fakeHash = async (bytes: ArrayBuffer) => {
@@ -780,6 +800,61 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async clearBackupWarnings() {},
     onBackupWarning: () => () => {},
+    async syncStatus() {
+      return clone(sync);
+    },
+    async syncEnable() {
+      return changeSync('syncEnable', () => running);
+    },
+    async syncRetry() {
+      return changeSync('syncRetry', () => running);
+    },
+    async syncNewKey() {
+      return changeSync('syncNewKey', () => ({ ...running, removedHere: false, peers: [] }));
+    },
+    async syncSetPaused(paused) {
+      return changeSync(`syncSetPaused:${paused}`, () => ({ paused, running: !paused }));
+    },
+    async syncSetPort(port) {
+      return changeSync(`syncSetPort:${port}`, () => ({ ...running, port }));
+    },
+    async syncSetName(name) {
+      return changeSync(`syncSetName:${name}`, () => ({ name }));
+    },
+    async syncAllowPairing(on) {
+      return changeSync(`syncAllowPairing:${on}`, () => ({ pairingUntil: on ? clock() + 5 * 60_000 : null }));
+    },
+    async syncConnect(target, mode) {
+      changeSync(`syncConnect:${mode}:${target.kind === 'found' ? target.deviceId : target.text}`);
+      return { joined: mode === 'join', formerPeers: [], warning: null };
+    },
+    async syncAnswerPairing(ok) {
+      changeSync(`syncAnswerPairing:${ok}`, () => ({ pairing: null }));
+    },
+    async syncCancelConnect() {
+      changeSync('syncCancelConnect', () => ({ pairing: null, joining: null, busy: false }));
+    },
+    async syncRemovePeer(deviceId) {
+      return changeSync(`syncRemovePeer:${deviceId}`, (s) => ({ peers: s.peers.filter((p) => p.deviceId !== deviceId) }));
+    },
+    async syncLeave() {
+      const names = sync?.peers.filter((p) => !p.connected).map((p) => p.name) ?? [];
+      changeSync('syncLeave', () => ({ enabled: false, running: false, paused: false, peers: [] }));
+      return names;
+    },
+    async syncCheck(deviceId) {
+      return checked(`syncCheck:${deviceId}`);
+    },
+    async syncResync(deviceId) {
+      return checked(`syncResync:${deviceId}`);
+    },
+    async syncSaveDiagnostic(deviceId) {
+      changeSync(`syncSaveDiagnostic:${deviceId}`);
+      return t('Browser-Vorschau – nichts geschrieben ({name})', { name: 'weile-sync.json' });
+    },
+    onSyncChanged: (h) => subscribe('sync-changed', h),
+    onSyncPairing: (h) => subscribe('sync-pairing', () => h(sync?.pairing ?? null)),
+    onSyncJoinProgress: (h) => subscribe('sync-join-progress', () => sync?.joining && h(sync.joining)),
     async setAgentAccess() {
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
@@ -1035,5 +1110,5 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     emit('calendar-changed');
     return clone(c);
   };
-  return Object.assign(api, { exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar });
+  return Object.assign(api, { exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync });
 }
