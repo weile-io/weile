@@ -788,19 +788,38 @@ impl Store {
         // von einem anderen Gerät kam, bleibt ein Punkt: Am Ende der Phase ist es vielleicht schon
         // überschrieben, und nirgends sonst wäre es zu sehen.
         let mut stmt = self.conn.prepare(
-            "WITH spans AS (SELECT valid_from, last_edit, \
-                 CASE WHEN origin_device IN (SELECT value FROM json_each(?2)) THEN '' ELSE origin_device END AS device \
-               FROM (SELECT valid_from, last_edit, origin_device FROM block_versions WHERE document_id = ?1 \
-                 UNION SELECT valid_from, last_edit, origin_device FROM structure_versions WHERE document_id = ?1)) \
-             SELECT DISTINCT last_edit AS x FROM spans p \
-             WHERE NOT EXISTS (SELECT 1 FROM spans v WHERE v.device = p.device \
-               AND v.valid_from <= p.last_edit AND p.last_edit < v.last_edit) \
-             ORDER BY x",
+            "SELECT valid_from, last_edit, \
+               CASE WHEN origin_device IN (SELECT value FROM json_each(?2)) THEN '' ELSE origin_device END \
+             FROM (SELECT valid_from, last_edit, origin_device FROM block_versions WHERE document_id = ?1 \
+               UNION SELECT valid_from, last_edit, origin_device FROM structure_versions WHERE document_id = ?1)",
         )?;
-        let rows = stmt.query_map(params![id, self.own_devices()?], |r| {
-            Ok(HistoryPoint { at: r.get(0)? })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut phases: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+        let mut rows = stmt.query(params![id, self.own_devices()?])?;
+        while let Some(r) = rows.next()? {
+            phases
+                .entry(r.get(2)?)
+                .or_default()
+                .push((r.get(0)?, r.get(1)?));
+        }
+        // Je Gerät ein Durchgang statt eines Vergleichs jeder Phase mit jeder.
+        let mut points = BTreeSet::new();
+        for mut starts in phases.into_values() {
+            starts.sort_unstable();
+            let mut ends: Vec<i64> = starts.iter().map(|p| p.1).collect();
+            ends.sort_unstable();
+            let mut begun = starts.into_iter().peekable();
+            // Spätestes Ende der Phasen, die bis `at` begonnen haben.
+            let mut latest = i64::MIN;
+            for at in ends {
+                while let Some((_, end)) = begun.next_if(|p| p.0 <= at) {
+                    latest = latest.max(end);
+                }
+                if latest <= at {
+                    points.insert(at);
+                }
+            }
+        }
+        Ok(points.into_iter().map(|at| HistoryPoint { at }).collect())
     }
 
     /// Rekonstruiert den Block-Baum zum Zeitpunkt `at`: je Block (und für die Struktur) die jüngste
