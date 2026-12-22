@@ -210,13 +210,22 @@ async fn missing_attachment_file_repaired() {
         att_bytes(&b.store.lock().unwrap(), &hash).is_some()
     })
     .await;
-    // Die Datei geht bei B verloren.
+    // Die Datei geht bei B verloren. Steht bei B noch ein Nachsehen vom Ablegen aus, holt es sie
+    // von selbst, und die Prüfung findet nichts: Dann geht sie noch einmal verloren.
     let path = b.store.lock().unwrap().attachment_path(&hash).unwrap().1;
-    std::fs::remove_file(&path).unwrap();
-    assert_ne!(a.root(), b.root());
-
-    let report = a.run.check_now(&b.id()).await.unwrap();
-    assert!(report.equal, "{report:?}");
+    let lose_and_check = async || {
+        std::fs::remove_file(&path).unwrap();
+        let report = a.run.check_now(&b.id()).await.unwrap();
+        assert!(report.equal, "{report:?}");
+        report
+    };
+    let mut report = lose_and_check().await;
+    for _ in 0..20 {
+        if report.repaired >= 1 {
+            break;
+        }
+        report = lose_and_check().await;
+    }
     assert!(report.repaired >= 1, "{report:?}");
     assert_eq!(report.attachments, 1);
     let got = att_bytes(&b.store.lock().unwrap(), &hash).unwrap();
