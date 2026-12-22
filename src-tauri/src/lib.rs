@@ -20,6 +20,8 @@ mod language;
 mod library;
 #[cfg(desktop)]
 mod mail;
+#[cfg(desktop)]
+mod mcp_stdio;
 mod open_docs;
 #[cfg(desktop)]
 mod reminders;
@@ -1600,6 +1602,12 @@ pub fn run() {
     // Umgebung zuerst: Der Identifier bestimmt Ordner und Einzelinstanz (env.rs).
     let mut context = tauri::generate_context!();
     env::configure(&mut context);
+    // Als Brücke für Claude Desktop: kein Fenster, keine Einzelinstanz. `exit`, weil ein noch offenes
+    // stdin die Laufzeit sonst aufhielte.
+    #[cfg(desktop)]
+    if mcp_stdio::requested() {
+        std::process::exit(mcp_stdio::run(&context.config().identifier));
+    }
     let builder = tauri::Builder::default();
     // Einzelinstanz zuerst registrieren (Plugin-Doku). Ein zweiter Start holt das vorhandene
     // Fenster nach vorn, statt einen zweiten Prozess auf derselben Datenbank zu starten.
