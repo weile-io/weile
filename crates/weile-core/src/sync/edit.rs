@@ -1,7 +1,8 @@
 //! Was eine Eingabe oder eine Wahl schreibt, wenn ein Objekt mehrere Köpfe hat.
 //!
 //! Jede neue Version löst nur ab, worum es geht:
-//! - **Bearbeitung:** Ohne offenen Konflikt nennt eine Version alle Köpfe. Sonst löst jedes geänderte Feld
+//! - **Bearbeitung:** Ohne offenen Konflikt nennt eine Version alle Köpfe, außer eine Basis fehlt hier noch
+//!   (`Origins::provisional`). Sonst löst jedes geänderte Feld
 //!   die Köpfe ab, die den **angezeigten** Wert tragen; je solchem Kopf entsteht eine Version, die allein ihn
 //!   nennt und außer den Änderungen nur enthält, was er schon enthielt. So bleibt jede andere Fassung
 //!   wählbar, und nach dem Zusammenführen steht genau die Eingabe da: Ihre Ansprüche sind die spätesten.
@@ -218,7 +219,8 @@ impl<'t> Object<'t> {
         let nodes: Vec<&VersionNode> = live.iter().map(|(n, _)| *n).collect();
         let mut origins = self.origins(&nodes)?;
         let conflicts = self.conflicts(&origins, &nodes);
-        if conflicts.is_empty() {
+        // Fehlt eine Basis, schriebe eine Version über alle Köpfe auch vorläufige Werte fest, die niemand eingab.
+        if conflicts.is_empty() && !origins.provisional() {
             return Ok(Drafts {
                 list: self.over(&live, None),
                 beside,

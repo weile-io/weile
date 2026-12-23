@@ -1903,3 +1903,121 @@ fn a_failed_merge_after_an_update_does_not_block_opening() {
     edit("UPDATE person_versions SET data = substr(data, 2)");
     assert_new_rule(&Store::open(&path).unwrap(), &a, &id, &p);
 }
+
+// Fassungen, deren Basis noch fehlt
+
+/// `to` übernimmt von `from` nur den nächsten Eintrag, wie aus einem abgeschnittenen Paket.
+fn pull_one(from: &Store, to: &mut Store) {
+    let pkg = from
+        .export_changes(&to.version_vector().unwrap(), 1)
+        .unwrap();
+    assert_eq!(pkg.entries.len(), 1);
+    to.import_changes(&pkg, T0 + 10 * DAY).unwrap();
+}
+
+/// `c` hat den Zeitpunkt verschoben, bekommt eine Titelkette in Stücken und arbeitet nach dem ersten weiter: Der
+/// Zeitpunkt bleibt verschoben, und was `c` eingab, gilt.
+fn date_survives(
+    act: fn(&mut Store, &str),
+    prepare: fn(&mut [Store], &str),
+) -> (TempDir, Vec<Store>, String) {
+    let (d, mut all, id) = devices(3);
+    all[2]
+        .set_anchor(&id, T0 - 3 * DAY, TZ, T0 + 2 * MIN)
+        .unwrap();
+    prepare(&mut all, &id);
+    let [a, _, c] = all.as_mut_slice() else {
+        unreachable!()
+    };
+    pull_one(a, c);
+    act(c, &id);
+    exchange_all(&mut all);
+    assert_eq!(days(&all[2], &id), -3);
+    (d, all, id)
+}
+
+/// `b` schreibt einen Titel, `a` leert ihn wieder: Um den Titel gibt es bei `c` keinen Konflikt.
+fn title_chain(all: &mut [Store], id: &str) {
+    let [a, b, _] = all else { unreachable!() };
+    b.set_title(id, "von B", T0 + 3 * MIN).unwrap();
+    pull(b, a);
+    a.set_title(id, "", T0 + 3 * MIN + SEC).unwrap();
+}
+
+/// Wie `title_chain`, aber `b` hat seine Fassung danach noch fortgeschrieben: Ihr Eintrag steht jetzt hinter dem
+/// von `a`, der sie als Basis nennt.
+fn title_chain_with_extended_base(all: &mut [Store], id: &str) {
+    title_chain(all, id);
+    let [a, b, _] = all else { unreachable!() };
+    b.set_title(id, "von B!", T0 + 3 * MIN + 2 * SEC).unwrap();
+    pull(b, a);
+}
+
+#[test]
+fn a_cut_package_brings_bases_first() {
+    let (_d, mut all, id) = devices(3);
+    title_chain(&mut all, &id);
+    let [a, _, c] = all.as_mut_slice() else {
+        unreachable!()
+    };
+    for title in ["von B", ""] {
+        pull_one(a, c);
+        assert_eq!(c.get_meta(&id).unwrap().title, title);
+        assert!(c.wanted_objects().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn an_edit_between_two_cut_packages_keeps_the_moved_date() {
+    for prepare in [title_chain, title_chain_with_extended_base] {
+        let (_d, all, id) = date_survives(
+            |c, id| {
+                c.set_title(id, "von C", T0 + 5 * MIN).unwrap();
+            },
+            prepare,
+        );
+        assert_eq!(all[0].get_meta(&id).unwrap().title, "von C");
+        date_survives(
+            |c, id| {
+                c.trash(id, T0 + 5 * MIN).unwrap();
+            },
+            prepare,
+        );
+    }
+}
+
+/// Die Blockreihenfolge gilt immer als Ganzes: Gegen einen vorläufigen Stand hilft hier nur die Reihenfolge im Paket.
+#[test]
+fn an_edit_between_two_cut_packages_keeps_a_moved_block() {
+    for cut in 1..=4 {
+        let (_d, mut all, id) = devices(3);
+        let save = |s: &mut Store, order: &[&str], at: i64| {
+            let blocks: Vec<Block> = order.iter().map(|b| para(b, b)).collect();
+            s.save_document(&id, &blocks, at).unwrap();
+        };
+        let order = |s: &Store| -> Vec<String> {
+            let shown = blocks(s, &id);
+            shown.into_iter().map(|b| b.id).collect()
+        };
+        save(&mut all[0], &["x", "y"], T0 + 2 * MIN);
+        exchange_all(&mut all);
+        let [a, b, c] = all.as_mut_slice() else {
+            unreachable!()
+        };
+        save(c, &["y", "x"], T0 + 3 * MIN);
+        save(b, &["x", "y", "von B"], T0 + 4 * MIN);
+        pull(b, a);
+        save(a, &["x", "y", "von B", "von A"], T0 + 5 * MIN);
+        for _ in 0..cut {
+            pull_one(a, c);
+        }
+        let mut shown = blocks(c, &id);
+        shown.push(para("von C", "von C"));
+        c.save_document(&id, &shown, T0 + 6 * MIN).unwrap();
+        exchange_all(&mut all);
+        let mut end = order(&all[0]);
+        assert_eq!(end.len(), 5);
+        end.retain(|b| b.len() == 1);
+        assert_eq!(end, ["y", "x"], "nach {cut} Einträgen");
+    }
+}

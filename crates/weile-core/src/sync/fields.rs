@@ -87,6 +87,8 @@ pub(crate) struct Zone<'a> {
     bases: Vec<Vec<usize>>,
     /// Alle Verweise im Bereich (auch neben einer fehlenden Basis); `true`: auf den jetzigen Stand.
     edges: Vec<Vec<(usize, bool)>>,
+    /// Eine Version nennt eine Basis, die hier fehlt, siehe `Origins::provisional`.
+    lacking: bool,
     /// Es gab Zyklen: Dann reicht `edges` für die Vorfahren nicht.
     cyclic: bool,
     /// Siehe `ended_deletions`.
@@ -183,6 +185,14 @@ impl<'a> Zone<'a> {
             .collect();
         Zone {
             edges: order.iter().map(|n| inside(n)).collect(),
+            lacking: order
+                .iter()
+                .filter(|n| end != Some(n.uid.as_str()))
+                .any(|n| {
+                    n.bases
+                        .iter()
+                        .any(|(u, _)| !by_uid.contains_key(u.as_str()))
+                }),
             cyclic: !void.is_empty(),
             deleted: order
                 .iter()
@@ -527,6 +537,12 @@ impl<'a> Origins<'a> {
             }
         }
         out
+    }
+
+    /// Fehlt hier eine Basis, gilt ihr Nachfolger in jedem Feld als neu. Der geltende Wert kann dann ein bloß
+    /// mitgeschriebener sein, bis sie ankommt; auch „alle Köpfe sind sich einig“ steht erst danach fest.
+    pub(crate) fn provisional(&self) -> bool {
+        self.zone.lacking
     }
 
     pub(crate) fn stored(&self, head: &VersionNode) -> &Fields {

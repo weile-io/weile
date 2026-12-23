@@ -1435,8 +1435,10 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   (target: the block). `winner_uid` and `other_uids` name **heads** carrying the claims, not the claiming versions: a
   head can be picked and can be the base of the next edit. Only versions back to the point all heads share are read.
   References that close a cycle (a version later named one that knew its older revision) count as missing bases.
-- **What an edit replaces and stores (`edit`, stage 4):** without a marked conflict one version names all heads.
-  With one, each changed field replaces the heads with an open claim to the **shown** value (`Origins::carriers`, as few
+- **What an edit replaces and stores (`edit`, stage 4):** without a marked conflict one version names all heads,
+  unless a base is missing here (`Origins::provisional`): until it arrives its successor counts as having changed every
+  field, and one version over all heads would store such a value for good.
+  With one (or in that case), each changed field replaces the heads with an open claim to the **shown** value (`Origins::carriers`, as few
   as possible), and every such head gets its own version: it names only that head, takes the changed fields from the
   input and keeps the rest as stored there (`own_fields`), so it claims nothing else. Heads whose new versions would
   be equal share one that names them all (`distinct`; also for a choice, "keep", trash and restore). This settles
@@ -1487,8 +1489,9 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   open value gets a version with only that field changed (`Object::choose`), so conflicts about other fields stay.
 - **Packages (`package`):** `ChangePackage {format, schema_version, library_id, from_device,
   covers, entries}`; `covers` is the version vector the sender covers with it (also for held
-  entries). `export_changes(known, limit)` takes log entries after the vector; foreign entries
-  keep `(origin_device, seq)` of the origin. `write_to` writes `<uuid>.json` through a temp file
+  entries). `export_changes(known, limit)` takes log entries after the vector, by `seq` per device
+  and by `hlc` between devices, so that a cut-off package never brings a version before its bases (only a base
+  coalesced later comes after them); foreign entries keep `(origin_device, seq)` of the origin. `write_to` writes `<uuid>.json` through a temp file
   and rename. `import_changes` runs in one transaction and is idempotent: duplicates, a different
   order or a package cut off by `limit` (even between the block and the structure version of one
   save) give the same final state, because the state only depends on the versions present. The

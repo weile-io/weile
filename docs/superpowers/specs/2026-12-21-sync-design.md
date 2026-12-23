@@ -609,7 +609,8 @@ nur den Bau betraf, fehlt hier):
    aber immer als Konflikt markiert. Geben beide Geräte unabhängig denselben Wert ein, während eines
    zusammenfasst, kann eine spätere Änderung ohne Markierung gelten.
 6. **Eine Aktion kann mehrere Fassungen schreiben** (2, 4.1), je abgelöster Fassung eine: wenn die geänderten
-   Felder aus verschiedenen Fassungen kommen, bei Papierkorb und Zurückholen, beim Wählen und beim „Behalten“.
+   Felder aus verschiedenen Fassungen kommen, bei Papierkorb und Zurückholen, beim Wählen und beim „Behalten“,
+   und solange eine Basis hier noch fehlt (sonst schriebe die Aktion einen vorläufigen Wert fest).
    Fassungen, die danach gleich wären, löst eine gemeinsam ab; sonst verdoppelte sich ihre Zahl mit jedem Austausch.
    Kommen sie getrennt an, steht bis zur letzten höchstens ein Konflikt mehr da.
 7. **Wählen entscheidet nur, was die Zeile nennt** (4.1, 4.4). Bei Titel und Personenfeld bekommt jede Fassung mit
