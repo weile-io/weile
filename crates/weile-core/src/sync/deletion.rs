@@ -329,7 +329,8 @@ fn paired(conn: &Connection) -> Result<BTreeSet<String>> {
 /// Vektor zu viel: Eine nie gesehene Bearbeitung würde ohne Frage gelöscht. Das ist so,
 /// - wenn eine Basis fehlt ([`lacks_base`]): Der Paketstrom überspringt, was der
 ///   Absender schon endgültig gelöscht hat, und dessen Grabstein kann noch unterwegs sein (Paket abgeschnitten);
-/// - nach „Behalten“, solange nicht alle gekoppelten Gegenstellen nach der Lücke gefragt sind.
+/// - wenn das Ziel schon einmal gelöscht wurde, solange nicht alle gekoppelten Gegenstellen nach der Lücke gefragt
+///   sind. „Behalten“ muss hier noch nicht angekommen sein: Ein anderes Gerät kann es schon geantwortet haben.
 ///
 /// `known` endet dann je Gerät vor der ersten Nummer, unter der sie stehen könnte. Folge ist schlimmstenfalls eine
 /// unnötige Löschabfrage. Die Nummern des eigenen Geräts `me` bleiben: Seine Bearbeitungen hatte es alle (eine
@@ -346,13 +347,13 @@ fn tombstone_known(
         (known.clone(), i64::MIN)
     } else {
         let (kind, id) = target_parts(target);
-        let kept: bool = conn.query_row(
+        let deleted_before: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sync_deletions \
-             WHERE target_kind = ?1 AND target_id = ?2 AND decision = 'keep')",
+             WHERE target_kind = ?1 AND target_id = ?2)",
             params![kind, id],
             |r| r.get(0),
         )?;
-        if !kept {
+        if !deleted_before {
             return Ok(known);
         }
         let Some(gap) = gap_id(conn, target)? else {

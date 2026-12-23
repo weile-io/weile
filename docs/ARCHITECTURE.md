@@ -1528,9 +1528,13 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   gap (`mark_asked`; a peer that connects later is still asked). Until every paired peer was asked, a
   new tombstone for such a target claims less than the version vector (`tombstone_known`: it stops
   before the first missing number), so an edit this device never had leads to a deletion question. Its
-  own numbers stay. The same holds for any target with a missing base (`lacks_base`): the stream skips what the sender
-  has erased, and the tombstone may still be on its way. Limit: if no version names the skipped edit, this
-  device cannot notice it; when a third device answered "keep" meanwhile, a purge here still deletes it unasked.
+  own numbers stay. A "keep" need not have arrived here: any deletion record of the target counts, because another
+  device may already have answered. The same holds for any target with a missing base (`lacks_base`): the stream skips
+  what the sender has erased, and the tombstone may still be on its way. Limits: (1) if the package was cut before the
+  tombstone and no version names the skipped edit, this device cannot notice it; when a third device answered "keep"
+  meanwhile, a purge here still deletes it unasked. (2) If the base is gone everywhere, every purge of the target asks
+  again and may name devices without an unseen edit (moving it to the trash changes the fingerprint under which the
+  base was noted as unservable).
   Gaps are skipped only if they certainly date from before the target was created: up
   to the exact `hlc` of its first version, or, once coalescing has raised that, before the millisecond of
   `valid_from`. In the second case an older gap can count too and lead to an unnecessary question.

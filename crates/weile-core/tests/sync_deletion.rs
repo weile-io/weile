@@ -1092,3 +1092,43 @@ fn purge_asks_about_an_edit_the_stream_skipped() {
     stream(&c, &mut a);
     wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
 }
+
+/// C kennt den Grabstein, aber nicht A's Text, den er deckt: Der Paketstrom übersprang ihn. Die Notiz steht bei C
+/// noch da (B hatte sie bearbeitet, die Frage ist offen). B antwortet „behalten“; ohne davon zu wissen, löscht C.
+#[test]
+fn purge_beside_an_open_question_asks_about_an_edit_never_seen() {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    let save = |s: &mut Store, one: &str, two: &str, at: i64| {
+        s.save_document(&id, &[para("b0", one), para("b1", two)], at)
+            .unwrap();
+    };
+    save(&mut b, "eins", "von B", T0 + 4 * MIN);
+    stream(&b, &mut c);
+    save(&mut a, "von A", "zwei", T0 + 5 * MIN);
+    stream(&a, &mut b);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    stream(&a, &mut c);
+    assert!(question(&c).present_here);
+    stream(&a, &mut b);
+    let q = question(&b);
+    b.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    c.trash(&id, T0 + 25 * MIN).unwrap();
+    c.purge(&id, T0 + 26 * MIN).unwrap();
+
+    let before = doc_entries(&b, &id);
+    stream(&c, &mut b);
+    assert_eq!(doc_entries(&b, &id), before);
+    let q = question(&b);
+    assert!(q.present_here);
+    b.answer_purge_question(&q, true, T0 + 30 * MIN).unwrap();
+    stream(&b, &mut a);
+    stream(&b, &mut c);
+    stream(&a, &mut c);
+    stream(&c, &mut a);
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
