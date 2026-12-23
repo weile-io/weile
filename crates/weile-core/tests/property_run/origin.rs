@@ -1,32 +1,53 @@
 //! Prüfung gegen die wahre Geschichte der Eingaben: Keine Änderung geht still verloren.
 //!
-//! Nach jeder Aktion wird festgehalten, welche Felder sie änderte und welche früheren Eingaben das
-//! Gerät dabei kannte (über die Versionen, die es hielt, und deren Vorfahren, die bei abgeschnittenen Paketen
-//! noch fehlen können). Am Ende gilt je Feld:
-//! ohne Konfliktzeile (Zeitpunkt) der Wert der spätesten Eingabe; sonst ist jede Eingabe, die niemand
-//! ersetzte, angezeigt oder als Konflikt markiert.
+//! Nach jeder Aktion wird festgehalten, welche Felder sie änderte und welche früheren Eingaben sie dabei
+//! ersetzte: bei einer Bearbeitung die bekannten mit dem Wert, der vorher angezeigt war, nur in den geänderten
+//! Feldern; bei einer Wahl die übrigen bekannten im gewählten Feld (am Block: in allen). Alle anderen bleiben
+//! offen. „Bekannt“ heißt: Das Gerät hielt ihre Version oder einen Nachfolger.
+//!
+//! Geprüft wird nach jeder Aktion und jedem Austausch auf dem betroffenen Gerät, mit dem, was es kennt:
+//! Beim Zeitpunkt gilt die späteste Eingabe. Sonst ist jede offene Eingabe angezeigt oder steht in einer
+//! Fassung, die eine Konfliktzeile dieses Felds nennt (bei „gelöscht“ in einem lebenden Kopf: Nach dem
+//! Behalten folgt die Zeile dafür).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use weile_core::SyncConflict;
 
 /// Art, ID und Block bzw. leer.
 type Object = (String, String, String);
 /// `(hlc, Gerät, uid)`.
 type Key = (i64, String, String);
 
+/// Fassung: `uid` und Revision.
+type At = (String, i64);
+
 /// Eine Eingabe in ein Feld.
 struct Input {
     value: Value,
     key: Key,
-    rev: i64,
+    /// Alle Fassungen, in die dieselbe Aktion den Wert schrieb.
+    at: Vec<At>,
     /// Eingaben in dasselbe Feld, die das Gerät kannte.
     seen: BTreeSet<usize>,
-    /// Von einer späteren Eingabe oder einer Wahl abgelöst, die sie kannte.
-    replaced: bool,
-    /// Der Block wurde gelöscht, als das löschende Gerät sie kannte.
-    deleted: bool,
+    /// Je Eingabe oder Wahl, die sie ersetzte: deren Fassungen.
+    replaced: Vec<Vec<At>>,
+    /// Löschungen des Blocks durch ein Gerät, das sie kannte.
+    deleted: Vec<Deletion>,
+}
+
+struct Deletion {
+    at: Vec<At>,
+    /// Rückgängig gemacht oder „behalten“ (gilt, sobald alle Fassungen davon da sind).
+    undone: Vec<Vec<At>>,
+}
+
+/// Kennt `known` eine der Fassungen (oder eine spätere Revision)?
+fn knows(known: &BTreeMap<String, i64>, at: &[At]) -> bool {
+    at.iter()
+        .any(|(uid, rev)| known.get(uid).is_some_and(|r| r >= rev))
 }
 
 struct Written {
@@ -133,21 +154,85 @@ fn state(c: &Connection) -> State {
     out
 }
 
-/// Konfliktzeilen als (Objekt, Feld); bei Blöcken gilt die Zeile für alle Felder (`*`).
-fn conflicts(c: &Connection) -> BTreeSet<(Object, String)> {
-    c.prepare_cached("SELECT object_kind, object_id, target FROM sync_conflicts")
-        .unwrap()
-        .query_map([], |r| {
-            let (kind, id, target): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-            Ok(if kind == "block" {
-                ((kind, id, target), "*".into())
-            } else {
-                ((kind, id, String::new()), target)
+/// Felder einer Version in Speicherform, benannt wie in `state`; `None`: Löschung.
+fn stored(c: &Connection, kind: &str, uid: &str) -> Option<BTreeMap<String, Value>> {
+    let parse = |s: String| serde_json::from_str::<Value>(&s).unwrap();
+    let object = |v: Value| v.as_object().unwrap().clone().into_iter();
+    match kind {
+        "block" => {
+            let (op, ty, props, content): (String, Option<String>, Option<String>, Option<String>) =
+                c.prepare_cached(
+                    "SELECT op, type, props, content FROM block_versions WHERE uid = ?1",
+                )
+                .unwrap()
+                .query_row([uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap();
+            (op != "delete").then(|| {
+                let mut f: BTreeMap<String, Value> = object(parse(props.unwrap()))
+                    .map(|(k, v)| (format!("props.{k}"), v))
+                    .collect();
+                f.insert("type".into(), json!(ty));
+                f.insert("content".into(), content.map_or(Value::Null, parse));
+                f
             })
+        }
+        "document" => c
+            .prepare_cached(
+                "SELECT title, anchor_at, deleted_at FROM document_versions WHERE uid = ?1",
+            )
+            .unwrap()
+            .query_row([uid], |r| {
+                Ok(Some(BTreeMap::from([
+                    ("title".to_string(), json!(r.get::<_, String>(0)?)),
+                    ("anchor_at".to_string(), json!(r.get::<_, i64>(1)?)),
+                    ("deleted_at".to_string(), json!(r.get::<_, Option<i64>>(2)?)),
+                ])))
+            })
+            .unwrap(),
+        _ => {
+            let (data, deleted): (String, Option<i64>) = c
+                .prepare_cached("SELECT data, deleted_at FROM person_versions WHERE uid = ?1")
+                .unwrap()
+                .query_row([uid], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            let mut f: BTreeMap<String, Value> = object(parse(data)).collect();
+            f.insert("deleted_at".into(), json!(deleted));
+            Some(f)
+        }
+    }
+}
+
+/// Konfliktzeilen: Objekt und Feld (bei Blöcken gilt die Zeile für alle, `*`) → Art und genannte Fassungen.
+fn conflicts(c: &Connection) -> BTreeMap<(Object, String), (String, Vec<String>)> {
+    c.prepare_cached(
+        "SELECT object_kind, object_id, target, kind, winner_uid, other_uids FROM sync_conflicts",
+    )
+    .unwrap()
+    .query_map([], |r| {
+        let (kind, id, target): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let mut uids: Vec<String> = serde_json::from_str(&r.get::<_, String>(5)?).unwrap();
+        uids.push(r.get(4)?);
+        let row = (r.get::<_, String>(3)?, uids);
+        Ok(if kind == "block" {
+            (((kind, id, target), "*".into()), row)
+        } else {
+            (((kind, id, String::new()), target), row)
         })
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap()
+    })
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
+/// Lebende Köpfe eines Blocks.
+fn live_heads<'a>(all: &'a [Written], object: &'a Object) -> impl Iterator<Item = &'a Written> {
+    let own = move || all.iter().filter(move |w| w.object == *object);
+    own().filter(move |w| {
+        !w.delete
+            && !own().any(|o| {
+                o.key.2 != w.key.2 && o.bases.iter().any(|(u, r)| *u == w.key.2 && *r >= w.rev)
+            })
+    })
 }
 
 pub fn before(c: &Connection) -> Before {
@@ -173,80 +258,124 @@ impl History {
         known
     }
 
-    /// Hält fest, was die Aktion seit `before` auf diesem Gerät schrieb.
-    pub fn record(&mut self, c: &Connection, before: &Before) {
+    /// Hält fest, was die Aktion seit `before` auf diesem Gerät schrieb; `chosen`: Es war die Wahl
+    /// einer Fassung in diesem Konflikt.
+    pub fn record(
+        &mut self,
+        c: &Connection,
+        before: &Before,
+        chosen: Option<&SyncConflict>,
+    ) -> Result<(), String> {
         let after = state(c);
-        let open = conflicts(c);
         let none = BTreeMap::new();
+        let null = Value::Null;
         let held = self.known(&before.versions);
+        let mut written: BTreeMap<Object, Vec<Written>> = BTreeMap::new();
         for w in versions(c) {
-            if before
-                .versions
-                .get(&w.key.2)
-                .is_some_and(|rev| *rev == w.rev)
-            {
-                continue;
+            if before.versions.get(&w.key.2) != Some(&w.rev) {
+                self.bases.insert(w.key.2.clone(), w.bases.clone());
+                written.entry(w.object.clone()).or_default().push(w);
             }
-            let was = before.state.get(&w.object).unwrap_or(&none);
-            let is = after.get(&w.object).unwrap_or(&none);
-            self.bases.insert(w.key.2.clone(), w.bases.clone());
-            let known = |i: &Input| held.get(&i.key.2).is_some_and(|rev| *rev >= i.rev);
-            if w.delete {
-                for ((o, _), list) in &mut self.inputs {
-                    if *o == w.object {
-                        for i in list.iter_mut().filter(|i| known(i)) {
-                            i.deleted = true;
+        }
+        for (object, list) in written {
+            let all_at: Vec<At> = list.iter().map(|w| (w.key.2.clone(), w.rev)).collect();
+            let was = before.state.get(&object).unwrap_or(&none);
+            let is = after.get(&object).unwrap_or(&none);
+            if list.iter().any(|w| w.delete) {
+                for ((o, _), inputs) in &mut self.inputs {
+                    if *o == object {
+                        for i in inputs.iter_mut().filter(|i| knows(&held, &i.at)) {
+                            i.deleted.push(Deletion {
+                                at: all_at.clone(),
+                                undone: vec![],
+                            });
                         }
                     }
                 }
                 continue;
             }
-            let beside = open.iter().any(|(o, _)| *o == w.object);
-            let fields: BTreeSet<&String> = was.keys().chain(is.keys()).collect();
-            for f in fields {
-                let list = self
-                    .inputs
-                    .entry((w.object.clone(), f.clone()))
-                    .or_default();
-                let seen: BTreeSet<usize> = (0..list.len()).filter(|i| known(&list[*i])).collect();
-                let null = Value::Null;
+            let fields: Vec<(&Written, BTreeMap<String, Value>)> = list
+                .iter()
+                .map(|w| (w, stored(c, &object.0, &w.key.2).unwrap()))
+                .collect();
+            let choice = chosen.filter(|c| c.object_id == object.1);
+            let kept = choice.is_some_and(|c| c.kind == "deleted");
+            let names: BTreeSet<&String> = was.keys().chain(is.keys()).collect();
+            for f in names {
+                let inputs = self.inputs.entry((object.clone(), f.clone())).or_default();
+                let seen: BTreeSet<usize> = (0..inputs.len())
+                    .filter(|i| knows(&held, &inputs[*i].at))
+                    .collect();
                 let (old, new) = (was.get(f).unwrap_or(&null), is.get(f).unwrap_or(&null));
-                for i in &seen {
-                    // Neben offenem Konflikt löst eine Eingabe nur den angezeigten Wert ab, sonst alles
-                    // Bekannte; auch eine Wahl ohne sichtbare Änderung entscheidet.
-                    list[*i].replaced |= if beside {
-                        old != new && list[*i].value == *old
-                    } else {
-                        list[*i].value != *new
-                    };
-                }
-                // Ein rückgängig gemachtes Löschen gibt keinen Wert neu ein.
-                // Maßgeblich ist, was dieses Gerät kannte.
+                // Ein rückgängig gemachtes Löschen gibt keinen Wert neu ein. Maßgeblich ist, was
+                // dieses Gerät kannte. Von da an ist, was wieder dasteht, nicht mehr gelöscht.
                 let back = was.is_empty()
                     && seen.iter().any(|i| {
-                        list[*i].value == *new && !seen.iter().any(|j| list[*j].seen.contains(i))
+                        inputs[*i].value == *new
+                            && !seen.iter().any(|j| inputs[*j].seen.contains(i))
                     });
-                if !back && (old != new || was.is_empty()) {
-                    list.push(Input {
-                        value: new.clone(),
-                        key: w.key.clone(),
-                        rev: w.rev,
-                        seen,
-                        replaced: false,
-                        deleted: false,
-                    });
+                if back || kept {
+                    for i in seen
+                        .iter()
+                        .filter(|i| inputs[**i].value == *new)
+                        .copied()
+                        .collect::<Vec<_>>()
+                    {
+                        for d in inputs[i].deleted.iter_mut().filter(|d| knows(&held, &d.at)) {
+                            d.undone.push(all_at.clone());
+                        }
+                    }
+                    continue;
                 }
+                let settles = choice.is_some_and(|c| object.0 == "block" || c.target == *f);
+                for i in &seen {
+                    let value = &inputs[*i].value;
+                    if (settles && value != new) || (old != new && value == old) {
+                        inputs[*i].replaced.push(all_at.clone());
+                    }
+                }
+                if old == new && !was.is_empty() {
+                    continue;
+                }
+                let holding: Vec<&Written> = fields
+                    .iter()
+                    .filter(|(_, s)| s.get(f).unwrap_or(&null) == new)
+                    .map(|(w, _)| *w)
+                    .collect();
+                let Some(key) = holding.iter().map(|w| &w.key).max() else {
+                    return Err(format!(
+                        "{object:?} {f}: {new} steht in keiner neuen Fassung"
+                    ));
+                };
+                inputs.push(Input {
+                    value: new.clone(),
+                    key: key.clone(),
+                    at: holding.iter().map(|w| (w.key.2.clone(), w.rev)).collect(),
+                    seen,
+                    replaced: vec![],
+                    deleted: vec![],
+                });
             }
         }
+        Ok(())
     }
 
-    /// Prüft den abgeglichenen Endstand. Liefert die Zahl der hingenommenen Fälle: Derselbe Wert wurde
-    /// auf zwei Geräten unabhängig eingegeben, und die spätere Änderung des einen ersetzte beide.
+    /// Prüft den Stand eines Geräts. Liefert die Zahl der hingenommenen Fälle: Derselbe Wert wurde
+    /// auf zwei Geräten unabhängig eingegeben, und die spätere Änderung oder Löschung des einen ersetzte beide.
     pub fn check(&self, c: &Connection) -> Result<usize, String> {
         let shown = state(c);
-        let open = conflicts(c);
+        let rows = conflicts(c);
+        let all = versions(c);
+        let held: BTreeMap<String, i64> = all.iter().map(|w| (w.key.2.clone(), w.rev)).collect();
+        let known = self.known(&held);
+        // Fehlt eine Basis noch (abgeschnittenes Paket), zählt jeder Wert der Version als geändert.
+        let partial: BTreeSet<&Object> = all
+            .iter()
+            .filter(|w| w.bases.iter().any(|(u, _)| !held.contains_key(u)))
+            .map(|w| &w.object)
+            .collect();
         let deleted: BTreeSet<String> = c
-            .prepare("SELECT target_id FROM sync_deletions")
+            .prepare_cached("SELECT target_id FROM sync_deletions")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -254,55 +383,78 @@ impl History {
             .unwrap();
         let mut coincidences = 0;
         for ((object, field), list) in &self.inputs {
-            let Some(fields) = shown.get(object) else {
-                continue;
-            };
-            if deleted.contains(&object.1) {
+            let document = ("document".to_string(), object.1.clone(), String::new());
+            if deleted.contains(&object.1)
+                || !shown.contains_key(if object.0 == "block" {
+                    &document
+                } else {
+                    object
+                })
+            {
                 continue;
             }
-            let value = fields.get(field).unwrap_or(&Value::Null);
-            let last = list.iter().max_by_key(|i| &i.key).unwrap();
+            let null = Value::Null;
+            let value = shown.get(object).map(|f| f.get(field).unwrap_or(&null));
+            let own = |n: &usize| knows(&held, &list[*n].at);
             let fail = |i: &Input| {
                 Err(format!(
-                    "{object:?} {field}: Eingabe {} ({:?}) ging still verloren, angezeigt {value}",
+                    "{object:?} {field}: Eingabe {} ({:?}) ging still verloren, angezeigt {value:?}",
                     i.value, i.key
                 ))
             };
-            match field.as_str() {
-                // Regel 4.5 kann zurückholen; ein späteres Zurückholen gilt aber immer.
-                "deleted_at" => {
-                    if last.value.is_null() && !value.is_null() {
+            if matches!(field.as_str(), "deleted_at" | "anchor_at") {
+                let last = (0..list.len()).filter(own).max_by_key(|n| &list[*n].key);
+                if let Some(last) = last.map(|n| &list[n]).filter(|_| !partial.contains(object)) {
+                    // Regel 4.5 kann zurückholen; ein späteres Zurückholen gilt aber immer.
+                    let held = if field == "anchor_at" {
+                        Some(&last.value) == value
+                    } else {
+                        !last.value.is_null() || value == Some(&null)
+                    };
+                    if !held {
                         return fail(last);
                     }
                 }
-                "anchor_at" => {
-                    if last.value != *value {
-                        return fail(last);
-                    }
+                continue;
+            }
+            let target = if object.0 == "block" { "*" } else { field };
+            let row = rows.get(&(object.clone(), target.to_string()));
+            for n in (0..list.len()).filter(own) {
+                let i = &list[n];
+                let done = |by: &[Vec<At>]| by.iter().any(|at| knows(&known, at));
+                let undone =
+                    |at: &Vec<At>| at.iter().all(|a| knows(&known, std::slice::from_ref(a)));
+                let gone = i
+                    .deleted
+                    .iter()
+                    .any(|d| knows(&known, &d.at) && !d.undone.iter().any(undone));
+                if done(&i.replaced) || gone || value == Some(&i.value) {
+                    continue;
                 }
-                _ => {
-                    let target = if object.0 == "block" { "*" } else { field };
-                    if open.contains(&(object.clone(), target.to_string())) {
+                let choosable = |uid: &String| {
+                    stored(c, &object.0, uid)
+                        .is_some_and(|f| *f.get(field).unwrap_or(&null) == i.value)
+                };
+                if let Some((kind, named)) = row {
+                    if named.iter().any(choosable)
+                        || (kind == "deleted"
+                            && live_heads(&all, object).any(|w| choosable(&w.key.2)))
+                    {
                         continue;
                     }
-                    for (n, i) in list.iter().enumerate() {
-                        if i.replaced || i.deleted || i.value == *value {
-                            continue;
-                        }
-                        let twice = list.iter().enumerate().any(|(m, o)| {
-                            m != n
-                                && o.replaced
-                                && o.value == i.value
-                                && o.key.1 != i.key.1
-                                && !o.seen.contains(&n)
-                                && !i.seen.contains(&m)
-                        });
-                        if !twice {
-                            return fail(i);
-                        }
-                        coincidences += 1;
-                    }
                 }
+                let twice = list.iter().enumerate().any(|(m, o)| {
+                    m != n
+                        && !(o.replaced.is_empty() && o.deleted.is_empty())
+                        && o.value == i.value
+                        && o.key.1 != i.key.1
+                        && !o.seen.contains(&n)
+                        && !i.seen.contains(&m)
+                });
+                if !twice {
+                    return fail(i);
+                }
+                coincidences += 1;
             }
         }
         Ok(coincidences)

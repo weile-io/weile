@@ -4,15 +4,27 @@
 //! (ihr „Anspruch“). Eine Version, die ein Feld nicht anfasst, trägt nur die Ansprüche ihrer Basen
 //! weiter. So wirkt ein bloß mitgeschriebener Wert nie wie eine neue Änderung.
 
-use std::cell::RefCell;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use super::dag::{ancestors, by_uid, ByUid, VersionNode};
+use super::log::ChangeKind;
 use crate::Result;
 
 pub(crate) type Fields = BTreeMap<String, Value>;
+
+/// Feld für den Papierkorb (Dokument, Person).
+pub(crate) const DELETED_AT: &str = "deleted_at";
+
+/// Wird ein Konflikt um dieses Feld markiert? Sonst gilt still der späteste Wert.
+pub(crate) fn is_marked(kind: ChangeKind, field: &str) -> bool {
+    match kind {
+        ChangeKind::Document => field == "title",
+        _ => field != DELETED_AT,
+    }
+}
 
 /// Ein Feld, das mehrere Versionen nebenläufig verschieden geändert haben. Genannt werden **Köpfe**,
 /// nicht die Versionen mit dem Anspruch: Ein Kopf trägt den Wert selbst, ist wählbar und kann Basis
@@ -33,6 +45,19 @@ pub(crate) struct FieldConflict {
 struct Claim {
     by: usize,
     rank: usize,
+    /// Die Version, die den Wert zuletzt aus einer Löschung zurückholte (rückgängig, „Behalten“), siehe
+    /// `Origins::returned`.
+    back: Option<usize>,
+}
+
+impl Claim {
+    fn own(by: usize, rank: usize) -> Claim {
+        Claim {
+            by,
+            rank,
+            back: None,
+        }
+    }
 }
 
 /// Der Teil des Versionsgraphen, der für das Zusammenführen zählt: von den Startversionen bis zu der
@@ -43,6 +68,10 @@ pub(crate) struct Zone<'a> {
     nodes: Vec<&'a VersionNode>,
     /// Basen je Version (Indizes). Leer: Die Version beansprucht alle Felder.
     bases: Vec<Vec<usize>>,
+    /// Alle Verweise im Bereich (auch neben einer fehlenden Basis); `true`: auf den jetzigen Stand.
+    edges: Vec<Vec<(usize, bool)>>,
+    /// Es gab Zyklen: Dann reicht `edges` für die Vorfahren nicht.
+    cyclic: bool,
     deleted: Vec<bool>,
     by_uid: ByUid<'a>,
 }
@@ -113,6 +142,11 @@ impl<'a> Zone<'a> {
             .enumerate()
             .map(|(i, n)| (n.uid.as_str(), i))
             .collect();
+        let inside = |n: &'a VersionNode| -> Vec<(usize, bool)> {
+            edges(n)
+                .filter_map(|(b, r)| Some((*index.get(b.uid.as_str())?, r >= b.rev)))
+                .collect()
+        };
         let bases = order
             .iter()
             .map(|n| {
@@ -128,6 +162,8 @@ impl<'a> Zone<'a> {
             })
             .collect();
         Zone {
+            edges: order.iter().map(|n| inside(n)).collect(),
+            cyclic: !void.is_empty(),
             deleted: order
                 .iter()
                 .map(|n| deleted.contains(&n.version_id))
@@ -150,13 +186,45 @@ impl<'a> Zone<'a> {
         Ok(Origins {
             zone: self,
             fields,
-            ancestors: RefCell::default(),
+            ancestors: OnceCell::new(),
         })
+    }
+
+    /// Vorfahren je Version (Verweis auf den jetzigen Stand), je eine Bitmenge über den Bereich.
+    fn ancestors(&self) -> Vec<Vec<u64>> {
+        let mut all: Vec<Vec<u64>> = Vec::with_capacity(self.nodes.len());
+        if self.cyclic {
+            for n in &self.nodes {
+                let known = ancestors(&self.by_uid, n);
+                let mut bits = vec![0; self.nodes.len() / 64 + 1];
+                for (i, m) in self.nodes.iter().enumerate() {
+                    if known.contains(m.uid.as_str()) {
+                        bits[i / 64] |= 1 << (i % 64);
+                    }
+                }
+                all.push(bits);
+            }
+            return all;
+        }
+        for (i, edges) in self.edges.iter().enumerate() {
+            // Basen stehen vor ihren Nachfolgern: Ihre Mengen sind fertig und nicht länger.
+            let mut bits = vec![0; i / 64 + 1];
+            for (b, current) in edges {
+                for (own, theirs) in bits.iter_mut().zip(&all[*b]) {
+                    *own |= theirs;
+                }
+                if *current {
+                    bits[b / 64] |= 1 << (b % 64);
+                }
+            }
+            all.push(bits);
+        }
+        all
     }
 }
 
-/// Verweise (Version, Basis), die einen Zyklus schließen. Er entsteht, wenn eine Version nachträglich
-/// eine andere ablöst (`supersede_heads`), die schon ihren früheren Stand nannte; der veraltete
+/// Verweise (Version, Basis), die einen Zyklus schließen. Er kann aus früheren Testständen stammen, in
+/// denen eine Version nachträglich eine andere ablöste, die schon ihren früheren Stand nannte; der veraltete
 /// Verweis zählt dann als fehlende Basis. Hängt es nur von den Versionen ab, nicht vom Weg dorthin.
 /// Bliebe danach noch ein Zyklus (nur mit unzulässigen Daten), zählen auch dessen übrige Verweise nicht.
 fn outdated_in_cycles<'a>(
@@ -253,8 +321,8 @@ fn leads_to(
 pub(crate) struct Origins<'a> {
     zone: Zone<'a>,
     fields: Vec<Fields>,
-    /// Vorfahren je Version, nur für strittige Ansprüche berechnet.
-    ancestors: RefCell<BTreeMap<usize, BTreeSet<&'a str>>>,
+    /// Siehe `Zone::ancestors`; nur berechnet, wenn mehrere Ansprüche zusammentreffen.
+    ancestors: OnceCell<Vec<Vec<u64>>>,
 }
 
 impl<'a> Origins<'a> {
@@ -266,22 +334,53 @@ impl<'a> Origins<'a> {
         self.fields[c.by].get(key)
     }
 
-    /// Ohne die Ansprüche, deren Version Vorfahre einer anderen mit Anspruch ist.
+    fn index(&self, head: &VersionNode) -> usize {
+        self.zone
+            .nodes
+            .iter()
+            .position(|n| n.uid == head.uid)
+            .expect("Startversion des Bereichs")
+    }
+
+    /// Kannte `later` den jetzigen Stand von `earlier`?
+    fn descends(&self, later: usize, earlier: usize) -> bool {
+        let sets = self.ancestors.get_or_init(|| self.zone.ancestors());
+        sets[later]
+            .get(earlier / 64)
+            .is_some_and(|bits| bits & (1 << (earlier % 64)) != 0)
+    }
+
+    /// Kannte `later` die Löschung, aus der `c` zurückgeholt wurde (oder eine, auf der sie aufsetzt), aber
+    /// nicht das Zurückholen? Dann hat es den Wert nicht ersetzt: Für `later` war er gelöscht.
+    fn returned(&self, c: &Claim, later: usize) -> bool {
+        let Some(u) = c.back else { return false };
+        if later == u || self.descends(later, u) {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![u];
+        while let Some(i) = stack.pop() {
+            for d in &self.zone.bases[i] {
+                if self.zone.deleted[*d] && seen.insert(*d) {
+                    if later == *d || self.descends(later, *d) {
+                        return true;
+                    }
+                    stack.push(*d);
+                }
+            }
+        }
+        false
+    }
+
+    /// Ohne die Ansprüche, deren Version Vorfahre einer anderen mit Anspruch ist (Ausnahme: `returned`).
     fn prune(&self, claims: BTreeSet<Claim>) -> BTreeSet<Claim> {
         if claims.len() < 2 {
             return claims;
         }
-        let mut cache = self.ancestors.borrow_mut();
-        for c in &claims {
-            cache
-                .entry(c.by)
-                .or_insert_with(|| ancestors(&self.zone.by_uid, self.zone.nodes[c.by]));
-        }
         let superseded = |c: &Claim| {
-            let uid = self.zone.nodes[c.by].uid.as_str();
             claims
                 .iter()
-                .any(|o| o.by != c.by && cache[&o.by].contains(uid))
+                .any(|o| o.by != c.by && self.descends(o.by, c.by) && !self.returned(c, o.by))
         };
         let open: BTreeSet<Claim> = claims.iter().filter(|c| !superseded(c)).copied().collect();
         // Lösen alle einander ab (nur mit unzulässigen Daten), bleiben alle offen.
@@ -305,27 +404,45 @@ impl<'a> Origins<'a> {
     fn claims(&self, key: &str) -> Vec<BTreeSet<Claim>> {
         let mut all: Vec<BTreeSet<Claim>> = Vec::with_capacity(self.fields.len());
         for (i, bases) in self.zone.bases.iter().enumerate() {
-            let own = |rank| BTreeSet::from([Claim { by: i, rank }]);
+            let own = |rank| BTreeSet::from([Claim::own(i, rank)]);
             if bases.is_empty() {
                 all.push(own(i));
                 continue;
             }
             let passed = self.prune(bases.iter().flat_map(|b| all[*b].iter().copied()).collect());
             let value = self.fields[i].get(key);
-            // Eine Löschung fasst kein Feld an: Wird sie rückgängig gemacht, gilt weiter, was war.
-            let untouched =
-                self.zone.deleted[i] || passed.iter().all(|c| self.value(*c, key) == value);
-            all.push(if untouched {
+            // Eine Löschung fasst kein Feld an: Wird sie rückgängig gemacht, gilt weiter, was war. Nur wer sie
+            // kannte, hat damit nichts ersetzt (`Claim::back`).
+            let untouched = passed.iter().all(|c| self.value(*c, key) == value);
+            let from_deletion = |c: &Claim| {
+                let mut gone = bases.iter().filter(|b| self.zone.deleted[**b]);
+                gone.any(|b| all[*b].iter().any(|o| o.by == c.by))
+            };
+            let claimed = if self.zone.deleted[i] {
                 passed
+            } else if untouched {
+                let back = |mut c: Claim| {
+                    if from_deletion(&c) {
+                        c.back = Some(i);
+                    }
+                    c
+                };
+                passed.into_iter().map(back).collect()
             } else {
+                // Strittig, und übernommen ist der geltende Wert: nichts geändert. Wurde dabei ein Löschen
+                // aufgehoben („Behalten“), gilt das für jeden strittigen Wert: Er war schon da. Bekäme er
+                // einen neuen Rang, überstimmte die Bestätigung einer unterlegenen Fassung die angezeigte.
+                let revives = bases.iter().any(|b| self.zone.deleted[*b]);
                 let w = self.winning(&passed);
-                // Strittig, und übernommen ist der geltende Wert: nichts geändert.
-                own(if self.value(w, key) == value {
-                    w.rank
-                } else {
+                let mut repeated = passed;
+                repeated.retain(|c| (revives || *c == w) && self.value(*c, key) == value);
+                own(if repeated.is_empty() {
                     i
+                } else {
+                    self.winning(&repeated).rank
                 })
-            });
+            };
+            all.push(claimed);
         }
         all
     }
@@ -376,33 +493,112 @@ impl<'a> Origins<'a> {
         (merged, conflicts)
     }
 
-    /// Darf eine Eingabe, die `changed` ändert, in die Version `uid` (einzige Startversion)
+    /// Welche der Köpfe `heads` eine neue Version ablösen muss, damit kein offener Anspruch auf das
+    /// Feld `key` bleibt, dessen Wert `replaced` erfüllt. So wenige wie möglich; bevorzugt wird, wer
+    /// früher in `heads` steht.
+    pub(crate) fn carriers<'h>(
+        &self,
+        heads: &[&'h VersionNode],
+        key: &str,
+        replaced: impl Fn(Option<&Value>) -> bool,
+    ) -> Vec<&'h VersionNode> {
+        let claims = self.claims(key);
+        let own: Vec<(usize, &'h VersionNode)> =
+            heads.iter().map(|h| (self.index(h), *h)).collect();
+        let open = self.prune(
+            own.iter()
+                .flat_map(|(i, _)| claims[*i].iter().copied())
+                .collect(),
+        );
+        let mut chosen: Vec<usize> = Vec::new();
+        let mut out = Vec::new();
+        for (i, h) in own {
+            let needed = claims[i].iter().any(|c| {
+                open.contains(c)
+                    && replaced(self.value(*c, key))
+                    && !chosen
+                        .iter()
+                        .any(|o| (*o == c.by || self.descends(*o, c.by)) && !self.returned(c, *o))
+            });
+            if needed {
+                chosen.push(i);
+                out.push(h);
+            }
+        }
+        out
+    }
+
+    /// Felder einer Version, die neben dem Kopf `head` auch die Löschungen `deletes` ablöst („Behalten“) und
+    /// nichts ändern soll. Bliebe die Fassung des Kopfes ohne eigenen Anspruch, oder ist seiner offen, dann
+    /// sie. Sonst ist sein Wert veraltet, und eine Eingabe, die das löschende Gerät kannte, machte
+    /// ihn zum neuen Anspruch: dann der angezeigte Wert `shown`.
+    pub(crate) fn kept(
+        &self,
+        heads: &[&VersionNode],
+        head: &VersionNode,
+        deletes: &[&VersionNode],
+        shown: &Fields,
+    ) -> Fields {
+        let h = self.index(head);
+        let named: Vec<usize> = deletes.iter().map(|d| self.index(d)).chain([h]).collect();
+        let live: Vec<usize> = heads.iter().map(|n| self.index(n)).collect();
+        let mut own = self.fields[h].clone();
+        for key in self.keys() {
+            let value = self.fields[h].get(key);
+            let claims = self.claims(key);
+            let union =
+                |of: &[usize]| self.prune(of.iter().flat_map(|i| claims[*i].clone()).collect());
+            if union(&named).iter().all(|c| self.value(*c, key) == value)
+                || !union(&live).is_disjoint(&claims[h])
+            {
+                continue;
+            }
+            match shown.get(key) {
+                Some(v) => own.insert(key.clone(), v.clone()),
+                None => own.remove(key),
+            };
+        }
+        own
+    }
+
+    pub(crate) fn stored(&self, head: &VersionNode) -> &Fields {
+        &self.fields[self.index(head)]
+    }
+
+    /// Darf eine Eingabe, die `changed` ändert, in die Version `head` (eine Startversion)
     /// zusammengefasst werden, die danach `after` enthielte? Ein anderes Gerät kann den jetzigen Stand
     /// schon nennen und dann nicht erkennen, was sich in ihm änderte. Deshalb nur, wenn die Eingabe
     /// jedes Feld ändert, das die Version schon beansprucht, und diese danach jedes geänderte
     /// beansprucht (nicht bei Rückkehr zum Stand davor). Nur eine Regel fürs Schreiben.
     pub(crate) fn extendable(
         &mut self,
-        uid: &str,
+        head: &VersionNode,
         changed: &BTreeSet<String>,
         after: Fields,
     ) -> bool {
-        let i = self.fields.len() - 1;
-        debug_assert_eq!(self.zone.nodes[i].uid, uid);
+        let i = self.index(head);
         let claims_all = |o: &Origins, keys: &BTreeSet<String>| {
             keys.iter()
-                .all(|k| o.claims(k)[i].contains(&Claim { by: i, rank: i }))
+                .all(|k| o.claims(k)[i].contains(&Claim::own(i, i)))
         };
         let keeps = self
             .keys()
             .into_iter()
             .filter(|k| !changed.contains(*k))
-            .all(|k| self.claims(k)[i].iter().all(|c| c.by != i));
+            .all(|k| {
+                self.claims(k)[i]
+                    .iter()
+                    .all(|c| c.by != i && c.back != Some(i))
+            });
         if !keeps {
             return false;
         }
-        self.fields[i] = after;
-        claims_all(self, changed)
+        let before = std::mem::replace(&mut self.fields[i], after);
+        let claimed = claims_all(self, changed);
+        if !claimed {
+            self.fields[i] = before;
+        }
+        claimed
     }
 }
 
@@ -416,16 +612,31 @@ pub(crate) fn changed_fields(input: &Fields, shown: &Fields) -> BTreeSet<String>
         .collect()
 }
 
-/// Felder einer Version, die nur den Gewinner `winner` ablöst: Geänderte Felder (`input` ≠ `shown`,
-/// dem angezeigten Stand davor) kommen aus der Eingabe, die übrigen aus der gespeicherten Fassung des
-/// Gewinners und gelten damit als nicht angefasst.
-pub(crate) fn own_fields(input: &Fields, shown: &Fields, winner: &Fields) -> Fields {
-    let mut own = winner.clone();
-    for k in changed_fields(input, shown) {
-        match input.get(&k) {
-            Some(v) => own.insert(k, v.clone()),
-            None => own.remove(&k),
+/// Felder einer Version, die nur den Kopf mit den Feldern `stored` ablöst: `changed` kommt aus der Eingabe,
+/// der Rest bleibt, wie er dort steht, und gilt damit als nicht angefasst. Ausnahme Papierkorb: Läge der
+/// Kopf darin und angezeigt wäre das Gegenteil (oder umgekehrt), gilt der angezeigte Stand. Regel 4.5 fragt,
+/// ob eine Version eine Bearbeitung ist (`deleted_at` NULL), nicht nur nach dem zusammengeführten Wert.
+pub(crate) fn own_fields(
+    stored: &Fields,
+    input: &Fields,
+    shown: &Fields,
+    changed: &BTreeSet<String>,
+) -> Fields {
+    let mut own = stored.clone();
+    for k in changed {
+        match input.get(k) {
+            Some(v) => own.insert(k.clone(), v.clone()),
+            None => own.remove(k),
         };
+    }
+    if let (false, Some(was), Some(is)) = (
+        changed.contains(DELETED_AT),
+        stored.get(DELETED_AT),
+        shown.get(DELETED_AT),
+    ) {
+        if was.is_null() != is.is_null() {
+            own.insert(DELETED_AT.into(), is.clone());
+        }
     }
     own
 }
@@ -645,7 +856,7 @@ mod tests {
                 .read(|n| Ok(g.0[n.version_id as usize].1.clone().unwrap()))
                 .unwrap()
                 .extendable(
-                    "a",
+                    &nodes[1],
                     &changed.iter().map(|s| s.to_string()).collect(),
                     map(after),
                 )
@@ -748,11 +959,128 @@ mod tests {
     fn own_fields_leaves_foreign_values_out() {
         let shown = map(json!({"text":"w","tick":true,"at":3,"gone":1}));
         let input = map(json!({"text":"w!","tick":true,"at":3}));
-        let winner = map(json!({"text":"w","tick":false,"at":2,"gone":1}));
+        let stored = map(json!({"text":"w","tick":false,"at":2,"gone":1}));
         assert_eq!(
-            own_fields(&input, &shown, &winner),
+            own_fields(&stored, &input, &shown, &changed_fields(&input, &shown)),
             map(json!({"text":"w!","tick":false,"at":2}))
         );
+    }
+
+    /// Die eine Bestätigung löst mit der Löschung auch ab, was die andere nur weiterträgt: Es bleibt trotzdem offen.
+    /// Wer die Löschung nicht kannte, überstimmt den zurückgeholten Wert wie jeden anderen.
+    #[test]
+    fn a_value_back_from_a_deletion_stays_open() {
+        let mut g = Graph::default();
+        g.ta("p", 0, &[], "p", 0);
+        g.ta("x", 10, &[("p", 1)], "x", 0);
+        g.ta("y", 20, &[("p", 1)], "y", 0);
+        g.add("weg", 1, 30, &[("y", 1)], None);
+        g.ta("kx", 40, &[("x", 1), ("weg", 1)], "x", 0);
+        g.ta("ky", 41, &[("y", 1), ("weg", 1)], "y", 0);
+        let (f, c) = g.merge();
+        assert_eq!((&f["t"], c.len()), (&json!("y"), 1));
+        // Nur das Löschen zurückgenommen.
+        g.0[5].0.bases = vec![("weg".into(), 1)];
+        assert_eq!(g.merge(), (f.clone(), c.clone()));
+        // Ebenso über einer zweiten Löschung, die `kx` nicht kannte.
+        let mut chain = g.clone();
+        chain.add("weg2", 1, 35, &[("weg", 1)], None);
+        chain.0[5].0.bases = vec![("weg2".into(), 1)];
+        assert_eq!(chain.merge(), (f.clone(), c.clone()));
+        // `kx` wusste von der Löschung nichts und schrieb über „y“: ersetzt.
+        g.0[4].0.bases = vec![("y".into(), 1)];
+        let (f, c) = g.merge();
+        assert_eq!((&f["t"], c.len()), (&json!("x"), 0));
+    }
+
+    /// „Behalten“ bestätigt jede Fassung für sich. Was gilt, bleibt, auch wenn die Löschung für die eine
+    /// Fassung einen ihr unbekannten alten Wert mitbringt und für die andere nicht.
+    #[test]
+    fn keeping_both_variants_does_not_change_the_winner() {
+        let mut g = Graph::default();
+        g.ta("p", 0, &[], "p", 0);
+        g.ta("alt", 5, &[("p", 1)], "alt", 0);
+        g.ta("a", 10, &[("p", 1)], "a", 0);
+        g.ta("b", 20, &[("alt", 1)], "b", 0);
+        g.add("weg", 1, 30, &[("alt", 1)], None);
+        g.ta("ka", 40, &[("a", 1), ("weg", 1)], "a", 0);
+        g.ta("kb", 41, &[("b", 1), ("weg", 1)], "b", 0);
+        let (f, c) = g.merge();
+        assert_eq!((&f["t"], c.len()), (&json!("b"), 1));
+        // Ebenso, wenn die Löschung beide kannte.
+        g.0[4].0.bases = vec![("a".into(), 1), ("b".into(), 1)];
+        let (f, c) = g.merge();
+        assert_eq!((&f["t"], c.len()), (&json!("b"), 1));
+    }
+
+    /// Eine Leiter aus 2.000 Fassungen: Jede nennt die vorige der eigenen Seite und den vorletzten Stand
+    /// der anderen, die Ansprüche beider Seiten treffen also in jeder Fassung neu zusammen.
+    #[test]
+    fn a_long_ladder_merges_quickly() {
+        let mut g = Graph::default();
+        g.ta("n0", 0, &[], "0", 0);
+        g.ta("n1", 1, &[("n0", 1)], "1", 0);
+        for i in 2..2000_i64 {
+            let (own, other) = (format!("n{}", i - 2), format!("n{}", (i - 3).max(0)));
+            let mut bases = vec![(own.as_str(), 1)];
+            if own != other {
+                bases.push((&other, 1));
+            }
+            g.ta(&format!("n{i}"), i, &bases, &i.to_string(), 0);
+        }
+        let t = std::time::Instant::now();
+        let (m, c, _) = g.merge_reading();
+        let took = t.elapsed();
+        assert_eq!((values(&m).0, c.len()), ("1999", 1));
+        assert!(took.as_millis() < 1500, "zu langsam: {took:?}");
+    }
+
+    /// Bitmengen und Wanderung über `bases` ergeben dieselben Vorfahren, auch bei veralteten
+    /// Verweisen und fehlenden Basen.
+    #[test]
+    fn ancestor_sets_match_the_walk() {
+        let mut g = Graph::default();
+        let mut x: u64 = 7;
+        let mut next = |n: u64| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 33) % n
+        };
+        for i in 0..200_u64 {
+            let bases: Vec<(String, i64)> = (0..next(4))
+                .map(|_| (format!("n{}", next(i + 2)), 1 + next(2) as i64))
+                .filter(|(u, _)| *u != format!("n{i}") && *u != format!("n{}", i + 1))
+                .collect();
+            let bases: Vec<(&str, i64)> = bases.iter().map(|(u, r)| (u.as_str(), *r)).collect();
+            let f = map(json!({"t": i, "a": 0}));
+            g.add(
+                &format!("n{i}"),
+                1 + next(2) as i64,
+                i as i64,
+                &bases,
+                Some(f),
+            );
+        }
+        let nodes: Vec<VersionNode> = g.0.iter().map(|(n, _)| n.clone()).collect();
+        let zone = Zone::new(&nodes, &heads(&nodes), &BTreeSet::new());
+        assert!(!zone.cyclic && zone.nodes.len() > 100);
+        let sets = zone.ancestors();
+        for (i, n) in zone.nodes.iter().enumerate() {
+            let walk = ancestors(&zone.by_uid, n);
+            for (j, m) in zone.nodes.iter().enumerate() {
+                let bit = sets[i]
+                    .get(j / 64)
+                    .is_some_and(|b| b & (1 << (j % 64)) != 0);
+                assert_eq!(
+                    bit,
+                    i != j && walk.contains(m.uid.as_str()),
+                    "{} {}",
+                    n.uid,
+                    m.uid
+                );
+            }
+        }
     }
 
     #[test]

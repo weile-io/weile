@@ -3,11 +3,13 @@
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::dag::{Bases, Beside};
-use super::materialize::{materialize_document, materialize_person, resolved_block};
-use crate::model::PersonData;
-use crate::people::{load_person, write_row, write_version};
-use crate::store::{load_meta, write_block_version, write_document_version, Window};
+use super::edit::Object;
+use super::log::ChangeKind;
+use super::materialize::{
+    fields_of_person, materialize_document, materialize_person, meta_fields, resolved_block,
+};
+use crate::people::{load_person, write_person_drafts};
+use crate::store::{load_meta, settle_block, write_block_drafts, write_meta_drafts};
 use crate::{tr, Error, Result, Store};
 
 /// Ein offener Konflikt, wie er in `sync_conflicts` steht.
@@ -60,22 +62,26 @@ impl Store {
             .collect()
     }
 
-    /// Löst einen Konflikt, indem die Fassung `pick_uid` gewählt wird. Schreibt eine neue,
-    /// nie zusammengefasste Version, die alle Köpfe des Objekts als Basis nennt. Wie beim
-    /// Zusammenführen feldweise: Aus der gewählten Fassung kommen nur die strittigen Felder,
-    /// alles andere bleibt wie zusammengeführt (Spec 4.1). Bei Löschen gegen Bearbeiten schreibt
-    /// die Wahl einer Löschung eine Löschung, sonst den zusammengeführten lebenden Stand.
+    /// Löst einen Konflikt, indem die Fassung `pick_uid` gewählt wird. Entschieden wird nur, was die Zeile nennt:
+    /// - **Titel, Personenfeld:** Jeder Kopf mit einem anderen Wert bekommt eine Fassung mit dem gewählten,
+    ///   alle übrigen Felder bleiben, wie sie in ihm stehen (`edit::Object::choose`).
+    /// - **Block:** Die Zeile steht für den ganzen Block. Eine neue Fassung löst alle Köpfe ab; aus der
+    ///   gewählten kommen nur die strittigen Felder, alles andere bleibt wie zusammengeführt (Spec 4.1).
+    /// - **Gelöscht gegen bearbeitet:** Die Wahl der Löschung löscht. „Behalten“ löst nur die Löschung ab, wenn
+    ///   mehrere Fassungen strittig sind (`edit::Object::keep`): Danach steht deren Konflikt zur Wahl.
+    ///
+    /// Nie zusammengefasst.
     pub fn resolve_conflict(&mut self, c: &SyncConflict, pick_uid: &str, now: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let row: Option<(String, String)> = tx
+        let row: Option<(String, String, String)> = tx
             .query_row(
-                "SELECT winner_uid, other_uids FROM sync_conflicts \
+                "SELECT kind, winner_uid, other_uids FROM sync_conflicts \
                  WHERE object_kind = ?1 AND object_id = ?2 AND target = ?3",
                 params![c.object_kind, c.object_id, c.target],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((winner, others)) = row else {
+        let Some((kind, winner, others)) = row else {
             return Err(Error::Invalid(tr!(
                 "Der Konflikt besteht nicht mehr",
                 "The conflict no longer exists"
@@ -89,75 +95,33 @@ impl Store {
             )));
         }
         let doc = c.object_id.as_str();
-        // `Resolve` löst alle Köpfe ab; neu zusammengeführt wird unten in jedem Fall.
-        let Beside(_) = match c.object_kind.as_str() {
+        let stamper = &mut self.stamper;
+        // Neu zusammengeführt wird unten in jedem Fall.
+        match c.object_kind.as_str() {
             "block" => {
-                // Feldweise wie beim Zusammenführen: nur die strittigen Felder aus der Wahl.
                 let block = resolved_block(&tx, doc, &c.target, pick_uid)?;
-                let op = if block.is_some() { "update" } else { "delete" };
-                write_block_version(
-                    &tx,
-                    &mut self.stamper,
-                    doc,
-                    &c.target,
-                    op,
-                    block.as_ref(),
-                    None,
-                    now,
-                    // Ohne Fenster: `Resolve` fasst nie zusammen.
-                    Window {
-                        ms: 0,
-                        agent: false,
-                    },
-                    Bases::Resolve,
-                )?
+                let object = Object::load(&tx, ChangeKind::Block, doc, Some(&c.target))?;
+                let kept = match &block {
+                    Some(b) if kind == "deleted" => object.keep()?.map(|drafts| (b, drafts)),
+                    _ => None,
+                };
+                if let Some((b, drafts)) = kept {
+                    write_block_drafts(&tx, stamper, doc, "update", b, &drafts, now, false)?;
+                } else {
+                    settle_block(&tx, stamper, doc, &c.target, block.as_ref(), now, false)?;
+                }
             }
             "document" if c.target == "title" => {
-                let title: Option<String> = tx
-                    .query_row(
-                        "SELECT title FROM document_versions WHERE document_id = ?1 AND uid = ?2",
-                        params![doc, pick_uid],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(title) = title else {
-                    return Err(Error::Invalid(tr!(
-                        "Fassung {pick_uid} fehlt",
-                        "Version {pick_uid} is missing"
-                    )));
-                };
-                // Übrige Metadaten wie zusammengeführt (Zeile in `documents`).
-                let mut meta = load_meta(&tx, doc)?;
-                meta.title = title;
-                write_document_version(&tx, &mut self.stamper, &meta, None, now, 0, Bases::Resolve)?
+                let meta = load_meta(&tx, doc)?;
+                let object = Object::load(&tx, ChangeKind::Document, doc, None)?;
+                let drafts = object.choose(&c.target, pick_uid, &meta_fields(&meta))?;
+                write_meta_drafts(&tx, stamper, &meta, &object, &drafts, now)?;
             }
             "person" => {
-                let data: Option<String> = tx
-                    .query_row(
-                        "SELECT data FROM person_versions WHERE person_id = ?1 AND uid = ?2",
-                        params![doc, pick_uid],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(data) = data else {
-                    return Err(Error::Invalid(tr!(
-                        "Fassung {pick_uid} fehlt",
-                        "Version {pick_uid} is missing"
-                    )));
-                };
-                let picked: serde_json::Value = serde_json::from_str(&data)?;
-                // Übrige Felder wie zusammengeführt (Zeile in `people`), nur das Feld der Wahl.
-                let mut p = load_person(&tx, doc)?;
-                let mut now_data = serde_json::to_value(&p.data)?;
-                if let (Some(obj), Some(src)) = (now_data.as_object_mut(), picked.as_object()) {
-                    match src.get(&c.target) {
-                        Some(v) => obj.insert(c.target.clone(), v.clone()),
-                        None => obj.remove(&c.target),
-                    };
-                }
-                p.data = serde_json::from_value::<PersonData>(now_data)?;
-                write_row(&tx, doc, &p.data, now)?;
-                write_version(&tx, &mut self.stamper, &p, None, now, 0, Bases::Resolve)?
+                let p = load_person(&tx, doc)?;
+                let object = Object::load(&tx, ChangeKind::Person, doc, None)?;
+                let drafts = object.choose(&c.target, pick_uid, &fields_of_person(&p)?)?;
+                write_person_drafts(&tx, stamper, &p, &object, &drafts, now)?;
             }
             _ => {
                 return Err(Error::Invalid(tr!(
@@ -166,8 +130,7 @@ impl Store {
                     c.object_kind
                 )))
             }
-        };
-        // Alle Köpfe sind jetzt Basis der neuen Version; neu berechnen.
+        }
         if c.object_kind == "person" {
             materialize_person(&tx, doc)?;
         } else {

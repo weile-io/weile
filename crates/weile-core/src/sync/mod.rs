@@ -6,6 +6,7 @@ pub(crate) mod dag;
 pub(crate) mod deletion;
 pub mod device;
 pub(crate) mod digest;
+pub(crate) mod edit;
 pub(crate) mod fields;
 pub(crate) mod held;
 pub(crate) mod log;

@@ -115,7 +115,7 @@ pub struct Stats {
     pub seeds: usize,
     rounds: usize,
     pub packages: usize,
-    conflicts_resolved: usize,
+    pub conflicts_resolved: usize,
     /// Bearbeitungen an einem Objekt mit offenem Konflikt (also neben anderen Köpfen).
     pub edits_beside_conflict: usize,
     /// Anfragen nach Objekten (`objects_to_request`).
@@ -145,6 +145,8 @@ pub enum Mode {
     /// Wie `Conflicts`, aber Schlag auf Schlag (Zusammenfassen), mit wiederkehrenden Werten und
     /// zurückgenommenem Löschen.
     Rapid,
+    /// Wie `Rapid`, und oft wird in einem offenen Konflikt gewählt.
+    Choices,
 }
 
 fn peer(name: &str, n: usize) -> SyncPeer {
@@ -185,6 +187,8 @@ struct Run {
     focus: bool,
     /// Kurze Abstände und wiederkehrende Werte, siehe `Mode::Rapid`.
     rapid: bool,
+    /// Siehe `Mode::Choices`.
+    choices: bool,
     /// Zuletzt gelöschter Block je Gerät (Dokument, Block), fürs Rückgängigmachen.
     removed: BTreeMap<usize, (String, Block)>,
     /// Sitzungen mitten im Lauf (mit Wünschen, je zwei Geräte), und jede zweite Aktion löscht,
@@ -198,6 +202,8 @@ struct Run {
     stats: Stats,
     /// Letzte Aktion (Nummer in `try_act`), für die Spur.
     action: usize,
+    /// Konflikt, in dem die letzte Aktion eine Fassung wählte.
+    chosen: Option<SyncConflict>,
     /// Spur auf stderr (`WEILE_SYNC_TRACE`).
     trace: bool,
 }
@@ -334,14 +340,16 @@ impl Run {
             conns,
             via_files,
             sets: mode == Mode::Sets,
-            focus: matches!(mode, Mode::Conflicts | Mode::Rapid),
-            rapid: mode == Mode::Rapid,
+            focus: matches!(mode, Mode::Conflicts | Mode::Rapid | Mode::Choices),
+            rapid: matches!(mode, Mode::Rapid | Mode::Choices),
+            choices: mode == Mode::Choices,
             removed: BTreeMap::new(),
             absences: mode == Mode::Absences,
             links: Rng::new(!seed),
             erased: BTreeMap::new(),
             stats: Stats::default(),
             action: 0,
+            chosen: None,
             trace: std::env::var_os("WEILE_SYNC_TRACE").is_some(),
         }
     }
@@ -607,7 +615,9 @@ impl Run {
             self.action = EDIT_CONFLICTED;
             return self.edit_conflicted(d, now);
         }
-        let action = if self.absences && self.rng.coin() {
+        let action = if self.choices && self.rng.below(3) == 0 {
+            17
+        } else if self.absences && self.rng.coin() {
             *self.rng.pick(&[2, 11, 11, 12, 12, 18]).unwrap()
         } else {
             self.rng.below(if self.sets { 21 } else { 19 })
@@ -835,10 +845,21 @@ impl Run {
                 let mut uids = vec![c.winner_uid.clone()];
                 uids.extend(c.other_uids.iter().cloned());
                 let pick = self.rng.pick(&uids).cloned().unwrap();
+                let kept = (c.kind == "deleted" && pick == c.winner_uid)
+                    .then(|| self.devs[d].store.get_document(&c.object_id).unwrap());
                 if let Err(e) = self.devs[d].store.resolve_conflict(&c, &pick, now) {
                     self.fail(format!("resolve_conflict {c:?} mit {pick}: {e}"));
                 }
+                if let Some(before) = kept {
+                    let after = self.devs[d].store.get_document(&c.object_id).unwrap();
+                    if before.blocks != after.blocks {
+                        self.fail(format!(
+                            "„Behalten“ von {c:?} ändert {before:?} in {after:?}"
+                        ));
+                    }
+                }
                 self.stats.conflicts_resolved += 1;
+                self.chosen = Some(c);
                 true
             }
             // Offene Löschabfrage zufällig beantworten.
@@ -867,6 +888,14 @@ impl Run {
         self.deliver(pkg, to);
     }
 
+    /// Auf Gerät `d` ist jede offene Eingabe, die es hat, zu sehen oder wählbar (`origin`).
+    fn nothing_lost(&mut self, d: usize) {
+        match self.history.check(&self.conns[d]) {
+            Ok(n) => self.stats.coincidences = self.stats.coincidences.max(n),
+            Err(e) => self.fail(format!("{}: {e}", self.devs[d].name)),
+        }
+    }
+
     fn deliver(&mut self, pkg: ChangePackage, to: usize) {
         let pkg = if self.via_files {
             let path = pkg.write_to(&self.dir.0.join("pakete")).unwrap();
@@ -885,6 +914,7 @@ impl Run {
             ));
         }
         self.stats.packages += 1;
+        self.nothing_lost(to);
     }
 
     /// Merkt die eigenen Protokolleinträge von Gerät `d`.
@@ -1030,6 +1060,7 @@ impl Run {
                 Ok(report) => report,
                 Err(e) => self.fail(format!("Antwort von {name}: {e}")),
             };
+            self.nothing_lost(to);
             if let Some(gap) = r.gap.filter(|_| report.ahead == 0) {
                 self.devs[to]
                     .store
@@ -1089,8 +1120,13 @@ impl Run {
         } else {
             let before = self.winners(d);
             let known = origin::before(&self.conns[d]);
+            self.chosen = None;
             self.act(d);
-            self.history.record(&self.conns[d], &known);
+            let choice = self.chosen.take();
+            if let Err(e) = self.history.record(&self.conns[d], &known, choice.as_ref()) {
+                self.fail(e);
+            }
+            self.nothing_lost(d);
             // 2–10: Blöcke und Metadaten, 15: Person (nicht Wählen, Löschen und Papierkorb).
             if matches!(self.action, 2..=6 | 8..=10 | 15 | EDIT_CONFLICTED) {
                 let after = self.winners(d);
@@ -1257,10 +1293,7 @@ impl Run {
             ));
         }
         // (e) Keine Eingabe still verloren.
-        match self.history.check(&conns[0]) {
-            Ok(n) => self.stats.coincidences += n,
-            Err(e) => self.fail(e),
-        }
+        self.nothing_lost(0);
         // (f) Mengen: gleiche sichtbare Zeilen.
         if self.sets {
             let visible = |c: &rusqlite::Connection| -> Vec<String> {
@@ -1380,6 +1413,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
             Mode::Conflicts => 20,
             Mode::Absences => 30,
             Mode::Rapid => 40,
+            Mode::Choices => 50,
         };
     for seed in seeds(SEED_SPACE * space, default_seeds) {
         match catch_unwind(AssertUnwindSafe(|| run_seed(seed, devices, false, mode))) {

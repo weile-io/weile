@@ -60,85 +60,12 @@ pub(crate) fn trash_known(
     ))
 }
 
-/// `bases` einer neuen Version: alle Köpfe als `[uid, rev]`, sortiert nach `uid`; leer ergibt `[]`.
+/// `bases` einer neuen Version: die abgelösten Köpfe als `[uid, rev]`, sortiert nach `uid`; leer ergibt `[]`.
 pub(crate) fn bases_json(heads: &[(&str, i64)]) -> String {
     let mut sorted: Vec<&(&str, i64)> = heads.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
     let list: Vec<(&str, i64)> = sorted.into_iter().copied().collect();
     serde_json::to_string(&list).expect("Basen serialisieren")
-}
-
-/// Welche Köpfe eine neue lokale Version ablöst (ihre `bases`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Bases {
-    /// Bearbeitung: Bei offenem Konflikt nur der Gewinner, die anderen Fassungen bleiben Köpfe und
-    /// damit wählbar. Sonst alle Köpfe.
-    Edit,
-    /// Entscheidung (Wahl einer Fassung, Löschen eines Blocks): alle Köpfe. Nie zusammengefasst.
-    Resolve,
-}
-
-/// Ergebnis der Schreibfunktionen: `uid` der geschriebenen Fassung, wenn neben ihr weitere Köpfe
-/// bleiben. Dann muss der Aufrufer neu zusammenführen (`rejoin_*`).
-#[must_use = "bleiben andere Köpfe, muss neu zusammengeführt werden"]
-#[derive(Debug)]
-pub(crate) struct Beside(pub Option<String>);
-
-/// Wählt aus den Köpfen `hs` (aufsteigend, wie von `heads`) die Basen einer neuen Version. Nennen
-/// mehrere Konfliktzeilen verschiedene Gewinner (Felder einer Person), zählt die späteste Fassung:
-/// Mehr als eine Basis löste einen der Konflikte auf.
-pub(crate) fn choose_bases<'a>(
-    conn: &Connection,
-    kind: ChangeKind,
-    object_id: &str,
-    block_id: Option<&str>,
-    hs: &[&'a VersionNode],
-    bases: Bases,
-) -> Result<Vec<&'a VersionNode>> {
-    if bases == Bases::Resolve || hs.len() < 2 {
-        return Ok(hs.to_vec());
-    }
-    let mut stmt = conn.prepare_cached(
-        "SELECT winner_uid FROM sync_conflicts WHERE object_kind = ?1 AND object_id = ?2 \
-         AND (?3 IS NULL OR target = ?3)",
-    )?;
-    let winners: BTreeSet<String> = stmt
-        .query_map(params![kind.as_str(), object_id, block_id], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    Ok(match hs.iter().rfind(|h| winners.contains(&h.uid)) {
-        Some(winner) => vec![*winner],
-        None => hs.to_vec(),
-    })
-}
-
-/// Lässt die eben geschriebene, noch nicht übertragene eigene Version `uid` nachträglich auch alle
-/// anderen Köpfe ablösen. Nötig, wenn das Zusammenführen neben ihnen die Eingabe nicht ergäbe:
-/// Nimmt sie einen Wert zurück, der nur aus einer anderen Fassung kam, steht danach der gespeicherte des
-/// Gewinners da; das Feld gälte als nicht angefasst, und der andere Wert käme wieder. Der Graph kann „gesehen und verworfen“ nicht je Feld
-/// ausdrücken, und eine Eingabe geht vor. Der Aufrufer schreibt dazu den vollständigen Stand in die
-/// Version; bis dahin enthält sie nur die eigenen Änderungen (`fields::own_fields`).
-pub(crate) fn supersede_heads(
-    conn: &Connection,
-    kind: ChangeKind,
-    object_id: &str,
-    block_id: Option<&str>,
-    uid: &str,
-) -> Result<()> {
-    let nodes = load_nodes(conn, kind, object_id, block_id)?;
-    let own = nodes
-        .iter()
-        .find(|n| n.uid == uid)
-        .expect("eben geschriebene Version");
-    let mut bases: BTreeMap<&str, i64> = own.bases.iter().map(|(u, r)| (u.as_str(), *r)).collect();
-    for h in heads(&nodes).into_iter().filter(|h| h.uid != uid) {
-        bases.insert(&h.uid, h.rev);
-    }
-    let pairs: Vec<(&str, i64)> = bases.into_iter().collect();
-    conn.execute(
-        &format!("UPDATE {} SET bases = ?2 WHERE uid = ?1", kind.table()),
-        params![uid, bases_json(&pairs)],
-    )?;
-    Ok(())
 }
 
 /// Köpfe: nicht abgelöste Versionen, aufsteigend nach `order_key`. V ist abgelöst, wenn eine
@@ -224,12 +151,6 @@ pub(crate) fn load_nodes(
             })
         })
         .collect()
-}
-
-/// `bases` einer neuen Version: alle Köpfe als `[uid, rev]`.
-pub(crate) fn bases_of_heads(heads: &[&VersionNode]) -> String {
-    let pairs: Vec<(&str, i64)> = heads.iter().map(|h| (h.uid.as_str(), h.rev)).collect();
-    bases_json(&pairs)
 }
 
 /// Index `uid` -> Version; einmal je Aufruf aufgebaut.

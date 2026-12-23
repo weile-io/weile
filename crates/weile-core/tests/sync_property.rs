@@ -35,6 +35,15 @@ fn rapid_edits_lose_nothing() {
     }
 }
 
+/// Wählen mitten im Bearbeiten: Es entscheidet nur, worum es geht.
+#[test]
+fn choices_lose_nothing() {
+    let s = property("choices_lose_nothing", 3, 40, Mode::Choices);
+    if s.seeds >= 40 {
+        assert!(s.conflicts_resolved > s.seeds);
+    }
+}
+
 /// Löschen, „Behalten“ und noch einmal Löschen, während immer wieder ein Gerät fehlt.
 #[test]
 fn keeps_with_absent_devices_converge() {

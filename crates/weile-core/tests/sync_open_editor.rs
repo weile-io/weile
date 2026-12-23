@@ -100,10 +100,43 @@ fn arrives(from: &Store, to: &mut Store) {
 }
 
 /// Der einzige offene Konflikt.
+#[track_caller]
 fn only(s: &Store) -> SyncConflict {
     let mut cs = s.sync_conflicts().unwrap();
     assert_eq!(cs.len(), 1, "{cs:?}");
     cs.remove(0)
+}
+
+/// Gespeicherte Fassung `uid`.
+fn record(s: &Store, uid: &str) -> serde_json::Value {
+    let all = s.export_changes(&Default::default(), usize::MAX).unwrap();
+    all.entries
+        .into_iter()
+        .find(|e| e.uid == uid)
+        .unwrap()
+        .record
+}
+
+/// Was der Konflikt neben dem Gewinner zur Wahl stellt: Text eines Blocks, Titel oder Personenfeld.
+fn others(s: &Store, c: &SyncConflict) -> Vec<String> {
+    let mut all: Vec<String> = c.other_uids.iter().map(|u| value(s, c, u)).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+fn value(s: &Store, c: &SyncConflict, uid: &str) -> String {
+    let r = record(s, uid);
+    let parse = |v: &serde_json::Value| match v {
+        serde_json::Value::String(t) => serde_json::from_str(t).unwrap(),
+        v => v.clone(),
+    };
+    let v = match c.object_kind.as_str() {
+        "block" => parse(&r["content"])[0]["text"].clone(),
+        "document" => r["title"].clone(),
+        _ => parse(&r["data"])[&c.target].clone(),
+    };
+    v.as_str().unwrap_or("").to_string()
 }
 
 fn blocks(s: &Store, id: &str) -> Vec<Block> {
@@ -258,28 +291,28 @@ fn typing_keeps_an_uncontested_tick_of_the_other_variant() {
     arrives(&a, &mut b);
 }
 
-/// Dasselbe Häkchen zurückgenommen: Neben der anderen Fassung ergäbe das Zusammenführen es wieder
-/// (nur sie weicht dann vom gemeinsamen Stand ab). Die Eingabe geht vor, der Konflikt endet.
+/// Dasselbe Häkchen zurückgenommen: Es fällt in der Fassung, aus der es kam. Der Text bleibt strittig.
 #[test]
 fn unticking_the_tick_of_the_other_variant_holds() {
     let base = [task("x", "eins", false)];
     let on_a = [task("x", "Variante A", true)];
     let on_b = [task("x", "Variante B", false)];
     let want = [task("x", "Variante B", false)];
-    // Neue Version (Gewinner fremd) und zusammengefasst (Gewinner eigen, im Fenster).
-    let (_d, mut a, mut b, id) = conflict(&base, &on_a, &on_b);
-    a.set_task_checked(&id, "x", false, T0 + 4 * MIN).unwrap();
-    assert_eq!(blocks(&a, &id), want);
-    assert!(a.sync_conflicts().unwrap().is_empty());
-    arrives(&a, &mut b);
-    assert_eq!(blocks(&b, &id), want);
-
-    let (_d, mut a, mut b, id) = conflict(&base, &on_a, &on_b);
-    b.set_task_checked(&id, "x", false, T0 + 3 * MIN + SEC)
-        .unwrap();
-    assert_eq!(blocks(&b, &id), want);
-    arrives(&b, &mut a);
-    assert_eq!(blocks(&a, &id), want);
+    // Aus der Fassung von `a`: hier eigen, dort fremd.
+    for on_first in [true, false] {
+        let (_d, mut a, mut b, id) = conflict(&base, &on_a, &on_b);
+        let (s, t) = if on_first {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
+        s.set_task_checked(&id, "x", false, T0 + 3 * MIN + SEC)
+            .unwrap();
+        assert_eq!(blocks(s, &id), want);
+        assert_eq!(others(s, &only(s)), ["Variante A"]);
+        arrives(s, t);
+        assert_eq!(blocks(t, &id), want);
+    }
 }
 
 /// Text zurück auf den gemeinsamen Ausgangsstand: Er springt nicht auf die andere Fassung um.
@@ -404,18 +437,21 @@ fn title_conflict_survives_title_anchor_and_trash() {
     arrives(&a, &mut b);
     let m = b.set_anchor(&id, T0 - 2 * DAY, TZ, T0 + 5 * MIN).unwrap();
     assert_eq!(m.anchor_at, T0 - 2 * DAY);
-    assert_eq!(only(&b).other_uids, before.other_uids);
+    // Der Zeitpunkt kam aus der Fassung mit „Titel A“ und wird dort geändert.
+    assert_eq!(others(&b, &only(&b)), ["Titel A"]);
     arrives(&b, &mut a);
+    let before = only(&a);
     a.set_kind(&id, DocumentKind::Topic, T0 + 6 * MIN).unwrap();
     assert_eq!(only(&a).other_uids, before.other_uids);
     arrives(&a, &mut b);
     assert!(a.trash(&id, T0 + 7 * MIN).unwrap().deleted_at.is_some());
-    assert_eq!(only(&a).other_uids, before.other_uids);
+    // Der Papierkorb gilt dem ganzen Dokument: Auch die andere Fassung ist fortgeschrieben.
+    assert_eq!(others(&a, &only(&a)), ["Titel A"]);
     arrives(&a, &mut b);
     assert!(b.get_meta(&id).unwrap().deleted_at.is_some());
     let m = b.restore(&id, T0 + 8 * MIN).unwrap();
     assert_eq!((m.deleted_at, m.title.as_str()), (None, "Titel B!!"));
-    assert_eq!(only(&b).other_uids, before.other_uids);
+    assert_eq!(others(&b, &only(&b)), ["Titel A"]);
     arrives(&b, &mut a);
     assert_eq!(a.get_meta(&id).unwrap(), b.get_meta(&id).unwrap());
 }
@@ -480,7 +516,7 @@ fn person_field_conflict_survives_other_fields() {
     assert_eq!(only(&b).other_uids, before.other_uids);
     arrives(&b, &mut a);
     b.trash_person(&p.id, T0 + 6 * MIN).unwrap();
-    assert_eq!(only(&b).other_uids, before.other_uids);
+    assert_eq!(others(&b, &only(&b)), ["Firma A"]);
     arrives(&b, &mut a);
     let back = a.restore_person(&p.id, T0 + 7 * MIN).unwrap();
     assert_eq!((back.deleted_at, back.data), (None, data));
@@ -577,15 +613,14 @@ fn a_field_changed_on_both_sides_stays_a_conflict() {
             for s in [&a, &b] {
                 assert_eq!(blocks(s, &id)[0].props["textColor"], shown);
             }
-            // Die andere Fassung ist mit Farbe und Text wählbar.
-            a.resolve_conflict(&c, &c.other_uids[0], T0 + 6 * MIN)
+            // Die andere Farbe ist wählbar. Beide Farben ersetzten das Rot in der Fassung von `a`.
+            let other = if shown == "blue" { "green" } else { "blue" };
+            let mut uids = c.other_uids.iter().chain([&c.winner_uid]);
+            let pick = uids
+                .find(|u| record(&a, u)["props"].to_string().contains(other))
                 .unwrap();
-            let want = if shown == "blue" {
-                colored("Variante A", "green")
-            } else {
-                colored("Variante B!", "blue")
-            };
-            assert_eq!(blocks(&a, &id), [want]);
+            a.resolve_conflict(&c, pick, T0 + 6 * MIN).unwrap();
+            assert_eq!(blocks(&a, &id), [colored("Variante A", other)]);
             arrives(&a, &mut b);
         }
     }
@@ -1114,4 +1149,488 @@ fn only_paired_devices_split_versions_by_field() {
         let versions = s.block_history(&id, "x").unwrap().len();
         assert_eq!(versions, if paired { 3 } else { 2 });
     }
+}
+
+// ------------------------------------------------------------------ Nur, worum es geht
+//
+// Eine Bearbeitung löst die Köpfe mit den angezeigten Werten der geänderten Felder ab, eine Wahl nur
+// die Stelle, die sie entscheidet.
+
+/// Eine Person auf zwei Geräten; `on_a` und `on_b` ändern sie nebenläufig, `b` später.
+fn person_on_two(
+    on_a: impl Fn(&mut PersonData),
+    on_b: impl Fn(&mut PersonData),
+) -> (TempDir, Store, Store, String) {
+    let d = tmp();
+    let mut a = store_a();
+    let mut data = PersonData {
+        last_name: "Muster".into(),
+        ..PersonData::default()
+    };
+    let id = a.create_person(&data, T0 + MIN).unwrap().id;
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut other = data.clone();
+    on_a(&mut data);
+    a.update_person(&id, &data, T0 + 2 * MIN).unwrap();
+    on_b(&mut other);
+    b.update_person(&id, &other, T0 + 3 * MIN).unwrap();
+    exchange(&mut a, &mut b);
+    (d, a, b, id)
+}
+
+fn row(s: &Store, target: &str) -> Option<SyncConflict> {
+    let all = s.sync_conflicts().unwrap();
+    all.into_iter().find(|c| c.target == target)
+}
+
+/// Schickt die neuen Fassungen von `from` einzeln an `to` und prüft nach jeder.
+fn trickle(from: &Store, to: &mut Store, check: impl Fn(&Store)) {
+    loop {
+        let known = to.version_vector().unwrap();
+        if known == from.version_vector().unwrap() {
+            break;
+        }
+        let pkg = from.export_changes(&known, 1).unwrap();
+        to.import_changes(&pkg, T0 + 10 * DAY).unwrap();
+        check(to);
+    }
+    arrives(from, to);
+}
+
+#[test]
+fn choosing_a_person_field_leaves_the_others_open() {
+    for pick_winner in [false, true] {
+        let (_d, mut a, mut b, id) = person_on_two(
+            |p| (p.note, p.company) = ("nA".into(), "cA".into()),
+            |p| (p.note, p.company) = ("nB".into(), "cB".into()),
+        );
+        let c = row(&a, "note").unwrap();
+        let (pick, want) = if pick_winner {
+            (&c.winner_uid, "nB")
+        } else {
+            (&c.other_uids[0], "nA")
+        };
+        a.resolve_conflict(&c, pick, T0 + 4 * MIN).unwrap();
+        arrives(&a, &mut b);
+        let c = only(&b);
+        assert_eq!(
+            (c.target.as_str(), others(&b, &c)),
+            ("company", vec!["cA".into()])
+        );
+        let p = b.get_person(&id).unwrap().data;
+        assert_eq!((p.note.as_str(), p.company.as_str()), (want, "cB"));
+        // Beide Köpfe tragen jetzt den gewählten Wert: Weiterschreiben löst ihn in beiden ab.
+        for (i, t) in ["n!", "n!!"].iter().enumerate() {
+            let mut p = b.get_person(&id).unwrap().data;
+            p.note = (*t).into();
+            assert_eq!(
+                b.update_person(&id, &p, T0 + 5 * MIN + i as i64 * SEC)
+                    .unwrap()
+                    .data,
+                p
+            );
+            assert_eq!(only(&b).target, "company");
+            arrives(&b, &mut a);
+        }
+        let c = only(&a);
+        a.resolve_conflict(&c, &c.other_uids[0], T0 + 6 * MIN)
+            .unwrap();
+        arrives(&a, &mut b);
+        assert!(b.sync_conflicts().unwrap().is_empty());
+        let p = b.get_person(&id).unwrap().data;
+        assert_eq!((p.note.as_str(), p.company.as_str()), ("n!!", "cA"));
+        // Ohne offenen Konflikt fasst die nächste Bearbeitung die Köpfe zusammen.
+        b.update_person(
+            &id,
+            &PersonData {
+                note: "Ende".into(),
+                ..p
+            },
+            T0 + 7 * MIN,
+        )
+        .unwrap();
+        arrives(&b, &mut a);
+        assert_eq!(a.get_person(&id).unwrap().data.company, "cA");
+    }
+}
+
+/// Die Wahl eines Titels lässt den Zeitpunkt, wie er ist, auch gegen eine gleichzeitige Änderung.
+#[test]
+fn choosing_a_title_touches_nothing_else() {
+    for pick_winner in [false, true] {
+        let (_d, mut a, mut b, id) = title_conflict();
+        b.set_anchor(&id, T0 - 5 * DAY, TZ, T0 + 4 * MIN).unwrap();
+        let c = only(&a);
+        let (pick, want) = if pick_winner {
+            (&c.winner_uid, "Titel B")
+        } else {
+            (&c.other_uids[0], "Titel A")
+        };
+        a.resolve_conflict(&c, pick, T0 + 5 * MIN).unwrap();
+        assert_eq!(days(&a, &id), -1);
+        exchange(&mut a, &mut b);
+        assert!(a.sync_conflicts().unwrap().is_empty());
+        assert_eq!(
+            (a.get_meta(&id).unwrap().title.as_str(), days(&a, &id)),
+            (want, -5)
+        );
+    }
+}
+
+/// Text und Farbe strittig: Der geltende Text ist von `b`, die geltende Farbe (Rot) von `a`.
+fn text_and_color() -> (TempDir, Store, Store, String) {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[colored("eins", "default")], T0 + MIN)
+        .unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let save = |s: &mut Store, t: &str, color: &str, at: i64| {
+        s.save_document(&id, &[colored(t, color)], T0 + at * MIN)
+            .unwrap();
+    };
+    save(&mut a, "Variante A", "default", 2);
+    save(&mut b, "eins", "blue", 3);
+    save(&mut b, "Variante B", "blue", 4);
+    save(&mut a, "Variante A", "red", 5);
+    exchange(&mut a, &mut b);
+    assert_eq!(blocks(&a, &id), [colored("Variante B", "red")]);
+    (d, a, b, id)
+}
+
+#[test]
+fn typing_replaces_only_the_shown_text() {
+    let (_d, mut a, mut b, id) = text_and_color();
+    for (i, t) in ["Variante B!", "Variante B!!"].iter().enumerate() {
+        a.save_document(&id, &[colored(t, "red")], T0 + 6 * MIN + i as i64 * SEC)
+            .unwrap();
+        assert_eq!(blocks(&a, &id), [colored(t, "red")]);
+        arrives(&a, &mut b);
+        let c = only(&a);
+        let mut texts = others(&a, &c);
+        texts.push(value(&a, &c, &c.winner_uid));
+        texts.sort();
+        assert_eq!(texts, ["Variante A", t]);
+    }
+    // Das zweite Mal zusammengefasst.
+    assert_eq!(a.block_history(&id, "x").unwrap().len(), 6);
+}
+
+/// Ein Speichern ändert Text und Farbe, die aus verschiedenen Fassungen kommen: je eine Version.
+/// Kommt erst die eine an, geht nichts verloren.
+#[test]
+fn one_save_may_replace_two_variants() {
+    let (_d, mut a, mut b, id) = text_and_color();
+    let before = a.block_history(&id, "x").unwrap().len();
+    for i in 0..2 {
+        let want = [colored(&format!("neu {i}"), ["green", "pink"][i])];
+        a.save_document(&id, &want, T0 + 6 * MIN + i as i64 * SEC)
+            .unwrap();
+        assert_eq!(blocks(&a, &id), want);
+        assert_eq!(a.block_history(&id, "x").unwrap().len(), before + 2);
+        trickle(&a, &mut b, |b| {
+            assert_eq!(b.sync_conflicts().unwrap().len(), 1)
+        });
+        assert_eq!(blocks(&b, &id), want);
+    }
+    let c = only(&a);
+    let mut texts = others(&a, &c);
+    texts.push(value(&a, &c, &c.winner_uid));
+    assert!(texts.contains(&"Variante A".to_string()), "{texts:?}");
+}
+
+#[test]
+fn typing_replaces_only_the_shown_person_field() {
+    let d = tmp();
+    let mut a = store_a();
+    let data = PersonData {
+        last_name: "Muster".into(),
+        ..PersonData::default()
+    };
+    let id = a.create_person(&data, T0 + MIN).unwrap().id;
+    let mut b = twin(&a, &d.0, "dev-b");
+    let with = |note: &str, company: &str| PersonData {
+        note: note.into(),
+        company: company.into(),
+        ..data.clone()
+    };
+    a.update_person(&id, &with("nA", ""), T0 + 2 * MIN).unwrap();
+    b.update_person(&id, &with("", "cB"), T0 + 3 * MIN).unwrap();
+    b.update_person(&id, &with("nB", "cB"), T0 + 4 * MIN)
+        .unwrap();
+    a.update_person(&id, &with("nA", "cA"), T0 + 5 * MIN)
+        .unwrap();
+    exchange(&mut a, &mut b);
+    let mut p = a.get_person(&id).unwrap().data;
+    assert_eq!((p.note.as_str(), p.company.as_str()), ("nB", "cA"));
+    p.note = "nB!".into();
+    assert_eq!(a.update_person(&id, &p, T0 + 6 * MIN).unwrap().data, p);
+    arrives(&a, &mut b);
+    assert_eq!(others(&b, &row(&b, "note").unwrap()), ["nA"]);
+    assert_eq!(others(&b, &row(&b, "company").unwrap()), ["cB"]);
+}
+
+/// Ein unstrittiger Wert aus der unterlegenen Fassung: Darüberzuschreiben ist kein Konflikt mit sich selbst.
+#[test]
+fn typing_over_an_uncontested_value_of_the_other_variant_is_no_conflict() {
+    let (_d, mut a, mut b, p) = person_conflict();
+    let mut data = p.data.clone();
+    assert_eq!(data.note, "Notiz A");
+    for (i, t) in ["Notiz!", "Notiz!!"].iter().enumerate() {
+        data.note = (*t).into();
+        let at = T0 + 4 * MIN + i as i64 * SEC;
+        assert_eq!(b.update_person(&p.id, &data, at).unwrap().data, data);
+        assert_eq!(only(&b).target, "company");
+        arrives(&b, &mut a);
+    }
+}
+
+/// Dort gelöscht, hier von beiden verschieden weitergeschrieben: „Behalten“ hebt nur das Löschen auf,
+/// danach stehen beide Texte zur Wahl.
+#[test]
+fn keeping_a_deleted_block_leaves_both_texts() {
+    // Mit und ohne Eingabe vor dem Löschen, die `b` nicht kannte.
+    for typed_before in [false, true] {
+        for late_delete in [false, true] {
+            let d = tmp();
+            let mut a = store_a();
+            let id = a.create_document(T0, TZ, None).unwrap().id;
+            let y = para("y", "y");
+            let save = |s: &mut Store, t: Option<&str>, at: i64| {
+                let mut blocks = vec![y.clone()];
+                blocks.extend(t.map(|t| para("x", t)));
+                s.save_document(&id, &blocks, T0 + at * MIN).unwrap();
+            };
+            save(&mut a, Some("eins"), 1);
+            let mut b = twin(&a, &d.0, "dev-b");
+            if typed_before {
+                save(&mut a, Some("verworfen"), 2);
+            }
+            save(&mut a, None, 4);
+            save(&mut b, Some("B1"), 3);
+            exchange(&mut a, &mut b);
+            assert_eq!(only(&a).kind, "deleted");
+            save(&mut a, Some("B1 von A"), 5);
+            save(&mut b, Some("B1 von B"), 6);
+            exchange(&mut a, &mut b);
+            let asked = only(&a);
+            assert_eq!(asked.kind, "deleted");
+            a.resolve_conflict(&asked, &asked.winner_uid, T0 + 7 * MIN)
+                .unwrap();
+            if late_delete {
+                // `b` antwortet gleichzeitig mit „Löschen“: Beide Texte bleiben behaltbar.
+                b.resolve_conflict(&asked, &asked.other_uids[0], T0 + 8 * MIN)
+                    .unwrap();
+                exchange(&mut a, &mut b);
+                let asked = only(&b);
+                assert_eq!(asked.kind, "deleted");
+                b.resolve_conflict(&asked, &asked.winner_uid, T0 + 9 * MIN)
+                    .unwrap();
+                arrives(&b, &mut a);
+            } else {
+                trickle(&a, &mut b, |b| {
+                    only(b);
+                });
+            }
+            for s in [&a, &b] {
+                let c = only(s);
+                assert_eq!(
+                    (c.kind.as_str(), others(s, &c)),
+                    ("edit", vec!["B1 von A".into()])
+                );
+                assert!(blocks(s, &id).contains(&para("x", "B1 von B")));
+            }
+            let c = only(&a);
+            a.resolve_conflict(&c, &c.other_uids[0], T0 + 10 * MIN)
+                .unwrap();
+            arrives(&a, &mut b);
+            assert!(b.sync_conflicts().unwrap().is_empty());
+            assert!(blocks(&b, &id).contains(&para("x", "B1 von A")));
+        }
+    }
+}
+
+/// Der Autor nimmt sein Löschen zurück, während drüben schon „Behalten“ gewählt wurde: Die Antwort galt
+/// einem gelöschten Text. Beide stehen zur Wahl.
+#[test]
+fn undoing_a_deletion_holds_against_an_answer() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let y = para("y", "y");
+    let save = |s: &mut Store, t: Option<&str>, at: i64| {
+        let mut blocks = vec![y.clone()];
+        blocks.extend(t.map(|t| para("x", t)));
+        s.save_document(&id, &blocks, T0 + at * MIN).unwrap();
+    };
+    save(&mut a, Some("eins"), 1);
+    let mut b = twin(&a, &d.0, "dev-b");
+    save(&mut a, Some("Text A"), 2);
+    save(&mut a, None, 3);
+    save(&mut b, Some("Text B"), 4);
+    pull(&a, &mut b);
+    let asked = only(&b);
+    assert_eq!(asked.kind, "deleted");
+    b.resolve_conflict(&asked, &asked.winner_uid, T0 + 5 * MIN)
+        .unwrap();
+    save(&mut a, Some("Text A"), 6);
+    exchange(&mut a, &mut b);
+    for s in [&a, &b] {
+        let c = only(s);
+        let mut texts = others(s, &c);
+        texts.push(value(s, &c, &c.winner_uid));
+        texts.sort();
+        assert_eq!(texts, ["Text A", "Text B"]);
+    }
+}
+
+/// Beide löschen denselben Block und nehmen es gleichzeitig zurück, jeder mit seinem Text.
+#[test]
+fn undoing_two_deletions_keeps_both_texts() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let y = para("y", "y");
+    let save = |s: &mut Store, t: Option<&str>, at: i64| {
+        let mut blocks = vec![y.clone()];
+        blocks.extend(t.map(|t| para("x", t)));
+        s.save_document(&id, &blocks, T0 + at * MIN).unwrap();
+    };
+    save(&mut a, Some("eins"), 1);
+    let mut b = twin(&a, &d.0, "dev-b");
+    save(&mut a, Some("Text A"), 2);
+    save(&mut a, None, 3);
+    save(&mut b, None, 4);
+    exchange(&mut a, &mut b);
+    save(&mut a, Some("Text A"), 5);
+    save(&mut b, Some("eins"), 6);
+    exchange(&mut a, &mut b);
+    let c = only(&a);
+    let mut texts = others(&a, &c);
+    texts.push(value(&a, &c, &c.winner_uid));
+    texts.sort();
+    assert_eq!(texts, ["Text A", "eins"]);
+    // Weiterschreiben nach dem Zurücknehmen ist wieder gewöhnlich, auch gegen den, der nicht mitschrieb.
+    a.resolve_conflict(&c, &c.winner_uid, T0 + 7 * MIN).unwrap();
+    arrives(&a, &mut b);
+    save(&mut b, Some("weiter"), 8);
+    arrives(&b, &mut a);
+    assert!(a.sync_conflicts().unwrap().is_empty());
+}
+
+/// Der Papierkorb gilt allen Fassungen. Stünde er nur in der mit dem Titel, müsste `b`, das den Zeitpunkt der
+/// anderen verschiebt, ihn neu behaupten und überstimmte das Zurückholen auf `a`.
+#[test]
+fn restoring_holds_against_an_anchor_in_another_variant() {
+    let (_d, mut all, id) = devices(2);
+    all[1].set_title(&id, "Titel B", T0 + 2 * MIN).unwrap();
+    all[0].set_title(&id, "Titel A", T0 + 3 * MIN).unwrap();
+    all[1].set_anchor(&id, T0 - DAY, TZ, T0 + 4 * MIN).unwrap();
+    exchange_all(&mut all);
+    assert_eq!(others(&all[0], &only(&all[0])), ["Titel B"]);
+    all[0].trash(&id, T0 + 5 * MIN).unwrap();
+    exchange_all(&mut all);
+    all[0].restore(&id, T0 + 6 * MIN).unwrap();
+    all[1]
+        .set_anchor(&id, T0 - 2 * DAY, TZ, T0 + 7 * MIN)
+        .unwrap();
+    exchange_all(&mut all);
+    let m = all[0].get_meta(&id).unwrap();
+    assert_eq!((m.deleted_at, days(&all[0], &id)), (None, -2));
+    assert_eq!(others(&all[0], &only(&all[0])), ["Titel B"]);
+}
+
+// ------------------------------------------------------------------ Neue Regeln nach einem Update
+
+/// Schreibt in `path`, was die Regel vor Etappe 4 errechnete (die spätere Fassung gilt ganz, die Zeile
+/// nennt nur ihren Gegner), und nimmt die Nummer der Regeln heraus.
+fn age(path: &std::path::Path) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    let n = c
+        .execute(
+            "UPDATE blocks SET props = ?1 WHERE block_id = 'x'",
+            [json!({ "checked": false }).to_string()],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    c.execute("UPDATE people SET data = json_set(data, '$.note', '')", [])
+        .unwrap();
+    c.execute("DELETE FROM sync_conflicts", []).unwrap();
+    let n = c
+        .execute("DELETE FROM settings WHERE key = 'merge_rule'", [])
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// Text auf beiden, Häkchen nur auf `a`; dazu eine Person mit Firma auf beiden, Notiz nur auf `a`.
+fn before_the_update() -> (TempDir, Store, String, String) {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[task("x", "eins", false)], T0 + MIN)
+        .unwrap();
+    let data = PersonData {
+        last_name: "Muster".into(),
+        ..PersonData::default()
+    };
+    let p = a.create_person(&data, T0 + MIN).unwrap().id;
+    let mut b = twin(&a, &d.0, "dev-b");
+    a.save_document(&id, &[task("x", "Variante A", true)], T0 + 2 * MIN)
+        .unwrap();
+    b.save_document(&id, &[task("x", "Variante B", false)], T0 + 3 * MIN)
+        .unwrap();
+    let with = |company: &str, note: &str| PersonData {
+        company: company.into(),
+        note: note.into(),
+        ..data.clone()
+    };
+    a.update_person(&p, &with("cA", "nA"), T0 + 2 * MIN)
+        .unwrap();
+    b.update_person(&p, &with("cB", ""), T0 + 3 * MIN).unwrap();
+    exchange(&mut a, &mut b);
+    (d, a, id, p)
+}
+
+fn assert_new_rule(s: &Store, peer: &Store, id: &str, p: &str) {
+    assert_eq!(blocks(s, id), [task("x", "Variante B", true)]);
+    assert_eq!(s.get_person(p).unwrap(), peer.get_person(p).unwrap());
+    assert_eq!(s.get_person(p).unwrap().data.note, "nA");
+    assert!(s.get_task(id, "x").unwrap().checked);
+    assert_eq!(s.sync_conflicts().unwrap(), peer.sync_conflicts().unwrap());
+    assert_eq!(s.sync_conflicts().unwrap().len(), 2);
+    assert!(s.sync_invariant_violations().unwrap().is_empty());
+}
+
+/// Beide Geräte haben alle Versionen, eines noch das Ergebnis der alten Regel: Kein Einspielen führt das
+/// je wieder zusammen, das Öffnen mit der neuen Regel schon.
+#[test]
+fn opening_after_an_update_merges_again_once() {
+    let (d, a, id, p) = before_the_update();
+    let path = d.0.join("dev-c.db");
+    drop(twin(&a, &d.0, "dev-c"));
+    age(&path);
+    let s = Store::open(&path).unwrap();
+    assert_new_rule(&s, &a, &id, &p);
+    assert_eq!(s.sync_digest().unwrap(), a.sync_digest().unwrap());
+    assert_eq!(s.version_vector().unwrap(), a.version_vector().unwrap());
+    drop(s);
+    // Nur einmal: Ein weiteres Öffnen rechnet nicht noch einmal.
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute("DELETE FROM sync_conflicts", []).unwrap();
+    drop(c);
+    let s = Store::open(&path).unwrap();
+    assert!(s.sync_conflicts().unwrap().is_empty());
+}
+
+/// Eine Sicherung von vor dem Update trägt das alte Ergebnis.
+#[test]
+fn restoring_an_old_backup_merges_again() {
+    let (d, a, id, p) = before_the_update();
+    let dir = d.0.join("backups");
+    let mut s = twin(&a, &d.0, "dev-c");
+    let saved = s.backup_now(&dir, Reason::Manual, T0 + DAY).unwrap();
+    age(&s.backup_dir(&dir).join(&saved.file_name));
+    s.restore_backup(&dir, &d.0.join("cfg"), &saved.file_name, T0 + 2 * DAY)
+        .unwrap();
+    assert_new_rule(&s, &a, &id, &p);
 }
