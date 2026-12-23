@@ -28,7 +28,7 @@ import { editBase, mergedBase, savedBase, saveBase, toSend, type EditBase } from
 import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
-import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
+import { ADOPT_PAUSE_MS, markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
 import { applySteps, asShown, editBlock, holdScroll, isBusy, renameDoubles, watchDrag } from './adopt';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
@@ -37,8 +37,6 @@ import { plainText } from './plainText';
 import { popoverPosition, popoverRoot, schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
-/** So lange wird nicht getippt, bevor erscheint, was von einem anderen Gerät kam. */
-export const ADOPT_PAUSE_MS = 1000;
 
 interface Props {
   api: WeileApi;

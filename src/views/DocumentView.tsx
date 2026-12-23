@@ -4,6 +4,7 @@ import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { CopyUnsaved } from '../components/CopyUnsaved';
+import { useForeignHint } from '../components/ForeignHint';
 import type { EditBlock, LiveEditor } from '../editor/Editor';
 import { HistoryBar } from '../components/HistoryBar';
 import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon } from '../components/icons';
@@ -25,8 +26,6 @@ export const TITLE_SAVE_DELAY_MS = 500;
  * geladen werden. Das Nachladen kostet mehrere Abfragen und Neuaufbau; mitten im Schreiben stört es.
  */
 export const CONTEXT_REFRESH_DELAY_MS = 1500;
-/** So lange steht der Hinweis, dass ein anderes Gerät die Notiz geändert hat. */
-export const FOREIGN_HINT_MS = 6000;
 
 interface Props {
   api: WeileApi;
@@ -117,16 +116,12 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
 
   // Das andere Gerät hat hier etwas geändert: Hinweis, sobald es zu sehen ist.
   const foreign = useRef(false);
-  const [hint, setHint] = useState(false);
-  const hintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [hint, putHint] = useForeignHint();
   const showHint = useCallback(() => {
     if (!foreign.current) return;
     foreign.current = false;
-    if (hintTimer.current) clearTimeout(hintTimer.current);
-    hintTimer.current = setTimeout(() => setHint(false), FOREIGN_HINT_MS);
-    setHint(true);
-  }, []);
-  useEffect(() => () => void (hintTimer.current && clearTimeout(hintTimer.current)), []);
+    putHint();
+  }, [putHint]);
   const unsavedRef = useRef<(() => string | null) | null>(null);
   const titleRef = useRef('');
   titleRef.current = title;
@@ -605,11 +600,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             </button>
           )}
         </div>
-        {hint && (
-          <div className="wl-doc__foreign" role="status">
-            <span className="wl-notice">{t('Auf einem anderen Gerät geändert')}</span>
-          </div>
-        )}
+        {hint}
         <div className="wl-doc__head">
           {meta.kind === 'topic' ? (
             <span className="wl-kind" title={t('Ein Thema hat keinen Zeitpunkt und steht nicht in der Timeline. Notizen verweisen mit @ darauf.')}>

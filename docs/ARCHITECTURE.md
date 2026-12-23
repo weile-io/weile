@@ -1978,6 +1978,19 @@ can merge instead of overwrite. What comes back goes into the running editor; it
 - **Title:** its own pair in the view, used for `setTitle` and `SaveBase.meta`. A mark that knows the trash is not taken over
   while unsaved input exists; otherwise later saves would count as made in the trash and be refused.
 
+### 6.21e Open person takes over changes (stage 4, 23.12.2026, unreleased)
+
+`lib/livePerson.ts` does for the person page what 6.21d does for a note, per field.
+
+- **Pairs per field.** `updatePerson` takes one pair of mark and content for the whole person. The page still keeps one per
+  field: a field whose foreign value waits for the typing pause stays with the old pair. If the user types there, only that
+  field is sent with the old pair, so the foreign value stays selectable. Normally all fields share one pair and there is one save.
+- **Taking over:** the answer to a save and the load after `documents-changed` with `""` (people have no event of their own)
+  both end in `take`. Fields edited here stay; the field with the focus follows after 1 s without typing and never while an
+  input method is composing. A half-typed birthday and started rows without a value exist only on the page and stay.
+- **Trash:** a state that knows the trash is not taken over while unsaved input exists; the input brings the person back.
+- **Rows** of lists have an ID on the page, so the cursor stays with its entry when others are added or removed.
+
 ## 7. Project structure & tools
 
 ```

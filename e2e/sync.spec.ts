@@ -81,6 +81,35 @@ test('offene Notiz übernimmt eine Änderung von dort, der Cursor bleibt, eigene
   expect(stored).toContain('neue schöne große Spielkarten');
 });
 
+test('offene Person übernimmt eine Änderung von dort, während der Name getippt wird', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Personen', exact: true }).click();
+  await page.getByText('Anna Berger').click();
+  const name = page.getByLabel('Nachname');
+  await name.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('-Hu');
+  const top = (await name.boundingBox())!.y;
+  await page.evaluate(async () => {
+    const api = (window as unknown as Win).__weileApi;
+    const id = [...api.openDocuments.keys()][0];
+    const { company: _, ...rest } = await api.getPerson(id);
+    await api.updatePerson(id, { ...rest, company: 'Dort GmbH' });
+    api.emit('documents-changed');
+  });
+  await page.keyboard.type('ber');
+  await expect(page.getByLabel('Firma')).toHaveValue('Dort GmbH');
+  const hint = page.getByText('Auf einem anderen Gerät geändert');
+  await expect(hint).toBeVisible();
+  const box = (await hint.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual((await page.getByRole('button', { name: 'Löschen' }).boundingBox())!.y);
+  expect((await name.boundingBox())!.y).toBeCloseTo(top, 0);
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue('Berger-Huber');
+  await expect(page.getByRole('heading', { level: 1, name: 'Anna Berger-Huber' })).toBeVisible();
+  await expect(page.getByLabel('Firma')).toHaveValue('Dort GmbH');
+});
+
 test('offene Notiz: Kommt oberhalb etwas dazu, bleibt der sichtbare Text stehen', async ({ page }) => {
   await openNote(page);
   await page.evaluate(async () => {

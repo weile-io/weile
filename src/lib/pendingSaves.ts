@@ -4,6 +4,9 @@
  */
 type Flusher = () => Promise<void> | void;
 
+/** So lange wird nicht getippt, bevor erscheint, was von einem anderen Gerät kam. */
+export const ADOPT_PAUSE_MS = 1000;
+
 const flushers = new Set<Flusher>();
 
 /** Meldet eine Speicherfunktion an; gibt die Abmeldung zurück. */
@@ -14,15 +17,15 @@ export function registerFlusher(f: Flusher): () => void {
   };
 }
 
-/** Mit der Notiz, zu der sie gehören. */
+/** Mit der Notiz oder Person, zu der sie gehören. */
 const inflight = new Map<Promise<unknown>, string | undefined>();
 
 /**
  * Meldet einen laufenden Speichervorgang an. Nötig, weil der Editor beim Verlassen eines Dokuments
  * speichert, während die nächste Ansicht schon lädt (z. B. die Aufgabenliste).
  */
-export function trackSave<T>(p: Promise<T>, documentId?: string): Promise<T> {
-  inflight.set(p, documentId);
+export function trackSave<T>(p: Promise<T>, id?: string): Promise<T> {
+  inflight.set(p, id);
   notify();
   const done = () => {
     inflight.delete(p);
@@ -33,12 +36,12 @@ export function trackSave<T>(p: Promise<T>, documentId?: string): Promise<T> {
 }
 
 /**
- * Wartet, bis die gerade laufenden Speichervorgänge dieser Notiz durch sind (ohne neue anzustoßen). Erst nach
+ * Wartet, bis die gerade laufenden Speichervorgänge dieser Notiz oder Person durch sind (ohne neue anzustoßen). Erst nach
  * dem aktuellen Durchlauf, damit Speichern aus Aufräumfunktionen (Editor schließt) mitzählt.
  */
-export async function whenSaved(documentId: string): Promise<void> {
+export async function whenSaved(id: string): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
-  await Promise.allSettled([...inflight].filter(([, id]) => id === documentId).map(([p]) => p));
+  await Promise.allSettled([...inflight].filter(([, x]) => x === id).map(([p]) => p));
 }
 
 /** Alles Ausstehende speichern. Fehler melden die Komponenten selbst; hier wird nur gewartet. */

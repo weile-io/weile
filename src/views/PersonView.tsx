@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { WeileApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
+import { CopyUnsaved } from '../components/CopyUnsaved';
+import { useForeignHint } from '../components/ForeignHint';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
-import { keepLost, registerFlusher, registerUnsaved, trackSave, type UnsavedText } from '../lib/pendingSaves';
-import { diffPerson, displayName, formatBirthday, parseBirthday, personData } from '../lib/people';
+import { livePerson, personNotFound, rowId, sameRow, type PersonState } from '../lib/livePerson';
+import { registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
+import { diffPerson, formatBirthday, parseBirthday } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
 import { findUnlinkedDocuments, type UnlinkedDocument } from '../lib/unlinked';
-
-export const PERSON_SAVE_DELAY_MS = 500;
 
 interface Props {
   api: WeileApi;
@@ -42,26 +44,49 @@ function describe(v: PersonVersion, prev: PersonVersion | undefined): string {
     .join(' · ');
 }
 
-/** Alle Angaben untereinander, zum Kopieren. */
-function unsavedPerson(d: PersonData): UnsavedText {
-  const lines = (v: unknown): string[] => (typeof v === 'string' ? (v.trim() ? [v] : []) : v && typeof v === 'object' ? [Object.values(v).flatMap(lines).join(' ')].filter(Boolean) : []);
-  return { title: displayName(d), text: Object.values(d).flatMap((v) => (Array.isArray(v) ? v.flatMap(lines) : lines(v))).join('\n') };
+/** Zeigt sofort, was `render` ändert; der Cursor bleibt an seiner Stelle im Text. */
+function keepCaret(render: () => void) {
+  const el = document.activeElement;
+  const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
+  const [before, at] = [field?.value ?? '', field?.selectionStart ?? null];
+  flushSync(render);
+  if (!field || at === null || field.value === before) return;
+  const now = field.value;
+  const to = now.startsWith(before.slice(0, at)) ? at : Math.max(0, now.length - (before.length - at));
+  field.setSelectionRange(to, to);
 }
 
 /** Personenseite: alle Angaben bearbeiten (speichert automatisch), dazu Notizen und Verlauf. */
 export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onError }: Props) {
-  const [person, setPerson] = useState<Person | null>(null);
-  const [data, setData] = useState<PersonData | null>(null);
-  const [birthday, setBirthday] = useState('');
+  const [state, setState] = useState<PersonState | null>(null);
+  // Endgültig gelöscht; `unsaved`: Hier stand noch Ungespeichertes.
+  const [purged, setPurged] = useState<{ unsaved: boolean } | null>(null);
   const [docs, setDocs] = useState<DocumentMeta[]>([]);
   const [unlinked, setUnlinked] = useState<UnlinkedDocument[]>([]);
   const [history, setHistory] = useState<PersonVersion[]>([]);
   const [companies, setCompanies] = useState<string[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pending = useRef<PersonData | null>(null);
-  const gone = useRef(false);
-  const saving = useRef<Promise<void>>(Promise.resolve());
+  const [hint, showHint] = useForeignHint();
+  const report = useRef(onError);
+  report.current = onError;
+
+  const live = useMemo(
+    () =>
+      livePerson(api, id, {
+        show: (next, adopted) => {
+          if (!adopted) return setState(next);
+          keepCaret(() => setState(next));
+          showHint();
+        },
+        focused: () => document.activeElement?.closest('[data-field]')?.getAttribute('data-field') ?? null,
+        onVersion: () => void api.personHistory(id).then(setHistory, () => {}),
+        onPurged: (unsaved) => setPurged({ unsaved }),
+        onSaved: (p) => personStore.remember([p]),
+        onError: (message) => report.current(message),
+      }),
+    [api, id, showHint],
+  );
+  const { person, data, birthday } = state ?? {};
 
   useEffect(() => {
     let alive = true;
@@ -69,27 +94,30 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     // überschriebe die nächste Eingabe hier ihre Änderung).
     const opened = api.documentOpened(id).catch(() => {});
     opened
-      .then(() => Promise.all([api.getPerson(id), api.personDocuments(id), api.personHistory(id), api.companies()]))
+      .then(live.load)
+      .then((p) => Promise.all([p, api.personDocuments(id), api.personHistory(id), api.companies()]))
       .then(([p, d, h, c]) => {
         if (!alive) return;
-        setPerson(p);
-        setData(personData(p));
-        setBirthday(formatBirthday(p.birthday));
+        live.begin(p);
         docLinkStore.remember(d);
         setDocs(d);
         setHistory(h);
         setCompanies(c.map(([name]) => name));
       })
-      .catch((e) => onError(t('Person konnte nicht geladen werden: {e}', { e: String(e) })));
+      .catch((e) => {
+        if (!alive) return;
+        if (personNotFound(e)) setPurged({ unsaved: false });
+        else report.current(t('Person konnte nicht geladen werden: {e}', { e: String(e) }));
+      });
     return () => {
       alive = false;
       // Abmelden, wenn das letzte Speichern (beim Schließen ausgelöst) durch ist.
       void opened
-        .then(() => saving.current)
+        .then(() => whenSaved(id))
         .then(() => api.documentClosed(id))
         .catch(() => {});
     };
-  }, [api, id, onError]);
+  }, [api, id, live]);
 
   // Notizen, in denen der Name steht, ohne Erwähnung (nach Namensänderungen neu).
   const nameKey = person ? `${person.firstName}|${person.lastName}|${person.nickname}` : '';
@@ -114,50 +142,43 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     );
   }, [api, company]);
 
-  const flush = useCallback((): Promise<void> => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-    const d = pending.current;
-    pending.current = null;
-    if (!d) return saving.current;
-    saving.current = trackSave(api.updatePerson(id, d))
-      .then((p) => {
-        personStore.remember([p]);
-        setPerson(p);
-        return api.personHistory(id).then(setHistory);
-      })
-      .catch((e) => {
-        // Bleibt offen, bis es gelingt; ist die Seite schon zu, steht es nur noch hier.
-        if (gone.current) keepLost(unsavedPerson(d));
-        else pending.current ??= d;
-        onError(t('Person nicht gespeichert: {e}', { e: String(e) }));
-      });
-    return saving.current;
-  }, [api, id, onError]);
-
   useEffect(() => {
-    gone.current = false;
+    live.enter();
+    const offs = [
+      registerFlusher(live.flush),
+      registerUnsaved(live.unsaved),
+      // Für Personen gibt es kein eigenes Ereignis: Ohne ID heißt es „alles neu laden“.
+      api.onDocumentsChanged((changed) => {
+        if (!changed) live.look();
+      }),
+    ];
+    window.addEventListener('beforeunload', live.unload);
+    window.addEventListener('focus', live.catchUp);
     return () => {
-      gone.current = true;
-      void flush();
+      window.removeEventListener('beforeunload', live.unload);
+      window.removeEventListener('focus', live.catchUp);
+      offs.forEach((off) => off());
+      live.leave();
     };
-  }, [flush]);
-  useEffect(() => registerFlusher(flush), [flush]);
-  useEffect(() => registerUnsaved(() => pending.current && unsavedPerson(pending.current)), []);
+  }, [api, live]);
 
-  if (!person || !data) return <main className="wl-person-page" aria-busy="true" />;
+  if (purged)
+    return (
+      <main className="wl-person-page">
+        <div className="wl-notice" role="status">
+          <span>{t('Diese Person wurde endgültig gelöscht und lässt sich nicht mehr öffnen.')}</span>
+          {purged.unsaved && <CopyUnsaved />}
+        </div>
+      </main>
+    );
+  if (!person || !data || birthday === undefined) return <main className="wl-person-page" aria-busy="true" />;
 
   const trashed = person.deletedAt !== null;
-  const change = (next: PersonData) => {
-    setData(next);
-    pending.current = next;
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush(), PERSON_SAVE_DELAY_MS);
-  };
-  const set = <K extends keyof PersonData>(key: K, value: PersonData[K]) => change({ ...data, [key]: value });
+  const flush = live.flush;
+  const set = <K extends keyof PersonData>(key: K, value: PersonData[K]) => live.change({ [key]: value });
 
   const text = (key: 'prefix' | 'firstName' | 'lastName' | 'nickname' | 'company' | 'department' | 'jobTitle', label: string, list?: string) => (
-    <label className="wl-field">
+    <label className="wl-field" data-field={key}>
       <span className="wl-label">{t(label)}</span>
       <input
         className="wl-input"
@@ -173,9 +194,9 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
 
   const valueList = (key: ListKey, title: string, labels: string[], type: string, add: string) => {
     const items = data[key];
-    const update = (i: number, patch: Partial<LabeledValue>) => set(key, items.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+    const update = (i: number, patch: Partial<LabeledValue>) => set(key, items.map((x, j) => (j === i ? sameRow({ ...x, ...patch }, x) : x)));
     return (
-      <fieldset className="wl-fieldset">
+      <fieldset className="wl-fieldset" data-field={key}>
         <legend className="wl-label">{t(title)}</legend>
         <datalist id={`wl-labels-${key}`}>
           {labels.map((l) => (
@@ -183,7 +204,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           ))}
         </datalist>
         {items.map((x, i) => (
-          <div key={i} className="wl-field-row">
+          <div key={rowId(x)} className="wl-field-row">
             <input
               className="wl-input wl-input--label"
               aria-label={`${t(title)} ${i + 1}: ${t('Bezeichnung')}`}
@@ -221,7 +242,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   };
 
   const updateAddress = (i: number, patch: Partial<PostalAddress>) =>
-    set('addresses', data.addresses.map((a, j) => (j === i ? { ...a, ...patch } : a)));
+    set('addresses', data.addresses.map((a, j) => (j === i ? sameRow({ ...a, ...patch }, a) : a)));
   const addressField = (i: number, key: keyof PostalAddress, label: string, cls = '') => (
     <input
       className={`wl-input ${cls}`}
@@ -240,24 +261,29 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const moveToTrash = async () => {
     try {
       await flush();
-      onTrashed(await api.trashPerson(id));
+      const p = await api.trashPerson(id);
+      live.trashed();
+      onTrashed(p);
     } catch (e) {
       onError(t('Verschieben in den Papierkorb fehlgeschlagen: {e}', { e: String(e) }));
     }
   };
   const restore = () =>
-    api.restorePerson(id).then(
-      (p) => {
-        personStore.remember([p]);
-        setPerson(p);
-        return api.personHistory(id).then(setHistory);
-      },
-      (e) => onError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) })),
-    );
+    api
+      .restorePerson(id)
+      .then(live.refresh)
+      .catch((e) => onError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) })));
 
   return (
     <div className="wl-docwrap">
-      <main className="wl-person-page">
+      <main
+        className="wl-person-page"
+        onCompositionStart={() => live.compose(true)}
+        onCompositionEnd={() => live.compose(false)}
+        // Erst danach steht fest, welches Feld den Fokus bekommt.
+        onBlur={() => void setTimeout(live.adopt)}
+      >
+        {hint}
         <div className="wl-doc__head">
           <h1 className="wl-person-page__name">
             {person.displayName}
@@ -314,15 +340,15 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         </fieldset>
         {valueList('emails', 'E-Mail', EMAIL_LABELS, 'email', 'E-Mail')}
         {valueList('phones', 'Telefon', PHONE_LABELS, 'tel', 'Telefon')}
-        <fieldset className="wl-fieldset">
+        <fieldset className="wl-fieldset" data-field="addresses">
           <legend className="wl-label">{t('Adresse')}</legend>
           <datalist id="wl-labels-addresses">
             {ADDRESS_LABELS.map((l) => (
               <option key={l} value={t(l)} />
             ))}
           </datalist>
-          {data.addresses.map((_, i) => (
-            <div key={i} className="wl-address">
+          {data.addresses.map((a, i) => (
+            <div key={rowId(a)} className="wl-address">
               <div className="wl-field-row">
                 {addressField(i, 'label', 'Bezeichnung', 'wl-input--label')}
                 {addressField(i, 'street', 'Straße', 'wl-input--grow')}
@@ -355,7 +381,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         {valueList('urls', 'Web', URL_LABELS, 'url', 'Link')}
         <fieldset className="wl-fieldset">
           <legend className="wl-label">{t('Weiteres')}</legend>
-          <label className="wl-field">
+          <label className="wl-field" data-field="birthday">
             <span className="wl-label">{t('Geburtstag')}</span>
             <input
               className="wl-input"
@@ -365,12 +391,12 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
               aria-invalid={parsedBirthday === null}
               aria-describedby={parsedBirthday === null ? 'wl-birthday-error' : undefined}
               onChange={(e) => {
-                setBirthday(e.target.value);
+                live.typeBirthday(e.target.value);
                 const b = parseBirthday(e.target.value);
                 if (b !== null) set('birthday', b);
               }}
               onBlur={() => {
-                if (parsedBirthday !== null) setBirthday(formatBirthday(parsedBirthday));
+                if (parsedBirthday !== null) live.typeBirthday(formatBirthday(parsedBirthday));
                 void flush();
               }}
             />
@@ -382,7 +408,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
               </span>
             )}
           </label>
-          <label className="wl-field">
+          <label className="wl-field" data-field="note">
             <span className="wl-label">{t('Notiz')}</span>
             <textarea
               className="wl-input wl-textarea"

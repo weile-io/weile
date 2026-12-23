@@ -327,6 +327,7 @@ export const en: Record<string, string> = {
   'In den Papierkorb verschieben': 'Move to trash',
   'Löschen': 'Delete',
   'Diese Person liegt im Papierkorb und ist schreibgeschützt.': 'This person is in the trash and is read-only.',
+  'Diese Person wurde endgültig gelöscht und lässt sich nicht mehr öffnen.': 'This person was permanently deleted and can no longer be opened.',
   'Name': 'Name',
   'Organisation': 'Organization',
   'Adresse': 'Address',
