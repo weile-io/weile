@@ -227,6 +227,8 @@ struct Run {
     editors: BTreeMap<usize, VecDeque<Open>>,
     /// Was die letzte Aktion mit älterem Stand speicherte.
     stale: Vec<origin::Stale>,
+    /// Je Gerät, was zuletzt aus einem älteren Stand eingegeben wurde.
+    typed: BTreeMap<usize, String>,
     /// Zuletzt vergebene Nummer eines Editors.
     windows: u64,
     /// Zuletzt gelöschter Block je Gerät (Dokument, Block), fürs Rückgängigmachen.
@@ -387,6 +389,7 @@ impl Run {
             choices: mode == Mode::Choices,
             editors: BTreeMap::new(),
             stale: Vec::new(),
+            typed: BTreeMap::new(),
             windows: 0,
             removed: BTreeMap::new(),
             toggling: BTreeMap::new(),
@@ -708,15 +711,17 @@ impl Run {
             None => self.rng.below(n),
         };
         let Open { window, what, .. } = self.editors.get_mut(&d).unwrap().remove(i).unwrap();
-        let w = if self.rng.coin() {
-            self.rng.pick(&["", "Apfel", "Birke"]).unwrap().to_string()
-        } else {
-            self.word()
+        // Oft dasselbe wie ein anderes Fenster zuvor: Dann lautet eine Fassung, die dieses kennt, schon wie die Eingabe.
+        let w = match self.typed.get(&d) {
+            Some(w) if self.rng.coin() => w.clone(),
+            _ if self.rng.coin() => self.rng.pick(&["", "Apfel", "Birke"]).unwrap().to_string(),
+            _ => self.word(),
         };
+        self.typed.insert(d, w.clone());
         let anew = self.without_bases(d);
         let result = match what {
             What::Person(p, heads) => self.save_stale_person(d, window, *p, &heads, w, now),
-            What::Note(e, title) if self.rng.below(5) == 0 => {
+            What::Note(e, title) if self.rng.below(4) == 0 => {
                 self.save_stale_title(d, window, *e, &title, &w, now)
             }
             What::Note(e, title) => self.save_stale_note(d, window, *e, title, w, now),
@@ -774,8 +779,8 @@ impl Run {
             sent: Some(fields(&data)),
         }];
         let store = &mut self.devs[d].store;
-        let saved = store.update_person_from(&p.id, &data, &p.data, heads, now)?;
-        let heads = store.person_heads(&p.id).unwrap();
+        let (saved, heads) = store.update_person_from(&p.id, &data, &p.data, heads, now)?;
+        assert_eq!(heads, store.person_heads(&p.id).unwrap());
         // Ohne Änderung bleibt sie im Papierkorb; dann ist das Formular zu.
         let open = saved.deleted_at.is_none();
         Ok(open.then(|| What::Person(Box::new(saved), heads)))
@@ -785,11 +790,14 @@ impl Run {
         &mut self,
         d: usize,
         window: u64,
-        e: Editor,
+        mut e: Editor,
         before: &str,
         title: &str,
         now: i64,
     ) -> Result<Option<What>> {
+        // Manchmal unverändert: Dann liefert das Speichern einen inzwischen angekommenen fremden Titel.
+        let same = self.rng.below(4) == 0;
+        let title = if same { before } else { title };
         let fields = |t: &str| BTreeMap::from([("title".to_string(), json!(t))]);
         self.stale = vec![origin::Stale {
             object: ("document".into(), e.id.clone(), String::new()),
@@ -800,8 +808,12 @@ impl Run {
             sent: Some(fields(title)),
         }];
         let store = &mut self.devs[d].store;
-        store.set_title_from(&e.id, title, before, &e.meta, now)?;
-        Ok(None)
+        let (saved, heads) = store.set_title_from(&e.id, title, before, &e.meta, now)?;
+        assert_eq!(heads, store.document_heads(&e.id).unwrap().meta);
+        // Titel und Marke gelten nur zusammen.
+        e.meta = heads;
+        let open = saved.deleted_at.is_none();
+        Ok(open.then(|| What::Note(Box::new(e), saved.title)))
     }
 
     fn save_stale_note(

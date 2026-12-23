@@ -516,7 +516,9 @@ impl History {
                     .filter(|i| knows(&held, &inputs[*i].at))
                     .collect();
                 let (old, new) = (was.get(f).unwrap_or(&null), is.get(f).unwrap_or(&null));
-                let typed = editor.as_ref().and_then(|(s, known)| {
+                // Wer eine Löschung rückgängig macht, gibt nichts neu ein, auch aus älterem Stand (siehe unten).
+                let typed = editor.as_ref().filter(|_| undone.is_empty());
+                let typed = typed.and_then(|(s, known)| {
                     let shown = s.was.get(f).unwrap_or(&null);
                     let sent = s.sent.as_ref()?.get(f).unwrap_or(&null);
                     (s.was.is_empty() || shown != sent).then_some((s, known, shown, sent))
@@ -577,7 +579,7 @@ impl History {
                     });
                     continue;
                 }
-                if editor.is_some() {
+                if editor.is_some() && undone.is_empty() {
                     // Mit der Bearbeitung einer gelöschten Fassung kommt der Rest nur wieder, eingegeben ist er nicht.
                     continue;
                 }
@@ -619,6 +621,15 @@ impl History {
                         let value = s.get(f).unwrap_or(&null).to_string();
                         values.entry(value).or_default().push(w);
                     }
+                    // Welche Werte der Editor kannte: was er schickte, und was er davor sah oder selbst eingab.
+                    let known: BTreeSet<String> = editor
+                        .iter()
+                        .flat_map(|(s, _)| {
+                            let sent = s.sent.iter().map(|x| x.get(f).unwrap_or(&null));
+                            let before = seen.iter().map(|i| &inputs[*i]).filter(|i| his(i));
+                            sent.chain(before.map(|i| &i.value)).map(Value::to_string)
+                        })
+                        .collect();
                     for i in &seen {
                         let i = &mut inputs[*i];
                         let mut by = i.deleted.iter().filter(|d| d.open);
@@ -632,9 +643,10 @@ impl History {
                         }
                     }
                     for (value, by) in values {
+                        let window = editor.as_ref().map(|(s, _)| s.window);
                         inputs.push(Input {
                             value: serde_json::from_str(&value).unwrap(),
-                            window: None,
+                            window: window.filter(|_| known.contains(&value)),
                             key: by.iter().map(|w| &w.key).max().unwrap().clone(),
                             at: by.iter().map(|w| (w.key.2.clone(), w.rev)).collect(),
                             seen: seen.clone(),

@@ -1467,6 +1467,16 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
     has a third element, `["uid", rev, true]`: it also contains what the editor has not seen, so it counts only for
     fields where it holds the shown value and is never the base of a deletion. Otherwise typing on would silently
     replace the unseen text.
+  - *Mark and content are one pair:* the mark and what the editor showed (`before`, for a title or a person the old
+    value, for the order the order it started from) describe the same state and are only ever replaced together. An old
+    mark with a newer `before` describes a state that never existed, and an input can then be lost without a row. So a
+    block that is not in `saved` (nothing had to be written, it already read so) keeps mark **and** `before`; the next
+    save sends that change again together with the new one. `set_title_from` and `update_person_from` return the
+    current content with its mark: take both or neither, also when nothing was written.
+    Known limits, both without a row: with a kept pair, if the other device meanwhile sets the field back to `before`,
+    the next save counts as an edit of what was shown and replaces that. And if one save writes a contested field while
+    another changed field already read so, only the first is in the new version; if the other device then deletes its
+    own version, the second falls back to the old value.
   - *A version named by the mark is missing here* (cut-off package): the new version names it anyway and stores the
     current state with the input. Until the base arrives it claims every field, afterwards those that differ from it.
     That can give one conflict more, never a loss.

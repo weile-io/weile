@@ -148,6 +148,10 @@ pub struct DocumentHeads {
 }
 
 /// Ein seit dem Ausgangsstand bearbeiteter oder entfernter Block.
+///
+/// `heads` und `before` sind ein Paar: Sie beschreiben denselben Stand und werden nur zusammen ersetzt, aus dem Laden,
+/// aus `SaveResult::merged` oder nach `SaveResult::saved`. Eine alte Marke mit neuem `before` beschriebe einen Stand, den
+/// es nie gab; dann kann eine Eingabe still verloren gehen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -159,7 +163,8 @@ pub struct EditedBlock {
     pub before: Option<Block>,
 }
 
-/// Der Stand, von dem eine Speicherung ausging.
+/// Der Stand, von dem eine Speicherung ausging. Jede Marke gehört zu dem Inhalt, der mit ihr geladen oder gespeichert
+/// wurde (siehe `EditedBlock`); das gilt auch für `structure` und die Reihenfolge, von der der Editor ausging.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -190,15 +195,17 @@ pub struct SaveResult {
     pub deleted: Vec<String>,
     pub structure_changed: bool,
     /// Je geschriebenem (auch gelöschtem) Block die Marke für die nächste Bearbeitung, falls der Editor bei
-    /// seinem Inhalt bleibt.
+    /// seinem Inhalt bleibt. Sie bildet mit dem Gesendeten das neue Paar `heads`/`before`. Für einen Block, der hier
+    /// fehlt, war nichts zu schreiben: Der Editor behält Marke **und** `before` und schickt seine Änderung wieder mit.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<BTreeMap<String, Heads>>"))]
     pub saved: BTreeMap<String, Heads>,
-    /// Dasselbe für die Reihenfolge, falls sie geschrieben wurde.
+    /// Dasselbe für die Reihenfolge, falls sie geschrieben wurde; sonst gilt weiter die alte Marke mit der alten
+    /// Reihenfolge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub saved_structure: Option<Heads>,
-    /// Der neue Stand mit seinen Marken, falls er vom Gesendeten abweicht.
+    /// Der neue Stand mit seinen Marken, falls er vom Gesendeten abweicht. Blöcke und Marken nur zusammen übernehmen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub merged: Option<MergedDocument>,

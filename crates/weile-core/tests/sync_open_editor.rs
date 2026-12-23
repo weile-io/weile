@@ -2501,21 +2501,21 @@ fn title_and_person_follow_the_same_rules() {
     let heads = b.document_heads(&id).unwrap().meta;
     a.set_title(&id, "von A", T0 + 2 * MIN).unwrap();
     pull(&a, &mut b);
-    let m = b
+    let (m, _) = b
         .set_title_from(&id, "von B", "", &heads, T0 + 3 * MIN)
         .unwrap();
     assert_eq!(m.title, "von B");
     assert_eq!(others(&b, &only(&b)), ["von A"]);
     settled(&mut a, &mut b);
     // Titel nicht geändert: bleibt fremd. Dasselbe eingegeben: nichts zu tun.
-    let m = b.set_title_from(&id, "", "", &heads, T0 + 4 * MIN).unwrap();
+    let (m, _) = b.set_title_from(&id, "", "", &heads, T0 + 4 * MIN).unwrap();
     assert_eq!(m.title, "von B");
     // Titel: Nur der Zeitpunkt kam dazu.
     let heads = b.document_heads(&id).unwrap().meta;
     a.set_anchor(&id, T0 - DAY, TZ, T0 + 5 * MIN).unwrap();
     pull(&a, &mut b);
     let rows = b.sync_conflicts().unwrap().len();
-    let m = b
+    let (m, _) = b
         .set_title_from(&id, "neu", "von B", &heads, T0 + 6 * MIN)
         .unwrap();
     assert_eq!((m.title.as_str(), m.anchor_at), ("neu", T0 - DAY));
@@ -2525,7 +2525,7 @@ fn title_and_person_follow_the_same_rules() {
     let heads = b.document_heads(&id).unwrap().meta;
     a.trash(&id, T0 + 7 * MIN).unwrap();
     pull(&a, &mut b);
-    let m = b
+    let (m, _) = b
         .set_title_from(&id, "neuer", "neu", &heads, T0 + 8 * MIN)
         .unwrap();
     assert_eq!((m.title.as_str(), m.deleted_at), ("neuer", None));
@@ -2549,7 +2549,7 @@ fn title_and_person_follow_the_same_rules() {
     on_b.company = "Firma B".into();
     on_b.job_title = "Leitung".into();
     let at = T0 + 11 * MIN;
-    let saved = b
+    let (saved, _) = b
         .update_person_from(&p, &on_b, &before, &heads, at)
         .unwrap();
     let mut want = on_b.clone();
@@ -2573,7 +2573,7 @@ fn title_and_person_follow_the_same_rules() {
     next.note = "Notiz B".into();
     let at = T0 + 13 * MIN;
     assert!(b.update_person_from(&p, &next, &want, &knew, at).is_err());
-    let saved = b.update_person_from(&p, &next, &want, &heads, at).unwrap();
+    let (saved, _) = b.update_person_from(&p, &next, &want, &heads, at).unwrap();
     assert_eq!((saved.data, saved.deleted_at), (next, None));
     settled(&mut a, &mut b);
     assert_eq!(a.get_person(&p).unwrap().deleted_at, None);
@@ -2871,7 +2871,7 @@ fn a_title_does_not_replace_the_other_variant_of_the_row() {
     c.set_title(&id, "von C", T0 + 4 * MIN).unwrap();
     pull(&c, &mut b);
     let m = b.set_title_from(&id, "T", "von B", &heads, T0 + 5 * MIN);
-    assert_eq!(m.unwrap().title, "T");
+    assert_eq!(m.unwrap().0.title, "T");
     let all = offered(&b);
     assert!(
         all.contains(&"von A".into()) && all.contains(&"von C".into()),
@@ -2893,7 +2893,7 @@ fn a_title_and_a_person_field_another_version_already_holds_are_shown() {
     // Gleichzeitig, hier noch unbekannt: ein anderer Zeitpunkt.
     a.set_anchor(&id, T0 - DAY, TZ, T0 + 3 * MIN + SEC).unwrap();
     let at = T0 + 4 * MIN;
-    let m = b.set_title_from(&id, "T", "zwei", &heads, at).unwrap();
+    let (m, _) = b.set_title_from(&id, "T", "zwei", &heads, at).unwrap();
     assert_eq!(m.title, "T");
     assert_eq!(offered(&b), ["von A"]);
     pull(&a, &mut b);
@@ -2926,7 +2926,7 @@ fn a_title_and_a_person_field_another_version_already_holds_are_shown() {
     on_a.note = "Notiz A".into();
     a.update_person(&p, &on_a, T0 + 9 * MIN + SEC).unwrap();
     let at = T0 + 10 * MIN;
-    let saved = b
+    let (saved, _) = b
         .update_person_from(&p, &person("T"), &person("zwei"), &heads, at)
         .unwrap();
     assert_eq!(saved.data, person("T"));
@@ -2938,6 +2938,105 @@ fn a_title_and_a_person_field_another_version_already_holds_are_shown() {
     let note = rows.iter().find(|c| c.target == "note");
     let shown = b.get_person(&p).unwrap().data.note;
     assert!(shown == "Notiz A" || others(&b, note.unwrap()).contains(&"Notiz A".into()));
+}
+
+/// Das Häkchen stand schon da, geschrieben ist nichts: Marke und `before` bleiben beide die alten. Danach getippt gelten
+/// Häkchen und Text.
+#[test]
+fn a_tick_that_was_already_there_stays_when_typing_on() {
+    let (_d, mut a, mut b, mut two) = opened(&[task("x", "eins", true), para("y", "y")]);
+    let id = two.id.clone();
+    let on_a = [task("x", "von A", true), para("y", "y")];
+    a.save_document(&id, &on_a, T0 + 2 * MIN).unwrap();
+    two.put(&mut b, task("x", "eins", false), T0 + 3 * MIN);
+    let mut one = Editor::open(&b, &id);
+    two.remove(&mut b, "x", T0 + 4 * MIN);
+    pull(&a, &mut b);
+    assert_eq!(blocks(&b, &id), on_a);
+
+    let r = one.put(&mut b, task("x", "eins", true), T0 + 5 * MIN);
+    assert!(r.is_empty() && r.saved.is_empty(), "{r:?}");
+    one.put(&mut b, task("x", "von B", true), T0 + 6 * MIN);
+    assert_eq!(blocks(&b, &id)[0], task("x", "von B", true));
+    settled(&mut a, &mut b);
+    // „von A“ bleibt wählbar, wenn nötig nach „Behalten“.
+    let c = only(&b);
+    if c.kind == "deleted" {
+        b.resolve_conflict(&c, &c.winner_uid, T0 + 7 * MIN).unwrap();
+        settled(&mut a, &mut b);
+    }
+    assert_eq!(texts(&b), ["von A", "von B"]);
+    assert_eq!(blocks(&b, &id)[0], task("x", "von B", true));
+}
+
+/// Der Titel stand schon da, geschrieben ist nichts. Weiter geht es mit dem gelieferten Paar aus Titel und Marke oder mit
+/// dem alten: Ein noch unbekannter Zeitpunkt vom anderen Gerät bleibt.
+#[test]
+fn a_title_that_was_already_there_keeps_the_unseen_date() {
+    for adopt in [true, false] {
+        let (_d, mut a, mut b, e) = opened(&[para("x", "x")]);
+        let id = e.id;
+        b.set_title(&id, "eins", T0 + MIN).unwrap();
+        settled(&mut a, &mut b);
+        let mut pair = ("eins".to_string(), b.document_heads(&id).unwrap().meta);
+        a.set_title(&id, "T", T0 + 2 * MIN).unwrap();
+        pull(&a, &mut b);
+        let (m, mark) = b
+            .set_title_from(&id, "T", &pair.0, &pair.1, T0 + 3 * MIN)
+            .unwrap();
+        if adopt {
+            pair = (m.title, mark);
+        }
+        a.set_title(&id, "von A", T0 + 4 * MIN).unwrap();
+        pull(&a, &mut b);
+        a.set_anchor(&id, T0 - DAY, TZ, T0 + 5 * MIN).unwrap();
+        let m = b.set_title_from(&id, "T!", &pair.0, &pair.1, T0 + 6 * MIN);
+        assert_eq!(m.unwrap().0.title, "T!");
+        assert_eq!(offered(&b), ["von A"]);
+        pull(&a, &mut b);
+        settled(&mut a, &mut b);
+        let m = b.get_meta(&id).unwrap();
+        assert_eq!((m.title.as_str(), m.anchor_at), ("T!", T0 - DAY), "{adopt}");
+        assert_eq!(offered(&b), ["von A"]);
+    }
+}
+
+/// Zweimal über Ungesehenes geschrieben, dann gelöscht: Der ungesehene Text bleibt, ob zusammengefasst wurde oder nicht.
+#[test]
+fn removing_after_editing_twice_keeps_the_unseen_text() {
+    for apart in [SEC, 2 * MIN] {
+        let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false), para("y", "y")]);
+        let on_a = [task("x", "von A", false), para("y", "y")];
+        foreign(&mut a, &mut b, &e.id.clone(), &on_a, T0 + 2 * MIN);
+        let at = T0 + 3 * MIN;
+        e.put(&mut b, task("x", "eins", true), at);
+        e.put(
+            &mut b,
+            block(
+                "x",
+                "checkListItem",
+                json!({ "checked": true, "rot": true }),
+                "eins",
+            ),
+            at + apart,
+        );
+        assert_eq!(texts_of(&b, &e.id), ["von A", "y"]);
+        e.remove(&mut b, "x", at + 5 * MIN);
+        assert_eq!(texts_of(&b, &e.id), ["von A", "y"]);
+        settled(&mut a, &mut b);
+        assert_eq!(only(&b).kind, "deleted");
+    }
+}
+
+/// Die Texte der Blöcke, wie angezeigt.
+fn texts_of(s: &Store, id: &str) -> Vec<String> {
+    let text = |b: &Block| {
+        b.content.as_ref().unwrap()[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    blocks(s, id).iter().map(text).collect()
 }
 
 /// Was die offenen Konflikte neben den Gewinnern bieten.

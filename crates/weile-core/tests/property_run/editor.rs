@@ -134,7 +134,7 @@ impl Editor {
         Ok(r)
     }
 
-    /// Nach dem Speichern mit `base`: eigener Inhalt, Marken aus `saved`.
+    /// Nach dem Speichern mit `base`: eigener Inhalt, je geschriebenem Block mit der Marke aus `saved`.
     pub fn saved(&mut self, base: &SaveBase, r: &SaveResult) {
         let sent = flat(&self.blocks);
         self.gone = base
@@ -142,16 +142,17 @@ impl Editor {
             .iter()
             .filter_map(|e| e.before.clone())
             .collect();
+        // Marke und gezeigter Inhalt sind ein Paar: Wurde nichts geschrieben, bleiben beide.
         for e in base.edited.iter().chain(&base.removed) {
+            let Some(mark) = r.saved.get(&e.id) else {
+                continue;
+            };
             self.over.extend(e.before.clone());
-            let mark = r.saved.get(&e.id).or(e.heads.as_ref()).cloned();
             let b = sent.iter().find(|b| b.id == e.id).cloned();
-            self.known.insert(e.id.clone(), (mark, b));
-        }
-        if base.structure.is_some() {
-            self.order = order(&self.blocks);
+            self.known.insert(e.id.clone(), (Some(mark.clone()), b));
         }
         if let Some(h) = &r.saved_structure {
+            self.order = order(&self.blocks);
             self.structure = h.clone();
         }
     }

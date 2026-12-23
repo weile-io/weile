@@ -534,6 +534,8 @@ impl Store {
     /// überschreibt er nie: Es kommt dazu oder wird zum Konflikt, in dem seine Eingabe gilt (`sync::basis`).
     ///
     /// Eine Notiz, die inzwischen (ohne Wissen des Editors) in den Papierkorb kam, holt eine Bearbeitung zurück.
+    ///
+    /// Bleibt der Editor danach bei seinem Inhalt, gilt für die nächste Speicherung, was `SaveResult::saved` sagt.
     pub fn save_document_from(
         &mut self,
         id: &str,
@@ -640,6 +642,9 @@ impl Store {
 
     /// Wie `set_title`, für einen Editor, der den Titel `before` mit der Marke `heads` zeigte. Ein inzwischen
     /// angekommener anderer Titel bleibt wählbar; der eingegebene gilt.
+    ///
+    /// Liefert den jetzigen Stand mit seiner Marke. Titel und Marke sind ein Paar: Für die nächste Speicherung werden
+    /// `before` und `heads` beide daraus übernommen oder beide behalten, auch wenn nichts zu schreiben war.
     pub fn set_title_from(
         &mut self,
         id: &str,
@@ -647,10 +652,10 @@ impl Store {
         before: &str,
         heads: &str,
         now: i64,
-    ) -> Result<DocumentMeta> {
+    ) -> Result<(DocumentMeta, Heads)> {
         for anew in [false, true] {
             if let Some(meta) = self.try_title_from(id, title, before, heads, now, anew)? {
-                return Ok(meta);
+                return Ok((meta, load_mark(&self.conn, ChangeKind::Document, id)?));
             }
         }
         Err(not_shown(id))
@@ -1847,14 +1852,16 @@ fn load_document(conn: &Connection, id: &str) -> Result<Document> {
     })
 }
 
+/// Marke des jetzigen Stands eines Objekts (kein Block).
+pub(crate) fn load_mark(conn: &Connection, kind: ChangeKind, id: &str) -> Result<Heads> {
+    let nodes = load_nodes(conn, kind, id, None)?;
+    Ok(Mark::of(&heads(&nodes)).to_heads())
+}
+
 fn load_document_heads(conn: &Connection, id: &str) -> Result<DocumentHeads> {
-    let mark = |kind| -> Result<Heads> {
-        let nodes = load_nodes(conn, kind, id, None)?;
-        Ok(Mark::of(&heads(&nodes)).to_heads())
-    };
     Ok(DocumentHeads {
-        meta: mark(ChangeKind::Document)?,
-        structure: mark(ChangeKind::Structure)?,
+        meta: load_mark(conn, ChangeKind::Document, id)?,
+        structure: load_mark(conn, ChangeKind::Structure, id)?,
         blocks: block_marks(conn, id)?,
     })
 }

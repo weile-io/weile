@@ -10,9 +10,11 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
 use crate::blocks::canonical;
 use crate::model::*;
-use crate::store::{drop_conflicts, load_meta, meta_from_row, reindex_mentions, META_COLS};
-use crate::sync::basis::{is_shown, not_shown, Basis, Mark};
-use crate::sync::dag::{heads, load_nodes, trash_known, VersionNode};
+use crate::store::{
+    drop_conflicts, load_mark, load_meta, meta_from_row, reindex_mentions, META_COLS,
+};
+use crate::sync::basis::{is_shown, not_shown, Basis};
+use crate::sync::dag::{trash_known, VersionNode};
 use crate::sync::deletion::write_tombstone;
 use crate::sync::edit::{expect_shown, Change, Drafts, Object};
 use crate::sync::log::{log_change, ChangeKind};
@@ -444,12 +446,14 @@ impl Store {
     /// Marke der Person, wie `get_person` sie zeigt, für `update_person_from`.
     pub fn person_heads(&self, id: &str) -> Result<Heads> {
         load_person(&self.conn, id)?;
-        let nodes = load_nodes(&self.conn, ChangeKind::Person, id, None)?;
-        Ok(Mark::of(&heads(&nodes)).to_heads())
+        load_mark(&self.conn, ChangeKind::Person, id)
     }
 
     /// Wie `update_person`, für ein Formular, das `before` mit der Marke `heads` zeigte. Geschrieben werden nur die
     /// hier geänderten Felder; ein inzwischen angekommener anderer Wert bleibt wählbar, der eingegebene gilt.
+    ///
+    /// Liefert den jetzigen Stand mit seiner Marke. Beide sind ein Paar: Für die nächste Speicherung werden `before` und
+    /// `heads` beide daraus übernommen oder beide behalten, auch wenn nichts zu schreiben war.
     pub fn update_person_from(
         &mut self,
         id: &str,
@@ -457,10 +461,10 @@ impl Store {
         before: &PersonData,
         heads: &str,
         now: i64,
-    ) -> Result<Person> {
+    ) -> Result<(Person, Heads)> {
         for anew in [false, true] {
             if let Some(p) = self.try_update_from(id, data, before, heads, now, anew)? {
-                return Ok(p);
+                return Ok((p, load_mark(&self.conn, ChangeKind::Person, id)?));
             }
         }
         Err(not_shown(id))
