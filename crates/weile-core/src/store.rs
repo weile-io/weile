@@ -629,10 +629,13 @@ impl Store {
         let order_differs =
             base.structure.is_none() && stored_structure(&tx, id)? != structure_json;
         if foreign || order_differs || meta.deleted_at.is_some() {
-            let blocks = load_document(&tx, id)?.blocks;
+            let Document { meta: now, blocks } = load_document(&tx, id)?;
             if flatten(&blocks) != (flat, structure) || meta.deleted_at.is_some() {
-                let heads = load_document_heads(&tx, id)?;
-                result.merged = Some(MergedDocument { blocks, heads });
+                result.merged = Some(MergedDocument {
+                    title: now.title,
+                    blocks,
+                    heads: load_document_heads(&tx, id)?,
+                });
             }
         }
         tx.commit()?;

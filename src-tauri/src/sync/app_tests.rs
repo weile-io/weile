@@ -13,6 +13,7 @@ use tauri::webview::InvokeRequest;
 use tauri::{AppHandle, Manager as _, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use weile_core::backup::Reason;
 use weile_core::sync::device;
+use weile_core::{Store, SyncPeer};
 use weile_sync::TestHooks;
 
 use super::super::failure::SyncFailureKind as Kind;
@@ -130,6 +131,12 @@ fn app(hooks: TestHooks) -> App {
                 crate::create_document,
                 crate::save_document,
                 crate::get_document,
+                crate::set_title,
+                crate::create_person,
+                crate::get_person,
+                crate::update_person,
+                crate::append_blocks,
+                crate::archive_closed_tasks,
                 crate::set_setting,
                 crate::open_doc_window,
                 crate::show_in_main
@@ -454,4 +461,406 @@ async fn restore_failing_after_the_replacement_reloads_with_a_warning() {
     wait("angelaufen", || !b.manager.status().busy).await;
     // Ein neues Gerät außerhalb des Verbunds, wie nach jedem Zurückspielen.
     assert!(!b.manager.status().enabled);
+}
+
+/// Eine geöffnete Notiz im Hauptfenster und ein zweites Gerät mit derselben Bibliothek.
+struct Shared {
+    app: App,
+    other: Store,
+    id: String,
+}
+
+fn text(s: &str) -> Value {
+    serde_json::json!([{"type": "text", "text": s, "styles": {}}])
+}
+
+fn para(id: &str, s: &str) -> Value {
+    serde_json::json!({"id": id, "type": "paragraph", "props": {}, "content": text(s), "children": []})
+}
+
+fn task(id: &str, content: Value, checked: bool) -> Value {
+    serde_json::json!({"id": id, "type": "checkListItem", "props": {"checked": checked},
+        "content": content, "children": []})
+}
+
+fn shared(blocks: Value) -> Shared {
+    let app = app(TestHooks::default());
+    let store = app.store();
+    let mut s = store.lock().unwrap();
+    s.ensure_library_id().unwrap();
+    let peer = SyncPeer {
+        device_id: "dev-b".into(),
+        name: "B".into(),
+        fingerprint: "f".repeat(64),
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 0,
+        paired_at: 1,
+        last_check: None,
+    };
+    s.add_sync_peer(&peer).unwrap();
+    // Weit genug zurück, dass nichts davon mit späteren Eingaben zusammengefasst wird.
+    let at = crate::now() - 3_600_000;
+    let id = s.create_document(at, TZ, None).unwrap().id;
+    let blocks: Vec<weile_core::Block> = serde_json::from_value(blocks).unwrap();
+    s.save_document(&id, &blocks, at).unwrap();
+    let info = s.backup_now(&app.dir.0, Reason::Manual, at).unwrap();
+    let file = app.dir.0.join("b.db");
+    std::fs::rename(s.backup_dir(&app.dir.0).join(&info.file_name), &file).unwrap();
+    let other = Store::open(&file).unwrap().with_device("dev-b").unwrap();
+    drop(s);
+    app.handle.state::<open_docs::OpenDocs>().open("main", &id);
+    Shared { app, other, id }
+}
+
+impl Shared {
+    fn call(&self, cmd: &str, args: Value) -> Result<Value, Value> {
+        self.app.invoke(cmd, args, Some(self.app.generation()))
+    }
+
+    fn load(&self) -> Value {
+        self.call("get_document", serde_json::json!({"id": self.id}))
+            .unwrap()
+    }
+
+    fn save(&self, blocks: Value, base: Value) -> Value {
+        let args = serde_json::json!({"id": self.id, "blocks": blocks, "base": base});
+        self.call("save_document", args).unwrap()
+    }
+
+    /// Das andere Gerät holt sich den Stand, ändert ihn und schickt ihn zurück.
+    fn there(&mut self, change: impl FnOnce(&mut Store, &str)) {
+        let store = self.app.store();
+        let mut s = store.lock().unwrap();
+        let pull = |from: &Store, to: &mut Store| {
+            let pkg = from.export_changes(&to.version_vector().unwrap(), usize::MAX);
+            to.import_changes(&pkg.unwrap(), crate::now()).unwrap();
+        };
+        pull(&s, &mut self.other);
+        change(&mut self.other, &self.id);
+        pull(&self.other, &mut s);
+    }
+
+    /// Aufgabenliste oder Board.
+    fn edit_task(&self, block: &str, edit: weile_core::blocks::TaskEdit) {
+        let open = self.app.handle.state::<open_docs::OpenDocs>();
+        let (db, id) = (self.app.db(), self.id.clone());
+        crate::edit_task(&self.app.handle, &db, &open, id, block.into(), edit)
+            .unwrap_or_else(|_| panic!("Aufgabe nicht geändert"));
+    }
+
+    fn conflicts(&self) -> usize {
+        let store = self.app.store();
+        let s = store.lock().unwrap();
+        s.sync_conflicts().unwrap().len()
+    }
+}
+
+/// Bearbeiteter Block, wie der Editor ihn in `loaded` sah.
+fn edited(loaded: &Value, id: &str) -> Value {
+    let blocks = loaded["blocks"].as_array().unwrap();
+    let before = blocks.iter().find(|b| b["id"] == id).unwrap();
+    serde_json::json!({"id": id, "heads": loaded["heads"]["blocks"][id], "before": before})
+}
+
+fn base(loaded: &Value, edited: Vec<Value>) -> Value {
+    let meta = &loaded["heads"]["meta"];
+    serde_json::json!({"meta": meta, "edited": edited, "removed": [], "structure": null})
+}
+
+fn status(status: weile_core::TaskStatus) -> weile_core::blocks::TaskEdit {
+    weile_core::blocks::TaskEdit::Status { status }
+}
+
+fn due() -> weile_core::blocks::TaskEdit {
+    let due = serde_json::json!({"kind": "due", "due": {"at": 1_800_000_000_000_i64, "allDay": true, "tz": TZ}});
+    serde_json::from_value(due).unwrap()
+}
+
+/// Inhalt mit dem Element, das `due` setzt.
+fn with_due(s: &str) -> Value {
+    let mut b: weile_core::Block = serde_json::from_value(task("t", text(s), false)).unwrap();
+    due().apply(&mut b);
+    b.content.unwrap()
+}
+
+#[test]
+fn save_with_base_returns_the_merged_document() {
+    let mut x = shared(serde_json::json!([para("a", "eins"), para("b", "zwei")]));
+    let loaded = x.load();
+    x.there(|s, id| {
+        let mut blocks = s.get_document(id).unwrap().blocks;
+        blocks[1].content = Some(text("zwei von B"));
+        s.save_document(id, &blocks, crate::now()).unwrap();
+        s.set_title(id, "Titel von B", crate::now()).unwrap();
+    });
+    // Der Editor kennt nur den alten Stand von „b“.
+    let sent = serde_json::json!([para("a", "eins von hier"), para("b", "zwei")]);
+    let r = x.save(sent, base(&loaded, vec![edited(&loaded, "a")]));
+    let now = x.load();
+    assert_eq!(now["blocks"][0]["content"], text("eins von hier"));
+    assert_eq!(now["blocks"][1]["content"], text("zwei von B"));
+    // Inhalt, Titel und Marken gehören zu demselben Stand.
+    assert_eq!(r["merged"]["blocks"], now["blocks"]);
+    assert_eq!(r["merged"]["heads"], now["heads"]);
+    assert_eq!(r["merged"]["title"], "Titel von B");
+    assert_eq!(
+        r["saved"],
+        serde_json::json!({"a": now["heads"]["blocks"]["a"]})
+    );
+    assert_eq!(x.conflicts(), 0);
+}
+
+#[test]
+fn save_without_base_is_unchanged() {
+    let mut x = shared(serde_json::json!([para("a", "eins"), para("b", "zwei")]));
+    x.there(|s, id| {
+        let mut blocks = s.get_document(id).unwrap().blocks;
+        blocks[1].content = Some(text("zwei von B"));
+        s.save_document(id, &blocks, crate::now()).unwrap();
+    });
+    let sent = serde_json::json!([para("a", "eins von hier"), para("b", "zwei")]);
+    let args = serde_json::json!({"id": x.id, "blocks": sent});
+    let r = x.call("save_document", args).unwrap();
+    let expected = serde_json::json!({
+        "created": [], "updated": ["a", "b"], "deleted": [], "structureChanged": false});
+    assert_eq!(r, expected);
+    assert_eq!(x.load()["blocks"], sent);
+    assert_eq!(x.conflicts(), 0);
+}
+
+#[test]
+fn an_unreadable_base_stores_nothing() {
+    let x = shared(serde_json::json!([para("a", "eins")]));
+    let before = x.load();
+    let mut e = edited(&before, "a");
+    e["heads"] = "kaputt".into();
+    let sent = serde_json::json!([para("a", "neu")]);
+    let args = serde_json::json!({"id": x.id, "blocks": sent, "base": base(&before, vec![e])});
+    let e = x.call("save_document", args).unwrap_err();
+    assert!(e.as_str().unwrap().contains("Ausgangsstand"), "{e}");
+    assert_eq!(x.load(), before);
+}
+
+/// Der Haken aus der Aufgabenliste ist nicht die Eingabe des Editors, und dessen alter Stand dreht ihn nicht zurück.
+#[test]
+fn pending_task_edit_survives_a_save_with_base() {
+    let mut x = shared(serde_json::json!([task("t", text("Milch"), false)]));
+    let loaded = x.load();
+    x.edit_task("t", status(weile_core::TaskStatus::Closed));
+    let typed = serde_json::json!([task("t", text("Milch und Brot"), false)]);
+    let r = x.save(typed.clone(), base(&loaded, vec![edited(&loaded, "t")]));
+    let both = serde_json::json!([task("t", text("Milch und Brot"), true)]);
+    assert_eq!(x.load()["blocks"], both);
+    // Das Gesendete enthielt den Haken nicht.
+    assert_eq!(r["merged"]["blocks"], both);
+    assert_eq!(x.conflicts(), 0);
+    // Das andere Gerät nimmt den Haken zurück. Der Editor kennt weder ihn noch das und tippt weiter.
+    x.there(|s, id| {
+        s.set_task_status(id, "t", weile_core::TaskStatus::Open, crate::now())
+            .unwrap();
+    });
+    let e = serde_json::json!({"id": "t", "heads": r["saved"]["t"], "before": typed[0]});
+    let more = serde_json::json!([task("t", text("Milch und Brot!"), false)]);
+    x.save(more.clone(), base(&loaded, vec![e]));
+    assert_eq!(x.load()["blocks"], more);
+    assert_eq!(x.conflicts(), 0);
+}
+
+/// Drüben zurückgenommen, bevor der Editor überhaupt speichert.
+#[test]
+fn a_pending_tick_taken_back_there_is_not_set_again() {
+    let mut x = shared(serde_json::json!([task("t", text("Milch"), false)]));
+    let loaded = x.load();
+    x.edit_task("t", status(weile_core::TaskStatus::Closed));
+    x.there(|s, id| {
+        s.set_task_status(id, "t", weile_core::TaskStatus::Open, crate::now())
+            .unwrap();
+    });
+    let typed = serde_json::json!([task("t", text("Milch und Brot"), false)]);
+    x.save(typed.clone(), base(&loaded, vec![edited(&loaded, "t")]));
+    assert_eq!(x.load()["blocks"], typed);
+    assert_eq!(x.conflicts(), 0);
+}
+
+/// Fälligkeit und Status-Chip stehen im Inhalt, also im selben Feld wie der Text.
+#[test]
+fn a_pending_due_date_and_typed_text_make_no_conflict() {
+    let x = shared(serde_json::json!([task("t", text("Milch"), false)]));
+    let loaded = x.load();
+    x.edit_task("t", due());
+    let e = || vec![edited(&loaded, "t")];
+    let typed = serde_json::json!([task("t", text("Milch und Brot"), false)]);
+    x.save(typed, base(&loaded, e()));
+    let both = serde_json::json!([task("t", with_due("Milch und Brot"), false)]);
+    assert_eq!(x.load()["blocks"], both);
+    assert_eq!(x.conflicts(), 0);
+}
+
+/// Hat der Editor die Änderung übernommen, bekommt er dafür ein Paar. Sonst gölte sein Zurücknehmen als unverändert.
+#[test]
+fn an_adopted_pending_edit_can_be_undone() {
+    let x = shared(serde_json::json!([task("t", text("Milch"), false)]));
+    let loaded = x.load();
+    x.edit_task("t", due());
+    x.edit_task("t", status(weile_core::TaskStatus::Closed));
+    let adopted = serde_json::json!([task("t", with_due("Milch"), true)]);
+    let r = x.save(adopted.clone(), base(&loaded, vec![edited(&loaded, "t")]));
+    assert_eq!(r.get("merged"), None);
+    assert_eq!(r["saved"]["t"], x.load()["heads"]["blocks"]["t"]);
+    let e = serde_json::json!({"id": "t", "heads": r["saved"]["t"], "before": adopted[0]});
+    x.save(loaded["blocks"].clone(), base(&loaded, vec![e]));
+    assert_eq!(x.load()["blocks"], loaded["blocks"]);
+    assert_eq!(x.conflicts(), 0);
+}
+
+/// Übernimmt der Editor den Haken aus `merged`, steht er für ihn nicht mehr aus: Danach gilt sein Zurücknehmen.
+#[test]
+fn an_edit_adopted_from_merged_is_not_applied_again() {
+    let x = shared(serde_json::json!([
+        para("a", "eins"),
+        task("t", text("Milch"), false)
+    ]));
+    let loaded = x.load();
+    x.edit_task("t", status(weile_core::TaskStatus::Closed));
+    let sent = serde_json::json!([para("a", "zwei"), task("t", text("Milch"), false)]);
+    let r = x.save(sent.clone(), base(&loaded, vec![edited(&loaded, "a")]));
+    let merged = &r["merged"];
+    assert_eq!(merged["blocks"][1], task("t", text("Milch"), true));
+    x.save(sent.clone(), base(merged, vec![edited(merged, "t")]));
+    assert_eq!(x.load()["blocks"], sent);
+}
+
+/// Dasselbe, wenn im Block auch getippt war: `saved` und `merged` nennen dann dieselbe Marke, aber nur zu `merged`
+/// gehört der Haken.
+#[test]
+fn an_edit_adopted_with_typed_text_is_not_applied_again() {
+    let x = shared(serde_json::json!([task("t", text("Milch"), false)]));
+    let loaded = x.load();
+    x.edit_task("t", status(weile_core::TaskStatus::Closed));
+    let typed = serde_json::json!([task("t", text("Milch und Brot"), false)]);
+    let r = x.save(typed.clone(), base(&loaded, vec![edited(&loaded, "t")]));
+    let merged = &r["merged"];
+    x.save(typed.clone(), base(merged, vec![edited(merged, "t")]));
+    assert_eq!(x.load()["blocks"], typed);
+}
+
+/// Zweimal dasselbe Merkmal geändert: Der Weg führt über beide.
+#[test]
+fn a_pending_edit_changed_again_makes_no_conflict() {
+    let x = shared(serde_json::json!([task("t", text("Milch"), false)]));
+    let loaded = x.load();
+    x.edit_task("t", weile_core::blocks::TaskEdit::Due { due: None });
+    x.edit_task("t", due());
+    x.edit_task("t", weile_core::blocks::TaskEdit::Due { due: None });
+    x.edit_task("t", due());
+    let typed = serde_json::json!([task("t", text("Milch und Brot"), false)]);
+    x.save(typed, base(&loaded, vec![edited(&loaded, "t")]));
+    let both = serde_json::json!([task("t", with_due("Milch und Brot"), false)]);
+    assert_eq!(x.load()["blocks"], both);
+    assert_eq!(x.conflicts(), 0);
+}
+
+#[test]
+fn a_task_ticked_elsewhere_can_be_deleted() {
+    let x = shared(serde_json::json!([
+        para("a", "eins"),
+        task("t", text("Milch"), false)
+    ]));
+    let loaded = x.load();
+    x.edit_task("t", status(weile_core::TaskStatus::Closed));
+    let mut b = base(&loaded, vec![]);
+    b["removed"] = serde_json::json!([edited(&loaded, "t")]);
+    b["structure"] = loaded["heads"]["structure"].clone();
+    x.save(serde_json::json!([para("a", "eins")]), b);
+    assert_eq!(x.load()["blocks"], serde_json::json!([para("a", "eins")]));
+    assert_eq!(x.conflicts(), 0);
+}
+
+/// Dasselbe beim Archivieren aller erledigten.
+#[test]
+fn archiving_while_typing_makes_no_conflict() {
+    let x = shared(serde_json::json!([task("t", text("Milch"), true)]));
+    let loaded = x.load();
+    x.call("archive_closed_tasks", serde_json::json!({}))
+        .unwrap();
+    let typed = serde_json::json!([task("t", text("Milch und Brot"), true)]);
+    x.save(typed, base(&loaded, vec![edited(&loaded, "t")]));
+    let store = x.app.store();
+    let archived = store.lock().unwrap().list_archived_tasks(9).unwrap();
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].text, "Milch und Brot");
+    assert_eq!(x.conflicts(), 0);
+}
+
+/// Ein angehängter Block kommt ohne Marke in den Editor.
+#[test]
+fn an_appended_block_can_be_edited() {
+    let x = shared(serde_json::json!([para("a", "eins")]));
+    let loaded = x.load();
+    let args = serde_json::json!({"id": x.id, "blocks": [task("t", text("Milch"), false)]});
+    x.call("append_blocks", args).unwrap();
+    // Unverändert eingefügt, dann getippt.
+    let new = serde_json::json!({"id": "t", "heads": null, "before": null});
+    let inserted = serde_json::json!([para("a", "eins"), task("t", text("Milch"), false)]);
+    let mut b = base(&loaded, vec![new]);
+    b["structure"] = loaded["heads"]["structure"].clone();
+    let r = x.save(inserted.clone(), b);
+    let e = serde_json::json!({"id": "t", "heads": r["saved"]["t"], "before": inserted[1]});
+    let typed = serde_json::json!([para("a", "eins"), task("t", text("Milch und Brot"), false)]);
+    x.save(typed.clone(), base(&loaded, vec![e]));
+    assert_eq!(x.load()["blocks"], typed);
+    assert_eq!(x.conflicts(), 0);
+}
+
+#[test]
+fn title_with_base_returns_the_title_beside_its_mark() {
+    let mut x = shared(serde_json::json!([para("a", "eins")]));
+    let loaded = x.load();
+    x.there(|s, id| {
+        s.set_title(id, "Von B", crate::now()).unwrap();
+    });
+    let set = |title: &str, base: Value| {
+        let args = serde_json::json!({"id": x.id, "title": title, "base": base});
+        x.call("set_title", args).unwrap()
+    };
+    let old = serde_json::json!({"before": "", "heads": loaded["heads"]["meta"]});
+    // Nichts eingegeben: Das Paar ist der jetzige Stand.
+    let r = set("", old.clone());
+    assert_eq!(r["title"], "Von B");
+    assert_eq!(r["heads"], x.load()["heads"]["meta"]);
+    assert_eq!(x.conflicts(), 0);
+    let r = set("Von hier", old);
+    assert_eq!(r["title"], "Von hier");
+    assert_eq!(r["heads"], x.load()["heads"]["meta"]);
+    assert_eq!(x.conflicts(), 1);
+}
+
+#[test]
+fn person_with_base_keeps_the_other_field() {
+    let mut x = shared(serde_json::json!([]));
+    let args = serde_json::json!({"data": {"firstName": "Anna", "lastName": "Berg"}});
+    let id = x.call("create_person", args).unwrap()["id"].clone();
+    let id = id.as_str().unwrap().to_string();
+    let get = |x: &Shared| x.call("get_person", serde_json::json!({"id": id})).unwrap();
+    let shown = get(&x);
+    x.there(|s, _| {
+        let mut d = s.get_person(&id).unwrap().data;
+        d.company = "Firma B".into();
+        s.update_person(&id, &d, crate::now()).unwrap();
+    });
+    let mut data = shown.clone();
+    data["lastName"] = "Berger".into();
+    let base = serde_json::json!({"before": shown, "heads": shown["heads"]});
+    let args = serde_json::json!({"id": id, "data": data, "base": base});
+    let r = x.call("update_person", args).unwrap();
+    assert_eq!(
+        (&r["lastName"], &r["company"]),
+        (&"Berger".into(), &"Firma B".into())
+    );
+    assert_eq!(r, get(&x));
 }

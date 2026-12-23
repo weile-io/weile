@@ -30,6 +30,7 @@ mod setting_keys;
 mod sync;
 mod windows;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use weile_core::tr;
@@ -168,9 +169,26 @@ fn list_topics(db: Db) -> CmdResult<Vec<TopicSummary>> {
     with(&db, |s| s.list_topics())
 }
 
+/// Ein Dokument mit den Marken zu genau diesem Stand.
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct LoadedDocument {
+    #[serde(flatten)]
+    document: Document,
+    heads: DocumentHeads,
+}
+
+/// Unter der Sperre des Aufrufers, damit Inhalt und Marken zusammengehören.
+fn load_document(s: &Store, id: &str) -> Result<LoadedDocument> {
+    Ok(LoadedDocument {
+        document: s.get_document(id)?,
+        heads: s.document_heads(id)?,
+    })
+}
+
 #[tauri::command(async)]
-fn get_document(db: Db, id: String) -> CmdResult<Document> {
-    with(&db, |s| s.get_document(&id))
+fn get_document(db: Db, id: String) -> CmdResult<LoadedDocument> {
+    with(&db, |s| load_document(s, &id))
 }
 
 #[tauri::command(async)]
@@ -180,12 +198,32 @@ fn save_document<R: tauri::Runtime>(
     open: State<open_docs::OpenDocs>,
     id: String,
     mut blocks: Vec<Block>,
+    base: Option<SaveBase>,
 ) -> WriteResult<SaveResult> {
-    // Zuerst: Was ausstand, gilt sonst als von diesem Fenster gespeichert.
-    drop(db.lock()?);
-    // Angehängte Aufgaben, die der Editor dieses Fensters noch nicht kannte, nicht überschreiben.
-    open.merge_pending(window.label(), &id, &mut blocks);
-    write(&db, |s| s.save_document(&id, &blocks, now()))
+    // Erst unter der Sperre: Was ausstand, gilt sonst als von diesem Fenster gespeichert.
+    write(&db, |s| {
+        // Angehängte Aufgaben, die der Editor dieses Fensters noch nicht kannte, nicht überschreiben.
+        let Some(mut base) = base else {
+            open.merge_pending(window.label(), &id, &mut blocks);
+            return s.save_document(&id, &blocks, now());
+        };
+        let pending = open.merge_pending_from(window.label(), &id, &mut blocks, &mut base);
+        let mut result = s.save_document_from(&id, &blocks, &base, now())?;
+        open.saved_without(&id, &pending, &result.saved);
+        if pending.added && result.merged.is_none() {
+            // Der Kern vergleicht mit den ergänzten Blöcken, das Fenster mit seinen.
+            let LoadedDocument { document, heads } = load_document(s, &id)?;
+            result.merged = Some(MergedDocument {
+                title: document.meta.title,
+                blocks: document.blocks,
+                heads,
+            });
+        }
+        for (block, mark) in pending.known {
+            result.saved.entry(block).or_insert(mark);
+        }
+        Ok(result)
+    })
 }
 
 /// Payload von `blocks-appended`: Ein offener Editor fügt die Blöcke selbst ein.
@@ -198,8 +236,8 @@ struct BlocksAppended {
 /// Blöcke ans Ende einer Notiz hängen (Dialog „Neue Aufgabe“), auch wenn sie in einem Editor
 /// offen ist: Dann sind die Blöcke dort ausstehend (`open_docs`), bis sein Stand sie enthält.
 #[tauri::command(async)]
-fn append_blocks(
-    app: tauri::AppHandle,
+fn append_blocks<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     db: WriteDb,
     open: State<open_docs::OpenDocs>,
     id: String,
@@ -208,7 +246,18 @@ fn append_blocks(
     // Erst ausstehend vermerken, dann speichern: Eine Editor-Speicherung dazwischen bringt die
     // Blöcke sonst nicht zurück.
     let pending = open.add_pending(&id, open_docs::Op::Append(blocks.clone()));
-    let result = write(&db, |s| s.append_blocks(&id, &blocks, now()));
+    let result = write(&db, |s| {
+        let result = s.append_blocks(&id, &blocks, now())?;
+        if let Some(pending) = pending {
+            let heads = s.document_heads(&id)?.blocks;
+            for block in &result.created {
+                if let Some(to) = heads.get(block) {
+                    open.note_step(&id, pending, block, None, to.clone());
+                }
+            }
+        }
+        Ok(result)
+    });
     match &result {
         Ok(_) => {
             let _ = tauri::Emitter::emit(&app, "blocks-appended", BlocksAppended { id, blocks });
@@ -218,9 +267,41 @@ fn append_blocks(
     result
 }
 
+/// Der Titel, den ein Editor zeigte, mit der Marke dazu (`DocumentHeads::meta`). Beide stammen aus demselben Stand.
+#[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct TitleBase {
+    before: String,
+    heads: Heads,
+}
+
+/// Der Stand nach `set_title`. `title` und `heads` sind das nächste Paar für `TitleBase`: beide übernehmen oder beide
+/// alten behalten, auch wenn nichts zu schreiben war.
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct SavedTitle {
+    #[serde(flatten)]
+    meta: DocumentMeta,
+    heads: Heads,
+}
+
 #[tauri::command(async)]
-fn set_title(db: WriteDb, id: String, title: String) -> WriteResult<DocumentMeta> {
-    write(&db, |s| s.set_title(&id, &title, now()))
+fn set_title(
+    db: WriteDb,
+    id: String,
+    title: String,
+    base: Option<TitleBase>,
+) -> WriteResult<SavedTitle> {
+    write(&db, |s| {
+        let (meta, heads) = match base {
+            Some(b) => s.set_title_from(&id, &title, &b.before, &b.heads, now())?,
+            None => {
+                let meta = s.set_title(&id, &title, now())?;
+                (meta, s.document_heads(&id)?.meta)
+            }
+        };
+        Ok(SavedTitle { meta, heads })
+    })
 }
 
 #[tauri::command(async)]
@@ -318,8 +399,8 @@ struct TaskEdited {
 /// Phase oder Fälligkeit aus Aufgabenliste oder Board. Ist das Dokument in einem Editor offen,
 /// steht die Änderung dort aus (`open_docs`), bis sein Stand sie enthält – sonst würde seine
 /// nächste Speicherung sie zurückdrehen.
-fn edit_task(
-    app: &tauri::AppHandle,
+fn edit_task<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     db: &WriteDb,
     open: &open_docs::OpenDocs,
     document_id: String,
@@ -333,13 +414,25 @@ fn edit_task(
             edit: edit.clone(),
         },
     );
-    let result = write(db, |s| match &edit {
-        weile_core::blocks::TaskEdit::Due { due } => {
-            s.set_task_due(&document_id, &block_id, due.as_ref(), now())
+    let result = write(db, |s| {
+        let mark = |s: &Store| -> Result<Option<Heads>> {
+            Ok(s.document_heads(&document_id)?.blocks.remove(&block_id))
+        };
+        let from = pending.map(|_| mark(s)).transpose()?.flatten();
+        let result = match &edit {
+            weile_core::blocks::TaskEdit::Due { due } => {
+                s.set_task_due(&document_id, &block_id, due.as_ref(), now())
+            }
+            weile_core::blocks::TaskEdit::Status { status } => {
+                s.set_task_status(&document_id, &block_id, *status, now())
+            }
+        }?;
+        if let Some(pending) = pending {
+            if let Some(to) = mark(s)? {
+                open.note_step(&document_id, pending, &block_id, from, to);
+            }
         }
-        weile_core::blocks::TaskEdit::Status { status } => {
-            s.set_task_status(&document_id, &block_id, *status, now())
-        }
+        Ok(result)
     });
     match &result {
         Ok(_) if pending.is_some() => {
@@ -417,8 +510,8 @@ fn list_archived_tasks(db: Db) -> CmdResult<Vec<Task>> {
 }
 
 #[tauri::command(async)]
-fn archive_closed_tasks(
-    app: tauri::AppHandle,
+fn archive_closed_tasks<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     db: WriteDb,
     open: State<open_docs::OpenDocs>,
 ) -> WriteResult<usize> {
@@ -428,7 +521,13 @@ fn archive_closed_tasks(
     // Je Dokument vor dem Speichern vermerken (wie `edit_task`); gemeldet wird erst danach.
     let mut noted: Vec<(String, String, Option<u64>)> = Vec::new();
     let result = write(&db, |s| {
-        s.archive_closed_tasks_with(now(), &mut |doc, block_ids| {
+        let marks = |s: &Store, doc: &str| s.document_heads(doc).map(|h| h.blocks);
+        // Auch Personen melden sich als offen an; sie haben keine Blöcke.
+        let docs = open.open_ids().into_iter();
+        let before: HashMap<String, _> = docs
+            .filter_map(|d| marks(s, &d).ok().map(|m| (d, m)))
+            .collect();
+        let count = s.archive_closed_tasks_with(now(), &mut |doc, block_ids| {
             for b in block_ids {
                 let op = open_docs::Op::Task {
                     block_id: b.clone(),
@@ -436,7 +535,16 @@ fn archive_closed_tasks(
                 };
                 noted.push((doc.into(), b.clone(), open.add_pending(doc, op)));
             }
-        })
+        })?;
+        for (doc, from) in before {
+            let after = marks(s, &doc)?;
+            for (_, block, pending) in noted.iter().filter(|n| n.0 == doc) {
+                if let (Some(pending), Some(to)) = (pending, after.get(block)) {
+                    open.note_step(&doc, *pending, block, from.get(block).cloned(), to.clone());
+                }
+            }
+        }
+        Ok(count)
     });
     // Bei einem Fehler war das zuletzt vermerkte Dokument das, dessen Speichern scheiterte.
     let failed = result.as_ref().err().and(noted.last().map(|n| n.0.clone()));
@@ -1073,14 +1181,51 @@ fn create_person(db: WriteDb, data: PersonData) -> WriteResult<Person> {
     write(&db, |s| s.create_person(&data, now()))
 }
 
-#[tauri::command(async)]
-fn get_person(db: Db, id: String) -> CmdResult<Person> {
-    with(&db, |s| s.get_person(&id))
+/// Eine Person mit der Marke zu genau diesem Stand. Die Angaben und `heads` sind das nächste Paar für `PersonBase`:
+/// beide übernehmen oder beide alten behalten, auch wenn beim Speichern nichts zu schreiben war.
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct LoadedPerson {
+    #[serde(flatten)]
+    person: Person,
+    heads: Heads,
+}
+
+/// Die Angaben, die ein Formular zeigte, mit der Marke dazu. Beide stammen aus demselben Stand.
+#[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct PersonBase {
+    before: PersonData,
+    heads: Heads,
 }
 
 #[tauri::command(async)]
-fn update_person(db: WriteDb, id: String, data: PersonData) -> WriteResult<Person> {
-    write(&db, |s| s.update_person(&id, &data, now()))
+fn get_person(db: Db, id: String) -> CmdResult<LoadedPerson> {
+    with(&db, |s| {
+        Ok(LoadedPerson {
+            person: s.get_person(&id)?,
+            heads: s.person_heads(&id)?,
+        })
+    })
+}
+
+#[tauri::command(async)]
+fn update_person(
+    db: WriteDb,
+    id: String,
+    data: PersonData,
+    base: Option<PersonBase>,
+) -> WriteResult<LoadedPerson> {
+    write(&db, |s| {
+        let (person, heads) = match base {
+            Some(b) => s.update_person_from(&id, &data, &b.before, &b.heads, now())?,
+            None => {
+                let person = s.update_person(&id, &data, now())?;
+                (person, s.person_heads(&id)?)
+            }
+        };
+        Ok(LoadedPerson { person, heads })
+    })
 }
 
 #[tauri::command(async)]

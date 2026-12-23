@@ -268,16 +268,18 @@ export function changedBlockIds(previous: BlockJson[], current: BlockJson[]): st
   return [...contentById(current).entries()].filter(([id, v]) => before.get(id) !== v).map(([id]) => id);
 }
 
-/** Inhalt zum Vergleichen: Reihenfolge der Schlüssel und leere Angaben zählen nicht. */
-export function contentKey(blocks: BlockJson[]): string {
+/** Wert zum Vergleichen: Reihenfolge der Schlüssel und leere Angaben zählen nicht. */
+export function valueKey(value: unknown): string {
   const plain = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(plain);
     if (!v || typeof v !== 'object') return v;
     const entries = Object.entries(v).filter(([, x]) => x !== null && x !== undefined);
     return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, plain(x)]));
   };
-  return JSON.stringify(plain(blocks));
+  return JSON.stringify(plain(value)) ?? '';
 }
+
+export const contentKey = (blocks: BlockJson[]): string => valueKey(blocks);
 
 /** Bezeichnung eines Blocktyps für Menschen (Historie pro Block). */
 export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {

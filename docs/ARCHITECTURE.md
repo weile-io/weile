@@ -457,6 +457,15 @@ sidebar is dropped for that time, because three columns would get too narrow.
   checked first. Documents in the trash are left out.
 - `set_task_checked` changes `props.checked` in the stored state and calls `save_document`.
   Checking off from the task list is therefore a normal edit with history.
+- **Pending changes and saves with a base state** (6.21a): to the core, a pending change would be a version the
+  editor has not seen, and the re-applied change its input. That gave a conflict with oneself (due date set in the
+  board while typing in the task), made a task ticked elsewhere impossible to delete, and set a tick again that the
+  other device had taken back. So each pending change notes the block's mark before and after it
+  (`OpenDocs::note_step`, under the same library lock). If the block in `SaveBase` has the mark from before,
+  `merge_pending_from` moves mark **and** `before` past the change; otherwise something else came in between, and the
+  core's rules apply. If the window sent the change itself, `saved` contains the mark for it, so taking it back later
+  counts as an edit. If the window did not have it yet, the result contains `merged`. `saved` and `merged` can then name
+  the same mark for the block, with and without the change; `before` tells which one the editor took.
 - **Due date** is a custom inline content type `due` (`props: { at, allDay, tz }`) in the task's
   text, built like `tag`. `at` in ms UTC, for `allDay` the start of the local day; `tz` is the
   zone in which the due date is meant (for the export). Rust derives `tasks.due_at`/`due_all_day`
@@ -1491,6 +1500,11 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
     block that is not in `saved` (nothing had to be written, it already read so) keeps mark **and** `before`; the next
     save sends that change again together with the new one. `set_title_from` and `update_person_from` return the
     current content with its mark: take both or neither, also when nothing was written.
+  - *Commands:* `save_document`, `set_title` and `update_person` take an optional `base`; without it they behave as
+    before. `get_document` and `get_person` read content and marks under one lock. Marks never come alone:
+    `set_title`/`update_person` return them with the title or the person, and `merged` contains the title that belongs
+    to `heads.meta`. The in-memory API follows the visible rules per field (`src/api/memoryMarks.ts`), without a version
+    graph; `testing.foreignEdit` acts as another device, `testing.conflicts` lists what stayed selectable.
   - *A version named by the mark is missing here* (cut-off package): the new version names it anyway and stores the
     current state with the input. Until the base arrives it claims every field, afterwards those that differ from it.
     That can give one conflict more, never a loss.

@@ -155,11 +155,11 @@ function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promi
 export const tauriApi: WeileApi = {
   createDocument: (tz, anchorAt) => call('create_document', { tz, anchorAt: anchorAt ?? null }),
   getDocument: (id) => call('get_document', { id }),
-  saveDocument: (id, blocks) => call('save_document', { id, blocks }),
+  saveDocument: (id, blocks, base) => call('save_document', { id, blocks, base: base ?? null }),
   appendBlocks: (id, blocks) => call('append_blocks', { id, blocks }),
   onBlocksAppended: (handler) => on<{ id: string; blocks: BlockJson[] }>('blocks-appended', handler),
   onTaskEdited: (handler) => on<{ id: string; blockId: string; edit: TaskEdit }>('task-edited', handler),
-  setTitle: (id, title) => call('set_title', { id, title }),
+  setTitle: (id, title, base) => call('set_title', { id, title, base: base ?? null }),
   setAnchor: (id, anchorAt, tz) => call('set_anchor', { id, anchorAt, tz }),
   listDocuments: (opts = {}) =>
     call('list_documents', { from: opts.from ?? null, to: opts.to ?? null, tag: opts.tag ?? null }),
@@ -197,7 +197,7 @@ export const tauriApi: WeileApi = {
   saveDownload: (name, text) => call('save_download', { name, text }),
   createPerson: (data) => call('create_person', { data }),
   getPerson: (id) => call('get_person', { id }),
-  updatePerson: (id, data) => call('update_person', { id, data }),
+  updatePerson: (id, data, base) => call('update_person', { id, data, base: base ?? null }),
   listPeople: (query, company) => call('list_people', { query: query ?? null, company: company ?? null }),
   companies: () => call('companies'),
   departments: (company) => call('departments', { company: company ?? null }),

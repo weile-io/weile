@@ -311,6 +311,53 @@ previous: string | null,
  */
 defaultHasLibrary: boolean, host: string, };
 
+/**
+ * Ein Dokument mit den Marken zu genau diesem Stand.
+ */
+export type LoadedDocument = { heads: DocumentHeads, blocks: Array<BlockJson>, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
+
+/**
+ * Eine Person mit der Marke zu genau diesem Stand. Die Angaben und `heads` sind das nächste Paar für `PersonBase`:
+ * beide übernehmen oder beide alten behalten, auch wenn beim Speichern nichts zu schreiben war.
+ */
+export type LoadedPerson = { heads: string, id: string, displayName: string, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Anrede bzw. akademischer Titel, z. B. „Dr.“.
+ */
+prefix: string, firstName: string, lastName: string, nickname: string, company: string, department: string, 
+/**
+ * Position/Funktion.
+ */
+jobTitle: string, emails: Array<LabeledValue>, phones: Array<LabeledValue>, addresses: Array<PostalAddress>, urls: Array<LabeledValue>, 
+/**
+ * `""`, `"JJJJ-MM-TT"` oder `"--MM-TT"` (Jahr unbekannt, wie in vCard 4).
+ */
+birthday: string, note: string, };
+
 export type MailConfig = { 
 /**
  * Wird abgerufen? Aus, solange nichts eingerichtet ist.
@@ -381,10 +428,10 @@ then: PersonData | null, };
 /**
  * Der Stand nach einer Speicherung, wenn er vom Gesendeten abweicht.
  *
- * Titel und Papierkorb stehen nicht darin: `heads.meta` nur zusammen mit einem frisch geladenen Titel übernehmen, sonst
- * die alte Marke mit dem alten Titel behalten.
+ * `title` und `heads.meta` sind ein Paar wie Block und Marke: beide übernehmen oder, solange hier am Titel geschrieben
+ * wird, den alten Titel mit seiner alten Marke behalten.
  */
-export type MergedDocument = { blocks: Array<BlockJson>, heads: DocumentHeads, };
+export type MergedDocument = { title: string, blocks: Array<BlockJson>, heads: DocumentHeads, };
 
 export type NearDocument = { 
 /**
@@ -461,6 +508,11 @@ jobTitle: string, emails: Array<LabeledValue>, phones: Array<LabeledValue>, addr
 birthday: string, note: string, };
 
 /**
+ * Die Angaben, die ein Formular zeigte, mit der Marke dazu. Beide stammen aus demselben Stand.
+ */
+export type PersonBase = { before: PersonData, heads: string, };
+
+/**
  * Bearbeitbare Angaben zu einer Person. Alle Felder sind optional (leer).
  */
 export type PersonData = { 
@@ -524,6 +576,32 @@ savedStructure?: string,
  * Der neue Stand mit seinen Marken, falls er vom Gesendeten abweicht. Blöcke und Marken nur zusammen übernehmen.
  */
 merged?: MergedDocument, };
+
+/**
+ * Der Stand nach `set_title`. `title` und `heads` sind das nächste Paar für `TitleBase`: beide übernehmen oder beide
+ * alten behalten, auch wenn nichts zu schreiben war.
+ */
+export type SavedTitle = { heads: string, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
 
 export type SearchHit = { 
 /**
@@ -836,6 +914,11 @@ export type TaskEdit = { "kind": "status", status: TaskStatus, } | { "kind": "du
  * einer abgehakten Aufgabe), zählt nicht: der Haken im Editor bleibt maßgeblich.
  */
 export type TaskStatus = "open" | "inProgress" | "pending" | "closed" | "archived";
+
+/**
+ * Der Titel, den ein Editor zeigte, mit der Marke dazu (`DocumentHeads::meta`). Beide stammen aus demselben Stand.
+ */
+export type TitleBase = { before: string, heads: string, };
 
 /**
  * Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen.

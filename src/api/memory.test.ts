@@ -1,4 +1,5 @@
-import type { BlockJson } from './types';
+import { emptyPerson, personData } from '../lib/people';
+import type { BlockJson, LoadedDocument, SaveBase } from './types';
 import { createMemoryApi } from './memory';
 import { extractBlocks } from '../lib/blocks';
 
@@ -119,5 +120,160 @@ describe('Suchauszug', () => {
     await api.setTitle(m.id, 'Titel');
     // Wie im Kern: Der Auszug kommt aus der Zeile des Suchindex, die trifft, hier dem Titel.
     expect((await api.search('titel'))[0].excerpt).toBe('\u0002Titel\u0003');
+  });
+});
+
+describe('Speichern mit Ausgangsstand', () => {
+  const task = (id: string, text: string, checked = false): BlockJson => ({ ...p(id, txt(text)), type: 'checkListItem', props: { checked } });
+  const edited = (d: Pick<LoadedDocument, 'blocks' | 'heads'>, ...ids: string[]) =>
+    ids.map((id) => ({ id, heads: d.heads.blocks[id] ?? null, before: d.blocks.find((b) => b.id === id) ?? null }));
+  const base = (d: Pick<LoadedDocument, 'blocks' | 'heads'>, ...ids: string[]): SaveBase => ({ meta: d.heads.meta, edited: edited(d, ...ids), removed: [], structure: null });
+  const open = async (...blocks: BlockJson[]) => {
+    const { api } = setup();
+    const { id } = await api.createDocument(TZ);
+    await api.saveDocument(id, blocks);
+    await api.documentOpened(id);
+    return { api, id, doc: await api.getDocument(id) };
+  };
+
+  it('foreign edit is kept when saving with a base', async () => {
+    const { api, id, doc } = await open(p('a', txt('eins')), p('b', txt('zwei')), p('c', txt('drei')));
+    const changed = vi.fn();
+    api.onDocumentsChanged(changed);
+    api.testing.foreignEdit(id, [p('neu', txt('dazu')), p('a', txt('eins')), p('b', txt('zwei von dort'))]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    const sent = [p('a', txt('eins von hier')), p('b', txt('zwei')), p('c', txt('drei'))];
+    const r = await api.saveDocument(id, sent, base(doc, 'a'));
+    const now = await api.getDocument(id);
+    expect(now.blocks).toEqual([p('neu', txt('dazu')), p('a', txt('eins von hier')), p('b', txt('zwei von dort'))]);
+    // Inhalt, Titel und Marken gehören zu demselben Stand.
+    expect(r.merged).toEqual({ title: '', blocks: now.blocks, heads: now.heads });
+    expect(r.saved).toEqual({ a: now.heads.blocks.a });
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('nichts Fremdes: kein `merged`, und die Marke aus `saved` trägt die nächste Speicherung', async () => {
+    const { api, id, doc } = await open(p('a', txt('eins')));
+    const r = await api.saveDocument(id, [p('a', txt('zwei'))], base(doc, 'a'));
+    expect(r).toEqual({ created: [], updated: ['a'], deleted: [], structureChanged: false, saved: { a: expect.any(String) } });
+    const next = { ...base(doc), edited: [{ id: 'a', heads: r.saved!.a, before: p('a', txt('zwei')) }] };
+    await api.saveDocument(id, [p('a', txt('drei'))], next);
+    expect((await api.getDocument(id)).blocks).toEqual([p('a', txt('drei'))]);
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('je Feld: Haken dort und Text hier gelten beide; derselbe Text bleibt wählbar', async () => {
+    const { api, id, doc } = await open(task('a', 'eins'), task('b', 'zwei'));
+    api.testing.foreignEdit(id, [task('a', 'eins', true), task('b', 'von dort')], 'Laptop');
+    await api.saveDocument(id, [task('a', 'eins!'), task('b', 'von hier')], base(doc, 'a', 'b'));
+    expect((await api.getDocument(id)).blocks).toEqual([task('a', 'eins!', true), task('b', 'von hier')]);
+    expect(api.testing.conflicts).toEqual([{ id, block: 'b', field: 'content', value: [txt('von dort')], device: 'Laptop' }]);
+  });
+
+  it('ein eigener Haken neben fremdem Text macht ihn nicht bekannt', async () => {
+    const { api, id, doc } = await open(task('a', 'eins'));
+    api.testing.foreignEdit(id, [task('a', 'von dort')]);
+    const r = await api.saveDocument(id, [task('a', 'eins', true)], base(doc, 'a'));
+    const next = { ...base(doc), edited: [{ id: 'a', heads: r.saved!.a, before: task('a', 'eins', true) }] };
+    await api.saveDocument(id, [task('a', 'von hier', true)], next);
+    expect(api.testing.conflicts).toMatchObject([{ field: 'content', value: [txt('von dort')] }]);
+  });
+
+  it('entfernt nur, was der Editor kannte, und holt drüben Gelöschtes mit einer Bearbeitung zurück', async () => {
+    const { api, id, doc } = await open(p('a', txt('eins')), p('b', txt('zwei')), p('c', txt('drei')));
+    api.testing.foreignEdit(id, [p('a', txt('eins von dort')), p('b', txt('zwei'))]);
+    const b = { ...base(doc, 'c'), removed: edited(doc, 'a', 'b'), structure: doc.heads.structure };
+    const r = await api.saveDocument(id, [p('c', txt('drei von hier'))], b);
+    expect((await api.getDocument(id)).blocks).toEqual([p('a', txt('eins von dort')), p('c', txt('drei von hier'))]);
+    expect(r.merged).toBeDefined();
+    expect(api.testing.conflicts.map((c) => [c.block, c.field])).toEqual([['c', 'deleted'], ['a', 'deleted']]);
+  });
+
+  it('ein trotz des Löschens stehen gebliebener Block gilt danach nicht als bekannt', async () => {
+    const { api, id, doc } = await open(p('a', txt('eins')));
+    api.testing.foreignEdit(id, [p('a', txt('eins von dort'))]);
+    const remove = (heads: string) => ({ ...base(doc), removed: [{ ...edited(doc, 'a')[0], heads }], structure: doc.heads.structure });
+    const r = await api.saveDocument(id, [], remove(doc.heads.blocks.a));
+    await api.saveDocument(id, [], remove(r.saved!.a));
+    expect((await api.getDocument(id)).blocks).toEqual([p('a', txt('eins von dort'))]);
+  });
+
+  it('eine ausstehende Aufgaben-Änderung ist keine Eingabe des Editors und bleibt', async () => {
+    const { api, id, doc } = await open(task('t', 'Milch'));
+    await api.setTaskChecked(id, 't', true);
+    const r = await api.saveDocument(id, [task('t', 'Milch und Brot')], base(doc, 't'));
+    expect((await api.getDocument(id)).blocks).toEqual([task('t', 'Milch und Brot', true)]);
+    expect(r.merged?.blocks).toEqual([task('t', 'Milch und Brot', true)]);
+    // Drüben zurückgenommen: Der Editor, der den Haken nie sah, setzt ihn nicht wieder.
+    api.testing.foreignEdit(id, [task('t', 'Milch und Brot')]);
+    const next = { ...base(doc), edited: [{ id: 't', heads: r.saved!.t, before: task('t', 'Milch und Brot') }] };
+    await api.saveDocument(id, [task('t', 'Milch und Brot!')], next);
+    expect((await api.getDocument(id)).blocks).toEqual([task('t', 'Milch und Brot!')]);
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('aus `merged` übernommen, lässt sich eine Aufgaben-Änderung zurücknehmen', async () => {
+    const { api, id, doc } = await open(task('t', 'Milch'));
+    await api.setTaskChecked(id, 't', true);
+    const typed = [task('t', 'Milch und Brot')];
+    const { merged } = await api.saveDocument(id, typed, base(doc, 't'));
+    await api.saveDocument(id, typed, base(merged!, 't'));
+    expect((await api.getDocument(id)).blocks).toEqual(typed);
+  });
+
+  it('eine übernommene Aufgaben-Änderung und ein angehängter Block bekommen ein Paar', async () => {
+    const { api, id, doc } = await open(task('t', 'Milch'));
+    await api.setTaskChecked(id, 't', true);
+    await api.appendBlocks(id, [task('u', 'Brot')]);
+    const sent = [task('t', 'Milch', true), task('u', 'Brot')];
+    const r = await api.saveDocument(id, sent, { ...base(doc, 't', 'u'), structure: doc.heads.structure });
+    expect(r.merged).toBeUndefined();
+    expect(Object.keys(r.saved!)).toEqual(['t', 'u']);
+    const next = { ...base(doc), edited: sent.map((before) => ({ id: before.id, heads: r.saved![before.id], before })) };
+    await api.saveDocument(id, [task('t', 'Milch'), task('u', 'Brot und Butter')], next);
+    expect((await api.getDocument(id)).blocks).toEqual([task('t', 'Milch'), task('u', 'Brot und Butter')]);
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('Papierkorb: Eine Bearbeitung holt die Notiz zurück, außer der Editor wusste davon', async () => {
+    const { api, id, doc } = await open(p('a', txt('eins')));
+    await api.trash(id);
+    const known = await api.getDocument(id);
+    await expect(api.saveDocument(id, [p('a', txt('zwei'))], base(known, 'a'))).rejects.toThrow(/Papierkorb/);
+    await expect(api.saveDocument(id, doc.blocks, base(doc, 'a'))).rejects.toThrow(/Papierkorb/);
+    const r = await api.saveDocument(id, [p('a', txt('zwei'))], base(doc, 'a'));
+    expect(r.merged?.blocks).toEqual([p('a', txt('zwei'))]);
+    expect((await api.getDocument(id)).deletedAt).toBeNull();
+  });
+
+  it('eine unlesbare Marke speichert nichts', async () => {
+    const { api, id, doc } = await open(p('a', txt('eins')));
+    const b = base(doc, 'a');
+    b.edited[0].heads = 'kaputt';
+    await expect(api.saveDocument(id, [p('a', txt('zwei'))], b)).rejects.toThrow(/Ausgangsstand/);
+    expect(await api.getDocument(id)).toEqual(doc);
+  });
+
+  it('Titel: Ergebnis ist das nächste Paar, auch wenn nichts zu schreiben war', async () => {
+    const { api, id, doc } = await open();
+    await api.setTitle(id, 'Von dort');
+    const old = { before: '', heads: doc.heads.meta };
+    const same = await api.setTitle(id, '', old);
+    expect([same.title, same.heads]).toEqual(['Von dort', (await api.getDocument(id)).heads.meta]);
+    expect((await api.setTitle(id, 'Von hier', old)).title).toBe('Von hier');
+    expect(api.testing.conflicts).toMatchObject([{ id, block: null, field: 'title', value: 'Von dort' }]);
+    await api.setTitle(id, 'Danach', { before: same.title, heads: (await api.getDocument(id)).heads.meta });
+    expect(api.testing.conflicts).toHaveLength(1);
+  });
+
+  it('Person: nur die hier geänderten Felder zählen', async () => {
+    const { api } = setup();
+    const { id } = await api.createPerson({ ...emptyPerson(), firstName: 'Anna', lastName: 'Berg' });
+    const shown = await api.getPerson(id);
+    await api.updatePerson(id, { ...personData(shown), company: 'Firma B' });
+    const r = await api.updatePerson(id, { ...personData(shown), lastName: 'Berger' }, { before: personData(shown), heads: shown.heads });
+    expect([r.lastName, r.company, r.displayName]).toEqual(['Berger', 'Firma B', 'Anna Berger']);
+    expect(r).toEqual(await api.getPerson(id));
+    expect(api.testing.conflicts).toEqual([]);
   });
 });

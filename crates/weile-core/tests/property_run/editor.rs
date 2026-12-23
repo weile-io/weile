@@ -69,12 +69,16 @@ impl Editor {
         };
         let heads = s.document_heads(id).unwrap();
         e.meta = heads.meta.clone();
-        let blocks = s.get_document(id).unwrap().blocks;
-        e.adopt(MergedDocument { blocks, heads });
+        let Document { meta, blocks } = s.get_document(id).unwrap();
+        e.adopt(MergedDocument {
+            title: meta.title,
+            blocks,
+            heads,
+        });
         e
     }
 
-    /// Übernimmt Blöcke und Reihenfolge. `meta` bleibt: Titel und Papierkorb stehen nicht in `MergedDocument`.
+    /// Übernimmt Blöcke und Reihenfolge. `meta` bleibt: Den Titel zeigt dieser Editor nicht.
     pub fn adopt(&mut self, m: MergedDocument) {
         self.known = flat(&m.blocks)
             .into_iter()

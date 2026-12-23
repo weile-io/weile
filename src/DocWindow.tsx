@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { WeileApi, DocumentMeta, MainRoute } from './api/types';
+import type { WeileApi, MainRoute } from './api/types';
 import { useColorScheme } from './App';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
@@ -33,15 +33,16 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
   const api = useMemo<WeileApi>(() => {
     const notify = <T,>(p: Promise<T>) => p.then((r) => (void base.notifyDocumentsChanged(id), r));
-    return Object.assign(Object.create(base) as WeileApi, {
-      saveDocument: (doc: string, blocks: Parameters<WeileApi['saveDocument']>[1]) => notify(base.saveDocument(doc, blocks)),
-      setAnchor: (doc: string, at: number, tz: string) => notify(base.setAnchor(doc, at, tz)),
-      setTitle: (doc: string, t: string) =>
-        notify(base.setTitle(doc, t)).then((m: DocumentMeta) => {
+    const own: Pick<WeileApi, 'saveDocument' | 'setAnchor' | 'setTitle'> = {
+      saveDocument: (...args) => notify(base.saveDocument(...args)),
+      setAnchor: (...args) => notify(base.setAnchor(...args)),
+      setTitle: (...args) =>
+        notify(base.setTitle(...args)).then((m) => {
           setTitle(documentLabel(m));
           return m;
         }),
-    });
+    };
+    return Object.assign(Object.create(base) as WeileApi, own);
   }, [base, id]);
 
   useEffect(() => {

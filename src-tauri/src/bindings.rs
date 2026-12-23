@@ -53,6 +53,9 @@ fn generate() -> String {
     c.visit::<Document>();
     c.visit::<TopicSummary>();
     c.visit::<DocumentHeads>();
+    c.visit::<crate::LoadedDocument>();
+    c.visit::<crate::TitleBase>();
+    c.visit::<crate::SavedTitle>();
     c.visit::<SaveBase>();
     c.visit::<SaveResult>();
     c.visit::<HistoryPoint>();
@@ -65,6 +68,8 @@ fn generate() -> String {
     c.visit::<blocks::TaskEdit>();
     c.visit::<graph::Graph>();
     c.visit::<Person>();
+    c.visit::<crate::LoadedPerson>();
+    c.visit::<crate::PersonBase>();
     c.visit::<PersonVersion>();
     c.visit::<MentionedPerson>();
     c.visit::<ImportResult>();

@@ -1,18 +1,19 @@
+import { emptyPerson } from '../lib/people';
 import rust from '../../src-tauri/src/lib.rs?raw';
 
-const calls: { cmd: string; headers: Record<string, string>; done: () => void; fail: (e?: unknown) => void }[] = [];
+const calls: { cmd: string; args: unknown; headers: Record<string, string>; done: () => void; fail: (e?: unknown) => void }[] = [];
 // Antwort auf `library_generation`; `null`: Die Bibliothek ist noch nicht offen.
 let library: number | null = null;
 let asked = 0;
 vi.mock('@tauri-apps/api/core', () => ({
   convertFileSrc: (s: string) => s,
-  invoke: (cmd: string, _args: unknown, options?: { headers: Record<string, string> }) => {
+  invoke: (cmd: string, args: unknown, options?: { headers: Record<string, string> }) => {
     if (cmd === 'library_generation') {
       asked++;
       return library === null ? Promise.reject(new Error('state not managed')) : Promise.resolve(library);
     }
     return new Promise<string>((ok, err) => {
-      calls.push({ cmd, headers: options!.headers, done: () => ok(cmd), fail: (e = new Error(cmd)) => err(e) });
+      calls.push({ cmd, args, headers: options!.headers, done: () => ok(cmd), fail: (e = new Error(cmd)) => err(e) });
     });
   },
 }));
@@ -109,5 +110,25 @@ describe('Kopfzeilen', () => {
     expect(JSON.parse(JSON.stringify(calls[0].headers))['x-library']).toBe('7');
     calls[0].done();
     await p;
+  });
+});
+
+describe('Ausgangsstand', () => {
+  it('geht unverändert mit und fehlt sonst', async () => {
+    const args = async (start: () => Promise<unknown>) => {
+      calls.length = 0;
+      const p = start();
+      await tick();
+      calls[0].done();
+      await p;
+      return calls[0].args;
+    };
+    const base = { meta: 'm', edited: [], removed: [], structure: null };
+    expect(await args(() => tauriApi.saveDocument('a', [], base))).toEqual({ id: 'a', blocks: [], base });
+    expect(await args(() => tauriApi.saveDocument('a', []))).toEqual({ id: 'a', blocks: [], base: null });
+    const title = { before: 'x', heads: 'm' };
+    expect(await args(() => tauriApi.setTitle('a', 't', title))).toEqual({ id: 'a', title: 't', base: title });
+    const person = { before: emptyPerson(), heads: 'm' };
+    expect(await args(() => tauriApi.updatePerson('p', emptyPerson(), person))).toEqual({ id: 'p', data: emptyPerson(), base: person });
   });
 });

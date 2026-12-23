@@ -178,12 +178,13 @@ pub struct SaveBase {
 
 /// Der Stand nach einer Speicherung, wenn er vom Gesendeten abweicht.
 ///
-/// Titel und Papierkorb stehen nicht darin: `heads.meta` nur zusammen mit einem frisch geladenen Titel übernehmen, sonst
-/// die alte Marke mit dem alten Titel behalten.
+/// `title` und `heads.meta` sind ein Paar wie Block und Marke: beide übernehmen oder, solange hier am Titel geschrieben
+/// wird, den alten Titel mit seiner alten Marke behalten.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MergedDocument {
+    pub title: String,
     pub blocks: Vec<Block>,
     pub heads: DocumentHeads,
 }

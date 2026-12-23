@@ -14,7 +14,6 @@ import type {
   BlockVersion,
   Calendar,
   CalendarEvent,
-  DocumentData,
   DocumentKind,
   DocumentMeta,
   DueInput,
@@ -24,15 +23,20 @@ import type {
   ImportResult,
   LibraryOpenResult,
   LibraryStatus,
+  LoadedDocument,
+  LoadedPerson,
   MailConfig,
   MailInboxInfo,
   MentionedPerson,
   NearDocument,
   ParallelDocument,
   Person,
+  PersonBase,
   PersonData,
   PersonVersion,
   ReminderSettings,
+  SaveBase,
+  SavedTitle,
   SaveResult,
   SearchHit,
   SyncCheckReport,
@@ -46,6 +50,7 @@ import type {
   Task,
   TaskEdit,
   TaskStatus,
+  TitleBase,
   TopicSummary,
 } from './generated';
 
@@ -85,8 +90,17 @@ export type AgentPermission = 'trash' | 'peopleEdit' | 'filesRead' | 'files';
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
 export interface WeileApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
-  getDocument(id: string): Promise<DocumentData>;
-  saveDocument(id: string, blocks: BlockJson[]): Promise<SaveResult>;
+  /** Mit `heads`: Marken zu genau diesem Stand. Eine Marke ist undurchsichtig: nur aufheben und zurückgeben. */
+  getDocument(id: string): Promise<LoadedDocument>;
+  /**
+   * Ohne `base` gilt der gesendete Stand als Ganzes. Mit `base` wird nur geschrieben, was es als bearbeitet nennt, und
+   * was inzwischen dazukam, bleibt: unstrittig steht es im Ergebnis (`merged`), sonst wird es wählbar.
+   *
+   * Marke und Inhalt sind immer ein Paar (siehe `EditedBlock`) und werden nur zusammen ersetzt: aus `merged`, oder die
+   * Marke aus `saved` mit dem gesendeten Block. Ein Block, den `saved` nicht nennt, behält beides.
+   * Bei einem Fehler ist nichts gespeichert.
+   */
+  saveDocument(id: string, blocks: BlockJson[], base?: SaveBase): Promise<SaveResult>;
   /**
    * Hängt Blöcke ans Ende eines Dokuments, auch wenn es in einem Editor offen ist: Dann meldet
    * `onBlocksAppended` sie dem Editor, und bis eine Speicherung eines Fensters sie enthält, bringt
@@ -100,7 +114,11 @@ export interface WeileApi {
    * Speicherungen nach (wie bei `appendBlocks`).
    */
   onTaskEdited(handler: (e: { id: string; blockId: string; edit: TaskEdit }) => void): () => void;
-  setTitle(id: string, title: string): Promise<DocumentMeta>;
+  /**
+   * `base`: der gezeigte Titel mit seiner Marke, als Paar. Danach gelten `title` **und** `heads` des Ergebnisses als
+   * nächstes Paar, auch wenn nichts zu schreiben war.
+   */
+  setTitle(id: string, title: string, base?: TitleBase): Promise<SavedTitle>;
   setAnchor(id: string, anchorAt: number, tz: string): Promise<DocumentMeta>;
   /** Notizen für die Timeline (ohne Themen), neueste Ankerzeit zuerst. */
   listDocuments(opts?: ListOptions): Promise<DocumentMeta[]>;
@@ -161,9 +179,12 @@ export interface WeileApi {
   /** Eine Textdatei in den Zielordner für Exporte schreiben (nichts wird überschrieben); gibt den Pfad zurück. */
   saveDownload(name: string, text: string): Promise<string>;
   createPerson(data: PersonData): Promise<Person>;
-  getPerson(id: string): Promise<Person>;
-  /** Vollständigen Stand speichern (versioniert). */
-  updatePerson(id: string, data: PersonData): Promise<Person>;
+  getPerson(id: string): Promise<LoadedPerson>;
+  /**
+   * Vollständigen Stand speichern (versioniert). Mit `base` (die gezeigten Angaben mit ihrer Marke, als Paar) zählen
+   * nur die hier geänderten Felder. Danach gelten die Angaben **und** `heads` des Ergebnisses als nächstes Paar.
+   */
+  updatePerson(id: string, data: PersonData, base?: PersonBase): Promise<LoadedPerson>;
   /** Ohne Papierkorb, nach Nachname sortiert. `company: ''` = ohne Firma. */
   listPeople(query?: string, company?: string): Promise<Person[]>;
   companies(): Promise<[string, number][]>;

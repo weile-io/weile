@@ -6,8 +6,12 @@ import { App } from '../App';
 import { DocWindow } from '../DocWindow';
 import { appMenu, docMenu } from '../test/menu';
 
+const editorApi: { current: WeileApi | null } = { current: null };
 vi.mock('../editor/Editor', () => ({
-  Editor: (props: { documentId: string }) => <div data-testid="editor">editor:{props.documentId}</div>,
+  Editor: (props: { api: WeileApi; documentId: string }) => {
+    editorApi.current = props.api;
+    return <div data-testid="editor">editor:{props.documentId}</div>;
+  },
 }));
 
 const NOW = new Date(2026, 11, 13, 12, 0).getTime();
@@ -100,6 +104,24 @@ describe('DocWindow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Im Hauptfenster öffnen' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(api.showInMain).toHaveBeenCalledWith({ view: 'doc', id: m.id, moved: true });
+  });
+
+  it('reicht den Ausgangsstand beim Speichern weiter', async () => {
+    const { api, onClose } = setup();
+    const m = await api.createDocument('Europe/Berlin', NOW);
+    const { heads } = await api.getDocument(m.id);
+    const save = vi.spyOn(api, 'saveDocument');
+    const setTitle = vi.spyOn(api, 'setTitle');
+    render(<DocWindow api={api} id={m.id} now={() => NOW} onClose={onClose} />);
+    await screen.findByTestId('editor');
+    const base = { meta: heads.meta, edited: [], removed: [], structure: null };
+    const title = { before: '', heads: heads.meta };
+    await act(async () => {
+      await editorApi.current!.saveDocument(m.id, [], base);
+      await editorApi.current!.setTitle(m.id, 'Neu', title);
+    });
+    expect(save).toHaveBeenCalledWith(m.id, [], base);
+    expect(setTitle).toHaveBeenCalledWith(m.id, 'Neu', title);
   });
 
   it('„Im Hauptfenster öffnen“ verwirft auch eine leere Notiz nicht', async () => {
