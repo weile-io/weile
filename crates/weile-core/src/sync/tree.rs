@@ -223,8 +223,8 @@ impl Forest {
 /// der anderen Köpfe kommen hinzu. Nur Knoten aus `present` bleiben, alle fehlenden werden
 /// nach ID sortiert hinten angefügt. Zusatzseiten (`key.0 == i64::MIN`, siehe [`TreeSide`])
 /// fügen nur fehlende Knoten ein: Ihre Fassung kann älter als die Basis sein, und eine damals
-/// abgelöste Reihenfolge darf nicht als Änderung zurückkommen. Angenommene Reihenfolgen (`made_up`)
-/// kommen danach; mindestens eine Seite ist keine solche.
+/// abgelöste Reihenfolge darf nicht als Änderung zurückkommen. Die angenommene Reihenfolge (`made_up`, höchstens
+/// eine Seite) kommt danach; mindestens eine Seite ist keine solche.
 pub(crate) fn merge_structure(
     base: Option<&[StructureNode]>,
     heads: &[TreeSide],

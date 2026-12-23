@@ -1250,3 +1250,94 @@ fn a_second_start_in_a_titled_note_can_still_be_reordered() {
     assert_eq!(order.len(), 4);
     assert!(at("q") < at("p"), "{order:?}");
 }
+
+/// Eine Notiz nur mit Titel, die A und B getrennt beginnen; C und D schreiben B's Anfang fort. Was die drei
+/// untereinander zusammengeführt haben, bleibt so, wenn A's Anfang ankommt: Er kommt nur dazu.
+#[test]
+fn later_heads_of_one_start_keep_their_merged_order() {
+    let (d, mut a, _) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.set_title(&id, "Thema", T0 + MIN).unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    let mut e = twin(&a, &d.0, "dev-e");
+    know_each_other(&mut [&mut a, &mut b, &mut c, &mut e]);
+    let save = |s: &mut Store, ids: &[&str], at: i64| {
+        let blocks: Vec<Block> = ids.iter().map(|i| para(i, "1")).collect();
+        s.save_document(&id, &blocks, at).unwrap();
+    };
+    save(&mut a, &["a1"], T0 + 2 * MIN);
+    save(&mut b, &["p", "q"], T0 + 3 * MIN);
+    stream(&b, &mut c);
+    stream(&b, &mut e);
+    save(&mut c, &["r", "p", "q"], T0 + 20 * MIN);
+    save(&mut b, &["q", "p"], T0 + 30 * MIN);
+    stream(&c, &mut b);
+    stream(&b, &mut c);
+    // B hat „q“ nach vorn geholt, C „r“ davor gestellt.
+    assert_eq!(order(&b, &id), ["r", "q", "p"]);
+    let mut late = twin(&b, &d.0, "dev-late");
+    stream(&a, &mut b);
+    stream(&b, &mut c);
+    stream(&b, &mut a);
+    for s in [&a, &b, &c] {
+        assert_eq!(order(s, &id), ["r", "q", "p", "a1"]);
+    }
+
+    // Ein dritter Kopf desselben Anfangs, ohne A's Anfang und mit ihm.
+    save(&mut e, &["p", "q", "s"], T0 + 25 * MIN);
+    stream(&e, &mut late);
+    // „p“ und „q“ stehen inzwischen anders als bei E, also hat „s“ keinen Vorgänger, an dem es sich ausrichten kann.
+    assert_eq!(order(&late, &id), ["s", "r", "q", "p"]);
+    stream(&e, &mut b);
+    stream(&b, &mut e);
+    stream(&b, &mut a);
+    stream(&b, &mut c);
+    for s in [&a, &b, &c, &e] {
+        assert_eq!(order(s, &id), ["s", "r", "q", "p", "a1"]);
+    }
+    stream(&a, &mut b);
+    wishes_converge(&mut [&mut a, &mut b, &mut c, &mut e], &id);
+}
+
+/// B fügt kurz nach der letzten Umordnung einen Block an und fasst dabei in den Anfang der Reihenfolge zusammen, nachdem
+/// A schon in der angenommenen geschrieben hat. Der Anfang bleibt trotzdem der frühere.
+#[test]
+fn a_coalesced_start_stays_the_first() {
+    const SEC: i64 = 1000;
+    let (d, mut a, _) = pair();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let id = b.create_document(T0, TZ, None).unwrap().id;
+    let save = |s: &mut Store, blocks: &[(&str, &str)], at: i64| {
+        let blocks: Vec<Block> = blocks.iter().map(|(b, t)| para(b, t)).collect();
+        s.save_document(&id, &blocks, at).unwrap();
+    };
+    know_each_other(&mut [&mut a, &mut b]);
+    let t = T0 + MIN;
+    save(&mut b, &[("z", "1"), ("y", "1"), ("x", "1")], t);
+    stream(&b, &mut a);
+    a.trash(&id, t + SEC).unwrap();
+    a.purge(&id, t + 2 * SEC).unwrap();
+    b.set_title(&id, "von B", t + 3 * SEC).unwrap();
+    save(&mut b, &[("z", "2"), ("y", "2"), ("x", "2")], t + 3 * SEC);
+    stream(&b, &mut a);
+    let q = question(&a);
+    a.answer_purge_question(&q, true, t + 5 * SEC).unwrap();
+    assert_eq!(order(&a, &id), ["x", "y", "z"]);
+    save(
+        &mut a,
+        &[("neu", "neu"), ("x", "2"), ("y", "2"), ("z", "2")],
+        t + 10 * SEC,
+    );
+    save(
+        &mut b,
+        &[("z", "2"), ("y", "2"), ("x", "2"), ("w", "1")],
+        t + 20 * SEC,
+    );
+    stream(&a, &mut b);
+    stream(&b, &mut a);
+    wishes_converge(&mut [&mut a, &mut b], &id);
+    for s in [&a, &b] {
+        assert_eq!(order(s, &id), ["neu", "z", "y", "x", "w"]);
+    }
+}

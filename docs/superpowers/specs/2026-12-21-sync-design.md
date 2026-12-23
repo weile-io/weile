@@ -522,6 +522,7 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
    **Reihenfolge nach „Behalten“:** Fehlt einem Gerät die Historie der Blockreihenfolge, zeigt es die Blöcke nach
    Kennung. Speichert es darin, gilt diese Reihenfolge nur, bis die echte ankommt; neue Blöcke stehen dann hinter
    ihrem vorherigen Nachbarn. Verschiebungen aus dieser Zeit gehen verloren, Inhalte nie.
+   Grenze: Bricht die Verbindung noch einmal ab, bevor die Historie da ist, kann die Reihenfolge durcheinander bleiben.
 6. **`gc_attachments` im Verbund** (`gc_attachments_synced`) löscht nur direkt nach einem
    vollständigen Abgleich mit allen gekoppelten Geräten (beide Richtungen bestätigt), sonst nichts
    (4.8: „erst nach vollständigem Abgleich“). **Umgesetzt (U7):** Der Knoten ruft es auf, sobald

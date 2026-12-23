@@ -225,16 +225,21 @@ pub(crate) fn common_base<'a>(
 /// Köpfe, deren Historie später neu begann als die eines anderen und die mit keinem Kopf des ersten Anfangs eine
 /// Version gemeinsam haben. So schreibt ein Gerät, dem die Historie fehlte (nach „Behalten“): Sein Ausgangspunkt war
 /// kein Stand, den jemand eingegeben hat. Auch eine Notiz, die ohne Blöcke abgeglichen wurde, kann zweimal beginnen;
-/// ihre Köpfe haben dann keine gemeinsamen Blöcke. Mit gemeinsamer Version gilt das gewöhnliche Zusammenführen.
+/// ihre Köpfe haben dann in der Regel keine gemeinsamen Blöcke. Mit gemeinsamer Version gilt das gewöhnliche
+/// Zusammenführen.
 /// Wessen Anfang hier unbekannt ist (Basis fehlt), zählt nicht mit.
+///
+/// `valid_from` je `version_id`: Was früher begann, sagt nicht der `hlc`, denn den hebt das Zusammenfassen an.
 pub(crate) fn begun_anew<'a>(
     nodes: &'a [VersionNode],
     heads: &[&'a VersionNode],
+    valid_from: &BTreeMap<i64, i64>,
 ) -> BTreeSet<&'a str> {
     if heads.len() < 2 {
         return BTreeSet::new();
     }
     let by_uid = by_uid(nodes);
+    let start = |n: &'a VersionNode| (valid_from[&n.version_id], n.uid.as_str());
     // Je Kopf mit bekanntem Anfang: der Anfang und alles, worauf er aufbaut (samt ihm selbst).
     let mut known = Vec::new();
     for h in heads.iter().copied() {
@@ -242,7 +247,7 @@ pub(crate) fn begun_anew<'a>(
         let mut line: BTreeSet<&str> = BTreeSet::from([h.uid.as_str()]);
         let mut stack = vec![h];
         while let Some(n) = stack.pop() {
-            if n.bases.is_empty() && begin.is_none_or(|b| n.order_key() < b.order_key()) {
+            if n.bases.is_empty() && begin.is_none_or(|b| start(n) < start(b)) {
                 begin = Some(n);
             }
             // Auch ein veralteter Verweis führt zum Anfang.
@@ -250,7 +255,7 @@ pub(crate) fn begun_anew<'a>(
             stack.extend(bases.filter(|b| line.insert(b.uid.as_str())));
         }
         if let Some(b) = begin {
-            known.push((h, b.order_key(), line));
+            known.push((h, start(b), line));
         }
     }
     let first = known.iter().map(|(_, b, _)| *b).min();
@@ -341,10 +346,15 @@ mod tests {
             node(4, "m", 1, 40, &[("n", 1)]),
         ];
         let anew = |n: &[VersionNode]| -> Vec<String> {
-            let found = begun_anew(n, &heads(n));
+            // Fassungen beginnen in der Reihenfolge ihrer Nummer, auch wenn "a" später fortgeschrieben wurde.
+            let since = n.iter().map(|n| (n.version_id, n.version_id)).collect();
+            let found = begun_anew(n, &heads(n), &since);
             found.into_iter().map(String::from).collect()
         };
         assert_eq!(anew(&n), ["m"]);
+        let mut raised = n.clone();
+        raised[0].hlc = 35;
+        assert_eq!(anew(&raised), ["m"]);
         // Wer beide kennt, hat die ganze Historie.
         n.push(node(5, "z", 1, 50, &[("b", 1), ("m", 1)]));
         n.push(node(6, "k", 1, 60, &[("b", 1)]));

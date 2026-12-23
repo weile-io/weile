@@ -526,6 +526,25 @@ fn ids_of(tree: &[StructureNode]) -> impl Iterator<Item = &str> {
     out.into_iter()
 }
 
+/// Seiten für das Zusammenführen der Köpfe eines Anfangs; `later` ist die Reihenfolge der späteren Anfänge.
+fn start_sides<'a>(
+    heads: &[&'a VersionNode],
+    trees: &'a BTreeMap<i64, Vec<StructureNode>>,
+    later: Option<&'a [StructureNode]>,
+) -> Vec<TreeSide<'a>> {
+    let heads = heads.iter().map(|h| TreeSide {
+        key: h.order_key(),
+        tree: &trees[&h.version_id],
+        made_up: false,
+    });
+    let later = later.map(|tree| TreeSide {
+        key: (i64::MIN, "", ""),
+        tree,
+        made_up: true,
+    });
+    heads.chain(later).collect()
+}
+
 /// Entfernt den Zustand eines Dokuments (Zeilen außerhalb der Versionstabellen). `event_notes` und
 /// `mail_imports` bleiben (ohne Fremdschlüssel): Kommt das Dokument zurück, zählen sie wieder.
 fn remove_state(tx: &Transaction, doc: &str) -> Result<()> {
@@ -850,14 +869,19 @@ pub(crate) fn materialize_document(
     // falls nötig, der Versionen für verwaiste Blöcke (neueste zuerst, bis jeder gefunden ist).
     let present: BTreeSet<String> = blocks.keys().cloned().collect();
     let st_nodes = load_nodes(tx, ChangeKind::Structure, doc, None)?;
-    let last_edits: BTreeMap<i64, i64> = {
+    let mut last_edits: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut valid_from: BTreeMap<i64, i64> = BTreeMap::new();
+    {
         let mut stmt = tx.prepare_cached(
-            "SELECT version_id, last_edit FROM structure_versions \
+            "SELECT version_id, last_edit, valid_from FROM structure_versions \
              WHERE document_id = ?1 AND uid IS NOT NULL",
         )?;
-        let rows = stmt.query_map([doc], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<std::result::Result<_, _>>()?
-    };
+        let mut rows = stmt.query([doc])?;
+        while let Some(r) = rows.next()? {
+            last_edits.insert(r.get(0)?, r.get(1)?);
+            valid_from.insert(r.get(0)?, r.get(2)?);
+        }
+    }
     let load_tree = |vid: i64| -> Result<Vec<StructureNode>> {
         let mut stmt =
             tx.prepare_cached("SELECT structure FROM structure_versions WHERE version_id = ?1")?;
@@ -866,15 +890,21 @@ pub(crate) fn materialize_document(
         serde_json::from_str(&text).map_err(|_| bad_version(doc))
     };
     let st_heads = heads(&st_nodes);
-    let anew = begun_anew(&st_nodes, &st_heads);
-    let known: Vec<&VersionNode> = st_heads
-        .iter()
-        .copied()
-        .filter(|h| !anew.contains(h.uid.as_str()))
-        .collect();
-    let st_base_node = common_base(&st_nodes, &known);
+    // Köpfe je Anfang, der früheste zuerst, jeweils mit ihrer gemeinsamen Basis.
+    let mut starts: Vec<(Vec<&VersionNode>, Option<&VersionNode>)> = Vec::new();
+    let mut rest = st_heads.clone();
+    while !rest.is_empty() {
+        let anew = begun_anew(&st_nodes, &rest, &valid_from);
+        let (later, first): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .partition(|h| anew.contains(h.uid.as_str()));
+        let base = common_base(&st_nodes, &first);
+        starts.push((first, base));
+        rest = later;
+    }
     let mut trees: BTreeMap<i64, Vec<StructureNode>> = BTreeMap::new();
-    for n in st_heads.iter().copied().chain(st_base_node) {
+    let bases = starts.iter().filter_map(|(_, base)| *base);
+    for n in st_heads.iter().copied().chain(bases) {
         if let std::collections::btree_map::Entry::Vacant(e) = trees.entry(n.version_id) {
             e.insert(load_tree(n.version_id)?);
         }
@@ -922,22 +952,25 @@ pub(crate) fn materialize_document(
             trees.extend(loaded);
         }
     }
-    let st_base = st_base_node.map(|b| trees[&b.version_id].as_slice());
-    let mut sides: Vec<TreeSide> = st_heads
-        .iter()
-        .map(|h| TreeSide {
-            key: h.order_key(),
-            tree: &trees[&h.version_id],
-            made_up: anew.contains(h.uid.as_str()),
-        })
-        .collect();
-    for n in extra {
-        sides.push(TreeSide {
-            key: (i64::MIN, "", &n.uid),
-            tree: &trees[&n.version_id],
-            made_up: false,
-        });
+    let tree_of = |n: &VersionNode| trees[&n.version_id].as_slice();
+    let first = starts.first();
+    // Die Köpfe eines späteren Anfangs erst untereinander: So steht dort schon, was die Geräte zeigten, die den
+    // ersten noch nicht kannten. Das Ergebnis kommt als eine Seite zum nächstfrüheren.
+    let mut later: Option<Vec<StructureNode>> = None;
+    for (heads, base) in starts.iter().skip(1).rev() {
+        let sides = start_sides(heads, &trees, later.as_deref());
+        let ids: BTreeSet<&str> = sides.iter().flat_map(|s| ids_of(s.tree)).collect();
+        let here = present.iter().filter(|b| ids.contains(b.as_str()));
+        let here = here.cloned().collect();
+        later = Some(merge_structure(base.map(tree_of), &sides, &here));
     }
+    let heads = first.map_or(&[][..], |(heads, _)| heads);
+    let mut sides = start_sides(heads, &trees, later.as_deref());
+    sides.extend(extra.into_iter().map(|n| TreeSide {
+        key: (i64::MIN, "", &n.uid),
+        tree: tree_of(n),
+        made_up: false,
+    }));
     if sides.is_empty() {
         // Ohne Strukturversion: alle Blöcke nach ID.
         sides.push(TreeSide {
@@ -946,6 +979,7 @@ pub(crate) fn materialize_document(
             made_up: false,
         });
     }
+    let st_base = first.and_then(|(_, base)| base.map(tree_of));
     let structure = merge_structure(st_base, &sides, &present);
     let structure_updated = st_heads
         .iter()

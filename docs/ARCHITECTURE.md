@@ -1506,7 +1506,13 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   history starts later than another head's and shares no version with it was built on an order nobody entered: once the
   real history is there, it only inserts its new blocks, each behind its nearest previous sibling (`TreeSide::made_up`).
   Moves made meanwhile are lost, content never. If the real history never comes, it is the only start and counts as usual.
-  A note synced with only a title can also start twice; its two starts share no blocks, so inserting keeps both orders.
+  Several heads of the later start are first merged with each other as usual, so what those devices already showed
+  stays; the result is inserted as one side. Which start is earlier is decided by `valid_from` (synced, never changed by
+  coalescing, unlike `hlc`). A note synced with only a title can also start twice; inserting then keeps both orders.
+  Limits: `valid_from` is the clock of the writing device, so clocks that differ by more than the time between the two
+  starts swap them (order only). If the connection drops again before the structure history has arrived, later edits
+  can still rest on the made-up order, and the order can stay scrambled. That two starts of a titled note share no
+  blocks is an assumption, not checked; shared blocks take the place they have in the earlier start.
 - **Documents and people:** title, time, kind: per field the higher version wins; only a
   concurrently differently changed title (document) or data field (person) is marked.
   Trash against edit: a concurrent edit takes the document out of the trash (reported only in
