@@ -805,7 +805,8 @@ async fn too_large_want_answer_is_not_marked_unservable() {
     b.run.stop().await;
 }
 
-/// Wie gerade gründlich geprüft: Die Prüfung beim Verbinden vergleicht nur und repariert nichts.
+/// Wie gerade gründlich geprüft: Die Prüfung beim Verbinden vergleicht zunächst nur die Wurzel. Findet
+/// sie einen Unterschied, folgt trotzdem gleich eine Reparatur (R21).
 fn checked(a: &Node, b: &Node) {
     for (n, other) in [(a, b), (b, a)] {
         let mut p = n.peer(other);
@@ -943,6 +944,10 @@ async fn own_edit_does_not_search_for_wants() {
 
 /// Y bringt C eine Version, deren Basis Y und C fehlt; nur X hat sie. C fragt X, sobald X die
 /// weitergereichte Version bestätigt hat, auch ohne Löschdatensatz im Paket.
+///
+/// Eine Prüfung zwischen C und X fände die Lücke auch und reparierte sie zu Recht (R21). Damit hier nur
+/// der Wunsch sie schließen kann, entsteht sie auf C erst nach der Prüfung beim Verbinden mit X, und
+/// die nächste käme erst nach der Ruhezeit. Zwischen C und Y prüft Y (kleinere Kennung).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forwarded_version_makes_the_middle_ask_for_its_base() {
     let lib = lib();
@@ -953,12 +958,13 @@ async fn forwarded_version_makes_the_middle_ask_for_its_base() {
     sx.save_document(&id, &[para("b0", "zwei")], t + MIN)
         .unwrap();
     let sc = twin(&sx, dir, "dev-c");
-    let mut sy = twin(&sx, dir, "dev-y");
+    let mut sy = twin(&sx, dir, "dev-b");
     sy.save_document(&id, &[para("b0", "von Y")], t + 2 * MIN)
         .unwrap();
-    // Die mittlere Fassung von b0 fehlt auf C und Y, ihre Vektoren decken sie.
-    for name in ["dev-c", "dev-y"] {
+    // Die mittlere Fassung von b0 geht verloren, der Vektor deckt sie weiter.
+    let lose_base = |name: &str| {
         let conn = rusqlite::Connection::open(dir.join(format!("{name}.db"))).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
         let uid: String = conn
             .query_row(
                 "SELECT uid FROM block_versions WHERE document_id = ?1 AND block_id = 'b0' \
@@ -971,21 +977,34 @@ async fn forwarded_version_makes_the_middle_ask_for_its_base() {
             let sql = format!("DELETE FROM {table} WHERE uid = ?1");
             assert_eq!(conn.execute(&sql, [&uid]).unwrap(), 1);
         }
-    }
-    assert!(sc.wanted_objects().unwrap().is_empty());
+    };
+    lose_base("dev-b");
     let x = node_from(dir, sx, "dev-x", TestHooks::default()).await;
-    let c = node_from(dir, sc, "dev-c", TestHooks::default()).await;
-    let y = node_from(dir, sy, "dev-y", TestHooks::default()).await;
+    let rare = TestHooks {
+        auto_check_quiet_ms: Some(10 * MIN as u64),
+        ..TestHooks::default()
+    };
+    let c = node_from(dir, sc, "dev-c", rare).await;
+    let y = node_from(dir, sy, "dev-b", TestHooks::default()).await;
     pair(&c, &x).await;
     pair(&c, &y).await;
     checked(&c, &x);
     checked(&c, &y);
     c.connect(&x);
     synced(&c, &x).await;
+    wait_until(Duration::from_secs(10), "C hat X geprüft", || {
+        c.hooks.stats.checks_done.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    lose_base("dev-c");
+    assert_ne!(c.root(), x.root());
+    // Ohne die Version von Y weiß C nicht, dass ihm etwas fehlt.
+    assert!(c.store.lock().unwrap().wanted_objects().unwrap().is_empty());
     assert_eq!(wants(&c), 0);
     y.connect(&c);
     converge(&[&x, &c]).await;
     assert!(c.store.lock().unwrap().wanted_objects().unwrap().is_empty());
+    assert!(x.hooks.stats.objects_sent.load(Ordering::SeqCst) > 0);
     for n in [&x, &c] {
         assert!(!n.hooks.stats.sent_counts().contains_key("repair_req"));
         clean(n);
