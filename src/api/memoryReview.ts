@@ -6,8 +6,8 @@ import { blockOf, changedFields, type Fields, type Other } from './memoryMarks';
 import type { ConflictSide, ConflictView, PurgeQuestionView, SyncConflict, SyncObject } from './types';
 
 /** Fehler mit Art, wie `ApiError` in tauri.ts. */
-const failure = (kind: string, message: string) => Object.assign(new Error(message), { kind, stillPaired: null, peer: null });
-const settled = () => failure('settled', t('Schon auf einem anderen Gerät entschieden.'));
+export const failure = (kind: string, message: string) => Object.assign(new Error(message), { kind, stillPaired: null, peer: null });
+const settled = () => failure('settled', t('Das ist schon entschieden.'));
 const changed = () => failure('settled', t('Hier hat sich inzwischen etwas geändert. Bitte noch einmal ansehen.'));
 
 type Kind = 'block' | 'document' | 'person';
@@ -46,9 +46,11 @@ interface Question {
 interface Library {
   now: () => number;
   /** `null`: gibt es nicht (mehr). `state` ändert sich mit jeder Änderung. */
-  object: (o: SyncObject) => { title: string; state: string; at: number } | null;
+  object: (o: SyncObject) => { title: string; state: string; at: number; trashed: boolean } | null;
   /** Felder eines Blocks, `{ title }` oder die Angaben der Person; `null`: Den Block gibt es nicht. */
   fields: (kind: Kind, id: string, target: string) => Fields | null;
+  /** Wer die jetzigen Werte dieser Felder zuletzt schrieb (`null`: dieses Gerät); ohne `keys` irgendeines. */
+  writer: (kind: Kind, id: string, target: string, keys?: string[]) => string | null;
 }
 
 /** Wie `field_text` im Kern. */
@@ -82,9 +84,11 @@ export function memoryReview(library: Library) {
     }
   };
 
+  const objectOf = (o: Open) => library.object({ kind: o.kind === 'person' ? 'person' : 'document', id: o.id });
+
   /** `null`: nichts mehr zu entscheiden. */
   const view = (o: Open): ConflictView | null => {
-    const object = library.object({ kind: o.kind === 'person' ? 'person' : 'document', id: o.id });
+    const object = objectOf(o);
     const now = object && library.fields(o.kind, o.id, o.target);
     if (!object || !now) return null;
     const deletions = o.others.filter((v) => v.values === null);
@@ -107,6 +111,8 @@ export function memoryReview(library: Library) {
         sides.push(side(v.uid, v.device, v.at, result));
       }
     if (sides.length < 2) return null;
+    const fields = deletions.length ? [] : [...new Set(results.slice(1).flatMap((r) => changedFields(now, r)))].sort();
+    sides[0].device = library.writer(o.kind, o.id, o.target, deletions.length ? undefined : fields);
     const conflict: SyncConflict = {
       objectKind: o.kind,
       objectId: o.id,
@@ -119,15 +125,16 @@ export function memoryReview(library: Library) {
       conflict,
       title: object.title,
       sides,
-      fields: deletions.length ? [] : [...new Set(results.slice(1).flatMap((r) => changedFields(now, r)))].sort(),
+      fields,
       // Neben einer Löschung stehen auch Fassungen, die gerade nicht zur Wahl stehen.
       seen: exactKey([conflict, results, o.others.map((v) => [v.uid, v.values])]),
     };
   };
 
+  /** Im Papierkorb steht nichts zur Wahl. */
   const conflicts = (id?: string) =>
     open
-      .filter((o) => id === undefined || o.id === id)
+      .filter((o) => (id === undefined || o.id === id) && !objectOf(o)?.trashed)
       .flatMap((o) => view(o) ?? [])
       .sort((a, b) => {
         const key = ({ conflict: c }: ConflictView) => `${c.objectKind}\n${c.objectId}\n${c.target}`;
@@ -139,7 +146,7 @@ export function memoryReview(library: Library) {
     const o = open.find((x) => x.kind === c.objectKind && x.id === c.objectId && x.target === c.target);
     const now = o && view(o);
     if (!o || !now) throw settled();
-    if (now.seen !== seen) throw changed();
+    if (now.seen !== seen || objectOf(o)?.trashed) throw changed();
     if (!now.sides.some((s) => s.uid === uid)) throw failure('other', `Ungültig: Fassung ${uid} gehört nicht zu diesem Konflikt`);
     // „Behalten“ löst nur die Löschung ab.
     const left = uid === 'v0' && now.conflict.kind === 'deleted' ? o.others.filter((v) => v.values !== null) : [];

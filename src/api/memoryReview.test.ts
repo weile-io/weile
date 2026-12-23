@@ -8,7 +8,7 @@ import type { BlockJson, SyncNotice } from './types';
 
 const task = (id: string, text: string, checked = false): BlockJson => ({ id, type: 'checkListItem', props: { checked }, content: [{ type: 'text', text, styles: {} }], children: [] });
 const TEXT = 'Hier hat sich inzwischen etwas geändert. Bitte noch einmal ansehen.';
-const LATE = 'Schon auf einem anderen Gerät entschieden.';
+const LATE = 'Das ist schon entschieden.';
 
 let api: ReturnType<typeof createMemoryApi>;
 let id: string;
@@ -104,6 +104,53 @@ describe('Konflikte', () => {
     expect((await blocks())[0]).toEqual(task('a', 'hier', true));
   });
 
+  it('auch die gezeigte Seite nennt, wer sie schrieb', async () => {
+    const { heads } = await api.getDocument(id);
+    await textConflict();
+    api.testing.foreignEdit(id, [task('a', 'dort weiter'), task('b', 'zwei')], 'Mac');
+    expect((await only()).sides.map((s) => s.device)).toEqual(['Mac', 'Laptop']);
+    api.testing.decidedThere(id);
+    api.testing.foreignTitle(id, 'Dort', 'Laptop');
+    await api.setTitle(id, 'Hier', { before: 'Einkauf', heads: heads.meta });
+    expect((await only()).sides.map((s) => s.device)).toEqual([null, 'Laptop']);
+    api.testing.foreignTitle(id, 'Dort weiter', 'Mac');
+    expect((await only()).sides.map((s) => s.device)).toEqual(['Mac', 'Laptop']);
+
+    const { id: person } = await api.createPerson(completePerson({ firstName: 'Anna' }));
+    const shown = await api.getPerson(person);
+    api.testing.foreignPerson(person, { company: 'Dort' }, 'Laptop');
+    await api.updatePerson(person, { ...personData(shown), company: 'Hier' }, { before: personData(shown), heads: shown.heads });
+    api.testing.foreignPerson(person, { company: 'Dort weiter' }, 'Mac');
+    expect((await api.syncConflicts(person))[0].sides.map((s) => s.device)).toEqual(['Mac', 'Laptop']);
+  });
+
+  it('im Papierkorb steht nichts zur Wahl, und die alte Ansicht holt nichts heraus', async () => {
+    api.putSync(syncStatus());
+    await textConflict();
+    const old = await only();
+    await api.trash(id);
+    expect([await api.syncConflicts(), await api.syncConflicts(id), (await api.syncStatus())!.openConflicts]).toEqual([[], [], 0]);
+    for (const { uid } of old.sides) await expect(api.syncResolveConflict(old, uid)).rejects.toMatchObject({ kind: 'settled', message: TEXT });
+    expect((await api.getDocument(id)).deletedAt).not.toBeNull();
+    await api.restore(id);
+    expect((await api.syncStatus())!.openConflicts).toBe(1);
+    const again = await only();
+    await api.syncResolveConflict(again, again.sides[1].uid);
+    expect((await blocks())[0]).toEqual(task('a', 'dort'));
+
+    const { id: person } = await api.createPerson(completePerson({ firstName: 'Anna' }));
+    const shown = await api.getPerson(person);
+    api.testing.foreignPerson(person, { company: 'Dort' });
+    await api.updatePerson(person, { ...personData(shown), company: 'Hier' }, { before: personData(shown), heads: shown.heads });
+    const [v] = await api.syncConflicts(person);
+    await api.trashPerson(person);
+    expect(await api.syncConflicts()).toEqual([]);
+    await expect(api.syncResolveConflict(v, v.sides[1].uid)).rejects.toMatchObject({ kind: 'settled', message: TEXT });
+    expect((await api.getPerson(person)).company).toBe('Hier');
+    await api.restorePerson(person);
+    expect(await api.syncConflicts()).toHaveLength(1);
+  });
+
   it('dort entschieden', async () => {
     await textConflict();
     const v = await only();
@@ -171,11 +218,15 @@ describe('Löschfragen', () => {
   });
 });
 
-it('in PROD bleiben die Listen leer', async () => {
+it('in PROD bleiben die Listen leer, und nichts lässt sich beantworten', async () => {
   await textConflict();
   api.testing.foreignPurge({ kind: 'document', id });
+  const [[v], [q]] = [await api.syncConflicts(), await api.syncQuestions()];
   api.putSync(syncStatus({ available: false }));
   expect([await api.syncConflicts(), await api.syncQuestions()]).toEqual([[], []]);
+  await expect(api.syncResolveConflict(v, v.sides[1].uid)).rejects.toMatchObject({ kind: 'not_available' });
+  await expect(api.syncAnswerQuestion(q, false)).rejects.toMatchObject({ kind: 'not_available' });
+  expect((await blocks())[0]).toEqual(task('a', 'hier'));
 });
 
 it('eine Bearbeitung von dort holt aus dem Papierkorb und wird gemeldet; ein Anhang kommt an', async () => {

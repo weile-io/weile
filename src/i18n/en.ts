@@ -1105,7 +1105,7 @@ export const en: Record<string, string> = {
   'Auf {device} geändert': 'Changed on {device}',
   'einem anderen Gerät': 'another device',
   'In einem anderen Fenster geändert': 'Changed in another window',
-  'Schon auf einem anderen Gerät entschieden.': 'Already decided on another device.',
+  'Das ist schon entschieden.': 'This has already been decided.',
   'Hier hat sich inzwischen etwas geändert. Bitte noch einmal ansehen.': 'Something has changed here in the meantime. Please take another look.',
   'Eine Bibliothek aus einer Sicherung gehört zunächst nicht zum Verbund, und Sync ist in ihr aus. „Wieder verbinden“ nimmt sie auf. Die jetzige bleibt verbunden, wenn du sie wieder öffnest.': 'A library made from a backup does not belong to the group at first, and sync is off in it. “Reconnect” adds it. The current one stays connected when you open it again.',
   'Im Hauptfenster lässt sich gerade nichts öffnen: {e}': 'Nothing can be opened in the main window right now: {e}',

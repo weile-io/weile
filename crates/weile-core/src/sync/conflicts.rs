@@ -30,13 +30,23 @@ pub struct SyncConflict {
     pub other_uids: Vec<String>,
 }
 
-/// Offene Konflikte, alle oder nur die von `object_id`.
-pub(super) fn load(conn: &Connection, object_id: Option<&str>) -> Result<Vec<SyncConflict>> {
-    let mut stmt = conn.prepare(
+/// Bedingung an `sync_conflicts`: Das Objekt liegt nicht im Papierkorb.
+pub(super) const SHOWN: &str = "NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = object_id \
+     AND d.deleted_at IS NOT NULL AND object_kind <> 'person') \
+     AND NOT EXISTS (SELECT 1 FROM people p WHERE p.id = object_id \
+     AND p.deleted_at IS NOT NULL AND object_kind = 'person')";
+
+/// Konflikte, für die die SQL-Bedingung `filter` gilt, alle oder nur die von `object_id`.
+pub(super) fn load(
+    conn: &Connection,
+    object_id: Option<&str>,
+    filter: &str,
+) -> Result<Vec<SyncConflict>> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT object_kind, object_id, target, kind, winner_uid, other_uids \
-         FROM sync_conflicts WHERE ?1 IS NULL OR object_id = ?1 \
-         ORDER BY object_kind, object_id, target",
-    )?;
+         FROM sync_conflicts WHERE (?1 IS NULL OR object_id = ?1) AND {filter} \
+         ORDER BY object_kind, object_id, target"
+    ))?;
     let rows = stmt
         .query_map([object_id], |r| {
             Ok((
@@ -63,9 +73,9 @@ pub(super) fn load(conn: &Connection, object_id: Option<&str>) -> Result<Vec<Syn
 }
 
 impl Store {
-    /// Alle offenen Konflikte, sortiert nach `(object_kind, object_id, target)`.
+    /// Alle offenen Konflikte, auch die im Papierkorb, sortiert nach `(object_kind, object_id, target)`.
     pub fn sync_conflicts(&self) -> Result<Vec<SyncConflict>> {
-        load(&self.conn, None)
+        load(&self.conn, None, "1")
     }
 
     /// Löst einen Konflikt, indem die Fassung `pick_uid` gewählt wird. Entschieden wird nur, was die Zeile nennt:

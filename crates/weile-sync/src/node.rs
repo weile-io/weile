@@ -642,7 +642,7 @@ impl Running {
                 peers.push(p);
             }
         }
-        let (conflicts, questions) = (s.sync_conflicts()?.len(), s.purge_questions()?.len());
+        let (conflicts, questions) = (s.open_conflict_count()?, s.purge_questions()?.len());
         let connected: HashMap<String, Files> = lock_plain(&self.node.sessions)
             .iter()
             .map(|(id, slot)| (id.clone(), slot.files))

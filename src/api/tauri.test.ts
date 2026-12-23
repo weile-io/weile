@@ -1,5 +1,6 @@
 import { emptyPerson } from '../lib/people';
 import rust from '../../src-tauri/src/lib.rs?raw';
+import sync from '../../src-tauri/src/sync/mod.rs?raw';
 
 const calls: { cmd: string; args: unknown; headers: Record<string, string>; done: () => void; fail: (e?: unknown) => void }[] = [];
 // Antwort auf `library_generation`; `null`: Die Bibliothek ist noch nicht offen.
@@ -19,8 +20,27 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(), listen: vi.fn(() => Promise.resolve(() => {})) }));
 
+const { listen } = await import('@tauri-apps/api/event');
 const { ApiError, ORDERED_COMMANDS, tauriApi } = await import('./tauri');
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+it('hört auf die Ereignisse, die sync/mod.rs meldet', () => {
+  const sent = Object.fromEntries([...sync.matchAll(/^pub const EVENT_(\w+): &str = "([^"]+)";/gm)].map((m) => [m[1], m[2]]));
+  const heard = (on: (h: () => void) => () => void) => {
+    vi.mocked(listen).mockClear();
+    on(() => {})();
+    return vi.mocked(listen).mock.calls[0][0];
+  };
+  const { onSyncChanged, onSyncPairing, onSyncPairingEnded, onSyncJoinProgress, onSyncNotice, onAttachmentArrived } = tauriApi;
+  expect({
+    CHANGED: heard(onSyncChanged),
+    PAIRING: heard(onSyncPairing),
+    PAIRING_ENDED: heard(onSyncPairingEnded),
+    JOIN: heard(onSyncJoinProgress),
+    NOTICE: heard(onSyncNotice),
+    ATTACHMENT: heard(onAttachmentArrived),
+  }).toEqual(sent);
+});
 
 describe('Tauri-Commands im Thread-Pool', () => {
   it('die Liste entspricht genau den `#[tauri::command(async)]` ohne `async fn` in lib.rs', () => {

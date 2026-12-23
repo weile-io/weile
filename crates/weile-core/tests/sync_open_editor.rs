@@ -3655,7 +3655,7 @@ fn is_settled(r: Result<()>, text: &str) {
         r => panic!("{r:?}"),
     }
 }
-const DECIDED: &str = "Schon auf einem anderen Gerät entschieden.";
+const DECIDED: &str = "Das ist schon entschieden.";
 const CHANGED: &str = "Hier hat sich inzwischen etwas geändert.";
 
 /// Jede Seite ist genau das, was ihre Wahl ergibt.
@@ -3804,6 +3804,111 @@ fn nothing_is_chosen_that_was_not_shown() {
     is_settled(pick(&mut b, &v, 1, T0 + 4 * MIN), CHANGED);
 }
 
+/// Im Papierkorb steht nichts zur Wahl, und eine Wahl aus der alten Ansicht holt es nicht heraus.
+#[test]
+fn a_trashed_object_has_nothing_to_choose() {
+    let (d, a, b, p) = person_conflict();
+    let person = (d, a, b, p.id);
+    let cases = [
+        (text_conflict(), false),
+        (title_conflict(), false),
+        (person, true),
+    ];
+    for ((_d, mut a, mut b, id), person) in cases {
+        let trashed = |s: &Store| {
+            let at = if person {
+                s.get_person(&id).unwrap().deleted_at
+            } else {
+                s.get_meta(&id).unwrap().deleted_at
+            };
+            at.is_some()
+        };
+        let old = view(&b);
+        assert_eq!(b.open_conflict_count().unwrap(), 1);
+        if person {
+            a.trash_person(&id, T0 + 5 * MIN).unwrap();
+        } else {
+            a.trash(&id, T0 + 5 * MIN).unwrap();
+        }
+        arrives(&a, &mut b);
+        for s in [&a, &b] {
+            assert!(trashed(s));
+            assert_eq!(s.conflict_views(None).unwrap(), []);
+            assert_eq!(s.conflict_views(Some(&id)).unwrap(), []);
+            assert_eq!(s.open_conflict_count().unwrap(), 0);
+        }
+        let before = b.version_vector().unwrap();
+        for side in 0..2 {
+            is_settled(pick(&mut b, &old, side, T0 + 6 * MIN), CHANGED);
+        }
+        assert_eq!(b.version_vector().unwrap(), before);
+        assert!(trashed(&b));
+        // Wiederhergestellt steht er wieder da.
+        if person {
+            a.restore_person(&id, T0 + 7 * MIN).unwrap();
+        } else {
+            a.restore(&id, T0 + 7 * MIN).unwrap();
+        }
+        arrives(&a, &mut b);
+        assert_eq!(b.open_conflict_count().unwrap(), 1);
+        let again = view(&b);
+        pick(&mut b, &again, 1, T0 + 8 * MIN).unwrap();
+        arrives(&b, &mut a);
+        for s in [&a, &b] {
+            assert!(!trashed(s));
+            assert_eq!(s.open_conflict_count().unwrap(), 0);
+        }
+    }
+}
+
+/// Zwei Konflikte in einer Notiz: Jeder wird für sich beantwortet, der andere bleibt, wie er gezeigt wurde.
+#[test]
+fn two_conflicts_in_one_note_are_answered_one_by_one() {
+    for (title, first) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let d = tmp();
+        let mut a = store_a();
+        let id = a.create_document(T0, TZ, None).unwrap().id;
+        let both = |s: &mut Store, text: &str, at: i64| {
+            let y = if title { "zwei" } else { text };
+            s.save_document(&id, &[para("x", text), para("y", y)], T0 + at)
+                .unwrap();
+            if title {
+                s.set_title(&id, text, T0 + at).unwrap();
+            }
+        };
+        both(&mut a, "zwei", MIN);
+        let mut b = twin(&a, &d.0, "dev-b");
+        both(&mut a, "A", 20 * MIN);
+        both(&mut b, "B", 30 * MIN);
+        pull(&a, &mut b);
+        arrives(&b, &mut a);
+        let shown = a.conflict_views(Some(&id)).unwrap();
+        let targets: Vec<_> = shown.iter().map(|v| v.conflict.target.as_str()).collect();
+        assert_eq!(targets, if title { ["x", "title"] } else { ["x", "y"] });
+        let (one, other) = (&shown[first], &shown[1 - first]);
+        pick(&mut a, one, 1, T0 + 40 * MIN).unwrap();
+        let left = view(&a);
+        assert_eq!(
+            (&left.conflict, &left.sides, &left.seen),
+            (&other.conflict, &other.sides, &other.seen)
+        );
+        is_settled(pick(&mut a, one, 0, T0 + 41 * MIN), DECIDED);
+        pick(&mut a, other, 0, T0 + 42 * MIN).unwrap();
+        arrives(&a, &mut b);
+        for s in [&a, &b] {
+            assert_eq!(s.conflict_views(None).unwrap(), []);
+            let doc = s.get_document(&id).unwrap();
+            let of = |v: &ConflictView| if v == one { "A" } else { "B" };
+            assert_eq!(doc.blocks[0], para("x", of(&shown[0])));
+            if title {
+                assert_eq!(doc.meta.title, of(&shown[1]));
+            } else {
+                assert_eq!(doc.blocks[1], para("y", of(&shown[1])));
+            }
+        }
+    }
+}
+
 /// Neben einer Löschung zeigt der Konflikt nur eine Fassung. Kommt still eine weitere dazu, löscht „Löschen“ sie nicht.
 #[test]
 fn deleting_does_not_take_a_variant_that_came_later() {
@@ -3911,10 +4016,10 @@ fn an_adopted_change_names_its_device() {
     assert_eq!(from(&a, &shown).as_deref(), Some("dev-b"));
 }
 
-/// Von mehreren das Gerät der jüngsten Änderung, gleich in welcher Reihenfolge sie ankommen.
+/// Von mehreren das Gerät der jüngsten Änderung, gleich in welcher Reihenfolge sie ankommen und in welchem Block.
 #[test]
 fn the_newest_adopted_change_names_the_device() {
-    for c_first in [true, false] {
+    for (c_first, b_above) in [(true, true), (false, true), (true, false), (false, false)] {
         let d = tmp();
         let mut a = store_a();
         let id = a.create_document(T0, TZ, None).unwrap().id;
@@ -3923,16 +4028,52 @@ fn the_newest_adopted_change_names_the_device() {
         let shown = a.document_heads(&id).unwrap();
         let mut b = twin(&a, &d.0, "dev-b");
         let mut c = twin(&a, &d.0, "dev-c");
-        b.save_document(&id, &[para("x", "B"), para("y", "zwei")], T0 + 3 * MIN)
-            .unwrap();
-        c.save_document(&id, &[para("x", "eins"), para("y", "C")], T0 + 2 * MIN)
-            .unwrap();
+        let above = [para("x", "neu"), para("y", "zwei")];
+        let below = [para("x", "eins"), para("y", "neu")];
+        let (on_b, on_c) = if b_above {
+            (&above, &below)
+        } else {
+            (&below, &above)
+        };
+        b.save_document(&id, on_b, T0 + 3 * MIN).unwrap();
+        c.save_document(&id, on_c, T0 + 2 * MIN).unwrap();
         for from in if c_first { [&c, &b] } else { [&b, &c] } {
             pull(from, &mut a);
         }
         let over = adopted(&shown, &a, &id);
         let device = a.last_foreign_device(&SyncObject::Document(id), &over);
         assert_eq!(device.unwrap().as_deref(), Some("dev-b"));
+    }
+}
+
+/// Ein Block vom Laptop, in Fenster 2 gelöscht und, nachdem Fenster 1 das übernahm, dort wieder geholt: Das ist eine
+/// Änderung von hier.
+#[test]
+fn an_undone_deletion_is_not_the_change_of_the_other_device() {
+    for undone in [3 * MIN + SEC, 20 * MIN] {
+        let d = tmp();
+        let mut a = store_a();
+        let id = a.create_document(T0, TZ, None).unwrap().id;
+        a.save_document(&id, &[para("y", "y")], T0 + MIN).unwrap();
+        let mut b = twin(&a, &d.0, "dev-b");
+        let both = [para("x", "von B"), para("y", "y")];
+        b.save_document(&id, &both, T0 + 2 * MIN).unwrap();
+        pull(&b, &mut a);
+        a.save_document(&id, &both[1..], T0 + 3 * MIN).unwrap();
+        let shown = a.document_heads(&id).unwrap();
+        a.save_document(&id, &both, T0 + undone).unwrap();
+        let object = SyncObject::Document(id.clone());
+        let over = adopted(&shown, &a, &id);
+        assert_eq!(over.blocks.get("x"), Some(&None));
+        assert_eq!(a.last_foreign_device(&object, &over).unwrap(), None);
+        // Schreibt B danach weiter, kam es von dort.
+        pull(&a, &mut b);
+        let on_b = [para("x", "von B!"), para("y", "y")];
+        b.save_document(&id, &on_b, T0 + 30 * MIN).unwrap();
+        pull(&b, &mut a);
+        let over = adopted(&shown, &a, &id);
+        let device = a.last_foreign_device(&object, &over).unwrap();
+        assert_eq!(device.as_deref(), Some("dev-b"));
     }
 }
 

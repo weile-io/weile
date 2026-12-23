@@ -1412,7 +1412,60 @@ async fn a_choice_settles_the_conflict_on_both_devices() {
     }
     let e = b.choose(&on_b, 0).unwrap_err();
     assert_eq!(e.kind, Kind::Settled);
-    assert_eq!(e.message, "Schon auf einem anderen Gerät entschieden.");
+    assert_eq!(e.message, "Das ist schon entschieden.");
+}
+
+/// Dort in den Papierkorb gelegt, hier aus der alten Ansicht gewählt: Die Notiz bleibt überall im Papierkorb. Zahl und
+/// Liste stimmen immer überein.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_does_not_take_a_note_out_of_the_trash() {
+    let (a, b, id) = diverged(save("von A"), save("von B")).await;
+    let shows = |r: &Rig, n: usize| {
+        let listed = r.conflicts().len() == n;
+        listed && r.manager.status().open_conflicts == n
+    };
+    wait("Konflikt", || shows(&a, 1) && shows(&b, 1)).await;
+    let old = b.conflicts().remove(0);
+    let trashed = |r: &Rig| {
+        let s = r.store.lock().unwrap();
+        s.get_meta(&id).unwrap().deleted_at.is_some()
+    };
+    a.store.lock().unwrap().trash(&id, crate::now()).unwrap();
+    wait("auch dort im Papierkorb", || trashed(&b)).await;
+    wait("nichts zu wählen", || shows(&a, 0) && shows(&b, 0)).await;
+    for side in 0..2 {
+        let e = b.choose(&old, side).unwrap_err();
+        assert_eq!(e.kind, Kind::Settled);
+        assert!(e
+            .message
+            .starts_with("Hier hat sich inzwischen etwas geändert."));
+    }
+    same(&a, &b).await;
+    assert!(trashed(&a) && trashed(&b));
+    // Auch ohne Knoten.
+    b.manager.suspend().await;
+    wait("ohne Knoten", || shows(&b, 0)).await;
+    b.manager.start_if_enabled().await;
+    connected(&a, &b).await;
+    a.store.lock().unwrap().restore(&id, crate::now()).unwrap();
+    wait("wieder da", || shows(&a, 1) && shows(&b, 1)).await;
+    let again = b.conflicts().remove(0);
+    b.choose(&again, 1).unwrap();
+    wait("gelöst", || shows(&a, 0) && shows(&b, 0)).await;
+    assert!(!trashed(&a) && !trashed(&b));
+}
+
+/// Ohne Gegenstelle zählt der Zustand selbst.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unpaired_device_counts_what_it_lists() {
+    let (a, b, id) = diverged(save("von A"), save("von B")).await;
+    wait("Konflikt", || b.conflicts().len() == 1).await;
+    same(&a, &b).await;
+    b.manager.leave().await.unwrap();
+    assert!(b.manager.status().peers.is_empty());
+    wait("gezählt", || b.manager.status().open_conflicts == 1).await;
+    b.store.lock().unwrap().trash(&id, crate::now()).unwrap();
+    wait("nicht mehr", || b.manager.status().open_conflicts == 0).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

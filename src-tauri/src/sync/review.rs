@@ -172,19 +172,20 @@ pub fn open_questions(s: &Store) -> Result<BTreeSet<String>> {
 }
 
 /// Was nach dem Einspielen zu melden ist: `restored` und Löschfragen, die nicht in `asked` stehen; danach tun sie es.
+/// Scheitert das Lesen, bleibt `asked`, wie es war.
 pub fn notices(
     s: &Store,
     restored: &[SyncObject],
     asked: &mut BTreeSet<String>,
 ) -> Result<Vec<SyncNotice>> {
     let open = s.purge_questions()?;
-    let before = std::mem::take(asked);
-    asked.extend(open.iter().map(|q| q.deletion_uid.clone()));
+    let now = open.iter().map(|q| q.deletion_uid.clone()).collect();
     let new = open
         .into_iter()
-        .filter(|q| !before.contains(&q.deletion_uid));
+        .filter(|q| !asked.contains(&q.deletion_uid));
     let new: Vec<PurgeQuestion> = new.collect();
     if restored.is_empty() && new.is_empty() {
+        *asked = now;
         return Ok(Vec::new());
     }
     let names = Names::read(s)?;
@@ -214,5 +215,6 @@ pub fn notices(
         object: q.target,
         title: q.title,
     }));
+    *asked = now;
     Ok(out)
 }

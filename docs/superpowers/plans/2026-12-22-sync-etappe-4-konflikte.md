@@ -302,8 +302,8 @@ onAttachmentArrived(h: (hash: string) => void)
 - `device` ist eine Kennung; der Befehl setzt den Namen aus `sync_peers` ein, für das eigene Gerät `null`, für ein
   unbekanntes „einem anderen Gerät“.
 - Nach Wahl und Antwort: `documents-changed` (Person: `""`) und `notify_changed`, damit beides sofort hinübergeht.
-- Ist der Konflikt oder die Frage inzwischen erledigt, liefert der Befehl den Fehler `settled` („Schon auf einem anderen
-  Gerät entschieden.“ / „Already decided on another device.“).
+- Ist der Konflikt oder die Frage inzwischen erledigt, liefert der Befehl den Fehler `settled` („Das ist schon
+  entschieden.“ / „This has already been decided.“).
 - In PROD liefern die Lesebefehle leere Listen.
 
 - [ ] **Step 1: Tests:** Titel und Seiten für Block, Titel, Personenfeld und „gelöscht“; Frage mit leerem Titel;

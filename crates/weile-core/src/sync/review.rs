@@ -9,8 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use super::basis::Mark;
-use super::conflicts::SyncConflict;
-use super::dag::{heads, load_nodes, VersionNode};
+use super::conflicts::{load, SyncConflict, SHOWN};
+use super::dag::{by_uid, collect_strict, heads, load_nodes, VersionNode};
 use super::deletion::{question_for, sha256_lines, target_parts, versions_fingerprint};
 use super::fields::Fields;
 use super::log::ChangeKind;
@@ -74,8 +74,8 @@ pub struct AdoptedOver {
 /// Die Antwort kommt zu spät.
 pub(super) fn settled() -> Error {
     Error::Settled(tr!(
-        "Schon auf einem anderen Gerät entschieden.",
-        "Already decided on another device."
+        "Das ist schon entschieden.",
+        "This has already been decided."
     ))
 }
 
@@ -205,12 +205,17 @@ fn conflict_view(tx: &Transaction, conflict: SyncConflict) -> Result<ConflictVie
     })
 }
 
-/// Steht der Konflikt noch so da, wie ihn der Nutzer sah?
+/// Steht der Konflikt noch so da, wie ihn der Nutzer sah, und das Objekt nicht im Papierkorb?
 pub(super) fn check_conflict(tx: &Transaction, c: &SyncConflict, seen: &str) -> Result<()> {
-    let open = super::conflicts::load(tx, Some(&c.object_id))?;
-    let same = |o: &SyncConflict| o.object_kind == c.object_kind && o.target == c.target;
-    let Some(open) = open.into_iter().find(same) else {
-        return Err(settled());
+    let find = |filter| -> Result<Option<SyncConflict>> {
+        let same = |o: &SyncConflict| o.object_kind == c.object_kind && o.target == c.target;
+        let open = load(tx, Some(&c.object_id), filter)?;
+        Ok(open.into_iter().find(same))
+    };
+    let Some(open) = find(SHOWN)? else {
+        // Im Papierkorb: Die Wahl wäre eine Bearbeitung und holte es heraus.
+        let trashed = find("1")?.is_some();
+        return Err(if trashed { changed() } else { settled() });
     };
     if conflict_view(tx, open)?.seen != seen {
         return Err(changed());
@@ -255,14 +260,22 @@ fn unseen(nodes: Vec<VersionNode>, over: Option<&Heads>) -> Result<Vec<VersionNo
 }
 
 impl Store {
-    /// Offene Konflikte, alle oder nur die eines Objekts, sortiert wie [`Store::sync_conflicts`].
+    /// Offene Konflikte, alle oder nur die eines Objekts, sortiert wie [`Store::sync_conflicts`]. Was im Papierkorb
+    /// liegt, steht erst nach dem Wiederherstellen wieder zur Wahl.
     pub fn conflict_views(&self, object_id: Option<&str>) -> Result<Vec<ConflictView>> {
-        let open = super::conflicts::load(&self.conn, object_id)?;
+        let open = load(&self.conn, object_id, SHOWN)?;
         if open.is_empty() {
             return Ok(Vec::new());
         }
         let tx = self.conn.unchecked_transaction()?;
         open.into_iter().map(|c| conflict_view(&tx, c)).collect()
+    }
+
+    /// Wie viele Konflikte [`Store::conflict_views`] zeigt.
+    pub fn open_conflict_count(&self) -> Result<usize> {
+        let sql = format!("SELECT count(*) FROM sync_conflicts WHERE {SHOWN}");
+        let n: i64 = self.conn.query_row(&sql, [], |r| r.get(0))?;
+        Ok(n as usize)
     }
 
     /// [`Store::purge_questions`] mit Fingerabdruck.
@@ -283,7 +296,15 @@ impl Store {
     ) -> Result<Option<String>> {
         let mut new = Vec::new();
         let mut add = |kind, id: &str, block: Option<&str>, over: Option<&Heads>| -> Result<()> {
-            new.extend(unseen(load_nodes(&self.conn, kind, id, block)?, over)?);
+            let mut nodes = load_nodes(&self.conn, kind, id, block)?;
+            if over.is_none() {
+                // Den Block gab es im Fenster nicht. Vielleicht war er hier gelöscht, und jemand holte ihn zurück.
+                let own = nodes.iter().filter(|n| n.origin == self.device_id());
+                let known = collect_strict(&by_uid(&nodes), &own.collect::<Vec<_>>());
+                let known: BTreeSet<String> = known.into_iter().map(String::from).collect();
+                nodes.retain(|n| !known.contains(&n.uid));
+            }
+            new.extend(unseen(nodes, over)?);
             Ok(())
         };
         match object {

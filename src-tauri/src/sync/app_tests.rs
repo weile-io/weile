@@ -10,16 +10,19 @@ use std::sync::atomic::Ordering::SeqCst;
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::webview::InvokeRequest;
-use tauri::{AppHandle, Manager as _, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Listener as _, Manager as _, RunEvent, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use weile_core::backup::Reason;
 use weile_core::sync::device;
-use weile_core::{Store, SyncPeer};
+use weile_core::{PersonData, Store, SyncPeer};
 use weile_sync::TestHooks;
 
 use super::super::failure::SyncFailureKind as Kind;
 use super::super::keys::MemoryKeys;
 use super::super::{AppSink, ConnectMode, SyncConnected};
-use super::tests::{ends, free_port, local, rig, wait, Dir, Rig};
+use super::tests::{ends, free_port, local, rig, rig_with, wait, Dir, Rig};
 use super::*;
 use crate::db::{CmdError, WriteDb};
 use crate::{agent, backups, library, mail, open_docs, second_backup};
@@ -124,6 +127,10 @@ fn app(hooks: TestHooks) -> App {
 }
 
 fn app_in(env: Env, hooks: TestHooks) -> App {
+    app_with(env, Net { hooks, ..local() })
+}
+
+fn app_with(env: Env, net: Net) -> App {
     let dir = std::env::temp_dir().join(format!("weile-app-{}", device::new_id()));
     let (lib, cfg) = (dir.join("lib"), dir.join("cfg"));
     std::fs::create_dir_all(&lib).unwrap();
@@ -194,7 +201,6 @@ fn app_in(env: Env, hooks: TestHooks) -> App {
     let (handle, main) = rx.recv().unwrap();
     let keys = Arc::new(MemoryKeys::default());
     let paths = handle.clone();
-    let net = Net { hooks, ..local() };
     let manager = Manager::with_net(
         store,
         keys.clone(),
@@ -667,6 +673,127 @@ fn questions_are_shown_and_answered_by_command() {
     );
     let e = x.call("sync_answer_question", answer).unwrap_err();
     assert_eq!(e["kind"], "settled");
+}
+
+/// Wahl und Antwort über die Befehle: Die Fenster erfahren es sofort, das andere Gerät in Sekunden. Von selbst sähe hier
+/// eine Sitzung nur jede Stunde nach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn decisions_by_command_reach_windows_and_the_other_device() {
+    let _one = mail::ONE_TEST.lock().await;
+    let hourly = || Net {
+        poll_ms: 3_600_000,
+        ..local()
+    };
+    let (a, b) = (
+        rig_with(Env::Dev, hourly(), |_| {}),
+        app_with(Env::Dev, hourly()),
+    );
+    let person = |note: &str| PersonData {
+        first_name: "Erika".into(),
+        note: note.into(),
+        ..PersonData::default()
+    };
+    let blocks = |s: &str| -> Vec<weile_core::Block> {
+        serde_json::from_value(serde_json::json!([para("x", s)])).unwrap()
+    };
+    // Je eine Notiz und eine Person mit Konflikt und mit Löschfrage.
+    let (docs, people) = {
+        let mut s = a.store.lock().unwrap();
+        let docs = [(); 2].map(|_| {
+            let id = s.create_topic(crate::now(), TZ, "Notiz").unwrap().id;
+            s.save_document(&id, &blocks("eins"), crate::now()).unwrap();
+            id
+        });
+        let people = [(); 2].map(|_| s.create_person(&person(""), crate::now()).unwrap().id);
+        (docs, people)
+    };
+    let edit = |s: &mut Store, text: &str, n: usize| {
+        for (d, p) in docs.iter().zip(&people).take(n) {
+            s.save_document(d, &blocks(text), crate::now()).unwrap();
+            s.update_person(p, &person(text), crate::now()).unwrap();
+        }
+    };
+    a.manager.enable().await.unwrap();
+    join(&b, &a, || {}).await.unwrap();
+    b.syncs().await;
+    b.manager.suspend().await;
+    {
+        let mut s = a.store.lock().unwrap();
+        edit(&mut s, "von A", 1);
+        s.trash(&docs[1], crate::now()).unwrap();
+        s.purge(&docs[1], crate::now()).unwrap();
+        s.trash_person(&people[1], crate::now()).unwrap();
+        s.purge_person(&people[1], crate::now()).unwrap();
+    }
+    edit(&mut b.store().lock().unwrap(), "von B", 2);
+    b.manager.start_if_enabled().await;
+    let open = |s: &SharedStore| {
+        let s = s.lock().unwrap();
+        let conflicts = s.conflict_views(None).unwrap().len();
+        (conflicts, s.purge_questions().unwrap().len())
+    };
+    wait("alles offen", || {
+        open(&a.store) == (2, 2) && open(&b.store()) == (2, 2)
+    })
+    .await;
+    // Bis das Einspielen gemeldet und nichts mehr unterwegs ist.
+    tokio::time::sleep(CHANGES_EVERY * 3).await;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    for name in [agent::EVENT_CHANGED, super::super::EVENT_CHANGED] {
+        let events = events.clone();
+        b.handle.listen_any(name, move |e| {
+            let payload: Value = serde_json::from_str(e.payload()).unwrap();
+            events.lock().unwrap().push((name, payload));
+        });
+    }
+    let ask = |cmd: &str, args: Value| b.invoke(cmd, args, Some(b.generation())).unwrap();
+    let mut left = (2, 2);
+    for (person, object) in [(false, &docs[0]), (true, &people[0])] {
+        let list = ask("sync_conflicts", serde_json::json!({"objectId": object}));
+        let v = &list[0];
+        let uid = &v["sides"][1]["uid"];
+        let args = serde_json::json!({"conflict": v["conflict"], "seen": v["seen"], "uid": uid});
+        decide(&b, &events, "sync_resolve_conflict", args, person, object);
+        left.0 -= 1;
+        wait("Wahl drüben", || open(&a.store) == left).await;
+        tokio::time::sleep(CHANGES_EVERY).await;
+    }
+    for (kind, object) in [("document", &docs[1]), ("person", &people[1])] {
+        let list = ask("sync_questions", serde_json::json!({}));
+        let target = serde_json::json!({"kind": kind, "id": object});
+        let mut all = list.as_array().unwrap().iter();
+        let q = all.find(|q| q["question"]["target"] == target).unwrap();
+        let args = serde_json::json!({"question": q["question"], "seen": q["seen"], "keep": true});
+        let person = kind == "person";
+        decide(&b, &events, "sync_answer_question", args, person, object);
+        left.1 -= 1;
+        wait("Antwort drüben", || open(&a.store) == left).await;
+        tokio::time::sleep(CHANGES_EVERY).await;
+    }
+    let s = a.store.lock().unwrap();
+    assert_eq!(s.get_document(&docs[0]).unwrap().blocks, blocks("von A"));
+    assert_eq!(s.get_document(&docs[1]).unwrap().blocks, blocks("von B"));
+    assert_eq!(s.get_person(&people[1]).unwrap().data.note, "von B");
+}
+
+/// Ruft den Befehl auf; danach wissen es alle Fenster: Person `""`, Notiz ihre Kennung.
+#[track_caller]
+fn decide(
+    b: &App,
+    events: &Mutex<Vec<(&'static str, Value)>>,
+    cmd: &str,
+    args: Value,
+    person: bool,
+    object: &str,
+) {
+    events.lock().unwrap().clear();
+    b.invoke(cmd, args, Some(b.generation())).unwrap();
+    let id = if person { "" } else { object };
+    let want = [
+        (agent::EVENT_CHANGED, id.into()),
+        (super::super::EVENT_CHANGED, Value::Null),
+    ];
+    assert!(events.lock().unwrap().starts_with(&want), "{events:?}");
 }
 
 /// In PROD gibt es nichts zu entscheiden; woher Übernommenes kam, erfährt die Notiz trotzdem.

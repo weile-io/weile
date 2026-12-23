@@ -1399,7 +1399,7 @@ fn a_second_answer_is_settled() {
         sync(&b, &mut a).unwrap();
         is_settled(
             answer(&mut a, &qa, keep, T0 + 21 * MIN),
-            "Schon auf einem anderen Gerät entschieden.",
+            "Das ist schon entschieden.",
         );
         assert_eq!(b.get_document(&id).is_ok(), !keep);
     }
@@ -1429,7 +1429,7 @@ fn an_answer_is_for_the_deletion_it_was_shown_with() {
     assert_ne!(question(&b).deletion_uid, shown.question.deletion_uid);
     for keep in [true, false] {
         let r = answer(&mut b, &shown, keep, T0 + 24 * MIN);
-        is_settled(r, "Schon auf einem anderen Gerät entschieden.");
+        is_settled(r, "Das ist schon entschieden.");
     }
     assert!(b.get_document(&id).is_ok());
 }

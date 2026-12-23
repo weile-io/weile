@@ -1600,10 +1600,15 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   hit it). If it differs, or if nothing is open any more, the answer fails with `Error::Settled` and nothing is written.
   Exception: "keep" needs only the same deletion, since it takes nothing away. A question does not name a device whose edits
   the deleting device demonstrably had, because one of its own versions covered by the deletion builds on them.
+  **Trash:** a choice is an edit and would take the object out of the trash on all devices. So conflicts of trashed notes and
+  persons are not listed or counted (`open_conflict_count`; `sync_conflicts` still has the rows), and choosing from an older
+  view fails with `Error::Settled`. After restoring they are back.
 - **Which device a change came from (`last_foreign_device`, stage 4):** the caller passes the marks from before it took the
   change over, only for what became different. Every version these marks do not contain is new; the newest one from another device
   names it, and if there is none, the change was made on this device. The newest version of the object would be wrong: it is
-  often the user's own save.
+  often the user's own save. For a block the window did not have, versions that one of this device's own builds on do not
+  count: it may be back after a deletion that was undone here. The price: a new block from elsewhere that was also edited
+  here in another window, before this one took it over, reads as a change from another window.
 - **Packages (`package`):** `ChangePackage {format, schema_version, library_id, from_device,
   covers, entries}`; `covers` is the version vector the sender covers with it (also for held
   entries). `export_changes(known, limit)` takes log entries after the vector, by `seq` per device
@@ -1951,10 +1956,12 @@ checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md
   changes come as `documents-changed` (one per document, `""` once for more than 20; collected for a
   second) and `calendar-changed`. `attachment-arrived` names the hash of a file that can now be loaded.
   `sync-notice` tells once that an edit from elsewhere took something out of the trash or that there is a new deletion
-  question; questions that were open before the node started are only in the list.
+  question; questions that were open before the node started are only in the list. If reading what to tell fails, it is tried
+  again after 5 s at the latest, and nothing is lost or told twice while the node runs.
 - **Conflicts and deletion questions** (`sync/review.rs`): `sync_conflicts`, `sync_resolve_conflict`, `sync_questions`,
   `sync_answer_question` and `sync_adopted_from` put names in place of device IDs. `null` is this device; a removed
-  one, one known only through a third and one without a name read "another device". A late answer fails with the kind `settled`. These commands work
+  one, one known only through a third and one without a name read "another device". A late answer fails with the kind `settled`.
+  Number and list agree: neither has what is in the trash (6.21a). These commands work
   from note windows too and need no running node; a decision made while sync is off goes out later. PROD lists are empty.
 - **Quitting** cancels a join while that is still possible and waits at most 2 s for the node. If the
   app ends while attachments are still missing, the next start fetches them.

@@ -81,6 +81,8 @@ const STATUS_WAIT: Duration = Duration::from_millis(50);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// Kleinster Abstand zwischen zwei Meldungen über Eingespieltes.
 const CHANGES_EVERY: Duration = Duration::from_secs(1);
+/// Waren die Hinweise nicht zu lesen, kommt der nächste Versuch spätestens nach dieser Zeit.
+const NOTICES_RETRY: Duration = Duration::from_secs(5);
 /// Belegter Port: erste und längste Wartezeit bis zum nächsten Versuch; dazwischen verdoppelt sie sich.
 const PORT_RETRY: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(60));
 /// Höchstlänge (Zeichen) des Gerätenamens, wie in `weile-sync`.
@@ -117,6 +119,8 @@ struct Net {
     gap: Duration,
     /// Belegter Port: erste und längste Wartezeit bis zum nächsten Versuch.
     port_retry: (Duration, Duration),
+    /// `weile_sync::Config::poll_ms`
+    poll_ms: u64,
     /// Testhaken des Netzkerns, für Knoten und Beitritt.
     hooks: weile_sync::TestHooks,
 }
@@ -446,6 +450,7 @@ impl Manager {
             discover: mdns.then(|| Arc::new(search) as Discover),
             gap: Duration::ZERO,
             port_retry: PORT_RETRY,
+            poll_ms: weile_sync::DEFAULT_POLL_MS,
             hooks: Default::default(),
         };
         Self::with_net(store, keys, sink, Box::new(paths), env, net)
@@ -1105,6 +1110,7 @@ impl Inner {
         );
         let (events, rx) = mpsc::unbounded_channel();
         config.events = Some(events);
+        config.poll_ms = self.net.poll_ms;
         config.test = self.net.hooks.clone();
         // Vor dem Start: Was danach dazukommt, ist neu und wird gemeldet.
         let read = |s: &mut Store| review::open_questions(s).map_err(|e| e.to_string());
@@ -1267,7 +1273,7 @@ impl Inner {
         };
         let (open_conflicts, open_questions) = match peers.first() {
             Some(p) => (p.open_conflicts, p.open_questions),
-            None => (s.sync_conflicts()?.len(), s.purge_questions()?.len()),
+            None => (s.open_conflict_count()?, s.purge_questions()?.len()),
         };
         Ok(View {
             settings: load_settings(s, self.env, &self.host)?,
@@ -1346,7 +1352,7 @@ fn resting_peers(s: &Store) -> weile_core::Result<Vec<PeerStatus>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let (open_conflicts, open_questions) = (s.sync_conflicts()?.len(), s.purge_questions()?.len());
+    let (open_conflicts, open_questions) = (s.open_conflict_count()?, s.purge_questions()?.len());
     let status = |p: weile_core::SyncPeer| PeerStatus {
         device_id: p.device_id,
         name: p.name,
@@ -1449,9 +1455,14 @@ async fn forward(
 ) {
     let mut next = tokio::time::Instant::now();
     loop {
+        let due = if changes.new.is_empty() {
+            changes.retry
+        } else {
+            Some(next)
+        };
         let event = tokio::select! {
             e = events.recv() => e,
-            _ = tokio::time::sleep_until(next), if !changes.new.is_empty() => {
+            _ = tokio::time::sleep_until(due.unwrap_or(next)), if due.is_some() => {
                 changes.emit(&*sink).await;
                 next = tokio::time::Instant::now() + CHANGES_EVERY;
                 continue;
@@ -1471,8 +1482,17 @@ struct Changes {
     store: SharedStore,
     /// Löschungen, nach denen schon gefragt ist (`review::notices`).
     asked: BTreeSet<String>,
+    /// Aus dem Papierkorb geholt und noch nicht gemeldet.
+    restored: Vec<SyncObject>,
+    /// Das Lesen der Hinweise scheiterte: Dann wird es noch einmal versucht.
+    retry: Option<tokio::time::Instant>,
+    /// [`review::notices`]
+    read: ReadNotices,
     new: Imports,
 }
+
+type ReadNotices =
+    fn(&Store, &[SyncObject], &mut BTreeSet<String>) -> weile_core::Result<Vec<SyncNotice>>;
 
 #[derive(Default)]
 struct Imports {
@@ -1529,8 +1549,14 @@ impl Imports {
 
 impl Changes {
     fn new(store: SharedStore, asked: BTreeSet<String>) -> Self {
-        let new = Imports::default();
-        Self { store, asked, new }
+        Self {
+            store,
+            asked,
+            restored: Vec::new(),
+            retry: None,
+            read: review::notices,
+            new: Imports::default(),
+        }
     }
 
     async fn emit(&mut self, sink: &dyn Sink) {
@@ -1549,30 +1575,43 @@ impl Changes {
         }
         if new.any {
             sink.emit(SyncEvent::Status);
-            for notice in self.notices(new.restored).await {
+        }
+        for o in new.restored {
+            if !self.restored.contains(&o) {
+                self.restored.push(o);
+            }
+        }
+        if new.any || self.retry.is_some() {
+            for notice in self.notices().await {
                 sink.emit(SyncEvent::Notice(notice));
             }
         }
     }
 
-    /// Liest neben dem Knoten her; auf die Bibliothek wartet nur diese Aufgabe.
-    async fn notices(&mut self, restored: Vec<SyncObject>) -> Vec<SyncNotice> {
-        let (store, mut asked) = (self.store.clone(), std::mem::take(&mut self.asked));
+    /// Liest neben dem Knoten her; auf die Bibliothek wartet nur diese Aufgabe. Scheitert es, bleibt alles zu melden.
+    async fn notices(&mut self) -> Vec<SyncNotice> {
+        let (store, read) = (self.store.clone(), self.read);
+        let (restored, mut asked) = (self.restored.clone(), self.asked.clone());
         let read = spawn_blocking(move || {
-            let found = match store.lock() {
-                Ok(s) => review::notices(&s, &restored, &mut asked).map_err(|e| e.to_string()),
-                Err(_) => Err(tr!("Datenbank gesperrt", "Database locked")),
-            };
-            (found, asked)
+            let s = store
+                .lock()
+                .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+            let found = read(&s, &restored, &mut asked).map_err(|e| e.to_string())?;
+            Ok::<_, String>((found, asked))
         });
-        let Ok((found, asked)) = read.await else {
-            return Vec::new();
-        };
-        self.asked = asked;
-        found.unwrap_or_else(|e| {
-            eprintln!("Hinweise zum Abgleich nicht gelesen: {e}");
-            Vec::new()
-        })
+        match read.await.unwrap_or_else(|e| Err(e.to_string())) {
+            Ok((found, asked)) => {
+                self.asked = asked;
+                self.restored.clear();
+                self.retry = None;
+                found
+            }
+            Err(e) => {
+                eprintln!("Hinweise zum Abgleich nicht gelesen: {e}");
+                self.retry = Some(tokio::time::Instant::now() + NOTICES_RETRY);
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -1651,7 +1690,7 @@ mod tests {
     use std::time::Instant;
 
     use weile_core::sync::device;
-    use weile_core::{SyncPeer, LIBRARY_ID_SETTING};
+    use weile_core::{Error, SyncPeer, LIBRARY_ID_SETTING};
     use weile_sync::library_hash;
 
     use super::super::keys::MemoryKeys;
@@ -1793,6 +1832,7 @@ mod tests {
             discover: None,
             gap: Duration::ZERO,
             port_retry: PORT_RETRY,
+            poll_ms: weile_sync::DEFAULT_POLL_MS,
             hooks: Default::default(),
         }
     }
@@ -2930,6 +2970,114 @@ mod tests {
         changes.emit(&log).await;
         let want = [SyncEvent::AttachmentArrived("h".into())];
         assert_eq!(*log.events.lock().unwrap(), want);
+    }
+
+    /// Eine offene Löschfrage und eine Notiz, die aus dem Papierkorb kam.
+    fn to_report(s: &mut Store) -> NodeEvent {
+        let new = |s: &mut Store, title| s.create_topic(1, "UTC", title).unwrap().id;
+        let (purged, restored) = (new(s, "weg"), new(s, "zurück"));
+        s.ensure_library_id().unwrap();
+        let library = s.library_id().unwrap().unwrap();
+        let mut b = Store::open_in_memory().unwrap().with_device("b").unwrap();
+        b.set_setting(LIBRARY_ID_SETTING, &library.into()).unwrap();
+        let pull = |from: &Store, to: &mut Store| {
+            let pkg = from.export_changes(&to.version_vector().unwrap(), usize::MAX);
+            to.import_changes(&pkg.unwrap(), 10).unwrap();
+        };
+        pull(s, &mut b);
+        s.trash(&purged, 20).unwrap();
+        s.purge(&purged, 21).unwrap();
+        b.set_title(&purged, "geändert", 22).unwrap();
+        pull(&b, s);
+        NodeEvent::Imported {
+            documents: vec![],
+            people: vec![],
+            removed: vec![],
+            restored_from_trash: vec![SyncObject::Document(restored)],
+            calendars: false,
+        }
+    }
+
+    fn reported(log: &Log) -> Vec<review::SyncNoticeKind> {
+        let events = log.events.lock().unwrap();
+        let kinds = events.iter().filter_map(|e| match e {
+            SyncEvent::Notice(n) => Some(n.kind),
+            _ => None,
+        });
+        kinds.collect()
+    }
+
+    /// Scheitert das Lesen oder stürzt es ab, kommt jeder Hinweis später, und keiner zweimal.
+    #[tokio::test(start_paused = true)]
+    async fn unread_notices_are_reported_later() {
+        use review::SyncNoticeKind::{Question, RestoredFromTrash};
+        let fails: ReadNotices = |s, restored, asked| {
+            review::notices(s, restored, asked)?;
+            Err(Error::Invalid("Testhaken".into()))
+        };
+        let panics: ReadNotices = |_, _, _| panic!("Testhaken");
+        for read in [fails, panics] {
+            // Schon gefragt: Nur, was aus dem Papierkorb kam, ist neu.
+            for asked in [true, false] {
+                let s = Store::open_in_memory().unwrap().with_device("a");
+                let store = Arc::new(Mutex::new(s.unwrap()));
+                let event = to_report(&mut store.lock().unwrap());
+                let known = if asked {
+                    review::open_questions(&store.lock().unwrap()).unwrap()
+                } else {
+                    BTreeSet::new()
+                };
+                let mut changes = Changes::new(store.clone(), known);
+                changes.read = read;
+                let log = Arc::new(Log::default());
+                changes.new.add(event);
+                changes.emit(&*log).await;
+                assert_eq!(reported(&log), []);
+                changes.read = review::notices;
+                store.clear_poison();
+                // Es kommt auch, wenn nichts mehr eingespielt wird.
+                let (tx, rx) = mpsc::unbounded_channel();
+                let forwarding = tokio::spawn(forward(rx, changes, log.clone(), Arc::default()));
+                tokio::time::sleep(NOTICES_RETRY * 2).await;
+                let mut want = vec![RestoredFromTrash];
+                want.extend((!asked).then_some(Question));
+                assert_eq!(reported(&log), want);
+                tx.send(imported(&["x"])).unwrap();
+                drop(tx);
+                forwarding.await.unwrap();
+                assert_eq!(reported(&log), want);
+            }
+        }
+    }
+
+    /// Scheitert erst ein späteres Lesen, gilt die Frage nicht als gemeldet.
+    #[test]
+    fn a_question_is_not_asked_until_everything_is_read() {
+        let r = rig();
+        let mut s = r.store.lock().unwrap();
+        to_report(&mut s);
+        let mut asked = BTreeSet::new();
+        let db = rusqlite::Connection::open(r.dir().join("lib/weile.db")).unwrap();
+        db.execute_batch("ALTER TABLE sync_peers RENAME TO weg")
+            .unwrap();
+        assert!(review::notices(&s, &[], &mut asked).is_err());
+        assert_eq!(asked, BTreeSet::new());
+    }
+
+    /// Was bis zur Meldung wieder im Papierkorb liegt oder endgültig gelöscht ist, wird nicht gemeldet.
+    #[test]
+    fn a_note_trashed_again_is_not_reported() {
+        let mut s = Store::open_in_memory().unwrap().with_device("a").unwrap();
+        let id = s.create_topic(1, "UTC", "zurück").unwrap().id;
+        let notices = |s: &Store| {
+            let object = SyncObject::Document(id.clone());
+            review::notices(s, &[object], &mut BTreeSet::new()).unwrap()
+        };
+        assert_eq!(notices(&s).len(), 1);
+        s.trash(&id, 2).unwrap();
+        assert_eq!(notices(&s), []);
+        s.purge(&id, 3).unwrap();
+        assert_eq!(notices(&s), []);
     }
 
     fn memory() -> SharedStore {

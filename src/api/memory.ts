@@ -2,7 +2,7 @@ import { t } from '../i18n';
 import { applyTaskEdit, blockKey, exactKey, extractBlocks, findTasks, normalizeTag, structureKey, TASK_TYPE, taskEditApplied } from '../lib/blocks';
 import { displayName, fold, normalizePerson, personData, searchText, sortKey } from '../lib/people';
 import { applyInput, arrange, blockFields, blockOf, changedFields, knows, knowsAll, markOf, parseMark, stamp, withWrite, type Fields, type Other, type Stamps } from './memoryMarks';
-import { memoryReview, type PurgeThere } from './memoryReview';
+import { failure, memoryReview, type PurgeThere } from './memoryReview';
 import {
   HIT_END,
   HIT_START,
@@ -523,10 +523,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     object: ({ kind, id }) => {
       if (kind === 'person') {
         const e = people.get(id) ?? parkedPeople.get(id);
-        return e ? { title: e.person.displayName, state: markOf(e.stamps), at: e.person.updatedAt } : null;
+        return e ? { title: e.person.displayName, state: markOf(e.stamps), at: e.person.updatedAt, trashed: e.person.deletedAt !== null } : null;
       }
       const e = docs.get(id) ?? parkedDocs.get(id);
-      return e ? { title: e.meta.title, state: `${e.lastWrite} ${markOf(e.stamps.meta)}`, at: e.meta.updatedAt } : null;
+      return e ? { title: e.meta.title, state: `${e.lastWrite} ${markOf(e.stamps.meta)}`, at: e.meta.updatedAt, trashed: e.meta.deletedAt !== null } : null;
     },
     fields: (kind, id, target) => {
       const person = people.get(id)?.person;
@@ -535,6 +535,12 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       if (kind === 'document') return e ? { title: e.meta.title } : null;
       const block = findBlock(e?.blocks ?? [], target);
       return block ? blockFields(block) : null;
+    },
+    writer: (kind, id, target, keys) => {
+      const e = docs.get(id);
+      const stamps = kind === 'person' ? people.get(id)?.stamps : kind === 'document' ? e?.stamps.meta : e?.stamps.blocks.get(target);
+      const written = [...(stamps ?? [])].filter(([k]) => !keys || keys.includes(k)).map(([, s]) => s);
+      return written.sort((a, b) => b.at - a.at)[0]?.by ?? null;
     },
   });
   const conflict = (kind: 'block' | 'document' | 'person', id: string, block: string | null, others: Other[]) => {
@@ -552,6 +558,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   };
   /** In PROD gibt es keinen Abgleich. */
   const noSync = () => sync?.available === false;
+  const needSync = () => {
+    if (noSync()) throw failure('not_available', t('Sync gibt es in dieser Version noch nicht.'));
+  };
   const headsOf = (e: Entry): DocumentHeads => ({
     meta: markOf(e.stamps.meta),
     structure: markOf(e.stamps.structure),
@@ -1258,6 +1267,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return noSync() ? [] : review.conflicts(objectId);
     },
     async syncResolveConflict({ conflict: c, seen }, uid) {
+      needSync();
       const { values } = review.choose(c, seen, uid);
       const object: SyncObject = { kind: c.objectKind === 'person' ? 'person' : 'document', id: c.objectId };
       if (object.kind === 'person') {
@@ -1278,6 +1288,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return noSync() ? [] : review.questions();
     },
     async syncAnswerQuestion({ question: { target, deletionUid }, seen }, keep) {
+      needSync();
       review.answer(target, deletionUid, seen, keep);
       move(target.id, parkedDocs, docs);
       move(target.id, parkedPeople, people);
