@@ -120,6 +120,10 @@ impl App {
 
 /// App mit offener Bibliothek, eingeschaltetem Agenten und einem Hauptfenster.
 fn app(hooks: TestHooks) -> App {
+    app_in(Env::Dev, hooks)
+}
+
+fn app_in(env: Env, hooks: TestHooks) -> App {
     let dir = std::env::temp_dir().join(format!("weile-app-{}", device::new_id()));
     let (lib, cfg) = (dir.join("lib"), dir.join("cfg"));
     std::fs::create_dir_all(&lib).unwrap();
@@ -155,7 +159,12 @@ fn app(hooks: TestHooks) -> App {
                 crate::archive_closed_tasks,
                 crate::set_setting,
                 crate::open_doc_window,
-                crate::show_in_main
+                crate::show_in_main,
+                super::super::sync_conflicts,
+                super::super::sync_resolve_conflict,
+                super::super::sync_questions,
+                super::super::sync_answer_question,
+                super::super::sync_adopted_from
             ])
             .build(context)
             .unwrap();
@@ -191,7 +200,7 @@ fn app(hooks: TestHooks) -> App {
         keys.clone(),
         Arc::new(AppSink::new(&handle)),
         Box::new(move || super::super::paths(&paths)),
-        Env::Dev,
+        env,
         net,
     );
     handle.manage::<super::super::State>(manager.clone());
@@ -500,7 +509,11 @@ fn task(id: &str, content: Value, checked: bool) -> Value {
 }
 
 fn shared(blocks: Value) -> Shared {
-    let app = app(TestHooks::default());
+    shared_in(Env::Dev, blocks)
+}
+
+fn shared_in(env: Env, blocks: Value) -> Shared {
+    let app = app_in(env, TestHooks::default());
     let store = app.store();
     let mut s = store.lock().unwrap();
     s.ensure_library_id().unwrap();
@@ -576,6 +589,131 @@ impl Shared {
         let s = store.lock().unwrap();
         s.sync_conflicts().unwrap().len()
     }
+}
+
+/// Ansehen und wählen geht auch aus einem Notizfenster; ein veraltetes Fenster wird abgewiesen.
+#[test]
+fn conflicts_are_shown_and_chosen_by_command() {
+    let x = shared(serde_json::json!([para("a", "eins")]));
+    let loaded = x.load();
+    x.there(|s, id| {
+        let mut blocks = s.get_document(id).unwrap().blocks;
+        blocks[0].content = Some(text("von B"));
+        s.save_document(id, &blocks, crate::now()).unwrap();
+    });
+    assert_eq!(
+        x.call("sync_conflicts", serde_json::json!({})).unwrap(),
+        serde_json::json!([])
+    );
+    let sent = serde_json::json!([para("a", "von hier")]);
+    x.save(sent, base(&loaded, vec![edited(&loaded, "a")]));
+    let args = serde_json::json!({"objectId": x.id});
+    let library = Some(x.app.generation());
+    let note = |cmd: &str, args: Value, library| x.app.invoke_in("doc-1", cmd, args, library);
+    let list = note("sync_conflicts", args, library).unwrap();
+    let v = &list[0];
+    assert_eq!(
+        (
+            v["sides"][0]["device"].clone(),
+            v["sides"][1]["device"].clone()
+        ),
+        (Value::Null, "B".into())
+    );
+    assert_eq!(v["sides"][1]["block"]["content"], text("von B"));
+    assert_eq!(v["fields"], serde_json::json!(["content"]));
+    let choice = serde_json::json!({"conflict": v["conflict"], "seen": v["seen"], "uid": v["sides"][1]["uid"]});
+    let e = note("sync_resolve_conflict", choice.clone(), Some(0)).unwrap_err();
+    assert_eq!(e["kind"], "library_replaced");
+    note("sync_resolve_conflict", choice.clone(), library).unwrap();
+    assert_eq!(x.load()["blocks"][0]["content"], text("von B"));
+    let e = note("sync_resolve_conflict", choice, library).unwrap_err();
+    assert_eq!(e["kind"], "settled");
+}
+
+#[test]
+fn questions_are_shown_and_answered_by_command() {
+    let x = shared(serde_json::json!([para("a", "eins")]));
+    {
+        let store = x.app.store();
+        let mut s = store.lock().unwrap();
+        s.trash(&x.id, crate::now()).unwrap();
+        s.purge(&x.id, crate::now()).unwrap();
+        let mut other = x.other.borrow_mut();
+        let mut blocks = other.get_document(&x.id).unwrap().blocks;
+        blocks[0].content = Some(text("von B"));
+        other.save_document(&x.id, &blocks, crate::now()).unwrap();
+        let pkg = other.export_changes(&s.version_vector().unwrap(), usize::MAX);
+        s.import_changes(&pkg.unwrap(), crate::now()).unwrap();
+    }
+    let list = x.call("sync_questions", serde_json::json!({})).unwrap();
+    let q = &list[0];
+    assert_eq!(
+        q["question"]["target"],
+        serde_json::json!({"kind": "document", "id": x.id})
+    );
+    assert_eq!(
+        (&q["question"]["title"], &q["question"]["presentHere"]),
+        (&"".into(), &false.into())
+    );
+    assert_eq!(
+        (&q["deletedBy"], &q["editedBy"]),
+        (&Value::Null, &serde_json::json!(["B"]))
+    );
+    let answer = serde_json::json!({"question": q["question"], "seen": q["seen"], "keep": false});
+    x.call("sync_answer_question", answer.clone()).unwrap();
+    assert_eq!(
+        x.call("sync_questions", serde_json::json!({})).unwrap(),
+        serde_json::json!([])
+    );
+    let e = x.call("sync_answer_question", answer).unwrap_err();
+    assert_eq!(e["kind"], "settled");
+}
+
+/// In PROD gibt es nichts zu entscheiden; woher Übernommenes kam, erfährt die Notiz trotzdem.
+#[test]
+fn prod_shows_no_conflicts_but_names_the_other_window() {
+    let x = shared_in(Env::Prod, serde_json::json!([para("a", "eins")]));
+    let loaded = x.load();
+    for s in ["Fenster zwei", "Fenster eins"] {
+        let sent = serde_json::json!([para("a", s)]);
+        x.save(sent, base(&loaded, vec![edited(&loaded, "a")]));
+    }
+    assert_eq!(x.conflicts(), 1);
+    assert_eq!(
+        x.call("sync_conflicts", serde_json::json!({})).unwrap(),
+        serde_json::json!([])
+    );
+    assert_eq!(
+        x.call("sync_questions", serde_json::json!({})).unwrap(),
+        serde_json::json!([])
+    );
+    let c = {
+        let store = x.app.store();
+        let c = store.lock().unwrap().sync_conflicts().unwrap().remove(0);
+        c
+    };
+    let args = serde_json::json!({"conflict": c, "seen": "", "uid": c.winner_uid});
+    assert_eq!(
+        x.call("sync_resolve_conflict", args).unwrap_err()["kind"],
+        "not_available"
+    );
+    let from = |over: Value| {
+        let object = serde_json::json!({"kind": "document", "id": x.id});
+        x.call(
+            "sync_adopted_from",
+            serde_json::json!({"object": object, "over": over}),
+        )
+    };
+    let over = serde_json::json!({"blocks": {"a": loaded["heads"]["blocks"]["a"]}});
+    assert_eq!(from(over).unwrap(), Value::Null);
+    let loaded = x.load();
+    x.there(|s, id| {
+        s.set_title(id, "Titel von B", crate::now()).unwrap();
+    });
+    assert_eq!(
+        from(serde_json::json!({"meta": loaded["heads"]["meta"]})).unwrap(),
+        "B"
+    );
 }
 
 /// Bearbeiteter Block, wie der Editor ihn in `loaded` sah.

@@ -853,11 +853,13 @@ fn target_entries(s: &Store, target: &SyncObject) -> (usize, i64) {
 /// A legt an, B bearbeitet nach 10 s (seine Uhr geht um `lag` nach) und schreibt noch eine Notiz, A
 /// bearbeitet nach 20 s: Die älteste Version wird fortgeschrieben und ihr `hlc` größer als der von
 /// B's Bearbeitung. A löscht endgültig, C antwortet ohne B „behalten“ und löscht dann selbst.
+/// `first_to_b`: B kennt da schon, was C hat. Ergebnis: `edited_by` der Frage bei B.
 fn purge_after_coalesced_root(
     create: impl Fn(&mut Store, i64) -> SyncObject,
     edit: impl Fn(&mut Store, &SyncObject, &str, i64),
     lag: i64,
-) {
+    first_to_b: bool,
+) -> Vec<String> {
     const SEC: i64 = 1_000;
     let (d, mut a, _) = pair();
     let t = T0 + MIN;
@@ -880,15 +882,20 @@ fn purge_after_coalesced_root(
     let q = question(&c);
     c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
     stream(&c, &mut a);
+    if first_to_b {
+        stream(&c, &mut b);
+    }
     let before = target_entries(&b, &target);
     remove(&mut c, &target, T0 + 25 * MIN);
     stream(&c, &mut b);
     assert_eq!(target_entries(&b, &target).0, before.0);
     // „dev-a“ darf mit dastehen: Wegen dessen fortgeschriebener Version fehlt auch dort eine Nummer.
-    assert!(question(&b).edited_by.contains(&"dev-b".to_string()));
+    let edited_by = question(&b).edited_by;
+    assert!(edited_by.contains(&"dev-b".to_string()));
+    edited_by
 }
 
-fn person_edit_before_coalesced_root(lag: i64) {
+fn person_edit_before_coalesced_root(lag: i64, first_to_b: bool) -> Vec<String> {
     purge_after_coalesced_root(
         |s, now| SyncObject::Person(s.create_person(&person("Ada", "neu"), now).unwrap().id),
         |s, target, text, now| {
@@ -898,19 +905,26 @@ fn person_edit_before_coalesced_root(lag: i64) {
             s.update_person(id, &person(text, text), now).unwrap();
         },
         lag,
-    );
+        first_to_b,
+    )
+}
+
+/// C hat auf die Fassung von A aufgesetzt, und das ist hier bekannt: A hat nichts, was C beim Löschen nicht kannte.
+#[test]
+fn second_purge_does_not_name_a_device_whose_edit_it_continued() {
+    assert_eq!(person_edit_before_coalesced_root(0, true), ["dev-b"]);
 }
 
 #[test]
 fn second_purge_asks_about_a_person_edited_before_the_root_was_extended() {
-    person_edit_before_coalesced_root(0);
+    person_edit_before_coalesced_root(0, false);
 }
 
 /// B's Uhr geht nach: Seine Bearbeitung trägt dieselbe Millisekunde wie das Anlegen auf A,
 /// dessen genauer `hlc` durch das Fortschreiben verloren ist.
 #[test]
 fn second_purge_asks_about_an_edit_from_a_slow_clock() {
-    person_edit_before_coalesced_root(MIN);
+    person_edit_before_coalesced_root(MIN, false);
 }
 
 #[test]
@@ -929,6 +943,7 @@ fn second_purge_asks_about_a_note_edited_before_the_root_was_extended() {
             s.save_document(id, &[para("b0", text)], now).unwrap();
         },
         0,
+        false,
     );
 }
 
@@ -1339,5 +1354,108 @@ fn a_coalesced_start_stays_the_first() {
     wishes_converge(&mut [&mut a, &mut b], &id);
     for s in [&a, &b] {
         assert_eq!(order(s, &id), ["neu", "z", "y", "x", "w"]);
+    }
+}
+
+// ------------------------------------------------------------------ Beantworten, was man sah (review.rs)
+
+fn question_view(s: &Store) -> QuestionView {
+    let mut all = s.question_views().unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+fn answer(s: &mut Store, v: &QuestionView, keep: bool, now: i64) -> Result<()> {
+    s.answer_shown_question(&v.question, &v.seen, keep, now)
+}
+
+#[track_caller]
+fn is_settled(r: Result<()>, text: &str) {
+    match r {
+        Err(Error::Settled(t)) => assert!(t.starts_with(text), "{t}"),
+        r => panic!("{r:?}"),
+    }
+}
+
+/// Auf A gibt es nur noch B's Block, keinen Titel.
+#[test]
+fn a_question_can_have_no_title() {
+    let (_d, a, b, _) = purge_vs_edit();
+    let v = question_view(&a);
+    assert_eq!(
+        (v.question.title.as_str(), v.question.present_here),
+        ("", false)
+    );
+    assert_eq!(v.question, question(&a));
+    assert!(question_view(&b).question.present_here);
+}
+
+#[test]
+fn a_second_answer_is_settled() {
+    for keep in [true, false] {
+        let (_d, mut a, mut b, id) = purge_vs_edit();
+        let (qa, qb) = (question_view(&a), question_view(&b));
+        answer(&mut b, &qb, !keep, T0 + 20 * MIN).unwrap();
+        sync(&b, &mut a).unwrap();
+        is_settled(
+            answer(&mut a, &qa, keep, T0 + 21 * MIN),
+            "Schon auf einem anderen Gerät entschieden.",
+        );
+        assert_eq!(b.get_document(&id).is_ok(), !keep);
+    }
+}
+
+/// Drüben behalten und dann noch einmal gelöscht: Die alte Antwort gilt nicht für die neue Frage.
+#[test]
+fn an_answer_is_for_the_deletion_it_was_shown_with() {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins"]);
+    let target = SyncObject::Document(id.clone());
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    for s in [&mut b, &mut c] {
+        s.save_document(&id, &[para("b0", "danach")], T0 + 5 * MIN)
+            .unwrap();
+    }
+    remove(&mut a, &target, T0 + 6 * MIN);
+    stream(&a, &mut b);
+    stream(&a, &mut c);
+    let shown = question_view(&b);
+    let on_c = question_view(&c);
+    answer(&mut c, &on_c, true, T0 + 20 * MIN).unwrap();
+    remove(&mut c, &target, T0 + 21 * MIN);
+    stream(&c, &mut b);
+    assert_ne!(question(&b).deletion_uid, shown.question.deletion_uid);
+    for keep in [true, false] {
+        let r = answer(&mut b, &shown, keep, T0 + 24 * MIN);
+        is_settled(r, "Schon auf einem anderen Gerät entschieden.");
+    }
+    assert!(b.get_document(&id).is_ok());
+}
+
+/// Nach dem Zeigen kam noch eine Bearbeitung: „Löschen“ galt ihr nicht, „Behalten“ schadet ihr nicht.
+#[test]
+fn only_what_was_shown_is_purged() {
+    for keep in [true, false] {
+        let (_d, mut a, mut b, id) = purge_vs_edit();
+        let v = question_view(&a);
+        b.save_document(
+            &id,
+            &[para("b0", "eins"), para("b1", "noch neuer")],
+            T0 + 20 * MIN,
+        )
+        .unwrap();
+        sync(&b, &mut a).unwrap();
+        assert_eq!(question(&a), v.question);
+        let r = answer(&mut a, &v, keep, T0 + 21 * MIN);
+        if keep {
+            r.unwrap();
+        } else {
+            is_settled(r, "Hier hat sich inzwischen etwas geändert.");
+            let v = question_view(&a);
+            answer(&mut a, &v, false, T0 + 22 * MIN).unwrap();
+        }
+        assert!(a.purge_questions().unwrap().is_empty());
     }
 }

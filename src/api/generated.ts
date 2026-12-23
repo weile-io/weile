@@ -15,6 +15,15 @@ url: string,
  */
 takenAt: string | null, };
 
+/**
+ * Marken von vor einer Übernahme, nur von dem, was dabei anders wurde. Je Block `None`: Es gab ihn hier nicht.
+ */
+export type AdoptedOver = { 
+/**
+ * Titel und Metadaten bzw. die Person.
+ */
+meta?: string, structure?: string, blocks: { [key in string]: string | null }, };
+
 export type AgentLogEntry = { id: number, at: number, tool: string, 
 /**
  * Angaben des Aufrufs (JSON, gekürzt).
@@ -160,6 +169,57 @@ export type CalendarEvent = { calendarId: string, calendarName: string, uid: str
  * Notiz zu diesem Termin (nicht im Papierkorb), falls schon angelegt.
  */
 noteId: string | null, };
+
+/**
+ * Eine Fassung, die zur Wahl steht, siehe `weile_core::ConflictSide`.
+ */
+export type ConflictSide = { 
+/**
+ * Für `syncResolveConflict`.
+ */
+uid: string, 
+/**
+ * `null`: dieses Gerät.
+ */
+device: string | null, 
+/**
+ * Letzte Bearbeitung der Fassung.
+ */
+at: number, 
+/**
+ * Das steht gerade da.
+ */
+current: boolean, 
+/**
+ * Der ganze Block ohne Unterblöcke; `null`: gelöscht (nur bei `conflict.kind` „deleted“) oder kein Block.
+ */
+block: BlockJson | null, 
+/**
+ * Titel bzw. Wert des Personenfelds (Listen: ein Eintrag je Zeile, Geburtstag wie gespeichert).
+ */
+text: string | null, };
+
+/**
+ * Ein offener Konflikt.
+ */
+export type ConflictView = { conflict: SyncConflict, 
+/**
+ * Titel der Notiz bzw. Name der Person; kann leer sein.
+ */
+title: string, 
+/**
+ * Jedes mögliche Ergebnis einmal, das gezeigte zuerst.
+ */
+sides: Array<ConflictSide>, 
+/**
+ * Worin sie sich unterscheiden: `type`, `content`, `props.<Schlüssel>`, `title` oder der Name des Personenfelds.
+ * Leer, wenn eine davon gelöscht ist.
+ */
+fields: Array<string>, 
+/**
+ * Fingerabdruck des Gezeigten; ist es bei der Wahl nicht mehr dasselbe, scheitert sie mit `settled`.
+ */
+seen: string, };
 
 export type DocumentData = { blocks: Array<BlockJson>, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
 /**
@@ -540,6 +600,49 @@ validFrom: number, lastEdit: number, data: PersonData, deletedAt: number | null,
 
 export type PostalAddress = { label: string, street: string, postalCode: string, city: string, region: string, country: string, };
 
+/**
+ * Eine offene Löschabfrage: Das Ziel wurde endgültig gelöscht, es gibt aber Versionen, die die
+ * Löschung nicht kannte.
+ */
+export type PurgeQuestion = { target: SyncObject, 
+/**
+ * Titel (Dokument) bzw. Anzeigename (Person) der neuesten Version.
+ */
+title: string, 
+/**
+ * Die Löschung, auf die eine Antwort sich bezieht.
+ */
+deletionUid: string, 
+/**
+ * Gerät, das gelöscht hat.
+ */
+deletedBy: string, 
+/**
+ * Geräte der Bearbeitungen, die die Löschung nicht kannte (sortiert).
+ */
+editedBy: Array<string>, 
+/**
+ * Das Ziel ist auf diesem Gerät sichtbar.
+ */
+presentHere: boolean, };
+
+/**
+ * Eine offene Löschfrage.
+ */
+export type PurgeQuestionView = { question: PurgeQuestion, 
+/**
+ * Name zu `question.deletedBy`; `null`: dieses Gerät.
+ */
+deletedBy: string | null, 
+/**
+ * Namen zu `question.editedBy`, jeder einmal, dieses Gerät (`null`) zuerst. Kann auch das löschende nennen.
+ */
+editedBy: Array<string | null>, 
+/**
+ * Wie `ConflictView.seen`.
+ */
+seen: string, };
+
 export type ReminderSettings = { enabled: boolean, 
 /**
  * Uhrzeit für ganztägige Fälligkeiten, `HH:MM`.
@@ -683,6 +786,27 @@ titles: Array<string>, checkedAt: number,
 advice: string | null, };
 
 /**
+ * Ein offener Konflikt, wie er in `sync_conflicts` steht.
+ */
+export type SyncConflict = { 
+/**
+ * `block`, `document` oder `person`.
+ */
+objectKind: string, 
+/**
+ * Dokument-ID.
+ */
+objectId: string, 
+/**
+ * Block-ID oder Feldname (`title`; bei Personen der Name des Datenfelds).
+ */
+target: string, 
+/**
+ * `edit` oder `deleted`.
+ */
+kind: string, winnerUid: string, otherUids: Array<string>, };
+
+/**
  * Weg, auf dem sich dieses Gerät mit einem anderen verbindet.
  */
 export type SyncConnectMode = "join" | "reconnect";
@@ -726,7 +850,7 @@ peer: string | null, };
 /**
  * Art eines [`SyncFailure`].
  */
-export type SyncFailureKind = "not_available" | "busy" | "cancelled" | "too_late" | "interrupted" | "bad_address" | "not_found" | "unreachable" | "other_library" | "pairing_closed" | "peer_busy" | "declined" | "pairing_timed_out" | "removed" | "peer_removed" | "key_conflict" | "not_paired" | "version_mismatch" | "behind_own_history" | "damaged" | "still_editing" | "not_running" | "not_connected" | "no_report" | "keychain_unavailable" | "key_missing" | "key_unusable" | "port_in_use" | "no_device_id" | "no_library_id" | "backup_unavailable" | "more_notes" | "library_replaced" | "library_unavailable" | "other";
+export type SyncFailureKind = "not_available" | "busy" | "cancelled" | "too_late" | "interrupted" | "bad_address" | "not_found" | "unreachable" | "other_library" | "pairing_closed" | "peer_busy" | "declined" | "pairing_timed_out" | "removed" | "peer_removed" | "key_conflict" | "not_paired" | "version_mismatch" | "behind_own_history" | "damaged" | "still_editing" | "not_running" | "not_connected" | "no_report" | "keychain_unavailable" | "key_missing" | "key_unusable" | "port_in_use" | "no_device_id" | "no_library_id" | "backup_unavailable" | "more_notes" | "library_replaced" | "library_unavailable" | "settled" | "other";
 
 /**
  * Ein Gerät im Netz.
@@ -741,6 +865,26 @@ sameLibrary: boolean, paired: boolean, };
  * Stand eines Beitritts, siehe [`JoinPhase`].
  */
 export type SyncJoinProgress = { "phase": "waiting_for_code" } | { "phase": "snapshot", done: number, total: number, } | { "phase": "replacing" } | { "phase": "attachments", left: number, done: number, total: number, };
+
+/**
+ * Etwas, das der Nutzer erfahren soll; kommt einmal.
+ */
+export type SyncNotice = { kind: SyncNoticeKind, object: SyncObject, 
+/**
+ * Kann leer sein.
+ */
+title: string, 
+/**
+ * Wer es bearbeitet (`restoredFromTrash`) bzw. endgültig gelöscht hat (`question`); `null`: dieses Gerät.
+ */
+device: string | null, };
+
+export type SyncNoticeKind = "restoredFromTrash" | "question";
+
+/**
+ * Ziel einer Änderung, über das der Bericht Auskunft gibt.
+ */
+export type SyncObject = { "kind": "document", "id": string } | { "kind": "person", "id": string };
 
 /**
  * Eine Kopplung, deren Code der Nutzer vergleicht.

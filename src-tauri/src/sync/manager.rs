@@ -35,7 +35,7 @@ mod app_tests;
 mod flow_tests;
 mod flows;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
@@ -57,8 +57,8 @@ use super::dial::{Dialer, EVERY};
 use super::failure::{SyncFailure, SyncFailureKind};
 use super::keys::{account, create_identity, load_identity, KeyError, KeyStore};
 use super::{
-    Paths, Sink, StartProblem, SyncCheckReport, SyncEvent, SyncFound, SyncPeerView, SyncStatus,
-    MAX_DOCUMENT_EVENTS,
+    review, Paths, Sink, StartProblem, SyncCheckReport, SyncEvent, SyncFound, SyncNotice,
+    SyncPeerView, SyncStatus, MAX_DOCUMENT_EVENTS,
 };
 use crate::env::Env;
 use crate::SharedStore;
@@ -708,7 +708,21 @@ impl Manager {
         }
     }
 
-    fn available(&self) -> Result<(), SyncFailure> {
+    /// Hier wurde über einen Konflikt oder eine Löschfrage zu `object` entschieden: alle Fenster laden neu, und die
+    /// anderen Geräte erfahren es gleich. Die Bibliothek darf dabei nicht gesperrt sein (der Zustand liest sie).
+    pub fn decided(&self, object: SyncObject) {
+        let inner = &self.inner;
+        inner.sink.emit(match object {
+            SyncObject::Document(id) => SyncEvent::Documents(vec![id]),
+            SyncObject::Person(_) => SyncEvent::People,
+        });
+        inner.sink.emit(SyncEvent::Status);
+        if let Some(active) = &inner.state().active {
+            active.run.notify_changed();
+        }
+    }
+
+    pub fn available(&self) -> Result<(), SyncFailure> {
         if self.inner.env.sync_available() {
             Ok(())
         } else {
@@ -1092,6 +1106,9 @@ impl Inner {
         let (events, rx) = mpsc::unbounded_channel();
         config.events = Some(events);
         config.test = self.net.hooks.clone();
+        // Vor dem Start: Was danach dazukommt, ist neu und wird gemeldet.
+        let read = |s: &mut Store| review::open_questions(s).map_err(|e| e.to_string());
+        let asked = self.with_store(read).await?;
         let run = match weile_sync::start(config).await {
             Ok(run) => Arc::new(run),
             Err(e) => {
@@ -1109,7 +1126,8 @@ impl Inner {
         }
         // Weckt `follow`: Vielleicht ist eine Sitzung zu Ende.
         let nudge = Arc::new(Notify::new());
-        tokio::spawn(forward(rx, self.sink.clone(), nudge.clone()));
+        let changes = Changes::new(self.store.clone(), asked);
+        tokio::spawn(forward(rx, changes, self.sink.clone(), nudge.clone()));
         tokio::spawn(flows::ask(Arc::downgrade(self), run.pairing_requests()));
         let announce = Announce {
             device_id: facts.device.clone(),
@@ -1425,59 +1443,76 @@ fn search(announce: Announce) -> Result<Finder, String> {
 /// beim Aufholen nach jedem Paket ihre Listen neu.
 async fn forward(
     mut events: mpsc::UnboundedReceiver<NodeEvent>,
+    mut changes: Changes,
     sink: Arc<dyn Sink>,
     nudge: Arc<Notify>,
 ) {
-    let mut changes = Changes::default();
     let mut next = tokio::time::Instant::now();
     loop {
         let event = tokio::select! {
             e = events.recv() => e,
-            _ = tokio::time::sleep_until(next), if !changes.is_empty() => {
-                changes.emit(&*sink);
+            _ = tokio::time::sleep_until(next), if !changes.new.is_empty() => {
+                changes.emit(&*sink).await;
                 next = tokio::time::Instant::now() + CHANGES_EVERY;
                 continue;
             }
         };
         match event {
-            None => return changes.emit(&*sink),
+            None => return changes.emit(&*sink).await,
             Some(NodeEvent::StatusChanged) => sink.emit(SyncEvent::Status),
-            Some(e) => changes.add(e),
+            Some(e) => changes.new.add(e),
         }
         nudge.notify_one();
     }
 }
 
 /// Eingespieltes, das die Oberfläche noch nicht weiß.
-#[derive(Default)]
 struct Changes {
+    store: SharedStore,
+    /// Löschungen, nach denen schon gefragt ist (`review::notices`).
+    asked: BTreeSet<String>,
+    new: Imports,
+}
+
+#[derive(Default)]
+struct Imports {
     documents: Vec<String>,
+    restored: Vec<SyncObject>,
+    attachments: BTreeSet<String>,
     people: bool,
     calendars: bool,
     /// Auch Konflikte, Löschabfragen und die Zahl der Dokumente können sich geändert haben.
     any: bool,
 }
 
-impl Changes {
+impl Imports {
     fn is_empty(&self) -> bool {
-        !self.any
+        !self.any && self.attachments.is_empty()
     }
 
     fn add(&mut self, e: NodeEvent) {
-        let NodeEvent::Imported {
-            documents,
-            people,
-            removed,
-            restored_from_trash,
-            calendars,
-        } = e
-        else {
-            // Ein angekommener Anhang ändert nichts am Zustand.
-            return;
+        let (documents, people, removed, restored_from_trash, calendars) = match e {
+            NodeEvent::Imported {
+                documents,
+                people,
+                removed,
+                restored_from_trash,
+                calendars,
+            } => (documents, people, removed, restored_from_trash, calendars),
+            NodeEvent::AttachmentArrived { hash } => {
+                self.attachments.insert(hash);
+                return;
+            }
+            NodeEvent::StatusChanged => return,
         };
         self.any = true;
         self.calendars |= calendars;
         self.people |= !people.is_empty();
+        for o in &restored_from_trash {
+            if !self.restored.contains(o) {
+                self.restored.push(o.clone());
+            }
+        }
         let objects = removed.into_iter().chain(restored_from_trash);
         let documents = documents.into_iter().map(SyncObject::Document);
         for o in documents.chain(objects) {
@@ -1490,21 +1525,54 @@ impl Changes {
             }
         }
     }
+}
 
-    fn emit(&mut self, sink: &dyn Sink) {
-        let changes = std::mem::take(self);
-        if !changes.documents.is_empty() {
-            sink.emit(SyncEvent::Documents(changes.documents));
+impl Changes {
+    fn new(store: SharedStore, asked: BTreeSet<String>) -> Self {
+        let new = Imports::default();
+        Self { store, asked, new }
+    }
+
+    async fn emit(&mut self, sink: &dyn Sink) {
+        let new = std::mem::take(&mut self.new);
+        if !new.documents.is_empty() {
+            sink.emit(SyncEvent::Documents(new.documents));
         }
-        if changes.people {
+        if new.people {
             sink.emit(SyncEvent::People);
         }
-        if changes.calendars {
+        if new.calendars {
             sink.emit(SyncEvent::Calendars);
         }
-        if changes.any {
-            sink.emit(SyncEvent::Status);
+        for hash in new.attachments {
+            sink.emit(SyncEvent::AttachmentArrived(hash));
         }
+        if new.any {
+            sink.emit(SyncEvent::Status);
+            for notice in self.notices(new.restored).await {
+                sink.emit(SyncEvent::Notice(notice));
+            }
+        }
+    }
+
+    /// Liest neben dem Knoten her; auf die Bibliothek wartet nur diese Aufgabe.
+    async fn notices(&mut self, restored: Vec<SyncObject>) -> Vec<SyncNotice> {
+        let (store, mut asked) = (self.store.clone(), std::mem::take(&mut self.asked));
+        let read = spawn_blocking(move || {
+            let found = match store.lock() {
+                Ok(s) => review::notices(&s, &restored, &mut asked).map_err(|e| e.to_string()),
+                Err(_) => Err(tr!("Datenbank gesperrt", "Database locked")),
+            };
+            (found, asked)
+        });
+        let Ok((found, asked)) = read.await else {
+            return Vec::new();
+        };
+        self.asked = asked;
+        found.unwrap_or_else(|e| {
+            eprintln!("Hinweise zum Abgleich nicht gelesen: {e}");
+            Vec::new()
+        })
     }
 }
 
@@ -1781,19 +1849,20 @@ mod tests {
     }
 
     /// Port, den das System nicht von selbst vergibt. Jeder Testlauf nimmt sich einen eigenen Bereich
-    /// von 50, belegt durch einen Port, den er bis zum Ende hält: Gleichzeitige Läufe kommen sich so
-    /// nicht in die Quere.
+    /// von 500, belegt durch einen Port, den er bis zum Ende hält: Gleichzeitige Läufe kommen sich so
+    /// nicht in die Quere. Er reicht für alle Tests, ohne von vorn zu beginnen: Sonst bekäme ein Test den
+    /// Port, den ein anderer gerade frei macht.
     pub fn free_port() -> u16 {
         static RANGE: std::sync::OnceLock<(std::net::TcpListener, u16)> =
             std::sync::OnceLock::new();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let bind = |port| std::net::TcpListener::bind(("127.0.0.1", port));
         let (_, first) = RANGE.get_or_init(|| {
-            let mut ranges = (20_000..30_000).step_by(50);
+            let mut ranges = (20_000..30_000).step_by(500);
             ranges.find_map(|p| Some((bind(p).ok()?, p))).unwrap()
         });
         loop {
-            let port = first + 1 + (NEXT.fetch_add(1, SeqCst) % 49) as u16;
+            let port = first + 1 + (NEXT.fetch_add(1, SeqCst) % 499) as u16;
             if bind(port).is_ok() {
                 return port;
             }
@@ -2819,13 +2888,17 @@ mod tests {
     }
 
     /// Aus einem Ereignis des Knotens werden die Hinweise für die Oberfläche.
-    #[test]
-    fn imports_name_everything_that_changed() {
+    #[tokio::test]
+    async fn imports_name_everything_that_changed() {
         use weile_core::SyncObject::{Document, Person};
-        let mut changes = Changes::default();
-        changes.add(NodeEvent::AttachmentArrived { hash: "h".into() });
-        assert!(changes.is_empty());
-        changes.add(NodeEvent::Imported {
+        let mut changes = Changes::new(memory(), BTreeSet::new());
+        // Zweimal dieselbe Datei ist eine Meldung.
+        for _ in 0..2 {
+            let hash = "h".into();
+            changes.new.add(NodeEvent::AttachmentArrived { hash });
+        }
+        assert!(!changes.new.is_empty());
+        changes.new.add(NodeEvent::Imported {
             documents: vec!["a".into()],
             people: vec![],
             removed: vec![Document("b".into()), Person("p".into())],
@@ -2833,17 +2906,34 @@ mod tests {
             calendars: true,
         });
         let log = Log::default();
-        changes.emit(&log);
+        changes.emit(&log).await;
         assert_eq!(
             *log.events.lock().unwrap(),
             [
                 SyncEvent::Documents(vec!["a".into(), "b".into()]),
                 SyncEvent::People,
                 SyncEvent::Calendars,
+                SyncEvent::AttachmentArrived("h".into()),
                 SyncEvent::Status,
             ]
         );
-        assert!(changes.is_empty());
+        assert!(changes.new.is_empty());
+    }
+
+    /// Ein Anhang ändert nichts am Zustand.
+    #[tokio::test]
+    async fn an_attachment_is_reported_alone() {
+        let mut changes = Changes::new(memory(), BTreeSet::new());
+        let hash = "h".into();
+        changes.new.add(NodeEvent::AttachmentArrived { hash });
+        let log = Log::default();
+        changes.emit(&log).await;
+        let want = [SyncEvent::AttachmentArrived("h".into())];
+        assert_eq!(*log.events.lock().unwrap(), want);
+    }
+
+    fn memory() -> SharedStore {
+        Arc::new(Mutex::new(Store::open_in_memory().unwrap()))
     }
 
     /// Beim Aufholen höchstens eine Meldung je Sekunde; nichts geht verloren, auch das Letzte nicht.
@@ -2851,7 +2941,8 @@ mod tests {
     async fn imports_are_reported_at_most_once_a_second() {
         let log = Arc::new(Log::default());
         let (tx, rx) = mpsc::unbounded_channel();
-        let forwarding = tokio::spawn(forward(rx, log.clone(), Arc::default()));
+        let changes = Changes::new(memory(), BTreeSet::new());
+        let forwarding = tokio::spawn(forward(rx, changes, log.clone(), Arc::default()));
         let reported = || {
             let events = log.events.lock().unwrap();
             let lists = events.iter().filter_map(|e| match e {

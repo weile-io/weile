@@ -5,6 +5,7 @@ import type { LangChoice } from '../i18n';
 export type * from './generated';
 import type {
   AddedAttachment,
+  AdoptedOver,
   AgentLogEntry,
   AgentStatus,
   AutostartStatus,
@@ -14,6 +15,7 @@ import type {
   BlockVersion,
   Calendar,
   CalendarEvent,
+  ConflictView,
   DocumentKind,
   DocumentMeta,
   DueInput,
@@ -34,6 +36,7 @@ import type {
   PersonBase,
   PersonData,
   PersonVersion,
+  PurgeQuestionView,
   ReminderSettings,
   SaveBase,
   SavedTitle,
@@ -43,6 +46,8 @@ import type {
   SyncConnected,
   SyncConnectMode,
   SyncJoinProgress,
+  SyncNotice,
+  SyncObject,
   SyncPairing,
   SyncPairingEnd,
   SyncStatus,
@@ -402,6 +407,25 @@ export interface WeileApi {
   /** Eine Kopplung, die ein anderes Gerät begann, ist vorbei. */
   onSyncPairingEnded(handler: (end: SyncPairingEnd) => void): () => void;
   onSyncJoinProgress(handler: (progress: SyncJoinProgress) => void): () => void;
+  /** Offene Konflikte, alle oder nur die einer Notiz bzw. Person. Neues meldet `onSyncChanged`. */
+  syncConflicts(objectId?: string): Promise<ConflictView[]>;
+  /**
+   * Nimmt die Fassung `uid` aus `view.sides`. Ist er anderswo entschieden oder sieht er nicht mehr so aus wie in `view`,
+   * scheitert sie mit `settled`, und nichts ändert sich.
+   */
+  syncResolveConflict(view: Pick<ConflictView, 'conflict' | 'seen'>, uid: string): Promise<void>;
+  syncQuestions(): Promise<PurgeQuestionView[]>;
+  /** `keep: false` löscht auf allen Geräten, aber nur, was in `view` stand. Zu spät: `settled` wie oben. */
+  syncAnswerQuestion(view: Pick<PurgeQuestionView, 'question' | 'seen'>, keep: boolean): Promise<void>;
+  /**
+   * Von welchem Gerät kam, was dieses Fenster eben übernommen hat? `over`: die Marken davor. `null`: aus einem anderen
+   * Fenster dieses Geräts.
+   */
+  syncAdoptedFrom(object: SyncObject, over: AdoptedOver): Promise<string | null>;
+  /** Eine Bearbeitung von dort hat etwas aus dem Papierkorb geholt, oder es gibt eine neue Löschfrage. Kommt einmal. */
+  onSyncNotice(handler: (notice: SyncNotice) => void): () => void;
+  /** Der Inhalt eines Anhangs ist da und lässt sich jetzt laden. */
+  onAttachmentArrived(handler: (hash: string) => void): () => void;
 }
 
 /** Feste Adressen des Projekts für „Über Weile“. */

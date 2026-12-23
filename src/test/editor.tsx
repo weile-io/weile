@@ -80,11 +80,10 @@ export async function openNote(api: WeileApi, id: string, props: Partial<Paramet
   await import('../editor/Editor');
   const errors: string[] = [];
   const nothing = () => {};
-  const view = render(
-    <DocumentView api={api} id={id} now={() => Date.now()} theme="light" onOpen={nothing} onOpenPerson={nothing} onTrashed={nothing} onError={(m) => errors.push(m)} hideSidebar {...props} />,
-  );
+  const all = { api, id, now: () => Date.now(), theme: 'light' as const, onOpen: nothing, onOpenPerson: nothing, onTrashed: nothing, onError: (m: string) => errors.push(m), hideSidebar: true, ...props };
+  const view = render(<DocumentView {...all} />);
   await pass(50);
-  return { ...view, errors, editor: () => editorIn(view.container) };
+  return { ...view, props: all, errors, editor: () => editorIn(view.container) };
 }
 
 /** Eine neue Notiz mit diesen Blöcken. */
@@ -96,10 +95,10 @@ export async function note(api: MemoryApi, blocks: BlockJson[], title = '') {
 }
 
 /** Den gespeicherten Stand wie auf einem anderen Gerät ändern. */
-export async function foreign(api: MemoryApi, id: string, change: (blocks: BlockJson[]) => BlockJson[] | void) {
+export async function foreign(api: MemoryApi, id: string, change: (blocks: BlockJson[]) => BlockJson[] | void, device?: string) {
   const { blocks } = await api.getDocument(id);
   const next = change(blocks) ?? blocks;
-  await act(async () => api.testing.foreignEdit(id, next));
+  await act(async () => api.testing.foreignEdit(id, next, device));
 }
 export const setText = (blocks: BlockJson[], id: string, text: string) => {
   blocks.find((b) => b.id === id)!.content = [{ type: 'text', text, styles: {} }];

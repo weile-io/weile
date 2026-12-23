@@ -319,4 +319,11 @@ export const tauriApi: WeileApi = {
   onSyncPairing: (handler) => on('sync-pairing', handler),
   onSyncPairingEnded: (handler) => on('sync-pairing-ended', handler),
   onSyncJoinProgress: (handler) => on('sync-join-progress', handler),
+  syncConflicts: (objectId) => call('sync_conflicts', { objectId: objectId ?? null }),
+  syncResolveConflict: ({ conflict, seen }, uid) => call('sync_resolve_conflict', { conflict, seen, uid }),
+  syncQuestions: () => call('sync_questions'),
+  syncAnswerQuestion: ({ question, seen }, keep) => call('sync_answer_question', { question, seen, keep }),
+  syncAdoptedFrom: (object, over) => call('sync_adopted_from', { object, over }),
+  onSyncNotice: (handler) => on('sync-notice', handler),
+  onAttachmentArrived: (handler) => on('attachment-arrived', handler),
 };

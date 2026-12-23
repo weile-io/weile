@@ -2,6 +2,7 @@ import { t } from '../i18n';
 import { applyTaskEdit, blockKey, exactKey, extractBlocks, findTasks, normalizeTag, structureKey, TASK_TYPE, taskEditApplied } from '../lib/blocks';
 import { displayName, fold, normalizePerson, personData, searchText, sortKey } from '../lib/people';
 import { applyInput, arrange, blockFields, blockOf, changedFields, knows, knowsAll, markOf, parseMark, stamp, withWrite, type Fields, type Other, type Stamps } from './memoryMarks';
+import { memoryReview, type PurgeThere } from './memoryReview';
 import {
   HIT_END,
   HIT_START,
@@ -28,6 +29,8 @@ import {
   type EditedBlock,
   type SaveBase,
   type SaveResult,
+  type SyncNotice,
+  type SyncObject,
   type SyncPairingEnd,
   type SyncStatus,
   type Task,
@@ -51,6 +54,8 @@ interface Entry {
   everTitled?: boolean;
   /** Wer wann was schrieb, für die Marken. */
   stamps: { meta: Stamps; structure: Stamps; blocks: Map<string, Stamps> };
+  /** Gelöschte Blöcke und das andere Gerät, das es war. */
+  deletedBy: Map<string, string | null>;
   /** Nummer der letzten Speicherung des Inhalts. */
   lastWrite: number;
 }
@@ -180,8 +185,19 @@ export interface MemoryApiExtras {
   /** Eine Kopplung von einem anderen Gerät ist vorbei: Zustand ohne Code, dazu der Ausgang. */
   endPairing: (end: SyncPairingEnd) => void;
   testing: {
-    /** So tun, als wäre dieser Stand der Notiz von einem anderen Gerät eingespielt worden. */
+    /**
+     * So tun, als wäre dieser Stand der Notiz von einem anderen Gerät eingespielt worden; aus dem Papierkorb holt er sie
+     * zurück. `device`: sein Name, sonst ein Gerät ohne Namen.
+     */
     foreignEdit: (id: string, blocks: BlockJson[], device?: string) => void;
+    foreignTitle: (id: string, title: string, device?: string) => void;
+    /** Ebenso für Angaben einer Person. */
+    foreignPerson: (id: string, change: Partial<PersonData>, device?: string) => void;
+    /** Ein anderes Gerät löscht es endgültig, ohne eine Bearbeitung zu kennen: neue Löschfrage. */
+    foreignPurge: (object: SyncObject, how?: PurgeThere) => void;
+    /** Ein anderes Gerät hat die Konflikte und Löschfragen hierzu entschieden: Es bleibt, was hier steht. */
+    decidedThere: (id: string) => void;
+    attachmentArrived: (hash: string) => void;
     /** Was neben einer Eingabe wählbar blieb, ältestes zuerst. */
     conflicts: MemoryConflict[];
     /** Das nächste `saveDocument` scheitert wie bei einem Fehler der Datenbank: Nichts ist gespeichert. */
@@ -404,6 +420,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     sync = clone(status);
     emit('sync-changed');
   };
+  /** Zu den vorgegebenen Zahlen kommt, was hier wirklich offen ist. */
+  const shownSync = (): SyncStatus | null =>
+    sync && { ...clone(sync), openConflicts: sync.openConflicts + review.conflicts().length, openQuestions: sync.openQuestions + review.questions().length };
   const pairingEndHandlers = new Set<(end: SyncPairingEnd) => void>();
   // Reihenfolge wie im Backend: erst „kein Code mehr“, gleich danach der Ausgang.
   const endPairing = (end: SyncPairingEnd) => {
@@ -415,7 +434,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     if (!sync) throw new Error(t('Sync gibt es nur in der Desktop-App.'));
     calls.push(call);
     putSync({ ...sync, ...change(sync) });
-    return clone(sync);
+    return shownSync()!;
   };
   const running = { enabled: true, paused: false, running: true, error: null, problem: null };
   let reports = 0;
@@ -466,9 +485,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     Object.assign(e.person, clone(data), { displayName: displayName(data), updatedAt: now });
     addVersion(e, now);
   };
-  const setPersonDeleted = (e: PersonEntry, at: number | null) => {
+  const setPersonDeleted = (e: PersonEntry, at: number | null, by: string | null = null) => {
     e.person.deletedAt = at;
-    stamp(e.stamps, ['deletedAt'], ++writes, null);
+    stamp(e.stamps, ['deletedAt'], ++writes, by);
     addVersion(e, clock());
   };
   const identity = (d: PersonData) => ({
@@ -496,7 +515,43 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     throw new Error('Datenbankfehler: Speichern gescheitert');
   };
   const conflicts: MemoryConflict[] = [];
-  const conflict = (id: string, block: string | null, others: Other[]) => conflicts.push(...others.map((o) => clone({ id, block, ...o })));
+  // Endgültig gelöscht gemeldet und hier nicht zu sehen (`presentHere: false`).
+  const parkedDocs = new Map<string, Entry>();
+  const parkedPeople = new Map<string, PersonEntry>();
+  const review = memoryReview({
+    now: clock,
+    object: ({ kind, id }) => {
+      if (kind === 'person') {
+        const e = people.get(id) ?? parkedPeople.get(id);
+        return e ? { title: e.person.displayName, state: markOf(e.stamps), at: e.person.updatedAt } : null;
+      }
+      const e = docs.get(id) ?? parkedDocs.get(id);
+      return e ? { title: e.meta.title, state: `${e.lastWrite} ${markOf(e.stamps.meta)}`, at: e.meta.updatedAt } : null;
+    },
+    fields: (kind, id, target) => {
+      const person = people.get(id)?.person;
+      if (kind === 'person') return person ? { ...personData(person) } : null;
+      const e = docs.get(id);
+      if (kind === 'document') return e ? { title: e.meta.title } : null;
+      const block = findBlock(e?.blocks ?? [], target);
+      return block ? blockFields(block) : null;
+    },
+  });
+  const conflict = (kind: 'block' | 'document' | 'person', id: string, block: string | null, others: Other[]) => {
+    if (!others.length) return;
+    conflicts.push(...others.map((o) => clone({ id, block, ...o })));
+    review.record(kind, id, block, others);
+  };
+  const noticeHandlers = new Set<(n: SyncNotice) => void>();
+  const attachmentHandlers = new Set<(hash: string) => void>();
+  const notice = (n: SyncNotice) => noticeHandlers.forEach((h) => h(clone(n)));
+  /** Eine Notiz nennt ihre ID, für Personen gibt es kein eigenes Ereignis. */
+  const arrived = ({ kind, id }: SyncObject) => {
+    emit('documents-changed', kind === 'person' ? '' : id);
+    emit('sync-changed');
+  };
+  /** In PROD gibt es keinen Abgleich. */
+  const noSync = () => sync?.available === false;
   const headsOf = (e: Entry): DocumentHeads => ({
     meta: markOf(e.stamps.meta),
     structure: markOf(e.stamps.structure),
@@ -521,7 +576,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       stamp(stamps, changedFields(old.has(k) ? blockFields(old.get(k)!) : {}, blockFields(next.get(k)!)), at, by);
       e.stamps.blocks.set(k, stamps);
     }
-    res.deleted.forEach((k) => e.stamps.blocks.delete(k));
+    res.deleted.forEach((k) => {
+      e.stamps.blocks.delete(k);
+      e.deletedBy.set(k, by);
+    });
     if (res.structureChanged) stamp(e.stamps.structure, ['order'], at, by);
     e.lastWrite = at;
     e.blocks = clone(blocks);
@@ -530,6 +588,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     [...e.checkedAt.keys()].forEach((k) => !done.has(k) && e.checkedAt.delete(k));
     done.forEach((k) => !e.checkedAt.has(k) && e.checkedAt.set(k, now));
     e.versions.push({ at: now, blocks: clone(blocks) });
+    review.prune();
     return res;
   };
   /** Eine Speicherung ohne Ausgangsstand. */
@@ -537,9 +596,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     if (e.meta.deletedAt !== null) throw new Error(`Ungültig: Dokument ${e.meta.id} liegt im Papierkorb`);
     return store(e, blocks);
   };
-  const setDeleted = (e: Entry, at: number | null) => {
+  const setDeleted = (e: Entry, at: number | null, by: string | null = null) => {
     e.meta.deletedAt = at;
-    stamp(e.stamps.meta, ['deletedAt'], ++writes, null);
+    stamp(e.stamps.meta, ['deletedAt'], ++writes, by);
   };
   /** Wie `Store::save_document_from`, nur mit den sichtbaren Regeln je Feld. */
   const storeFrom = (e: Entry, input: BlockJson[], blocks: BlockJson[], base: SaveBase): SaveResult => {
@@ -562,13 +621,13 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       if (!now) {
         // Drüben gelöscht: Eine Bearbeitung holt den Block zurück, ein unveränderter bleibt weg.
         if (x.before && !changedFields(own(x.before), input).length) continue;
-        if (x.before) conflict(id, x.id, [{ field: 'deleted', value: true, device: null }]);
+        if (x.before) conflict('block', id, x.id, [{ field: 'deleted', value: true, device: e.deletedBy.get(x.id) ?? null }]);
         content.set(x.id, sent.get(x.id)!);
         written.push(x);
         continue;
       }
       const r = applyInput(own(now), e.stamps.blocks.get(x.id) ?? new Map(), own(x.before), input, x.heads);
-      conflict(id, x.id, r.others);
+      conflict('block', id, x.id, r.others);
       if (!r.written.length) continue;
       content.set(x.id, blockOf(x.id, r.next));
       written.push(x);
@@ -576,7 +635,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     for (const x of base.removed) {
       if (!content.has(x.id) || x.heads === null) continue;
       if (knowsAll(x.heads, e.stamps.blocks.get(x.id) ?? new Map())) content.delete(x.id);
-      else conflict(id, x.id, [{ field: 'deleted', value: true, device: null }]);
+      else conflict('block', id, x.id, [{ field: 'deleted', value: true, device: null }]);
       written.push(x);
     }
     const next = base.structure === null ? arrange(content, e.blocks, blocks) : arrange(content, blocks, e.blocks);
@@ -603,9 +662,62 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     }
     return res;
   };
-  const foreignEdit = (id: string, blocks: BlockJson[], device = 'Anderes Gerät') => {
-    store(get(id), blocks, device);
-    emit('documents-changed', id);
+  // Wie der Kern ein Gerät ohne Namen nennt.
+  const unnamed = () => t('einem anderen Gerät');
+  const foreignEdit = (id: string, blocks: BlockJson[], device = unnamed()) => {
+    const e = get(id);
+    const restored = e.meta.deletedAt !== null;
+    if (restored) setDeleted(e, null, device);
+    store(e, blocks, device);
+    arrived({ kind: 'document', id });
+    if (restored) notice({ kind: 'restoredFromTrash', object: { kind: 'document', id }, title: e.meta.title, device });
+  };
+  const putTitle = (e: Entry, title: string, by: string | null = null) => {
+    if (e.meta.title !== title) stamp(e.stamps.meta, ['title'], ++writes, by);
+    e.meta.title = title;
+    e.everTitled ||= title.trim() !== '';
+    e.meta.updatedAt = clock();
+    review.prune();
+  };
+  const foreignTitle = (id: string, title: string, device = unnamed()) => {
+    putTitle(get(id), title, device);
+    arrived({ kind: 'document', id });
+  };
+  const putPerson = (e: PersonEntry, d: PersonData, by: string | null = null) => {
+    const changed = changedFields({ ...personData(e.person) }, { ...d });
+    if (!changed.length) return;
+    stamp(e.stamps, changed, ++writes, by);
+    writePerson(e, d, clock());
+    review.prune();
+  };
+  const foreignPerson = (id: string, change: Partial<PersonData>, device = unnamed()) => {
+    const e = getPerson(id);
+    const restored = e.person.deletedAt !== null;
+    if (restored) setPersonDeleted(e, null, device);
+    putPerson(e, normalizePerson({ ...personData(e.person), ...change }), device);
+    arrived({ kind: 'person', id });
+    if (restored) notice({ kind: 'restoredFromTrash', object: { kind: 'person', id }, title: e.person.displayName, device });
+  };
+  const move = <T,>(id: string, from: Map<string, T>, to: Map<string, T>) => {
+    const e = from.get(id);
+    if (e) to.set(id, e);
+    from.delete(id);
+  };
+  const foreignPurge = (object: SyncObject, how: PurgeThere = {}) => {
+    const { title } = object.kind === 'person' ? { title: getPerson(object.id).person.displayName } : get(object.id).meta;
+    const device = review.ask(object, how);
+    if (how.presentHere === false) {
+      move(object.id, docs, parkedDocs);
+      move(object.id, people, parkedPeople);
+    }
+    arrived(object);
+    notice({ kind: 'question', object, title, device });
+  };
+  const decidedThere = (id: string) => {
+    review.forget(id);
+    parkedDocs.delete(id);
+    parkedPeople.delete(id);
+    arrived({ kind: people.has(id) ? 'person' : 'document', id });
   };
   const metaOf = (e: Entry): DocumentMeta => {
     const ex = extractBlocks(e.blocks, personName, docTitle);
@@ -637,6 +749,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         versions: [],
         checkedAt: new Map(),
         stamps: { meta: new Map(), structure: new Map(), blocks: new Map() },
+        deletedBy: new Map(),
         lastWrite: 0,
       };
       docs.set(id, e);
@@ -689,14 +802,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       if (base) {
         const now = { title: e.meta.title };
         const r = applyInput(now, stamps, { title: base.before }, { title }, base.heads);
-        conflict(id, null, r.others);
+        conflict('document', id, null, r.others);
         if (title !== base.before && e.meta.deletedAt !== null && !knows(base.heads, stamps.get('deletedAt')?.at ?? 0)) setDeleted(e, null);
         if (!r.written.length) return { ...metaOf(e), heads: markOf(stamps) };
       }
-      if (e.meta.title !== title) stamp(stamps, ['title'], ++writes, null);
-      e.meta.title = title;
-      e.everTitled ||= title.trim() !== '';
-      e.meta.updatedAt = clock();
+      putTitle(e, title);
       return { ...metaOf(e), heads: markOf(stamps) };
     },
     async setAnchor(id, anchorAt, tz) {
@@ -1093,7 +1203,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async clearBackupWarnings() {},
     onBackupWarning: () => () => {},
     async syncStatus() {
-      return clone(sync);
+      return shownSync();
     },
     async syncEnable() {
       return changeSync('syncEnable', () => running);
@@ -1143,6 +1253,60 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async syncSaveDiagnostic(deviceId) {
       changeSync(`syncSaveDiagnostic:${deviceId}`);
       return t('Browser-Vorschau – nichts geschrieben ({name})', { name: 'weile-sync.json' });
+    },
+    async syncConflicts(objectId) {
+      return noSync() ? [] : review.conflicts(objectId);
+    },
+    async syncResolveConflict({ conflict: c, seen }, uid) {
+      const { values } = review.choose(c, seen, uid);
+      const object: SyncObject = { kind: c.objectKind === 'person' ? 'person' : 'document', id: c.objectId };
+      if (object.kind === 'person') {
+        const e = getPerson(object.id);
+        putPerson(e, { ...personData(e.person), ...values });
+      } else if (c.objectKind === 'document') {
+        if (values && 'title' in values) putTitle(get(object.id), values.title as string);
+      } else {
+        const e = get(object.id);
+        const content = flatBlocks(e.blocks);
+        if (values) content.set(c.target, blockOf(c.target, { ...blockFields(content.get(c.target)!), ...values }));
+        else content.delete(c.target);
+        store(e, arrange(content, e.blocks, []));
+      }
+      arrived(object);
+    },
+    async syncQuestions() {
+      return noSync() ? [] : review.questions();
+    },
+    async syncAnswerQuestion({ question: { target, deletionUid }, seen }, keep) {
+      review.answer(target, deletionUid, seen, keep);
+      move(target.id, parkedDocs, docs);
+      move(target.id, parkedPeople, people);
+      if (!keep) {
+        docs.delete(target.id);
+        people.delete(target.id);
+      }
+      arrived(target);
+    },
+    async syncAdoptedFrom({ kind, id }, over) {
+      const from = (stamps: Stamps | undefined, heads: string | null) => [...(stamps?.values() ?? [])].filter((s) => s.by !== null && !knows(heads, s.at));
+      const { meta, structure, blocks = {} } = over;
+      const e = kind === 'document' ? get(id) : null;
+      const unseen = !e
+        ? from(getPerson(id).stamps, meta ?? null)
+        : [
+            ...(meta === undefined ? [] : from(e.stamps.meta, meta)),
+            ...(structure === undefined ? [] : from(e.stamps.structure, structure)),
+            ...Object.entries(blocks).flatMap(([block, heads]) => from(e.stamps.blocks.get(block), heads ?? null)),
+          ];
+      return unseen.sort((a, b) => b.at - a.at)[0]?.by ?? null;
+    },
+    onSyncNotice: (h) => {
+      noticeHandlers.add(h);
+      return () => void noticeHandlers.delete(h);
+    },
+    onAttachmentArrived: (h) => {
+      attachmentHandlers.add(h);
+      return () => void attachmentHandlers.delete(h);
     },
     onSyncChanged: (h) => subscribe('sync-changed', h),
     onSyncPairing: (h) => subscribe('sync-pairing', () => h(sync?.pairing ?? null)),
@@ -1311,14 +1475,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       }
       if (base) {
         const r = applyInput({ ...now }, e.stamps, { ...before }, { ...d }, base.heads);
-        conflict(id, null, r.others);
+        conflict('person', id, null, r.others);
         d = r.next as unknown as PersonData;
       }
-      const changed = changedFields({ ...now }, { ...d });
-      if (changed.length) {
-        stamp(e.stamps, changed, ++writes, null);
-        writePerson(e, d, clock());
-      }
+      putPerson(e, d);
       return clone({ ...e.person, heads: markOf(e.stamps) });
     },
     async listPeople(query, company) {
@@ -1421,5 +1581,17 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     emit('calendar-changed');
     return clone(c);
   };
-  return Object.assign(api, { exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, endPairing, testing: { foreignEdit, conflicts, failNextSave: () => void (failNext = true) } });
+  return Object.assign(api, {
+    exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, endPairing,
+    testing: {
+      foreignEdit,
+      foreignTitle,
+      foreignPerson,
+      foreignPurge,
+      decidedThere,
+      attachmentArrived: (hash: string) => attachmentHandlers.forEach((h) => h(hash)),
+      conflicts,
+      failNextSave: () => void (failNext = true),
+    },
+  });
 }

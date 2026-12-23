@@ -2020,7 +2020,17 @@ pub fn run() {
             #[cfg(desktop)]
             sync::sync_resync,
             #[cfg(desktop)]
-            sync::sync_save_diagnostic
+            sync::sync_save_diagnostic,
+            #[cfg(desktop)]
+            sync::sync_conflicts,
+            #[cfg(desktop)]
+            sync::sync_resolve_conflict,
+            #[cfg(desktop)]
+            sync::sync_questions,
+            #[cfg(desktop)]
+            sync::sync_answer_question,
+            #[cfg(desktop)]
+            sync::sync_adopted_from
         ])
         .build(context)
         .expect("Fehler beim Start von Weile");

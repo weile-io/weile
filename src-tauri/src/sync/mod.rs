@@ -14,6 +14,7 @@ mod dial;
 mod failure;
 mod keys;
 mod manager;
+mod review;
 mod target;
 
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ pub use commands::*;
 pub use failure::{SyncFailure, SyncFailureKind};
 use keys::SystemKeys;
 pub use manager::{is_protected, Before, Exclusive, Manager};
+pub use review::{SyncConflictView, SyncNotice, SyncQuestionView};
 pub use target::Target;
 use weile_core::tr;
 
@@ -38,6 +40,10 @@ pub const EVENT_PAIRING: &str = "sync-pairing";
 pub const EVENT_PAIRING_ENDED: &str = "sync-pairing-ended";
 /// Fortschritt eines Beitritts ([`JoinProgress`]).
 pub const EVENT_JOIN: &str = "sync-join-progress";
+/// Etwas ist dem Nutzer zu sagen ([`SyncNotice`]).
+pub const EVENT_NOTICE: &str = "sync-notice";
+/// Die Datei eines Anhangs ist da (ihr Hash).
+pub const EVENT_ATTACHMENT: &str = "attachment-arrived";
 /// Bis zu so viele geänderte Dokumente werden einzeln gemeldet, mehr auf einmal.
 const MAX_DOCUMENT_EVENTS: usize = 20;
 
@@ -120,6 +126,8 @@ pub enum SyncEvent {
     People,
     Calendars,
     JoinProgress(JoinProgress),
+    Notice(SyncNotice),
+    AttachmentArrived(String),
 }
 
 /// Eine Kopplung, deren Code der Nutzer vergleicht.
@@ -476,6 +484,8 @@ impl<R: Runtime> Sink for AppSink<R> {
             }
             SyncEvent::PairingEnded(end) => app.emit(EVENT_PAIRING_ENDED, end),
             SyncEvent::JoinProgress(progress) => app.emit(EVENT_JOIN, progress),
+            SyncEvent::Notice(notice) => app.emit(EVENT_NOTICE, notice),
+            SyncEvent::AttachmentArrived(hash) => app.emit(EVENT_ATTACHMENT, hash),
             SyncEvent::Documents(ids) => document_events(ids)
                 .into_iter()
                 .try_for_each(|id| app.emit(crate::agent::EVENT_CHANGED, id)),

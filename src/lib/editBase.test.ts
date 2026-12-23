@@ -1,5 +1,5 @@
 import type { BlockJson } from '../api/types';
-import { editBase, mergedBase, saveBase, savedBase } from './editBase';
+import { adoptedOver, editBase, mergedBase, saveBase, savedBase } from './editBase';
 
 const p = (id: string, text: string, children: BlockJson[] = []): BlockJson => ({ id, type: 'paragraph', props: {}, content: text, children });
 const heads = (n: number, ...ids: string[]) => ({ meta: `m${n}`, structure: `s${n}`, blocks: Object.fromEntries(ids.map((id) => [id, `${id}${n}`])) });
@@ -55,5 +55,13 @@ describe('Ausgangsstand des Editors', () => {
     const merged = { blocks: [p('a', 'von dort'), p('b', 'auch')], heads: heads(2, 'a', 'b') };
     const next = mergedBase(base, merged, new Set(['b']));
     expect(saveBase(next, [p('a', 'von dort')]).removed).toEqual([{ id: 'b', heads: 'b1', before: p('b', 'zwei') }]);
+  });
+
+  it('nennt zu allem, was eine Übernahme änderte, die Marke davor', () => {
+    const same = { ...heads(2, 'b', 'neu'), structure: 's1' };
+    const next = mergedBase(base, { blocks: [p('b', 'zwei'), p('neu', 'drei')], heads: same });
+    expect(adoptedOver(base, next)).toEqual({ blocks: { a: 'a1', b: 'b1', neu: null } });
+    expect(adoptedOver(base, mergedBase(base, { blocks: [p('b', 'auch')], heads: heads(2, 'b') }, new Set(['a', 'b'])))).toEqual({ structure: 's1', blocks: {} });
+    expect(adoptedOver(base, base)).toEqual({ blocks: {} });
   });
 });

@@ -90,6 +90,10 @@ fn generate() -> String {
     c.visit::<crate::sync::SyncConnected>();
     c.visit::<crate::sync::PairingEnd>();
     c.visit::<crate::sync::SyncCheckReport>();
+    c.visit::<crate::sync::SyncConflictView>();
+    c.visit::<crate::sync::SyncQuestionView>();
+    c.visit::<crate::sync::SyncNotice>();
+    c.visit::<AdoptedOver>();
     let mut out = HEADER.to_string();
     for decl in c.decls.values() {
         out.push('\n');

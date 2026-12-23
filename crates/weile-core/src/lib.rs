@@ -24,9 +24,10 @@ pub mod second;
 mod store;
 pub mod sync;
 pub use sync::{
-    bucket_of, differing_buckets, digest_from_objects, ChangeEntry, ChangeKind, ChangePackage,
-    DigestState, ImportReport, LibraryView, MaterializeStats, ObjectRequest, PackageEntry,
-    PurgeQuestion, SyncConflict, SyncDigest, SyncObject, SyncPeer,
+    bucket_of, differing_buckets, digest_from_objects, AdoptedOver, ChangeEntry, ChangeKind,
+    ChangePackage, ConflictSide, ConflictView, DigestState, ImportReport, LibraryView,
+    MaterializeStats, ObjectRequest, PackageEntry, PurgeQuestion, QuestionView, SyncConflict,
+    SyncDigest, SyncObject, SyncPeer,
 };
 
 pub use agent_log::{AgentLogEntry, AgentLogRef};
@@ -53,6 +54,9 @@ pub enum Error {
         "Change log entry {origin}/{seq} is already taken by other content"
     ))]
     LogTaken { origin: String, seq: i64 },
+    /// Eine Antwort auf einen Konflikt oder eine Löschabfrage passt nicht mehr zu dem, was offen ist. Fertiger Satz.
+    #[error("{0}")]
+    Settled(String),
 }
 
 impl Error {

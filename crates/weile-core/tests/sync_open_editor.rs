@@ -3633,3 +3633,388 @@ fn shape(s: &Store) -> Vec<String> {
         })
         .collect()
 }
+
+// ------------------------------------------------------------------ Ansehen und beantworten (review.rs)
+
+#[track_caller]
+fn view(s: &Store) -> ConflictView {
+    let mut all = s.conflict_views(None).unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+/// Wählt aus `v` die Fassung an der Stelle `side`.
+fn pick(s: &mut Store, v: &ConflictView, side: usize, now: i64) -> Result<()> {
+    s.resolve_shown_conflict(&v.conflict, &v.seen, &v.sides[side].uid, now)
+}
+
+#[track_caller]
+fn is_settled(r: Result<()>, text: &str) {
+    match r {
+        Err(Error::Settled(t)) => assert!(t.starts_with(text), "{t}"),
+        r => panic!("{r:?}"),
+    }
+}
+const DECIDED: &str = "Schon auf einem anderen Gerät entschieden.";
+const CHANGED: &str = "Hier hat sich inzwischen etwas geändert.";
+
+/// Jede Seite ist genau das, was ihre Wahl ergibt.
+#[test]
+fn a_conflict_shows_what_choosing_gives() {
+    let base = [task("x", "eins", false), para("y", "y")];
+    let on_a = [task("x", "Variante A", true), para("y", "y")];
+    let on_b = [task("x", "Variante B", false), para("y", "y")];
+    for side in 0..2 {
+        let (_d, mut a, mut b, id) = conflict(&base, &on_a, &on_b);
+        a.set_title(&id, "Einkauf", T0 + 4 * MIN).unwrap();
+        let v = view(&a);
+        assert_eq!((v.title.as_str(), &v.conflict), ("Einkauf", &only(&a)));
+        let of = |s: &ConflictSide| (s.device.clone(), s.at, s.current, s.text.clone());
+        let sides: Vec<_> = v.sides.iter().map(of).collect();
+        let want = |device: &str, at: i64, current| (device.to_string(), T0 + at, current, None);
+        assert_eq!(
+            sides,
+            [want("dev-b", 3 * MIN, true), want("dev-a", 2 * MIN, false)]
+        );
+        // Das Häkchen ist unstrittig und gilt in beiden.
+        assert_eq!(v.sides[0].block, Some(task("x", "Variante B", true)));
+        assert_eq!(v.sides[1].block, Some(task("x", "Variante A", true)));
+        assert_eq!(v.fields, ["content"]);
+        pick(&mut a, &v, side, T0 + 5 * MIN).unwrap();
+        assert_eq!(Some(&blocks(&a, &id)[0]), v.sides[side].block.as_ref());
+        arrives(&a, &mut b);
+        assert_eq!(b.conflict_views(None).unwrap(), []);
+    }
+}
+
+#[test]
+fn a_conflict_names_what_differs_beside_the_text() {
+    let red = |c: &str| block("x", "paragraph", json!({ "textColor": c }), "eins");
+    let (_d, a, _b, id) = conflict(&[red("default")], &[red("red")], &[red("blue")]);
+    let v = view(&a);
+    assert_eq!(v.fields, ["props.textColor"]);
+    let shown: Vec<_> = v.sides.iter().map(|s| s.block.clone().unwrap()).collect();
+    assert_eq!(shown, [red("blue"), red("red")]);
+    assert_eq!(a.conflict_views(Some(&id)).unwrap(), [v]);
+    assert_eq!(a.conflict_views(Some("andere")).unwrap(), []);
+}
+
+#[test]
+fn a_title_and_a_person_field_show_their_values() {
+    let (_d, a, _b, _) = title_conflict();
+    let v = view(&a);
+    let texts = |v: &ConflictView| -> Vec<Option<String>> {
+        v.sides.iter().map(|s| s.text.clone()).collect()
+    };
+    let some = |t: &str| Some(t.to_string());
+    assert_eq!(texts(&v), [some("Titel B"), some("Titel A")]);
+    assert_eq!(
+        (v.title.as_str(), v.fields.as_slice()),
+        ("Titel B", &["title".to_string()][..])
+    );
+    assert!(v.sides.iter().all(|s| s.block.is_none()));
+
+    let d = tmp();
+    let mut a = store_a();
+    let mut p = PersonData {
+        first_name: "Erika".into(),
+        ..PersonData::default()
+    };
+    let id = a.create_person(&p, T0).unwrap().id;
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mail = |label: &str, value: &str| LabeledValue {
+        label: label.into(),
+        value: value.into(),
+    };
+    p.emails = vec![mail("Arbeit", "a@x.example"), mail("", "b@x.example")];
+    a.update_person(&id, &p, T0 + MIN).unwrap();
+    p.emails = vec![mail("Privat", "a@x.example")];
+    b.update_person(&id, &p, T0 + 2 * MIN).unwrap();
+    pull(&a, &mut b);
+    arrives(&b, &mut a);
+    let v = view(&a);
+    assert_eq!(
+        (v.title.as_str(), v.fields.as_slice()),
+        ("Erika", &["emails".to_string()][..])
+    );
+    let want = [
+        some("Privat: a@x.example"),
+        some("Arbeit: a@x.example\nb@x.example"),
+    ];
+    assert_eq!(texts(&v), want);
+    pick(&mut a, &v, 1, T0 + 3 * MIN).unwrap();
+    assert_eq!(a.get_person(&id).unwrap().data.emails.len(), 2);
+}
+
+/// Geändert gegen gelöscht, samt einer Fassung, die daneben nicht zur Wahl steht.
+#[test]
+fn a_deleted_conflict_shows_the_block_and_no_block() {
+    let (_d, mut a, _b, id) = conflict(
+        &[para("x", "eins"), para("y", "y")],
+        &[para("y", "y")],
+        &[para("x", "B"), para("y", "y")],
+    );
+    let v = view(&a);
+    let sides: Vec<_> = v
+        .sides
+        .iter()
+        .map(|s| (s.current, s.block.clone()))
+        .collect();
+    assert_eq!(sides, [(true, Some(para("x", "B"))), (false, None)]);
+    assert_eq!(v.sides[1].device, "dev-a");
+    assert_eq!((v.conflict.kind.as_str(), v.fields.len()), ("deleted", 0));
+    pick(&mut a, &v, 1, T0 + 5 * MIN).unwrap();
+    assert_eq!(blocks(&a, &id), [para("y", "y")]);
+}
+
+#[test]
+fn a_second_answer_is_settled() {
+    let (_d, mut a, mut b, id) = text_conflict();
+    let (on_a, on_b) = (view(&a), view(&b));
+    assert_eq!(on_a, on_b);
+    pick(&mut a, &on_a, 1, T0 + 5 * MIN).unwrap();
+    pull(&a, &mut b);
+    is_settled(pick(&mut b, &on_b, 0, T0 + 6 * MIN), DECIDED);
+    assert_eq!(blocks(&b, &id), [para("x", "Variante A")]);
+}
+
+/// Die Konfliktzeile bleibt dieselbe, wenn eine Fassung nur fortgeschrieben wird. Gewählt würde trotzdem etwas, das
+/// niemand gesehen hat, bzw. es verschwände.
+#[test]
+fn nothing_is_chosen_that_was_not_shown() {
+    let (_d, _a, mut b, id) = text_conflict();
+    let v = view(&b);
+    b.save_document(&id, &[para("x", "Variante B!")], T0 + 3 * MIN + SEC)
+        .unwrap();
+    assert_eq!(only(&b), v.conflict);
+    for side in 0..2 {
+        is_settled(pick(&mut b, &v, side, T0 + 4 * MIN), CHANGED);
+    }
+    assert_eq!(blocks(&b, &id), [para("x", "Variante B!")]);
+    let v = view(&b);
+    pick(&mut b, &v, 1, T0 + 4 * MIN).unwrap();
+
+    let (_d, _a, mut b, id) = title_conflict();
+    let v = view(&b);
+    // Eine Bearbeitung daneben stört nicht.
+    b.save_document(&id, &[para("x", "zwei")], T0 + 3 * MIN + SEC)
+        .unwrap();
+    assert_eq!(view(&b).seen, v.seen);
+    b.set_title(&id, "Titel B!", T0 + 3 * MIN + SEC).unwrap();
+    is_settled(pick(&mut b, &v, 1, T0 + 4 * MIN), CHANGED);
+}
+
+/// Neben einer Löschung zeigt der Konflikt nur eine Fassung. Kommt still eine weitere dazu, löscht „Löschen“ sie nicht.
+#[test]
+fn deleting_does_not_take_a_variant_that_came_later() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let y = para("y", "y");
+    a.save_document(&id, &[para("x", "eins"), y.clone()], T0 + MIN)
+        .unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    a.save_document(&id, std::slice::from_ref(&y), T0 + 4 * MIN)
+        .unwrap();
+    b.save_document(&id, &[para("x", "B"), y.clone()], T0 + 3 * MIN)
+        .unwrap();
+    c.save_document(&id, &[para("x", "C"), y.clone()], T0 + 2 * MIN)
+        .unwrap();
+    pull(&b, &mut a);
+    let v = view(&a);
+    pull(&c, &mut a);
+    assert_eq!((&only(&a), &view(&a).sides), (&v.conflict, &v.sides));
+    is_settled(pick(&mut a, &v, 1, T0 + 5 * MIN), CHANGED);
+    assert_eq!(blocks(&a, &id)[0], para("x", "B"));
+}
+
+/// Marken von `s` und von vorher: was ein Editor meldet, der eben übernommen hat.
+fn adopted(before: &DocumentHeads, s: &Store, id: &str) -> AdoptedOver {
+    let now = s.document_heads(id).unwrap();
+    let old = |b: &String| before.blocks.get(b).cloned();
+    let blocks = now.blocks.iter().chain(&before.blocks);
+    AdoptedOver {
+        meta: (now.meta != before.meta).then(|| before.meta.clone()),
+        structure: (now.structure != before.structure).then(|| before.structure.clone()),
+        blocks: blocks
+            .filter(|(b, _)| before.blocks.get(*b) != now.blocks.get(*b))
+            .map(|(b, _)| (b.clone(), old(b)))
+            .collect(),
+    }
+}
+
+#[test]
+fn an_adopted_change_names_its_device() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let object = SyncObject::Document(id.clone());
+    let save = |s: &mut Store, x: &str, y: &str, at: i64| {
+        s.save_document(&id, &[para("x", x), para("y", y)], T0 + at * MIN)
+            .unwrap();
+    };
+    save(&mut a, "eins", "zwei", 1);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let heads = |s: &Store| s.document_heads(&id).unwrap();
+    let from = |s: &Store, before: &DocumentHeads| {
+        s.last_foreign_device(&object, &adopted(before, s, &id))
+            .unwrap()
+    };
+    // Von B, auch wenn hier danach an anderer Stelle gespeichert wurde.
+    let shown = heads(&a);
+    save(&mut b, "eins B", "zwei", 2);
+    pull(&b, &mut a);
+    save(&mut a, "eins B", "zwei A", 3);
+    assert_eq!(from(&a, &shown).as_deref(), Some("dev-b"));
+    // Aus einem anderen Fenster: B's Änderung war hier schon zu sehen.
+    let shown = heads(&a);
+    save(&mut a, "eins B und A", "zwei A", 5);
+    assert_eq!(from(&a, &shown), None);
+    // Fortgeschrieben unter derselben Kennung, gelöscht, neu, Titel.
+    pull(&a, &mut b);
+    save(&mut b, "x", "zwei A", 10);
+    pull(&b, &mut a);
+    let shown = heads(&a);
+    b.save_document(
+        &id,
+        &[para("x", "xx"), para("y", "zwei A")],
+        T0 + 10 * MIN + SEC,
+    )
+    .unwrap();
+    pull(&b, &mut a);
+    assert_eq!(from(&a, &shown).as_deref(), Some("dev-b"));
+    let shown = heads(&a);
+    b.save_document(&id, &[para("x", "xx"), para("neu", "neu")], T0 + 11 * MIN)
+        .unwrap();
+    pull(&b, &mut a);
+    let over = adopted(&shown, &a, &id);
+    assert_eq!(over.blocks.len(), 2);
+    for block in ["y", "neu"] {
+        let only = AdoptedOver {
+            blocks: over
+                .blocks
+                .clone()
+                .into_iter()
+                .filter(|(b, _)| b == block)
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            a.last_foreign_device(&object, &only).unwrap().as_deref(),
+            Some("dev-b")
+        );
+    }
+    let shown = heads(&a);
+    b.set_title(&id, "Titel", T0 + 12 * MIN).unwrap();
+    pull(&b, &mut a);
+    assert_eq!(from(&a, &shown).as_deref(), Some("dev-b"));
+}
+
+/// Von mehreren das Gerät der jüngsten Änderung, gleich in welcher Reihenfolge sie ankommen.
+#[test]
+fn the_newest_adopted_change_names_the_device() {
+    for c_first in [true, false] {
+        let d = tmp();
+        let mut a = store_a();
+        let id = a.create_document(T0, TZ, None).unwrap().id;
+        a.save_document(&id, &[para("x", "eins"), para("y", "zwei")], T0 + MIN)
+            .unwrap();
+        let shown = a.document_heads(&id).unwrap();
+        let mut b = twin(&a, &d.0, "dev-b");
+        let mut c = twin(&a, &d.0, "dev-c");
+        b.save_document(&id, &[para("x", "B"), para("y", "zwei")], T0 + 3 * MIN)
+            .unwrap();
+        c.save_document(&id, &[para("x", "eins"), para("y", "C")], T0 + 2 * MIN)
+            .unwrap();
+        for from in if c_first { [&c, &b] } else { [&b, &c] } {
+            pull(from, &mut a);
+        }
+        let over = adopted(&shown, &a, &id);
+        let device = a.last_foreign_device(&SyncObject::Document(id), &over);
+        assert_eq!(device.unwrap().as_deref(), Some("dev-b"));
+    }
+}
+
+#[test]
+fn an_adopted_person_names_its_device() {
+    let d = tmp();
+    let mut a = store_a();
+    let mut p = PersonData {
+        first_name: "Erika".into(),
+        ..PersonData::default()
+    };
+    let id = a.create_person(&p, T0).unwrap().id;
+    let mut b = twin(&a, &d.0, "dev-b");
+    let from = |s: &Store, meta: String| {
+        let over = AdoptedOver {
+            meta: Some(meta),
+            ..Default::default()
+        };
+        s.last_foreign_device(&SyncObject::Person(id.clone()), &over)
+            .unwrap()
+    };
+    let shown = a.person_heads(&id).unwrap();
+    p.note = "B".into();
+    b.update_person(&id, &p, T0 + MIN).unwrap();
+    pull(&b, &mut a);
+    assert_eq!(from(&a, shown).as_deref(), Some("dev-b"));
+    let shown = a.person_heads(&id).unwrap();
+    p.note = "A".into();
+    a.update_person(&id, &p, T0 + 2 * MIN).unwrap();
+    assert_eq!(from(&a, shown), None);
+}
+
+/// Der jüngste Eintrag ist der Papierkorb selbst, zurückgeholt hat sie die ältere Bearbeitung.
+#[test]
+fn a_restored_note_names_the_device_that_edited_it() {
+    for person in [false, true] {
+        let d = tmp();
+        let mut a = store_a();
+        let data = |note: &str| PersonData {
+            first_name: "Erika".into(),
+            note: note.into(),
+            ..PersonData::default()
+        };
+        let id = if person {
+            a.create_person(&data(""), T0).unwrap().id
+        } else {
+            let id = a.create_document(T0, TZ, None).unwrap().id;
+            a.save_document(&id, &[para("x", "eins")], T0 + MIN)
+                .unwrap();
+            id
+        };
+        let object = if person {
+            SyncObject::Person(id.clone())
+        } else {
+            SyncObject::Document(id.clone())
+        };
+        let mut b = twin(&a, &d.0, "dev-b");
+        let mut c = twin(&a, &d.0, "dev-c");
+        if person {
+            b.update_person(&id, &data("B"), T0 + 2 * MIN).unwrap();
+            c.trash_person(&id, T0 + 3 * MIN).unwrap();
+        } else {
+            b.save_document(&id, &[para("x", "B")], T0 + 2 * MIN)
+                .unwrap();
+            c.trash(&id, T0 + 3 * MIN).unwrap();
+        }
+        pull(&c, &mut a);
+        let known = a.version_vector().unwrap();
+        let pkg = b.export_changes(&known, usize::MAX).unwrap();
+        let report = a.import_changes(&pkg, T0 + 4 * MIN).unwrap();
+        assert_eq!(report.restored_from_trash, std::slice::from_ref(&object));
+        assert_eq!(a.restored_by(&object).unwrap().as_deref(), Some("dev-b"));
+        // Wer gelöscht hat, holt es selbst zurück.
+        pull(&a, &mut c);
+        if person {
+            c.trash_person(&id, T0 + 5 * MIN).unwrap();
+            c.restore_person(&id, T0 + 6 * MIN).unwrap();
+        } else {
+            c.trash(&id, T0 + 5 * MIN).unwrap();
+            c.restore(&id, T0 + 6 * MIN).unwrap();
+        }
+        pull(&c, &mut a);
+        assert_eq!(a.restored_by(&object).unwrap().as_deref(), Some("dev-c"));
+    }
+}

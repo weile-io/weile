@@ -23,10 +23,10 @@ export const type = (name: string, value: string) => {
   fireEvent.change(field(name), { target: { value } });
 };
 
-/** Eine Änderung von dort: ohne Ausgangsstand, wie ein zweites Fenster. */
+/** Eine Änderung von dort; ohne `event` hat dieses Fenster noch nichts davon erfahren. */
 export async function foreignPerson(api: MemoryApi, id: string, change: Partial<PersonData>, event = true) {
   await act(async () => {
-    await api.updatePerson(id, { ...personData(await api.getPerson(id)), ...change });
-    if (event) api.emit('documents-changed');
+    if (event) api.testing.foreignPerson(id, change);
+    else await api.updatePerson(id, { ...personData(await api.getPerson(id)), ...change });
   });
 }

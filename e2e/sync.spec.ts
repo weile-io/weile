@@ -93,13 +93,11 @@ test('offene Person übernimmt eine Änderung von dort, während der Name getipp
   await page.evaluate(async () => {
     const api = (window as unknown as Win).__weileApi;
     const id = [...api.openDocuments.keys()][0];
-    const { company: _, ...rest } = await api.getPerson(id);
-    await api.updatePerson(id, { ...rest, company: 'Dort GmbH' });
-    api.emit('documents-changed');
+    api.testing.foreignPerson(id, { company: 'Dort GmbH' }, 'Laptop');
   });
   await page.keyboard.type('ber');
   await expect(page.getByLabel('Firma')).toHaveValue('Dort GmbH');
-  const hint = page.getByText('Auf einem anderen Gerät geändert');
+  const hint = page.getByText('Auf Laptop geändert');
   await expect(hint).toBeVisible();
   const box = (await hint.boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual((await page.getByRole('button', { name: 'Löschen' }).boundingBox())!.y);
@@ -120,10 +118,9 @@ for (const width of [480, 700, 1200])
     await page.evaluate(async () => {
       const api = (window as unknown as Win).__weileApi;
       const id = [...api.openDocuments.keys()][0];
-      await api.updatePerson(id, { ...(await api.getPerson(id)), company: 'Dort GmbH' });
-      api.emit('documents-changed');
+      api.testing.foreignPerson(id, { company: 'Dort GmbH' }, 'Laptop');
     });
-    const hint = page.getByText('Auf einem anderen Gerät geändert');
+    const hint = page.getByText('Auf Laptop geändert');
     await expect(hint).toBeVisible();
     const [h, b] = [(await hint.boundingBox())!, (await page.getByRole('button', { name: 'Löschen' }).boundingBox())!];
     expect(h.y + h.height <= b.y || h.y >= b.y + b.height).toBe(true);

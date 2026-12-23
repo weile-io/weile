@@ -1,5 +1,5 @@
 // Die offene Person: speichert Eingaben und übernimmt feldweise, was von einem anderen Gerät kam (docs/ARCHITECTURE.md 6.21e).
-import type { LabeledValue, LoadedPerson, Person, PersonBase, PersonData, PostalAddress, WeileApi } from '../api/types';
+import type { AdoptedOver, LabeledValue, LoadedPerson, Person, PersonBase, PersonData, PostalAddress, WeileApi } from '../api/types';
 import { t } from '../i18n';
 import { exactKey } from './blocks';
 import { ADOPT_PAUSE_MS, keepLost, trackSave, whenSaved, type UnsavedText } from './pendingSaves';
@@ -64,8 +64,8 @@ export interface PersonState {
 }
 
 interface Ui {
-  /** `adopted`: Man sieht jetzt etwas, das nicht hier eingegeben wurde. */
-  show: (state: PersonState, adopted: boolean) => void;
+  /** `adopted`: Man sieht jetzt etwas, das nicht hier eingegeben wurde; darin die Marke davor. */
+  show: (state: PersonState, adopted: AdoptedOver | null) => void;
   /** Das Feld mit dem Fokus. */
   focused: () => string | null;
   /** Es gibt eine neue Fassung. */
@@ -108,7 +108,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
   const unsaved = (): UnsavedText | null =>
     state && !closed && edited().length ? unsavedPerson(halfBirthday() ? { ...state.data, birthday: state.birthday } : state.data) : null;
 
-  const set = (next: Partial<PersonState>, adopted = false) => {
+  const set = (next: Partial<PersonState>, adopted: AdoptedOver | null = null) => {
     state = { ...state!, ...next };
     ui.show(state, adopted);
   };
@@ -126,12 +126,13 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     if (ready.length < waiting.length) pause = setTimeout(adopt, composing ? ADOPT_PAUSE_MS : rest);
     if (!ready.length) return;
     const values = pick(base.before, ready) as Record<string, unknown>;
+    const over = { meta: pairs[ready[0]].heads, blocks: {} };
     for (const k of ready) {
       if (Array.isArray(values[k])) values[k] = adoptRows(values[k] as Row[], data[k] as Row[]);
       pairs[k] = base;
     }
     shown = { ...shown, ...values };
-    set({ data: { ...data, ...values }, ...('birthday' in values && { birthday: formatBirthday(base.before.birthday) }) }, true);
+    set({ data: { ...data, ...values }, ...('birthday' in values && { birthday: formatBirthday(base.before.birthday) }) }, over);
   };
 
   /**
@@ -260,7 +261,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
       shown = newest.before;
       pairs = Object.fromEntries(KEYS.map((k) => [k, newest])) as typeof pairs;
       state = { person: p, data: shown, birthday: formatBirthday(p.birthday) };
-      ui.show(state, false);
+      ui.show(state, null);
       if (stale) void look();
     },
     enter: () => {

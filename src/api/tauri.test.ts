@@ -145,3 +145,26 @@ describe('Ausgangsstand', () => {
     expect(await args(() => tauriApi.updatePerson('p', emptyPerson(), person))).toEqual({ id: 'p', data: emptyPerson(), base: person });
   });
 });
+
+describe('Konflikte und Löschfragen', () => {
+  it('schicken nur, was die App zum Prüfen braucht', async () => {
+    const sent = async (start: () => Promise<unknown>) => {
+      calls.length = 0;
+      const p = start();
+      await tick();
+      calls[0].done();
+      await p;
+      return [calls[0].cmd, calls[0].args];
+    };
+    const conflict = { objectKind: 'document', objectId: 'd', target: 'title', kind: 'edit', winnerUid: 'x', otherUids: ['y'] };
+    const view = { conflict, seen: 's', title: 'T', sides: [], fields: ['title'] };
+    expect(await sent(() => tauriApi.syncConflicts())).toEqual(['sync_conflicts', { objectId: null }]);
+    expect(await sent(() => tauriApi.syncConflicts('d'))).toEqual(['sync_conflicts', { objectId: 'd' }]);
+    expect(await sent(() => tauriApi.syncResolveConflict(view, 'y'))).toEqual(['sync_resolve_conflict', { conflict, seen: 's', uid: 'y' }]);
+    const question = { target: { kind: 'document', id: 'd' } as const, title: '', deletionUid: 'l', deletedBy: 'a', editedBy: ['b'], presentHere: true };
+    const asked = { question, seen: 's', deletedBy: 'Mac', editedBy: [null] };
+    expect(await sent(() => tauriApi.syncAnswerQuestion(asked, false))).toEqual(['sync_answer_question', { question, seen: 's', keep: false }]);
+    const over = { meta: 'm', blocks: { a: null } };
+    expect(await sent(() => tauriApi.syncAdoptedFrom(question.target, over))).toEqual(['sync_adopted_from', { object: question.target, over }]);
+  });
+});

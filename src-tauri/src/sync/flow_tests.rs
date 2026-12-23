@@ -9,7 +9,10 @@ use weile_sync::TestHooks;
 
 use super::super::failure::SyncFailureKind as Kind;
 use super::super::target::Target;
-use super::super::{titles, ConnectMode, PairingResult, SyncCheckReport, SyncConnected};
+use super::super::{
+    titles, ConnectMode, PairingResult, SyncCheckReport, SyncConflictView, SyncConnected,
+    SyncQuestionView,
+};
 use super::tests::{ends, local, rig, rig_with, wait, Rig};
 use super::*;
 
@@ -1297,4 +1300,232 @@ async fn addresses_only_while_running() {
     }
     r.manager.set_paused(true).await.unwrap();
     assert!(r.manager.status().addresses.is_empty());
+}
+
+// ------------------------------------------------------------------ Konflikte und Löschfragen
+
+fn text(s: &str) -> Vec<weile_core::Block> {
+    let content = serde_json::json!([{"type": "text", "text": s, "styles": {}}]);
+    let block =
+        serde_json::json!({"id": "x", "type": "paragraph", "props": {}, "content": content});
+    vec![serde_json::from_value(block).unwrap()]
+}
+
+impl Rig {
+    fn save_text(&self, id: &str, s: &str) {
+        let mut store = self.store.lock().unwrap();
+        store.save_document(id, &text(s), crate::now()).unwrap();
+    }
+
+    fn blocks(&self, id: &str) -> Vec<weile_core::Block> {
+        let s = self.store.lock().unwrap();
+        s.get_document(id).unwrap().blocks
+    }
+
+    fn conflicts(&self) -> Vec<SyncConflictView> {
+        review::conflicts(&self.store.lock().unwrap(), None).unwrap()
+    }
+
+    fn questions(&self) -> Vec<SyncQuestionView> {
+        review::questions(&self.store.lock().unwrap()).unwrap()
+    }
+
+    fn name(&self) -> String {
+        self.manager.status().name
+    }
+
+    fn notices(&self) -> Vec<SyncNotice> {
+        let events = self.log.events.lock().unwrap();
+        let notices = events.iter().filter_map(|e| match e {
+            SyncEvent::Notice(n) => Some(n.clone()),
+            _ => None,
+        });
+        notices.collect()
+    }
+
+    fn choose(&self, v: &SyncConflictView, side: usize) -> Result<(), SyncFailure> {
+        let uid = &v.sides[side].uid;
+        let mut s = self.store.lock().unwrap();
+        let done = s.resolve_shown_conflict(&v.conflict, &v.seen, uid, crate::now());
+        drop(s);
+        done?;
+        let id = v.conflict.object_id.clone();
+        self.manager.decided(SyncObject::Document(id));
+        Ok(())
+    }
+}
+
+/// Beide haben die Notiz und dann ohne Verbindung geändert (`b` zuletzt); jetzt sind sie wieder verbunden.
+async fn diverged(
+    on_a: impl FnOnce(&mut Store, &str),
+    on_b: impl FnOnce(&mut Store, &str),
+) -> (Rig, Rig, String) {
+    let (a, b) = (rig(), rig());
+    a.manager.set_name("Büro").await.unwrap();
+    b.manager.set_name("Laptop").await.unwrap();
+    let (a, b) = joined_with(a, b).await;
+    let id = a.note("Einkauf");
+    a.save_text(&id, "eins");
+    wait("angekommen", || b.has(&id) && !b.blocks(&id).is_empty()).await;
+    same(&a, &b).await;
+    // Nur `b`: Nach einem Neustart hätte `a` einen anderen Port.
+    b.manager.suspend().await;
+    on_a(&mut a.store.lock().unwrap(), &id);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    on_b(&mut b.store.lock().unwrap(), &id);
+    b.manager.start_if_enabled().await;
+    connected(&a, &b).await;
+    (a, b, id)
+}
+
+fn save(s: &'static str) -> impl FnOnce(&mut Store, &str) {
+    move |store, id| {
+        store.save_document(id, &text(s), crate::now()).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_settles_the_conflict_on_both_devices() {
+    let (a, b, id) = diverged(save("von A"), save("von B")).await;
+    wait("Konflikt", || {
+        a.conflicts().len() == 1 && b.conflicts().len() == 1
+    })
+    .await;
+    let (on_a, on_b) = (a.conflicts().remove(0), b.conflicts().remove(0));
+    let names = |v: &SyncConflictView| v.sides.iter().map(|s| s.device.clone()).collect::<Vec<_>>();
+    // Das eigene Gerät hat keinen Namen.
+    assert_eq!(names(&on_a), [Some(b.name()), None]);
+    assert_eq!(names(&on_b), [None, Some(a.name())]);
+    assert_eq!((on_a.title.as_str(), &on_a.seen), ("Einkauf", &on_b.seen));
+    // Erst, wenn das Einspielen gemeldet ist: Sonst käme dessen Meldung dazwischen.
+    tokio::time::sleep(CHANGES_EVERY * 2).await;
+    a.log.events.lock().unwrap().clear();
+    a.choose(&on_a, 1).unwrap();
+    // Auch hier laden alle Fenster neu.
+    let events = a.log.events.lock().unwrap().clone();
+    assert!(events.contains(&SyncEvent::Documents(vec![id.clone()])));
+    assert!(events.contains(&SyncEvent::Status));
+    wait("auch dort gelöst", || b.conflicts().is_empty()).await;
+    for r in [&a, &b] {
+        assert_eq!(r.blocks(&id)[0].content, text("von A")[0].content);
+        assert_eq!(r.manager.status().open_conflicts, 0);
+    }
+    let e = b.choose(&on_b, 0).unwrap_err();
+    assert_eq!(e.kind, Kind::Settled);
+    assert_eq!(e.message, "Schon auf einem anderen Gerät entschieden.");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_is_reported_once_and_answered_for_both() {
+    let purge = |s: &mut Store, id: &str| {
+        s.trash(id, crate::now()).unwrap();
+        s.purge(id, crate::now()).unwrap();
+    };
+    let (a, b, id) = diverged(purge, save("von B")).await;
+    wait("gemeldet", || {
+        a.notices().len() == 1 && b.notices().len() == 1
+    })
+    .await;
+    let notice = |title: &str, device: Option<String>| SyncNotice {
+        kind: review::SyncNoticeKind::Question,
+        object: SyncObject::Document(id.clone()),
+        title: title.into(),
+        device,
+    };
+    assert_eq!(b.notices(), [notice("Einkauf", Some(a.name()))]);
+    // Wo sie gelöscht wurde, gibt es keinen Titel mehr.
+    assert_eq!(a.notices(), [notice("", None)]);
+    let (qa, qb) = (a.questions().remove(0), b.questions().remove(0));
+    assert_eq!((qa.deleted_by, qa.edited_by), (None, vec![Some(b.name())]));
+    assert_eq!((qb.deleted_by, qb.edited_by), (Some(a.name()), vec![None]));
+    // Weiteres Einspielen und ein Neustart melden sie nicht noch einmal.
+    b.manager.suspend().await;
+    b.manager.start_if_enabled().await;
+    connected(&a, &b).await;
+    for title in ["andere", "noch eine"] {
+        let other = a.note(title);
+        wait("angekommen", || b.has(&other)).await;
+        tokio::time::sleep(CHANGES_EVERY * 2).await;
+    }
+    assert_eq!((a.notices().len(), b.notices().len()), (1, 1));
+    let answer = |r: &Rig, q: &weile_core::PurgeQuestion, seen: &str| {
+        let mut s = r.store.lock().unwrap();
+        s.answer_shown_question(q, seen, true, crate::now())
+    };
+    answer(&b, &qb.question, &qb.seen).unwrap();
+    b.manager.decided(qb.question.target.clone());
+    wait("beantwortet", || a.questions().is_empty() && a.has(&id)).await;
+    let e = SyncFailure::from(answer(&a, &qa.question, &qa.seen).unwrap_err());
+    assert_eq!(e.kind, Kind::Settled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_note_back_from_the_trash_is_reported_once() {
+    let trash = |s: &mut Store, id: &str| {
+        s.trash(id, crate::now()).unwrap();
+    };
+    let (a, b, id) = diverged(trash, save("von B")).await;
+    wait("gemeldet", || !a.notices().is_empty()).await;
+    tokio::time::sleep(CHANGES_EVERY * 2).await;
+    let want = SyncNotice {
+        kind: review::SyncNoticeKind::RestoredFromTrash,
+        object: SyncObject::Document(id),
+        title: "Einkauf".into(),
+        device: Some(b.name()),
+    };
+    assert_eq!(a.notices(), [want]);
+    assert_eq!(b.notices(), []);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_arrived_attachment_is_reported_once() {
+    let (a, b) = joined_with(rig(), rig()).await;
+    let hash = {
+        let mut s = a.store.lock().unwrap();
+        let added = s
+            .add_attachment("a.txt", "", b"Inhalt", crate::now())
+            .unwrap();
+        let id = s.create_topic(crate::now(), TZ, "mit Anhang").unwrap().id;
+        let block = serde_json::json!({"id": "f", "type": "file", "props": {"url": added.url, "name": "a.txt"}});
+        let block = serde_json::from_value(block).unwrap();
+        s.save_document(&id, &[block], crate::now()).unwrap();
+        added.attachment.hash
+    };
+    let arrived = || {
+        let events = b.log.events.lock().unwrap();
+        let of = |e: &&SyncEvent| matches!(e, SyncEvent::AttachmentArrived(h) if *h == hash);
+        events.iter().filter(of).count()
+    };
+    wait("Datei da", || arrived() > 0).await;
+    tokio::time::sleep(CHANGES_EVERY * 2).await;
+    assert_eq!(arrived(), 1);
+}
+
+#[test]
+fn devices_without_a_name() {
+    let mut s = Store::open_in_memory().unwrap().with_device("ich").unwrap();
+    let peer = |id: &str, name: &str| SyncPeer {
+        device_id: id.into(),
+        name: name.into(),
+        fingerprint: id.repeat(8),
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 0,
+        paired_at: 1,
+        last_check: None,
+    };
+    s.add_sync_peer(&peer("namenlos", " ")).unwrap();
+    s.add_sync_peer(&peer("gekoppelt", "Büro")).unwrap();
+    let names = review::Names::read(&s).unwrap();
+    let of = |id: &str| names.of(id);
+    assert_eq!(of("ich"), None);
+    assert_eq!(of("gekoppelt").as_deref(), Some("Büro"));
+    // Namenlos, entfernt oder nur über ein drittes Gerät bekannt.
+    for id in ["namenlos", "entfernt"] {
+        assert_eq!(of(id).as_deref(), Some("einem anderen Gerät"));
+    }
 }

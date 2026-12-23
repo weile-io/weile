@@ -4,7 +4,7 @@ import type { BlockJson, PersonData, WeileApi } from '../api/types';
 import { App } from '../App';
 import { thenHint } from '../components/ContextSidebar';
 import { buildExportFiles } from '../lib/export';
-import { completePerson, emptyPerson, personData } from '../lib/people';
+import { completePerson, emptyPerson } from '../lib/people';
 import { formatTime, HOUR } from '../lib/time';
 import { parseVcards } from '../lib/vcard';
 import { clearLost, unsavedTexts } from '../lib/pendingSaves';
@@ -346,8 +346,7 @@ describe('Offene Person, geändert auf einem anderen Gerät', () => {
     const name = await screen.findByRole('textbox', { name: 'Nachname' });
     const there = (change: Partial<PersonData>) =>
       act(async () => {
-        await api.updatePerson(ids.anna, { ...personData(await api.getPerson(ids.anna)), ...change });
-        api.emit('documents-changed');
+        api.testing.foreignPerson(ids.anna, change);
       });
     return { api, id: ids.anna, name, there };
   }

@@ -66,7 +66,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const [history, setHistory] = useState<PersonVersion[]>([]);
   const [companies, setCompanies] = useState<string[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
-  const [hint, showHint] = useForeignHint();
+  const [hint, showHint] = useForeignHint(api, 'person', id);
   const report = useRef(onError);
   report.current = onError;
 
@@ -76,7 +76,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         show: (next, adopted) => {
           if (!adopted) return setState(next);
           keepCaret(() => setState(next));
-          showHint();
+          showHint(adopted);
         },
         focused: () => document.activeElement?.closest('[data-field]')?.getAttribute('data-field') ?? null,
         onVersion: () => void api.personHistory(id).then(setHistory, () => {}),

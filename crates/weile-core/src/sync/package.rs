@@ -32,6 +32,7 @@ pub struct ChangePackage {
 
 /// Ziel einer Änderung, über das der Bericht Auskunft gibt.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "id", rename_all = "lowercase")]
 pub enum SyncObject {
     Document(String),

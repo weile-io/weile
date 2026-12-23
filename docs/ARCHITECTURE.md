@@ -1522,7 +1522,8 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
     `set_title`/`update_person` return them with the title or the person, and `merged` contains the title that belongs
     to `heads.meta`. The in-memory API follows the visible rules per field (`src/api/memoryMarks.ts`), without a version
     graph; `testing.foreignEdit` acts as another device, `testing.conflicts` lists what stayed selectable,
-    `testing.failNextSave` makes one save fail.
+    `testing.failNextSave` makes one save fail. Conflicts and deletion questions follow the core's checks
+    (`src/api/memoryReview.ts`); `testing.foreignPurge` asks one, `testing.decidedThere` settles both elsewhere.
   - *A version named by the mark is missing here* (cut-off package): the new version names it anyway and stores the
     current state with the input. Until the base arrives it claims every field, afterwards those that differ from it.
     That can give one conflict more, never a loss.
@@ -1591,6 +1592,18 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   that also names the deletions (`Object::keep`). The shown block stays the same, and if the live heads are
   contested among themselves, an `edit` row follows. For a title or person field every head with another
   open value gets a version with only that field changed (`Object::choose`), so conflicts about other fields stay.
+- **Showing and answering (`review`, stage 4):** `conflict_views` gives each side exactly as choosing it would leave
+  the block, title or person field, and names the fields that differ. `question_views` gives the open deletion questions.
+  Both carry a fingerprint `seen`, and `resolve_shown_conflict` and `answer_shown_question` compare it in the transaction
+  that writes. The conflict row alone is not enough: a coalesced version keeps its `uid` while its content changes. It covers
+  the contents of all sides and, for blocks, the mark of all heads (beside a deletion not every head is a side, but deleting would
+  hit it). If it differs, or if nothing is open any more, the answer fails with `Error::Settled` and nothing is written.
+  Exception: "keep" needs only the same deletion, since it takes nothing away. A question does not name a device whose edits
+  the deleting device demonstrably had, because one of its own versions covered by the deletion builds on them.
+- **Which device a change came from (`last_foreign_device`, stage 4):** the caller passes the marks from before it took the
+  change over, only for what became different. Every version these marks do not contain is new; the newest one from another device
+  names it, and if there is none, the change was made on this device. The newest version of the object would be wrong: it is
+  often the user's own save.
 - **Packages (`package`):** `ChangePackage {format, schema_version, library_id, from_device,
   covers, entries}`; `covers` is the version vector the sender covers with it (also for held
   entries). `export_changes(known, limit)` takes log entries after the vector, by `seq` per device
@@ -1936,7 +1949,13 @@ checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md
   without the networks of Docker, WSL and virtual machines, tunnels last (R22).
 - **Events:** `sync-changed`, `sync-pairing`, `sync-pairing-ended`, `sync-join-progress`; imported
   changes come as `documents-changed` (one per document, `""` once for more than 20; collected for a
-  second) and `calendar-changed`.
+  second) and `calendar-changed`. `attachment-arrived` names the hash of a file that can now be loaded.
+  `sync-notice` tells once that an edit from elsewhere took something out of the trash or that there is a new deletion
+  question; questions that were open before the node started are only in the list.
+- **Conflicts and deletion questions** (`sync/review.rs`): `sync_conflicts`, `sync_resolve_conflict`, `sync_questions`,
+  `sync_answer_question` and `sync_adopted_from` put names in place of device IDs. `null` is this device; a removed
+  one, one known only through a third and one without a name read "another device". A late answer fails with the kind `settled`. These commands work
+  from note windows too and need no running node; a decision made while sync is off goes out later. PROD lists are empty.
 - **Quitting** cancels a join while that is still possible and waits at most 2 s for the node. If the
   app ends while attachments are still missing, the next start fetches them.
 - **macOS local network privacy** (Apple TN3179; macOS 15 and later): Bonjour, multicast and outgoing
@@ -1975,6 +1994,10 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   around them can still be undone. If foreign text lies *inside* what an entry would replace, undo would remove it too;
   that entry is made void by replacing the blocks there with themselves. This reads the state of `prosemirror-history`
   (`history$`), which is not a public interface; tests cover it. Blocks that undo brings back twice get a new ID.
+- **Hint:** the editor remembers the marks of the last state it took over, without its own saves since then. What has another
+  mark after the next one goes to `syncAdoptedFrom` (title: the pair of the view), and `useForeignHint` shows the device or "another window".
+  It asks only when something visible changed, so loading and saving cost nothing more. An AI agent or a dialog on this device
+  counts as another window.
 - **Title:** its own pair in the view, used for `setTitle` and `SaveBase.meta`. A mark that knows the trash is not taken over
   while unsaved input exists; otherwise later saves would count as made in the trash and be refused.
 
@@ -1989,6 +2012,8 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   both end in `take`. Fields edited here stay; the field with the focus follows after 1 s without typing and never while an
   input method is composing. A half-typed birthday and started rows without a value exist only on the page and stay.
 - **Trash:** a state that knows the trash is not taken over while unsaved input exists; the input brings the person back.
+- **Hint:** as in 6.21d, with the mark that a field taken over had before. A person has one mark for all fields, so if several
+  devices changed different fields at once, the newest one is named.
 - **Rows** of lists have an ID on the page, so the cursor stays with its entry when others are added or removed.
 
 ## 7. Project structure & tools

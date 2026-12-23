@@ -85,6 +85,9 @@ pub enum SyncFailureKind {
     LibraryReplaced,
     /// Es ist keine Bibliothek mehr offen; die App meldet das selbst und beendet sich.
     LibraryUnavailable,
+    /// Eine Antwort auf einen Konflikt oder eine Löschfrage kam zu spät: Darüber ist schon entschieden, oder es sieht
+    /// inzwischen anders aus als das Gezeigte. Neu laden.
+    Settled,
     /// Nur `message` hilft weiter.
     Other,
 }
@@ -164,6 +167,16 @@ impl From<String> for SyncFailure {
 impl From<SyncFailure> for String {
     fn from(e: SyncFailure) -> Self {
         e.message
+    }
+}
+
+impl From<weile_core::Error> for SyncFailure {
+    fn from(e: weile_core::Error) -> Self {
+        let kind = match e {
+            weile_core::Error::Settled(_) => Kind::Settled,
+            _ => Kind::Other,
+        };
+        Self::new(kind, e.to_string())
     }
 }
 

@@ -455,8 +455,9 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
 **Elsewhere:**
 
 - An open note takes over what changed on another device, at the earliest one second after the last
-  keystroke. Cursor, scroll position and undo stay with the user's own typing. "Changed on another device"
-  shows for six seconds at the top right without moving the text, and only if something visible changed.
+  keystroke. Cursor, scroll position and undo stay with the user's own typing. "Changed on
+  Laptop" (or "on another device" if it has no name) shows for six seconds at the top right without moving the text, and only
+  if something visible changed. If the change came from this device, it says "Changed in another window".
   If the note was moved to the trash there and nothing is unsaved here, it becomes read-only. While the
   history is open the change waits until it is closed. The person page does the same field by field; only the
   field with the cursor waits for the second.

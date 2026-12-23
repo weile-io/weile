@@ -22,9 +22,9 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
-import type { BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
+import type { AdoptedOver, BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
 import { applyTaskEdit, blockKey, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
-import { editBase, mergedBase, savedBase, saveBase, toSend, type EditBase } from '../lib/editBase';
+import { adoptedOver, editBase, mergedBase, savedBase, saveBase, toSend, type EditBase } from '../lib/editBase';
 import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
@@ -56,8 +56,8 @@ interface Props {
   onError?: (message: string) => void;
   /** Eine Speicherung brachte mehr zurück als das Gesendete; der Editor übernimmt die Blöcke selbst. */
   onMerged?: (merged: MergedDocument) => void;
-  /** Der Editor hat einen Stand der Bibliothek übernommen; `changed`: Man sieht jetzt etwas, das nicht hier eingegeben wurde. */
-  onAdopted?: (changed: boolean) => void;
+  /** Der Editor hat einen Stand der Bibliothek übernommen; `changed`: Man sieht jetzt etwas, das nicht hier eingegeben wurde. `over`: für `syncAdoptedFrom`. */
+  onAdopted?: (changed: boolean, over: AdoptedOver) => void;
   /** Der bearbeitbare Editor ist da bzw. (`null`) wieder weg. */
   onLive?: (editor: LiveEditor | null) => void;
   /** Das Speichern beim Schließen des Editors scheiterte; der Text steht danach nirgends mehr. */
@@ -181,9 +181,12 @@ export function Editor({
   // steht in keiner Bibliothek und gehört nicht dazu: Er ist neu, sobald gespeichert wird.
   const baseOf = useRef<unknown>(null);
   const base = useRef<EditBase | null>(null);
+  // Der Stand der letzten Übernahme, ohne die eigenen Speicherungen seither: Dagegen fällt auf, was wieder dazukam.
+  const seen = useRef<EditBase | null>(null);
   if (baseOf.current !== editor) {
     baseOf.current = editor;
     base.current = heads ? editBase({ blocks: initialBlocks.length ? (editor.document as unknown as BlockJson[]) : [], raw: initialBlocks, heads }) : null;
+    seen.current = base.current;
   }
 
   // Eingespieltes, das auf die Tipp-Pause wartet. `sent`: was der Editor zeigte, als er es sandte (`answer`) oder zu laden begann.
@@ -231,7 +234,9 @@ export function Editor({
         const { steps, kept } = liveMerge(sent, live, blocks, answer ? null : base.current.pairs);
         if (steps.length) quietly(() => holdScroll(editor.domElement, () => applySteps(editor, steps)));
         base.current = mergedBase(base.current, { blocks, raw: merged.blocks, heads: merged.heads }, kept);
-        cbs.current.onAdopted?.(steps.length > 0);
+        const over = adoptedOver(seen.current ?? base.current, base.current);
+        seen.current = base.current;
+        cbs.current.onAdopted?.(steps.length > 0, over);
       } catch (e) {
         // Nicht darstellbar: Die Paare bleiben, also überschreibt die nächste Speicherung nichts davon.
         cbs.current.onError?.(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));

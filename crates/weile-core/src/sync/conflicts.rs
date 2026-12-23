@@ -1,6 +1,6 @@
 //! Konflikte lesen und auflösen (abgeleitete Daten in `sync_conflicts`).
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::edit::Object;
@@ -8,12 +8,15 @@ use super::log::ChangeKind;
 use super::materialize::{
     fields_of_person, materialize_document, materialize_person, meta_fields, resolved_block,
 };
+use super::review::check_conflict;
 use crate::people::{load_person, write_person_drafts};
 use crate::store::{load_meta, settle_block, write_block_drafts, write_meta_drafts};
 use crate::{tr, Error, Result, Store};
 
 /// Ein offener Konflikt, wie er in `sync_conflicts` steht.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct SyncConflict {
     /// `block`, `document` oder `person`.
     pub object_kind: String,
@@ -27,39 +30,42 @@ pub struct SyncConflict {
     pub other_uids: Vec<String>,
 }
 
+/// Offene Konflikte, alle oder nur die von `object_id`.
+pub(super) fn load(conn: &Connection, object_id: Option<&str>) -> Result<Vec<SyncConflict>> {
+    let mut stmt = conn.prepare(
+        "SELECT object_kind, object_id, target, kind, winner_uid, other_uids \
+         FROM sync_conflicts WHERE ?1 IS NULL OR object_id = ?1 \
+         ORDER BY object_kind, object_id, target",
+    )?;
+    let rows = stmt
+        .query_map([object_id], |r| {
+            Ok((
+                SyncConflict {
+                    object_kind: r.get(0)?,
+                    object_id: r.get(1)?,
+                    target: r.get(2)?,
+                    kind: r.get(3)?,
+                    winner_uid: r.get(4)?,
+                    other_uids: Vec::new(),
+                },
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(c, others)| {
+            Ok(SyncConflict {
+                other_uids: serde_json::from_str(&others)?,
+                ..c
+            })
+        })
+        .collect()
+}
+
 impl Store {
     /// Alle offenen Konflikte, sortiert nach `(object_kind, object_id, target)`.
     pub fn sync_conflicts(&self) -> Result<Vec<SyncConflict>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT object_kind, object_id, target, kind, winner_uid, other_uids \
-             FROM sync_conflicts ORDER BY object_kind, object_id, target",
-        )?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(
-                |(object_kind, object_id, target, kind, winner_uid, others)| {
-                    Ok(SyncConflict {
-                        object_kind,
-                        object_id,
-                        target,
-                        kind,
-                        winner_uid,
-                        other_uids: serde_json::from_str(&others)?,
-                    })
-                },
-            )
-            .collect()
+        load(&self.conn, None)
     }
 
     /// Löst einen Konflikt, indem die Fassung `pick_uid` gewählt wird. Entschieden wird nur, was die Zeile nennt:
@@ -72,7 +78,21 @@ impl Store {
     ///
     /// Nie zusammengefasst.
     pub fn resolve_conflict(&mut self, c: &SyncConflict, pick_uid: &str, now: i64) -> Result<()> {
+        self.resolve(c, pick_uid, None, now)
+    }
+
+    /// `seen`: Fingerabdruck dessen, was der Nutzer sah (`review`).
+    pub(super) fn resolve(
+        &mut self,
+        c: &SyncConflict,
+        pick_uid: &str,
+        seen: Option<&str>,
+        now: i64,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        if let Some(seen) = seen {
+            check_conflict(&tx, c, seen)?;
+        }
         let row: Option<(String, String, String)> = tx
             .query_row(
                 "SELECT kind, winner_uid, other_uids FROM sync_conflicts \

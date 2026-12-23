@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 
-use super::dag::{bases_json, VersionNode};
+use super::dag::{bases_json, by_uid, collect_strict, VersionNode};
 use super::edit::{assign, per_head, Change, Draft, Drafts, Groups, Object, Seen};
 use super::fields::{changed_fields, Fields, DELETED_AT};
 use super::log::ChangeKind;
@@ -99,6 +99,25 @@ impl Mark {
         let seen = self.0.iter().filter(|k| !k.2);
         let pairs: Vec<(&str, i64)> = seen.map(|k| (k.0.as_str(), k.1)).collect();
         bases_json(&pairs)
+    }
+
+    /// Versionen aus `nodes`, die in dem Stand mit dieser Marke schon enthalten waren.
+    pub(crate) fn contained_in(&self, nodes: &[VersionNode]) -> BTreeSet<String> {
+        let by_uid = by_uid(nodes);
+        let seen = self.0.iter().filter(|k| !k.2);
+        let seen = seen.filter_map(|k| by_uid.get(k.0.as_str()).copied());
+        let seen: Vec<&VersionNode> = seen.collect();
+        let mut out: BTreeSet<String> = collect_strict(&by_uid, &seen)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        // Seither fortgeschrieben: Das Neue daran kennt er nicht.
+        out.extend(
+            seen.iter()
+                .filter(|n| self.is_current(n))
+                .map(|n| n.uid.clone()),
+        );
+        out
     }
 
     /// Nennt sie ganz gesehene Versionen?

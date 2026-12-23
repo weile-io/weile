@@ -1,10 +1,15 @@
 //! Befehle der Ansicht „Sync“. Sie scheitern mit [`SyncFailure`]: Die Art steht in `kind`, der Text ist
-//! nur zum Anzeigen da. Aufrufen darf sie nur das Hauptfenster.
+//! nur zum Anzeigen da. Aufrufen darf sie nur das Hauptfenster, außer denen zu Konflikten und Löschfragen: Die
+//! stehen auch in Notizfenstern an.
 
 use tauri::{AppHandle, Manager as _};
-use weile_core::tr;
+use weile_core::{tr, AdoptedOver, PurgeQuestion, SyncConflict, SyncObject};
 
-use super::{ConnectMode, State, SyncCheckReport, SyncConnected, SyncFailure, SyncStatus, Target};
+use super::{
+    review, ConnectMode, State, SyncCheckReport, SyncConflictView, SyncConnected, SyncFailure,
+    SyncQuestionView, SyncStatus, Target,
+};
+use crate::db::{Db, WriteDb, WriteResult};
 
 type Done<T> = Result<T, SyncFailure>;
 
@@ -168,4 +173,77 @@ pub async fn sync_save_diagnostic(
     };
     let written = tauri::async_runtime::spawn_blocking(write).await;
     Ok(written.map_err(|e| e.to_string())??)
+}
+
+/// Offene Konflikte, alle oder nur die einer Notiz bzw. Person. In PROD keine.
+#[tauri::command(async)]
+pub fn sync_conflicts(
+    db: Db,
+    manager: tauri::State<State>,
+    object_id: Option<String>,
+) -> Done<Vec<SyncConflictView>> {
+    if manager.available().is_err() {
+        return Ok(Vec::new());
+    }
+    let s = db.lock()?;
+    Ok(review::conflicts(&s, object_id.as_deref())?)
+}
+
+/// Nimmt die Fassung `uid`, wenn der Konflikt noch so ist, wie `sync_conflicts` ihn mit `seen` lieferte.
+#[tauri::command(async)]
+pub fn sync_resolve_conflict(
+    db: WriteDb,
+    manager: tauri::State<State>,
+    conflict: SyncConflict,
+    seen: String,
+    uid: String,
+) -> WriteResult<()> {
+    manager.available()?;
+    let object = match conflict.object_kind.as_str() {
+        "person" => SyncObject::Person(conflict.object_id.clone()),
+        _ => SyncObject::Document(conflict.object_id.clone()),
+    };
+    // Die Sperre endet mit der Zeile; danach erst zum Knoten.
+    let done = db
+        .lock()?
+        .resolve_shown_conflict(&conflict, &seen, &uid, crate::now());
+    done.map_err(SyncFailure::from)?;
+    manager.decided(object);
+    Ok(())
+}
+
+/// Offene Löschfragen. In PROD keine.
+#[tauri::command(async)]
+pub fn sync_questions(db: Db, manager: tauri::State<State>) -> Done<Vec<SyncQuestionView>> {
+    if manager.available().is_err() {
+        return Ok(Vec::new());
+    }
+    let s = db.lock()?;
+    Ok(review::questions(&s)?)
+}
+
+/// `keep`: behalten; sonst überall löschen, was `sync_questions` mit `seen` nannte.
+#[tauri::command(async)]
+pub fn sync_answer_question(
+    db: WriteDb,
+    manager: tauri::State<State>,
+    question: PurgeQuestion,
+    seen: String,
+    keep: bool,
+) -> WriteResult<()> {
+    manager.available()?;
+    let done = db
+        .lock()?
+        .answer_shown_question(&question, &seen, keep, crate::now());
+    done.map_err(SyncFailure::from)?;
+    manager.decided(question.target);
+    Ok(())
+}
+
+/// Woher kam, was ein Fenster eben übernommen hat? `over`: die Marken davor. `null`: aus einem anderen Fenster dieses
+/// Geräts. Geht auch in PROD.
+#[tauri::command(async)]
+pub fn sync_adopted_from(db: Db, object: SyncObject, over: AdoptedOver) -> Done<Option<String>> {
+    let s = db.lock()?;
+    Ok(review::adopted_from(&s, &object, &over)?)
 }

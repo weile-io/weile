@@ -13,10 +13,12 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::dag::{by_uid, collect_strict, load_nodes, VersionNode};
 use super::log::{log_change, vector_of, ChangeEntry, ChangeKind};
 use super::materialize::{materialize_document, materialize_person, ParseCounter};
 use super::package::{ChangePackage, SyncObject};
 use super::record::{read_entry, PackageEntry};
+use super::review::check_question;
 use super::stamp::Stamper;
 use crate::model::PersonData;
 use crate::people::{display_name, purge_person_rows};
@@ -39,6 +41,8 @@ pub(crate) enum DeletionState {
 /// Eine offene Löschabfrage: Das Ziel wurde endgültig gelöscht, es gibt aber Versionen, die die
 /// Löschung nicht kannte.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct PurgeQuestion {
     pub target: SyncObject,
     /// Titel (Dokument) bzw. Anzeigename (Person) der neuesten Version.
@@ -74,7 +78,7 @@ pub(crate) enum Gate {
     Hide,
 }
 
-fn target_parts(t: &SyncObject) -> (&'static str, &str) {
+pub(super) fn target_parts(t: &SyncObject) -> (&'static str, &str) {
     match t {
         SyncObject::Document(id) => ("document", id),
         SyncObject::Person(id) => ("person", id),
@@ -185,9 +189,27 @@ fn target_versions(
     Ok(rows)
 }
 
+/// Alle Versionen des Ziels, über Blöcke, Reihenfolge und Metadaten hinweg, für [`collect_strict`].
+fn target_nodes(conn: &Connection, target: &SyncObject) -> Result<Vec<VersionNode>> {
+    let id = target_parts(target).1;
+    let SyncObject::Document(_) = target else {
+        return load_nodes(conn, ChangeKind::Person, id, None);
+    };
+    let mut nodes = load_nodes(conn, ChangeKind::Document, id, None)?;
+    nodes.extend(load_nodes(conn, ChangeKind::Structure, id, None)?);
+    let blocks: Vec<String> = conn
+        .prepare_cached("SELECT DISTINCT block_id FROM block_versions WHERE document_id = ?1")?
+        .query_map([id], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for block in blocks {
+        nodes.extend(load_nodes(conn, ChangeKind::Block, id, Some(&block))?);
+    }
+    Ok(nodes)
+}
+
 /// Fingerabdruck der Versionen eines Ziels: SHA-256 hex über die sortierten `"<uid>:<rev>"`,
 /// durch Zeilenumbrüche getrennt.
-fn versions_fingerprint(conn: &Connection, target: &SyncObject) -> Result<String> {
+pub(super) fn versions_fingerprint(conn: &Connection, target: &SyncObject) -> Result<String> {
     let sql = match target {
         SyncObject::Document(_) => {
             "SELECT uid, rev FROM block_versions WHERE document_id = ?1 AND uid IS NOT NULL \
@@ -431,7 +453,7 @@ fn first_missing(conn: &Connection, dev: &str, upto: i64, created: i64) -> Resul
 }
 
 /// SHA-256 hex über die Zeilen, durch Zeilenumbrüche getrennt.
-fn sha256_lines(lines: &[String]) -> String {
+pub(super) fn sha256_lines(lines: &[String]) -> String {
     Sha256::digest(lines.join("\n").as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -614,8 +636,37 @@ pub(crate) fn open_targets(conn: &Connection) -> Result<BTreeSet<SyncObject>> {
     Ok(out)
 }
 
+/// Geräte aus `edited_by`, deren Bearbeitungen `deleted_by` beim Löschen nicht nachweislich hatte. Fehlt eine Basis
+/// überall, deckt jeder Grabstein weniger, als bekannt war ([`tombstone_known`]). Worauf eine gedeckte Version des
+/// löschenden Geräts aufsetzt, kannte es aber sicher. Bliebe kein Gerät übrig, stehen alle da: Entschieden wird hier nichts.
+fn unseen_editors(
+    conn: &Connection,
+    target: &SyncObject,
+    deleted_by: &str,
+    edited_by: BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    let DeletionState::Deleted { covered, .. } = deletion_state(conn, target)? else {
+        return Ok(edited_by);
+    };
+    let versions = target_versions(conn, target)?;
+    let (old, new): (Vec<_>, Vec<_>) = versions
+        .iter()
+        .partition(|(_, origin, seq)| covers(&covered, origin, *seq));
+    let nodes = target_nodes(conn, target)?;
+    let by_uid = by_uid(&nodes);
+    let own = old.iter().filter(|(_, origin, _)| origin == deleted_by);
+    let own = own.filter_map(|(uid, ..)| by_uid.get(uid.as_str()).copied());
+    let known = collect_strict(&by_uid, &own.collect::<Vec<_>>());
+    let unseen = new.iter().filter(|(uid, ..)| !known.contains(uid.as_str()));
+    let unseen: BTreeSet<String> = unseen.map(|(_, origin, _)| origin.clone()).collect();
+    Ok(if unseen.is_empty() { edited_by } else { unseen })
+}
+
 /// Offene Löschabfrage zum Ziel, falls es eine gibt.
-fn question_for(conn: &Connection, target: &SyncObject) -> Result<Option<PurgeQuestion>> {
+pub(super) fn question_for(
+    conn: &Connection,
+    target: &SyncObject,
+) -> Result<Option<PurgeQuestion>> {
     let Some((head_uid, edited_by)) = undecided(conn, target)? else {
         return Ok(None);
     };
@@ -659,6 +710,11 @@ fn question_for(conn: &Connection, target: &SyncObject) -> Result<Option<PurgeQu
             )?;
             (title, present)
         }
+    };
+    let edited_by = if edited_by.len() > 1 {
+        unseen_editors(conn, target, &deleted_by, edited_by)?
+    } else {
+        edited_by
     };
     Ok(Some(PurgeQuestion {
         target: target.clone(),
@@ -787,7 +843,21 @@ impl Store {
     /// was diese Antwort kennt. Die Frage muss noch aktuell sein (`deletion_uid` ist die gültige
     /// Löschung), sonst `Error::Invalid`.
     pub fn answer_purge_question(&mut self, q: &PurgeQuestion, keep: bool, now: i64) -> Result<()> {
+        self.answer(q, None, keep, now)
+    }
+
+    /// `seen`: Fingerabdruck dessen, was der Nutzer sah (`review`).
+    pub(super) fn answer(
+        &mut self,
+        q: &PurgeQuestion,
+        seen: Option<&str>,
+        keep: bool,
+        now: i64,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        if let Some(seen) = seen {
+            check_question(&tx, q, seen, keep)?;
+        }
         match deletion_state(&tx, &q.target)? {
             DeletionState::Deleted { head_uid, .. } if head_uid == q.deletion_uid => {}
             _ => {

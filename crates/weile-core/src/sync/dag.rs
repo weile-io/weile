@@ -164,7 +164,10 @@ pub(crate) fn by_uid(nodes: &[VersionNode]) -> ByUid<'_> {
 /// (ohne die Startversionen selbst, außer sie sind Vorfahre einer anderen). Zeigt eine Kante
 /// auf einen überschriebenen Stand (`r < rev`), zählt `u` selbst nicht, wohl aber seine
 /// Vorfahren. Jede Version wird höchstens einmal entfaltet.
-fn collect_strict<'a>(by_uid: &ByUid<'a>, starts: &[&'a VersionNode]) -> BTreeSet<&'a str> {
+pub(crate) fn collect_strict<'a>(
+    by_uid: &ByUid<'a>,
+    starts: &[&'a VersionNode],
+) -> BTreeSet<&'a str> {
     let mut out: BTreeSet<&str> = BTreeSet::new();
     let mut visited: BTreeSet<&str> = starts.iter().map(|n| n.uid.as_str()).collect();
     let mut stack: Vec<&VersionNode> = starts.to_vec();

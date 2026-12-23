@@ -196,6 +196,9 @@ mod tests {
         "quick_task_status",
         "library_status",
         "open_attachment",
+        "sync_adopted_from",
+        "sync_conflicts",
+        "sync_questions",
         // Ohne Bibliothek: Fenster, Dateien, Sprache, Beenden.
         "clear_backup_warnings",
         "delete_previous_library",

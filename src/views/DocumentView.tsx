@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { BlockJson, WeileApi, DocumentKind, DocumentMeta, HistoryPoint, LoadedDocument, MergedDocument } from '../api/types';
+import type { AdoptedOver, BlockJson, WeileApi, DocumentKind, DocumentMeta, HistoryPoint, LoadedDocument, MergedDocument } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
@@ -114,13 +114,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const editRef = useRef<EditBlock | null>(null);
   const editBlock = useCallback<EditBlock>((blockId, transform) => editRef.current?.(blockId, transform) ?? Promise.resolve(false), []);
 
-  // Das andere Gerät hat hier etwas geändert: Hinweis, sobald es zu sehen ist.
+  // Anderswo wurde hier etwas geändert: Hinweis, sobald es zu sehen ist.
   const foreign = useRef(false);
-  const [hint, putHint] = useForeignHint();
-  const showHint = useCallback(() => {
+  const [hint, putHint] = useForeignHint(api, 'document', id);
+  const showHint = useCallback((over: AdoptedOver) => {
     if (!foreign.current) return;
     foreign.current = false;
-    putHint();
+    putHint(over);
   }, [putHint]);
   const unsavedRef = useRef<(() => string | null) | null>(null);
   const titleRef = useRef('');
@@ -128,12 +128,14 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   // Titel und Marke sind ein Paar, das nur zusammen ersetzt wird. Dieselbe Marke nennt der Editor beim Speichern.
   const titleBase = useRef({ before: '', heads: '' });
   const titleSaving = useRef<Promise<void> | null>(null);
-  /** `true`, wenn danach ein anderer Titel zu sehen ist. */
-  const adoptTitle = useCallback((next: string, heads: string) => {
-    if (pendingTitle.current !== null || titleSaving.current) return false; // wird hier bearbeitet: `flushTitle` übernimmt danach
+  /** Die Marke davor, wenn danach ein anderer Titel zu sehen ist. */
+  const adoptTitle = useCallback((next: string, heads: string): AdoptedOver | null => {
+    if (pendingTitle.current !== null || titleSaving.current) return null; // wird hier bearbeitet: `flushTitle` übernimmt danach
+    const { before, heads: over } = titleBase.current;
     titleBase.current = { before: next, heads };
     setTitle(next);
-    return next !== titleRef.current;
+    // `titleRef` folgt erst mit dem nächsten Rendern.
+    return next !== titleRef.current && next !== before ? { meta: over, blocks: {} } : null;
   }, []);
 
   /** Der einzige Weg, einen Stand zu laden, den der Editor danach zeigt. */
@@ -261,9 +263,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           if (clean && pendingTitle.current === null) show(d);
         } else {
           setMeta(d);
-          if (adoptTitle(d.title, d.heads.meta)) {
+          const over = adoptTitle(d.title, d.heads.meta);
+          if (over) {
             foreign.current = true; // die Blöcke können den Hinweis schon verbraucht haben
-            showHint();
+            showHint(over);
           }
         }
       }
@@ -324,14 +327,20 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     [refreshAfterSave, catchUp],
   );
   const onAdopted = useCallback(
-    (changed: boolean) => {
+    (changed: boolean, over: AdoptedOver) => {
       if (!changed) return void (foreign.current = false); // nur das eigene Speichern
-      showHint();
+      showHint(over);
       refreshAfterSave();
     },
     [showHint, refreshAfterSave],
   );
-  const onMerged = useCallback((m: MergedDocument) => void (adoptTitle(m.title, m.heads.meta) && showHint()), [adoptTitle, showHint]);
+  const onMerged = useCallback(
+    (m: MergedDocument) => {
+      const over = adoptTitle(m.title, m.heads.meta);
+      if (over) showHint(over);
+    },
+    [adoptTitle, showHint],
+  );
   useEffect(
     () => () => {
       if (refreshTimer.current) clearTimeout(refreshTimer.current);

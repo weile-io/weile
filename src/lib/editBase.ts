@@ -1,6 +1,6 @@
 // Ausgangsstand eines Editors für `saveDocument` (Regeln: `EditedBlock`, `SaveResult` und ARCHITECTURE 6.21a).
 // Marke und `before` sind ein Paar; nur die Funktionen hier bilden und ersetzen Paare. Sie ändern nichts am Übergebenen.
-import type { BlockJson, DocumentHeads, EditedBlock, MergedDocument, SaveBase, SaveResult } from '../api/types';
+import type { AdoptedOver, BlockJson, DocumentHeads, EditedBlock, MergedDocument, SaveBase, SaveResult } from '../api/types';
 import { blockKey, exactKey, structureKey } from './blocks';
 
 /** Marke und Inhalt desselben Stands. `before: null`: Hier ist der Block gelöscht oder neu. */
@@ -101,4 +101,14 @@ export function mergedBase(base: EditBase, merged: Pick<MergedDocument, 'blocks'
   const mix = <T,>(theirs: ReadonlyMap<string, T>, own: ReadonlyMap<string, T>) =>
     new Map([...[...theirs].filter(([id]) => !keep.has(id)), ...[...own].filter(([id]) => keep.has(id))]);
   return { ...next, meta: base.meta, pairs: mix(next.pairs, base.pairs), raw: mix(next.raw, base.raw) };
+}
+
+/** Marken aus `before` zu allem, was in `after` eine andere hat, für `syncAdoptedFrom`. Der Titel gehört nicht dazu. */
+export function adoptedOver(before: EditBase, after: EditBase): AdoptedOver {
+  const blocks: AdoptedOver['blocks'] = {};
+  for (const id of new Set([...before.pairs.keys(), ...after.pairs.keys()])) {
+    const old = before.pairs.get(id)?.heads ?? null;
+    if (old !== (after.pairs.get(id)?.heads ?? null)) blocks[id] = old;
+  }
+  return { ...(before.structure !== after.structure && { structure: before.structure }), blocks };
 }
