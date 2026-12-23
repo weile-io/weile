@@ -2609,9 +2609,10 @@ fn second_window_does_not_coalesce_into_a_continued_version() {
         let mut two = Editor::open(&b, &id);
         one.put(&mut b, task("x", "zwei!", false), T0 + 2 * MIN + SEC);
         let versions = version_count(&b, &id, "x");
-        two.put(&mut b, task("x", "zwei?", true), T0 + 2 * MIN + 2 * SEC);
+        // Nur der Text: Mit dem Häkchen dazu fasste es ohnehin nicht zusammen.
+        two.put(&mut b, task("x", "zwei?", false), T0 + 2 * MIN + 2 * SEC);
         assert!(version_count(&b, &id, "x") > versions);
-        assert_eq!(blocks(&b, &id), [task("x", "zwei?", true)]);
+        assert_eq!(blocks(&b, &id), [task("x", "zwei?", false)]);
         assert_eq!(texts(&b), ["zwei!", "zwei?"]);
         settled(&mut a, &mut b);
         // Das erste schreibt weiter: Auch das ersetzt nur Eigenes.
@@ -2708,10 +2709,78 @@ fn a_mark_may_name_a_missing_version() {
     settled(&mut a, &mut b);
 }
 
-/// Die gezeigte Fassung ist gelöscht, der Block lebt durch die andere weiter und ist dort schon eine Aufgabe. Mit der
-/// Bearbeitung käme das spätere „Absatz“ zurück: Das Speichern meldet es und schreibt nichts.
+/// Zwei Fenster auf `b`: Das zweite schrieb „zwei“, so lud das erste, und schreibt dieselbe Fassung zu „T“ weiter.
+/// Dann kommt „von A“ und gilt.
+fn continued_to_the_input() -> (TempDir, Store, Store, Editor) {
+    let base = [task("x", "eins", false), para("y", "y")];
+    let (d, mut a, mut b, mut two) = opened(&base);
+    let id = two.id.clone();
+    two.put(&mut b, task("x", "zwei", false), T0 + 2 * MIN);
+    let one = Editor::open(&b, &id);
+    two.put(&mut b, task("x", "T", false), T0 + 2 * MIN + SEC);
+    assert_eq!(version_count(&b, &id, "x"), 2);
+    let on_a = [task("x", "von A", false), para("y", "y")];
+    foreign(&mut a, &mut b, &id, &on_a, T0 + 3 * MIN);
+    assert_eq!(texts(&b), ["T", "von A"]);
+    assert_eq!(blocks(&b, &id), on_a);
+    (d, a, b, one)
+}
+
+/// Eine Fassung, die der Editor kennt, lautet inzwischen selbst wie die Eingabe, es gilt aber eine dritte.
 #[test]
-fn an_input_that_cannot_be_shown_is_an_error() {
+fn an_input_another_version_already_holds_is_shown() {
+    let (_d, mut a, mut b, mut e) = continued_to_the_input();
+    let id = e.id.clone();
+    // Auch der andere Block derselben Speicherung kommt an.
+    e.blocks = vec![task("x", "T", false), para("y", "y!")];
+    let r = e.save(&mut b, T0 + 4 * MIN).unwrap();
+    assert_eq!(r.merged, None);
+    assert_eq!(blocks(&b, &id), [task("x", "T", false), para("y", "y!")]);
+    assert_eq!(others(&b, &only(&b)), ["von A"]);
+    settled(&mut a, &mut b);
+    // Weitertippen häuft nichts an.
+    let versions = version_count(&b, &id, "x");
+    for n in 1..=5 {
+        let text = format!("T{}", "!".repeat(n));
+        e.put(
+            &mut b,
+            task("x", &text, false),
+            T0 + 4 * MIN + n as i64 * SEC,
+        );
+        assert_eq!(blocks(&b, &id)[0], task("x", &text, false));
+        assert!(others(&b, &only(&b)).contains(&"von A".into()));
+        settled(&mut a, &mut b);
+    }
+    assert!(version_count(&b, &id, "x") <= versions + 1);
+    let c = only(&b);
+    let from_a = c.other_uids.iter().find(|u| value(&b, &c, u) == "von A");
+    b.resolve_conflict(&c, from_a.unwrap(), T0 + 5 * MIN)
+        .unwrap();
+    assert_eq!(blocks(&b, &id)[0], task("x", "von A", false));
+    settled(&mut a, &mut b);
+    assert!(a.sync_conflicts().unwrap().is_empty());
+}
+
+/// Dasselbe, und danach gelöscht: „von A“ hat der Editor nie gesehen, es bleibt.
+#[test]
+fn removing_after_such_an_input_keeps_the_unseen_text() {
+    let (_d, mut a, mut b, mut e) = continued_to_the_input();
+    e.put(&mut b, task("x", "T", false), T0 + 4 * MIN);
+    e.remove(&mut b, "x", T0 + 5 * MIN);
+    assert!(blocks(&b, &e.id).iter().any(|b| b.id == "x"));
+    settled(&mut a, &mut b);
+    // „Behalten“: „von A“ gilt oder steht zur Wahl.
+    let c = only(&b);
+    assert_eq!(c.kind, "deleted");
+    b.resolve_conflict(&c, &c.winner_uid, T0 + 6 * MIN).unwrap();
+    assert!(texts(&b).contains(&"von A".into()), "{:?}", texts(&b));
+    settled(&mut a, &mut b);
+}
+
+/// Die gezeigte Fassung ist gelöscht, der Block lebt durch die andere weiter und ist dort schon eine Aufgabe. Mit der
+/// Bearbeitung käme das spätere „Absatz“ zurück: Die Eingabe gilt trotzdem, „von A“ bleibt wählbar.
+#[test]
+fn an_input_beside_a_removed_version_is_shown() {
     let (_d, mut a, mut b, first) = opened(&[para("x", "eins"), para("y", "y")]);
     let id = first.id;
     let on_a = [task("x", "von A", false), para("y", "y")];
@@ -2727,19 +2796,180 @@ fn an_input_that_cannot_be_shown_is_an_error() {
     pull(&a, &mut b);
     assert_eq!(blocks(&b, &id), on_a);
 
-    let state = |s: &Store| {
-        let all = s.export_changes(&Default::default(), usize::MAX).unwrap();
-        (
-            all.entries.len(),
-            s.sync_conflicts().unwrap(),
-            blocks(s, &id),
-        )
+    e.blocks = vec![task("x", "von B", false), para("y", "y!")];
+    e.save(&mut b, T0 + 6 * MIN).unwrap();
+    assert_eq!(blocks(&b, &id), e.blocks);
+    settled(&mut a, &mut b);
+    e.put(&mut b, task("x", "von B!", false), T0 + 6 * MIN + SEC);
+    assert_eq!(blocks(&b, &id), e.blocks);
+    settled(&mut a, &mut b);
+    // Die Zeile fragt erst nach der Löschung, nach „Behalten“ nach dem Text.
+    let c = only(&b);
+    assert_eq!(c.kind, "deleted");
+    b.resolve_conflict(&c, &c.winner_uid, T0 + 6 * MIN + 2 * SEC)
+        .unwrap();
+    settled(&mut a, &mut b);
+    // Nur die Eingabe und was der Editor nicht sah, kein „Absatz“ mit seinem Text daneben.
+    let c = only(&b);
+    assert_eq!(texts(&b), ["von A", "von B!"]);
+    assert_eq!(c.other_uids.len(), 1, "{c:?}");
+    choose(&mut b, "von A", T0 + 7 * MIN);
+    assert_eq!(blocks(&b, &id)[0], task("x", "von A", false));
+    settled(&mut a, &mut b);
+}
+
+/// Der Editor sieht „von A“ und in der Konfliktzeile „von B“. „von A“ lautet inzwischen wie seine Eingabe, es gilt eine
+/// dritte. Seine Eingabe löst „von B“ trotzdem nicht ab: Geändert hat er nur, was er zeigte.
+#[test]
+fn an_input_does_not_replace_the_other_variant_of_the_row() {
+    let (_d, mut a, mut b, e) = opened(&[para("x", "eins")]);
+    let id = e.id;
+    let dir = tmp();
+    let mut c = twin(&a, &dir.0, "dev-c");
+    b.save_document(&id, &[para("x", "von B")], T0 + 2 * MIN)
+        .unwrap();
+    a.save_document(&id, &[para("x", "von A")], T0 + 3 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    assert_eq!(texts(&b), ["von A", "von B"]);
+    let mut e = Editor::open(&b, &id);
+    a.save_document(&id, &[para("x", "T")], T0 + 3 * MIN + SEC)
+        .unwrap();
+    c.save_document(&id, &[para("x", "von C")], T0 + 4 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    pull(&c, &mut b);
+    assert_eq!(blocks(&b, &id), [para("x", "von C")]);
+
+    e.put(&mut b, para("x", "T"), T0 + 5 * MIN);
+    assert_eq!(blocks(&b, &id), [para("x", "T")]);
+    let all = offered(&b);
+    assert!(
+        all.contains(&"von B".into()) && all.contains(&"von C".into()),
+        "{all:?}"
+    );
+    settled(&mut a, &mut b);
+}
+
+/// Dasselbe mit dem Titel.
+#[test]
+fn a_title_does_not_replace_the_other_variant_of_the_row() {
+    let (_d, mut a, mut b, e) = opened(&[para("x", "eins")]);
+    let id = e.id;
+    let dir = tmp();
+    let mut c = twin(&a, &dir.0, "dev-c");
+    a.set_title(&id, "von A", T0 + 2 * MIN).unwrap();
+    b.set_title(&id, "von B", T0 + 3 * MIN).unwrap();
+    // „von B“ gilt; die Fassung mit „von A“ ist die jüngere, denn sie bekam noch einen Zeitpunkt.
+    let at = T0 + 3 * MIN + SEC;
+    a.set_anchor(&id, T0 - DAY, TZ, at).unwrap();
+    pull(&a, &mut b);
+    let heads = b.document_heads(&id).unwrap().meta;
+    assert_eq!(b.get_meta(&id).unwrap().title, "von B");
+    // Auf `a` heißt sie weiter „von A“; das andere Fenster schreibt „von B“ fort.
+    b.set_title(&id, "T", T0 + 3 * MIN + 2 * SEC).unwrap();
+    c.set_title(&id, "von C", T0 + 4 * MIN).unwrap();
+    pull(&c, &mut b);
+    let m = b.set_title_from(&id, "T", "von B", &heads, T0 + 5 * MIN);
+    assert_eq!(m.unwrap().title, "T");
+    let all = offered(&b);
+    assert!(
+        all.contains(&"von A".into()) && all.contains(&"von C".into()),
+        "{all:?}"
+    );
+    settled(&mut a, &mut b);
+}
+
+/// Titel und Personenfeld: Auch hier gilt eine Eingabe, die eine bekannte Fassung schon enthält.
+#[test]
+fn a_title_and_a_person_field_another_version_already_holds_are_shown() {
+    let (_d, mut a, mut b, e) = opened(&[para("x", "eins")]);
+    let id = e.id;
+    b.set_title(&id, "zwei", T0 + 2 * MIN).unwrap();
+    let heads = b.document_heads(&id).unwrap().meta;
+    b.set_title(&id, "T", T0 + 2 * MIN + SEC).unwrap();
+    a.set_title(&id, "von A", T0 + 3 * MIN).unwrap();
+    pull(&a, &mut b);
+    // Gleichzeitig, hier noch unbekannt: ein anderer Zeitpunkt.
+    a.set_anchor(&id, T0 - DAY, TZ, T0 + 3 * MIN + SEC).unwrap();
+    let at = T0 + 4 * MIN;
+    let m = b.set_title_from(&id, "T", "zwei", &heads, at).unwrap();
+    assert_eq!(m.title, "T");
+    assert_eq!(offered(&b), ["von A"]);
+    pull(&a, &mut b);
+    settled(&mut a, &mut b);
+    let m = b.get_meta(&id).unwrap();
+    assert_eq!((m.title.as_str(), m.anchor_at), ("T", T0 - DAY));
+    b.set_title(&id, "T!", T0 + 5 * MIN).unwrap();
+    assert!(offered(&b).contains(&"von A".into()));
+    settled(&mut a, &mut b);
+    choose(&mut b, "von A", T0 + 6 * MIN);
+    settled(&mut a, &mut b);
+    assert_eq!(a.get_meta(&id).unwrap().title, "von A");
+    assert!(a.sync_conflicts().unwrap().is_empty());
+
+    let person = |company: &str| PersonData {
+        first_name: "Erika".into(),
+        company: company.into(),
+        ..PersonData::default()
     };
-    let before = state(&b);
-    e.blocks[0] = task("x", "von B", false);
-    let r = e.save(&mut b, T0 + 6 * MIN);
+    let p = a.create_person(&person("eins"), T0 + 7 * MIN).unwrap().id;
+    pull(&a, &mut b);
+    b.update_person(&p, &person("zwei"), T0 + 8 * MIN).unwrap();
+    let heads = b.person_heads(&p).unwrap();
+    b.update_person(&p, &person("T"), T0 + 8 * MIN + SEC)
+        .unwrap();
+    a.update_person(&p, &person("von A"), T0 + 9 * MIN).unwrap();
+    pull(&a, &mut b);
+    // Gleichzeitig, hier noch unbekannt: eine Notiz.
+    let mut on_a = person("von A");
+    on_a.note = "Notiz A".into();
+    a.update_person(&p, &on_a, T0 + 9 * MIN + SEC).unwrap();
+    let at = T0 + 10 * MIN;
+    let saved = b
+        .update_person_from(&p, &person("T"), &person("zwei"), &heads, at)
+        .unwrap();
+    assert_eq!(saved.data, person("T"));
+    assert_eq!(offered(&b), ["von A"]);
+    pull(&a, &mut b);
+    settled(&mut a, &mut b);
+    // Die Notiz gilt oder steht zur Wahl.
+    let rows = b.sync_conflicts().unwrap();
+    let note = rows.iter().find(|c| c.target == "note");
+    let shown = b.get_person(&p).unwrap().data.note;
+    assert!(shown == "Notiz A" || others(&b, note.unwrap()).contains(&"Notiz A".into()));
+}
+
+/// Was die offenen Konflikte neben den Gewinnern bieten.
+fn offered(s: &Store) -> Vec<String> {
+    let all = s.sync_conflicts().unwrap();
+    all.iter().flat_map(|c| others(s, c)).collect()
+}
+
+/// Wählt im einzigen Konflikt die Fassung mit diesem Text.
+fn choose(s: &mut Store, text: &str, at: i64) {
+    let c = only(s);
+    let uid = c.other_uids.iter().find(|u| value(s, &c, u) == text);
+    s.resolve_conflict(&c, uid.unwrap(), at).unwrap();
+}
+
+/// Nur eine wirkliche Änderung holt eine Notiz aus dem Papierkorb zurück.
+#[test]
+fn an_unchanged_block_does_not_restore_a_trashed_note() {
+    let (_d, mut a, mut b, e) = opened(&[para("x", "eins")]);
+    let id = e.id.clone();
+    let mut base = e.base();
+    base.edited = vec![EditedBlock {
+        id: "x".into(),
+        heads: b.document_heads(&id).unwrap().blocks.get("x").cloned(),
+        before: Some(para("x", "eins")),
+    }];
+    a.trash(&id, T0 + 2 * MIN).unwrap();
+    pull(&a, &mut b);
+    let r = b.save_document_from(&id, &e.blocks, &base, T0 + 3 * MIN);
     assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
-    assert_eq!(state(&b), before);
+    assert!(b.get_meta(&id).unwrap().deleted_at.is_some());
+    settled(&mut a, &mut b);
 }
 
 #[test]

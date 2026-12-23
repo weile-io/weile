@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
-use crate::sync::basis::{require_shown, Basis, Mark, Written};
+use crate::sync::basis::{is_shown, not_shown, Basis, Mark, Written};
 use crate::sync::dag::{bases_json, heads, load_nodes, trash_known, VersionNode};
 use crate::sync::deletion::tombstone_document;
 use crate::sync::edit::{expect_shown, Change, Drafts, Object};
@@ -541,6 +541,27 @@ impl Store {
         base: &SaveBase,
         now: i64,
     ) -> Result<SaveResult> {
+        let mut anew = BTreeSet::new();
+        loop {
+            match self.try_save_from(id, new_blocks, base, now, &anew)? {
+                Ok(result) => return Ok(result),
+                // Jeder Durchgang nennt andere Blöcke, sonst ist es ein Fehler in den Regeln.
+                Err(hidden) if hidden.is_disjoint(&anew) => anew.extend(hidden),
+                Err(_) => return Err(not_shown(id)),
+            }
+        }
+    }
+
+    /// Ein Durchgang von `save_document_from`. `Err` im Ergebnis: Blöcke, deren Eingabe danach nicht dastünde;
+    /// geschrieben ist dann nichts. `anew`: Blöcke, bei denen das schon so war (`Basis::plan`).
+    fn try_save_from(
+        &mut self,
+        id: &str,
+        new_blocks: &[Block],
+        base: &SaveBase,
+        now: i64,
+        anew: &BTreeSet<String>,
+    ) -> Result<std::result::Result<SaveResult, BTreeSet<String>>> {
         let window = Window {
             ms: self.coalesce_ms,
             agent: self.agent_write,
@@ -548,9 +569,17 @@ impl Store {
         let tx = self.conn.transaction()?;
         let meta = load_meta(&tx, id)?;
         let meta_basis = Basis::load(&tx, ChangeKind::Document, id, None, Some(&base.meta))?;
+        let (flat, structure) = flatten(new_blocks);
+        check_unique_ids(flat.iter().map(|f| f.id.as_str()))?;
+        let sent: HashMap<&str, &FlatBlock> = flat.iter().map(|f| (f.id.as_str(), f)).collect();
         if let Some(t) = meta.deleted_at {
-            let edits =
-                !base.edited.is_empty() || !base.removed.is_empty() || base.structure.is_some();
+            let changed = |e: &EditedBlock| {
+                let before = e.before.as_ref().map(blocks::flat);
+                before.as_ref() != sent.get(e.id.as_str()).copied()
+            };
+            let edits = base.edited.iter().any(changed)
+                || !base.removed.is_empty()
+                || base.structure.is_some();
             if !edits || meta_basis.knew_trash(t)? {
                 return Err(in_trash(id));
             }
@@ -564,14 +593,11 @@ impl Store {
                 window.agent,
             )?;
         }
-        let (flat, structure) = flatten(new_blocks);
-        check_unique_ids(flat.iter().map(|f| f.id.as_str()))?;
-        let sent: HashMap<&str, &FlatBlock> = flat.iter().map(|f| (f.id.as_str(), f)).collect();
         let current = load_blocks(&tx, id)?;
 
         let structure_json = serde_json::to_string(&structure)?;
         let mut saving = Saving::new(&tx, &mut self.stamper, id, now, window);
-        let edits = saving.put_edits(&sent, &current, base)?;
+        let edits = saving.put_edits(&sent, &current, base, anew)?;
         if let Some(h) = &base.structure {
             let mark = Mark::parse(h)?;
             if stored_structure(&tx, id)? != structure_json {
@@ -584,11 +610,17 @@ impl Store {
         if foreign || beside {
             materialize_document(&tx, id, &self.parsed)?;
             let merged = load_blocks(&tx, id)?;
+            let mut hidden = BTreeSet::new();
             for (fb, before) in &edits {
                 let fields = |b: Option<&FlatBlock>| b.map(|b| flat_fields(id, b)).transpose();
                 let before = fields(before.as_ref())?.unwrap_or_default();
                 let shown = fields(merged.get(&fb.id))?;
-                require_shown(shown.as_ref(), &before, &flat_fields(id, fb)?, id)?;
+                if !is_shown(shown.as_ref(), &before, &flat_fields(id, fb)?) {
+                    hidden.insert(fb.id.clone());
+                }
+            }
+            if !hidden.is_empty() {
+                return Ok(Err(hidden));
             }
         }
         release_if_content(&tx, &self.stamper, id)?;
@@ -603,7 +635,7 @@ impl Store {
         }
         tx.commit()?;
         self.optimize_after_writes();
-        Ok(result)
+        Ok(Ok(result))
     }
 
     /// Wie `set_title`, für einen Editor, der den Titel `before` mit der Marke `heads` zeigte. Ein inzwischen
@@ -616,17 +648,35 @@ impl Store {
         heads: &str,
         now: i64,
     ) -> Result<DocumentMeta> {
+        for anew in [false, true] {
+            if let Some(meta) = self.try_title_from(id, title, before, heads, now, anew)? {
+                return Ok(meta);
+            }
+        }
+        Err(not_shown(id))
+    }
+
+    /// Ein Durchgang von `set_title_from`. `None`: Der Titel stünde danach nicht da; geschrieben ist nichts.
+    fn try_title_from(
+        &mut self,
+        id: &str,
+        title: &str,
+        before: &str,
+        heads: &str,
+        now: i64,
+        anew: bool,
+    ) -> Result<Option<DocumentMeta>> {
         let window = self.coalesce_ms;
         let tx = self.conn.transaction()?;
         let meta = load_meta(&tx, id)?;
-        let basis = Basis::load(&tx, ChangeKind::Document, id, None, Some(heads))?;
+        let mut basis = Basis::load(&tx, ChangeKind::Document, id, None, Some(heads))?;
         if basis.is_current() {
             drop(basis);
             drop(tx);
-            return self.set_title(id, title, now);
+            return self.set_title(id, title, now).map(Some);
         }
         if title == before {
-            return Ok(meta);
+            return Ok(Some(meta));
         }
         let shown = meta_fields(&meta);
         let known = DocumentMeta {
@@ -643,22 +693,50 @@ impl Store {
             }
         }
         let (known, wanted) = (meta_fields(&known), meta_fields(&input));
+        // Eine Version ohne Basen nur, wenn sich die gezeigte Fassung nicht findet.
+        let back = if anew {
+            basis.step_back("title", &known)?
+        } else {
+            None
+        };
+        let stepped = back.is_some();
+        if let Some(back) = back {
+            let m = meta_from_fields(&meta, &back.fields)?;
+            let stamper = &mut self.stamper;
+            let written = write_meta_drafts(&tx, stamper, &m, &basis.object, &back.drafts, now)?;
+            let mark = Mark::written(&written[0]).to_heads();
+            basis = Basis::load(&tx, ChangeKind::Document, id, None, Some(&mark))?;
+        }
         let device = self.stamper.device().to_string();
-        let joins = |h: &VersionNode| joins_meta(&tx, h, input.deleted_at, now, window, &device);
-        let Some(plan) = basis.plan(Some(&shown), &known, &wanted, &joins, has_peers(&tx)?)? else {
-            return Ok(meta);
+        // In die zurückgestellte fasst sie nicht zusammen: Sonst fehlte der Schritt, der die Eingabe neu macht.
+        let joins = |h: &VersionNode| {
+            Ok(!stepped && joins_meta(&tx, h, input.deleted_at, now, window, &device)?)
+        };
+        let paired = has_peers(&tx)?;
+        let Some(plan) = basis.plan(
+            Some(&shown),
+            &known,
+            &wanted,
+            &joins,
+            paired,
+            anew && !stepped,
+        )?
+        else {
+            return Ok(Some(meta));
         };
         let m = meta_from_fields(&meta, &plan.fields)?;
         write_meta_drafts(&tx, &mut self.stamper, &m, &basis.object, &plan.drafts, now)?;
         mark_agent(&tx, id, self.agent_write, now)?;
         materialize_document(&tx, id, &self.parsed)?;
         let saved = load_meta(&tx, id)?;
-        require_shown(Some(&meta_fields(&saved)), &known, &wanted, id)?;
+        if !is_shown(Some(&meta_fields(&saved)), &known, &wanted) {
+            return Ok(None);
+        }
         release_if_content(&tx, &self.stamper, id)?;
         drop(basis);
         tx.commit()?;
         self.optimize_after_writes();
-        Ok(saved)
+        Ok(Some(saved))
     }
 
     pub fn set_title(&mut self, id: &str, title: &str, now: i64) -> Result<DocumentMeta> {
@@ -1949,6 +2027,7 @@ impl<'a> Saving<'a> {
         fb: &FlatBlock,
         before: Option<&FlatBlock>,
         old: Option<&FlatBlock>,
+        anew: bool,
     ) -> Result<bool> {
         let (block, heads) = (Some(e.id.as_str()), e.heads.as_deref());
         let basis = Basis::load(self.tx, ChangeKind::Block, self.doc, block, heads)?;
@@ -1966,7 +2045,8 @@ impl<'a> Saving<'a> {
             let joins = |h: &VersionNode| self.joins(h, &device);
             let input = flat_fields(self.doc, fb)?;
             let paired = has_peers(self.tx)?;
-            let Some(plan) = basis.plan(now.as_ref(), &before, &input, &joins, paired)? else {
+            let Some(plan) = basis.plan(now.as_ref(), &before, &input, &joins, paired, anew)?
+            else {
                 self.foreign |= old != Some(fb);
                 return Ok(false);
             };
@@ -1988,13 +2068,14 @@ impl<'a> Saving<'a> {
         sent: &HashMap<&str, &'b FlatBlock>,
         current: &HashMap<String, FlatBlock>,
         base: &SaveBase,
+        anew: &BTreeSet<String>,
     ) -> Result<Vec<(&'b FlatBlock, Option<FlatBlock>)>> {
         let mut edits = Vec::new();
         for e in &base.edited {
             let fb = *sent.get(e.id.as_str()).ok_or_else(|| wrong_base(&e.id))?;
             let old = current.get(&e.id);
             let before = e.before.as_ref().map(blocks::flat);
-            let known = self.put_block_from(e, fb, before.as_ref(), old)?;
+            let known = self.put_block_from(e, fb, before.as_ref(), old, anew.contains(&e.id))?;
             edits.push((fb, if known { old.cloned() } else { before }));
         }
         for e in &base.removed {
@@ -2423,10 +2504,11 @@ fn write_document_version(
     });
     let change = change.as_ref().map(|c| c as &dyn Fn() -> Result<Change>);
     let drafts = object.edit(&from, change, &joins, has_peers(tx)?)?;
-    write_meta_drafts(tx, stamper, m, &object, &drafts, now)
+    write_meta_drafts(tx, stamper, m, &object, &drafts, now)?;
+    Ok(drafts.beside)
 }
 
-/// Schreibt `drafts` für die Metadaten `m`; Rückgabe wie `write_document_version`.
+/// Schreibt `drafts` für die Metadaten `m`; liefert je Draft die Version.
 pub(crate) fn write_meta_drafts(
     tx: &Transaction,
     stamper: &mut Stamper,
@@ -2434,7 +2516,8 @@ pub(crate) fn write_meta_drafts(
     object: &Object,
     drafts: &Drafts,
     now: i64,
-) -> Result<bool> {
+) -> Result<Vec<Written>> {
+    let mut written = Vec::new();
     let heads: Vec<&VersionNode> = object.heads().iter().map(|(n, _)| *n).collect();
     for d in &drafts.list {
         let own = match &d.fields {
@@ -2457,6 +2540,7 @@ pub(crate) fn write_meta_drafts(
                 h.rev + 1,
                 hlc,
             )?;
+            written.push((h.uid.clone(), h.rev + 1));
             continue;
         }
         let known = trash_known(tx, ChangeKind::Document, &heads, m.deleted_at)?;
@@ -2469,11 +2553,12 @@ pub(crate) fn write_meta_drafts(
                 d.bases_json(), known],
         )?;
         log_change(tx, stamper.device(), ChangeKind::Document, &uid, 1, hlc)?;
+        written.push((uid, 1));
     }
     if drafts.settled() {
         drop_conflicts(tx, "document", &m.id, None)?;
     }
-    Ok(drafts.beside)
+    Ok(written)
 }
 
 /// Entfernt die abgeleiteten Konfliktzeilen eines Objekts (bzw. eines Ziels darin), nachdem eine

@@ -16,6 +16,9 @@ pub struct Editor {
     /// Was der Editor gerade zeigt.
     pub blocks: Vec<Block>,
     known: BTreeMap<String, Known>,
+    /// Köpfe je Block, wie beim Laden oder Übernehmen gezeigt. Anders als `known` nie aus `saved`: Daran prüfen die
+    /// Eigenschaftstests, was dieser Editor gesehen hat.
+    pub seen: BTreeMap<String, Heads>,
     /// Zuletzt entfernte Blöcke, fürs Rückgängigmachen.
     gone: Vec<Block>,
     /// Was dieser Editor zeigte und selbst überschrieb.
@@ -57,6 +60,7 @@ impl Editor {
             id: id.into(),
             blocks: vec![],
             known: BTreeMap::new(),
+            seen: BTreeMap::new(),
             gone: vec![],
             over: vec![],
             order: vec![],
@@ -76,6 +80,7 @@ impl Editor {
             .into_iter()
             .map(|b| (b.id.clone(), (m.heads.blocks.get(&b.id).cloned(), Some(b))))
             .collect();
+        self.seen = m.heads.blocks;
         self.gone.clear();
         self.over.clear();
         self.order = order(&m.blocks);

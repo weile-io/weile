@@ -635,9 +635,9 @@ nur den Bau betraf, fehlt hier):
    (Einstellung `merge_rule`). Ist sie älter oder fehlt sie, wird beim Öffnen und nach dem Zurückspielen einer
    Sicherung einmalig neu zusammengeführt. Scheitert das, geht die Bibliothek mit dem bisherigen Stand auf.
 10. **Speichern mit Ausgangsstand** (6): Der Editor sagt, welche Fassungen er kannte. Was er geändert hat, gilt; eine
-    ihm unbekannte andere Fassung desselben Felds bleibt wählbar. Lässt sich die Eingabe nicht anzeigen (selten,
-    Einzelheiten in `docs/ARCHITECTURE.md` 6.21a), meldet das Speichern einen Fehler und schreibt
-    nichts.
+    ihm unbekannte andere Fassung desselben Felds bleibt wählbar. Eine Eingabe wird nie abgewiesen:
+    Stünde sie nach dem Zusammenführen nicht da, gibt eine Version ohne Basen sie neu ein (Einzelheiten in
+    `docs/ARCHITECTURE.md` 6.21a).
 
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 

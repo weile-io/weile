@@ -9,8 +9,10 @@
 //! einen Nachfolger.
 //!
 //! Eine Speicherung mit Ausgangsstand (`Stale`) geht von einem älteren Stand aus: Ein Feld zählt als geändert, wenn das
-//! Gesendete von dem abweicht, was der Editor zeigte. Steht noch da, was er zeigte, ersetzt die Eingabe, was das Gerät
-//! kannte, sonst nur, was der Editor kannte. Ebenso löscht er nur, was er kannte.
+//! Gesendete von dem abweicht, was der Editor zeigte. Er kennt, was er beim Laden sah und was er selbst eingab. Steht
+//! noch da, was er zeigte, ersetzt die Eingabe, was das Gerät kannte, sonst nur, was der Editor kannte. Ebenso löscht er
+//! nur, was er kannte. Ändert sich dabei ein Feld, das er nicht anfasste, ist das keine Eingabe: Was dort offen war,
+//! bleibt es.
 //!
 //! Geprüft wird nach jeder Aktion und jedem Austausch auf dem betroffenen Gerät, mit dem, was es kennt:
 //! Beim Zeitpunkt gilt die späteste Eingabe. Sonst ist jede offene Eingabe angezeigt oder steht in einer
@@ -35,6 +37,8 @@ type At = (String, i64);
 struct Input {
     value: Value,
     key: Key,
+    /// Der Editor mit älterem Stand, der ihn eingab.
+    window: Option<u64>,
     /// Alle Fassungen, in die dieselbe Aktion den Wert schrieb.
     at: Vec<At>,
     /// Eingaben in dasselbe Feld, die das Gerät kannte.
@@ -105,10 +109,10 @@ pub struct Before {
 /// Ein Objekt, das ein Editor mit älterem Stand gespeichert hat.
 pub struct Stale {
     pub object: Object,
-    /// Was er ganz kannte (seine Marke).
+    /// Welcher Editor: Was er selbst eingab, kennt er.
+    pub window: u64,
+    /// Köpfe, die er beim Laden oder Übernehmen sah. Beides unabhängig von den Marken, die das Speichern liefert.
     pub known: BTreeMap<String, i64>,
-    /// Eigene Fassungen, in denen auch Ungesehenes steht: Bekannt ist ihm davon nur, was er selbst eingab.
-    pub partly: BTreeMap<String, i64>,
     /// Was dieser Editor früher zeigte und selbst überschrieb. Das kann noch offen sein: Stand seine Eingabe schon da,
     /// schrieb er nichts.
     pub typed_over: Vec<BTreeMap<String, Value>>,
@@ -294,33 +298,6 @@ fn live_heads<'a>(all: &'a [Written], object: &'a Object) -> impl Iterator<Item 
     })
 }
 
-/// Darf eine Speicherung abgewiesen werden? Nur, wenn für ein geändertes Feld eine bekannte Fassung
-/// - heute selbst so lautet wie die Eingabe (sie wäre dann keine neue), oder
-/// - anders lautet, gelöscht ist und mit der Bearbeitung zurückkäme, während die Eingabe schon dasteht.
-pub fn may_refuse(c: &Connection, stale: &[Stale]) -> bool {
-    let held = before(c);
-    let all = versions(c);
-    let deleted = |uid: &String| {
-        let mut by = all.iter().filter(|w| w.delete);
-        by.any(|w| w.bases.iter().any(|(u, _)| u == uid))
-    };
-    stale.iter().any(|s| {
-        let now = held.state.get(&s.object);
-        let sent = s.sent.iter().flatten();
-        let mut changed = sent.filter(|(f, v)| s.was.get(*f) != Some(v));
-        let known = s.known.keys().chain(s.partly.keys());
-        let known: Vec<_> = known
-            .filter(|u| held.versions.contains_key(*u))
-            .filter_map(|u| Some((u, stored(c, &s.object.0, u)?)))
-            .collect();
-        changed.any(|(f, v)| {
-            let there = now.and_then(|n| n.get(f)) == Some(v);
-            let mut known = known.iter();
-            known.any(|(u, k)| k.get(f) == Some(v) || (there && deleted(u)))
-        })
-    })
-}
-
 pub fn before(c: &Connection) -> Before {
     Before {
         state: state(c),
@@ -469,6 +446,10 @@ impl History {
                     bases.iter().all(|b| b.as_ref().is_some_and(v))
                 };
                 if let Some(mut fields) = stored(c, &w.object.0, &w.key.2) {
+                    if w.object.0 == "block" {
+                        // Auch ein fehlendes Häkchen ist ein Wert.
+                        fields.entry(CHECKED.into()).or_insert(Value::Null);
+                    }
                     fields.retain(|f, v| !same(f, v));
                     unclear.push(((w.key.2, w.rev), fields));
                 }
@@ -481,14 +462,17 @@ impl History {
             let editor = stale.iter().find(|s| s.object == object);
             let editor = editor.map(|s| (s, self.known(&s.known)));
             // Was der Schreibende kannte.
-            let his = editor.as_ref().map_or(&held, |(_, known)| known);
+            let his = |i: &Input| match &editor {
+                Some((s, known)) => knows(known, &i.at) || i.window == Some(s.window),
+                None => knows(&held, &i.at),
+            };
             if list.iter().any(|w| w.delete) {
                 for w in &list {
                     self.removed.insert(w.key.2.clone(), was.clone());
                 }
                 for ((o, _), inputs) in &mut self.inputs {
                     if *o == object {
-                        for i in inputs.iter_mut().filter(|i| knows(his, &i.at)) {
+                        for i in inputs.iter_mut().filter(|i| his(i)) {
                             let open = i.open(&held);
                             i.deleted.push(Deletion {
                                 at: all_at.clone(),
@@ -541,11 +525,24 @@ impl History {
                     if new != sent {
                         return Err(format!("{object:?} {f}: gesendet {sent}, danach {new}"));
                     }
-                    let holding: Vec<&Written> = fields
+                    let mut holding: Vec<&Written> = fields
                         .iter()
                         .filter(|(_, s)| s.get(f).unwrap_or(&null) == sent)
                         .map(|(w, _)| *w)
                         .collect();
+                    // Eingegeben ist er dort, wo er nicht schon in der Basis stand.
+                    let passes = |w: &&Written| {
+                        let value = |u: &String| stored(c, &object.0, u);
+                        let here = |u: &String| before.versions.contains_key(u);
+                        !w.bases.is_empty()
+                            && w.bases.iter().all(|(u, _)| {
+                                here(u)
+                                    && value(u).is_some_and(|b| b.get(f).unwrap_or(&null) == sent)
+                            })
+                    };
+                    if !holding.iter().all(passes) {
+                        holding.retain(|w| !passes(w));
+                    }
                     // Stand schon so da, zählt es nur, wenn eine neue Fassung es wiederholt.
                     let Some(key) = holding.iter().map(|w| &w.key).max() else {
                         continue;
@@ -565,12 +562,13 @@ impl History {
                         let value = s.was.is_empty()
                             || i.value == *shown
                             || (s.typed_over.iter().any(over) && knows(&named, &i.at));
-                        if value && (knows(known, &i.at) || knows(&s.partly, &i.at)) {
+                        if value && (knows(known, &i.at) || i.window == Some(s.window)) {
                             i.replaced.push(all_at.clone());
                         }
                     }
                     inputs.push(Input {
                         value: sent.clone(),
+                        window: Some(s.window),
                         key: key.clone(),
                         at: holding.iter().map(|w| (w.key.2.clone(), w.rev)).collect(),
                         seen: seen.into_iter().collect(),
@@ -579,8 +577,8 @@ impl History {
                     });
                     continue;
                 }
-                if editor.is_some() && was.is_empty() {
-                    // Mit der Bearbeitung eines gelöschten Blocks kommt der Rest nur wieder, eingegeben ist er nicht.
+                if editor.is_some() {
+                    // Mit der Bearbeitung einer gelöschten Fassung kommt der Rest nur wieder, eingegeben ist er nicht.
                     continue;
                 }
                 if kept {
@@ -636,6 +634,7 @@ impl History {
                     for (value, by) in values {
                         inputs.push(Input {
                             value: serde_json::from_str(&value).unwrap(),
+                            window: None,
                             key: by.iter().map(|w| &w.key).max().unwrap().clone(),
                             at: by.iter().map(|w| (w.key.2.clone(), w.rev)).collect(),
                             seen: seen.clone(),
@@ -667,6 +666,7 @@ impl History {
                 };
                 inputs.push(Input {
                     value: new.clone(),
+                    window: None,
                     key: key.clone(),
                     at: holding.iter().map(|w| (w.key.2.clone(), w.rev)).collect(),
                     seen,

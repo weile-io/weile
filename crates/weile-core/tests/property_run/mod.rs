@@ -132,10 +132,10 @@ pub struct Stats {
     pub requests: usize,
     /// Grabsteine, deren `known` hinter dem Vektor des löschenden Geräts bleibt.
     pub cautious_purges: usize,
-    /// Speicherungen aus einem älteren Stand; mit etwas Unbekanntem; abgewiesene.
+    /// Speicherungen aus einem älteren Stand; mit etwas Unbekanntem; mit einer Version ohne Basen.
     pub stale_saves: usize,
     pub stale_merged: usize,
-    pub stale_refused: usize,
+    pub stale_anew: usize,
     questions_answered: usize,
     purges: usize,
     remembered: usize,
@@ -164,19 +164,23 @@ pub enum Mode {
 }
 
 /// Ein offenes Fenster, wie es zu einem früheren Zeitpunkt lud (oder zuletzt speicherte).
-#[derive(Clone)]
-enum Open {
-    Note(Editor, String),
+struct Open {
+    /// Nummer, an der das Orakel seine Eingaben erkennt.
+    window: u64,
+    /// Hat schon gespeichert und blieb danach offen.
+    saved: bool,
+    what: What,
+}
+
+enum What {
+    Note(Box<Editor>, String),
     Person(Box<Person>, Heads),
 }
 
-/// Fassungen einer Marke: ganz gesehene bzw. (`partly`) eigene, in denen auch Ungesehenes steht.
-fn mark(heads: &str, partly: bool) -> BTreeMap<String, i64> {
-    let all: Vec<Vec<Value>> = serde_json::from_str(heads).unwrap();
-    all.iter()
-        .filter(|k| (k.len() == 3) == partly)
-        .map(|k| (k[0].as_str().unwrap().into(), k[1].as_i64().unwrap()))
-        .collect()
+/// Fassungen, die beim Laden zu sehen waren.
+fn seen(heads: &str) -> BTreeMap<String, i64> {
+    let all: Vec<(String, i64)> = serde_json::from_str(heads).unwrap();
+    all.into_iter().collect()
 }
 
 fn peer(name: &str, n: usize) -> SyncPeer {
@@ -223,6 +227,8 @@ struct Run {
     editors: BTreeMap<usize, VecDeque<Open>>,
     /// Was die letzte Aktion mit älterem Stand speicherte.
     stale: Vec<origin::Stale>,
+    /// Zuletzt vergebene Nummer eines Editors.
+    windows: u64,
     /// Zuletzt gelöschter Block je Gerät (Dokument, Block), fürs Rückgängigmachen.
     removed: BTreeMap<usize, (String, Block)>,
     /// Wie oft ein Gerät am Dokument gleich noch löscht bzw. zurücknimmt (rückgängig, wiederholt, …).
@@ -381,6 +387,7 @@ impl Run {
             choices: mode == Mode::Choices,
             editors: BTreeMap::new(),
             stale: Vec::new(),
+            windows: 0,
             removed: BTreeMap::new(),
             toggling: BTreeMap::new(),
             absences: mode == Mode::Absences,
@@ -666,16 +673,22 @@ impl Run {
             return;
         };
         let s = &self.devs[d].store;
-        let new = if person {
-            Open::Person(
+        let what = if person {
+            What::Person(
                 Box::new(s.get_person(id).unwrap()),
                 s.person_heads(id).unwrap(),
             )
         } else {
-            Open::Note(Editor::open(s, id), s.get_meta(id).unwrap().title)
+            What::Note(Box::new(Editor::open(s, id)), s.get_meta(id).unwrap().title)
         };
         let list = self.editors.entry(d).or_default();
-        list.push_back(new);
+        self.windows += 1;
+        let window = self.windows;
+        list.push_back(Open {
+            window,
+            saved: false,
+            what,
+        });
         if list.len() > SNAPSHOTS {
             list.pop_front();
         }
@@ -688,48 +701,60 @@ impl Run {
         if n == 0 {
             return false;
         }
-        let i = self.rng.below(n);
-        let open = self.editors.get_mut(&d).unwrap().remove(i).unwrap();
+        // Oft schreibt dasselbe Fenster weiter: Dann zählt, was die Marken aus `saved` nennen.
+        let again = self.editors[&d].iter().rposition(|o| o.saved);
+        let i = match again.filter(|_| self.rng.coin()) {
+            Some(i) => i,
+            None => self.rng.below(n),
+        };
+        let Open { window, what, .. } = self.editors.get_mut(&d).unwrap().remove(i).unwrap();
         let w = if self.rng.coin() {
             self.rng.pick(&["", "Apfel", "Birke"]).unwrap().to_string()
         } else {
             self.word()
         };
-        let result = match open {
-            Open::Person(p, heads) => self.save_stale_person(d, *p, &heads, w, now),
-            Open::Note(e, title) if self.rng.below(5) == 0 => {
-                self.save_stale_title(d, e, &title, &w, now)
+        let anew = self.without_bases(d);
+        let result = match what {
+            What::Person(p, heads) => self.save_stale_person(d, window, *p, &heads, w, now),
+            What::Note(e, title) if self.rng.below(5) == 0 => {
+                self.save_stale_title(d, window, *e, &title, &w, now)
             }
-            Open::Note(e, title) => self.save_stale_note(d, e, title, w, now),
+            What::Note(e, title) => self.save_stale_note(d, window, *e, title, w, now),
         };
+        self.stats.stale_anew += self.without_bases(d) - anew;
         self.stats.stale_saves += 1;
         match result {
-            Ok(again) => self.editors.get_mut(&d).unwrap().extend(again),
-            Err(Error::NotFound(_)) => return false,
-            // Hingenommen nur in den Fällen, in denen die Regeln die Eingabe nicht anzeigen können.
-            Err(Error::Invalid(e)) if e.contains("mehrere neuere Fassungen") => {
-                let stale = std::mem::take(&mut self.stale);
-                if !origin::may_refuse(&self.conns[d], &stale) {
-                    self.fail(format!(
-                        "Speichern aus altem Stand grundlos abgewiesen: {e}"
-                    ));
-                }
-                self.stats.stale_refused += 1;
-                return false;
+            Ok(again) => {
+                let again = again.map(|what| Open {
+                    window,
+                    saved: true,
+                    what,
+                });
+                self.editors.get_mut(&d).unwrap().extend(again);
             }
+            Err(Error::NotFound(_)) => return false,
             Err(e) => self.fail(format!("Speichern aus altem Stand: {e}")),
         }
         true
     }
 
+    /// Bearbeitungen ohne Basen auf Gerät `d` (`Basis::plan` mit `anew`).
+    fn without_bases(&self, d: usize) -> usize {
+        let sql = "SELECT (SELECT count(*) FROM block_versions WHERE bases = '[]' AND op = 'update') \
+             + (SELECT count(*) - count(DISTINCT person_id) FROM person_versions WHERE bases = '[]')";
+        let n: i64 = self.conns[d].query_row(sql, [], |r| r.get(0)).unwrap();
+        n as usize
+    }
+
     fn save_stale_person(
         &mut self,
         d: usize,
+        window: u64,
         p: Person,
         heads: &str,
         w: String,
         now: i64,
-    ) -> Result<Option<Open>> {
+    ) -> Result<Option<What>> {
         let mut data = p.data.clone();
         match self.rng.below(3) {
             0 => data.company = w,
@@ -742,8 +767,8 @@ impl Run {
         };
         self.stale = vec![origin::Stale {
             object: ("person".into(), p.id.clone(), String::new()),
-            known: mark(heads, false),
-            partly: mark(heads, true),
+            window,
+            known: seen(heads),
             typed_over: vec![],
             was: fields(&p.data),
             sent: Some(fields(&data)),
@@ -753,22 +778,23 @@ impl Run {
         let heads = store.person_heads(&p.id).unwrap();
         // Ohne Änderung bleibt sie im Papierkorb; dann ist das Formular zu.
         let open = saved.deleted_at.is_none();
-        Ok(open.then(|| Open::Person(Box::new(saved), heads)))
+        Ok(open.then(|| What::Person(Box::new(saved), heads)))
     }
 
     fn save_stale_title(
         &mut self,
         d: usize,
+        window: u64,
         e: Editor,
         before: &str,
         title: &str,
         now: i64,
-    ) -> Result<Option<Open>> {
+    ) -> Result<Option<What>> {
         let fields = |t: &str| BTreeMap::from([("title".to_string(), json!(t))]);
         self.stale = vec![origin::Stale {
             object: ("document".into(), e.id.clone(), String::new()),
-            known: mark(&e.meta, false),
-            partly: mark(&e.meta, true),
+            window,
+            known: seen(&e.meta),
             typed_over: vec![],
             was: fields(before),
             sent: Some(fields(title)),
@@ -781,23 +807,38 @@ impl Run {
     fn save_stale_note(
         &mut self,
         d: usize,
+        window: u64,
         mut e: Editor,
         title: String,
         w: String,
         now: i64,
-    ) -> Result<Option<Open>> {
+    ) -> Result<Option<What>> {
+        // Weiter an einem Block, den dieses Fenster schon bearbeitet hat?
+        let same = self.rng.coin();
         if self.rng.below(5) == 0 {
             // Ein entfernter Block kommt wieder, sonst geht einer.
             if let Some(b) = e.removed().first().cloned().filter(|_| self.rng.coin()) {
                 e.blocks.insert(0, b);
             } else if !e.blocks.is_empty() {
-                let i = self.rng.below(e.blocks.len());
+                let mut touched = e.blocks.iter();
+                let i = match touched.position(|b| same && e.typed_over(&b.id).count() > 0) {
+                    Some(i) => i,
+                    None => self.rng.below(e.blocks.len()),
+                };
                 e.blocks.remove(i);
             }
         }
         for _ in 0..self.rng.range(1, 2) {
             let what = self.rng.below(6);
-            let all = paths(&e.blocks);
+            let mut all = paths(&e.blocks);
+            let mut touched = all.clone();
+            touched.retain(|p| {
+                let id = block_at(&mut e.blocks, p).id.clone();
+                e.typed_over(&id).count() > 0
+            });
+            if same && !touched.is_empty() {
+                all = touched;
+            }
             let Some(p) = self.rng.pick(&all).cloned() else {
                 e.blocks.push(self.new_block());
                 continue;
@@ -827,16 +868,8 @@ impl Run {
         self.stale = all
             .map(|b| origin::Stale {
                 object: ("block".into(), e.id.clone(), b.id.clone()),
-                known: b
-                    .heads
-                    .as_deref()
-                    .map(|h| mark(h, false))
-                    .unwrap_or_default(),
-                partly: b
-                    .heads
-                    .as_deref()
-                    .map(|h| mark(h, true))
-                    .unwrap_or_default(),
+                window,
+                known: e.seen.get(&b.id).map(|h| seen(h)).unwrap_or_default(),
                 typed_over: e.typed_over(&b.id).map(origin::block_fields).collect(),
                 was: b
                     .before
@@ -866,7 +899,7 @@ impl Run {
                 e.adopt(m);
             }
         }
-        Ok(Some(Open::Note(e, title)))
+        Ok(Some(What::Note(Box::new(e), title)))
     }
 
     /// Setzt „rückgängig, wiederholt, rückgängig“ auf Gerät `d` fort, falls es dabei ist.
@@ -1746,7 +1779,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
                 total.edits_beside_conflict += s.edits_beside_conflict;
                 total.stale_saves += s.stale_saves;
                 total.stale_merged += s.stale_merged;
-                total.stale_refused += s.stale_refused;
+                total.stale_anew += s.stale_anew;
                 total.questions_answered += s.questions_answered;
                 total.purges += s.purges;
                 total.requests += s.requests;
@@ -1765,7 +1798,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
     println!(
         "{name}: {} Seeds in {:.1?}, {} Runden, {} Pakete, {} Konflikte aufgelöst, \
          {} Bearbeitungen neben anderen Köpfen, \
-         {} aus altem Stand gespeichert ({} mit Fremdem, {} abgewiesen), \
+         {} aus altem Stand gespeichert ({} mit Fremdem, {} neu angesetzt), \
          {} Löschabfragen beantwortet, {} endgültig gelöscht, {} Versionen gemerkt, \
          {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} doppelte Mengenschlüssel, \
          {} Anfragen, {} vorsichtige Grabsteine, {} gleiche Werte unabhängig eingegeben",
@@ -1777,7 +1810,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
         total.edits_beside_conflict,
         total.stale_saves,
         total.stale_merged,
-        total.stale_refused,
+        total.stale_anew,
         total.questions_answered,
         total.purges,
         total.remembered,

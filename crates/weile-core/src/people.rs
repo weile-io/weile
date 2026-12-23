@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use crate::blocks::canonical;
 use crate::model::*;
 use crate::store::{drop_conflicts, load_meta, meta_from_row, reindex_mentions, META_COLS};
-use crate::sync::basis::{require_shown, Basis, Mark};
+use crate::sync::basis::{is_shown, not_shown, Basis, Mark};
 use crate::sync::dag::{heads, load_nodes, trash_known, VersionNode};
 use crate::sync::deletion::write_tombstone;
 use crate::sync::edit::{expect_shown, Change, Drafts, Object};
@@ -458,6 +458,24 @@ impl Store {
         heads: &str,
         now: i64,
     ) -> Result<Person> {
+        for anew in [false, true] {
+            if let Some(p) = self.try_update_from(id, data, before, heads, now, anew)? {
+                return Ok(p);
+            }
+        }
+        Err(not_shown(id))
+    }
+
+    /// Ein Durchgang von `update_person_from`. `None`: Eine Eingabe stünde danach nicht da; geschrieben ist nichts.
+    fn try_update_from(
+        &mut self,
+        id: &str,
+        data: &PersonData,
+        before: &PersonData,
+        heads: &str,
+        now: i64,
+        anew: bool,
+    ) -> Result<Option<Person>> {
         let window = self.coalesce_ms;
         let tx = self.conn.transaction()?;
         let old = load_person(&tx, id)?;
@@ -465,7 +483,7 @@ impl Store {
         if basis.is_current() {
             drop(basis);
             drop(tx);
-            return self.update_person(id, data, now);
+            return self.update_person(id, data, now).map(Some);
         }
         let known = Person {
             data: normalize(before)?,
@@ -487,8 +505,9 @@ impl Store {
         let device = self.stamper.device().to_string();
         let joins = |h: &VersionNode| joins(&tx, h, input.deleted_at, now, window, &device);
         let shown = fields_of_person(&old)?;
-        let Some(plan) = basis.plan(Some(&shown), &known, &wanted, &joins, has_peers(&tx)?)? else {
-            return Ok(old);
+        let paired = has_peers(&tx)?;
+        let Some(plan) = basis.plan(Some(&shown), &known, &wanted, &joins, paired, anew)? else {
+            return Ok(Some(old));
         };
         let (json, deleted_at) = person_from_fields(plan.fields);
         let p = Person {
@@ -500,10 +519,12 @@ impl Store {
         // Zieht auch die erwähnenden Dokumente nach.
         materialize_person(&tx, id)?;
         let saved = load_person(&tx, id)?;
-        require_shown(Some(&fields_of_person(&saved)?), &known, &wanted, id)?;
+        if !is_shown(Some(&fields_of_person(&saved)?), &known, &wanted) {
+            return Ok(None);
+        }
         drop(basis);
         tx.commit()?;
-        Ok(saved)
+        Ok(Some(saved))
     }
 
     /// Personen außerhalb des Papierkorbs, nach Nachname/Vorname sortiert.

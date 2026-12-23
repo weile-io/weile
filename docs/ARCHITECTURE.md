@@ -1461,7 +1461,8 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   a conflict that the input wins. If one save has both kinds, neither is coalesced. Blocks not listed in
   `edited`/`removed` are never written or deleted, and the order only if `structure` is given.
   - *Deletion:* names only what was seen; an unseen variant keeps the block alive (row `deleted`). An edit of a block
-    deleted there brings it back, and of a note trashed there too, unless `SaveBase::meta` knew that trash version.
+    deleted there brings it back. A real change (not an `edited` entry that equals its `before`) also brings back a note
+    trashed there, unless `SaveBase::meta` knew that trash version.
   - *`saved`:* the marks for the next save if the editor keeps its own content. An own version written over unseen heads
     has a third element, `["uid", rev, true]`: it also contains what the editor has not seen, so it counts only for
     fields where it holds the shown value and is never the base of a deletion. Otherwise typing on would silently
@@ -1469,10 +1470,15 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   - *A version named by the mark is missing here* (cut-off package): the new version names it anyway and stores the
     current state with the input. Until the base arrives it claims every field, afterwards those that differ from it.
     That can give one conflict more, never a loss.
-  - *Error instead of loss:* after merging, every input must be shown. This cannot be reached if a version the mark
-    names was continued to exactly the input while a third variant wins, or if that version was deleted and the edit
-    brings it back with a later value in a field where the input was already shown. Then the save returns an error, nothing
-    is written, and the editor keeps its content. An unreadable mark is an error too.
+  - *An input is always shown:* this is checked after merging. The rules above miss it if a version the mark names was
+    continued to exactly the input while a third variant wins, or if that version was deleted and the edit brings it back
+    with a later value in a field where the input was already shown. Then the save is rolled back and repeated: for the
+    blocks concerned it writes one version without `bases` instead, holding the current state with all changed fields.
+    It claims every field as the latest and supersedes nothing, so everything else stays selectable. Its mark carries
+    the third element, and typing on continues it. The same version is written if no version of the mark that carried
+    the shown value is left; one that carries another value was seen as another variant of the conflict and is never
+    superseded by typing. For a title, a first version puts the version shown back to the old title and the input
+    builds on it, because a version without `bases` would also claim the date. An unreadable mark is still an error.
 - **Deleting a block with an open conflict, and undo (`Object::undo`, stage 4):** the deletion names all heads, so it
   decides the conflict for all devices; if the other device answers "keep", only the variant it edited itself stays.
   Undo brings the conflict back: if only deletions are heads and the reinserted block equals what merging the live bases

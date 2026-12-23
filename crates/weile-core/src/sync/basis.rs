@@ -9,6 +9,9 @@
 //!
 //! Alles andere, was er mitschickt, ist veraltet und wird nie geschrieben.
 //!
+//! Stünde die Eingabe nach dem Zusammenführen nicht da, ersetzt eine Version ohne Basen diese Versionen (`plan` mit
+//! `anew`). Abgewiesen wird deshalb keine Eingabe.
+//!
 //! Fehlt hier eine Version, die die Marke nennt, nennt die neue Version sie trotzdem und enthält den jetzigen Stand mit
 //! der Eingabe. Solange die Basis fehlt, gilt sie in jedem Feld als neu; danach nur noch, wo sie von ihr abweicht.
 //! Übernommenes von anderen Geräten steht dann auch in ihr: Ändert ein anderes Gerät es gleichzeitig weiter, wird das
@@ -173,6 +176,11 @@ impl<'t> Basis<'t> {
     /// Plant die Eingabe `input` eines Editors, der `before` zeigte (leer: hier neu eingegeben); `now` ist der
     /// jetzige Stand, `None`: gelöscht. `None`: Es gibt nichts zu schreiben. `joins` und `paired` wie bei
     /// `Object::edit`. Danach muss neu zusammengeführt werden.
+    ///
+    /// `anew`: Der erste Versuch zeigte die Eingabe nicht, etwa weil eine Fassung der Marke inzwischen selbst so lautet,
+    /// aber eine dritte gilt. Dann gibt eine Version ohne Basen den jetzigen Stand mit allen Änderungen neu ein: Sie
+    /// gilt in jedem Feld als späteste und löst nichts ab. Die Versionen des ersten Versuchs entfallen: Sie trügen
+    /// dieselbe Eingabe ein zweites Mal in den Konflikt.
     pub(crate) fn plan(
         &self,
         now: Option<&Fields>,
@@ -180,10 +188,22 @@ impl<'t> Basis<'t> {
         input: &Fields,
         joins: &dyn Fn(&VersionNode) -> Result<bool>,
         paired: bool,
+        anew: bool,
     ) -> Result<Option<Plan<'_>>> {
         let none = Fields::new();
         let shown = now.unwrap_or(&none);
         let mut changed = changed_fields(input, before);
+        if anew {
+            let mut fields = now.unwrap_or(input).clone();
+            take(&mut fields, input, &changed.into_iter().collect());
+            let list = vec![Draft {
+                bases: vec![],
+                fields: Some(fields.clone()),
+                join: false,
+            }];
+            let drafts = Drafts { list, beside: true };
+            return Ok(Some(Plan { drafts, fields }));
+        }
         changed.retain(|k| now.is_none() || shown.get(k) != input.get(k));
         if changed.is_empty() {
             return Ok(None);
@@ -212,7 +232,10 @@ impl<'t> Basis<'t> {
                 .list;
         }
         if !contested.is_empty() {
-            list.extend(self.beside(now, &fields, before, input, &contested, &joins)?);
+            match self.beside(now, &fields, before, input, &contested, &joins)? {
+                Some(beside) => list.extend(beside),
+                None => return self.plan(now, before, input, &joins, paired, true),
+            }
         }
         Ok(Some(Plan {
             drafts: Drafts { list, beside: true },
@@ -220,8 +243,30 @@ impl<'t> Basis<'t> {
         }))
     }
 
+    /// Eine Version, die das Feld `key` der gezeigten, inzwischen fortgeschriebenen Fassung auf den Wert `before`
+    /// zurückstellt. Eine Eingabe darauf ist auch dann neu, wenn die Fassung inzwischen selbst so lautet. Anders als
+    /// eine Version ohne Basen (`plan` mit `anew`) gibt sie die übrigen Felder nicht neu ein: Für die Metadaten eines
+    /// Dokuments nötig, denn ein anderer Zeitpunkt unterläge sonst, ohne dass eine Konfliktzeile es sagt.
+    pub(crate) fn step_back(&self, key: &str, before: &Fields) -> Result<Option<Plan<'_>>> {
+        // Wie in `beside`: Was unverändert anders lautet, löst er nicht ab.
+        let (seen, _) = self.known();
+        let shown = seen.into_iter().filter(|(n, r)| *r < n.rev);
+        let Some(base) = shown.max_by_key(|(n, _)| n.order_key()) else {
+            return Ok(None);
+        };
+        let mut fields = self.fields(base.0)?;
+        take(&mut fields, before, &BTreeSet::from([key.into()]));
+        let list = vec![Draft {
+            bases: vec![base],
+            fields: Some(fields.clone()),
+            join: false,
+        }];
+        let drafts = Drafts { list, beside: true };
+        Ok(Some(Plan { drafts, fields }))
+    }
+
     /// Versionen für strittige Felder. Sie nennen nur, was die Marke nennt, mit deren Revision: Was inzwischen dazukam,
-    /// auch als spätere Revision derselben Version, bleibt daneben stehen.
+    /// auch als spätere Revision derselben Version, bleibt daneben stehen. `None`: Keine davon zeigte, was er änderte.
     fn beside(
         &self,
         now: Option<&Fields>,
@@ -230,7 +275,7 @@ impl<'t> Basis<'t> {
         input: &Fields,
         contested: &BTreeSet<String>,
         joins: &dyn Fn(&VersionNode) -> Result<bool>,
-    ) -> Result<Vec<Draft<'_>>> {
+    ) -> Result<Option<Vec<Draft<'_>>>> {
         let (seen, partly) = self.known();
         let (deletes, live): (Vec<Seen>, Vec<Seen>) = seen
             .iter()
@@ -241,11 +286,11 @@ impl<'t> Basis<'t> {
             let mut fields = if whole { input } else { merged }.clone();
             take(&mut fields, input, contested);
             let bases = if live.is_empty() { deletes } else { live };
-            return Ok(vec![Draft {
+            return Ok(Some(vec![Draft {
                 bases: bases.into_iter().chain(self.stand_ins()).collect(),
                 fields: Some(fields),
                 join: false,
-            }]);
+            }]));
         }
         let all: Vec<Seen> = live.iter().chain(&partly).copied().collect();
         let nodes: Vec<&VersionNode> = all.iter().map(|(n, _)| *n).collect();
@@ -260,13 +305,19 @@ impl<'t> Basis<'t> {
             });
             let mut targets = origins.carriers(&order, key, |v| v == old);
             if targets.is_empty() {
-                // Die gezeigte Fassung ist überholt oder fortgeschrieben. Eine genügt, denn was offen ist, bleibt es;
-                // trüge sie schon die Eingabe, wäre es keine neue.
-                let likely = live.iter().max_by_key(|(n, r)| {
-                    let v = origins.stored(n).get(key);
-                    (v == old, v != input.get(key), *r < n.rev, n.order_key())
+                // Die gezeigte Fassung ist fortgeschrieben. Eine genügt, denn die spätere Revision bleibt daneben
+                // stehen; trüge sie schon die Eingabe, wäre es keine neue. Was unverändert anders lautet, sah der Editor
+                // als andere Fassung des Konflikts: Das löst er nicht ab.
+                let value = |n: &VersionNode| origins.stored(n).get(key);
+                let shown = live.iter().filter(|(n, r)| value(n) == old || *r < n.rev);
+                let likely = shown.max_by_key(|(n, _)| {
+                    let v = value(n);
+                    (v == old, v != input.get(key), n.order_key())
                 });
-                targets.extend(likely.map(|(n, _)| *n));
+                let Some((n, _)) = likely else {
+                    return Ok(None);
+                };
+                targets.push(*n);
             }
             for n in targets {
                 assign(&mut groups, n, key);
@@ -283,7 +334,7 @@ impl<'t> Basis<'t> {
         // Zusammengefasst wird nur in einen Kopf: Auf einer abgelösten Version baut schon jemand auf.
         let heads = self.object.heads();
         let joins = |h: &VersionNode| Ok(heads.iter().any(|(n, _)| n.uid == h.uid) && joins(h)?);
-        per_head(&mut origins, &groups, &all, input, merged, &joins)
+        per_head(&mut origins, &groups, &all, input, merged, &joins).map(Some)
     }
 
     /// Hier vorhandene Versionen der Marke mit der bekannten Revision: ganz gesehene und eigene, die auch Ungesehenes
@@ -310,9 +361,12 @@ impl<'t> Basis<'t> {
         let mut new = Vec::new();
         for (d, (uid, rev)) in drafts.list.iter().zip(written) {
             // Eine ungesehene Löschung enthält nichts, was verloren gehen könnte.
-            let partly = d.bases.iter().any(|(n, r)| {
+            let unseen = |(n, r): &Seen| {
                 !self.mark.covers(n, *r) && !self.object.deleted.contains(&n.version_id)
-            });
+            };
+            // Ohne Basen steht der jetzige Stand darin, es sei denn, der Block ist ganz neu.
+            let anew = d.bases.is_empty() && !self.mark.0.is_empty();
+            let partly = anew || d.bases.iter().any(unseen);
             let old = self.mark.0.iter().filter(|k| !partly || k.2);
             replaced.extend(
                 old.filter(|k| d.bases.iter().any(|(n, _)| n.uid == k.0))
@@ -336,23 +390,20 @@ fn take(fields: &mut Fields, input: &Fields, keys: &BTreeSet<String>) {
     }
 }
 
-/// Eine Eingabe, die nicht angezeigt werden kann, meldet das Speichern als Fehler: Der Editor behält sie dann.
-/// Das geschieht, wenn die gezeigte Fassung inzwischen selbst so lautet, eine dritte aber gilt, oder wenn sie gelöscht
-/// ist und mit der Bearbeitung ihr späterer Wert in einem Feld zurückkäme, in dem die Eingabe schon dastand.
-pub(crate) fn require_shown(
-    shown: Option<&Fields>,
-    before: &Fields,
-    input: &Fields,
-    id: &str,
-) -> Result<()> {
+/// Steht jedes Feld, in dem `input` von `before` abweicht, so auch in `shown`?
+pub(crate) fn is_shown(shown: Option<&Fields>, before: &Fields, input: &Fields) -> bool {
     let holds = |k: &String| shown.is_some_and(|s| s.get(k) == input.get(k));
-    if changed_fields(input, before).iter().all(holds) {
-        return Ok(());
-    }
-    Err(Error::Invalid(tr!(
-        "Die Eingabe in {id} trifft auf mehrere neuere Fassungen; bitte neu laden",
-        "The change to {id} meets several newer versions; please reload"
-    )))
+    changed_fields(input, before).iter().all(holds)
+}
+
+/// Auch die Fassung mit `anew` zeigte die Eingabe nicht. Das wäre ein Fehler in den Regeln: Das Speichern scheitert,
+/// der Editor behält seinen Inhalt.
+pub(crate) fn not_shown(id: &str) -> Error {
+    debug_assert!(false, "Eingabe in {id} wird nicht angezeigt");
+    Error::Invalid(tr!(
+        "Die Eingabe in {id} ließ sich nicht speichern; bitte neu laden",
+        "The change to {id} could not be saved; please reload"
+    ))
 }
 
 #[cfg(test)]
