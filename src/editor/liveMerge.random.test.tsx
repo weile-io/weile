@@ -32,7 +32,11 @@ async function run(seed: number) {
   const id = await note(api, [p('a'), task('b'), p('c', 'c', p('d')), p('e')]);
   // Speichern dauert verschieden lange.
   const save = api.saveDocument;
+  // Bei jedem zweiten Ablauf scheitert ein Drittel der Speicherungen, bis er zur Ruhe kommt.
+  const luck = random(seed + 1_000_000);
+  let failing = seed % 2 === 0;
   api.saveDocument = async (...args) => {
+    if (failing && luck.below(3) === 0) api.testing.failNextSave();
     if (r.below(3) === 0) await new Promise((go) => setTimeout(go, r.below(2500)));
     return save(...args);
   };
@@ -135,6 +139,7 @@ async function run(seed: number) {
 
   // Zur Ruhe kommen: Nach einem Fehler speichert erst die nächste Eingabe wieder.
   await pass(8000);
+  failing = false;
   const e = view.editor();
   for (let i = 0; i < 2; i++) {
     e.cursor(e.ids()[0]);

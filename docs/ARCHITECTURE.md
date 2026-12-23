@@ -1961,6 +1961,8 @@ can merge instead of overwrite. What comes back goes into the running editor; it
 - **One way for everything foreign.** Both a save that returns `merged` and `documents-changed` (save, then load) end in
   `adopt` in `Editor.tsx`. It waits until nothing was typed for 1 s and no input method is composing. `liveMerge`
   (pure) compares sent, current and merged state; blocks edited here since sending are left alone and keep their pair.
+  If the state was only loaded, a block that differs from its `before` is left alone too, whatever the dirty flag said:
+  nothing has confirmed it yet. The answer to a save, in contrast, already accounts for everything that was sent.
   It also waits while something is dragged (a drop inserts the old copy) and while a menu or an input field of the editor is
   open (`isBusy`). Changes from the task list wait with it, so that foreign text always comes first.
 - **Raw form.** BlockNote adds defaults when it shows a block. What is sent is the form the library has, plus what was edited

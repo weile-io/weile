@@ -160,7 +160,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     // (sonst überschriebe der Editor ihre Änderung beim nächsten Speichern).
     const opened = api.documentOpened(id).catch(() => {});
     opened
-      .then(whenSaved) // auch, was die eben verlassene Ansicht derselben Notiz noch schreibt
+      .then(() => whenSaved(id)) // auch, was die eben verlassene Ansicht derselben Notiz noch schreibt
       .then(load)
       .then((d) => {
         if (alive) show(d);
@@ -174,7 +174,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       alive = false;
       // Erst abmelden, wenn das Speichern beim Schließen des Editors durch ist.
       void opened
-        .then(whenSaved)
+        .then(() => whenSaved(id))
         .then(() => api.documentClosed(id))
         .catch(() => {});
     };
@@ -185,7 +185,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     if (titleTimer.current) clearTimeout(titleTimer.current);
     titleTimer.current = null;
     // Nacheinander, wie im Editor: Erst die Antwort bringt das neue Paar.
-    if (titleSaving.current) return trackSave(titleSaving.current.then(flushTitle));
+    if (titleSaving.current) return trackSave(titleSaving.current.then(flushTitle), id);
     const next = pendingTitle.current;
     pendingTitle.current = null;
     if (next === null) return Promise.resolve();
@@ -211,7 +211,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
       });
     titleSaving.current = saving;
-    return trackSave(saving);
+    return trackSave(saving, id);
   }, [api, id, onError]);
 
   useEffect(() => {
@@ -248,7 +248,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     try {
       while (stale.current && live.current && !gone.current) {
         stale.current = false;
-        await whenSaved(); // auch, was ein eben geschlossener Editor noch schreibt
+        await whenSaved(id); // auch, was ein eben geschlossener Editor noch schreibt
         await flushTitle();
         const editor: LiveEditor | null = live.current;
         if (!editor) {
@@ -431,7 +431,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const backToLive = async (then: () => void) => {
     if (!past) return then(); // er steht noch da
     try {
-      await whenSaved();
+      await whenSaved(id);
       stale.current = false; // was ab hier kommt, wird nach dem Aufbau nachgeholt
       show(await load());
       then();

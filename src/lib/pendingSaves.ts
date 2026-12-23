@@ -14,14 +14,15 @@ export function registerFlusher(f: Flusher): () => void {
   };
 }
 
-const inflight = new Set<Promise<unknown>>();
+/** Mit der Notiz, zu der sie gehören. */
+const inflight = new Map<Promise<unknown>, string | undefined>();
 
 /**
  * Meldet einen laufenden Speichervorgang an. Nötig, weil der Editor beim Verlassen eines Dokuments
  * speichert, während die nächste Ansicht schon lädt (z. B. die Aufgabenliste).
  */
-export function trackSave<T>(p: Promise<T>): Promise<T> {
-  inflight.add(p);
+export function trackSave<T>(p: Promise<T>, documentId?: string): Promise<T> {
+  inflight.set(p, documentId);
   notify();
   const done = () => {
     inflight.delete(p);
@@ -32,18 +33,18 @@ export function trackSave<T>(p: Promise<T>): Promise<T> {
 }
 
 /**
- * Wartet, bis die gerade laufenden Speichervorgänge durch sind (ohne neue anzustoßen). Erst nach
+ * Wartet, bis die gerade laufenden Speichervorgänge dieser Notiz durch sind (ohne neue anzustoßen). Erst nach
  * dem aktuellen Durchlauf, damit Speichern aus Aufräumfunktionen (Editor schließt) mitzählt.
  */
-export async function whenSaved(): Promise<void> {
+export async function whenSaved(documentId: string): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
-  await Promise.allSettled([...inflight]);
+  await Promise.allSettled([...inflight].filter(([, id]) => id === documentId).map(([p]) => p));
 }
 
 /** Alles Ausstehende speichern. Fehler melden die Komponenten selbst; hier wird nur gewartet. */
 export async function flushAll(): Promise<void> {
   await Promise.allSettled([...flushers].map(async (f) => f()));
-  await Promise.allSettled([...inflight]);
+  await Promise.allSettled([...inflight.keys()]);
 }
 
 // ---------------------------------------------------------------- Text, der nicht gespeichert ist

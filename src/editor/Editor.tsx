@@ -188,8 +188,8 @@ export function Editor({
     base.current = heads ? editBase({ blocks: initialBlocks.length ? (editor.document as unknown as BlockJson[]) : [], raw: initialBlocks, heads }) : null;
   }
 
-  // Eingespieltes, das auf die Tipp-Pause wartet. `sent`: was der Editor zeigte, als er zuletzt mit der Bibliothek übereinkam.
-  const waiting = useRef<{ sent: BlockJson[]; merged: Pick<MergedDocument, 'blocks' | 'heads'> } | null>(null);
+  // Eingespieltes, das auf die Tipp-Pause wartet. `sent`: was der Editor zeigte, als er es sandte (`answer`) oder zu laden begann.
+  const waiting = useRef<{ answer: boolean; sent: BlockJson[]; merged: Pick<MergedDocument, 'blocks' | 'heads'> } | null>(null);
   const pause = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typedAt = useRef(-Infinity);
   // Änderungen am Dokument, die keine Eingaben sind.
@@ -224,13 +224,13 @@ export function Editor({
       return;
     }
     if (waiting.current && base.current) {
-      const { sent, merged } = waiting.current;
+      const { answer, sent, merged } = waiting.current;
       waiting.current = null;
       turn.current++;
       try {
         const live = editor.document as unknown as BlockJson[];
         const blocks = asShown(editor, merged.blocks, live);
-        const { steps, kept } = liveMerge(sent, live, blocks);
+        const { steps, kept } = liveMerge(sent, live, blocks, answer ? null : base.current.pairs);
         if (steps.length) quietly(() => holdScroll(editor.domElement, () => applySteps(editor, steps)));
         base.current = mergedBase(base.current, { blocks, raw: merged.blocks, heads: merged.heads }, kept);
         cbs.current.onAdopted?.(steps.length > 0);
@@ -275,7 +275,7 @@ export function Editor({
     try {
       const result = await api.saveDocument(documentId, toSend(base.current, blocks), from);
       base.current = savedBase(base.current, blocks, from, result);
-      waiting.current = result.merged ? { sent: blocks, merged: result.merged } : null;
+      waiting.current = result.merged ? { answer: true, sent: blocks, merged: result.merged } : null;
       if (result.merged) cbs.current.onMerged?.(result.merged);
       if (!dirty.current) markSaved(`doc:${documentId}`);
       // Nichts geändert (z. B. getippt und wieder gelöscht): nichts neu zu laden.
@@ -311,7 +311,7 @@ export function Editor({
     };
     const running = run();
     saving.current = running;
-    return trackSave(running);
+    return trackSave(running, documentId);
   };
 
   useEffect(() => {
@@ -336,11 +336,12 @@ export function Editor({
       refresh: async (load) => {
         for (;;) {
           await flush.current();
+          if (saving.current) continue; // `adopt` hat gleich die nächste begonnen: Ob sie gelingt, ist offen
           const [seen, sent, clean] = [turn.current, editor.document as unknown as BlockJson[], !dirty.current];
           const doc = await load();
           if (turn.current !== seen) continue; // inzwischen gespeichert oder übernommen
           if (clean) {
-            waiting.current = { sent, merged: doc };
+            waiting.current = { answer: false, sent, merged: doc };
             adopt.current();
           }
           return { doc, clean: clean && !dirty.current };

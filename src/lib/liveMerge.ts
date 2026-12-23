@@ -1,7 +1,8 @@
 // Wie der offene Editor einen zusammengeführten Stand übernimmt, ohne neu geladen zu werden. Reine Funktion; die
 // Schritte wendet `editor/adopt.ts` an, die Paare für die nächste Speicherung bildet `editBase.ts`.
 import type { BlockJson } from '../api/types';
-import { blockKey } from './blocks';
+import { blockKey, exactKey } from './blocks';
+import type { EditBase } from './editBase';
 
 /**
  * In dieser Reihenfolge anzuwenden. `remove` nimmt die Kinder mit, `insert` bringt sie mit, `update` lässt sie stehen.
@@ -30,6 +31,13 @@ function spots(blocks: BlockJson[], parent: string | null = null, out = new Map<
 }
 
 const sameContent = (a: BlockJson, b: BlockJson) => a === b || blockKey(a) === blockKey(b);
+
+/** Steht alles, was hier an `before` geändert wurde, auch in `merged`? */
+function contains(merged: BlockJson, before: BlockJson, here: BlockJson): boolean {
+  const same = (f: (b: BlockJson) => unknown) => [before, merged].some((b) => exactKey(f(b)) === exactKey(f(here)));
+  const props = new Set([before, merged, here].flatMap((b) => Object.keys(b.props ?? {})));
+  return same((b) => b.type) && same((b) => b.content ?? null) && [...props].every((k) => same((b) => b.props?.[k]));
+}
 
 /** Positionen einer längsten aufsteigenden Teilfolge: Was nicht dazugehört, wurde verschoben. */
 function longestRise(values: number[]): Set<number> {
@@ -81,7 +89,7 @@ function target(sent: Map<string, Spot>, live: BlockJson[], here: Map<string, Sp
   };
   const take = (blocks: BlockJson[]): BlockJson[] =>
     blocks.flatMap((b) => {
-      if (sent.has(b.id) && !here.has(b.id)) return take(b.children ?? []); // hier gelöscht
+      if (kept.has(b.id) && !here.has(b.id)) return take(b.children ?? []); // hier gelöscht
       const made = node(b);
       return owns.has(b.id) ? [] : [made];
     });
@@ -105,18 +113,29 @@ function target(sent: Map<string, Spot>, live: BlockJson[], here: Map<string, Sp
  * `sent`: der zuletzt gespeicherte (oder beim Laden gezeigte) Stand; `live`: was der Editor jetzt zeigt; `merged`: was die
  * Bibliothek danach hat. Alle drei so, wie BlockNote sie zeigt. `kept`: hier seit `sent` bearbeitete, neue und gelöschte
  * Blöcke; sie bleiben, wie sie hier sind, und behalten ihr Paar (`mergedBase`).
+ *
+ * `pairs` (`EditBase`), wenn `merged` nur geladen ist: Dann kann `sent` Ungespeichertes enthalten. Was vom Ausgangsinhalt
+ * abweicht, bleibt immer, außer `merged` hat es auch. `null`: `merged` ist die Antwort auf die Speicherung von `sent` und
+ * berücksichtigt alles darin.
  */
-export function liveMerge(sent: BlockJson[], live: BlockJson[], merged: BlockJson[]): { steps: Step[]; kept: Set<string> } {
-  const [was, here] = [spots(sent), spots(live)];
+export function liveMerge(sent: BlockJson[], live: BlockJson[], merged: BlockJson[], pairs: EditBase['pairs'] | null): { steps: Step[]; kept: Set<string> } {
+  const [was, here, there] = [spots(sent), spots(live), spots(merged)];
+  // Der leere Absatz, den BlockNote für eine leere Notiz anlegt, ist keine Eingabe.
+  const blank = isBlank(live);
   const kept = new Set<string>();
   here.forEach(({ block }, id) => {
     const before = was.get(id);
-    if (!before || !sameContent(before.block, block)) kept.add(id);
+    if (!before || !sameContent(before.block, block)) return void kept.add(id);
+    if (!pairs) return;
+    const [base, theirs] = [pairs.get(id)?.before, there.get(id)?.block];
+    if (base ? sameContent(base, block) : blank) return;
+    if (!theirs || !(base ? contains(theirs, base, block) : sameContent(theirs, block))) kept.add(id);
   });
   was.forEach((_, id) => !here.has(id) && kept.add(id));
+  pairs?.forEach(({ before }, id) => before && !here.has(id) && kept.add(id));
 
   const next = target(was, live, here, merged, kept);
-  if (!next.length && isBlank(live)) return { steps: [], kept };
+  if (!next.length && blank) return { steps: [], kept };
 
   const removes: Step[] = [];
   const updates: Step[] = [];

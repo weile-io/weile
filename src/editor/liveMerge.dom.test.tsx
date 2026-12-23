@@ -606,6 +606,108 @@ describe('Änderungen aus Liste und Board', () => {
     expect(api.testing.conflicts).toEqual([]);
   });
 
+  /** Geladen wird, während die Speicherung nach einer Änderung in der Liste läuft; sie scheitert danach. */
+  async function failsAfterList(blocks: BlockJson[], edit: (e: Awaited<ReturnType<typeof open>>['e']) => void) {
+    const { id, e, errors } = await open([task('t'), ...blocks]);
+    const h = hold();
+    e.cursor('t');
+    e.type(' EINS');
+    await act(async () => api.emit('documents-changed')); // startet die erste Speicherung
+    await pass(10);
+    edit(e);
+    await act(async () => void (await api.setTaskChecked(id, 't', true)));
+    await h.release();
+    await pass(10);
+    expect(h.waiting).toHaveLength(1);
+    api.testing.failNextSave();
+    h.end();
+    return { id, e, errors, h };
+  }
+
+  it('die Speicherung nach einem Haken in der Liste scheitert: Getipptes, Eingefügtes, Gelöschtes und Verschobenes bleibt', async () => {
+    const { id, e, errors, h } = await failsAfterList([p('b'), p('weg'), p('d'), p('c')], (e) => {
+      e.cursor('b');
+      e.type(' ZWEI');
+      e.act((bn) => bn.insertBlocks([p('neu')], 'b', 'after'));
+      e.act((bn) => bn.removeBlocks(['weg']));
+      e.act((bn) => bn.moveBlocksUp('c'));
+    });
+    await h.release();
+    await pass(3000);
+    expect(errors).toHaveLength(1);
+    expect(e.blocks().map(textOf)).toEqual(['t EINS', 'b ZWEI', 'neu', 'c', 'd']);
+    e.cursor('d');
+    e.type('!');
+    await pass(3000);
+    expect(e.blocks().map(textOf)).toEqual(['t EINS', 'b ZWEI', 'neu', 'c', 'd!']);
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(api.testing.conflicts).toEqual([]);
+    expect(saveState()).toBe('saved');
+  });
+
+  it('dasselbe, und drüben liegt sie im Papierkorb: Die Notiz bleibt bearbeitbar', async () => {
+    const { id, e, h } = await failsAfterList([p('b')], (e) => {
+      e.cursor('b');
+      e.type(' ZWEI');
+    });
+    await api.trash(id);
+    await h.release();
+    await pass(3000);
+    expect(document.body.textContent).not.toContain('liegt im Papierkorb');
+    expect(e.text('b')).toBe('b ZWEI');
+    e.type('!');
+    await pass(3000);
+    const now = await api.getDocument(id);
+    expect([now.deletedAt, textOf(now.blocks[1])]).toEqual([null, 'b ZWEI!']);
+  });
+
+  it('dort dasselbe getippt und dazu abgehakt: Der Haken erscheint', async () => {
+    const { id, e } = await open([task('a', 'Milch'), p('b')]);
+    e.cursor('a');
+    e.type('!');
+    await foreign(api, id, (bs) => {
+      setText(bs, 'a', 'Milch!');
+      bs[0].props!.checked = true;
+    });
+    await pass(4000);
+    expect(e.blocks()[0]).toMatchObject({ props: { checked: true }, content: [{ text: 'Milch!' }] });
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('in der Liste abgehakt, drüben gelöscht: Der Block verschwindet auch hier', async () => {
+    const { id, e } = await open([task('a'), p('b')]);
+    const h = hold();
+    await act(async () => void (await api.setTaskChecked(id, 'a', true)));
+    await foreign(api, id, (bs) => bs.slice(1));
+    h.end();
+    await h.release();
+    await pass(4000);
+    e.cursor('b');
+    e.type('1');
+    await pass(4000);
+    expect(e.ids()).toEqual(['b']);
+    expect(await stored(id)).toEqual(e.blocks());
+  });
+
+  it('leere Notiz, drüben beschrieben: Der leere Absatz des Editors verschwindet', async () => {
+    const { id, e } = await open([]);
+    await foreign(api, id, () => [p('neu')]);
+    await pass(3000);
+    expect(e.ids()).toEqual(['neu']);
+  });
+
+  it('Ziehen ohne `dragend`: Die nächste Zeigerbewegung ohne Taste gibt die Übernahme frei', async () => {
+    const { id, e } = await open([p('a'), p('b')]);
+    act(() => void document.body.dispatchEvent(new Event('dragstart', { bubbles: true })));
+    await foreign(api, id, (bs) => setText(bs, 'a', 'dort'));
+    await pass(3000);
+    expect(e.text('a')).toBe('a');
+    act(() => void document.body.dispatchEvent(new MouseEvent('pointermove', { buttons: 0, bubbles: true })));
+    await pass(1100);
+    expect(e.text('a')).toBe('dort');
+  });
+
   it('angehängter Block: einmal, auch wenn er schon übernommen ist', async () => {
     const { id, e } = await open([p('a')]);
     const h = hold();

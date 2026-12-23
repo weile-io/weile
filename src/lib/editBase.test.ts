@@ -34,6 +34,15 @@ describe('Ausgangsstand des Editors', () => {
     expect(saveBase(savedBase(base, sent, saveBase(base, sent), { ...none, savedStructure: 's2' }), sent).structure).toBeNull();
   });
 
+  it('behaltene Blöcke behalten auch die Form der Bibliothek zu ihrem Paar', () => {
+    const full = (b: BlockJson) => ({ ...b, props: { textColor: 'default' } });
+    const start = editBase({ blocks: [full(p('a', 'eins')), full(p('b', 'zwei'))], raw: [p('a', 'eins'), p('b', 'zwei')], heads: heads(1, 'a', 'b') });
+    const raw = [p('a', 'von dort'), p('b', 'auch')];
+    const next = mergedBase(start, { blocks: raw.map(full), raw, heads: heads(2, 'a', 'b') }, new Set(['a']));
+    expect(saveBase(next, [full(p('a', 'hier')), full(p('b', 'auch'))]).edited).toEqual([{ id: 'a', heads: 'a1', before: p('a', 'eins') }]);
+    expect(Object.fromEntries(next.raw)).toEqual({ a: p('a', 'eins'), b: p('b', 'auch') });
+  });
+
   it('übernimmt `merged` außer für Blöcke, an denen weitergeschrieben wurde', () => {
     const merged = { blocks: [p('a', 'von dort'), p('b', 'auch')], heads: heads(2, 'a', 'b') };
     const next = mergedBase(base, merged, new Set(['b']));

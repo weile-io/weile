@@ -209,6 +209,48 @@ test('offene Datumswahl und offenes Blockmenü überstehen eine Änderung von do
   await expect(text(page)).toContainText('Dort 0');
 });
 
+test('offenes Bildfeld: Die eingetippte Adresse übersteht eine Änderung von dort', async ({ page }) => {
+  await lines(page, ['a', 'b']);
+  await page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] .bn-inline-content').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('/bild');
+  await page.locator('.bn-suggestion-menu-item').first().click();
+  const panel = page.locator('.bn-panel');
+  await expect(panel).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Gespeichert' })).toBeVisible();
+  const input = panel.locator('input:not([type="file"])');
+  if (!(await input.isVisible())) await panel.getByRole('tab').last().click();
+  await input.fill('https://example.org/bi');
+  // Drüben rückt das Bild nach oben.
+  await page.evaluate(async () => {
+    const api = (window as unknown as Win).__weileApi;
+    const id = [...api.openDocuments.keys()][0];
+    const { blocks } = await api.getDocument(id);
+    const at = blocks.findIndex((b) => b.type === 'image');
+    api.testing.foreignEdit(id, [{ ...blocks[at], props: { ...blocks[at].props, caption: 'dort' } }, ...blocks.filter((_, i) => i !== at)]);
+  });
+  await page.waitForTimeout(2500);
+  await expect(input).toHaveValue('https://example.org/bi');
+  await page.getByLabel('Titel').click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator('.wl-docwrap .wl-editor .bn-block-content').first()).toHaveAttribute('data-content-type', 'image');
+});
+
+test('offenes Linkfeld: Die eingetippte Adresse übersteht eine Änderung von dort', async ({ page }) => {
+  await lines(page, ['a', 'b']);
+  await page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] .bn-inline-content').dblclick();
+  await page.locator('.bn-formatting-toolbar [data-test="createLink"]').click();
+  const input = page.locator('.bn-popover-content input').first();
+  await input.fill('https://example.org/li');
+  await foreignBlocks(page, [['b', 'Text b von dort'], ['a', 'Text a']]);
+  await page.waitForTimeout(2500);
+  await expect(input).toHaveValue('https://example.org/li');
+  await expect(text(page)).not.toContainText('von dort');
+  await page.getByLabel('Titel').click();
+  await expect(text(page)).toContainText('von dort');
+});
+
 test('ersetzte Bibliothek: Der Text der Notiz lässt sich kopieren', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const item = await openNote(page);

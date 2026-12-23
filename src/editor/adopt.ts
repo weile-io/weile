@@ -299,4 +299,4 @@ export const isBusy = (editor: AnyEditor, dragging: boolean): boolean =>
   dragging ||
   !!editor.prosemirrorView?.composing ||
   !!editor.getExtension(SuggestionMenu)?.shown() ||
-  document.querySelector('.bn-menu-dropdown, .bn-popover-content, .wl-popover--due') !== null;
+  document.querySelector('.bn-menu-dropdown, .bn-popover-content, .bn-panel, .wl-popover--due') !== null;

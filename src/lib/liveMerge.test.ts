@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BlockJson } from '../api/types';
 import { random } from '../test/random';
 import { blockKey, structureKey } from './blocks';
+import { editBase } from './editBase';
 import { liveMerge, type Step } from './liveMerge';
 
 /** `b('a', 'Text', b('b'))`: Absatz mit Kindern; ohne Text steht die ID darin. */
@@ -42,8 +43,10 @@ function apply(live: BlockJson[], steps: Step[]): BlockJson[] {
   }
   return out;
 }
-const run = (sent: BlockJson[], live: BlockJson[], merged: BlockJson[]) => {
-  const { steps, kept } = liveMerge(sent, live, merged);
+const pairs = (blocks: BlockJson[]) => editBase({ blocks, heads: { meta: '', structure: '', blocks: {} } }).pairs;
+/** `known`: der Ausgangsinhalt der Paare. */
+const run = (sent: BlockJson[], live: BlockJson[], merged: BlockJson[], known = sent) => {
+  const { steps, kept } = liveMerge(sent, live, merged, pairs(known));
   return { steps, kept: [...kept].sort(), result: apply(live, steps) };
 };
 
@@ -54,6 +57,24 @@ describe('liveMerge', () => {
     expect(run(sent, copy(sent), copy(sent))).toMatchObject({ steps: [], kept: [] });
     const typed = [b('a', 'hier'), b('b'), b('c')];
     expect(run(sent, typed, copy(sent))).toMatchObject({ steps: [], kept: ['a'] });
+  });
+
+  it('noch nicht gespeichert, obwohl `sent` es schon enthält: bleibt', () => {
+    const live = [b('a', 'hier'), b('neu'), b('c')];
+    expect(run(live, live, [b('a', 'dort'), b('b', 'dort'), b('c', 'dort')], sent)).toMatchObject({ kept: ['a', 'b', 'neu'], result: [b('a', 'hier'), b('neu'), b('c', 'dort')] });
+  });
+
+  it('dort steht schon dasselbe: Das Übrige von dort kommt an', () => {
+    const props = (x: BlockJson, p: Record<string, unknown>) => ({ ...x, props: p });
+    const there = [props(b('a', 'hier'), { checked: true }), b('b'), b('c')];
+    const live = [b('a', 'hier'), b('b'), b('c')];
+    expect(run(live, live, there, sent)).toMatchObject({ kept: [], result: there });
+    expect(run(live, live, [props(b('a', 'dort'), { checked: true }), b('b'), b('c')], sent)).toMatchObject({ kept: ['a'], result: live });
+    expect(run([b('neu')], [b('neu')], [b('neu')], [])).toMatchObject({ kept: [], steps: [] });
+  });
+
+  it('leerer Absatz einer leeren Notiz: weicht dem Fremden', () => {
+    expect(run([b('leer', '')], [b('leer', '')], [b('x')], [])).toMatchObject({ kept: [], result: [b('x')] });
   });
 
   it('fremder Block vorn, in der Mitte und eingerückt: nur eingefügt', () => {
@@ -144,7 +165,7 @@ it('zufällig: eigene Eingaben bleiben, Fremdes kommt an, danach ist nichts mehr
     const r = random(seed);
     const live = mutate(start, r, 'hier', r.below(5));
     const merged = mutate(start, r, 'dort', r.below(5));
-    const { steps, kept } = liveMerge(start, live, merged);
+    const { steps, kept } = liveMerge(start, live, merged, pairs(start));
     const result = apply(live, steps);
     const why = `Seed ${seed}`;
     const [was, here, there, now] = [start, live, merged, result].map((x) => new Map(ids(x).map((id) => [id, blockKey(find(x, id)!.block)])));
@@ -160,7 +181,7 @@ it('zufällig: eigene Eingaben bleiben, Fremdes kommt an, danach ist nichts mehr
     // Hier nichts umgeordnet: Die Reihenfolge ist die von drüben, und umgekehrt.
     if (structureKey(live) === structureKey(start) && ids(live).every((id) => !kept.has(id) || there.has(id))) {
       expect(structureKey(result), why).toBe(structureKey(merged));
-      expect(liveMerge(result, result, merged).steps.filter((s) => s.kind !== 'update'), why).toEqual([]);
+      expect(liveMerge(result, result, merged, pairs(result)).steps.filter((s) => s.kind !== 'update'), why).toEqual([]);
     }
     if (structureKey(merged) === structureKey(start)) expect(structureKey(result), why).toBe(structureKey(live));
   }

@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
-  await pass(100);
+  await pass(5000); // auch, was ein gescheiterter Test noch laufen ließ
   clearLost();
   for (const key of ['doc', 'title']) for (let i = 1; i < 5; i++) markSaved(`${key}:doc-000${i}`);
   vi.useRealTimers();
@@ -608,6 +608,33 @@ describe('Verlassen und gleich wiederkommen', () => {
     await pass(5000);
     expect(textOf((await stored(id))[0])).toBe('a eins zwei drei');
     expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('eine Speicherung einer anderen Notiz, die nie antwortet, hält das Öffnen, Übernehmen und Schließen nicht auf', async () => {
+    const [other, id] = [await note(api, [p('x')]), await note(api, [p('a')])];
+    const save = api.saveDocument;
+    let answer = () => {};
+    api.saveDocument = async (...args) => {
+      if (args[0] === other) await new Promise<void>((go) => (answer = go));
+      return save(...args);
+    };
+    const first = await openNote(api, other);
+    first.editor().cursor('x');
+    first.editor().type(' hier');
+    first.unmount();
+    await pass(100);
+    const view = await openNote(api, id);
+    expect(view.editor().text('a')).toBe('a');
+    await foreign(api, id, (bs) => setText(bs, 'a', 'dort'));
+    await pass(3000);
+    expect(view.editor().text('a')).toBe('dort');
+    await click('Historie');
+    await click('Historie');
+    expect(view.editor().text('a')).toBe('dort');
+    view.unmount();
+    await pass(100);
+    expect(api.openDocuments.get(id)).toBeUndefined();
+    answer();
   });
 
   it('gescheiterte Speicherung hält das Laden nicht auf', async () => {
