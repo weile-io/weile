@@ -717,13 +717,13 @@ impl Store {
         let joins = |h: &VersionNode| {
             Ok(!stepped && joins_meta(&tx, h, input.deleted_at, now, window, &device)?)
         };
-        let paired = has_peers(&tx)?;
+        let alone = (!has_peers(&tx)?).then_some(device.as_str());
         let Some(plan) = basis.plan(
             Some(&shown),
             &known,
             &wanted,
             &joins,
-            paired,
+            alone,
             anew && !stepped,
         )?
         else {
@@ -2051,9 +2051,8 @@ impl<'a> Saving<'a> {
             let device = self.stamper.device().to_string();
             let joins = |h: &VersionNode| self.joins(h, &device);
             let input = flat_fields(self.doc, fb)?;
-            let paired = has_peers(self.tx)?;
-            let Some(plan) = basis.plan(now.as_ref(), &before, &input, &joins, paired, anew)?
-            else {
+            let alone = (!has_peers(self.tx)?).then_some(device.as_str());
+            let Some(plan) = basis.plan(now.as_ref(), &before, &input, &joins, alone, anew)? else {
                 self.foreign |= old != Some(fb);
                 return Ok(false);
             };

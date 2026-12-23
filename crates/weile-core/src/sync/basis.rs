@@ -5,7 +5,7 @@
 //! - Es steht schon so da: nichts zu tun.
 //! - Es steht noch da, was er zeigte: eine gewöhnliche Bearbeitung der jetzigen Köpfe (`edit`), nur mit diesem Feld.
 //!   Außer, eine Version, die die Marke nicht kennt, hat genau das eingegeben (dort geändert und zurückgenommen): Dann
-//!   ist es strittig. Nicht bei Dokumenten und nicht ohne Gegenstelle (`taken_back`).
+//!   ist es strittig. Nicht bei Dokumenten und ohne Gegenstelle nicht bei eigenen Versionen (`taken_back`).
 //! - Sonst ist es **strittig**: Die Version nennt nur, was die Marke nennt, und ist damit nebenläufig zu allem
 //!   Unbekannten. Das Zusammenführen macht daraus einen Konflikt, in dem die Eingabe als späteste gilt.
 //!
@@ -179,8 +179,9 @@ impl<'t> Basis<'t> {
     }
 
     /// Plant die Eingabe `input` eines Editors, der `before` zeigte (leer: hier neu eingegeben); `now` ist der
-    /// jetzige Stand, `None`: gelöscht. `None`: Es gibt nichts zu schreiben. `joins` und `paired` wie bei
-    /// `Object::edit`. Danach muss neu zusammengeführt werden.
+    /// jetzige Stand, `None`: gelöscht. `None`: Es gibt nichts zu schreiben. `joins` wie bei
+    /// `Object::edit`; `alone`: die Kennung dieses Geräts, falls es keine Gegenstelle hat. Danach muss neu
+    /// zusammengeführt werden.
     ///
     /// `anew`: Der erste Versuch zeigte die Eingabe nicht, etwa weil eine Fassung der Marke inzwischen selbst so lautet,
     /// aber eine dritte gilt. Dann gibt eine Version ohne Basen den jetzigen Stand mit allen Änderungen neu ein: Sie
@@ -192,7 +193,7 @@ impl<'t> Basis<'t> {
         before: &Fields,
         input: &Fields,
         joins: &dyn Fn(&VersionNode) -> Result<bool>,
-        paired: bool,
+        alone: Option<&str>,
         anew: bool,
     ) -> Result<Option<Plan<'_>>> {
         let none = Fields::new();
@@ -218,19 +219,17 @@ impl<'t> Basis<'t> {
         let (mut plain, mut contested): (BTreeSet<String>, BTreeSet<String>) = changed
             .into_iter()
             .partition(|k| now.is_some() && shown.get(k) == before.get(k));
-        if paired {
-            for k in self.taken_back(&plain)? {
-                plain.remove(&k);
-                contested.insert(k);
-            }
+        for k in self.taken_back(&plain, alone)? {
+            plain.remove(&k);
+            contested.insert(k);
         }
         if !contested.is_empty() {
             contested.extend(there);
         }
         // Beides zugleich: Fasste die eine Version in einen Kopf zusammen, den die andere nennt, bliebe dessen
         // alter Wert offen.
-        let alone = plain.is_empty() || contested.is_empty();
-        let joins = |h: &VersionNode| Ok(alone && self.mark.is_current(h) && joins(h)?);
+        let single = plain.is_empty() || contested.is_empty();
+        let joins = |h: &VersionNode| Ok(single && self.mark.is_current(h) && joins(h)?);
         let mut fields = shown.clone();
         take(&mut fields, input, &plain);
         let mut list = Vec::new();
@@ -244,13 +243,13 @@ impl<'t> Basis<'t> {
             let heads = self.object.heads();
             list = self
                 .object
-                .edit(&heads, Some(&change), &joins, paired)?
+                .edit(&heads, Some(&change), &joins, alone.is_none())?
                 .list;
         }
         if !contested.is_empty() {
             match self.beside(now, &fields, before, input, &contested, &joins)? {
                 Some(beside) => list.extend(beside),
-                None => return self.plan(now, before, input, &joins, paired, true),
+                None => return self.plan(now, before, input, &joins, alone, true),
             }
         }
         Ok(Some(Plan {
@@ -262,9 +261,10 @@ impl<'t> Basis<'t> {
     /// Felder aus `plain`, deren jetziger Wert von einer Version stammt, die der Editor nicht kennt: Sie lauten nur wieder
     /// wie das, was er zeigte. Eine spätere Revision einer gezeigten Version kennt er nicht, ihre Vorfahren schon.
     ///
-    /// Nur mit Gegenstelle: Sonst schrieb es dieselbe Person in einem anderen Fenster, und niemand sonst muss wählen.
+    /// Ohne Gegenstelle (`alone`) nicht bei Versionen dieses Geräts: Die schrieb dieselbe Person in einem anderen Fenster.
+    /// Was von einem früher gekoppelten Gerät stammt, zählt weiter.
     /// Nicht bei Dokumenten: Strittige Titel brauchen öfter eine Version ohne Basen, und die gäbe den Zeitpunkt neu ein.
-    fn taken_back(&self, plain: &BTreeSet<String>) -> Result<Vec<String>> {
+    fn taken_back(&self, plain: &BTreeSet<String>, alone: Option<&str>) -> Result<Vec<String>> {
         if plain.is_empty() || self.object.kind == ChangeKind::Document {
             return Ok(vec![]);
         }
@@ -281,7 +281,7 @@ impl<'t> Basis<'t> {
             }
         }
         let origins = self.object.origins(&starts)?;
-        let by_others = |k: &&String| origins.entered_by_others(&live, &seen, &own, k);
+        let by_others = |k: &&String| origins.entered_by_others(&live, &seen, &own, alone, k);
         Ok(plain.iter().filter(by_others).cloned().collect())
     }
 

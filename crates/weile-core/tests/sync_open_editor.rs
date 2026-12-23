@@ -3277,6 +3277,136 @@ fn a_later_revision_with_another_text_does_not_contest_the_tick() {
     }
 }
 
+/// Die Kopplung endet, während der Editor noch offen ist: Was das andere Gerät zurücknahm, bleibt trotzdem wählbar.
+#[test]
+fn a_change_taken_back_stays_selectable_after_the_pairing_ends() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false)]);
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "eins", true)],
+        T0 + 2 * MIN,
+    );
+    let r = e.put(&mut b, task("x", "eins", true), T0 + 3 * MIN);
+    assert!(r.is_empty() && r.saved.is_empty(), "{r:?}");
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "eins", false)],
+        T0 + 4 * MIN,
+    );
+    b.remove_sync_peer("dev-x").unwrap();
+    e.put(&mut b, task("x", "von B", true), T0 + 5 * MIN);
+    assert_eq!(blocks(&b, &id), [task("x", "von B", true)]);
+    let c = only(&b);
+    b.resolve_conflict(&c, &c.other_uids[0], T0 + 6 * MIN)
+        .unwrap();
+    assert_eq!(blocks(&b, &id), [task("x", "von B", false)]);
+}
+
+#[test]
+fn a_person_field_taken_back_stays_selectable_after_the_pairing_ends() {
+    let (_d, mut a, mut b, _) = opened(&[para("x", "x")]);
+    let (p, heads) = form_on_b(&mut a, &mut b);
+    let before = at_company("eins", "");
+    a.update_person(&p, &at_company("T", ""), T0 + 2 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    b.update_person_from(&p, &at_company("T", ""), &before, &heads, T0 + 3 * MIN)
+        .unwrap();
+    a.update_person(&p, &before, T0 + 4 * MIN).unwrap();
+    pull(&a, &mut b);
+    b.remove_sync_peer("dev-x").unwrap();
+    let input = at_company("T", "Notiz");
+    let (saved, _) = b
+        .update_person_from(&p, &input, &before, &heads, T0 + 5 * MIN)
+        .unwrap();
+    assert_eq!(saved.data, input);
+    assert_eq!(offered(&b), ["eins"]);
+}
+
+/// Nach dem Ende der Kopplung schreibt nur noch dieses Gerät: Ein zweites Fenster ergibt keine Konfliktzeile, auch
+/// nicht auf dem, was vom anderen Gerät stammt.
+#[test]
+fn own_writes_after_the_pairing_ends_make_no_rows() {
+    let (_d, mut a, mut b, e) = opened(&[task("x", "eins", false)]);
+    let id = e.id;
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "von A", false)],
+        T0 + 2 * MIN,
+    );
+    let (p, _) = form_on_b(&mut a, &mut b);
+    let before = at_company("von A", "");
+    a.update_person(&p, &before, T0 + 2 * MIN).unwrap();
+    pull(&a, &mut b);
+    b.remove_sync_peer("dev-x").unwrap();
+    for here in [task("x", "von A", true), task("x", "von B", false)] {
+        let shown = blocks(&b, &id);
+        let mut e = Editor::open(&b, &id);
+        b.save_document(
+            &id,
+            &[task("x", "zwei", !here.props["checked"].as_bool().unwrap())],
+            T0 + 3 * MIN,
+        )
+        .unwrap();
+        b.save_document(&id, &shown, T0 + 4 * MIN).unwrap();
+        e.put(&mut b, here.clone(), T0 + 5 * MIN);
+        assert_eq!(blocks(&b, &id), [here]);
+        assert_eq!(offered(&b), [""; 0]);
+    }
+    let heads = b.person_heads(&p).unwrap();
+    b.update_person(&p, &at_company("T", ""), T0 + 3 * MIN)
+        .unwrap();
+    b.update_person(&p, &before, T0 + 4 * MIN).unwrap();
+    b.update_person_from(&p, &at_company("von B", ""), &before, &heads, T0 + 5 * MIN)
+        .unwrap();
+    assert_eq!(offered(&b), [""; 0]);
+}
+
+/// Das andere Gerät ändert den gezeigten Text und nimmt es binnen Sekunden zurück, in derselben Version: Diese spätere
+/// Revision hat es neu eingegeben, der Editor kennt sie nicht.
+#[test]
+fn a_text_entered_again_in_the_shown_version_stays_selectable() {
+    let (_d, mut a, mut b, e) = opened(&[para("x", "eins")]);
+    let id = e.id;
+    let (p, _) = form_on_b(&mut a, &mut b);
+    let at = T0 + 2 * MIN;
+    foreign(&mut a, &mut b, &id, &[para("x", "t1")], at);
+    a.update_person(&p, &at_company("t1", ""), at).unwrap();
+    pull(&a, &mut b);
+    let (mut e, heads) = (Editor::open(&b, &id), b.person_heads(&p).unwrap());
+    let n = version_count(&a, &id, "x");
+    for (i, text) in ["t2", "t1"].into_iter().enumerate() {
+        let at = at + (5 + 5 * i as i64) * SEC;
+        a.save_document(&id, &[para("x", text)], at).unwrap();
+        a.update_person(&p, &at_company(text, ""), at).unwrap();
+    }
+    assert_eq!(version_count(&a, &id, "x"), n);
+    pull(&a, &mut b);
+
+    e.put(&mut b, para("x", "B"), T0 + 3 * MIN);
+    assert_eq!(blocks(&b, &id), [para("x", "B")]);
+    assert_eq!(offered(&b), ["t1"]);
+    let (saved, _) = b
+        .update_person_from(
+            &p,
+            &at_company("B", ""),
+            &at_company("t1", ""),
+            &heads,
+            T0 + 3 * MIN,
+        )
+        .unwrap();
+    assert_eq!(saved.data, at_company("B", ""));
+    settled(&mut a, &mut b);
+    assert_eq!(offered(&b), ["t1", "t1"]);
+}
+
 /// Der angelegte Block selbst ist gezeigt, dort kommt innerhalb von 30 s nur Text dazu.
 #[test]
 fn a_tick_here_and_a_text_there_within_seconds_make_no_row() {

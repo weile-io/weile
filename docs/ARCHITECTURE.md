@@ -1460,12 +1460,12 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   versions store now and takes only this field from the input. It is concurrent to everything unseen, so merging marks
   a conflict that the input wins. If one save has both kinds, neither is coalesced. Blocks not listed in
   `edited`/`removed` are never written or deleted, and the order only if `structure` is given.
-  - *Taken back there* (blocks and people, only with a paired device): a field that reads as shown is contested all
-    the same if a version the mark does not know entered that value (`Origins::entered_by_others`), for example a tick
-    set and removed on the other device while this editor ticked too. The input wins and the removal stays selectable.
-    Without a paired device it is the same person in another window, and the edit simply replaces it. Known limit: not
-    for a document's title, because its contested case needs a version without `bases` more often, which would claim
-    the date.
+  - *Taken back there* (blocks and people): a field that reads as shown is contested all the same if a version the
+    mark does not know entered that value (`Origins::entered_by_others`), for example a tick set and removed on the
+    other device while this editor ticked too. The input wins and the removal stays selectable. Without a paired
+    device, versions of this device do not count: they are the same person in another window, and the edit simply
+    replaces them. Those of a formerly paired device still count. Known limit: not for a document's title, because its
+    contested case needs a version without `bases` more often, which would claim the date.
     Sequence: B shows the title "eins"; A sets "T", B receives it and enters "T" too (nothing written, B keeps its old
     pair); A sets "eins" again, B receives it; B saves "T!" from the old pair. "T!" wins on both devices, without a row. With
     the returned pair of title and mark, "eins" stays selectable, so a title field should always adopt it.

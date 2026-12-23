@@ -509,8 +509,8 @@ impl Store {
         let device = self.stamper.device().to_string();
         let joins = |h: &VersionNode| joins(&tx, h, input.deleted_at, now, window, &device);
         let shown = fields_of_person(&old)?;
-        let paired = has_peers(&tx)?;
-        let Some(plan) = basis.plan(Some(&shown), &known, &wanted, &joins, paired, anew)? else {
+        let alone = (!has_peers(&tx)?).then_some(device.as_str());
+        let Some(plan) = basis.plan(Some(&shown), &known, &wanted, &joins, alone, anew)? else {
             return Ok(Some(old));
         };
         let (json, deleted_at) = person_from_fields(plan.fields);
