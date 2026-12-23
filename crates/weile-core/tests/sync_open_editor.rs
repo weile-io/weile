@@ -3001,6 +3001,165 @@ fn a_title_that_was_already_there_keeps_the_unseen_date() {
     }
 }
 
+/// Eine Person mit dieser Firma und Notiz.
+fn at_company(company: &str, note: &str) -> PersonData {
+    PersonData {
+        first_name: "Erika".into(),
+        company: company.into(),
+        note: note.into(),
+        ..PersonData::default()
+    }
+}
+
+/// Eine Person „eins“ auf beiden Geräten, mit der Marke des Formulars auf `b`.
+fn form_on_b(a: &mut Store, b: &mut Store) -> (String, Heads) {
+    let p = a.create_person(&at_company("eins", ""), T0).unwrap().id;
+    pull(a, b);
+    let heads = b.person_heads(&p).unwrap();
+    (p, heads)
+}
+
+/// Das andere Gerät hakt ab und nimmt es zurück. Der Editor, der inzwischen selbst abhakte (schon da, nichts
+/// geschrieben), tippt weiter: Sein Häkchen gilt, das Zurückgenommene bleibt wählbar.
+#[test]
+fn a_change_taken_back_by_the_other_device_stays_selectable() {
+    for text in ["eins", "von A"] {
+        let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false), para("y", "y")]);
+        let id = e.id.clone();
+        let on_a = |done| [task("x", text, done), para("y", "y")];
+        foreign(&mut a, &mut b, &id, &on_a(true), T0 + 2 * MIN);
+        let r = e.put(&mut b, task("x", "eins", true), T0 + 3 * MIN);
+        assert!(r.is_empty() && r.saved.is_empty(), "{r:?}");
+        foreign(&mut a, &mut b, &id, &on_a(false), T0 + 4 * MIN);
+        e.put(&mut b, task("x", "von B", true), T0 + 5 * MIN);
+        settled(&mut a, &mut b);
+        assert_eq!(blocks(&b, &id)[0], task("x", "von B", true));
+        // Die andere Fassung nimmt das Häkchen zurück, und den Text nur, wenn auch er strittig war.
+        let c = only(&b);
+        assert_eq!(c.other_uids.len(), 1, "{c:?}");
+        b.resolve_conflict(&c, &c.other_uids[0], T0 + 6 * MIN)
+            .unwrap();
+        settled(&mut a, &mut b);
+        let kept = if text == "eins" { "von B" } else { text };
+        assert_eq!(blocks(&b, &id)[0], task("x", kept, false));
+        assert!(a.sync_conflicts().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_person_field_taken_back_by_the_other_device_stays_selectable() {
+    let (_d, mut a, mut b, _) = opened(&[para("x", "x")]);
+    let (p, heads) = form_on_b(&mut a, &mut b);
+    let before = at_company("eins", "");
+    a.update_person(&p, &at_company("T", ""), T0 + 2 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    b.update_person_from(&p, &at_company("T", ""), &before, &heads, T0 + 3 * MIN)
+        .unwrap();
+    a.update_person(&p, &before, T0 + 4 * MIN).unwrap();
+    pull(&a, &mut b);
+    assert_eq!(b.get_person(&p).unwrap().data, before);
+    // Nichts geschrieben: Das Formular behielt Marke und `before`.
+    let input = at_company("T", "Notiz");
+    let (saved, _) = b
+        .update_person_from(&p, &input, &before, &heads, T0 + 5 * MIN)
+        .unwrap();
+    assert_eq!(saved.data, input);
+    settled(&mut a, &mut b);
+    assert_eq!(offered(&b), ["eins"]);
+    assert_eq!(a.get_person(&p).unwrap().data, input);
+}
+
+/// Häkchen und Text in einem, das Häkchen stand von `a` schon da. Löscht `a` seinen Block, ohne das zu kennen, bleibt
+/// beides, was hier eingegeben ist.
+#[test]
+fn a_tick_saved_with_a_contested_text_survives_the_other_version() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false), para("y", "y")]);
+    let id = e.id.clone();
+    let on_a = [task("x", "von A", true), para("y", "y")];
+    foreign(&mut a, &mut b, &id, &on_a, T0 + 2 * MIN);
+    e.put(&mut b, task("x", "von B", true), T0 + 3 * MIN);
+    assert_eq!(texts(&b), ["von A", "von B"]);
+    a.save_document(&id, &[para("y", "y")], T0 + 4 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    settled(&mut a, &mut b);
+    assert_eq!(blocks(&b, &id)[0], task("x", "von B", true));
+    let c = only(&b);
+    assert_eq!(c.kind, "deleted");
+    b.resolve_conflict(&c, &c.winner_uid, T0 + 5 * MIN).unwrap();
+    settled(&mut a, &mut b);
+    assert_eq!(blocks(&b, &id)[0], task("x", "von B", true));
+}
+
+/// Dasselbe an einer Person: `a` nimmt die Notiz zurück, ohne zu wissen, dass sie auch hier eingegeben ist.
+#[test]
+fn a_person_field_saved_with_a_contested_one_survives_the_other_version() {
+    let (_d, mut a, mut b, _) = opened(&[para("x", "x")]);
+    let (p, heads) = form_on_b(&mut a, &mut b);
+    a.update_person(&p, &at_company("von A", "N"), T0 + 2 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    let (input, before) = (at_company("von B", "N"), at_company("eins", ""));
+    let (saved, _) = b
+        .update_person_from(&p, &input, &before, &heads, T0 + 3 * MIN)
+        .unwrap();
+    assert_eq!(saved.data, input);
+    assert_eq!(offered(&b), ["von A"]);
+    a.update_person(&p, &at_company("von A", ""), T0 + 4 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    settled(&mut a, &mut b);
+    // Die Rücknahme ist später und gilt; die Notiz bleibt wählbar.
+    let mut all = offered(&b);
+    all.push(b.get_person(&p).unwrap().data.note);
+    assert!(all.contains(&"N".into()), "{all:?}");
+}
+
+/// Der gewöhnliche Fall bleibt ohne Konfliktzeile: Häkchen hier, Text dort, auch nacheinander und beim Weitertippen.
+#[test]
+fn changes_to_different_fields_make_no_rows() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false), para("y", "y")]);
+    let id = e.id.clone();
+    let quiet = |a: &mut Store, b: &mut Store, want: Block| {
+        settled(a, b);
+        assert_eq!(blocks(b, &id)[0], want);
+        assert!(b.sync_conflicts().unwrap().is_empty());
+    };
+    let text = |t: &str, done| [task("x", t, done), para("y", "y")];
+    foreign(&mut a, &mut b, &id, &text("von A", false), T0 + 2 * MIN);
+    // Der Editor bleibt bei seinem Text und hakt ab, nimmt es zurück und hakt wieder ab.
+    for (n, done) in [true, false, true].into_iter().enumerate() {
+        let at = T0 + (3 + n as i64) * MIN;
+        e.put(&mut b, task("x", "eins", done), at);
+        quiet(&mut a, &mut b, task("x", "von A", done));
+    }
+    // Drüben ändert sich noch einmal, was er nicht anfasst.
+    foreign(&mut a, &mut b, &id, &text("von A!", true), T0 + 7 * MIN);
+    e.put(&mut b, task("x", "eins", false), T0 + 8 * MIN);
+    quiet(&mut a, &mut b, task("x", "von A!", false));
+    e.put(&mut b, task("x", "eins", true), T0 + 8 * MIN + SEC);
+    quiet(&mut a, &mut b, task("x", "von A!", true));
+
+    let (p, mut heads) = form_on_b(&mut a, &mut b);
+    let mut shown = at_company("eins", "");
+    a.update_person(&p, &at_company("von A", ""), T0 + 9 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    for (n, note) in ["n", "no", "not"].into_iter().enumerate() {
+        let mut input = shown.clone();
+        input.note = note.into();
+        let at = T0 + 10 * MIN + n as i64 * SEC;
+        let (saved, mark) = b
+            .update_person_from(&p, &input, &shown, &heads, at)
+            .unwrap();
+        assert_eq!(saved.data, at_company("von A", note));
+        (shown, heads) = (saved.data, mark);
+        settled(&mut a, &mut b);
+        assert!(b.sync_conflicts().unwrap().is_empty());
+    }
+}
+
 /// Zweimal über Ungesehenes geschrieben, dann gelöscht: Der ungesehene Text bleibt, ob zusammengefasst wurde oder nicht.
 #[test]
 fn removing_after_editing_twice_keeps_the_unseen_text() {

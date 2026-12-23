@@ -10,9 +10,10 @@
 //!
 //! Eine Speicherung mit Ausgangsstand (`Stale`) geht von einem älteren Stand aus: Ein Feld zählt als geändert, wenn das
 //! Gesendete von dem abweicht, was der Editor zeigte. Er kennt, was er beim Laden sah und was er selbst eingab. Steht
-//! noch da, was er zeigte, ersetzt die Eingabe, was das Gerät kannte, sonst nur, was der Editor kannte. Ebenso löscht er
-//! nur, was er kannte. Ändert sich dabei ein Feld, das er nicht anfasste, ist das keine Eingabe: Was dort offen war,
-//! bleibt es.
+//! bei einem Titel noch da, was er zeigte, ersetzt die Eingabe, was das Gerät kannte, sonst nur, was der Editor kannte
+//! oder worauf seine eigenen Fassungen schon beruhen, falls es noch so lautet. Ebenso löscht er nur, was er kannte. Stand
+//! die Eingabe schon da, zählt sie, sobald eine neue Fassung sie wiederholt. Ändert sich dabei ein Feld, das er nicht
+//! anfasste, ist das keine Eingabe: Was dort offen war, bleibt es.
 //!
 //! Geprüft wird nach jeder Aktion und jedem Austausch auf dem betroffenen Gerät, mit dem, was es kennt:
 //! Beim Zeitpunkt gilt die späteste Eingabe. Sonst ist jede offene Eingabe angezeigt oder steht in einer
@@ -90,6 +91,8 @@ pub struct History {
     inputs: BTreeMap<(Object, String), Vec<Input>>,
     /// Alle je geschriebenen Verweise.
     bases: BTreeMap<String, Vec<(String, i64)>>,
+    /// Was ein Editor mit älterem Stand schrieb, je Editor und Objekt.
+    wrote: BTreeMap<(u64, Object), BTreeMap<String, i64>>,
     /// Je Löschung eines Blocks: was vorher angezeigt war.
     removed: BTreeMap<String, BTreeMap<String, Value>>,
 }
@@ -461,6 +464,13 @@ impl History {
             let is = after.get(&object).unwrap_or(&none);
             let editor = stale.iter().find(|s| s.object == object);
             let editor = editor.map(|s| (s, self.known(&s.known)));
+            // Worauf seine früheren Fassungen beruhen: Lautet es wie das, was er zeigt, steht es auch in ihnen.
+            let under = editor.as_ref().map(|(s, _)| {
+                let wrote = self.wrote.entry((s.window, object.clone())).or_default();
+                let before = wrote.clone();
+                wrote.extend(all_at.iter().cloned());
+                self.known(&before)
+            });
             // Was der Schreibende kannte.
             let his = |i: &Input| match &editor {
                 Some((s, known)) => knows(known, &i.at) || i.window == Some(s.window),
@@ -549,10 +559,22 @@ impl History {
                     let Some(key) = holding.iter().map(|w| &w.key).max() else {
                         continue;
                     };
-                    if old == sent && !was.is_empty() && !s.was.is_empty() {
+                    if old == sent
+                        && !was.is_empty()
+                        && !s.was.is_empty()
+                        && holding.iter().all(passes)
+                    {
                         continue;
                     }
-                    let known = if old == shown { &held } else { known };
+                    // Steht noch da, was er zeigte, ersetzt er bei Titeln alles, sonst nur, was er kannte oder worauf
+                    // seine eigenen Fassungen schon beruhen.
+                    let same = old == shown;
+                    let known = if same && object.0 == "document" {
+                        &held
+                    } else {
+                        known
+                    };
+                    let under = under.as_ref().filter(|_| same);
                     // Was die neuen Fassungen ablösen können.
                     let named = holding.iter().flat_map(|w| w.bases.iter().cloned());
                     let named = self.known(&named.collect());
@@ -564,7 +586,10 @@ impl History {
                         let value = s.was.is_empty()
                             || i.value == *shown
                             || (s.typed_over.iter().any(over) && knows(&named, &i.at));
-                        if value && (knows(known, &i.at) || i.window == Some(s.window)) {
+                        let his = knows(known, &i.at)
+                            || i.window == Some(s.window)
+                            || under.is_some_and(|u| knows(u, &i.at));
+                        if value && his {
                             i.replaced.push(all_at.clone());
                         }
                     }

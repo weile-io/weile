@@ -552,6 +552,25 @@ impl<'a> Origins<'a> {
         out
     }
 
+    /// Ist ein offener Anspruch der Köpfe `heads` auf das Feld `key` von einer Version, die `seen` weder nennt noch als
+    /// Vorfahren hat? `own` zählt nur selbst: Was darunter liegt, ist nicht gesehen.
+    pub(crate) fn entered_by_others(
+        &self,
+        heads: &[&VersionNode],
+        seen: &[&VersionNode],
+        own: &[&VersionNode],
+        key: &str,
+    ) -> bool {
+        let claims = self.claims(key);
+        let all = heads.iter().flat_map(|h| claims[self.index(h)].iter());
+        let open = self.prune(all.copied().collect());
+        let index = |all: &[&VersionNode]| all.iter().map(|n| self.index(n)).collect::<Vec<_>>();
+        let (seen, own) = (index(seen), index(own));
+        open.iter().any(|c| {
+            !own.contains(&c.by) && !seen.iter().any(|s| *s == c.by || self.descends(*s, c.by))
+        })
+    }
+
     /// Fehlt hier eine Basis, gilt ihr Nachfolger in jedem Feld als neu. Der geltende Wert kann dann ein bloß
     /// mitgeschriebener sein, bis sie ankommt; auch „alle Köpfe sind sich einig“ steht erst danach fest.
     pub(crate) fn provisional(&self) -> bool {

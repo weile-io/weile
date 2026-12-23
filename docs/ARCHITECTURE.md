@@ -1460,6 +1460,17 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   versions store now and takes only this field from the input. It is concurrent to everything unseen, so merging marks
   a conflict that the input wins. If one save has both kinds, neither is coalesced. Blocks not listed in
   `edited`/`removed` are never written or deleted, and the order only if `structure` is given.
+  - *Taken back there* (blocks and people): a field that reads as shown is contested all the same if a version the mark
+    does not know entered that value (`Origins::entered_by_others`), for example a tick set and removed on the other
+    device while this editor ticked too. The input wins and the removal stays selectable. Known limit: not for a
+    document's title, because its contested case needs a version without `bases` more often, which would claim the date.
+    Sequence: B shows the title "eins"; A sets "T", B receives it and enters "T" too (nothing written, B keeps its old
+    pair); A sets "eins" again, B receives it; B saves "T!" from the old pair. "T!" wins on both devices, without a row. With
+    the returned pair of title and mark, "eins" stays selectable, so a title field should always adopt it.
+    Second limit, for blocks and people too: an own save in between includes what lies below it. A ticks and unticks, B
+    receives both and saves only its text, then ticks: the tick replaces the removal without a row.
+  - *Already so, but in the same save:* if a field is contested, the new version also takes the changed fields that
+    already read as the input. Otherwise they would hang on the other device's version alone and go with it.
   - *Deletion:* names only what was seen; an unseen variant keeps the block alive (row `deleted`). An edit of a block
     deleted there brings it back. A real change (not an `edited` entry that equals its `before`) also brings back a note
     trashed there, unless `SaveBase::meta` knew that trash version.
@@ -1473,10 +1484,6 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
     block that is not in `saved` (nothing had to be written, it already read so) keeps mark **and** `before`; the next
     save sends that change again together with the new one. `set_title_from` and `update_person_from` return the
     current content with its mark: take both or neither, also when nothing was written.
-    Known limits, both without a row: with a kept pair, if the other device meanwhile sets the field back to `before`,
-    the next save counts as an edit of what was shown and replaces that. And if one save writes a contested field while
-    another changed field already read so, only the first is in the new version; if the other device then deletes its
-    own version, the second falls back to the old value.
   - *A version named by the mark is missing here* (cut-off package): the new version names it anyway and stores the
     current state with the input. Until the base arrives it claims every field, afterwards those that differ from it.
     That can give one conflict more, never a loss.
