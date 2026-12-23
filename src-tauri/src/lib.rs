@@ -186,9 +186,22 @@ fn load_document(s: &Store, id: &str) -> Result<LoadedDocument> {
     })
 }
 
+/// `for_editor`: Der Editor dieses Fensters zeigt danach diesen Stand (`OpenDocs::loaded`). Wer nur liest, lässt es weg.
 #[tauri::command(async)]
-fn get_document(db: Db, id: String) -> CmdResult<LoadedDocument> {
-    with(&db, |s| load_document(s, &id))
+fn get_document<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: Db,
+    open: State<open_docs::OpenDocs>,
+    id: String,
+    for_editor: Option<bool>,
+) -> CmdResult<LoadedDocument> {
+    with(&db, |s| {
+        let loaded = load_document(s, &id)?;
+        if for_editor == Some(true) {
+            open.loaded(window.label(), &id, &loaded.document.blocks, &loaded.heads);
+        }
+        Ok(loaded)
+    })
 }
 
 #[tauri::command(async)]

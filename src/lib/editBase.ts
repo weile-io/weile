@@ -58,8 +58,9 @@ export function savedBase(base: EditBase, sent: BlockJson[], given: SaveBase, re
 }
 
 /**
- * Nach `savedBase`, wenn der Editor `merged` übernimmt, außer den Blöcken `keep`: An denen wurde seit dem Senden
- * weitergeschrieben, sie behalten Inhalt und Paar. `meta` bleibt; es gehört zum Titel.
+ * Nach `savedBase`, wenn der Editor `merged` übernimmt, außer den Blöcken `keep`: Sie wurden seit dem Senden
+ * bearbeitet **oder gelöscht** und behalten Inhalt und Paar. Fehlt ein gelöschter in `keep`, muss der Editor ihn
+ * wieder zeigen. `meta` bleibt; es gehört zum Titel.
  */
 export function mergedBase(base: EditBase, merged: Pick<MergedDocument, 'blocks' | 'heads'>, keep: ReadonlySet<string> = new Set()): EditBase {
   const next = editBase(merged);

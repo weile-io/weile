@@ -41,4 +41,10 @@ describe('Ausgangsstand des Editors', () => {
     expect(next.pairs.get('b')).toEqual({ heads: 'b1', before: p('b', 'zwei') });
     expect([next.meta, next.structure]).toEqual(['m1', 's2']);
   });
+
+  it('ein seit dem Senden gelöschter Block in `keep` geht mit seinem alten Paar als entfernt mit', () => {
+    const merged = { blocks: [p('a', 'von dort'), p('b', 'auch')], heads: heads(2, 'a', 'b') };
+    const next = mergedBase(base, merged, new Set(['b']));
+    expect(saveBase(next, [p('a', 'von dort')]).removed).toEqual([{ id: 'b', heads: 'b1', before: p('b', 'zwei') }]);
+  });
 });

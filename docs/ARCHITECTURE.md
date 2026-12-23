@@ -473,8 +473,12 @@ sidebar is dropped for that time, because three columns would get too narrow.
     there again. If the user takes it back before the retry, the block equals its old `before` and the editor does not
     list it (an appended block is just missing); `merge_pending_from` then adds the entry to `SaveBase`. `saved` can
     therefore name blocks the editor did not list.
-  - *Limit:* a save that fails before it reaches the command leaves no such note. A tick adopted and taken back in
-    between is then set again, and `merged` shows it.
+  - *What a window loaded:* `get_document` with `forEditor` notes the pairs handed out, as `merged` does. Otherwise a
+    tick followed by anything else (unticked or edited on the other device, an older version restored) counted as unseen
+    after coming back from the history view and was set again over the newer decision. Reads for other purposes omit it.
+  - *Limit:* if the user takes a tick back before any save containing it reached the command, there is no such note and
+    the tick stays set; `merged` shows it. That happens when a save fails before the command, and also without a failure:
+    the tick arrives while another save is running and is taken back before the next one.
 - **Due date** is a custom inline content type `due` (`props: { at, allDay, tz }`) in the task's
   text, built like `tag`. `at` in ms UTC, for `allDay` the start of the local day; `tz` is the
   zone in which the due date is meant (for the export). Rust derives `tasks.due_at`/`due_all_day`

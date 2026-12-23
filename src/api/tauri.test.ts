@@ -59,6 +59,19 @@ describe('Tauri-Commands im Thread-Pool', () => {
   });
 });
 
+describe('Laden für den Editor', () => {
+  it('sagt dem Backend, ob ein Editor den Stand zeigt', async () => {
+    for (const [opts, forEditor] of [[undefined, false], [{ forEditor: true }, true]] as const) {
+      calls.length = 0;
+      const p = tauriApi.getDocument('x', opts);
+      await tick();
+      calls[0].done();
+      await p;
+      expect(calls[0].args).toEqual({ id: 'x', forEditor });
+    }
+  });
+});
+
 describe('Welche Bibliothek das Fenster zeigt', () => {
   const run = async (start: () => Promise<unknown>) => {
     calls.length = 0;

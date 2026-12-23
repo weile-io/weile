@@ -90,8 +90,13 @@ export type AgentPermission = 'trash' | 'peopleEdit' | 'filesRead' | 'files';
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
 export interface WeileApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
-  /** Mit `heads`: Marken zu genau diesem Stand. Eine Marke ist undurchsichtig: nur aufheben und zurückgeben. */
-  getDocument(id: string): Promise<LoadedDocument>;
+  /**
+   * Mit `heads`: Marken zu genau diesem Stand. Eine Marke ist undurchsichtig: nur aufheben und zurückgeben.
+   *
+   * `forEditor`: Der Editor dieses Fensters zeigt danach diesen Stand und geht von seinen Marken aus. Ohne die Angabe
+   * trägt eine Speicherung sonst Haken und Fälligkeiten nach, die er damit schon kennt. Wer nur liest, lässt sie weg.
+   */
+  getDocument(id: string, opts?: { forEditor?: boolean }): Promise<LoadedDocument>;
   /**
    * Ohne `base` gilt der gesendete Stand als Ganzes. Mit `base` wird nur geschrieben, was es als bearbeitet nennt, und
    * was inzwischen dazukam, bleibt: unstrittig steht es im Ergebnis (`merged`), sonst wird es wählbar.

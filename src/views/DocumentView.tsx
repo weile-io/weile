@@ -135,7 +135,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     // (sonst überschriebe der Editor ihre Änderung beim nächsten Speichern).
     const opened = api.documentOpened(id).catch(() => {});
     opened
-      .then(() => api.getDocument(id))
+      .then(() => api.getDocument(id, { forEditor: true }))
       .then((d) => {
         if (!alive) return;
         learn(d);
@@ -342,7 +342,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     }
     try {
       await flushRef.current?.();
-      setDoc(await api.getDocument(id));
+      setDoc(await api.getDocument(id, { forEditor: true }));
       const p = await api.history(id);
       setPoints(p);
       setIndex(Math.max(0, p.length - 1));
@@ -357,7 +357,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     if (points && index === points.length - 1 && i < index) {
       try {
         await flushRef.current?.();
-        const d = await api.getDocument(id);
+        const d = await api.getDocument(id, { forEditor: true });
         learn(d); // so zeigt ihn der Editor beim Zurückkehren
         setDoc(d);
         setPoints(await api.history(id));
@@ -375,7 +375,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     setRestoring(true);
     try {
       await api.restoreVersion(id, past.at);
-      const d = await api.getDocument(id);
+      const d = await api.getDocument(id, { forEditor: true });
       learn(d);
       setDoc(d);
       setMeta(d);
@@ -413,7 +413,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   /** Den Stand vom anderen Gerät zeigen; nur, solange hier nichts Ungespeichertes steht. */
   const reloadForeign = async () => {
     try {
-      const d = await api.getDocument(id);
+      const d = await api.getDocument(id, { forEditor: true });
       if (isPending(`doc:${id}`, `title:${id}`)) return;
       learn(d);
       setDoc(d);
@@ -440,7 +440,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     const blockId = blockHistory;
     await flushRef.current?.();
     await api.restoreBlock(id, versionId);
-    const d = await api.getDocument(id);
+    const d = await api.getDocument(id, { forEditor: true });
     learn(d);
     setDoc(d);
     setMeta(d);

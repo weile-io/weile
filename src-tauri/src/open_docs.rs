@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use weile_core::blocks::{find_mut, TaskEdit};
-use weile_core::model::{Block, EditedBlock, Heads, SaveBase, SaveResult};
+use weile_core::model::{Block, DocumentHeads, EditedBlock, Heads, SaveBase, SaveResult};
 
 #[derive(Default)]
 struct Inner {
@@ -72,8 +72,20 @@ struct Waiting {
     /// Marke aus `saved` für eine Speicherung, der die Änderung fehlte. `merged` nennt vielleicht dieselbe zusammen mit
     /// ihr; was gilt, sagt darum erst der Inhalt dazu.
     without: Option<Heads>,
-    /// Paare aus `merged`, die es übernommen haben kann.
+    /// Paare aus `merged` oder `get_document`, die es übernommen haben kann.
     offered: Vec<(Heads, Block)>,
+}
+
+impl Waiting {
+    fn offer(&mut self, mark: &Heads, stored: &Block) {
+        if !self.offered.iter().any(|(m, _)| m == mark) {
+            let stored = Block {
+                children: vec![],
+                ..stored.clone()
+            };
+            self.offered.push((mark.clone(), stored));
+        }
+    }
 }
 
 /// Der Eintrag im Ausgangsstand, mit dem ein Fenster die Änderung sandte (`None`: Es nannte den Block nicht).
@@ -298,16 +310,26 @@ impl OpenDocs {
             }
             let mark = stand.and_then(|m| m.heads.blocks.get(block));
             if let (Some(mark), Some(stored)) = (mark, stored) {
-                if !waiting.offered.iter().any(|(m, _)| m == mark) {
-                    let stored = Block {
-                        children: vec![],
-                        ..stored.clone()
-                    };
-                    waiting.offered.push((mark.clone(), stored));
-                }
+                waiting.offer(mark, stored);
             }
         }
         inner.drop_finished();
+    }
+
+    /// Der Editor in `window` lädt diesen Stand, unter der Sperre der Bibliothek gelesen. Übernimmt er ihn, kennt er die
+    /// gespeicherten Änderungen, auch wenn danach noch etwas kam.
+    pub fn loaded(&self, window: &str, doc: &str, blocks: &[Block], heads: &DocumentHeads) {
+        let mut inner = self.0.lock().expect("offene Dokumente");
+        for p in inner.pending.get_mut(doc).into_iter().flatten() {
+            for (id, w) in p.windows.get_mut(window).into_iter().flatten() {
+                // Ohne Schritt ist die Änderung noch nicht gespeichert und fehlt in diesem Stand.
+                let known = p.steps.contains_key(id);
+                if let (true, Some(mark), Some(b)) = (known, heads.blocks.get(id), find(blocks, id))
+                {
+                    w.offer(mark, b);
+                }
+            }
+        }
     }
 
     /// Speichern ist gescheitert: die Änderung ist nicht mehr ausstehend.

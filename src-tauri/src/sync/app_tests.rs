@@ -146,6 +146,7 @@ fn app(hooks: TestHooks) -> App {
                 crate::create_document,
                 crate::save_document,
                 crate::get_document,
+                crate::restore_version,
                 crate::set_title,
                 crate::create_person,
                 crate::get_person,
@@ -906,7 +907,6 @@ impl<'a> Pane<'a> {
 
     fn open_doc(x: &'a Shared, window: &'static str, id: &str) -> Self {
         x.app.handle.state::<open_docs::OpenDocs>().open(window, id);
-        let args = serde_json::json!({"id": id});
         let mut pane = Pane {
             x,
             id: id.into(),
@@ -916,8 +916,19 @@ impl<'a> Pane<'a> {
             order: vec![],
             heads: Value::Null,
         };
-        pane.adopt(&x.call("get_document", args).unwrap());
+        pane.reload();
         pane
+    }
+
+    /// Zurück aus der Historie: Der Editor zeigt den gespeicherten Stand.
+    fn reload(&mut self) {
+        let args = serde_json::json!({"id": self.id, "forEditor": true});
+        let library = Some(self.x.app.generation());
+        let stand = self
+            .x
+            .app
+            .invoke_in(self.window, "get_document", args, library);
+        self.adopt(&stand.unwrap());
     }
 
     /// Aus dem Laden oder aus `merged`.
@@ -1104,6 +1115,83 @@ fn a_tick_taken_back_there_and_adopted_from_merged_is_not_set_again() {
     e.save(&typed);
     assert_eq!(e.stored(), serde_json::json!(typed));
     assert_eq!(x.conflicts(), 0);
+}
+
+/// Nach dem Haken folgte mit `then` noch etwas auf dem Block, und das Fenster hat beides neu geladen: Der Haken steht dort
+/// nicht mehr aus, und `typed` ohne Haken gilt.
+fn after_loading(then: impl FnOnce(&Shared), typed: &str) {
+    let x = shared(serde_json::json!([milk(false)]));
+    let mut e = Pane::open(&x, "main");
+    x.edit_task("t", status(CLOSED));
+    then(&x);
+    e.reload();
+    let sent = [task("t", text(typed), false)];
+    let r = e.save(&sent);
+    assert_eq!(e.stored(), serde_json::json!(sent));
+    assert_eq!(r.get("merged"), None);
+    assert_eq!(x.conflicts(), 0);
+}
+
+fn saved_there(x: &Shared, block: Value) {
+    let block = serde_json::from_value(block).unwrap();
+    x.there(|s, id| {
+        s.save_document(id, &[block], crate::now()).unwrap();
+    });
+}
+
+/// Die Fassung aus `shared`, vor allem, was der Test tat.
+fn restore_first(x: &Shared) {
+    let args = serde_json::json!({"id": x.id, "at": crate::now() - 1_800_000});
+    x.call("restore_version", args).unwrap();
+}
+
+#[test]
+fn a_tick_taken_back_there_and_loaded_is_not_set_again() {
+    after_loading(|x| saved_there(x, milk(false)), "Milch und Brot");
+}
+
+#[test]
+fn a_tick_undone_by_restoring_a_version_is_not_set_again() {
+    after_loading(restore_first, "Milch und Brot");
+}
+
+#[test]
+fn a_tick_loaded_with_text_from_there_can_be_taken_back() {
+    let there = task("t", text("Milch von B"), true);
+    after_loading(|x| saved_there(x, there), "Milch von B");
+}
+
+/// Dasselbe mit einem angehängten Block, den eine ältere Fassung nicht enthält.
+#[test]
+fn an_appended_block_gone_after_loading_stays_away() {
+    let x = shared(serde_json::json!([para("a", "eins")]));
+    let mut e = Pane::open(&x, "main");
+    let args = serde_json::json!({"id": x.id, "blocks": [milk(false)]});
+    x.call("append_blocks", args).unwrap();
+    restore_first(&x);
+    e.reload();
+    let sent = [para("a", "zwei"), para("b", "neu")];
+    e.save(&sent);
+    assert_eq!(e.stored(), serde_json::json!(sent));
+    assert_eq!(x.conflicts(), 0);
+}
+
+/// Export, Vorschau oder ein anderes Fenster lesen nur: Dem Editor fehlt der Haken danach weiter.
+#[test]
+fn reading_for_something_else_notes_nothing() {
+    let x = shared(serde_json::json!([milk(false)]));
+    let mut e = Pane::open(&x, "main");
+    let _other = Pane::open(&x, "doc-1");
+    x.edit_task("t", status(CLOSED));
+    x.load();
+    let mut other = Pane::open(&x, "doc-1");
+    let typed = [task("t", text("Milch und Brot"), false)];
+    e.save(&typed);
+    let both = serde_json::json!([task("t", text("Milch und Brot"), true)]);
+    assert_eq!(e.stored(), both);
+    // Das zweite Fenster hat ihn geladen und darf ihn zurücknehmen.
+    other.save(&[milk(false)]);
+    assert_eq!(e.stored()[0]["props"]["checked"], false);
 }
 
 /// Gelöscht in beiden Fenstern: Das zweite bekommt keine Marke, stellt aber `before` auf nichts. Rückgängig ist dort dann

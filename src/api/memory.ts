@@ -208,8 +208,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     offered: { heads: string; stored: BlockJson }[];
   }
   // `at`: Nummer der Speicherung, die sie geschrieben hat (`null`: es war nichts zu schreiben). `prior`: was man davor
-  // von dem Block kennen musste, damit einem nur diese Änderung fehlt.
-  type PendingOp = { at: number | null; prior: number[]; waiting: Map<string, Waiting> } & ({ kind: 'append'; blocks: BlockJson[] } | { kind: 'task'; blockId: string; edit: TaskEdit });
+  // von dem Block kennen musste, damit einem nur diese Änderung fehlt. `to`: Marke der Aufgabe gleich danach.
+  type PendingOp = { at: number | null; prior: number[]; waiting: Map<string, Waiting> } & ({ kind: 'append'; blocks: BlockJson[] } | { kind: 'task'; blockId: string; edit: TaskEdit; to: string });
   type NewOp = PendingOp extends infer O ? (O extends PendingOp ? Omit<O, 'waiting'> : never) : never;
   type Fate = { op: PendingOp; block: string } & ({ kind: 'done' } | { kind: 'shown'; entry: EditedBlock | null } | { kind: 'added'; sent: BlockJson | null });
   const pendingOps = new Map<string, PendingOp[]>();
@@ -250,12 +250,23 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     dropFinished(id, list);
     return blocks;
   };
+  const offer = (w: Waiting, heads: string, stored: BlockJson) => {
+    if (!w.offered.some((o) => o.heads === heads)) w.offered.push({ heads, stored: clone({ ...stored, children: [] }) });
+  };
+  /** Der Editor lädt diesen Stand. */
+  const loaded = (id: string, blocks: BlockJson[], heads: DocumentHeads) =>
+    pendingOps.get(id)?.forEach((op) =>
+      op.waiting.forEach((w, block) => {
+        const stored = findBlock(blocks, block);
+        if (stored) offer(w, heads.blocks[block], stored);
+      }),
+    );
   /** Steckt die Änderung schon in diesem Paar? */
   const isIn = (op: PendingOp, e: EditedBlock, w: Waiting): boolean => {
     if (op.kind === 'append' || e.heads === null) return e.heads !== null;
     const offered = w.offered.find((o) => o.heads === e.heads);
     if (e.heads === w.without) return e.before !== null && (taskEditApplied(e.before, op.edit) || (!!offered && blockKey(e.before) === blockKey(offered.stored)));
-    return !!offered || (op.at !== null && knows(e.heads, op.at));
+    return !!offered || (op.at !== null && e.heads === op.to);
   };
   /** Fehlt dem Block nur diese Änderung, gehört sie danach zu seinem Ausgangsstand. */
   const advance = (op: PendingOp, e: EditedBlock, w: Waiting, sent: EditedBlock): EditedBlock => {
@@ -333,7 +344,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         else {
           if (res && listed.has(f.block)) w.offered = [];
           const heads = res?.merged?.heads.blocks[f.block];
-          if (heads !== undefined && stored && !w.offered.some((o) => o.heads === heads)) w.offered.push({ heads, stored: { ...stored, children: [] } });
+          if (heads !== undefined && stored) offer(w, heads, stored);
         }
       }
       dropFinished(id, list);
@@ -357,7 +368,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     const prior = [...(e.stamps.blocks.get(blockId)?.values() ?? [])].map((x) => x.at);
     const res = storeWhole(e, next);
     if (openDocuments.has(documentId)) {
-      addPending(documentId, { kind: 'task', blockId, edit, at: res.updated.length ? e.lastWrite : null, prior });
+      addPending(documentId, { kind: 'task', blockId, edit, to: markOf(e.stamps.blocks.get(blockId)), at: res.updated.length ? e.lastWrite : null, prior });
       taskEditHandlers.forEach((h) => h({ id: documentId, blockId, edit }));
     }
     return res;
@@ -647,9 +658,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       taskEditHandlers.add(handler);
       return () => taskEditHandlers.delete(handler);
     },
-    async getDocument(id) {
+    async getDocument(id, opts) {
       const e = get(id);
-      return { ...metaOf(e), blocks: clone(e.blocks), heads: headsOf(e) };
+      const heads = headsOf(e);
+      if (opts?.forEditor) loaded(id, e.blocks, heads);
+      return { ...metaOf(e), blocks: clone(e.blocks), heads };
     },
     async saveDocument(id, input, base) {
       const e = get(id);
@@ -733,7 +746,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return v ? clone(v.blocks) : [];
     },
     async restoreVersion(id, at) {
-      return api.saveDocument(id, await api.documentAt(id, at));
+      return storeWhole(get(id), await api.documentAt(id, at));
     },
     async blockHistory(id, blockId) {
       // Aus den Schnappschüssen: jede Änderung des Blocks selbst (ohne Kinder) ist eine Fassung.
@@ -760,7 +773,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const cur = findBlock(blocks, v.blockId);
       if (!cur) throw new Error(`Nicht gefunden: Block ${v.blockId} ist nicht mehr im Dokument`);
       Object.assign(cur, { type: v.block.type, props: clone(v.block.props), content: clone(v.block.content) });
-      return api.saveDocument(id, blocks);
+      return storeWhole(get(id), blocks);
     },
     async near(id, windowMs) {
       const me = metaOf(get(id));

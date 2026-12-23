@@ -154,7 +154,7 @@ function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promi
 /** Echte Umsetzung: ruft die Commands in src-tauri/src/lib.rs auf. */
 export const tauriApi: WeileApi = {
   createDocument: (tz, anchorAt) => call('create_document', { tz, anchorAt: anchorAt ?? null }),
-  getDocument: (id) => call('get_document', { id }),
+  getDocument: (id, opts) => call('get_document', { id, forEditor: opts?.forEditor ?? false }),
   saveDocument: (id, blocks, base) => call('save_document', { id, blocks, base: base ?? null }),
   appendBlocks: (id, blocks) => call('append_blocks', { id, blocks }),
   onBlocksAppended: (handler) => on<{ id: string; blocks: BlockJson[] }>('blocks-appended', handler),

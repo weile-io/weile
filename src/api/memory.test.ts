@@ -130,11 +130,11 @@ describe('Speichern mit Ausgangsstand', () => {
     ids.map((id) => ({ id, heads: d.heads.blocks[id] ?? null, before: d.blocks.find((b) => b.id === id) ?? null }));
   const base = (d: Pick<LoadedDocument, 'blocks' | 'heads'>, ...ids: string[]): SaveBase => ({ meta: d.heads.meta, edited: edited(d, ...ids), removed: [], structure: null });
   const open = async (...blocks: BlockJson[]) => {
-    const { api } = setup();
+    const { api, tick } = setup();
     const { id } = await api.createDocument(TZ);
     await api.saveDocument(id, blocks);
     await api.documentOpened(id);
-    return { api, id, doc: await api.getDocument(id) };
+    return { api, id, tick, doc: await api.getDocument(id) };
   };
 
   it('foreign edit is kept when saving with a base', async () => {
@@ -238,7 +238,7 @@ describe('Speichern mit Ausgangsstand', () => {
 
   /** Ein Editor, der bei seinem Inhalt bleibt. */
   const editor = async (...blocks: BlockJson[]) => {
-    const { api, id, doc } = await open(...blocks);
+    const { api, id, tick, doc } = await open(...blocks);
     let now = editBase(doc);
     const send = async (sent: BlockJson[]) => {
       const given = saveBase(now, sent);
@@ -253,7 +253,8 @@ describe('Speichern mit Ausgangsstand', () => {
       expect(await api.getDocument(id)).toEqual(before);
     };
     const adopt = (r: SaveResult) => (now = mergedBase(now, r.merged!));
-    return { api, id, send, fail, adopt, stored: async () => (await api.getDocument(id)).blocks };
+    const reload = async () => (now = editBase(await api.getDocument(id, { forEditor: true })));
+    return { api, id, tick, send, fail, adopt, reload, stored: async () => (await api.getDocument(id)).blocks };
   };
   const DUE = { at: 1_800_000_000_000, allDay: true, tz: TZ };
   const due = (b: BlockJson): BlockJson => ({ ...b, ...applyTaskEdit(b, { kind: 'due', due: DUE }) });
@@ -328,6 +329,25 @@ describe('Speichern mit Ausgangsstand', () => {
     await e.send(typed);
     expect(await e.stored()).toEqual(typed);
     expect(e.api.testing.conflicts).toEqual([]);
+  });
+
+  it('neu geladen, steht ein Haken nicht mehr aus, auch wenn danach noch etwas kam', async () => {
+    type E = Awaited<ReturnType<typeof editor>>;
+    const cases: [(e: E) => unknown, string][] = [
+      [(e) => e.api.testing.foreignEdit(e.id, [task('t', 'Milch')]), 'Milch und Brot'],
+      [async (e) => e.api.restoreVersion(e.id, (await e.api.history(e.id))[0].at), 'Milch und Brot'],
+      [(e) => e.api.testing.foreignEdit(e.id, [task('t', 'von dort', true)]), 'von dort'],
+    ];
+    for (const [then, typed] of cases) {
+      const e = await editor(task('t', 'Milch'));
+      e.tick();
+      await e.api.setTaskChecked(e.id, 't', true);
+      await then(e);
+      await e.reload();
+      expect((await e.send([task('t', typed)])).merged).toBeUndefined();
+      expect(await e.stored()).toEqual([task('t', typed)]);
+      expect(e.api.testing.conflicts).toEqual([]);
+    }
   });
 
   it('beiderseits gelöscht, ist Rückgängig eine Eingabe', async () => {
