@@ -519,6 +519,9 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
    „Behalten“ geantwortet haben, ohne dass es hier bekannt ist) oder eine Basis der Notiz fehlt (der Paketstrom
    überspringt, was der Absender schon gelöscht hat, sein Grabstein kommt später). Ist der Grabstein noch nicht da und
    nennt keine Version das Übersprungene, bleibt es unbemerkt.
+   **Reihenfolge nach „Behalten“:** Fehlt einem Gerät die Historie der Blockreihenfolge, zeigt es die Blöcke nach
+   Kennung. Speichert es darin, gilt diese Reihenfolge nur, bis die echte ankommt; neue Blöcke stehen dann hinter
+   ihrem vorherigen Nachbarn. Verschiebungen aus dieser Zeit gehen verloren, Inhalte nie.
 6. **`gc_attachments` im Verbund** (`gc_attachments_synced`) löscht nur direkt nach einem
    vollständigen Abgleich mit allen gekoppelten Geräten (beide Richtungen bestätigt), sonst nichts
    (4.8: „erst nach vollständigem Abgleich“). **Umgesetzt (U7):** Der Knoten ruft es auf, sobald

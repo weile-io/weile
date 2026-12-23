@@ -1132,3 +1132,121 @@ fn purge_beside_an_open_question_asks_about_an_edit_never_seen() {
     stream(&c, &mut a);
     wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
 }
+
+/// A ordnet die Notiz zu z, y, x um (B bekommt es) und löscht sie endgültig, B schreibt ohne davon zu wissen Titel
+/// und Texte. A antwortet „behalten“, B ist weg, bevor die Historie zurückkommt: A kennt keine Reihenfolge und zeigt
+/// x, y, z. Darin fügt A nach y etwas ein; mit `moved` schreibt A nach dem Zusammenfassen weiter und verschiebt.
+fn written_in_a_made_up_order(moved: bool) -> (TempDir, Store, Store, String) {
+    let (d, mut a, _) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let save = |s: &mut Store, blocks: &[(&str, &str)], at: i64| {
+        let blocks: Vec<Block> = blocks.iter().map(|(b, t)| para(b, t)).collect();
+        s.save_document(&id, &blocks, at).unwrap();
+    };
+    save(&mut a, &[("x", "1"), ("y", "1"), ("z", "1")], T0 + MIN);
+    save(&mut a, &[("z", "1"), ("y", "1"), ("x", "1")], T0 + 3 * MIN);
+    let mut b = twin(&a, &d.0, "dev-b");
+    know_each_other(&mut [&mut a, &mut b]);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    b.set_title(&id, "von B", T0 + 8 * MIN).unwrap();
+    save(&mut b, &[("z", "2"), ("y", "2"), ("x", "2")], T0 + 9 * MIN);
+    stream(&a, &mut b);
+    stream(&b, &mut a);
+    let q = question(&a);
+    a.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    assert_eq!(order(&a, &id), ["x", "y", "z"]);
+    let new = [("x", "2"), ("y", "2"), ("neu", "neu"), ("z", "2")];
+    save(&mut a, &new, T0 + 21 * MIN);
+    if moved {
+        let more = [("neu", "neu"), ("mehr", "mehr"), ("y", "2"), ("x", "2")];
+        save(
+            &mut a,
+            &[more[0], more[1], ("z", "2"), more[2], more[3]],
+            T0 + 25 * MIN,
+        );
+    }
+    (d, a, b, id)
+}
+
+fn order(s: &Store, id: &str) -> Vec<String> {
+    let blocks = s.get_document(id).unwrap().blocks;
+    blocks.into_iter().map(|b| b.id).collect()
+}
+
+#[test]
+fn a_made_up_order_yields_to_the_arriving_history() {
+    for (moved, want) in [
+        (false, vec!["z", "y", "neu", "x"]),
+        (true, vec!["neu", "mehr", "z", "y", "x"]),
+    ] {
+        let (_d, mut a, mut b, id) = written_in_a_made_up_order(moved);
+        stream(&a, &mut b);
+        assert_eq!(order(&b, &id), want);
+        stream(&b, &mut a);
+        wishes_converge(&mut [&mut a, &mut b], &id);
+        assert_eq!(order(&a, &id), want);
+        // Von hier an ist es eine gewöhnliche Reihenfolge, auch für ein weiteres Verschieben.
+        let mut blocks = a.get_document(&id).unwrap().blocks;
+        blocks.reverse();
+        a.save_document(&id, &blocks, T0 + 50 * MIN).unwrap();
+        stream(&a, &mut b);
+        let reversed: Vec<&str> = want.into_iter().rev().collect();
+        assert_eq!(order(&b, &id), reversed);
+        wishes_converge(&mut [&mut a, &mut b], &id);
+    }
+}
+
+/// B kommt nicht wieder: Die Reihenfolge, die A zeigt, gilt dann auf allen Geräten.
+#[test]
+fn a_made_up_order_holds_if_the_history_never_comes() {
+    let (d, mut a, _b, id) = written_in_a_made_up_order(false);
+    let mut c = twin(&a, &d.0, "dev-c");
+    c.save_document(
+        &id,
+        &[
+            para("x", "2"),
+            para("y", "3"),
+            para("neu", "neu"),
+            para("z", "2"),
+        ],
+        T0 + 30 * MIN,
+    )
+    .unwrap();
+    stream(&c, &mut a);
+    stream(&a, &mut c);
+    let wanted = a.wanted_objects().unwrap();
+    a.mark_unservable(&wanted).unwrap();
+    for s in [&a, &c] {
+        assert_eq!(order(s, &id), ["x", "y", "neu", "z"]);
+    }
+    assert_eq!(a.sync_digest().unwrap().root, c.sync_digest().unwrap().root);
+}
+
+/// Eine Notiz nur mit Titel hat noch keine Reihenfolge: Dann beginnen zwei Geräte sie zu Recht getrennt. Verschiebt B
+/// seine Blöcke, während A beide Anfänge schon zusammengeführt hat, gilt das wie jedes andere Verschieben.
+#[test]
+fn a_second_start_in_a_titled_note_can_still_be_reordered() {
+    let (d, mut a, _) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.set_title(&id, "Thema", T0 + MIN).unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    know_each_other(&mut [&mut a, &mut b]);
+    a.save_document(&id, &[para("a1", "1")], T0 + 2 * MIN)
+        .unwrap();
+    let (p, q) = (para("p", "1"), para("q", "1"));
+    b.save_document(&id, &[p.clone(), q.clone()], T0 + 3 * MIN)
+        .unwrap();
+    stream(&b, &mut a);
+    let mut blocks = a.get_document(&id).unwrap().blocks;
+    blocks.push(para("a2", "1"));
+    a.save_document(&id, &blocks, T0 + 20 * MIN).unwrap();
+    b.save_document(&id, &[q, p], T0 + 30 * MIN).unwrap();
+    stream(&a, &mut b);
+    stream(&b, &mut a);
+    wishes_converge(&mut [&mut a, &mut b], &id);
+    let order = order(&a, &id);
+    let at = |id: &str| order.iter().position(|b| b == id).unwrap();
+    assert_eq!(order.len(), 4);
+    assert!(at("q") < at("p"), "{order:?}");
+}

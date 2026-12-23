@@ -1436,7 +1436,8 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   head can be picked and can be the base of the next edit. Only versions back to the point all heads share are read.
   References that close a cycle (a version later named one that knew its older revision) count as missing bases.
 - **What an edit replaces and stores (`edit`, stage 4):** without a marked conflict one version names all heads,
-  unless a base is missing here (`Origins::provisional`): until it arrives its successor counts as having changed every
+  unless a base is missing here (`Origins::provisional`; after a cut-off package, or with just two devices after "keep",
+  before the history is back): until it arrives its successor counts as having changed every
   field, and one version over all heads would store such a value for good.
   With one (or in that case), each changed field replaces the heads with an open claim to the **shown** value (`Origins::carriers`, as few
   as possible), and every such head gets its own version: it names only that head, takes the changed fields from the
@@ -1477,7 +1478,12 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   take the structure version with the highest `order_key` that contained the block, sort before
   all real heads and never become the primary side. Orphan sides only **insert** nodes that are
   absent from the result, they never move nodes already in it. Order conflicts are not marked
-  (nothing is lost).
+  (nothing is lost). **An order begun anew (`dag::begun_anew`):** after "keep" a device may have texts but no structure
+  version. It shows the blocks by ID, and its next save writes a structure version without bases. A head whose
+  history starts later than another head's and shares no version with it was built on an order nobody entered: once the
+  real history is there, it only inserts its new blocks, each behind its nearest previous sibling (`TreeSide::made_up`).
+  Moves made meanwhile are lost, content never. If the real history never comes, it is the only start and counts as usual.
+  A note synced with only a title can also start twice; its two starts share no blocks, so inserting keeps both orders.
 - **Documents and people:** title, time, kind: per field the higher version wins; only a
   concurrently differently changed title (document) or data field (person) is marked.
   Trash against edit: a concurrent edit takes the document out of the trash (reported only in

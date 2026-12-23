@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{Map, Value};
 
-use super::dag::{common_base, heads, load_nodes, parse_bases, VersionNode};
+use super::dag::{begun_anew, common_base, heads, load_nodes, parse_bases, VersionNode};
 use super::deletion::{erase, gate, Gate};
 use super::fields::{chosen, is_marked, offered, FieldConflict, Fields, Zone, DELETED_AT};
 use super::log::ChangeKind;
@@ -849,7 +849,13 @@ pub(crate) fn materialize_document(
         serde_json::from_str(&text).map_err(|_| bad_version(doc))
     };
     let st_heads = heads(&st_nodes);
-    let st_base_node = common_base(&st_nodes, &st_heads);
+    let anew = begun_anew(&st_nodes, &st_heads);
+    let known: Vec<&VersionNode> = st_heads
+        .iter()
+        .copied()
+        .filter(|h| !anew.contains(h.uid.as_str()))
+        .collect();
+    let st_base_node = common_base(&st_nodes, &known);
     let mut trees: BTreeMap<i64, Vec<StructureNode>> = BTreeMap::new();
     for n in st_heads.iter().copied().chain(st_base_node) {
         if let std::collections::btree_map::Entry::Vacant(e) = trees.entry(n.version_id) {
@@ -905,12 +911,14 @@ pub(crate) fn materialize_document(
         .map(|h| TreeSide {
             key: h.order_key(),
             tree: &trees[&h.version_id],
+            made_up: anew.contains(h.uid.as_str()),
         })
         .collect();
     for n in extra {
         sides.push(TreeSide {
             key: (i64::MIN, "", &n.uid),
             tree: &trees[&n.version_id],
+            made_up: false,
         });
     }
     if sides.is_empty() {
@@ -918,6 +926,7 @@ pub(crate) fn materialize_document(
         sides.push(TreeSide {
             key: (i64::MIN, "", ""),
             tree: &[],
+            made_up: false,
         });
     }
     let structure = merge_structure(st_base, &sides, &present);
