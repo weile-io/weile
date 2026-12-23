@@ -16,13 +16,17 @@
 //!
 //! Speichert der Editor mit Ausgangsstand (`SaveBase`), wäre die ausstehende Änderung für den Kern eine ihm
 //! unbekannte Fassung und im Gesendeten seine Eingabe. Darum merkt sich jede, welche Marke der Block davor und danach
-//! hatte, und `merge_pending_from` stellt den Ausgangsstand auf den Stand nach der Änderung vor.
+//! hatte, und `merge_pending_from` stellt den Ausgangsstand auf den Stand nach der Änderung vor. Für ein Fenster erledigt
+//! ist sie dann erst, wenn eine Speicherung gelang und es ein Paar (Marke und Inhalt) bekam, das sie enthält: Bis dahin
+//! gölte ihr Zurücknehmen dort als unverändert. Dass ein Fenster sie schon zeigte, wird auch nach einer gescheiterten
+//! Speicherung vermerkt; danach wird sie dort nicht noch einmal nachgetragen. Scheitert eine Speicherung, bevor sie hier
+//! ankommt, erfährt das niemand.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use weile_core::blocks::{find_mut, TaskEdit};
-use weile_core::model::{Block, Heads, SaveBase};
+use weile_core::model::{Block, EditedBlock, Heads, SaveBase, SaveResult};
 
 #[derive(Default)]
 struct Inner {
@@ -43,8 +47,8 @@ pub enum Op {
 struct Pending {
     id: u64,
     op: Op,
-    /// Fenster, deren Editor die Änderung noch nicht gespeichert hat.
-    windows: HashSet<String>,
+    /// Fenster, für die die Änderung noch aussteht, mit den Blöcken, für die sie noch kein Paar mit ihr haben.
+    windows: HashMap<String, BTreeMap<String, Waiting>>,
     /// Je Block, was die Änderung an seiner Marke änderte; leer, solange sie nicht gespeichert ist.
     steps: HashMap<String, Step>,
     /// Schritt einer überholten Änderung desselben Merkmals, bis der eigene feststeht.
@@ -58,17 +62,30 @@ struct Step {
     pairs: Vec<(Option<Heads>, Heads)>,
     /// Marke gleich nach der Änderung.
     to: Heads,
-    /// Marken aus `saved` für Speicherungen, denen die Änderung fehlte. `merged` nennt dieselben zusammen mit ihr; was
-    /// gilt, sagt darum erst der Inhalt dazu.
-    without: Vec<Heads>,
 }
 
-impl Step {
-    fn find<'a>(&'a self, heads: &'a Option<Heads>) -> Option<&'a Heads> {
-        let pair = self.pairs.iter().find(|(f, _)| f == heads);
-        let same = || heads.as_ref().filter(|h| self.without.contains(h));
-        pair.map(|(_, t)| t).or_else(same)
-    }
+/// Was ein Fenster von einem Block weiß, solange ihm ein Paar mit der Änderung fehlt.
+#[derive(Default, Clone)]
+struct Waiting {
+    /// Es hat die Änderung schon gezeigt.
+    shown: Option<Shown>,
+    /// Marke aus `saved` für eine Speicherung, der die Änderung fehlte. `merged` nennt vielleicht dieselbe zusammen mit
+    /// ihr; was gilt, sagt darum erst der Inhalt dazu.
+    without: Option<Heads>,
+    /// Paare aus `merged`, die es übernommen haben kann.
+    offered: Vec<(Heads, Block)>,
+}
+
+/// Der Eintrag im Ausgangsstand, mit dem ein Fenster die Änderung sandte (`None`: Es nannte den Block nicht).
+type Shown = Option<EditedBlock>;
+
+/// Was sich vor einer Speicherung über eine Änderung an einem Block sagen lässt.
+enum Fate {
+    /// Das Fenster hat ein Paar mit ihr, oder es hat den Block gelöscht.
+    Done,
+    Shown(Shown),
+    /// Nachgetragen; im Fenster steht der Block noch so.
+    Added(Option<Block>),
 }
 
 /// Was `merge_pending_from` außer an Blöcken und Ausgangsstand ergab.
@@ -76,10 +93,9 @@ impl Step {
 pub struct Merged {
     /// Dem Fenster fehlte etwas: Es ist jetzt in den Blöcken, die es nicht so gesendet hat.
     pub added: bool,
-    /// Marken von Blöcken, die genau so gesendet wurden, wie der vorgestellte Ausgangsstand sie zeigt.
-    pub known: HashMap<String, Heads>,
-    /// Nachgetragene Aufgaben-Änderungen mit ihrem Block, für `saved_without`.
-    unknown: Vec<(u64, String)>,
+    fates: Vec<(u64, String, Fate)>,
+    /// Blöcke, die das Fenster im Ausgangsstand nannte.
+    listed: HashSet<String>,
 }
 
 #[derive(Default, Clone)]
@@ -89,10 +105,28 @@ fn same_block(a: &Block, b: &Block) -> bool {
     a.id == b.id && a.kind == b.kind && a.props == b.props && a.content == b.content
 }
 
-fn contains_id(blocks: &[Block], id: &str) -> bool {
-    blocks
-        .iter()
-        .any(|b| b.id == id || contains_id(&b.children, id))
+fn find<'a>(blocks: &'a [Block], id: &str) -> Option<&'a Block> {
+    blocks.iter().find_map(|b| {
+        if b.id == id {
+            Some(b)
+        } else {
+            find(&b.children, id)
+        }
+    })
+}
+
+fn all_ids(blocks: &[Block]) -> Vec<String> {
+    let own = |b: &Block| std::iter::once(b.id.clone()).chain(all_ids(&b.children));
+    blocks.iter().flat_map(own).collect()
+}
+
+/// Hängt an, was von `appended` fehlt. `true`: Es war etwas zu tun.
+fn append_missing(blocks: &mut Vec<Block>, appended: &[Block]) -> bool {
+    let missing = appended.iter().filter(|b| find(blocks, &b.id).is_none());
+    let missing: Vec<Block> = missing.cloned().collect();
+    let added = !missing.is_empty();
+    blocks.extend(missing);
+    added
 }
 
 impl OpenDocs {
@@ -155,11 +189,17 @@ impl OpenDocs {
     /// Änderung desselben Merkmals derselben Aufgabe ist damit überholt und fällt weg.
     pub fn add_pending(&self, doc: &str, op: Op) -> Option<u64> {
         let mut inner = self.0.lock().expect("offene Dokumente");
-        let windows: HashSet<String> = inner
+        let ids = match &op {
+            Op::Append(blocks) => all_ids(blocks),
+            Op::Task { block_id, .. } => vec![block_id.clone()],
+        };
+        let waiting = ids.into_iter().map(|id| (id, Waiting::default()));
+        let waiting: BTreeMap<String, Waiting> = waiting.collect();
+        let windows: HashMap<String, _> = inner
             .open
             .iter()
             .filter(|(_, docs)| docs.contains_key(doc))
-            .map(|(w, _)| w.clone())
+            .map(|(w, _)| (w.clone(), waiting.clone()))
             .collect();
         if windows.is_empty() || matches!(&op, Op::Append(b) if b.is_empty()) {
             return None;
@@ -199,31 +239,75 @@ impl OpenDocs {
         if let Some(earlier) = p.earlier.take() {
             // Folgte diese Änderung direkt auf die überholte, führt der Weg über beide.
             let direct = earlier.pairs.into_iter();
-            let direct = direct.filter(|(_, t)| Some(t) == from.as_ref());
+            let direct = direct.filter(|(f, t)| Some(t) == from.as_ref() && *f != from);
             pairs.extend(direct.map(|(f, _)| (f, to.clone())));
         }
-        let step = Step {
-            pairs,
-            to,
-            without: vec![],
-        };
-        p.steps.insert(block.into(), step);
+        p.steps.insert(block.into(), Step { pairs, to });
     }
 
-    /// Gespeichert, was `merge_pending_from` nachtrug. Bleibt der Editor bei seinem Inhalt, bekommt er für den Block
-    /// die Marke aus `saved`, obwohl ihm die Änderung noch fehlt.
-    pub fn saved_without(&self, doc: &str, merged: &Merged, saved: &BTreeMap<String, Heads>) {
+    /// Die Speicherung zu `merged` gelang. Für ein Fenster ist eine Änderung erst erledigt, wenn es ein Paar bekam, das
+    /// sie enthält.
+    pub fn saved(&self, window: &str, doc: &str, merged: &Merged, result: &SaveResult) {
+        self.note(window, doc, merged, Some(result));
+    }
+
+    /// Die Speicherung zu `merged` scheiterte: Alles steht weiter aus. Was das Fenster schon zeigte, wird aber nicht noch
+    /// einmal nachgetragen, sonst drehte die Wiederholung ein Zurücknehmen um.
+    pub fn save_failed(&self, window: &str, doc: &str, merged: &Merged) {
+        self.note(window, doc, merged, None);
+    }
+
+    fn note(&self, window: &str, doc: &str, merged: &Merged, result: Option<&SaveResult>) {
         let mut inner = self.0.lock().expect("offene Dokumente");
         let Some(list) = inner.pending.get_mut(doc) else {
             return;
         };
-        for (id, block) in &merged.unknown {
-            let step = list.iter_mut().find(|p| p.id == *id);
-            let step = step.and_then(|p| p.steps.get_mut(block));
-            if let (Some(step), Some(mark)) = (step, saved.get(block)) {
-                step.without.push(mark.clone());
+        for (id, block, fate) in &merged.fates {
+            let p = list.iter_mut().find(|p| p.id == *id);
+            let Some(blocks) = p.and_then(|p| p.windows.get_mut(window)) else {
+                continue;
+            };
+            let Some(waiting) = blocks.get_mut(block) else {
+                continue;
+            };
+            let named = result.and_then(|r| r.saved.get(block));
+            let stand = result.and_then(|r| r.merged.as_ref());
+            let stored = stand.and_then(|m| find(&m.blocks, block));
+            let done = match fate {
+                Fate::Done => result.is_some(),
+                Fate::Shown(entry) => {
+                    waiting.shown = Some(entry.clone());
+                    named.is_some()
+                }
+                Fate::Added(sent) => {
+                    if let Some(mark) = named {
+                        waiting.without = Some(mark.clone());
+                    }
+                    // Drüben zurückgenommen: Dem Fenster fehlt nichts.
+                    let same = matches!((sent, stored), (Some(a), Some(b)) if same_block(a, b));
+                    named.is_some() && same
+                }
+            };
+            if done {
+                blocks.remove(block);
+                continue;
+            }
+            if result.is_some() && merged.listed.contains(block) {
+                // Es nannte ein anderes Paar, hat die früheren also nicht übernommen.
+                waiting.offered.clear();
+            }
+            let mark = stand.and_then(|m| m.heads.blocks.get(block));
+            if let (Some(mark), Some(stored)) = (mark, stored) {
+                if !waiting.offered.iter().any(|(m, _)| m == mark) {
+                    let stored = Block {
+                        children: vec![],
+                        ..stored.clone()
+                    };
+                    waiting.offered.push((mark.clone(), stored));
+                }
             }
         }
+        inner.drop_finished();
     }
 
     /// Speichern ist gescheitert: die Änderung ist nicht mehr ausstehend.
@@ -242,11 +326,31 @@ impl OpenDocs {
     /// sie nachgetragen; ist sie schon drin, kennt dieses Fenster sie und sie ist für es erledigt.
     /// Hat der Editor die Aufgabe inzwischen gelöscht, ist die Änderung ebenfalls erledigt.
     pub fn merge_pending(&self, window: &str, doc: &str, blocks: &mut Vec<Block>) {
-        self.merge(window, doc, blocks, None);
+        let mut inner = self.0.lock().expect("offene Dokumente");
+        let Some(list) = inner.pending.get_mut(doc) else {
+            return;
+        };
+        for p in list.iter_mut().filter(|p| p.windows.contains_key(window)) {
+            let done = match &p.op {
+                Op::Append(appended) => !append_missing(blocks, appended),
+                Op::Task { block_id, edit } => match find_mut(blocks, block_id) {
+                    Some(b) if !edit.is_applied(b) => {
+                        edit.apply(b);
+                        false
+                    }
+                    _ => true,
+                },
+            };
+            if done {
+                p.windows.remove(window);
+            }
+        }
+        inner.drop_finished();
     }
 
     /// Wie `merge_pending`, für eine Speicherung mit Ausgangsstand. Kannte der Editor von einem Block alles außer der
-    /// ausstehenden Änderung, gehört sie danach zu `base`: Sie zählt dann nicht als seine Eingabe.
+    /// ausstehenden Änderung, gehört sie danach zu `base`: Sie zählt dann nicht als seine Eingabe. Vermerkt wird hier
+    /// nichts; das tun danach `saved` oder `save_failed`.
     pub fn merge_pending_from(
         &self,
         window: &str,
@@ -254,124 +358,206 @@ impl OpenDocs {
         blocks: &mut Vec<Block>,
         base: &mut SaveBase,
     ) -> Merged {
-        self.merge(window, doc, blocks, Some(base))
-    }
-
-    fn merge(
-        &self,
-        window: &str,
-        doc: &str,
-        blocks: &mut Vec<Block>,
-        mut base: Option<&mut SaveBase>,
-    ) -> Merged {
         let mut merged = Merged::default();
-        let mut inner = self.0.lock().expect("offene Dokumente");
-        let Some(list) = inner.pending.get_mut(doc) else {
+        let inner = self.0.lock().expect("offene Dokumente");
+        let Some(list) = inner.pending.get(doc) else {
             return merged;
         };
-        let seen = base.as_deref().map(|b| seen(list, b)).unwrap_or_default();
-        let mut moved = HashSet::new();
-        for p in list.iter_mut().filter(|p| p.windows.contains(window)) {
-            if let Some(base) = base.as_deref_mut() {
-                moved.extend(p.advance(base));
+        let waiting = |p: &Pending| p.windows.get(window).cloned();
+        let list: Vec<_> = list
+            .iter()
+            .filter_map(|p| waiting(p).map(|w| (p, w)))
+            .collect();
+        let seen = seen(&list, blocks, base);
+        let past = |p: &Pending, id: &String| seen.get(id).is_some_and(|at| p.id <= *at);
+        // Zurückgenommenes sieht aus wie unverändert; der Editor nennt es darum nicht.
+        for (p, waiting) in &list {
+            for (id, w) in waiting.iter().filter(|(id, _)| !past(p, id)) {
+                p.name_taken_back(id, w, waiting, blocks, base);
             }
-            let done = match &p.op {
-                Op::Append(appended) => {
-                    let missing: Vec<&Block> = appended
-                        .iter()
-                        .filter(|b| !contains_id(blocks, &b.id))
-                        .collect();
-                    let done = missing.is_empty();
-                    blocks.extend(missing.into_iter().cloned());
-                    done
+        }
+        let listed = base.edited.iter().chain(&base.removed);
+        let listed: HashMap<String, EditedBlock> =
+            listed.map(|e| (e.id.clone(), e.clone())).collect();
+        merged.listed = listed.keys().cloned().collect();
+        for (p, waiting) in &list {
+            let untouched = waiting
+                .iter()
+                .all(|(id, w)| w.shown.is_none() && !past(p, id) && find(blocks, id).is_none());
+            if let (Op::Append(appended), true) = (&p.op, untouched) {
+                merged.added |= append_missing(blocks, appended);
+                let added = waiting
+                    .keys()
+                    .map(|id| (p.id, id.clone(), Fate::Added(None)));
+                merged.fates.extend(added);
+                continue;
+            }
+            for (id, w) in waiting {
+                if past(p, id) {
+                    merged.fates.push((p.id, id.clone(), Fate::Done));
+                    continue;
                 }
-                // Der Editor hat sie aus einem Ergebnis übernommen; was er zeigt, gilt.
-                Op::Task { block_id, .. } if seen.get(block_id).is_some_and(|at| p.id <= *at) => {
-                    true
-                }
-                Op::Task { block_id, edit } => match find_mut(blocks, block_id) {
-                    None => true,
-                    Some(b) if edit.is_applied(b) => true,
-                    Some(b) => {
+                let entry = listed.get(id).cloned();
+                p.advance(id, w, entry.as_ref(), base);
+                let fate = match (find_mut(blocks, id), &p.op) {
+                    (None, _) => Fate::Done,
+                    (Some(b), Op::Task { edit, .. })
+                        if !edit.is_applied(b) && w.shown.is_none() =>
+                    {
+                        let sent = b.clone();
                         edit.apply(b);
-                        merged.unknown.push((p.id, block_id.clone()));
-                        false
+                        merged.added = true;
+                        Fate::Added(Some(sent))
                     }
-                },
-            };
-            merged.added |= !done;
-            if done {
-                p.windows.remove(window);
-            }
-        }
-        list.retain(|p| !p.windows.is_empty());
-        if list.is_empty() {
-            inner.pending.remove(doc);
-        }
-        for e in base.iter().flat_map(|b| &b.edited) {
-            let as_sent = moved.contains(&e.id) && merged.unknown.iter().all(|(_, b)| *b != e.id);
-            if let (true, Some(before), Some(heads)) = (as_sent, &e.before, &e.heads) {
-                if find_mut(blocks, &e.id).is_some_and(|b| same_block(b, before)) {
-                    merged.known.insert(e.id.clone(), heads.clone());
-                }
+                    _ => Fate::Shown(entry),
+                };
+                merged.fates.push((p.id, id.clone(), fate));
             }
         }
         merged
     }
 }
 
-/// Je Block die letzte Änderung, nach der der Editor ihn schon geladen oder übernommen hat.
-fn seen(list: &[Pending], base: &SaveBase) -> HashMap<String, u64> {
+/// Je Block die letzte Änderung, die in dem Paar schon steckt, von dem der Editor ausgeht.
+fn seen(
+    list: &[(&Pending, BTreeMap<String, Waiting>)],
+    blocks: &[Block],
+    base: &SaveBase,
+) -> HashMap<String, u64> {
+    let listed = base.edited.iter().chain(&base.removed);
+    let listed: HashMap<&str, &EditedBlock> = listed.map(|e| (e.id.as_str(), e)).collect();
     let mut out = HashMap::new();
-    for e in base.edited.iter().chain(&base.removed) {
-        let after = |p: &&Pending| {
-            let (Some(step), Some(heads)) = (p.steps.get(&e.id), &e.heads) else {
-                return false;
+    for (p, waiting) in list {
+        for (id, w) in waiting {
+            let has = match listed.get(id.as_str()) {
+                Some(e) => p.is_in(e, w),
+                // Nicht genannt heißt: Er zeigt, was in seinem Paar steht.
+                None => find(blocks, id)
+                    .is_some_and(|b| w.offered.iter().any(|(_, stored)| same_block(b, stored))),
             };
-            let shown = matches!((&p.op, &e.before), (Op::Task { edit, .. }, Some(b)) if edit.is_applied(b));
-            (step.to == *heads && step.find(&e.heads).is_none())
-                || (step.without.contains(heads) && shown)
-        };
-        if let Some(p) = list.iter().rfind(after) {
-            out.insert(e.id.clone(), p.id);
+            if has {
+                out.insert(id.clone(), p.id);
+            }
         }
     }
     out
 }
 
 impl Pending {
-    /// Stellt die Blöcke in `base`, denen nur diese Änderung fehlt, auf den Stand mit ihr vor: Marke und Inhalt.
-    fn advance(&self, base: &mut SaveBase) -> Vec<String> {
-        let mut moved = Vec::new();
-        for e in base.edited.iter_mut().chain(&mut base.removed) {
-            let step = self.steps.get(&e.id);
-            let Some(to) = step.and_then(|s| s.find(&e.heads)) else {
-                continue;
-            };
-            match (&self.op, &mut e.before) {
-                (Op::Task { edit, .. }, Some(before)) => edit.apply(before),
-                (Op::Append(blocks), before @ None) => {
-                    *before = find_mut(&mut blocks.clone(), &e.id).cloned();
-                }
-                _ => continue,
-            }
-            e.heads = Some(to.clone());
-            moved.push(e.id.clone());
+    /// Steckt die Änderung schon in diesem Paar?
+    fn is_in(&self, e: &EditedBlock, w: &Waiting) -> bool {
+        let (Some(heads), Op::Task { edit, .. }) = (&e.heads, &self.op) else {
+            // Einen angehängten Block kennt der Editor erst mit einer Marke.
+            return e.heads.is_some();
+        };
+        let offered = w.offered.iter().find(|(m, _)| m == heads);
+        if w.without.as_ref() == Some(heads) {
+            let before = e.before.as_ref();
+            return before.is_some_and(|b| {
+                edit.is_applied(b) || offered.is_some_and(|(_, stored)| same_block(b, stored))
+            });
         }
-        moved
+        let step = self.steps.get(&e.id);
+        let loaded = step.is_some_and(|s| s.to == *heads && s.find(&e.heads, w).is_none());
+        offered.is_some() || loaded
+    }
+
+    /// Der Editor zeigte die Änderung, bekam aber kein Paar mit ihr, und der Block steht jetzt wieder da wie in seinem
+    /// alten Paar (ein angehängter fehlt): Nennt ihn in `base`, damit das als Eingabe zählt.
+    fn name_taken_back(
+        &self,
+        id: &str,
+        w: &Waiting,
+        waiting: &BTreeMap<String, Waiting>,
+        blocks: &[Block],
+        base: &mut SaveBase,
+    ) {
+        if base.edited.iter().chain(&base.removed).any(|e| e.id == id) {
+            return;
+        }
+        match (&self.op, find(blocks, id)) {
+            (Op::Append(_), None) => {
+                // Eingefügt werden alle Blöcke zusammen.
+                let shown =
+                    |(id, w): (&String, &Waiting)| w.shown.is_some() || find(blocks, id).is_some();
+                if waiting.iter().any(shown) {
+                    base.removed.push(EditedBlock {
+                        id: id.into(),
+                        heads: None,
+                        before: None,
+                    });
+                }
+            }
+            (Op::Task { edit, .. }, Some(b)) if !edit.is_applied(b) => {
+                if let Some(Some(e)) = &w.shown {
+                    if e.before
+                        .as_ref()
+                        .is_some_and(|before| same_block(b, before))
+                    {
+                        base.edited.push(e.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Fehlt dem Block in `base` nur diese Änderung, stellt es ihn auf den Stand mit ihr vor: Marke und Inhalt.
+    /// `sent`: der Eintrag, wie der Editor ihn sandte.
+    fn advance(&self, id: &str, w: &Waiting, sent: Option<&EditedBlock>, base: &mut SaveBase) {
+        let mut listed = base.edited.iter_mut().chain(&mut base.removed);
+        let Some(e) = listed.find(|e| e.id == id) else {
+            return;
+        };
+        let to = self.steps.get(id).and_then(|s| s.find(&e.heads, w));
+        match (&self.op, &mut e.before) {
+            (Op::Task { edit, .. }, Some(before)) => {
+                // Kam etwas dazwischen, bleibt die Marke; gezeigt hat er die Änderung trotzdem.
+                let shown = w.shown.as_ref().and_then(Option::as_ref);
+                let shown = shown.is_some_and(|s| sent.is_some_and(|e| e.heads == s.heads));
+                if to.is_some() || shown {
+                    edit.apply(before);
+                }
+            }
+            (Op::Append(blocks), before @ None) if to.is_some() => {
+                *before = find(blocks, id).cloned()
+            }
+            _ => return,
+        }
+        if let Some(to) = to {
+            e.heads = Some(to.clone());
+        }
+    }
+}
+
+impl Step {
+    fn find<'a>(&'a self, heads: &Option<Heads>, w: &'a Waiting) -> Option<&'a Heads> {
+        let pair = self.pairs.iter().find(|(f, _)| f == heads);
+        let same = || w.without.as_ref().filter(|h| heads.as_ref() == Some(h));
+        pair.map(|(_, t)| t).or_else(same)
     }
 }
 
 impl Inner {
     /// Ein Fenster hat `doc` (oder alles) geschlossen: dort steht nichts mehr aus.
     fn forget(&mut self, window: &str, doc: Option<&str>) {
-        self.pending.retain(|d, list| {
+        for (d, list) in &mut self.pending {
             if doc.is_none_or(|x| x == d) {
                 list.iter_mut().for_each(|p| {
                     p.windows.remove(window);
                 });
-                list.retain(|p| !p.windows.is_empty());
             }
+        }
+        self.drop_finished();
+    }
+
+    /// Änderungen, die in keinem Fenster mehr ausstehen, fallen weg.
+    fn drop_finished(&mut self) {
+        self.pending.retain(|_, list| {
+            for p in list.iter_mut() {
+                p.windows.retain(|_, blocks| !blocks.is_empty());
+            }
+            list.retain(|p| !p.windows.is_empty());
             !list.is_empty()
         });
     }

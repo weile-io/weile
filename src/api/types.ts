@@ -97,7 +97,8 @@ export interface WeileApi {
    * was inzwischen dazukam, bleibt: unstrittig steht es im Ergebnis (`merged`), sonst wird es wählbar.
    *
    * Marke und Inhalt sind immer ein Paar (siehe `EditedBlock`) und werden nur zusammen ersetzt: aus `merged`, oder die
-   * Marke aus `saved` mit dem gesendeten Block. Ein Block, den `saved` nicht nennt, behält beides.
+   * Marke aus `saved` mit dem gesendeten Block (auch für Blöcke, die `base` nicht nannte). Ein Block, den `saved` nicht
+   * nennt, behält beides; ein entfernter behält die Marke und bekommt `before: null`. Das alles macht `lib/editBase`.
    * Bei einem Fehler ist nichts gespeichert.
    */
   saveDocument(id: string, blocks: BlockJson[], base?: SaveBase): Promise<SaveResult>;

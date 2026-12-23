@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { applyTaskEdit, contentKey, extractBlocks, findTasks, normalizeTag, TASK_TYPE, taskEditApplied, valueKey } from '../lib/blocks';
+import { applyTaskEdit, blockKey, exactKey, extractBlocks, findTasks, normalizeTag, structureKey, TASK_TYPE, taskEditApplied } from '../lib/blocks';
 import { displayName, fold, normalizePerson, personData, searchText, sortKey } from '../lib/people';
 import { applyInput, arrange, blockFields, blockOf, changedFields, knows, knowsAll, markOf, parseMark, stamp, withWrite, type Fields, type Other, type Stamps } from './memoryMarks';
 import {
@@ -82,7 +82,8 @@ function flatBlocks(blocks: BlockJson[], out = new Map<string, BlockJson>()): Ma
   return out;
 }
 
-const withChildren = (blocks: BlockJson[]): BlockJson[] => blocks.map((b) => ({ ...b, children: withChildren(b.children ?? []) }));
+/** Inhalt und Reihenfolge, so verglichen wie im Kern. */
+const documentKey = (blocks: BlockJson[]): string => JSON.stringify([structureKey(blocks), [...flatBlocks(blocks).values()].map(blockKey)]);
 
 function flatIds(blocks: BlockJson[], out = new Map<string, string>()): Map<string, string> {
   blocks.forEach((b) => {
@@ -100,11 +101,6 @@ function findBlock(blocks: BlockJson[], id: string): BlockJson | null {
     if (inner) return inner;
   }
   return null;
-}
-
-function structureOf(blocks: BlockJson[]): string {
-  const s = (bs: BlockJson[]): unknown => bs.map((b) => [b.id, s(b.children ?? [])]);
-  return JSON.stringify(s(blocks));
 }
 
 /** Wie FTS5 `unicode61 remove_diacritics 2` im Kern: Wörter aus Buchstaben und Ziffern, klein, ohne Akzente. */
@@ -188,6 +184,8 @@ export interface MemoryApiExtras {
     foreignEdit: (id: string, blocks: BlockJson[], device?: string) => void;
     /** Was neben einer Eingabe wählbar blieb, ältestes zuerst. */
     conflicts: MemoryConflict[];
+    /** Das nächste `saveDocument` scheitert wie bei einem Fehler der Datenbank: Nichts ist gespeichert. */
+    failNextSave: () => void;
   };
 }
 
@@ -201,13 +199,21 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const quickTaskHandlers = new Set<(at: number) => void>();
   const appendHandlers = new Set<(e: { id: string; blocks: BlockJson[] }) => void>();
   const taskEditHandlers = new Set<(e: { id: string; blockId: string; edit: TaskEdit }) => void>();
-  // Wie open_docs.rs, nur mit einem Fenster: Änderungen von außen an offenen Dokumenten, die eine
-  // Speicherung nachträgt, bis sie sie enthält.
+  // Wie open_docs.rs, nur mit einem Fenster: Änderungen von außen an offenen Dokumenten, die eine Speicherung nachträgt,
+  // bis der Editor ein Paar mit ihnen hat. Die Namen sind dieselben.
+  interface Waiting {
+    /** Der Editor zeigte die Änderung schon; `entry`: womit er sie sandte (`null`: Er nannte den Block nicht). */
+    shown?: { entry: EditedBlock | null };
+    without?: string;
+    offered: { heads: string; stored: BlockJson }[];
+  }
   // `at`: Nummer der Speicherung, die sie geschrieben hat (`null`: es war nichts zu schreiben). `prior`: was man davor
   // von dem Block kennen musste, damit einem nur diese Änderung fehlt.
-  type PendingOp = { at: number | null; prior: number[] } & ({ kind: 'append'; blocks: BlockJson[] } | { kind: 'task'; blockId: string; edit: TaskEdit });
+  type PendingOp = { at: number | null; prior: number[]; waiting: Map<string, Waiting> } & ({ kind: 'append'; blocks: BlockJson[] } | { kind: 'task'; blockId: string; edit: TaskEdit });
+  type NewOp = PendingOp extends infer O ? (O extends PendingOp ? Omit<O, 'waiting'> : never) : never;
+  type Fate = { op: PendingOp; block: string } & ({ kind: 'done' } | { kind: 'shown'; entry: EditedBlock | null } | { kind: 'added'; sent: BlockJson | null });
   const pendingOps = new Map<string, PendingOp[]>();
-  const addPending = (id: string, op: PendingOp) => {
+  const addPending = (id: string, op: NewOp) => {
     let prior = op.prior;
     const list = (pendingOps.get(id) ?? []).filter((p) => {
       const overtaken = op.kind === 'task' && p.kind === 'task' && p.blockId === op.blockId && p.edit.kind === op.edit.kind;
@@ -215,59 +221,124 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       if (overtaken) prior = prior.flatMap((x) => (x === p.at ? p.prior : [x]));
       return !overtaken;
     });
-    pendingOps.set(id, [...list, { ...op, prior }]);
+    const ids = op.kind === 'task' ? [op.blockId] : [...flatIds(op.blocks).keys()];
+    pendingOps.set(id, [...list, { ...op, prior, waiting: new Map(ids.map((x) => [x, { offered: [] }])) }]);
   };
-  const concerns = (op: PendingOp, blockId: string) => (op.kind === 'task' ? op.blockId === blockId : flatIds(op.blocks).has(blockId));
-  /**
-   * Fehlt dem Editor von einem Block nur, was hier aussteht, gehört es danach zu seinem Ausgangsstand
-   * (Rust: `merge_pending_from`). `null`: Ihm fehlt mehr oder nichts.
-   */
-  const advance = (id: string, e: EditedBlock): EditedBlock | null => {
-    let at = e;
-    for (const op of pendingOps.get(id) ?? []) {
-      const { heads, before } = at;
-      if (op.at === null || !concerns(op, e.id) || knows(heads, op.at) || !op.prior.every((x) => knows(heads, x))) continue;
-      const block: BlockJson | null = op.kind === 'append' ? (before ?? flatBlocks(op.blocks).get(e.id)!) : before && { ...before, ...applyTaskEdit(before, op.edit) };
-      if (block) at = { id: e.id, heads: withWrite(heads, op.at), before: block };
-    }
-    return at === e ? null : at;
-  };
-  /**
-   * Trägt ausstehende Änderungen in `blocks` nach; erledigte fallen weg. `lacking`: Blöcke, deren Änderung dem
-   * Fenster noch fehlt.
-   */
-  const mergePending = (id: string, input: BlockJson[], base?: SaveBase): { blocks: BlockJson[]; lacking: Set<string> } => {
-    const lacking = new Set<string>();
-    const list = pendingOps.get(id);
-    if (!list) return { blocks: input, lacking };
-    const marks = new Map([...(base?.edited ?? []), ...(base?.removed ?? [])].map((e) => [e.id, e.heads]));
-    let blocks = clone(input);
-    const left = list.filter((op) => {
-      if (op.kind === 'append') {
-        const have = flatIds(blocks);
-        const missing = op.blocks.filter((b) => !have.has(b.id));
-        blocks = [...blocks, ...clone(missing)];
-        return missing.length > 0;
-      }
-      // Aus einem Ergebnis übernommen: Was der Editor zeigt, gilt.
-      if (op.at !== null && marks.has(op.blockId) && knows(marks.get(op.blockId)!, op.at)) return false;
-      let keep = false;
-      const visit = (bs: BlockJson[]): BlockJson[] =>
-        bs.map((b) => {
-          if (b.id === op.blockId) {
-            if (taskEditApplied(b, op.edit)) return b;
-            keep = true;
-            lacking.add(b.id);
-            return { ...b, ...applyTaskEdit(b, op.edit) };
-          }
-          return { ...b, children: visit(b.children ?? []) };
-        });
-      blocks = visit(blocks);
-      return keep;
-    });
+  const dropFinished = (id: string, list: PendingOp[]) => {
+    const left = list.filter((op) => op.waiting.size > 0);
     if (left.length) pendingOps.set(id, left);
     else pendingOps.delete(id);
-    return { blocks, lacking };
+  };
+  /** Ändert die Aufgabe; `null`: steht schon so da oder fehlt. */
+  const applied = (blocks: BlockJson[], blockId: string, edit: TaskEdit): BlockJson[] | null => {
+    const task = findBlock(blocks, blockId);
+    if (!task || taskEditApplied(task, edit)) return null;
+    const visit = (bs: BlockJson[]): BlockJson[] => bs.map((b) => ({ ...b, ...(b.id === blockId ? applyTaskEdit(b, edit) : {}), children: visit(b.children ?? []) }));
+    return visit(blocks);
+  };
+  const withMissing = (blocks: BlockJson[], appended: BlockJson[]) => [...blocks, ...clone(appended.filter((b) => !findBlock(blocks, b.id)))];
+  /** Ohne Ausgangsstand: trägt Fehlendes nach; was schon drin ist, kennt der Editor. */
+  const mergePending = (id: string, input: BlockJson[]): BlockJson[] => {
+    let blocks = input;
+    const list = pendingOps.get(id) ?? [];
+    for (const op of list) {
+      const next = op.kind === 'task' ? applied(blocks, op.blockId, op.edit) : withMissing(blocks, op.blocks);
+      const missing = next !== null && (op.kind === 'task' || next.length > blocks.length);
+      if (missing) blocks = next;
+      else op.waiting.clear();
+    }
+    dropFinished(id, list);
+    return blocks;
+  };
+  /** Steckt die Änderung schon in diesem Paar? */
+  const isIn = (op: PendingOp, e: EditedBlock, w: Waiting): boolean => {
+    if (op.kind === 'append' || e.heads === null) return e.heads !== null;
+    const offered = w.offered.find((o) => o.heads === e.heads);
+    if (e.heads === w.without) return e.before !== null && (taskEditApplied(e.before, op.edit) || (!!offered && blockKey(e.before) === blockKey(offered.stored)));
+    return !!offered || (op.at !== null && knows(e.heads, op.at));
+  };
+  /** Fehlt dem Block nur diese Änderung, gehört sie danach zu seinem Ausgangsstand. */
+  const advance = (op: PendingOp, e: EditedBlock, w: Waiting, sent: EditedBlock): EditedBlock => {
+    const known = e.heads !== null && e.heads === w.without;
+    const direct = known || (op.at !== null && !knows(e.heads, op.at) && op.prior.every((x) => knows(e.heads, x)));
+    const heads = direct && !known ? withWrite(e.heads, op.at!) : e.heads;
+    if (op.kind === 'append') return e.before || !direct ? e : { ...e, heads, before: flatBlocks(op.blocks).get(e.id)! };
+    const shown = !!w.shown?.entry && w.shown.entry.heads === sent.heads;
+    return e.before && (direct || shown) ? { ...e, heads, before: { ...e.before, ...applyTaskEdit(e.before, op.edit) } } : e;
+  };
+  /** Mit Ausgangsstand. Vermerkt wird erst mit `settle`. */
+  const mergePendingFrom = (id: string, input: BlockJson[], given: SaveBase) => {
+    let blocks = input;
+    const list = pendingOps.get(id) ?? [];
+    const base = { ...given, edited: [...given.edited], removed: [...given.removed] };
+    const entryOf = (block: string) => [...base.edited, ...base.removed].find((e) => e.id === block);
+    const seen = new Map<string, number>();
+    list.forEach((op, i) =>
+      op.waiting.forEach((w, block) => {
+        const [entry, now] = [entryOf(block), findBlock(input, block)];
+        if (entry ? isIn(op, entry, w) : now && w.offered.some((o) => blockKey(o.stored) === blockKey(now))) seen.set(block, i);
+      }),
+    );
+    const past = (i: number, block: string) => (seen.get(block) ?? -1) >= i;
+    // Zurückgenommenes sieht aus wie unverändert; der Editor nennt es darum nicht.
+    list.forEach((op, i) =>
+      op.waiting.forEach((w, block) => {
+        if (past(i, block) || entryOf(block)) return;
+        const now = findBlock(input, block);
+        const entry = w.shown?.entry;
+        if (op.kind === 'append') {
+          const shown = [...op.waiting].some(([x, o]) => o.shown || findBlock(input, x));
+          if (!now && shown) base.removed.push({ id: block, heads: null, before: null });
+        } else if (now && entry?.before && !taskEditApplied(now, op.edit) && blockKey(now) === blockKey(entry.before)) base.edited.push(entry);
+      }),
+    );
+    const listed = new Map([...base.edited, ...base.removed].map((e) => [e.id, e]));
+    const fates: Fate[] = [];
+    let added = false;
+    list.forEach((op, i) => {
+      if (op.kind === 'append' && [...op.waiting].every(([x, w]) => !w.shown && !past(i, x) && !findBlock(blocks, x))) {
+        blocks = withMissing(blocks, op.blocks);
+        added = true;
+        op.waiting.forEach((_, block) => fates.push({ op, block, kind: 'added', sent: null }));
+        return;
+      }
+      op.waiting.forEach((w, block) => {
+        if (past(i, block)) return void fates.push({ op, block, kind: 'done' });
+        const sent = listed.get(block);
+        if (sent) for (const l of [base.edited, base.removed]) l.forEach((e, k) => e.id === block && (l[k] = advance(op, e, w, sent)));
+        const now = findBlock(blocks, block);
+        const next = op.kind === 'task' && !w.shown ? applied(blocks, block, op.edit) : null;
+        if (next) {
+          blocks = next;
+          added = true;
+          fates.push({ op, block, kind: 'added', sent: now });
+        } else fates.push(now ? { op, block, kind: 'shown', entry: sent ?? null } : { op, block, kind: 'done' });
+      });
+    });
+    /** `null`: gescheitert. Erledigt ist eine Änderung erst mit einem Paar, das sie enthält. */
+    const settle = (res: SaveResult | null) => {
+      for (const f of fates) {
+        const w = f.op.waiting.get(f.block)!;
+        const named = res?.saved?.[f.block];
+        const stored = res?.merged ? findBlock(res.merged.blocks, f.block) : null;
+        let done = f.kind === 'done' && res !== null;
+        if (f.kind === 'shown') {
+          w.shown = { entry: f.entry };
+          done = named !== undefined;
+        } else if (f.kind === 'added' && named !== undefined) {
+          w.without = named;
+          done = !!f.sent && !!stored && blockKey(f.sent) === blockKey(stored);
+        }
+        if (done) f.op.waiting.delete(f.block);
+        else {
+          if (res && listed.has(f.block)) w.offered = [];
+          const heads = res?.merged?.heads.blocks[f.block];
+          if (heads !== undefined && stored && !w.offered.some((o) => o.heads === heads)) w.offered.push({ heads, stored: { ...stored, children: [] } });
+        }
+      }
+      dropFinished(id, list);
+    };
+    return { blocks, base, added, settle };
   };
   /** Aufgaben-Änderung von außen speichern; ist das Dokument offen, dem Editor melden. */
   const editTask = async (documentId: string, blockId: string, edit: TaskEdit) => {
@@ -291,7 +362,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     }
     return res;
   };
-  const handlers = new Map<string, Set<() => void>>();
+  const handlers = new Map<string, Set<(payload: string) => void>>();
   const calls: string[] = [];
   const agentLog: AgentLogEntry[] = [];
   const openDocuments = new Map<string, number>();
@@ -353,7 +424,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     for (const b of new Uint8Array(bytes)) h = Math.imul(h ^ b, 16777619);
     return (h >>> 0).toString(16).padStart(8, '0').repeat(8);
   };
-  const subscribe = (event: string, h: () => void) => {
+  const subscribe = (event: string, h: (payload: string) => void) => {
     if (!handlers.has(event)) handlers.set(event, new Set());
     handlers.get(event)!.add(h);
     return () => {
@@ -407,6 +478,12 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     return m.kind === 'topic' ? null : anchorLabel(m.anchorAt, m.anchorTz);
   };
   let writes = 0;
+  let failNext = false;
+  const mayFail = () => {
+    if (!failNext) return;
+    failNext = false;
+    throw new Error('Datenbankfehler: Speichern gescheitert');
+  };
   const conflicts: MemoryConflict[] = [];
   const conflict = (id: string, block: string | null, others: Other[]) => conflicts.push(...others.map((o) => clone({ id, block, ...o })));
   const headsOf = (e: Entry): DocumentHeads => ({
@@ -418,7 +495,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const store = (e: Entry, blocks: BlockJson[], by: string | null = null): SaveResult => {
     const before = flatIds(e.blocks);
     const after = flatIds(blocks);
-    const res: SaveResult = { created: [], updated: [], deleted: [], structureChanged: structureOf(e.blocks) !== structureOf(blocks) };
+    const res: SaveResult = { created: [], updated: [], deleted: [], structureChanged: structureKey(e.blocks) !== structureKey(blocks) };
     after.forEach((v, k) => {
       if (!before.has(k)) res.created.push(k);
       else if (before.get(k) !== v) res.updated.push(k);
@@ -454,14 +531,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     stamp(e.stamps.meta, ['deletedAt'], ++writes, null);
   };
   /** Wie `Store::save_document_from`, nur mit den sichtbaren Regeln je Feld. */
-  const storeFrom = (e: Entry, input: BlockJson[], given: SaveBase): SaveResult => {
+  const storeFrom = (e: Entry, input: BlockJson[], blocks: BlockJson[], base: SaveBase): SaveResult => {
     const id = e.meta.id;
-    parseMark(given.meta);
-    // Vor dem Nachtragen: Danach gilt als erledigt, was der Editor schon mitschickt.
-    const moved = new Map([...given.edited, ...given.removed].map((x) => [x.id, advance(id, x)]));
-    const { blocks, lacking } = mergePending(id, input, given);
-    const entry = (x: EditedBlock) => moved.get(x.id) ?? x;
-    const base = { ...given, edited: given.edited.map(entry), removed: given.removed.map(entry) };
+    parseMark(base.meta);
     const sent = flatBlocks(blocks);
     const own = (b: BlockJson | null | undefined): Fields => (b ? blockFields(b) : {});
     const wrong = base.edited.find((x) => !sent.has(x.id)) ?? base.removed.find((x) => sent.has(x.id));
@@ -498,31 +570,31 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     }
     const next = base.structure === null ? arrange(content, e.blocks, blocks) : arrange(content, blocks, e.blocks);
     if (trashed) setDeleted(e, null);
-    const [orderBefore, lastWrite] = [structureOf(e.blocks), e.lastWrite];
+    const [orderBefore, lastWrite] = [structureKey(e.blocks), e.lastWrite];
     const res = store(e, next);
     const saved: Record<string, string> = {};
-    // Dem Fenster fehlt noch etwas: Dann kennt es das auch weiter nicht.
-    const heads = (x: EditedBlock) => (lacking.has(x.id) ? given.edited.find((g) => g.id === x.id)!.heads : x.heads);
     for (const x of written) {
       // Bleibt ein drüben geänderter Block trotz des Löschens stehen, ist nichts geschrieben: Die Marke lernt nichts dazu.
-      const mark = e.lastWrite === lastWrite ? (heads(x) ?? markOf(undefined)) : withWrite(heads(x), e.lastWrite);
+      const mark = e.lastWrite === lastWrite ? (x.heads ?? markOf(undefined)) : withWrite(x.heads, e.lastWrite);
       const stamps = e.stamps.blocks.get(x.id);
-      saved[x.id] = stamps && !lacking.has(x.id) && knowsAll(mark, stamps) ? markOf(stamps) : mark;
+      saved[x.id] = stamps && knowsAll(mark, stamps) ? markOf(stamps) : mark;
     }
+    // Schon so da: genannt nur, wenn der Editor alles davon kannte.
+    const now = flatBlocks(next);
     for (const x of base.edited) {
-      const asSent = moved.get(x.id) && !lacking.has(x.id) && !changedFields(own(x.before), own(sent.get(x.id))).length;
-      if (asSent) saved[x.id] ??= x.heads!;
+      const [there, stamps] = [now.get(x.id), e.stamps.blocks.get(x.id)];
+      if (there && stamps && knowsAll(x.heads, stamps) && blockKey(there) === blockKey(sent.get(x.id)!)) saved[x.id] ??= markOf(stamps);
     }
     if (Object.keys(saved).length) res.saved = saved;
-    if (base.structure !== null && orderBefore !== structureOf(blocks)) res.savedStructure = markOf(e.stamps.structure);
-    if (trashed || contentKey(withChildren(input)) !== contentKey(withChildren(next))) {
+    if (base.structure !== null && orderBefore !== structureKey(blocks)) res.savedStructure = markOf(e.stamps.structure);
+    if (trashed || documentKey(input) !== documentKey(next)) {
       res.merged = { title: e.meta.title, blocks: clone(next), heads: headsOf(e) };
     }
     return res;
   };
   const foreignEdit = (id: string, blocks: BlockJson[], device = 'Anderes Gerät') => {
     store(get(id), blocks, device);
-    emit('documents-changed');
+    emit('documents-changed', id);
   };
   const metaOf = (e: Entry): DocumentMeta => {
     const ex = extractBlocks(e.blocks, personName, docTitle);
@@ -580,9 +652,23 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return { ...metaOf(e), blocks: clone(e.blocks), heads: headsOf(e) };
     },
     async saveDocument(id, input, base) {
-      if (base) return storeFrom(get(id), input, base);
-      const { blocks } = mergePending(id, input);
-      return storeWhole(get(id), blocks);
+      const e = get(id);
+      if (!base) {
+        const blocks = mergePending(id, input);
+        mayFail();
+        return storeWhole(e, blocks);
+      }
+      const pending = mergePendingFrom(id, input, base);
+      try {
+        mayFail();
+        const res = storeFrom(e, input, pending.blocks, pending.base);
+        if (pending.added) res.merged ??= { title: e.meta.title, blocks: clone(e.blocks), heads: headsOf(e) };
+        pending.settle(res);
+        return res;
+      } catch (error) {
+        pending.settle(null);
+        throw error;
+      }
     },
     async setTitle(id, title, base) {
       const e = get(id);
@@ -818,8 +904,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async showInMain() {},
     onOpenInMain: () => () => {},
     async setWindowTitle() {},
-    async notifyDocumentsChanged() {
-      emit('documents-changed');
+    async notifyDocumentsChanged(id) {
+      emit('documents-changed', id);
     },
     async discardIfEmpty(id) {
       const e = docs.get(id);
@@ -1093,7 +1179,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async setAgentPort() {
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
-    onDocumentsChanged: (h) => subscribe('documents-changed', () => h('')),
+    onDocumentsChanged: (h) => subscribe('documents-changed', h),
     async listCalendars() {
       return clone(calendars.map((c) => ({ ...c, events: calendarEventList.filter((e) => e.calendarId === c.id).length })));
     },
@@ -1208,7 +1294,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         // Ohne sein Wissen dorthin gelegt: Eine Bearbeitung holt sie zurück.
         const known = !base || knows(base.heads, e.stamps.get('deletedAt')?.at ?? 0);
         if (known) throw new Error(`Ungültig: Person ${id} liegt im Papierkorb`);
-        if (valueKey(before) !== valueKey(d)) setPersonDeleted(e, null);
+        if (exactKey(before) !== exactKey(d)) setPersonDeleted(e, null);
       }
       if (base) {
         const r = applyInput({ ...now }, e.stamps, { ...before }, { ...d }, base.heads);
@@ -1309,7 +1395,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   /** Für Tests: so tun, als wäre das systemweite Kürzel gedrückt worden. */
   const triggerQuickNote = (at: number) => quickNoteHandlers.forEach((h) => h(at));
   const triggerQuickTask = (at: number) => quickTaskHandlers.forEach((h) => h(at));
-  const emit = (event: string) => handlers.get(event)?.forEach((h) => h());
+  const emit = (event: string, payload = '') => handlers.get(event)?.forEach((h) => h(payload));
   const recordAgentCall = (entry: Omit<AgentLogEntry, 'id'>) => {
     agentLog.unshift({ ...clone(entry), id: agentLog.length + 1 });
     emit('agent-activity');
@@ -1322,5 +1408,5 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     emit('calendar-changed');
     return clone(c);
   };
-  return Object.assign(api, { exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, endPairing, testing: { foreignEdit, conflicts } });
+  return Object.assign(api, { exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, endPairing, testing: { foreignEdit, conflicts, failNextSave: () => void (failNext = true) } });
 }

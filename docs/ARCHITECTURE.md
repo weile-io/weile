@@ -463,9 +463,18 @@ sidebar is dropped for that time, because three columns would get too narrow.
   other device had taken back. So each pending change notes the block's mark before and after it
   (`OpenDocs::note_step`, under the same library lock). If the block in `SaveBase` has the mark from before,
   `merge_pending_from` moves mark **and** `before` past the change; otherwise something else came in between, and the
-  core's rules apply. If the window sent the change itself, `saved` contains the mark for it, so taking it back later
-  counts as an edit. If the window did not have it yet, the result contains `merged`. `saved` and `merged` can then name
-  the same mark for the block, with and without the change; `before` tells which one the editor took.
+  core's rules apply. If the window did not have the change yet, the result contains `merged`. `saved` and `merged` can
+  then name the same mark for the block, with and without the change; `before` tells which one the editor took.
+  - *When it is settled:* per window, only after a save **succeeded** and the window got a pair that contains the change.
+    `merge_pending_from` notes nothing itself; `saved` or `save_failed` does so afterwards. Settling it earlier (a save
+    that failed, or one that still lacked a second change) left the editor with its old pair, and unticking then read as
+    "not edited" and was lost.
+  - *What a window showed* is noted with the entry it sent, also after a failed save, and the change is not re-applied
+    there again. If the user takes it back before the retry, the block equals its old `before` and the editor does not
+    list it (an appended block is just missing); `merge_pending_from` then adds the entry to `SaveBase`. `saved` can
+    therefore name blocks the editor did not list.
+  - *Limit:* a save that fails before it reaches the command leaves no such note. A tick adopted and taken back in
+    between is then set again, and `merged` shows it.
 - **Due date** is a custom inline content type `due` (`props: { at, allDay, tz }`) in the task's
   text, built like `tag`. `at` in ms UTC, for `allDay` the start of the local day; `tz` is the
   zone in which the due date is meant (for the export). Rust derives `tasks.due_at`/`due_all_day`
@@ -1496,15 +1505,20 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
     replace the unseen text.
   - *Mark and content are one pair:* the mark and what the editor showed (`before`, for a title or a person the old
     value, for the order the order it started from) describe the same state and are only ever replaced together. An old
-    mark with a newer `before` describes a state that never existed, and an input can then be lost without a row. So a
-    block that is not in `saved` (nothing had to be written, it already read so) keeps mark **and** `before`; the next
-    save sends that change again together with the new one. `set_title_from` and `update_person_from` return the
+    mark with a newer `before` describes a state that never existed, and an input can then be lost without a row.
+    If nothing had to be written because a block already read as sent, `saved` names it only if its mark was the current
+    one. Otherwise it is missing and keeps mark **and** `before`; the next save sends that change again together with the
+    new one. Naming it with the current mark anyway was tried and lost inputs: both devices tick, the other one unticks,
+    typing here then dropped this tick; and deleting the block removed a version the editor had never seen. A removed
+    block that is missing in `saved` was already gone: it keeps its mark and gets `before: null`, so inserting it again
+    (undo) counts as an input. `src/lib/editBase.ts` builds and replaces these pairs. `set_title_from` and `update_person_from` return the
     current content with its mark: take both or neither, also when nothing was written.
   - *Commands:* `save_document`, `set_title` and `update_person` take an optional `base`; without it they behave as
     before. `get_document` and `get_person` read content and marks under one lock. Marks never come alone:
     `set_title`/`update_person` return them with the title or the person, and `merged` contains the title that belongs
     to `heads.meta`. The in-memory API follows the visible rules per field (`src/api/memoryMarks.ts`), without a version
-    graph; `testing.foreignEdit` acts as another device, `testing.conflicts` lists what stayed selectable.
+    graph; `testing.foreignEdit` acts as another device, `testing.conflicts` lists what stayed selectable,
+    `testing.failNextSave` makes one save fail.
   - *A version named by the mark is missing here* (cut-off package): the new version names it anyway and stores the
     current state with the input. Until the base arrives it claims every field, afterwards those that differ from it.
     That can give one conflict more, never a loss.

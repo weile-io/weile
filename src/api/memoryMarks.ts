@@ -1,6 +1,6 @@
 // Marken der In-Memory-API: die sichtbaren Regeln des Kerns je Feld (docs/ARCHITECTURE.md 6.21a), ohne Versionsgraph.
 // Jeder Schreibvorgang hat eine Nummer; jedes Feld merkt sich die letzte. Eine Marke sagt, welche Nummern jemand kennt.
-import { valueKey } from '../lib/blocks';
+import { exactKey } from '../lib/blocks';
 import type { BlockJson } from './types';
 
 export type Fields = Record<string, unknown>;
@@ -46,7 +46,7 @@ export const knowsAll = (heads: string | null, stamps: Stamps): boolean => [...s
 /** Felder eines Blocks (ohne Kinder), wie der Kern sie zusammenführt. */
 export function blockFields(b: BlockJson): Fields {
   const props = Object.entries(b.props ?? {}).map(([k, v]) => [`props.${k}`, v]);
-  return { type: b.type, content: b.content, ...Object.fromEntries(props) };
+  return { type: b.type, content: b.content ?? undefined, ...Object.fromEntries(props) };
 }
 
 export function blockOf(id: string, f: Fields): BlockJson {
@@ -56,7 +56,7 @@ export function blockOf(id: string, f: Fields): BlockJson {
 
 /** Felder, in denen `a` und `b` sich unterscheiden. */
 export const changedFields = (a: Fields, b: Fields): string[] =>
-  [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => valueKey(a[k]) !== valueKey(b[k]));
+  [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => exactKey(a[k]) !== exactKey(b[k]));
 
 export function stamp(stamps: Stamps, keys: string[], at: number, by: string | null) {
   keys.forEach((k) => stamps.set(k, { at, by }));
@@ -77,12 +77,12 @@ export function applyInput(now: Fields, stamps: Stamps, before: Fields, input: F
   parseMark(heads); // eine unlesbare ist immer ein Fehler
   const next = { ...now };
   const others: Other[] = [];
-  const written = changedFields(before, input).filter((k) => valueKey(now[k]) !== valueKey(input[k]));
+  const written = changedFields(before, input).filter((k) => exactKey(now[k]) !== exactKey(input[k]));
   for (const k of written) {
     const last = stamps.get(k);
     const unseen = last !== undefined && !knows(heads, last.at);
     // Drüben geändert und zurückgenommen zählt auch; ein anderes Fenster hier nicht.
-    if (unseen && (last.by !== null || valueKey(now[k]) !== valueKey(before[k]))) others.push({ field: k, value: now[k], device: last.by });
+    if (unseen && (last.by !== null || exactKey(now[k]) !== exactKey(before[k]))) others.push({ field: k, value: now[k], device: last.by });
     next[k] = input[k];
   }
   return { next, written, others };

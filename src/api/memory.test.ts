@@ -1,7 +1,8 @@
 import { emptyPerson, personData } from '../lib/people';
-import type { BlockJson, LoadedDocument, SaveBase } from './types';
+import type { BlockJson, LoadedDocument, SaveBase, SaveResult } from './types';
 import { createMemoryApi } from './memory';
-import { extractBlocks } from '../lib/blocks';
+import { applyTaskEdit, extractBlocks } from '../lib/blocks';
+import { editBase, mergedBase, saveBase, savedBase } from '../lib/editBase';
 
 const TZ = 'Europe/Berlin';
 const txt = (t: string) => ({ type: 'text', text: t, styles: {} });
@@ -233,6 +234,141 @@ describe('Speichern mit Ausgangsstand', () => {
     await api.saveDocument(id, [task('t', 'Milch'), task('u', 'Brot und Butter')], next);
     expect((await api.getDocument(id)).blocks).toEqual([task('t', 'Milch'), task('u', 'Brot und Butter')]);
     expect(api.testing.conflicts).toEqual([]);
+  });
+
+  /** Ein Editor, der bei seinem Inhalt bleibt. */
+  const editor = async (...blocks: BlockJson[]) => {
+    const { api, id, doc } = await open(...blocks);
+    let now = editBase(doc);
+    const send = async (sent: BlockJson[]) => {
+      const given = saveBase(now, sent);
+      const r = await api.saveDocument(id, sent, given);
+      now = savedBase(now, sent, given, r);
+      return r;
+    };
+    const fail = async (sent: BlockJson[]) => {
+      api.testing.failNextSave();
+      const before = await api.getDocument(id);
+      await expect(send(sent)).rejects.toThrow(/Datenbankfehler/);
+      expect(await api.getDocument(id)).toEqual(before);
+    };
+    const adopt = (r: SaveResult) => (now = mergedBase(now, r.merged!));
+    return { api, id, send, fail, adopt, stored: async () => (await api.getDocument(id)).blocks };
+  };
+  const DUE = { at: 1_800_000_000_000, allDay: true, tz: TZ };
+  const due = (b: BlockJson): BlockJson => ({ ...b, ...applyTaskEdit(b, { kind: 'due', due: DUE }) });
+
+  it('ein in einer gescheiterten Speicherung übernommener Haken lässt sich zurücknehmen', async () => {
+    const e = await editor(task('t', 'Milch'));
+    await e.api.setTaskChecked(e.id, 't', true);
+    await e.fail([task('t', 'Milch', true)]);
+    const r = await e.send([task('t', 'Milch', true)]);
+    expect(r.saved).toEqual({ t: (await e.api.getDocument(e.id)).heads.blocks.t });
+    await e.send([task('t', 'Milch')]);
+    expect(await e.stored()).toEqual([task('t', 'Milch')]);
+    expect(e.api.testing.conflicts).toEqual([]);
+  });
+
+  it('vor der Wiederholung zurückgenommen, wird der Haken nicht wieder gesetzt', async () => {
+    for (const text of ['Milch', 'Milch und Brot']) {
+      const e = await editor(p('a', txt('eins')), task('t', 'Milch'));
+      await e.api.setTaskChecked(e.id, 't', true);
+      await e.fail([p('a', txt('eins')), task('t', 'Milch', true)]);
+      await e.send([p('a', txt('zwei')), task('t', text)]);
+      expect(await e.stored()).toEqual([p('a', txt('zwei')), task('t', text)]);
+      expect((await e.send([p('a', txt('drei')), task('t', text)])).merged).toBeUndefined();
+      expect(await e.stored()).toEqual([p('a', txt('drei')), task('t', text)]);
+      expect(e.api.testing.conflicts).toEqual([]);
+    }
+  });
+
+  it('zwei ausstehende Änderungen, nacheinander übernommen, lassen sich zurücknehmen', async () => {
+    for (const early of [false, true]) {
+      const e = await editor(task('t', 'Milch'));
+      await e.api.setTaskChecked(e.id, 't', true);
+      await e.api.setTaskDue(e.id, 't', DUE);
+      await e.send([task('t', 'Milch', true)]);
+      expect(await e.stored()).toEqual([due(task('t', 'Milch', true))]);
+      await e.send([early ? task('t', 'Milch') : due(task('t', 'Milch', true))]);
+      await e.send([due(task('t', 'Milch'))]);
+      expect(await e.stored()).toEqual([due(task('t', 'Milch'))]);
+      expect(e.api.testing.conflicts).toEqual([]);
+    }
+  });
+
+  it('ein angehängter Block lässt sich nach einer gescheiterten Speicherung löschen', async () => {
+    for (const retry of [true, false]) {
+      const e = await editor(p('a', txt('eins')));
+      await e.api.appendBlocks(e.id, [task('t', 'Milch')]);
+      await e.fail([p('a', txt('eins')), task('t', 'Milch')]);
+      if (retry) await e.send([p('a', txt('eins')), task('t', 'Milch')]);
+      await e.send([p('a', txt('eins'))]);
+      await e.send([p('a', txt('zwei'))]);
+      expect(await e.stored()).toEqual([p('a', txt('zwei'))]);
+      expect(e.api.testing.conflicts).toEqual([]);
+    }
+  });
+
+  it('Fälligkeit und Getipptes nach einer gescheiterten Speicherung ergeben keinen Konflikt', async () => {
+    const e = await editor(task('t', 'Milch'));
+    await e.api.setTaskDue(e.id, 't', DUE);
+    await e.fail([due(task('t', 'Milch'))]);
+    const typed = { ...due(task('t', 'Milch')), content: [txt('Frische '), ...(due(task('t', 'Milch')).content as unknown[])] };
+    await e.send([typed]);
+    expect(await e.stored()).toEqual([typed]);
+    expect(e.api.testing.conflicts).toEqual([]);
+  });
+
+  it('ein drüben zurückgenommener, aus `merged` übernommener Haken wird nicht wieder gesetzt', async () => {
+    const e = await editor(p('a', txt('eins')), task('t', 'Milch'));
+    await e.api.setTaskChecked(e.id, 't', true);
+    e.api.testing.foreignEdit(e.id, [p('a', txt('eins')), task('t', 'von dort')]);
+    e.adopt(await e.send([p('a', txt('zwei')), task('t', 'Milch')]));
+    const typed = [p('a', txt('zwei')), task('t', 'von dort!')];
+    await e.send(typed);
+    expect(await e.stored()).toEqual(typed);
+    expect(e.api.testing.conflicts).toEqual([]);
+  });
+
+  it('beiderseits gelöscht, ist Rückgängig eine Eingabe', async () => {
+    const e = await editor(p('a', txt('eins')), p('b', txt('zwei')));
+    e.api.testing.foreignEdit(e.id, [p('a', txt('eins'))]);
+    expect((await e.send([p('a', txt('eins'))])).saved).toBeUndefined();
+    await e.send([p('a', txt('eins')), p('b', txt('zwei'))]);
+    expect(await e.stored()).toEqual([p('a', txt('eins')), p('b', txt('zwei'))]);
+  });
+
+  it('stand die Eingabe durch eine fremde Fassung da, nennt `saved` den Block nicht', async () => {
+    const e = await editor(task('t', 'Milch'));
+    e.api.testing.foreignEdit(e.id, [task('t', 'Milch', true)]);
+    expect((await e.send([task('t', 'Milch', true)])).saved).toBeUndefined();
+  });
+
+  it('vergleicht so streng wie der Kern: `null` ist eine Angabe', async () => {
+    const at = (props: Record<string, unknown>): BlockJson => ({ ...p('a', txt('eins')), props });
+    const e = await editor(at({}));
+    expect((await e.send([at({ start: null })])).updated).toEqual(['a']);
+    expect(await e.stored()).toEqual([at({ start: null })]);
+    e.api.testing.foreignEdit(e.id, [at({})]);
+    const r = await e.send([at({ start: null })]);
+    expect(r.merged?.blocks).toEqual([at({})]);
+  });
+
+  it('`saved` und `merged` nennen dieselbe Marke, auch wenn dem Gesendeten eine Änderung fehlte', async () => {
+    const e = await editor(task('t', 'Milch'));
+    await e.api.setTaskChecked(e.id, 't', true);
+    const r = await e.send([task('t', 'Milch und Brot')]);
+    expect(r.saved!.t).toBe(r.merged!.heads.blocks.t);
+  });
+
+  it('`documents-changed` nennt die Notiz', async () => {
+    const e = await editor(p('a', txt('eins')));
+    const changed = vi.fn();
+    e.api.onDocumentsChanged(changed);
+    e.api.testing.foreignEdit(e.id, [p('a', txt('zwei'))]);
+    await e.api.notifyDocumentsChanged(e.id);
+    e.api.emit('documents-changed');
+    expect(changed.mock.calls).toEqual([[e.id], [e.id], ['']]);
   });
 
   it('Papierkorb: Eine Bearbeitung holt die Notiz zurück, außer der Editor wusste davon', async () => {

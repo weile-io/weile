@@ -149,6 +149,10 @@ impl Editor {
         // Marke und gezeigter Inhalt sind ein Paar: Wurde nichts geschrieben, bleiben beide.
         for e in base.edited.iter().chain(&base.removed) {
             let Some(mark) = r.saved.get(&e.id) else {
+                // Entfernt und schon nicht mehr da: Wieder eingefügt ist er eine neue Eingabe.
+                if base.removed.iter().any(|x| x.id == e.id) {
+                    self.known.insert(e.id.clone(), (e.heads.clone(), None));
+                }
                 continue;
             };
             self.over.extend(e.before.clone());

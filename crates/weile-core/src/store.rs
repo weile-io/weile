@@ -2044,6 +2044,11 @@ impl<'a> Saving<'a> {
         let known = basis.is_current() || (old.is_none() && before.is_none());
         let mark = if known {
             if old == Some(fb) {
+                // Er kannte alles: Gesendetes und Marke gehören zusammen. Sonst bleibt der Block ungenannt, siehe
+                // `SaveResult::saved`.
+                if let Some(heads) = &e.heads {
+                    self.result.saved.insert(e.id.clone(), heads.clone());
+                }
                 return Ok(true);
             }
             let (drafts, written) = self.put_block(&basis.object, fb, old)?;

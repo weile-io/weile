@@ -198,10 +198,15 @@ pub struct SaveResult {
     pub updated: Vec<String>,
     pub deleted: Vec<String>,
     pub structure_changed: bool,
-    /// Je geschriebenem (auch gelöschtem) Block die Marke für die nächste Bearbeitung, falls der Editor bei
-    /// seinem Inhalt bleibt. Sie bildet mit dem Gesendeten das neue Paar `heads`/`before`: `before` ist, was gesendet
-    /// wurde, nicht, was inzwischen im Editor steht. Für einen Block, der hier fehlt, war nichts zu schreiben: Der Editor
-    /// behält Marke **und** `before` und schickt seine Änderung wieder mit.
+    /// Die Marken für die nächste Bearbeitung, falls der Editor bei seinem Inhalt bleibt. Jede bildet mit dem Gesendeten
+    /// das neue Paar `heads`/`before`: `before` ist, was gesendet wurde (bei einem gelöschten Block nichts), nicht, was
+    /// inzwischen im Editor steht. Genannt ist jeder geschriebene (auch gelöschte) Block und jeder bearbeitete, für den
+    /// nichts zu schreiben war, wenn die Marke in `SaveBase` schon die jetzige war.
+    ///
+    /// Stand die Eingabe durch eine Fassung da, die der Editor nicht kennt, fehlt der Block hier: Mit deren Marke gölte
+    /// ein hier ebenfalls gesetzter Haken nicht mehr als Eingabe und ginge mit, wenn das andere Gerät seinen zurücknimmt.
+    /// Der Editor behält dann Marke **und** `before` und schickt seine Änderung wieder mit. Fehlt ein gelöschter Block,
+    /// gab es ihn schon nicht mehr: Er behält die Marke, `before` wird `None`; wieder eingefügt ist er eine neue Eingabe.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<BTreeMap<String, Heads>>"))]
     pub saved: BTreeMap<String, Heads>,

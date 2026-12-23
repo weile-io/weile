@@ -208,21 +208,25 @@ fn save_document<R: tauri::Runtime>(
             return s.save_document(&id, &blocks, now());
         };
         let pending = open.merge_pending_from(window.label(), &id, &mut blocks, &mut base);
-        let mut result = s.save_document_from(&id, &blocks, &base, now())?;
-        open.saved_without(&id, &pending, &result.saved);
-        if pending.added && result.merged.is_none() {
-            // Der Kern vergleicht mit den ergänzten Blöcken, das Fenster mit seinen.
-            let LoadedDocument { document, heads } = load_document(s, &id)?;
-            result.merged = Some(MergedDocument {
-                title: document.meta.title,
-                blocks: document.blocks,
-                heads,
-            });
+        let save = |s: &mut Store| {
+            let mut result = s.save_document_from(&id, &blocks, &base, now())?;
+            if pending.added && result.merged.is_none() {
+                // Der Kern vergleicht mit den ergänzten Blöcken, das Fenster mit seinen.
+                let LoadedDocument { document, heads } = load_document(s, &id)?;
+                result.merged = Some(MergedDocument {
+                    title: document.meta.title,
+                    blocks: document.blocks,
+                    heads,
+                });
+            }
+            Ok(result)
+        };
+        let result = save(s);
+        match &result {
+            Ok(result) => open.saved(window.label(), &id, &pending, result),
+            Err(_) => open.save_failed(window.label(), &id, &pending),
         }
-        for (block, mark) in pending.known {
-            result.saved.entry(block).or_insert(mark);
-        }
-        Ok(result)
+        result
     })
 }
 
@@ -535,16 +539,17 @@ fn archive_closed_tasks<R: tauri::Runtime>(
                 };
                 noted.push((doc.into(), b.clone(), open.add_pending(doc, op)));
             }
-        })?;
+        });
+        // Auch nach einem Fehler: Die Dokumente davor sind gespeichert.
         for (doc, from) in before {
-            let after = marks(s, &doc)?;
+            let Ok(after) = marks(s, &doc) else { continue };
             for (_, block, pending) in noted.iter().filter(|n| n.0 == doc) {
                 if let (Some(pending), Some(to)) = (pending, after.get(block)) {
                     open.note_step(&doc, *pending, block, from.get(block).cloned(), to.clone());
                 }
             }
         }
-        Ok(count)
+        count
     });
     // Bei einem Fehler war das zuletzt vermerkte Dokument das, dessen Speichern scheiterte.
     let failed = result.as_ref().err().and(noted.last().map(|n| n.0.clone()));
