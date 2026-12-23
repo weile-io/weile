@@ -1,6 +1,9 @@
 //! Messung der Prüfwerte an einer großen Bibliothek; läuft nur auf Wunsch:
 //! `cargo test --release -p weile-core --test sync_bench -- --ignored --nocapture`
 
+#[path = "property_run/editor.rs"]
+mod editor;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -279,4 +282,75 @@ fn versions_per_minute_of_typing() {
             );
         }
     }
+}
+
+/// Speichern einer langen Notiz mit und ohne Ausgangsstand, ohne Unbekanntes. Verglichen wird abwechselnd in zwei
+/// gleichen Notizen, einmal mit einem geänderten Block, einmal mit allen.
+#[test]
+#[ignore = "Messung"]
+fn save_document_from_of_a_long_note() {
+    const LONG: i64 = 1_700;
+    let dir = std::env::temp_dir().join(format!("weile-bench-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Store::open(&dir.join("weile.db"))
+        .unwrap()
+        .with_device("dev-a")
+        .unwrap();
+    let text = |i: i64, v: i64| Block {
+        id: format!("b{i}"),
+        kind: "paragraph".into(),
+        props: json!({"textColor": "default", "textAlignment": "left"}),
+        content: Some(json!([{
+            "type": "text",
+            "text": format!("Absatz {i}, Fassung {v}: ein Satz von üblicher Länge."),
+            "styles": {}
+        }])),
+        children: vec![],
+    };
+    let mut open = || {
+        let id = s.create_document(T0, "Europe/Berlin", None).unwrap().id;
+        let all: Vec<Block> = (0..LONG).map(|i| text(i, 0)).collect();
+        s.save_document(&id, &all, T0).unwrap();
+        editor::Editor::open(&s, &id)
+    };
+    let (mut plain, mut with_base) = (open(), open());
+    s.optimize();
+    let mut v = 0;
+    for (what, step, runs) in [("ein Block", LONG, 200), ("alle Blöcke", 1, 50)] {
+        let mut times = [vec![], vec![]];
+        for _ in 0..runs {
+            v += 1;
+            let now = T0 + v * LATER;
+            for i in (0..LONG).step_by(step as usize) {
+                plain.blocks[i as usize] = text(i, v);
+                with_base.blocks[i as usize] = text(i, v);
+            }
+            let base = with_base.base();
+            // Abwechselnd zuerst, damit keiner vom Vorgänger profitiert.
+            for with in [v % 2 == 0, v % 2 != 0] {
+                let start = Instant::now();
+                if with {
+                    let r = s
+                        .save_document_from(&with_base.id, &with_base.blocks, &base, now)
+                        .unwrap();
+                    times[1].push(start.elapsed());
+                    assert_eq!((r.saved.len(), &r.merged), (base.edited.len(), &None));
+                    with_base.saved(&base, &r);
+                } else {
+                    s.save_document(&plain.id, &plain.blocks, now).unwrap();
+                    times[0].push(start.elapsed());
+                }
+            }
+        }
+        let [a, b] = times.map(|mut t| {
+            t.sort();
+            t[t.len() / 2]
+        });
+        println!(
+            "{what}: save_document {a:.2?}, save_document_from {b:.2?} ({:+.1} %)",
+            (b.as_secs_f64() / a.as_secs_f64() - 1.0) * 100.0
+        );
+    }
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

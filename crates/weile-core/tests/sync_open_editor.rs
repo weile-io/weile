@@ -1,7 +1,11 @@
 //! Weiterarbeiten mit offenen Konflikten (Sync-Etappe 4): Nur Wählen und Löschen lösen sie auf.
 
+#[path = "property_run/editor.rs"]
+mod editor;
+
 use std::path::PathBuf;
 
+use editor::Editor;
 use serde_json::json;
 use weile_core::backup::Reason;
 use weile_core::*;
@@ -2110,4 +2114,774 @@ fn an_edit_between_two_cut_packages_keeps_a_moved_block() {
         end.retain(|b| b.len() == 1);
         assert_eq!(end, ["y", "x"], "nach {cut} Einträgen");
     }
+}
+
+// ------------------------------------------------------------------ Speichern mit Ausgangsstand
+//
+// `b` hat die Notiz offen; inzwischen kommt etwas von `a` an. Danach muss auf beiden dasselbe stehen.
+
+/// Dokument mit `base` auf zwei Geräten, auf `b` geöffnet.
+fn opened(base: &[Block]) -> (TempDir, Store, Store, Editor) {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, base, T0 + MIN).unwrap();
+    let b = twin(&a, &d.0, "dev-b");
+    let e = Editor::open(&b, &id);
+    (d, a, b, e)
+}
+
+/// `b` hat gespeichert: Prüfwerte in Ordnung, und `a` errechnet dasselbe.
+fn settled(a: &mut Store, b: &mut Store) {
+    arrives(b, a);
+    exchange(a, b);
+}
+
+/// `a` speichert ohne Ausgangsstand, `b` bekommt es.
+fn foreign(a: &mut Store, b: &mut Store, id: &str, blocks: &[Block], at: i64) {
+    a.save_document(id, blocks, at).unwrap();
+    pull(a, b);
+}
+
+fn version_count(s: &Store, id: &str, block: &str) -> usize {
+    s.block_history(id, block).unwrap().len()
+}
+
+#[test]
+fn foreign_block_is_not_deleted_by_an_old_editor() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins")]);
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[para("x", "eins"), para("y", "neu")],
+        T0 + 2 * MIN,
+    );
+    let r = e.put(&mut b, para("x", "zwei"), T0 + 3 * MIN);
+    let want = [para("x", "zwei"), para("y", "neu")];
+    let merged = r.merged.unwrap();
+    assert_eq!(merged.blocks, want);
+    assert_eq!(merged.heads, b.document_heads(&id).unwrap());
+    assert_eq!((r.updated, r.deleted), (vec!["x".to_string()], vec![]));
+    settled(&mut a, &mut b);
+    assert_eq!(blocks(&a, &id), want);
+    assert!(a.sync_conflicts().unwrap().is_empty());
+}
+
+#[test]
+fn other_blocks_take_the_foreign_text() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins"), para("y", "zwei")]);
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[para("x", "eins"), para("y", "zwei A")],
+        T0 + 2 * MIN,
+    );
+    let r = e.put(&mut b, para("x", "eins B"), T0 + 3 * MIN);
+    let want = [para("x", "eins B"), para("y", "zwei A")];
+    assert_eq!(r.merged.unwrap().blocks, want);
+    settled(&mut a, &mut b);
+    assert_eq!(blocks(&a, &id), want);
+    assert!(a.sync_conflicts().unwrap().is_empty());
+}
+
+#[test]
+fn same_block_becomes_a_conflict() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins")]);
+    let id = e.id.clone();
+    foreign(&mut a, &mut b, &id, &[para("x", "von A")], T0 + 2 * MIN);
+    e.put(&mut b, para("x", "von B"), T0 + 3 * MIN);
+    assert_eq!(blocks(&b, &id), [para("x", "von B")]);
+    let c = only(&b);
+    assert_eq!(value(&b, &c, &c.winner_uid), "von B");
+    assert_eq!(others(&b, &c), ["von A"]);
+    settled(&mut a, &mut b);
+    assert_eq!(blocks(&a, &id), [para("x", "von B")]);
+}
+
+/// Mit den Marken aus `saved` weiter, ohne den fremden Stand je übernommen zu haben: im Fenster und danach.
+#[test]
+fn same_block_conflict_survives_two_more_saves() {
+    for step in [SEC, MIN] {
+        let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins")]);
+        let id = e.id.clone();
+        foreign(&mut a, &mut b, &id, &[para("x", "von A")], T0 + 2 * MIN);
+        for (i, t) in ["von B", "von B!", "von B!!"].iter().enumerate() {
+            e.put(&mut b, para("x", t), T0 + 3 * MIN + i as i64 * step);
+            assert_eq!(blocks(&b, &id), [para("x", t)]);
+            assert_eq!(others(&b, &only(&b)), ["von A"]);
+            assert_eq!(texts(&b).len(), 2);
+            settled(&mut a, &mut b);
+        }
+    }
+}
+
+#[test]
+fn tick_here_text_there_is_no_conflict() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false)]);
+    let id = e.id.clone();
+    for (i, t) in ["zwei", "zwei!", "zwei!!", "zwei!!!"].iter().enumerate() {
+        let at = T0 + 2 * MIN + i as i64 * SEC;
+        foreign(&mut a, &mut b, &id, &[task("x", t, false)], at);
+    }
+    let r = e.put(&mut b, task("x", "eins", true), T0 + 3 * MIN);
+    let want = [task("x", "zwei!!!", true)];
+    assert_eq!(r.merged.unwrap().blocks, want);
+    settled(&mut a, &mut b);
+    assert_eq!(blocks(&a, &id), want);
+    assert!(a.sync_conflicts().unwrap().is_empty());
+}
+
+/// Der Editor kennt schon die erste Revision der fremden Fassung, `a` schreibt dieselbe dreimal fort.
+#[test]
+fn the_other_devices_version_was_continued() {
+    let (_d, mut a, mut b, e) = opened(&[task("x", "eins", false)]);
+    let id = e.id;
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "zwei", false)],
+        T0 + 2 * MIN,
+    );
+    let e = Editor::open(&b, &id);
+    let versions = version_count(&b, &id, "x");
+    for (i, t) in ["zwei!", "zwei!!", "zwei!!!"].iter().enumerate() {
+        let at = T0 + 2 * MIN + (i as i64 + 1) * SEC;
+        foreign(&mut a, &mut b, &id, &[task("x", t, false)], at);
+    }
+    assert_eq!(version_count(&b, &id, "x"), versions);
+    // Häkchen: beides gilt.
+    let before = b.sync_conflicts().unwrap();
+    assert!(before.is_empty());
+    e.clone().put(&mut b, task("x", "zwei", true), T0 + 3 * MIN);
+    assert_eq!(blocks(&b, &id), [task("x", "zwei!!!", true)]);
+    assert!(b.sync_conflicts().unwrap().is_empty());
+    settled(&mut a, &mut b);
+    // Text aus einem zweiten Fenster mit demselben alten Stand: strittig, und die Eingabe steht da.
+    e.clone()
+        .put(&mut b, task("x", "zwei B", false), T0 + 4 * MIN);
+    assert_eq!(blocks(&b, &id), [task("x", "zwei B", true)]);
+    assert_eq!(others(&b, &only(&b)), ["zwei!!!"]);
+    settled(&mut a, &mut b);
+}
+
+#[test]
+fn contested_text_and_a_tick_in_one_save() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false)]);
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "von A", false)],
+        T0 + 2 * MIN,
+    );
+    e.put(&mut b, task("x", "von B", true), T0 + 3 * MIN);
+    assert_eq!(blocks(&b, &id), [task("x", "von B", true)]);
+    let c = only(&b);
+    assert_eq!(others(&b, &c), ["von A"]);
+    settled(&mut a, &mut b);
+    a.resolve_conflict(&c, &c.other_uids[0], T0 + 4 * MIN)
+        .unwrap();
+    arrives(&a, &mut b);
+    assert_eq!(blocks(&b, &id), [task("x", "von A", true)]);
+}
+
+#[test]
+fn same_change_on_both_sides_is_no_conflict() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false)]);
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "zwei", true)],
+        T0 + 2 * MIN,
+    );
+    let versions = version_count(&b, &id, "x");
+    let r = e.put(&mut b, task("x", "zwei", true), T0 + 3 * MIN);
+    assert_eq!((r.updated, r.merged), (vec![], None));
+    assert_eq!(version_count(&b, &id, "x"), versions);
+    settled(&mut a, &mut b);
+    assert!(a.sync_conflicts().unwrap().is_empty());
+}
+
+/// Zwei Fassungen standen schon zur Wahl, als der Editor lud; eine dritte kommt dazu. Ersetzt wird nur die
+/// gezeigte.
+#[test]
+fn a_contested_edit_beside_an_open_conflict() {
+    let (_d, mut a, mut b, id) = text_conflict();
+    let mut e = Editor::open(&b, &id);
+    foreign(&mut a, &mut b, &id, &[para("x", "von A")], T0 + 4 * MIN);
+    e.put(&mut b, para("x", "von B"), T0 + 5 * MIN);
+    assert_eq!(blocks(&b, &id), [para("x", "von B")]);
+    assert_eq!(others(&b, &only(&b)), ["Variante A", "von A"]);
+    settled(&mut a, &mut b);
+}
+
+#[test]
+fn block_removed_here_edited_there_is_a_deleted_conflict() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins"), para("y", "zwei")]);
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[para("x", "eins"), para("y", "zwei A")],
+        T0 + 2 * MIN,
+    );
+    let r = e.remove(&mut b, "y", T0 + 3 * MIN);
+    let want = [para("x", "eins"), para("y", "zwei A")];
+    assert_eq!(r.merged.unwrap().blocks, want);
+    assert!(r.deleted.is_empty());
+    let c = only(&b);
+    assert_eq!((c.kind.as_str(), c.target.as_str()), ("deleted", "y"));
+    settled(&mut a, &mut b);
+    // Die Löschung gewählt: weg.
+    a.resolve_conflict(&c, &c.other_uids[0], T0 + 4 * MIN)
+        .unwrap();
+    arrives(&a, &mut b);
+    assert_eq!(blocks(&b, &id), [para("x", "eins")]);
+}
+
+#[test]
+fn block_removed_there_edited_here_stays() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins"), para("y", "zwei")]);
+    let id = e.id.clone();
+    foreign(&mut a, &mut b, &id, &[para("x", "eins")], T0 + 2 * MIN);
+    let want = [para("x", "eins"), para("y", "zwei B")];
+    e.put(&mut b, want[1].clone(), T0 + 3 * MIN);
+    assert_eq!(blocks(&b, &id), want);
+    assert_eq!(only(&b).kind, "deleted");
+    settled(&mut a, &mut b);
+    assert_eq!(blocks(&a, &id), want);
+}
+
+/// Dort gelöscht, hier bearbeitet, und beim Laden standen zwei Fassungen zur Wahl: Beide kommen zurück.
+#[test]
+fn a_removed_conflict_edited_here_comes_back_whole() {
+    let (_d, mut a, mut b, id) = conflict(
+        &[task("x", "eins", false), para("y", "y")],
+        &[task("x", "Variante A", true), para("y", "y")],
+        &[task("x", "Variante B", false), para("y", "y")],
+    );
+    let mut e = Editor::open(&b, &id);
+    foreign(&mut a, &mut b, &id, &[para("y", "y")], T0 + 4 * MIN);
+    e.put(&mut b, task("x", "von B", true), T0 + 5 * MIN);
+    assert_eq!(blocks(&b, &id)[0], task("x", "von B", true));
+    let c = only(&b);
+    assert_eq!(c.kind, "deleted");
+    b.resolve_conflict(&c, &c.winner_uid, T0 + 6 * MIN).unwrap();
+    assert_eq!(others(&b, &only(&b)), ["Variante A"]);
+    settled(&mut a, &mut b);
+}
+
+/// Hier entfernt und wieder eingefügt, mit der Marke der eigenen Löschung.
+#[test]
+fn removing_and_reinserting_restores_the_conflict() {
+    let (_d, mut a, mut b, id) = conflict_beside_y_two();
+    let mut e = Editor::open(&b, &id);
+    let before = e.blocks.clone();
+    e.remove(&mut b, "x", T0 + 5 * MIN);
+    assert!(b.sync_conflicts().unwrap().is_empty());
+    e.blocks = before.clone();
+    let r = e.save(&mut b, T0 + 6 * MIN).unwrap();
+    assert_eq!(r.created, ["x"]);
+    assert_eq!(blocks(&b, &id), before);
+    assert_eq!(others(&b, &only(&b)), ["Variante A"]);
+    settled(&mut a, &mut b);
+}
+
+fn conflict_beside_y_two() -> (TempDir, Store, Store, String) {
+    conflict(
+        &[para("x", "eins"), para("y", "y")],
+        &[para("x", "Variante A"), para("y", "y")],
+        &[para("x", "Variante B"), para("y", "y")],
+    )
+}
+
+/// Wieder eingefügt, während drüben weitergeschrieben wurde: Beide Texte stehen zur Wahl.
+#[test]
+fn reinserting_beside_an_unseen_edit_keeps_both() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins"), para("y", "y")]);
+    let id = e.id.clone();
+    let before = e.blocks.clone();
+    e.remove(&mut b, "x", T0 + 2 * MIN);
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[para("x", "von A"), para("y", "y")],
+        T0 + 3 * MIN,
+    );
+    e.blocks = before.clone();
+    e.save(&mut b, T0 + 4 * MIN).unwrap();
+    assert_eq!(blocks(&b, &id), before);
+    assert_eq!(others(&b, &only(&b)), ["von A"]);
+    settled(&mut a, &mut b);
+}
+
+#[test]
+fn order_changed_on_both_sides_keeps_all_blocks() {
+    let all = |ids: &[&str]| ids.iter().map(|i| para(i, i)).collect::<Vec<_>>();
+    let (_d, mut a, mut b, mut e) = opened(&all(&["p", "q", "r", "s"]));
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &all(&["q", "p", "r", "neu-a", "s"]),
+        T0 + 2 * MIN,
+    );
+    e.blocks = all(&["p", "q", "s", "r", "neu-b"]);
+    e.save(&mut b, T0 + 3 * MIN).unwrap();
+    let ids: Vec<String> = blocks(&b, &id).into_iter().map(|b| b.id).collect();
+    assert_eq!(ids, ["q", "p", "neu-a", "s", "r", "neu-b"]);
+    settled(&mut a, &mut b);
+    // Noch einmal verschoben, ohne den fremden Stand übernommen zu haben.
+    e.blocks = all(&["neu-b", "p", "q", "s", "r"]);
+    e.save(&mut b, T0 + 3 * MIN + SEC).unwrap();
+    // „q“ steht drüben ganz vorn, „neu-a“ hinter dem letzten Block, der auf beiden Seiten gleich steht.
+    let ids: Vec<String> = blocks(&b, &id).into_iter().map(|b| b.id).collect();
+    assert_eq!(ids, ["q", "neu-a", "neu-b", "p", "s", "r"]);
+    settled(&mut a, &mut b);
+}
+
+#[test]
+fn trashed_there_edited_here_comes_back() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins")]);
+    let id = e.id.clone();
+    a.trash(&id, T0 + 2 * MIN).unwrap();
+    pull(&a, &mut b);
+    assert!(b.get_meta(&id).unwrap().deleted_at.is_some());
+    // Ohne Bearbeitung bleibt sie dort.
+    assert!(e.clone().save(&mut b, T0 + 3 * MIN).is_err());
+    let r = e.put(&mut b, para("x", "zwei"), T0 + 3 * MIN);
+    assert_eq!(r.merged.unwrap().heads, b.document_heads(&id).unwrap());
+    settled(&mut a, &mut b);
+    for s in [&a, &b] {
+        assert_eq!(s.get_meta(&id).unwrap().deleted_at, None);
+        assert_eq!(blocks(s, &id), [para("x", "zwei")]);
+    }
+}
+
+#[test]
+fn trashed_here_before_loading_is_still_refused() {
+    let (_d, _a, mut b, e) = opened(&[para("x", "eins")]);
+    let id = e.id;
+    b.trash(&id, T0 + 2 * MIN).unwrap();
+    let mut e = Editor::open(&b, &id);
+    e.blocks = vec![para("x", "zwei")];
+    let err = e.save(&mut b, T0 + 3 * MIN).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    assert!(b.get_meta(&id).unwrap().deleted_at.is_some());
+}
+
+#[test]
+fn purged_there_edited_here_reports_not_found() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins")]);
+    let id = e.id.clone();
+    a.trash(&id, T0 + 2 * MIN).unwrap();
+    a.purge(&id, T0 + 2 * MIN + SEC).unwrap();
+    pull(&a, &mut b);
+    e.blocks = vec![para("x", "zwei")];
+    let err = e.save(&mut b, T0 + 3 * MIN).unwrap_err();
+    assert!(matches!(err, Error::NotFound(_)), "{err}");
+}
+
+#[test]
+fn title_and_person_follow_the_same_rules() {
+    // Titel: strittig.
+    let (_d, mut a, mut b, e) = opened(&[para("x", "eins")]);
+    let id = e.id;
+    let heads = b.document_heads(&id).unwrap().meta;
+    a.set_title(&id, "von A", T0 + 2 * MIN).unwrap();
+    pull(&a, &mut b);
+    let m = b
+        .set_title_from(&id, "von B", "", &heads, T0 + 3 * MIN)
+        .unwrap();
+    assert_eq!(m.title, "von B");
+    assert_eq!(others(&b, &only(&b)), ["von A"]);
+    settled(&mut a, &mut b);
+    // Titel nicht geändert: bleibt fremd. Dasselbe eingegeben: nichts zu tun.
+    let m = b.set_title_from(&id, "", "", &heads, T0 + 4 * MIN).unwrap();
+    assert_eq!(m.title, "von B");
+    // Titel: Nur der Zeitpunkt kam dazu.
+    let heads = b.document_heads(&id).unwrap().meta;
+    a.set_anchor(&id, T0 - DAY, TZ, T0 + 5 * MIN).unwrap();
+    pull(&a, &mut b);
+    let rows = b.sync_conflicts().unwrap().len();
+    let m = b
+        .set_title_from(&id, "neu", "von B", &heads, T0 + 6 * MIN)
+        .unwrap();
+    assert_eq!((m.title.as_str(), m.anchor_at), ("neu", T0 - DAY));
+    assert_eq!(b.sync_conflicts().unwrap().len(), rows);
+    settled(&mut a, &mut b);
+    // Dort im Papierkorb: Der Titel holt die Notiz zurück.
+    let heads = b.document_heads(&id).unwrap().meta;
+    a.trash(&id, T0 + 7 * MIN).unwrap();
+    pull(&a, &mut b);
+    let m = b
+        .set_title_from(&id, "neuer", "neu", &heads, T0 + 8 * MIN)
+        .unwrap();
+    assert_eq!((m.title.as_str(), m.deleted_at), ("neuer", None));
+    settled(&mut a, &mut b);
+    assert_eq!(a.get_meta(&id).unwrap().deleted_at, None);
+
+    // Person: ein Feld strittig, eines nur hier, eines nur dort.
+    let before = PersonData {
+        first_name: "Erika".into(),
+        ..PersonData::default()
+    };
+    let p = a.create_person(&before, T0 + 9 * MIN).unwrap().id;
+    pull(&a, &mut b);
+    let heads = b.person_heads(&p).unwrap();
+    let mut on_a = before.clone();
+    on_a.company = "Firma A".into();
+    on_a.note = "Notiz A".into();
+    a.update_person(&p, &on_a, T0 + 10 * MIN).unwrap();
+    pull(&a, &mut b);
+    let mut on_b = before.clone();
+    on_b.company = "Firma B".into();
+    on_b.job_title = "Leitung".into();
+    let at = T0 + 11 * MIN;
+    let saved = b
+        .update_person_from(&p, &on_b, &before, &heads, at)
+        .unwrap();
+    let mut want = on_b.clone();
+    want.note = "Notiz A".into();
+    assert_eq!(saved.data, want);
+    let of_person = |s: &Store| {
+        let mut all = s.sync_conflicts().unwrap();
+        all.retain(|c| c.object_kind == "person");
+        all
+    };
+    let c = of_person(&b);
+    assert_eq!((c.len(), c[0].target.as_str()), (1, "company"));
+    assert_eq!(others(&b, &c[0]), ["Firma A"]);
+    settled(&mut a, &mut b);
+    // Dort im Papierkorb: kommt zurück; wer ihn kannte, wird abgewiesen.
+    let heads = b.person_heads(&p).unwrap();
+    a.trash_person(&p, T0 + 12 * MIN).unwrap();
+    pull(&a, &mut b);
+    let knew = b.person_heads(&p).unwrap();
+    let mut next = want.clone();
+    next.note = "Notiz B".into();
+    let at = T0 + 13 * MIN;
+    assert!(b.update_person_from(&p, &next, &want, &knew, at).is_err());
+    let saved = b.update_person_from(&p, &next, &want, &heads, at).unwrap();
+    assert_eq!((saved.data, saved.deleted_at), (next, None));
+    settled(&mut a, &mut b);
+    assert_eq!(a.get_person(&p).unwrap().deleted_at, None);
+}
+
+#[test]
+fn second_window_does_not_overwrite_the_first() {
+    let (_d, mut a, mut b, mut one) = opened(&[para("x", "eins"), para("y", "zwei")]);
+    let id = one.id.clone();
+    let mut two = one.clone();
+    one.put(&mut b, para("x", "Fenster 1"), T0 + 2 * MIN);
+    two.put(&mut b, para("y", "Fenster 2"), T0 + 2 * MIN + SEC);
+    assert_eq!(
+        blocks(&b, &id),
+        [para("x", "Fenster 1"), para("y", "Fenster 2")]
+    );
+    assert!(b.sync_conflicts().unwrap().is_empty());
+    two.put(&mut b, para("x", "auch hier"), T0 + 2 * MIN + 2 * SEC);
+    assert_eq!(texts(&b), ["Fenster 1", "auch hier"]);
+    settled(&mut a, &mut b);
+}
+
+/// Das zweite Fenster kennt eine frühere Revision derselben Fassung: Es fasst nicht in sie zusammen.
+#[test]
+fn second_window_does_not_coalesce_into_a_continued_version() {
+    for paired in [true, false] {
+        let (_d, mut a, mut b, mut one) = opened(&[task("x", "eins", false)]);
+        if !paired {
+            b.remove_sync_peer("dev-x").unwrap();
+        }
+        let id = one.id.clone();
+        one.put(&mut b, task("x", "zwei", false), T0 + 2 * MIN);
+        let mut two = Editor::open(&b, &id);
+        one.put(&mut b, task("x", "zwei!", false), T0 + 2 * MIN + SEC);
+        let versions = version_count(&b, &id, "x");
+        two.put(&mut b, task("x", "zwei?", true), T0 + 2 * MIN + 2 * SEC);
+        assert!(version_count(&b, &id, "x") > versions);
+        assert_eq!(blocks(&b, &id), [task("x", "zwei?", true)]);
+        assert_eq!(texts(&b), ["zwei!", "zwei?"]);
+        settled(&mut a, &mut b);
+        // Das erste schreibt weiter: Auch das ersetzt nur Eigenes.
+        one.put(&mut b, task("x", "zwei!!", false), T0 + 2 * MIN + 3 * SEC);
+        assert_eq!(texts(&b), ["zwei!!", "zwei?"]);
+        settled(&mut a, &mut b);
+    }
+}
+
+/// Häkchen hier, Text dort, und der Editor schreibt weiter, ohne den fremden Text übernommen zu haben. Die eigene
+/// Fassung enthält ihn; er ist trotzdem nicht bekannt und darf nicht still verschwinden, auch nicht beim Löschen.
+#[test]
+fn typing_on_after_an_unseen_text_keeps_it() {
+    let ticked = || {
+        let (d, mut a, mut b, mut e) = opened(&[task("x", "eins", false), para("y", "y")]);
+        let on_a = [task("x", "von A", false), para("y", "y")];
+        foreign(&mut a, &mut b, &e.id, &on_a, T0 + 2 * MIN);
+        e.put(&mut b, task("x", "eins", true), T0 + 3 * MIN);
+        settled(&mut a, &mut b);
+        (d, a, b, e)
+    };
+    let (_d, mut a, mut b, mut e) = ticked();
+    e.put(&mut b, task("x", "von B", true), T0 + 3 * MIN + SEC);
+    assert_eq!(blocks(&b, &e.id)[0], task("x", "von B", true));
+    assert_eq!(others(&b, &only(&b)), ["von A"]);
+    settled(&mut a, &mut b);
+
+    let (_d, mut a, mut b, mut e) = ticked();
+    e.remove(&mut b, "x", T0 + 4 * MIN);
+    assert_eq!(only(&b).kind, "deleted");
+    assert_eq!(blocks(&b, &e.id)[0], task("x", "von A", true));
+    settled(&mut a, &mut b);
+}
+
+/// Die eigene Eingabe von eben zurückgenommen, während sie drüben überschrieben wurde: Sie gilt.
+#[test]
+fn going_back_after_an_unseen_text_holds() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false)]);
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "eins", true)],
+        T0 + 2 * MIN,
+    );
+    e.put(&mut b, task("x", "zwei", false), T0 + 3 * MIN);
+    assert_eq!(blocks(&b, &id), [task("x", "zwei", true)]);
+    pull(&b, &mut a);
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "von A", true)],
+        T0 + 4 * MIN,
+    );
+    e.put(&mut b, task("x", "eins", false), T0 + 5 * MIN);
+    assert_eq!(blocks(&b, &id), [task("x", "eins", true)]);
+    assert_eq!(others(&b, &only(&b)), ["von A"]);
+    settled(&mut a, &mut b);
+}
+
+/// Die Marke nennt eine Fassung, die hier fehlt: Die Eingabe gilt, das Vorhandene bleibt wählbar.
+#[test]
+fn a_mark_may_name_a_missing_version() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false)]);
+    let id = e.id.clone();
+    foreign(
+        &mut a,
+        &mut b,
+        &id,
+        &[task("x", "von A", true)],
+        T0 + 2 * MIN,
+    );
+    let mut base = {
+        e.blocks = vec![task("x", "von B", false)];
+        e.base()
+    };
+    let missing = r#"[["019b0000-0000-7000-8000-000000000000",1]]"#;
+    base.edited[0].heads = Some(missing.into());
+    let r = b
+        .save_document_from(&id, &e.blocks, &base, T0 + 3 * MIN)
+        .unwrap();
+    assert_eq!(blocks(&b, &id), [task("x", "von B", true)]);
+    assert_eq!(others(&b, &only(&b)), ["von A"]);
+    settled(&mut a, &mut b);
+    // Mit der neuen Marke weiter.
+    base.edited[0].heads = r.saved.get("x").cloned();
+    base.edited[0].before = Some(e.blocks[0].clone());
+    e.blocks = vec![task("x", "von B!", false)];
+    b.save_document_from(&id, &e.blocks, &base, T0 + 4 * MIN)
+        .unwrap();
+    assert_eq!(others(&b, &only(&b)), ["von A"]);
+    settled(&mut a, &mut b);
+}
+
+/// Die gezeigte Fassung ist gelöscht, der Block lebt durch die andere weiter und ist dort schon eine Aufgabe. Mit der
+/// Bearbeitung käme das spätere „Absatz“ zurück: Das Speichern meldet es und schreibt nichts.
+#[test]
+fn an_input_that_cannot_be_shown_is_an_error() {
+    let (_d, mut a, mut b, first) = opened(&[para("x", "eins"), para("y", "y")]);
+    let id = first.id;
+    let on_a = [task("x", "von A", false), para("y", "y")];
+    a.save_document(&id, &on_a, T0 + 2 * MIN).unwrap();
+    // Gelöscht und neu geschrieben; so lädt der Editor. Ein anderes Fenster löscht wieder.
+    b.save_document(&id, &[para("y", "y")], T0 + 3 * MIN)
+        .unwrap();
+    let again = [para("x", "neu"), para("y", "y")];
+    b.save_document(&id, &again, T0 + 4 * MIN).unwrap();
+    let mut e = Editor::open(&b, &id);
+    b.save_document(&id, &[para("y", "y")], T0 + 5 * MIN)
+        .unwrap();
+    pull(&a, &mut b);
+    assert_eq!(blocks(&b, &id), on_a);
+
+    let state = |s: &Store| {
+        let all = s.export_changes(&Default::default(), usize::MAX).unwrap();
+        (
+            all.entries.len(),
+            s.sync_conflicts().unwrap(),
+            blocks(s, &id),
+        )
+    };
+    let before = state(&b);
+    e.blocks[0] = task("x", "von B", false);
+    let r = e.save(&mut b, T0 + 6 * MIN);
+    assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    assert_eq!(state(&b), before);
+}
+
+#[test]
+fn an_unreadable_mark_is_an_error() {
+    let (_d, _a, mut b, mut e) = opened(&[para("x", "eins")]);
+    let id = e.id.clone();
+    e.blocks = vec![para("x", "zwei"), para("neu", "neu")];
+    let good = e.base();
+    let mut bad = [good.clone(), good.clone(), good];
+    bad[0].edited[0].heads = Some("kaputt".into());
+    bad[1].structure = Some(String::new());
+    bad[2].meta = "{}".into();
+    for base in &bad {
+        let err = b
+            .save_document_from(&id, &e.blocks, base, T0 + 2 * MIN)
+            .unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+    }
+    assert_eq!(blocks(&b, &id), [para("x", "eins")]);
+    assert!(b
+        .set_title_from(&id, "neu", "", "kaputt", T0 + 2 * MIN)
+        .is_err());
+}
+
+/// Blöcke, die weder als bearbeitet noch als entfernt genannt sind, bleiben, wie sie sind.
+#[test]
+fn unnamed_blocks_are_never_touched() {
+    let (_d, mut a, mut b, mut e) = opened(&[para("x", "eins"), para("y", "zwei")]);
+    let id = e.id.clone();
+    e.blocks = vec![para("x", "eins!")];
+    let mut base = e.base();
+    base.removed.clear();
+    base.structure = None;
+    let r = b
+        .save_document_from(&id, &e.blocks, &base, T0 + 2 * MIN)
+        .unwrap();
+    let want = [para("x", "eins!"), para("y", "zwei")];
+    assert_eq!(r.merged.unwrap().blocks, want);
+    settled(&mut a, &mut b);
+    assert_eq!(blocks(&a, &id), want);
+}
+
+/// Ohne Unbekanntes entsteht mit Ausgangsstand genau, was `save_document` schreibt.
+#[test]
+fn without_unknown_versions_nothing_changes() {
+    let steps: [(i64, Vec<Block>); 8] = [
+        (2 * MIN, vec![task("x", "eins!", false), para("y", "zwei")]),
+        (
+            2 * MIN + SEC,
+            vec![task("x", "eins!!", false), para("y", "zwei")],
+        ),
+        (
+            2 * MIN + 2 * SEC,
+            vec![task("x", "eins!!", true), para("y", "zwei")],
+        ),
+        (
+            2 * MIN + 3 * SEC,
+            vec![
+                para("y", "zwei"),
+                para("z", "drei"),
+                task("x", "eins!!", true),
+            ],
+        ),
+        (
+            2 * MIN + 4 * SEC,
+            vec![para("z", "drei"), task("x", "eins!!", true)],
+        ),
+        (
+            2 * MIN + 5 * SEC,
+            vec![
+                para("y", "zwei"),
+                para("z", "drei"),
+                task("x", "eins!!", true),
+            ],
+        ),
+        (
+            4 * MIN,
+            vec![Block {
+                children: vec![para("z", "drei?")],
+                ..para("y", "zwei")
+            }],
+        ),
+        (4 * MIN + SEC, vec![para("y", "zwei"), para("z", "drei?")]),
+    ];
+    // Gekoppelt und nicht, ohne und mit offenem Konflikt.
+    for (paired, conflicted) in [(true, false), (false, false), (true, true)] {
+        let base = [task("x", "eins", false), para("y", "zwei")];
+        let shapes = |with_base: bool| {
+            let (_d, _a, mut b, mut e) = opened(&base);
+            let id = e.id.clone();
+            if conflicted {
+                let (d, _, c, cid) = conflict(
+                    &base,
+                    &[task("x", "von A", false), para("y", "zwei")],
+                    &[task("x", "von B", false), para("y", "zwei")],
+                );
+                b = c;
+                e = Editor::open(&b, &cid);
+                std::mem::forget(d);
+            } else if !paired {
+                b.remove_sync_peer("dev-x").unwrap();
+            }
+            let id = if conflicted { e.id.clone() } else { id };
+            let mut out = vec![];
+            for (at, blocks) in &steps {
+                let at = T0 + 4 * MIN + at;
+                let r = if with_base {
+                    e.blocks = blocks.clone();
+                    let mut r = e.save(&mut b, at).unwrap();
+                    assert_eq!(r.merged, None);
+                    r.saved.clear();
+                    r.saved_structure = None;
+                    r
+                } else {
+                    b.save_document(&id, blocks, at).unwrap()
+                };
+                assert_eq!(b.get_document(&id).unwrap().blocks, *blocks);
+                out.push(format!("{r:?} {:?}", shape(&b)));
+            }
+            out
+        };
+        assert_eq!(shapes(true), shapes(false), "{paired} {conflicted}");
+    }
+}
+
+/// Alle Einträge ohne zufällige Kennungen: `uid`s und Uhr als laufende Nummern.
+fn shape(s: &Store) -> Vec<String> {
+    let all = s.export_changes(&Default::default(), usize::MAX).unwrap();
+    let uids: Vec<&String> = all.entries.iter().map(|e| &e.uid).collect();
+    all.entries
+        .iter()
+        .map(|e| {
+            let mut r = e.record.clone();
+            let fields = r.as_object_mut().unwrap();
+            for k in ["uid", "hlc", "document_id", "known"] {
+                fields.remove(k);
+            }
+            let mut text = format!("{:?} {} {} {r}", e.kind, e.origin_device, e.rev);
+            for (i, u) in uids.iter().enumerate() {
+                text = text.replace(u.as_str(), &format!("#{i}"));
+            }
+            text
+        })
+        .collect()
 }

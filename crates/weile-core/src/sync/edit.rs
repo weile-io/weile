@@ -28,7 +28,8 @@ use super::log::ChangeKind;
 use super::materialize::version_fields;
 use crate::{tr, Error, Result};
 
-/// Ausgangspunkt einer Eingabe: eine Version und die Revision, die dabei bekannt war.
+/// Ausgangspunkt einer Eingabe: eine Version und die Revision, die dabei bekannt war (älter als die jetzige nur
+/// bei einem früheren Stand, siehe `basis`).
 pub(crate) type Seen<'a> = (&'a VersionNode, i64);
 
 /// Eine zu schreibende Version.
@@ -85,6 +86,46 @@ fn distinct<'a>(results: impl IntoIterator<Item = (Seen<'a>, Fields)>) -> Vec<Dr
     list
 }
 
+/// Abzulösende Versionen mit den Feldern, die dabei aus der Eingabe kommen.
+pub(super) type Groups<'a> = Vec<(&'a VersionNode, BTreeSet<String>)>;
+
+/// Das Feld `key` löst (auch) die Version `head` ab.
+pub(super) fn assign<'a>(groups: &mut Groups<'a>, head: &'a VersionNode, key: &str) {
+    match groups.iter_mut().find(|(g, _)| g.uid == head.uid) {
+        Some((_, fields)) => {
+            fields.insert(key.into());
+        }
+        None => groups.push((head, BTreeSet::from([key.into()]))),
+    }
+}
+
+/// Je Gruppe eine Version, die nur diese Felder ändert (`own_fields`), gleiche gemeinsam (`distinct`). `seen`
+/// nennt je Version die bekannte Revision. Zusammengefasst wird nach `joins` und `Origins::extendable`.
+pub(super) fn per_head<'a>(
+    origins: &mut Origins,
+    groups: &Groups<'a>,
+    seen: &[Seen<'a>],
+    input: &Fields,
+    shown: &Fields,
+    joins: &dyn Fn(&VersionNode) -> Result<bool>,
+) -> Result<Vec<Draft<'a>>> {
+    let mut list = distinct(groups.iter().map(|(h, fields)| {
+        let base = seen.iter().find(|(n, _)| n.uid == h.uid);
+        let base = *base.expect("eine der bekannten Versionen");
+        (base, own_fields(origins.stored(h), input, shown, fields))
+    }));
+    for d in &mut list {
+        if let ([(h, _)], Some(after)) = (d.bases.as_slice(), &d.fields) {
+            let (_, fields) = groups
+                .iter()
+                .find(|(g, _)| g.uid == h.uid)
+                .expect("eine der Gruppen");
+            d.join = joins(h)? && origins.extendable(h, fields, after.clone());
+        }
+    }
+    Ok(list)
+}
+
 /// Nach dem Speichern muss genau die Eingabe dastehen (`same`). Sonst ist es ein Fehler in den Regeln: im Test
 /// ein Abbruch, beim Nutzer eine Zeile ohne Inhalte.
 pub(crate) fn expect_shown(same: bool, kind: ChangeKind, id: &str) {
@@ -105,12 +146,12 @@ pub(crate) struct Change {
 
 /// Versionsgraph eines Objekts zum Schreiben.
 pub(crate) struct Object<'t> {
-    tx: &'t Transaction<'t>,
-    kind: ChangeKind,
-    id: &'t str,
-    nodes: Vec<VersionNode>,
+    pub(super) tx: &'t Transaction<'t>,
+    pub(super) kind: ChangeKind,
+    pub(super) id: &'t str,
+    pub(super) nodes: Vec<VersionNode>,
     /// `version_id`s der Löschungen (nur Blöcke).
-    deleted: BTreeSet<i64>,
+    pub(super) deleted: BTreeSet<i64>,
 }
 
 impl<'t> Object<'t> {
@@ -150,7 +191,7 @@ impl<'t> Object<'t> {
             .partition(|(n, _)| !self.deleted.contains(&n.version_id))
     }
 
-    fn origins<'a>(&'a self, starts: &[&'a VersionNode]) -> Result<Origins<'a>> {
+    pub(super) fn origins<'a>(&'a self, starts: &[&'a VersionNode]) -> Result<Origins<'a>> {
         Zone::new(&self.nodes, starts, &self.deleted)
             .read(|n| version_fields(self.tx, self.kind, self.id, n.version_id))
     }
@@ -284,7 +325,7 @@ impl<'t> Object<'t> {
         let contested = |k: &str| conflicts.iter().any(|c| c.field == k);
         let (first, rest): (Vec<&String>, Vec<&String>) =
             changed.iter().partition(|k| contested(k));
-        let mut groups: Vec<(&'a VersionNode, BTreeSet<String>)> = Vec::new();
+        let mut groups: Groups<'a> = Vec::new();
         for key in first.into_iter().chain(rest) {
             let targets = if key == DELETED_AT {
                 // Der Papierkorb gilt dem ganzen Objekt: Bliebe ein Kopf anderer Meinung, müsste jede
@@ -304,13 +345,7 @@ impl<'t> Object<'t> {
                 origins.carriers(&order, key, |v| v == old)
             };
             for h in targets {
-                match groups.iter_mut().find(|(g, _)| g.uid == h.uid) {
-                    Some((_, fields)) => fields.insert(key.clone()),
-                    None => {
-                        groups.push((h, BTreeSet::from([key.clone()])));
-                        true
-                    }
-                };
+                assign(&mut groups, h, key);
             }
         }
         // Der Gewinner zuletzt: Seine Fassung kommt der Anzeige am nächsten (Historie).
@@ -320,22 +355,10 @@ impl<'t> Object<'t> {
                 h.order_key(),
             )
         });
-        let own = |(h, fields): &(&'a VersionNode, BTreeSet<String>)| {
-            let head = live.iter().find(|(n, _)| n.uid == h.uid);
-            let head = *head.expect("ein Kopf aus `live`");
-            (head, own_fields(origins.stored(h), &input, &shown, fields))
-        };
-        let mut list = distinct(groups.iter().map(own));
-        for d in &mut list {
-            if let ([(h, _)], Some(after)) = (d.bases.as_slice(), &d.fields) {
-                let (_, fields) = groups
-                    .iter()
-                    .find(|(g, _)| g.uid == h.uid)
-                    .expect("eine der Gruppen");
-                d.join = joins(h)? && origins.extendable(h, fields, after.clone());
-            }
-        }
-        Ok(Drafts { list, beside: true })
+        Ok(Drafts {
+            list: per_head(&mut origins, &groups, &live, &input, &shown, joins)?,
+            beside: true,
+        })
     }
 
     /// Wahl der Fassung `pick` im Konflikt um `field` (Titel, Personenfeld). `shown` ist der angezeigte Stand.

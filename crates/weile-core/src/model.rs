@@ -1,5 +1,7 @@
 //! Datentypen: BlockNote-Blöcke (wie sie das Frontend schickt) und die API-Typen des Kerns.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -130,7 +132,56 @@ pub struct Document {
     pub blocks: Vec<Block>,
 }
 
+/// Was die Oberfläche von einem Objekt gesehen hat, als undurchsichtige Marke (JSON wie `bases`, siehe
+/// `sync::basis`). Der Aufrufer reicht sie unverändert zurück.
+pub type Heads = String;
+
+/// Marken eines Dokuments, wie es angezeigt ist.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentHeads {
+    pub meta: Heads,
+    pub structure: Heads,
+    /// Je Block-ID.
+    pub blocks: BTreeMap<String, Heads>,
+}
+
+/// Ein seit dem Ausgangsstand bearbeiteter oder entfernter Block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EditedBlock {
+    pub id: String,
+    /// `None`: Den Block gab es im Ausgangsstand nicht.
+    pub heads: Option<Heads>,
+    /// Was der Editor davor zeigte (`children` zählt nicht); `None`: hier neu angelegt oder wieder eingefügt.
+    pub before: Option<Block>,
+}
+
+/// Der Stand, von dem eine Speicherung ausging.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SaveBase {
+    pub meta: Heads,
+    pub edited: Vec<EditedBlock>,
+    pub removed: Vec<EditedBlock>,
+    /// `None`: Reihenfolge und Einrückung hier nicht geändert.
+    pub structure: Option<Heads>,
+}
+
+/// Der Stand nach einer Speicherung, wenn er vom Gesendeten abweicht.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MergedDocument {
+    pub blocks: Vec<Block>,
+    pub heads: DocumentHeads,
+}
+
+/// Die Felder ab `saved` füllt nur eine Speicherung mit Ausgangsstand.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SaveResult {
@@ -138,6 +189,19 @@ pub struct SaveResult {
     pub updated: Vec<String>,
     pub deleted: Vec<String>,
     pub structure_changed: bool,
+    /// Je geschriebenem (auch gelöschtem) Block die Marke für die nächste Bearbeitung, falls der Editor bei
+    /// seinem Inhalt bleibt.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<BTreeMap<String, Heads>>"))]
+    pub saved: BTreeMap<String, Heads>,
+    /// Dasselbe für die Reihenfolge, falls sie geschrieben wurde.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub saved_structure: Option<Heads>,
+    /// Der neue Stand mit seinen Marken, falls er vom Gesendeten abweicht.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub merged: Option<MergedDocument>,
 }
 
 impl SaveResult {

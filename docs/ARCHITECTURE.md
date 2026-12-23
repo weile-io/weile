@@ -1405,7 +1405,8 @@ afterwards, with conflict marks, trash and delete rules, digests and property te
 design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
 
 - **Where:** `weile_core::sync`: `dag` (heads, common base), `fields` (field-wise merge by origin),
-  `edit` (which heads an edit or a choice replaces), `tree` (structure merge), `materialize` (current state as a function of the versions), `record`
+  `edit` (which heads an edit or a choice replaces), `basis` (saves that say which state they
+  started from), `tree` (structure merge), `materialize` (current state as a function of the versions), `record`
   (read and store foreign versions), `package` (`ChangePackage`, `export_changes`,
   `import_changes`, `ImportReport`), `held` (empty new notes), `conflicts` (`sync_conflicts`,
   `resolve_conflict`), `deletion` (tombstones, deletion questions, `wanted_objects`,
@@ -1450,6 +1451,28 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   otherwise a later edit of a head that disagrees would have to claim the state again and outrank a concurrent
   restore. `Object::edit` takes the heads **with revision** the input started from, so a caller can pass what an
   editor had seen. Several versions of one action may arrive separately; each is valid on its own.
+- **Saving from a known state (`basis`, stage 4):** `save_document_from`, `set_title_from` and `update_person_from` take
+  a **mark** per object: the heads the caller had seen, from `document_heads`/`person_heads`. It is opaque to the
+  caller; the format is that of `bases`, `[["uid", rev], …]`. If the mark equals the current heads, the save is the same
+  as without one. Otherwise only the fields that differ between `before` (what the editor showed) and the input count,
+  each on its own: already so → nothing; still as shown → an ordinary edit of the current heads; otherwise
+  *contested* → a version that names only what the mark names, with the revisions from the mark, stores what those
+  versions store now and takes only this field from the input. It is concurrent to everything unseen, so merging marks
+  a conflict that the input wins. If one save has both kinds, neither is coalesced. Blocks not listed in
+  `edited`/`removed` are never written or deleted, and the order only if `structure` is given.
+  - *Deletion:* names only what was seen; an unseen variant keeps the block alive (row `deleted`). An edit of a block
+    deleted there brings it back, and of a note trashed there too, unless `SaveBase::meta` knew that trash version.
+  - *`saved`:* the marks for the next save if the editor keeps its own content. An own version written over unseen heads
+    has a third element, `["uid", rev, true]`: it also contains what the editor has not seen, so it counts only for
+    fields where it holds the shown value and is never the base of a deletion. Otherwise typing on would silently
+    replace the unseen text.
+  - *A version named by the mark is missing here* (cut-off package): the new version names it anyway and stores the
+    current state with the input. Until the base arrives it claims every field, afterwards those that differ from it.
+    That can give one conflict more, never a loss.
+  - *Error instead of loss:* after merging, every input must be shown. This cannot be reached if a version the mark
+    names was continued to exactly the input while a third variant wins, or if that version was deleted and the edit
+    brings it back with a later value in a field where the input was already shown. Then the save returns an error, nothing
+    is written, and the editor keeps its content. An unreadable mark is an error too.
 - **Deleting a block with an open conflict, and undo (`Object::undo`, stage 4):** the deletion names all heads, so it
   decides the conflict for all devices; if the other device answers "keep", only the variant it edited itself stays.
   Undo brings the conflict back: if only deletions are heads and the reinserted block equals what merging the live bases

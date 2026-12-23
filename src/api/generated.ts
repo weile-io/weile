@@ -184,6 +184,15 @@ agentCreated: boolean,
 agentChangedAt: number | null, };
 
 /**
+ * Marken eines Dokuments, wie es angezeigt ist.
+ */
+export type DocumentHeads = { meta: string, structure: string, 
+/**
+ * Je Block-ID.
+ */
+blocks: { [key in string]: string }, };
+
+/**
  * Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema
  * (allgemein gültig, z. B. zu einem Projekt; ohne Zeitpunkt, nicht in der Timeline).
  */
@@ -219,6 +228,19 @@ export type DueInput = { at: number, allDay: boolean,
  * IANA-Zone, in der die Fälligkeit gemeint ist.
  */
 tz: string, };
+
+/**
+ * Ein seit dem Ausgangsstand bearbeiteter oder entfernter Block.
+ */
+export type EditedBlock = { id: string, 
+/**
+ * `None`: Den Block gab es im Ausgangsstand nicht.
+ */
+heads: string | null, 
+/**
+ * Was der Editor davor zeigte (`children` zählt nicht); `None`: hier neu angelegt oder wieder eingefügt.
+ */
+before: BlockJson | null, };
 
 /**
  * Vom Frontend erzeugte Markdown-Datei (die Umwandlung braucht BlockNote).
@@ -352,6 +374,11 @@ export type MentionedPerson = { person: Person,
  */
 then: PersonData | null, };
 
+/**
+ * Der Stand nach einer Speicherung, wenn er vom Gesendeten abweicht.
+ */
+export type MergedDocument = { blocks: Array<BlockJson>, heads: DocumentHeads, };
+
 export type NearDocument = { 
 /**
  * Abstand der Ankerzeit zum Bezugsdokument in ms (negativ = früher).
@@ -460,7 +487,32 @@ export type ReminderSettings = { enabled: boolean,
  */
 allDayTime: string, };
 
-export type SaveResult = { created: Array<string>, updated: Array<string>, deleted: Array<string>, structureChanged: boolean, };
+/**
+ * Der Stand, von dem eine Speicherung ausging.
+ */
+export type SaveBase = { meta: string, edited: Array<EditedBlock>, removed: Array<EditedBlock>, 
+/**
+ * `None`: Reihenfolge und Einrückung hier nicht geändert.
+ */
+structure: string | null, };
+
+/**
+ * Die Felder ab `saved` füllt nur eine Speicherung mit Ausgangsstand.
+ */
+export type SaveResult = { created: Array<string>, updated: Array<string>, deleted: Array<string>, structureChanged: boolean, 
+/**
+ * Je geschriebenem (auch gelöschtem) Block die Marke für die nächste Bearbeitung, falls der Editor bei
+ * seinem Inhalt bleibt.
+ */
+saved?: { [key in string]: string }, 
+/**
+ * Dasselbe für die Reihenfolge, falls sie geschrieben wurde.
+ */
+savedStructure?: string, 
+/**
+ * Der neue Stand mit seinen Marken, falls er vom Gesendeten abweicht.
+ */
+merged?: MergedDocument, };
 
 export type SearchHit = { 
 /**

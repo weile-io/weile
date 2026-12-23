@@ -106,7 +106,9 @@ impl Store {
                         let drafts = object.keep()?;
                         write_block_drafts(&tx, stamper, doc, "update", b, &drafts, now, false)?;
                     }
-                    b => settle_block(&tx, stamper, doc, &c.target, b.as_ref(), now, false)?,
+                    b => {
+                        settle_block(&tx, stamper, doc, &c.target, b.as_ref(), now, false)?;
+                    }
                 }
             }
             "document" if c.target == "title" => {

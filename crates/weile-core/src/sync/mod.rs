@@ -1,5 +1,6 @@
 //! Sync-Fundament: hybride logische Uhr, Gerätekennung und Änderungsprotokoll.
 
+pub(crate) mod basis;
 pub mod clock;
 pub mod conflicts;
 pub(crate) mod dag;

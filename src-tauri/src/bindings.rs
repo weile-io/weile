@@ -52,6 +52,8 @@ fn generate() -> String {
     };
     c.visit::<Document>();
     c.visit::<TopicSummary>();
+    c.visit::<DocumentHeads>();
+    c.visit::<SaveBase>();
     c.visit::<SaveResult>();
     c.visit::<HistoryPoint>();
     c.visit::<BlockVersion>();

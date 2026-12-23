@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{Map, Value};
 
+use super::basis::Mark;
 use super::dag::{begun_anew, common_base, heads, load_nodes, parse_bases, VersionNode};
 use super::deletion::{erase, gate, Gate};
 use super::fields::{chosen, is_marked, offered, FieldConflict, Fields, Zone, DELETED_AT};
@@ -19,7 +20,9 @@ use super::log::ChangeKind;
 use super::package::SyncObject;
 use super::tree::{merge_structure, TreeSide};
 use crate::blocks::canonical;
-use crate::model::{DocumentKind, DocumentMeta, FlatBlock, Person, PersonData, StructureNode};
+use crate::model::{
+    DocumentKind, DocumentMeta, FlatBlock, Heads, Person, PersonData, StructureNode,
+};
 use crate::people::write_row;
 use crate::store::{
     clear_derived, document_title, reindex_document, reindex_linking, reindex_mentions,
@@ -163,11 +166,11 @@ struct BlockState {
 /// Alle Blockversionen des Dokuments (oder nur des Blocks `only`), nach `block_id`, ohne ihre
 /// Inhalte zu lesen.
 fn load_block_versions(
-    tx: &Transaction,
+    conn: &Connection,
     doc: &str,
     only: Option<&str>,
 ) -> Result<BTreeMap<String, Vec<BlockVersion>>> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = conn.prepare_cached(
         "SELECT version_id, block_id, uid, rev, hlc, origin_device, bases, op, last_edit \
          FROM block_versions WHERE document_id = ?1 AND (?2 IS NULL OR block_id = ?2) \
          AND uid IS NOT NULL",
@@ -204,6 +207,20 @@ fn load_block_versions(
         });
     }
     Ok(out)
+}
+
+/// Marken aller vorhandenen Blöcke des Dokuments.
+pub(crate) fn block_marks(conn: &Connection, doc: &str) -> Result<BTreeMap<String, Heads>> {
+    let mut marks = BTreeMap::new();
+    for (id, versions) in load_block_versions(conn, doc, None)? {
+        let deleted = deletions(&versions);
+        let nodes: Vec<VersionNode> = versions.into_iter().map(|v| v.node).collect();
+        let hs = heads(&nodes);
+        if hs.iter().any(|h| !deleted.contains(&h.version_id)) {
+            marks.insert(id, Mark::of(&hs).to_heads());
+        }
+    }
+    Ok(marks)
 }
 
 /// `type`, `props` und `content` einer Blockversion, so wie gespeichert.

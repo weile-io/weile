@@ -8,6 +8,10 @@
 //! offen war. Alle anderen bleiben offen. „Bekannt“ heißt: Das Gerät hielt ihre Version oder
 //! einen Nachfolger.
 //!
+//! Eine Speicherung mit Ausgangsstand (`Stale`) geht von einem älteren Stand aus: Ein Feld zählt als geändert, wenn das
+//! Gesendete von dem abweicht, was der Editor zeigte. Steht noch da, was er zeigte, ersetzt die Eingabe, was das Gerät
+//! kannte, sonst nur, was der Editor kannte. Ebenso löscht er nur, was er kannte.
+//!
 //! Geprüft wird nach jeder Aktion und jedem Austausch auf dem betroffenen Gerät, mit dem, was es kennt:
 //! Beim Zeitpunkt gilt die späteste Eingabe. Sonst ist jede offene Eingabe angezeigt oder steht in einer
 //! Fassung, die eine Konfliktzeile dieses Felds nennt (bei „gelöscht“ in einem lebenden Kopf: Nach dem
@@ -20,7 +24,7 @@ use serde_json::{json, Value};
 use weile_core::SyncConflict;
 
 /// Art, ID und Block bzw. leer.
-type Object = (String, String, String);
+pub type Object = (String, String, String);
 /// `(hlc, Gerät, uid)`.
 type Key = (i64, String, String);
 
@@ -98,6 +102,21 @@ pub struct Before {
     versions: BTreeMap<String, i64>,
 }
 
+/// Ein Objekt, das ein Editor mit älterem Stand gespeichert hat.
+pub struct Stale {
+    pub object: Object,
+    /// Was er ganz kannte (seine Marke).
+    pub known: BTreeMap<String, i64>,
+    /// Eigene Fassungen, in denen auch Ungesehenes steht: Bekannt ist ihm davon nur, was er selbst eingab.
+    pub partly: BTreeMap<String, i64>,
+    /// Was dieser Editor früher zeigte und selbst überschrieb. Das kann noch offen sein: Stand seine Eingabe schon da,
+    /// schrieb er nichts.
+    pub typed_over: Vec<BTreeMap<String, Value>>,
+    /// Was er zeigte (leer: neu eingegeben) und was er schickte (`None`: entfernt).
+    pub was: BTreeMap<String, Value>,
+    pub sent: Option<BTreeMap<String, Value>>,
+}
+
 /// Das einzige Feld eines Blocks, das im Generator auch fehlen kann.
 const CHECKED: &str = "props.checked";
 
@@ -121,6 +140,18 @@ fn versions(c: &Connection) -> Vec<Written> {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
+}
+
+/// Felder eines Blocks, benannt wie in `state`.
+pub fn block_fields(b: &weile_core::Block) -> BTreeMap<String, Value> {
+    let mut f = BTreeMap::from([
+        ("type".to_string(), json!(b.kind)),
+        ("content".to_string(), json!(b.content)),
+    ]);
+    for (k, v) in b.props.as_object().unwrap() {
+        f.insert(format!("props.{k}"), v.clone());
+    }
+    f
 }
 
 /// Was das Gerät anzeigt, je Objekt und Feld (so getrennt wie beim Zusammenführen).
@@ -263,6 +294,33 @@ fn live_heads<'a>(all: &'a [Written], object: &'a Object) -> impl Iterator<Item 
     })
 }
 
+/// Darf eine Speicherung abgewiesen werden? Nur, wenn für ein geändertes Feld eine bekannte Fassung
+/// - heute selbst so lautet wie die Eingabe (sie wäre dann keine neue), oder
+/// - anders lautet, gelöscht ist und mit der Bearbeitung zurückkäme, während die Eingabe schon dasteht.
+pub fn may_refuse(c: &Connection, stale: &[Stale]) -> bool {
+    let held = before(c);
+    let all = versions(c);
+    let deleted = |uid: &String| {
+        let mut by = all.iter().filter(|w| w.delete);
+        by.any(|w| w.bases.iter().any(|(u, _)| u == uid))
+    };
+    stale.iter().any(|s| {
+        let now = held.state.get(&s.object);
+        let sent = s.sent.iter().flatten();
+        let mut changed = sent.filter(|(f, v)| s.was.get(*f) != Some(v));
+        let known = s.known.keys().chain(s.partly.keys());
+        let known: Vec<_> = known
+            .filter(|u| held.versions.contains_key(*u))
+            .filter_map(|u| Some((u, stored(c, &s.object.0, u)?)))
+            .collect();
+        changed.any(|(f, v)| {
+            let there = now.and_then(|n| n.get(f)) == Some(v);
+            let mut known = known.iter();
+            known.any(|(u, k)| k.get(f) == Some(v) || (there && deleted(u)))
+        })
+    })
+}
+
 pub fn before(c: &Connection) -> Before {
     Before {
         state: state(c),
@@ -345,7 +403,7 @@ impl History {
                 && (i.open(held) || at.any(|a| carried(a, &i.value) && !superseded(i, a)))
         });
         let unclear = unclear.iter().filter_map(|(at, s)| {
-            let value = s.get(f).unwrap_or(&Value::Null);
+            let value = s.get(f)?;
             carried(at, value).then_some(value)
         });
         open.map(|i| &i.value)
@@ -361,6 +419,7 @@ impl History {
         c: &Connection,
         before: &Before,
         chosen: Option<&SyncConflict>,
+        stale: &[Stale],
     ) -> Result<(), String> {
         let after = state(c);
         let none = BTreeMap::new();
@@ -396,21 +455,40 @@ impl History {
                     .iter()
                     .any(|(u, r)| before.versions.get(u).is_none_or(|now| now > r))
             {
-                let fields = stored(c, &w.object.0, &w.key.2);
-                unclear.extend(fields.map(|s| ((w.key.2, w.rev), s)));
+                // Ein Feld, in dem die Basis auch heute so lautet, reicht sie nur weiter.
+                let bases: Vec<_> = w
+                    .bases
+                    .iter()
+                    .map(|(u, _)| {
+                        let here = before.versions.contains_key(u);
+                        here.then(|| stored(c, &w.object.0, u)).flatten()
+                    })
+                    .collect();
+                let same = |f: &String, v: &Value| {
+                    let v = |b: &BTreeMap<String, Value>| b.get(f).unwrap_or(&null) == v;
+                    bases.iter().all(|b| b.as_ref().is_some_and(v))
+                };
+                if let Some(mut fields) = stored(c, &w.object.0, &w.key.2) {
+                    fields.retain(|f, v| !same(f, v));
+                    unclear.push(((w.key.2, w.rev), fields));
+                }
             }
         }
         for (object, list) in written {
             let all_at: Vec<At> = list.iter().map(|w| (w.key.2.clone(), w.rev)).collect();
             let was = before.state.get(&object).unwrap_or(&none);
             let is = after.get(&object).unwrap_or(&none);
+            let editor = stale.iter().find(|s| s.object == object);
+            let editor = editor.map(|s| (s, self.known(&s.known)));
+            // Was der Schreibende kannte.
+            let his = editor.as_ref().map_or(&held, |(_, known)| known);
             if list.iter().any(|w| w.delete) {
                 for w in &list {
                     self.removed.insert(w.key.2.clone(), was.clone());
                 }
                 for ((o, _), inputs) in &mut self.inputs {
                     if *o == object {
-                        for i in inputs.iter_mut().filter(|i| knows(&held, &i.at)) {
+                        for i in inputs.iter_mut().filter(|i| knows(his, &i.at)) {
                             let open = i.open(&held);
                             i.deleted.push(Deletion {
                                 at: all_at.clone(),
@@ -454,6 +532,57 @@ impl History {
                     .filter(|i| knows(&held, &inputs[*i].at))
                     .collect();
                 let (old, new) = (was.get(f).unwrap_or(&null), is.get(f).unwrap_or(&null));
+                let typed = editor.as_ref().and_then(|(s, known)| {
+                    let shown = s.was.get(f).unwrap_or(&null);
+                    let sent = s.sent.as_ref()?.get(f).unwrap_or(&null);
+                    (s.was.is_empty() || shown != sent).then_some((s, known, shown, sent))
+                });
+                if let Some((s, known, shown, sent)) = typed {
+                    if new != sent {
+                        return Err(format!("{object:?} {f}: gesendet {sent}, danach {new}"));
+                    }
+                    let holding: Vec<&Written> = fields
+                        .iter()
+                        .filter(|(_, s)| s.get(f).unwrap_or(&null) == sent)
+                        .map(|(w, _)| *w)
+                        .collect();
+                    // Stand schon so da, zählt es nur, wenn eine neue Fassung es wiederholt.
+                    let Some(key) = holding.iter().map(|w| &w.key).max() else {
+                        continue;
+                    };
+                    if old == sent && !was.is_empty() && !s.was.is_empty() {
+                        continue;
+                    }
+                    let known = if old == shown { &held } else { known };
+                    // Was die neuen Fassungen ablösen können.
+                    let named = holding.iter().flat_map(|w| w.bases.iter().cloned());
+                    let named = self.known(&named.collect());
+                    let inputs = self.inputs.get_mut(&(object.clone(), f.clone())).unwrap();
+                    for i in &seen {
+                        let i = &mut inputs[*i];
+                        let over =
+                            |b: &BTreeMap<String, Value>| b.get(f).unwrap_or(&null) == &i.value;
+                        let value = s.was.is_empty()
+                            || i.value == *shown
+                            || (s.typed_over.iter().any(over) && knows(&named, &i.at));
+                        if value && (knows(known, &i.at) || knows(&s.partly, &i.at)) {
+                            i.replaced.push(all_at.clone());
+                        }
+                    }
+                    inputs.push(Input {
+                        value: sent.clone(),
+                        key: key.clone(),
+                        at: holding.iter().map(|w| (w.key.2.clone(), w.rev)).collect(),
+                        seen: seen.into_iter().collect(),
+                        replaced: vec![],
+                        deleted: vec![],
+                    });
+                    continue;
+                }
+                if editor.is_some() && was.is_empty() {
+                    // Mit der Bearbeitung eines gelöschten Blocks kommt der Rest nur wieder, eingegeben ist er nicht.
+                    continue;
+                }
                 if kept {
                     // Nicht mehr gelöscht ist, was eine der behaltenen Fassungen weiterträgt.
                     for i in &seen {

@@ -10,14 +10,15 @@ use serde_json::Value;
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
+use crate::sync::basis::{require_shown, Basis, Mark, Written};
 use crate::sync::dag::{bases_json, heads, load_nodes, trash_known, VersionNode};
 use crate::sync::deletion::tombstone_document;
 use crate::sync::edit::{expect_shown, Change, Drafts, Object};
 use crate::sync::held::{hold, release_if_content};
 use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::materialize::{
-    flat_fields, flat_from_fields, materialize_document, meta_fields, meta_from_fields,
-    refresh_merged, ParseCounter,
+    block_marks, flat_fields, flat_from_fields, materialize_document, meta_fields,
+    meta_from_fields, refresh_merged, ParseCounter,
 };
 use crate::sync::peers::has_peers;
 use crate::sync::sets;
@@ -453,31 +454,13 @@ impl Store {
     }
 
     pub fn get_document(&self, id: &str) -> Result<Document> {
-        let meta = load_meta(&self.conn, id)?;
-        let structure: String = self.conn.query_row(
-            "SELECT structure FROM document_structure WHERE document_id = ?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
-        let mut stmt = self
-            .conn
-            .prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
-        let contents = stmt
-            .query_map([id], |r| {
-                Ok(FlatBlock {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    props: r.get(2)?,
-                    content: r.get(3)?,
-                })
-            })?
-            .map(|fb| fb.map(|fb| (fb.id.clone(), fb)))
-            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-        Ok(Document {
-            meta,
-            blocks: blocks::assemble(&structure, &contents),
-        })
+        load_document(&self.conn, id)
+    }
+
+    /// Marken des Dokuments, wie `get_document` es zeigt, für `save_document_from` und `set_title_from`.
+    pub fn document_heads(&self, id: &str) -> Result<DocumentHeads> {
+        load_meta(&self.conn, id)?;
+        load_document_heads(&self.conn, id)
     }
 
     /// Hängt Blöcke ans Ende eines Dokuments an (Aufgabe in eine bestehende Notiz, F11-Dialog).
@@ -511,88 +494,29 @@ impl Store {
         let tx = self.conn.transaction()?;
         let meta = load_meta(&tx, id)?;
         if meta.deleted_at.is_some() {
-            return Err(Error::Invalid(tr!(
-                "Dokument {id} liegt im Papierkorb",
-                "Document {id} is in the trash"
-            )));
+            return Err(in_trash(id));
         }
         let (flat, structure) = flatten(new_blocks);
         check_unique_ids(flat.iter().map(|f| f.id.as_str()))?;
 
         let current = load_blocks(&tx, id)?;
-        let mut result = SaveResult::default();
-        // Bleiben neben einer Fassung weitere Köpfe?
-        let mut beside = false;
+        let mut saving = Saving::new(&tx, &mut self.stamper, id, now, window);
         for fb in &flat {
-            match current.get(&fb.id) {
-                None => {
-                    tx.execute(
-                        "INSERT INTO blocks (document_id, block_id, type, props, content, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![id, fb.id, fb.kind, fb.props, fb.content, now],
-                    )?;
-                    beside |= edit_block(&tx, &mut self.stamper, id, fb, None, now, window)?;
-                    write_derived(&tx, id, fb, Some(now))?;
-                    result.created.push(fb.id.clone());
-                }
-                Some(old) if old != fb => {
-                    tx.execute(
-                        "UPDATE blocks SET type = ?3, props = ?4, content = ?5, updated_at = ?6 WHERE document_id = ?1 AND block_id = ?2",
-                        params![id, fb.id, fb.kind, fb.props, fb.content, now],
-                    )?;
-                    beside |= edit_block(&tx, &mut self.stamper, id, fb, Some(old), now, window)?;
-                    write_derived(&tx, id, fb, Some(now))?;
-                    result.updated.push(fb.id.clone());
-                }
-                Some(_) => {}
+            let old = current.get(&fb.id);
+            if old != Some(fb) {
+                let object = Object::load(&tx, ChangeKind::Block, id, Some(&fb.id))?;
+                saving.put_block(&object, fb, old)?;
             }
         }
-        let new_ids: HashSet<&str> = flat.iter().map(|f| f.id.as_str()).collect();
-        let mut gone: Vec<&String> = current
-            .keys()
-            .filter(|k| !new_ids.contains(k.as_str()))
-            .collect();
-        gone.sort();
-        for block_id in gone {
-            tx.execute(
-                "DELETE FROM blocks WHERE document_id = ?1 AND block_id = ?2",
-                params![id, block_id],
-            )?;
-            // Löst alle Köpfe ab, nichts zusammenzuführen.
-            settle_block(
-                &tx,
-                &mut self.stamper,
-                id,
-                block_id,
-                None,
-                now,
-                window.agent,
-            )?;
-            clear_derived(&tx, id, block_id)?;
-            result.deleted.push(block_id.clone());
+        for block_id in missing_ids(&current, &flat) {
+            saving.remove_block(block_id)?;
         }
-
-        let structure_json = serde_json::to_string(&structure)?;
-        let old_structure: String = tx.query_row(
-            "SELECT structure FROM document_structure WHERE document_id = ?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        if old_structure != structure_json {
-            tx.execute(
-                "UPDATE document_structure SET structure = ?2, updated_at = ?3 WHERE document_id = ?1",
-                params![id, structure_json, now],
-            )?;
-            write_structure_version(&tx, &mut self.stamper, id, &structure_json, now, window)?;
-            result.structure_changed = true;
+        let structure = serde_json::to_string(&structure)?;
+        if stored_structure(&tx, id)? != structure {
+            saving.put_structure(&structure, None)?;
         }
-
-        if !result.is_empty() {
-            tx.execute(
-                "UPDATE documents SET snippet = ?2, updated_at = ?3, \
-                 agent_changed_at = CASE WHEN ?4 THEN ?3 ELSE agent_changed_at END WHERE id = ?1",
-                params![id, snippet_of(&tx, &flat), now, window.agent],
-            )?;
-        }
+        saving.touch(&flat)?;
+        let (result, beside) = (saving.result, saving.beside);
         if beside {
             materialize_document(&tx, id, &self.parsed)?;
             let merged = load_blocks(&tx, id)?;
@@ -603,6 +527,138 @@ impl Store {
         tx.commit()?;
         self.optimize_after_writes();
         Ok(result)
+    }
+
+    /// Speichert den Editor-Stand `new_blocks`, der von `base` ausging. Geschrieben wird nur, was `base` als
+    /// bearbeitet, entfernt oder umgeordnet nennt; alles andere bleibt, wie es jetzt ist. Was der Editor nicht kannte,
+    /// überschreibt er nie: Es kommt dazu oder wird zum Konflikt, in dem seine Eingabe gilt (`sync::basis`).
+    ///
+    /// Eine Notiz, die inzwischen (ohne Wissen des Editors) in den Papierkorb kam, holt eine Bearbeitung zurück.
+    pub fn save_document_from(
+        &mut self,
+        id: &str,
+        new_blocks: &[Block],
+        base: &SaveBase,
+        now: i64,
+    ) -> Result<SaveResult> {
+        let window = Window {
+            ms: self.coalesce_ms,
+            agent: self.agent_write,
+        };
+        let tx = self.conn.transaction()?;
+        let meta = load_meta(&tx, id)?;
+        let meta_basis = Basis::load(&tx, ChangeKind::Document, id, None, Some(&base.meta))?;
+        if let Some(t) = meta.deleted_at {
+            let edits =
+                !base.edited.is_empty() || !base.removed.is_empty() || base.structure.is_some();
+            if !edits || meta_basis.knew_trash(t)? {
+                return Err(in_trash(id));
+            }
+            write_deleted(
+                &tx,
+                &mut self.stamper,
+                &self.parsed,
+                &meta,
+                None,
+                now,
+                window.agent,
+            )?;
+        }
+        let (flat, structure) = flatten(new_blocks);
+        check_unique_ids(flat.iter().map(|f| f.id.as_str()))?;
+        let sent: HashMap<&str, &FlatBlock> = flat.iter().map(|f| (f.id.as_str(), f)).collect();
+        let current = load_blocks(&tx, id)?;
+
+        let structure_json = serde_json::to_string(&structure)?;
+        let mut saving = Saving::new(&tx, &mut self.stamper, id, now, window);
+        let edits = saving.put_edits(&sent, &current, base)?;
+        if let Some(h) = &base.structure {
+            let mark = Mark::parse(h)?;
+            if stored_structure(&tx, id)? != structure_json {
+                saving.put_structure(&structure_json, Some(&mark))?;
+            }
+        }
+        let foreign = saving.foreign || saving.differs(&sent, &current, base);
+        saving.touch(&flat)?;
+        let (mut result, beside) = (saving.result, saving.beside);
+        if foreign || beside {
+            materialize_document(&tx, id, &self.parsed)?;
+            let merged = load_blocks(&tx, id)?;
+            for (fb, before) in &edits {
+                let fields = |b: Option<&FlatBlock>| b.map(|b| flat_fields(id, b)).transpose();
+                let before = fields(before.as_ref())?.unwrap_or_default();
+                let shown = fields(merged.get(&fb.id))?;
+                require_shown(shown.as_ref(), &before, &flat_fields(id, fb)?, id)?;
+            }
+        }
+        release_if_content(&tx, &self.stamper, id)?;
+        let order_differs =
+            base.structure.is_none() && stored_structure(&tx, id)? != structure_json;
+        if foreign || order_differs || meta.deleted_at.is_some() {
+            let blocks = load_document(&tx, id)?.blocks;
+            if flatten(&blocks) != (flat, structure) || meta.deleted_at.is_some() {
+                let heads = load_document_heads(&tx, id)?;
+                result.merged = Some(MergedDocument { blocks, heads });
+            }
+        }
+        tx.commit()?;
+        self.optimize_after_writes();
+        Ok(result)
+    }
+
+    /// Wie `set_title`, für einen Editor, der den Titel `before` mit der Marke `heads` zeigte. Ein inzwischen
+    /// angekommener anderer Titel bleibt wählbar; der eingegebene gilt.
+    pub fn set_title_from(
+        &mut self,
+        id: &str,
+        title: &str,
+        before: &str,
+        heads: &str,
+        now: i64,
+    ) -> Result<DocumentMeta> {
+        let window = self.coalesce_ms;
+        let tx = self.conn.transaction()?;
+        let meta = load_meta(&tx, id)?;
+        let basis = Basis::load(&tx, ChangeKind::Document, id, None, Some(heads))?;
+        if basis.is_current() {
+            drop(basis);
+            drop(tx);
+            return self.set_title(id, title, now);
+        }
+        if title == before {
+            return Ok(meta);
+        }
+        let shown = meta_fields(&meta);
+        let known = DocumentMeta {
+            title: before.into(),
+            ..meta.clone()
+        };
+        let mut input = DocumentMeta {
+            title: title.into(),
+            ..meta.clone()
+        };
+        if let Some(t) = meta.deleted_at {
+            if !basis.knew_trash(t)? {
+                input.deleted_at = None;
+            }
+        }
+        let (known, wanted) = (meta_fields(&known), meta_fields(&input));
+        let device = self.stamper.device().to_string();
+        let joins = |h: &VersionNode| joins_meta(&tx, h, input.deleted_at, now, window, &device);
+        let Some(plan) = basis.plan(Some(&shown), &known, &wanted, &joins, has_peers(&tx)?)? else {
+            return Ok(meta);
+        };
+        let m = meta_from_fields(&meta, &plan.fields)?;
+        write_meta_drafts(&tx, &mut self.stamper, &m, &basis.object, &plan.drafts, now)?;
+        mark_agent(&tx, id, self.agent_write, now)?;
+        materialize_document(&tx, id, &self.parsed)?;
+        let saved = load_meta(&tx, id)?;
+        require_shown(Some(&meta_fields(&saved)), &known, &wanted, id)?;
+        release_if_content(&tx, &self.stamper, id)?;
+        drop(basis);
+        tx.commit()?;
+        self.optimize_after_writes();
+        Ok(saved)
     }
 
     pub fn set_title(&mut self, id: &str, title: &str, now: i64) -> Result<DocumentMeta> {
@@ -1546,15 +1602,8 @@ impl Store {
         if before.deleted_at == deleted_at {
             return Ok(before);
         }
-        tx.execute(
-            "UPDATE documents SET deleted_at = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, deleted_at, now],
-        )?;
-        mark_agent(&tx, id, agent, now)?;
-        reindex_linking(&tx, id)?;
-        let meta = load_meta(&tx, id)?;
-        let beside = write_document_version(&tx, &mut self.stamper, &meta, Some(&before), now, 0)?;
-        let meta = rejoin_meta(&tx, &self.parsed, meta, beside)?;
+        let stamper = &mut self.stamper;
+        let meta = write_deleted(&tx, stamper, &self.parsed, &before, deleted_at, now, agent)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -1710,9 +1759,65 @@ pub(crate) fn load_meta(conn: &Connection, id: &str) -> Result<DocumentMeta> {
         .ok_or_else(|| Error::NotFound(tr!("Dokument {id}", "Document {id}")))
 }
 
-pub(crate) fn load_blocks(tx: &Transaction, id: &str) -> Result<HashMap<String, FlatBlock>> {
+fn load_document(conn: &Connection, id: &str) -> Result<Document> {
+    let meta = load_meta(conn, id)?;
+    let structure: Vec<StructureNode> = serde_json::from_str(&stored_structure(conn, id)?)?;
+    let contents = load_blocks(conn, id)?;
+    Ok(Document {
+        meta,
+        blocks: blocks::assemble(&structure, &contents),
+    })
+}
+
+fn load_document_heads(conn: &Connection, id: &str) -> Result<DocumentHeads> {
+    let mark = |kind| -> Result<Heads> {
+        let nodes = load_nodes(conn, kind, id, None)?;
+        Ok(Mark::of(&heads(&nodes)).to_heads())
+    };
+    Ok(DocumentHeads {
+        meta: mark(ChangeKind::Document)?,
+        structure: mark(ChangeKind::Structure)?,
+        blocks: block_marks(conn, id)?,
+    })
+}
+
+/// Gespeicherte Blockreihenfolge als JSON.
+fn stored_structure(conn: &Connection, id: &str) -> Result<String> {
+    Ok(conn.query_row(
+        "SELECT structure FROM document_structure WHERE document_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
+fn in_trash(id: &str) -> Error {
+    Error::Invalid(tr!(
+        "Dokument {id} liegt im Papierkorb",
+        "Document {id} is in the trash"
+    ))
+}
+
+fn wrong_base(block_id: &str) -> Error {
+    Error::Invalid(tr!(
+        "Der Ausgangsstand passt nicht zum Inhalt (Block {block_id})",
+        "The base state does not match the content (block {block_id})"
+    ))
+}
+
+/// Gespeicherte Blöcke, die in `flat` fehlen, nach ID.
+fn missing_ids<'a>(current: &'a HashMap<String, FlatBlock>, flat: &[FlatBlock]) -> Vec<&'a String> {
+    let ids: HashSet<&str> = flat.iter().map(|f| f.id.as_str()).collect();
+    let mut gone: Vec<&String> = current
+        .keys()
+        .filter(|k| !ids.contains(k.as_str()))
+        .collect();
+    gone.sort();
+    gone
+}
+
+pub(crate) fn load_blocks(conn: &Connection, id: &str) -> Result<HashMap<String, FlatBlock>> {
     let mut stmt =
-        tx.prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
+        conn.prepare("SELECT block_id, type, props, content FROM blocks WHERE document_id = ?1")?;
     let rows = stmt.query_map([id], |r| {
         Ok(FlatBlock {
             id: r.get(0)?,
@@ -1778,54 +1883,299 @@ impl Window {
     }
 }
 
-/// Schreibt die Bearbeitung `fb` eines Blocks (`shown`: der angezeigte davor; `None`: hier neu). Folgt sie auf
-/// eine eigene Fassung innerhalb von `window` ms, wird diese überschrieben (Zusammenfassen), mit
-/// Gegenstellen nur, wenn sie dieselben Felder ändert (`fields::Origins::extendable`). Welche Köpfe sie
-/// ablöst und ob mehrere Fassungen entstehen: `sync::edit`.
-///
-/// `true`: Daneben bleiben andere Köpfe; der Aufrufer muss neu zusammenführen, damit `sync_conflicts` die
-/// neuen Fassungen nennt.
-fn edit_block(
-    tx: &Transaction,
-    stamper: &mut Stamper,
-    doc: &str,
-    fb: &FlatBlock,
-    shown: Option<&FlatBlock>,
+/// Schreibt die Teile eines Dokuments beim Speichern, mit und ohne Ausgangsstand.
+struct Saving<'a> {
+    tx: &'a Transaction<'a>,
+    stamper: &'a mut Stamper,
+    doc: &'a str,
     now: i64,
     window: Window,
-) -> Result<bool> {
-    let object = Object::load(tx, ChangeKind::Block, doc, Some(&fb.id))?;
-    let from = object.heads();
-    if shown.is_none() && !from.is_empty() {
-        if let Some(drafts) = object.undo(&flat_fields(doc, fb)?)? {
-            return write_block_drafts(tx, stamper, doc, "create", fb, &drafts, now, window.agent);
+    result: SaveResult,
+    /// Neben einer Fassung bleiben weitere Köpfe: Der Aufrufer muss neu zusammenführen, damit `sync_conflicts`
+    /// die neuen Fassungen nennt.
+    beside: bool,
+    /// Geschrieben wurde neben Ungesehenem und bisher nur als Version: Der Stand entsteht erst beim
+    /// Zusammenführen.
+    foreign: bool,
+}
+
+impl<'a> Saving<'a> {
+    fn new(
+        tx: &'a Transaction,
+        stamper: &'a mut Stamper,
+        doc: &'a str,
+        now: i64,
+        window: Window,
+    ) -> Self {
+        Saving {
+            tx,
+            stamper,
+            doc,
+            now,
+            window,
+            result: SaveResult::default(),
+            beside: false,
+            foreign: false,
         }
     }
-    let device = stamper.device().to_string();
-    let joins = |h: &VersionNode| -> Result<bool> {
-        let (op, last_edit, by_agent): (String, i64, bool) = tx.query_row(
+
+    /// Speichert den Block `fb` (`old`: der angezeigte davor; `None`: hier neu).
+    fn put_block<'o>(
+        &mut self,
+        object: &'o Object,
+        fb: &FlatBlock,
+        old: Option<&FlatBlock>,
+    ) -> Result<(Drafts<'o>, Vec<Written>)> {
+        let sql = match old {
+            None => "INSERT INTO blocks (document_id, block_id, type, props, content, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            Some(_) => "UPDATE blocks SET type = ?3, props = ?4, content = ?5, updated_at = ?6 WHERE document_id = ?1 AND block_id = ?2",
+        };
+        self.tx.execute(
+            sql,
+            params![self.doc, fb.id, fb.kind, fb.props, fb.content, self.now],
+        )?;
+        let drafts = self.edit_block(object, fb, old)?;
+        let written = self.write_drafts(fb, &drafts, old.is_none())?;
+        self.beside |= drafts.beside;
+        write_derived(self.tx, self.doc, fb, Some(self.now))?;
+        Ok((drafts, written))
+    }
+
+    /// Wie `put_block` für einen Editor, der `before` zeigte. `true`: Er kannte den jetzigen Stand, oder es gibt den
+    /// Block nicht mehr und er gibt ihn neu ein; dann zählt alles, was abweicht, sonst nur seine Änderungen.
+    fn put_block_from(
+        &mut self,
+        e: &EditedBlock,
+        fb: &FlatBlock,
+        before: Option<&FlatBlock>,
+        old: Option<&FlatBlock>,
+    ) -> Result<bool> {
+        let (block, heads) = (Some(e.id.as_str()), e.heads.as_deref());
+        let basis = Basis::load(self.tx, ChangeKind::Block, self.doc, block, heads)?;
+        let known = basis.is_current() || (old.is_none() && before.is_none());
+        let mark = if known {
+            if old == Some(fb) {
+                return Ok(true);
+            }
+            let (drafts, written) = self.put_block(&basis.object, fb, old)?;
+            basis.after(&drafts, &written)
+        } else {
+            let fields = |b: Option<&FlatBlock>| b.map(|b| flat_fields(self.doc, b)).transpose();
+            let (now, before) = (fields(old)?, fields(before)?.unwrap_or_default());
+            let device = self.stamper.device().to_string();
+            let joins = |h: &VersionNode| self.joins(h, &device);
+            let input = flat_fields(self.doc, fb)?;
+            let paired = has_peers(self.tx)?;
+            let Some(plan) = basis.plan(now.as_ref(), &before, &input, &joins, paired)? else {
+                self.foreign |= old != Some(fb);
+                return Ok(false);
+            };
+            let plain = match &plan.fields {
+                f if f.is_empty() => fb.clone(),
+                f => flat_from_fields(self.doc, &fb.id, f)?,
+            };
+            let written = self.write_drafts(&plain, &plan.drafts, old.is_none())?;
+            self.foreign = true;
+            basis.after(&plan.drafts, &written)
+        };
+        self.result.saved.insert(e.id.clone(), mark.to_heads());
+        Ok(known)
+    }
+
+    /// Schreibt, was `base` an Blöcken nennt. Liefert je bearbeitetem, woran sich zeigt, was eingegeben wurde.
+    fn put_edits<'b>(
+        &mut self,
+        sent: &HashMap<&str, &'b FlatBlock>,
+        current: &HashMap<String, FlatBlock>,
+        base: &SaveBase,
+    ) -> Result<Vec<(&'b FlatBlock, Option<FlatBlock>)>> {
+        let mut edits = Vec::new();
+        for e in &base.edited {
+            let fb = *sent.get(e.id.as_str()).ok_or_else(|| wrong_base(&e.id))?;
+            let old = current.get(&e.id);
+            let before = e.before.as_ref().map(blocks::flat);
+            let known = self.put_block_from(e, fb, before.as_ref(), old)?;
+            edits.push((fb, if known { old.cloned() } else { before }));
+        }
+        for e in &base.removed {
+            if sent.contains_key(e.id.as_str()) {
+                return Err(wrong_base(&e.id));
+            }
+            if current.contains_key(&e.id) {
+                self.remove_block_from(e)?;
+            }
+        }
+        Ok(edits)
+    }
+
+    /// Weicht das Dokument auch ohne ungesehene Fassungen der bearbeiteten Blöcke vom Gesendeten ab? Gehören andere
+    /// Blöcke dazu, passt die gesendete Reihenfolge nicht; ohne neue Reihenfolge findet erst das Zusammenführen die
+    /// Stelle eines neuen Blocks.
+    fn differs(
+        &self,
+        sent: &HashMap<&str, &FlatBlock>,
+        current: &HashMap<String, FlatBlock>,
+        base: &SaveBase,
+    ) -> bool {
+        let result = &self.result;
+        let edited: HashSet<&str> = base.edited.iter().map(|e| e.id.as_str()).collect();
+        let same =
+            |fb: &FlatBlock| current.get(&fb.id) == Some(fb) || edited.contains(fb.id.as_str());
+        let gone = current.keys().filter(|id| !sent.contains_key(id.as_str()));
+        let reordered = !(result.created.is_empty() && result.deleted.is_empty());
+        !sent.values().all(|fb| same(fb))
+            || gone.count() != result.deleted.len()
+            || (reordered && base.structure.is_none())
+    }
+
+    /// Was die Bearbeitung `fb` eines Blocks schreibt. Folgt sie auf eine eigene Fassung innerhalb des Fensters,
+    /// wird diese überschrieben (Zusammenfassen), mit Gegenstellen nur, wenn sie dieselben Felder ändert
+    /// (`fields::Origins::extendable`). Welche Köpfe sie ablöst und ob mehrere Fassungen entstehen: `sync::edit`.
+    fn edit_block<'o>(
+        &self,
+        object: &'o Object,
+        fb: &FlatBlock,
+        shown: Option<&FlatBlock>,
+    ) -> Result<Drafts<'o>> {
+        let from = object.heads();
+        if shown.is_none() && !from.is_empty() {
+            if let Some(drafts) = object.undo(&flat_fields(self.doc, fb)?)? {
+                return Ok(drafts);
+            }
+        }
+        let device = self.stamper.device().to_string();
+        let joins = |h: &VersionNode| self.joins(h, &device);
+        let change = shown.map(|shown| {
+            move || {
+                Ok(Change {
+                    input: flat_fields(self.doc, fb)?,
+                    shown: flat_fields(self.doc, shown)?,
+                })
+            }
+        });
+        let change = change.as_ref().map(|c| c as &dyn Fn() -> Result<Change>);
+        object.edit(&from, change, &joins, has_peers(self.tx)?)
+    }
+
+    /// Darf eine Bearbeitung nach Zeit und Gerät in die Fassung `h` zusammengefasst werden?
+    fn joins(&self, h: &VersionNode, device: &str) -> Result<bool> {
+        let (op, last_edit, by_agent): (String, i64, bool) = self.tx.query_row(
             "SELECT op, last_edit, by_agent FROM block_versions WHERE version_id = ?1",
             [h.version_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        Ok(op != "delete" && window.joins(now, last_edit, by_agent) && h.origin == device)
-    };
-    let change = shown.map(|shown| {
-        move || {
-            Ok(Change {
-                input: flat_fields(doc, fb)?,
-                shown: flat_fields(doc, shown)?,
-            })
+        let in_time = self.window.joins(self.now, last_edit, by_agent);
+        Ok(op != "delete" && in_time && h.origin == device)
+    }
+
+    fn write_drafts(
+        &mut self,
+        fb: &FlatBlock,
+        drafts: &Drafts,
+        create: bool,
+    ) -> Result<Vec<Written>> {
+        let (op, list) = if create {
+            ("create", &mut self.result.created)
+        } else {
+            ("update", &mut self.result.updated)
+        };
+        list.push(fb.id.clone());
+        let (now, agent) = (self.now, self.window.agent);
+        write_block_drafts(self.tx, self.stamper, self.doc, op, fb, drafts, now, agent)
+    }
+
+    /// Löscht einen Block. Das löst alle Köpfe ab; zusammenzuführen ist nichts.
+    fn remove_block(&mut self, block_id: &str) -> Result<Written> {
+        self.tx.execute(
+            "DELETE FROM blocks WHERE document_id = ?1 AND block_id = ?2",
+            params![self.doc, block_id],
+        )?;
+        let (now, agent) = (self.now, self.window.agent);
+        let written = settle_block(self.tx, self.stamper, self.doc, block_id, None, now, agent)?;
+        clear_derived(self.tx, self.doc, block_id)?;
+        self.result.deleted.push(block_id.to_string());
+        Ok(written)
+    }
+
+    /// Wie `remove_block` für einen Editor mit Marke: Gelöscht wird nur, was er gesehen hat. Gibt es mehr, bleibt der
+    /// Block stehen, mit der Löschung zur Wahl.
+    fn remove_block_from(&mut self, e: &EditedBlock) -> Result<()> {
+        let mark = e.heads.as_deref().map(Mark::parse).transpose()?;
+        let Some(mark) = mark.filter(Mark::has_seen) else {
+            return Ok(());
+        };
+        let nodes = load_nodes(self.tx, ChangeKind::Block, self.doc, Some(&e.id))?;
+        let written = if mark.is(&heads(&nodes)) {
+            self.remove_block(&e.id)?
+        } else {
+            self.foreign = true;
+            let (now, agent, bases) = (self.now, self.window.agent, mark.seen_json());
+            let (tx, doc) = (self.tx, self.doc);
+            insert_block_version(
+                tx,
+                self.stamper,
+                doc,
+                &e.id,
+                "delete",
+                None,
+                &bases,
+                now,
+                agent,
+            )?
+        };
+        let mark = Mark::written(&written);
+        self.result.saved.insert(e.id.clone(), mark.to_heads());
+        Ok(())
+    }
+
+    /// Speichert die Reihenfolge. `mark`: die der Aufrufer kannte; ohne sie alle Köpfe.
+    fn put_structure(&mut self, structure: &str, mark: Option<&Mark>) -> Result<()> {
+        let nodes = load_nodes(self.tx, ChangeKind::Structure, self.doc, None)?;
+        let hs = heads(&nodes);
+        let unseen = mark.filter(|m| !m.is(&hs));
+        if unseen.is_none() {
+            self.tx.execute(
+                "UPDATE document_structure SET structure = ?2, updated_at = ?3 WHERE document_id = ?1",
+                params![self.doc, structure, self.now],
+            )?;
         }
-    });
-    let change = change.as_ref().map(|c| c as &dyn Fn() -> Result<Change>);
-    let drafts = object.edit(&from, change, &joins, has_peers(tx)?)?;
-    let op = if shown.is_some() { "update" } else { "create" };
-    write_block_drafts(tx, stamper, doc, op, fb, &drafts, now, window.agent)
+        let written = write_structure_version(
+            self.tx,
+            self.stamper,
+            self.doc,
+            structure,
+            self.now,
+            self.window,
+            &hs,
+            unseen,
+        )?;
+        self.foreign |= unseen.is_some();
+        self.result.structure_changed = true;
+        self.result.saved_structure = mark.map(|_| Mark::written(&written).to_heads());
+        Ok(())
+    }
+
+    /// Zeitpunkt und Textanfang des Dokuments, wenn etwas geschrieben wurde.
+    fn touch(&self, flat: &[FlatBlock]) -> Result<()> {
+        if self.result.is_empty() && !self.foreign {
+            return Ok(());
+        }
+        self.tx.execute(
+            "UPDATE documents SET snippet = ?2, updated_at = ?3, \
+             agent_changed_at = CASE WHEN ?4 THEN ?3 ELSE agent_changed_at END WHERE id = ?1",
+            params![
+                self.doc,
+                snippet_of(self.tx, flat),
+                self.now,
+                self.window.agent
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 /// Entscheidung über einen Block (Löschen: `fb` ist `None`; Wahl einer Fassung): löst alle Köpfe ab, wird nie
-/// zusammengefasst.
+/// zusammengefasst. Liefert die geschriebene Version.
 pub(crate) fn settle_block(
     tx: &Transaction,
     stamper: &mut Stamper,
@@ -1834,15 +2184,16 @@ pub(crate) fn settle_block(
     fb: Option<&FlatBlock>,
     now: i64,
     agent: bool,
-) -> Result<()> {
+) -> Result<Written> {
     let object = Object::load(tx, ChangeKind::Block, doc, Some(block_id))?;
     let bases = object.settle().list.remove(0).bases_json();
     let op = if fb.is_some() { "update" } else { "delete" };
-    insert_block_version(tx, stamper, doc, block_id, op, fb, &bases, now, agent)?;
-    drop_conflicts(tx, "block", doc, Some(block_id))
+    let written = insert_block_version(tx, stamper, doc, block_id, op, fb, &bases, now, agent)?;
+    drop_conflicts(tx, "block", doc, Some(block_id))?;
+    Ok(written)
 }
 
-/// Schreibt `drafts` für den Block `fb`; Rückgabe wie `edit_block`.
+/// Schreibt `drafts` für den Block `fb`; liefert je Draft die Version.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_block_drafts(
     tx: &Transaction,
@@ -1853,7 +2204,8 @@ pub(crate) fn write_block_drafts(
     drafts: &Drafts,
     now: i64,
     agent: bool,
-) -> Result<bool> {
+) -> Result<Vec<Written>> {
+    let mut written = Vec::new();
     for d in &drafts.list {
         let own = match &d.fields {
             Some(f) => Some(flat_from_fields(doc, &fb.id, f)?),
@@ -1862,7 +2214,9 @@ pub(crate) fn write_block_drafts(
         let fb = own.as_ref().unwrap_or(fb);
         if !d.join {
             let bases = d.bases_json();
-            insert_block_version(tx, stamper, doc, &fb.id, op, Some(fb), &bases, now, agent)?;
+            let new =
+                insert_block_version(tx, stamper, doc, &fb.id, op, Some(fb), &bases, now, agent)?;
+            written.push(new);
             continue;
         }
         let h = d.bases[0].0;
@@ -1888,11 +2242,12 @@ pub(crate) fn write_block_drafts(
             h.rev + 1,
             hlc,
         )?;
+        written.push((h.uid.clone(), h.rev + 1));
     }
     if drafts.settled() {
         drop_conflicts(tx, "block", doc, Some(&fb.id))?;
     }
-    Ok(drafts.beside)
+    Ok(written)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1906,7 +2261,7 @@ fn insert_block_version(
     bases: &str,
     now: i64,
     agent: bool,
-) -> Result<()> {
+) -> Result<Written> {
     let uid = uuid::Uuid::now_v7().to_string();
     let hlc = stamper.next(now);
     tx.execute(
@@ -1916,10 +2271,13 @@ fn insert_block_version(
         params![doc, block_id, op, fb.map(|f| &f.kind), fb.map(|f| &f.props), fb.and_then(|f| f.content.as_ref()), now, agent,
             uid, stamper.device(), hlc, bases],
     )?;
-    log_change(tx, stamper.device(), ChangeKind::Block, &uid, 1, hlc)
+    log_change(tx, stamper.device(), ChangeKind::Block, &uid, 1, hlc)?;
+    Ok((uid, 1))
 }
 
-#[allow(clippy::type_complexity)]
+/// Schreibt die Reihenfolge `structure` neben bzw. über den Köpfen `hs`. `unseen`: Der Aufrufer kannte nur diese
+/// Marke; dann nennt die Version nur sie und wird mit dem Übrigen zusammengeführt (Regel 4.3).
+#[allow(clippy::too_many_arguments)]
 fn write_structure_version(
     tx: &Transaction,
     stamper: &mut Stamper,
@@ -1927,10 +2285,10 @@ fn write_structure_version(
     structure: &str,
     now: i64,
     window: Window,
-) -> Result<()> {
-    let nodes = load_nodes(tx, ChangeKind::Structure, doc, None)?;
-    let hs = heads(&nodes);
-    if let [h] = hs.as_slice() {
+    hs: &[&VersionNode],
+    unseen: Option<&Mark>,
+) -> Result<Written> {
+    if let ([h], None) = (hs, unseen) {
         let (last_edit, last_agent): (i64, bool) = tx.query_row(
             "SELECT last_edit, by_agent FROM structure_versions WHERE version_id = ?1",
             [h.version_id],
@@ -1942,25 +2300,34 @@ fn write_structure_version(
                 "UPDATE structure_versions SET structure = ?2, last_edit = ?3, hlc = ?4, rev = ?5 WHERE version_id = ?1",
                 params![h.version_id, structure, now, hlc, h.rev + 1],
             )?;
-            return log_change(
+            log_change(
                 tx,
                 stamper.device(),
                 ChangeKind::Structure,
                 &h.uid,
                 h.rev + 1,
                 hlc,
-            );
+            )?;
+            return Ok((h.uid.clone(), h.rev + 1));
         }
     }
+    let bases = match unseen {
+        Some(mark) => mark.seen_json(),
+        None => bases_json(
+            &hs.iter()
+                .map(|h| (h.uid.as_str(), h.rev))
+                .collect::<Vec<_>>(),
+        ),
+    };
     let uid = uuid::Uuid::now_v7().to_string();
     let hlc = stamper.next(now);
     tx.execute(
         "INSERT INTO structure_versions (document_id, structure, valid_from, last_edit, by_agent, uid, origin_device, hlc, rev, bases) \
          VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
-        params![doc, structure, now, window.agent, uid, stamper.device(), hlc,
-            bases_json(&hs.iter().map(|h| (h.uid.as_str(), h.rev)).collect::<Vec<_>>())],
+        params![doc, structure, now, window.agent, uid, stamper.device(), hlc, bases],
     )?;
-    log_change(tx, stamper.device(), ChangeKind::Structure, &uid, 1, hlc)
+    log_change(tx, stamper.device(), ChangeKind::Structure, &uid, 1, hlc)?;
+    Ok((uid, 1))
 }
 
 /// Merkt an einem Dokument, dass ein Agent es gerade geändert hat (Titel, Zeit, Art, Papierkorb).
@@ -1972,6 +2339,28 @@ fn mark_agent(tx: &Transaction, id: &str, agent: bool, now: i64) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// Legt das Dokument `before` in den Papierkorb bzw. holt es zurück.
+fn write_deleted(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    parsed: &ParseCounter,
+    before: &DocumentMeta,
+    deleted_at: Option<i64>,
+    now: i64,
+    agent: bool,
+) -> Result<DocumentMeta> {
+    let id = before.id.as_str();
+    tx.execute(
+        "UPDATE documents SET deleted_at = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, deleted_at, now],
+    )?;
+    mark_agent(tx, id, agent, now)?;
+    reindex_linking(tx, id)?;
+    let meta = load_meta(tx, id)?;
+    let beside = write_document_version(tx, stamper, &meta, Some(before), now, 0)?;
+    rejoin_meta(tx, parsed, meta, beside)
 }
 
 /// Führt die Metadaten `m` neu zusammen, wenn neben den eben geschriebenen Fassungen weitere Köpfe geblieben
@@ -1992,8 +2381,26 @@ fn rejoin_meta(
     Ok(merged)
 }
 
-/// Wie `edit_block` für die Metadaten `m` (`shown`: die davor). Zusammengefasst wird nur bei gleichem
-/// Papierkorb-Zustand.
+/// Darf eine Bearbeitung der Metadaten, nach der `deleted_at` gilt, in die Fassung `h` zusammengefasst werden? Nur
+/// bei gleichem Papierkorb-Zustand.
+fn joins_meta(
+    tx: &Transaction,
+    h: &VersionNode,
+    deleted_at: Option<i64>,
+    now: i64,
+    window: i64,
+    device: &str,
+) -> Result<bool> {
+    let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
+        "SELECT last_edit, deleted_at FROM document_versions WHERE version_id = ?1",
+        [h.version_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(now - last_edit < window && deleted == deleted_at && h.origin == device)
+}
+
+/// Schreibt die Metadaten `m` (`shown`: die davor). `true`: Daneben bleiben andere Köpfe; der Aufrufer muss neu
+/// zusammenführen.
 fn write_document_version(
     tx: &Transaction,
     stamper: &mut Stamper,
@@ -2005,14 +2412,7 @@ fn write_document_version(
     let object = Object::load(tx, ChangeKind::Document, &m.id, None)?;
     let from = object.heads();
     let device = stamper.device().to_string();
-    let joins = |h: &VersionNode| -> Result<bool> {
-        let (last_edit, deleted): (i64, Option<i64>) = tx.query_row(
-            "SELECT last_edit, deleted_at FROM document_versions WHERE version_id = ?1",
-            [h.version_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        Ok(now - last_edit < window && deleted == m.deleted_at && h.origin == device)
-    };
+    let joins = |h: &VersionNode| joins_meta(tx, h, m.deleted_at, now, window, &device);
     let change = shown.map(|shown| {
         move || {
             Ok(Change {
@@ -2026,7 +2426,7 @@ fn write_document_version(
     write_meta_drafts(tx, stamper, m, &object, &drafts, now)
 }
 
-/// Schreibt `drafts` für die Metadaten `m`; Rückgabe wie `edit_block`.
+/// Schreibt `drafts` für die Metadaten `m`; Rückgabe wie `write_document_version`.
 pub(crate) fn write_meta_drafts(
     tx: &Transaction,
     stamper: &mut Stamper,
