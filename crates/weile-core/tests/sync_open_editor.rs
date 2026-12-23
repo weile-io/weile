@@ -1678,6 +1678,76 @@ fn undoing_twice_holds_against_retyping() {
     assert_eq!(texts(&all[0]), ["Text A", "Text B"]);
 }
 
+/// Textkonflikt an `x`, angezeigt „von B“; blau gefärbt hat ihn nur `a`, unstrittig.
+fn conflict_beside_y() -> (TempDir, Vec<Store>, String) {
+    let (d, mut all, id) = beside_y(2);
+    save_x(&mut all[0], &id, Some(("von A", "blue")), 3);
+    save_x(&mut all[1], &id, Some(("von B", "default")), 4);
+    exchange_all(&mut all);
+    assert_eq!(shown_x(&all[0], &id), x("von B", "blue"));
+    assert_eq!(texts(&all[0]), ["von A", "von B"]);
+    (d, all, id)
+}
+
+fn choose_text(s: &mut Store, text: &str, at: i64) {
+    let c = only(s);
+    let mut uids = c.other_uids.iter().chain([&c.winner_uid]);
+    let pick = uids.find(|u| value(s, &c, u) == text).unwrap().clone();
+    s.resolve_conflict(&c, &pick, T0 + at * MIN).unwrap();
+}
+
+/// Löschen und zurücknehmen auf einem Gerät: Derselbe Konflikt steht wieder da, und die Wahl entscheidet wieder
+/// nur den Text.
+#[test]
+fn undoing_a_deletion_brings_the_conflict_back() {
+    for text in ["von A", "von B"] {
+        let (_d, mut all, id) = conflict_beside_y();
+        let a = &mut all[0];
+        save_x(a, &id, None, 5);
+        assert!(a.sync_conflicts().unwrap().is_empty());
+        save_x(a, &id, Some(("von B", "blue")), 6);
+        assert_eq!(texts(a), ["von A", "von B"]);
+        choose_text(a, text, 7);
+        assert_eq!(shown_x(a, &id), x(text, "blue"));
+        assert!(a.sync_conflicts().unwrap().is_empty());
+    }
+}
+
+/// Auf dem anderen Gerät ebenso, ob es das Löschen dazwischen sah oder nicht, auch nach
+/// „rückgängig, wiederholt, rückgängig“.
+#[test]
+fn an_undone_deletion_brings_the_conflict_back_everywhere() {
+    for (rounds, seen) in [(1, false), (1, true), (2, false), (2, true)] {
+        let (_d, mut all, id) = conflict_beside_y();
+        for round in 0..rounds {
+            save_x(&mut all[0], &id, None, 5 + 2 * round);
+            if seen {
+                exchange_all(&mut all);
+                assert_eq!(shown_x(&all[1], &id), None);
+            }
+            save_x(&mut all[0], &id, Some(("von B", "blue")), 6 + 2 * round);
+        }
+        exchange_all(&mut all);
+        assert_eq!(shown_x(&all[1], &id), x("von B", "blue"));
+        assert_eq!(texts(&all[1]), ["von A", "von B"], "{rounds} {seen}");
+        choose_text(&mut all[1], "von A", 20);
+        exchange_all(&mut all);
+        assert_eq!(shown_x(&all[0], &id), x("von A", "blue"));
+        assert!(all[0].sync_conflicts().unwrap().is_empty());
+    }
+}
+
+/// Zugleich umgefärbt ist es eine andere Eingabe: Sie entscheidet wie jedes neue Schreiben.
+#[test]
+fn undoing_a_deletion_with_a_change_decides() {
+    let (_d, mut all, id) = conflict_beside_y();
+    save_x(&mut all[0], &id, None, 5);
+    save_x(&mut all[0], &id, Some(("von B", "red")), 6);
+    exchange_all(&mut all);
+    assert_eq!(shown_x(&all[1], &id), x("von B", "red"));
+    assert!(all[1].sync_conflicts().unwrap().is_empty());
+}
+
 /// Zahl der Köpfe eines Blocks bzw. der Metadaten (`block`: `None`) des Dokuments.
 fn head_count(s: &Store, block: Option<&str>) -> usize {
     let kind = block.map_or(ChangeKind::Document, |_| ChangeKind::Block);
@@ -1740,6 +1810,26 @@ fn ticking_on_both_sides_adds_no_heads() {
     exchange_all(&mut all);
     assert!(all[1].sync_conflicts().unwrap().is_empty());
     assert_eq!(head_count(&all[1], Some("x")), 1);
+}
+
+/// Löschen und zurücknehmen neben einem offenen Konflikt, auf einem oder auf beiden Geräten.
+#[test]
+fn deleting_and_undoing_adds_no_heads() {
+    for both in [false, true] {
+        let (_d, mut all, id) = conflict_beside_y();
+        let heads = heads_per_round(&mut all, Some("x"), |s, n, _, at| {
+            if n == 0 || both {
+                let shown = blocks(s, &id);
+                s.save_document(&id, &shown[..1], at).unwrap();
+                s.save_document(&id, &shown, at + 10 * SEC).unwrap();
+            }
+        });
+        let most = if both { 4 } else { 2 };
+        assert!(heads.iter().all(|h| *h == most), "{heads:?}");
+        assert_eq!(shown_x(&all[1], &id), x("von B", "blue"));
+        assert_eq!(texts(&all[1]), ["von A", "von B"]);
+        assert_eq!(only(&all[1]).other_uids.len(), 1);
+    }
 }
 
 /// Häkchen und Text: Jede Runde bringt zwei neue Texte zur Wahl, mehr nicht.

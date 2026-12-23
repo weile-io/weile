@@ -47,6 +47,19 @@ impl FieldConflict {
     }
 }
 
+/// Der Stand `shown` mit den Konflikten `conflicts`, wenn der Kopf `uid` gewählt wird: Nur strittige Felder
+/// kommen aus ihm.
+pub(crate) fn chosen(shown: &Fields, conflicts: &[FieldConflict], uid: &str) -> Fields {
+    let mut fields = shown.clone();
+    for c in conflicts {
+        match c.picked(uid) {
+            Some(v) => fields.insert(c.field.clone(), v.clone()),
+            None => fields.remove(&c.field),
+        };
+    }
+    fields
+}
+
 /// Was eine Konfliktzeile für `conflicts` neben `winner` zur Wahl stellt: von allen Köpfen, deren Wahl dasselbe
 /// ergäbe, nur den mit der kleinsten `uid` (auf jedem Gerät derselbe). Die übrigen löst die Wahl mit ab.
 pub(crate) fn offered(conflicts: &[FieldConflict], winner: &str) -> Vec<String> {

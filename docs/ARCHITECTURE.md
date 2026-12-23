@@ -1449,6 +1449,13 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   otherwise a later edit of a head that disagrees would have to claim the state again and outrank a concurrent
   restore. `Object::edit` takes the heads **with revision** the input started from, so a caller can pass what an
   editor had seen. Several versions of one action may arrive separately; each is valid on its own.
+- **Deleting a block with an open conflict, and undo (`Object::undo`, stage 4):** the deletion names all heads, so it
+  decides the conflict for all devices; if the other device answers "keep", only the variant it edited itself stays.
+  Undo brings the conflict back: if only deletions are heads and the reinserted block equals what merging the live bases
+  of one of them shows, one version per distinct result of a choice is written, each naming the deletions, the shown one
+  last. The versions hold what choosing that head would give (`fields::chosen`), not what the head stores; otherwise a
+  field that was not contested would become so. Anything else is a retype: one version, which decides. The same applies
+  if a base is missing here or has another revision. The merge rule knows nothing of this.
 - **After an update (`refresh_merged`):** `MERGE_RULE` is the number of the merge rules; the setting `merge_rule` holds
   the one the stored state was computed with. If it is missing or older, `Store::open` and `restore_backup` merge every
   object with more than one head again, in one transaction (0.15 s for 100,000 versions). Otherwise two devices

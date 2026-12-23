@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use super::dag::{common_base, heads, load_nodes, parse_bases, VersionNode};
 use super::deletion::{erase, gate, Gate};
-use super::fields::{is_marked, offered, FieldConflict, Fields, Zone, DELETED_AT};
+use super::fields::{chosen, is_marked, offered, FieldConflict, Fields, Zone, DELETED_AT};
 use super::log::ChangeKind;
 use super::package::SyncObject;
 use super::tree::{merge_structure, TreeSide};
@@ -403,15 +403,10 @@ pub(crate) fn resolved_block(
         .filter(|h| !deleted.contains(&h.version_id))
         .collect();
     // Keine Zusammenführung eines Dokuments: nicht in dessen Zählern.
-    let (mut merged, field_conflicts) =
+    let (merged, field_conflicts) =
         merge_live(tx, doc, &nodes, &live, &deleted, &ParseCounter::default())?;
-    for c in field_conflicts {
-        match c.picked(pick_uid) {
-            Some(v) => merged.insert(c.field.clone(), v.clone()),
-            None => merged.remove(&c.field),
-        };
-    }
-    flat_from_fields(doc, block_id, &merged).map(Some)
+    let fields = chosen(&merged, &field_conflicts, pick_uid);
+    flat_from_fields(doc, block_id, &fields).map(Some)
 }
 
 /// Felder eines Blocks in Speicherform.

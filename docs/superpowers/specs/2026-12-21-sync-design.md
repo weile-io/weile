@@ -604,6 +604,11 @@ nur den Bau betraf, fehlt hier):
 3. **Ein wiederhergestellter Block ist neu eingegeben** (4.2). Wird das Löschen rückgängig gemacht oder der Block
    neu geschrieben, während das andere Gerät ihn änderte, ohne davon zu wissen, stehen bei verschiedenen Werten
    beide zur Wahl. Hingenommen: ein Konflikt mehr als nötig, dafür nie ein stiller Verlust.
+   Wer einen Block mit offenem Konflikt löscht, entscheidet ihn für alle Geräte. Antwortet das andere
+   „Behalten“, bleibt nur die Fassung, die es selbst bearbeitet hat. Macht der Löschende es rückgängig und steht der
+   Block genau so wieder da wie beim Löschen, ist auch der Konflikt mit derselben Auswahl wieder da, auf allen
+   Geräten. Jede andere Eingabe (etwa zugleich umgefärbt) gilt als neu geschrieben und entscheidet. Ebenso,
+   wenn hier eine der gelöschten Fassungen fehlt oder inzwischen anders lautet.
 4. **Mit gekoppelten Geräten entstehen mehr Fassungen.** Zusammengefasst wird nur, was dieselben Felder ändert
    („abhaken, dann tippen“ gibt zwei). Sonst wäre nicht zu erkennen, was ein anderes Gerät schon kannte. Ohne
    Kopplung bleibt die Historie wie bisher.

@@ -1796,6 +1796,11 @@ fn edit_block(
 ) -> Result<bool> {
     let object = Object::load(tx, ChangeKind::Block, doc, Some(&fb.id))?;
     let from = object.heads();
+    if shown.is_none() && !from.is_empty() {
+        if let Some(drafts) = object.undo(&flat_fields(doc, fb)?)? {
+            return write_block_drafts(tx, stamper, doc, "create", fb, &drafts, now, window.agent);
+        }
+    }
     let device = stamper.device().to_string();
     let joins = |h: &VersionNode| -> Result<bool> {
         let (op, last_edit, by_agent): (String, i64, bool) = tx.query_row(

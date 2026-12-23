@@ -8,6 +8,7 @@
 //!   wählbar, und nach dem Zusammenführen steht genau die Eingabe da: Ihre Ansprüche sind die spätesten.
 //! - **Wahl bei Titel und Personenfeld:** je Kopf mit offenem anderem Wert eine Version, nur mit diesem Feld.
 //! - **„Behalten“:** Nur die Löschung wird abgelöst; jede Fassung bleibt, wie sie ist.
+//! - **Löschen rückgängig (Block):** je Fassung, die beim Löschen zur Wahl stand, eine Version.
 //!
 //! Köpfe, die danach gleich aussähen, löst **eine** Version gemeinsam ab (`distinct`). Sonst verdoppelte sich ihre
 //! Zahl mit jeder Runde, in der zwei Geräte dasselbe tun.
@@ -21,7 +22,7 @@ use rusqlite::{params, Transaction};
 
 use super::dag::{bases_json, heads, load_nodes, VersionNode};
 use super::fields::{
-    changed_fields, is_marked, own_fields, FieldConflict, Fields, Origins, Zone, DELETED_AT,
+    changed_fields, chosen, is_marked, own_fields, FieldConflict, Fields, Origins, Zone, DELETED_AT,
 };
 use super::log::ChangeKind;
 use super::materialize::version_fields;
@@ -177,6 +178,57 @@ impl<'t> Object<'t> {
             list: self.over(&self.heads(), None),
             beside: false,
         }
+    }
+
+    /// Was die Löschung `delete` ablöste, ohne andere Löschungen; `None`, wenn davon hier etwas fehlt oder
+    /// inzwischen anders lautet.
+    fn removed_by(&self, delete: &VersionNode) -> Option<Vec<&VersionNode>> {
+        let mut live = Vec::new();
+        for (uid, rev) in &delete.bases {
+            let base = self.nodes.iter().find(|n| n.uid == *uid && n.rev == *rev)?;
+            if !self.deleted.contains(&base.version_id) {
+                live.push(base);
+            }
+        }
+        Some(live)
+    }
+
+    /// Ein gelöschter Block kommt als `input` wieder. Stand er beim Löschen genau so da, neben einem offenen
+    /// Konflikt, ist es ein Rückgängigmachen: Was zur Wahl stand, tut es wieder, das Angezeigte als spätestes.
+    /// Geschrieben wird je Fassung, was ihre Wahl ergäbe, nicht, was in ihr steht: Sonst würden Felder strittig,
+    /// die es nicht waren. `None`: Es ist eine neue Eingabe (`edit`).
+    pub(crate) fn undo(&self, input: &Fields) -> Result<Option<Drafts<'_>>> {
+        let from = self.heads();
+        let (live, deletes) = self.split(&from);
+        if !live.is_empty() {
+            return Ok(None);
+        }
+        let mut results: Vec<Fields> = Vec::new();
+        for (delete, _) in deletes {
+            let removed = self.removed_by(delete).unwrap_or_default();
+            if removed.len() < 2 {
+                continue;
+            }
+            let (shown, conflicts) = self.origins(&removed)?.merge(&removed);
+            if shown != *input {
+                continue;
+            }
+            for head in removed {
+                let result = chosen(&shown, &conflicts, &head.uid);
+                if result != shown && !results.contains(&result) {
+                    results.push(result);
+                }
+            }
+        }
+        if results.is_empty() {
+            return Ok(None);
+        }
+        results.push(input.clone());
+        let list = results
+            .into_iter()
+            .flat_map(|fields| self.over(&from, Some(fields)))
+            .collect();
+        Ok(Some(Drafts { list, beside: true }))
     }
 
     /// Bearbeitung, ausgehend von den Köpfen `from`. Ohne `change` ist das Objekt hier neu (oder ein
