@@ -42,29 +42,63 @@ test('Code mitten im Tippen: nichts landet in der Notiz, danach geht es dort wei
   await expect(item).toContainText('neue und Spielkarten');
 });
 
-test('offene Notiz: eigenes Speichern warnt nicht, eine Änderung von dort schon', async ({ page }) => {
+/** Ändert die offene Notiz wie ein anderes Gerät: ohne dass die Seite davon weiß. */
+const fromThere = (page: Page, what: 'text' | 'above') =>
+  page.evaluate(async (what) => {
+    const api = (window as unknown as Win).__weileApi;
+    const id = [...api.openDocuments.keys()][0];
+    const { blocks } = await api.getDocument(id);
+    const text = (s: string) => [{ type: 'text', text: s, styles: {} }];
+    if (what === 'text') blocks[0].content = text('Von dort');
+    else blocks.unshift(...Array.from({ length: 5 }, (_, i) => ({ id: `dort-${i}`, type: 'paragraph', props: {}, content: text(`Dort ${i}`), children: [] })));
+    api.testing.foreignEdit(id, blocks);
+    api.emit('documents-changed');
+  }, what);
+
+test('offene Notiz übernimmt eine Änderung von dort, der Cursor bleibt, eigenes Speichern meldet nichts', async ({ page }) => {
   const item = await openNote(page);
+  const hint = page.getByText('Auf einem anderen Gerät geändert');
   await page.keyboard.type('neue ');
   await page.keyboard.press('Control+s');
-  const warning = page.getByText(/^Auf einem anderen Gerät geändert/);
-  const changed = () => page.evaluate(() => (window as unknown as Win).__weileApi.emit('documents-changed'));
-  await changed();
-  await page.waitForTimeout(300);
-  await expect(warning).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as Win).__weileApi.emit('documents-changed'));
+  await page.waitForTimeout(1500);
+  await expect(hint).toHaveCount(0);
+  await page.keyboard.type('schöne ');
+  const top = (await item.boundingBox())!.y;
+  await fromThere(page, 'text');
+  await expect(page.locator('.wl-editor')).toContainText('Von dort');
+  await expect(hint).toBeVisible();
+  expect((await item.boundingBox())!.y).toBeCloseTo(top, 0);
+  await expect(page.locator('.wl-editor .bn-editor')).toBeFocused();
+  await page.keyboard.type('große ');
+  await expect(item).toContainText('neue schöne große Spielkarten');
+  await expect(page.getByRole('button', { name: 'Gespeichert' })).toBeVisible();
+  const stored = await page.evaluate(async () => {
+    const api = (window as unknown as Win).__weileApi;
+    return JSON.stringify((await api.getDocument([...api.openDocuments.keys()][0])).blocks);
+  });
+  expect(stored).toContain('Von dort');
+  expect(stored).toContain('neue schöne große Spielkarten');
+});
+
+test('offene Notiz: Kommt oberhalb etwas dazu, bleibt der sichtbare Text stehen', async ({ page }) => {
+  await openNote(page);
   await page.evaluate(async () => {
     const api = (window as unknown as Win).__weileApi;
     const id = [...api.openDocuments.keys()][0];
     const { blocks } = await api.getDocument(id);
-    blocks[0].content = [{ type: 'text', text: 'Von dort', styles: {} }];
-    await api.saveDocument(id, blocks);
+    const line = (i: number) => ({ id: `z-${i}`, type: 'paragraph', props: {}, content: [{ type: 'text', text: `Zeile ${i}`, styles: {} }], children: [] });
+    api.testing.foreignEdit(id, [...blocks, ...Array.from({ length: 80 }, (_, i) => line(i))]);
+    api.emit('documents-changed');
   });
-  await changed();
-  await expect(warning).toBeVisible();
-  await expect(page.locator('.wl-editor .bn-editor')).toBeFocused();
-  await expect(item).toBeVisible();
-  await page.getByRole('button', { name: 'Neu laden' }).click();
-  await expect(page.locator('.wl-editor')).toContainText('Von dort');
-  await expect(warning).toHaveCount(0);
+  const row = page.locator('.wl-editor .bn-block-content', { hasText: /^Zeile 40$/ });
+  await row.locator('.bn-inline-content').click();
+  await page.waitForTimeout(300);
+  const top = (await row.boundingBox())!.y;
+  await fromThere(page, 'above');
+  await expect(page.locator('.wl-editor')).toContainText('Dort 4');
+  await page.waitForTimeout(300);
+  expect(Math.abs((await row.boundingBox())!.y - top)).toBeLessThan(2);
 });
 
 test('ersetzte Bibliothek: Der Text der Notiz lässt sich kopieren', async ({ page, context }) => {

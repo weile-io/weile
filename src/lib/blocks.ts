@@ -293,8 +293,6 @@ export function structureKey(blocks: BlockJson[]): string {
   return JSON.stringify(ids(blocks));
 }
 
-export const contentKey = (blocks: BlockJson[]): string => valueKey(blocks);
-
 /** Bezeichnung eines Blocktyps für Menschen (Historie pro Block). */
 export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
   const props = (b.props ?? {}) as Record<string, unknown>;

@@ -1953,6 +1953,25 @@ checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md
   program without a rule listens; declining, or answering without administrator rights, creates
   block rules. Tauri's installers and Weile add no rule. **Not checked on Windows.**
 
+### 6.21d Open note takes over changes (stage 4, 23.12.2026, unreleased)
+
+The editor leads one pair of mark and content per block (`lib/editBase.ts`) and sends it with every save, so the core
+can merge instead of overwrite. What comes back goes into the running editor; it is not rebuilt.
+
+- **One way for everything foreign.** Both a save that returns `merged` and `documents-changed` (save, then load) end in
+  `adopt` in `Editor.tsx`. It waits until nothing was typed for 1 s and no input method is composing. `liveMerge`
+  (pure) compares sent, current and merged state; blocks edited here since sending are left alone and keep their pair.
+- **Saves run one after the other.** Only the answer tells the next save its base. Exception: closing the window while one
+  is running sends the last state at once; at worst a version stays to choose from.
+- **Loading** for display only through `load` in `DocumentView` (`forEditor`). Whenever the editor is rebuilt (back from an
+  earlier state, trash, restoring) it loads again, because saves do not update the loaded state.
+- **Undo** (`editor/adopt.ts`): the steps are not in the history, and only differing words are replaced, so own typing
+  around them can still be undone. If foreign text lies *inside* what an entry would replace, undo would remove it too;
+  that entry is made void by replacing the blocks there with themselves. This reads the state of `prosemirror-history`
+  (`history$`), which is not a public interface; tests cover it. Blocks that undo brings back twice get a new ID.
+- **Title:** its own pair in the view, used for `setTitle` and `SaveBase.meta`. A mark that knows the trash is not taken over
+  while unsaved input exists; otherwise later saves would count as made in the trash and be refused.
+
 ## 7. Project structure & tools
 
 ```

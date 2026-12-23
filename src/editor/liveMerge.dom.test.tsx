@@ -1,0 +1,455 @@
+// Der echte Editor in jsdom: Was von einem anderen Gerät kommt, erscheint, ohne dass hier etwas verloren geht.
+import { act, cleanup, fireEvent } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryApi } from '../api/memory';
+import type { BlockJson, SaveBase } from '../api/types';
+import { clearLost, markSaved, saveState, unsavedTexts } from '../lib/pendingSaves';
+import { foreign, note, openNote, p, pass, setText, stubLayout, task, textOf, type MemoryApi } from '../test/editor';
+
+let api: MemoryApi;
+let saves: { blocks: BlockJson[]; base?: SaveBase }[];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  stubLayout();
+  api = createMemoryApi();
+  saves = [];
+  const save = api.saveDocument;
+  api.saveDocument = (id, blocks, base) => {
+    saves.push({ blocks, base });
+    return save(id, blocks, base);
+  };
+});
+afterEach(async () => {
+  cleanup();
+  await pass(100);
+  clearLost();
+  for (let i = 1; i < 5; i++) markSaved(`doc:doc-000${i}`);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const stored = async (id: string) => (await api.getDocument(id)).blocks;
+const hint = () => document.querySelector('.wl-doc__foreign')?.textContent ?? '';
+/** Hält Speicherungen an, bis der Test sie freigibt. */
+function hold() {
+  const save = api.saveDocument;
+  const waiting: (() => void)[] = [];
+  api.saveDocument = async (id, blocks, base) => {
+    await new Promise<void>((go) => waiting.push(go));
+    return save(id, blocks, base);
+  };
+  return { waiting, release: () => act(async () => waiting.shift()!()), end: () => (api.saveDocument = save) };
+}
+let errors = (): string[] => [];
+const open = async (blocks: BlockJson[]) => {
+  const id = await note(api, blocks);
+  saves = [];
+  const view = await openNote(api, id);
+  errors = () => view.errors;
+  return { id, ...view, e: view.editor() };
+};
+
+describe('Offene Notiz', () => {
+  it('foreign text appears while the cursor stays', async () => {
+    const { id, e } = await open([p('a', 'eins'), p('b', 'zwei'), p('c', 'drei')]);
+    e.cursor('b', 1);
+    e.type('X');
+    await foreign(api, id, (bs) => {
+      setText(bs, 'a', 'eins von dort');
+      setText(bs, 'c', 'drei von dort');
+      return [p('neu'), ...bs];
+    });
+    await pass(1100);
+    expect(e.ids()).toEqual(['neu', 'a', 'b', 'c']);
+    expect([e.text('a'), e.text('b'), e.text('c')]).toEqual(['eins von dort', 'zweXi', 'drei von dort']);
+    expect(e.where()).toEqual({ id: 'b', offset: 4 });
+    expect(hint()).toContain('Auf einem anderen Gerät geändert');
+    await pass(6100);
+    expect(hint()).toBe('');
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(api.testing.conflicts).toEqual([]);
+    expect(saveState()).toBe('saved');
+  });
+
+  it('im selben Block, ohne dass hier getippt wurde: Der Cursor bleibt an seiner Stelle', async () => {
+    const { id, e } = await open([p('a', 'eins zwei'), p('b')]);
+    e.cursor('a', 5);
+    await foreign(api, id, (bs) => setText(bs, 'a', 'eins zwei drei'));
+    await pass(50);
+    expect(e.text('a')).toBe('eins zwei drei');
+    expect(e.where()).toEqual({ id: 'a', offset: 4 });
+    expect(saves).toHaveLength(0);
+  });
+
+  it('typing during a running save is kept', async () => {
+    const { id, e } = await open([p('a'), p('b'), p('c')]);
+    const h = hold();
+    e.cursor('a');
+    e.type(' hier');
+    await pass(800);
+    expect(h.waiting).toHaveLength(1);
+    await foreign(api, id, (bs) => {
+      setText(bs, 'b', 'dort');
+      setText(bs, 'c', 'auch dort');
+    });
+    e.type(' weiter');
+    e.cursor('b');
+    e.type(' hier');
+    h.end();
+    await h.release();
+    await pass(3000);
+    expect([e.text('a'), e.text('b'), e.text('c')]).toEqual(['a hier weiter', 'b hier', 'auch dort']);
+    expect(await stored(id)).toEqual(e.blocks());
+    // Beide Texte zu b gibt es noch.
+    expect(api.testing.conflicts.map((c) => [c.block, textOf({ content: c.value } as BlockJson)])).toContainEqual(['b', 'dort']);
+  });
+
+  it('nie zwei Speicherungen zugleich; die nächste kennt die Antwort der vorigen', async () => {
+    const { id, e } = await open([p('a')]);
+    const h = hold();
+    e.cursor('a');
+    e.type('1');
+    await pass(800);
+    e.type('2');
+    await pass(2000);
+    expect(h.waiting).toHaveLength(1);
+    await h.release();
+    await pass(0);
+    expect(h.waiting).toHaveLength(1);
+    await h.release();
+    await pass(2000);
+    expect(h.waiting).toHaveLength(0);
+    expect(textOf((await stored(id))[0])).toBe('a12');
+    expect(saves[1].base!.edited[0].before).toEqual(expect.objectContaining({ content: [{ type: 'text', text: 'a1', styles: {} }] }));
+    expect(saveState()).toBe('saved');
+  });
+
+  it('undo does not remove foreign text', async () => {
+    const { id, e } = await open([p('a', 'eins'), p('b', 'zwei'), p('c', 'drei')]);
+    e.cursor('a');
+    e.type(' hier');
+    await pass(2000);
+    await foreign(api, id, (bs) => {
+      setText(bs, 'a', 'dort eins hier');
+      setText(bs, 'b', 'dort');
+      return [bs[0], p('neu'), bs[1]];
+    });
+    await pass(1100);
+    expect(e.ids()).toEqual(['a', 'neu', 'b']);
+    e.undo();
+    expect([e.text('a'), e.text('neu'), e.text('b')]).toEqual(['dort eins', 'neu', 'dort']);
+    e.undo();
+    e.undo();
+    expect(e.ids()).toEqual(['a', 'neu', 'b']);
+    await pass(2000);
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('Rückgängig lässt fremden Text mitten im hier Getippten stehen', async () => {
+    const { id, e } = await open([p('a', ''), p('b')]);
+    e.cursor('a');
+    for (const c of 'eins zwei drei') e.type(c);
+    await pass(2000);
+    await foreign(api, id, (bs) => setText(bs, 'a', 'vorn eins dort zwei drei hinten'));
+    await pass(1100);
+    expect(e.text('a')).toBe('vorn eins dort zwei drei hinten');
+    e.undo();
+    expect(e.text('a')).toBe('vorn eins dort zwei drei hinten');
+    // Danach Getipptes lässt sich wieder zurücknehmen.
+    await pass(1000);
+    e.cursor('a', 7);
+    e.type('!');
+    expect(e.text('a')).toBe('vorn eins dort zwei drei! hinten');
+    e.undo();
+    expect(e.text('a')).toBe('vorn eins dort zwei drei hinten');
+  });
+
+  it('Fremdes vorn und hinten im Block: Der Cursor in der Mitte bleibt, das eigene Tippen lässt sich zurücknehmen', async () => {
+    const { id, e } = await open([p('a', 'eins zwei'), p('b')]);
+    e.cursor('a', 5);
+    e.type('hier');
+    await pass(2000);
+    expect(e.text('a')).toBe('einshier zwei');
+    await foreign(api, id, (bs) => setText(bs, 'a', 'vorn einshier zwei hinten'));
+    await pass(1100);
+    expect(e.where()).toEqual({ id: 'a', offset: 13 });
+    e.undo();
+    expect(e.text('a')).toBe('vorn eins zwei hinten');
+  });
+
+  it('gelöscht, von dort zurückgekommen, Rückgängig: kein Block doppelt', async () => {
+    const { id, e } = await open([p('a'), p('b'), p('x'), p('y'), p('c', 'c', p('k')), p('d')]);
+    e.act((bn) => bn.removeBlocks(['b']));
+    await pass(600); // ein eigener Schritt für „Rückgängig“
+    e.act((bn) => bn.removeBlocks(['c']));
+    await foreign(api, id, (bs) => {
+      setText(bs, 'b', 'b von dort');
+      setText(bs[4].children, 'k', 'k von dort');
+    });
+    await pass(3000);
+    expect(e.ids().sort()).toEqual(['a', 'b', 'd', 'k', 'x', 'y']);
+    e.undo(); // c und das eigene k
+    e.undo(); // b steht schon da
+    e.undo();
+    await pass(3000);
+    expect(errors()).toEqual([]);
+    const all = (bs: BlockJson[]): BlockJson[] => bs.flatMap((x) => [x, ...all(x.children)]);
+    expect(all(e.blocks()).map(textOf).sort()).toEqual(['a', 'b von dort', 'c', 'd', 'k', 'k von dort', 'x', 'y']);
+    expect(new Set(all(e.blocks()).map((x) => x.id)).size).toBe(8);
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(saveState()).toBe('saved');
+  });
+
+  it('Rückgängig nach einem Haken aus der Liste lässt fremden Text im selben Block stehen', async () => {
+    const { id, e } = await open([task('a', 'Milch'), p('b')]);
+    await act(async () => void (await api.setTaskDue(id, 'a', { at: 1_800_000_000_000, allDay: true, tz: 'Europe/Berlin' })));
+    await pass(1100);
+    await foreign(api, id, (bs) => {
+      (bs[0].content as { text?: string }[])[0].text = 'Milch und Brot ';
+    });
+    await pass(1100);
+    expect(e.text('a')).toBe('Milch und Brot ');
+    e.undo();
+    expect(e.text('a')).toContain('Milch und Brot');
+  });
+
+  it('applies only after the pause', async () => {
+    const { id, e } = await open([p('a'), p('b')]);
+    e.cursor('a');
+    e.type('1');
+    await foreign(api, id, (bs) => setText(bs, 'b', 'dort'));
+    for (let i = 0; i < 6; i++) {
+      await pass(900);
+      expect(e.text('b')).toBe('b');
+      e.type('x');
+    }
+    await pass(990);
+    expect(e.text('b')).toBe('b');
+    await pass(20);
+    expect(e.text('b')).toBe('dort');
+    expect(await stored(id)).toEqual(e.blocks());
+  });
+
+  it('waits for the end of an IME composition', async () => {
+    const { id, e } = await open([p('a'), p('b')]);
+    e.cursor('a');
+    act(() => void fireEvent.compositionStart(e.dom));
+    await foreign(api, id, (bs) => setText(bs, 'b', 'dort'));
+    await pass(5000);
+    expect(e.text('b')).toBe('b');
+    act(() => void fireEvent.compositionEnd(e.dom));
+    await pass(1100);
+    expect(e.text('b')).toBe('dort');
+  });
+
+  it('loading alone sends no edits', async () => {
+    // Ohne Vorgaben von BlockNote, wie von einem Agenten angelegt.
+    const bare = (id: string): BlockJson => ({ id, type: 'paragraph', props: {}, content: [{ type: 'text', text: id, styles: {} }], children: [] });
+    const { id, e } = await open([bare('a'), bare('b')]);
+    await pass(2000);
+    expect(saves).toHaveLength(0);
+    e.cursor('a');
+    e.type('1');
+    await pass(3000);
+    expect(saves).toHaveLength(1);
+    expect(saves[0].base).toMatchObject({ edited: [{ id: 'a' }], removed: [], structure: null });
+    expect((await stored(id))[1]).toEqual(bare('b'));
+    expect(hint()).toBe('');
+  });
+
+  it('next save after a merge sends no foreign block as edited', async () => {
+    const { id, e } = await open([p('a'), p('b'), p('c')]);
+    await foreign(api, id, (bs) => {
+      setText(bs, 'b', 'dort');
+      return [bs[2], bs[0], p('neu', 'neu', p('kind')), bs[1]];
+    });
+    await pass(100);
+    e.cursor('a');
+    e.type('1');
+    await pass(3000);
+    expect(saves).toHaveLength(1);
+    expect(saves[0].base).toMatchObject({ edited: [{ id: 'a' }], removed: [], structure: null });
+    expect(await stored(id)).toEqual(e.blocks());
+  });
+
+  it('neue Notiz: Der erste Text ist eine Eingabe, eine leere Zeile davor bleibt', async () => {
+    const { id, e } = await open([]);
+    const [first] = e.ids();
+    e.act((bn) => bn.insertBlocks([p('zwei', 'Text')], first, 'after'));
+    await pass(3000);
+    expect(e.ids()).toEqual([first, 'zwei']);
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(saves).toHaveLength(1);
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('leere Notiz: Ein Ereignis ohne Änderung tut nichts, Text von dort ersetzt die leere Zeile', async () => {
+    const { id, e } = await open([]);
+    const before = e.ids();
+    await act(async () => api.emit('documents-changed'));
+    await pass(1100);
+    expect(e.ids()).toEqual(before);
+    expect(hint()).toBe('');
+    await foreign(api, id, () => [p('dort')]);
+    await pass(1100);
+    expect(e.ids()).toEqual(['dort']);
+    await foreign(api, id, () => []);
+    await pass(1100);
+    expect(e.blocks()).toHaveLength(1);
+    expect(textOf(e.blocks()[0])).toBe('');
+    expect(saves).toHaveLength(0);
+  });
+
+  it('hier seit dem Senden gelöscht: Fremder Text darin verschwindet nicht still', async () => {
+    const { id, e } = await open([p('a'), p('b'), p('c')]);
+    const h = hold();
+    e.cursor('a');
+    e.type('1');
+    await pass(800);
+    await foreign(api, id, (bs) => setText(bs, 'b', 'dort'));
+    e.act((bn) => bn.removeBlocks(['b']));
+    h.end();
+    await h.release();
+    await pass(4000);
+    expect(e.text('b')).toBe('dort');
+    expect(await stored(id)).toEqual(e.blocks());
+  });
+
+  it('gescheitert, während Fremdes ankam: Inhalt und Ausgangsstand bleiben, der nächste Versuch bringt beides zusammen', async () => {
+    const { id, e, errors } = await open([p('a'), p('b')]);
+    e.cursor('a');
+    e.type('1');
+    api.testing.failNextSave();
+    await foreign(api, id, (bs) => setText(bs, 'b', 'dort'));
+    await pass(3000);
+    expect(errors).toEqual([expect.stringContaining('Speichern fehlgeschlagen')]);
+    expect(saveState()).toBe('failed');
+    expect([e.text('a'), e.text('b')]).toEqual(['a1', 'b']);
+    e.type('2');
+    await pass(3000);
+    expect([e.text('a'), e.text('b')]).toEqual(['a12', 'dort']);
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(saveState()).toBe('saved');
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('geschlossen, während eine Übernahme wartet oder eine Speicherung läuft: alles gespeichert', async () => {
+    const { id, e, unmount } = await open([p('a'), p('b')]);
+    const h = hold();
+    e.cursor('a');
+    e.type('1');
+    await pass(800);
+    await foreign(api, id, (bs) => setText(bs, 'b', 'dort'));
+    e.type('2');
+    unmount();
+    await h.release();
+    await pass(0);
+    expect(api.openDocuments.get(id)).toBe(1); // erst abgemeldet, wenn alles durch ist
+    await h.release();
+    await pass(100);
+    expect((await stored(id)).map(textOf)).toEqual(['a12', 'dort']);
+    expect(api.openDocuments.get(id)).toBeUndefined();
+    expect(unsavedTexts()).toEqual([]);
+  });
+
+  it('beim Schließen gescheitert: Der Text wird aufgehoben', async () => {
+    const { e, unmount } = await open([p('a')]);
+    e.cursor('a');
+    e.type(' wichtig');
+    api.testing.failNextSave();
+    unmount();
+    await pass(100);
+    expect(unsavedTexts()).toEqual([{ title: '', text: 'a wichtig' }]);
+  });
+
+  it('nichts zu schreiben: gilt nicht als offen und wird nicht von selbst wiederholt', async () => {
+    const { id, e } = await open([p('a'), p('b')]);
+    // Beide tippen dasselbe; hier ist die Fassung von dort noch nicht bekannt.
+    e.cursor('a');
+    e.type('1');
+    await act(async () => {
+      const { blocks } = await api.getDocument(id);
+      setText(blocks, 'a', 'a1');
+      api.testing.foreignEdit(id, blocks, 'Mac');
+    });
+    await pass(5000);
+    const count = saves.length;
+    expect(count).toBeLessThanOrEqual(2);
+    expect(saveState()).toBe('saved');
+    await pass(10_000);
+    expect(saves).toHaveLength(count);
+    e.type('2');
+    await pass(3000);
+    expect(textOf((await stored(id))[0])).toBe('a12');
+    expect(api.testing.conflicts).toEqual([]);
+  });
+});
+
+describe('Änderungen aus Liste und Board', () => {
+  it('Haken: gleich gespeichert, danach steht nichts mehr aus; Zurücknehmen gilt', async () => {
+    const { id, e } = await open([task('a'), p('b')]);
+    await act(async () => void (await api.setTaskChecked(id, 'a', true)));
+    await pass(50);
+    expect(e.blocks()[0].props!.checked).toBe(true);
+    expect(saves).toHaveLength(1);
+    e.act((bn) => bn.updateBlock('a', { props: { checked: false } }));
+    await pass(3000);
+    expect((await stored(id))[0].props!.checked).toBe(false);
+    expect(e.blocks()[0].props!.checked).toBe(false);
+    expect(api.testing.conflicts).toEqual([]);
+    expect(hint()).toBe('');
+  });
+
+  it('steht die Änderung schon da, wird trotzdem gespeichert', async () => {
+    const { id, e } = await open([task('a'), p('b')]);
+    e.act((bn) => bn.updateBlock('a', { props: { checked: true } }));
+    await act(async () => void (await api.setTaskChecked(id, 'a', true)));
+    await pass(3000);
+    expect(saves.length).toBeGreaterThan(0);
+    // Von dort zurückgenommen: Der alte Haken wird nicht noch einmal nachgetragen.
+    await foreign(api, id, (bs) => void (bs[0].props!.checked = false));
+    await pass(1100);
+    e.cursor('b');
+    e.type('1');
+    await pass(3000);
+    expect((await stored(id))[0].props!.checked).toBe(false);
+    expect(await stored(id)).toEqual(e.blocks());
+  });
+
+  it('wartender fremder Text kommt vor der Fälligkeit', async () => {
+    const { id, e } = await open([task('a', 'Milch'), p('b')]);
+    e.cursor('b');
+    e.type('1');
+    await foreign(api, id, (bs) => setText(bs, 'a', 'Milch und Brot'));
+    await pass(10);
+    e.type('2');
+    expect(e.text('a')).toBe('Milch');
+    await act(async () => void (await api.setTaskDue(id, 'a', { at: 1_800_000_000_000, allDay: true, tz: 'Europe/Berlin' })));
+    await pass(3000);
+    expect(e.text('a')).toContain('Milch und Brot');
+    expect(JSON.stringify(e.blocks()[0])).toContain('1800000000000');
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('angehängter Block: einmal, auch wenn er schon übernommen ist', async () => {
+    const { id, e } = await open([p('a')]);
+    const h = hold();
+    e.cursor('a');
+    e.type('1');
+    await pass(800);
+    await act(async () => void (await api.appendBlocks(id, [task('neu')])));
+    h.end();
+    await h.release();
+    await pass(3000);
+    expect(e.ids()).toEqual(['a', 'neu']);
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(hint()).toBe('');
+    // Löschen gilt: Es steht nichts mehr aus.
+    e.act((bn) => bn.removeBlocks(['neu']));
+    await pass(3000);
+    expect(await stored(id)).toEqual([expect.objectContaining({ id: 'a' })]);
+  });
+});

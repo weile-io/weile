@@ -1,19 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import type { BlockJson, WeileApi, DocumentData, DocumentKind, DocumentMeta, HistoryPoint } from '../api/types';
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
+import type { BlockJson, WeileApi, DocumentKind, DocumentMeta, HistoryPoint, LoadedDocument, MergedDocument } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
-import type { EditBlock } from '../editor/Editor';
+import type { EditBlock, LiveEditor } from '../editor/Editor';
 import { HistoryBar } from '../components/HistoryBar';
 import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon } from '../components/icons';
 import { Menu } from '../components/Menu';
 import { SaveButton } from '../components/SaveButton';
 import { hasFiles } from '../lib/attachments';
 import { docLinkStore } from '../editor/docLinkStore';
-import { changedBlockIds, contentKey, withRemovedBlocks } from '../lib/blocks';
+import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
-import { isPending, keepLost, markFailed, markPending, markSaved, registerFlusher, registerUnsaved, subscribeSaveState, trackSave, whenSaved } from '../lib/pendingSaves';
+import { isPending, keepLost, markFailed, markPending, markSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -24,6 +24,8 @@ export const TITLE_SAVE_DELAY_MS = 500;
  * geladen werden. Das Nachladen kostet mehrere Abfragen und Neuaufbau; mitten im Schreiben stört es.
  */
 export const CONTEXT_REFRESH_DELAY_MS = 1500;
+/** So lange steht der Hinweis, dass ein anderes Gerät die Notiz geändert hat. */
+export const FOREIGN_HINT_MS = 6000;
 
 interface Props {
   api: WeileApi;
@@ -68,10 +70,6 @@ interface PastState {
 
 const notFound = (e: unknown) => /Nicht gefunden: Dokument|Not found: Document/.test(String(e));
 
-/** Hat sich gegenüber dem bekannten Stand etwas geändert, das diese Ansicht überschreiben würde? */
-const differs = (known: { title: string; content: string; trashed: boolean }, d: DocumentData) =>
-  d.title !== known.title || (d.deletedAt !== null) !== known.trashed || contentKey(d.blocks) !== known.content;
-
 /** „KI“, wenn ein Agent das Dokument angelegt oder geändert hat (Einzelheiten im Tooltip). */
 export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 'agentChangedAt' | 'createdAt'> }) {
   if (!meta.agentCreated && !meta.agentChangedAt) return null;
@@ -92,7 +90,7 @@ export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
 export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side, onKind, onOpenGraph }: Props) {
   const titleId = useId();
-  const [doc, setDoc] = useState<DocumentData | null>(null);
+  const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
   const [missing, setMissing] = useState(false);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
@@ -114,34 +112,53 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const editRef = useRef<EditBlock | null>(null);
   const editBlock = useCallback<EditBlock>((blockId, transform) => editRef.current?.(blockId, transform) ?? Promise.resolve(false), []);
 
-  // Was von dieser Notiz zuletzt gelesen oder von hier gespeichert wurde. Weicht die Bibliothek davon ab,
-  // hat ein anderes Gerät sie geändert.
-  const known = useRef<{ title: string; content: string; trashed: boolean } | null>(null);
-  const learn = useCallback((d: DocumentData) => {
-    known.current = { title: d.title, content: contentKey(d.blocks), trashed: d.deletedAt !== null };
+  // Das andere Gerät hat hier etwas geändert: Hinweis, sobald es zu sehen ist.
+  const foreign = useRef(false);
+  const [hint, setHint] = useState(false);
+  const hintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showHint = useCallback(() => {
+    if (!foreign.current) return;
+    foreign.current = false;
+    if (hintTimer.current) clearTimeout(hintTimer.current);
+    hintTimer.current = setTimeout(() => setHint(false), FOREIGN_HINT_MS);
+    setHint(true);
   }, []);
-  const [foreign, setForeign] = useState(false);
+  useEffect(() => () => void (hintTimer.current && clearTimeout(hintTimer.current)), []);
   const unsavedRef = useRef<(() => string | null) | null>(null);
   const titleRef = useRef('');
   titleRef.current = title;
+  // Titel und Marke sind ein Paar, das nur zusammen ersetzt wird. Dieselbe Marke nennt der Editor beim Speichern.
+  const titleBase = useRef({ before: '', heads: '' });
+  const titleSaving = useRef<Promise<void> | null>(null);
+  /** `true`, wenn danach ein anderer Titel zu sehen ist. */
+  const adoptTitle = useCallback((next: string, heads: string) => {
+    if (pendingTitle.current !== null || titleSaving.current) return false; // wird hier bearbeitet: `flushTitle` übernimmt danach
+    titleBase.current = { before: next, heads };
+    setTitle(next);
+    return next !== titleRef.current;
+  }, []);
+
+  /** Der einzige Weg, einen Stand zu laden, den der Editor danach zeigt. */
+  const load = useCallback(() => api.getDocument(id, { forEditor: true }), [api, id]);
+  /** Diesen Stand zeigen; baut den Editor neu auf, wenn sich `editorKey` oder der Papierkorb ändert. */
+  const show = useCallback((d: LoadedDocument) => {
+    setDoc(d);
+    setMeta(d);
+    adoptTitle(d.title, d.heads.meta);
+  }, [adoptTitle]);
 
   useEffect(() => {
     let alive = true;
     setDoc(null);
     setMissing(false);
-    setForeign(false);
-    known.current = null;
+    foreign.current = false;
     // Vor dem Laden anmelden: Solange der Editor offen ist, ändern KI-Agenten das Dokument nicht
     // (sonst überschriebe der Editor ihre Änderung beim nächsten Speichern).
     const opened = api.documentOpened(id).catch(() => {});
     opened
-      .then(() => api.getDocument(id, { forEditor: true }))
+      .then(load)
       .then((d) => {
-        if (!alive) return;
-        learn(d);
-        setDoc(d);
-        setMeta(d);
-        setTitle(d.title);
+        if (alive) show(d);
       })
       .catch((e) => {
         if (!alive) return;
@@ -156,29 +173,40 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         .then(() => api.documentClosed(id))
         .catch(() => {});
     };
-  }, [api, id, onError, learn]);
+  }, [api, id, onError, load, show]);
 
   const gone = useRef(false);
   const flushTitle = useCallback((): Promise<void> => {
     if (titleTimer.current) clearTimeout(titleTimer.current);
     titleTimer.current = null;
+    // Nacheinander, wie im Editor: Erst die Antwort bringt das neue Paar.
+    if (titleSaving.current) return trackSave(titleSaving.current.then(flushTitle));
     const next = pendingTitle.current;
     pendingTitle.current = null;
     if (next === null) return Promise.resolve();
-    return trackSave(api.setTitle(id, next))
+    const saving = api
+      .setTitle(id, next, titleBase.current)
       .then((m) => {
+        titleSaving.current = null;
         docLinkStore.remember([m]);
         setMeta(m);
-        if (known.current) known.current = { ...known.current, title: m.title };
+        // Im Papierkorb drüben und hier nichts geändert: Marke behalten, sonst gölte die nächste Eingabe als dorthin gewollt.
+        if (m.deletedAt === null) {
+          titleBase.current = { before: m.title, heads: m.heads };
+          if (pendingTitle.current === null && titleRef.current !== m.title) setTitle(m.title);
+        }
         if (pendingTitle.current === null) markSaved(`title:${id}`);
       })
       .catch((e) => {
+        titleSaving.current = null;
         // Bleibt offen, bis es gelingt; ist die Ansicht schon zu, steht er nur noch hier.
         if (gone.current) keepLost({ title: next, text: '' });
         else pendingTitle.current ??= next;
         markFailed(`title:${id}`);
         onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
       });
+    titleSaving.current = saving;
+    return trackSave(saving);
   }, [api, id, onError]);
 
   useEffect(() => {
@@ -198,38 +226,78 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     [],
   );
 
-  // Eingespieltes vom anderen Gerät. Das Ereignis nennt auch Unverändertes und kommt auch nach eigenem
-  // Speichern (Notizfenster), deshalb zählt nur der Vergleich.
+  // Eingespieltes vom anderen Gerät übernimmt der Editor (`LiveEditor`). Ist er gerade nicht da oder die Historie offen,
+  // wird es nur vermerkt und danach nachgeholt.
+  const live = useRef<LiveEditor | null>(null);
+  const stale = useRef(false);
+  const historyOpen = points !== null;
+  const historyRef = useRef(historyOpen);
+  historyRef.current = historyOpen;
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const looking = useRef(false);
+  const look = useCallback(async () => {
+    stale.current = true;
+    if (looking.current) return;
+    looking.current = true;
+    try {
+      while (stale.current && live.current && !gone.current) {
+        stale.current = false;
+        await whenSaved(); // auch, was ein eben geschlossener Editor noch schreibt
+        await flushTitle();
+        const editor: LiveEditor | null = live.current;
+        if (!editor) {
+          stale.current = true;
+          break;
+        }
+        const { doc: d, clean } = await editor.refresh(load);
+        if (gone.current) break;
+        if (live.current !== editor) {
+          stale.current = true;
+          continue;
+        }
+        if ((d.deletedAt !== null) !== (docRef.current?.deletedAt != null)) {
+          // Steht hier noch Ungespeichertes, bleibt die Notiz offen: Es holt sie beim Speichern aus dem Papierkorb.
+          if (clean && pendingTitle.current === null) show(d);
+        } else {
+          setMeta(d);
+          if (adoptTitle(d.title, d.heads.meta)) {
+            foreign.current = true; // die Blöcke können den Hinweis schon verbraucht haben
+            showHint();
+          }
+        }
+      }
+    } catch (e) {
+      if (gone.current) return;
+      if (notFound(e)) setMissing(true);
+      else stale.current = true; // beim nächsten Anlass noch einmal
+    } finally {
+      looking.current = false;
+    }
+  }, [adoptTitle, flushTitle, load, show, showHint]);
+  const onLive = useCallback(
+    (editor: LiveEditor | null) => {
+      live.current = editor;
+      // Was er beim Schließen noch speichert, kennt der nächste nicht.
+      if (!editor) stale.current ||= isPending(`doc:${id}`);
+      else if (stale.current) void look();
+    },
+    [id, look],
+  );
+  // Das Ereignis nennt auch Unverändertes und kommt auch nach eigenem Speichern (Notizfenster).
+  useEffect(
+    () =>
+      api.onDocumentsChanged((changed) => {
+        if (changed && changed !== id) return;
+        foreign.current = true;
+        if (historyRef.current) stale.current = true;
+        else void look();
+      }),
+    [api, id, look],
+  );
   useEffect(() => {
-    let alive = true;
-    let looking = false;
-    let again = false;
-    const look = async () => {
-      if (looking) return void (again = true);
-      looking = true;
-      do {
-        again = false;
-        await whenSaved();
-        const before = known.current;
-        if (!before) break; // lädt noch
-        const now = await api.getDocument(id).catch((e) => (notFound(e) ? null : undefined));
-        if (!alive || now === undefined) break;
-        // Inzwischen von hier gespeichert: noch einmal.
-        if (known.current !== before) again = true;
-        else if (now === null || differs(before, now)) setForeign(true);
-        else setMeta(now);
-      } while (again && alive);
-      looking = false;
-    };
-    const off = api.onDocumentsChanged((changed) => {
-      if (!changed || changed === id) void look();
-    });
-    return () => {
-      alive = false;
-      off();
-    };
-  }, [api, id]);
-  const pendingHere = useSyncExternalStore(subscribeSaveState, () => isPending(`doc:${id}`, `title:${id}`));
+    if (!historyOpen && stale.current) void look();
+  }, [historyOpen, look]);
 
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshAfterSave = useCallback(() => {
@@ -246,6 +314,15 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     },
     [refreshAfterSave],
   );
+  const onAdopted = useCallback(
+    (changed: boolean) => {
+      if (!changed) return void (foreign.current = false); // nur das eigene Speichern
+      showHint();
+      refreshAfterSave();
+    },
+    [showHint, refreshAfterSave],
+  );
+  const onMerged = useCallback((m: MergedDocument) => void (adoptTitle(m.title, m.heads.meta) && showHint()), [adoptTitle, showHint]);
   useEffect(
     () => () => {
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
@@ -335,14 +412,24 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       .catch((e) => onError(t('Ankerzeit nicht gespeichert: {e}', { e: String(e) })));
   };
 
-  const toggleHistory = async () => {
-    if (points) {
-      setPoints(null);
-      return;
+  /** Zurück zum bearbeitbaren Stand: Der Editor wird neu aufgebaut und braucht den Stand von jetzt. */
+  const backToLive = async (then: () => void) => {
+    if (!past) return then(); // er steht noch da
+    try {
+      await whenSaved();
+      stale.current = false; // was ab hier kommt, wird nach dem Aufbau nachgeholt
+      show(await load());
+      then();
+    } catch (e) {
+      if (notFound(e)) setMissing(true);
+      else onError(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
     }
+  };
+
+  const toggleHistory = async () => {
+    if (points) return backToLive(() => setPoints(null));
     try {
       await flushRef.current?.();
-      setDoc(await api.getDocument(id, { forEditor: true }));
       const p = await api.history(id);
       setPoints(p);
       setIndex(Math.max(0, p.length - 1));
@@ -351,21 +438,17 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     }
   };
 
-  // Vor dem Wechsel vom bearbeitbaren Stand in die Vergangenheit: speichern und neu laden,
-  // damit der Editor beim Zurückkehren den aktuellen Stand zeigt.
+  // Vor dem Wechsel vom bearbeitbaren Stand in die Vergangenheit speichern: Er ist dann der letzte Punkt.
   const changeIndex = async (i: number) => {
     if (points && index === points.length - 1 && i < index) {
       try {
         await flushRef.current?.();
-        const d = await api.getDocument(id, { forEditor: true });
-        learn(d); // so zeigt ihn der Editor beim Zurückkehren
-        setDoc(d);
         setPoints(await api.history(id));
       } catch (e) {
         onError(t('Historie konnte nicht geladen werden: {e}', { e: String(e) }));
         return;
       }
-    }
+    } else if (points && i >= points.length - 1) return backToLive(() => setIndex(i));
     setIndex(i);
   };
 
@@ -375,10 +458,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     setRestoring(true);
     try {
       await api.restoreVersion(id, past.at);
-      const d = await api.getDocument(id, { forEditor: true });
-      learn(d);
-      setDoc(d);
-      setMeta(d);
+      show(await load());
       setPast(null);
       setPoints(null);
       setEditorKey((k) => k + 1);
@@ -393,7 +473,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const moveToTrash = async () => {
     try {
       await flushRef.current?.();
-      flushTitle();
+      await flushTitle(); // danach holte er die Notiz wieder heraus
       onTrashed(await api.trash(id));
     } catch (e) {
       onError(t('Verschieben in den Papierkorb fehlgeschlagen: {e}', { e: String(e) }));
@@ -401,34 +481,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   };
 
   const restoreFromTrash = () =>
-    api.restore(id).then(
-      (m) => {
-        if (known.current) known.current = { ...known.current, trashed: false };
-        setMeta(m);
+    api.restore(id).then(load).then(
+      (d) => {
+        show(d);
         setRefreshKey((k) => k + 1);
       },
       (e) => onError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) })),
     );
-
-  /** Den Stand vom anderen Gerät zeigen; nur, solange hier nichts Ungespeichertes steht. */
-  const reloadForeign = async () => {
-    try {
-      const d = await api.getDocument(id, { forEditor: true });
-      if (isPending(`doc:${id}`, `title:${id}`)) return;
-      learn(d);
-      setDoc(d);
-      setMeta(d);
-      setTitle(d.title);
-      setPoints(null);
-      setPast(null);
-      setForeign(false);
-      setEditorKey((k) => k + 1);
-      setRefreshKey((k) => k + 1);
-    } catch (e) {
-      if (notFound(e)) setMissing(true);
-      else onError(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
-    }
-  };
 
   const openBlockHistory = async (blockId: string) => {
     await flushRef.current?.(); // die letzte Fassung soll dem Editor entsprechen
@@ -440,20 +499,19 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     const blockId = blockHistory;
     await flushRef.current?.();
     await api.restoreBlock(id, versionId);
-    const d = await api.getDocument(id, { forEditor: true });
-    learn(d);
-    setDoc(d);
-    setMeta(d);
+    show(await load());
     setBlockHistory(null);
     setJumpTo(blockId ?? undefined);
     setEditorKey((k) => k + 1);
     setRefreshKey((k) => k + 1);
   };
 
-  const trashed = meta.deletedAt !== null;
+  // Aus demselben Laden wie die Blöcke: Der Wechsel baut den Editor neu auf.
+  const trashed = doc.deletedAt !== null;
   const otherZone = meta.anchorTz !== localTimeZone();
-  // Nur anzeigen, solange der geladene Stand zum Reglerpunkt passt (kein veralteter Stand nach Schließen/Wiederherstellen).
-  const shown = past && points && index < points.length - 1 && points[index].at === past.at ? past : null;
+  // Bis der Stand zum gewählten Punkt geladen ist, bleibt der vorige stehen: Dazwischen darf der bearbeitbare Editor nicht
+  // mit einem alten Stand aufgebaut werden.
+  const shown = past && points && index < points.length - 1 ? past : null;
 
   return (
     <div className={side ? 'wl-docwrap wl-docwrap--side' : 'wl-docwrap'}>
@@ -532,14 +590,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             </button>
           )}
         </div>
-        {foreign && (
-          <div className="wl-notice wl-doc__foreign" role="status">
-            <span>{t('Auf einem anderen Gerät geändert. Schließe die Notiz und öffne sie neu, bevor du weiterschreibst.')}</span>
-            {!pendingHere && (
-              <button type="button" className="wl-btn wl-btn--small" onClick={() => void reloadForeign()}>
-                {t('Neu laden')}
-              </button>
-            )}
+        {hint && (
+          <div className="wl-doc__foreign" role="status">
+            <span className="wl-notice">{t('Auf einem anderen Gerät geändert')}</span>
           </div>
         )}
         <div className="wl-doc__head">
@@ -631,14 +684,16 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               documentId={id}
               anchorAt={meta.anchorAt}
               initialBlocks={doc.blocks}
+              heads={doc.heads}
+              titleBase={titleBase}
               theme={theme}
               autoFocus={autoFocus && editorKey === 0}
               focusBlockId={editorKey === 0 ? focusBlock : jumpTo}
               onSaved={onSaved}
               onError={onError}
-              onStored={(blocks) => {
-                if (known.current) known.current = { ...known.current, content: contentKey(blocks) };
-              }}
+              onMerged={onMerged}
+              onAdopted={onAdopted}
+              onLive={onLive}
               onLost={(text) => keepLost({ title: titleRef.current, text })}
               unsavedRef={unsavedRef}
               flushRef={flushRef}

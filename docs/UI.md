@@ -454,9 +454,11 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
 
 **Elsewhere:**
 
-- An open note that changed on another device shows "Changed on another device. Close the note and
-  open it again before you continue writing."; only if its title, text or trash state really differ
-  from what was last loaded or saved here.
+- An open note takes over what changed on another device, at the earliest one second after the last
+  keystroke. Cursor, scroll position and undo stay with the user's own typing. "Changed on another device"
+  shows for six seconds at the top right without moving the text, and only if something visible changed.
+  If the note was moved to the trash there and nothing is unsaved here, it becomes read-only. While the
+  history is open the change waits until it is closed.
 - A window that still shows a replaced library says so at the bottom, with "Reload" and, if text is
   unsaved, "Copy text". Not a dialog, so the text stays readable.
 - Restoring a backup warns that this device leaves the group, and whether "Reconnect" or only joining is

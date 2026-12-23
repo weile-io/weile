@@ -22,24 +22,33 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
-import type { BlockJson, WeileApi } from '../api/types';
-import { applyTaskEdit, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
+import type { BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
+import { applyTaskEdit, blockKey, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
+import { editBase, mergedBase, savedBase, saveBase, type EditBase } from '../lib/editBase';
+import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
 import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
+import { applySteps, asShown, editBlock, holdScroll, renameDoubles } from './adopt';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { attachmentBlock } from './attachments';
 import { plainText } from './plainText';
 import { popoverPosition, popoverRoot, schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
+/** So lange wird nicht getippt, bevor erscheint, was von einem anderen Gerät kam. */
+export const ADOPT_PAUSE_MS = 1000;
 
 interface Props {
   api: WeileApi;
   documentId: string;
   anchorAt: number;
   initialBlocks: BlockJson[];
+  /** Marken zu `initialBlocks`, zusammen geladen. Ohne sie speichert der Editor nichts (Historie). */
+  heads?: DocumentHeads;
+  /** Marke des Titels; die Ansicht führt sie, weil sie den Titel speichert. */
+  titleBase?: { readonly current: { heads: string } };
   theme: 'light' | 'dark';
   /**
    * Nach jedem Speichern, das etwas geändert hat (z. B. um Tags neu zu laden). `deferred`: Speichern
@@ -47,8 +56,12 @@ interface Props {
    */
   onSaved?: (deferred: boolean) => void;
   onError?: (message: string) => void;
-  /** Dieser Inhalt ist jetzt gespeichert. */
-  onStored?: (blocks: BlockJson[]) => void;
+  /** Eine Speicherung brachte mehr zurück als das Gesendete; der Editor übernimmt die Blöcke selbst. */
+  onMerged?: (merged: MergedDocument) => void;
+  /** Der Editor hat einen Stand der Bibliothek übernommen; `changed`: Man sieht jetzt etwas, das nicht hier eingegeben wurde. */
+  onAdopted?: (changed: boolean) => void;
+  /** Der bearbeitbare Editor ist da bzw. (`null`) wieder weg. */
+  onLive?: (editor: LiveEditor | null) => void;
   /** Das Speichern beim Schließen des Editors scheiterte; der Text steht danach nirgends mehr. */
   onLost?: (text: string) => void;
   /** Wird mit einer Funktion belegt, die den Text liefert, solange er nicht gespeichert ist. */
@@ -73,6 +86,14 @@ interface Props {
    * (z. B. einen Namen zur Erwähnung machen); `false`, wenn Block oder Treffer fehlen.
    */
   editRef?: { current: EditBlock | null };
+}
+
+export interface LiveEditor {
+  /**
+   * Speichert Offenes, lädt mit `load` und übernimmt den Stand nach der Tipp-Pause. `clean`: Hier steht nichts, was darin
+   * fehlt.
+   */
+  refresh: (load: () => Promise<LoadedDocument>) => Promise<{ doc: LoadedDocument; clean: boolean }>;
 }
 
 export type EditBlock = (blockId: string, transform: (content: unknown) => unknown | null) => Promise<boolean>;
@@ -109,10 +130,14 @@ export function Editor({
   documentId,
   anchorAt,
   initialBlocks,
+  heads,
+  titleBase,
   theme,
   onSaved,
   onError,
-  onStored,
+  onMerged,
+  onAdopted,
+  onLive,
   onLost,
   unsavedRef,
   autoFocus,
@@ -151,29 +176,121 @@ export function Editor({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirty = useRef(false);
   const gone = useRef(false);
-  const cbs = useRef({ onSaved, onError, onStored, onLost });
-  cbs.current = { onSaved, onError, onStored, onLost };
+  const cbs = useRef({ onSaved, onError, onMerged, onAdopted, onLost });
+  cbs.current = { onSaved, onError, onMerged, onAdopted, onLost };
 
-  const flush = useRef(async (_deferred = true) => {});
-  flush.current = async (deferred = true) => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-    if (!dirty.current) return;
-    dirty.current = false;
-    const blocks = editor.document as unknown as BlockJson[];
+  // Wovon die nächste Speicherung ausgeht (lib/editBase). Der leere Absatz, den BlockNote für eine leere Notiz anlegt,
+  // steht in keiner Bibliothek und gehört nicht dazu: Er ist neu, sobald gespeichert wird.
+  const baseOf = useRef<unknown>(null);
+  const base = useRef<EditBase | null>(null);
+  if (baseOf.current !== editor) {
+    baseOf.current = editor;
+    base.current = heads ? editBase({ blocks: initialBlocks.length ? (editor.document as unknown as BlockJson[]) : [], heads }) : null;
+  }
+
+  // Eingespieltes, das auf die Tipp-Pause wartet. `sent`: was der Editor zeigte, als er zuletzt mit der Bibliothek übereinkam.
+  const waiting = useRef<{ sent: BlockJson[]; merged: Pick<MergedDocument, 'blocks' | 'heads'> } | null>(null);
+  const pause = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typedAt = useRef(0);
+  // Änderungen am Dokument, die keine Eingaben sind.
+  const adopting = useRef(false);
+  const quietly = (change: () => void) => {
+    adopting.current = true;
     try {
-      const result = await trackSave(api.saveDocument(documentId, blocks));
-      cbs.current.onStored?.(blocks);
+      change();
+    } finally {
+      adopting.current = false;
+    }
+  };
+  // Zählt Speicherungen und Übernahmen: Was davor geladen wurde, ist danach überholt.
+  const turn = useRef(0);
+  const saving = useRef<Promise<void> | null>(null);
+
+  const adopt = useRef((_now = false) => {});
+  adopt.current = (now = false) => {
+    if (pause.current) clearTimeout(pause.current);
+    pause.current = null;
+    // Eine laufende Speicherung bringt den neueren Stand mit und stößt danach wieder an.
+    if (!waiting.current || !base.current || saving.current || gone.current) return;
+    const quiet = Date.now() - typedAt.current;
+    const composing = editor.prosemirrorView?.composing;
+    if (composing || (!now && quiet < ADOPT_PAUSE_MS)) {
+      pause.current = setTimeout(() => adopt.current(), composing ? ADOPT_PAUSE_MS : ADOPT_PAUSE_MS - quiet);
+      return;
+    }
+    const { sent, merged } = waiting.current;
+    waiting.current = null;
+    turn.current++;
+    try {
+      const live = editor.document as unknown as BlockJson[];
+      const blocks = asShown(editor, merged.blocks, live);
+      const { steps, kept } = liveMerge(sent, live, blocks);
+      if (steps.length) quietly(() => holdScroll(editor.domElement, () => applySteps(editor, steps)));
+      base.current = mergedBase(base.current, { blocks, heads: merged.heads }, kept);
+      cbs.current.onAdopted?.(steps.length > 0);
+    } catch (e) {
+      // Nicht darstellbar: Die Paare bleiben, also überschreibt die nächste Speicherung nichts davon.
+      cbs.current.onError?.(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
+    }
+  };
+
+  const given = useRef((_blocks: BlockJson[]): SaveBase | null => null);
+  given.current = (blocks) => base.current && saveBase({ ...base.current, meta: titleBase?.current.heads ?? base.current.meta }, blocks);
+
+  const save = useRef(async (_deferred: boolean) => {});
+  save.current = async (deferred) => {
+    if (!base.current) return;
+    const { pairs } = base.current;
+    quietly(() =>
+      renameDoubles(editor, (b) => {
+        const before = pairs.get(b.id)?.before;
+        return !!before && blockKey(before) === blockKey(b);
+      }),
+    );
+    dirty.current = false;
+    turn.current++;
+    const blocks = editor.document as unknown as BlockJson[];
+    const from = given.current(blocks)!;
+    try {
+      const result = await api.saveDocument(documentId, blocks, from);
+      base.current = savedBase(base.current, blocks, from, result);
+      waiting.current = result.merged ? { sent: blocks, merged: result.merged } : null;
+      if (result.merged) cbs.current.onMerged?.(result.merged);
       if (!dirty.current) markSaved(`doc:${documentId}`);
       // Nichts geändert (z. B. getippt und wieder gelöscht): nichts neu zu laden.
       const changed = result.created.length + result.updated.length + result.deleted.length > 0 || result.structureChanged;
       if (changed) cbs.current.onSaved?.(deferred);
     } catch (e) {
       dirty.current = true;
-      if (gone.current) cbs.current.onLost?.(plainText(blocks));
       markFailed(`doc:${documentId}`);
       cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
     }
+  };
+
+  // Eine Speicherung nach der anderen: Erst die Antwort sagt der nächsten, wovon sie ausgeht.
+  const again = useRef<{ deferred: boolean } | null>(null);
+  const flush = useRef((_deferred = true): Promise<void> => Promise.resolve());
+  flush.current = (deferred = true) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (saving.current) {
+      again.current = { deferred: deferred && (again.current?.deferred ?? true) };
+      return saving.current;
+    }
+    if (!dirty.current) return Promise.resolve();
+    const run = async () => {
+      for (let next: { deferred: boolean } | null = { deferred }; next && dirty.current; next = again.current) {
+        again.current = null;
+        await save.current(next.deferred);
+      }
+      again.current = null;
+      saving.current = null;
+      if (gone.current && dirty.current) cbs.current.onLost?.(plainText(editor.document as unknown as BlockJson[]));
+      adopt.current();
+    };
+    const running = run();
+    saving.current = running;
+    return trackSave(running);
   };
 
   useEffect(() => {
@@ -191,6 +308,26 @@ export function Editor({
       unsavedRef.current = null;
     };
   }, [unsavedRef, editor]);
+
+  useEffect(() => {
+    if (!onLive) return;
+    onLive({
+      refresh: async (load) => {
+        for (;;) {
+          await flush.current();
+          const [seen, sent, clean] = [turn.current, editor.document as unknown as BlockJson[], !dirty.current];
+          const doc = await load();
+          if (turn.current !== seen) continue; // inzwischen gespeichert oder übernommen
+          if (clean) {
+            waiting.current = { sent, merged: doc };
+            adopt.current();
+          }
+          return { doc, clean: clean && !dirty.current };
+        }
+      },
+    });
+    return () => onLive(null);
+  }, [onLive, editor]);
 
   // Dateien, die neben dem Text losgelassen wurden: ans Ende (vor einen leeren letzten Absatz).
   useEffect(() => {
@@ -220,7 +357,7 @@ export function Editor({
       if (!block) return false;
       const content = transform(block.content);
       if (content === null) return false;
-      editor.updateBlock(blockId, { content: content as never });
+      editBlock(editor, { ...(block as unknown as BlockJson), content });
       // onChange von BlockNote hat `dirty` gesetzt; gleich speichern statt nach der Pause.
       dirty.current = true;
       await flush.current(false);
@@ -231,20 +368,35 @@ export function Editor({
     };
   }, [editRef, editor]);
 
+  // Änderung von außen, die das Backend schon gespeichert hat: Wartet Eingespieltes, zeigt der Editor das zuerst. Danach
+  // speichern, auch wenn sie schon dasteht: Erst dann steht sie nicht mehr aus (open_docs.rs).
+  const outside = useRef((_change: () => void) => {});
+  outside.current = (change) => {
+    const run = () => {
+      if (gone.current) return;
+      adopt.current(true);
+      change();
+      dirty.current = true;
+      void flush.current(false);
+    };
+    if (saving.current) void saving.current.then(run);
+    else run();
+  };
+
   // Von außen angehängte Blöcke (Dialog „Neue Aufgabe“): einfügen und gleich speichern, damit
   // das Backend sie nicht mehr nachträgt (open_docs.rs). Schon vorhandene nicht doppelt.
   useEffect(() => {
     if (!editable) return;
     return api.onBlocksAppended(({ id, blocks }) => {
       if (id !== documentId) return;
-      const missing = blocks.filter((b) => !editor.getBlock(b.id));
-      if (!missing.length) return;
-      const doc = editor.document;
-      const last = doc[doc.length - 1];
-      const emptyLast = last?.type === 'paragraph' && Array.isArray(last.content) && last.content.length === 0;
-      editor.insertBlocks(missing as never, last, emptyLast ? 'before' : 'after');
-      dirty.current = true;
-      void flush.current(false);
+      outside.current(() => {
+        const missing = blocks.filter((b) => !editor.getBlock(b.id));
+        if (!missing.length) return;
+        const doc = editor.document;
+        const last = doc[doc.length - 1];
+        const emptyLast = last?.type === 'paragraph' && Array.isArray(last.content) && last.content.length === 0;
+        editor.insertBlocks(missing as never, last, emptyLast ? 'before' : 'after');
+      });
     });
   }, [api, editor, documentId, editable]);
 
@@ -254,11 +406,10 @@ export function Editor({
     if (!editable) return;
     return api.onTaskEdited(({ id, blockId, edit }) => {
       if (id !== documentId) return;
-      const block = editor.getBlock(blockId);
-      if (!block || taskEditApplied(block as unknown as BlockJson, edit)) return;
-      editor.updateBlock(blockId, applyTaskEdit(block as unknown as BlockJson, edit) as never);
-      dirty.current = true;
-      void flush.current(false);
+      outside.current(() => {
+        const block = editor.getBlock(blockId) as unknown as BlockJson | undefined;
+        if (block && !taskEditApplied(block, edit)) editBlock(editor, { ...block, ...applyTaskEdit(block, edit) });
+      });
     });
   }, [api, editor, documentId, editable]);
 
@@ -267,20 +418,29 @@ export function Editor({
 
   useEffect(() => {
     const save = () => void flush.current();
-    window.addEventListener('beforeunload', save);
+    // Läuft noch eine Speicherung, käme die nächste zu spät: gleich mitschicken. Schlimmstenfalls bleibt eine Fassung wählbar.
+    const unload = () => {
+      const blocks = editor.document as unknown as BlockJson[];
+      const from = saving.current && dirty.current && given.current(blocks);
+      if (from) api.saveDocument(documentId, blocks, from).catch(() => {});
+      save();
+    };
+    window.addEventListener('beforeunload', unload);
     document.addEventListener('visibilitychange', save);
     if (autoFocus) editor.focus();
     gone.current = false;
     return () => {
       gone.current = true;
-      window.removeEventListener('beforeunload', save);
+      window.removeEventListener('beforeunload', unload);
+      if (pause.current) clearTimeout(pause.current);
       document.removeEventListener('visibilitychange', save);
       save(); // beim Verlassen des Dokuments sofort speichern
     };
-  }, [editor, autoFocus]);
+  }, [api, documentId, editor, autoFocus]);
 
   const onChange = () => {
-    if (!editable) return;
+    if (!editable || adopting.current) return;
+    typedAt.current = Date.now();
     dirty.current = true;
     markPending(`doc:${documentId}`);
     if (timer.current) clearTimeout(timer.current);

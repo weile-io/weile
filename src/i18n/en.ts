@@ -1101,7 +1101,7 @@ export const en: Record<string, string> = {
   'Stimmt überein': 'They match',
   'Danach wird die {n} Notiz auf diesem Gerät durch die Bibliothek von „{name}“ ersetzt.': 'After that, the {n} note on this device is replaced by the library of “{name}”.',
   'Danach werden die {n} Notizen auf diesem Gerät durch die Bibliothek von „{name}“ ersetzt.': 'After that, the {n} notes on this device are replaced by the library of “{name}”.',
-  'Auf einem anderen Gerät geändert. Schließe die Notiz und öffne sie neu, bevor du weiterschreibst.': 'Changed on another device. Close the note and open it again before you continue writing.',
+  'Auf einem anderen Gerät geändert': 'Changed on another device',
   'Eine Bibliothek aus einer Sicherung gehört zunächst nicht zum Verbund, und Sync ist in ihr aus. „Wieder verbinden“ nimmt sie auf. Die jetzige bleibt verbunden, wenn du sie wieder öffnest.': 'A library made from a backup does not belong to the group at first, and sync is off in it. “Reconnect” adds it. The current one stays connected when you open it again.',
   'Im Hauptfenster lässt sich gerade nichts öffnen: {e}': 'Nothing can be opened in the main window right now: {e}',
   'Die Antwort kam nicht an. Bitte noch einmal: {e}': 'The answer did not get through. Please try again: {e}',

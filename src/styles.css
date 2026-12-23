@@ -751,7 +751,8 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-replaced .wl-sync__actions { align-items: center; margin-bottom: 0; }
 .wl-app:has(.wl-replaced) .wl-doc { padding-bottom: 220px; } /* auch das Ende der Notiz bleibt erreichbar */
 
-/* Offene Notiz, die ein anderes Gerät geändert hat: bleibt beim Blättern zu sehen */
-.wl-doc__foreign { position: sticky; top: 64px; z-index: 6; box-shadow: var(--shadow-sm); background: color-mix(in srgb, var(--accent-soft) 92%, var(--surface)); }
-.wl-split--two .wl-doc__foreign { top: 8px; }
+/* Ein anderes Gerät hat die offene Notiz geändert: beim Blättern zu sehen, ohne dass der Text rückt */
+.wl-doc__foreign { position: sticky; top: 84px; z-index: 6; height: 0; margin-bottom: -12px; /* = Abstand in .wl-doc */ pointer-events: none; }
+.wl-doc__foreign .wl-notice { position: absolute; top: -20px; right: 0; margin: 0; padding: 4px 12px; font-size: 13px; box-shadow: var(--shadow-sm); background: color-mix(in srgb, var(--accent-soft) 92%, var(--surface)); }
+.wl-split--two .wl-doc__foreign { top: 28px; }
 .wl-help__leaves { flex-basis: 100%; font-size: 14px; color: var(--danger); }

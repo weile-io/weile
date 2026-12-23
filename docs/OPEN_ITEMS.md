@@ -606,10 +606,12 @@ order; details in the sections named.
   five checks nobody waited longer than 0.15 ms for the library (decision V3). Still under its lock:
   `missing_attachments` after every import (0.07 s), and reading and importing records when a check
   really repairs something. Without WAL (some network drives) everything runs under the lock.
-- **Known limits until stage 4:** see "Stage 4 has to bring" below. An open note overwrites what
-  arrived from the other device with its next save (V1); only the history keeps it (a version of another
-  device is always a point there). If a change arrives while the user is typing, the save can come before
-  the notice, so that none appears.
+- **Known limits until stage 4:** see "Stage 4 has to bring" below.
+- **Open note takes over changes (V1, built 23.12.2026, ARCHITECTURE.md 6.21d), limits:** if foreign text
+  arrives inside something typed here, that one step can no longer be undone. If undo brings back several
+  deleted blocks at once and one has returned from the other device meanwhile, both are shown. The notice
+  says "another device" for a second window too. Checked in Chromium and jsdom only, not in WKWebView or
+  WebView2 (scroll position, input methods).
 - **Open deletion questions** are left out of the check on all devices until they are answered (stage 4),
   together with attachments used only there. If a device lost a part of the versions such a question is
   about, the check would not notice until then. The same if it lost **all** versions the deletion did not
@@ -675,8 +677,7 @@ order; details in the sections named.
   flaky); the last check right before a session starts has no test of its own; losing the mDNS
   subscription after an event flood is only tested in parts.
 - **Stage 4 has to bring:**
-  1. Protection of open notes (V1, spec section 6): save, import, reload with cursor and scroll
-     position, never losing input. Events may name documents that did not change, so compare first.
+  1. Protection of open notes (V1, spec section 6): built (see above).
   2. Then sync in PROD: `Env::sync_available`, remove the notices about the test version, check the
      macOS and Windows points above first.
   3. The dialogs for conflicts and deletion questions (spec 4 and 10; so far only numbers, see 2k for
