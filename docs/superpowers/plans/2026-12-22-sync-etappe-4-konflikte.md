@@ -230,7 +230,8 @@ export function liveMerge(sent: BlockJson[], live: BlockJson[], merged: BlockJso
 - Der Editor merkt sich je Block Ausgangsinhalt und Marke. Ausgangsinhalt ist, was **BlockNote** nach dem Laden
   liefert (`editor.document`), nicht das Geladene: BlockNote ergänzt Vorgaben, das wären sonst Bearbeitungen.
 - Nach dem Speichern: übernommene Blöcke → Inhalt und Marke aus `merged`; Blöcke in `kept` → gesendeter Inhalt und
-  Marke aus `saved`.
+  Marke aus `saved`. Marke und Ausgangsinhalt sind ein Paar: Fehlt ein Block in `saved` (nichts zu schreiben), behält
+  er beides, die alte Marke und den alten Ausgangsinhalt, und seine Änderung geht beim nächsten Speichern wieder mit.
 - `documents-changed`: erst `flush`, dann, wenn nichts offen ist, `getDocument` und denselben Weg mit
   `sent` = Ausgangsinhalt.
 - Schritte erst anwenden, wenn 1.000 ms nicht getippt wurde und keine IME-Eingabe läuft (`compositionstart/-end`).

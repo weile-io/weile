@@ -177,6 +177,9 @@ pub struct SaveBase {
 }
 
 /// Der Stand nach einer Speicherung, wenn er vom Gesendeten abweicht.
+///
+/// Titel und Papierkorb stehen nicht darin: `heads.meta` nur zusammen mit einem frisch geladenen Titel übernehmen, sonst
+/// die alte Marke mit dem alten Titel behalten.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -195,13 +198,14 @@ pub struct SaveResult {
     pub deleted: Vec<String>,
     pub structure_changed: bool,
     /// Je geschriebenem (auch gelöschtem) Block die Marke für die nächste Bearbeitung, falls der Editor bei
-    /// seinem Inhalt bleibt. Sie bildet mit dem Gesendeten das neue Paar `heads`/`before`. Für einen Block, der hier
-    /// fehlt, war nichts zu schreiben: Der Editor behält Marke **und** `before` und schickt seine Änderung wieder mit.
+    /// seinem Inhalt bleibt. Sie bildet mit dem Gesendeten das neue Paar `heads`/`before`: `before` ist, was gesendet
+    /// wurde, nicht, was inzwischen im Editor steht. Für einen Block, der hier fehlt, war nichts zu schreiben: Der Editor
+    /// behält Marke **und** `before` und schickt seine Änderung wieder mit.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<BTreeMap<String, Heads>>"))]
     pub saved: BTreeMap<String, Heads>,
-    /// Dasselbe für die Reihenfolge, falls sie geschrieben wurde; sonst gilt weiter die alte Marke mit der alten
-    /// Reihenfolge.
+    /// Dasselbe für die Reihenfolge, falls sie geschrieben wurde. Fehlt sie, behält der Editor die alte Marke **und** die
+    /// alte Reihenfolge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub saved_structure: Option<Heads>,

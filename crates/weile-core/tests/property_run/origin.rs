@@ -586,10 +586,9 @@ impl History {
                         let value = s.was.is_empty()
                             || i.value == *shown
                             || (s.typed_over.iter().any(over) && knows(&named, &i.at));
-                        let his = knows(known, &i.at)
-                            || i.window == Some(s.window)
-                            || under.is_some_and(|u| knows(u, &i.at));
-                        if value && his {
+                        let his = knows(known, &i.at) || i.window == Some(s.window);
+                        let below = i.value == *shown && under.is_some_and(|u| knows(u, &i.at));
+                        if value && his || below {
                             i.replaced.push(all_at.clone());
                         }
                     }

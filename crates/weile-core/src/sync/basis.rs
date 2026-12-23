@@ -5,7 +5,7 @@
 //! - Es steht schon so da: nichts zu tun.
 //! - Es steht noch da, was er zeigte: eine gewöhnliche Bearbeitung der jetzigen Köpfe (`edit`), nur mit diesem Feld.
 //!   Außer, eine Version, die die Marke nicht kennt, hat genau das eingegeben (dort geändert und zurückgenommen): Dann
-//!   ist es strittig. Nicht bei Dokumenten (`taken_back`).
+//!   ist es strittig. Nicht bei Dokumenten und nicht ohne Gegenstelle (`taken_back`).
 //! - Sonst ist es **strittig**: Die Version nennt nur, was die Marke nennt, und ist damit nebenläufig zu allem
 //!   Unbekannten. Das Zusammenführen macht daraus einen Konflikt, in dem die Eingabe als späteste gilt.
 //!
@@ -218,9 +218,11 @@ impl<'t> Basis<'t> {
         let (mut plain, mut contested): (BTreeSet<String>, BTreeSet<String>) = changed
             .into_iter()
             .partition(|k| now.is_some() && shown.get(k) == before.get(k));
-        for k in self.taken_back(&plain)? {
-            plain.remove(&k);
-            contested.insert(k);
+        if paired {
+            for k in self.taken_back(&plain)? {
+                plain.remove(&k);
+                contested.insert(k);
+            }
         }
         if !contested.is_empty() {
             contested.extend(there);
@@ -258,10 +260,11 @@ impl<'t> Basis<'t> {
     }
 
     /// Felder aus `plain`, deren jetziger Wert von einer Version stammt, die der Editor nicht kennt: Sie lauten nur wieder
-    /// wie das, was er zeigte.
+    /// wie das, was er zeigte. Eine spätere Revision einer gezeigten Version kennt er nicht, ihre Vorfahren schon.
     ///
+    /// Nur mit Gegenstelle: Sonst schrieb es dieselbe Person in einem anderen Fenster, und niemand sonst muss wählen.
     /// Nicht bei Dokumenten: Strittige Titel brauchen öfter eine Version ohne Basen, und die gäbe den Zeitpunkt neu ein.
-    fn taken_back<'a>(&'a self, plain: &BTreeSet<String>) -> Result<Vec<String>> {
+    fn taken_back(&self, plain: &BTreeSet<String>) -> Result<Vec<String>> {
         if plain.is_empty() || self.object.kind == ChangeKind::Document {
             return Ok(vec![]);
         }
@@ -271,14 +274,8 @@ impl<'t> Basis<'t> {
             .filter(|n| !self.object.deleted.contains(&n.version_id))
             .collect();
         let (seen, own) = self.known();
-        // Eine spätere Revision kennt er nicht.
-        let current = |all: Vec<Seen<'a>>| -> Vec<&'a VersionNode> {
-            let all = all.into_iter().filter(|(n, r)| *r >= n.rev);
-            all.map(|(n, _)| n).collect()
-        };
-        let (seen, own) = (current(seen), current(own));
         let mut starts = live.clone();
-        for n in seen.iter().chain(&own) {
+        for (n, _) in seen.iter().chain(&own) {
             if !starts.iter().any(|s| s.uid == n.uid) {
                 starts.push(n);
             }

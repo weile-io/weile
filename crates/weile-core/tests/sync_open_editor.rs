@@ -3160,6 +3160,136 @@ fn changes_to_different_fields_make_no_rows() {
     }
 }
 
+/// Nie gekoppelt: Was ein anderes Fenster änderte oder zurücknahm, ergibt hier keine Konfliktzeile.
+#[test]
+fn a_device_without_peers_gets_no_rows_from_a_second_window() {
+    let open = |base: &[Block]| {
+        let mut s = Store::open_in_memory()
+            .unwrap()
+            .with_device("dev-a")
+            .unwrap();
+        s.ensure_library_id().unwrap();
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, base, T0).unwrap();
+        let e = Editor::open(&s, &id);
+        (s, e)
+    };
+    // Text drüben in die anlegende Version zusammengefasst, Häkchen hier.
+    let (mut s, mut e) = open(&[task("x", "eins", false)]);
+    let id = e.id.clone();
+    s.save_document(&id, &[task("x", "zwei", false)], T0 + 5 * SEC)
+        .unwrap();
+    assert_eq!(version_count(&s, &id, "x"), 1);
+    e.put(&mut s, task("x", "eins", true), T0 + 10 * SEC);
+    assert_eq!(blocks(&s, &id), [task("x", "zwei", true)]);
+    assert_eq!(offered(&s), [""; 0]);
+    // Drüben geändert und später zurückgenommen, hier dasselbe Feld.
+    for (there, here) in [
+        (task("x", "eins", true), task("x", "eins", true)),
+        (task("x", "zwei", false), task("x", "drei", false)),
+    ] {
+        let (mut s, mut e) = open(&[task("x", "eins", false)]);
+        let id = e.id.clone();
+        s.save_document(&id, &[there], T0 + MIN).unwrap();
+        s.save_document(&id, &[task("x", "eins", false)], T0 + 2 * MIN)
+            .unwrap();
+        e.put(&mut s, here.clone(), T0 + 3 * MIN);
+        assert_eq!(blocks(&s, &id), [here]);
+        assert_eq!(offered(&s), [""; 0]);
+    }
+}
+
+#[test]
+fn a_person_without_peers_gets_no_rows_from_a_second_window() {
+    let mut s = Store::open_in_memory()
+        .unwrap()
+        .with_device("dev-a")
+        .unwrap();
+    s.ensure_library_id().unwrap();
+    let before = at_company("eins", "");
+    // Notiz drüben in die anlegende Version zusammengefasst, Firma hier.
+    let p = s.create_person(&before, T0).unwrap().id;
+    let heads = s.person_heads(&p).unwrap();
+    s.update_person(&p, &at_company("eins", "N"), T0 + 5 * SEC)
+        .unwrap();
+    let (saved, _) = s
+        .update_person_from(&p, &at_company("zwei", ""), &before, &heads, T0 + 10 * SEC)
+        .unwrap();
+    assert_eq!(saved.data, at_company("zwei", "N"));
+    assert_eq!(offered(&s), [""; 0]);
+    // Firma drüben geändert und später zurückgenommen.
+    let p = s.create_person(&before, T0).unwrap().id;
+    let heads = s.person_heads(&p).unwrap();
+    s.update_person(&p, &at_company("T", ""), T0 + MIN).unwrap();
+    s.update_person(&p, &before, T0 + 2 * MIN).unwrap();
+    s.update_person_from(&p, &at_company("zwei", ""), &before, &heads, T0 + 3 * MIN)
+        .unwrap();
+    assert_eq!(offered(&s), [""; 0]);
+}
+
+fn marked(heads: &Heads) -> usize {
+    serde_json::from_str::<Vec<serde_json::Value>>(heads)
+        .unwrap()
+        .len()
+}
+
+/// Gekoppelt: Häkchen hier, Text dort, das Weitertippen dort in dieselbe Version zusammengefasst. Niemand hat das
+/// Häkchen neu eingegeben, auch wenn die gezeigte Version inzwischen eine spätere Revision hat.
+#[test]
+fn a_later_revision_with_another_text_does_not_contest_the_tick() {
+    // Neu: Der Block entsteht hier, kurz bevor er geöffnet wird. Älter: Er besteht seit Minuten.
+    for age in [SEC, 10 * MIN] {
+        let (_d, mut a, mut b, e) = opened(&[para("y", "y")]);
+        let id = e.id.clone();
+        let of = |text: &str, done| [para("y", "y"), task("x", text, done)];
+        let at = T0 + 20 * MIN;
+        b.save_document(&id, &of("eins", false), at - age).unwrap();
+        b.save_document(&id, &of("eins z", false), at).unwrap();
+        let mut e = Editor::open(&b, &id);
+        let n = version_count(&b, &id, "x");
+        b.save_document(&id, &of("eins zwei", false), at + 5 * SEC)
+            .unwrap();
+        assert_eq!(version_count(&b, &id, "x"), n);
+        e.put(&mut b, task("x", "eins z", true), at + 10 * SEC);
+        assert_eq!(blocks(&b, &id), of("eins zwei", true));
+        // Eine gewöhnliche Bearbeitung: Es bleibt kein zweiter Kopf stehen.
+        assert_eq!(marked(&b.document_heads(&id).unwrap().blocks["x"]), 1);
+        settled(&mut a, &mut b);
+        assert_eq!(offered(&b), [""; 0]);
+
+        let p = b
+            .create_person(&at_company("eins", ""), at - age)
+            .unwrap()
+            .id;
+        b.update_person(&p, &at_company("eins", "N"), at).unwrap();
+        let heads = b.person_heads(&p).unwrap();
+        b.update_person(&p, &at_company("eins", "Notiz"), at + 5 * SEC)
+            .unwrap();
+        assert_ne!(heads, b.person_heads(&p).unwrap());
+        let (before, input) = (at_company("eins", "N"), at_company("zwei", "N"));
+        let (saved, _) = b
+            .update_person_from(&p, &input, &before, &heads, at + 10 * SEC)
+            .unwrap();
+        assert_eq!(saved.data, at_company("zwei", "Notiz"));
+        assert_eq!(marked(&b.person_heads(&p).unwrap()), 1);
+        settled(&mut a, &mut b);
+        assert_eq!(offered(&b), [""; 0]);
+    }
+}
+
+/// Der angelegte Block selbst ist gezeigt, dort kommt innerhalb von 30 s nur Text dazu.
+#[test]
+fn a_tick_here_and_a_text_there_within_seconds_make_no_row() {
+    let (_d, mut a, mut b, mut e) = opened(&[task("x", "eins", false)]);
+    let id = e.id.clone();
+    b.save_document(&id, &[task("x", "zwei", false)], T0 + MIN + 5 * SEC)
+        .unwrap();
+    e.put(&mut b, task("x", "eins", true), T0 + MIN + 10 * SEC);
+    assert_eq!(blocks(&b, &id), [task("x", "zwei", true)]);
+    settled(&mut a, &mut b);
+    assert_eq!(offered(&b), [""; 0]);
+}
+
 /// Zweimal über Ungesehenes geschrieben, dann gelöscht: Der ungesehene Text bleibt, ob zusammengefasst wurde oder nicht.
 #[test]
 fn removing_after_editing_twice_keeps_the_unseen_text() {
