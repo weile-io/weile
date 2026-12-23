@@ -3,6 +3,7 @@ import type { BlockJson, WeileApi, DocumentKind, DocumentMeta, HistoryPoint, Loa
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ContextSidebar } from '../components/ContextSidebar';
+import { CopyUnsaved } from '../components/CopyUnsaved';
 import type { EditBlock, LiveEditor } from '../editor/Editor';
 import { HistoryBar } from '../components/HistoryBar';
 import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon } from '../components/icons';
@@ -93,6 +94,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
   const [missing, setMissing] = useState(false);
+  // Der Text dieser Notiz ließ sich beim Schließen des Editors nicht mehr speichern.
+  const [lost, setLost] = useState(false);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
   const [picking, setPicking] = useState(false);
@@ -151,11 +154,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     let alive = true;
     setDoc(null);
     setMissing(false);
+    setLost(false);
     foreign.current = false;
     // Vor dem Laden anmelden: Solange der Editor offen ist, ändern KI-Agenten das Dokument nicht
     // (sonst überschriebe der Editor ihre Änderung beim nächsten Speichern).
     const opened = api.documentOpened(id).catch(() => {});
     opened
+      .then(whenSaved) // auch, was die eben verlassene Ansicht derselben Notiz noch schreibt
       .then(load)
       .then((d) => {
         if (alive) show(d);
@@ -295,9 +300,17 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       }),
     [api, id, look],
   );
+  /** Holt Vermerktes nach, auch wenn das Laden zuvor scheiterte. */
+  const catchUp = useCallback(() => {
+    if (stale.current && live.current && !historyRef.current) void look();
+  }, [look]);
   useEffect(() => {
-    if (!historyOpen && stale.current) void look();
-  }, [historyOpen, look]);
+    if (!historyOpen) catchUp();
+  }, [historyOpen, catchUp]);
+  useEffect(() => {
+    window.addEventListener('focus', catchUp);
+    return () => window.removeEventListener('focus', catchUp);
+  }, [catchUp]);
 
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshAfterSave = useCallback(() => {
@@ -308,11 +321,12 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   }, [api, id]);
   const onSaved = useCallback(
     (deferred?: boolean) => {
+      catchUp();
       if (!deferred) return refreshAfterSave();
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
       refreshTimer.current = setTimeout(refreshAfterSave, CONTEXT_REFRESH_DELAY_MS);
     },
-    [refreshAfterSave],
+    [refreshAfterSave, catchUp],
   );
   const onAdopted = useCallback(
     (changed: boolean) => {
@@ -378,6 +392,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           </div>
           <div className="wl-notice" role="status">
             <span>{t('Dieses Dokument wurde endgültig gelöscht und lässt sich nicht mehr öffnen.')}</span>
+            {(lost || pendingTitle.current !== null) && <CopyUnsaved />}
           </div>
         </Pane>
       </div>
@@ -694,7 +709,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               onMerged={onMerged}
               onAdopted={onAdopted}
               onLive={onLive}
-              onLost={(text) => keepLost({ title: titleRef.current, text })}
+              onLost={(text) => {
+                setLost(true);
+                keepLost({ title: titleRef.current, text });
+              }}
               unsavedRef={unsavedRef}
               flushRef={flushRef}
               filesRef={filesRef}

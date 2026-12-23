@@ -91,6 +91,9 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
     [base, id, onCloseRequested],
   );
 
+  // Beim Beenden speichern; beenden lässt das Hauptfenster.
+  useEffect(() => base.onQuitRequested(() => void flushAll()), [base]);
+
   const moving = useRef(false);
   const toMain = useCallback(async () => {
     moving.current = true;

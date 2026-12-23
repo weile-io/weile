@@ -24,13 +24,13 @@ import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
 import type { BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
 import { applyTaskEdit, blockKey, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
-import { editBase, mergedBase, savedBase, saveBase, type EditBase } from '../lib/editBase';
+import { editBase, mergedBase, savedBase, saveBase, toSend, type EditBase } from '../lib/editBase';
 import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
 import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
-import { applySteps, asShown, editBlock, holdScroll, renameDoubles } from './adopt';
+import { applySteps, asShown, editBlock, holdScroll, isBusy, renameDoubles, watchDrag } from './adopt';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { attachmentBlock } from './attachments';
 import { plainText } from './plainText';
@@ -185,13 +185,13 @@ export function Editor({
   const base = useRef<EditBase | null>(null);
   if (baseOf.current !== editor) {
     baseOf.current = editor;
-    base.current = heads ? editBase({ blocks: initialBlocks.length ? (editor.document as unknown as BlockJson[]) : [], heads }) : null;
+    base.current = heads ? editBase({ blocks: initialBlocks.length ? (editor.document as unknown as BlockJson[]) : [], raw: initialBlocks, heads }) : null;
   }
 
   // Eingespieltes, das auf die Tipp-Pause wartet. `sent`: was der Editor zeigte, als er zuletzt mit der Bibliothek übereinkam.
   const waiting = useRef<{ sent: BlockJson[]; merged: Pick<MergedDocument, 'blocks' | 'heads'> } | null>(null);
   const pause = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const typedAt = useRef(0);
+  const typedAt = useRef(-Infinity);
   // Änderungen am Dokument, die keine Eingaben sind.
   const adopting = useRef(false);
   const quietly = (change: () => void) => {
@@ -206,33 +206,54 @@ export function Editor({
   const turn = useRef(0);
   const saving = useRef<Promise<void> | null>(null);
 
-  const adopt = useRef((_now = false) => {});
-  adopt.current = (now = false) => {
+  // Änderungen von außen, die das Backend schon gespeichert hat (`outside`).
+  const changes = useRef<(() => void)[]>([]);
+  const dragging = useRef((): boolean => false);
+
+  /** Übernimmt, was wartet, sobald es nicht stört, und danach die Änderungen von außen. Sonst versucht es das später wieder. */
+  const adopt = useRef(() => {});
+  adopt.current = () => {
     if (pause.current) clearTimeout(pause.current);
     pause.current = null;
     // Eine laufende Speicherung bringt den neueren Stand mit und stößt danach wieder an.
-    if (!waiting.current || !base.current || saving.current || gone.current) return;
-    const quiet = Date.now() - typedAt.current;
-    const composing = editor.prosemirrorView?.composing;
-    if (composing || (!now && quiet < ADOPT_PAUSE_MS)) {
-      pause.current = setTimeout(() => adopt.current(), composing ? ADOPT_PAUSE_MS : ADOPT_PAUSE_MS - quiet);
+    if (saving.current || gone.current || !(waiting.current || changes.current.length)) return;
+    const typing = changes.current.length ? 0 : ADOPT_PAUSE_MS - (performance.now() - typedAt.current);
+    const wait = isBusy(editor, dragging.current()) ? ADOPT_PAUSE_MS : typing;
+    if (wait > 0) {
+      pause.current = setTimeout(() => adopt.current(), wait);
       return;
     }
-    const { sent, merged } = waiting.current;
-    waiting.current = null;
-    turn.current++;
-    try {
-      const live = editor.document as unknown as BlockJson[];
-      const blocks = asShown(editor, merged.blocks, live);
-      const { steps, kept } = liveMerge(sent, live, blocks);
-      if (steps.length) quietly(() => holdScroll(editor.domElement, () => applySteps(editor, steps)));
-      base.current = mergedBase(base.current, { blocks, heads: merged.heads }, kept);
-      cbs.current.onAdopted?.(steps.length > 0);
-    } catch (e) {
-      // Nicht darstellbar: Die Paare bleiben, also überschreibt die nächste Speicherung nichts davon.
-      cbs.current.onError?.(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
+    if (waiting.current && base.current) {
+      const { sent, merged } = waiting.current;
+      waiting.current = null;
+      turn.current++;
+      try {
+        const live = editor.document as unknown as BlockJson[];
+        const blocks = asShown(editor, merged.blocks, live);
+        const { steps, kept } = liveMerge(sent, live, blocks);
+        if (steps.length) quietly(() => holdScroll(editor.domElement, () => applySteps(editor, steps)));
+        base.current = mergedBase(base.current, { blocks, raw: merged.blocks, heads: merged.heads }, kept);
+        cbs.current.onAdopted?.(steps.length > 0);
+      } catch (e) {
+        // Nicht darstellbar: Die Paare bleiben, also überschreibt die nächste Speicherung nichts davon.
+        cbs.current.onError?.(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
+      }
     }
+    if (!changes.current.length) return;
+    changes.current.splice(0).forEach((change) => change());
+    // Auch speichern, wenn sie schon dastanden: Erst dann stehen sie nicht mehr aus (open_docs.rs).
+    dirty.current = true;
+    void flush.current(false);
   };
+  const outside = useRef((change: () => void) => {
+    changes.current.push(change);
+    adopt.current();
+  });
+  useEffect(() => {
+    const drag = watchDrag();
+    dragging.current = drag.active;
+    return drag.stop;
+  }, [editor]);
 
   const given = useRef((_blocks: BlockJson[]): SaveBase | null => null);
   given.current = (blocks) => base.current && saveBase({ ...base.current, meta: titleBase?.current.heads ?? base.current.meta }, blocks);
@@ -252,7 +273,7 @@ export function Editor({
     const blocks = editor.document as unknown as BlockJson[];
     const from = given.current(blocks)!;
     try {
-      const result = await api.saveDocument(documentId, blocks, from);
+      const result = await api.saveDocument(documentId, toSend(base.current, blocks), from);
       base.current = savedBase(base.current, blocks, from, result);
       waiting.current = result.merged ? { sent: blocks, merged: result.merged } : null;
       if (result.merged) cbs.current.onMerged?.(result.merged);
@@ -368,21 +389,6 @@ export function Editor({
     };
   }, [editRef, editor]);
 
-  // Änderung von außen, die das Backend schon gespeichert hat: Wartet Eingespieltes, zeigt der Editor das zuerst. Danach
-  // speichern, auch wenn sie schon dasteht: Erst dann steht sie nicht mehr aus (open_docs.rs).
-  const outside = useRef((_change: () => void) => {});
-  outside.current = (change) => {
-    const run = () => {
-      if (gone.current) return;
-      adopt.current(true);
-      change();
-      dirty.current = true;
-      void flush.current(false);
-    };
-    if (saving.current) void saving.current.then(run);
-    else run();
-  };
-
   // Von außen angehängte Blöcke (Dialog „Neue Aufgabe“): einfügen und gleich speichern, damit
   // das Backend sie nicht mehr nachträgt (open_docs.rs). Schon vorhandene nicht doppelt.
   useEffect(() => {
@@ -422,7 +428,7 @@ export function Editor({
     const unload = () => {
       const blocks = editor.document as unknown as BlockJson[];
       const from = saving.current && dirty.current && given.current(blocks);
-      if (from) api.saveDocument(documentId, blocks, from).catch(() => {});
+      if (from) api.saveDocument(documentId, toSend(base.current!, blocks), from).catch(() => {});
       save();
     };
     window.addEventListener('beforeunload', unload);
@@ -440,7 +446,7 @@ export function Editor({
 
   const onChange = () => {
     if (!editable || adopting.current) return;
-    typedAt.current = Date.now();
+    typedAt.current = performance.now();
     dirty.current = true;
     markPending(`doc:${documentId}`);
     if (timer.current) clearTimeout(timer.current);
@@ -573,6 +579,18 @@ export function Editor({
     return () => clearTimeout(timer);
   }, [editor, focusBlockId]);
 
+  // Immer dieselbe Komponente: Sonst baut jedes Zeichnen der Ansicht den Griff neu auf, an dem gerade gezogen wird oder ein
+  // Menü offen ist.
+  const openHistory = useRef(onBlockHistory);
+  openHistory.current = onBlockHistory;
+  const [sideMenu] = useState(() => (props: SideMenuProps) => (
+    <SideMenu {...props}>
+      <AddBlockButton />
+      <DragHandleButton {...props} />
+      <HistoryButton onOpen={(id) => openHistory.current?.(id)} />
+    </SideMenu>
+  ));
+
   // Hervorhebung über die data-id-Attribute, die BlockNote an jeden Block schreibt.
   const highlightCss = highlight
     .map((id) => `.wl-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
@@ -597,17 +615,7 @@ export function Editor({
         }
       }}
     >
-      {onBlockHistory && (
-        <SideMenuController
-          sideMenu={(props: SideMenuProps) => (
-            <SideMenu {...props}>
-              <AddBlockButton />
-              <DragHandleButton {...props} />
-              <HistoryButton onOpen={onBlockHistory} />
-            </SideMenu>
-          )}
-        />
-      )}
+      {onBlockHistory && <SideMenuController sideMenu={sideMenu} />}
       {flash && (
         <style>{`.wl-editor [data-id="${CSS.escape(flash)}"] > .bn-block-content { animation: wl-flash 2.5s ease-out; border-radius: 6px; }`}</style>
       )}

@@ -95,7 +95,7 @@ describe('Themen in der Oberfläche', () => {
     });
     expect(await screen.findByDisplayValue('Schützenfest')).toBeInTheDocument();
     expect(screen.getByText('Thema', { selector: '.wl-kind' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Themen' })).toHaveAttribute('aria-current', 'page');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Themen' })).toHaveAttribute('aria-current', 'page'));
     expect((await api.listTopics()).map((t) => t.title)).toContain('Schützenfest');
   });
 
@@ -119,7 +119,7 @@ describe('Themen in der Oberfläche', () => {
     render(<App api={api} now={() => BASE + 3 * HOUR} />);
     fireEvent.click(await screen.findByRole('button', { name: /Besprechung/ }));
     expect(await screen.findByRole('button', { name: 'Timeline' })).toHaveAttribute('aria-current', 'page');
-    fireEvent.click(screen.getByRole('button', { name: 'Weitere Aktionen für dieses Dokument' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für dieses Dokument' }));
     await act(async () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'In Thema umwandeln (ohne Zeitpunkt)' }));
     });

@@ -62,6 +62,13 @@ export function editorIn(root: ParentNode = document) {
     /** Tippen, wo der Cursor steht. */
     type: (text: string) => act(() => view.dispatch(view.state.tr.insertText(text))),
     undo: () => act(() => void bn.undo()),
+    redo: () => act(() => void bn.redo()),
+    /** Eine Taste, die der Editor selbst behandelt; `false`: Er überlässt sie dem Browser. */
+    key: (key: string, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key, code: key, keyCode: { Enter: 13, Backspace: 8, Tab: 9 }[key] ?? 0, bubbles: true, cancelable: true, ...init });
+      act(() => void dom.dispatchEvent(event));
+      return event.defaultPrevented;
+    },
     act: (f: (bn: Any) => void) => act(() => f(bn)),
   };
 }

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryApi } from '../api/memory';
-import type { BlockJson, SaveBase } from '../api/types';
+import type { BlockJson, SaveBase, SaveResult } from '../api/types';
 import { clearLost, markSaved, saveState, unsavedTexts } from '../lib/pendingSaves';
 import { foreign, note, openNote, p, pass, setText, stubLayout, task, textOf, type MemoryApi } from '../test/editor';
 
@@ -49,6 +49,17 @@ const open = async (blocks: BlockJson[]) => {
   errors = () => view.errors;
   return { id, ...view, e: view.editor() };
 };
+
+/** Fremder Text zu `block` ist mit einer Speicherung gekommen und wartet auf die Tipp-Pause. */
+async function waitingFor(id: string, e: ReturnType<Awaited<ReturnType<typeof openNote>>['editor']>, block: string) {
+  e.cursor('c');
+  e.type('1');
+  await foreign(api, id, (bs) => setText(bs, block, 'dort'));
+  await pass(10);
+  e.type('2');
+  await pass(500);
+  expect(e.text(block)).toBe(block);
+}
 
 describe('Offene Notiz', () => {
   it('foreign text appears while the cursor stays', async () => {
@@ -259,6 +270,53 @@ describe('Offene Notiz', () => {
     expect(hint()).toBe('');
   });
 
+  it('ohne Vorgaben gespeichert: Nur der bearbeitete Block wird geschrieben, und nichts kommt zurück', async () => {
+    const bare = (id: string, type = 'paragraph', ...children: BlockJson[]): BlockJson => ({ id, type, props: {}, content: [{ type: 'text', text: id, styles: {} }], children });
+    const doc = [bare('a'), bare('b', 'checkListItem', bare('kind')), { ...bare('c', 'heading'), props: { level: 2 } }, bare('d')];
+    const { id, e } = await open(doc);
+    const results: SaveResult[] = [];
+    const save = api.saveDocument;
+    api.saveDocument = async (...args) => (results.push(await save(...args)), results.at(-1)!);
+    for (const text of ['1', '2']) {
+      e.cursor('a');
+      e.type(text);
+      await pass(3000);
+      expect(results.at(-1)).toMatchObject({ created: [], updated: ['a'], deleted: [], structureChanged: false });
+      expect(results.at(-1)!.merged).toBeUndefined();
+    }
+    e.act((bn) => bn.updateBlock('b', { props: { checked: true } }));
+    e.act((bn) => bn.moveBlocksUp('d'));
+    await pass(3000);
+    expect(results.at(-1)).toMatchObject({ created: [], updated: ['b'], deleted: [], structureChanged: true });
+    expect(results.at(-1)!.merged).toBeUndefined();
+    expect((await stored(id)).map((b) => [b.id, b.props])).toEqual([['a', {}], ['b', { checked: true }], ['d', {}], ['c', { level: 2 }]]);
+    expect((await stored(id))[1].children).toEqual([bare('kind')]);
+    // Von dort: Auch danach gilt die Form der Bibliothek.
+    await foreign(api, id, (bs) => setText(bs, 'c', 'dort'));
+    await pass(1100);
+    e.cursor('c');
+    e.type('!');
+    await pass(3000);
+    expect(results.at(-1)).toMatchObject({ updated: ['c'] });
+    expect(results.at(-1)!.merged).toBeUndefined();
+    expect((await stored(id))[3]).toMatchObject({ props: { level: 2 } });
+    expect(textOf((await stored(id))[3])).toBe('dort!');
+    // Drüben neu und auch ohne Vorgaben.
+    await foreign(api, id, (bs) => [...bs, bare('neu')]);
+    await pass(1100);
+    e.type('?');
+    await pass(3000);
+    expect(results.at(-1)!.merged).toBeUndefined();
+    expect((await stored(id))[4]).toEqual(bare('neu'));
+    // Zurückgenommen, bevor gespeichert ist: nichts bearbeitet.
+    e.cursor('a');
+    e.type('x');
+    e.undo();
+    await pass(3000);
+    expect(saves.at(-1)!.base).toMatchObject({ edited: [], removed: [], structure: null });
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
   it('next save after a merge sends no foreign block as edited', async () => {
     const { id, e } = await open([p('a'), p('b'), p('c')]);
     await foreign(api, id, (bs) => {
@@ -315,6 +373,86 @@ describe('Offene Notiz', () => {
     await pass(4000);
     expect(e.text('b')).toBe('dort');
     expect(await stored(id)).toEqual(e.blocks());
+  });
+
+  it('hier gelöscht, während Fremdes dazu wartet, und übernommen, bevor das Löschen gespeichert ist: Es kommt zurück', async () => {
+    const { id, e } = await open([task('a'), p('b'), p('c')]);
+    await waitingFor(id, e, 'b');
+    e.act((bn) => bn.removeBlocks(['b']));
+    await act(async () => void (await api.setTaskChecked(id, 'a', true)));
+    await pass(4000);
+    expect(e.text('b')).toBe('dort');
+    expect(await stored(id)).toEqual(e.blocks());
+  });
+
+  it('hier weitergetippt, wo Fremdes wartet, und übernommen, bevor es gespeichert ist: Der fremde Text bleibt wählbar', async () => {
+    const { id, e } = await open([task('a'), p('b'), p('c')]);
+    await waitingFor(id, e, 'b');
+    e.cursor('b');
+    e.type(' hier');
+    await act(async () => void (await api.setTaskChecked(id, 'a', true)));
+    await pass(4000);
+    expect(e.text('b')).toBe('b hier');
+    expect(api.testing.conflicts.map((c) => [c.block, textOf({ content: c.value } as BlockJson)])).toEqual([['b', 'dort']]);
+    expect(await stored(id)).toEqual(e.blocks());
+  });
+
+  it('Laden dauert länger als die nächste Speicherung: Der alte Stand wird nicht mehr übernommen', async () => {
+    const { id, e } = await open([p('a'), task('t')]);
+    const get = api.getDocument;
+    const loads: (() => void)[] = [];
+    api.getDocument = async (...args) => {
+      const doc = await get(...args);
+      if (args[1]?.forEditor) await new Promise<void>((go) => loads.push(go));
+      return doc;
+    };
+    await act(async () => api.emit('documents-changed'));
+    await pass(10);
+    expect(loads).toHaveLength(1);
+    e.cursor('a');
+    e.type('1');
+    await pass(850);
+    e.act(() => e.view.dispatch(e.view.state.tr.delete(e.view.state.selection.from - 1, e.view.state.selection.from)));
+    api.getDocument = get;
+    await act(async () => loads.shift()!());
+    await act(async () => void (await api.setTaskChecked(id, 't', true)));
+    await pass(4000);
+    expect(e.text('a')).toBe('a');
+    expect(await stored(id)).toEqual(e.blocks());
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('Wiederholen lässt fremden Text stehen', async () => {
+    const { id, e } = await open([p('a', 'eins zwei drei'), p('b')]);
+    e.cursor('a');
+    e.act(() => e.view.dispatch(e.view.state.tr.delete(e.view.state.selection.from - 9, e.view.state.selection.from)));
+    expect(e.text('a')).toBe('eins ');
+    e.undo();
+    await pass(2000);
+    await foreign(api, id, (bs) => setText(bs, 'a', 'eins zwei dort drei'));
+    await pass(1100);
+    e.redo();
+    expect(e.text('a')).toContain('dort');
+  });
+
+  it('nennt beim Speichern die Marke des Titels, die die Ansicht führt', async () => {
+    const { id, e } = await open([p('a')]);
+    fireEvent.change(document.querySelector('.wl-title')!, { target: { value: 'Neu' } });
+    await pass(1000);
+    e.cursor('a');
+    e.type('1');
+    await pass(1000);
+    expect(saves.at(-1)!.base!.meta).toBe((await api.getDocument(id)).heads.meta);
+  });
+
+  it('die Tipp-Pause endet, auch wenn die Uhr zurückgestellt wird', async () => {
+    const { id, e } = await open([p('a'), p('b')]);
+    e.cursor('a');
+    e.type('1');
+    await foreign(api, id, (bs) => setText(bs, 'b', 'dort'));
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await pass(3000);
+    expect(e.text('b')).toBe('dort');
   });
 
   it('gescheitert, während Fremdes ankam: Inhalt und Ausgangsstand bleiben, der nächste Versuch bringt beides zusammen', async () => {
@@ -431,6 +569,40 @@ describe('Änderungen aus Liste und Board', () => {
     expect(e.text('a')).toContain('Milch und Brot');
     expect(JSON.stringify(e.blocks()[0])).toContain('1800000000000');
     expect(await stored(id)).toEqual(e.blocks());
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('während einer Speicherung: erst das Fremde aus ihrer Antwort, dann die Fälligkeit', async () => {
+    const { id, e } = await open([task('a', 'Milch'), p('b')]);
+    const h = hold();
+    e.cursor('b');
+    e.type('1');
+    await pass(800);
+    await foreign(api, id, (bs) => setText(bs, 'a', 'Milch und Brot'));
+    await act(async () => void (await api.setTaskDue(id, 'a', { at: 1_800_000_000_000, allDay: true, tz: 'Europe/Berlin' })));
+    expect(JSON.stringify(e.blocks())).not.toContain('1800000000000');
+    h.end();
+    await h.release();
+    await pass(3000);
+    expect(e.text('a')).toContain('Milch und Brot');
+    expect(JSON.stringify(e.blocks()[0])).toContain('1800000000000');
+    expect((await stored(id)).map(textOf)).toEqual(e.blocks().map(textOf)); // die Bibliothek teilt den Text anders auf
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('während einer Komposition: Haken und Fremdes warten zusammen, das Fremde zuerst', async () => {
+    const { id, e } = await open([task('a', 'Milch'), p('b')]);
+    e.cursor('b');
+    act(() => void fireEvent.compositionStart(e.dom));
+    await foreign(api, id, (bs) => setText(bs, 'a', 'Milch und Brot'));
+    await act(async () => void (await api.setTaskDue(id, 'a', { at: 1_800_000_000_000, allDay: true, tz: 'Europe/Berlin' })));
+    await pass(3000);
+    expect([e.text('a'), saves.length]).toEqual(['Milch', 0]);
+    act(() => void fireEvent.compositionEnd(e.dom));
+    await pass(3000);
+    expect(e.text('a')).toContain('Milch und Brot');
+    expect(JSON.stringify(e.blocks()[0])).toContain('1800000000000');
+    expect((await stored(id)).map(textOf)).toEqual(e.blocks().map(textOf)); // die Bibliothek teilt den Text anders auf
     expect(api.testing.conflicts).toEqual([]);
   });
 

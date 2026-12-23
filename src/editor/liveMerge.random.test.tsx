@@ -6,6 +6,7 @@ import { createMemoryApi } from '../api/memory';
 import type { BlockJson } from '../api/types';
 import { clearLost, markSaved, saveState, unsavedTexts } from '../lib/pendingSaves';
 import { random } from '../test/random';
+import { asShown } from './adopt';
 import { foreign, note, openNote, p, pass, stubLayout, task, textOf } from '../test/editor';
 
 const SEEDS = Number(import.meta.env.VITE_SEEDS ?? 40);
@@ -48,7 +49,7 @@ async function run(seed: number) {
     const e = view.editor();
     const all = flat(e.blocks());
     const any = pick(all).id;
-    const kind = r.below(15);
+    const kind = r.below(19);
     if (kind < 4) {
       const token = `<h${count++}>`;
       typed.add(token);
@@ -68,13 +69,15 @@ async function run(seed: number) {
       log.push(`löscht ${any}`);
       tokens([e.bn.getBlock(any)]).forEach((t) => excused.add(t));
       e.act((bn) => bn.removeBlocks([any]));
-    } else if (kind === 6) {
+    } else if (kind === 6 || kind === 15) {
       const before = tokens(e.blocks());
-      e.undo();
+      if (kind === 6) e.undo();
+      else e.redo();
       const after = tokens(e.blocks());
       const lost = [...before].filter((t) => !after.has(t));
-      log.push(`rückgängig: ${lost.join(' ')}`);
-      expect(lost.filter((t) => t.startsWith('<d')), why()).toEqual([]);
+      log.push(`${kind === 6 ? 'rückgängig' : 'wiederholen'}: ${lost.join(' ')}`);
+      // Hier selbst gelöscht: „Wiederholen“ löscht es wieder.
+      expect(lost.filter((t) => t.startsWith('<d') && !excused.has(t)), why()).toEqual([]);
       lost.forEach((t) => excused.add(t));
     } else if (kind === 7) {
       const list = flat((await api.getDocument(id)).blocks).filter((b) => b.type === 'checkListItem');
@@ -82,6 +85,17 @@ async function run(seed: number) {
       const checked = !list[0].props!.checked;
       log.push(`Liste: ${list[0].id} ${checked}`);
       await act(async () => void (await api.setTaskChecked(id, list[0].id, checked)));
+    } else if (kind > 15) {
+      const key = ['Enter', 'Backspace', 'Tab'][kind - 16];
+      const shiftKey = key === 'Tab' && r.below(2) === 0;
+      // Enter teilt vorn, hinten oder zwischen zwei Stücken; Backspace vorn verbindet mit dem Block davor.
+      const ends = [0, ...[...e.text(any).matchAll(/<\w+>/g)].map((m) => e.text(any).length - m.index), e.text(any).length];
+      e.cursor(any, key === 'Backspace' ? e.text(any).length : pick(ends));
+      const before = tokens(e.blocks());
+      e.key(key, { shiftKey });
+      log.push(`${shiftKey ? 'Umschalt+' : ''}${key} in ${any}`);
+      const after = tokens(e.blocks());
+      expect([...before].filter((t) => !after.has(t)), why()).toEqual([]);
     } else if (kind === 13) {
       const block = e.bn.getBlock(any);
       if (block.type !== 'checkListItem') continue;
@@ -130,7 +144,8 @@ async function run(seed: number) {
   const { blocks } = await api.getDocument(id);
   const shown = e.blocks();
   // Der leere Absatz einer leeren Notiz steht nur im Editor.
-  expect(blocks, why()).toEqual(shown);
+  // Nach dem Zusammenführen kann ein Absatz ein `checked` haben, das BlockNote nicht zeigt.
+  expect(asShown(e.bn, blocks, []), why()).toEqual(shown);
   expect(saveState(), why()).toBe('saved');
   const there = tokens([...blocks, ...api.testing.conflicts.map((c) => ({ content: Array.isArray(c.value) ? c.value : [] }) as unknown as BlockJson)]);
   expect([...typed, ...arrived].filter((t) => !there.has(t) && !excused.has(t)), why()).toEqual([]);

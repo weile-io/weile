@@ -1,5 +1,6 @@
 // Wendet die Schritte aus `lib/liveMerge` im offenen Editor an: Cursor, Scrollstand und „Rückgängig“ bleiben.
 import { blockToNode, getNodeById, nodeToBlock, type BlockNoteEditor } from '@blocknote/core';
+import { SuggestionMenu } from '@blocknote/core/extensions';
 import type { BlockJson } from '../api/types';
 import { blockKey } from '../lib/blocks';
 import { wordDiff } from '../lib/diff';
@@ -128,12 +129,18 @@ function through(entries: Undo[], map: StepMap): Undo[] {
   });
 }
 
+let warned = false;
+
 /** Die Einträge in Positionen von jetzt, gelesen aus `prosemirror-history`. */
 function undoEntries(editor: AnyEditor): Undo[] {
   const state = editor.prosemirrorState;
   const plugin = state.plugins.find((p) => (p as unknown as { key: string }).key === 'history$');
   type Branch = { items: { forEach(f: (item: { map: StepMap; step?: Tr['steps'][number] }) => void): void } };
   const history = plugin?.getState(state) as { done: Branch; undone: Branch } | undefined;
+  if (!history && !warned) {
+    warned = true;
+    console.error('„Rückgängig“ ist nicht geschützt: prosemirror-history nicht gefunden');
+  }
   return [history?.done, history?.undone].flatMap((branch) => {
     let entries: Undo[] = [];
     branch?.items.forEach(({ map, step }) => {
@@ -269,3 +276,27 @@ export function holdScroll(root: HTMLElement | undefined, change: () => void) {
     return;
   }
 }
+
+/** Merkt sich, ob gerade etwas gezogen wird. */
+export function watchDrag(): { active: () => boolean; stop: () => void } {
+  const off = new AbortController();
+  let active = false;
+  const on = (type: 'dragstart' | 'dragend' | 'pointermove' | 'pointerdown', f: (e: Event) => void) =>
+    window.addEventListener(type, f, { capture: true, signal: off.signal });
+  on('dragstart', () => (active = true));
+  on('dragend', () => (active = false));
+  // Verschwindet das gezogene Element, kommt kein `dragend`. Während des Ziehens meldet der Browser keine Zeigerbewegung.
+  on('pointermove', (e) => (e as PointerEvent).buttons === 0 && (active = false));
+  on('pointerdown', () => (active = false));
+  return { active: () => active, stop: () => off.abort() };
+}
+
+/**
+ * Läuft etwas, das eine Übernahme zerstört? Gezogenes fügt beim Loslassen seinen alten Stand ein; Menüs und Eingabefelder
+ * hängen an ihrem Block und gehen zu.
+ */
+export const isBusy = (editor: AnyEditor, dragging: boolean): boolean =>
+  dragging ||
+  !!editor.prosemirrorView?.composing ||
+  !!editor.getExtension(SuggestionMenu)?.shown() ||
+  document.querySelector('.bn-menu-dropdown, .bn-popover-content, .wl-popover--due') !== null;

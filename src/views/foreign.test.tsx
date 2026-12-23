@@ -37,6 +37,28 @@ const foreignTitle = (id: string, text: string) =>
   });
 const doc = (id: string) => ({ api: api as WeileApi, id });
 
+/** Hält das Laden für den Editor an, mit dem Stand von jetzt. */
+function holdLoads() {
+  const get = api.getDocument;
+  const loads: (() => void)[] = [];
+  api.getDocument = async (...args) => {
+    const d = await get(...args);
+    if (args[1]?.forEditor) await new Promise<void>((go) => loads.push(go));
+    return d;
+  };
+  return () => {
+    api.getDocument = get;
+    return act(async () => loads.splice(0).forEach((go) => go()));
+  };
+}
+const slowSaves = (ms: number) => {
+  const save = api.saveDocument;
+  api.saveDocument = async (...args) => {
+    await new Promise((go) => setTimeout(go, ms));
+    return save(...args);
+  };
+};
+
 describe('Hinweis', () => {
   it('nur, wenn sich an dieser Notiz etwas Sichtbares geändert hat, und nur kurz', async () => {
     const [id, other] = [await note(api, [p('a')]), await note(api, [p('x')])];
@@ -67,6 +89,47 @@ describe('Hinweis', () => {
   });
 });
 
+describe('Laden nach einem Ereignis scheitert', () => {
+  it('Titel von dort: nachgeholt bei der nächsten Speicherung', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    const view = await openNote(api, id);
+    const get = api.getDocument;
+    api.getDocument = async (...args) => {
+      if (args[1]?.forEditor) throw new Error('gesperrt');
+      return get(...args);
+    };
+    await foreignTitle(id, 'Von dort');
+    await pass(3000);
+    api.getDocument = get;
+    expect(title()).toHaveValue('Alt');
+    view.editor().cursor('a');
+    view.editor().type('1');
+    await pass(3000);
+    expect(title()).toHaveValue('Von dort');
+  });
+
+  it.each(['Speicherung', 'Fokus'])('nachgeholt bei: %s', async (when) => {
+    const id = await note(api, [p('a'), p('b')]);
+    const view = await openNote(api, id);
+    const get = api.getDocument;
+    api.getDocument = async (...args) => {
+      if (args[1]?.forEditor) throw new Error('gesperrt');
+      return get(...args);
+    };
+    await foreign(api, id, (bs) => setText(bs, 'a', 'dort'));
+    await pass(3000);
+    api.getDocument = get;
+    expect(view.editor().text('a')).toBe('a');
+    if (when === 'Fokus') act(() => void window.dispatchEvent(new Event('focus')));
+    else {
+      view.editor().cursor('b');
+      view.editor().type('1');
+    }
+    await pass(3000);
+    expect(view.editor().text('a')).toBe('dort');
+  });
+});
+
 describe('Titel', () => {
   it('nicht in Bearbeitung: übernommen', async () => {
     const id = await note(api, [p('a')], 'Alt');
@@ -87,6 +150,21 @@ describe('Titel', () => {
     expect((await api.getDocument(id)).title).toBe('Hier');
     expect(api.testing.conflicts).toEqual([expect.objectContaining({ field: 'title', value: 'Von dort' })]);
     expect(saveState()).toBe('saved');
+  });
+
+  it('getippt, während der Stand von dort lädt: Der getippte bleibt', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    await openNote(api, id);
+    const release = holdLoads();
+    await foreignTitle(id, 'Von dort');
+    await pass(10);
+    fireEvent.change(title(), { target: { value: 'Hier' } });
+    await release();
+    await pass(10);
+    expect(title()).toHaveValue('Hier');
+    await pass(2000);
+    expect((await api.getDocument(id)).title).toBe('Hier');
+    expect(api.testing.conflicts).toEqual([expect.objectContaining({ field: 'title', value: 'Von dort' })]);
   });
 
   it('weitergetippt, während der Titel gespeichert wird: nacheinander, nichts geht verloren', async () => {
@@ -160,6 +238,72 @@ describe('Papierkorb', () => {
     expect(textOf((await stored(id))[0])).toBe('a hier und weiter');
   });
 
+  it('drüben hineingelegt, das Speichern hier scheitert: bleibt bearbeitbar, die nächste Eingabe holt sie zurück', async () => {
+    const id = await note(api, [p('a')]);
+    const view = await openNote(api, id);
+    view.editor().cursor('a');
+    view.editor().type(' hier');
+    api.testing.failNextSave();
+    await trashThere(id);
+    await pass(100);
+    expect(screen.queryByText(/liegt im Papierkorb/)).toBeNull();
+    expect(view.editor().text('a')).toBe('a hier');
+    view.editor().type('!');
+    await pass(3000);
+    const now = await api.getDocument(id);
+    expect([now.deletedAt, textOf(now.blocks[0])]).toEqual([null, 'a hier!']);
+  });
+
+  it('drüben hineingelegt, während hier der Titel getippt wird: bleibt bearbeitbar und kommt zurück', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    await openNote(api, id);
+    const release = holdLoads();
+    await trashThere(id);
+    await pass(10);
+    fireEvent.change(title(), { target: { value: 'Neu' } });
+    await release();
+    await pass(10);
+    expect(title().readOnly).toBe(false);
+    await pass(2000);
+    const now = await api.getDocument(id);
+    expect([now.deletedAt, now.title]).toEqual([null, 'Neu']);
+  });
+
+  it('Titel getippt und zurückgenommen, drüben im Papierkorb: Die nächste Eingabe im Text wird nicht abgelehnt', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    const view = await openNote(api, id);
+    await api.trash(id); // das Ereignis steht noch aus
+    fireEvent.change(title(), { target: { value: 'Alt!' } });
+    fireEvent.change(title(), { target: { value: 'Alt' } });
+    await pass(1000);
+    view.editor().cursor('a');
+    view.editor().type(' hier');
+    await pass(3000);
+    expect(view.errors).toEqual([]);
+    const now = await api.getDocument(id);
+    expect([now.deletedAt, textOf(now.blocks[0])]).toEqual([null, 'a hier']);
+  });
+
+  it('hier hineingelegt, gleich nach dem Titel: Der Titel ist gespeichert, und sie bleibt darin', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    const set = api.setTitle;
+    api.setTitle = async (...args) => {
+      await new Promise((go) => setTimeout(go, 300));
+      return set(...args);
+    };
+    const onTrashed = vi.fn();
+    await openNote(api, id, { onTrashed });
+    fireEvent.change(title(), { target: { value: 'Neu' } });
+    await click('Weitere Aktionen für dieses Dokument');
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'In den Papierkorb' })));
+    await pass(10);
+    expect(onTrashed).not.toHaveBeenCalled();
+    await pass(2000);
+    expect(onTrashed).toHaveBeenCalledTimes(1);
+    const now = await api.getDocument(id);
+    expect([now.deletedAt !== null, now.title]).toEqual([true, 'Neu']);
+  });
+
   it('hier zurückgeholt: Der Editor zeigt, was inzwischen dazukam', async () => {
     const id = await note(api, [task('a'), p('b')]);
     await api.trash(id);
@@ -193,6 +337,40 @@ describe('Papierkorb', () => {
     await pass(100);
     expect(screen.getByText(/endgültig gelöscht/)).toBeInTheDocument();
     expect(unsavedTexts()).toEqual([{ title: 'Notiz', text: 'a wichtig' }]);
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    await click('Text kopieren');
+    expect(writeText).toHaveBeenCalledWith('Notiz\n\na wichtig');
+    expect(screen.getByText('Kopiert.')).toBeInTheDocument();
+  });
+});
+
+describe('Endgültig gelöscht', () => {
+  const purgeThere = (id: string) =>
+    act(async () => {
+      await api.trash(id);
+      await api.purge(id);
+      api.emit('documents-changed');
+    });
+
+  it('ohne Ungespeichertes: nur der Hinweis', async () => {
+    const id = await note(api, [p('a')]);
+    const view = await openNote(api, id);
+    await purgeThere(id);
+    await pass(100);
+    expect(screen.getByText(/endgültig gelöscht/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Text kopieren' })).toBeNull();
+    expect([unsavedTexts(), view.errors, saveState()]).toEqual([[], [], 'saved']);
+  });
+
+  it('nur der Titel war noch offen: auch er lässt sich kopieren', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    await openNote(api, id);
+    fireEvent.change(title(), { target: { value: 'Neu' } });
+    await purgeThere(id);
+    await pass(2000);
+    expect(unsavedTexts()).toEqual([{ title: 'Neu', text: '' }]);
+    expect(screen.getByRole('button', { name: 'Text kopieren' })).toBeInTheDocument();
   });
 });
 
@@ -251,6 +429,18 @@ describe('Historie', () => {
     expect(api.testing.conflicts).toEqual([]);
   });
 
+  it('Haken in der Liste und Text von dort, während ein früherer Stand zu sehen ist: Hier zurückgenommen gilt', async () => {
+    const { id, editor } = await inThePast();
+    await act(async () => void (await api.setTaskChecked(id, 'a', true)));
+    await foreign(api, id, (bs) => setText(bs, 'a', 'dort'));
+    await click('Historie');
+    expect(editor().blocks()[0]).toMatchObject({ props: { checked: true }, content: [{ text: 'dort' }] });
+    editor().act((bn) => bn.updateBlock('a', { props: { checked: false } }));
+    await pass(3000);
+    expect((await stored(id))[0].props!.checked).toBe(false);
+    expect(await stored(id)).toEqual(editor().blocks());
+  });
+
   it('kurz vor dem Wechsel in die Vergangenheit getippt: steht beim Zurückkehren da', async () => {
     const id = await note(api, [p('a')]);
     await pass(1000);
@@ -270,6 +460,52 @@ describe('Historie', () => {
     await pass(3000);
     expect(textOf((await stored(id))[0])).toBe('neuer Satz mehr!');
     expect(hint()).toBe('');
+  });
+
+  it('dasselbe bei langsamen Speicherungen', async () => {
+    const id = await note(api, [p('a')]);
+    await pass(1000);
+    await foreign(api, id, (bs) => setText(bs, 'a', 'neuer'));
+    const view = await openNote(api, id);
+    await click('Historie');
+    slowSaves(1500);
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '0' } });
+    view.editor().cursor('a');
+    view.editor().type(' mehr');
+    await pass(100);
+    await click('Historie');
+    await pass(5000);
+    expect(view.editor().text('a')).toBe('neuer mehr');
+    view.editor().cursor('a');
+    view.editor().type('!');
+    await pass(5000);
+    expect(textOf((await stored(id))[0])).toBe('neuer mehr!');
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('frühere Fassung eines Blocks wiederhergestellt, dabei woanders weitergetippt: beides da', async () => {
+    const id = await note(api, [p('a'), p('b')]);
+    await foreign(api, id, (bs) => setText(bs, 'a', 'neuer'));
+    const view = await openNote(api, id);
+    view.editor().cursor('a');
+    view.editor().key('H', { ctrlKey: true, shiftKey: true });
+    await pass(200);
+    slowSaves(1500);
+    const release = holdLoads();
+    await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'Diese Fassung wiederherstellen' }).at(-1)!));
+    await pass(10);
+    view.editor().cursor('b');
+    view.editor().type(' hier');
+    await release();
+    await pass(10);
+    expect(view.editor().text('a')).toBe('a');
+    await pass(5000);
+    expect([view.editor().text('a'), view.editor().text('b')]).toEqual(['a', 'b hier']);
+    view.editor().cursor('b');
+    view.editor().type('!');
+    await pass(5000);
+    expect((await stored(id)).map(textOf)).toEqual(['a', 'b hier!']);
+    expect(api.testing.conflicts).toEqual([]);
   });
 
   it('frühere Fassung wiederhergestellt: Von ihr geht die nächste Speicherung aus', async () => {
@@ -317,6 +553,19 @@ describe('Mehrere Ansichten', () => {
     expect((await stored(id)).map(textOf)).toEqual(['a Fenster!', 'b Haupt!']);
   });
 
+  it('Beenden: Auch das Notizfenster speichert sofort', async () => {
+    const id = await note(api, [p('a')]);
+    await import('../editor/Editor');
+    render(<DocWindow {...doc(id)} onClose={() => {}} />);
+    await pass(50);
+    const page = editorIn(document.querySelector('.wl-docwindow')!);
+    page.cursor('a');
+    page.type(' hier');
+    act(() => api.emit('quit-requested'));
+    await pass(1);
+    expect(textOf((await stored(id))[0])).toBe('a hier');
+  });
+
   it('das Notizfenster erfährt von seinem eigenen Speichern: kein Hinweis, keine weitere Speicherung', async () => {
     const id = await note(api, [p('a')], 'Notiz');
     const save = vi.spyOn(api, 'saveDocument');
@@ -334,5 +583,42 @@ describe('Mehrere Ansichten', () => {
     await pass(1500);
     expect(editorIn(page).text('a')).toBe('dort');
     expect(hint()).not.toBe('');
+  });
+});
+
+describe('Verlassen und gleich wiederkommen', () => {
+  it('langsame Speicherungen: Gezeigt wird erst, was sie geschrieben haben', async () => {
+    const id = await note(api, [p('a')]);
+    const save = api.saveDocument;
+    api.saveDocument = async (...args) => {
+      await new Promise((go) => setTimeout(go, 1500));
+      return save(...args);
+    };
+    const first = await openNote(api, id);
+    first.editor().cursor('a');
+    first.editor().type(' eins');
+    await pass(900);
+    first.editor().type(' zwei'); // wartet hinter der laufenden
+    first.unmount();
+    const second = await openNote(api, id);
+    await pass(5000);
+    expect(second.editor().text('a')).toBe('a eins zwei');
+    second.editor().cursor('a');
+    second.editor().type(' drei');
+    await pass(5000);
+    expect(textOf((await stored(id))[0])).toBe('a eins zwei drei');
+    expect(api.testing.conflicts).toEqual([]);
+  });
+
+  it('gescheiterte Speicherung hält das Laden nicht auf', async () => {
+    const id = await note(api, [p('a')]);
+    const first = await openNote(api, id);
+    first.editor().cursor('a');
+    first.editor().type(' weg');
+    api.testing.failNextSave();
+    first.unmount();
+    const second = await openNote(api, id);
+    expect(second.editor().text('a')).toBe('a');
+    expect(unsavedTexts()).toEqual([{ title: '', text: 'a weg' }]);
   });
 });

@@ -101,6 +101,114 @@ test('offene Notiz: Kommt oberhalb etwas dazu, bleibt der sichtbare Text stehen'
   expect(Math.abs((await row.boundingBox())!.y - top)).toBeLessThan(2);
 });
 
+/** Der Editor, ohne das Bild des gezogenen Blocks. */
+const text = (page: Page) => page.locator('.wl-docwrap .wl-editor').first();
+/** Die offene Notiz bekommt diese Absätze. */
+const lines = async (page: Page, ids: string[]) => {
+  await openNote(page);
+  await foreignBlocks(page, ids.map((id) => [id, `Text ${id}`]));
+  await expect(page.locator('.wl-docwrap .wl-editor .bn-block-content')).toHaveText(ids.map((id) => `Text ${id}`));
+};
+const foreignBlocks = (page: Page, rows: string[][]) =>
+  page.evaluate(async (rows) => {
+    const api = (window as unknown as Win).__weileApi;
+    const id = [...api.openDocuments.keys()][0];
+    api.testing.foreignEdit(id, rows.map(([id, text]) => ({ id, type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] })));
+  }, rows);
+const shownLines = (page: Page) => page.locator('.wl-docwrap .wl-editor .bn-block-content').allInnerTexts();
+const storedLines = (page: Page) =>
+  page.evaluate(async () => {
+    const api = (window as unknown as Win).__weileApi;
+    const { blocks } = await api.getDocument([...api.openDocuments.keys()][0]);
+    return blocks.map((b) => (b.content as { text: string }[]).map((c) => c.text).join(''));
+  });
+/** Greift den Block am Griff und zieht ihn ein Stück, ohne loszulassen. */
+const grab = async (page: Page, id: string) => {
+  await page.locator(`.wl-editor .bn-block[data-id="${id}"]`).hover();
+  const handle = (await page.locator('.bn-side-menu [draggable="true"]').boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 40, handle.y + 30, { steps: 5 });
+};
+const over = async (page: Page, id: string) => {
+  const box = (await page.locator(`.wl-editor .bn-block[data-id="${id}"]`).boundingBox())!;
+  await page.mouse.move(box.x + 60, box.y + box.height - 2, { steps: 5 });
+};
+
+test('Block am Griff gezogen, während er drüben geändert oder verschoben wird: fremder Text bleibt, nichts doppelt', async ({ page }) => {
+  await lines(page, ['a', 'b', 'c', 'd']);
+  await grab(page, 'b');
+  await foreignBlocks(page, [['a', 'Text a'], ['c', 'Text c'], ['d', 'Text d'], ['b', 'Text b von dort']]);
+  await page.waitForTimeout(1500);
+  expect(await shownLines(page)).toEqual(['Text a', 'Text b', 'Text c', 'Text d']);
+  await over(page, 'c');
+  await page.mouse.up();
+  await expect(text(page)).toContainText('Text b von dort');
+  await page.waitForTimeout(2500);
+  expect((await shownLines(page)).sort()).toEqual(['Text a', 'Text b von dort', 'Text c', 'Text d']);
+  expect(await storedLines(page)).toEqual(await shownLines(page));
+});
+
+test('Ziehen abgebrochen oder außerhalb losgelassen: Das Neue von dort erscheint danach', async ({ page }) => {
+  await lines(page, ['a', 'b', 'c']);
+  await grab(page, 'b');
+  await foreignBlocks(page, [['a', 'Text a'], ['b', 'eins von dort'], ['c', 'Text c']]);
+  await page.waitForTimeout(1500);
+  await expect(text(page)).not.toContainText('von dort');
+  await page.keyboard.press('Escape');
+  await expect(text(page)).toContainText('eins von dort');
+  await page.mouse.up();
+  await grab(page, 'b');
+  await foreignBlocks(page, [['a', 'Text a'], ['b', 'zwei von dort'], ['c', 'Text c']]);
+  await page.waitForTimeout(1500);
+  await expect(text(page)).not.toContainText('zwei');
+  await page.mouse.move(-20, -20);
+  await page.mouse.up();
+  await expect(text(page)).toContainText('zwei von dort');
+});
+
+for (const [key, name] of [['/', 'Befehle'], ['@', 'Erwähnungen'], ['#', 'Tags']])
+  test(`offenes Menü für ${name}: Es bleibt offen, Enter wählt, danach erscheint das Neue von dort`, async ({ page }) => {
+    await lines(page, ['a', 'b', 'c']);
+    await page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] .bn-inline-content').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(` ${key}`);
+    if (key === '#') await page.keyboard.type('neu');
+    await expect(page.locator('.bn-suggestion-menu-item').first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Gespeichert' })).toBeVisible();
+    // Der Block mit dem Menü ist drüben geändert und verschoben, davor steht ein neuer.
+    const typed = key === '#' ? '#neu' : key;
+    await foreignBlocks(page, [['neu', 'dort'], ['a', 'Text a'], ['c', 'Text c'], ['b', `Vorn Text b ${typed}`]]);
+    await page.waitForTimeout(2500);
+    await expect(page.locator('.bn-suggestion-menu-item').first()).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.bn-suggestion-menu')).toHaveCount(0);
+    await expect(text(page)).toContainText('dort');
+    if (key !== '/') await expect(page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] [data-inline-content-type]').first()).toBeVisible();
+    else await expect(page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"]')).not.toContainText('/');
+  });
+
+test('offene Datumswahl und offenes Blockmenü überstehen eine Änderung von dort', async ({ page }) => {
+  await openNote(page);
+  await page.locator('.wl-docwrap .wl-editor .wl-due').first().click();
+  const input = page.locator('.wl-popover--due input').first();
+  await input.fill('Freitag');
+  await fromThere(page, 'text');
+  await page.waitForTimeout(1500);
+  await expect(input).toHaveValue('Freitag');
+  await page.keyboard.press('Escape');
+  await expect(text(page)).toContainText('Von dort');
+  await page.locator('.wl-docwrap .wl-editor .bn-block').first().hover();
+  await page.locator('.bn-side-menu [draggable="true"]').click();
+  await expect(page.locator('.bn-drag-handle-menu')).toBeVisible();
+  await fromThere(page, 'above');
+  await page.waitForTimeout(1500);
+  await expect(page.locator('.bn-drag-handle-menu')).toBeVisible();
+  await expect(text(page)).not.toContainText('Dort 0');
+  await page.getByLabel('Titel').click();
+  await expect(text(page)).toContainText('Dort 0');
+});
+
 test('ersetzte Bibliothek: Der Text der Notiz lässt sich kopieren', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const item = await openNote(page);
