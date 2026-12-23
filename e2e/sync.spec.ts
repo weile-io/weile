@@ -110,6 +110,25 @@ test('offene Person übernimmt eine Änderung von dort, während der Name getipp
   await expect(page.getByLabel('Firma')).toHaveValue('Dort GmbH');
 });
 
+for (const width of [480, 700, 1200])
+  test(`Hinweis auf der Personenseite verdeckt „Löschen“ nicht (${width} px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Personen', exact: true }).click();
+    await page.getByText('Anna Berger').click();
+    await expect(page.getByLabel('Nachname')).toBeVisible();
+    await page.evaluate(async () => {
+      const api = (window as unknown as Win).__weileApi;
+      const id = [...api.openDocuments.keys()][0];
+      await api.updatePerson(id, { ...(await api.getPerson(id)), company: 'Dort GmbH' });
+      api.emit('documents-changed');
+    });
+    const hint = page.getByText('Auf einem anderen Gerät geändert');
+    await expect(hint).toBeVisible();
+    const [h, b] = [(await hint.boundingBox())!, (await page.getByRole('button', { name: 'Löschen' }).boundingBox())!];
+    expect(h.y + h.height <= b.y || h.y >= b.y + b.height).toBe(true);
+  });
+
 test('offene Notiz: Kommt oberhalb etwas dazu, bleibt der sichtbare Text stehen', async ({ page }) => {
   await openNote(page);
   await page.evaluate(async () => {

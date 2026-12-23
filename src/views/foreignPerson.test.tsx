@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryApi } from '../api/memory';
 import type { PersonBase, PersonData } from '../api/types';
+import { personStore } from '../editor/docLinkStore';
 import { clearLost, flushAll, saveState, unsavedTexts } from '../lib/pendingSaves';
 import { completePerson } from '../lib/people';
 import { pass, type MemoryApi } from '../test/editor';
@@ -29,6 +30,7 @@ afterEach(async () => {
   }
   clearLost();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -191,6 +193,28 @@ describe('Übernehmen', () => {
     expect(field('Notiz').selectionStart).toBe(9);
   });
 
+  it('auch in einem E-Mail-Feld', async () => {
+    await there({ emails: [{ label: 'Arbeit', value: 'anna@x.example' }] });
+    await openPerson(api, id);
+    focus('E-Mail 1');
+    field('E-Mail 1').setSelectionRange(4, 4);
+    await there({ emails: [{ label: 'Arbeit', value: 'anna@neu.example' }] });
+    await pass(10);
+    expect(field('E-Mail 1')).toHaveValue('anna@neu.example');
+    expect(field('E-Mail 1').selectionStart).toBe(4);
+  });
+
+  it('die eigene Eingabe zurückgenommen, bevor sie gespeichert ist: Das Wartende erscheint', async () => {
+    const { log } = saves();
+    await openPerson(api, id);
+    type('Firma', 'Hier');
+    await there({ company: 'Dort' });
+    type('Firma', 'ACME');
+    await pass(3000);
+    expect(field('Firma')).toHaveValue('Dort');
+    expect(log).toHaveLength(0);
+  });
+
   it('ein halb getippter Geburtstag bleibt stehen, der fremde ist danach wählbar', async () => {
     await openPerson(api, id);
     type('Geburtstag', '6.12.198');
@@ -231,6 +255,16 @@ describe('Listen', () => {
     await there({ phones: [phone('2')] });
     await pass(1100);
     expect(phones()).toEqual(['2']);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('dort gelöscht und die andere geändert: Der Cursor landet auch dann in keiner anderen', async () => {
+    await there({ phones: [phone('1'), phone('2')] });
+    await openPerson(api, id);
+    focus('Telefon 1');
+    await there({ phones: [phone('22')] });
+    await pass(1100);
+    expect(phones()).toEqual(['22']);
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -377,6 +411,21 @@ describe('Speichern dauert', () => {
     expect(log[1].data.firstName).toBe('Zwei');
   });
 
+  it('das Fenster geht zu, während nur ein Teil unterwegs ist: Der Rest geht mit seinem eigenen Paar mit', async () => {
+    const { log, mode } = saves();
+    await openPerson(api, id);
+    type('Vorname', 'Anne');
+    focus('Firma');
+    await there({ company: 'Dort' });
+    fireEvent.change(field('Vorname'), { target: { value: 'Annegret' } });
+    type('Firma', 'Hier');
+    mode.hold = true;
+    await pass(600);
+    expect(log.slice(1).map(({ data }) => [data.firstName, data.company])).toEqual([['Annegret', 'Dort']]);
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(log.slice(2).map(({ data, base }) => [data.company, base!.before.company])).toEqual([['Hier', 'ACME']]);
+  });
+
   it('ein Laden, das eine Speicherung überholt hat, zählt nicht', async () => {
     await openPerson(api, id);
     const get = api.getPerson;
@@ -450,6 +499,46 @@ describe('Speichern oder Laden scheitert', () => {
     else type('Vorname', 'Anne');
     await pass(700);
     expect(field('Firma')).toHaveValue('Dort');
+  });
+});
+
+describe('Laden und Melden', () => {
+  it('ein Ereignis während des Öffnens: Der Stand danach erscheint', async () => {
+    const get = api.getPerson;
+    let go = () => {};
+    api.getPerson = async (x) => {
+      const p = await get(x);
+      await new Promise<void>((r) => (go = r));
+      return p;
+    };
+    await openPerson(api, id);
+    api.getPerson = get;
+    await there({ company: 'Dort' });
+    await act(async () => go());
+    await pass(50);
+    expect(field('Firma')).toHaveValue('Dort');
+  });
+
+  it('Gespeichertes und Zurückgeholtes erfahren auch die Erwähnungen', async () => {
+    await api.trashPerson(id);
+    const remember = vi.spyOn(personStore, 'remember');
+    await openPerson(api, id);
+    await click('Wiederherstellen');
+    expect(remember).toHaveBeenLastCalledWith([expect.objectContaining({ id, deletedAt: null })]);
+    type('Vorname', 'Anne');
+    await pass(600);
+    expect(remember).toHaveBeenLastCalledWith([expect.objectContaining({ displayName: 'Anne Berger' })]);
+  });
+
+  it('der Verlauf wird nur neu geladen, wenn sich etwas geändert hat', async () => {
+    const history = vi.spyOn(api, 'personHistory');
+    await openPerson(api, id);
+    type('Vorname', 'Anna ');
+    await pass(600);
+    expect(history).toHaveBeenCalledTimes(1);
+    type('Vorname', 'Anne');
+    await pass(600);
+    expect(history).toHaveBeenCalledTimes(2);
   });
 });
 

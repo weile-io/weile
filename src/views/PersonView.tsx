@@ -217,7 +217,9 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
             />
             <input
               className="wl-input wl-input--grow"
-              type={type}
+              // „email“ gäbe die Stelle des Cursors nicht her (`keepCaret`).
+              type={type === 'email' ? 'text' : type}
+              {...(type === 'email' && { inputMode: 'email', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false })}
               aria-label={`${t(title)} ${i + 1}`}
               value={x.value}
               readOnly={trashed}

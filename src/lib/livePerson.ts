@@ -89,7 +89,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
   let saving: Promise<void> | null = null;
   let again = false;
   /** Was die laufende Speicherung schickt. */
-  let sending: PersonData | null = null;
+  let sending: { keys: Key[]; input: PersonData } | null = null;
   // Zählt Speicherungen: Was davor geladen wurde, ist danach überholt.
   let turn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -153,18 +153,17 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
   /** Was zusammen zu speichern ist: Felder, die vom selben Stand ausgingen. */
   const request = (open: Key[]) => {
     const { data } = state!;
-    const base = pairs[open[0]];
-    const keys = open.filter((k) => pairs[k] === base);
+    const keys = open.filter((k) => pairs[k] === pairs[open[0]]);
+    const base = pairs[keys[0]];
     return { base, keys, input: data, data: { ...base.before, ...pick(data, keys) } };
   };
 
   const saveOpen = async () => {
     for (let open = edited(); open.length && !closed; ) {
       const { base, keys, input, data } = request(open);
-      sending = input;
+      sending = { keys, input };
       turn++;
       const p = await api.updatePerson(id, data, base);
-      if (closed) return;
       shown = { ...shown, ...pick(input, keys) };
       // Für die Bibliothek unverändert (ein Leerzeichen, eine leere Zeile): Dann kann ein anderer Wert von dort kommen.
       const [sent, now] = [normalizePerson(input), personData(p)];
@@ -193,6 +192,9 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     }
     if (!edited().length) {
       if (stale) void look();
+      // Zurückgenommen: Was dazu wartet, darf jetzt erscheinen; erst danach steht fest, welches Feld den Fokus bekommt.
+      clearTimeout(pause);
+      pause = setTimeout(adopt);
       return Promise.resolve();
     }
     const run = async () => {
@@ -293,7 +295,11 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
       if (stale) void look();
     },
     /** Neuer Stand nach „Wiederherstellen“. */
-    refresh: async () => void take(await api.getPerson(id)),
+    refresh: async () => {
+      const p = await api.getPerson(id);
+      ui.onSaved(p);
+      take(p);
+    },
     /** Hier in den Papierkorb gelegt: Was sich nicht speichern ließ, holt sie nicht wieder heraus, bleibt aber aufgehoben. */
     trashed: () => {
       const text = unsaved();
@@ -302,8 +308,10 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     },
     /** Das Fenster geht zu: Auf eine laufende Speicherung zu warten, käme zu spät. Schlimmstenfalls bleibt eine Fassung wählbar. */
     unload: () => {
-      if (closed || !state || state.data === sending) return;
-      for (let open = edited(); open.length; ) {
+      if (closed || !state) return;
+      const { data: now } = state;
+      const underWay = (k: Key) => !!sending?.keys.includes(k) && same(now[k], sending.input[k]);
+      for (let open = edited().filter((k) => !underWay(k)); open.length; ) {
         const { base, keys, data } = request(open);
         api.updatePerson(id, data, base).catch(() => {});
         open = open.filter((k) => !keys.includes(k));

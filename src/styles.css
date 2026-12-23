@@ -757,4 +757,7 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-split--two .wl-doc__foreign { top: 28px; }
 .wl-person-page .wl-doc__foreign { margin-bottom: -16px; } /* = Abstand dort */
 .wl-person-page .wl-doc__foreign .wl-notice { top: -23px; padding: 1px 12px; } /* über „Löschen“ */
+@media (max-width: 700px) {
+  .wl-person-page .wl-doc__foreign .wl-notice { top: 37px; } /* oben ist zu wenig Platz: unter „Löschen“ */
+}
 .wl-help__leaves { flex-basis: 100%; font-size: 14px; color: var(--danger); }
