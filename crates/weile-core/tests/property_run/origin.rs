@@ -2,8 +2,10 @@
 //!
 //! Nach jeder Aktion wird festgehalten, welche Felder sie änderte und welche früheren Eingaben sie dabei
 //! ersetzte: bei einer Bearbeitung die bekannten mit dem Wert, der vorher angezeigt war, nur in den geänderten
-//! Feldern; bei einer Wahl die übrigen bekannten im gewählten Feld (am Block: in allen). Alle anderen bleiben
-//! offen. „Bekannt“ heißt: Das Gerät hielt ihre Version oder einen Nachfolger.
+//! Feldern; bei einer Wahl die übrigen bekannten im gewählten Feld (am Block: in jedem, in dem mehrere
+//! Werte offen waren); beim Wiederanlegen eines gelöschten Blocks (auch rückgängig) alle bekannten, denn es
+//! gibt jedes Feld neu ein. Alle anderen bleiben offen. „Bekannt“ heißt: Das Gerät hielt ihre Version oder
+//! einen Nachfolger.
 //!
 //! Geprüft wird nach jeder Aktion und jedem Austausch auf dem betroffenen Gerät, mit dem, was es kennt:
 //! Beim Zeitpunkt gilt die späteste Eingabe. Sonst ist jede offene Eingabe angezeigt oder steht in einer
@@ -40,7 +42,7 @@ struct Input {
 
 struct Deletion {
     at: Vec<At>,
-    /// Rückgängig gemacht oder „behalten“ (gilt, sobald alle Fassungen davon da sind).
+    /// „Behalten“ (gilt, sobald alle Fassungen davon da sind).
     undone: Vec<Vec<At>>,
 }
 
@@ -48,6 +50,18 @@ struct Deletion {
 fn knows(known: &BTreeMap<String, i64>, at: &[At]) -> bool {
     at.iter()
         .any(|(uid, rev)| known.get(uid).is_some_and(|r| r >= rev))
+}
+
+impl Input {
+    /// Weder ersetzt noch gelöscht, nach allem, was `known` nennt.
+    fn open(&self, known: &BTreeMap<String, i64>) -> bool {
+        let undone = |at: &Vec<At>| at.iter().all(|a| knows(known, std::slice::from_ref(a)));
+        !self.replaced.iter().any(|at| knows(known, at))
+            && !self
+                .deleted
+                .iter()
+                .any(|d| knows(known, &d.at) && !d.undone.iter().any(undone))
+    }
 }
 
 struct Written {
@@ -72,6 +86,9 @@ pub struct Before {
     state: State,
     versions: BTreeMap<String, i64>,
 }
+
+/// Das einzige Feld eines Blocks, das im Generator auch fehlen kann.
+const CHECKED: &str = "props.checked";
 
 const VERSIONS: &str = "\
     SELECT 'block', document_id, block_id, uid, rev, hlc, origin_device, op = 'delete', bases FROM block_versions \
@@ -271,10 +288,23 @@ impl History {
         let null = Value::Null;
         let held = self.known(&before.versions);
         let mut written: BTreeMap<Object, Vec<Written>> = BTreeMap::new();
+        // Fassungen eines Blocks, die einen überholten oder fehlenden Stand nennen: Jeder ihrer Werte zählt
+        // als geändert und kann strittig sein, auch einer, den sein Autor längst überschrieb.
+        let mut unclear: Vec<BTreeMap<String, Value>> = Vec::new();
+        let mut deletes: BTreeSet<String> = BTreeSet::new();
         for w in versions(c) {
+            if w.delete {
+                deletes.insert(w.key.2.clone());
+            }
             if before.versions.get(&w.key.2) != Some(&w.rev) {
                 self.bases.insert(w.key.2.clone(), w.bases.clone());
                 written.entry(w.object.clone()).or_default().push(w);
+            } else if chosen.is_some_and(|c| w.object.1 == c.object_id && w.object.2 == c.target)
+                && w.bases
+                    .iter()
+                    .any(|(u, r)| before.versions.get(u).is_none_or(|now| now > r))
+            {
+                unclear.extend(stored(c, &w.object.0, &w.key.2));
             }
         }
         for (object, list) in written {
@@ -300,37 +330,59 @@ impl History {
                 .collect();
             let choice = chosen.filter(|c| c.object_id == object.1);
             let kept = choice.is_some_and(|c| c.kind == "deleted");
-            let names: BTreeSet<&String> = was.keys().chain(is.keys()).collect();
-            for f in names {
+            // Was eine „behaltene“ Fassung fortschreibt: ihre lebenden Basen und deren Vorfahren.
+            let carried: Vec<BTreeMap<String, i64>> = fields
+                .iter()
+                .map(|(w, _)| {
+                    let live = w.bases.iter().filter(|(u, _)| !deletes.contains(u));
+                    self.known(&live.cloned().collect())
+                })
+                .collect();
+            let mut names: BTreeSet<String> = was.keys().chain(is.keys()).cloned().collect();
+            if object.0 == "block" {
+                // Auch dass es kein Häkchen gibt, lässt sich eingeben und wählen.
+                names.insert(CHECKED.into());
+            }
+            for f in &names {
                 let inputs = self.inputs.entry((object.clone(), f.clone())).or_default();
                 let seen: BTreeSet<usize> = (0..inputs.len())
                     .filter(|i| knows(&held, &inputs[*i].at))
                     .collect();
                 let (old, new) = (was.get(f).unwrap_or(&null), is.get(f).unwrap_or(&null));
-                // Ein rückgängig gemachtes Löschen gibt keinen Wert neu ein. Maßgeblich ist, was
-                // dieses Gerät kannte. Von da an ist, was wieder dasteht, nicht mehr gelöscht.
-                let back = was.is_empty()
-                    && seen.iter().any(|i| {
-                        inputs[*i].value == *new
-                            && !seen.iter().any(|j| inputs[*j].seen.contains(i))
-                    });
-                if back || kept {
-                    for i in seen
-                        .iter()
-                        .filter(|i| inputs[**i].value == *new)
-                        .copied()
-                        .collect::<Vec<_>>()
-                    {
-                        for d in inputs[i].deleted.iter_mut().filter(|d| knows(&held, &d.at)) {
-                            d.undone.push(all_at.clone());
+                if kept {
+                    // Nicht mehr gelöscht ist, was eine der behaltenen Fassungen weiterträgt.
+                    for i in &seen {
+                        let i = &mut inputs[*i];
+                        let mut kept = fields.iter().zip(&carried);
+                        if kept.any(|((_, s), carried)| {
+                            *s.get(f).unwrap_or(&null) == i.value && knows(carried, &i.at)
+                        }) {
+                            for d in i.deleted.iter_mut().filter(|d| knows(&held, &d.at)) {
+                                d.undone.push(all_at.clone());
+                            }
                         }
                     }
                     continue;
                 }
-                let settles = choice.is_some_and(|c| object.0 == "block" || c.target == *f);
+                // Die Zeile am Block steht für alle Felder; entschieden sind nur die wirklich strittigen.
+                let contested = || {
+                    let open = seen.iter().filter(|i| inputs[**i].open(&held));
+                    let open = open.map(|i| &inputs[*i].value);
+                    let unclear = unclear.iter().map(|s| s.get(f).unwrap_or(&null));
+                    let values: BTreeSet<String> =
+                        open.chain(unclear).map(Value::to_string).collect();
+                    values.len() > 1
+                };
+                let settles = choice.is_some_and(|c| {
+                    if object.0 == "block" {
+                        contested()
+                    } else {
+                        c.target == *f
+                    }
+                });
                 for i in &seen {
                     let value = &inputs[*i].value;
-                    if (settles && value != new) || (old != new && value == old) {
+                    if was.is_empty() || (settles && value != new) || (old != new && value == old) {
                         inputs[*i].replaced.push(all_at.clone());
                     }
                 }
@@ -421,14 +473,7 @@ impl History {
             let row = rows.get(&(object.clone(), target.to_string()));
             for n in (0..list.len()).filter(own) {
                 let i = &list[n];
-                let done = |by: &[Vec<At>]| by.iter().any(|at| knows(&known, at));
-                let undone =
-                    |at: &Vec<At>| at.iter().all(|a| knows(&known, std::slice::from_ref(a)));
-                let gone = i
-                    .deleted
-                    .iter()
-                    .any(|d| knows(&known, &d.at) && !d.undone.iter().any(undone));
-                if done(&i.replaced) || gone || value == Some(&i.value) {
+                if !i.open(&known) || value == Some(&i.value) {
                     continue;
                 }
                 let choosable = |uid: &String| {

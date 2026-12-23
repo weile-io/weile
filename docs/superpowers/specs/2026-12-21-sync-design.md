@@ -590,7 +590,7 @@ nur den Bau betraf, fehlt hier):
   er nicht erreichbar, wird nichts ersetzt. Die alte Bibliothek erfährt von einem Beitritt nichts, bis
   sie ersetzt wird.
 
-## Abweichungen in Etappe 4 (Stand 22.12.2026, in Arbeit)
+## Abweichungen in Etappe 4 (Stand 23.12.2026, in Arbeit)
 
 1. **Weiterschreiben löst einen Konflikt nicht auf** (4.1). Eine Bearbeitung löst bei offenem Konflikt je
    geändertem Feld nur die Fassungen ab, die den angezeigten Wert tragen; entschieden wird durch Wählen oder durch
@@ -599,9 +599,9 @@ nur den Bau betraf, fehlt hier):
 2. **Zusammengeführt wird nach Herkunft** (4.1, 4.4, 4.7). Je Feld zählt, welche Version den Wert eingeführt hat,
    nicht, in welcher er steht. Wer ein Feld nicht anfasst, überstimmt darin niemanden, auch bei drei Geräten und
    wenn neben anderen Fassungen weitergeschrieben wird. Einzelheiten: `docs/ARCHITECTURE.md` 6.21a.
-3. **Ein gelöschter Block** fasst kein Feld an (4.2): Wird das Löschen rückgängig gemacht, gilt eine gleichzeitige
-   Änderung des anderen Geräts weiter. Hat das andere Gerät die Löschung schon beantwortet oder selbst rückgängig
-   gemacht, stehen bei verschiedenem Text beide zur Wahl.
+3. **Ein wiederhergestellter Block ist neu eingegeben** (4.2). Wird das Löschen rückgängig gemacht oder der Block
+   neu geschrieben, während das andere Gerät ihn änderte, ohne davon zu wissen, stehen bei verschiedenen Werten
+   beide zur Wahl. Hingenommen: ein Konflikt mehr als nötig, dafür nie ein stiller Verlust.
 4. **Mit gekoppelten Geräten entstehen mehr Fassungen.** Zusammengefasst wird nur, was dieselben Felder ändert
    („abhaken, dann tippen“ gibt zwei). Sonst wäre nicht zu erkennen, was ein anderes Gerät schon kannte. Ohne
    Kopplung bleibt die Historie wie bisher.
@@ -610,15 +610,16 @@ nur den Bau betraf, fehlt hier):
    zusammenfasst, kann eine spätere Änderung ohne Markierung gelten.
 6. **Eine Aktion kann mehrere Fassungen schreiben** (2, 4.1), je abgelöster Fassung eine: wenn die geänderten
    Felder aus verschiedenen Fassungen kommen, bei Papierkorb und Zurückholen, beim Wählen und beim „Behalten“.
+   Fassungen, die danach gleich wären, löst eine gemeinsam ab; sonst verdoppelte sich ihre Zahl mit jedem Austausch.
    Kommen sie getrennt an, steht bis zur letzten höchstens ein Konflikt mehr da.
 7. **Wählen entscheidet nur, was die Zeile nennt** (4.1, 4.4). Bei Titel und Personenfeld bekommt jede Fassung mit
    einem anderen Wert den gewählten; Konflikte um andere Felder bleiben. Ein Block hat eine Zeile, die Wahl
-   entscheidet ihn ganz.
-8. **„Behalten“ bei mehreren strittigen Fassungen** (4.2) hebt nur das Löschen auf. Danach steht der Konflikt
-   zwischen den Fassungen zur Wahl; vorher zeigt die Zeile nur die Löschung.
+   entscheidet ihn ganz. Gleiche Fassungen stehen einmal zur Wahl und werden zusammen entschieden.
+8. **„Behalten“** (4.2) hebt nur das Löschen auf und ändert nichts am Block. Sind mehrere Fassungen strittig, steht
+   ihr Konflikt danach zur Wahl; vorher zeigt die Zeile nur die Löschung.
 9. **Neue Regeln nach einem Update:** Weile merkt sich die Nummer der Regeln, nach denen zusammengeführt wurde
    (Einstellung `merge_rule`). Ist sie älter oder fehlt sie, wird beim Öffnen und nach dem Zurückspielen einer
-   Sicherung einmalig neu zusammengeführt.
+   Sicherung einmalig neu zusammengeführt. Scheitert das, geht die Bibliothek mit dem bisherigen Stand auf.
 
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 

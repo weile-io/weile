@@ -13,7 +13,7 @@ use crate::model::*;
 use crate::store::{drop_conflicts, load_meta, meta_from_row, reindex_mentions, META_COLS};
 use crate::sync::dag::{trash_known, VersionNode};
 use crate::sync::deletion::write_tombstone;
-use crate::sync::edit::{Change, Drafts, Object};
+use crate::sync::edit::{expect_shown, Change, Drafts, Object};
 use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::materialize::{fields_of_person, materialize_person, person_from_fields};
 use crate::sync::peers::has_peers;
@@ -279,7 +279,8 @@ fn rejoin_person(tx: &Transaction, p: Person, beside: bool) -> Result<Person> {
     }
     materialize_person(tx, &p.id)?;
     let merged = load_person(tx, &p.id)?;
-    debug_assert_eq!((&merged.data, merged.deleted_at), (&p.data, p.deleted_at));
+    let same = (&merged.data, merged.deleted_at) == (&p.data, p.deleted_at);
+    expect_shown(same, ChangeKind::Person, &p.id);
     Ok(merged)
 }
 

@@ -4,7 +4,8 @@
 //! zeigen, und keine Version darf verloren gehen, außer eine Löschung deckt sie.
 //!
 //! Zufall über einen eigenen SplitMix64 mit festem Seed (keine neuen Crates). Anzahl der Seeds per
-//! `WEILE_SYNC_SEEDS`, ein einzelner Seed per `WEILE_SYNC_SEED` (zum Nachstellen).
+//! `WEILE_SYNC_SEEDS`, ab einem anderen Anfang per `WEILE_SYNC_OFFSET`, ein einzelner Seed per
+//! `WEILE_SYNC_SEED` (zum Nachstellen).
 //!
 //! Mit `sets` kommen zufällige Erinnerungen und Mail-Importe hinzu (Mengen, Regel 4.10).
 
@@ -32,6 +33,8 @@ const MAX_ROUNDS: usize = 20;
 const SEED_SPACE: u64 = 1_000_000;
 /// Nummer der Aktion `edit_conflicted` (nicht gewürfelt).
 const EDIT_CONFLICTED: usize = 100;
+/// Nummer der Aktion `toggle_again`.
+const TOGGLE: usize = 101;
 
 // ------------------------------------------------------------------ Zufall
 
@@ -191,6 +194,8 @@ struct Run {
     choices: bool,
     /// Zuletzt gelöschter Block je Gerät (Dokument, Block), fürs Rückgängigmachen.
     removed: BTreeMap<usize, (String, Block)>,
+    /// Wie oft ein Gerät am Dokument gleich noch löscht bzw. zurücknimmt (rückgängig, wiederholt, …).
+    toggling: BTreeMap<usize, (String, usize)>,
     /// Sitzungen mitten im Lauf (mit Wünschen, je zwei Geräte), und jede zweite Aktion löscht,
     /// bearbeitet oder beantwortet Löschabfragen: Nach „Behalten“ fehlt oft ein Gerät.
     absences: bool,
@@ -344,6 +349,7 @@ impl Run {
             rapid: matches!(mode, Mode::Rapid | Mode::Choices),
             choices: mode == Mode::Choices,
             removed: BTreeMap::new(),
+            toggling: BTreeMap::new(),
             absences: mode == Mode::Absences,
             links: Rng::new(!seed),
             erased: BTreeMap::new(),
@@ -563,29 +569,69 @@ impl Run {
         true
     }
 
-    /// Löscht den ersten Block oder macht das letzte Löschen auf diesem Gerät rückgängig.
+    /// Löscht den ersten Block oder macht das letzte Löschen auf diesem Gerät rückgängig, manchmal danach
+    /// noch einmal beides (`toggling`). Oder schreibt einen Block neu, den ein anderes Gerät löschte: Hier
+    /// stand er noch im Editor.
     fn remove_or_undo(&mut self, d: usize, id: &str, now: i64) -> bool {
         let mut blocks = self.devs[d].store.get_document(id).unwrap().blocks;
-        match self.removed.remove(&d) {
-            Some((doc, b))
-                if doc == id
-                    && paths(&blocks)
-                        .iter()
-                        .all(|p| block_at(&mut blocks, p).id != b.id) =>
-            {
+        let here: BTreeSet<String> = paths(&blocks)
+            .iter()
+            .map(|p| block_at(&mut blocks, p).id.clone())
+            .collect();
+        let missing = |(doc, b): &(String, Block)| doc == id && !here.contains(&b.id);
+        let foreign: Vec<Block> = self
+            .removed
+            .iter()
+            .filter(|(o, r)| **o != d && missing(r))
+            .map(|(_, (_, b))| b.clone())
+            .collect();
+        let own = self.removed.get(&d).is_some_and(missing);
+        if !own && self.rng.coin() {
+            if let Some(mut b) = self.rng.pick(&foreign).cloned() {
+                b.content = Some(text_content(&self.word()));
                 blocks.insert(0, b);
-            }
-            _ if blocks.is_empty() => return false,
-            _ => {
-                let b = Block {
-                    children: vec![],
-                    ..blocks.remove(0)
-                };
-                self.removed.insert(d, (id.to_string(), b));
+                self.save_shown(d, id, &blocks, now);
+                return true;
             }
         }
-        self.devs[d].store.save_document(id, &blocks, now).unwrap();
+        if own {
+            blocks.insert(0, self.removed.remove(&d).unwrap().1);
+            if !self.toggling.contains_key(&d) && self.rng.coin() {
+                self.toggling.insert(d, (id.to_string(), 2));
+            }
+        } else if blocks.is_empty() {
+            return false;
+        } else {
+            let b = Block {
+                children: vec![],
+                ..blocks.remove(0)
+            };
+            self.removed.insert(d, (id.to_string(), b));
+        }
+        self.save_shown(d, id, &blocks, now);
         true
+    }
+
+    /// Speichert und prüft, dass danach genau das dasteht.
+    fn save_shown(&mut self, d: usize, id: &str, blocks: &[Block], now: i64) {
+        let store = &mut self.devs[d].store;
+        store.save_document(id, blocks, now).unwrap();
+        let shown = store.get_document(id).unwrap().blocks;
+        assert_eq!(shown, blocks, "Seed {}", self.seed);
+    }
+
+    /// Setzt „rückgängig, wiederholt, rückgängig“ auf Gerät `d` fort, falls es dabei ist.
+    fn toggle_again(&mut self, d: usize, now: i64) -> bool {
+        let Some((id, left)) = self.toggling.remove(&d) else {
+            return false;
+        };
+        if !self.live_docs(d).contains(&id) {
+            return false;
+        }
+        if left > 1 {
+            self.toggling.insert(d, (id.clone(), left - 1));
+        }
+        self.remove_or_undo(d, &id, now)
     }
 
     /// Gewinner je Konflikt auf Gerät `d`. Schreibt `d` neben anderen Köpfen, wechselt er oder der
@@ -611,6 +657,10 @@ impl Run {
 
     fn try_act(&mut self, d: usize) -> bool {
         let now = self.at(d);
+        if self.toggle_again(d, now) {
+            self.action = TOGGLE;
+            return true;
+        }
         if self.focus && self.rng.coin() {
             self.action = EDIT_CONFLICTED;
             return self.edit_conflicted(d, now);
@@ -1380,8 +1430,8 @@ pub fn run_seed(seed: u64, devices: usize, via_files: bool, mode: Mode) -> Stats
     std::mem::take(&mut run.stats)
 }
 
-/// Seeds eines Tests: `base + 0..n`. `WEILE_SYNC_SEED` wählt genau einen (vollständigen) Seed,
-/// wie ihn die Fehlermeldung nennt; er läuft nur im Test, zu dessen Seed-Raum er gehört.
+/// Seeds eines Tests: `base + 0..n`, verschoben um `WEILE_SYNC_OFFSET`. `WEILE_SYNC_SEED` wählt genau einen
+/// (vollständigen) Seed, wie ihn die Fehlermeldung nennt; er läuft nur im Test, zu dessen Seed-Raum er gehört.
 fn seeds(base: u64, default: u64) -> Vec<u64> {
     if let Some(one) = std::env::var("WEILE_SYNC_SEED")
         .ok()
@@ -1397,7 +1447,11 @@ fn seeds(base: u64, default: u64) -> Vec<u64> {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(default);
-    (base..base + n).collect()
+    let offset = std::env::var("WEILE_SYNC_OFFSET")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    (base + offset..base + offset + n).collect()
 }
 
 /// Läuft alle Seeds durch, sammelt die gescheiterten und meldet sie am Ende gemeinsam.
@@ -1463,5 +1517,11 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
         total.coincidences
     );
     assert!(failed.is_empty(), "{name}: gescheiterte Seeds {failed:?}");
+    // Hingenommen, aber selten (gemessen etwa 1 in 700 Seeds): Häuft es sich, verdeckt die Ausnahme einen Fehler.
+    assert!(
+        total.coincidences <= 1 + total.seeds / 100,
+        "{name}: {} gleiche Werte unabhängig eingegeben",
+        total.coincidences
+    );
     total
 }

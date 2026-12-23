@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use super::dag::{common_base, heads, load_nodes, parse_bases, VersionNode};
 use super::deletion::{erase, gate, Gate};
-use super::fields::{is_marked, FieldConflict, Fields, Zone, DELETED_AT};
+use super::fields::{is_marked, offered, FieldConflict, Fields, Zone, DELETED_AT};
 use super::log::ChangeKind;
 use super::package::SyncObject;
 use super::tree::{merge_structure, TreeSide};
@@ -333,18 +333,12 @@ fn merge_block(
         .map(|c| c.winner.as_str())
         .max_by_key(|u| key_of[u])
     {
-        // Auch wer nur ein anderes Feld gewinnt, wird genannt: Seine Eingabe steht sonst nirgends.
-        let others: BTreeSet<String> = field_conflicts
-            .iter()
-            .flat_map(|c| c.others.iter().chain([&c.winner]).cloned())
-            .filter(|u| u != winner)
-            .collect();
         conflicts.push(ConflictRow {
             object_kind: "block",
             target: block_id.to_string(),
             kind: "edit",
             winner: winner.to_string(),
-            others: others.into_iter().collect(),
+            others: offered(&field_conflicts, winner),
         });
     }
     let fb = flat_from_fields(doc, block_id, &merged)?;
@@ -411,13 +405,9 @@ pub(crate) fn resolved_block(
     // Keine Zusammenführung eines Dokuments: nicht in dessen Zählern.
     let (mut merged, field_conflicts) =
         merge_live(tx, doc, &nodes, &live, &deleted, &ParseCounter::default())?;
-    let picked_fields = version_fields(tx, ChangeKind::Block, doc, picked.node.version_id)?;
     for c in field_conflicts {
-        if c.winner != pick_uid && !c.others.iter().any(|o| o == pick_uid) {
-            continue;
-        }
-        match picked_fields.get(&c.field) {
-            Some(v) => merged.insert(c.field, v.clone()),
+        match c.picked(pick_uid) {
+            Some(v) => merged.insert(c.field.clone(), v.clone()),
             None => merged.remove(&c.field),
         };
     }
@@ -713,7 +703,12 @@ pub(crate) fn materialize_person(tx: &Transaction, id: &str) -> Result<Materiali
         tx.execute(
             "INSERT INTO sync_conflicts (object_kind, object_id, target, kind, winner_uid, other_uids) \
              VALUES ('person', ?1, ?2, 'edit', ?3, ?4)",
-            params![id, c.field, c.winner, serde_json::to_string(&c.others)?],
+            params![
+                id,
+                c.field,
+                c.winner,
+                serde_json::to_string(&offered(std::slice::from_ref(&c), &c.winner))?
+            ],
         )?;
     }
     Ok(result)
@@ -776,8 +771,8 @@ pub(crate) fn materialize_document(
             object_kind: "document",
             target: "title".into(),
             kind: "edit",
+            others: offered(std::slice::from_ref(&c), &c.winner),
             winner: c.winner,
-            others: c.others,
         });
     }
     let title = meta
@@ -1033,7 +1028,15 @@ pub(crate) const MERGE_RULE_KEY: &str = "merge_rule";
 
 /// Führt nach einer Änderung der Regeln einmalig alle Objekte mit mehreren Köpfen neu zusammen. Sonst
 /// behielten sie das alte Ergebnis bis zum nächsten Einspielen, und zwei Geräte zeigten Verschiedenes.
-pub(crate) fn refresh_merged(conn: &mut Connection, parsed: &ParseCounter) -> Result<()> {
+/// Scheitert es (etwa an einer beschädigten Fassung), bleibt alles, wie es war, und die Bibliothek geht
+/// trotzdem auf; beim nächsten Öffnen wird es wieder versucht.
+pub(crate) fn refresh_merged(conn: &mut Connection, parsed: &ParseCounter) {
+    if let Err(e) = merge_again(conn, parsed) {
+        eprintln!("weile: Nach dem Update nicht neu zusammengeführt: {e}");
+    }
+}
+
+fn merge_again(conn: &mut Connection, parsed: &ParseCounter) -> Result<()> {
     let done: Option<i64> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = ?1",
@@ -1614,10 +1617,10 @@ mod tests {
         let has = |s: &Store| s.get_setting(MERGE_RULE_KEY).unwrap().is_some();
         assert!(!has(&s));
         s.conn.pragma_update(None, "query_only", true).unwrap();
-        refresh_merged(&mut s.conn, &s.parsed).unwrap();
+        refresh_merged(&mut s.conn, &s.parsed);
         assert!(!has(&s));
         s.conn.pragma_update(None, "query_only", false).unwrap();
-        refresh_merged(&mut s.conn, &s.parsed).unwrap();
+        refresh_merged(&mut s.conn, &s.parsed);
         assert!(has(&s));
     }
 }

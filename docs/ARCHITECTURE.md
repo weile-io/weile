@@ -1426,10 +1426,11 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   field; (2) otherwise it collects the claims of its bases, without those whose version is an ancestor of another
   one (a reference to an older revision does not count, as for heads); (3) if all of these have its value, it passes
   them on (not touched); (4) if they are contested and it holds the value that wins anyway, it supersedes them but
-  keeps the winning claim's place in the order (a version that undoes a deletion does so for any contested value it
-  repeats, else confirming a losing variant would outrank the shown one); (5) otherwise the claim is its own. A deletion touches no field,
-  and a value brought back from one (undo, "keep") carries that version as `Claim::back`: a version that knew the
-  deletion but not the return does not supersede it, because to its author the value was deleted.
+  keeps the winning claim's place in the order; (5) otherwise the claim is its own. A block deletion carries no
+  claims. For a version that also has a live base ("keep") its deleted bases do not count at all, not even as
+  ancestors (`ended_deletions`): what the deletion knew is not replaced by typing on. A version whose bases are all
+  deletions (undo, retyping) claims every field itself. So deleting and undoing on one
+  device while the other edits the block unseen ends in a marked conflict where the values differ.
   Merging does (2) over the heads: one value → that one; several → the latest claim wins and a conflict is marked
   (target: the block). `winner_uid` and `other_uids` name **heads** carrying the claims, not the claiming versions: a
   head can be picked and can be the base of the next edit. Only versions back to the point all heads share are read.
@@ -1437,7 +1438,10 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
 - **What an edit replaces and stores (`edit`, stage 4):** without a marked conflict one version names all heads.
   With one, each changed field replaces the heads with an open claim to the **shown** value (`Origins::carriers`, as few
   as possible), and every such head gets its own version: it names only that head, takes the changed fields from the
-  input and keeps the rest as stored there (`own_fields`), so it claims nothing else. The other variants stay
+  input and keeps the rest as stored there (`own_fields`), so it claims nothing else. Heads whose new versions would
+  be equal share one that names them all (`distinct`; also for a choice, "keep", trash and restore). This settles
+  nothing, because an untouched field passes on the claims of all of them, and without it the heads would double
+  whenever two devices do the same beside a conflict. The other variants stay
   pickable, and merging gives exactly the input, because the new claims are the latest. Usually this is one version;
   two if one save changes fields from two variants. `deleted_at` is the exception: trash and restore go to all heads,
   otherwise a later edit of a head that disagrees would have to claim the state again and outrank a concurrent
@@ -1446,7 +1450,8 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
 - **After an update (`refresh_merged`):** `MERGE_RULE` is the number of the merge rules; the setting `merge_rule` holds
   the one the stored state was computed with. If it is missing or older, `Store::open` and `restore_backup` merge every
   object with more than one head again, in one transaction (0.15 s for 100,000 versions). Otherwise two devices
-  could show different things until something new arrived. Read-only connections never do this. **Raise the number
+  could show different things until something new arrived. If it fails, it is rolled back and logged, the number is
+  not stored, and the library opens anyway. Read-only connections never do this. **Raise the number
   whenever the same versions would give another state or other conflict rows.**
 - **Coalescing with paired devices (`Origins::extendable`):** another device may already name the current revision
   and cannot see what a later one changed. With at least one row in `sync_peers`, an edit therefore only joins
@@ -1470,14 +1475,15 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   `ImportReport.restored_from_trash`).
 - **Conflicts (`sync_conflicts`):** derived data, not transferred. `kind` is `edit` or `deleted`
   (block deleted on one side, edited on the other: the edit wins, the block stays).
-  `FieldConflict.others` are the heads with an open claim to a value other than the winner's.
-  The winner of every contested field is named too: a head that is not `winner_uid` is in `other_uids`.
+  `FieldConflict.others` are all heads with an open claim to a value other than the winner's. `other_uids` offers
+  each distinct result once (`offered`): of the heads whose choice would give the same, the one with the smallest
+  `uid`. A choice also settles the heads that are not named.
   Resolving (`resolve_conflict`) writes ordinary versions. For a block one version names all heads; it is field-wise like the merge: the new version starts from the merged state of the live
   heads and takes only the fields that the picked version contests from it (ticking a task on one
   side and a text conflict on another: picking the other text keeps the tick). In a `deleted`
-  conflict picking the delete writes a delete, picking the edit writes the merged live state. If the live
-  heads are contested among themselves, keeping confirms each of them with its own version that also names
-  the deletions (`Object::keep`); an `edit` row follows. For a title or person field every head with another
+  conflict picking the delete writes a delete; picking the edit repeats every live head unchanged in a version
+  that also names the deletions (`Object::keep`). The shown block stays the same, and if the live heads are
+  contested among themselves, an `edit` row follows. For a title or person field every head with another
   open value gets a version with only that field changed (`Object::choose`), so conflicts about other fields stay.
 - **Packages (`package`):** `ChangePackage {format, schema_version, library_id, from_device,
   covers, entries}`; `covers` is the version vector the sender covers with it (also for held

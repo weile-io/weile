@@ -960,6 +960,7 @@ fn typing_a_title_right_after_moving_does_not_move_again() {
     assert_eq!(days(&all[0], &id), -3);
 }
 
+/// Rückgängig gemacht heißt neu eingegeben: Beide Texte stehen zur Wahl, keiner geht still verloren.
 #[test]
 fn deleting_and_undoing_keeps_the_others_text() {
     let (_d, mut all, id) = devices(2);
@@ -971,8 +972,8 @@ fn deleting_and_undoing_keeps_the_others_text() {
         .save_document(&id, &[task("x", "eins", false)], T0 + 4 * MIN)
         .unwrap();
     exchange_all(&mut all);
-    assert_eq!(blocks(&all[0], &id), [task("x", "neu", false)]);
-    assert!(all[0].sync_conflicts().unwrap().is_empty());
+    assert_eq!(blocks(&all[0], &id), [task("x", "eins", false)]);
+    assert_eq!(others(&all[0], &only(&all[0])), ["neu"]);
 }
 
 /// Gleich zurückgenommen: Die Rücknahme gilt, auch wenn `b` den Text schon hatte und dann nur abhakt.
@@ -1540,6 +1541,252 @@ fn restoring_holds_against_an_anchor_in_another_variant() {
     assert_eq!(others(&all[0], &only(&all[0])), ["Titel B"]);
 }
 
+// ------------------------------------------------------------------ Löschungen ohne Ansprüche, Zahl der Köpfe
+
+/// `n` Geräte mit einem Absatz `x` neben `y`; `save` speichert ihn mit Text und Farbe oder ohne ihn.
+fn beside_y(n: usize) -> (TempDir, Vec<Store>, String) {
+    let (d, mut all, id) = devices(n);
+    save_x(&mut all[0], &id, Some(("eins", "default")), 2);
+    exchange_all(&mut all);
+    (d, all, id)
+}
+
+fn save_x(s: &mut Store, id: &str, x: Option<(&str, &str)>, at: i64) {
+    let mut blocks = vec![para("y", "y")];
+    blocks.extend(x.map(|(t, color)| colored(t, color)));
+    s.save_document(id, &blocks, T0 + at * MIN).unwrap();
+    assert_eq!(self::blocks(s, id), blocks);
+}
+
+/// Text und Farbe von `x`.
+fn shown_x(s: &Store, id: &str) -> Option<(String, String)> {
+    let b = blocks(s, id).into_iter().find(|b| b.id == "x")?;
+    let text = b.content.unwrap()[0]["text"].as_str().unwrap().to_string();
+    Some((text, b.props["textColor"].as_str().unwrap().to_string()))
+}
+
+fn x(text: &str, color: &str) -> Option<(String, String)> {
+    Some((text.into(), color.into()))
+}
+
+fn answer_keep(s: &mut Store, at: i64) {
+    let asked = only(s);
+    assert_eq!(asked.kind, "deleted");
+    s.resolve_conflict(&asked, &asked.winner_uid, T0 + at * MIN)
+        .unwrap();
+}
+
+/// Alle Texte des einzigen Konflikts.
+fn texts(s: &Store) -> Vec<String> {
+    let c = only(s);
+    let mut all = others(s, &c);
+    all.push(value(s, &c, &c.winner_uid));
+    all.sort();
+    all
+}
+
+/// Nach „Behalten“ ist nur strittig, was auch ohne das Löschen strittig wäre: Die Wahl des Textes lässt die
+/// später gesetzte Farbe stehen.
+#[test]
+fn a_kept_block_keeps_what_was_not_contested() {
+    for deleted in [false, true] {
+        let (_d, mut all, id) = beside_y(2);
+        if deleted {
+            save_x(&mut all[0], &id, None, 3);
+        }
+        save_x(&mut all[1], &id, Some(("B1", "default")), 4);
+        exchange_all(&mut all);
+        save_x(&mut all[1], &id, Some(("von B", "default")), 5);
+        save_x(&mut all[0], &id, Some(("von A", "red")), 6);
+        exchange_all(&mut all);
+        if deleted {
+            let before = shown_x(&all[0], &id);
+            answer_keep(&mut all[0], 7);
+            assert_eq!(shown_x(&all[0], &id), before);
+            exchange_all(&mut all);
+        }
+        save_x(&mut all[0], &id, Some(("von A", "blue")), 8);
+        exchange_all(&mut all);
+        assert_eq!(shown_x(&all[1], &id), x("von A", "blue"));
+        let c = only(&all[1]);
+        let pick = c
+            .other_uids
+            .iter()
+            .find(|u| value(&all[1], &c, u) == "von B");
+        all[1]
+            .resolve_conflict(&c, pick.unwrap(), T0 + 9 * MIN)
+            .unwrap();
+        exchange_all(&mut all);
+        assert_eq!(shown_x(&all[0], &id), x("von B", "blue"), "{deleted}");
+        assert!(all[0].sync_conflicts().unwrap().is_empty());
+    }
+}
+
+/// „Löschen“ auf dem einen und „Behalten“ auf dem anderen Gerät, dann doch behalten und weitergeschrieben: Die
+/// Löschung kannte beide Texte, ersetzt ist nur der angezeigte.
+#[test]
+fn typing_after_keeping_leaves_the_other_text() {
+    let (_d, mut all, id) = beside_y(2);
+    save_x(&mut all[0], &id, None, 3);
+    save_x(&mut all[1], &id, Some(("eins!", "default")), 4);
+    exchange_all(&mut all);
+    save_x(&mut all[0], &id, Some(("von A", "default")), 5);
+    save_x(&mut all[1], &id, Some(("von B", "default")), 6);
+    exchange_all(&mut all);
+    let asked = only(&all[1]);
+    all[1]
+        .resolve_conflict(&asked, &asked.other_uids[0], T0 + 7 * MIN)
+        .unwrap();
+    answer_keep(&mut all[0], 8);
+    exchange_all(&mut all);
+    answer_keep(&mut all[1], 9);
+    assert_eq!(shown_x(&all[1], &id), x("von B", "default"));
+    save_x(&mut all[1], &id, Some(("von B!", "default")), 10);
+    exchange_all(&mut all);
+    assert_eq!(texts(&all[0]), ["von A", "von B!"]);
+}
+
+/// Rückgängig, wiederholt, rückgängig: Der Text ist neu eingegeben, die Antwort von `b` kannte ihn nicht.
+#[test]
+fn undoing_twice_holds_against_an_answer() {
+    let (_d, mut all, id) = beside_y(2);
+    save_x(&mut all[0], &id, Some(("Text A", "default")), 3);
+    save_x(&mut all[0], &id, None, 4);
+    save_x(&mut all[1], &id, Some(("Text B", "default")), 5);
+    let (a, b) = all.split_at_mut(1);
+    pull(&a[0], &mut b[0]);
+    save_x(&mut all[0], &id, Some(("Text A", "default")), 6);
+    save_x(&mut all[0], &id, None, 7);
+    save_x(&mut all[0], &id, Some(("Text A", "default")), 8);
+    answer_keep(&mut all[1], 9);
+    exchange_all(&mut all);
+    assert_eq!(texts(&all[0]), ["Text A", "Text B"]);
+}
+
+/// Dasselbe, wenn `b` den gelöschten Block neu schreibt, statt zu antworten.
+#[test]
+fn undoing_twice_holds_against_retyping() {
+    let (_d, mut all, id) = beside_y(2);
+    save_x(&mut all[0], &id, Some(("Text A", "default")), 3);
+    save_x(&mut all[0], &id, None, 4);
+    exchange_all(&mut all);
+    save_x(&mut all[0], &id, Some(("Text A", "default")), 6);
+    save_x(&mut all[0], &id, None, 7);
+    save_x(&mut all[0], &id, Some(("Text A", "default")), 8);
+    save_x(&mut all[1], &id, Some(("Text B", "default")), 9);
+    exchange_all(&mut all);
+    assert_eq!(texts(&all[0]), ["Text A", "Text B"]);
+}
+
+/// Zahl der Köpfe eines Blocks bzw. der Metadaten (`block`: `None`) des Dokuments.
+fn head_count(s: &Store, block: Option<&str>) -> usize {
+    let kind = block.map_or(ChangeKind::Document, |_| ChangeKind::Block);
+    let all: Vec<PackageEntry> = s
+        .export_changes(&Default::default(), usize::MAX)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|e| e.kind == kind && block.is_none_or(|b| e.record["block_id"] == b))
+        .collect();
+    let bases: Vec<(String, i64)> = all
+        .iter()
+        .flat_map(|e| match &e.record["bases"] {
+            serde_json::Value::String(s) => serde_json::from_str::<Vec<(String, i64)>>(s).unwrap(),
+            v => serde_json::from_value(v.clone()).unwrap(),
+        })
+        .collect();
+    let named = |e: &&PackageEntry| bases.iter().any(|(u, r)| *u == e.uid && *r >= e.rev);
+    all.iter().filter(|e| !named(e)).count()
+}
+
+/// Köpfe nach jeder von acht Runden, in denen beide Geräte dasselbe tun (`act`: Gerät, Runde, Zeit) und
+/// danach tauschen.
+fn heads_per_round(
+    all: &mut [Store],
+    block: Option<&str>,
+    act: impl Fn(&mut Store, usize, i64, i64),
+) -> Vec<usize> {
+    (0..8)
+        .map(|round| {
+            for (n, s) in all.iter_mut().enumerate() {
+                act(s, n, round, T0 + (10 + 2 * round + n as i64) * MIN);
+            }
+            exchange_all(all);
+            head_count(&all[0], block)
+        })
+        .collect()
+}
+
+/// Beide haken in jeder Runde ab, neben einem offenen Textkonflikt: Was gleich aussieht, wird eine Fassung.
+#[test]
+fn ticking_on_both_sides_adds_no_heads() {
+    let (_d, mut all, id) = devices(2);
+    for (n, t) in ["Variante A", "Variante B"].iter().enumerate() {
+        all[n]
+            .save_document(&id, &[task("x", t, false)], T0 + (2 + n as i64) * MIN)
+            .unwrap();
+    }
+    exchange_all(&mut all);
+    let heads = heads_per_round(&mut all, Some("x"), |s, _, round, at| {
+        s.set_task_checked(&id, "x", round % 2 == 0, at).unwrap();
+    });
+    assert!(heads.iter().all(|h| *h == heads[0]), "{heads:?}");
+    assert_eq!(others(&all[0], &only(&all[0])), ["Variante A"]);
+    // Die Wahl löst auch die Köpfe ab, die die Zeile nicht nennt.
+    let c = only(&all[0]);
+    assert_eq!(c.other_uids.len(), 1);
+    let pick = c.other_uids[0].clone();
+    all[0].resolve_conflict(&c, &pick, T0 + 60 * MIN).unwrap();
+    exchange_all(&mut all);
+    assert!(all[1].sync_conflicts().unwrap().is_empty());
+    assert_eq!(head_count(&all[1], Some("x")), 1);
+}
+
+/// Häkchen und Text: Jede Runde bringt zwei neue Texte zur Wahl, mehr nicht.
+#[test]
+fn ticking_and_typing_on_both_sides_grows_linearly() {
+    let (_d, mut all, id) = devices(2);
+    for (n, t) in ["Variante A", "Variante B"].iter().enumerate() {
+        all[n]
+            .save_document(&id, &[task("x", t, false)], T0 + (2 + n as i64) * MIN)
+            .unwrap();
+    }
+    exchange_all(&mut all);
+    let heads = heads_per_round(&mut all, Some("x"), |s, n, round, at| {
+        s.set_task_checked(&id, "x", round % 2 == 0, at).unwrap();
+        let text = format!("Runde {round} von {n}");
+        s.save_document(&id, &[task("x", &text, round % 2 == 0)], at + 40 * SEC)
+            .unwrap();
+    });
+    let linear = |(i, h): (usize, &usize)| *h <= 4 * (i + 2);
+    assert!(heads.iter().enumerate().all(linear), "{heads:?}");
+}
+
+/// Papierkorb und zurück auf beiden Geräten, neben einem Titelkonflikt.
+#[test]
+fn trashing_on_both_sides_adds_no_heads() {
+    let (_d, mut all, id) = devices(2);
+    all[0].set_title(&id, "Titel A", T0 + 2 * MIN).unwrap();
+    all[1].set_title(&id, "Titel B", T0 + 3 * MIN).unwrap();
+    exchange_all(&mut all);
+    let heads = heads_per_round(&mut all, None, |s, _, round, at| {
+        if round % 2 == 0 {
+            s.trash(&id, at).unwrap();
+        } else {
+            s.restore(&id, at).unwrap();
+        }
+    });
+    assert!(heads.iter().all(|h| *h <= 4), "{heads:?}");
+    let c = only(&all[0]);
+    assert_eq!(others(&all[0], &c), ["Titel A"]);
+    assert_eq!(c.other_uids.len(), 1);
+    let pick = c.other_uids[0].clone();
+    all[0].resolve_conflict(&c, &pick, T0 + 60 * MIN).unwrap();
+    exchange_all(&mut all);
+    assert!(all[1].sync_conflicts().unwrap().is_empty());
+    assert_eq!(all[1].get_meta(&id).unwrap().title, "Titel A");
+}
+
 // ------------------------------------------------------------------ Neue Regeln nach einem Update
 
 /// Schreibt in `path`, was die Regel vor Etappe 4 errechnete (die spätere Fassung gilt ganz, die Zeile
@@ -1633,4 +1880,26 @@ fn restoring_an_old_backup_merges_again() {
     s.restore_backup(&dir, &d.0.join("cfg"), &saved.file_name, T0 + 2 * DAY)
         .unwrap();
     assert_new_rule(&s, &a, &id, &p);
+}
+
+/// Lässt sich eine Fassung nicht lesen, geht die Bibliothek trotzdem auf, unverändert; später gelingt es.
+#[test]
+fn a_failed_merge_after_an_update_does_not_block_opening() {
+    let (d, a, id, p) = before_the_update();
+    let path = d.0.join("dev-c.db");
+    drop(twin(&a, &d.0, "dev-c"));
+    age(&path);
+    let edit = |sql: &str| {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        assert!(c.execute(sql, []).unwrap() > 0);
+    };
+    // Dokumente kommen zuerst: Ihr neuer Stand muss mit der Person zurückgenommen werden.
+    edit("UPDATE person_versions SET data = 'x' || data");
+    let s = Store::open(&path).unwrap();
+    assert_eq!(blocks(&s, &id), [task("x", "Variante B", false)]);
+    assert!(s.sync_conflicts().unwrap().is_empty());
+    assert!(s.get_setting("merge_rule").unwrap().is_none());
+    drop(s);
+    edit("UPDATE person_versions SET data = substr(data, 2)");
+    assert_new_rule(&Store::open(&path).unwrap(), &a, &id, &p);
 }

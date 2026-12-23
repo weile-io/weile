@@ -6,7 +6,10 @@
 //!   nennt und außer den Änderungen nur enthält, was er schon enthielt. So bleibt jede andere Fassung
 //!   wählbar, und nach dem Zusammenführen steht genau die Eingabe da: Ihre Ansprüche sind die spätesten.
 //! - **Wahl bei Titel und Personenfeld:** je Kopf mit offenem anderem Wert eine Version, nur mit diesem Feld.
-//! - **„Behalten“ neben mehreren strittigen Fassungen:** nur die Löschung wird abgelöst.
+//! - **„Behalten“:** Nur die Löschung wird abgelöst; jede Fassung bleibt, wie sie ist.
+//!
+//! Köpfe, die danach gleich aussähen, löst **eine** Version gemeinsam ab (`distinct`). Sonst verdoppelte sich ihre
+//! Zahl mit jeder Runde, in der zwei Geräte dasselbe tun.
 //!
 //! Mehrere Versionen einer Aktion können getrennt ankommen: Jede ist für sich gültig, bis zur letzten
 //! bleibt höchstens ein Konflikt stehen.
@@ -58,6 +61,38 @@ impl Drafts<'_> {
     pub(crate) fn settled(&self) -> bool {
         !self.beside && self.list.iter().any(|d| d.bases.len() > 1)
     }
+}
+
+/// Je verschiedenem Ergebnis eine Version, die alle Köpfe dazu nennt. Entschieden wird damit nichts: Ein
+/// nicht angefasstes Feld trägt die Ansprüche aller genannten Köpfe weiter, denn sie gelten demselben Wert.
+fn distinct<'a>(results: impl IntoIterator<Item = (Seen<'a>, Fields)>) -> Vec<Draft<'a>> {
+    let mut list: Vec<Draft> = Vec::new();
+    for (head, fields) in results {
+        let mut bases = Vec::new();
+        // Die gemeinsame Version steht an der Stelle des letzten Kopfes.
+        if let Some(i) = list.iter().position(|d| d.fields.as_ref() == Some(&fields)) {
+            bases = list.remove(i).bases;
+        }
+        bases.push(head);
+        list.push(Draft {
+            bases,
+            fields: Some(fields),
+            join: false,
+        });
+    }
+    list
+}
+
+/// Nach dem Speichern muss genau die Eingabe dastehen (`same`). Sonst ist es ein Fehler in den Regeln: im Test
+/// ein Abbruch, beim Nutzer eine Zeile ohne Inhalte.
+pub(crate) fn expect_shown(same: bool, kind: ChangeKind, id: &str) {
+    if !same {
+        eprintln!(
+            "weile: Nach dem Speichern steht nicht die Eingabe da ({} {id})",
+            kind.as_str()
+        );
+    }
+    debug_assert!(same, "{} {id}", kind.as_str());
 }
 
 /// Eine Eingabe mit dem angezeigten Stand davor.
@@ -195,7 +230,7 @@ impl<'t> Object<'t> {
         let contested = |k: &str| conflicts.iter().any(|c| c.field == k);
         let (first, rest): (Vec<&String>, Vec<&String>) =
             changed.iter().partition(|k| contested(k));
-        let mut groups: Vec<(&VersionNode, BTreeSet<String>)> = Vec::new();
+        let mut groups: Vec<(&'a VersionNode, BTreeSet<String>)> = Vec::new();
         for key in first.into_iter().chain(rest) {
             let targets = if key == DELETED_AT {
                 // Der Papierkorb gilt dem ganzen Objekt: Bliebe ein Kopf anderer Meinung, müsste jede
@@ -231,18 +266,20 @@ impl<'t> Object<'t> {
                 h.order_key(),
             )
         });
-        let mut list = Vec::new();
-        for (h, fields) in groups {
-            let own = own_fields(origins.stored(h), &input, &shown, &fields);
-            list.push(Draft {
-                bases: live
+        let own = |(h, fields): &(&'a VersionNode, BTreeSet<String>)| {
+            let head = live.iter().find(|(n, _)| n.uid == h.uid);
+            let head = *head.expect("ein Kopf aus `live`");
+            (head, own_fields(origins.stored(h), &input, &shown, fields))
+        };
+        let mut list = distinct(groups.iter().map(own));
+        for d in &mut list {
+            if let ([(h, _)], Some(after)) = (d.bases.as_slice(), &d.fields) {
+                let (_, fields) = groups
                     .iter()
-                    .filter(|(n, _)| n.uid == h.uid)
-                    .copied()
-                    .collect(),
-                join: joins(h)? && origins.extendable(h, &fields, own.clone()),
-                fields: Some(own),
-            });
+                    .find(|(g, _)| g.uid == h.uid)
+                    .expect("eine der Gruppen");
+                d.join = joins(h)? && origins.extendable(h, fields, after.clone());
+            }
         }
         Ok(Drafts { list, beside: true })
     }
@@ -265,52 +302,29 @@ impl<'t> Object<'t> {
         };
         let fields = BTreeSet::from([field.to_string()]);
         let value = input.get(field);
-        let list = origins
-            .carriers(&nodes, field, |v| v != value)
-            .into_iter()
-            .map(|h| Draft {
-                bases: vec![(h, h.rev)],
-                fields: Some(own_fields(origins.stored(h), &input, shown, &fields)),
-                join: false,
-            })
-            .collect();
-        Ok(Drafts { list, beside: true })
+        let heads = origins.carriers(&nodes, field, |v| v != value);
+        let own = |h: &VersionNode| own_fields(origins.stored(h), &input, shown, &fields);
+        Ok(Drafts {
+            list: distinct(heads.into_iter().map(|h| ((h, h.rev), own(h)))),
+            beside: true,
+        })
     }
 
-    /// „Behalten“ eines hier bearbeiteten, dort gelöschten Blocks mit mehreren strittigen Fassungen: Jede wird
-    /// für sich behalten, das heißt von einer Version bestätigt, die auch die Löschung ablöst (nur eine zu
-    /// bestätigen, überstimmte die übrigen, wenn das löschende Gerät sie kannte). Danach steht ihr Konflikt zur Wahl.
-    /// `None`: Es gibt nur eine Fassung oder keinen Streit.
-    pub(crate) fn keep(&self) -> Result<Option<Drafts<'_>>> {
+    /// „Behalten“ eines hier bearbeiteten, dort gelöschten Blocks: Jede lebende Fassung wird für sich behalten, das
+    /// heißt unverändert wiederholt von einer Version, die auch die Löschung ablöst. Angezeigt bleibt dasselbe, und
+    /// was zwischen den Fassungen strittig war, steht danach zur Wahl.
+    pub(crate) fn keep(&self) -> Result<Drafts<'_>> {
         let from = self.heads();
-        let (mut live, deletes) = self.split(&from);
-        if live.len() < 2 {
-            return Ok(None);
-        }
-        let starts: Vec<&VersionNode> = from.iter().map(|(n, _)| *n).collect();
-        let nodes: Vec<&VersionNode> = live.iter().map(|(n, _)| *n).collect();
-        let origins = self.origins(&starts)?;
-        let conflicts = self.conflicts(&origins, &nodes);
-        if conflicts.is_empty() {
-            return Ok(None);
-        }
-        let shown = origins.merge(&nodes).0;
-        let gone: Vec<&VersionNode> = deletes.iter().map(|(n, _)| *n).collect();
-        // Der Gewinner zuletzt, damit er es bleibt.
-        live.sort_by_key(|(h, _)| {
-            (
-                conflicts.iter().rposition(|c| c.winner == h.uid),
-                h.order_key(),
-            )
-        });
-        let list = live
+        let (live, deletes) = self.split(&from);
+        let fields = |(h, _): Seen<'_>| version_fields(self.tx, self.kind, self.id, h.version_id);
+        let kept: Vec<(Seen<'_>, Fields)> = live
             .into_iter()
-            .map(|(h, rev)| Draft {
-                bases: [(h, rev)].into_iter().chain(deletes.clone()).collect(),
-                fields: Some(origins.kept(&nodes, h, &gone, &shown)),
-                join: false,
-            })
-            .collect();
-        Ok(Some(Drafts { list, beside: true }))
+            .map(|h| Ok((h, fields(h)?)))
+            .collect::<Result<_>>()?;
+        let mut list = distinct(kept);
+        for d in &mut list {
+            d.bases.extend(&deletes);
+        }
+        Ok(Drafts { list, beside: true })
     }
 }

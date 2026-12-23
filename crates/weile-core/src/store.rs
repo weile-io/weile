@@ -12,7 +12,7 @@ use crate::db;
 use crate::model::*;
 use crate::sync::dag::{bases_json, heads, load_nodes, trash_known, VersionNode};
 use crate::sync::deletion::tombstone_document;
-use crate::sync::edit::{Change, Drafts, Object};
+use crate::sync::edit::{expect_shown, Change, Drafts, Object};
 use crate::sync::held::{hold, release_if_content};
 use crate::sync::log::{log_change, ChangeKind};
 use crate::sync::materialize::{
@@ -190,7 +190,7 @@ impl Store {
             generation: next_generation(),
         };
         store.refresh_derived()?;
-        refresh_merged(&mut store.conn, &store.parsed)?;
+        refresh_merged(&mut store.conn, &store.parsed);
         db::optimize(&store.conn);
         Ok(store)
     }
@@ -220,7 +220,8 @@ impl Store {
         claim_unassigned(&mut self.conn, &device)?;
         self.stamper = Stamper::load(&self.conn, &device)?;
         self.refresh_derived()?;
-        refresh_merged(&mut self.conn, &self.parsed)
+        refresh_merged(&mut self.conn, &self.parsed);
+        Ok(())
     }
 
     /// Schreibt abgeleitete Daten (Suchindex, Textanfang …) einmalig neu, wenn sich ihre
@@ -595,7 +596,8 @@ impl Store {
         if beside {
             materialize_document(&tx, id, &self.parsed)?;
             let merged = load_blocks(&tx, id)?;
-            debug_assert!(flat.iter().all(|fb| merged.get(&fb.id) == Some(fb)));
+            let same = flat.iter().all(|fb| merged.get(&fb.id) == Some(fb));
+            expect_shown(same, ChangeKind::Block, id);
         }
         release_if_content(&tx, &self.stamper, id)?;
         tx.commit()?;
@@ -1980,7 +1982,8 @@ fn rejoin_meta(
     }
     materialize_document(tx, &m.id, parsed)?;
     let merged = load_meta(tx, &m.id)?;
-    debug_assert_eq!(meta_fields(&merged), meta_fields(&m));
+    let same = meta_fields(&merged) == meta_fields(&m);
+    expect_shown(same, ChangeKind::Document, &m.id);
     Ok(merged)
 }
 

@@ -63,12 +63,12 @@ impl Store {
     }
 
     /// Löst einen Konflikt, indem die Fassung `pick_uid` gewählt wird. Entschieden wird nur, was die Zeile nennt:
-    /// - **Titel, Personenfeld:** Jeder Kopf mit einem anderen Wert bekommt eine Fassung mit dem gewählten,
-    ///   alle übrigen Felder bleiben, wie sie in ihm stehen (`edit::Object::choose`).
+    /// - **Titel, Personenfeld:** Jeder Kopf mit einem anderen Wert, auch ein nicht genannter, bekommt eine
+    ///   Fassung mit dem gewählten; alle übrigen Felder bleiben, wie sie in ihm stehen (`edit::Object::choose`).
     /// - **Block:** Die Zeile steht für den ganzen Block. Eine neue Fassung löst alle Köpfe ab; aus der
     ///   gewählten kommen nur die strittigen Felder, alles andere bleibt wie zusammengeführt (Spec 4.1).
-    /// - **Gelöscht gegen bearbeitet:** Die Wahl der Löschung löscht. „Behalten“ löst nur die Löschung ab, wenn
-    ///   mehrere Fassungen strittig sind (`edit::Object::keep`): Danach steht deren Konflikt zur Wahl.
+    /// - **Gelöscht gegen bearbeitet:** Die Wahl der Löschung löscht. „Behalten“ löst nur die Löschung ab
+    ///   (`edit::Object::keep`): Sind mehrere Fassungen strittig, steht danach deren Konflikt zur Wahl.
     ///
     /// Nie zusammengefasst.
     pub fn resolve_conflict(&mut self, c: &SyncConflict, pick_uid: &str, now: i64) -> Result<()> {
@@ -101,14 +101,12 @@ impl Store {
             "block" => {
                 let block = resolved_block(&tx, doc, &c.target, pick_uid)?;
                 let object = Object::load(&tx, ChangeKind::Block, doc, Some(&c.target))?;
-                let kept = match &block {
-                    Some(b) if kind == "deleted" => object.keep()?.map(|drafts| (b, drafts)),
-                    _ => None,
-                };
-                if let Some((b, drafts)) = kept {
-                    write_block_drafts(&tx, stamper, doc, "update", b, &drafts, now, false)?;
-                } else {
-                    settle_block(&tx, stamper, doc, &c.target, block.as_ref(), now, false)?;
+                match &block {
+                    Some(b) if kind == "deleted" => {
+                        let drafts = object.keep()?;
+                        write_block_drafts(&tx, stamper, doc, "update", b, &drafts, now, false)?;
+                    }
+                    b => settle_block(&tx, stamper, doc, &c.target, b.as_ref(), now, false)?,
                 }
             }
             "document" if c.target == "title" => {
