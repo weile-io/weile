@@ -325,11 +325,14 @@ fn paired(conn: &Connection) -> Result<BTreeSet<String>> {
         .collect::<std::result::Result<_, _>>()?)
 }
 
-/// `known` eines neuen Grabsteins: der Versionsvektor. Könnte dem Ziel nach „Behalten“ hier noch
-/// etwas fehlen, und sind noch nicht alle gekoppelten Gegenstellen danach gefragt, behauptet der
-/// Vektor zu viel: Eine nie gesehene Bearbeitung würde ohne Frage gelöscht. Dann endet `known` je
-/// Gerät vor der ersten Nummer, unter der sie stehen könnte. Folge ist schlimmstenfalls eine unnötige
-/// Löschabfrage. Die Nummern des eigenen Geräts `me` bleiben: Seine Bearbeitungen hatte es alle (eine
+/// `known` eines neuen Grabsteins: der Versionsvektor, außer dem Ziel könnte hier etwas fehlen. Dann behauptet der
+/// Vektor zu viel: Eine nie gesehene Bearbeitung würde ohne Frage gelöscht. Das ist so,
+/// - wenn eine Basis fehlt ([`lacks_base`]): Der Paketstrom überspringt, was der
+///   Absender schon endgültig gelöscht hat, und dessen Grabstein kann noch unterwegs sein (Paket abgeschnitten);
+/// - nach „Behalten“, solange nicht alle gekoppelten Gegenstellen nach der Lücke gefragt sind.
+///
+/// `known` endet dann je Gerät vor der ersten Nummer, unter der sie stehen könnte. Folge ist schlimmstenfalls eine
+/// unnötige Löschabfrage. Die Nummern des eigenen Geräts `me` bleiben: Seine Bearbeitungen hatte es alle (eine
 /// ersetzte oder beigetretene Bibliothek läuft unter neuer Kennung), Lücken stammen dort vom
 /// Zusammenfassen.
 fn tombstone_known(
@@ -338,31 +341,31 @@ fn tombstone_known(
     me: &str,
 ) -> Result<BTreeMap<String, i64>> {
     let mut known = vector_of(conn)?;
-    let (kind, id) = target_parts(target);
-    let kept: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sync_deletions \
-         WHERE target_kind = ?1 AND target_id = ?2 AND decision = 'keep')",
-        params![kind, id],
-        |r| r.get(0),
-    )?;
-    if !kept {
-        return Ok(known);
-    }
-    let Some(gap) = gap_id(conn, target)? else {
-        return Ok(known);
-    };
-    let mark = Mark::read(conn, target)?;
-    if paired(conn)?.iter().all(|p| mark.was_asked(&gap, p)) {
-        return Ok(known);
-    }
-    // Was sicher vor dem Anlegen des Ziels entstand, gehört nicht zu ihm: Fehlt keine Basis, ist der
-    // Anfang der Historie da. So bleibt die Notiz auf den anderen Geräten sichtbar (`Gate::Normal`).
-    let created = if incomplete(conn)?.contains(target) {
-        i64::MIN
+    let (range, created) = if lacks_base(conn, target)? {
+        // Vielleicht fehlt auch der Anfang: Jede Lücke zählt.
+        (known.clone(), i64::MIN)
     } else {
-        creation(conn, target)?
+        let (kind, id) = target_parts(target);
+        let kept: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_deletions \
+             WHERE target_kind = ?1 AND target_id = ?2 AND decision = 'keep')",
+            params![kind, id],
+            |r| r.get(0),
+        )?;
+        if !kept {
+            return Ok(known);
+        }
+        let Some(gap) = gap_id(conn, target)? else {
+            return Ok(known);
+        };
+        let mark = Mark::read(conn, target)?;
+        if paired(conn)?.iter().all(|p| mark.was_asked(&gap, p)) {
+            return Ok(known);
+        }
+        // Was sicher vor dem Anlegen des Ziels entstand, gehört nicht zu ihm: Fehlt keine Basis, ist der
+        // Anfang der Historie da. So bleibt die Notiz auf den anderen Geräten sichtbar (`Gate::Normal`).
+        (lifted_range(conn, target)?.0, creation(conn, target)?)
     };
-    let (range, _) = lifted_range(conn, target)?;
     for (dev, upto) in range.into_iter().filter(|(dev, _)| dev != me) {
         if let Some(first) = first_missing(conn, &dev, upto, created)? {
             if let Some(seq) = known.get_mut(&dev) {
@@ -696,16 +699,42 @@ fn materialize_target(
     })
 }
 
+/// Objekte, von denen eine Version in `bases` eine unbekannte `uid` nennt.
+fn unknown_base(table: &str, col: &str) -> String {
+    format!(
+        "SELECT DISTINCT v.{col} FROM {table} v, json_each(v.bases) j \
+         WHERE v.uid IS NOT NULL AND NOT EXISTS \
+         (SELECT 1 FROM {table} w WHERE w.uid = json_extract(j.value, '$[0]'))"
+    )
+}
+
+/// [`unknown_base`] nur für ein Ziel (beim Leeren des Papierkorbs je Notiz einmal gefragt).
+fn lacks_base(conn: &Connection, target: &SyncObject) -> Result<bool> {
+    let (tables, col): (&[&str], _) = match target {
+        SyncObject::Document(_) => (
+            &["block_versions", "structure_versions", "document_versions"],
+            "document_id",
+        ),
+        SyncObject::Person(_) => (&["person_versions"], "person_id"),
+    };
+    for table in tables {
+        let sql = format!(
+            "SELECT EXISTS({} AND v.{col} = ?1)",
+            unknown_base(table, col)
+        );
+        if conn
+            .prepare_cached(&sql)?
+            .query_row([target_parts(target).1], |r| r.get(0))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Ziele, deren Historie hier nachweislich unvollständig ist (siehe [`Store::wanted_objects`]), auch
 /// solche mit offener Löschabfrage.
 fn incomplete(conn: &Connection) -> Result<BTreeSet<SyncObject>> {
-    let unknown_base = |table: &str, col: &str| {
-        format!(
-            "SELECT DISTINCT v.{col} FROM {table} v, json_each(v.bases) j \
-             WHERE v.uid IS NOT NULL AND NOT EXISTS \
-             (SELECT 1 FROM {table} w WHERE w.uid = json_extract(j.value, '$[0]'))"
-        )
-    };
     let docs_sql = format!(
         "{} UNION {} UNION {} \
          UNION SELECT x.document_id FROM (SELECT document_id FROM block_versions \

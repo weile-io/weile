@@ -515,6 +515,8 @@ die Einzelheiten; hier die Abweichungen von der ursprünglichen Fassung im Über
    sicher von vor dem Anlegen stammen: bis zum genauen `hlc` der ersten Version oder, wenn diese
    fortgeschrieben wurde, vor der Millisekunde ihres `valid_from`. **Grenze:** Ist C mit B nur über A verbunden und bekommt A die Version erst, nachdem
    C dort gefragt hat, holt sie erst die Prüfung (12); C weiß dann auch beim erneuten Löschen nichts von ihr.
+   **Nachtrag 23.12.2026:** Ebenso, ohne „Behalten“, wenn eine Basis der Notiz fehlt (der Paketstrom überspringt, was
+   der Absender schon gelöscht hat, sein Grabstein kommt später). Nennt keine Version das Übersprungene, bleibt es unbemerkt.
 6. **`gc_attachments` im Verbund** (`gc_attachments_synced`) löscht nur direkt nach einem
    vollständigen Abgleich mit allen gekoppelten Geräten (beide Richtungen bestätigt), sonst nichts
    (4.8: „erst nach vollständigem Abgleich“). **Umgesetzt (U7):** Der Knoten ruft es auf, sobald

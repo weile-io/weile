@@ -1048,3 +1048,47 @@ fn filled_at(s: &mut Store, text: &str, now: i64) -> String {
     s.save_document(&id, &[para("x", text)], now).unwrap();
     id
 }
+
+/// A schreibt an der Notiz und löscht sie dann endgültig; B hat A's Text noch bekommen. Das Paket von A an C ist
+/// vor dem Grabstein abgeschnitten: C's Vektor deckt den Text, C hatte ihn aber nie und weiß nichts vom Löschen.
+/// B schreibt weiter (C bekommt nur das) und antwortet dann „behalten“. Ohne davon zu wissen, löscht C.
+#[test]
+fn purge_asks_about_an_edit_the_stream_skipped() {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    a.save_document(&id, &[para("b0", "von A")], T0 + 4 * MIN)
+        .unwrap();
+    stream(&a, &mut b);
+    filled_at(&mut a, "andere Notiz", T0 + 5 * MIN);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    let known = c.version_vector().unwrap();
+    let all = a.export_changes(&known, usize::MAX).unwrap().entries.len();
+    let cut = a.export_changes(&known, all - 1).unwrap();
+    assert!(cut.entries.iter().all(|e| e.kind != ChangeKind::Deletion));
+    c.import_changes(&cut, T0 + 40 * MIN).unwrap();
+    b.save_document(&id, &[para("b0", "von A und B")], T0 + 8 * MIN)
+        .unwrap();
+    stream(&b, &mut c);
+    stream(&a, &mut b);
+    let q = question(&b);
+    b.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    c.trash(&id, T0 + 25 * MIN).unwrap();
+    c.purge(&id, T0 + 26 * MIN).unwrap();
+
+    let before = doc_entries(&b, &id);
+    stream(&c, &mut b);
+    assert_eq!(doc_entries(&b, &id), before);
+    let q = question(&b);
+    assert!(q.present_here);
+    b.answer_purge_question(&q, true, T0 + 30 * MIN).unwrap();
+    for (from, to) in [(&b, &mut a), (&b, &mut c)] {
+        stream(from, to);
+    }
+    stream(&a, &mut c);
+    stream(&c, &mut a);
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
