@@ -159,9 +159,13 @@ fn app_with(env: Env, net: Net) -> App {
                 crate::get_document,
                 crate::restore_version,
                 crate::set_title,
+                crate::trash,
+                crate::restore,
                 crate::create_person,
                 crate::get_person,
                 crate::update_person,
+                crate::trash_person,
+                crate::restore_person,
                 crate::append_blocks,
                 crate::archive_closed_tasks,
                 crate::set_setting,
@@ -774,6 +778,51 @@ async fn decisions_by_command_reach_windows_and_the_other_device() {
     assert_eq!(s.get_document(&docs[0]).unwrap().blocks, blocks("von A"));
     assert_eq!(s.get_document(&docs[1]).unwrap().blocks, blocks("von B"));
     assert_eq!(s.get_person(&people[1]).unwrap().data.note, "von B");
+}
+
+/// Was im Papierkorb liegt, steht nicht zur Wahl: Hinein und heraus ändert sich die Zahl. Das erfahren die Fenster
+/// auch, wenn kein Abgleich läuft.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_trash_reports_a_changed_number_of_conflicts() {
+    let _one = mail::ONE_TEST.lock().await;
+    let b = app(TestHooks::default());
+    let (doc, person) = {
+        let store = b.store();
+        let mut s = store.lock().unwrap();
+        let person = PersonData {
+            first_name: "Erika".into(),
+            ..PersonData::default()
+        };
+        (
+            s.create_topic(crate::now(), TZ, "Notiz").unwrap().id,
+            s.create_person(&person, crate::now()).unwrap().id,
+        )
+    };
+    assert!(!b.manager.status().running);
+    let reported = Arc::new(Mutex::new(0));
+    let count = reported.clone();
+    b.handle.listen_any(super::super::EVENT_CHANGED, move |_| {
+        *count.lock().unwrap() += 1;
+    });
+    let commands = [
+        ("trash", &doc),
+        ("restore", &doc),
+        ("trash_person", &person),
+        ("restore_person", &person),
+    ];
+    for (n, (cmd, id)) in commands.into_iter().enumerate() {
+        b.invoke(cmd, serde_json::json!({"id": id}), Some(b.generation()))
+            .unwrap();
+        assert_eq!(*reported.lock().unwrap(), n + 1, "{cmd}");
+    }
+    // Was nicht gelang, meldet nichts.
+    b.invoke(
+        "trash",
+        serde_json::json!({"id": "fehlt"}),
+        Some(b.generation()),
+    )
+    .unwrap_err();
+    assert_eq!(*reported.lock().unwrap(), 4);
 }
 
 /// Ruft den Befehl auf; danach wissen es alle Fenster: Person `""`, Notiz ihre Kennung.

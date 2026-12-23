@@ -2023,6 +2023,24 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   devices changed different fields at once, the newest one is named.
 - **Rows** of lists have an ID on the page, so the cursor stays with its entry when others are added or removed.
 
+### 6.21f Choosing between versions (stage 4, 23.12.2026, unreleased)
+
+`useConflicts` (`components/ConflictDialog.tsx`) serves the note and the person page: what is open there, the line, the
+buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
+
+- **When it loads:** on opening, after `documents-changed`, and after an own save only if something is open already or
+  something arrived that the editor has not taken over yet (`behind` in `DocumentView`, `onSaved` in `livePerson`). Only then
+  can a save create a conflict, so typing and saving normally cost nothing. A note window hears its own message; `isEcho`
+  tells it apart.
+- **Opening** locks the app (`onCover` → `inert`), saves, then loads fresh. If saving fails there is no dialog. What it shows
+  changes only through the own choice; if the state has moved on, the core answers `settled` and the dialog shows the new one.
+- **After the choice** the editor takes the version over like any foreign change (6.21d). `ownChoice` keeps the hint away, but
+  only if nothing else changed with it (`onlyChoice`).
+- **Two versions never look alike:** with equal text a line per difference (colour, tick, due date, link ...), in the last
+  resort a line saying that the difference cannot be shown here.
+- **The mark at the block** is a stylesheet with `::after`, not content: it takes no space, is not copied and not printed.
+- **Number in the header:** trashing and restoring emit `sync-changed`; the view reloads the status when its own number changes.
+
 ## 7. Project structure & tools
 
 ```

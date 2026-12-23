@@ -46,7 +46,7 @@ type Route =
   | { view: 'about' }
   | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
   | { view: 'people'; focusNew?: boolean }
-  | { view: 'person'; id: string; fresh?: boolean };
+  | { view: 'person'; id: string; fresh?: boolean; field?: string };
 
 interface Notice {
   text: string;
@@ -114,7 +114,9 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
    * Nichts unter dem Dialog ist zu bedienen, auch nicht über Tastenkürzel, Ziehen oder Ereignisse von außen.
    * Schließen und Beenden gehen weiter.
    */
-  const covered = connect !== null || pairing !== null || joining !== null;
+  // „Auf zwei Geräten geändert“ gehört zur offenen Notiz oder Person; gesperrt ist alles darunter.
+  const [deciding, setDeciding] = useState(false);
+  const covered = connect !== null || pairing !== null || joining !== null || deciding;
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   // Erst wenn auch der Zustand keinen Code mehr nennt: Das Ereignis vom Ende kommt vorher.
@@ -538,6 +540,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     { id: 'trash', label: t('Papierkorb öffnen'), run: () => go({ view: 'trash' }) },
     { id: 'backups', label: t('Backups öffnen'), run: () => go({ view: 'backups' }) },
     { id: 'library', label: t('Speicherort der Bibliothek'), run: () => go({ view: 'library' }) },
+    ...(sync?.available && sync.openConflicts > 0 ? [{ id: 'conflicts', label: t('Konflikte ansehen'), run: () => go({ view: 'sync' }) }] : []),
     ...(syncAvailable ? [{ id: 'sync', label: t('Sync öffnen'), run: () => go({ view: 'sync' }) }] : []),
     { id: 'export', label: t('Alles exportieren (JSON + Markdown + vCard) …'), run: () => void runExport() },
     { id: 'export-vcard', label: t('Personen als vCard exportieren'), run: () => void runVcardExport() },
@@ -824,7 +827,13 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       ) : route.view === 'library' ? (
         <LibraryView key={`library-${pos}`} api={api} />
       ) : route.view === 'sync' ? (
-        <SyncView key={`sync-${pos}`} api={api} now={now} onConnect={(peer) => setConnect({ peer })} />
+        <SyncView
+          key={`sync-${pos}`}
+          api={api}
+          now={now}
+          onConnect={(peer) => setConnect({ peer })}
+          onOpenConflict={(c) => (c.objectKind === 'person' ? go({ view: 'person', id: c.objectId, field: c.target }) : openDoc(c.objectId, c.objectKind === 'block' ? c.target : undefined))}
+        />
       ) : route.view === 'settings' ? (
         <SettingsView
           key={`settings-${pos}`}
@@ -852,9 +861,11 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           api={api}
           id={route.id}
           autoFocus={route.fresh}
+          focusField={route.field}
           onOpenDocument={(docId) => openDoc(docId)}
           onTrashed={onPersonTrashed}
           onError={onError}
+          onCover={setDeciding}
         />
       ) : (
         <div className={route.side ? 'wl-split wl-split--two' : 'wl-split'}>
@@ -877,6 +888,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
             onOpenGraph={(focus) => go({ view: 'graph', focus })}
             onTrashed={onTrashed}
             onError={onError}
+            onCover={setDeciding}
           />
           {route.side && (
             <DocumentView
@@ -889,6 +901,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
               onOpenPerson={(personId) => go({ view: 'person', id: personId })}
               onTrashed={onTrashed}
               onError={onError}
+              onCover={setDeciding}
               side={{
                 onClose: () => go({ view: 'doc', id: route.id }),
                 onSwap: () => go({ view: 'doc', id: route.side!, side: route.id }),

@@ -1,4 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { MemoryApiExtras } from '../src/api/memory';
+import type { WeileApi } from '../src/api/types';
+import { syncStatus } from '../src/test/sync';
 
 // Kein horizontaler Überlauf in schmalen Fenstern, in beiden Sprachen (englische Texte sind
 // anders lang). Die Vorschau folgt der Browsersprache (F24).
@@ -17,6 +20,10 @@ const labels = {
     board: 'Board',
     open: 'Offen',
     graph: 'Graph',
+    choose: 'Fassung wählen',
+    view: 'Ansehen',
+    decide: 'Zu entscheiden',
+    next: 'Weiter',
   },
   'en-US': {
     more: 'More actions',
@@ -29,6 +36,10 @@ const labels = {
     board: 'Board',
     open: 'Open',
     graph: 'Graph',
+    choose: 'Choose version',
+    view: 'View',
+    decide: 'To decide',
+    next: 'Continue',
   },
 };
 
@@ -126,6 +137,47 @@ for (const [locale, l] of Object.entries(labels)) for (const width of widths) {
     test('Graph', async ({ page }) => {
       await page.getByRole('button', { name: l.graph, exact: true }).click();
       await expect(page.locator('.wl-graphview canvas')).toBeVisible();
+      await expectNoOverflow(page);
+    });
+
+    test('Konflikte: Liste, Notiz, Person und Dialog', async ({ page }) => {
+      await page.evaluate(async (status) => {
+        const api = (window as unknown as { __weileApi: WeileApi & MemoryApiExtras }).__weileApi;
+        const { clash, titleClash, personClash } = await import(/* @vite-ignore */ `${location.origin}/src/test/conflicts.ts`);
+        const block = (text: string) => ({ id: 'a', type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }) as never;
+        const { id } = await api.createDocument('Europe/Berlin');
+        await api.saveDocument(id, [block('kurz')]);
+        const long = 'Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenverleihungsurkundenfälschung';
+        await clash(api, id, { a: block(long) }, { a: block(`${long} hier`) }, 'Ein Gerät mit einem sehr langen Namen im Arbeitszimmer');
+        await titleClash(api, id, `Titel ${long}`, `Titel ${long} hier`);
+        await personClash(api, { company: long, phones: [{ label: 'Mobil', value: long }] }, { company: 'Hier', phones: [{ label: 'Mobil', value: '2' }] });
+        api.emit('documents-changed');
+        api.putSync(status);
+      }, syncStatus());
+      const list = page.getByRole('region', { name: l.decide });
+      const sync = async () => {
+        await page.getByRole('button', { name: l.more, exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Sync' }).click();
+        await expect(list).toBeVisible();
+      };
+      await sync();
+      await expectNoOverflow(page);
+      await list.getByRole('button', { name: /Donau/ }).first().click();
+      await expect(page.getByRole('button', { name: l.view, exact: true })).toBeVisible();
+      await expectNoOverflow(page);
+      await page.getByRole('button', { name: l.view, exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      const fits = async () => {
+        await expectNoOverflow(page);
+        expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(0);
+      };
+      await fits();
+      await dialog.getByRole('button', { name: l.next, exact: true }).click();
+      await fits();
+      await page.keyboard.press('Escape');
+      await sync();
+      await list.getByRole('button', { name: /Anna Berger/ }).last().click();
+      await expect(page.getByText(l.choose, { exact: true }).first()).toBeVisible();
       await expectNoOverflow(page);
     });
 

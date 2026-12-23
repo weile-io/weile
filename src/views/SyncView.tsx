@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { SyncCheckReport, SyncFound, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
+import type { ConflictView, SyncCheckReport, SyncConflict, SyncFound, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
 import { SyncIcon } from '../components/icons';
 import { useMinuteTick } from '../lib/clock';
+import { conflictLine } from '../lib/conflicts';
 import { keyLabel } from '../lib/keys';
 import { CLOCK_SKEW_MS, count, errorKind, errorText, peerLine, syncLine, useSync, type Check, type CheckKind } from '../lib/sync';
 import { daysBetween, formatDay, formatTime, MINUTE } from '../lib/time';
@@ -17,10 +18,12 @@ interface Props {
   now?: () => number;
   /** „Mit einem Gerät verbinden …“; mit Gerät: „Wieder verbinden …“ zu einem, das dieses nicht mehr kennt. */
   onConnect?: (peer?: SyncPeerView) => void;
+  /** Öffnet die Notiz oder Person an der Stelle, an der etwas zu entscheiden ist. */
+  onOpenConflict?: (conflict: SyncConflict) => void;
 }
 
 /** Abgleich mit anderen Geräten im lokalen Netz (nur Desktop): Stand, Geräte, Prüfen, Verlassen. */
-export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
+export function SyncView({ api, now = Date.now, onConnect = () => {}, onOpenConflict = () => {} }: Props) {
   const { status, failure, checks, adopt, load, check } = useSync(api);
   useMinuteTick();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -107,7 +110,8 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
         <SyncIcon kind={line.kind} />
         <strong className="wl-sync__state">{line.text}</strong>
       </p>
-      {(status.openConflicts > 0 || status.openQuestions > 0) && <Open conflicts={status.openConflicts} questions={status.openQuestions} />}
+      {status.openConflicts > 0 && <Conflicts api={api} status={status} onOpen={onOpenConflict} />}
+      {status.openQuestions > 0 && <Open questions={status.openQuestions} />}
       {unread}
       {notice && (
         <p className="wl-notice">
@@ -127,28 +131,61 @@ export function SyncView({ api, now = Date.now, onConnect = () => {} }: Props) {
   );
 }
 
-/** Was auf eine Entscheidung wartet. Auflösen lässt es sich noch nicht (Etappe 4). */
-function Open({ conflicts, questions }: { conflicts: number; questions: number }) {
+/** Was zwischen zwei Fassungen zu entscheiden ist; gewählt wird in der Notiz oder bei der Person selbst. */
+function Conflicts({ api, status, onOpen }: { api: WeileApi; status: SyncStatus; onOpen: (conflict: SyncConflict) => void }) {
+  const [views, setViews] = useState<ConflictView[] | null>(null);
+  const [failure, setFailure] = useState<unknown>(null);
+  const [again, setAgain] = useState(0);
+  // Mit jedem neuen Zustand: Auch bei gleicher Zahl kann es um etwas anderes gehen.
+  useEffect(() => {
+    let alive = true;
+    api.syncConflicts().then(
+      (v) => alive && (setViews(v), setFailure(null)),
+      (e) => alive && setFailure(e),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, status, again]);
+  if (views?.length === 0) return null;
+  return (
+    <section className="wl-sync__group" aria-label={t('Zu entscheiden')}>
+      <h2 className="wl-tasks__heading">{t('Zu entscheiden')}</h2>
+      <p className="wl-hint">{t('Hier wurde dieselbe Stelle auf zwei Geräten geändert. Öffne sie und wähle, was gelten soll.')}</p>
+      {failure !== null && (
+        <p className="wl-hint wl-hint--error" role="alert">
+          {t('Die Fassungen konnten nicht geladen werden: {e}', { e: errorText(failure) })}{' '}
+          <button type="button" className="wl-btn wl-btn--small" onClick={() => setAgain((n) => n + 1)}>
+            {t('Erneut versuchen')}
+          </button>
+        </p>
+      )}
+      {!views && failure === null && <p className="wl-hint">{t('Lädt …')}</p>}
+      <ul className="wl-sync__conflicts">
+        {views?.map((v) => (
+          <li key={`${v.conflict.objectKind}-${v.conflict.objectId}-${v.conflict.target}`}>
+            <button type="button" className="wl-connect__device" onClick={() => onOpen(v.conflict)}>
+              <strong>{v.title.trim() || t('Ohne Titel')}</strong>
+              <span>{conflictLine(v)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Löschfragen; entscheiden lassen sie sich noch nicht. */
+function Open({ questions }: { questions: number }) {
   return (
     <div className="wl-notice wl-sync__open">
-      {conflicts > 0 && (
-        <p>
-          {tn(
-            conflicts,
-            '{n} Stelle wurde auf zwei Geräten geändert. Weile zeigt eine der Fassungen, die andere steht in der Historie. Auswählen lässt sie sich in dieser Testversion noch nicht.',
-            '{n} Stellen wurden auf zwei Geräten geändert. Weile zeigt je eine der Fassungen, die andere steht in der Historie. Auswählen lässt sie sich in dieser Testversion noch nicht.',
-          )}
-        </p>
-      )}
-      {questions > 0 && (
-        <p>
-          {tn(
-            questions,
-            'Eine Notiz wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleibt, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.',
-            '{n} Notizen wurden auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleiben, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.',
-          )}
-        </p>
-      )}
+      <p>
+        {tn(
+          questions,
+          'Eine Notiz wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleibt, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.',
+          '{n} Notizen wurden auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleiben, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.',
+        )}
+      </p>
     </div>
   );
 }

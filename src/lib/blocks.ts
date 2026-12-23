@@ -300,7 +300,7 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
     case 'paragraph':
       return t('Absatz');
     case 'heading':
-      return t('Überschrift {level}', { level: typeof props.level === 'number' ? props.level : '' }).trim();
+      return t(props.isToggleable ? 'Aufklappbare Überschrift {level}' : 'Überschrift {level}', { level: typeof props.level === 'number' ? props.level : '' }).trim();
     case 'bulletListItem':
       return t('Aufzählung');
     case 'numberedListItem':
@@ -315,6 +315,19 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
       return t('Tabelle');
     case 'image':
       return t('Bild');
+    case 'toggleListItem':
+      return t('Aufklappbare Liste');
+    case 'divider':
+      return t('Trennlinie');
+    case 'video':
+      return t('Video');
+    case 'audio':
+      return t('Audio');
+    case 'pdf':
+      return 'PDF';
+    case 'textFile':
+    case 'file':
+      return t('Datei');
     default:
       return b.type;
   }

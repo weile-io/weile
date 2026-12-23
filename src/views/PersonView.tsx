@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { WeileApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
+import { ConflictButton, ConflictLine, useConflicts } from '../components/ConflictDialog';
 import { CopyUnsaved } from '../components/CopyUnsaved';
 import { useForeignHint } from '../components/ForeignHint';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
-import { livePerson, personNotFound, rowId, sameRow, type PersonState } from '../lib/livePerson';
+import { livePerson, personNotFound, rowId, sameRow, type LivePerson, type PersonState } from '../lib/livePerson';
 import { registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
-import { diffPerson, formatBirthday, parseBirthday } from '../lib/people';
+import { diffPerson, fieldText, formatBirthday, parseBirthday } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
 import { findUnlinkedDocuments, type UnlinkedDocument } from '../lib/unlinked';
@@ -21,6 +22,10 @@ interface Props {
   /** Nach dem Verschieben in den Papierkorb (App geht zur Personenliste und bietet „Rückgängig“). */
   onTrashed: (person: Person) => void;
   onError: (message: string) => void;
+  /** Feld, zu dem beim Öffnen gesprungen wird, weil dort eine Fassung zu wählen ist. */
+  focusField?: string;
+  /** Über der Ansicht liegt ein Dialog: Darunter ist nichts zu bedienen. */
+  onCover?: (covered: boolean) => void;
 }
 
 const EMAIL_LABELS = ['Arbeit', 'Privat', 'Sonstige'];
@@ -57,7 +62,7 @@ function keepCaret(render: () => void) {
 }
 
 /** Personenseite: alle Angaben bearbeiten (speichert automatisch), dazu Notizen und Verlauf. */
-export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onError }: Props) {
+export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onError, focusField, onCover }: Props) {
   const [state, setState] = useState<PersonState | null>(null);
   // Endgültig gelöscht; `unsaved`: Hier stand noch Ungespeichertes.
   const [purged, setPurged] = useState<{ unsaved: boolean } | null>(null);
@@ -70,22 +75,54 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const report = useRef(onError);
   report.current = onError;
 
+  // Hier gewählte Fassung: Dass sie erscheint, ist keine Änderung von anderswo.
+  const own = useRef<{ field: string; text: string } | null>(null);
+  const seen = useRef<PersonData | null>(null);
+  const page = useRef<HTMLElement>(null);
+  const liveRef = useRef<LivePerson | null>(null);
+  const conflicts = useConflicts({
+    api,
+    id,
+    readOnly: state?.person.deletedAt !== null,
+    save: async () => {
+      await liveRef.current!.flush();
+      return liveRef.current!.unsaved() === null;
+    },
+    onOwn: (chosen) => {
+      own.current = chosen && { field: chosen.view.conflict.target, text: chosen.side.text ?? '' };
+    },
+    onError,
+    onCover,
+    focusBack: (field) => (page.current?.querySelector<HTMLElement>(`[data-field="${field}"] :is(input, textarea)`) ?? page.current?.querySelector<HTMLElement>('.wl-person-page__name'))?.focus(),
+  });
+  const { load: loadConflicts, any: anyConflicts } = conflicts;
+
   const live = useMemo(
     () =>
       livePerson(api, id, {
         show: (next, adopted) => {
+          const before = seen.current;
+          seen.current = next.data;
           if (!adopted) return setState(next);
           keepCaret(() => setState(next));
-          showHint(adopted);
+          const { field, text } = own.current ?? {};
+          const mine = !!field && fieldText(next.data[field as keyof PersonData]) === text;
+          if (mine) own.current = null;
+          if (!mine || (before && diffPerson(before, next.data).some((c) => c.field !== field))) showHint(adopted);
         },
         focused: () => document.activeElement?.closest('[data-field]')?.getAttribute('data-field') ?? null,
         onVersion: () => void api.personHistory(id).then(setHistory, () => {}),
         onPurged: (unsaved) => setPurged({ unsaved }),
-        onSaved: (p) => personStore.remember([p]),
+        onSaved: (p, behind) => {
+          personStore.remember([p]);
+          if (behind || anyConflicts()) loadConflicts();
+        },
+        onLoaded: loadConflicts,
         onError: (message) => report.current(message),
       }),
-    [api, id, showHint],
+    [api, id, showHint, loadConflicts, anyConflicts],
   );
+  liveRef.current = live;
   const { person, data, birthday } = state ?? {};
 
   useEffect(() => {
@@ -99,6 +136,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
       .then(([p, d, h, c]) => {
         if (!alive) return;
         live.begin(p);
+        loadConflicts();
         docLinkStore.remember(d);
         setDocs(d);
         setHistory(h);
@@ -117,7 +155,24 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         .then(() => api.documentClosed(id))
         .catch(() => {});
     };
-  }, [api, id, live]);
+  }, [api, id, live, loadConflicts]);
+
+  // Von der Liste „Zu entscheiden“: das Feld zeigen und den Fokus auf seinen Knopf.
+  const jump = useRef(focusField);
+  useEffect(() => {
+    const at = jump.current && page.current?.querySelector(`[data-field="${CSS.escape(jump.current)}"]`);
+    // Bei einer Liste steht er im Feld, sonst daneben.
+    const button = at && (at.matches('fieldset') ? at : at.parentElement!).querySelector<HTMLElement>('.wl-conflict-pick');
+    if (!button) return;
+    jump.current = undefined;
+    button.scrollIntoView?.({ block: 'center' });
+    button.focus({ preventScroll: true });
+  });
+  // Ist dort schon entschieden, springt später nichts mehr.
+  useEffect(() => {
+    const timer = setTimeout(() => (jump.current = undefined), 5000);
+    return () => clearTimeout(timer);
+  }, []);
 
   // Notizen, in denen der Name steht, ohne Erwähnung (nach Namensänderungen neu).
   const nameKey = person ? `${person.firstName}|${person.lastName}|${person.nickname}` : '';
@@ -177,19 +232,26 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const flush = live.flush;
   const set = <K extends keyof PersonData>(key: K, value: PersonData[K]) => live.change({ [key]: value });
 
+  /** Knopf neben einem Feld, für das es mehrere Fassungen gibt. */
+  const pick = (key: keyof PersonData, label: string) =>
+    conflicts.views.some((v) => v.conflict.target === key) && <ConflictButton field={t(label)} onOpen={() => conflicts.open(key)} />;
+
   const text = (key: 'prefix' | 'firstName' | 'lastName' | 'nickname' | 'company' | 'department' | 'jobTitle', label: string, list?: string) => (
-    <label className="wl-field" data-field={key}>
-      <span className="wl-label">{t(label)}</span>
-      <input
-        className="wl-input"
-        value={data[key]}
-        readOnly={trashed}
-        list={list}
-        autoFocus={autoFocus && key === 'firstName'}
-        onChange={(e) => set(key, e.target.value)}
-        onBlur={() => void flush()}
-      />
-    </label>
+    <div className="wl-field-slot">
+      <label className="wl-field" data-field={key}>
+        <span className="wl-label">{t(label)}</span>
+        <input
+          className="wl-input"
+          value={data[key]}
+          readOnly={trashed}
+          list={list}
+          autoFocus={autoFocus && key === 'firstName'}
+          onChange={(e) => set(key, e.target.value)}
+          onBlur={() => void flush()}
+        />
+      </label>
+      {pick(key, label)}
+    </div>
   );
 
   const valueList = (key: ListKey, title: string, labels: string[], type: string, add: string) => {
@@ -198,6 +260,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
     return (
       <fieldset className="wl-fieldset" data-field={key}>
         <legend className="wl-label">{t(title)}</legend>
+        {pick(key, title)}
         <datalist id={`wl-labels-${key}`}>
           {labels.map((l) => (
             <option key={l} value={t(l)} />
@@ -279,6 +342,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   return (
     <div className="wl-docwrap">
       <main
+        ref={page}
         className="wl-person-page"
         onCompositionStart={() => live.compose(true)}
         onCompositionEnd={() => live.compose(false)}
@@ -287,7 +351,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
       >
         {hint}
         <div className="wl-doc__head">
-          <h1 className="wl-person-page__name">
+          <h1 className="wl-person-page__name" tabIndex={-1}>
             {person.displayName}
             {person.agentCreated && (
               <>
@@ -299,6 +363,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
               </>
             )}
           </h1>
+          <ConflictLine count={conflicts.views.length} onOpen={() => conflicts.open()} />
           {!trashed && (
             <button type="button" className="wl-btn" title={t('In den Papierkorb verschieben')} onClick={() => void moveToTrash()}>
               {t('Löschen')}
@@ -344,6 +409,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         {valueList('phones', 'Telefon', PHONE_LABELS, 'tel', 'Telefon')}
         <fieldset className="wl-fieldset" data-field="addresses">
           <legend className="wl-label">{t('Adresse')}</legend>
+          {pick('addresses', 'Adresse')}
           <datalist id="wl-labels-addresses">
             {ADDRESS_LABELS.map((l) => (
               <option key={l} value={t(l)} />
@@ -383,45 +449,52 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         {valueList('urls', 'Web', URL_LABELS, 'url', 'Link')}
         <fieldset className="wl-fieldset">
           <legend className="wl-label">{t('Weiteres')}</legend>
-          <label className="wl-field" data-field="birthday">
-            <span className="wl-label">{t('Geburtstag')}</span>
-            <input
-              className="wl-input"
-              placeholder={t('TT.MM.JJJJ oder TT.MM.')}
-              value={birthday}
-              readOnly={trashed}
-              aria-invalid={parsedBirthday === null}
-              aria-describedby={parsedBirthday === null ? 'wl-birthday-error' : undefined}
-              onChange={(e) => {
-                live.typeBirthday(e.target.value);
-                const b = parseBirthday(e.target.value);
-                if (b !== null) set('birthday', b);
-              }}
-              onBlur={() => {
-                if (parsedBirthday !== null) live.typeBirthday(formatBirthday(parsedBirthday));
-                void flush();
-              }}
-            />
-            {parsedBirthday === null && (
-              <span id="wl-birthday-error" className="wl-hint wl-hint--error">
-                {t('Datum nicht erkannt, z. B. 6.12.1980 oder 6.12. – gespeichert bleibt {value}.', {
-                  value: data.birthday ? formatBirthday(data.birthday) : t('kein Geburtstag'),
-                })}
-              </span>
-            )}
-          </label>
-          <label className="wl-field" data-field="note">
-            <span className="wl-label">{t('Notiz')}</span>
-            <textarea
-              className="wl-input wl-textarea"
-              value={data.note}
-              readOnly={trashed}
-              rows={4}
-              onChange={(e) => set('note', e.target.value)}
-              onBlur={() => void flush()}
-            />
-          </label>
+          <div className="wl-field-slot">
+            <label className="wl-field" data-field="birthday">
+              <span className="wl-label">{t('Geburtstag')}</span>
+              <input
+                className="wl-input"
+                placeholder={t('TT.MM.JJJJ oder TT.MM.')}
+                value={birthday}
+                readOnly={trashed}
+                aria-invalid={parsedBirthday === null}
+                aria-describedby={parsedBirthday === null ? 'wl-birthday-error' : undefined}
+                onChange={(e) => {
+                  live.typeBirthday(e.target.value);
+                  const b = parseBirthday(e.target.value);
+                  if (b !== null) set('birthday', b);
+                }}
+                onBlur={() => {
+                  if (parsedBirthday !== null) live.typeBirthday(formatBirthday(parsedBirthday));
+                  void flush();
+                }}
+              />
+              {parsedBirthday === null && (
+                <span id="wl-birthday-error" className="wl-hint wl-hint--error">
+                  {t('Datum nicht erkannt, z. B. 6.12.1980 oder 6.12. – gespeichert bleibt {value}.', {
+                    value: data.birthday ? formatBirthday(data.birthday) : t('kein Geburtstag'),
+                  })}
+                </span>
+              )}
+            </label>
+            {pick('birthday', 'Geburtstag')}
+          </div>
+          <div className="wl-field-slot">
+            <label className="wl-field" data-field="note">
+              <span className="wl-label">{t('Notiz')}</span>
+              <textarea
+                className="wl-input wl-textarea"
+                value={data.note}
+                readOnly={trashed}
+                rows={4}
+                onChange={(e) => set('note', e.target.value)}
+                onBlur={() => void flush()}
+              />
+            </label>
+            {pick('note', 'Notiz')}
+          </div>
         </fieldset>
+        {conflicts.dialog}
       </main>
       <aside className="wl-sidebar" aria-label={t('Zur Person')}>
         <section>

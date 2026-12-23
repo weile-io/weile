@@ -344,3 +344,100 @@ test('Menü des Editors liegt unter dem Dialog und ist gesperrt', async ({ page 
   await page.keyboard.press('Enter');
   await expect(item).toContainText('neue /');
 });
+
+/** Eine Notiz mit Konflikten an einem Absatz, einer Datei, an und tief in Zugeklapptem und am Titel; öffnet sie über „Zu entscheiden“. */
+async function openConflicts(page: Page, at: RegExp) {
+  await page.goto('/');
+  await page.waitForFunction(() => '__weileApi' in window);
+  await page.evaluate(async (status) => {
+    const api = (window as unknown as Win).__weileApi;
+    const { clash, titleClash } = await import(/* @vite-ignore */ `${location.origin}/src/test/conflicts.ts`);
+    const block = (id: string, type: string, text: string, props = {}, children: unknown[] = []) => ({ id, type, props, content: [{ type: 'text', text, styles: {} }], children }) as never;
+    const file = (url: string) => ({ id: 'datei', type: 'file', props: { name: 'Route.pdf', url }, children: [] }) as never;
+    const { id } = await api.createDocument('Europe/Berlin');
+    await api.setTitle(id, 'Zelten');
+    await api.saveDocument(id, [
+      block('oben', 'paragraph', 'Freitag'),
+      file('attachment:0'),
+      ...Array.from({ length: 40 }, (_, i) => block(`f${i}`, 'paragraph', `Zeile ${i}`)),
+      block('klappe', 'toggleListItem', 'Liste', {}, [block('innen', 'heading', 'Innen', { level: 2, isToggleable: true }, [block('tief', 'paragraph', 'Lampe')])]),
+    ]);
+    await clash(api, id, { oben: block('oben', 'paragraph', 'Samstag'), datei: file('attachment:1'), klappe: block('klappe', 'toggleListItem', 'Liste dort'), tief: block('tief', 'paragraph', 'Batterien') }, { oben: block('oben', 'paragraph', 'Sonntag'), datei: file('attachment:2'), klappe: block('klappe', 'toggleListItem', 'Liste hier'), tief: block('tief', 'paragraph', 'Kerze') });
+    await titleClash(api, id, 'Zelten am See', 'Zelten im Wald');
+    api.emit('documents-changed');
+    api.putSync(status);
+  }, syncStatus());
+  await page.getByRole('button', { name: 'Weitere Aktionen', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Sync' }).click();
+  await page.getByRole('region', { name: 'Zu entscheiden' }).getByRole('button', { name: at }).click();
+  await expect(page.getByText('5 Stellen auf zwei Geräten geändert')).toBeVisible();
+}
+const deciding = (page: Page) => page.getByRole('dialog', { name: 'Auf zwei Geräten geändert' });
+const strip = (page: Page, id: string) =>
+  page.evaluate((id) => {
+    const content = [...document.querySelectorAll(`.wl-editor .bn-block[data-id="${id}"] .bn-block-content`)][0];
+    const [r, after] = [content.getBoundingClientRect(), getComputedStyle(content, '::after')];
+    return { x: r.right + 10, y: r.top + r.height / 2, there: after.cursor === 'pointer' && after.display !== 'none', hit: document.elementFromPoint(r.right + 10, r.top + r.height / 2) === content };
+  }, id);
+
+test('Konflikt in Zugeklapptem: Der Sprung klappt auf und zeigt ihn; der Strich dort öffnet den Dialog', async ({ page }) => {
+  await openConflicts(page, /Kerze/);
+  await expect(page.locator('.wl-editor .bn-block[data-id="tief"]')).toBeInViewport();
+  await page.waitForTimeout(300);
+  const { x, y, there, hit } = await strip(page, 'tief');
+  expect([there, hit]).toEqual([true, true]);
+  await page.mouse.click(x, y);
+  await expect(deciding(page)).toContainText('Kerze');
+  await deciding(page).getByRole('button', { name: 'Diese Fassung nehmen' }).nth(1).click();
+  await expect(page.locator('.wl-editor .bn-block[data-id="tief"]')).toContainText('Batterien');
+  await expect(page.getByText('Auf einem anderen Gerät geändert')).toHaveCount(0);
+});
+
+test('Strich: auch an Datei und Aufklappbarem, verschiebt nichts und fehlt beim Kopieren und Drucken', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openConflicts(page, /Sonntag/);
+  await expect(page.locator('.wl-editor .bn-block[data-id="datei"]')).toBeVisible();
+  await expect.poll(async () => (await strip(page, 'datei')).there).toBe(true);
+  expect((await strip(page, 'klappe')).there).toBe(true);
+  expect((await strip(page, 'f0')).there).toBe(false);
+  // Gleiche Lage und Größe mit und ohne den Stil.
+  const moved = await page.evaluate(() => {
+    const boxes = () => JSON.stringify([...document.querySelectorAll('.wl-editor .bn-block-content')].map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
+    const css = [...document.querySelectorAll('style')].find((s) => s.textContent!.includes('[data-id="datei"]'))!;
+    const [text, before] = [css.textContent, boxes()];
+    css.textContent = '';
+    const without = boxes();
+    css.textContent = text;
+    return before !== without;
+  });
+  expect(moved).toBe(false);
+  await page.locator('.wl-editor .bn-block[data-id="oben"] .bn-inline-content').click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Control+c');
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return (await Promise.all(item.types.map(async (type) => (await item.getType(type)).text()))).join('\n');
+  });
+  expect(copied).toContain('Sonntag');
+  expect(copied).not.toMatch(/conflict|Samstag|Geräten/);
+  await page.emulateMedia({ media: 'print' });
+  expect((await strip(page, 'oben')).there).toBe(false);
+});
+
+test('Dialog mit der Tastatur: Fokus bleibt darin und kommt zurück; der Kopplungscode liegt darüber', async ({ page }) => {
+  await openConflicts(page, /Titel/);
+  const pick = page.getByRole('button', { name: 'Titel: Fassung wählen' });
+  await pick.focus();
+  await page.keyboard.press('Enter');
+  await expect(deciding(page)).toContainText('5 von 5 · Titel');
+  for (let i = 0; i < 9; i++) {
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => !!document.activeElement?.closest('.wl-conflict'))).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(deciding(page)).toHaveCount(0);
+  await expect(pick).toBeFocused();
+  await page.keyboard.press('Enter');
+  await askCode(page);
+  expect(await page.evaluate(() => [...document.querySelectorAll('.wl-connect:not(.wl-conflict)')].some((d) => { const r = d.getBoundingClientRect(); return d.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 30)); }))).toBe(true);
+});

@@ -112,8 +112,21 @@ const FIELD_LABELS: [keyof PersonData, string][] = [
   ['note', 'Notiz'],
 ];
 
+/** Bezeichnung eines Felds wie im Formular (`objectKind: 'person'`, `target` eines Konflikts). */
+export const personFieldLabel = (field: string): string => t(FIELD_LABELS.find(([f]) => f === field)?.[1] ?? field);
+
+/** Wie `field_text` im Kern: ein Feld als Text, bei Listen eine Zeile je Eintrag. */
+export function fieldText(value: unknown): string {
+  if (!Array.isArray(value)) return typeof value === 'string' ? value : '';
+  const line = (row: Record<string, string | undefined>) => {
+    const values = ['value', 'street', 'postalCode', 'city', 'region', 'country'].map((k) => row[k]).filter(Boolean).join(', ');
+    return row.label ? `${row.label}: ${values}` : values;
+  };
+  return value.map(line).join('\n');
+}
+
 /** Textfelder, deren alte und neue Werte im Verlauf direkt gezeigt werden. */
-const SCALAR: (keyof PersonData)[] = ['prefix', 'firstName', 'lastName', 'nickname', 'company', 'department', 'jobTitle', 'birthday'];
+export const SCALAR: (keyof PersonData)[] = ['prefix', 'firstName', 'lastName', 'nickname', 'company', 'department', 'jobTitle', 'birthday'];
 
 export interface FieldChange {
   field: keyof PersonData;

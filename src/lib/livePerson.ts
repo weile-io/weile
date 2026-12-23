@@ -72,7 +72,10 @@ interface Ui {
   onVersion: () => void;
   /** Endgültig gelöscht; `unsaved`: Hier stand noch Ungespeichertes, jetzt in `unsavedTexts`. */
   onPurged: (unsaved: boolean) => void;
-  onSaved: (person: Person) => void;
+  /** `behind`: Sie ging nicht vom neuesten Stand aus; daraus kann ein Konflikt geworden sein. */
+  onSaved: (person: Person, behind: boolean) => void;
+  /** Ein Stand ist geladen, der nicht von hier kommt. */
+  onLoaded: () => void;
   onError: (message: string) => void;
 }
 
@@ -169,7 +172,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
       // Für die Bibliothek unverändert (ein Leerzeichen, eine leere Zeile): Dann kann ein anderer Wert von dort kommen.
       const [sent, now] = [normalizePerson(input), personData(p)];
       const sure = keys.filter((k) => !same(sent[k], base.before[k]) || same(now[k], sent[k]));
-      ui.onSaved(p);
+      ui.onSaved(p, base !== newest);
       if (!take(p, sure)) stale = true;
       open = open.filter((k) => !keys.includes(k));
     }
@@ -231,6 +234,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
         const seen = turn;
         const p = await api.getPerson(id);
         if (gone || closed) break;
+        ui.onLoaded();
         if (turn !== seen) stale = true;
         else if (!take(p)) {
           stale = true;
@@ -298,7 +302,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     /** Neuer Stand nach „Wiederherstellen“. */
     refresh: async () => {
       const p = await api.getPerson(id);
-      ui.onSaved(p);
+      ui.onSaved(p, true);
       take(p);
     },
     /** Hier in den Papierkorb gelegt: Was sich nicht speichern ließ, holt sie nicht wieder heraus, bleibt aber aufgehoben. */

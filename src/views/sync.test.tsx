@@ -5,6 +5,7 @@ import type { SyncStatus } from '../api/types';
 import { App } from '../App';
 import { setLang } from '../i18n';
 import { HOUR, MINUTE } from '../lib/time';
+import { personClash } from '../test/conflicts';
 import { appMenu } from '../test/menu';
 import { peer, report, syncError, syncOff, syncStatus } from '../test/sync';
 import { SyncView } from './SyncView';
@@ -340,11 +341,16 @@ describe('Geräte', () => {
     window.removeEventListener('keydown', outside);
   });
 
-  it('nennt offene Konflikte und Löschfragen als Zahl', async () => {
-    await show(syncStatus({ peers: [synced()], openConflicts: 3, openQuestions: 1 }));
+  it('listet, was zu entscheiden ist, und nennt Löschfragen als Zahl', async () => {
+    const { api } = await show(null);
+    await act(async () => {
+      await personClash(api, { company: 'Dort' }, { company: 'Hier' });
+      api.putSync(syncStatus({ peers: [synced()], openQuestions: 1 }));
+    });
     // Direkt unter der Zustandszeile, nicht zwischen den Hinweisen.
-    expect(document.querySelector('.wl-sync__line')!.nextElementSibling).toHaveTextContent('3 Stellen');
-    expect(screen.getByText(/3 Stellen wurden auf zwei Geräten geändert/)).toBeInTheDocument();
+    const list = document.querySelector('.wl-sync__line')!.nextElementSibling as HTMLElement;
+    expect(list).toBe(screen.getByRole('region', { name: 'Zu entscheiden' }));
+    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['Anna BergerFirma: Hier']);
     expect(screen.getByText('Eine Notiz wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleibt, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.')).toBeInTheDocument();
   });
 

@@ -124,6 +124,52 @@ describe('Konflikte', () => {
     expect((await api.syncConflicts(person))[0].sides.map((s) => s.device)).toEqual(['Mac', 'Laptop']);
   });
 
+  // Beobachtet am Kern: Ein Gerät steht für die ganze Fassung, nicht für das strittige Feld.
+  const devices = (v: { sides: { device: string | null }[] }) => v.sides.map((x) => x.device);
+
+  it('wer den Block sonst ändert, steht an der gezeigten Seite, auch wenn der Text von dort ist', async () => {
+    await textConflict();
+    api.testing.foreignEdit(id, [task('a', 'hier', true), task('b', 'zwei')], 'Laptop');
+    expect([(await only()).fields, devices(await only())]).toEqual([['content'], ['Laptop', 'Laptop']]);
+    await api.saveDocument(id, [task('a', 'hier'), task('b', 'zwei')]);
+    expect(devices(await only())).toEqual([null, 'Laptop']);
+  });
+
+  it('nach „Behalten“ stehen beide Texte als Fassungen dieses Geräts zur Wahl', async () => {
+    const { heads, blocks: before } = await api.getDocument(id);
+    api.testing.foreignEdit(id, [before[1]], 'Mac');
+    await api.saveDocument(id, before, { meta: heads.meta, edited: [{ id: 'a', heads: heads.blocks.a, before: task('a', 'null') }], removed: [], structure: null });
+    await textConflict();
+    api.testing.foreignEdit(id, [task('a', 'hier', true), before[1]], 'Laptop');
+    const v = await only();
+    expect([v.conflict.kind, devices(v)]).toEqual(['deleted', ['Laptop', 'Mac']]);
+    await api.syncResolveConflict(v, v.sides[0].uid);
+    const left = await only();
+    expect([left.conflict.kind, left.fields, devices(left)]).toEqual(['edit', ['content'], [null, null]]);
+    expect(left.sides[1].at).toBeGreaterThan(v.sides[1].at);
+  });
+
+  it('Personen: Ein anderes Feld und die Wahl eines Felds ändern, wer an einer Seite steht', async () => {
+    const both = async (): Promise<string> => {
+      const { id: person } = await api.createPerson(completePerson({ firstName: 'Anna' }));
+      const shown = await api.getPerson(person);
+      api.testing.foreignPerson(person, { company: 'cB', note: 'nB' }, 'Laptop');
+      await api.updatePerson(person, { ...personData(shown), company: 'cA', note: 'nA' }, { before: personData(shown), heads: shown.heads });
+      return person;
+    };
+    for (const side of [0, 1]) {
+      const person = await both();
+      const views = () => api.syncConflicts(person);
+      expect((await views()).map(devices)).toEqual([[null, 'Laptop'], [null, 'Laptop']]);
+      api.testing.foreignPerson(person, { firstName: 'Anne' }, 'Laptop');
+      expect((await views()).map(devices)).toEqual([['Laptop', 'Laptop'], ['Laptop', 'Laptop']]);
+      const note = (await views()).find((v) => v.conflict.target === 'note')!;
+      await api.syncResolveConflict(note, note.sides[side].uid);
+      // Neu geschrieben wird nur die Fassung, in der noch der andere Wert stand.
+      expect((await views()).map(devices)).toEqual([side === 0 ? ['Laptop', null] : [null, 'Laptop']]);
+    }
+  });
+
   it('im Papierkorb steht nichts zur Wahl, und die alte Ansicht holt nichts heraus', async () => {
     api.putSync(syncStatus());
     await textConflict();
@@ -172,6 +218,22 @@ describe('Konflikte', () => {
     expect(sync).toHaveBeenCalledTimes(1);
     expect((await api.syncStatus())!.openConflicts).toBe(0);
   });
+});
+
+it('Papierkorb: hinein und heraus meldet, dass sich die Zahl geändert hat', async () => {
+  const { id: person } = await api.createPerson(completePerson({ firstName: 'Anna' }));
+  const sync = vi.fn();
+  api.onSyncChanged(sync);
+  await api.trash(id);
+  expect(sync).toHaveBeenCalledTimes(1);
+  await api.restore(id);
+  expect(sync).toHaveBeenCalledTimes(2);
+  await api.trashPerson(person);
+  await api.restorePerson(person);
+  expect(sync).toHaveBeenCalledTimes(4);
+  // Speichern meldet nichts.
+  await api.saveDocument(id, [task('a', 'eins!'), task('b', 'zwei')]);
+  expect(sync).toHaveBeenCalledTimes(4);
 });
 
 describe('Löschfragen', () => {

@@ -2,6 +2,7 @@
 // Fingerabdruck (`seen`), und beantwortet wird nur, was noch genauso da steht.
 import { t } from '../i18n';
 import { exactKey } from '../lib/blocks';
+import { fieldText } from '../lib/people';
 import { blockOf, changedFields, type Fields, type Other } from './memoryMarks';
 import type { ConflictSide, ConflictView, PurgeQuestionView, SyncConflict, SyncObject } from './types';
 
@@ -49,18 +50,8 @@ interface Library {
   object: (o: SyncObject) => { title: string; state: string; at: number; trashed: boolean } | null;
   /** Felder eines Blocks, `{ title }` oder die Angaben der Person; `null`: Den Block gibt es nicht. */
   fields: (kind: Kind, id: string, target: string) => Fields | null;
-  /** Wer die jetzigen Werte dieser Felder zuletzt schrieb (`null`: dieses Gerät); ohne `keys` irgendeines. */
-  writer: (kind: Kind, id: string, target: string, keys?: string[]) => string | null;
-}
-
-/** Wie `field_text` im Kern. */
-function fieldText(value: unknown): string {
-  if (!Array.isArray(value)) return typeof value === 'string' ? value : '';
-  const line = (row: Record<string, string | undefined>) => {
-    const values = ['value', 'street', 'postalCode', 'city', 'region', 'country'].map((k) => row[k]).filter(Boolean).join(', ');
-    return row.label ? `${row.label}: ${values}` : values;
-  };
-  return value.map(line).join('\n');
+  /** Wer zuletzt daran schrieb, gleich welches Feld (`null`: dieses Gerät). */
+  writer: (kind: Kind, id: string, target: string) => string | null;
 }
 
 const deviceId = (name: string | null) => (name === null ? 'dev-here' : `dev-${name}`);
@@ -101,7 +92,7 @@ export function memoryReview(library: Library) {
       text: o.kind === 'block' ? null : fieldText(fields?.[o.target]),
     });
     const results: Fields[] = [now];
-    const sides = [side('v0', null, object.at, now)];
+    const sides = [side('v0', library.writer(o.kind, o.id, o.target), object.at, now)];
     if (deletions.length) sides.push(side(deletions[0].uid, deletions[0].device, deletions[0].at, null));
     else
       for (const v of o.others) {
@@ -112,7 +103,6 @@ export function memoryReview(library: Library) {
       }
     if (sides.length < 2) return null;
     const fields = deletions.length ? [] : [...new Set(results.slice(1).flatMap((r) => changedFields(now, r)))].sort();
-    sides[0].device = library.writer(o.kind, o.id, o.target, deletions.length ? undefined : fields);
     const conflict: SyncConflict = {
       objectKind: o.kind,
       objectId: o.id,
@@ -141,18 +131,32 @@ export function memoryReview(library: Library) {
         return key(a) < key(b) ? -1 : 1;
       });
 
-  /** Prüft die Wahl. Ergebnis: Felder, die jetzt gelten sollen, `null`: löschen; bei `v0` bleibt alles. */
-  const choose = (c: SyncConflict, seen: string, uid: string): { values: Fields | null } => {
+  /**
+   * Prüft die Wahl. Ergebnis: Felder, die jetzt gelten sollen, `null`: löschen; bei `v0` bleibt alles. `kept`: Der
+   * Block wird unverändert neu geschrieben.
+   */
+  const choose = (c: SyncConflict, seen: string, uid: string): { values: Fields | null; kept: boolean } => {
     const o = open.find((x) => x.kind === c.objectKind && x.id === c.objectId && x.target === c.target);
     const now = o && view(o);
     if (!o || !now) throw settled();
     if (now.seen !== seen || objectOf(o)?.trashed) throw changed();
     if (!now.sides.some((s) => s.uid === uid)) throw failure('other', `Ungültig: Fassung ${uid} gehört nicht zu diesem Konflikt`);
-    // „Behalten“ löst nur die Löschung ab.
-    const left = uid === 'v0' && now.conflict.kind === 'deleted' ? o.others.filter((v) => v.values !== null) : [];
-    if (left.length) o.others = left;
+    const kept = uid === 'v0' && now.conflict.kind === 'deleted';
+    const picked = o.others.find((v) => v.uid === uid);
+    const rewrite = (v: Variant) => Object.assign(v, { device: null, at: library.now() });
+    // „Behalten“ löst nur die Löschung ab und schreibt jede lebende Fassung von hier aus neu.
+    const left = kept ? o.others.filter((v) => v.values !== null) : [];
+    if (left.length) o.others = left.map(rewrite);
     else open = open.filter((x) => x !== o);
-    return { values: uid === 'v0' ? {} : o.others.find((v) => v.uid === uid)!.values };
+    // Eine Person hat je Gerät eine Fassung mit allen Feldern: Neu geschrieben wird, wo noch ein anderer Wert stand.
+    if (o.kind === 'person') {
+      const current = library.fields(o.kind, o.id, o.target)!;
+      const valueOf = (v: Variant | undefined) => ({ ...current, ...v?.values })[o.target];
+      const [value, there] = [valueOf(picked), new Map(o.others.map((v) => [v.device, valueOf(v)]))];
+      const same = (device: string | null) => exactKey(there.has(device) ? there.get(device) : current[o.target]) === exactKey(value);
+      for (const x of open) if (x.kind === o.kind && x.id === o.id) x.others.filter((v) => !same(v.device)).forEach(rewrite);
+    }
+    return { values: picked ? picked.values : {}, kept };
   };
 
   const questionSeen = (q: Question) => JSON.stringify([q.uid, library.object(q.target)?.state]);

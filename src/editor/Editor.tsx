@@ -25,6 +25,7 @@ import { DuePicker } from '../components/DuePicker';
 import type { AdoptedOver, BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
 import { applyTaskEdit, blockKey, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
 import { adoptedOver, editBase, mergedBase, savedBase, saveBase, toSend, type EditBase } from '../lib/editBase';
+import { onlyChoice, type OwnChoice } from '../lib/conflicts';
 import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
@@ -37,6 +38,10 @@ import { plainText } from './plainText';
 import { popoverPosition, popoverRoot, schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
+const NO_CONFLICTS: readonly string[] = [];
+
+/** Der Inhalt eines Blocks ohne seine Kinder; bei aufklappbaren und eigenen Blöcken (Datei, Bild) liegt er tiefer. */
+const contentOf = (id: string) => ['', ' > .react-renderer', ' > .bn-toggle-wrapper > .bn-toggle-slot'].map((inner) => `.wl-editor .bn-block[data-id="${CSS.escape(id)}"]${inner} > .bn-block-content`);
 
 interface Props {
   api: WeileApi;
@@ -56,8 +61,13 @@ interface Props {
   onError?: (message: string) => void;
   /** Eine Speicherung brachte mehr zurück als das Gesendete; der Editor übernimmt die Blöcke selbst. */
   onMerged?: (merged: MergedDocument) => void;
-  /** Der Editor hat einen Stand der Bibliothek übernommen; `changed`: Man sieht jetzt etwas, das nicht hier eingegeben wurde. `over`: für `syncAdoptedFrom`. */
-  onAdopted?: (changed: boolean, over: AdoptedOver) => void;
+  /**
+   * Der Editor hat einen Stand der Bibliothek übernommen; `changed`: Man sieht jetzt etwas, das nicht hier eingegeben
+   * wurde. `over`: für `syncAdoptedFrom`; `null`: Es war nur die eigene Wahl (`ownChoice`).
+   */
+  onAdopted?: (changed: boolean, over: AdoptedOver | null) => void;
+  /** Hier gewählte Fassung eines Blocks, bis der Editor sie zeigt; dann `null`. */
+  ownChoice?: { current: OwnChoice | null };
   /** Der bearbeitbare Editor ist da bzw. (`null`) wieder weg. */
   onLive?: (editor: LiveEditor | null) => void;
   /** Das Speichern beim Schließen des Editors scheiterte; der Text steht danach nirgends mehr. */
@@ -71,6 +81,9 @@ interface Props {
   highlight?: string[];
   /** Blöcke, die als entfernt markiert werden (durchgestrichen, nur in der Historie). */
   removed?: string[];
+  /** Blöcke, an denen zwischen Fassungen zu wählen ist: ein Strich am Rand, der `onConflict` öffnet. */
+  conflicts?: readonly string[];
+  onConflict?: (blockId: string) => void;
   /** Block, zu dem beim Öffnen gesprungen wird (Cursor ans Ende, kurz hervorgehoben). */
   focusBlockId?: string;
   /** Wird mit einer Funktion belegt, die ausstehende Änderungen sofort speichert. */
@@ -142,6 +155,9 @@ export function Editor({
   editable = true,
   highlight = [],
   removed = [],
+  conflicts = NO_CONFLICTS,
+  onConflict,
+  ownChoice,
   focusBlockId,
   flushRef,
   onBlockHistory,
@@ -211,6 +227,18 @@ export function Editor({
   const changes = useRef<(() => void)[]>([]);
   const dragging = useRef((): boolean => false);
 
+  /** Kam alles, was seit `before` anders ist, von der eigenen Wahl? Zeigt der Editor sie, ist sie erledigt. */
+  const chosen = useRef((_before: BlockJson[]): boolean => false);
+  chosen.current = (before) => {
+    if (!ownChoice?.current) return false;
+    const { id, block } = ownChoice.current;
+    const now = editor.document as unknown as BlockJson[];
+    const there = editor.getBlock(id) as unknown as BlockJson | undefined;
+    const choice = { id, block: block && asShown(editor, [{ ...block, id, children: [] }], [])[0] };
+    if (choice.block ? there && blockKey(there) === blockKey(choice.block) : !there) ownChoice.current = null;
+    return onlyChoice(before, now, choice);
+  };
+
   /** Übernimmt, was wartet, sobald es nicht stört, und danach die Änderungen von außen. Sonst versucht es das später wieder. */
   const adopt = useRef(() => {});
   adopt.current = () => {
@@ -233,10 +261,11 @@ export function Editor({
         const blocks = asShown(editor, merged.blocks, live);
         const { steps, kept } = liveMerge(sent, live, blocks, answer ? null : base.current.pairs);
         if (steps.length) quietly(() => holdScroll(editor.domElement, () => applySteps(editor, steps)));
+        const own = steps.length > 0 && chosen.current(live);
         base.current = mergedBase(base.current, { blocks, raw: merged.blocks, heads: merged.heads }, kept);
         const over = adoptedOver(seen.current ?? base.current, base.current);
         seen.current = base.current;
-        cbs.current.onAdopted?.(steps.length > 0, over);
+        cbs.current.onAdopted?.(steps.length > 0, own ? null : over);
       } catch (e) {
         // Nicht darstellbar: Die Paare bleiben, also überschreibt die nächste Speicherung nichts davon.
         cbs.current.onError?.(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
@@ -577,6 +606,9 @@ export function Editor({
     editor.setTextCursorPosition(focusBlockId, 'end');
     editor.focus();
     const el = document.querySelector(`.wl-editor [data-id="${CSS.escape(focusBlockId)}"]`);
+    // In Zugeklapptem wäre er nicht zu sehen.
+    for (let up = el?.parentElement?.closest('.bn-toggle-wrapper'); up; up = up.parentElement?.closest('.bn-toggle-wrapper'))
+      up.querySelector<HTMLElement>(':scope > .bn-toggle-button[aria-expanded="false"]')?.click();
     el?.scrollIntoView?.({ block: 'center' });
     setFlash(focusBlockId);
     const timer = setTimeout(() => setFlash(null), 2500);
@@ -599,6 +631,13 @@ export function Editor({
   const highlightCss = highlight
     .map((id) => `.wl-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
     .join(',\n');
+  // Der Strich liegt rechts neben dem Text: Links öffnet sich das Seitenmenü. Als Stil gehört er nicht zum Inhalt.
+  const conflictCss = conflicts.flatMap(contentOf);
+  const strip = (e: React.MouseEvent): string | null => {
+    if (!conflicts.length || !onConflict || !(e.target instanceof Element) || !e.target.matches('.bn-block-content')) return null;
+    const id = e.target.closest('.bn-block[data-id]')?.getAttribute('data-id');
+    return id && conflicts.includes(id) && e.clientX >= e.target.getBoundingClientRect().right ? id : null;
+  };
   const removedCss = removed.map((id) => `.wl-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`).join(',\n');
 
   return (
@@ -610,6 +649,16 @@ export function Editor({
       slashMenu={false}
       sideMenu={!onBlockHistory}
       className={editable ? 'wl-editor' : 'wl-editor wl-editor--readonly'}
+      // Vor dem Editor: Der setzte sonst den Cursor in den Block.
+      onMouseDownCapture={(e) => {
+        if (strip(e) === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onClickCapture={(e) => {
+        const id = strip(e);
+        if (id !== null) onConflict!(id);
+      }}
       onKeyDownCapture={(e) => {
         // Strg/⌘+Umschalt+H: Verlauf des Blocks, in dem der Cursor steht.
         if (onBlockHistory && editable && (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
@@ -621,7 +670,12 @@ export function Editor({
     >
       {onBlockHistory && <SideMenuController sideMenu={sideMenu} />}
       {flash && (
-        <style>{`.wl-editor [data-id="${CSS.escape(flash)}"] > .bn-block-content { animation: wl-flash 2.5s ease-out; border-radius: 6px; }`}</style>
+        <style>{`${contentOf(flash).join(',')} { animation: wl-flash 2.5s ease-out; border-radius: 6px; }`}</style>
+      )}
+      {conflictCss.length > 0 && (
+        <style>{`${conflictCss.join(',')} { position: relative; }
+${conflictCss.map((c) => `${c}::after`).join(',')} { content: ''; position: absolute; top: 0; bottom: 0; left: 100%; width: 24px; cursor: pointer; background: linear-gradient(var(--conflict), var(--conflict)) 8px 50% / 4px calc(100% - 4px) no-repeat; }
+@media print { ${conflictCss.map((c) => `${c}::after`).join(',')} { display: none; } }`}</style>
       )}
       {highlightCss && <style>{`${highlightCss} { background: var(--changed-bg); border-radius: 6px; }`}</style>}
       {removedCss && (

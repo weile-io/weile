@@ -581,14 +581,32 @@ fn archive_closed_tasks<R: tauri::Runtime>(
     result
 }
 
-#[tauri::command(async)]
-fn trash(db: WriteDb, id: String) -> WriteResult<DocumentMeta> {
-    write(&db, |s| s.trash(&id, now()))
+/// Im Papierkorb steht nichts zur Wahl: Hinein und heraus ändert sich, wie viel zu entscheiden ist. Ohne laufenden
+/// Abgleich meldet das sonst niemand.
+fn conflicts_changed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let _ = tauri::Emitter::emit(app, sync::EVENT_CHANGED, ());
 }
 
 #[tauri::command(async)]
-fn restore(db: WriteDb, id: String) -> WriteResult<DocumentMeta> {
-    write(&db, |s| s.restore(&id, now()))
+fn trash<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    id: String,
+) -> WriteResult<DocumentMeta> {
+    let result = write(&db, |s| s.trash(&id, now()))?;
+    conflicts_changed(&app);
+    Ok(result)
+}
+
+#[tauri::command(async)]
+fn restore<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    id: String,
+) -> WriteResult<DocumentMeta> {
+    let result = write(&db, |s| s.restore(&id, now()))?;
+    conflicts_changed(&app);
+    Ok(result)
 }
 
 #[tauri::command(async)]
@@ -1277,13 +1295,25 @@ fn document_people(db: Db, id: String) -> CmdResult<Vec<MentionedPerson>> {
 }
 
 #[tauri::command(async)]
-fn trash_person(db: WriteDb, id: String) -> WriteResult<Person> {
-    write(&db, |s| s.trash_person(&id, now()))
+fn trash_person<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    id: String,
+) -> WriteResult<Person> {
+    let result = write(&db, |s| s.trash_person(&id, now()))?;
+    conflicts_changed(&app);
+    Ok(result)
 }
 
 #[tauri::command(async)]
-fn restore_person(db: WriteDb, id: String) -> WriteResult<Person> {
-    write(&db, |s| s.restore_person(&id, now()))
+fn restore_person<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    id: String,
+) -> WriteResult<Person> {
+    let result = write(&db, |s| s.restore_person(&id, now()))?;
+    conflicts_changed(&app);
+    Ok(result)
 }
 
 #[tauri::command(async)]

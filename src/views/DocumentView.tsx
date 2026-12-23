@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 
 import type { AdoptedOver, BlockJson, WeileApi, DocumentKind, DocumentMeta, HistoryPoint, LoadedDocument, MergedDocument } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
+import { ConflictButton, ConflictLine, useConflicts } from '../components/ConflictDialog';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { CopyUnsaved } from '../components/CopyUnsaved';
 import { useForeignHint } from '../components/ForeignHint';
@@ -13,6 +14,7 @@ import { SaveButton } from '../components/SaveButton';
 import { hasFiles } from '../lib/attachments';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
+import type { OwnChoice } from '../lib/conflicts';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 import { isPending, keepLost, markFailed, markPending, markSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
@@ -58,6 +60,10 @@ interface Props {
   onKind?: (kind: DocumentKind) => void;
   /** Großen Graphen öffnen (Knoten hervorgehoben). */
   onOpenGraph?: (focus: string) => void;
+  /** Kommt das Ereignis, das gerade eintrifft, vom eigenen Speichern? (Nur im Notizfenster.) */
+  isEcho?: () => boolean;
+  /** Über der Ansicht liegt ein Dialog: Darunter ist nichts zu bedienen. */
+  onCover?: (covered: boolean) => void;
 }
 
 interface PastState {
@@ -88,7 +94,7 @@ export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side, onKind, onOpenGraph }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
@@ -128,24 +134,66 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   // Titel und Marke sind ein Paar, das nur zusammen ersetzt wird. Dieselbe Marke nennt der Editor beim Speichern.
   const titleBase = useRef({ before: '', heads: '' });
   const titleSaving = useRef<Promise<void> | null>(null);
+  // Hier gewählte Fassungen: Dass sie erscheinen, ist keine Änderung von anderswo.
+  const ownBlock = useRef<OwnChoice | null>(null);
+  const ownTitle = useRef<string | null>(null);
   /** Die Marke davor, wenn danach ein anderer Titel zu sehen ist. */
   const adoptTitle = useCallback((next: string, heads: string): AdoptedOver | null => {
     if (pendingTitle.current !== null || titleSaving.current) return null; // wird hier bearbeitet: `flushTitle` übernimmt danach
     const { before, heads: over } = titleBase.current;
     titleBase.current = { before: next, heads };
     setTitle(next);
+    const own = ownTitle.current === next;
+    if (own) ownTitle.current = null;
     // `titleRef` folgt erst mit dem nächsten Rendern.
-    return next !== titleRef.current && next !== before ? { meta: over, blocks: {} } : null;
+    return next !== titleRef.current && next !== before && !own ? { meta: over, blocks: {} } : null;
   }, []);
 
+  // Wo zwischen Fassungen zu wählen ist. Solange etwas ankam, das der Editor noch nicht übernommen hat, kann die nächste
+  // Speicherung daraus einen Konflikt machen (`behind`). Sonst fragt das Speichern nicht nach. Gezählt wird, was ankam,
+  // was davon im zuletzt geladenen Stand steckt und was der Editor zeigt.
+  const news = useRef({ arrived: 0, loaded: 0, shown: 0 });
+  const merging = useRef(false); // die Antwort einer Speicherung wartet noch auf den Editor
+  const behind = () => news.current.shown < news.current.arrived;
+  const echo = useRef(isEcho);
+  echo.current = isEcho;
+  const flushTitleRef = useRef((): Promise<void> => Promise.resolve());
+  const conflicts = useConflicts({
+    api,
+    id,
+    readOnly: !doc || doc.deletedAt !== null || points !== null,
+    save: async () => {
+      await flushRef.current?.();
+      await flushTitleRef.current();
+      return !isPending(`doc:${id}`, `title:${id}`);
+    },
+    onOwn: (chosen) => {
+      const { view, side } = chosen ?? {};
+      ownBlock.current = view?.conflict.objectKind === 'block' ? { id: view.conflict.target, block: side!.block } : null;
+      ownTitle.current = view?.conflict.objectKind === 'document' ? side!.text : null;
+    },
+    onError,
+    onCover,
+    focusBack: (target) => pane.current?.querySelector<HTMLElement>(target === 'title' ? '.wl-title' : '.bn-editor')?.focus({ preventScroll: true }),
+  });
+  const { load: loadConflicts, any: anyConflicts } = conflicts;
+  const pane = useRef<HTMLElement>(null);
+
   /** Der einzige Weg, einen Stand zu laden, den der Editor danach zeigt. */
-  const load = useCallback(() => api.getDocument(id, { forEditor: true }), [api, id]);
+  const load = useCallback(async () => {
+    const { arrived } = news.current;
+    const d = await api.getDocument(id, { forEditor: true });
+    news.current.loaded = arrived;
+    return d;
+  }, [api, id]);
   /** Diesen Stand zeigen; baut den Editor neu auf, wenn sich `editorKey` oder der Papierkorb ändert. */
   const show = useCallback((d: LoadedDocument) => {
     setDoc(d);
     setMeta(d);
     adoptTitle(d.title, d.heads.meta);
-  }, [adoptTitle]);
+    news.current.shown = news.current.loaded;
+    loadConflicts();
+  }, [adoptTitle, loadConflicts]);
 
   useEffect(() => {
     let alive = true;
@@ -198,6 +246,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           if (pendingTitle.current === null && titleRef.current !== m.title) setTitle(m.title);
         }
         if (pendingTitle.current === null) markSaved(`title:${id}`);
+        if (behind() || anyConflicts()) loadConflicts();
       })
       .catch((e) => {
         titleSaving.current = null;
@@ -209,7 +258,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       });
     titleSaving.current = saving;
     return trackSave(saving, id);
-  }, [api, id, onError]);
+  }, [api, id, onError, loadConflicts, anyConflicts]);
+  flushTitleRef.current = flushTitle;
 
   useEffect(() => {
     gone.current = false;
@@ -252,8 +302,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           stale.current = true;
           break;
         }
+        const late = behind();
         const { doc: d, clean } = await editor.refresh(load);
         if (gone.current) break;
+        if (late) loadConflicts();
         if (live.current !== editor) {
           stale.current = true;
           continue;
@@ -277,7 +329,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     } finally {
       looking.current = false;
     }
-  }, [adoptTitle, flushTitle, load, show, showHint]);
+  }, [adoptTitle, flushTitle, load, loadConflicts, show, showHint]);
   const onLive = useCallback(
     (editor: LiveEditor | null) => {
       live.current = editor;
@@ -293,6 +345,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       api.onDocumentsChanged((changed) => {
         if (changed && changed !== id) return;
         foreign.current = true;
+        if (!echo.current?.()) news.current.arrived++;
         if (historyRef.current) stale.current = true;
         else void look();
       }),
@@ -320,22 +373,29 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const onSaved = useCallback(
     (deferred?: boolean) => {
       catchUp();
+      if (behind() || anyConflicts()) loadConflicts();
+      // Kam nichts Fremdes zurück, ging die Speicherung vom geladenen Stand aus.
+      if (!merging.current) news.current.shown = news.current.loaded;
       if (!deferred) return refreshAfterSave();
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
       refreshTimer.current = setTimeout(refreshAfterSave, CONTEXT_REFRESH_DELAY_MS);
     },
-    [refreshAfterSave, catchUp],
+    [refreshAfterSave, catchUp, loadConflicts, anyConflicts],
   );
   const onAdopted = useCallback(
-    (changed: boolean, over: AdoptedOver) => {
+    (changed: boolean, over: AdoptedOver | null) => {
+      merging.current = false;
+      news.current.shown = news.current.loaded;
       if (!changed) return void (foreign.current = false); // nur das eigene Speichern
-      showHint(over);
+      if (over) showHint(over);
+      else foreign.current = false; // nur die eigene Wahl
       refreshAfterSave();
     },
     [showHint, refreshAfterSave],
   );
   const onMerged = useCallback(
     (m: MergedDocument) => {
+      merging.current = true;
       const over = adoptTitle(m.title, m.heads.meta);
       if (over) showHint(over);
     },
@@ -525,6 +585,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     setRefreshKey((k) => k + 1);
   };
 
+  const conflictBlocks = conflicts.views.filter((v) => v.conflict.objectKind === 'block').map((v) => v.conflict.target);
+
   // Aus demselben Laden wie die Blöcke: Der Wechsel baut den Editor neu auf.
   const trashed = doc.deletedAt !== null;
   const otherZone = meta.anchorTz !== localTimeZone();
@@ -535,6 +597,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   return (
     <div className={side ? 'wl-docwrap wl-docwrap--side' : 'wl-docwrap'}>
       <Pane
+        ref={pane as React.RefObject<HTMLDivElement>}
         className="wl-doc"
         aria-label={paneLabel}
         onDragOver={(e: React.DragEvent) => {
@@ -628,6 +691,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             </button>
           )}
           <AgentMark meta={meta} />
+          <ConflictLine count={conflicts.views.length} onOpen={() => conflicts.open()} />
         </div>
         {trashed && (
           <div className="wl-notice" role="status">
@@ -643,21 +707,24 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         <label htmlFor={titleId} className="wl-visually-hidden">
           {t('Titel')}
         </label>
-        <input
-          id={titleId}
-          className="wl-title"
-          placeholder={meta.kind === 'topic' ? t('Name des Themas') : t('Titel (optional)')}
-          value={title}
-          readOnly={trashed}
-          onChange={(e) => {
-            setTitle(e.target.value);
-            pendingTitle.current = e.target.value;
-            markPending(`title:${id}`);
-            if (titleTimer.current) clearTimeout(titleTimer.current);
-            titleTimer.current = setTimeout(flushTitle, TITLE_SAVE_DELAY_MS);
-          }}
-          onBlur={flushTitle}
-        />
+        <div className="wl-titleline">
+          <input
+            id={titleId}
+            className="wl-title"
+            placeholder={meta.kind === 'topic' ? t('Name des Themas') : t('Titel (optional)')}
+            value={title}
+            readOnly={trashed}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              pendingTitle.current = e.target.value;
+              markPending(`title:${id}`);
+              if (titleTimer.current) clearTimeout(titleTimer.current);
+              titleTimer.current = setTimeout(flushTitle, TITLE_SAVE_DELAY_MS);
+            }}
+            onBlur={flushTitle}
+          />
+          {conflicts.views.some((v) => v.conflict.objectKind === 'document') && <ConflictButton field={t('Titel')} onOpen={() => conflicts.open('title')} />}
+        </div>
         {meta.tags.length > 0 && (
           <div className="wl-doc__tags">
             {meta.tags.map((t) => (
@@ -718,6 +785,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               filesRef={filesRef}
               editRef={editRef}
               onBlockHistory={trashed ? undefined : (b) => void openBlockHistory(b)}
+              conflicts={conflictBlocks}
+              onConflict={conflicts.open}
+              ownChoice={ownBlock}
             />
           )}
         </Suspense>
@@ -731,6 +801,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             onClose={() => setBlockHistory(null)}
           />
         )}
+        {conflicts.dialog}
       </Pane>
       {!side && !hideSidebar && (
         <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError}

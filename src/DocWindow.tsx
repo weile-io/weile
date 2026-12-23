@@ -29,10 +29,18 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState<string>('');
   const replaced = useLibraryReplaced(base);
+  const [covered, setCovered] = useState(false);
 
   // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
+  // Dieses Fenster hört die eigene Meldung mit; `echoes` zählt, wie viele noch kommen.
+  const echoes = useRef(0);
+  const isEcho = useCallback(() => echoes.current > 0 && !!echoes.current--, []);
   const api = useMemo<WeileApi>(() => {
-    const notify = <T,>(p: Promise<T>) => p.then((r) => (void base.notifyDocumentsChanged(id), r));
+    const tell = () => {
+      echoes.current++;
+      base.notifyDocumentsChanged(id).catch(() => echoes.current--);
+    };
+    const notify = <T,>(p: Promise<T>) => p.then((r) => (tell(), r));
     const own: Pick<WeileApi, 'saveDocument' | 'setAnchor' | 'setTitle'> = {
       saveDocument: (...args) => notify(base.saveDocument(...args)),
       setAnchor: (...args) => notify(base.setAnchor(...args)),
@@ -103,7 +111,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   }, [inMain, id, onClose]);
 
   return (
-    <div className={`wl-app wl-app--${theme} wl-docwindow`}>
+    <div className={`wl-app wl-app--${theme} wl-docwindow`} inert={covered}>
       <header className="wl-topbar">
         <span className="wl-brand">
           <Logo size={22} />
@@ -137,6 +145,8 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
         onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
         windowButton={false}
         onClose={onClose}
+        isEcho={isEcho}
+        onCover={setCovered}
       />
       {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
     </div>

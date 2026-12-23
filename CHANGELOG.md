@@ -63,7 +63,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   code, and then keep one library in step, directly and encrypted, without a server. The computer
   that joins takes over the other one's library; its own is backed up first ("before sync"). There
   is a view "Sync" with the state, a full check with repair, pause, remove and leave, and an icon in
-  the header. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
+  the header. If the same place was changed on two devices, Weile shows both versions and lets you
+  choose. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
   log); no visible change. The library is upgraded to database schema 16.
 - **Preparation for sync, merging:** versions can be merged between devices (tested with files, no

@@ -158,6 +158,8 @@ input[type='checkbox'], input[type='radio'], input[type='range'] { accent-color:
 .wl-agentmark { display: inline-block; vertical-align: middle; line-height: 1.4; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; cursor: help; }
 .wl-anchor__tz { font-size: 14px; font-weight: 500; color: var(--muted); }
 .wl-title { border: none; background: transparent; font-size: 22px; font-weight: 600; letter-spacing: -0.015em; padding: 4px 0; }
+.wl-titleline { display: flex; align-items: center; gap: 12px; }
+.wl-titleline > .wl-title { flex: 1; min-width: 0; }
 .wl-title::placeholder { color: var(--muted); }
 .wl-doc__tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .wl-editor { margin: 0 -54px; } /* = Seitenrand von .wl-doc, sonst ragt der BlockNote-Rand über das Fenster */
@@ -761,3 +763,36 @@ form.wl-help__check { flex-wrap: wrap; }
   .wl-person-page .wl-doc__foreign .wl-notice { top: 37px; } /* oben ist zu wenig Platz: unter „Löschen“ */
 }
 .wl-help__leaves { flex-basis: 100%; font-size: 14px; color: var(--danger); }
+
+/* Auf zwei Geräten geändert: Zeile, Knopf am Feld, Strich am Block (Editor.tsx) und Dialog */
+:root { --conflict: #b45309; }
+@media (prefers-color-scheme: dark) { :root { --conflict: #f0a642; } }
+.wl-conflicts { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; padding-left: 10px; border-left: 4px solid var(--conflict); font-size: 14px; }
+.wl-conflict-pick { flex: none; border-color: var(--conflict); }
+.wl-field-slot { position: relative; min-width: 0; }
+.wl-field-slot > .wl-conflict-pick, .wl-fieldset > .wl-conflict-pick { position: absolute; top: -7px; right: 0; min-height: 24px; padding: 0 8px; font-size: 12px; }
+.wl-fieldset:has(> .wl-conflict-pick) { position: relative; }
+.wl-fieldset > .wl-conflict-pick { top: -20px; right: 12px; }
+.wl-conflict { width: min(720px, calc(100vw - 24px)); }
+/* Unter Kopplungscode und Schließen-Frage, die dazukommen können */
+.wl-palette__backdrop:has(.wl-conflict) { z-index: 9999; }
+.wl-conflict .wl-help__title { margin: 0; }
+.wl-conflict .wl-help__head { padding: 0 0 6px; }
+.wl-conflict__where { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.wl-conflict__where p { margin: 0; }
+.wl-conflict__nav { display: flex; gap: 8px; }
+.wl-conflict__legend { font-size: 13px; }
+.wl-conflict__sides { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 10px; }
+.wl-conflict__side { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.wl-conflict__side--current { border-color: var(--accent); }
+.wl-conflict .wl-conflict__side p { margin: 0; }
+.wl-conflict__meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; color: var(--ink-2); }
+.wl-conflict__meta strong { color: var(--ink); font-size: 14px; }
+.wl-conflict__text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; user-select: text; }
+.wl-conflict ins { text-decoration: underline; text-underline-offset: 3px; background: var(--changed-bg); border-radius: 3px; }
+.wl-conflict__text del + ins, .wl-conflict__text ins + del { margin-left: 4px; }
+.wl-conflict del { color: var(--muted); text-decoration: line-through; }
+.wl-conflict__notes { margin: 0; padding: 0 0 0 18px; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+.wl-conflict__image { max-width: min(100%, 260px); max-height: 160px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.wl-sync__conflicts { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.wl-sync__conflicts span { font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }

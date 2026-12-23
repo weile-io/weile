@@ -400,9 +400,15 @@ preview the view says that sync is only available in the desktop app.
   for 3 hr". With several devices one reachable device is enough for "Synced"; the others show it on
   their cards. While attachment files are still on their way, both devices say so ("Sending attachments
   to …", "Loading attachments from …") instead of "Synced". Below it: what waits for a decision
-  (conflicts and deletions, only explained until stage 4; an open deletion question is not a
-  difference). A permanent notice says that this is a test version and that the same note must not be
+  ("To decide" lists every conflict with note or person and place; a click opens it there. Deletions are only
+  explained so far; an open deletion question is not a difference). A permanent notice says that this is a test version and that the same note must not be
   edited on both devices at once.
+- **Changed on two devices:** a mark at the right edge of the block, a button "Choose version" at the title or person
+  field, and above a line "2 places changed on two devices" with "View". All open the same dialog: each version with
+  device, time and its differences from the one shown now, and "Use this version" at each, also at the one shown. For a
+  deletion: "Keep block" / "Delete block". Several are walked through with Back/Continue. The last line says honestly
+  where the other version stays; another title or a list of phone numbers cannot be seen afterwards. The palette
+  has "Show conflicts" only while there are any.
 - **Problems name their way out:** keychain locked → "Try again"; key missing or unusable, or this
   device was removed → "Create new key …"; port taken → a field for another port. The raw error is
   folded under "Details" and is never the main text.

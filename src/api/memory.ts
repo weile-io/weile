@@ -536,11 +536,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const block = findBlock(e?.blocks ?? [], target);
       return block ? blockFields(block) : null;
     },
-    writer: (kind, id, target, keys) => {
+    writer: (kind, id, target) => {
       const e = docs.get(id);
       const stamps = kind === 'person' ? people.get(id)?.stamps : kind === 'document' ? e?.stamps.meta : e?.stamps.blocks.get(target);
-      const written = [...(stamps ?? [])].filter(([k]) => !keys || keys.includes(k)).map(([, s]) => s);
-      return written.sort((a, b) => b.at - a.at)[0]?.by ?? null;
+      return [...(stamps?.values() ?? [])].sort((a, b) => b.at - a.at)[0]?.by ?? null;
     },
   });
   const conflict = (kind: 'block' | 'document' | 'person', id: string, block: string | null, others: Other[]) => {
@@ -1016,11 +1015,13 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async trash(id) {
       const e = get(id);
       setDeleted(e, clock());
+      emit('sync-changed');
       return metaOf(e);
     },
     async restore(id) {
       const e = get(id);
       setDeleted(e, null);
+      emit('sync-changed');
       return metaOf(e);
     },
     async listTrash() {
@@ -1268,7 +1269,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async syncResolveConflict({ conflict: c, seen }, uid) {
       needSync();
-      const { values } = review.choose(c, seen, uid);
+      const { values, kept } = review.choose(c, seen, uid);
       const object: SyncObject = { kind: c.objectKind === 'person' ? 'person' : 'document', id: c.objectId };
       if (object.kind === 'person') {
         const e = getPerson(object.id);
@@ -1278,8 +1279,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       } else {
         const e = get(object.id);
         const content = flatBlocks(e.blocks);
-        if (values) content.set(c.target, blockOf(c.target, { ...blockFields(content.get(c.target)!), ...values }));
+        const now = blockFields(content.get(c.target)!);
+        if (values) content.set(c.target, blockOf(c.target, { ...now, ...values }));
         else content.delete(c.target);
+        if (kept) stamp(e.stamps.blocks.get(c.target)!, Object.keys(now), ++writes, null);
         store(e, arrange(content, e.blocks, []));
       }
       arrived(object);
@@ -1537,11 +1540,13 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async trashPerson(id) {
       const e = getPerson(id);
       setPersonDeleted(e, clock());
+      emit('sync-changed');
       return clone(e.person);
     },
     async restorePerson(id) {
       const e = getPerson(id);
       setPersonDeleted(e, null);
+      emit('sync-changed');
       return clone(e.person);
     },
     async listTrashedPeople() {
