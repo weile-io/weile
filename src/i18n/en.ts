@@ -220,6 +220,7 @@ export const en: Record<string, string> = {
   'Im Hauptfenster öffnen': 'Open in main window',
   // DocumentView.tsx
   'Dokument konnte nicht geladen werden: {e}': 'Could not load document: {e}',
+  'Nicht in den Papierkorb gelegt: Deine letzte Eingabe ließ sich nicht speichern.': 'Not moved to the trash: your last input could not be saved.',
   'Titel nicht gespeichert: {e}': 'Title not saved: {e}',
   'Stand konnte nicht geladen werden: {e}': 'Could not load version: {e}',
   'Zweites Dokument': 'Second document',

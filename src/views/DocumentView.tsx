@@ -582,7 +582,9 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const moveToTrash = async () => {
     try {
       await flushRef.current?.();
-      await flushTitle(); // danach holte er die Notiz wieder heraus
+      await flushTitle();
+      // Was noch zu speichern ist, holte die Notiz danach wieder heraus.
+      if (isPending(`doc:${id}`, `title:${id}`)) return onError(t('Nicht in den Papierkorb gelegt: Deine letzte Eingabe ließ sich nicht speichern.'));
       onTrashed(await api.trash(id));
     } catch (e) {
       onError(t('Verschieben in den Papierkorb fehlgeschlagen: {e}', { e: String(e) }));

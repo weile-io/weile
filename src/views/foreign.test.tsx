@@ -304,6 +304,27 @@ describe('Papierkorb', () => {
     expect([now.deletedAt !== null, now.title]).toEqual([true, 'Neu']);
   });
 
+  it.each(['Text', 'Titel'])('lässt sich die letzte Eingabe nicht speichern (%s), bleibt sie hier: Sonst holte die Eingabe sie zurück', async (where) => {
+    const id = await note(api, [p('a')], 'Alt');
+    const onTrashed = vi.fn();
+    const view = await openNote(api, id, { onTrashed });
+    if (where === 'Titel') {
+      vi.spyOn(api, 'setTitle').mockRejectedValue(new Error('voll'));
+      fireEvent.change(title(), { target: { value: 'Neu' } });
+    } else {
+      vi.spyOn(api, 'saveDocument').mockRejectedValue(new Error('voll'));
+      view.editor().cursor('a');
+      view.editor().type(' hier');
+    }
+    await click('Weitere Aktionen für dieses Dokument');
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'In den Papierkorb' })));
+    await pass(100);
+    expect(onTrashed).not.toHaveBeenCalled();
+    expect((await api.getDocument(id)).deletedAt).toBeNull();
+    expect(view.errors.at(-1)).toBe('Nicht in den Papierkorb gelegt: Deine letzte Eingabe ließ sich nicht speichern.');
+    expect(unsavedTexts()).toHaveLength(1);
+  });
+
   it('hier zurückgeholt: Der Editor zeigt, was inzwischen dazukam', async () => {
     const id = await note(api, [task('a'), p('b')]);
     await api.trash(id);
