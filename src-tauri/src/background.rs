@@ -7,7 +7,7 @@
 //! Fenster, Menü, Tray, Schließen ohne Hintergrundbetrieb) führen über [`request_quit`].
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use weile_core::tr;
 
@@ -45,7 +45,7 @@ pub struct Status {
     /// Frage ist gerade offen (Frontend hat `background-ask` bekommen).
     #[serde(skip)]
     pub asking: bool,
-    /// Beenden läuft; Schließen-Anfragen werden dann nicht mehr abgefangen.
+    /// Beenden läuft: Es geht kein Fenster mehr auf und keine Schnellnotiz los.
     #[serde(skip)]
     pub quitting: bool,
 }
@@ -66,8 +66,6 @@ pub type State = Mutex<Status>;
 /// Was ein Klick auf „Schließen“ bewirkt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseAction {
-    /// Nicht abfangen (Beenden läuft schon).
-    Allow,
     Hide,
     Ask,
     Quit,
@@ -75,10 +73,11 @@ pub enum CloseAction {
 
 /// Entscheidung beim Schließen; ändert `asking`, wenn gefragt wird. Kommt ein zweites Schließen,
 /// während die Frage noch offen ist (z. B. weil das Frontend hängt), wird versteckt, ohne die
-/// Frage als beantwortet zu merken.
+/// Frage als beantwortet zu merken. Läuft das Beenden schon, verschwindet das Fenster nur und speichert weiter:
+/// Anders als ein Notizfenster speicherte es beim Schließen nicht.
 pub fn on_close(st: &mut Status) -> CloseAction {
     if st.quitting {
-        CloseAction::Allow
+        CloseAction::Hide
     } else if !st.enabled {
         CloseAction::Quit
     } else if st.asked || st.asking {
@@ -164,8 +163,8 @@ impl Answers {
         }
     }
 
-    /// Wartet, bis jedes Fenster aus `asked` geantwortet hat oder nicht mehr offen ist (es speichert beim
-    /// Schließen selbst), höchstens `timeout`.
+    /// Wartet, bis jedes Fenster aus `asked` geantwortet hat oder nicht mehr offen ist (ein Notizfenster speichert
+    /// beim Schließen selbst, das Hauptfenster wird nur versteckt), höchstens `timeout`.
     fn wait(
         &self,
         asked: &[String],
@@ -191,6 +190,11 @@ impl Answers {
     }
 }
 
+pub fn is_quitting<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<State>()
+        .is_some_and(|s| s.lock().unwrap_or_else(PoisonError::into_inner).quitting)
+}
+
 /// Beenden anfordern. Weitere Aufrufe, während die Fenster noch speichern, ändern nichts (sonst beendete
 /// eine gehaltene Taste sofort).
 pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
@@ -204,7 +208,8 @@ fn quit_when_saved<R: Runtime>(
 ) {
     let already = {
         let state = app.state::<State>();
-        let mut st = state.lock().expect("Hintergrund-Status");
+        // Beenden muss immer gehen, auch wenn ein anderer Thread mit der Sperre abgestürzt ist.
+        let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
         std::mem::replace(&mut st.quitting, true)
     };
     if already {
@@ -223,10 +228,15 @@ fn quit_when_saved<R: Runtime>(
 /// Die eine Stelle, an der feststeht, was jedes Fenster gespeichert hat. Beendet wird immer, auch wenn Text
 /// ungespeichert blieb; ob dann gefragt wird, ist noch nicht entschieden (docs/OPEN_ITEMS.md 2n).
 fn finish_quit<R: Runtime>(app: &AppHandle<R>, windows: BTreeMap<String, Saved>) {
-    for (label, saved) in windows.iter().filter(|(_, s)| **s != Saved::All) {
-        eprintln!("weile: Beenden, Fenster {label}: {saved:?}");
-    }
+    log_unsaved(&windows, std::io::stderr());
     app.exit(0);
+}
+
+/// Nicht mit `eprintln!`: Das bricht ab, wenn die Ausgabe geschlossen ist, und Weile ließe sich nie mehr beenden.
+fn log_unsaved(windows: &BTreeMap<String, Saved>, mut out: impl std::io::Write) {
+    for (label, saved) in windows.iter().filter(|(_, s)| **s != Saved::All) {
+        let _ = writeln!(out, "weile: Beenden, Fenster {label}: {saved:?}");
+    }
 }
 
 /// Schließen-Knopf des Hauptfensters.
@@ -240,9 +250,6 @@ pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::Cl
         let mut st = state.lock().expect("Hintergrund-Status");
         on_close(&mut st)
     };
-    if action == CloseAction::Allow {
-        return;
-    }
     api.prevent_close();
     match action {
         CloseAction::Hide => hide_main(app),
@@ -250,7 +257,6 @@ pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::Cl
             let _ = app.emit(EVENT_ASK, ());
         }
         CloseAction::Quit => request_quit(app),
-        CloseAction::Allow => {}
     }
 }
 
@@ -431,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn answered_hides_disabled_quits_quitting_allows() {
+    fn answered_hides_disabled_quits_quitting_hides() {
         let mut st = Status {
             asked: true,
             ..Status::default()
@@ -439,8 +445,9 @@ mod tests {
         assert_eq!(on_close(&mut st), CloseAction::Hide);
         st.enabled = false;
         assert_eq!(on_close(&mut st), CloseAction::Quit);
+        // Es speichert noch: Ginge das Fenster zu, bräche das ab.
         st.quitting = true;
-        assert_eq!(on_close(&mut st), CloseAction::Allow);
+        assert_eq!(on_close(&mut st), CloseAction::Hide);
     }
 
     const LONG: Duration = Duration::from_secs(20);
@@ -510,6 +517,69 @@ mod tests {
         let mut asked = asked.lock().unwrap().clone();
         asked.sort_unstable();
         assert_eq!(asked, ["doc-1", "main"]);
+    }
+
+    /// Beendet wird immer, auch ohne Antwort und wenn niemand mehr die Ausgabe liest (Terminal geschlossen).
+    #[test]
+    fn quits_whatever_the_windows_answered_and_with_a_closed_stderr() {
+        struct Closed;
+        impl std::io::Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let app = tauri::test::mock_app();
+        app.manage(State::default());
+        app.manage(Answers::default());
+        for label in ["main", "doc-1", "doc-2"] {
+            let url = tauri::WebviewUrl::default();
+            tauri::WebviewWindowBuilder::new(&app, label, url)
+                .build()
+                .unwrap();
+        }
+        app.state::<Answers>().put("main", false);
+        app.state::<Answers>().put("doc-1", true); // „doc-2“ antwortet nie
+        let (tx, rx) = std::sync::mpsc::channel();
+        let deadline = Duration::from_millis(100);
+        quit_when_saved(app.handle(), deadline, move |_, windows| {
+            log_unsaved(&windows, Closed);
+            tx.send(windows).unwrap();
+        });
+        let windows: Vec<_> = rx.recv_timeout(LONG).unwrap().into_values().collect();
+        assert_eq!(windows, [Saved::Unsaved, Saved::NoAnswer, Saved::All]);
+        let mut out = Vec::new();
+        log_unsaved(
+            &BTreeMap::from([("doc-1".into(), Saved::Unsaved)]),
+            &mut out,
+        );
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "weile: Beenden, Fenster doc-1: Unsaved\n"
+        );
+    }
+
+    /// Während des Beendens geht kein Fenster mehr auf und keine Schnellnotiz los: Darin Getipptes wäre weg.
+    #[test]
+    fn nothing_opens_while_quitting() {
+        use tauri::Listener;
+        let app = tauri::test::mock_app();
+        app.manage(State::default());
+        let notes = Arc::new(Mutex::new(0));
+        let seen = notes.clone();
+        app.listen_any(crate::quick_note::Kind::Note.event(), move |_| {
+            *seen.lock().unwrap() += 1;
+        });
+        crate::windows::open(app.handle(), "a").unwrap();
+        on_menu(app.handle(), MENU_NEW_NOTE);
+        app.state::<State>().lock().unwrap().quitting = true;
+        assert!(crate::windows::open(app.handle(), "b").is_err());
+        on_menu(app.handle(), MENU_NEW_NOTE);
+        assert!(app.get_webview_window("doc-a").is_some());
+        assert!(app.get_webview_window("doc-b").is_none());
+        assert_eq!(*notes.lock().unwrap(), 1);
     }
 
     #[test]

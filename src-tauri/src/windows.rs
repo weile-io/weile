@@ -41,6 +41,10 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
     if focus(app, id)? {
         return Ok(());
     }
+    // Es bekäme die Aufforderung zum Speichern nicht mehr.
+    if crate::background::is_quitting(app) {
+        return Err(tr!("Weile wird beendet.", "Weile is quitting."));
+    }
     WebviewWindowBuilder::new(app, label(id)?, WebviewUrl::App("index.html".into()))
         .title("Weile")
         .inner_size(820.0, 860.0)

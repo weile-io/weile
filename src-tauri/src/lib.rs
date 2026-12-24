@@ -1439,6 +1439,9 @@ mod quick_note {
 
     /// Auch aus dem Tray-Menü („Neue Notiz“, „Neue Aufgabe“) aufgerufen.
     pub fn trigger<R: Runtime>(app: &AppHandle<R>, kind: Kind) {
+        if super::background::is_quitting(app) {
+            return;
+        }
         let at = super::now();
         super::background::show_main(app);
         let _ = app.emit(kind.event(), at);
