@@ -153,7 +153,7 @@ fn versions(c: &Connection) -> Vec<Written> {
 /// Zeigte ein Block der Art `kind` alles, was in dieser Fassung steht?
 fn fits_into(kind: &str, fields: &BTreeMap<String, Value>) -> bool {
     let url = fields.get("props.url").is_some_and(|v| v != "");
-    super::editor::loadable(kind, &fields["content"]) && (kind == "image" || !url)
+    super::editor::loadable(kind, &fields["content"]) && (super::editor::is_file(kind) || !url)
 }
 
 /// Felder eines Blocks, benannt wie in `state`.
@@ -447,11 +447,26 @@ impl History {
             .map(|w| w.key.2.clone())
             .collect();
         let anew = |w: &Written| anew.contains(&w.key.2);
+        // Die erste Fassung gibt auch ein, was es in ihr nicht gibt, etwa keine Farbe. Eine Eingabe steht dafür nicht da, wenn
+        // das Feld erst später vorkam. Eine Bearbeitung löst das ab (`overwritten`), eine Fassung ohne Basen nicht.
+        let made = |w: &Written| w.object.0 == "block" && w.bases.is_empty() && !anew(w);
         // Auf Löschungen allein beruht, was ein Rückgängigmachen oder Wiederanlegen schrieb: Auch das gibt jedes Feld neu ein.
         let deleted: BTreeSet<String> = self.removed.keys().cloned().collect();
         let reborn = |w: &Written| {
             let mut bases = w.bases.iter();
             !w.bases.is_empty() && bases.all(|(u, _)| deleted.contains(u))
+        };
+        // Basen, aus denen eine Fassung etwas weiterreicht: Neben einer lebenden zählt eine Löschung nicht („Behalten“).
+        let handing = |bases: &[(String, i64)]| -> Vec<(String, i64)> {
+            let (gone, live): (Vec<_>, Vec<_>) = bases
+                .iter()
+                .cloned()
+                .partition(|(u, _)| deleted.contains(u));
+            if live.is_empty() {
+                gone
+            } else {
+                live
+            }
         };
         // Auch was es in einer Fassung nicht gibt, ist ein Wert (Häkchen, Datei eines Bilds).
         let known: BTreeSet<String> = self
@@ -496,14 +511,14 @@ impl History {
                 written.entry(w.object.clone()).or_default().push(w);
             } else if chosen.is_some_and(|c| w.object.1 == c.object_id && w.object.2 == c.target)
                 && (anew(&w)
+                    || made(&w)
                     || reborn(&w)
                     || w.bases
                         .iter()
                         .any(|(u, r)| before.versions.get(u).is_none_or(|now| now > r)))
             {
                 // Ein Feld, in dem die Basis auch heute so lautet, reicht sie nur weiter.
-                let bases: Vec<_> = w
-                    .bases
+                let bases: Vec<_> = handing(&w.bases)
                     .iter()
                     .map(|(u, _)| {
                         let here = before.versions.contains_key(u);
@@ -515,7 +530,12 @@ impl History {
                     !bases.is_empty() && bases.iter().all(|b| b.as_ref().is_some_and(v))
                 };
                 if let Some(mut fields) = stored(c, &w.object.0, &w.key.2) {
-                    if w.object.0 == "block" {
+                    if made(&w) {
+                        // Was in ihr steht, sind schon Eingaben.
+                        let own = std::mem::take(&mut fields);
+                        complete(&mut fields);
+                        fields.retain(|f, _| !own.contains_key(f));
+                    } else if w.object.0 == "block" {
                         complete(&mut fields);
                     }
                     let at = (w.key.2.clone(), w.rev);
@@ -530,7 +550,7 @@ impl History {
                             complete(&mut later);
                             let at = (u.clone(), before.versions[u]);
                             // Was sie selbst nur weiterreicht, gab sie nicht ein.
-                            let under: Vec<_> = self.bases[u]
+                            let under: Vec<_> = handing(&self.bases[u])
                                 .iter()
                                 .map(|(b, r)| {
                                     let now = before.versions.get(b) == Some(r);
@@ -563,7 +583,7 @@ impl History {
                 let wrote = self.wrote.entry((s.window, object.clone())).or_default();
                 let before = wrote.clone();
                 wrote.extend(all_at.iter().cloned());
-                self.known(&before)
+                (self.known(&before), before)
             });
             // Was der Schreibende kannte.
             let his = |i: &Input| match &editor {
@@ -653,6 +673,14 @@ impl History {
                     // es mit, ist nichts überschrieben. Eingegeben ist es dann auch nicht.
                     let task = is.get("type") == Some(&json!("checkListItem"));
                     let unseen = f == CHECKED && !task && new != sent;
+                    // Einen Block, den er nicht zeigte, gab er neu ein; hier gibt es ihn aber. Was er darin nicht nennt (eine Farbe),
+                    // hat er nicht geändert: Es bleibt genau, wie es ist.
+                    let unnamed = s.was.is_empty()
+                        && !was.is_empty()
+                        && s.sent.as_ref().is_some_and(|x| !x.contains_key(f));
+                    if unnamed && new != sent && new == old {
+                        continue;
+                    }
                     if new != sent && !unseen {
                         return Err(format!("{object:?} {f}: gesendet {sent}, danach {new}"));
                     }
@@ -693,10 +721,18 @@ impl History {
                     } else {
                         known
                     };
-                    let under = under.as_ref().filter(|_| same);
+                    let below = under.as_ref().filter(|_| same).map(|(u, _)| u);
                     // Was die neuen Fassungen ablösen können.
                     let named = holding.iter().flat_map(|w| w.bases.iter().cloned());
                     let named = self.known(&named.collect());
+                    // Steht inzwischen anderes da, zählen seine früheren Fassungen nur, wo sie tragen, was er zeigte, und die
+                    // neuen sie nennen: Dann stand der Wert schon da, als er ihn selbst eingab.
+                    let carrying = under.iter().flat_map(|(_, wrote)| wrote).filter(|(u, r)| {
+                        knows(&named, &[((*u).clone(), **r)])
+                            && stored(c, &object.0, u)
+                                .is_some_and(|b| b.get(f).unwrap_or(&null) == shown)
+                    });
+                    let carrying = self.known(&carrying.map(|(u, r)| (u.clone(), *r)).collect());
                     let inputs = self.inputs.get_mut(&(object.clone(), f.clone())).unwrap();
                     for i in &seen {
                         let i = &mut inputs[*i];
@@ -706,7 +742,8 @@ impl History {
                             || i.value == *shown
                             || (s.typed_over.iter().any(over) && knows(&named, &i.at));
                         let his = knows(known, &i.at) || i.window == Some(s.window);
-                        let below = i.value == *shown && under.is_some_and(|u| knows(u, &i.at));
+                        let below = i.value == *shown
+                            && (below.is_some_and(|u| knows(u, &i.at)) || knows(&carrying, &i.at));
                         if value && his || below {
                             i.replaced.push(all_at.clone());
                         }

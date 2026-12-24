@@ -256,6 +256,14 @@ struct Run {
     trace: bool,
 }
 
+/// Die Farbe eines Blocks. Fehlt sie, hat er keine.
+const COLOR: &str = "backgroundColor";
+
+/// Kennt der Editor bei dieser Art eine Farbe?
+fn colored(kind: &str) -> bool {
+    !matches!(kind, "table" | "codeBlock" | "divider")
+}
+
 fn para(id: &str, s: &str) -> Block {
     Block {
         id: id.into(),
@@ -457,18 +465,35 @@ impl Run {
         }
     }
 
-    /// Schreibt `text` in den Block, so wie es seine Art zulässt; mit `types` manchmal mit einem Tag.
+    /// Schreibt `text` in den Block, so wie es seine Art zulässt; mit `types` manchmal mit einem Tag oder umgefärbt.
     fn write(&mut self, b: &mut Block, text: &str) {
+        if self.types && self.rng.coin() {
+            self.recolor(b);
+        }
         let tagged = self.types && self.rng.below(3) == 0;
         if b.kind == "divider" {
             b.kind = "paragraph".into();
         }
         match b.kind.as_str() {
             "table" => b.content = Some(table_content(text)),
-            "image" => b.props = json!({ "url": text }),
+            kind if editor::is_file(kind) => b.props["url"] = json!(text),
             kind if tagged && kind != "codeBlock" => b.content = Some(tagged_content(text)),
             _ => b.content = Some(text_content(text)),
         }
+    }
+
+    /// Färbt den Block um oder nimmt die Farbe weg, falls seine Art eine hat. Farben sind Wörter wie jede Eingabe: Bei
+    /// wenigen festen fiele ein Verlust kaum auf.
+    fn recolor(&mut self, b: &mut Block) {
+        if !colored(&b.kind) {
+            return;
+        }
+        let color = (self.rng.below(3) > 0).then(|| self.word());
+        let props = b.props.as_object_mut().unwrap();
+        match color {
+            Some(color) => props.insert(COLOR.into(), json!(color)),
+            None => props.remove(COLOR),
+        };
     }
 
     /// Hakt einen Block ab oder macht ihn zur Aufgabe; mit `types` auch zu etwas anderem, wie der Editor es täte.
@@ -476,12 +501,16 @@ impl Run {
         const KINDS: &[&str] = &[
             "paragraph",
             "heading",
+            "quote",
             "codeBlock",
             "table",
             "image",
+            "video",
+            "file",
             "divider",
             TASK_TYPE,
         ];
+        let color = b.props.get(COLOR).cloned();
         let kind = if self.types {
             *self.rng.pick(KINDS).unwrap()
         } else {
@@ -497,13 +526,22 @@ impl Run {
         b.kind = kind.into();
         match kind {
             "table" => b.content = Some(table_content(&self.word())),
-            "image" => (b.content, b.props) = (None, json!({ "url": self.word() })),
+            kind if editor::is_file(kind) => {
+                (b.content, b.props) = (None, json!({ "url": self.word() }));
+            }
             "divider" => b.content = None,
             "codeBlock" if !editor::loadable(kind, &json!(b.content)) => {
                 b.content = Some(text_content(&self.word()));
             }
             _ if !inline => b.content = Some(text_content("")),
             _ => {}
+        }
+        // Die Farbe bleibt beim Wechsel, wenn es sie dort gibt.
+        if let Some(color) = color.filter(|_| colored(kind)) {
+            b.props[COLOR] = color;
+        }
+        if self.types && self.rng.below(3) == 0 {
+            self.recolor(b);
         }
     }
 

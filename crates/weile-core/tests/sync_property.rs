@@ -42,6 +42,13 @@ fn an_invisible_tick_is_no_loss() {
     run_seed(42_400_760, 2, false, Mode::Rapid);
 }
 
+/// Eine Fassung ohne Basen gibt einem Block eine Farbe, der nie eine hatte. Damit ist auch strittig, dass er keine
+/// hat: Die Wahl der anderen Fassung nimmt die Farbe weg.
+#[test]
+fn a_color_entered_anew_is_contested() {
+    run_seed(62_001_782, 2, false, Mode::Types);
+}
+
 /// Ein altes Fenster löscht, was es zeigte; ein anderes Gerät macht seine eigene Löschung einer anderen Fassung
 /// rückgängig. Damit kommt nicht zurück, was das Fenster bewusst gelöscht hat.
 #[test]
