@@ -186,7 +186,8 @@ struct Catchup {
 impl Catchup {
     /// Soll die Prüfung um `at` noch warten? `sync`: `None` ohne Abgleich.
     fn waits(&mut self, at: i64, sync: Option<&SyncStatus>) -> bool {
-        if at - self.last > ASLEEP_MS {
+        // Oder die Uhr ging vor und wurde zurückgestellt.
+        if at < self.since || at - self.last > ASLEEP_MS {
             self.since = at;
         }
         self.last = at;
@@ -293,6 +294,16 @@ mod tests {
         assert!(!c.waits(T + 3 * S, Some(&one)));
         // Nach dem Ruhezustand wieder.
         assert!(c.waits(T + 8 * 3600 * S, Some(&one)));
+        // Die Uhr ging beim Start eine Stunde vor und wurde dann berichtigt: Ab da gilt sie.
+        let mut c = Catchup::default();
+        assert!(c.waits(T + 3600 * S, Some(&away)));
+        assert!(c.waits(T, Some(&away)));
+        assert!(c.waits(T + 27 * S, Some(&away)));
+        assert!(!c.waits(T + 30 * S, Some(&away)));
+        let mut c = Catchup::default();
+        assert!(c.waits(T + 3600 * S, Some(&away)));
+        assert!(c.waits(T, Some(&away)));
+        assert!(!c.waits(T + 3 * S, Some(&one)), "abgeglichen");
         // Ohne Abgleich, ohne Geräte und angehalten sofort.
         let paused = SyncStatus {
             paused: true,
