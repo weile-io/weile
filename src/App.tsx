@@ -222,14 +222,19 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   );
   // Löschfragen: eine Meldung, wenn eine neue ankommt, und eine, wie sie ausging. Sie liegt unten über der Ansicht, damit
   // beim Schreiben nichts rückt.
-  const [question, setQuestion] = useState<{ text: string; ask: boolean } | null>(null);
+  const [question, setQuestion] = useState<{ text: string; ask: boolean; passing: boolean } | null>(null);
+  useEffect(() => {
+    if (!question?.passing) return;
+    const over = setTimeout(() => setQuestion(null), 8000);
+    return () => clearTimeout(over);
+  }, [question]);
   useQuestionNotices(api, sync, {
     isOpen: ({ kind, id }) => {
       const r = routeRef.current;
       return kind === 'person' ? r.view === 'person' && r.id === id : r.view === 'doc' && (r.id === id || r.side === id);
     },
     asking: () => question?.ask === true,
-    tell: (text, ask) => setQuestion(text === null ? null : { text, ask }),
+    tell: (text, ask, passing) => setQuestion(text === null ? null : { text, ask, passing }),
   });
   const restoredThere = useRestored(api, ({ kind, id }) => (kind === 'person' ? go({ view: 'person', id }) : openDoc(id)), setError);
   const dropRestored = restoredThere.drop;
@@ -336,7 +341,17 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     () => setHistory((h) => ({ ...h, pos: Math.min(h.stack.length - 1, h.pos + 1) })),
     [],
   );
-  const onError = useCallback((m: string) => setError(m), []);
+  // Was nur die offene Notiz oder Person betrifft („schon entschieden“), steht nicht über der nächsten.
+  const errorHere = useRef<string | null>(null);
+  const onError = useCallback((m: string, here = false) => {
+    errorHere.current = here ? m : null;
+    setError(m);
+  }, []);
+  useEffect(() => {
+    const m = errorHere.current;
+    errorHere.current = null;
+    if (m !== null) setError((e) => (e === m ? null : e));
+  }, [route]);
 
   const create = useCallback(
     async (anchorAt?: number) => {

@@ -252,8 +252,9 @@ interface NoticeOptions {
   isOpen: (o: SyncObject) => boolean;
   /** Steht gerade eine Meldung da, dass etwas zu entscheiden ist? */
   asking: () => boolean;
-  /** `ask`: Es ist zu entscheiden; sonst ist es nur das Ergebnis. `null`: Was zu Fragen dastand, gilt nicht mehr. */
-  tell: (text: string | null, ask: boolean) => void;
+  /** `ask`: Es ist zu entscheiden; sonst ist es nur das Ergebnis. `null`: Was zu Fragen dastand, gilt nicht mehr.
+   * `passing`: Es ist nur etwas geblieben; das muss nicht stehen bleiben. */
+  tell: (text: string | null, ask: boolean, passing: boolean) => void;
 }
 
 const toDecide = (list: PurgeQuestionView[]) =>
@@ -295,7 +296,7 @@ export function useQuestionNotices(api: WeileApi, status: SyncStatus | null | un
       ...say(named(null), (titles) => t('Auf einem anderen Gerät entschieden: {titles}. Wurde „Behalten“ gewählt, kommt der Inhalt noch hier an.', { titles })),
       ...(ask ? [toDecide(list)] : []),
     ];
-    now.current.tell(text.join(' ') || null, ask);
+    now.current.tell(text.join(' ') || null, ask, !ask && ends.every((x) => x.kept === true));
   }, [api]);
   // Nacheinander: Eine ältere Liste, die später ankäme, meldete sonst Falsches.
   const reading = useRef(false);

@@ -20,7 +20,8 @@ export interface OpeningOptions<T> {
   failed: (e: string) => string;
   /** Die Notiz oder Person ist endgültig gelöscht: Zu entscheiden ist nichts mehr. */
   gone: boolean;
-  onError: (message: string) => void;
+  /** `here`: Gilt nur für die offene Notiz oder Person und geht mit ihr. */
+  onError: (message: string, here?: boolean) => void;
   /** Der Dialog liegt über der App: Darunter ist nichts zu bedienen. */
   onCover?: (covered: boolean) => void;
   /** Fokus, wenn es den Knopf nicht mehr gibt, der den Dialog bei `target` öffnete. */
@@ -38,12 +39,12 @@ export function useOpening<T>(options: OpeningOptions<T>) {
   const from = useRef<string | null>(null);
   // Zählt Öffnen und Schließen: Was zu einem früheren Mal gehört, kommt zu spät.
   const turn = useRef(0);
-  const close = useCallback((message?: string) => {
+  const close = useCallback((message?: string, here = true) => {
     turn.current++;
     isOpen.current = false;
     now.current.onCover?.(false);
     setShown(null);
-    if (message) now.current.onError(message);
+    if (message) now.current.onError(message, here);
   }, []);
   const start = useCallback(
     async (target: string | null) => {
@@ -57,7 +58,7 @@ export function useOpening<T>(options: OpeningOptions<T>) {
       try {
         const saved = await now.current.save();
         if (mine !== turn.current) return;
-        if (!saved) return close(unsavedText());
+        if (!saved) return close(unsavedText(), false);
         const { found, use } = await now.current.load();
         if (mine !== turn.current) return;
         use();
@@ -89,7 +90,7 @@ export function useOpening<T>(options: OpeningOptions<T>) {
     was.current = shown !== null;
   }, [shown]);
 
-  return { shown, close, open: useCallback((target: string | null = null) => void start(target), [start]) };
+  return { shown, close: useCallback((message?: string) => close(message), [close]), open: useCallback((target: string | null = null) => void start(target), [start]) };
 }
 
 /** Der offene Dialog, davor „Lädt …“. */

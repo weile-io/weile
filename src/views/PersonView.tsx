@@ -23,7 +23,7 @@ interface Props {
   onOpenDocument: (id: string) => void;
   /** Nach dem Verschieben in den Papierkorb (App geht zur Personenliste und bietet „Rückgängig“). */
   onTrashed: (person: Person) => void;
-  onError: (message: string) => void;
+  onError: (message: string, here?: boolean) => void;
   /** Feld, zu dem beim Öffnen gesprungen wird, weil dort eine Fassung zu wählen ist. */
   focusField?: string;
   /** Über der Ansicht liegt ein Dialog: Darunter ist nichts zu bedienen. */

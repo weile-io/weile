@@ -109,8 +109,8 @@ Decided on 06.12.2026, the same on all three platforms:
   also the Dock icon, and everywhere starting the app again (only one instance runs).
 - **Tray menu:** "Open Weile", "New note" (like the system-wide shortcut), "Quit". On macOS as an
   icon in the menu bar; the Dock icon stays.
-- **Quitting:** tray menu, `Ctrl/⌘ + Q` and "Quit Weile" in the command palette (both only in the
-  desktop app). Everything pending is saved before quitting.
+- **Quitting:** tray menu, `Ctrl/⌘ + Q` (in note windows too) and "Quit Weile" in the command palette (both only in the
+  desktop app). Everything pending is saved before quitting, in every open window.
 - On Linux the tray icon may be invisible (GNOME without the AppIndicator extension). Then
   starting again, the shortcut (X11 only) and `Ctrl + Q` remain.
 
@@ -425,7 +425,7 @@ preview the view says that sync is only available in the desktop app.
   window" does not close the window while it has such text.
 - **Messages about it** float at the bottom of the main window and can be closed: one per new question (several at once:
   their number) with "View", and one saying how it ended ("Kept: …", "Permanently deleted: …"), with the reminder of what is
-  still open unless that was closed. Never a dialog by itself, and never over the line being typed: the page scrolls so far
+  still open unless that was closed. A message that only says "Kept: …" goes by itself after 8 s; the others stay. Never a dialog by itself, and never over the line being typed: the page scrolls so far
   that it stays visible, and the end of every view can be scrolled clear of it. Whoever has the note open while it is deleted
   elsewhere sees only the notice in the note.
 - **Problems name their way out:** keychain locked → "Try again"; key missing or unusable, or this

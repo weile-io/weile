@@ -44,7 +44,7 @@ interface Props {
   onOpenPerson: (id: string) => void;
   /** Nach dem Verschieben in den Papierkorb (App geht zur Timeline und bietet „Rückgängig“). */
   onTrashed: (meta: DocumentMeta) => void;
-  onError: (message: string) => void;
+  onError: (message: string, here?: boolean) => void;
   /** Dokument aus der Kontext-Seitenleiste neben diesem öffnen. */
   onOpenSide?: (id: string) => void;
   /** Diese Notiz in einem eigenen Fenster öffnen (nur Desktop). */
