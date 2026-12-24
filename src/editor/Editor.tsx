@@ -8,6 +8,7 @@ import { SideMenuExtension } from '@blocknote/core/extensions';
 import {
   AddBlockButton,
   DragHandleButton,
+  EmojiPickerController,
   SideMenu,
   SideMenuController,
   SuggestionMenuController,
@@ -19,27 +20,40 @@ import {
   type DefaultReactSuggestionItem,
   type SideMenuProps,
 } from '@blocknote/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
-import type { BlockJson, WeileApi } from '../api/types';
-import { applyTaskEdit, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
+import type { AdoptedOver, BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
+import { applyTaskEdit, blockKey, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
+import { adoptedOver, editBase, mergedBase, savedBase, saveBase, toSend, type EditBase } from '../lib/editBase';
+import { onlyChoices, type OwnChoice } from '../lib/conflicts';
+import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
-import { markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
+import { ADOPT_PAUSE_MS, markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
+import { documentNotFound } from '../lib/questions';
 import { formatDay, localTimeZone } from '../lib/time';
+import { applySteps, asShown, editBlock, holdScroll, isBusy, renameDoubles, watchDrag } from './adopt';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { attachmentBlock } from './attachments';
 import { plainText } from './plainText';
 import { popoverPosition, popoverRoot, schema } from './schema';
 
 export const SAVE_DELAY_MS = 800;
+const NO_CONFLICTS: readonly string[] = [];
+
+/** Der Inhalt eines Blocks ohne seine Kinder; bei aufklappbaren und eigenen Blöcken (Datei, Bild) liegt er tiefer. */
+const contentOf = (id: string) => ['', ' > .react-renderer', ' > .bn-toggle-wrapper > .bn-toggle-slot'].map((inner) => `.wl-editor .bn-block[data-id="${CSS.escape(id)}"]${inner} > .bn-block-content`);
 
 interface Props {
   api: WeileApi;
   documentId: string;
   anchorAt: number;
   initialBlocks: BlockJson[];
+  /** Marken zu `initialBlocks`, zusammen geladen. Ohne sie speichert der Editor nichts (Historie). */
+  heads?: DocumentHeads;
+  /** Marke des Titels; die Ansicht führt sie, weil sie den Titel speichert. */
+  titleBase?: { readonly current: { heads: string } };
   theme: 'light' | 'dark';
   /**
    * Nach jedem Speichern, das etwas geändert hat (z. B. um Tags neu zu laden). `deferred`: Speichern
@@ -47,10 +61,21 @@ interface Props {
    */
   onSaved?: (deferred: boolean) => void;
   onError?: (message: string) => void;
-  /** Dieser Inhalt ist jetzt gespeichert. */
-  onStored?: (blocks: BlockJson[]) => void;
+  /** Eine Speicherung brachte mehr zurück als das Gesendete; der Editor übernimmt die Blöcke selbst. */
+  onMerged?: (merged: MergedDocument) => void;
+  /**
+   * Der Editor hat einen Stand der Bibliothek übernommen; `changed`: Man sieht jetzt etwas, das nicht hier eingegeben
+   * wurde. `over`: für `syncAdoptedFrom`; `null`: Es war nur die eigene Wahl (`ownChoices`).
+   */
+  onAdopted?: (changed: boolean, over: AdoptedOver | null) => void;
+  /** Hier gewählte Fassung eines Blocks, bis der Editor sie zeigt; dann `null`. */
+  ownChoices?: { current: OwnChoice[] };
+  /** Der bearbeitbare Editor ist da bzw. (`null`) wieder weg. */
+  onLive?: (editor: LiveEditor | null) => void;
   /** Das Speichern beim Schließen des Editors scheiterte; der Text steht danach nirgends mehr. */
   onLost?: (text: string) => void;
+  /** Das Speichern ergab: Die Notiz ist endgültig gelöscht. */
+  onGone?: () => void;
   /** Wird mit einer Funktion belegt, die den Text liefert, solange er nicht gespeichert ist. */
   unsavedRef?: { current: (() => string | null) | null };
   autoFocus?: boolean;
@@ -60,6 +85,9 @@ interface Props {
   highlight?: string[];
   /** Blöcke, die als entfernt markiert werden (durchgestrichen, nur in der Historie). */
   removed?: string[];
+  /** Blöcke, an denen zwischen Fassungen zu wählen ist: ein Strich am Rand, der `onConflict` öffnet. */
+  conflicts?: readonly string[];
+  onConflict?: (blockId: string) => void;
   /** Block, zu dem beim Öffnen gesprungen wird (Cursor ans Ende, kurz hervorgehoben). */
   focusBlockId?: string;
   /** Wird mit einer Funktion belegt, die ausstehende Änderungen sofort speichert. */
@@ -75,7 +103,22 @@ interface Props {
   editRef?: { current: EditBlock | null };
 }
 
+export interface LiveEditor {
+  /**
+   * Speichert Offenes, lädt mit `load` und übernimmt den Stand nach der Tipp-Pause. `clean`: Hier steht nichts, was darin
+   * fehlt.
+   */
+  refresh: (load: () => Promise<LoadedDocument>) => Promise<{ doc: LoadedDocument; clean: boolean }>;
+}
+
 export type EditBlock = (blockId: string, transform: (content: unknown) => unknown | null) => Promise<boolean>;
+
+/**
+ * Die Auswahl der Emojis geht nur am Zeilenanfang und nach einem Leerzeichen auf: In „12:30“ oder „Thema:Haus“ ersetzte sie
+ * bei Enter sonst den Text.
+ */
+const atWordStart: ComponentProps<typeof EmojiPickerController>['shouldOpen'] = ({ selection: { $from } }) =>
+  /(^|\s)$/.test($from.parent.textBetween(0, $from.parentOffset, null, (leaf) => (leaf.type.name === 'hardBreak' ? '\n' : '\ufffc')));
 
 const ClockIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -109,16 +152,24 @@ export function Editor({
   documentId,
   anchorAt,
   initialBlocks,
+  heads,
+  titleBase,
   theme,
   onSaved,
   onError,
-  onStored,
+  onMerged,
+  onAdopted,
+  onLive,
   onLost,
+  onGone,
   unsavedRef,
   autoFocus,
   editable = true,
   highlight = [],
   removed = [],
+  conflicts = NO_CONFLICTS,
+  onConflict,
+  ownChoices,
   focusBlockId,
   flushRef,
   onBlockHistory,
@@ -151,29 +202,162 @@ export function Editor({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirty = useRef(false);
   const gone = useRef(false);
-  const cbs = useRef({ onSaved, onError, onStored, onLost });
-  cbs.current = { onSaved, onError, onStored, onLost };
+  const cbs = useRef({ onSaved, onError, onMerged, onAdopted, onLost, onGone });
+  cbs.current = { onSaved, onError, onMerged, onAdopted, onLost, onGone };
 
-  const flush = useRef(async (_deferred = true) => {});
-  flush.current = async (deferred = true) => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-    if (!dirty.current) return;
-    dirty.current = false;
-    const blocks = editor.document as unknown as BlockJson[];
+  // Wovon die nächste Speicherung ausgeht (lib/editBase). Der leere Absatz, den BlockNote für eine leere Notiz anlegt,
+  // steht in keiner Bibliothek und gehört nicht dazu: Er ist neu, sobald gespeichert wird.
+  const baseOf = useRef<unknown>(null);
+  const base = useRef<EditBase | null>(null);
+  // Der Stand der letzten Übernahme, ohne die eigenen Speicherungen seither: Dagegen fällt auf, was wieder dazukam.
+  const seen = useRef<EditBase | null>(null);
+  if (baseOf.current !== editor) {
+    baseOf.current = editor;
+    base.current = heads ? editBase({ blocks: initialBlocks.length ? (editor.document as unknown as BlockJson[]) : [], raw: initialBlocks, heads }) : null;
+    seen.current = base.current;
+  }
+
+  // Eingespieltes, das auf die Tipp-Pause wartet. `sent`: was der Editor zeigte, als er es sandte (`answer`) oder zu laden begann.
+  const waiting = useRef<{ answer: boolean; sent: BlockJson[]; merged: Pick<MergedDocument, 'blocks' | 'heads'> } | null>(null);
+  const pause = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typedAt = useRef(-Infinity);
+  // Änderungen am Dokument, die keine Eingaben sind.
+  const adopting = useRef(false);
+  const quietly = (change: () => void) => {
+    adopting.current = true;
     try {
-      const result = await trackSave(api.saveDocument(documentId, blocks));
-      cbs.current.onStored?.(blocks);
+      change();
+    } finally {
+      adopting.current = false;
+    }
+  };
+  // Zählt Speicherungen und Übernahmen: Was davor geladen wurde, ist danach überholt.
+  const turn = useRef(0);
+  const saving = useRef<Promise<void> | null>(null);
+
+  // Änderungen von außen, die das Backend schon gespeichert hat (`outside`).
+  const changes = useRef<(() => void)[]>([]);
+  const dragging = useRef((): boolean => false);
+
+  /** Kam alles, was seit `before` anders ist, von eigenen Wahlen? Was der Editor davon zeigt, ist erledigt. */
+  const chosen = useRef((_before: BlockJson[]): boolean => false);
+  chosen.current = (before) => {
+    if (!ownChoices?.current.length) return false;
+    const shown = ownChoices.current.flatMap(({ id, block }) => {
+      const there = editor.getBlock(id) as unknown as BlockJson | undefined;
+      const choice = { id, block: block && asShown(editor, [{ ...block, id, children: [] }], [])[0] };
+      return (choice.block ? there && blockKey(there) === blockKey(choice.block) : !there) ? [choice] : [];
+    });
+    ownChoices.current = ownChoices.current.filter((c) => !shown.some((s) => s.id === c.id));
+    return shown.length > 0 && onlyChoices(before, editor.document as unknown as BlockJson[], shown);
+  };
+
+  /** Übernimmt, was wartet, sobald es nicht stört, und danach die Änderungen von außen. Sonst versucht es das später wieder. */
+  const adopt = useRef(() => {});
+  adopt.current = () => {
+    if (pause.current) clearTimeout(pause.current);
+    pause.current = null;
+    // Eine laufende Speicherung bringt den neueren Stand mit und stößt danach wieder an.
+    if (saving.current || gone.current || !(waiting.current || changes.current.length)) return;
+    const typing = changes.current.length ? 0 : ADOPT_PAUSE_MS - (performance.now() - typedAt.current);
+    const wait = isBusy(editor, dragging.current()) ? ADOPT_PAUSE_MS : typing;
+    if (wait > 0) {
+      pause.current = setTimeout(() => adopt.current(), wait);
+      return;
+    }
+    if (waiting.current && base.current) {
+      const { answer, sent, merged } = waiting.current;
+      waiting.current = null;
+      turn.current++;
+      try {
+        const live = editor.document as unknown as BlockJson[];
+        const blocks = asShown(editor, merged.blocks, live);
+        const { steps, kept } = liveMerge(sent, live, blocks, answer ? null : base.current.pairs);
+        if (steps.length) quietly(() => holdScroll(editor.domElement, () => applySteps(editor, steps)));
+        const own = steps.length > 0 && chosen.current(live);
+        base.current = mergedBase(base.current, { blocks, raw: merged.blocks, heads: merged.heads }, kept);
+        const over = adoptedOver(seen.current ?? base.current, base.current);
+        seen.current = base.current;
+        cbs.current.onAdopted?.(steps.length > 0, own ? null : over);
+      } catch (e) {
+        // Nicht darstellbar: Die Paare bleiben, also überschreibt die nächste Speicherung nichts davon.
+        cbs.current.onError?.(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
+      }
+    }
+    if (!changes.current.length) return;
+    changes.current.splice(0).forEach((change) => change());
+    // Auch speichern, wenn sie schon dastanden: Erst dann stehen sie nicht mehr aus (open_docs.rs).
+    dirty.current = true;
+    void flush.current(false);
+  };
+  const outside = useRef((change: () => void) => {
+    changes.current.push(change);
+    adopt.current();
+  });
+  useEffect(() => {
+    const drag = watchDrag();
+    dragging.current = drag.active;
+    return drag.stop;
+  }, [editor]);
+
+  const given = useRef((_blocks: BlockJson[]): SaveBase | null => null);
+  given.current = (blocks) => base.current && saveBase({ ...base.current, meta: titleBase?.current.heads ?? base.current.meta }, blocks);
+
+  const save = useRef(async (_deferred: boolean) => {});
+  save.current = async (deferred) => {
+    if (!base.current) return;
+    const { pairs } = base.current;
+    quietly(() =>
+      renameDoubles(editor, (b) => {
+        const before = pairs.get(b.id)?.before;
+        return !!before && blockKey(before) === blockKey(b);
+      }),
+    );
+    dirty.current = false;
+    turn.current++;
+    const blocks = editor.document as unknown as BlockJson[];
+    const from = given.current(blocks)!;
+    try {
+      const result = await api.saveDocument(documentId, toSend(base.current, blocks), from);
+      base.current = savedBase(base.current, blocks, from, result);
+      waiting.current = result.merged ? { answer: true, sent: blocks, merged: result.merged } : null;
+      if (result.merged) cbs.current.onMerged?.(result.merged);
       if (!dirty.current) markSaved(`doc:${documentId}`);
       // Nichts geändert (z. B. getippt und wieder gelöscht): nichts neu zu laden.
       const changed = result.created.length + result.updated.length + result.deleted.length > 0 || result.structureChanged;
       if (changed) cbs.current.onSaved?.(deferred);
     } catch (e) {
       dirty.current = true;
-      if (gone.current) cbs.current.onLost?.(plainText(blocks));
       markFailed(`doc:${documentId}`);
-      cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
+      if (documentNotFound(e)) cbs.current.onGone?.();
+      else cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
     }
+  };
+
+  // Eine Speicherung nach der anderen: Erst die Antwort sagt der nächsten, wovon sie ausgeht.
+  const again = useRef<{ deferred: boolean } | null>(null);
+  const flush = useRef((_deferred = true): Promise<void> => Promise.resolve());
+  flush.current = (deferred = true) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (saving.current) {
+      again.current = { deferred: deferred && (again.current?.deferred ?? true) };
+      return saving.current;
+    }
+    if (!dirty.current) return Promise.resolve();
+    const run = async () => {
+      for (let next: { deferred: boolean } | null = { deferred }; next && dirty.current; next = again.current) {
+        again.current = null;
+        await save.current(next.deferred);
+      }
+      again.current = null;
+      saving.current = null;
+      if (gone.current && dirty.current) cbs.current.onLost?.(plainText(editor.document as unknown as BlockJson[]));
+      adopt.current();
+    };
+    const running = run();
+    saving.current = running;
+    return trackSave(running, documentId);
   };
 
   useEffect(() => {
@@ -191,6 +375,27 @@ export function Editor({
       unsavedRef.current = null;
     };
   }, [unsavedRef, editor]);
+
+  useEffect(() => {
+    if (!onLive) return;
+    onLive({
+      refresh: async (load) => {
+        for (;;) {
+          await flush.current();
+          if (saving.current) continue; // `adopt` hat gleich die nächste begonnen: Ob sie gelingt, ist offen
+          const [seen, sent, clean] = [turn.current, editor.document as unknown as BlockJson[], !dirty.current];
+          const doc = await load();
+          if (turn.current !== seen) continue; // inzwischen gespeichert oder übernommen
+          if (clean) {
+            waiting.current = { answer: false, sent, merged: doc };
+            adopt.current();
+          }
+          return { doc, clean: clean && !dirty.current };
+        }
+      },
+    });
+    return () => onLive(null);
+  }, [onLive, editor]);
 
   // Dateien, die neben dem Text losgelassen wurden: ans Ende (vor einen leeren letzten Absatz).
   useEffect(() => {
@@ -220,7 +425,7 @@ export function Editor({
       if (!block) return false;
       const content = transform(block.content);
       if (content === null) return false;
-      editor.updateBlock(blockId, { content: content as never });
+      editBlock(editor, { ...(block as unknown as BlockJson), content });
       // onChange von BlockNote hat `dirty` gesetzt; gleich speichern statt nach der Pause.
       dirty.current = true;
       await flush.current(false);
@@ -237,14 +442,14 @@ export function Editor({
     if (!editable) return;
     return api.onBlocksAppended(({ id, blocks }) => {
       if (id !== documentId) return;
-      const missing = blocks.filter((b) => !editor.getBlock(b.id));
-      if (!missing.length) return;
-      const doc = editor.document;
-      const last = doc[doc.length - 1];
-      const emptyLast = last?.type === 'paragraph' && Array.isArray(last.content) && last.content.length === 0;
-      editor.insertBlocks(missing as never, last, emptyLast ? 'before' : 'after');
-      dirty.current = true;
-      void flush.current(false);
+      outside.current(() => {
+        const missing = blocks.filter((b) => !editor.getBlock(b.id));
+        if (!missing.length) return;
+        const doc = editor.document;
+        const last = doc[doc.length - 1];
+        const emptyLast = last?.type === 'paragraph' && Array.isArray(last.content) && last.content.length === 0;
+        editor.insertBlocks(missing as never, last, emptyLast ? 'before' : 'after');
+      });
     });
   }, [api, editor, documentId, editable]);
 
@@ -254,11 +459,10 @@ export function Editor({
     if (!editable) return;
     return api.onTaskEdited(({ id, blockId, edit }) => {
       if (id !== documentId) return;
-      const block = editor.getBlock(blockId);
-      if (!block || taskEditApplied(block as unknown as BlockJson, edit)) return;
-      editor.updateBlock(blockId, applyTaskEdit(block as unknown as BlockJson, edit) as never);
-      dirty.current = true;
-      void flush.current(false);
+      outside.current(() => {
+        const block = editor.getBlock(blockId) as unknown as BlockJson | undefined;
+        if (block && !taskEditApplied(block, edit)) editBlock(editor, { ...block, ...applyTaskEdit(block, edit) });
+      });
     });
   }, [api, editor, documentId, editable]);
 
@@ -267,20 +471,29 @@ export function Editor({
 
   useEffect(() => {
     const save = () => void flush.current();
-    window.addEventListener('beforeunload', save);
+    // Läuft noch eine Speicherung, käme die nächste zu spät: gleich mitschicken. Schlimmstenfalls bleibt eine Fassung wählbar.
+    const unload = () => {
+      const blocks = editor.document as unknown as BlockJson[];
+      const from = saving.current && dirty.current && given.current(blocks);
+      if (from) api.saveDocument(documentId, toSend(base.current!, blocks), from).catch(() => {});
+      save();
+    };
+    window.addEventListener('beforeunload', unload);
     document.addEventListener('visibilitychange', save);
     if (autoFocus) editor.focus();
     gone.current = false;
     return () => {
       gone.current = true;
-      window.removeEventListener('beforeunload', save);
+      window.removeEventListener('beforeunload', unload);
+      if (pause.current) clearTimeout(pause.current);
       document.removeEventListener('visibilitychange', save);
       save(); // beim Verlassen des Dokuments sofort speichern
     };
-  }, [editor, autoFocus]);
+  }, [api, documentId, editor, autoFocus]);
 
   const onChange = () => {
-    if (!editable) return;
+    if (!editable || adopting.current) return;
+    typedAt.current = performance.now();
     dirty.current = true;
     markPending(`doc:${documentId}`);
     if (timer.current) clearTimeout(timer.current);
@@ -407,16 +620,38 @@ export function Editor({
     editor.setTextCursorPosition(focusBlockId, 'end');
     editor.focus();
     const el = document.querySelector(`.wl-editor [data-id="${CSS.escape(focusBlockId)}"]`);
+    // In Zugeklapptem wäre er nicht zu sehen.
+    for (let up = el?.parentElement?.closest('.bn-toggle-wrapper'); up; up = up.parentElement?.closest('.bn-toggle-wrapper'))
+      up.querySelector<HTMLElement>(':scope > .bn-toggle-button[aria-expanded="false"]')?.click();
     el?.scrollIntoView?.({ block: 'center' });
     setFlash(focusBlockId);
     const timer = setTimeout(() => setFlash(null), 2500);
     return () => clearTimeout(timer);
   }, [editor, focusBlockId]);
 
+  // Immer dieselbe Komponente: Sonst baut jedes Zeichnen der Ansicht den Griff neu auf, an dem gerade gezogen wird oder ein
+  // Menü offen ist.
+  const openHistory = useRef(onBlockHistory);
+  openHistory.current = onBlockHistory;
+  const [sideMenu] = useState(() => (props: SideMenuProps) => (
+    <SideMenu {...props}>
+      <AddBlockButton />
+      <DragHandleButton {...props} />
+      <HistoryButton onOpen={(id) => openHistory.current?.(id)} />
+    </SideMenu>
+  ));
+
   // Hervorhebung über die data-id-Attribute, die BlockNote an jeden Block schreibt.
   const highlightCss = highlight
     .map((id) => `.wl-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`)
     .join(',\n');
+  // Der Strich liegt rechts neben dem Text: Links öffnet sich das Seitenmenü. Als Stil gehört er nicht zum Inhalt.
+  const conflictCss = conflicts.flatMap(contentOf);
+  const strip = (e: React.MouseEvent): string | null => {
+    if (!conflicts.length || !onConflict || !(e.target instanceof Element) || !e.target.matches('.bn-block-content')) return null;
+    const id = e.target.closest('.bn-block[data-id]')?.getAttribute('data-id');
+    return id && conflicts.includes(id) && e.clientX >= e.target.getBoundingClientRect().right ? id : null;
+  };
   const removedCss = removed.map((id) => `.wl-editor [data-id="${CSS.escape(id)}"] > .bn-block-content`).join(',\n');
 
   return (
@@ -426,8 +661,19 @@ export function Editor({
       editable={editable}
       onChange={onChange}
       slashMenu={false}
+      emojiPicker={false}
       sideMenu={!onBlockHistory}
       className={editable ? 'wl-editor' : 'wl-editor wl-editor--readonly'}
+      // Vor dem Editor: Der setzte sonst den Cursor in den Block.
+      onMouseDownCapture={(e) => {
+        if (strip(e) === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onClickCapture={(e) => {
+        const id = strip(e);
+        if (id !== null) onConflict!(id);
+      }}
       onKeyDownCapture={(e) => {
         // Strg/⌘+Umschalt+H: Verlauf des Blocks, in dem der Cursor steht.
         if (onBlockHistory && editable && (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
@@ -437,19 +683,14 @@ export function Editor({
         }
       }}
     >
-      {onBlockHistory && (
-        <SideMenuController
-          sideMenu={(props: SideMenuProps) => (
-            <SideMenu {...props}>
-              <AddBlockButton />
-              <DragHandleButton {...props} />
-              <HistoryButton onOpen={onBlockHistory} />
-            </SideMenu>
-          )}
-        />
-      )}
+      {onBlockHistory && <SideMenuController sideMenu={sideMenu} />}
       {flash && (
-        <style>{`.wl-editor [data-id="${CSS.escape(flash)}"] > .bn-block-content { animation: wl-flash 2.5s ease-out; border-radius: 6px; }`}</style>
+        <style>{`${contentOf(flash).join(',')} { animation: wl-flash 2.5s ease-out; border-radius: 6px; }`}</style>
+      )}
+      {conflictCss.length > 0 && (
+        <style>{`${conflictCss.join(',')} { position: relative; }
+${conflictCss.map((c) => `${c}::after`).join(',')} { content: ''; position: absolute; top: 0; bottom: 0; left: 100%; width: 24px; cursor: pointer; background: linear-gradient(var(--conflict), var(--conflict)) 8px 50% / 4px calc(100% - 4px) no-repeat; }
+@media print { ${conflictCss.map((c) => `${c}::after`).join(',')} { display: none; } }`}</style>
       )}
       {highlightCss && <style>{`${highlightCss} { background: var(--changed-bg); border-radius: 6px; }`}</style>}
       {removedCss && (
@@ -458,6 +699,7 @@ export function Editor({
       <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
       <SuggestionMenuController triggerCharacter="#" getItems={tagItems} />
       <SuggestionMenuController triggerCharacter="/" getItems={slashItems} />
+      <EmojiPickerController triggerCharacter=":" shouldOpen={atWordStart} />
       {duePrompt &&
         createPortal(
           <div style={popoverPosition(duePrompt)}>

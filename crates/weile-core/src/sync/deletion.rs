@@ -13,10 +13,12 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::dag::{by_uid, collect_strict, load_nodes, VersionNode};
 use super::log::{log_change, vector_of, ChangeEntry, ChangeKind};
 use super::materialize::{materialize_document, materialize_person, ParseCounter};
 use super::package::{ChangePackage, SyncObject};
 use super::record::{read_entry, PackageEntry};
+use super::review::check_question;
 use super::stamp::Stamper;
 use crate::model::PersonData;
 use crate::people::{display_name, purge_person_rows};
@@ -39,6 +41,8 @@ pub(crate) enum DeletionState {
 /// Eine offene Löschabfrage: Das Ziel wurde endgültig gelöscht, es gibt aber Versionen, die die
 /// Löschung nicht kannte.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct PurgeQuestion {
     pub target: SyncObject,
     /// Titel (Dokument) bzw. Anzeigename (Person) der neuesten Version.
@@ -53,6 +57,15 @@ pub struct PurgeQuestion {
     pub present_here: bool,
 }
 
+/// Eine Anfrage an eine Gegenstelle ([`Store::objects_to_request`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectRequest {
+    pub object: SyncObject,
+    /// Mögliche Lücke nach „Behalten“, nach der die Gegenstelle noch nicht gefragt wurde; für
+    /// [`Store::mark_asked`], sobald die Antwort da ist.
+    pub gap: Option<String>,
+}
+
 /// Was `materialize_*` mit einem Ziel tun soll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gate {
@@ -65,7 +78,7 @@ pub(crate) enum Gate {
     Hide,
 }
 
-fn target_parts(t: &SyncObject) -> (&'static str, &str) {
+pub(super) fn target_parts(t: &SyncObject) -> (&'static str, &str) {
     match t {
         SyncObject::Document(id) => ("document", id),
         SyncObject::Person(id) => ("person", id),
@@ -176,9 +189,27 @@ fn target_versions(
     Ok(rows)
 }
 
+/// Alle Versionen des Ziels, über Blöcke, Reihenfolge und Metadaten hinweg, für [`collect_strict`].
+fn target_nodes(conn: &Connection, target: &SyncObject) -> Result<Vec<VersionNode>> {
+    let id = target_parts(target).1;
+    let SyncObject::Document(_) = target else {
+        return load_nodes(conn, ChangeKind::Person, id, None);
+    };
+    let mut nodes = load_nodes(conn, ChangeKind::Document, id, None)?;
+    nodes.extend(load_nodes(conn, ChangeKind::Structure, id, None)?);
+    let blocks: Vec<String> = conn
+        .prepare_cached("SELECT DISTINCT block_id FROM block_versions WHERE document_id = ?1")?
+        .query_map([id], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for block in blocks {
+        nodes.extend(load_nodes(conn, ChangeKind::Block, id, Some(&block))?);
+    }
+    Ok(nodes)
+}
+
 /// Fingerabdruck der Versionen eines Ziels: SHA-256 hex über die sortierten `"<uid>:<rev>"`,
 /// durch Zeilenumbrüche getrennt.
-fn versions_fingerprint(conn: &Connection, target: &SyncObject) -> Result<String> {
+pub(super) fn versions_fingerprint(conn: &Connection, target: &SyncObject) -> Result<String> {
     let sql = match target {
         SyncObject::Document(_) => {
             "SELECT uid, rev FROM block_versions WHERE document_id = ?1 AND uid IS NOT NULL \
@@ -202,10 +233,231 @@ fn versions_fingerprint(conn: &Connection, target: &SyncObject) -> Result<String
         })?
         .collect::<std::result::Result<_, _>>()?;
     lines.sort();
-    Ok(Sha256::digest(lines.join("\n").as_bytes())
+    Ok(sha256_lines(&lines))
+}
+
+/// Je Gerät die höchste Protokollnummer, die ein Löschdatensatz des Ziels deckt und die der eigene
+/// Vektor schon enthält (den Rest bringt der Paketstrom). Nur darunter kann nach „Behalten“ etwas
+/// fehlen. Dazu die `uid`s aller Löschdatensätze des Ziels.
+fn lifted_range(
+    conn: &Connection,
+    target: &SyncObject,
+) -> Result<(BTreeMap<String, i64>, Vec<String>)> {
+    let (kind, id) = target_parts(target);
+    let mut stmt = conn.prepare_cached(
+        "SELECT uid, known, COALESCE(decision, '') FROM sync_deletions \
+         WHERE target_kind = ?1 AND target_id = ?2 ORDER BY uid",
+    )?;
+    let rows: Vec<(String, String, String)> = stmt
+        .query_map(params![kind, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut range: BTreeMap<String, i64> = BTreeMap::new();
+    let mut uids = Vec::with_capacity(rows.len());
+    for (uid, known, decision) in rows {
+        if decision != "keep" {
+            unite(
+                &mut range,
+                serde_json::from_str(&known).map_err(|_| bad_known(&uid))?,
+            );
+        }
+        uids.push(uid);
+    }
+    let own = vector_of(conn)?;
+    for (dev, seq) in range.iter_mut() {
+        *seq = (*seq).min(own.get(dev).copied().unwrap_or(0));
+    }
+    Ok((range, uids))
+}
+
+/// Mögliche Lücke nach „Behalten“: Solange das Ziel gelöscht war, nahm dieses Gerät gedeckte
+/// Versionen nicht an ([`DropCheck`]), oder der Absender hatte sie schon gelöscht und sein Paketstrom
+/// übersprang sie. Verweist keine Version auf sie, ist das nur daran zu sehen, dass in
+/// [`lifted_range`] Protokollnummern fehlen. Das kann auch harmlos sein (ersetzte Revisionen, andere
+/// gelöschte Ziele), deshalb wird jede Gegenstelle höchstens einmal je Lücke gefragt
+/// ([`Mark::asked`]). Der Rückgabewert kennzeichnet die Lücke: Löschdatensätze und Bereich, also
+/// unabhängig von späteren Bearbeitungen und gelieferten Versionen. `None`: nichts kann fehlen.
+fn gap_id(conn: &Connection, target: &SyncObject) -> Result<Option<String>> {
+    let (range, mut lines) = lifted_range(conn, target)?;
+    let mut count = conn.prepare_cached(
+        "SELECT COUNT(*) FROM sync_changes WHERE origin_device = ?1 AND seq BETWEEN 1 AND ?2",
+    )?;
+    let mut gap = false;
+    for (dev, seq) in &range {
+        gap = gap || count.query_row(params![dev, seq], |r| r.get::<_, i64>(0))? < *seq;
+    }
+    if !gap {
+        return Ok(None);
+    }
+    lines.extend(range.iter().map(|(d, s)| format!("{d}:{s}")));
+    Ok(Some(sha256_lines(&lines)))
+}
+
+/// Was `sync_unservable.fingerprint` zu einem Ziel festhält, als Wörter mit Leerzeichen getrennt
+/// (Gerätekennungen enthalten keine): [`versions_fingerprint`] eines unerfüllbaren Wunsches (oder
+/// `-`), dann [`gap_id`] und die dazu schon gefragten Gegenstellen.
+#[derive(Default)]
+struct Mark {
+    versions: Option<String>,
+    gap: Option<String>,
+    asked: BTreeSet<String>,
+}
+
+impl Mark {
+    fn read(conn: &Connection, target: &SyncObject) -> Result<Mark> {
+        let (kind, id) = target_parts(target);
+        let text: Option<String> = conn
+            .prepare_cached(
+                "SELECT fingerprint FROM sync_unservable WHERE target_kind = ?1 AND target_id = ?2",
+            )?
+            .query_row(params![kind, id], |r| r.get(0))
+            .optional()?;
+        let text = text.unwrap_or_default();
+        let mut words = text.split_whitespace().map(str::to_string);
+        Ok(Mark {
+            versions: words.next().filter(|v| v != "-"),
+            gap: words.next(),
+            asked: words.collect(),
+        })
+    }
+
+    fn write(&self, conn: &Connection, target: &SyncObject) -> Result<()> {
+        let (kind, id) = target_parts(target);
+        let mut words = vec![self.versions.as_deref().unwrap_or("-")];
+        words.extend(self.gap.as_deref());
+        words.extend(self.asked.iter().map(String::as_str));
+        conn.execute(
+            "INSERT INTO sync_unservable (target_kind, target_id, fingerprint) \
+             VALUES (?1, ?2, ?3) ON CONFLICT(target_kind, target_id) \
+             DO UPDATE SET fingerprint = excluded.fingerprint",
+            params![kind, id, words.join(" ")],
+        )?;
+        Ok(())
+    }
+
+    fn was_asked(&self, gap: &str, peer: &str) -> bool {
+        self.gap.as_deref() == Some(gap) && self.asked.contains(peer)
+    }
+}
+
+/// Kennungen der gekoppelten Gegenstellen.
+fn paired(conn: &Connection) -> Result<BTreeSet<String>> {
+    Ok(conn
+        .prepare_cached("SELECT device_id FROM sync_peers")?
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?)
+}
+
+/// `known` eines neuen Grabsteins: der Versionsvektor, außer dem Ziel könnte hier etwas fehlen. Dann behauptet der
+/// Vektor zu viel: Eine nie gesehene Bearbeitung würde ohne Frage gelöscht. Das ist so,
+/// - wenn eine Basis fehlt ([`lacks_base`]): Der Paketstrom überspringt, was der
+///   Absender schon endgültig gelöscht hat, und dessen Grabstein kann noch unterwegs sein (Paket abgeschnitten);
+/// - wenn das Ziel schon einmal gelöscht wurde, solange nicht alle gekoppelten Gegenstellen nach der Lücke gefragt
+///   sind. „Behalten“ muss hier noch nicht angekommen sein: Ein anderes Gerät kann es schon geantwortet haben.
+///
+/// `known` endet dann je Gerät vor der ersten Nummer, unter der sie stehen könnte. Folge ist schlimmstenfalls eine
+/// unnötige Löschabfrage. Die Nummern des eigenen Geräts `me` bleiben: Seine Bearbeitungen hatte es alle (eine
+/// ersetzte oder beigetretene Bibliothek läuft unter neuer Kennung), Lücken stammen dort vom
+/// Zusammenfassen.
+fn tombstone_known(
+    conn: &Connection,
+    target: &SyncObject,
+    me: &str,
+) -> Result<BTreeMap<String, i64>> {
+    let mut known = vector_of(conn)?;
+    let (range, created) = if lacks_base(conn, target)? {
+        // Vielleicht fehlt auch der Anfang: Jede Lücke zählt.
+        (known.clone(), i64::MIN)
+    } else {
+        let (kind, id) = target_parts(target);
+        let deleted_before: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_deletions \
+             WHERE target_kind = ?1 AND target_id = ?2)",
+            params![kind, id],
+            |r| r.get(0),
+        )?;
+        if !deleted_before {
+            return Ok(known);
+        }
+        let Some(gap) = gap_id(conn, target)? else {
+            return Ok(known);
+        };
+        let mark = Mark::read(conn, target)?;
+        if paired(conn)?.iter().all(|p| mark.was_asked(&gap, p)) {
+            return Ok(known);
+        }
+        // Was sicher vor dem Anlegen des Ziels entstand, gehört nicht zu ihm: Fehlt keine Basis, ist der
+        // Anfang der Historie da. So bleibt die Notiz auf den anderen Geräten sichtbar (`Gate::Normal`).
+        (lifted_range(conn, target)?.0, creation(conn, target)?)
+    };
+    for (dev, upto) in range.into_iter().filter(|(dev, _)| dev != me) {
+        if let Some(first) = first_missing(conn, &dev, upto, created)? {
+            if let Some(seq) = known.get_mut(&dev) {
+                *seq = (*seq).min(first - 1);
+            }
+        }
+    }
+    known.retain(|_, seq| *seq > 0);
+    Ok(known)
+}
+
+/// Höchster `hlc`, der sicher nicht nach dem Anlegen des Ziels vergeben wurde. Genau ist das der der
+/// ersten Version, solange sie nicht fortgeschrieben ist. Sonst ist er verloren (Fortschreiben erhöht
+/// ihn), und es bleibt die Zeit des Anlegens (`valid_from`): Schon ihre erste Millisekunde zählt als
+/// danach, denn bei nachgehender oder zurückgestellter Uhr tragen spätere Bearbeitungen sie auch.
+fn creation(conn: &Connection, target: &SyncObject) -> Result<i64> {
+    let (roots, times) = match target {
+        SyncObject::Document(_) => (
+            "document_versions WHERE document_id = ?1",
+            "SELECT valid_from FROM block_versions WHERE document_id = ?1 \
+             UNION ALL SELECT valid_from FROM structure_versions WHERE document_id = ?1 \
+             UNION ALL SELECT valid_from FROM document_versions WHERE document_id = ?1",
+        ),
+        SyncObject::Person(_) => (
+            "person_versions WHERE person_id = ?1",
+            "SELECT valid_from FROM person_versions WHERE person_id = ?1",
+        ),
+    };
+    let id = target_parts(target).1;
+    let exact: Option<i64> = conn.query_row(
+        &format!("SELECT CASE WHEN MAX(rev) = 1 THEN MIN(hlc) END FROM {roots} AND bases = '[]'"),
+        [id],
+        |r| r.get(0),
+    )?;
+    if let Some(hlc) = exact {
+        return Ok(hlc);
+    }
+    let ms: i64 = conn.query_row(
+        &format!("SELECT COALESCE(MIN(valid_from), 0) FROM ({times})"),
+        [id],
+        |r| r.get(0),
+    )?;
+    Ok((ms << 16) - 1)
+}
+
+/// Kleinste fehlende Protokollnummer von `dev` bis `upto`; Lücken, auf die ein Eintrag mit `hlc` bis
+/// `created` folgt, zählen nicht (Einträge eines Geräts sind nach `hlc` geordnet).
+fn first_missing(conn: &Connection, dev: &str, upto: i64, created: i64) -> Result<Option<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, hlc FROM sync_changes WHERE origin_device = ?1 ORDER BY seq",
+    )?;
+    let mut rows = stmt.query([dev])?;
+    let mut next = 1;
+    while let Some(r) = rows.next()? {
+        let (seq, hlc): (i64, i64) = (r.get(0)?, r.get(1)?);
+        if next > upto || (seq > next && hlc > created) {
+            break;
+        }
+        next = seq + 1;
+    }
+    Ok((next <= upto).then_some(next))
+}
+
+/// SHA-256 hex über die Zeilen, durch Zeilenumbrüche getrennt.
+pub(super) fn sha256_lines(lines: &[String]) -> String {
+    Sha256::digest(lines.join("\n").as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect())
+        .collect()
 }
 
 /// Entscheidet, wie das Ziel zusammengeführt wird (Aufruf am Anfang von `materialize_*`).
@@ -246,7 +498,7 @@ pub(crate) fn erase(tx: &Transaction, target: &SyncObject) -> Result<bool> {
 }
 
 /// Schreibt einen Löschdatensatz (Grabstein ohne `parent`, sonst Antwort) und protokolliert ihn.
-/// `known` ist der Versionsvektor davor. Gibt die `uid` zurück.
+/// `known` ist der Versionsvektor davor (Grabstein: [`tombstone_known`]). Gibt die `uid` zurück.
 fn write_record(
     tx: &Transaction,
     stamper: &mut Stamper,
@@ -255,7 +507,11 @@ fn write_record(
     now: i64,
 ) -> Result<String> {
     let (kind, id) = target_parts(target);
-    let known = serde_json::to_string(&vector_of(tx)?)?;
+    let known = match answer {
+        None => tombstone_known(tx, target, stamper.device())?,
+        Some(_) => vector_of(tx)?,
+    };
+    let known = serde_json::to_string(&known)?;
     let uid = uuid::Uuid::now_v7().to_string();
     let hlc = stamper.next(now);
     let (parent, decision) = match answer {
@@ -380,8 +636,37 @@ pub(crate) fn open_targets(conn: &Connection) -> Result<BTreeSet<SyncObject>> {
     Ok(out)
 }
 
+/// Geräte aus `edited_by`, deren Bearbeitungen `deleted_by` beim Löschen nicht nachweislich hatte. Fehlt eine Basis
+/// überall, deckt jeder Grabstein weniger, als bekannt war ([`tombstone_known`]). Worauf eine gedeckte Version des
+/// löschenden Geräts aufsetzt, kannte es aber sicher. Bliebe kein Gerät übrig, stehen alle da: Entschieden wird hier nichts.
+fn unseen_editors(
+    conn: &Connection,
+    target: &SyncObject,
+    deleted_by: &str,
+    edited_by: BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    let DeletionState::Deleted { covered, .. } = deletion_state(conn, target)? else {
+        return Ok(edited_by);
+    };
+    let versions = target_versions(conn, target)?;
+    let (old, new): (Vec<_>, Vec<_>) = versions
+        .iter()
+        .partition(|(_, origin, seq)| covers(&covered, origin, *seq));
+    let nodes = target_nodes(conn, target)?;
+    let by_uid = by_uid(&nodes);
+    let own = old.iter().filter(|(_, origin, _)| origin == deleted_by);
+    let own = own.filter_map(|(uid, ..)| by_uid.get(uid.as_str()).copied());
+    let known = collect_strict(&by_uid, &own.collect::<Vec<_>>());
+    let unseen = new.iter().filter(|(uid, ..)| !known.contains(uid.as_str()));
+    let unseen: BTreeSet<String> = unseen.map(|(_, origin, _)| origin.clone()).collect();
+    Ok(if unseen.is_empty() { edited_by } else { unseen })
+}
+
 /// Offene Löschabfrage zum Ziel, falls es eine gibt.
-fn question_for(conn: &Connection, target: &SyncObject) -> Result<Option<PurgeQuestion>> {
+pub(super) fn question_for(
+    conn: &Connection,
+    target: &SyncObject,
+) -> Result<Option<PurgeQuestion>> {
     let Some((head_uid, edited_by)) = undecided(conn, target)? else {
         return Ok(None);
     };
@@ -426,6 +711,11 @@ fn question_for(conn: &Connection, target: &SyncObject) -> Result<Option<PurgeQu
             (title, present)
         }
     };
+    let edited_by = if edited_by.len() > 1 {
+        unseen_editors(conn, target, &deleted_by, edited_by)?
+    } else {
+        edited_by
+    };
     Ok(Some(PurgeQuestion {
         target: target.clone(),
         title,
@@ -466,6 +756,78 @@ fn materialize_target(
     })
 }
 
+/// Objekte, von denen eine Version in `bases` eine unbekannte `uid` nennt.
+fn unknown_base(table: &str, col: &str) -> String {
+    format!(
+        "SELECT DISTINCT v.{col} FROM {table} v, json_each(v.bases) j \
+         WHERE v.uid IS NOT NULL AND NOT EXISTS \
+         (SELECT 1 FROM {table} w WHERE w.uid = json_extract(j.value, '$[0]'))"
+    )
+}
+
+/// [`unknown_base`] nur für ein Ziel (beim Leeren des Papierkorbs je Notiz einmal gefragt).
+fn lacks_base(conn: &Connection, target: &SyncObject) -> Result<bool> {
+    let (tables, col): (&[&str], _) = match target {
+        SyncObject::Document(_) => (
+            &["block_versions", "structure_versions", "document_versions"],
+            "document_id",
+        ),
+        SyncObject::Person(_) => (&["person_versions"], "person_id"),
+    };
+    for table in tables {
+        let sql = format!(
+            "SELECT EXISTS({} AND v.{col} = ?1)",
+            unknown_base(table, col)
+        );
+        if conn
+            .prepare_cached(&sql)?
+            .query_row([target_parts(target).1], |r| r.get(0))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Ziele, deren Historie hier nachweislich unvollständig ist (siehe [`Store::wanted_objects`]), auch
+/// solche mit offener Löschabfrage.
+fn incomplete(conn: &Connection) -> Result<BTreeSet<SyncObject>> {
+    let docs_sql = format!(
+        "{} UNION {} UNION {} \
+         UNION SELECT x.document_id FROM (SELECT document_id FROM block_versions \
+           WHERE uid IS NOT NULL UNION SELECT document_id FROM structure_versions \
+           WHERE uid IS NOT NULL) x \
+         WHERE NOT EXISTS (SELECT 1 FROM document_versions d \
+           WHERE d.document_id = x.document_id AND d.uid IS NOT NULL)",
+        unknown_base("block_versions", "document_id"),
+        unknown_base("structure_versions", "document_id"),
+        unknown_base("document_versions", "document_id"),
+    );
+    let read = |sql: &str| -> Result<Vec<String>> {
+        Ok(conn
+            .prepare(sql)?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?)
+    };
+    let mut out: BTreeSet<SyncObject> = BTreeSet::new();
+    out.extend(read(&docs_sql)?.into_iter().map(SyncObject::Document));
+    out.extend(
+        read(&unknown_base("person_versions", "person_id"))?
+            .into_iter()
+            .map(SyncObject::Person),
+    );
+    // Nach „Behalten“, wenn dieses Gerät vorher schon gelöscht hatte (die Antwort „behalten“ eines
+    // anderen Geräts war die frühere): keine Version mehr hier.
+    for t in deleted_targets(conn)? {
+        if deletion_state(conn, &t)? == DeletionState::Alive
+            && target_versions(conn, &t)?.is_empty()
+        {
+            out.insert(t);
+        }
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Offene Löschabfragen: Ziele, die endgültig gelöscht wurden, aber Versionen haben, die die
     /// Löschung nicht kannte. Sortiert nach Ziel.
@@ -481,7 +843,21 @@ impl Store {
     /// was diese Antwort kennt. Die Frage muss noch aktuell sein (`deletion_uid` ist die gültige
     /// Löschung), sonst `Error::Invalid`.
     pub fn answer_purge_question(&mut self, q: &PurgeQuestion, keep: bool, now: i64) -> Result<()> {
+        self.answer(q, None, keep, now)
+    }
+
+    /// `seen`: Fingerabdruck dessen, was der Nutzer sah (`review`).
+    pub(super) fn answer(
+        &mut self,
+        q: &PurgeQuestion,
+        seen: Option<&str>,
+        keep: bool,
+        now: i64,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        if let Some(seen) = seen {
+            check_question(&tx, q, seen, keep)?;
+        }
         match deletion_state(&tx, &q.target)? {
             DeletionState::Deleted { head_uid, .. } if head_uid == q.deletion_uid => {}
             _ => {
@@ -518,90 +894,106 @@ impl Store {
     /// „behalten“ ankam). Ohne Ziele mit offener Löschabfrage und ohne Ziele, die
     /// [`Store::mark_unservable`] mit unverändertem Fingerabdruck gemerkt hat. Sortiert.
     pub fn wanted_objects(&self) -> Result<Vec<SyncObject>> {
-        let unknown_base = |table: &str, col: &str| {
-            format!(
-                "SELECT DISTINCT v.{col} FROM {table} v, json_each(v.bases) j \
-                 WHERE v.uid IS NOT NULL AND NOT EXISTS \
-                 (SELECT 1 FROM {table} w WHERE w.uid = json_extract(j.value, '$[0]'))"
-            )
-        };
-        let docs_sql = format!(
-            "{} UNION {} UNION {} \
-             UNION SELECT x.document_id FROM (SELECT document_id FROM block_versions \
-               WHERE uid IS NOT NULL UNION SELECT document_id FROM structure_versions \
-               WHERE uid IS NOT NULL) x \
-             WHERE NOT EXISTS (SELECT 1 FROM document_versions d \
-               WHERE d.document_id = x.document_id AND d.uid IS NOT NULL)",
-            unknown_base("block_versions", "document_id"),
-            unknown_base("structure_versions", "document_id"),
-            unknown_base("document_versions", "document_id"),
-        );
-        let read = |sql: &str| -> Result<Vec<String>> {
-            Ok(self
-                .conn
-                .prepare(sql)?
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?)
-        };
-        let mut out: BTreeSet<SyncObject> = BTreeSet::new();
-        out.extend(read(&docs_sql)?.into_iter().map(SyncObject::Document));
-        out.extend(
-            read(&unknown_base("person_versions", "person_id"))?
-                .into_iter()
-                .map(SyncObject::Person),
-        );
-        // Nach „Behalten“, wenn dieses Gerät vorher schon gelöscht hatte (die Antwort
-        // „behalten“ eines anderen Geräts war die frühere): keine Version mehr hier.
-        for t in deleted_targets(&self.conn)? {
-            if deletion_state(&self.conn, &t)? == DeletionState::Alive
-                && target_versions(&self.conn, &t)?.is_empty()
-            {
-                out.insert(t);
-            }
-        }
+        let mut out = incomplete(&self.conn)?;
         for q in self.purge_questions()? {
             out.remove(&q.target);
         }
-        // Als unerfüllbar gemerkt und seither keine neue Version: nicht erneut fragen.
-        let mut marked = self.conn.prepare(
-            "SELECT fingerprint FROM sync_unservable WHERE target_kind = ?1 AND target_id = ?2",
-        )?;
         let mut keep = Vec::with_capacity(out.len());
         for t in out {
-            let (kind, id) = target_parts(&t);
-            let fp: Option<String> = marked
-                .query_row(params![kind, id], |r| r.get(0))
-                .optional()?;
-            let unservable = match fp {
-                Some(fp) => fp == versions_fingerprint(&self.conn, &t)?,
-                None => false,
-            };
-            if !unservable {
+            // Als unerfüllbar gemerkt und seither keine neue Version: nicht erneut fragen.
+            let marked = Mark::read(&self.conn, &t)?.versions;
+            if marked != Some(versions_fingerprint(&self.conn, &t)?) {
                 keep.push(t);
             }
         }
         Ok(keep)
     }
 
+    /// Was die Sitzung bei `peer` anfragt: [`Store::wanted_objects`] und dazu nach „Behalten“ Ziele,
+    /// deren Historie unvollständig sein **könnte** (Regel 4.6 verlangt sie vollständig) und nach
+    /// denen `peer` noch nicht gefragt wurde ([`Store::mark_asked`]). Sortiert.
+    pub fn objects_to_request(&self, peer: &str) -> Result<Vec<ObjectRequest>> {
+        let mut out: BTreeMap<SyncObject, Option<String>> = self
+            .wanted_objects()?
+            .into_iter()
+            .map(|t| (t, None))
+            .collect();
+        for (t, gap) in self.gaps()? {
+            if !Mark::read(&self.conn, &t)?.was_asked(&gap, peer) {
+                out.insert(t, Some(gap));
+            }
+        }
+        Ok(out
+            .into_iter()
+            .map(|(object, gap)| ObjectRequest { object, gap })
+            .collect())
+    }
+
+    /// Ist hier noch etwas zu erfragen: ein Wunsch, oder eine mögliche Lücke, nach der eine
+    /// gekoppelte Gegenstelle noch nicht gefragt wurde?
+    pub fn requests_open(&self) -> Result<bool> {
+        if !self.wanted_objects()?.is_empty() {
+            return Ok(true);
+        }
+        let peers = paired(&self.conn)?;
+        for (t, gap) in self.gaps()? {
+            let mark = Mark::read(&self.conn, &t)?;
+            if peers.iter().any(|p| !mark.was_asked(&gap, p)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Nicht (mehr) gelöschte Ziele mit möglicher Lücke ([`gap_id`]).
+    fn gaps(&self) -> Result<Vec<(SyncObject, String)>> {
+        let mut out = Vec::new();
+        for t in deleted_targets(&self.conn)? {
+            if deletion_state(&self.conn, &t)? == DeletionState::Alive {
+                if let Some(gap) = gap_id(&self.conn, &t)? {
+                    out.push((t, gap));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `peer` hat vollständig geantwortet und geliefert, was es zu `object` hat: wegen der Lücke
+    /// `gap` ([`ObjectRequest::gap`]) nicht noch einmal fragen. Ohne Wirkung, wenn die Lücke
+    /// inzwischen eine andere ist. Entfernte Gegenstellen fallen dabei weg.
+    pub fn mark_asked(&mut self, object: &SyncObject, gap: &str, peer: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        if gap_id(&tx, object)?.as_deref() != Some(gap) {
+            return Ok(());
+        }
+        let mut mark = Mark::read(&tx, object)?;
+        if mark.gap.as_deref() != Some(gap) {
+            mark.gap = Some(gap.to_string());
+            mark.asked.clear();
+        }
+        let peers = paired(&tx)?;
+        mark.asked.retain(|p| peers.contains(p));
+        mark.asked.insert(peer.to_string());
+        mark.write(&tx, object)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Merkt Ziele aus [`Store::wanted_objects`], zu denen keine verbundene Gegenstelle etwas
     /// Neues liefern konnte (R9): Sie werden erst wieder gewünscht, wenn sich ihre Versionen
-    /// ändern (Fingerabdruck wie bei `sync_unservable`).
+    /// ändern ([`versions_fingerprint`]).
     pub fn mark_unservable(&mut self, objects: &[SyncObject]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for t in objects {
-            let (kind, id) = target_parts(t);
-            tx.execute(
-                "INSERT INTO sync_unservable (target_kind, target_id, fingerprint) \
-                 VALUES (?1, ?2, ?3) ON CONFLICT(target_kind, target_id) \
-                 DO UPDATE SET fingerprint = excluded.fingerprint",
-                params![kind, id, versions_fingerprint(&tx, t)?],
-            )?;
+            let mut mark = Mark::read(&tx, t)?;
+            mark.versions = Some(versions_fingerprint(&tx, t)?);
+            mark.write(&tx, t)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Paket mit allen Versionen und Löschdatensätzen der Ziele (etwa für [`Store::wanted_objects`]
+    /// Paket mit allen Versionen und Löschdatensätzen der Ziele (etwa für [`Store::objects_to_request`]
     /// eines anderen Geräts). Format wie [`Store::export_changes`], `covers` leer; gehaltene leere
     /// Notizen fehlen.
     pub fn export_objects(&self, objects: &[SyncObject]) -> Result<ChangePackage> {

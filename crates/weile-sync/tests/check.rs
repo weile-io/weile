@@ -1290,3 +1290,64 @@ async fn open_question_raises_no_alarm() {
         assert!(att_bytes(&s, &hash).is_some());
     }
 }
+
+/// Nach „Behalten“ holt die Sitzung auch Versionen zurück, die bei C beim Eintreffen verworfen
+/// wurden und auf die keine andere verweist: als Wunsch, nicht erst durch eine Reparatur.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kept_note_is_complete_without_repair() {
+    kept_note(false).await;
+}
+
+/// Dasselbe, wenn C die Frage in der laufenden Sitzung beantwortet: Von B kommt danach kein Paket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn note_kept_while_connected_is_complete_without_repair() {
+    kept_note(true).await;
+}
+
+async fn kept_note(connected: bool) {
+    let d = tmp("check");
+    let (mut sa, ids) = library(&d.0, 1);
+    let id = &ids[0];
+    let mut sb = twin(&sa, &d.0, "dev-b");
+    let mut sc = twin(&sa, &d.0, "dev-c");
+    let t = now_ms() - 5 * MIN;
+    for (s, text) in [(&mut sb, "von B"), (&mut sc, "von C")] {
+        s.save_document(id, &[para("b0", text), para("b1", "zwei")], t)
+            .unwrap();
+    }
+    hand_over(&sb, &mut sa);
+    sa.trash(id, t + 1).unwrap();
+    sa.purge(id, t + 2).unwrap();
+    hand_over(&sa, &mut sc);
+    hand_over(&sb, &mut sc);
+    let q = sc.purge_questions().unwrap().remove(0);
+    if !connected {
+        sc.answer_purge_question(&q, true, t + 3).unwrap();
+    }
+
+    let b = launch(&d.0, sb, "dev-b", TestHooks::default(), true).await;
+    let c = launch(&d.0, sc, "dev-c", TestHooks::default(), true).await;
+    connect(&b, &c, true).await;
+    if connected {
+        let answered = {
+            let mut s = c.store.lock().unwrap();
+            s.answer_purge_question(&q, true, now_ms())
+        };
+        answered.unwrap();
+        c.run.notify_changed();
+        wait_until(DONE, "Antwort bei B", || {
+            let s = b.store.lock().unwrap();
+            s.purge_questions().unwrap().is_empty()
+        })
+        .await;
+    }
+    wait_until(DONE, "gleicher Stand", || b.root() == c.root()).await;
+    assert_eq!((sent(&b, "repair_req"), sent(&c, "repair_req")), (0, 0));
+    let r = b.run.check_now(&c.id()).await.unwrap();
+    assert!(r.equal && r.repaired == 0, "{r:?}");
+    for n in [&b, &c] {
+        let s = n.store.lock().unwrap();
+        assert!(!s.requests_open().unwrap());
+        assert_eq!(s.sync_conflicts().unwrap().len(), 1);
+    }
+}

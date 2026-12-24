@@ -498,6 +498,14 @@ impl Store {
     /// Die anderen zählenden Notizen derselben Termine wie `document_id`, in der Reihenfolge
     /// `(hlc, origin_device, row_uid)` (für den Hinweis „Zu diesem Termin gibt es 2 Notizen“).
     pub fn event_note_siblings(&self, document_id: &str) -> Result<Vec<String>> {
+        // Die meisten Notizen gehören zu keinem Termin: Das kostet beim Öffnen nur einen Blick in den Index.
+        let linked = "SELECT EXISTS (SELECT 1 FROM event_notes WHERE document_id = ?1)";
+        if !self
+            .conn
+            .query_row(linked, [document_id], |r| r.get::<_, bool>(0))?
+        {
+            return Ok(Vec::new());
+        }
         let notes = live_notes(&self.conn)?;
         let events: Vec<&(String, String, i64)> = notes
             .iter()

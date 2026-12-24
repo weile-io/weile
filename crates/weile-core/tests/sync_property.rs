@@ -2,20 +2,73 @@
 
 mod property_run;
 
-use property_run::{property, run_seed};
+use property_run::{property, run_seed, Mode};
 
 #[test]
 fn two_devices_converge() {
-    property("two_devices_converge", 2, 150, false);
+    property("two_devices_converge", 2, 150, Mode::Plain);
 }
 
 #[test]
 fn three_devices_converge() {
-    property("three_devices_converge", 3, 60, false);
+    property("three_devices_converge", 3, 60, Mode::Plain);
+}
+
+/// Weiterarbeiten an Objekten mit offenem Konflikt: konvergiert, und angezeigt wird nach jedem
+/// Speichern genau die Eingabe.
+#[test]
+fn edits_beside_conflicts_converge() {
+    let s = property("edits_beside_conflicts_converge", 3, 40, Mode::Conflicts);
+    // Ein einzelner Seed (WEILE_SYNC_SEED) trifft es nicht unbedingt.
+    if s.seeds >= 40 {
+        assert!(s.edits_beside_conflict > s.seeds);
+    }
+}
+
+/// Schlag auf Schlag am selben Objekt, zusammengefasst, mit wiederkehrenden Werten und
+/// rückgängig gemachtem Löschen: Keine Eingabe geht still verloren (`origin`).
+#[test]
+fn rapid_edits_lose_nothing() {
+    let s = property("rapid_edits_lose_nothing", 2, 60, Mode::Rapid);
+    if s.seeds >= 60 {
+        assert!(s.edits_beside_conflict > s.seeds);
+    }
+}
+
+/// Ein Absatz trifft auf eine nebenläufige Fassung, die noch eine abgehakte Aufgabe war: Das unsichtbare Häkchen am
+/// Absatz ist kein Verlust.
+#[test]
+fn an_invisible_tick_is_no_loss() {
+    run_seed(42_400_760, 2, false, Mode::Rapid);
+}
+
+/// Ein altes Fenster löscht, was es zeigte; ein anderes Gerät macht seine eigene Löschung einer anderen Fassung
+/// rückgängig. Damit kommt nicht zurück, was das Fenster bewusst gelöscht hat.
+#[test]
+fn undoing_one_deletion_leaves_the_other() {
+    run_seed(42_500_535, 2, false, Mode::Rapid);
+}
+
+/// Wählen mitten im Bearbeiten: Es entscheidet nur, worum es geht.
+#[test]
+fn choices_lose_nothing() {
+    let s = property("choices_lose_nothing", 3, 40, Mode::Choices);
+    if s.seeds >= 40 {
+        assert!(s.conflicts_resolved > s.seeds);
+    }
+}
+
+/// Löschen, „Behalten“ und noch einmal Löschen, während immer wieder ein Gerät fehlt.
+#[test]
+fn keeps_with_absent_devices_converge() {
+    let s = property("keeps_with_absent_devices_converge", 3, 60, Mode::Absences);
+    if s.seeds >= 60 {
+        assert!(s.requests > 0 && s.cautious_purges > 0);
+    }
 }
 
 #[test]
 fn package_files_roundtrip_in_property_run() {
-    let s = run_seed(42, 3, true, false);
+    let s = run_seed(42, 3, true, Mode::Plain);
     assert!(s.packages > 0);
 }

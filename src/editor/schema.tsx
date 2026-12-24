@@ -10,7 +10,7 @@ import { replaceStatus, statusChipOf, statusParts, TASK_TYPE, type StatusChip } 
 import { statusLabel, TASK_STATUSES } from '../lib/taskStatus';
 import { useMinuteTick } from '../lib/clock';
 import { dueStatus, formatDue, localTimeZone, type Due as DueValue } from '../lib/time';
-import { FileCardBlock, PdfBlock, TextFileBlock } from './attachments';
+import { FileCardBlock, mediaBlocks, PdfBlock, TextFileBlock } from './attachments';
 import { useDocLinkLabel, docLinkStore, personStore, usePersonLabel } from './docLinkStore';
 
 function DocLinkChip({ id }: { id: string }) {
@@ -175,7 +175,7 @@ export const Due = createReactInlineContentSpec(
 export const schema = BlockNoteSchema.create({
   // Anhänge (F23): Bild, Video, Audio wie BlockNote; PDF und Text mit Vorschau; der Rest als Karte.
   // Beim Reinziehen gewinnt der letzte Block, dessen `fileBlockAccept` passt – daher PDF/Text am Ende.
-  blockSpecs: { ...defaultBlockSpecs, file: FileCardBlock(), pdf: PdfBlock(), textFile: TextFileBlock() },
+  blockSpecs: { ...defaultBlockSpecs, ...mediaBlocks, file: FileCardBlock(), pdf: PdfBlock(), textFile: TextFileBlock() },
   inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, due: Due,
     status: Status, personMention: PersonMention },
 });

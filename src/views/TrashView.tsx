@@ -1,5 +1,5 @@
 import { documentWhen } from '../editor/docLinkStore';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WeileApi, DocumentMeta, Person } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { personSubtitle } from '../lib/people';
@@ -9,27 +9,33 @@ import { t } from '../i18n';
 interface Props {
   api: WeileApi;
   onError: (message: string) => void;
+  /** Hier wurde etwas wiederhergestellt oder endgültig gelöscht. */
+  onChanged?: () => void;
 }
 
 /** Bestätigung direkt am Knopf: erster Klick fragt nach, zweiter Klick führt aus. */
 type Confirm = { kind: 'purge'; id: string } | { kind: 'purge-person'; id: string } | { kind: 'empty' } | null;
 
 /** Papierkorb: Dokumente und Personen wiederherstellen oder endgültig löschen (einzeln oder alles). */
-export function TrashView({ api, onError }: Props) {
+export function TrashView({ api, onError, onChanged }: Props) {
   const [items, setItems] = useState<DocumentMeta[] | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [busy, setBusy] = useState(false);
 
+  const asked = useRef(0);
   const load = useCallback(
-    () =>
-      Promise.all([api.listTrash(), api.listTrashedPeople()]).then(
+    () => {
+      const mine = ++asked.current;
+      return Promise.all([api.listTrash(), api.listTrashedPeople()]).then(
         ([d, p]) => {
+          if (mine !== asked.current) return; // Es ist schon Neueres unterwegs.
           setItems([...d].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)));
           setPeople(p);
         },
         (e) => onError(t('Papierkorb konnte nicht geladen werden: {e}', { e: String(e) })),
-      ),
+      );
+    },
     [api, onError],
   );
   /** Papierkorb leeren: Dokumente und Personen. */
@@ -42,6 +48,7 @@ export function TrashView({ api, onError }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => api.onDocumentsChanged(() => void load()), [api, load]);
 
   const act = async (what: () => Promise<unknown>, failure: string) => {
     setBusy(true);
@@ -52,6 +59,7 @@ export function TrashView({ api, onError }: Props) {
     } finally {
       setConfirm(null);
       setBusy(false);
+      onChanged?.();
       await load();
     }
   };

@@ -315,7 +315,10 @@ History points (for the slider) are the `last_edit` times of all versions; point
 middle of another (coalesced) editing phase **of the same device** are dropped, because reconstruction
 there already shows the end of that phase. A version of another device that arrived meanwhile stays a
 point: the end of the phase may already have overwritten it. If other devices wrote in the document,
-phases overlap; `document_at` then orders finished phases by their end. Without versions of other
+phases overlap; `document_at` then orders finished phases by their end. The chosen structure version need
+not name every block that existed then (both devices inserted while apart, or a deleted block was kept: the
+merged order is only written with the next change of the order). Such blocks are added at the place they had
+in the latest structure version that names them, otherwise at the end. Without versions of other
 devices nothing differs from before. A `delete` is never coalesced; if another version of the same ID
 follows (BlockNote undo, see `docs/spikes/blocknote-ids.md`), it is recorded as a new `create`.
 
@@ -457,6 +460,28 @@ sidebar is dropped for that time, because three columns would get too narrow.
   checked first. Documents in the trash are left out.
 - `set_task_checked` changes `props.checked` in the stored state and calls `save_document`.
   Checking off from the task list is therefore a normal edit with history.
+- **Pending changes and saves with a base state** (6.21a): to the core, a pending change would be a version the
+  editor has not seen, and the re-applied change its input. That gave a conflict with oneself (due date set in the
+  board while typing in the task), made a task ticked elsewhere impossible to delete, and set a tick again that the
+  other device had taken back. So each pending change notes the block's mark before and after it
+  (`OpenDocs::note_step`, under the same library lock). If the block in `SaveBase` has the mark from before,
+  `merge_pending_from` moves mark **and** `before` past the change; otherwise something else came in between, and the
+  core's rules apply. If the window did not have the change yet, the result contains `merged`. `saved` and `merged` can
+  then name the same mark for the block, with and without the change; `before` tells which one the editor took.
+  - *When it is settled:* per window, only after a save **succeeded** and the window got a pair that contains the change.
+    `merge_pending_from` notes nothing itself; `saved` or `save_failed` does so afterwards. Settling it earlier (a save
+    that failed, or one that still lacked a second change) left the editor with its old pair, and unticking then read as
+    "not edited" and was lost.
+  - *What a window showed* is noted with the entry it sent, also after a failed save, and the change is not re-applied
+    there again. If the user takes it back before the retry, the block equals its old `before` and the editor does not
+    list it (an appended block is just missing); `merge_pending_from` then adds the entry to `SaveBase`. `saved` can
+    therefore name blocks the editor did not list.
+  - *What a window loaded:* `get_document` with `forEditor` notes the pairs handed out, as `merged` does. Otherwise a
+    tick followed by anything else (unticked or edited on the other device, an older version restored) counted as unseen
+    after coming back from the history view and was set again over the newer decision. Reads for other purposes omit it.
+  - *Limit:* if the user takes a tick back before any save containing it reached the command, there is no such note and
+    the tick stays set; `merged` shows it. That happens when a save fails before the command, and also without a failure:
+    the tick arrives while another save is running and is taken back before the next one.
 - **Due date** is a custom inline content type `due` (`props: { at, allDay, tz }`) in the task's
   text, built like `tag`. `at` in ms UTC, for `allDay` the start of the local day; `tz` is the
   zone in which the due date is meant (for the export). Rust derives `tasks.due_at`/`due_all_day`
@@ -597,10 +622,15 @@ Implementation in `src-tauri/src/background.rs`:
   arrives while the question is still open, the window is hidden without recording the question as
   answered (protection against a hung frontend). If the setting is off, closing quits the app.
 - **Quitting** (tray menu, `Ctrl/⌘ + Q`, command palette, closing with the setting turned off)
-  always goes through `request_quit`: Rust emits `quit-requested`, the frontend writes all
-  pending changes (otherwise the editor only saves after 800 ms, the title after 500 ms;
-  `src/lib/pendingSaves.ts`) and then calls `quit_app`. If it does not respond, a timer quits after
-  3 s. A second quit within that time quits immediately.
+  always goes through `request_quit`, from the main window and from note windows: Rust emits
+  `quit-requested` to all windows. From then on each one shows "Quitting Weile …" and takes no input (an input method
+  is finished first). It writes its pending changes (otherwise the editor only saves
+  after 800 ms, the title after 500 ms; `src/lib/pendingSaves.ts`, `src/lib/quit.ts`), again if something was added during a slow save, waits for a note or task that
+  is being created, and answers with `quit_ready`, saying whether text is left that could not be saved. Weile quits when every window has
+  answered or is closed, after 5 s at the latest (`QUIT_TIMEOUT`, as long as a note window may take to
+  close before a library switch). Quitting again while waiting changes nothing. No new window and no quick note opens meanwhile, and
+  closing the main window only hides it, because it is still saving. The result of each window (saved,
+  text left, no answer) reaches one place, `finish_quit`. Today it only logs it and quits.
 - **macOS:** Tauri's default menu quits with ⌘Q via `terminate:` immediately, without
   `ExitRequested` (checked in the source of tao 0.38: `applicationWillTerminate` →
   `LoopDestroyed`). Therefore a custom entry "Quit Weile" with ⌘Q replaces the last entry of the
@@ -1436,25 +1466,135 @@ afterwards, with conflict marks, trash and delete rules, digests and property te
 [docs/superpowers/plans/2026-12-21-sync-etappe-2-zusammenfuehren.md](superpowers/plans/2026-12-21-sync-etappe-2-zusammenfuehren.md),
 design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
 
-- **Where:** `weile_core::sync`: `dag` (heads, common base), `fields` (field-wise three-way merge),
-  `tree` (structure merge), `materialize` (current state as a function of the versions), `record`
+- **Where:** `weile_core::sync`: `dag` (heads, common base), `fields` (field-wise merge by origin),
+  `edit` (which heads an edit or a choice replaces), `basis` (saves that say which state they
+  started from), `tree` (structure merge), `materialize` (current state as a function of the versions), `record`
   (read and store foreign versions), `package` (`ChangePackage`, `export_changes`,
   `import_changes`, `ImportReport`), `held` (empty new notes), `conflicts` (`sync_conflicts`,
   `resolve_conflict`), `deletion` (tombstones, deletion questions, `wanted_objects`,
   `export_objects`), `digest` (check values). Tests: `tests/sync_exchange.rs`,
-  `tests/sync_deletion.rs`, `tests/sync_property.rs`.
+  `tests/sync_deletion.rs`, `tests/sync_open_editor.rs` (open conflicts), `tests/sync_property.rs`.
 - **Heads, no stored merge result:** every object (block, block order of a document, document
   metadata, person) has a version graph through `bases`. A version is superseded if another
   version of the same object names `[uid, r]` with `r ≥ rev` in its `bases`; the heads are the
   non-superseded versions. The current state is a deterministic function of the versions present:
-  from the heads and their common base it is merged field by field (three-way) or as a tree.
-  Merging writes **no** new version; the next local edit (or conflict resolution) names all heads
-  as `bases`. Reason: if both devices stored a merge version, two different ones would arise that
+  from the heads it is merged field by field by origin (below) or, against their common base, as a tree.
+  Merging writes **no** new version; the next local edit names all heads as `bases`, or, while a
+  conflict is open, only those it is about (stage 4, `edit`, below). Reason: if both devices stored a merge version, two different ones would arise that
   would have to be merged again (ping-pong). Causality only through `bases`, never through HLC or
   `seq`; the order between versions is `(hlc, origin_device, uid)`.
-- **Block content (`fields`):** type, `content` and every `props` key are merged separately
-  against the common base; only one side changed → that one; both changed differently → higher
-  version wins and a conflict is marked (target: the block). Same content = no conflict.
+- **Fields by origin (`fields`, stage 4):** type, `content` and every `props` key of a block, and every field of a
+  document or person, are merged separately. What counts is which version introduced a value (its *claim*), not
+  which head stores it. For a version and a field: (1) without bases, or if a base is missing here, it claims the
+  field; (2) otherwise it collects the claims of its bases, without those whose version is an ancestor of another
+  one (a reference to an older revision does not count, as for heads); (3) if all of these have its value, it passes
+  them on (not touched); (4) if they are contested and it holds the value that wins anyway, it supersedes them but
+  keeps the winning claim's place in the order; (5) otherwise the claim is its own. A block deletion carries no
+  claims. For a version that also has a live base ("keep") its deleted bases do not count at all, not even as
+  ancestors (`ended_deletions`): what the deletion knew is not replaced by typing on. A version whose bases are all
+  deletions (undo, retyping) claims every field itself. So deleting and undoing on one
+  device while the other edits the block unseen ends in a marked conflict where the values differ.
+  Merging does (2) over the heads: one value → that one; several → the latest claim wins and a conflict is marked
+  (target: the block). `winner_uid` and `other_uids` name **heads** carrying the claims, not the claiming versions: a
+  head can be picked and can be the base of the next edit. Only versions back to the point all heads share are read.
+  References that close a cycle (a version later named one that knew its older revision) count as missing bases.
+- **What an edit replaces and stores (`edit`, stage 4):** without a marked conflict one version names all heads,
+  unless a base is missing here (`Origins::provisional`; after a cut-off package, or with just two devices after "keep",
+  before the history is back): until it arrives its successor counts as having changed every
+  field, and one version over all heads would store such a value for good.
+  With one (or in that case), each changed field replaces the heads with an open claim to the **shown** value (`Origins::carriers`, as few
+  as possible), and every such head gets its own version: it names only that head, takes the changed fields from the
+  input and keeps the rest as stored there (`own_fields`), so it claims nothing else. Heads whose new versions would
+  be equal share one that names them all (`distinct`; also for a choice, "keep", trash and restore). This settles
+  nothing, because an untouched field passes on the claims of all of them, and without it the heads would double
+  whenever two devices do the same beside a conflict. The other variants stay
+  pickable, and merging gives exactly the input, because the new claims are the latest. Usually this is one version;
+  two if one save changes fields from two variants. `deleted_at` is the exception: trash and restore go to all heads,
+  otherwise a later edit of a head that disagrees would have to claim the state again and outrank a concurrent
+  restore. `Object::edit` takes the heads **with revision** the input started from, so a caller can pass what an
+  editor had seen. Several versions of one action may arrive separately; each is valid on its own.
+- **Saving from a known state (`basis`, stage 4):** `save_document_from`, `set_title_from` and `update_person_from` take
+  a **mark** per object: the heads the caller had seen, from `document_heads`/`person_heads`. It is opaque to the
+  caller; the format is that of `bases`, `[["uid", rev], …]`. If the mark equals the current heads, the save is the same
+  as without one. Otherwise only the fields that differ between `before` (what the editor showed) and the input count,
+  each on its own: already so → nothing; still as shown → an ordinary edit of the current heads; otherwise
+  *contested* → a version that names only what the mark names, with the revisions from the mark, stores what those
+  versions store now and takes only this field from the input. It is concurrent to everything unseen, so merging marks
+  a conflict that the input wins. If one save has both kinds, neither is coalesced. Blocks not listed in
+  `edited`/`removed` are never written or deleted, and the order only if `structure` is given.
+  - *Taken back there* (blocks and people): a field that reads as shown is contested all the same if a version the
+    mark does not know entered that value (`Origins::entered_by_others`), for example a tick set and removed on the
+    other device while this editor ticked too. The input wins and the removal stays selectable. Without a paired
+    device, versions of this device do not count: they are the same person in another window, and the edit simply
+    replaces them. Those of a formerly paired device still count. Known limit: not for a document's title, because its
+    contested case needs a version without `bases` more often, which would claim the date.
+    Sequence: B shows the title "eins"; A sets "T", B receives it and enters "T" too (nothing written, B keeps its old
+    pair); A sets "eins" again, B receives it; B saves "T!" from the old pair. "T!" wins on both devices, without a row. With
+    the returned pair of title and mark, "eins" stays selectable, so a title field should always adopt it.
+    Second limit, for blocks and people too: an own save in between includes what lies below it. A ticks and unticks, B
+    receives both and saves only its text, then ticks: the tick replaces the removal without a row. The same happens to
+    a text (A changes and restores it, B saves only its tick, then types) and on one device, if a second window makes
+    the changes instead of A. The value that vanishes always equals what the editor had shown.
+  - *Already so, but in the same save:* if a field is contested, the new version also takes the changed fields that
+    already read as the input. Otherwise they would hang on the other device's version alone and go with it.
+    Known limit: an ordinary edit cannot claim a value that already stood there. A block is
+    unticked and open on B; A ticks, B receives it and saves "von B" and the tick together; A unticks before seeing
+    that. Both devices then show "von B" unticked, without a row.
+  - *Deletion:* names only what was seen; an unseen variant keeps the block alive (row `deleted`). An edit of a block
+    deleted there brings it back. A real change (not an `edited` entry that equals its `before`) also brings back a note
+    trashed there, unless `SaveBase::meta` knew that trash version.
+  - *`saved`:* the marks for the next save if the editor keeps its own content. An own version written over unseen heads
+    has a third element, `["uid", rev, true]`: it also contains what the editor has not seen, so it counts only for
+    fields where it holds the shown value and is never the base of a deletion. Otherwise typing on would silently
+    replace the unseen text.
+  - *Mark and content are one pair:* the mark and what the editor showed (`before`, for a title or a person the old
+    value, for the order the order it started from) describe the same state and are only ever replaced together. An old
+    mark with a newer `before` describes a state that never existed, and an input can then be lost without a row.
+    If nothing had to be written because a block already read as sent, `saved` names it only if its mark was the current
+    one. Otherwise it is missing and keeps mark **and** `before`; the next save sends that change again together with the
+    new one. Naming it with the current mark anyway was tried and lost inputs: both devices tick, the other one unticks,
+    typing here then dropped this tick; and deleting the block removed a version the editor had never seen. A removed
+    block that is missing in `saved` was already gone: it keeps its mark and gets `before: null`, so inserting it again
+    (undo) counts as an input. `src/lib/editBase.ts` builds and replaces these pairs. `set_title_from` and `update_person_from` return the
+    current content with its mark: take both or neither, also when nothing was written.
+  - *Commands:* `save_document`, `set_title` and `update_person` take an optional `base`; without it they behave as
+    before. `get_document` and `get_person` read content and marks under one lock. Marks never come alone:
+    `set_title`/`update_person` return them with the title or the person, and `merged` contains the title that belongs
+    to `heads.meta`. The in-memory API follows the visible rules per field (`src/api/memoryMarks.ts`), without a version
+    graph; `testing.foreignEdit` acts as another device, `testing.conflicts` lists what stayed selectable,
+    `testing.failNextSave` makes one save fail. Conflicts and deletion questions follow the core's checks
+    (`src/api/memoryReview.ts`); `testing.foreignPurge` asks one, `testing.decidedThere` settles both elsewhere.
+  - *A version named by the mark is missing here* (cut-off package): the new version names it anyway and stores the
+    current state with the input. Until the base arrives it claims every field, afterwards those that differ from it.
+    That can give one conflict more, never a loss.
+  - *An input is always shown:* this is checked after merging. The rules above miss it if a version the mark names was
+    continued to exactly the input while a third variant wins, or if that version was deleted and the edit brings it back
+    with a later value in a field where the input was already shown. Then the save is rolled back and repeated: for the
+    blocks concerned it writes one version without `bases` instead, holding the current state with all changed fields.
+    It claims every field as the latest and supersedes nothing, so everything else stays selectable. Its mark carries
+    the third element, and typing on continues it. The same version is written if no version of the mark that carried
+    the shown value is left; one that carries another value was seen as another variant of the conflict and is never
+    superseded by typing. For a title, a first version puts the version shown back to the old title and the input
+    builds on it, because a version without `bases` would also claim the date. An unreadable mark is still an error.
+- **Deleting a block with an open conflict, and undo (`Object::undo`, stage 4):** the deletion names all heads, so it
+  decides the conflict for all devices; if the other device answers "keep", only the variants stay that
+  it wrote itself without knowing the deletion.
+  Undo brings the conflict back: if only deletions are heads and the reinserted block equals what merging the live bases
+  of one of them shows, one version per distinct result of a choice is written, each naming the deletions, the shown one
+  last. The versions hold what choosing that head would give (`fields::chosen`), not what the head stores; otherwise a
+  field that was not contested would become so. Anything else is a retype: one version, which decides. The same applies
+  if a base is missing here or has another revision. The merge rule knows nothing of this.
+- **After an update (`refresh_merged`):** `MERGE_RULE` is the number of the merge rules; the setting `merge_rule` holds
+  the one the stored state was computed with. If it is missing or older, `Store::open` and `restore_backup` merge every
+  object with more than one head again, in one transaction (0.15 s for 100,000 versions). Otherwise two devices
+  could show different things until something new arrived. If it fails, it is rolled back and logged, the number is
+  not stored, and the library opens anyway. Read-only connections never do this. **Raise the number
+  whenever the same versions would give another state or other conflict rows.**
+- **Coalescing with paired devices (`Origins::extendable`):** another device may already name the current revision
+  and cannot see what a later one changed. With at least one row in `sync_peers`, an edit therefore only joins
+  the last version if it changes every field that version claims, and the version still claims every changed field
+  afterwards. This is a writing rule only; without peers it applies only beside other heads, where the version
+  could otherwise lose its claim.
 - **Block order (`tree`):** the ID tree of the heads is merged against the base. A block counts as
   "changed" if it is new, has a different parent, or is not in the longest common subsequence
   (LCS) of the sibling lists (base filtered to the same parent in the head, head filtered to the
@@ -1465,24 +1605,56 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   take the structure version with the highest `order_key` that contained the block, sort before
   all real heads and never become the primary side. Orphan sides only **insert** nodes that are
   absent from the result, they never move nodes already in it. Order conflicts are not marked
-  (nothing is lost).
+  (nothing is lost). **An order begun anew (`dag::begun_anew`):** after "keep" a device may have texts but no structure
+  version. It shows the blocks by ID, and its next save writes a structure version without bases. A head whose
+  history starts later than another head's and shares no version with it was built on an order nobody entered: once the
+  real history is there, it only inserts its new blocks, each behind its nearest previous sibling (`TreeSide::made_up`).
+  Moves made meanwhile are lost, content never. If the real history never comes, it is the only start and counts as usual.
+  Several heads of the later start are first merged with each other as usual, so what those devices already showed
+  stays; the result is inserted as one side. Which start is earlier is decided by `valid_from` (synced, never changed by
+  coalescing, unlike `hlc`). A note synced with only a title can also start twice; inserting then keeps both orders.
+  Limits: `valid_from` is the clock of the writing device, so clocks that differ by more than the time between the two
+  starts swap them (order only). If the connection drops again before the structure history has arrived, later edits
+  can still rest on the made-up order, and the order can stay scrambled. That two starts of a titled note share no
+  blocks is an assumption, not checked; shared blocks take the place they have in the earlier start.
 - **Documents and people:** title, time, kind: per field the higher version wins; only a
   concurrently differently changed title (document) or data field (person) is marked.
   Trash against edit: a concurrent edit takes the document out of the trash (reported only in
   `ImportReport.restored_from_trash`).
 - **Conflicts (`sync_conflicts`):** derived data, not transferred. `kind` is `edit` or `deleted`
   (block deleted on one side, edited on the other: the edit wins, the block stays).
-  `FieldConflict.others` are the changed heads whose value differs from the winner's.
-  Resolving (`resolve_conflict`) is an ordinary version that names all heads as `bases`. For a
-  block it is field-wise like the merge: the new version starts from the merged state of the live
+  `FieldConflict.others` are all heads with an open claim to a value other than the winner's. `other_uids` offers
+  each distinct result once (`offered`): of the heads whose choice would give the same, the one with the smallest
+  `uid`. A choice also settles the heads that are not named.
+  Resolving (`resolve_conflict`) writes ordinary versions. For a block one version names all heads; it is field-wise like the merge: the new version starts from the merged state of the live
   heads and takes only the fields that the picked version contests from it (ticking a task on one
   side and a text conflict on another: picking the other text keeps the tick). In a `deleted`
-  conflict picking the delete writes a delete, picking the edit writes the merged live state.
-  Title and person-field conflicts overlay only the conflicting field in the same way.
+  conflict picking the delete writes a delete; picking the edit repeats every live head unchanged in a version
+  that also names the deletions (`Object::keep`). The shown block stays the same, and if the live heads are
+  contested among themselves, an `edit` row follows. For a title or person field every head with another
+  open value gets a version with only that field changed (`Object::choose`), so conflicts about other fields stay.
+- **Showing and answering (`review`, stage 4):** `conflict_views` gives each side exactly as choosing it would leave
+  the block, title or person field, and names the fields that differ. `question_views` gives the open deletion questions.
+  Both carry a fingerprint `seen`, and `resolve_shown_conflict` and `answer_shown_question` compare it in the transaction
+  that writes. The conflict row alone is not enough: a coalesced version keeps its `uid` while its content changes. It covers
+  the contents of all sides and, for blocks, the mark of all heads (beside a deletion not every head is a side, but deleting would
+  hit it). If it differs, or if nothing is open any more, the answer fails with `Error::Settled` and nothing is written.
+  Exception: "keep" needs only the same deletion, since it takes nothing away. A question does not name a device whose edits
+  the deleting device demonstrably had, because one of its own versions covered by the deletion builds on them.
+  **Trash:** a choice is an edit and would take the object out of the trash on all devices. So conflicts of trashed notes and
+  persons are not listed or counted (`open_conflict_count`; `sync_conflicts` still has the rows), and choosing from an older
+  view fails with `Error::Settled`. After restoring they are back.
+- **Which device a change came from (`last_foreign_device`, stage 4):** the caller passes the marks from before it took the
+  change over, only for what became different. Every version these marks do not contain is new; the newest one from another device
+  names it, and if there is none, the change was made on this device. The newest version of the object would be wrong: it is
+  often the user's own save. For a block the window did not have, versions that one of this device's own builds on do not
+  count: it may be back after a deletion that was undone here. The price: a new block from elsewhere that was also edited
+  here in another window, before this one took it over, reads as a change from another window.
 - **Packages (`package`):** `ChangePackage {format, schema_version, library_id, from_device,
   covers, entries}`; `covers` is the version vector the sender covers with it (also for held
-  entries). `export_changes(known, limit)` takes log entries after the vector; foreign entries
-  keep `(origin_device, seq)` of the origin. `write_to` writes `<uuid>.json` through a temp file
+  entries). `export_changes(known, limit)` takes log entries after the vector, by `seq` per device
+  and by `hlc` between devices, so that a cut-off package never brings a version before its bases (only a base
+  coalesced later comes after them); foreign entries keep `(origin_device, seq)` of the origin. `write_to` writes `<uuid>.json` through a temp file
   and rename. `import_changes` runs in one transaction and is idempotent: duplicates, a different
   order or a package cut off by `limit` (even between the block and the structure version of one
   save) give the same final state, because the state only depends on the versions present. The
@@ -1506,6 +1678,23 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   a function of all its deletion records. After a winning "keep" a device that had already erased
   fetches the object again: `wanted_objects` lists targets that are alive according to the
   records, have deletion records but no local versions, and `export_objects` answers.
+  A version dropped on arrival while the target was deleted, or skipped by the package stream because
+  the sender had erased it, may be referenced by nothing; `objects_to_request(peer)` therefore adds
+  kept targets with missing log numbers in the range their deletion records cover, once per peer and
+  gap (`mark_asked`; a peer that connects later is still asked). Until every paired peer was asked, a
+  new tombstone for such a target claims less than the version vector (`tombstone_known`: it stops
+  before the first missing number), so an edit this device never had leads to a deletion question. Its
+  own numbers stay. A "keep" need not have arrived here: any deletion record of the target counts, because another
+  device may already have answered. The same holds for any target with a missing base (`lacks_base`): the stream skips
+  what the sender has erased, and the tombstone may still be on its way. Limits: (1) if the package was cut before the
+  tombstone and no version names the skipped edit, this device cannot notice it; when a third device answered "keep"
+  meanwhile, a purge here still deletes it unasked. (2) If the base is gone everywhere, every purge of the target asks
+  again and may name devices without an unseen edit (moving it to the trash changes the fingerprint under which the
+  base was noted as unservable).
+  Gaps are skipped only if they certainly date from before the target was created: up
+  to the exact `hlc` of its first version, or, once coalescing has raised that, before the millisecond of
+  `valid_from`. In the second case an older gap can count too and lead to an unnecessary question.
+  Limit: if C reaches B only through A and A gets the version after C asked A, only the check heals it.
   `materialize_*` first asks the **deletion gate** (`deletion::gate`), which has three outcomes:
   *erase* (deleted and no version outside the deleting device's `known`: remove versions and
   state), *hide* (deleted and only uncovered versions are left: keep the versions, show nothing
@@ -1519,7 +1708,9 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   index, links, tags, tasks) is not compared.
 - **Property tests (`sync_property.rs`):** random edits on two or three stores with a fixed seed
   (own SplitMix64, no new crate), exchange in random order, then identical roots (convergence)
-  and no version lost that no deletion decision covers. 150 seeds with two and 60 with three
+  and no version lost that no deletion decision covers. `property_run/origin.rs` also compares with the true
+  history of inputs, after every action and every exchange on that device: each must be shown, replaced by a later
+  input or choice for the same field, or held by a version the conflict row names. 150 seeds with two and 60 with three
   devices take about 58 s serially in debug (target 60 s); `WEILE_SYNC_SEEDS` sets the number,
   `WEILE_SYNC_SEED` replays one seed.
 - **Deviations from the spec** (decided in the plan): no stored merge result (4.1/4.3, see
@@ -1603,10 +1794,12 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   silence; 30 s without a byte end the session (time in which this side is blocked by its own import
   does not count), so a closed laptop frees its slot and can come back. `last_sync` is set on the transition to "in sync" (both
   vectors equal and acknowledged, no want, no attachment pending).
-- **Wants (R9):** if a side is level with the peer it asks `wanted_objects` with `Want`; the
+- **Wants (R9):** if a side is level with the peer it asks `objects_to_request` with `Want` (searched
+  after an import and after an `Ack` for a package with a deletion record or another device's state); the
   answer is a series of `Objects` frames under the frame limit ended by an empty one. A single
   version that does not fit → `Error too_large` (recorded, not remembered). If no connected peer
-  delivers anything that fulfils a want, the target is remembered in `sync_unservable` with a
+  delivers anything that fulfils a want (peers that disconnect no longer count), the target is
+  remembered in `sync_unservable` with a
   fingerprint of its versions and asked again only when the versions change. Answers are
   imported with `import_repair`: only entries up to the own vector, `sync_seq` is never raised.
 - **Attachments:** missing files (`missing_attachments`) are requested with `AttReq { hash,
@@ -1686,7 +1879,7 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   one that arrives after an unequal comparison starts the quiet period again (`FilesArrived` tells
   the checking side). `resync_all` resends everything both ways, then `check_now`.
   `CheckReport::diagnostic_json` has IDs and check values only. Stage 3 of the repair ("take
-  <device>'s state") is stage 4.
+  <device>'s state") is not built (OPEN_ITEMS 2m).
 - **Node:** `start(config) -> Running` with `status() -> Vec<PeerStatus>`, `remove_peer`, `leave`,
   `allow_pairing`, `pair_with`, `pairing_requests`, `connect`, `check_now`, `resync_all`,
   `last_report`, `notify_changed` (the app does not call it; the 250 ms poll is enough),
@@ -1741,8 +1934,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
 
 ### 6.21c Sync between devices (stage 3b: in the app, 22.12.2026, unreleased)
 
-Sync can be used, but **only in DEV and TEST builds** (`Env::sync_available`): notes open in an
-editor are not protected yet (stage 4). In PROD the node never starts, nothing listens, there is no
+Sync can be used, but **only in DEV and TEST builds** (`Env::sync_available`), until it has passed the
+test on real devices. Open notes are protected since stage 4 (6.21d). In PROD the node never starts, nothing listens, there is no
 menu item or view, `sync_status` only says "not available" and every other `sync_*` command fails.
 Plan: [docs/superpowers/plans/2026-12-21-sync-etappe-3b-app.md](superpowers/plans/2026-12-21-sync-etappe-3b-app.md);
 checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md 7c6.
@@ -1802,7 +1995,15 @@ checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md
   without the networks of Docker, WSL and virtual machines, tunnels last (R22).
 - **Events:** `sync-changed`, `sync-pairing`, `sync-pairing-ended`, `sync-join-progress`; imported
   changes come as `documents-changed` (one per document, `""` once for more than 20; collected for a
-  second) and `calendar-changed`.
+  second) and `calendar-changed`. `attachment-arrived` names the hash of a file that can now be loaded.
+  `sync-notice` tells once that an edit from elsewhere took something out of the trash or that there is a new deletion
+  question; questions that were open before the node started are only in the list. If reading what to tell fails, it is tried
+  again after 5 s at the latest, and nothing is lost or told twice while the node runs.
+- **Conflicts and deletion questions** (`sync/review.rs`): `sync_conflicts`, `sync_resolve_conflict`, `sync_questions`,
+  `sync_answer_question` and `sync_adopted_from` put names in place of device IDs. `null` is this device; a removed
+  one, one known only through a third and one without a name read "another device". A late answer fails with the kind `settled`.
+  Number and list agree: neither has what is in the trash (6.21a). These commands work
+  from note windows too and need no running node; a decision made while sync is off goes out later. PROD lists are empty.
 - **Quitting** cancels a join while that is still possible and waits at most 2 s for the node. If the
   app ends while attachments are still missing, the next start fetches them.
 - **macOS local network privacy** (Apple TN3179; macOS 15 and later): Bonjour, multicast and outgoing
@@ -1818,6 +2019,121 @@ checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md
 - **Windows firewall:** no manifest entry is involved. According to Microsoft, Windows asks when a
   program without a rule listens; declining, or answering without administrator rights, creates
   block rules. Tauri's installers and Weile add no rule. **Not checked on Windows.**
+
+### 6.21d Open note takes over changes (stage 4, 23.12.2026, unreleased)
+
+The editor leads one pair of mark and content per block (`lib/editBase.ts`) and sends it with every save, so the core
+can merge instead of overwrite. What comes back goes into the running editor; it is not rebuilt.
+
+- **One way for everything foreign.** Both a save that returns `merged` and `documents-changed` (save, then load) end in
+  `adopt` in `Editor.tsx`. It waits until nothing was typed for 1 s and no input method is composing. `liveMerge`
+  (pure) compares sent, current and merged state; blocks edited here since sending are left alone and keep their pair.
+  If the state was only loaded, a block that differs from its `before` is left alone too, whatever the dirty flag said:
+  nothing has confirmed it yet. The answer to a save, in contrast, already accounts for everything that was sent.
+  It also waits while something is dragged (a drop inserts the old copy) and while a menu or an input field of the editor is
+  open (`isBusy`). A suggestion menu counts only while it is really shown: after ":" BlockNote reports one at once, but shows
+  it only from two characters that match an emoji, and otherwise nothing would arrive until the cursor left the line. After a digit
+  the ":" opens none at all (`notAfterDigit` in `Editor.tsx`): "12:30" and Enter would become a clock. Changes from the task list wait with it, so that foreign text always comes first.
+- **Raw form.** BlockNote adds defaults when it shows a block. What is sent is the form the library has, plus what was edited
+  here (`toSend`); otherwise notes stored without defaults would return `merged` on every save.
+- **Saves run one after the other.** Only the answer tells the next save its base. Exception: closing the window while one
+  is running sends the last state at once; at worst a version stays to choose from.
+- **Loading** for display only through `load` in `DocumentView` (`forEditor`). Whenever the editor is rebuilt (back from an
+  earlier state, trash, restoring) it loads again, because saves do not update the loaded state.
+- **Undo** (`editor/adopt.ts`): the steps are not in the history, and only differing words are replaced, so own typing
+  around them can still be undone. If foreign text lies *inside* what an entry would replace, undo would remove it too;
+  that entry is made void by replacing the blocks there with themselves. This reads the state of `prosemirror-history`
+  (`history$`), which is not a public interface; tests cover it. Blocks that undo brings back twice get a new ID.
+- **Hint:** the editor remembers the marks of the last state it took over, without its own saves since then. What has another
+  mark after the next one goes to `syncAdoptedFrom` (title: the pair of the view), and `useForeignHint` shows the device or "another window".
+  It asks only when something visible changed, so loading and saving cost nothing more. An AI agent or a dialog on this device
+  counts as another window.
+- **Title:** its own pair in the view, used for `setTitle` and `SaveBase.meta`. A mark that knows the trash is not taken over
+  while unsaved input exists; otherwise later saves would count as made in the trash and be refused.
+
+### 6.21e Open person takes over changes (stage 4, 23.12.2026, unreleased)
+
+`lib/livePerson.ts` does for the person page what 6.21d does for a note, per field.
+
+- **Pairs per field.** `updatePerson` takes one pair of mark and content for the whole person. The page still keeps one per
+  field: a field whose foreign value waits for the typing pause stays with the old pair. If the user types there, only that
+  field is sent with the old pair, so the foreign value stays selectable. Normally all fields share one pair and there is one save.
+- **Taking over:** the answer to a save and the load after `documents-changed` with `""` (people have no event of their own)
+  both end in `take`. Fields edited here stay; the field with the focus follows after 1 s without typing and never while an
+  input method is composing. A half-typed birthday and started rows without a value exist only on the page and stay.
+- **Trash:** a state that knows the trash is not taken over while unsaved input exists; the input brings the person back.
+- **Hint:** as in 6.21d, with the mark that a field taken over had before. A person has one mark for all fields, so if several
+  devices changed different fields at once, the newest one is named.
+- **Rows** of lists have an ID on the page, so the cursor stays with its entry when others are added or removed.
+
+### 6.21f Choosing between versions (stage 4, 23.12.2026, unreleased)
+
+`useConflicts` (`components/ConflictDialog.tsx`) serves the note and the person page: what is open there, the line, the
+buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
+
+- **When it loads:** on opening, after `documents-changed`, and after an own save only if something is open already or
+  something arrived that the editor has not taken over yet (`behind` in `DocumentView`, `onSaved` in `livePerson`). Only then
+  can a save create a conflict, so typing and saving normally cost nothing. A note window hears its own message; `isEcho`
+  tells it apart.
+- **Opening** locks the app (`onCover` → `inert`), shows "Loading …", saves, then loads fresh. Escape gives up; what arrives
+  afterwards is ignored. If saving fails there is nothing to choose. What the dialog shows
+  changes only through the own choice; if the state has moved on, the core answers `settled` and the dialog shows the new one.
+- **After the choice** the editor takes the version over like any foreign change (6.21d). The pending own choices, one per
+  place (`ownChoices`, `ownTitle`, `own` in `PersonView`), keep the hint away, but only if nothing else changed with them
+  (`onlyChoices`). A half-typed birthday gives way once another one is chosen.
+- **After "Delete block"** a point of the history shows the edited text only if the edit was older than the deletion
+  (`history_after_confirming_a_deletion`). So the dialog promises nothing.
+- **Order:** `conflict_views` lists per note the title, then the blocks from top to bottom, then the people.
+- **Two versions never look alike:** with equal text a line per difference (colour, tick, due date, link ...), in the last
+  resort a line saying that the difference cannot be shown here.
+- **The mark at the block** is a stylesheet with `::after`, not content: it takes no space, is not copied and not printed.
+- **Number in the header:** trashing, restoring and every write of an AI agent emit `sync-changed`; the view reloads the status when its own number changes.
+
+### 6.21g Questions about deletions (stage 4, 24.12.2026, unreleased)
+
+`components/PurgeQuestions.tsx` has the question itself (list and dialog), `usePurgeQuestion` (open note or person) and
+`useQuestionNotices` (main window only). `lib/questions.ts` has the words, answering and the outcome.
+`components/DecideDialog.tsx` is what this shares with 6.21f: opening, the frame and the place in the toolbar.
+
+- **What is confirmed is what was shown:** the answer sends the view from the moment the confirmation opened. Before a
+  deletion everything unsaved is saved; that counts as a change, so the core answers `settled` and the question is shown
+  again. If saving fails, nothing is deleted.
+- **Text lost on leaving:** what could not be saved when a note or person was closed is kept with its ID in this window
+  (`keepLost`, `lostTexts`); nothing is left to save, so its save marks go. It blocks a deletion until it is copied (`LostText`) or,
+  only after copying failed, discarded after a confirmation. A failed copy keeps the text and shows it in a read-only field.
+  A separate note window has a memory of its own: what is lost there is not known in the main window.
+- **When it loads:** in the main window only when the sync status names open questions (`openQuestions`), and again whenever
+  that status changes. A note window may not read the status (`sync_status` is for the main window only): it asks once on
+  opening, on `sync-notice` for its note, and on `sync-changed` only while a question is open or the last read failed.
+  An older list that arrives later is ignored; the notices read one after the other.
+- **`FloatingNotice`** scrolls the line with the caret above itself (when it appears, on typing and on moving the caret) and
+  sets `--notice` to its height, which the views keep free at their end. A new text only changes the value, so nothing jumps.
+- **Outcome:** a question that disappeared was kept if the object exists, and deleted if it is gone but was visible here
+  before. If it was not visible here, it may still be on its way after "Keep"; the message then says so instead of guessing.
+  Own answers are remembered.
+- **An own choice (6.21f) that was overtaken** by something newer is dropped as soon as a loaded state shows something else
+  there (`overtaken`); otherwise it would hide a later hint.
+
+### 6.21h Quiet hints: missing files, back from the trash, one appointment (stage 4, 24.12.2026, unreleased)
+
+- **Missing attachments** (`lib/attachmentState.ts`, `editor/attachments.tsx`): a block that fails to load asks
+  `attachment_state` (present or not; if not, where the file could come from and the only other device's name), then
+  listens to `attachment-arrived` for its hash. On `sync-changed`, collected for 300 ms, one question per window is enough
+  for all missing files, because where files can come from is the same for all. PDF and file card cannot
+  notice a failure and ask once when shown. What is present is not asked about again, and there is no polling.
+- **`attachment_state` works in note windows,** which may not read `sync_status`. It checks the hash like
+  `open_attachment` and asks the manager only if the file is missing. Whether a peer has the file is not known: a session keeps
+  that to itself, and "is fetching" is per device, not per file. The texts are worded accordingly.
+- **Reloading** changes the address (`?1`), because the browser may remember the failure, and touches only the view: no
+  transaction, so no save and no undo step. `holdScroll` keeps the block with the cursor in place. A file that is present but
+  cannot be shown is tried once more, then left alone.
+- **`useAttachmentHost`** connects the blocks with the interface in the main window and in note windows.
+- **Back from the trash** (`components/RestoredNotice.tsx`, main window only): collects `sync-notice` of the kind
+  `restoredFromTrash` until it is closed. The core does not say whether it was an edit or "Restore", so the text names both.
+- **Notes for one appointment** (`components/eventNotes.ts`): `event_note_siblings` gives the living notes of the same
+  occurrence. It is read once the note is shown, and 300 ms after `calendar-changed` or a `documents-changed` that names
+  another note; the note's own saves do not ask. `trash` and `restore` therefore emit `calendar-changed` too.
+  A note without an appointment costs one look into an index.
 
 ## 7. Project structure & tools
 

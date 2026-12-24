@@ -178,6 +178,12 @@ fn finish((mut p, acked): (SyncPeer, String)) -> Result<SyncPeer> {
     Ok(p)
 }
 
+/// Gibt es eine gekoppelte Gegenstelle? Ohne sie kann niemand einen früheren Stand einer Version nennen.
+pub(crate) fn has_peers(conn: &rusqlite::Connection) -> Result<bool> {
+    let mut stmt = conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM sync_peers)")?;
+    Ok(stmt.query_row([], |r| r.get(0))?)
+}
+
 impl Store {
     /// Alle Gegenstellen, nach Kopplungszeit.
     pub fn sync_peers(&self) -> Result<Vec<SyncPeer>> {
@@ -390,7 +396,8 @@ impl Store {
     /// `reset_settings` genannten Einstellungen (Geräteeigenes wie Sicherungsordner), alle
     /// Gegenstellen, gemerkten unerfüllbaren Wünsche und gehaltenen leeren Notizen (Regel 4.9).
     /// Es fehlt auch, unter welcher Gerätekennung diese Bibliothek läuft: Das beitretende Gerät
-    /// darf sie nie übernehmen. Das Änderungsprotokoll bleibt sonst vollständig.
+    /// darf sie nie übernehmen. Ebenso fehlt die Nummer der Regeln, nach denen zusammengeführt wurde.
+    /// Das Änderungsprotokoll bleibt sonst vollständig.
     pub fn sync_snapshot(&self, target: &Path, reset_settings: &[&str]) -> Result<()> {
         write_snapshot(&self.conn, target, reset_settings)
     }
@@ -416,7 +423,9 @@ pub fn write_snapshot(
         overwrite_deleted(&copy)?;
         let tx = copy.transaction()?;
         let last_device = super::device::LAST_DEVICE_SETTING;
-        for key in reset_settings.iter().chain([&last_device]) {
+        // Auch die Nummer der Regeln: Ein älteres Weile führt nach seinen zusammen und muss es nach dem Update merken.
+        let merge_rule = super::materialize::MERGE_RULE_KEY;
+        for key in reset_settings.iter().chain([&last_device, &merge_rule]) {
             tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         }
         tx.execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;

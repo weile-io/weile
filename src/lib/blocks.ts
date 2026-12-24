@@ -268,15 +268,29 @@ export function changedBlockIds(previous: BlockJson[], current: BlockJson[]): st
   return [...contentById(current).entries()].filter(([id, v]) => before.get(id) !== v).map(([id]) => id);
 }
 
-/** Inhalt zum Vergleichen: Reihenfolge der Schlüssel und leere Angaben zählen nicht. */
-export function contentKey(blocks: BlockJson[]): string {
+function sortedKey(value: unknown, counts: (v: unknown) => boolean): string {
   const plain = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(plain);
     if (!v || typeof v !== 'object') return v;
-    const entries = Object.entries(v).filter(([, x]) => x !== null && x !== undefined);
+    const entries = Object.entries(v).filter(([, x]) => counts(x));
     return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, plain(x)]));
   };
-  return JSON.stringify(plain(blocks));
+  return JSON.stringify(plain(value)) ?? '';
+}
+
+/** Wert zum Vergleichen: Reihenfolge der Schlüssel und leere Angaben zählen nicht. */
+export const valueKey = (value: unknown): string => sortedKey(value, (v) => v !== null && v !== undefined);
+
+/** Wie `valueKey`, aber so streng wie der Kern: `null` ist eine Angabe. */
+export const exactKey = (value: unknown): string => sortedKey(value, (v) => v !== undefined);
+
+/** Ein Block ohne Kinder, so verglichen wie im Kern. */
+export const blockKey = (b: BlockJson): string => exactKey([b.type, b.props ?? {}, b.content ?? null]);
+
+/** Reihenfolge und Einrückung. */
+export function structureKey(blocks: BlockJson[]): string {
+  const ids = (bs: BlockJson[]): unknown => bs.map((b) => [b.id, ids(b.children ?? [])]);
+  return JSON.stringify(ids(blocks));
 }
 
 /** Bezeichnung eines Blocktyps für Menschen (Historie pro Block). */
@@ -286,7 +300,7 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
     case 'paragraph':
       return t('Absatz');
     case 'heading':
-      return t('Überschrift {level}', { level: typeof props.level === 'number' ? props.level : '' }).trim();
+      return t(props.isToggleable ? 'Aufklappbare Überschrift {level}' : 'Überschrift {level}', { level: typeof props.level === 'number' ? props.level : '' }).trim();
     case 'bulletListItem':
       return t('Aufzählung');
     case 'numberedListItem':
@@ -301,6 +315,19 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
       return t('Tabelle');
     case 'image':
       return t('Bild');
+    case 'toggleListItem':
+      return t('Aufklappbare Liste');
+    case 'divider':
+      return t('Trennlinie');
+    case 'video':
+      return t('Video');
+    case 'audio':
+      return t('Audio');
+    case 'pdf':
+      return 'PDF';
+    case 'textFile':
+    case 'file':
+      return t('Datei');
     default:
       return b.type;
   }

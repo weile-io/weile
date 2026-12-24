@@ -72,13 +72,13 @@ describe('Hintergrund und Beenden', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
-  it('Beenden: erst alles speichern, dann quitApp', async () => {
+  it('Beenden: erst alles speichern, dann quitReady', async () => {
     const api = desktopApi({ enabled: true, asked: true });
     const order: string[] = [];
-    const quit = api.quitApp;
-    api.quitApp = async () => {
+    const quit = api.quitReady;
+    api.quitReady = async (unsaved) => {
       order.push('quit');
-      return quit();
+      return quit(unsaved);
     };
     const off = registerFlusher(async () => {
       await new Promise((r) => setTimeout(r, 5));
@@ -98,7 +98,7 @@ describe('Hintergrund und Beenden', () => {
       order.push(`title:${t}`);
       return setTitle(id, t);
     };
-    api.quitApp = async () => void order.push('quit');
+    api.quitReady = async () => void order.push('quit');
     render(<App api={api} now={() => BASE} />);
     await screen.findByText('Noch keine Dokumente.');
     act(() => api.triggerQuickNote(BASE)); // legt ein Dokument an und öffnet es
@@ -107,6 +107,32 @@ describe('Hintergrund und Beenden', () => {
     await waitFor(() => expect(order).toEqual(['title:Neu', 'quit']));
     const [doc] = await api.listDocuments();
     expect(doc.title).toBe('Neu');
+  });
+
+  it('Beenden wartet auf eine Aufgabe, die gerade angelegt wird; Schnellnotiz und Links öffnen nichts mehr', async () => {
+    const api = desktopApi({ enabled: true, asked: true });
+    const create = api.createDocument;
+    let go = () => {};
+    api.createDocument = async (...args) => {
+      await new Promise<void>((r) => (go = r));
+      return create(...args);
+    };
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByText('Noch keine Dokumente.');
+    act(() => api.triggerQuickTask(BASE));
+    const text = await screen.findByRole('textbox', { name: 'Aufgabe' });
+    fireEvent.change(text, { target: { value: 'Steuer' } });
+    fireEvent.submit(text.closest('form')!);
+    await act(async () => api.emit('quit-requested'));
+    const made = vi.spyOn(api, 'createDocument');
+    act(() => api.triggerQuickNote(BASE));
+    act(() => api.emit('open-tasks'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(made).not.toHaveBeenCalled();
+    expect(api.calls).toEqual([]);
+    go();
+    await waitFor(() => expect(api.calls).toEqual(['quitReady:saved']));
+    expect((await api.listDocuments()).map((d) => d.openTasks)).toEqual([1]);
   });
 
   it('Strg/⌘+Q und Palettenbefehl fordern das Beenden an (nur Desktop)', async () => {

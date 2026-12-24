@@ -1,4 +1,4 @@
-import type { SyncCheckReport, SyncPeerView, SyncStatus } from '../api/types';
+import type { SyncCheckReport, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
 
 /** Gekoppeltes, verbundenes und abgeglichenes Gerät. */
 export const peer = (over: Partial<SyncPeerView> = {}): SyncPeerView => ({
@@ -68,3 +68,13 @@ export const syncOff = (over: Partial<SyncStatus> = {}) => syncStatus({ enabled:
 
 /** Fehler eines Sync-Befehls, wie `ApiError` in tauri.ts. */
 export const syncError = (kind: string, message: string) => Object.assign(new Error(message), { kind, stillPaired: null, peer: null });
+
+/** Befehle zum Abgleich, die auch ein Notizfenster aufrufen darf (src-tauri/src/sync/commands.rs). */
+const EVERYWHERE = ['syncConflicts', 'syncResolveConflict', 'syncQuestions', 'syncAnswerQuestion', 'syncAdoptedFrom'];
+
+/** `api`, wie ein Notizfenster sie hat: Alle anderen Befehle zum Abgleich scheitern dort. */
+export function noteWindowApi<T extends WeileApi>(api: T): T {
+  const only = () => Promise.reject(syncError('other', 'Nur im Hauptfenster möglich'));
+  const names = Object.keys(api).filter((k) => k.startsWith('sync') && !EVERYWHERE.includes(k));
+  return Object.assign(Object.create(api) as T, Object.fromEntries(names.map((k) => [k, only])));
+}

@@ -35,7 +35,7 @@ mod app_tests;
 mod flow_tests;
 mod flows;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
@@ -47,8 +47,8 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use weile_core::sync::device;
 use weile_core::{tr, Store, SyncObject};
 use weile_sync::{
-    Announce, Cancel, CheckReport, Discovery, Found, Identity, JoinPhase, NodeEvent, PeerStatus,
-    Running, SyncError,
+    Announce, Cancel, CheckReport, Discovery, Found, Identity, JoinPhase, NodeEvent, PeerProblem,
+    PeerStatus, Running, SyncError,
 };
 
 pub use flows::Before;
@@ -57,9 +57,10 @@ use super::dial::{Dialer, EVERY};
 use super::failure::{SyncFailure, SyncFailureKind};
 use super::keys::{account, create_identity, load_identity, KeyError, KeyStore};
 use super::{
-    Paths, Sink, StartProblem, SyncCheckReport, SyncEvent, SyncFound, SyncPeerView, SyncStatus,
-    MAX_DOCUMENT_EVENTS,
+    review, Paths, Sink, StartProblem, SyncCheckReport, SyncEvent, SyncFound, SyncNotice,
+    SyncPeerView, SyncStatus, MAX_DOCUMENT_EVENTS,
 };
+use crate::attachments::Source;
 use crate::env::Env;
 use crate::SharedStore;
 
@@ -81,6 +82,8 @@ const STATUS_WAIT: Duration = Duration::from_millis(50);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// Kleinster Abstand zwischen zwei Meldungen über Eingespieltes.
 const CHANGES_EVERY: Duration = Duration::from_secs(1);
+/// Waren die Hinweise nicht zu lesen, kommt der nächste Versuch spätestens nach dieser Zeit.
+const NOTICES_RETRY: Duration = Duration::from_secs(5);
 /// Belegter Port: erste und längste Wartezeit bis zum nächsten Versuch; dazwischen verdoppelt sie sich.
 const PORT_RETRY: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(60));
 /// Höchstlänge (Zeichen) des Gerätenamens, wie in `weile-sync`.
@@ -117,6 +120,8 @@ struct Net {
     gap: Duration,
     /// Belegter Port: erste und längste Wartezeit bis zum nächsten Versuch.
     port_retry: (Duration, Duration),
+    /// `weile_sync::Config::poll_ms`
+    poll_ms: u64,
     /// Testhaken des Netzkerns, für Knoten und Beitritt.
     hooks: weile_sync::TestHooks,
 }
@@ -446,6 +451,7 @@ impl Manager {
             discover: mdns.then(|| Arc::new(search) as Discover),
             gap: Duration::ZERO,
             port_retry: PORT_RETRY,
+            poll_ms: weile_sync::DEFAULT_POLL_MS,
             hooks: Default::default(),
         };
         Self::with_net(store, keys, sink, Box::new(paths), env, net)
@@ -708,7 +714,45 @@ impl Manager {
         }
     }
 
-    fn available(&self) -> Result<(), SyncFailure> {
+    /// Hier wurde über einen Konflikt oder eine Löschfrage zu `object` entschieden: alle Fenster laden neu, und die
+    /// anderen Geräte erfahren es gleich. Die Bibliothek darf dabei nicht gesperrt sein (der Zustand liest sie).
+    pub fn decided(&self, object: SyncObject) {
+        let inner = &self.inner;
+        inner.sink.emit(match object {
+            SyncObject::Document(id) => SyncEvent::Documents(vec![id]),
+            SyncObject::Person(_) => SyncEvent::People,
+        });
+        inner.sink.emit(SyncEvent::Status);
+        if let Some(active) = &inner.state().active {
+            active.run.notify_changed();
+        }
+    }
+
+    /// Woher eine Datei kommen kann, die hier fehlt, und der Name des anderen Geräts, wenn es nur eines gibt.
+    /// `None`: Keins ist gekoppelt, oder es gibt hier keinen Abgleich.
+    pub fn file_source(&self, s: &Store) -> Option<(Source, Option<String>)> {
+        let inner = &self.inner;
+        if !inner.env.sync_available() {
+            return None;
+        }
+        let state = inner.state();
+        let Some(active) = &state.active else {
+            let (_, device) = file_source(&resting_peers(s).ok()?)?;
+            return Some((Source::Nowhere, device));
+        };
+        let (source, device) = file_source(&active.run.status_of(s).ok()?)?;
+        let removed_here = s.peer_removed(&active.fingerprint).ok()?;
+        Some((
+            if removed_here {
+                Source::Nowhere
+            } else {
+                source
+            },
+            device,
+        ))
+    }
+
+    pub fn available(&self) -> Result<(), SyncFailure> {
         if self.inner.env.sync_available() {
             Ok(())
         } else {
@@ -1091,7 +1135,11 @@ impl Inner {
         );
         let (events, rx) = mpsc::unbounded_channel();
         config.events = Some(events);
+        config.poll_ms = self.net.poll_ms;
         config.test = self.net.hooks.clone();
+        // Vor dem Start: Was danach dazukommt, ist neu und wird gemeldet.
+        let read = |s: &mut Store| review::open_questions(s).map_err(|e| e.to_string());
+        let asked = self.with_store(read).await?;
         let run = match weile_sync::start(config).await {
             Ok(run) => Arc::new(run),
             Err(e) => {
@@ -1109,7 +1157,8 @@ impl Inner {
         }
         // Weckt `follow`: Vielleicht ist eine Sitzung zu Ende.
         let nudge = Arc::new(Notify::new());
-        tokio::spawn(forward(rx, self.sink.clone(), nudge.clone()));
+        let changes = Changes::new(self.store.clone(), asked);
+        tokio::spawn(forward(rx, changes, self.sink.clone(), nudge.clone()));
         tokio::spawn(flows::ask(Arc::downgrade(self), run.pairing_requests()));
         let announce = Announce {
             device_id: facts.device.clone(),
@@ -1249,7 +1298,7 @@ impl Inner {
         };
         let (open_conflicts, open_questions) = match peers.first() {
             Some(p) => (p.open_conflicts, p.open_questions),
-            None => (s.sync_conflicts()?.len(), s.purge_questions()?.len()),
+            None => (s.open_conflict_count()?, s.purge_questions()?.len()),
         };
         Ok(View {
             settings: load_settings(s, self.env, &self.host)?,
@@ -1311,6 +1360,27 @@ fn clean_name(name: &str) -> String {
     name.trim_end().to_string()
 }
 
+/// Siehe [`Manager::file_source`].
+fn file_source(peers: &[PeerStatus]) -> Option<(Source, Option<String>)> {
+    let coming = |p: &PeerStatus| {
+        let gone = matches!(p.problem, None | Some(PeerProblem::Unreachable));
+        !p.connected && p.paused.is_none() && gone
+    };
+    let source = if peers.iter().any(|p| p.connected && p.fetching_files) {
+        Source::Loading
+    } else if peers.iter().any(coming) {
+        Source::Away
+    } else {
+        Source::Nowhere
+    };
+    let device = match peers {
+        [] => return None,
+        [only] => Some(only.name.trim().to_string()).filter(|n| !n.is_empty()),
+        _ => None,
+    };
+    Some((source, device))
+}
+
 /// Eingetragene Gegenstellen, deren Schlüssel nicht entfernt ist.
 fn paired_rows(s: &Store) -> weile_core::Result<Vec<weile_core::SyncPeer>> {
     let mut rows = Vec::new();
@@ -1328,7 +1398,7 @@ fn resting_peers(s: &Store) -> weile_core::Result<Vec<PeerStatus>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let (open_conflicts, open_questions) = (s.sync_conflicts()?.len(), s.purge_questions()?.len());
+    let (open_conflicts, open_questions) = (s.open_conflict_count()?, s.purge_questions()?.len());
     let status = |p: weile_core::SyncPeer| PeerStatus {
         device_id: p.device_id,
         name: p.name,
@@ -1425,59 +1495,90 @@ fn search(announce: Announce) -> Result<Finder, String> {
 /// beim Aufholen nach jedem Paket ihre Listen neu.
 async fn forward(
     mut events: mpsc::UnboundedReceiver<NodeEvent>,
+    mut changes: Changes,
     sink: Arc<dyn Sink>,
     nudge: Arc<Notify>,
 ) {
-    let mut changes = Changes::default();
     let mut next = tokio::time::Instant::now();
     loop {
+        let due = if changes.new.is_empty() {
+            changes.retry
+        } else {
+            Some(next)
+        };
         let event = tokio::select! {
             e = events.recv() => e,
-            _ = tokio::time::sleep_until(next), if !changes.is_empty() => {
-                changes.emit(&*sink);
+            _ = tokio::time::sleep_until(due.unwrap_or(next)), if due.is_some() => {
+                changes.emit(&*sink).await;
                 next = tokio::time::Instant::now() + CHANGES_EVERY;
                 continue;
             }
         };
         match event {
-            None => return changes.emit(&*sink),
+            None => return changes.emit(&*sink).await,
             Some(NodeEvent::StatusChanged) => sink.emit(SyncEvent::Status),
-            Some(e) => changes.add(e),
+            Some(e) => changes.new.add(e),
         }
         nudge.notify_one();
     }
 }
 
 /// Eingespieltes, das die Oberfläche noch nicht weiß.
-#[derive(Default)]
 struct Changes {
+    store: SharedStore,
+    /// Löschungen, nach denen schon gefragt ist (`review::notices`).
+    asked: BTreeSet<String>,
+    /// Aus dem Papierkorb geholt und noch nicht gemeldet.
+    restored: Vec<SyncObject>,
+    /// Das Lesen der Hinweise scheiterte: Dann wird es noch einmal versucht.
+    retry: Option<tokio::time::Instant>,
+    /// [`review::notices`]
+    read: ReadNotices,
+    new: Imports,
+}
+
+type ReadNotices =
+    fn(&Store, &[SyncObject], &mut BTreeSet<String>) -> weile_core::Result<Vec<SyncNotice>>;
+
+#[derive(Default)]
+struct Imports {
     documents: Vec<String>,
+    restored: Vec<SyncObject>,
+    attachments: BTreeSet<String>,
     people: bool,
     calendars: bool,
     /// Auch Konflikte, Löschabfragen und die Zahl der Dokumente können sich geändert haben.
     any: bool,
 }
 
-impl Changes {
+impl Imports {
     fn is_empty(&self) -> bool {
-        !self.any
+        !self.any && self.attachments.is_empty()
     }
 
     fn add(&mut self, e: NodeEvent) {
-        let NodeEvent::Imported {
-            documents,
-            people,
-            removed,
-            restored_from_trash,
-            calendars,
-        } = e
-        else {
-            // Ein angekommener Anhang ändert nichts am Zustand.
-            return;
+        let (documents, people, removed, restored_from_trash, calendars) = match e {
+            NodeEvent::Imported {
+                documents,
+                people,
+                removed,
+                restored_from_trash,
+                calendars,
+            } => (documents, people, removed, restored_from_trash, calendars),
+            NodeEvent::AttachmentArrived { hash } => {
+                self.attachments.insert(hash);
+                return;
+            }
+            NodeEvent::StatusChanged => return,
         };
         self.any = true;
         self.calendars |= calendars;
         self.people |= !people.is_empty();
+        for o in &restored_from_trash {
+            if !self.restored.contains(o) {
+                self.restored.push(o.clone());
+            }
+        }
         let objects = removed.into_iter().chain(restored_from_trash);
         let documents = documents.into_iter().map(SyncObject::Document);
         for o in documents.chain(objects) {
@@ -1490,20 +1591,72 @@ impl Changes {
             }
         }
     }
+}
 
-    fn emit(&mut self, sink: &dyn Sink) {
-        let changes = std::mem::take(self);
-        if !changes.documents.is_empty() {
-            sink.emit(SyncEvent::Documents(changes.documents));
+impl Changes {
+    fn new(store: SharedStore, asked: BTreeSet<String>) -> Self {
+        Self {
+            store,
+            asked,
+            restored: Vec::new(),
+            retry: None,
+            read: review::notices,
+            new: Imports::default(),
         }
-        if changes.people {
+    }
+
+    async fn emit(&mut self, sink: &dyn Sink) {
+        let new = std::mem::take(&mut self.new);
+        if !new.documents.is_empty() {
+            sink.emit(SyncEvent::Documents(new.documents));
+        }
+        if new.people {
             sink.emit(SyncEvent::People);
         }
-        if changes.calendars {
+        if new.calendars {
             sink.emit(SyncEvent::Calendars);
         }
-        if changes.any {
+        for hash in new.attachments {
+            sink.emit(SyncEvent::AttachmentArrived(hash));
+        }
+        if new.any {
             sink.emit(SyncEvent::Status);
+        }
+        for o in new.restored {
+            if !self.restored.contains(&o) {
+                self.restored.push(o);
+            }
+        }
+        if new.any || self.retry.is_some() {
+            for notice in self.notices().await {
+                sink.emit(SyncEvent::Notice(notice));
+            }
+        }
+    }
+
+    /// Liest neben dem Knoten her; auf die Bibliothek wartet nur diese Aufgabe. Scheitert es, bleibt alles zu melden.
+    async fn notices(&mut self) -> Vec<SyncNotice> {
+        let (store, read) = (self.store.clone(), self.read);
+        let (restored, mut asked) = (self.restored.clone(), self.asked.clone());
+        let read = spawn_blocking(move || {
+            let s = store
+                .lock()
+                .map_err(|_| tr!("Datenbank gesperrt", "Database locked"))?;
+            let found = read(&s, &restored, &mut asked).map_err(|e| e.to_string())?;
+            Ok::<_, String>((found, asked))
+        });
+        match read.await.unwrap_or_else(|e| Err(e.to_string())) {
+            Ok((found, asked)) => {
+                self.asked = asked;
+                self.restored.clear();
+                self.retry = None;
+                found
+            }
+            Err(e) => {
+                eprintln!("Hinweise zum Abgleich nicht gelesen: {e}");
+                self.retry = Some(tokio::time::Instant::now() + NOTICES_RETRY);
+                Vec::new()
+            }
         }
     }
 }
@@ -1583,7 +1736,7 @@ mod tests {
     use std::time::Instant;
 
     use weile_core::sync::device;
-    use weile_core::{SyncPeer, LIBRARY_ID_SETTING};
+    use weile_core::{Error, SyncPeer, LIBRARY_ID_SETTING};
     use weile_sync::library_hash;
 
     use super::super::keys::MemoryKeys;
@@ -1725,6 +1878,7 @@ mod tests {
             discover: None,
             gap: Duration::ZERO,
             port_retry: PORT_RETRY,
+            poll_ms: weile_sync::DEFAULT_POLL_MS,
             hooks: Default::default(),
         }
     }
@@ -1781,19 +1935,20 @@ mod tests {
     }
 
     /// Port, den das System nicht von selbst vergibt. Jeder Testlauf nimmt sich einen eigenen Bereich
-    /// von 50, belegt durch einen Port, den er bis zum Ende hält: Gleichzeitige Läufe kommen sich so
-    /// nicht in die Quere.
+    /// von 500, belegt durch einen Port, den er bis zum Ende hält: Gleichzeitige Läufe kommen sich so
+    /// nicht in die Quere. Er reicht für alle Tests, ohne von vorn zu beginnen: Sonst bekäme ein Test den
+    /// Port, den ein anderer gerade frei macht.
     pub fn free_port() -> u16 {
         static RANGE: std::sync::OnceLock<(std::net::TcpListener, u16)> =
             std::sync::OnceLock::new();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let bind = |port| std::net::TcpListener::bind(("127.0.0.1", port));
         let (_, first) = RANGE.get_or_init(|| {
-            let mut ranges = (20_000..30_000).step_by(50);
+            let mut ranges = (20_000..30_000).step_by(500);
             ranges.find_map(|p| Some((bind(p).ok()?, p))).unwrap()
         });
         loop {
-            let port = first + 1 + (NEXT.fetch_add(1, SeqCst) % 49) as u16;
+            let port = first + 1 + (NEXT.fetch_add(1, SeqCst) % 499) as u16;
             if bind(port).is_ok() {
                 return port;
             }
@@ -1976,6 +2131,9 @@ mod tests {
         assert!(r.manager.retry().await.is_err());
         let s = r.manager.status();
         assert!(!s.available && !s.enabled && !s.running);
+        r.add_peer("dev-b", &"b".repeat(64));
+        let missing = r.manager.file_source(&r.store.lock().unwrap());
+        assert_eq!(missing, None, "kein Wort vom Abgleich");
         assert!(r.manager.addr().is_none());
         for key in [PAUSED_SETTING, PORT_SETTING, NAME_SETTING] {
             assert_eq!(r.saved(key), None);
@@ -2168,6 +2326,21 @@ mod tests {
             r.manager.start_if_enabled().await;
             assert_eq!((r.device(), r.fingerprint()), (id, fp));
         }
+    }
+
+    /// Haben die anderen dieses Gerät entfernt, kommt keine fehlende Datei mehr.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_file_comes_to_a_removed_device() {
+        let r = rig();
+        r.manager.enable().await.unwrap();
+        r.add_peer("dev-c", &"c".repeat(64));
+        let source = || r.manager.file_source(&r.store.lock().unwrap()).unwrap().0;
+        assert_eq!(source(), Source::Away);
+        r.add_peer("ich", &r.fingerprint());
+        let removed = |s: &mut Store| s.remove_paired_peer("ich", crate::now());
+        removed(&mut r.store.lock().unwrap()).unwrap();
+        assert!(r.manager.status().removed_here);
+        assert_eq!(source(), Source::Nowhere);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2819,13 +2992,17 @@ mod tests {
     }
 
     /// Aus einem Ereignis des Knotens werden die Hinweise für die Oberfläche.
-    #[test]
-    fn imports_name_everything_that_changed() {
+    #[tokio::test]
+    async fn imports_name_everything_that_changed() {
         use weile_core::SyncObject::{Document, Person};
-        let mut changes = Changes::default();
-        changes.add(NodeEvent::AttachmentArrived { hash: "h".into() });
-        assert!(changes.is_empty());
-        changes.add(NodeEvent::Imported {
+        let mut changes = Changes::new(memory(), BTreeSet::new());
+        // Zweimal dieselbe Datei ist eine Meldung.
+        for _ in 0..2 {
+            let hash = "h".into();
+            changes.new.add(NodeEvent::AttachmentArrived { hash });
+        }
+        assert!(!changes.new.is_empty());
+        changes.new.add(NodeEvent::Imported {
             documents: vec!["a".into()],
             people: vec![],
             removed: vec![Document("b".into()), Person("p".into())],
@@ -2833,17 +3010,142 @@ mod tests {
             calendars: true,
         });
         let log = Log::default();
-        changes.emit(&log);
+        changes.emit(&log).await;
         assert_eq!(
             *log.events.lock().unwrap(),
             [
                 SyncEvent::Documents(vec!["a".into(), "b".into()]),
                 SyncEvent::People,
                 SyncEvent::Calendars,
+                SyncEvent::AttachmentArrived("h".into()),
                 SyncEvent::Status,
             ]
         );
-        assert!(changes.is_empty());
+        assert!(changes.new.is_empty());
+    }
+
+    /// Ein Anhang ändert nichts am Zustand.
+    #[tokio::test]
+    async fn an_attachment_is_reported_alone() {
+        let mut changes = Changes::new(memory(), BTreeSet::new());
+        let hash = "h".into();
+        changes.new.add(NodeEvent::AttachmentArrived { hash });
+        let log = Log::default();
+        changes.emit(&log).await;
+        let want = [SyncEvent::AttachmentArrived("h".into())];
+        assert_eq!(*log.events.lock().unwrap(), want);
+    }
+
+    /// Eine offene Löschfrage und eine Notiz, die aus dem Papierkorb kam.
+    fn to_report(s: &mut Store) -> NodeEvent {
+        let new = |s: &mut Store, title| s.create_topic(1, "UTC", title).unwrap().id;
+        let (purged, restored) = (new(s, "weg"), new(s, "zurück"));
+        s.ensure_library_id().unwrap();
+        let library = s.library_id().unwrap().unwrap();
+        let mut b = Store::open_in_memory().unwrap().with_device("b").unwrap();
+        b.set_setting(LIBRARY_ID_SETTING, &library.into()).unwrap();
+        let pull = |from: &Store, to: &mut Store| {
+            let pkg = from.export_changes(&to.version_vector().unwrap(), usize::MAX);
+            to.import_changes(&pkg.unwrap(), 10).unwrap();
+        };
+        pull(s, &mut b);
+        s.trash(&purged, 20).unwrap();
+        s.purge(&purged, 21).unwrap();
+        b.set_title(&purged, "geändert", 22).unwrap();
+        pull(&b, s);
+        NodeEvent::Imported {
+            documents: vec![],
+            people: vec![],
+            removed: vec![],
+            restored_from_trash: vec![SyncObject::Document(restored)],
+            calendars: false,
+        }
+    }
+
+    fn reported(log: &Log) -> Vec<review::SyncNoticeKind> {
+        let events = log.events.lock().unwrap();
+        let kinds = events.iter().filter_map(|e| match e {
+            SyncEvent::Notice(n) => Some(n.kind),
+            _ => None,
+        });
+        kinds.collect()
+    }
+
+    /// Scheitert das Lesen oder stürzt es ab, kommt jeder Hinweis später, und keiner zweimal.
+    #[tokio::test(start_paused = true)]
+    async fn unread_notices_are_reported_later() {
+        use review::SyncNoticeKind::{Question, RestoredFromTrash};
+        let fails: ReadNotices = |s, restored, asked| {
+            review::notices(s, restored, asked)?;
+            Err(Error::Invalid("Testhaken".into()))
+        };
+        let panics: ReadNotices = |_, _, _| panic!("Testhaken");
+        for read in [fails, panics] {
+            // Schon gefragt: Nur, was aus dem Papierkorb kam, ist neu.
+            for asked in [true, false] {
+                let s = Store::open_in_memory().unwrap().with_device("a");
+                let store = Arc::new(Mutex::new(s.unwrap()));
+                let event = to_report(&mut store.lock().unwrap());
+                let known = if asked {
+                    review::open_questions(&store.lock().unwrap()).unwrap()
+                } else {
+                    BTreeSet::new()
+                };
+                let mut changes = Changes::new(store.clone(), known);
+                changes.read = read;
+                let log = Arc::new(Log::default());
+                changes.new.add(event);
+                changes.emit(&*log).await;
+                assert_eq!(reported(&log), []);
+                changes.read = review::notices;
+                store.clear_poison();
+                // Es kommt auch, wenn nichts mehr eingespielt wird.
+                let (tx, rx) = mpsc::unbounded_channel();
+                let forwarding = tokio::spawn(forward(rx, changes, log.clone(), Arc::default()));
+                tokio::time::sleep(NOTICES_RETRY * 2).await;
+                let mut want = vec![RestoredFromTrash];
+                want.extend((!asked).then_some(Question));
+                assert_eq!(reported(&log), want);
+                tx.send(imported(&["x"])).unwrap();
+                drop(tx);
+                forwarding.await.unwrap();
+                assert_eq!(reported(&log), want);
+            }
+        }
+    }
+
+    /// Scheitert erst ein späteres Lesen, gilt die Frage nicht als gemeldet.
+    #[test]
+    fn a_question_is_not_asked_until_everything_is_read() {
+        let r = rig();
+        let mut s = r.store.lock().unwrap();
+        to_report(&mut s);
+        let mut asked = BTreeSet::new();
+        let db = rusqlite::Connection::open(r.dir().join("lib/weile.db")).unwrap();
+        db.execute_batch("ALTER TABLE sync_peers RENAME TO weg")
+            .unwrap();
+        assert!(review::notices(&s, &[], &mut asked).is_err());
+        assert_eq!(asked, BTreeSet::new());
+    }
+
+    /// Was bis zur Meldung wieder im Papierkorb liegt oder endgültig gelöscht ist, wird nicht gemeldet.
+    #[test]
+    fn a_note_trashed_again_is_not_reported() {
+        let mut s = Store::open_in_memory().unwrap().with_device("a").unwrap();
+        let id = s.create_topic(1, "UTC", "zurück").unwrap().id;
+        let notices = |s: &Store| {
+            let object = SyncObject::Document(id.clone());
+            review::notices(s, &[object], &mut BTreeSet::new()).unwrap()
+        };
+        assert_eq!(notices(&s).len(), 1);
+        s.trash(&id, 2).unwrap();
+        assert_eq!(notices(&s), []);
+        s.purge(&id, 3).unwrap();
+        assert_eq!(notices(&s), []);
+    }
+
+    fn memory() -> SharedStore {
+        Arc::new(Mutex::new(Store::open_in_memory().unwrap()))
     }
 
     /// Beim Aufholen höchstens eine Meldung je Sekunde; nichts geht verloren, auch das Letzte nicht.
@@ -2851,7 +3153,8 @@ mod tests {
     async fn imports_are_reported_at_most_once_a_second() {
         let log = Arc::new(Log::default());
         let (tx, rx) = mpsc::unbounded_channel();
-        let forwarding = tokio::spawn(forward(rx, log.clone(), Arc::default()));
+        let changes = Changes::new(memory(), BTreeSet::new());
+        let forwarding = tokio::spawn(forward(rx, changes, log.clone(), Arc::default()));
         let reported = || {
             let events = log.events.lock().unwrap();
             let lists = events.iter().filter_map(|e| match e {

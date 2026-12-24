@@ -7,6 +7,7 @@ import { flushAll, trackSave } from '../lib/pendingSaves';
 import { TICK_MS } from '../lib/clock';
 import { HOUR, MINUTE } from '../lib/time';
 import { emptyPerson } from '../lib/people';
+import { appMenu } from '../test/menu';
 
 vi.mock('../editor/Editor', () => ({
   Editor: (props: { documentId: string; focusBlockId?: string }) => (
@@ -214,6 +215,70 @@ describe('Aufgabenansicht', () => {
     fireEvent.click(await screen.findByRole('option', { name: /Aufgaben anzeigen/ }));
     expect(await screen.findByText(/Keine offenen Aufgaben/)).toHaveTextContent('„Checkliste“');
     expect(screen.queryByRole('button', { name: /Erledigt/ })).toBeNull();
+  });
+});
+
+describe('Aufgaben und Papierkorb folgen dem anderen Gerät', () => {
+  const open = async () => {
+    const w = await world();
+    fireEvent.click(screen.getByRole('button', { name: 'Aufgaben' }));
+    const box = await screen.findByRole('checkbox', { name: 'Preise besorgen' });
+    const blocks = async () => (await w.api.getDocument(w.plan)).blocks;
+    const there = async (change: (blocks: BlockJson[]) => BlockJson[]) => {
+      const next = change(await blocks());
+      await act(async () => w.api.testing.foreignEdit(w.plan, next, 'Mac'));
+    };
+    return { ...w, box, there };
+  };
+  const names = () => screen.getAllByRole('checkbox').map((c) => c.getAttribute('aria-label'));
+
+  it('übernimmt Haken, Text und Neues, ohne dass etwas springt', async () => {
+    const { box, there } = await open();
+    const before = names();
+    box.focus();
+    await there((blocks) => blocks.map((b) => (b.content && JSON.stringify(b.content).includes('Preise') ? withTaskChecked([b], b.id, true)![0] : b)));
+    await waitFor(() => expect(box).toBeChecked());
+    expect(names()).toEqual(before);
+    expect(box).toHaveFocus();
+    expect(screen.getByText('2 offen')).toBeInTheDocument();
+    await there((blocks) => [...blocks, todo('neu', 'Pokale bestellen')]);
+    expect(await screen.findByRole('checkbox', { name: 'Pokale bestellen' })).toBeInTheDocument();
+    await there((blocks) => blocks.filter((b) => b.id !== 'neu'));
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Pokale bestellen' })).toBeNull());
+  });
+
+  it('wartet, solange hier eine Fälligkeit gewählt oder etwas gespeichert wird', async () => {
+    const { api, box, there } = await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Fälligkeit setzen für „Preise besorgen“' }));
+    await there((blocks) => [...blocks, todo('neu', 'Pokale bestellen')]);
+    expect(screen.queryByRole('checkbox', { name: 'Pokale bestellen' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Fälligkeit setzen für „Preise besorgen“' }));
+    expect(await screen.findByRole('checkbox', { name: 'Pokale bestellen' })).toBeInTheDocument();
+    // Ein Stand von vor dem Abhaken nimmt den Haken nicht wieder weg.
+    const list = api.listTasks;
+    let answer = () => {};
+    api.listTasks = async (...args) => {
+      const old = await list(...args);
+      await new Promise<void>((done) => (answer = done));
+      return old;
+    };
+    await there((blocks) => [...blocks, todo('neu2', 'Urkunden drucken')]);
+    fireEvent.click(box);
+    await waitFor(() => expect(screen.getByText('3 offen')).toBeInTheDocument());
+    api.listTasks = list;
+    await act(async () => answer());
+    expect(await screen.findByRole('checkbox', { name: 'Urkunden drucken' })).toBeInTheDocument();
+    expect(box).toBeChecked();
+  });
+
+  it('der Papierkorb zeigt, was drüben gelöscht oder zurückgeholt wurde', async () => {
+    const { api, plan } = await world();
+    await api.trash(plan);
+    await appMenu('Papierkorb');
+    expect(await screen.findByText('Wattturnier')).toBeInTheDocument();
+    const { blocks } = await api.getDocument(plan);
+    await act(async () => api.testing.foreignEdit(plan, blocks, 'Mac'));
+    expect(await screen.findByText('Der Papierkorb ist leer.')).toBeInTheDocument();
   });
 });
 

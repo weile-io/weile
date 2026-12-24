@@ -589,3 +589,876 @@ fn open_question_is_no_difference() {
         }
     }
 }
+
+/// `to` fragt `from` wie die Sitzung: jedes Ziel einzeln, danach gilt `from` als gefragt. Gibt die
+/// Zahl der Anfragen zurück.
+fn ask(from: &Store, to: &mut Store) -> usize {
+    let requests = to.objects_to_request(from.device_id()).unwrap();
+    for r in &requests {
+        let pkg = from
+            .export_objects(std::slice::from_ref(&r.object))
+            .unwrap();
+        to.import_repair(&pkg, T0 + 40 * MIN).unwrap();
+        if let Some(gap) = &r.gap {
+            to.mark_asked(&r.object, gap, from.device_id()).unwrap();
+        }
+    }
+    requests.len()
+}
+
+/// Nach dem Paketstrom fragt jedes Gerät jedes andere. Danach haben alle denselben Stand, und
+/// niemand fragt noch einmal.
+fn wishes_converge(devs: &mut [&mut Store], id: &str) {
+    for again in [false, true] {
+        for i in 0..devs.len() {
+            for j in (0..devs.len()).filter(|j| *j != i) {
+                let (from, to) = if i < j {
+                    let (l, r) = devs.split_at_mut(j);
+                    (&*r[0], &mut *l[i])
+                } else {
+                    let (l, r) = devs.split_at_mut(i);
+                    (&*l[j], &mut *r[0])
+                };
+                let n = ask(from, to);
+                assert!(!again || n == 0, "noch einmal gefragt");
+            }
+        }
+    }
+    let root = devs[0].sync_digest().unwrap().root;
+    for s in devs.iter() {
+        clean(s);
+        assert!(s.purge_questions().unwrap().is_empty());
+        assert_eq!(doc_entries(s, id), doc_entries(devs[0], id));
+        assert_eq!(
+            s.sync_conflicts().unwrap(),
+            devs[0].sync_conflicts().unwrap()
+        );
+        assert_eq!(s.sync_digest().unwrap().root, root);
+    }
+}
+
+#[test]
+fn keep_brings_back_versions_dropped_on_arrival() {
+    // A kennt B's Bearbeitung und löscht endgültig; C hat nebenläufig bearbeitet. B's Bearbeitung
+    // erreicht C erst nach dem Grabstein und wird dort verworfen. Keine Version auf C nennt sie als
+    // Basis: Nach „Behalten“ ist ihr Fehlen nur an der Lücke im Protokoll zu sehen.
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "von B")],
+        T0 + 4 * MIN,
+    )
+    .unwrap();
+    c.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "von C")],
+        T0 + 5 * MIN,
+    )
+    .unwrap();
+    sync(&b, &mut a).unwrap();
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    sync(&a, &mut c).unwrap();
+    sync(&b, &mut c).unwrap();
+    sync(&c, &mut b).unwrap();
+    assert!(doc_entries(&c, &id) < doc_entries(&b, &id));
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    sync(&c, &mut a).unwrap();
+    sync(&c, &mut b).unwrap();
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
+
+#[test]
+fn keep_brings_back_versions_missing_in_the_stream() {
+    // B hat A's Papierkorb-Version noch bekommen, dann löscht A endgültig. C bekommt alles von A:
+    // Der Paketstrom überspringt die dort gelöschte Version, C's Vektor deckt sie trotzdem.
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    b.save_document(&id, &[para("b0", "eins"), para("b1", "neu")], T0 + 4 * MIN)
+        .unwrap();
+    a.trash(&id, T0 + 5 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    a.purge(&id, T0 + 6 * MIN).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    let q = question(&a);
+    a.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    sync(&a, &mut c).unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut c).unwrap();
+    assert!(doc_entries(&c, &id) < doc_entries(&b, &id));
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
+
+/// Trägt auf jedem Gerät die anderen als gekoppelt ein.
+fn know_each_other(devs: &mut [&mut Store]) {
+    let ids: Vec<String> = devs.iter().map(|s| s.device_id().to_string()).collect();
+    for (i, s) in devs.iter_mut().enumerate() {
+        for (j, id) in ids.iter().enumerate().filter(|(j, _)| *j != i) {
+            s.add_sync_peer(&SyncPeer {
+                device_id: id.clone(),
+                name: id.clone(),
+                fingerprint: format!("{j:064}"),
+                address: String::new(),
+                acked: BTreeMap::new(),
+                last_seen: None,
+                last_sync: None,
+                last_error: String::new(),
+                app_version: String::new(),
+                schema_version: 0,
+                paired_at: 1,
+                last_check: None,
+            })
+            .unwrap();
+        }
+    }
+}
+
+/// Paketstrom wie in der Sitzung: Reicht der Vektor des Absenders weiter als seine Einträge
+/// (endgültig gelöscht), nennt `covers` auch diesen Rest.
+fn stream(from: &Store, to: &mut Store) {
+    let mut pkg = from
+        .export_changes(&to.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    pkg.covers = from.version_vector().unwrap();
+    to.import_changes(&pkg, T0 + 40 * MIN).unwrap();
+}
+
+/// B bearbeitet, A bekommt es und löscht endgültig; C hat nebenläufig bearbeitet und antwortet
+/// „behalten“, während B nicht da ist. Nur B hat seine Bearbeitung noch.
+fn kept_while_holder_is_away() -> (TempDir, Store, Store, Store, String) {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    b.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "von B")],
+        T0 + 4 * MIN,
+    )
+    .unwrap();
+    c.save_document(
+        &id,
+        &[para("b0", "eins"), para("b1", "von C")],
+        T0 + 5 * MIN,
+    )
+    .unwrap();
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    stream(&b, &mut a);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    stream(&a, &mut c);
+    stream(&c, &mut a);
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    stream(&c, &mut a);
+    (d, a, b, c, id)
+}
+
+#[test]
+fn second_purge_asks_about_an_edit_this_device_never_had() {
+    for keep in [true, false] {
+        let (_d, mut a, mut b, mut c, id) = kept_while_holder_is_away();
+        let before = doc_entries(&b, &id);
+        c.trash(&id, T0 + 25 * MIN).unwrap();
+        c.purge(&id, T0 + 26 * MIN).unwrap();
+        stream(&c, &mut a);
+        stream(&c, &mut b);
+        // Nichts verloren: B behält seine Bearbeitung, zeigt die Notiz und fragt.
+        assert_eq!(doc_entries(&b, &id), before);
+        assert!(question(&b).present_here);
+        stream(&b, &mut a);
+        stream(&b, &mut c);
+        let q = question(&b);
+        b.answer_purge_question(&q, keep, T0 + 30 * MIN).unwrap();
+        stream(&b, &mut a);
+        stream(&b, &mut c);
+        wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+        assert_eq!(b.get_document(&id).is_ok(), keep);
+    }
+}
+
+#[test]
+fn kept_target_is_asked_from_every_peer_even_a_late_one() {
+    let (_d, mut a, mut b, mut c, id) = kept_while_holder_is_away();
+    assert_eq!((ask(&c, &mut a), ask(&a, &mut c)), (1, 1));
+    assert_eq!((ask(&c, &mut a), ask(&a, &mut c)), (0, 0));
+    assert!(a.requests_open().unwrap() && c.requests_open().unwrap());
+    // Bearbeiten macht daraus keine neue Lücke.
+    c.save_document(
+        &id,
+        &[para("b0", "weiter"), para("b1", "von C")],
+        T0 + 30 * MIN,
+    )
+    .unwrap();
+    stream(&c, &mut a);
+    assert_eq!((ask(&c, &mut a), ask(&a, &mut c)), (0, 0));
+    // B kommt zurück.
+    stream(&c, &mut b);
+    stream(&b, &mut a);
+    stream(&b, &mut c);
+    assert_eq!((ask(&b, &mut a), ask(&b, &mut c)), (1, 1));
+    assert!(!a.requests_open().unwrap() && !c.requests_open().unwrap());
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
+
+#[test]
+fn second_purge_needs_no_question_once_every_peer_was_asked() {
+    let (_d, mut a, mut b, mut c, id) = kept_while_holder_is_away();
+    stream(&c, &mut b);
+    stream(&b, &mut a);
+    stream(&b, &mut c);
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+    c.trash(&id, T0 + 45 * MIN).unwrap();
+    c.purge(&id, T0 + 46 * MIN).unwrap();
+    for s in [&mut a, &mut b] {
+        stream(&c, s);
+        assert_eq!(doc_entries(s, &id), 0);
+        assert!(s.purge_questions().unwrap().is_empty());
+    }
+}
+
+fn remove(s: &mut Store, target: &SyncObject, now: i64) {
+    match target {
+        SyncObject::Document(id) => {
+            s.trash(id, now).unwrap();
+            s.purge(id, now + 1).unwrap();
+        }
+        SyncObject::Person(id) => {
+            s.trash_person(id, now).unwrap();
+            s.purge_person(id, now + 1).unwrap();
+        }
+    }
+}
+
+/// Einträge und größte Revision des Ziels.
+fn target_entries(s: &Store, target: &SyncObject) -> (usize, i64) {
+    let entries = s
+        .export_objects(std::slice::from_ref(target))
+        .unwrap()
+        .entries;
+    let versions = entries.iter().filter(|e| e.kind != ChangeKind::Deletion);
+    let revs: Vec<i64> = versions.map(|e| e.rev).collect();
+    (revs.len(), revs.into_iter().max().unwrap_or(0))
+}
+
+/// A legt an, B bearbeitet nach 10 s (seine Uhr geht um `lag` nach) und schreibt noch eine Notiz, A
+/// bearbeitet nach 20 s: Die älteste Version wird fortgeschrieben und ihr `hlc` größer als der von
+/// B's Bearbeitung. A löscht endgültig, C antwortet ohne B „behalten“ und löscht dann selbst.
+/// `first_to_b`: B kennt da schon, was C hat. Ergebnis: `edited_by` der Frage bei B.
+fn purge_after_coalesced_root(
+    create: impl Fn(&mut Store, i64) -> SyncObject,
+    edit: impl Fn(&mut Store, &SyncObject, &str, i64),
+    lag: i64,
+    first_to_b: bool,
+) -> Vec<String> {
+    const SEC: i64 = 1_000;
+    let (d, mut a, _) = pair();
+    let t = T0 + MIN;
+    let target = create(&mut a, t);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    edit(&mut b, &target, "von B", t + 10 * SEC - lag);
+    let other = b.create_document(t + 15 * SEC - lag, TZ, None).unwrap().id;
+    b.save_document(&other, &[para("x", "andere")], t + 16 * SEC - lag)
+        .unwrap();
+    edit(&mut a, &target, "von A", t + 20 * SEC);
+    assert!(target_entries(&a, &target).1 >= 2, "fortgeschrieben");
+    // Erst jetzt: Mit Gekoppelten wird die erste Version nicht mehr fortgeschrieben.
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    stream(&a, &mut c);
+    edit(&mut c, &target, "von C", T0 + 5 * MIN);
+    stream(&b, &mut a);
+    remove(&mut a, &target, T0 + 6 * MIN);
+    stream(&a, &mut c);
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    stream(&c, &mut a);
+    if first_to_b {
+        stream(&c, &mut b);
+    }
+    let before = target_entries(&b, &target);
+    remove(&mut c, &target, T0 + 25 * MIN);
+    stream(&c, &mut b);
+    assert_eq!(target_entries(&b, &target).0, before.0);
+    // „dev-a“ darf mit dastehen: Wegen dessen fortgeschriebener Version fehlt auch dort eine Nummer.
+    let edited_by = question(&b).edited_by;
+    assert!(edited_by.contains(&"dev-b".to_string()));
+    edited_by
+}
+
+fn person_edit_before_coalesced_root(lag: i64, first_to_b: bool) -> Vec<String> {
+    purge_after_coalesced_root(
+        |s, now| SyncObject::Person(s.create_person(&person("Ada", "neu"), now).unwrap().id),
+        |s, target, text, now| {
+            let SyncObject::Person(id) = target else {
+                unreachable!()
+            };
+            s.update_person(id, &person(text, text), now).unwrap();
+        },
+        lag,
+        first_to_b,
+    )
+}
+
+/// C hat auf die Fassung von A aufgesetzt, und das ist hier bekannt: A hat nichts, was C beim Löschen nicht kannte.
+#[test]
+fn second_purge_does_not_name_a_device_whose_edit_it_continued() {
+    assert_eq!(person_edit_before_coalesced_root(0, true), ["dev-b"]);
+}
+
+#[test]
+fn second_purge_asks_about_a_person_edited_before_the_root_was_extended() {
+    person_edit_before_coalesced_root(0, false);
+}
+
+/// B's Uhr geht nach: Seine Bearbeitung trägt dieselbe Millisekunde wie das Anlegen auf A,
+/// dessen genauer `hlc` durch das Fortschreiben verloren ist.
+#[test]
+fn second_purge_asks_about_an_edit_from_a_slow_clock() {
+    person_edit_before_coalesced_root(MIN, false);
+}
+
+#[test]
+fn second_purge_asks_about_a_note_edited_before_the_root_was_extended() {
+    purge_after_coalesced_root(
+        |s, now| {
+            let id = s.create_document(now, TZ, None).unwrap().id;
+            s.set_title(&id, "neu", now).unwrap();
+            SyncObject::Document(id)
+        },
+        |s, target, text, now| {
+            let SyncObject::Document(id) = target else {
+                unreachable!()
+            };
+            s.set_title(id, text, now).unwrap();
+            s.save_document(id, &[para("b0", text)], now).unwrap();
+        },
+        0,
+        false,
+    );
+}
+
+/// Zusammengefasste eigene Eingaben hinterlassen im Protokoll immer Lücken. Dem löschenden Gerät
+/// fehlt trotzdem nichts Eigenes: Es deckt alle eigenen Versionen und steht nicht als Bearbeiter da.
+#[test]
+fn second_purge_does_not_name_the_deleting_device_as_editor() {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    let save = |s: &mut Store, text: &str, at: i64| {
+        s.save_document(&id, &[para("b0", "eins"), para("b1", text)], at)
+            .unwrap();
+    };
+    save(&mut b, "von B", T0 + 4 * MIN);
+    for (i, text) in ["von", "von C"].into_iter().enumerate() {
+        save(&mut c, text, T0 + 5 * MIN + i as i64 * 1_000);
+    }
+    assert_eq!(
+        target_entries(&c, &SyncObject::Document(id.clone())).1,
+        2,
+        "zusammengefasst"
+    );
+    stream(&c, &mut a);
+    stream(&b, &mut a);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    save(&mut c, "wieder C", T0 + 8 * MIN);
+    stream(&a, &mut c);
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    // B kennt C's Versionen, C weiterhin nicht die von B.
+    stream(&c, &mut b);
+    c.trash(&id, T0 + 25 * MIN).unwrap();
+    let own = c.version_vector().unwrap()["dev-c"];
+    c.purge(&id, T0 + 26 * MIN).unwrap();
+    let known: serde_json::Value = serde_json::from_str(tombstones(&c).last().unwrap()).unwrap();
+    assert_eq!(known["dev-c"], own);
+    stream(&c, &mut b);
+    assert_eq!(question(&b).edited_by, ["dev-b"]);
+}
+
+/// B löscht `target` endgültig, C hat nebenläufig bearbeitet und antwortet „behalten“, ohne A gefragt zu
+/// haben, und löscht dann selbst; A bekommt alles erst danach. Liefert die Zahl der Einträge auf A davor.
+fn second_purge_reaches_the_creator(
+    a: &mut Store,
+    b: &mut Store,
+    c: &mut Store,
+    target: &SyncObject,
+) -> usize {
+    let SyncObject::Person(id) = target else {
+        unreachable!()
+    };
+    c.update_person(id, &person("von", "C"), T0 + 5 * MIN)
+        .unwrap();
+    stream(a, b);
+    remove(b, target, T0 + 6 * MIN);
+    stream(b, c);
+    let q = question(c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    let before = target_entries(a, target).0;
+    remove(c, target, T0 + 25 * MIN);
+    stream(c, a);
+    before
+}
+
+/// Die Uhr des Anlegenden wird zurückgestellt: Seine nächsten Bearbeitungen tragen weiter die
+/// Millisekunde des Anlegens, nur der Zähler steigt.
+#[test]
+fn second_purge_asks_about_an_edit_after_the_creators_clock_was_set_back() {
+    let (d, mut a, mut b) = pair();
+    let t = T0 + 2 * MIN;
+    let id = a.create_person(&person("Ada", "neu"), t).unwrap().id;
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    a.update_person(&id, &person("von", "A"), t - 35_000)
+        .unwrap();
+    filled_at(&mut a, "andere", t - 30_000);
+    let target = SyncObject::Person(id);
+    let before = second_purge_reaches_the_creator(&mut a, &mut b, &mut c, &target);
+    assert_eq!(before, 2);
+    // Dazu kommt nichts: C hat seine eigene Version selbst gelöscht.
+    assert_eq!(target_entries(&a, &target).0, before);
+    assert_eq!(question(&a).edited_by, ["dev-a"]);
+}
+
+/// Der Anlegende hatte gerade Änderungen eines vorgehenden Geräts bekommen: Sein `hlc` liegt vor
+/// seiner Uhr. Lücken in seinem Protokoll von vor dem Anlegen führen trotzdem zu keiner Frage.
+#[test]
+fn second_purge_needs_no_question_for_gaps_before_a_creation_ahead_of_the_clock() {
+    let (d, mut a, mut b) = pair();
+    let t = T0 + MIN;
+    filled_at(&mut b, "Uhr geht vor", t + MIN);
+    stream(&b, &mut a);
+    // Zusammengefasst: Im Protokoll von A fehlen Nummern.
+    let other = filled_at(&mut a, "erst", t);
+    a.save_document(&other, &[para("x", "dann")], t + 1_000)
+        .unwrap();
+    assert!(target_entries(&a, &SyncObject::Document(other)).1 >= 2);
+    let id = a
+        .create_person(&person("Ada", "neu"), t + 2_000)
+        .unwrap()
+        .id;
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    let target = SyncObject::Person(id);
+    let before = second_purge_reaches_the_creator(&mut a, &mut b, &mut c, &target);
+    assert_eq!(before, 1);
+    assert_eq!(a.purge_questions().unwrap(), []);
+    assert_eq!(target_entries(&a, &target).0, 0);
+}
+
+fn filled_at(s: &mut Store, text: &str, now: i64) -> String {
+    let id = s.create_document(now, TZ, None).unwrap().id;
+    s.save_document(&id, &[para("x", text)], now).unwrap();
+    id
+}
+
+/// A schreibt an der Notiz und löscht sie dann endgültig; B hat A's Text noch bekommen. Das Paket von A an C ist
+/// vor dem Grabstein abgeschnitten: C's Vektor deckt den Text, C hatte ihn aber nie und weiß nichts vom Löschen.
+/// B schreibt weiter (C bekommt nur das) und antwortet dann „behalten“. Ohne davon zu wissen, löscht C.
+#[test]
+fn purge_asks_about_an_edit_the_stream_skipped() {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    a.save_document(&id, &[para("b0", "von A")], T0 + 4 * MIN)
+        .unwrap();
+    stream(&a, &mut b);
+    filled_at(&mut a, "andere Notiz", T0 + 5 * MIN);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    let known = c.version_vector().unwrap();
+    let all = a.export_changes(&known, usize::MAX).unwrap().entries.len();
+    let cut = a.export_changes(&known, all - 1).unwrap();
+    assert!(cut.entries.iter().all(|e| e.kind != ChangeKind::Deletion));
+    c.import_changes(&cut, T0 + 40 * MIN).unwrap();
+    b.save_document(&id, &[para("b0", "von A und B")], T0 + 8 * MIN)
+        .unwrap();
+    stream(&b, &mut c);
+    stream(&a, &mut b);
+    let q = question(&b);
+    b.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    c.trash(&id, T0 + 25 * MIN).unwrap();
+    c.purge(&id, T0 + 26 * MIN).unwrap();
+
+    let before = doc_entries(&b, &id);
+    stream(&c, &mut b);
+    assert_eq!(doc_entries(&b, &id), before);
+    let q = question(&b);
+    assert!(q.present_here);
+    b.answer_purge_question(&q, true, T0 + 30 * MIN).unwrap();
+    for (from, to) in [(&b, &mut a), (&b, &mut c)] {
+        stream(from, to);
+    }
+    stream(&a, &mut c);
+    stream(&c, &mut a);
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
+
+/// C kennt den Grabstein, aber nicht A's Text, den er deckt: Der Paketstrom übersprang ihn. Die Notiz steht bei C
+/// noch da (B hatte sie bearbeitet, die Frage ist offen). B antwortet „behalten“; ohne davon zu wissen, löscht C.
+#[test]
+fn purge_beside_an_open_question_asks_about_an_edit_never_seen() {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins", "zwei"]);
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    let save = |s: &mut Store, one: &str, two: &str, at: i64| {
+        s.save_document(&id, &[para("b0", one), para("b1", two)], at)
+            .unwrap();
+    };
+    save(&mut b, "eins", "von B", T0 + 4 * MIN);
+    stream(&b, &mut c);
+    save(&mut a, "von A", "zwei", T0 + 5 * MIN);
+    stream(&a, &mut b);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    stream(&a, &mut c);
+    assert!(question(&c).present_here);
+    stream(&a, &mut b);
+    let q = question(&b);
+    b.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    c.trash(&id, T0 + 25 * MIN).unwrap();
+    c.purge(&id, T0 + 26 * MIN).unwrap();
+
+    let before = doc_entries(&b, &id);
+    stream(&c, &mut b);
+    assert_eq!(doc_entries(&b, &id), before);
+    let q = question(&b);
+    assert!(q.present_here);
+    b.answer_purge_question(&q, true, T0 + 30 * MIN).unwrap();
+    stream(&b, &mut a);
+    stream(&b, &mut c);
+    stream(&a, &mut c);
+    stream(&c, &mut a);
+    wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+}
+
+/// A ordnet die Notiz zu z, y, x um (B bekommt es) und löscht sie endgültig, B schreibt ohne davon zu wissen Titel
+/// und Texte. A antwortet „behalten“, B ist weg, bevor die Historie zurückkommt: A kennt keine Reihenfolge und zeigt
+/// x, y, z. Darin fügt A nach y etwas ein; mit `moved` schreibt A nach dem Zusammenfassen weiter und verschiebt.
+fn written_in_a_made_up_order(moved: bool) -> (TempDir, Store, Store, String) {
+    let (d, mut a, _) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    let save = |s: &mut Store, blocks: &[(&str, &str)], at: i64| {
+        let blocks: Vec<Block> = blocks.iter().map(|(b, t)| para(b, t)).collect();
+        s.save_document(&id, &blocks, at).unwrap();
+    };
+    save(&mut a, &[("x", "1"), ("y", "1"), ("z", "1")], T0 + MIN);
+    save(&mut a, &[("z", "1"), ("y", "1"), ("x", "1")], T0 + 3 * MIN);
+    let mut b = twin(&a, &d.0, "dev-b");
+    know_each_other(&mut [&mut a, &mut b]);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    b.set_title(&id, "von B", T0 + 8 * MIN).unwrap();
+    save(&mut b, &[("z", "2"), ("y", "2"), ("x", "2")], T0 + 9 * MIN);
+    stream(&a, &mut b);
+    stream(&b, &mut a);
+    let q = question(&a);
+    a.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    assert_eq!(order(&a, &id), ["x", "y", "z"]);
+    let new = [("x", "2"), ("y", "2"), ("neu", "neu"), ("z", "2")];
+    save(&mut a, &new, T0 + 21 * MIN);
+    if moved {
+        let more = [("neu", "neu"), ("mehr", "mehr"), ("y", "2"), ("x", "2")];
+        save(
+            &mut a,
+            &[more[0], more[1], ("z", "2"), more[2], more[3]],
+            T0 + 25 * MIN,
+        );
+    }
+    (d, a, b, id)
+}
+
+fn order(s: &Store, id: &str) -> Vec<String> {
+    let blocks = s.get_document(id).unwrap().blocks;
+    blocks.into_iter().map(|b| b.id).collect()
+}
+
+#[test]
+fn a_made_up_order_yields_to_the_arriving_history() {
+    for (moved, want) in [
+        (false, vec!["z", "y", "neu", "x"]),
+        (true, vec!["neu", "mehr", "z", "y", "x"]),
+    ] {
+        let (_d, mut a, mut b, id) = written_in_a_made_up_order(moved);
+        stream(&a, &mut b);
+        assert_eq!(order(&b, &id), want);
+        stream(&b, &mut a);
+        wishes_converge(&mut [&mut a, &mut b], &id);
+        assert_eq!(order(&a, &id), want);
+        // Von hier an ist es eine gewöhnliche Reihenfolge, auch für ein weiteres Verschieben.
+        let mut blocks = a.get_document(&id).unwrap().blocks;
+        blocks.reverse();
+        a.save_document(&id, &blocks, T0 + 50 * MIN).unwrap();
+        stream(&a, &mut b);
+        let reversed: Vec<&str> = want.into_iter().rev().collect();
+        assert_eq!(order(&b, &id), reversed);
+        wishes_converge(&mut [&mut a, &mut b], &id);
+    }
+}
+
+/// B kommt nicht wieder: Die Reihenfolge, die A zeigt, gilt dann auf allen Geräten.
+#[test]
+fn a_made_up_order_holds_if_the_history_never_comes() {
+    let (d, mut a, _b, id) = written_in_a_made_up_order(false);
+    let mut c = twin(&a, &d.0, "dev-c");
+    c.save_document(
+        &id,
+        &[
+            para("x", "2"),
+            para("y", "3"),
+            para("neu", "neu"),
+            para("z", "2"),
+        ],
+        T0 + 30 * MIN,
+    )
+    .unwrap();
+    stream(&c, &mut a);
+    stream(&a, &mut c);
+    let wanted = a.wanted_objects().unwrap();
+    a.mark_unservable(&wanted).unwrap();
+    for s in [&a, &c] {
+        assert_eq!(order(s, &id), ["x", "y", "neu", "z"]);
+    }
+    assert_eq!(a.sync_digest().unwrap().root, c.sync_digest().unwrap().root);
+}
+
+/// Eine Notiz nur mit Titel hat noch keine Reihenfolge: Dann beginnen zwei Geräte sie zu Recht getrennt. Verschiebt B
+/// seine Blöcke, während A beide Anfänge schon zusammengeführt hat, gilt das wie jedes andere Verschieben.
+#[test]
+fn a_second_start_in_a_titled_note_can_still_be_reordered() {
+    let (d, mut a, _) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.set_title(&id, "Thema", T0 + MIN).unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    know_each_other(&mut [&mut a, &mut b]);
+    a.save_document(&id, &[para("a1", "1")], T0 + 2 * MIN)
+        .unwrap();
+    let (p, q) = (para("p", "1"), para("q", "1"));
+    b.save_document(&id, &[p.clone(), q.clone()], T0 + 3 * MIN)
+        .unwrap();
+    stream(&b, &mut a);
+    let mut blocks = a.get_document(&id).unwrap().blocks;
+    blocks.push(para("a2", "1"));
+    a.save_document(&id, &blocks, T0 + 20 * MIN).unwrap();
+    b.save_document(&id, &[q, p], T0 + 30 * MIN).unwrap();
+    stream(&a, &mut b);
+    stream(&b, &mut a);
+    wishes_converge(&mut [&mut a, &mut b], &id);
+    let order = order(&a, &id);
+    let at = |id: &str| order.iter().position(|b| b == id).unwrap();
+    assert_eq!(order.len(), 4);
+    assert!(at("q") < at("p"), "{order:?}");
+}
+
+/// Eine Notiz nur mit Titel, die A und B getrennt beginnen; C und D schreiben B's Anfang fort. Was die drei
+/// untereinander zusammengeführt haben, bleibt so, wenn A's Anfang ankommt: Er kommt nur dazu.
+#[test]
+fn later_heads_of_one_start_keep_their_merged_order() {
+    let (d, mut a, _) = pair();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.set_title(&id, "Thema", T0 + MIN).unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    let mut e = twin(&a, &d.0, "dev-e");
+    know_each_other(&mut [&mut a, &mut b, &mut c, &mut e]);
+    let save = |s: &mut Store, ids: &[&str], at: i64| {
+        let blocks: Vec<Block> = ids.iter().map(|i| para(i, "1")).collect();
+        s.save_document(&id, &blocks, at).unwrap();
+    };
+    save(&mut a, &["a1"], T0 + 2 * MIN);
+    save(&mut b, &["p", "q"], T0 + 3 * MIN);
+    stream(&b, &mut c);
+    stream(&b, &mut e);
+    save(&mut c, &["r", "p", "q"], T0 + 20 * MIN);
+    save(&mut b, &["q", "p"], T0 + 30 * MIN);
+    stream(&c, &mut b);
+    stream(&b, &mut c);
+    // B hat „q“ nach vorn geholt, C „r“ davor gestellt.
+    assert_eq!(order(&b, &id), ["r", "q", "p"]);
+    let mut late = twin(&b, &d.0, "dev-late");
+    stream(&a, &mut b);
+    stream(&b, &mut c);
+    stream(&b, &mut a);
+    for s in [&a, &b, &c] {
+        assert_eq!(order(s, &id), ["r", "q", "p", "a1"]);
+    }
+
+    // Ein dritter Kopf desselben Anfangs, ohne A's Anfang und mit ihm.
+    save(&mut e, &["p", "q", "s"], T0 + 25 * MIN);
+    stream(&e, &mut late);
+    // „p“ und „q“ stehen inzwischen anders als bei E, also hat „s“ keinen Vorgänger, an dem es sich ausrichten kann.
+    assert_eq!(order(&late, &id), ["s", "r", "q", "p"]);
+    stream(&e, &mut b);
+    stream(&b, &mut e);
+    stream(&b, &mut a);
+    stream(&b, &mut c);
+    for s in [&a, &b, &c, &e] {
+        assert_eq!(order(s, &id), ["s", "r", "q", "p", "a1"]);
+    }
+    stream(&a, &mut b);
+    wishes_converge(&mut [&mut a, &mut b, &mut c, &mut e], &id);
+}
+
+/// B fügt kurz nach der letzten Umordnung einen Block an und fasst dabei in den Anfang der Reihenfolge zusammen, nachdem
+/// A schon in der angenommenen geschrieben hat. Der Anfang bleibt trotzdem der frühere.
+#[test]
+fn a_coalesced_start_stays_the_first() {
+    const SEC: i64 = 1000;
+    let (d, mut a, _) = pair();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let id = b.create_document(T0, TZ, None).unwrap().id;
+    let save = |s: &mut Store, blocks: &[(&str, &str)], at: i64| {
+        let blocks: Vec<Block> = blocks.iter().map(|(b, t)| para(b, t)).collect();
+        s.save_document(&id, &blocks, at).unwrap();
+    };
+    know_each_other(&mut [&mut a, &mut b]);
+    let t = T0 + MIN;
+    save(&mut b, &[("z", "1"), ("y", "1"), ("x", "1")], t);
+    stream(&b, &mut a);
+    a.trash(&id, t + SEC).unwrap();
+    a.purge(&id, t + 2 * SEC).unwrap();
+    b.set_title(&id, "von B", t + 3 * SEC).unwrap();
+    save(&mut b, &[("z", "2"), ("y", "2"), ("x", "2")], t + 3 * SEC);
+    stream(&b, &mut a);
+    let q = question(&a);
+    a.answer_purge_question(&q, true, t + 5 * SEC).unwrap();
+    assert_eq!(order(&a, &id), ["x", "y", "z"]);
+    save(
+        &mut a,
+        &[("neu", "neu"), ("x", "2"), ("y", "2"), ("z", "2")],
+        t + 10 * SEC,
+    );
+    save(
+        &mut b,
+        &[("z", "2"), ("y", "2"), ("x", "2"), ("w", "1")],
+        t + 20 * SEC,
+    );
+    stream(&a, &mut b);
+    stream(&b, &mut a);
+    wishes_converge(&mut [&mut a, &mut b], &id);
+    for s in [&a, &b] {
+        assert_eq!(order(s, &id), ["neu", "z", "y", "x", "w"]);
+    }
+}
+
+// ------------------------------------------------------------------ Beantworten, was man sah (review.rs)
+
+fn question_view(s: &Store) -> QuestionView {
+    let mut all = s.question_views().unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+fn answer(s: &mut Store, v: &QuestionView, keep: bool, now: i64) -> Result<()> {
+    s.answer_shown_question(&v.question, &v.seen, keep, now)
+}
+
+#[track_caller]
+fn is_settled(r: Result<()>, text: &str) {
+    match r {
+        Err(Error::Settled(t)) => assert!(t.starts_with(text), "{t}"),
+        r => panic!("{r:?}"),
+    }
+}
+
+/// Auf A gibt es nur noch B's Block, keinen Titel.
+#[test]
+fn a_question_can_have_no_title() {
+    let (_d, a, b, _) = purge_vs_edit();
+    let v = question_view(&a);
+    assert_eq!(
+        (v.question.title.as_str(), v.question.present_here),
+        ("", false)
+    );
+    assert_eq!(v.question, question(&a));
+    // Der Zeitpunkt der Löschung unterscheidet solche Fragen; er ist auf beiden derselbe.
+    assert_eq!(v.deleted_at, T0 + 3 * MIN);
+    assert_eq!(question_view(&b).deleted_at, v.deleted_at);
+    assert!(question_view(&b).question.present_here);
+}
+
+#[test]
+fn a_second_answer_is_settled() {
+    for keep in [true, false] {
+        let (_d, mut a, mut b, id) = purge_vs_edit();
+        let (qa, qb) = (question_view(&a), question_view(&b));
+        answer(&mut b, &qb, !keep, T0 + 20 * MIN).unwrap();
+        sync(&b, &mut a).unwrap();
+        is_settled(
+            answer(&mut a, &qa, keep, T0 + 21 * MIN),
+            "Das ist schon entschieden.",
+        );
+        assert_eq!(b.get_document(&id).is_ok(), !keep);
+    }
+}
+
+/// Drüben behalten und dann noch einmal gelöscht: Die alte Antwort gilt nicht für die neue Frage.
+#[test]
+fn an_answer_is_for_the_deletion_it_was_shown_with() {
+    let (d, mut a, _) = pair();
+    let id = filled(&mut a, &["eins"]);
+    let target = SyncObject::Document(id.clone());
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    for s in [&mut b, &mut c] {
+        s.save_document(&id, &[para("b0", "danach")], T0 + 5 * MIN)
+            .unwrap();
+    }
+    remove(&mut a, &target, T0 + 6 * MIN);
+    stream(&a, &mut b);
+    stream(&a, &mut c);
+    let shown = question_view(&b);
+    let on_c = question_view(&c);
+    answer(&mut c, &on_c, true, T0 + 20 * MIN).unwrap();
+    remove(&mut c, &target, T0 + 21 * MIN);
+    stream(&c, &mut b);
+    assert_ne!(question(&b).deletion_uid, shown.question.deletion_uid);
+    for keep in [true, false] {
+        let r = answer(&mut b, &shown, keep, T0 + 24 * MIN);
+        is_settled(r, "Das ist schon entschieden.");
+    }
+    assert!(b.get_document(&id).is_ok());
+}
+
+/// Nach dem Zeigen kam noch eine Bearbeitung: „Löschen“ galt ihr nicht, „Behalten“ schadet ihr nicht.
+#[test]
+fn only_what_was_shown_is_purged() {
+    for keep in [true, false] {
+        let (_d, mut a, mut b, id) = purge_vs_edit();
+        let v = question_view(&a);
+        b.save_document(
+            &id,
+            &[para("b0", "eins"), para("b1", "noch neuer")],
+            T0 + 20 * MIN,
+        )
+        .unwrap();
+        sync(&b, &mut a).unwrap();
+        assert_eq!(question(&a), v.question);
+        let r = answer(&mut a, &v, keep, T0 + 21 * MIN);
+        if keep {
+            r.unwrap();
+        } else {
+            is_settled(r, "Hier hat sich inzwischen etwas geändert.");
+            let v = question_view(&a);
+            answer(&mut a, &v, false, T0 + 22 * MIN).unwrap();
+        }
+        assert!(a.purge_questions().unwrap().is_empty());
+    }
+}

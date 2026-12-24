@@ -60,7 +60,7 @@ pub(crate) fn trash_known(
     ))
 }
 
-/// `bases` einer neuen Version: alle Köpfe als `[uid, rev]`, sortiert nach `uid`; leer ergibt `[]`.
+/// `bases` einer neuen Version: die abgelösten Köpfe als `[uid, rev]`, sortiert nach `uid`; leer ergibt `[]`.
 pub(crate) fn bases_json(heads: &[(&str, i64)]) -> String {
     let mut sorted: Vec<&(&str, i64)> = heads.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -153,20 +153,21 @@ pub(crate) fn load_nodes(
         .collect()
 }
 
-/// `bases` einer neuen Version: alle Köpfe als `[uid, rev]`.
-pub(crate) fn bases_of_heads(heads: &[&VersionNode]) -> String {
-    let pairs: Vec<(&str, i64)> = heads.iter().map(|h| (h.uid.as_str(), h.rev)).collect();
-    bases_json(&pairs)
-}
-
 /// Index `uid` -> Version; einmal je Aufruf aufgebaut.
-type ByUid<'a> = BTreeMap<&'a str, &'a VersionNode>;
+pub(crate) type ByUid<'a> = BTreeMap<&'a str, &'a VersionNode>;
+
+pub(crate) fn by_uid(nodes: &[VersionNode]) -> ByUid<'_> {
+    nodes.iter().map(|n| (n.uid.as_str(), n)).collect()
+}
 
 /// Läuft von den Startversionen über deren `bases` und sammelt die Vorfahren in `out`
 /// (ohne die Startversionen selbst, außer sie sind Vorfahre einer anderen). Zeigt eine Kante
 /// auf einen überschriebenen Stand (`r < rev`), zählt `u` selbst nicht, wohl aber seine
 /// Vorfahren. Jede Version wird höchstens einmal entfaltet.
-fn collect_strict<'a>(by_uid: &ByUid<'a>, starts: &[&'a VersionNode]) -> BTreeSet<&'a str> {
+pub(crate) fn collect_strict<'a>(
+    by_uid: &ByUid<'a>,
+    starts: &[&'a VersionNode],
+) -> BTreeSet<&'a str> {
     let mut out: BTreeSet<&str> = BTreeSet::new();
     let mut visited: BTreeSet<&str> = starts.iter().map(|n| n.uid.as_str()).collect();
     let mut stack: Vec<&VersionNode> = starts.to_vec();
@@ -187,7 +188,7 @@ fn collect_strict<'a>(by_uid: &ByUid<'a>, starts: &[&'a VersionNode]) -> BTreeSe
 }
 
 /// Vorfahren einer Version: sie selbst und transitiv alle lokal vorhandenen Basen.
-fn ancestors<'a>(by_uid: &ByUid<'a>, start: &'a VersionNode) -> BTreeSet<&'a str> {
+pub(crate) fn ancestors<'a>(by_uid: &ByUid<'a>, start: &'a VersionNode) -> BTreeSet<&'a str> {
     let mut out = collect_strict(by_uid, &[start]);
     out.insert(start.uid.as_str());
     out
@@ -202,7 +203,7 @@ pub(crate) fn common_base<'a>(
     if heads.len() < 2 {
         return None;
     }
-    let by_uid: ByUid<'a> = nodes.iter().map(|n| (n.uid.as_str(), n)).collect();
+    let by_uid = by_uid(nodes);
     let mut common: Option<BTreeSet<&str>> = None;
     for h in heads {
         let a = ancestors(&by_uid, h);
@@ -222,6 +223,52 @@ pub(crate) fn common_base<'a>(
         .into_iter()
         .filter(|c| !dominated.contains(c.uid.as_str()))
         .max_by(|a, b| a.order_key().cmp(&b.order_key()))
+}
+
+/// Köpfe, deren Historie später neu begann als die eines anderen und die mit keinem Kopf des ersten Anfangs eine
+/// Version gemeinsam haben. So schreibt ein Gerät, dem die Historie fehlte (nach „Behalten“): Sein Ausgangspunkt war
+/// kein Stand, den jemand eingegeben hat. Auch eine Notiz, die ohne Blöcke abgeglichen wurde, kann zweimal beginnen;
+/// ihre Köpfe haben dann in der Regel keine gemeinsamen Blöcke. Mit gemeinsamer Version gilt das gewöhnliche
+/// Zusammenführen.
+/// Wessen Anfang hier unbekannt ist (Basis fehlt), zählt nicht mit.
+///
+/// `valid_from` je `version_id`: Was früher begann, sagt nicht der `hlc`, denn den hebt das Zusammenfassen an.
+pub(crate) fn begun_anew<'a>(
+    nodes: &'a [VersionNode],
+    heads: &[&'a VersionNode],
+    valid_from: &BTreeMap<i64, i64>,
+) -> BTreeSet<&'a str> {
+    if heads.len() < 2 {
+        return BTreeSet::new();
+    }
+    let by_uid = by_uid(nodes);
+    let start = |n: &'a VersionNode| (valid_from[&n.version_id], n.uid.as_str());
+    // Je Kopf mit bekanntem Anfang: der Anfang und alles, worauf er aufbaut (samt ihm selbst).
+    let mut known = Vec::new();
+    for h in heads.iter().copied() {
+        let mut begin: Option<&VersionNode> = None;
+        let mut line: BTreeSet<&str> = BTreeSet::from([h.uid.as_str()]);
+        let mut stack = vec![h];
+        while let Some(n) = stack.pop() {
+            if n.bases.is_empty() && begin.is_none_or(|b| start(n) < start(b)) {
+                begin = Some(n);
+            }
+            // Auch ein veralteter Verweis führt zum Anfang.
+            let bases = n.bases.iter().filter_map(|(u, _)| by_uid.get(u.as_str()));
+            stack.extend(bases.filter(|b| line.insert(b.uid.as_str())));
+        }
+        if let Some(b) = begin {
+            known.push((h, start(b), line));
+        }
+    }
+    let first = known.iter().map(|(_, b, _)| *b).min();
+    let (original, later): (Vec<_>, Vec<_>) =
+        known.into_iter().partition(|(_, b, _)| Some(*b) == first);
+    later
+        .into_iter()
+        .filter(|(_, _, line)| original.iter().all(|(_, _, o)| o.is_disjoint(line)))
+        .map(|(h, _, _)| h.uid.as_str())
+        .collect()
 }
 
 #[cfg(test)]
@@ -290,6 +337,38 @@ mod tests {
         let h = heads(&n);
         assert_eq!(uids(&h), ["a", "b"]);
         assert_eq!(common_base(&n, &h).unwrap().uid, "p");
+    }
+
+    #[test]
+    fn begun_anew_names_the_later_start() {
+        // "a" ist der Anfang (inzwischen fortgeschrieben), "n" ein zweiter ohne Kenntnis davon.
+        let mut n = vec![
+            node(1, "a", 2, 10, &[]),
+            node(2, "b", 1, 20, &[("a", 1)]),
+            node(3, "n", 1, 30, &[]),
+            node(4, "m", 1, 40, &[("n", 1)]),
+        ];
+        let anew = |n: &[VersionNode]| -> Vec<String> {
+            // Fassungen beginnen in der Reihenfolge ihrer Nummer, auch wenn "a" später fortgeschrieben wurde.
+            let since = n.iter().map(|n| (n.version_id, n.version_id)).collect();
+            let found = begun_anew(n, &heads(n), &since);
+            found.into_iter().map(String::from).collect()
+        };
+        assert_eq!(anew(&n), ["m"]);
+        let mut raised = n.clone();
+        raised[0].hlc = 35;
+        assert_eq!(anew(&raised), ["m"]);
+        // Wer beide kennt, hat die ganze Historie.
+        n.push(node(5, "z", 1, 50, &[("b", 1), ("m", 1)]));
+        n.push(node(6, "k", 1, 60, &[("b", 1)]));
+        assert_eq!(anew(&n), Vec::<String>::new());
+        // Wer den zweiten Anfang fortschreibt, während ein anderer beide kennt, hat mit ihm eine Version gemeinsam.
+        let mut shared = n[..5].to_vec();
+        shared.push(node(6, "k", 1, 60, &[("n", 1)]));
+        assert_eq!(anew(&shared), Vec::<String>::new());
+        // Fehlt der Anfang des anderen, ist nichts zu entscheiden.
+        let unknown = [n[1].clone(), n[2].clone(), n[3].clone()];
+        assert_eq!(anew(&unknown), Vec::<String>::new());
     }
 
     #[test]

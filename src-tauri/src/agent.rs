@@ -213,6 +213,8 @@ fn start<R: Runtime>(app: &AppHandle<R>, agent: &mut Agent) {
         people_details: agent.people_details.clone(),
         on_change: Arc::new(move |id: &str| {
             let _ = emitter.emit(EVENT_CHANGED, id.to_string());
+            // Papierkorb und Bearbeitungen ändern, wie viele Konflikte offen sind.
+            let _ = emitter.emit(crate::sync::EVENT_CHANGED, ());
         }),
         on_access: Arc::new(move || {
             let _ = access_emitter.emit(EVENT_ACCESS, ());

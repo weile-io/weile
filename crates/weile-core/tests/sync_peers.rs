@@ -145,6 +145,25 @@ fn snapshot_drops_peers_and_device_settings() {
     assert!(a.sync_snapshot(&target, &[]).is_err());
 }
 
+/// Tritt ein Gerät mit einem älteren Weile bei, führt es nach alten Regeln zusammen. Stünde in seiner Kopie schon die
+/// Nummer der neuen, rechnete es nach dem Update nie neu.
+#[test]
+fn snapshot_does_not_say_which_rules_merged_it() {
+    let d = tmp("snap-rule");
+    let a = open(&d.0.join("a.db"), DEV_A);
+    let rule = |c: &rusqlite::Connection| -> i64 {
+        let sql = "SELECT count(*) FROM settings WHERE key = 'merge_rule'";
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let target = d.0.join("snapshot.db");
+    a.sync_snapshot(&target, &[]).unwrap();
+    assert_eq!(rule(&rusqlite::Connection::open(&target).unwrap()), 0);
+    // Hier bleibt sie, und dieses Weile trägt sie in der Kopie beim Öffnen wieder ein.
+    assert!(a.get_setting("merge_rule").unwrap().is_some());
+    drop(Store::open(&target).unwrap());
+    assert_eq!(rule(&rusqlite::Connection::open(&target).unwrap()), 1);
+}
+
 #[test]
 fn join_replaces_library_with_backup_first() {
     let d = tmp("join");

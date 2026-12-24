@@ -1,6 +1,6 @@
 //! Änderungspakete: Einträge des Protokolls als Datei austauschen und beim Empfänger einspielen.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use rusqlite::params;
@@ -32,6 +32,7 @@ pub struct ChangePackage {
 
 /// Ziel einer Änderung, über das der Bericht Auskunft gibt.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "id", rename_all = "lowercase")]
 pub enum SyncObject {
     Document(String),
@@ -117,9 +118,11 @@ impl Store {
         self.parsed.stats()
     }
 
-    /// Alle Einträge, die `known` noch nicht deckt: Geräte sortiert, je Gerät aufsteigend nach
-    /// `seq`, insgesamt höchstens `limit`. Einträge zurückgehaltener Dokumente (Regel 4.9) fehlen,
-    /// zählen aber für `covers`.
+    /// Einträge, die `known` noch nicht deckt, höchstens `limit`: je Gerät aufsteigend nach `seq`, zwischen den
+    /// Geräten nach `hlc`. So kommt eine Version auch in einem abgeschnittenen Paket nicht vor ihren Basen an
+    /// (ein `hlc` ist größer als alle, die sein Gerät kannte), und der Empfänger zeigt keinen Zwischenstand, der
+    /// nie eingegeben wurde. Ausnahme: eine Basis, die später fortgeschrieben wurde. Einträge zurückgehaltener
+    /// Dokumente (Regel 4.9) fehlen, zählen aber für `covers`.
     pub fn export_changes(
         &self,
         known: &BTreeMap<String, i64>,
@@ -131,28 +134,32 @@ impl Store {
             .prepare("SELECT document_id FROM sync_held")?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+        let mut waiting = Vec::new();
+        for device in self.version_vector()?.keys().filter(|d| !d.is_empty()) {
+            let after = known.get(device).copied().unwrap_or(0);
+            waiting.push(VecDeque::from(self.changes_since(device, after, limit)?));
+        }
         let mut covers = BTreeMap::new();
         let mut entries = Vec::new();
-        let mut remaining = limit;
-        for device in self.version_vector()?.keys() {
-            if device.is_empty() || remaining == 0 {
+        for _ in 0..limit {
+            let next = waiting
+                .iter_mut()
+                .filter(|w| !w.is_empty())
+                .min_by_key(|w| w[0].hlc);
+            let Some(change) = next.and_then(VecDeque::pop_front) else {
+                break;
+            };
+            covers.insert(change.origin_device.clone(), change.seq);
+            let entry = read_entry(&self.conn, &change)?;
+            let is_doc = matches!(
+                change.kind,
+                ChangeKind::Block | ChangeKind::Structure | ChangeKind::Document
+            );
+            let doc = entry.record.get("document_id").and_then(|v| v.as_str());
+            if is_doc && doc.is_some_and(|d| held.contains(d)) {
                 continue;
             }
-            let after = known.get(device).copied().unwrap_or(0);
-            for change in self.changes_since(device, after, remaining)? {
-                remaining -= 1;
-                covers.insert(device.clone(), change.seq);
-                let entry = read_entry(&self.conn, &change)?;
-                let is_doc = matches!(
-                    change.kind,
-                    ChangeKind::Block | ChangeKind::Structure | ChangeKind::Document
-                );
-                let doc = entry.record.get("document_id").and_then(|v| v.as_str());
-                if is_doc && doc.is_some_and(|d| held.contains(d)) {
-                    continue;
-                }
-                entries.push(entry);
-            }
+            entries.push(entry);
         }
         Ok(ChangePackage::new(me, library_id, covers, entries))
     }

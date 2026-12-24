@@ -158,6 +158,8 @@ input[type='checkbox'], input[type='radio'], input[type='range'] { accent-color:
 .wl-agentmark { display: inline-block; vertical-align: middle; line-height: 1.4; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; cursor: help; }
 .wl-anchor__tz { font-size: 14px; font-weight: 500; color: var(--muted); }
 .wl-title { border: none; background: transparent; font-size: 22px; font-weight: 600; letter-spacing: -0.015em; padding: 4px 0; }
+.wl-titleline { display: flex; align-items: center; gap: 12px; }
+.wl-titleline > .wl-title { flex: 1; min-width: 0; }
 .wl-title::placeholder { color: var(--muted); }
 .wl-doc__tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .wl-editor { margin: 0 -54px; } /* = Seitenrand von .wl-doc, sonst ragt der BlockNote-Rand über das Fenster */
@@ -475,6 +477,7 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-menu__list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 240px; padding: 4px; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg); }
 .wl-menu__item { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 32px; padding: 0 10px; border: none; border-radius: 5px; background: transparent; font-size: 14px; text-align: left; white-space: nowrap; }
 .wl-menu__item:hover, .wl-menu__item:focus-visible { background: var(--subtle); color: var(--ink); outline: none; }
+.wl-menu__note { flex: none; color: var(--muted); }
 .wl-menu__item--danger { color: var(--danger); }
 .wl-menu__item--danger:hover, .wl-menu__item--danger:focus-visible { background: var(--danger); color: #fff; }
 @media (max-width: 700px) { .wl-nav { margin-left: 0; flex-wrap: wrap; min-width: 0; } .wl-nav__item { padding: 0 8px; } }
@@ -525,6 +528,13 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-file--pending { color: var(--muted); font-style: italic; }
 .wl-file__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wl-file__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.wl-file__missing { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.wl-file__missing > *, .wl-file__missing::before, .wl-file__missing::after { grid-area: 1 / 1; }
+.wl-file__missing::before { content: attr(data-loading); visibility: hidden; }
+.wl-file__missing::after { content: attr(data-away); visibility: hidden; }
+.wl-file__pdf.wl-file__pdf--missing { display: flex; align-items: center; justify-content: center; padding: 16px; text-align: center; background: var(--bg); }
+.wl-media--missing { width: 100% !important; }
+.wl-media--missing > .bn-visual-media-wrapper, .wl-media--missing > audio { display: none !important; }
 .wl-file__pdf { width: 100%; height: min(70vh, 720px); border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .wl-file__text { margin: 0; max-height: 360px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: var(--bg); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -541,7 +551,8 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-btn--icon { min-width: 40px; padding: 0 10px; justify-content: center; }
 
 /* Werkzeugleiste der Notiz */
-.wl-doc__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: -8px 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+/* Immer eine Zeile: Was in ihr kommt und geht, rückt den Text darunter nicht. Wird es eng, bleiben die Symbole. */
+.wl-doc__toolbar { position: relative; z-index: 5; container: toolbar / inline-size; display: flex; align-items: center; gap: 2px; margin: -8px 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .wl-tool { gap: 6px; }
 .wl-tool[aria-pressed='true'] { color: var(--accent-ink); background: var(--accent-soft); }
 .wl-save { gap: 6px; font-size: 13px; }
@@ -549,7 +560,22 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-save--pending { color: var(--accent-ink); }
 .wl-save--failed { color: var(--danger); }
 .wl-save:disabled { cursor: default; background: transparent; }
-@media (max-width: 700px) { .wl-tool span, .wl-save span { display: none; } }
+@media (max-width: 700px) { .wl-split--two .wl-doc__toolbar { margin-left: -52px; margin-right: -20px; } } /* über den Platz für das Seitenmenü */
+.wl-doc__toolbar:has([aria-expanded='true']) { z-index: 7; } /* das Menü liegt über dem Text und dem Hinweis */
+.wl-doc__toolbar .wl-btn { flex: none; white-space: nowrap; }
+.wl-doc__toolbar .wl-save { flex: 0 1 auto; min-width: 40px; }
+.wl-save span { overflow: hidden; text-overflow: ellipsis; }
+.wl-save svg { flex: none; }
+.wl-doc__pane svg { display: none; }
+@container toolbar (max-width: 680px) {
+  .wl-tool span, .wl-doc__pane span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .wl-doc__pane svg { display: inline; }
+}
+@container toolbar (max-width: 480px) { .wl-save span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+@container toolbar (max-width: 400px) {
+  .wl-tool, .wl-save, .wl-btn--icon, .wl-doc__pane .wl-btn, .wl-doc__toolbar .wl-menu > .wl-btn--quiet { min-width: 32px; padding: 0 6px; justify-content: center; }
+  .wl-doc__pane { gap: 2px; }
+}
 
 /* Über Weile */
 .wl-about { display: flex; flex-direction: column; gap: 16px; }
@@ -689,8 +715,6 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-sync__peer .wl-help__subtitle { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .wl-sync .wl-btn[aria-disabled='true'] { cursor: default; opacity: 0.5; }
 .wl-sync .wl-btn[aria-disabled='true']:not(.wl-btn--primary, .wl-btn--danger):hover { background: var(--surface); }
-.wl-sync__open { flex-direction: column; align-items: stretch; gap: 6px; font-size: 14px; }
-.wl-sync__open p { margin: 0; }
 .wl-sync__address { user-select: text; white-space: nowrap; }
 .wl-sync__ready { padding: 8px 12px; border-radius: var(--radius-sm); background: var(--accent-soft); }
 .wl-sync__ready p { margin: 2px 0; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -748,11 +772,103 @@ form.wl-help__check { flex-wrap: wrap; }
 
 /* Fenster zeigt eine ersetzte Bibliothek: unten, damit der Text darüber zu sehen bleibt */
 .wl-replaced { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 40; width: min(640px, calc(100vw - 24px)); padding: 14px 18px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line)); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg); }
+/* Beim Beenden über allem. Geht es schnell, bleibt es unsichtbar. */
+.wl-quitting { position: fixed; inset: 0; z-index: 10000; display: flex; justify-content: center; align-items: center; background: rgb(15 18 25 / 0.32); animation: wl-quitting 0.15s 0.25s both; }
+.wl-quitting p { margin: 0; padding: 14px 20px; border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg); }
+@keyframes wl-quitting { from { opacity: 0; } }
 .wl-replaced p { margin: 6px 0; line-height: 1.45; }
 .wl-replaced .wl-sync__actions { align-items: center; margin-bottom: 0; }
 .wl-app:has(.wl-replaced) .wl-doc { padding-bottom: 220px; } /* auch das Ende der Notiz bleibt erreichbar */
 
-/* Offene Notiz, die ein anderes Gerät geändert hat: bleibt beim Blättern zu sehen */
-.wl-doc__foreign { position: sticky; top: 64px; z-index: 6; box-shadow: var(--shadow-sm); background: color-mix(in srgb, var(--accent-soft) 92%, var(--surface)); }
-.wl-split--two .wl-doc__foreign { top: 8px; }
+/* Ein anderes Gerät hat die offene Notiz geändert: beim Blättern zu sehen, ohne dass der Text rückt */
+.wl-doc__foreign { position: sticky; top: 84px; z-index: 6; height: 0; margin-bottom: -12px; /* = Abstand in .wl-doc */ pointer-events: none; }
+.wl-doc__foreign .wl-notice { position: absolute; top: -20px; right: 0; margin: 0; padding: 4px 12px; font-size: 13px; box-shadow: var(--shadow-sm); background: color-mix(in srgb, var(--accent-soft) 92%, var(--surface)); }
+.wl-split--two .wl-doc__foreign { top: 28px; }
+.wl-person-page .wl-doc__foreign { margin-bottom: -16px; } /* = Abstand dort */
+.wl-person-page .wl-doc__foreign .wl-notice { top: -23px; padding: 1px 12px; } /* über „Löschen“ */
+@media (max-width: 700px) {
+  .wl-person-page .wl-doc__foreign .wl-notice { top: 37px; } /* oben ist zu wenig Platz: unter „Löschen“ */
+}
 .wl-help__leaves { flex-basis: 100%; font-size: 14px; color: var(--danger); }
+
+/* Auf zwei Geräten geändert: Zeile, Knopf am Feld, Strich am Block (Editor.tsx) und Dialog */
+:root { --conflict: #b45309; }
+@media (prefers-color-scheme: dark) { :root { --conflict: #f0a642; } }
+/* Der Platz ist immer da: Kommt oder geht dort etwas, bleibt die Zeile gleich hoch, und der Text darunter rückt nicht. */
+.wl-decide { position: relative; z-index: 1; flex: 1 1 0; min-width: 100px; container: decide / inline-size; }
+.wl-conflicts { display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 14px; white-space: nowrap; }
+.wl-conflicts .wl-btn { flex: none; border-color: var(--conflict); border-left-width: 4px; }
+.wl-conflicts__short { display: none; }
+@container decide (max-width: 340px) {
+  .wl-conflicts__long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .wl-conflicts__short { display: inline; }
+}
+/* Rechtsbündig zum Knopf stünde das Menü links außerhalb der Spalte. */
+@container decide (max-width: 280px) {
+  .wl-conflicts .wl-menu { position: static; }
+  .wl-conflicts .wl-menu__list { left: 0; right: auto; width: max-content; }
+  .wl-person-page .wl-conflicts .wl-menu__list { left: auto; right: -60px; } /* bis unter „Löschen“ */
+}
+/* Nur ein Hinweis, nichts zu entscheiden */
+.wl-conflicts--calm { color: var(--ink-2); }
+.wl-conflicts--calm .wl-btn { border-color: var(--line-strong); border-left-width: 1px; }
+.wl-doc__toolbar .wl-conflicts .wl-menu__list { max-width: min(360px, calc(100vw - 100px)); }
+.wl-conflicts .wl-menu__item > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+/* Ist etwas zu entscheiden, stehen in der Notiz so lange nur die Symbole der übrigen Knöpfe da. */
+.wl-doc__toolbar:has(.wl-conflicts:not(.wl-conflicts--calm)) .wl-tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.wl-person-page__head { flex-wrap: nowrap; }
+.wl-person-page__head > h1 { min-width: 0; }
+.wl-person-page__head > .wl-btn { flex: none; }
+.wl-conflict-pick { flex: none; border-color: var(--conflict); }
+.wl-field-slot { position: relative; min-width: 0; }
+.wl-field-slot > .wl-conflict-pick, .wl-fieldset > .wl-conflict-pick { position: absolute; top: -7px; right: 0; min-height: 24px; padding: 0 8px; font-size: 12px; }
+.wl-fieldset:has(> .wl-conflict-pick) { position: relative; }
+.wl-fieldset > .wl-conflict-pick { top: -20px; right: 12px; }
+.wl-conflict { width: min(720px, calc(100vw - 24px)); }
+/* Unter Kopplungscode und Schließen-Frage, die dazukommen können */
+.wl-palette__backdrop:has(.wl-conflict) { z-index: 9999; }
+.wl-conflict .wl-help__title { margin: 0; }
+.wl-conflict .wl-help__head { padding: 0 0 6px; }
+.wl-conflict__where { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.wl-conflict__where p { margin: 0; }
+.wl-conflict__nav { display: flex; gap: 8px; }
+.wl-conflict__legend { font-size: 13px; }
+.wl-conflict__sides { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 10px; }
+.wl-conflict__side { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.wl-conflict__side--current { border-color: var(--accent); }
+.wl-conflict .wl-conflict__side p { margin: 0; }
+.wl-conflict__meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; color: var(--ink-2); }
+.wl-conflict__meta strong { color: var(--ink); font-size: 14px; }
+.wl-conflict__text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; user-select: text; }
+.wl-conflict ins { text-decoration: underline; text-underline-offset: 3px; background: var(--changed-bg); border-radius: 3px; }
+.wl-conflict__text del + ins, .wl-conflict__text ins + del { margin-left: 4px; }
+.wl-conflict del { color: var(--muted); text-decoration: line-through; }
+.wl-conflict__notes { margin: 0; padding: 0 0 0 18px; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+.wl-conflict__image { max-width: min(100%, 260px); max-height: 160px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.wl-questions { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
+.wl-question p, .wl-conflict .wl-question__text { margin: 0; overflow-wrap: anywhere; }
+.wl-question__text { line-height: 1.5; }
+.wl-question__answers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; margin-top: 4px; }
+/* Meldung zu Löschfragen: unten über der Ansicht */
+.wl-notice--float { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 40; width: min(640px, calc(100vw - 24px)); margin: 0; background: color-mix(in srgb, var(--accent-soft) 92%, var(--surface)); box-shadow: var(--shadow-lg); }
+.wl-notice--float .wl-btn { flex: none; }
+@media (max-width: 700px) { .wl-notice--float { flex-wrap: wrap; justify-content: flex-end; gap: 8px; } .wl-notice--float > span { flex-basis: 100%; } }
+/* Auch das Ende jeder Ansicht bleibt erreichbar (`--notice`: Höhe der Meldung mit Abstand). */
+.wl-app:has(.wl-notice--float) { padding-bottom: var(--notice, 0px); }
+@media (min-width: 901px) {
+  .wl-app:has(.wl-notice--float):has(.wl-split--two) { padding-bottom: 0; }
+  .wl-app:has(.wl-notice--float) .wl-split--two .wl-doc { padding-bottom: calc(64px + var(--notice, 0px)); }
+}
+.wl-question__busy { animation: wl-late 0.4s step-end; } /* nur, wenn es dauert */
+@keyframes wl-late { from { visibility: hidden; } }
+.wl-notice--lost { flex-wrap: wrap; margin: 0; }
+.wl-question__text ~ .wl-notice--lost { margin: 8px 0; }
+.wl-notice--lost > span { flex-basis: 220px; }
+.wl-notice--lost > .wl-hint { flex: 0 1 auto; }
+.wl-notice--lost > .wl-hint:empty { display: none; }
+.wl-notice:has(> .wl-unsaved) { flex-wrap: wrap; }
+.wl-unsaved { flex: 1 1 100%; min-width: 0; max-height: 240px; }
+.wl-sync__conflicts { margin-top: 14px; }
+.wl-sync__conflicts h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }
+.wl-sync__conflicts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.wl-sync__conflicts button { font-size: 14px; overflow-wrap: anywhere; }

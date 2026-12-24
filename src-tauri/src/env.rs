@@ -60,8 +60,8 @@ impl Env {
         }
     }
 
-    /// Gibt es den Abgleich in dieser Umgebung? In PROD erst, wenn offene Notizen geschützt sind
-    /// (Etappe 4).
+    /// Gibt es den Abgleich in dieser Umgebung? In PROD erst, wenn der Test mit echten
+    /// Geräten (`docs/SYNC_TESTING.md`) bestanden ist.
     pub fn sync_available(self) -> bool {
         self != Env::Prod
     }

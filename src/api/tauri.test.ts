@@ -1,25 +1,46 @@
+import { emptyPerson } from '../lib/people';
 import rust from '../../src-tauri/src/lib.rs?raw';
+import sync from '../../src-tauri/src/sync/mod.rs?raw';
 
-const calls: { cmd: string; headers: Record<string, string>; done: () => void; fail: (e?: unknown) => void }[] = [];
+const calls: { cmd: string; args: unknown; headers: Record<string, string>; done: () => void; fail: (e?: unknown) => void }[] = [];
 // Antwort auf `library_generation`; `null`: Die Bibliothek ist noch nicht offen.
 let library: number | null = null;
 let asked = 0;
 vi.mock('@tauri-apps/api/core', () => ({
   convertFileSrc: (s: string) => s,
-  invoke: (cmd: string, _args: unknown, options?: { headers: Record<string, string> }) => {
+  invoke: (cmd: string, args: unknown, options?: { headers: Record<string, string> }) => {
     if (cmd === 'library_generation') {
       asked++;
       return library === null ? Promise.reject(new Error('state not managed')) : Promise.resolve(library);
     }
     return new Promise<string>((ok, err) => {
-      calls.push({ cmd, headers: options!.headers, done: () => ok(cmd), fail: (e = new Error(cmd)) => err(e) });
+      calls.push({ cmd, args, headers: options!.headers, done: () => ok(cmd), fail: (e = new Error(cmd)) => err(e) });
     });
   },
 }));
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(), listen: vi.fn(() => Promise.resolve(() => {})) }));
 
+const { listen } = await import('@tauri-apps/api/event');
 const { ApiError, ORDERED_COMMANDS, tauriApi } = await import('./tauri');
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+it('hört auf die Ereignisse, die sync/mod.rs meldet', () => {
+  const sent = Object.fromEntries([...sync.matchAll(/^pub const EVENT_(\w+): &str = "([^"]+)";/gm)].map((m) => [m[1], m[2]]));
+  const heard = (on: (h: () => void) => () => void) => {
+    vi.mocked(listen).mockClear();
+    on(() => {})();
+    return vi.mocked(listen).mock.calls[0][0];
+  };
+  const { onSyncChanged, onSyncPairing, onSyncPairingEnded, onSyncJoinProgress, onSyncNotice, onAttachmentArrived } = tauriApi;
+  expect({
+    CHANGED: heard(onSyncChanged),
+    PAIRING: heard(onSyncPairing),
+    PAIRING_ENDED: heard(onSyncPairingEnded),
+    JOIN: heard(onSyncJoinProgress),
+    NOTICE: heard(onSyncNotice),
+    ATTACHMENT: heard(onAttachmentArrived),
+  }).toEqual(sent);
+});
 
 describe('Tauri-Commands im Thread-Pool', () => {
   it('die Liste entspricht genau den `#[tauri::command(async)]` ohne `async fn` in lib.rs', () => {
@@ -55,6 +76,19 @@ describe('Tauri-Commands im Thread-Pool', () => {
     expect(calls).toHaveLength(2);
     calls[1].done();
     await next;
+  });
+});
+
+describe('Laden für den Editor', () => {
+  it('sagt dem Backend, ob ein Editor den Stand zeigt', async () => {
+    for (const [opts, forEditor] of [[undefined, false], [{ forEditor: true }, true]] as const) {
+      calls.length = 0;
+      const p = tauriApi.getDocument('x', opts);
+      await tick();
+      calls[0].done();
+      await p;
+      expect(calls[0].args).toEqual({ id: 'x', forEditor });
+    }
   });
 });
 
@@ -109,5 +143,48 @@ describe('Kopfzeilen', () => {
     expect(JSON.parse(JSON.stringify(calls[0].headers))['x-library']).toBe('7');
     calls[0].done();
     await p;
+  });
+});
+
+describe('Ausgangsstand', () => {
+  it('geht unverändert mit und fehlt sonst', async () => {
+    const args = async (start: () => Promise<unknown>) => {
+      calls.length = 0;
+      const p = start();
+      await tick();
+      calls[0].done();
+      await p;
+      return calls[0].args;
+    };
+    const base = { meta: 'm', edited: [], removed: [], structure: null };
+    expect(await args(() => tauriApi.saveDocument('a', [], base))).toEqual({ id: 'a', blocks: [], base });
+    expect(await args(() => tauriApi.saveDocument('a', []))).toEqual({ id: 'a', blocks: [], base: null });
+    const title = { before: 'x', heads: 'm' };
+    expect(await args(() => tauriApi.setTitle('a', 't', title))).toEqual({ id: 'a', title: 't', base: title });
+    const person = { before: emptyPerson(), heads: 'm' };
+    expect(await args(() => tauriApi.updatePerson('p', emptyPerson(), person))).toEqual({ id: 'p', data: emptyPerson(), base: person });
+  });
+});
+
+describe('Konflikte und Löschfragen', () => {
+  it('schicken nur, was die App zum Prüfen braucht', async () => {
+    const sent = async (start: () => Promise<unknown>) => {
+      calls.length = 0;
+      const p = start();
+      await tick();
+      calls[0].done();
+      await p;
+      return [calls[0].cmd, calls[0].args];
+    };
+    const conflict = { objectKind: 'document', objectId: 'd', target: 'title', kind: 'edit', winnerUid: 'x', otherUids: ['y'] };
+    const view = { conflict, seen: 's', title: 'T', sides: [], fields: ['title'] };
+    expect(await sent(() => tauriApi.syncConflicts())).toEqual(['sync_conflicts', { objectId: null }]);
+    expect(await sent(() => tauriApi.syncConflicts('d'))).toEqual(['sync_conflicts', { objectId: 'd' }]);
+    expect(await sent(() => tauriApi.syncResolveConflict(view, 'y'))).toEqual(['sync_resolve_conflict', { conflict, seen: 's', uid: 'y' }]);
+    const question = { target: { kind: 'document', id: 'd' } as const, title: '', deletionUid: 'l', deletedBy: 'a', editedBy: ['b'], presentHere: true };
+    const asked = { question, seen: 's', deletedAt: 1, deletedBy: 'Mac', editedBy: [null] };
+    expect(await sent(() => tauriApi.syncAnswerQuestion(asked, false))).toEqual(['sync_answer_question', { question, seen: 's', keep: false }]);
+    const over = { meta: 'm', blocks: { a: null } };
+    expect(await sent(() => tauriApi.syncAdoptedFrom(question.target, over))).toEqual(['sync_adopted_from', { object: question.target, over }]);
   });
 });

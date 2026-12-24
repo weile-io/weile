@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, MainRoute, Person, SyncPeerView } from './api/types';
+import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, MainRoute, Person, SyncObject, SyncPeerView } from './api/types';
+import { Quitting } from './components/Quitting';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
@@ -9,14 +10,20 @@ import { LibraryReplaced } from './components/LibraryReplaced';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { SyncBadge } from './components/SyncBadge';
 import { JoinedNotice, SyncConnect, SyncProgress, useJoined } from './components/SyncConnect';
+import { FloatingNotice } from './components/FloatingNotice';
+import { useQuestionNotices } from './components/PurgeQuestions';
+import { useRestored } from './components/RestoredNotice';
 import { ReturnFocus, SyncPairing } from './components/SyncPairing';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { useKept } from './lib/afterReload';
+import { useAttachmentHost } from './lib/attachmentState';
 import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
-import { flushAll } from './lib/pendingSaves';
-import { anchorFromFiles, attachmentBlock, attachmentHost, hasFiles } from './lib/attachments';
+import { isTrashed, NOT_FOUND } from './lib/questions';
+import { flushAll, trackSave } from './lib/pendingSaves';
+import { answerQuit, isQuitKey, useQuitting } from './lib/quit';
+import { anchorFromFiles, attachmentBlock, hasFiles } from './lib/attachments';
 import { localTimeZone, parseDay } from './lib/time';
 import { t, tn, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
@@ -46,11 +53,13 @@ type Route =
   | { view: 'about' }
   | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
   | { view: 'people'; focusNew?: boolean }
-  | { view: 'person'; id: string; fresh?: boolean };
+  | { view: 'person'; id: string; fresh?: boolean; field?: string };
 
 interface Notice {
   text: string;
   action?: { label: string; run: () => void };
+  /** „… liegt jetzt im Papierkorb“: gilt nur, solange das stimmt. */
+  trashed?: SyncObject;
   /** Vom Koppeln oder Verbinden: gilt nur bis zum nächsten Versuch. */
   sync?: true;
   /** Name des Geräts, mit dem laut Meldung jetzt eine Verbindung besteht. */
@@ -84,6 +93,7 @@ const reloadPage = () => window.location.reload();
 export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Props) {
   const theme = useColorScheme();
   useLang(); // Sprachwechsel (Einstellungen): alles neu rendern
+  useAttachmentHost(api);
   // Den Menüpunkt gibt es auch im Browser (mit Hinweis), aber nicht, wo die App Sync ausschließt.
   const { status: sync, load: loadSync } = useSync(api);
   const syncAvailable = sync === null || sync?.available === true;
@@ -114,7 +124,10 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
    * Nichts unter dem Dialog ist zu bedienen, auch nicht über Tastenkürzel, Ziehen oder Ereignisse von außen.
    * Schließen und Beenden gehen weiter.
    */
-  const covered = connect !== null || pairing !== null || joining !== null;
+  // „Auf zwei Geräten geändert“ gehört zur offenen Notiz oder Person; gesperrt ist alles darunter.
+  const [deciding, setDeciding] = useState(false);
+  const quitting = useQuitting();
+  const covered = connect !== null || pairing !== null || joining !== null || deciding || quitting;
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   // Erst wenn auch der Zustand keinen Code mehr nennt: Das Ereignis vom Ende kommt vorher.
@@ -212,6 +225,44 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     },
     [go, api],
   );
+  // Löschfragen: eine Meldung, wenn eine neue ankommt, und eine, wie sie ausging. Sie liegt unten über der Ansicht, damit
+  // beim Schreiben nichts rückt.
+  const [question, setQuestion] = useState<{ text: string; ask: boolean; passing: boolean } | null>(null);
+  useEffect(() => {
+    if (!question?.passing) return;
+    const over = setTimeout(() => setQuestion(null), 8000);
+    return () => clearTimeout(over);
+  }, [question]);
+  useQuestionNotices(api, sync, {
+    isOpen: ({ kind, id }) => {
+      const r = routeRef.current;
+      return kind === 'person' ? r.view === 'person' && r.id === id : r.view === 'doc' && (r.id === id || r.side === id);
+    },
+    asking: () => question?.ask === true,
+    tell: (text, ask, passing) => setQuestion(text === null ? null : { text, ask, passing }),
+  });
+  const restoredThere = useRestored(api, ({ kind, id }) => (kind === 'person' ? go({ view: 'person', id }) : openDoc(id)), setError);
+  const dropRestored = restoredThere.drop;
+  // „… liegt jetzt im Papierkorb. Rückgängig“: weg, sobald sie dort nicht mehr liegt.
+  const inTrash = notice?.trashed;
+  const checkTrashed = useCallback(() => {
+    if (!inTrash) return;
+    const drop = () => setNotice((n) => (n?.trashed === inTrash ? null : n));
+    isTrashed(api, inTrash).then(
+      (still) => still || drop(),
+      (e) => NOT_FOUND.test(String(e)) && drop(),
+    );
+  }, [api, inTrash]);
+  useEffect(() => {
+    if (!inTrash) return;
+    const offs = [
+      api.onDocumentsChanged(checkTrashed),
+      api.onSyncNotice(({ kind, object }) => {
+        if (kind === 'restoredFromTrash' && object.kind === inTrash.kind && object.id === inTrash.id) setNotice((n) => (n?.trashed === inTrash ? null : n));
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [api, inTrash, checkTrashed]);
   const nav = useRef({ stack, pos });
   nav.current = { stack, pos };
   // Notiz in ein eigenes Fenster verschieben: erst speichern, dann Fenster öffnen, hier zurück.
@@ -315,7 +366,17 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     () => setHistory((h) => ({ ...h, pos: Math.min(h.stack.length - 1, h.pos + 1) })),
     [],
   );
-  const onError = useCallback((m: string) => setError(m), []);
+  // Was nur die offene Notiz oder Person betrifft („schon entschieden“), steht nicht über der nächsten.
+  const errorHere = useRef<string | null>(null);
+  const onError = useCallback((m: string, here = false) => {
+    errorHere.current = here ? m : null;
+    setError(m);
+  }, []);
+  useEffect(() => {
+    const m = errorHere.current;
+    errorHere.current = null;
+    if (m !== null) setError((e) => (e === m ? null : e));
+  }, [route]);
 
   const create = useCallback(
     async (anchorAt?: number) => {
@@ -328,12 +389,6 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     },
     [api, go],
   );
-
-  // Anhänge (F23): Anzeige und Öffnen für die Dateiblöcke im Editor.
-  useEffect(() => {
-    attachmentHost.url = (u) => api.attachmentUrl(u);
-    attachmentHost.open = (hash) => api.openAttachment(hash);
-  }, [api]);
 
   // Dateien außerhalb einer Notiz losgelassen: neue Notiz mit allen Dateien, Ankerzeit = Datum der
   // Dateien (EXIF, sonst Änderungsdatum; das früheste).
@@ -385,7 +440,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       setDropping(false);
       if (!hasFiles(e) || e.defaultPrevented) return;
       e.preventDefault();
-      if (outside && !coveredRef.current && e.dataTransfer?.files.length) void createFromFiles(Array.from(e.dataTransfer.files));
+      if (outside && !coveredRef.current && e.dataTransfer?.files.length) void trackSave(createFromFiles(Array.from(e.dataTransfer.files)));
     };
     window.addEventListener('dragover', over);
     window.addEventListener('drop', drop);
@@ -417,8 +472,10 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
 
   const onTrashed = useCallback(
     (m: DocumentMeta) => {
+      dropRestored({ kind: 'document', id: m.id });
       go({ view: 'timeline' });
       setNotice({
+        trashed: { kind: 'document', id: m.id },
         text: t('„{name}“ liegt jetzt im Papierkorb.', { name: documentLabel(m) }),
         action: {
           label: t('Rückgängig'),
@@ -433,7 +490,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         },
       });
     },
-    [api, go],
+    [api, go, dropRestored],
   );
 
   const goRef = useRef(go);
@@ -455,8 +512,10 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
 
   const onPersonTrashed = useCallback(
     (p: Person) => {
+      dropRestored({ kind: 'person', id: p.id });
       go({ view: 'people' });
       setNotice({
+        trashed: { kind: 'person', id: p.id },
         text: t('„{name}“ liegt jetzt im Papierkorb.', { name: p.displayName }),
         action: {
           label: t('Rückgängig'),
@@ -472,7 +531,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         },
       });
     },
-    [api, go],
+    [api, go, dropRestored],
   );
 
   // Desktop: Schließen versteckt das Fenster (abschaltbar), Beenden speichert vorher alles.
@@ -498,9 +557,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         setAsking(false);
         void flushAll();
       }),
-      api.onQuitRequested(() => {
-        void flushAll().finally(() => api.quitApp());
-      }),
+      answerQuit(api),
       api.onOpenTasks(() => {
         if (coveredRef.current) return;
         toggleOverlay(null);
@@ -538,6 +595,8 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     { id: 'trash', label: t('Papierkorb öffnen'), run: () => go({ view: 'trash' }) },
     { id: 'backups', label: t('Backups öffnen'), run: () => go({ view: 'backups' }) },
     { id: 'library', label: t('Speicherort der Bibliothek'), run: () => go({ view: 'library' }) },
+    ...(sync?.available && sync.openConflicts > 0 ? [{ id: 'conflicts', label: t('Auf zwei Geräten Geändertes ansehen'), run: () => go({ view: 'sync' }) }] : []),
+    ...(sync?.available && sync.openQuestions > 0 ? [{ id: 'questions', label: t('Gelöscht oder behalten: ansehen'), run: () => go({ view: 'sync' }) }] : []),
     ...(syncAvailable ? [{ id: 'sync', label: t('Sync öffnen'), run: () => go({ view: 'sync' }) }] : []),
     { id: 'export', label: t('Alles exportieren (JSON + Markdown + vCard) …'), run: () => void runExport() },
     { id: 'export-vcard', label: t('Personen als vCard exportieren'), run: () => void runVcardExport() },
@@ -554,7 +613,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       // Beim Aufnehmen eines neuen Schnellnotiz-Kürzels gehört der Tastendruck dem Aufnahmefeld.
       if (e.target instanceof Element && e.target.closest('.wl-help__recorder')) return;
-      if (desktop && e.key.toLowerCase() === 'q') {
+      if (desktop && isQuitKey(e)) {
         e.preventDefault();
         e.stopPropagation();
         quit();
@@ -820,11 +879,18 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           onError={onError}
         />
       ) : route.view === 'trash' ? (
-        <TrashView key={`trash-${pos}`} api={api} onError={onError} />
+        <TrashView key={`trash-${pos}`} api={api} onError={onError} onChanged={checkTrashed} />
       ) : route.view === 'library' ? (
         <LibraryView key={`library-${pos}`} api={api} />
       ) : route.view === 'sync' ? (
-        <SyncView key={`sync-${pos}`} api={api} now={now} onConnect={(peer) => setConnect({ peer })} />
+        <SyncView
+          key={`sync-${pos}`}
+          api={api}
+          now={now}
+          onConnect={(peer) => setConnect({ peer })}
+          onOpenConflict={(c) => (c.objectKind === 'person' ? go({ view: 'person', id: c.objectId, field: c.target }) : openDoc(c.objectId, c.objectKind === 'block' ? c.target : undefined))}
+          onOpenObject={({ kind, id }) => (kind === 'person' ? go({ view: 'person', id }) : openDoc(id))}
+        />
       ) : route.view === 'settings' ? (
         <SettingsView
           key={`settings-${pos}`}
@@ -852,9 +918,12 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           api={api}
           id={route.id}
           autoFocus={route.fresh}
+          focusField={route.field}
           onOpenDocument={(docId) => openDoc(docId)}
           onTrashed={onPersonTrashed}
+          onRestored={checkTrashed}
           onError={onError}
+          onCover={setDeciding}
         />
       ) : (
         <div className={route.side ? 'wl-split wl-split--two' : 'wl-split'}>
@@ -876,7 +945,9 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
             hideSidebar={route.side !== undefined}
             onOpenGraph={(focus) => go({ view: 'graph', focus })}
             onTrashed={onTrashed}
+            onRestored={checkTrashed}
             onError={onError}
+            onCover={setDeciding}
           />
           {route.side && (
             <DocumentView
@@ -888,7 +959,9 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
               onOpen={openDoc}
               onOpenPerson={(personId) => go({ view: 'person', id: personId })}
               onTrashed={onTrashed}
+              onRestored={checkTrashed}
               onError={onError}
+              onCover={setDeciding}
               side={{
                 onClose: () => go({ view: 'doc', id: route.id }),
                 onSwap: () => go({ view: 'doc', id: route.side!, side: route.id }),
@@ -915,6 +988,39 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       {overlay === 'help' && <ShortcutHelp onClose={() => toggleOverlay(null)} />}
       {overlay === 'task' && (
         <QuickTaskDialog api={api} at={taskDialog.at} initialText={taskDialog.text} now={now} onCreated={taskCreated} onClose={() => toggleOverlay(null)} />
+      )}
+      {/* In einer anderen Bibliothek ist, was verschwindet, nicht beantwortet. */}
+      {question && !replaced && (
+        <FloatingNotice text={question.text}>
+          {question.ask && (
+            <button
+              type="button"
+              className="wl-btn"
+              onClick={() => {
+                setQuestion(null);
+                go({ view: 'sync' });
+              }}
+            >
+              {t('Ansehen')}
+            </button>
+          )}
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setQuestion(null)}>
+            ×
+          </button>
+        </FloatingNotice>
+      )}
+      {/* Erst danach: Es steht immer nur eine Meldung da, und keine ersetzt die andere. */}
+      {!question && restoredThere.text !== null && !replaced && (
+        <FloatingNotice text={restoredThere.text}>
+          {restoredThere.open && (
+            <button type="button" className="wl-btn" onClick={restoredThere.open}>
+              {t('Öffnen')}
+            </button>
+          )}
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={restoredThere.close}>
+            ×
+          </button>
+        </FloatingNotice>
       )}
       {replaced && <LibraryReplaced reload={reloadApp} />}
     </div>
@@ -954,6 +1060,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         />
       )}
       {asking && <CloseQuestion onAnswer={answerClose} />}
+      <Quitting />
     </>
   );
 }

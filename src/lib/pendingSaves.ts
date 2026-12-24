@@ -4,6 +4,9 @@
  */
 type Flusher = () => Promise<void> | void;
 
+/** So lange wird nicht getippt, bevor erscheint, was von einem anderen Gerät kam. */
+export const ADOPT_PAUSE_MS = 1000;
+
 const flushers = new Set<Flusher>();
 
 /** Meldet eine Speicherfunktion an; gibt die Abmeldung zurück. */
@@ -14,14 +17,15 @@ export function registerFlusher(f: Flusher): () => void {
   };
 }
 
-const inflight = new Set<Promise<unknown>>();
+/** Mit der Notiz oder Person, zu der sie gehören. */
+const inflight = new Map<Promise<unknown>, string | undefined>();
 
 /**
  * Meldet einen laufenden Speichervorgang an. Nötig, weil der Editor beim Verlassen eines Dokuments
  * speichert, während die nächste Ansicht schon lädt (z. B. die Aufgabenliste).
  */
-export function trackSave<T>(p: Promise<T>): Promise<T> {
-  inflight.add(p);
+export function trackSave<T>(p: Promise<T>, id?: string): Promise<T> {
+  inflight.set(p, id);
   notify();
   const done = () => {
     inflight.delete(p);
@@ -32,18 +36,32 @@ export function trackSave<T>(p: Promise<T>): Promise<T> {
 }
 
 /**
- * Wartet, bis die gerade laufenden Speichervorgänge durch sind (ohne neue anzustoßen). Erst nach
+ * Wartet, bis die gerade laufenden Speichervorgänge dieser Notiz oder Person durch sind (ohne neue anzustoßen). Erst nach
  * dem aktuellen Durchlauf, damit Speichern aus Aufräumfunktionen (Editor schließt) mitzählt.
  */
-export async function whenSaved(): Promise<void> {
+export async function whenSaved(id: string): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
-  await Promise.allSettled([...inflight]);
+  await Promise.allSettled([...inflight].filter(([, x]) => x === id).map(([p]) => p));
 }
 
-/** Alles Ausstehende speichern. Fehler melden die Komponenten selbst; hier wird nur gewartet. */
+/** Laufen gerade Speicherungen anderer Notizen oder Personen? `true`, sobald sie durch sind; gab es keine, `false`. */
+export async function othersSaved(id: string): Promise<boolean> {
+  await new Promise((r) => setTimeout(r, 0));
+  const others = [...inflight].filter(([, x]) => x !== undefined && x !== id).map(([p]) => p);
+  await Promise.allSettled(others);
+  return others.length > 0;
+}
+
+/**
+ * Alles Ausstehende speichern, auch was während einer langsamen Speicherung dazukam. Fehler melden die Komponenten
+ * selbst; hier wird nur gewartet. Nach ein paar Runden ist Schluss, falls laufend weitergetippt wird.
+ */
 export async function flushAll(): Promise<void> {
-  await Promise.allSettled([...flushers].map(async (f) => f()));
-  await Promise.allSettled([...inflight]);
+  for (let round = 0; round < 5; round++) {
+    await Promise.allSettled([...flushers].map(async (f) => f()));
+    await Promise.allSettled([...inflight.keys()]);
+    if (!inflight.size && [...pending].every((key) => failed.has(key))) return;
+  }
 }
 
 // ---------------------------------------------------------------- Text, der nicht gespeichert ist
@@ -54,7 +72,7 @@ export interface UnsavedText {
 }
 
 const sources = new Set<() => UnsavedText | null>();
-const lost: UnsavedText[] = [];
+const lost: { id: string; kept: UnsavedText }[] = [];
 
 /** Meldet eine offene Ansicht an: Sie liefert ihren Text, solange er nicht gespeichert ist, sonst `null`. */
 export function registerUnsaved(source: () => UnsavedText | null): () => void {
@@ -64,20 +82,23 @@ export function registerUnsaved(source: () => UnsavedText | null): () => void {
   };
 }
 
-/** Das Speichern beim Verlassen einer Ansicht scheiterte: Nirgends sonst steht der Text noch. */
-export function keepLost(text: UnsavedText): void {
-  lost.push(text);
+/** Das Speichern beim Verlassen dieser Notiz oder Person scheiterte: Nirgends sonst steht der Text noch. */
+export function keepLost(text: UnsavedText, id: string): void {
+  lost.push({ id, kept: text });
   notify();
 }
 
-/** Was {@link keepLost} aufhob, ist kopiert. */
-export function clearLost(): void {
-  lost.length = 0;
+/** Diese Texte aus {@link lostTexts} oder {@link unsavedTexts} (sonst alle) sind kopiert oder verworfen. */
+export function clearLost(texts?: UnsavedText[]): void {
+  lost.splice(0, lost.length, ...lost.filter((x) => texts && !texts.includes(x.kept)));
   notify();
 }
+
+/** Was {@link keepLost} zu dieser Notiz oder Person aufhob. */
+export const lostTexts = (id: string): UnsavedText[] => lost.filter((x) => x.id === id).map((x) => x.kept);
 
 export function unsavedTexts(): UnsavedText[] {
-  return [...lost, ...[...sources].map((s) => s()).filter((x) => x !== null)];
+  return [...lost.map((x) => x.kept), ...[...sources].map((s) => s()).filter((x) => x !== null)];
 }
 
 // ---------------------------------------------------------------- Speicherstatus für die Oberfläche

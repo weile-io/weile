@@ -1,13 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
-import type { BlockJson, WeileApi } from '../api/types';
+import type { BlockJson, PersonData, WeileApi } from '../api/types';
 import { App } from '../App';
 import { thenHint } from '../components/ContextSidebar';
 import { buildExportFiles } from '../lib/export';
 import { completePerson, emptyPerson } from '../lib/people';
 import { formatTime, HOUR } from '../lib/time';
 import { parseVcards } from '../lib/vcard';
-import { PERSON_SAVE_DELAY_MS } from './PersonView';
+import { clearLost, unsavedTexts } from '../lib/pendingSaves';
+import { PERSON_SAVE_DELAY_MS } from '../lib/livePerson';
 import { vcardFileName } from './PeopleView';
 import { appMenu, chooseFromMenu } from '../test/menu';
 
@@ -333,6 +334,61 @@ describe('Personenseite', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Personen' }));
     fireEvent.click(await screen.findByRole('button', { name: /Anna Müller/ }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Person konnte nicht geladen werden'));
+  });
+});
+
+describe('Offene Person, geändert auf einem anderen Gerät', () => {
+  /** Öffnet Anna; `there` ändert sie von dort. */
+  async function open() {
+    const { api, ids, now } = await world();
+    await openPeople(api, now);
+    fireEvent.click(screen.getByRole('button', { name: /Anna Müller/ }));
+    const name = await screen.findByRole('textbox', { name: 'Nachname' });
+    const there = (change: Partial<PersonData>) =>
+      act(async () => {
+        api.testing.foreignPerson(ids.anna, change);
+      });
+    return { api, id: ids.anna, name, there };
+  }
+
+  it('foreign company appears while the name is being typed', async () => {
+    const { api, id, name, there } = await open();
+    act(() => name.focus());
+    fireEvent.change(name, { target: { value: 'Schmi' } });
+    await there({ company: 'Beta' });
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Firma' })).toHaveValue('Beta'));
+    expect(name).toHaveValue('Schmi');
+    expect(name).toHaveFocus();
+    expect(screen.getByText('Auf einem anderen Gerät geändert')).toBeInTheDocument();
+    fireEvent.change(name, { target: { value: 'Schmidt' } });
+    fireEvent.blur(name);
+    await waitFor(async () => expect(await api.getPerson(id)).toMatchObject({ lastName: 'Schmidt', company: 'Beta' }));
+  });
+
+  it('saving the name keeps the foreign phone number', async () => {
+    const { api, id, name, there } = await open();
+    api.onDocumentsChanged = () => () => {}; // die Meldung kommt erst nach dem Speichern
+    fireEvent.change(name, { target: { value: 'Schmidt' } });
+    await there({ phones: [{ label: 'Mobil', value: '0170 1' }] });
+    fireEvent.blur(name);
+    await waitFor(async () => expect((await api.getPerson(id)).lastName).toBe('Schmidt'));
+    expect((await api.getPerson(id)).phones).toEqual([{ label: 'Mobil', value: '0170 1' }]);
+    expect(await screen.findByRole('textbox', { name: 'Telefon 1' })).toHaveValue('0170 1');
+  });
+
+  it('purged person shows a notice and keeps the unsaved text', async () => {
+    clearLost(); // aus dem Test oben
+    const { api, id, name } = await open();
+    fireEvent.change(name, { target: { value: 'Schmidt' } });
+    await act(async () => {
+      await api.trashPerson(id);
+      await api.purgePerson(id);
+      api.emit('documents-changed');
+    });
+    expect(await screen.findByText(/Diese Person wurde endgültig gelöscht/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Text kopieren' })).toBeInTheDocument();
+    expect(unsavedTexts()).toEqual([{ title: 'Anna Schmidt', text: expect.stringContaining('anna@acme.example') }]);
+    clearLost();
   });
 });
 

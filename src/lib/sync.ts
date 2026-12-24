@@ -122,16 +122,23 @@ function createShared(api: WeileApi): Shared {
 }
 
 const shared = new WeakMap<WeileApi, Shared>();
+const nobody = () => () => {};
 
 /**
  * Zustand des Abgleichs, der den Ereignissen folgt; alle Stellen teilen sich einen. `adopt` übernimmt,
- * was ein Befehl zurückgibt, `load` liest neu.
+ * was ein Befehl zurückgibt, `load` liest neu. Lesen darf ihn nur das Hauptfenster: Im Notizfenster bleibt er `undefined`.
  */
-export function useSync(api: WeileApi): SyncState & Pick<Shared, 'adopt' | 'load' | 'check'> {
+export function useSync(api: WeileApi, inNoteWindow = false): SyncState & Pick<Shared, 'adopt' | 'load' | 'check'> {
   let s = shared.get(api);
   if (!s) shared.set(api, (s = createShared(api)));
-  const state = useSyncExternalStore(s.subscribe, s.get);
+  const state = useSyncExternalStore(inNoteWindow ? nobody : s.subscribe, s.get);
   return { ...state, adopt: s.adopt, load: s.load, check: s.check };
+}
+
+/** Liest den Zustand neu, wenn ihn hier jemand zeigt (ein Notizfenster nicht). */
+export function reloadSync(api: WeileApi): void {
+  const s = shared.get(api);
+  if (s?.get().status !== undefined) void s?.load();
 }
 
 // ------------------------------------------------------------------------------------------------ Fehler

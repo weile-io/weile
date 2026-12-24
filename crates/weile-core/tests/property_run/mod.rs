@@ -4,17 +4,24 @@
 //! zeigen, und keine Version darf verloren gehen, außer eine Löschung deckt sie.
 //!
 //! Zufall über einen eigenen SplitMix64 mit festem Seed (keine neuen Crates). Anzahl der Seeds per
-//! `WEILE_SYNC_SEEDS`, ein einzelner Seed per `WEILE_SYNC_SEED` (zum Nachstellen).
+//! `WEILE_SYNC_SEEDS`, ab einem anderen Anfang per `WEILE_SYNC_OFFSET`, ein einzelner Seed per
+//! `WEILE_SYNC_SEED` (zum Nachstellen).
 //!
 //! Mit `sets` kommen zufällige Erinnerungen und Mail-Importe hinzu (Mengen, Regel 4.10).
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+#[path = "editor.rs"]
+pub mod editor;
+#[path = "origin.rs"]
+mod origin;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use editor::Editor;
 use serde_json::{json, Value};
 use weile_core::backup::Reason;
 use weile_core::blocks::TASK_TYPE;
@@ -27,6 +34,14 @@ const T0: i64 = 1_796_000_000_000;
 const STEPS: usize = 60;
 const MAX_ROUNDS: usize = 20;
 const SEED_SPACE: u64 = 1_000_000;
+/// Nummer der Aktion `edit_conflicted` (nicht gewürfelt).
+const EDIT_CONFLICTED: usize = 100;
+/// Nummer der Aktion `toggle_again`.
+const TOGGLE: usize = 101;
+/// Nummer der Aktion `save_stale`.
+const STALE: usize = 102;
+/// So viele frühere Stände je Gerät stehen zum Speichern bereit.
+const SNAPSHOTS: usize = 5;
 
 // ------------------------------------------------------------------ Zufall
 
@@ -110,10 +125,22 @@ pub struct Stats {
     pub seeds: usize,
     rounds: usize,
     pub packages: usize,
-    conflicts_resolved: usize,
+    pub conflicts_resolved: usize,
+    /// Bearbeitungen an einem Objekt mit offenem Konflikt (also neben anderen Köpfen).
+    pub edits_beside_conflict: usize,
+    /// Anfragen nach Objekten (`objects_to_request`).
+    pub requests: usize,
+    /// Grabsteine, deren `known` hinter dem Vektor des löschenden Geräts bleibt.
+    pub cautious_purges: usize,
+    /// Speicherungen aus einem älteren Stand; mit etwas Unbekanntem; mit einer Version ohne Basen.
+    pub stale_saves: usize,
+    pub stale_merged: usize,
+    pub stale_anew: usize,
     questions_answered: usize,
     purges: usize,
     remembered: usize,
+    /// Hingenommen: derselbe Wert unabhängig auf zwei Geräten eingegeben, siehe `origin`.
+    pub coincidences: usize,
     r9_cases: usize,
     keep_lifted: usize,
     pub reminders: usize,
@@ -122,22 +149,105 @@ pub struct Stats {
     pub set_duplicates: usize,
 }
 
+/// Was ein Lauf außer den üblichen Schritten enthält (eigener Seed-Raum je Art).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Plain,
+    Sets,
+    Conflicts,
+    Absences,
+    /// Wie `Conflicts`, aber Schlag auf Schlag (Zusammenfassen), mit wiederkehrenden Werten und
+    /// zurückgenommenem Löschen.
+    Rapid,
+    /// Wie `Rapid`, und oft wird in einem offenen Konflikt gewählt.
+    Choices,
+}
+
+/// Ein offenes Fenster, wie es zu einem früheren Zeitpunkt lud (oder zuletzt speicherte).
+struct Open {
+    /// Nummer, an der das Orakel seine Eingaben erkennt.
+    window: u64,
+    /// Hat schon gespeichert und blieb danach offen.
+    saved: bool,
+    what: What,
+}
+
+enum What {
+    Note(Box<Editor>, String),
+    Person(Box<Person>, Heads),
+}
+
+/// Fassungen, die beim Laden zu sehen waren.
+fn seen(heads: &str) -> BTreeMap<String, i64> {
+    let all: Vec<(String, i64)> = serde_json::from_str(heads).unwrap();
+    all.into_iter().collect()
+}
+
+fn peer(name: &str, n: usize) -> SyncPeer {
+    SyncPeer {
+        device_id: name.into(),
+        name: name.into(),
+        fingerprint: format!("{n:064}"),
+        address: String::new(),
+        acked: BTreeMap::new(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 0,
+        paired_at: 1,
+        last_check: None,
+    }
+}
+
 struct Run {
     seed: u64,
     rng: Rng,
     /// Zuerst die Geräte, dann das Verzeichnis: so werden die Stores vor dem Löschen geschlossen.
     devs: Vec<Device>,
+    /// Je Gerät eine lesende Verbindung, für `history`.
+    conns: Vec<rusqlite::Connection>,
     dir: TempDir,
     now: i64,
     counter: u64,
     memory: BTreeMap<String, Remembered>,
+    /// Alle Eingaben (`origin`).
+    history: origin::History,
     /// Pakete über Dateien (`write_to`/`read_from`) transportieren.
     via_files: bool,
     /// Auch Erinnerungen und Mail-Importe erzeugen.
     sets: bool,
+    /// Jede zweite Aktion trifft ein Objekt mit offenem Konflikt (sonst selten).
+    focus: bool,
+    /// Kurze Abstände und wiederkehrende Werte, siehe `Mode::Rapid`.
+    rapid: bool,
+    /// Siehe `Mode::Choices`.
+    choices: bool,
+    /// Offene Editoren je Gerät mit dem Stand der letzten Schritte, ältester zuerst (nur `rapid`).
+    editors: BTreeMap<usize, VecDeque<Open>>,
+    /// Was die letzte Aktion mit älterem Stand speicherte.
+    stale: Vec<origin::Stale>,
+    /// Je Gerät, was zuletzt aus einem älteren Stand eingegeben wurde.
+    typed: BTreeMap<usize, String>,
+    /// Zuletzt vergebene Nummer eines Editors.
+    windows: u64,
+    /// Zuletzt gelöschter Block je Gerät (Dokument, Block), fürs Rückgängigmachen.
+    removed: BTreeMap<usize, (String, Block)>,
+    /// Wie oft ein Gerät am Dokument gleich noch löscht bzw. zurücknimmt (rückgängig, wiederholt, …).
+    toggling: BTreeMap<usize, (String, usize)>,
+    /// Sitzungen mitten im Lauf (mit Wünschen, je zwei Geräte), und jede zweite Aktion löscht,
+    /// bearbeitet oder beantwortet Löschabfragen: Nach „Behalten“ fehlt oft ein Gerät.
+    absences: bool,
+    /// Eigener Zufall für Verbindungen, damit die Aktionen der übrigen Läufe gleich bleiben.
+    links: Rng,
+    /// Versionen eines Ziels, die ein Gerät hatte, als es das Ziel ausdrücklich endgültig löschte;
+    /// `true`: Kein anderes Gerät hatte sie da noch.
+    erased: BTreeMap<String, bool>,
     stats: Stats,
     /// Letzte Aktion (Nummer in `try_act`), für die Spur.
     action: usize,
+    /// Konflikt, in dem die letzte Aktion eine Fassung wählte.
+    chosen: Option<SyncConflict>,
     /// Spur auf stderr (`WEILE_SYNC_TRACE`).
     trace: bool,
 }
@@ -219,7 +329,7 @@ fn package_between(from: &Store, to: &Store, limit: usize) -> ChangePackage {
 }
 
 impl Run {
-    fn new(seed: u64, devices: usize, via_files: bool, sets: bool) -> Run {
+    fn new(seed: u64, devices: usize, via_files: bool, mode: Mode) -> Run {
         let dir = tmp();
         let mut rng = Rng::new(seed);
         let path0 = dir.0.join("dev-0.db");
@@ -252,6 +362,16 @@ impl Run {
                 seen: 0,
             },
         );
+        let names: Vec<String> = devs.iter().map(|d| d.name.clone()).collect();
+        for d in &mut devs {
+            for (i, name) in names.iter().enumerate().filter(|(_, n)| **n != d.name) {
+                d.store.add_sync_peer(&peer(name, i)).unwrap();
+            }
+        }
+        let conns = devs
+            .iter()
+            .map(|d| rusqlite::Connection::open(&d.path).unwrap())
+            .collect();
         Run {
             seed,
             rng,
@@ -260,10 +380,25 @@ impl Run {
             now: T0,
             counter: 0,
             memory: BTreeMap::new(),
+            history: origin::History::default(),
+            conns,
             via_files,
-            sets,
+            sets: mode == Mode::Sets,
+            focus: matches!(mode, Mode::Conflicts | Mode::Rapid | Mode::Choices),
+            rapid: matches!(mode, Mode::Rapid | Mode::Choices),
+            choices: mode == Mode::Choices,
+            editors: BTreeMap::new(),
+            stale: Vec::new(),
+            typed: BTreeMap::new(),
+            windows: 0,
+            removed: BTreeMap::new(),
+            toggling: BTreeMap::new(),
+            absences: mode == Mode::Absences,
+            links: Rng::new(!seed),
+            erased: BTreeMap::new(),
             stats: Stats::default(),
             action: 0,
+            chosen: None,
             trace: std::env::var_os("WEILE_SYNC_TRACE").is_some(),
         }
     }
@@ -273,7 +408,8 @@ impl Run {
     }
 
     fn tick(&mut self) {
-        self.now += self.rng.range(SEC, 2 * MIN);
+        let most = if self.rapid { 15 * SEC } else { 2 * MIN };
+        self.now += self.rng.range(SEC, most);
     }
 
     fn at(&self, d: usize) -> i64 {
@@ -386,7 +522,422 @@ impl Run {
         if let Err(e) = self.devs[d].store.save_document(&id, &blocks, now) {
             self.fail(format!("save_document {id} auf {}: {e}", self.devs[d].name));
         }
+        // Auch neben anderen Köpfen gilt genau, was eingegeben wurde.
+        let shown = self.devs[d].store.get_document(&id).unwrap().blocks;
+        if shown != blocks {
+            self.fail(format!(
+                "save_document {id} auf {}: gesendet {blocks:?}, danach {shown:?}",
+                self.devs[d].name
+            ));
+        }
         true
+    }
+
+    /// Bearbeitet ein Objekt mit offenem Konflikt, ohne ihn zu entscheiden; gibt es keinen, das älteste
+    /// Dokument bzw. die älteste Person, damit auf allen Geräten dasselbe Objekt getroffen wird.
+    fn edit_conflicted(&mut self, d: usize, now: i64) -> bool {
+        let open: Vec<(String, String)> = self
+            .winners(d)
+            .into_iter()
+            .map(|(kind, id, _, _)| (kind, id))
+            .collect();
+        let person = match self.rng.pick(&open) {
+            Some((kind, _)) => kind == "person",
+            None => self.rng.below(4) == 0,
+        };
+        let mut live = if person {
+            self.live_people(d)
+        } else {
+            self.live_docs(d)
+        };
+        live.sort();
+        let hot: Vec<String> = live
+            .iter()
+            .filter(|id| open.iter().any(|(_, o)| o == *id))
+            .cloned()
+            .collect();
+        let Some(id) = self.rng.pick(&hot).or(live.first()).cloned() else {
+            return false;
+        };
+        let w = if self.rapid && self.rng.coin() {
+            self.rng.pick(&["", "Apfel", "Birke"]).unwrap().to_string()
+        } else {
+            self.word()
+        };
+        if self.rapid && !person && self.rng.below(5) == 0 {
+            return self.remove_or_undo(d, &id, now);
+        }
+        let store = &mut self.devs[d].store;
+        if person {
+            let mut data = store.get_person(&id).unwrap().data;
+            match self.rng.below(3) {
+                0 => data.company = w,
+                1 => data.note = w,
+                // Leeren: oft zurück auf den gemeinsamen Stand.
+                _ => data.note = String::new(),
+            }
+            let saved = store.update_person(&id, &data, now).unwrap();
+            if saved.data != data {
+                self.fail(format!("update_person {id}: {data:?}, danach {saved:?}"));
+            }
+            return true;
+        }
+        match self.rng.below(6) {
+            0 => {
+                let m = store.set_title(&id, &w, now).unwrap();
+                assert_eq!(m.title, w, "Seed {}", self.seed);
+            }
+            1 => {
+                let anchor = T0 + self.rng.range(-3, 3) * 86_400_000;
+                let m = store.set_anchor(&id, anchor, TZ, now).unwrap();
+                assert_eq!(m.anchor_at, anchor, "Seed {}", self.seed);
+            }
+            n => {
+                let mut blocks = store.get_document(&id).unwrap().blocks;
+                let Some(b) = blocks.first_mut() else {
+                    return false;
+                };
+                if n == 2 {
+                    let done = b.kind == TASK_TYPE && blocks::is_checked(&b.props);
+                    b.kind = TASK_TYPE.into();
+                    b.props = json!({ "checked": !done });
+                } else {
+                    b.content = Some(text_content(&w));
+                }
+                store.save_document(&id, &blocks, now).unwrap();
+                let shown = store.get_document(&id).unwrap().blocks;
+                assert_eq!(shown, blocks, "Seed {}", self.seed);
+            }
+        }
+        true
+    }
+
+    /// Löscht den ersten Block oder macht das letzte Löschen auf diesem Gerät rückgängig, manchmal danach
+    /// noch einmal beides (`toggling`). Oder schreibt einen Block neu, den ein anderes Gerät löschte: Hier
+    /// stand er noch im Editor.
+    fn remove_or_undo(&mut self, d: usize, id: &str, now: i64) -> bool {
+        let mut blocks = self.devs[d].store.get_document(id).unwrap().blocks;
+        let here: BTreeSet<String> = paths(&blocks)
+            .iter()
+            .map(|p| block_at(&mut blocks, p).id.clone())
+            .collect();
+        let missing = |(doc, b): &(String, Block)| doc == id && !here.contains(&b.id);
+        let foreign: Vec<Block> = self
+            .removed
+            .iter()
+            .filter(|(o, r)| **o != d && missing(r))
+            .map(|(_, (_, b))| b.clone())
+            .collect();
+        let own = self.removed.get(&d).is_some_and(missing);
+        if !own && self.rng.coin() {
+            if let Some(mut b) = self.rng.pick(&foreign).cloned() {
+                b.content = Some(text_content(&self.word()));
+                blocks.insert(0, b);
+                self.save_shown(d, id, &blocks, now);
+                return true;
+            }
+        }
+        if own {
+            blocks.insert(0, self.removed.remove(&d).unwrap().1);
+            if !self.toggling.contains_key(&d) && self.rng.coin() {
+                self.toggling.insert(d, (id.to_string(), 2));
+            }
+        } else if blocks.is_empty() {
+            return false;
+        } else {
+            let b = Block {
+                children: vec![],
+                ..blocks.remove(0)
+            };
+            self.removed.insert(d, (id.to_string(), b));
+        }
+        self.save_shown(d, id, &blocks, now);
+        true
+    }
+
+    /// Speichert und prüft, dass danach genau das dasteht.
+    fn save_shown(&mut self, d: usize, id: &str, blocks: &[Block], now: i64) {
+        let store = &mut self.devs[d].store;
+        store.save_document(id, blocks, now).unwrap();
+        let shown = store.get_document(id).unwrap().blocks;
+        assert_eq!(shown, blocks, "Seed {}", self.seed);
+    }
+
+    /// Merkt den jetzigen Stand eines Dokuments oder einer Person auf Gerät `d`, bevorzugt eines strittigen.
+    fn open_editor(&mut self, d: usize) {
+        let open: BTreeSet<String> = self.winners(d).into_iter().map(|w| w.1).collect();
+        let (mut docs, mut people) = (self.live_docs(d), self.live_people(d));
+        docs.sort();
+        people.sort();
+        let person = self.rng.below(4) == 0;
+        let all = if person { &people } else { &docs };
+        let hot = all.iter().find(|id| open.contains(*id));
+        let Some(id) = hot.or(all.first()) else {
+            return;
+        };
+        let s = &self.devs[d].store;
+        let what = if person {
+            What::Person(
+                Box::new(s.get_person(id).unwrap()),
+                s.person_heads(id).unwrap(),
+            )
+        } else {
+            What::Note(Box::new(Editor::open(s, id)), s.get_meta(id).unwrap().title)
+        };
+        let list = self.editors.entry(d).or_default();
+        self.windows += 1;
+        let window = self.windows;
+        list.push_back(Open {
+            window,
+            saved: false,
+            what,
+        });
+        if list.len() > SNAPSHOTS {
+            list.pop_front();
+        }
+    }
+
+    /// Speichert aus einem der gemerkten Stände. Der Editor bleibt danach manchmal bei seinem Inhalt und
+    /// speichert später mit den Marken aus `saved` weiter.
+    fn save_stale(&mut self, d: usize, now: i64) -> bool {
+        let n = self.editors.get(&d).map_or(0, VecDeque::len);
+        if n == 0 {
+            return false;
+        }
+        // Oft schreibt dasselbe Fenster weiter: Dann zählt, was die Marken aus `saved` nennen.
+        let again = self.editors[&d].iter().rposition(|o| o.saved);
+        let i = match again.filter(|_| self.rng.coin()) {
+            Some(i) => i,
+            None => self.rng.below(n),
+        };
+        let Open { window, what, .. } = self.editors.get_mut(&d).unwrap().remove(i).unwrap();
+        // Oft dasselbe wie ein anderes Fenster zuvor: Dann lautet eine Fassung, die dieses kennt, schon wie die Eingabe.
+        let w = match self.typed.get(&d) {
+            Some(w) if self.rng.coin() => w.clone(),
+            _ if self.rng.coin() => self.rng.pick(&["", "Apfel", "Birke"]).unwrap().to_string(),
+            _ => self.word(),
+        };
+        self.typed.insert(d, w.clone());
+        let anew = self.without_bases(d);
+        let result = match what {
+            What::Person(p, heads) => self.save_stale_person(d, window, *p, &heads, w, now),
+            What::Note(e, title) if self.rng.below(4) == 0 => {
+                self.save_stale_title(d, window, *e, &title, &w, now)
+            }
+            What::Note(e, title) => self.save_stale_note(d, window, *e, title, w, now),
+        };
+        self.stats.stale_anew += self.without_bases(d) - anew;
+        self.stats.stale_saves += 1;
+        match result {
+            Ok(again) => {
+                let again = again.map(|what| Open {
+                    window,
+                    saved: true,
+                    what,
+                });
+                self.editors.get_mut(&d).unwrap().extend(again);
+            }
+            Err(Error::NotFound(_)) => return false,
+            Err(e) => self.fail(format!("Speichern aus altem Stand: {e}")),
+        }
+        true
+    }
+
+    /// Bearbeitungen ohne Basen auf Gerät `d` (`Basis::plan` mit `anew`).
+    fn without_bases(&self, d: usize) -> usize {
+        let sql = "SELECT (SELECT count(*) FROM block_versions WHERE bases = '[]' AND op = 'update') \
+             + (SELECT count(*) - count(DISTINCT person_id) FROM person_versions WHERE bases = '[]')";
+        let n: i64 = self.conns[d].query_row(sql, [], |r| r.get(0)).unwrap();
+        n as usize
+    }
+
+    fn save_stale_person(
+        &mut self,
+        d: usize,
+        window: u64,
+        p: Person,
+        heads: &str,
+        w: String,
+        now: i64,
+    ) -> Result<Option<What>> {
+        let mut data = p.data.clone();
+        match self.rng.below(3) {
+            0 => data.company = w,
+            1 => data.note = w,
+            _ => (data.company, data.job_title) = (w.clone(), w),
+        }
+        let fields = |p: &PersonData| -> BTreeMap<String, Value> {
+            let v = serde_json::to_value(p).unwrap();
+            v.as_object().unwrap().clone().into_iter().collect()
+        };
+        self.stale = vec![origin::Stale {
+            object: ("person".into(), p.id.clone(), String::new()),
+            window,
+            known: seen(heads),
+            typed_over: vec![],
+            was: fields(&p.data),
+            sent: Some(fields(&data)),
+        }];
+        let store = &mut self.devs[d].store;
+        let (saved, heads) = store.update_person_from(&p.id, &data, &p.data, heads, now)?;
+        assert_eq!(heads, store.person_heads(&p.id).unwrap());
+        // Ohne Änderung bleibt sie im Papierkorb; dann ist das Formular zu.
+        let open = saved.deleted_at.is_none();
+        Ok(open.then(|| What::Person(Box::new(saved), heads)))
+    }
+
+    fn save_stale_title(
+        &mut self,
+        d: usize,
+        window: u64,
+        mut e: Editor,
+        before: &str,
+        title: &str,
+        now: i64,
+    ) -> Result<Option<What>> {
+        // Manchmal unverändert: Dann liefert das Speichern einen inzwischen angekommenen fremden Titel.
+        let same = self.rng.below(4) == 0;
+        let title = if same { before } else { title };
+        let fields = |t: &str| BTreeMap::from([("title".to_string(), json!(t))]);
+        self.stale = vec![origin::Stale {
+            object: ("document".into(), e.id.clone(), String::new()),
+            window,
+            known: seen(&e.meta),
+            typed_over: vec![],
+            was: fields(before),
+            sent: Some(fields(title)),
+        }];
+        let store = &mut self.devs[d].store;
+        let (saved, heads) = store.set_title_from(&e.id, title, before, &e.meta, now)?;
+        assert_eq!(heads, store.document_heads(&e.id).unwrap().meta);
+        // Titel und Marke gelten nur zusammen.
+        e.meta = heads;
+        let open = saved.deleted_at.is_none();
+        Ok(open.then(|| What::Note(Box::new(e), saved.title)))
+    }
+
+    fn save_stale_note(
+        &mut self,
+        d: usize,
+        window: u64,
+        mut e: Editor,
+        title: String,
+        w: String,
+        now: i64,
+    ) -> Result<Option<What>> {
+        // Weiter an einem Block, den dieses Fenster schon bearbeitet hat?
+        let same = self.rng.coin();
+        if self.rng.below(5) == 0 {
+            // Ein entfernter Block kommt wieder, sonst geht einer.
+            if let Some(b) = e.removed().first().cloned().filter(|_| self.rng.coin()) {
+                e.blocks.insert(0, b);
+            } else if !e.blocks.is_empty() {
+                let mut touched = e.blocks.iter();
+                let i = match touched.position(|b| same && e.typed_over(&b.id).count() > 0) {
+                    Some(i) => i,
+                    None => self.rng.below(e.blocks.len()),
+                };
+                e.blocks.remove(i);
+            }
+        }
+        for _ in 0..self.rng.range(1, 2) {
+            let what = self.rng.below(6);
+            let mut all = paths(&e.blocks);
+            let mut touched = all.clone();
+            touched.retain(|p| {
+                let id = block_at(&mut e.blocks, p).id.clone();
+                e.typed_over(&id).count() > 0
+            });
+            if same && !touched.is_empty() {
+                all = touched;
+            }
+            let Some(p) = self.rng.pick(&all).cloned() else {
+                e.blocks.push(self.new_block());
+                continue;
+            };
+            match what {
+                0 => {
+                    let b = remove_at(&mut e.blocks, &p);
+                    let at = self.rng.below(e.blocks.len() + 1);
+                    e.blocks.insert(at, b);
+                }
+                1 => {
+                    let b = self.new_block();
+                    e.blocks.insert(self.rng.below(e.blocks.len() + 1), b);
+                }
+                2 | 3 => {
+                    let b = block_at(&mut e.blocks, &p);
+                    let done = b.kind == TASK_TYPE && blocks::is_checked(&b.props);
+                    b.kind = TASK_TYPE.into();
+                    b.props = json!({ "checked": !done });
+                }
+                _ => block_at(&mut e.blocks, &p).content = Some(text_content(&w)),
+            }
+        }
+        let base = e.base();
+        let sent = editor::flat(&e.blocks);
+        let all = base.edited.iter().chain(&base.removed);
+        self.stale = all
+            .map(|b| origin::Stale {
+                object: ("block".into(), e.id.clone(), b.id.clone()),
+                window,
+                known: e.seen.get(&b.id).map(|h| seen(h)).unwrap_or_default(),
+                typed_over: e.typed_over(&b.id).map(origin::block_fields).collect(),
+                was: b
+                    .before
+                    .as_ref()
+                    .map(origin::block_fields)
+                    .unwrap_or_default(),
+                sent: sent.iter().find(|s| s.id == b.id).map(origin::block_fields),
+            })
+            .collect();
+        let store = &mut self.devs[d].store;
+        let nothing = base.edited.is_empty() && base.removed.is_empty() && base.structure.is_none();
+        if nothing && store.get_meta(&e.id)?.deleted_at.is_some() {
+            // Ohne Bearbeitung kommt eine Notiz nicht aus dem Papierkorb zurück.
+            assert!(e.save(store, now).is_err(), "Seed {}", self.seed);
+            return Ok(None);
+        }
+        let r = e.save(store, now)?;
+        // `merged` und Anzeige: Weicht nichts ab, steht genau das Gesendete da.
+        let shown = store.get_document(&e.id).unwrap().blocks;
+        let heads = store.document_heads(&e.id).unwrap();
+        let expected = r.merged.as_ref().map_or(&e.blocks, |m| &m.blocks);
+        assert_eq!(&shown, expected, "Seed {}", self.seed);
+        if let Some(m) = r.merged {
+            assert_eq!(m.heads, heads, "Seed {}", self.seed);
+            self.stats.stale_merged += 1;
+            if self.rng.coin() {
+                e.adopt(m);
+            }
+        }
+        Ok(Some(What::Note(Box::new(e), title)))
+    }
+
+    /// Setzt „rückgängig, wiederholt, rückgängig“ auf Gerät `d` fort, falls es dabei ist.
+    fn toggle_again(&mut self, d: usize, now: i64) -> bool {
+        let Some((id, left)) = self.toggling.remove(&d) else {
+            return false;
+        };
+        if !self.live_docs(d).contains(&id) {
+            return false;
+        }
+        if left > 1 {
+            self.toggling.insert(d, (id.clone(), left - 1));
+        }
+        self.remove_or_undo(d, &id, now)
+    }
+
+    /// Gewinner je Konflikt auf Gerät `d`. Schreibt `d` neben anderen Köpfen, wechselt er oder der
+    /// Konflikt endet.
+    fn winners(&self, d: usize) -> BTreeSet<(String, String, String, String)> {
+        self.devs[d]
+            .store
+            .sync_conflicts()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.object_kind, c.object_id, c.target, c.winner_uid))
+            .collect()
     }
 
     /// Ein zufälliger Bearbeitungsschritt auf Gerät `d` (kein Transport).
@@ -400,7 +951,25 @@ impl Run {
 
     fn try_act(&mut self, d: usize) -> bool {
         let now = self.at(d);
-        let action = self.rng.below(if self.sets { 21 } else { 19 });
+        if self.toggle_again(d, now) {
+            self.action = TOGGLE;
+            return true;
+        }
+        if self.rapid && self.rng.below(4) == 0 {
+            self.action = STALE;
+            return self.save_stale(d, now);
+        }
+        if self.focus && self.rng.coin() {
+            self.action = EDIT_CONFLICTED;
+            return self.edit_conflicted(d, now);
+        }
+        let action = if self.choices && self.rng.below(3) == 0 {
+            17
+        } else if self.absences && self.rng.coin() {
+            *self.rng.pick(&[2, 11, 11, 12, 12, 18]).unwrap()
+        } else {
+            self.rng.below(if self.sets { 21 } else { 19 })
+        };
         self.action = action;
         match action {
             19 => self.remind(d, now),
@@ -539,8 +1108,7 @@ impl Run {
                 let Some(id) = self.rng.pick(&docs).cloned() else {
                     return false;
                 };
-                self.devs[d].store.purge(&id, now).unwrap();
-                self.stats.purges += 1;
+                self.purge(d, SyncObject::Document(id), now);
                 true
             }
             // Leeres Dokument anlegen bzw. später verwerfen.
@@ -611,8 +1179,7 @@ impl Run {
                         let Some(id) = self.rng.pick(&people).cloned() else {
                             return false;
                         };
-                        self.devs[d].store.purge_person(&id, now).unwrap();
-                        self.stats.purges += 1;
+                        self.purge(d, SyncObject::Person(id), now);
                     }
                 }
                 true
@@ -626,10 +1193,21 @@ impl Run {
                 let mut uids = vec![c.winner_uid.clone()];
                 uids.extend(c.other_uids.iter().cloned());
                 let pick = self.rng.pick(&uids).cloned().unwrap();
+                let kept = (c.kind == "deleted" && pick == c.winner_uid)
+                    .then(|| self.devs[d].store.get_document(&c.object_id).unwrap());
                 if let Err(e) = self.devs[d].store.resolve_conflict(&c, &pick, now) {
                     self.fail(format!("resolve_conflict {c:?} mit {pick}: {e}"));
                 }
+                if let Some(before) = kept {
+                    let after = self.devs[d].store.get_document(&c.object_id).unwrap();
+                    if before.blocks != after.blocks {
+                        self.fail(format!(
+                            "„Behalten“ von {c:?} ändert {before:?} in {after:?}"
+                        ));
+                    }
+                }
                 self.stats.conflicts_resolved += 1;
+                self.chosen = Some(c);
                 true
             }
             // Offene Löschabfrage zufällig beantworten.
@@ -650,8 +1228,20 @@ impl Run {
 
     /// Paket von `from` an `to` (mit `limit`), auf Wunsch über eine Datei.
     fn transport(&mut self, from: usize, to: usize, limit: usize) {
-        let pkg = package_between(&self.devs[from].store, &self.devs[to].store, limit);
+        let mut pkg = package_between(&self.devs[from].store, &self.devs[to].store, limit);
+        if limit == usize::MAX {
+            // Wie die Sitzung: Auch was der Absender endgültig gelöscht hat, gilt als geschickt.
+            pkg.covers = self.devs[from].store.version_vector().unwrap();
+        }
         self.deliver(pkg, to);
+    }
+
+    /// Auf Gerät `d` ist jede offene Eingabe, die es hat, zu sehen oder wählbar (`origin`).
+    fn nothing_lost(&mut self, d: usize) {
+        match self.history.check(&self.conns[d]) {
+            Ok(n) => self.stats.coincidences = self.stats.coincidences.max(n),
+            Err(e) => self.fail(format!("{}: {e}", self.devs[d].name)),
+        }
     }
 
     fn deliver(&mut self, pkg: ChangePackage, to: usize) {
@@ -672,6 +1262,7 @@ impl Run {
             ));
         }
         self.stats.packages += 1;
+        self.nothing_lost(to);
     }
 
     /// Merkt die eigenen Protokolleinträge von Gerät `d`.
@@ -698,7 +1289,8 @@ impl Run {
             if self.trace {
                 let r = &e.record;
                 eprintln!(
-                    "    {}/{} {:?} {} rev {} hlc {} -> {:?} op={} block={} title={} del={} bases={}                      dec={} known={}",
+                    "    {}/{} {:?} {} rev {} hlc {} -> {:?} op={} block={} title={} del={} bases={} \
+                     dec={} known={} props={} text={}",
                     name,
                     e.seq,
                     e.kind,
@@ -713,6 +1305,8 @@ impl Run {
                     r.get("bases").unwrap_or(&Value::Null),
                     r.get("decision").unwrap_or(&Value::Null),
                     r.get("known").unwrap_or(&Value::Null),
+                    r.get("props").unwrap_or(&Value::Null),
+                    r.get("content").unwrap_or(&Value::Null),
                 );
             }
             self.memory.insert(
@@ -726,9 +1320,136 @@ impl Run {
         }
     }
 
+    /// Versionen des Ziels auf Gerät `d`: `uid` → (Ursprung, `seq`).
+    fn versions(&self, d: usize, target: &SyncObject) -> BTreeMap<String, (String, i64)> {
+        self.devs[d]
+            .store
+            .export_objects(std::slice::from_ref(target))
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|e| e.kind != ChangeKind::Deletion)
+            .map(|e| (e.uid, (e.origin_device, e.seq)))
+            .collect()
+    }
+
+    /// Gerät `d` löscht das Ziel ausdrücklich endgültig. Der Grabstein darf keine Version decken, die
+    /// ein anderes Gerät noch hat, `d` aber fehlt (sie würde dort ohne Frage gelöscht), außer sie
+    /// stammt von `d` selbst oder eine Löschung, die `d` schon kannte, deckt sie.
+    fn purge(&mut self, d: usize, target: SyncObject, now: i64) {
+        let mut own = self.versions(d, &target);
+        let vector = self.devs[d].store.version_vector().unwrap();
+        let mut unseen: Vec<(String, String, i64)> = Vec::new();
+        let mut elsewhere: BTreeSet<String> = BTreeSet::new();
+        for o in (0..self.devs.len()).filter(|o| *o != d) {
+            for (uid, (origin, seq)) in self.versions(o, &target) {
+                let deleted = self.devs[d]
+                    .store
+                    .deletion_covers(&target, &origin, seq)
+                    .unwrap();
+                elsewhere.insert(uid.clone());
+                if own.contains_key(&uid) || deleted {
+                    continue;
+                }
+                // Eigene Bearbeitungen hatte jedes Gerät, auch wenn sie ihm gerade fehlen.
+                if origin == self.devs[d].name {
+                    own.insert(uid, (origin, seq));
+                } else {
+                    unseen.push((uid, origin, seq));
+                }
+            }
+        }
+        for uid in own.into_keys() {
+            let last = !elsewhere.contains(&uid);
+            *self.erased.entry(uid).or_default() |= last;
+        }
+        let store = &mut self.devs[d].store;
+        match &target {
+            SyncObject::Document(id) => store.purge(id, now).unwrap(),
+            SyncObject::Person(id) => store.purge_person(id, now).unwrap(),
+        }
+        self.stats.purges += 1;
+        for (uid, origin, seq) in unseen {
+            if self.devs[d]
+                .store
+                .deletion_covers(&target, &origin, seq)
+                .unwrap()
+            {
+                self.fail(format!(
+                    "{} löscht {target:?} und deckt {uid} ({origin}/{seq}), ohne es je gehabt zu haben",
+                    self.devs[d].name
+                ));
+            }
+        }
+        let cautious = vector.iter().any(|(origin, &seq)| {
+            !self.devs[d]
+                .store
+                .deletion_covers(&target, origin, seq)
+                .unwrap()
+        });
+        // Eine gehaltene leere Notiz bekommt keinen Grabstein.
+        let tombstone = self.devs[d].store.version_vector().unwrap() != vector;
+        self.stats.cautious_purges += usize::from(cautious && tombstone);
+    }
+
+    /// `to` fragt `from` wie die Sitzung, sobald beide denselben Stand haben: jedes Ziel einzeln,
+    /// danach gilt `from` nach einer möglichen Lücke als gefragt.
+    fn ask(&mut self, from: usize, to: usize) {
+        let name = self.devs[from].name.clone();
+        let requests = self.devs[to].store.objects_to_request(&name).unwrap();
+        let now = self.at(to);
+        for r in requests {
+            self.stats.requests += 1;
+            let pkg = self.devs[from]
+                .store
+                .export_objects(std::slice::from_ref(&r.object))
+                .unwrap();
+            let report = match self.devs[to].store.import_repair(&pkg, now) {
+                Ok(report) => report,
+                Err(e) => self.fail(format!("Antwort von {name}: {e}")),
+            };
+            self.nothing_lost(to);
+            if let Some(gap) = r.gap.filter(|_| report.ahead == 0) {
+                self.devs[to]
+                    .store
+                    .mark_asked(&r.object, &gap, &name)
+                    .unwrap();
+            }
+        }
+    }
+
+    /// Eine Sitzung unter den verbundenen Paaren: erst der Paketstrom, dann die Wünsche. Was danach
+    /// noch gewünscht ist, konnte keine verbundene Gegenstelle liefern.
+    fn session(&mut self, pairs: &[(usize, usize)]) {
+        for &(from, to) in pairs {
+            self.transport(from, to, usize::MAX);
+        }
+        for &(from, to) in pairs {
+            // Steht zwischen beiden noch etwas aus, fragt die Sitzung nicht.
+            let (a, b) = (&self.devs[from].store, &self.devs[to].store);
+            if a.version_vector().unwrap() == b.version_vector().unwrap() {
+                self.ask(from, to);
+            }
+        }
+        let connected: BTreeSet<usize> = pairs.iter().map(|p| p.1).collect();
+        for d in connected {
+            let left = self.devs[d].store.wanted_objects().unwrap();
+            self.devs[d].store.mark_unservable(&left).unwrap();
+        }
+    }
+
     fn step(&mut self) {
         self.tick();
         let n = self.devs.len();
+        if self.absences && self.links.below(8) == 0 {
+            let a = self.links.below(n);
+            let b = (a + 1 + self.links.below(n - 1)) % n;
+            if self.trace {
+                eprintln!("t={} Sitzung dev-{a} dev-{b}", self.now - T0);
+            }
+            self.session(&[(a, b), (b, a)]);
+            return;
+        }
         let d = self.rng.below(n);
         // Etwa jeder vierte Schritt ist ein Paket.
         if self.rng.below(4) == 0 {
@@ -745,7 +1466,34 @@ impl Run {
             }
             self.transport(d, to, limit);
         } else {
+            let before = self.winners(d);
+            let known = origin::before(&self.conns[d]);
+            self.chosen = None;
+            self.stale.clear();
+            if self.rapid {
+                self.open_editor(d);
+            }
             self.act(d);
+            let choice = self.chosen.take();
+            let stale = std::mem::take(&mut self.stale);
+            if self.trace && self.action == STALE {
+                for s in &stale {
+                    eprintln!(
+                        "    alt {:?}: {:?} -> {:?} ({:?})",
+                        s.object, s.was, s.sent, s.known
+                    );
+                }
+            }
+            let c = &self.conns[d];
+            if let Err(e) = self.history.record(c, &known, choice.as_ref(), &stale) {
+                self.fail(e);
+            }
+            self.nothing_lost(d);
+            // 2–10: Blöcke und Metadaten, 15: Person (nicht Wählen, Löschen und Papierkorb).
+            if matches!(self.action, 2..=6 | 8..=10 | 15 | EDIT_CONFLICTED) {
+                let after = self.winners(d);
+                self.stats.edits_beside_conflict += before.difference(&after).count();
+            }
             if self.trace {
                 eprintln!("t={} dev-{d} Aktion {}", self.now - T0, self.action);
             }
@@ -760,41 +1508,23 @@ impl Run {
             .collect()
     }
 
-    fn wanted(&self) -> Vec<Vec<SyncObject>> {
-        self.devs
-            .iter()
-            .map(|d| d.store.wanted_objects().unwrap())
-            .collect()
-    }
-
-    /// Abgleichen bis zur Ruhe: keine offene Frage, Wurzeln und gewünschte Objekte über eine
-    /// ganze Runde unverändert. (Ein Wunsch, den niemand bedienen kann, ist stabil, keine Unruhe:
-    /// siehe R9 im Report.)
+    /// Abgleichen bis zur Ruhe: keine offene Frage, nichts mehr zu erfragen, Wurzeln über eine ganze
+    /// Runde unverändert. In der ersten Runde ist nur ein Teil der Paare verbunden.
     fn settle(&mut self) {
         let n = self.devs.len();
-        let mut prev: Option<(Vec<String>, Vec<Vec<SyncObject>>)> = None;
-        for _ in 0..MAX_ROUNDS {
+        let mut prev: Option<Vec<String>> = None;
+        for round in 0..MAX_ROUNDS {
             self.stats.rounds += 1;
             self.tick();
+            let mut pairs = Vec::new();
             for from in 0..n {
-                for to in 0..n {
-                    if from != to {
-                        self.transport(from, to, usize::MAX);
+                for to in from + 1..n {
+                    if round > 0 || self.links.coin() {
+                        pairs.extend([(from, to), (to, from)]);
                     }
                 }
             }
-            for d in 0..n {
-                let wanted = self.devs[d].store.wanted_objects().unwrap();
-                if wanted.is_empty() {
-                    continue;
-                }
-                for o in 0..n {
-                    if o != d {
-                        let pkg = self.devs[o].store.export_objects(&wanted).unwrap();
-                        self.deliver(pkg, d);
-                    }
-                }
-            }
+            self.session(&pairs);
             let mut asked = false;
             for d in 0..n {
                 let qs = self.devs[d].store.purge_questions().unwrap();
@@ -811,8 +1541,9 @@ impl Run {
                     self.remember(d);
                 }
             }
-            let state = (self.roots(), self.wanted());
-            if !asked && prev.as_ref() == Some(&state) {
+            let state = self.roots();
+            let open = self.devs.iter().any(|d| d.store.requests_open().unwrap());
+            if round > 0 && !asked && !open && prev.as_ref() == Some(&state) {
                 return;
             }
             prev = Some(state);
@@ -879,16 +1610,24 @@ impl Run {
             if held == present.len() {
                 continue;
             }
-            // Regel R11: Eine Version, die auf keinem Gerät mehr steht, ist nur dann zu Recht
-            // weg, wenn auf jedem Gerät ein Grabstein oder eine Antwort „löschen“ ihres Ziels sie
-            // deckt (endgültiges Löschen ist eine ausdrückliche Entscheidung). Ein späteres,
-            // gewinnendes „behalten“ holt nur zurück, was noch existiert. Eine Version, die keine
-            // Löschentscheidung deckt, geht nie verloren.
-            if held == 0
-                && conns
-                    .iter()
-                    .all(|c| covered_by_record(c, &m.target, &m.origin, m.seq))
-            {
+            // Ein Gerät, das sie hatte, hat das Ziel ausdrücklich endgültig gelöscht: Entweder stand sie
+            // nur noch dort (der Grabstein deckt sie nicht immer, siehe `tombstone_known`), oder ein
+            // Löschdatensatz deckt sie auf allen Geräten.
+            let excused = |last: &bool| {
+                *last
+                    || conns
+                        .iter()
+                        .all(|c| covered_by(c, m, "decision IS NOT 'keep'"))
+            };
+            if held == 0 && self.erased.get(uid).is_some_and(excused) {
+                continue;
+            }
+            // Regel R11: Eine Version, die auf keinem Gerät mehr steht und die kein löschendes Gerät
+            // hatte, ist nur dann zu Recht weg, wenn auf jedem Gerät eine Antwort „löschen“ auf eine
+            // Löschabfrage ihres Ziels sie deckt. Ein Grabstein allein genügt nicht: Er behauptet
+            // nichts, was sein Gerät nie sah. Ein späteres, gewinnendes „behalten“ holt nur zurück,
+            // was noch existiert.
+            if held == 0 && conns.iter().all(|c| covered_by(c, m, "decision = 'purge'")) {
                 // Nur für die Statistik: Ist die Löschung noch gültig, oder wurde sie aufgehoben
                 // – durch R9 (Antworten „behalten“ und „löschen“ auf dieselbe Löschung) oder
                 // durch ein schlichtes „behalten“?
@@ -915,7 +1654,9 @@ impl Run {
                 present.len()
             ));
         }
-        // (e) Mengen: gleiche sichtbare Zeilen.
+        // (e) Keine Eingabe still verloren.
+        self.nothing_lost(0);
+        // (f) Mengen: gleiche sichtbare Zeilen.
         if self.sets {
             let visible = |c: &rusqlite::Connection| -> Vec<String> {
                 c.prepare(
@@ -956,22 +1697,19 @@ impl Run {
     }
 }
 
-/// Deckt irgendein Löschdatensatz des Ziels (Grabstein oder Antwort) den Eintrag `(origin, seq)`?
-fn covered_by_record(
-    c: &rusqlite::Connection,
-    target: &SyncObject,
-    origin: &str,
-    seq: i64,
-) -> bool {
-    let (kind, id) = match target {
+/// Deckt ein Löschdatensatz des Ziels, auf den `which` zutrifft, die Version?
+fn covered_by(c: &rusqlite::Connection, m: &Remembered, which: &str) -> bool {
+    let (kind, id) = match &m.target {
         SyncObject::Document(id) => ("document", id),
         SyncObject::Person(id) => ("person", id),
     };
     c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sync_deletions, json_each(known) j \
-         WHERE target_kind = ?1 AND target_id = ?2 AND (decision IS NULL OR decision = 'purge') \
-         AND j.key = ?3 AND j.value >= ?4)",
-        rusqlite::params![kind, id, origin, seq],
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM sync_deletions, json_each(known) j \
+             WHERE target_kind = ?1 AND target_id = ?2 AND {which} \
+             AND j.key = ?3 AND j.value >= ?4)"
+        ),
+        rusqlite::params![kind, id, m.origin, m.seq],
         |r| r.get::<_, bool>(0),
     )
     .unwrap()
@@ -993,8 +1731,8 @@ fn r9_pattern(c: &rusqlite::Connection, target: &SyncObject) -> bool {
     .unwrap()
 }
 
-pub fn run_seed(seed: u64, devices: usize, via_files: bool, sets: bool) -> Stats {
-    let mut run = Run::new(seed, devices, via_files, sets);
+pub fn run_seed(seed: u64, devices: usize, via_files: bool, mode: Mode) -> Stats {
+    let mut run = Run::new(seed, devices, via_files, mode);
     for _ in 0..STEPS {
         run.step();
     }
@@ -1004,8 +1742,8 @@ pub fn run_seed(seed: u64, devices: usize, via_files: bool, sets: bool) -> Stats
     std::mem::take(&mut run.stats)
 }
 
-/// Seeds eines Tests: `base + 0..n`. `WEILE_SYNC_SEED` wählt genau einen (vollständigen) Seed,
-/// wie ihn die Fehlermeldung nennt; er läuft nur im Test, zu dessen Seed-Raum er gehört.
+/// Seeds eines Tests: `base + 0..n`, verschoben um `WEILE_SYNC_OFFSET`. `WEILE_SYNC_SEED` wählt genau einen
+/// (vollständigen) Seed, wie ihn die Fehlermeldung nennt; er läuft nur im Test, zu dessen Seed-Raum er gehört.
 fn seeds(base: u64, default: u64) -> Vec<u64> {
     if let Some(one) = std::env::var("WEILE_SYNC_SEED")
         .ok()
@@ -1021,26 +1759,45 @@ fn seeds(base: u64, default: u64) -> Vec<u64> {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(default);
-    (base..base + n).collect()
+    let offset = std::env::var("WEILE_SYNC_OFFSET")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    (base + offset..base + offset + n).collect()
 }
 
 /// Läuft alle Seeds durch, sammelt die gescheiterten und meldet sie am Ende gemeinsam.
-pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool) -> Stats {
+pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> Stats {
     let start = Instant::now();
     let mut total = Stats::default();
     let mut failed = Vec::new();
-    // Eigene Seed-Räume je Geräteanzahl, mit Mengen getrennt.
-    let space = devices as u64 + if sets { 10 } else { 0 };
+    // Eigene Seed-Räume je Geräteanzahl, mit Mengen und mit Konflikten getrennt.
+    let space = devices as u64
+        + match mode {
+            Mode::Plain => 0,
+            Mode::Sets => 10,
+            Mode::Conflicts => 20,
+            Mode::Absences => 30,
+            Mode::Rapid => 40,
+            Mode::Choices => 50,
+        };
     for seed in seeds(SEED_SPACE * space, default_seeds) {
-        match catch_unwind(AssertUnwindSafe(|| run_seed(seed, devices, false, sets))) {
+        match catch_unwind(AssertUnwindSafe(|| run_seed(seed, devices, false, mode))) {
             Ok(s) => {
                 total.seeds += s.seeds;
                 total.rounds += s.rounds;
                 total.packages += s.packages;
                 total.conflicts_resolved += s.conflicts_resolved;
+                total.edits_beside_conflict += s.edits_beside_conflict;
+                total.stale_saves += s.stale_saves;
+                total.stale_merged += s.stale_merged;
+                total.stale_anew += s.stale_anew;
                 total.questions_answered += s.questions_answered;
                 total.purges += s.purges;
+                total.requests += s.requests;
+                total.cautious_purges += s.cautious_purges;
                 total.remembered += s.remembered;
+                total.coincidences += s.coincidences;
                 total.r9_cases += s.r9_cases;
                 total.keep_lifted += s.keep_lifted;
                 total.reminders += s.reminders;
@@ -1052,13 +1809,20 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool) -> S
     }
     println!(
         "{name}: {} Seeds in {:.1?}, {} Runden, {} Pakete, {} Konflikte aufgelöst, \
+         {} Bearbeitungen neben anderen Köpfen, \
+         {} aus altem Stand gespeichert ({} mit Fremdem, {} neu angesetzt), \
          {} Löschabfragen beantwortet, {} endgültig gelöscht, {} Versionen gemerkt, \
-         {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} doppelte Mengenschlüssel",
+         {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} doppelte Mengenschlüssel, \
+         {} Anfragen, {} vorsichtige Grabsteine, {} gleiche Werte unabhängig eingegeben",
         total.seeds,
         start.elapsed(),
         total.rounds,
         total.packages,
         total.conflicts_resolved,
+        total.edits_beside_conflict,
+        total.stale_saves,
+        total.stale_merged,
+        total.stale_anew,
         total.questions_answered,
         total.purges,
         total.remembered,
@@ -1066,8 +1830,17 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, sets: bool) -> S
         total.keep_lifted,
         total.reminders,
         total.mail_imports,
-        total.set_duplicates
+        total.set_duplicates,
+        total.requests,
+        total.cautious_purges,
+        total.coincidences
     );
     assert!(failed.is_empty(), "{name}: gescheiterte Seeds {failed:?}");
+    // Hingenommen, aber selten (gemessen etwa 1 in 700 Seeds): Häuft es sich, verdeckt die Ausnahme einen Fehler.
+    assert!(
+        total.coincidences <= 1 + total.seeds / 100,
+        "{name}: {} gleiche Werte unabhängig eingegeben",
+        total.coincidences
+    );
     total
 }

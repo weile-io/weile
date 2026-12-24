@@ -458,8 +458,6 @@ order; details in the sections named.
   peers. See 2l for an attachment that is reused at about the same time.
 - `covers` in incoming packages is trusted without a check against the delivered `seq` values
   (stage 3a hardened the import; see 2l for what remains).
-- The purge question's title can be empty on a device that only holds hidden versions; the UI
-  needs a placeholder (stage 4).
 - The property tests (150 and 60 seeds) take about 58 s serially in debug, close to the 60 s
   target; `WEILE_SYNC_SEEDS` adjusts.
 - **Spec 4.10/4.11: done in stage 3a** (union of `event_notes`, `mail_imports` and
@@ -478,11 +476,11 @@ order; details in the sections named.
   replacement keeps its object (stage 3).
 - `discard_if_empty` now only discards held notes. Empty notes left over from before the sync
   migration (never held) are no longer swept at start-up; they stay as empty notes.
-- **Conflict rows are per block, not per field (stage 4, conflict UI):** with three concurrent
+- **Conflict rows are per block, not per field (still so after stage 4):** with three concurrent
   heads, picking a version that did not touch a disputed field settles that field for the
   merged winner without asking. Likewise a `deleted` conflict shadows field conflicts among the
   live heads, and resolving it settles them implicitly. Nothing is lost (history keeps all
-  versions), but the UI should offer per-field choices or keep a residual conflict row.
+  versions), but the dialog should offer per-field choices or keep a residual conflict row.
 
 ## 2l. Sync between devices, stage 3a (network core): not verified
 
@@ -606,16 +604,19 @@ order; details in the sections named.
   five checks nobody waited longer than 0.15 ms for the library (decision V3). Still under its lock:
   `missing_attachments` after every import (0.07 s), and reading and importing records when a check
   really repairs something. Without WAL (some network drives) everything runs under the lock.
-- **Known limits until stage 4:** see "Stage 4 has to bring" below. An open note overwrites what
-  arrived from the other device with its next save (V1); only the history keeps it (a version of another
-  device is always a point there). If a change arrives while the user is typing, the save can come before
-  the notice, so that none appears.
-- **Open deletion questions** are left out of the check on all devices until they are answered (stage 4),
+- **Open deletion questions** are left out of the check on all devices until they are answered,
   together with attachments used only there. If a device lost a part of the versions such a question is
   about, the check would not notice until then. The same if it lost **all** versions the deletion did not
   know and has no others: it then shows no question while the other device shows one, and the check says
   equal until the question is answered. After "keep" on a device that already cleaned up the
   attachment, its record comes back with the next repair, not at once.
+- **Answer "delete" covers more than a deletion (core, `deletion.rs`, `write_record`):** a deletion records only what this
+  device has really seen of the note (`tombstone_known`), the answer "delete" to a question records its whole version
+  vector (`vector_of`). With four devices an edit can therefore be deleted without its author ever seeing a question. Not
+  changed; the confirmation says "possibly changes that have not arrived here yet".
+- **Text kept in a note window** is unknown to the main window (each window has its own memory): a deletion there is not held up
+  by it, and it is gone when that window closes. "Open in main window" keeps the window open then; closing it by its frame or
+  with "Close" in the note does not ask, like quitting.
 - **Accepted (rulings):**
   - R13: a library used alternately by two installations loses its pairing at each change (2l).
   - R17: two equally new, never edited copies of a library share device ID and key. "Create new key"
@@ -674,16 +675,110 @@ order; details in the sections named.
 - **Deferred, tests:** the 100 and 400 ms margins in the liveness tests are tight (raise them if CI is
   flaky); the last check right before a session starts has no test of its own; losing the mDNS
   subscription after an event flood is only tested in parts.
-- **Stage 4 has to bring:**
-  1. Protection of open notes (V1, spec section 6): save, import, reload with cursor and scroll
-     position, never losing input. Events may name documents that did not change, so compare first.
-  2. Then sync in PROD: `Env::sync_available`, remove the notices about the test version, check the
-     macOS and Windows points above first.
-  3. The dialogs for conflicts and deletion questions (spec 4 and 10; so far only numbers, see 2k for
-     the per-field question and the empty title).
-  4. "Is being loaded from …" in the attachment block (spec 4.8); until then it shows its error state,
-     and the file appears when the note is opened again.
-  5. Repair stage 3, "take <device>'s state", for entries that still differ after a check.
+- **Still to come:**
+  1. Sync in PROD: `Env::sync_available`, remove the notices about the test version. First the full run of
+     SYNC_TESTING.md on Windows and macOS, not only the steps marked ★ (at least restoring a backup and changing the network
+     too), and the user's explicit yes.
+  2. Repair stage 3, "take <device>'s state", for entries that still differ after a check. Left out
+     of stage 4 (user decision V4, 22.12.2026): the message, the diagnostic and joining again stay.
+
+## 2n. Sync between devices, stage 4 (open notes, conflicts, deletion questions): not verified
+
+- Implemented on 24.12.2026 (ARCHITECTURE.md 6.21a and 6.21d to 6.21h, UI.md 7c6), not part of a release, visible only in
+  DEV and TEST builds. Verified with automated tests, and by driving two real instances of the app (WebKitGTK) against
+  each other in the container: typing at the same time in different blocks and in the same one, a note with 1,700 blocks,
+  disconnecting, conflicts, deletion questions, note windows, attachments over a slow link, two notes for one
+  appointment, the person page. **Nothing of it on Windows or macOS**, nor with a real input method (accents by holding a key,
+  emoji, Chinese or Japanese) or over a real network: [SYNC_TESTING.md](SYNC_TESTING.md).
+- **Text can be lost on quitting (decide first):**
+  - *Failing save:* quitting while "Not saved – try again" is shown discards that text without asking, also text kept after
+    leaving a note (tried with a locked database). The same if a window does not answer within 5 s. Older behaviour; whether to
+    ask is a decision for the user. `finish_quit` (`background.rs`) knows the result of every window and is the place for it.
+    "Close" and the frame of a note window do not ask either.
+  - *Never seen as unsaved:* text in the open dialog "New task", a half-typed birthday, and what stands in an open field for a due date, a
+    link or a calendar address. Quitting waits only for a task or note whose creation has already begun. If the question is built,
+    such text should count for it.
+  - Whether an input method hands over its text when the window loses the focus (`src/lib/quit.ts`) was only tested with
+    simulated events.
+  - Quitting waits for note windows (tried on Linux, 11 of 11 with text typed just before). On Windows and macOS (⌘Q comes from the
+    menu there) not tried. Logging out, shutting down and the Dock menu do not take this path (4a).
+  - A save that never answers blocks the later ones, and the note window does not close.
+  - With "closing quits Weile", typing extremely fast (10 ms per key) and closing the window at once cut off the last 3 to 5
+    characters (3 of 3 on Linux); at 30 to 60 ms per key nothing was missing (6 of 6).
+  - Importing dropped files counts as a running save: until a large import ends, quitting takes up to 5 s, the task list
+    does not load, and opening a note in a new window waits (read in the code, not tried).
+  - If the file with the device ID cannot be written on exit and there is no error output, `eprintln!` in `library.rs`
+    panics; whether that blocks exiting is untested. The same call sits in the threads for reminders, calendars and backups.
+- **Seen in the trial run, not changed:**
+  - On the device that deleted for good, a question cannot name the note, because the title is gone there. It says so and gives the
+    time of the deletion; two notes deleted within the same minute look the same. The message afterwards only counts them.
+  - Typing several times in a place that is already in conflict can give several versions of the same device to choose from.
+  - The same calendar added on both devices becomes one; the device whose subscription goes shows no events until its next
+    fetch (up to 30 minutes, or "Fetch now").
+  - Linux: a video does not play in the note (media error 4 for `weile-file://`). This is a limit of WebKitGTK for own
+    schemes: a minimal program without any code of Weile fails the same way. That it works on Windows and macOS is only assumed:
+    SYNC_TESTING step 14.
+- **Merging, rare cases where a value wins without a question** (all devices end up equal; except for deletions the other
+  value stays in the stored history):
+  - Both devices enter the same value independently while one of them coalesces: a later change can win unmarked.
+  - A tick that already stood there, saved together with new text, while the other device unticks unaware: unticked.
+    Ticked and unticked there, only text saved here, then ticked here: ticked. A title taken back there (ARCHITECTURE 6.21a).
+  - Three or more devices: a cut-off package, "Keep" and a second deletion by a device that never saw an edit can delete that
+    edit without a question. The same if an empty new note was held back in between (`held.rs`, untested).
+  - After "Keep", own versions that the device had deleted for good and not yet fetched again can go with a second permanent
+    deletion, without a question. Accepted: the same user had them and deleted them.
+  - Undoing the deletion of a block brings its conflict back, but not a question "deleted or edited" that was open at that
+    moment: the deletion decided it.
+  - Text the deleting device knew can go if it undoes or retypes while the other device answers "Keep".
+  - Editing a version that was deleted elsewhere can bring back an older value of a field nobody touched (e.g. the type).
+- **Merging, a question too many:** typing on in a text the other device is writing at that moment (within 30 s); a second
+  window of the same device that ticks an old state; pairing or a new device ID while an editor is open; a tick, a
+  due date and the tick taken back in the task list before the open window saves (`open_docs.rs`); a settled conflict can
+  return if both devices deleted the block and one undoes it. Without pairing: one window deletes a block, the other edits it.
+- **Order of blocks:** never marked. An outdated order can win; with three devices, a move can be undone
+  if a block was deleted on one and edited on another device; clocks more than some minutes apart can prefer a made-up
+  order after "Keep". Texts are not affected.
+- **History:** while the question "deleted or edited" is open and the edit is older than the deletion, the block stands in the
+  note but not in the newest point (`document_at` goes by time); restoring that point removes it, its text stays in the point of the
+  edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion. With clocks hours apart, the
+  newest point can show a paragraph that was deleted (older behaviour, seen in a random test at 10 hours).
+- **Cost of deletions:** the sync status goes through every note and person ever deleted for good (`purge_questions` in
+  `deletion.rs`), so it slows down as they add up: measured 54 ms with 1,000 of them, 217 ms with 4,000.
+- **Two versions of Weile in one group:** while one device still runs the build before stage 4, an open note there overwrites what
+  arrives. Both must be updated before the same note is edited on both, and no device should be paired anew before that. Weile
+  does not check it; SYNC_TESTING.md and the changelog say so.
+- **Merging, technical:** an older build used in between on the same library leaves results of the old rules until the next import
+  (`merge_rule` is already set). A device that joins gets a copy without it, so it merges again after its update. A repair can run although own requests are still open (`check.rs`; sent twice, nothing lost).
+  Unchecked: whether a complete clone of a computer can pair with the original. Not measured: saves with an outdated mark without pairing. The comment
+  on the known versions in `deletion.rs` is not true for first versions from migration 0016. No test for
+  `removed_by` returning `None`, nor for `notify_changed` after a decision.
+- **Open note, limits:** if foreign text arrives inside something typed here, that one step can no longer be undone. If undo
+  brings back several deleted blocks at once and one has returned from the other device meanwhile, both are shown.
+  Undo never takes back a choice between versions; after one it can bring a deleted word into the chosen version (visible).
+  Changes from elsewhere wait, without a time limit or a hint, while a menu (`#`, `@`, `/`, emoji, block menu), an input field (date, link, file) or a
+  drag is open. An answer to a save that is replaced by a load can leave a block visible
+  that was deleted or unticked there although "Saved" is shown (`Editor.tsx`, `liveMerge.ts`; not seen in the trial run). A task
+  ticked in the list and then deleted here while saving fails comes back. `checked` on a paragraph is invisible.
+- **Open person, limits:** no visible save state (an error message and automatic retry only, as before). A second save in rare cases.
+  The focus is lost if the row with the cursor was removed there. A field changed again during a save while the window
+  closes abruptly can leave one own older value to choose from. Spaces around an email address stay until the field is left.
+- **Text kept after a failed save:** in a note window, "Copy text" does not release it if the note was deleted for good
+  elsewhere (closing works). "Connect to a device" refuses while such text exists and offers
+  no "Discard". Typing during a slow save can show "could not be saved" although it was; the same when typing on during "move to trash". Moving a note to the trash in a
+  note window closes it without asking (unverified). No tests for the reset after a refused move to the main window and for
+  the order of saving and checking.
+- **Messages:** "back from the trash" is lost if the app quits within the second in which it is collected, and other messages if sync
+  stops while reading fails. A view from before trashing and restoring is still accepted if nothing else changed. A new
+  block from elsewhere that was also edited here in a second window reads "Changed in another window".
+- **Files:** the hint cannot say whether the other device has the file. If there is no space for it here, the connection
+  ends with an error (shown in the view "Sync") and is tried again at growing intervals, up to a minute; the hint then changes
+  between "being loaded" and "missing" without the reason. After adding a missing file again by hand, the hint stays until the
+  note is reopened. Short hints keep empty lines on narrow screens; a much longer device name makes the hint grow.
+- **Notes for one appointment:** if the other note is renamed, its old title stays in the menu until the next message
+  about notes or calendars. `discard_if_empty` sends no message, so a discarded empty note stays listed until then.
+- **Small things in the interface:** the buttons of the dialog jump at 400 px with long names; places of a person are ordered by the internal
+  name of the field; printing shows the line "changed on two devices"; every write of an AI agent reloads the
+  status (50 writes, 50 loads).
 
 ## 3. Platforms and distribution
 
@@ -825,12 +920,14 @@ order; details in the sections named.
 - **macOS: quitting via the Dock menu, logging out or shutting down** goes through `terminate:`
   and does not wait for saving. Up to 0.8 s of typing may then be missing (training knowledge and
   tao source code, not tried).
-- **Windows not operated:** left click on the tray icon, right-click menu. Whether logging out or
-  shutting down is delayed by the intercepted close has not been checked.
+- **Windows not operated:** left click on the tray icon, right-click menu.
+- **Windows: logging out or shutting down** ends the process at once, without saving: tao 0.38 answers `WM_ENDSESSION` with
+  `std::process::exit(0)` and ignores `WM_QUERYENDSESSION` (`event_loop.rs`; read in the source, not tried). Up to 0.8 s of typing
+  may then be missing.
 - **If the AppIndicator library is missing on Linux,** the app checks beforehand (the same four
   file names as `libappindicator-sys` 0.10.0) and only logs one line; the panic remains caught as
   a fallback. Verified under Xvfb with and without the package installed.
-- **Quitting waits at most 3 s** for saving; if it takes longer (very large documents, hung
+- **Quitting waits at most 5 s** for saving; if it takes longer (very large documents, hung
   frontend), it quits anyway.
 - **Snap/Flatpak:** single instance needs additional D-Bus permissions there (plugin docs). No
   such packages are built at the moment.

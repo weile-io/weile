@@ -19,16 +19,21 @@ pub fn flatten(blocks: &[Block]) -> (Vec<FlatBlock>, Vec<StructureNode>) {
     (flat, structure)
 }
 
+/// Inhalt eines Blocks ohne seine Kinder.
+pub(crate) fn flat(b: &Block) -> FlatBlock {
+    FlatBlock {
+        id: b.id.clone(),
+        kind: b.kind.clone(),
+        props: canonical(&b.props),
+        content: b.content.as_ref().map(canonical),
+    }
+}
+
 fn flatten_into(blocks: &[Block], flat: &mut Vec<FlatBlock>) -> Vec<StructureNode> {
     blocks
         .iter()
         .map(|b| {
-            flat.push(FlatBlock {
-                id: b.id.clone(),
-                kind: b.kind.clone(),
-                props: canonical(&b.props),
-                content: b.content.as_ref().map(canonical),
-            });
+            flat.push(self::flat(b));
             StructureNode {
                 id: b.id.clone(),
                 children: flatten_into(&b.children, flat),

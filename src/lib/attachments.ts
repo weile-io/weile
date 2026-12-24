@@ -1,4 +1,5 @@
 // Anhänge (F23): Regeln ohne BlockNote-Abhängigkeit (der Editor wird nachgeladen).
+import type { AttachmentState } from '../api/types';
 
 /** Präfix der Block-URL für Anhänge (wie `attachments::URL_PREFIX` in Rust). */
 export const ATTACHMENT_PREFIX = 'attachment:';
@@ -42,12 +43,16 @@ export function attachmentBlock(added: { url: string; attachment: { mime: string
 export const hashOf = (url: string) => (url.startsWith(ATTACHMENT_PREFIX) ? url.slice(ATTACHMENT_PREFIX.length) : null);
 
 
-/** Anzeige und Öffnen von Anhängen; setzt die App (Desktop: eigenes Protokoll, Browser: Blob). */
+/** Anzeige und Öffnen von Anhängen; setzt jedes Fenster mit `useAttachmentHost` (Desktop: eigenes Protokoll, Browser: Blob). */
 export const attachmentHost = {
   /** `attachment:<hash>` → URL zum Anzeigen; andere URLs unverändert. */
   url: (u: string) => u,
   /** Im zugehörigen Programm öffnen. */
   open: async (_hash: string): Promise<void> => {},
+  /** Ist die Datei hier? */
+  state: (_hash: string): Promise<AttachmentState> => Promise.reject(new Error('attachmentHost')),
+  onArrived: (_handler: (hash: string) => void): (() => void) => () => {},
+  onSyncChanged: (_handler: () => void): (() => void) => () => {},
 };
 
 /** Zeitpunkt aus EXIF (`2024-07-14T18:22:05` = Ortszeit, oder mit Versatz) in ms; `null` bei Unsinn. */

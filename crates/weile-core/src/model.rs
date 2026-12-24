@@ -1,5 +1,7 @@
 //! Datentypen: BlockNote-Blöcke (wie sie das Frontend schickt) und die API-Typen des Kerns.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -130,7 +132,65 @@ pub struct Document {
     pub blocks: Vec<Block>,
 }
 
+/// Was die Oberfläche von einem Objekt gesehen hat, als undurchsichtige Marke (JSON wie `bases`, siehe
+/// `sync::basis`). Der Aufrufer reicht sie unverändert zurück.
+pub type Heads = String;
+
+/// Marken eines Dokuments, wie es angezeigt ist.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentHeads {
+    pub meta: Heads,
+    pub structure: Heads,
+    /// Je Block-ID.
+    pub blocks: BTreeMap<String, Heads>,
+}
+
+/// Ein seit dem Ausgangsstand bearbeiteter oder entfernter Block.
+///
+/// `heads` und `before` sind ein Paar: Sie beschreiben denselben Stand und werden nur zusammen ersetzt, aus dem Laden,
+/// aus `SaveResult::merged` oder nach `SaveResult::saved`. Eine alte Marke mit neuem `before` beschriebe einen Stand, den
+/// es nie gab; dann kann eine Eingabe still verloren gehen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EditedBlock {
+    pub id: String,
+    /// `None`: Den Block gab es im Ausgangsstand nicht.
+    pub heads: Option<Heads>,
+    /// Was der Editor davor zeigte (`children` zählt nicht); `None`: hier neu angelegt oder wieder eingefügt.
+    pub before: Option<Block>,
+}
+
+/// Der Stand, von dem eine Speicherung ausging. Jede Marke gehört zu dem Inhalt, der mit ihr geladen oder gespeichert
+/// wurde (siehe `EditedBlock`); das gilt auch für `structure` und die Reihenfolge, von der der Editor ausging.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SaveBase {
+    pub meta: Heads,
+    pub edited: Vec<EditedBlock>,
+    pub removed: Vec<EditedBlock>,
+    /// `None`: Reihenfolge und Einrückung hier nicht geändert.
+    pub structure: Option<Heads>,
+}
+
+/// Der Stand nach einer Speicherung, wenn er vom Gesendeten abweicht.
+///
+/// `title` und `heads.meta` sind ein Paar wie Block und Marke: beide übernehmen oder, solange hier am Titel geschrieben
+/// wird, den alten Titel mit seiner alten Marke behalten.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MergedDocument {
+    pub title: String,
+    pub blocks: Vec<Block>,
+    pub heads: DocumentHeads,
+}
+
+/// Die Felder ab `saved` füllt nur eine Speicherung mit Ausgangsstand.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SaveResult {
@@ -138,6 +198,27 @@ pub struct SaveResult {
     pub updated: Vec<String>,
     pub deleted: Vec<String>,
     pub structure_changed: bool,
+    /// Die Marken für die nächste Bearbeitung, falls der Editor bei seinem Inhalt bleibt. Jede bildet mit dem Gesendeten
+    /// das neue Paar `heads`/`before`: `before` ist, was gesendet wurde (bei einem gelöschten Block nichts), nicht, was
+    /// inzwischen im Editor steht. Genannt ist jeder geschriebene (auch gelöschte) Block und jeder bearbeitete, für den
+    /// nichts zu schreiben war, wenn die Marke in `SaveBase` schon die jetzige war.
+    ///
+    /// Stand die Eingabe durch eine Fassung da, die der Editor nicht kennt, fehlt der Block hier: Mit deren Marke gölte
+    /// ein hier ebenfalls gesetzter Haken nicht mehr als Eingabe und ginge mit, wenn das andere Gerät seinen zurücknimmt.
+    /// Der Editor behält dann Marke **und** `before` und schickt seine Änderung wieder mit. Fehlt ein gelöschter Block,
+    /// gab es ihn schon nicht mehr: Er behält die Marke, `before` wird `None`; wieder eingefügt ist er eine neue Eingabe.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<BTreeMap<String, Heads>>"))]
+    pub saved: BTreeMap<String, Heads>,
+    /// Dasselbe für die Reihenfolge, falls sie geschrieben wurde. Fehlt sie, behält der Editor die alte Marke **und** die
+    /// alte Reihenfolge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub saved_structure: Option<Heads>,
+    /// Der neue Stand mit seinen Marken, falls er vom Gesendeten abweicht. Blöcke und Marken nur zusammen übernehmen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub merged: Option<MergedDocument>,
 }
 
 impl SaveResult {

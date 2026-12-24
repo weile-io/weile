@@ -565,6 +565,7 @@ pub const SHARED_SETTINGS: &[&str] = &[
 pub const LIBRARY_SETTINGS: &[&str] = &[
     crate::LIBRARY_ID_SETTING,
     crate::store::DERIVED_VERSION_KEY,
+    crate::sync::materialize::MERGE_RULE_KEY,
     device::LAST_DEVICE_SETTING,
 ];
 

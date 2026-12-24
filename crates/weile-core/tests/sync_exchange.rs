@@ -37,12 +37,33 @@ fn tmp() -> TempDir {
     TempDir(d)
 }
 
+/// Eine Gegenstelle: Die Geräte dieser Tests sind gekoppelt (zählt beim Zusammenfassen). Kopien
+/// übernehmen die Zeile.
+fn pair_with_someone(s: &mut Store) {
+    s.add_sync_peer(&SyncPeer {
+        device_id: "dev-x".into(),
+        name: "x".into(),
+        fingerprint: "f".repeat(64),
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 0,
+        paired_at: 1,
+        last_check: None,
+    })
+    .unwrap();
+}
+
 fn store_a() -> Store {
     let mut a = Store::open_in_memory()
         .unwrap()
         .with_device("dev-a")
         .unwrap();
     a.ensure_library_id().unwrap();
+    pair_with_someone(&mut a);
     a
 }
 
@@ -989,9 +1010,8 @@ fn integrity_problems_detects_damaged_index() {
 
 // ------------------------------------------------------------------ Regressionen (Task 11)
 
-/// Eigenschaftstest, Seed 2000049: Eine lokale Bearbeitung der Metadaten nennt alle Köpfe als
-/// Basis und beendet damit einen Titelkonflikt. Auf dem bearbeitenden Gerät blieb die
-/// Konfliktzeile stehen, drüben nicht.
+/// Eigenschaftstest, Seed 2000049: Nach einer lokalen Bearbeitung der Metadaten zeigen beide
+/// Geräte denselben Titelkonflikt. Seit Etappe 4 bleibt er dabei offen (Abweichung 1).
 #[test]
 fn regression_seed_2000049() {
     let (_d, mut a, mut b) = pair();
@@ -1001,11 +1021,15 @@ fn regression_seed_2000049() {
     b.set_title(&id, "Titel B", T0 + 3 * MIN).unwrap();
     sync(&a, &mut b).unwrap();
     sync(&b, &mut a).unwrap();
-    assert_eq!(a.sync_conflicts().unwrap().len(), 1);
+    let before = a.sync_conflicts().unwrap();
+    assert_eq!(before.len(), 1);
     a.set_anchor(&id, T0 - DAY, TZ, T0 + 4 * MIN).unwrap();
-    assert!(a.sync_conflicts().unwrap().is_empty());
+    let after = a.sync_conflicts().unwrap();
+    assert_eq!(after.len(), 1);
+    assert_ne!(after[0].winner_uid, before[0].winner_uid);
+    assert_eq!(after[0].other_uids, before[0].other_uids);
     sync(&a, &mut b).unwrap();
-    assert!(b.sync_conflicts().unwrap().is_empty());
+    assert_eq!(b.sync_conflicts().unwrap(), after);
     assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
 }
 
@@ -1035,18 +1059,22 @@ fn regression_seed_2000042() {
     assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
 }
 
-/// Seed 2000047: Eine Personenänderung nach einem Feldkonflikt nennt alle Köpfe; die
-/// Konfliktzeile blieb auf dem ändernden Gerät stehen.
+/// Seed 2000047: Nach einer Personenänderung zeigen beide Geräte denselben Feldkonflikt. Seit
+/// Etappe 4 bleibt er dabei offen (Abweichung 1).
 #[test]
 fn regression_seed_2000047() {
     let (_d, mut a, mut b, id) = person_conflict();
-    assert_eq!(a.sync_conflicts().unwrap().len(), 1);
+    let before = a.sync_conflicts().unwrap();
+    assert_eq!(before.len(), 1);
     let mut data = a.get_person(&id).unwrap().data;
     data.job_title = "Leitung".into();
     a.update_person(&id, &data, T0 + 4 * HOUR).unwrap();
-    assert!(a.sync_conflicts().unwrap().is_empty());
+    let after = a.sync_conflicts().unwrap();
+    assert_eq!(after.len(), 1);
+    assert_ne!(after[0].winner_uid, before[0].winner_uid);
+    assert_eq!(after[0].other_uids, before[0].other_uids);
     sync(&a, &mut b).unwrap();
-    assert!(b.sync_conflicts().unwrap().is_empty());
+    assert_eq!(b.sync_conflicts().unwrap(), after);
     assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
 }
 
@@ -1126,6 +1154,9 @@ fn rejects_covers_below_delivered_seq() {
 fn rejects_replacement_moving_block() {
     let (_d, mut a, mut b) = pair();
     let id = filled(&mut a, &["eins"]);
+    // Die erste Fassung beansprucht jedes Feld; ersetzt wird erst die zweite.
+    a.save_document(&id, &[para("b0", "zw")], T0 + MIN + 500)
+        .unwrap();
     sync(&a, &mut b).unwrap();
     a.save_document(&id, &[para("b0", "zwei")], T0 + MIN + 1000)
         .unwrap();

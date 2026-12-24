@@ -6022,6 +6022,7 @@ dependencies = [
  "keyring",
  "libloading",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sys-locale",

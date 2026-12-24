@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { WeileApi, DocumentMeta, MainRoute } from './api/types';
+import type { WeileApi, MainRoute } from './api/types';
 import { useColorScheme } from './App';
+import { keptText } from './components/CopyUnsaved';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { Quitting } from './components/Quitting';
 import { LibraryReplaced } from './components/LibraryReplaced';
+import { useAttachmentHost } from './lib/attachmentState';
 import { useLibraryReplaced } from './lib/libraryReplaced';
-import { flushAll } from './lib/pendingSaves';
+import { flushAll, unsavedTexts } from './lib/pendingSaves';
+import { documentNotFound } from './lib/questions';
+import { answerQuit, isQuitKey, useQuitting } from './lib/quit';
 import { t, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
 
@@ -26,28 +31,41 @@ interface Props {
 export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseRequested }: Props) {
   const theme = useColorScheme();
   useLang();
+  useAttachmentHost(base);
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState<string>('');
   const replaced = useLibraryReplaced(base);
+  const [covered, setCovered] = useState(false);
+  const quitting = useQuitting();
+  const [missing, setMissing] = useState(false);
 
   // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
+  // Dieses Fenster hört die eigene Meldung mit; `echoes` zählt, wie viele noch kommen.
+  const echoes = useRef(0);
+  const isEcho = useCallback(() => echoes.current > 0 && !!echoes.current--, []);
   const api = useMemo<WeileApi>(() => {
-    const notify = <T,>(p: Promise<T>) => p.then((r) => (void base.notifyDocumentsChanged(id), r));
-    return Object.assign(Object.create(base) as WeileApi, {
-      saveDocument: (doc: string, blocks: Parameters<WeileApi['saveDocument']>[1]) => notify(base.saveDocument(doc, blocks)),
-      setAnchor: (doc: string, at: number, tz: string) => notify(base.setAnchor(doc, at, tz)),
-      setTitle: (doc: string, t: string) =>
-        notify(base.setTitle(doc, t)).then((m: DocumentMeta) => {
+    const tell = () => {
+      echoes.current++;
+      base.notifyDocumentsChanged(id).catch(() => echoes.current--);
+    };
+    const notify = <T,>(p: Promise<T>) => p.then((r) => (tell(), r));
+    const own: Pick<WeileApi, 'saveDocument' | 'setAnchor' | 'setTitle'> = {
+      saveDocument: (...args) => notify(base.saveDocument(...args)),
+      setAnchor: (...args) => notify(base.setAnchor(...args)),
+      setTitle: (...args) =>
+        notify(base.setTitle(...args)).then((m) => {
           setTitle(documentLabel(m));
           return m;
         }),
-    });
+    };
+    return Object.assign(Object.create(base) as WeileApi, own);
   }, [base, id]);
 
   useEffect(() => {
     base.getDocument(id).then(
       (d) => setTitle(documentLabel(d)),
-      (e) => setError(t('Notiz konnte nicht geladen werden: {e}', { e: String(e) })),
+      // Ist sie endgültig gelöscht, sagt es die Ansicht darunter.
+      (e) => documentNotFound(e) || setError(t('Notiz konnte nicht geladen werden: {e}', { e: String(e) })),
     );
   }, [base, id]);
   useEffect(() => {
@@ -90,51 +108,76 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
     [base, id, onCloseRequested],
   );
 
+  useEffect(() => answerQuit(base), [base]);
+  // Strg/⌘+Q auch hier. (Unter macOS kommt es über das App-Menü.)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isQuitKey(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      base.requestQuit().catch((err) => setError(t('Beenden fehlgeschlagen: {e}', { e: String(err) })));
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [base]);
+
   const moving = useRef(false);
   const toMain = useCallback(async () => {
     moving.current = true;
     await flushAll();
+    if (unsavedTexts().length) {
+      moving.current = false;
+      return setError(keptText(true)); // mit dem Fenster wäre der Text weg
+    }
     if (await inMain({ view: 'doc', id, moved: true })) onClose();
     else moving.current = false; // die Notiz bleibt hier offen
   }, [inMain, id, onClose]);
 
   return (
-    <div className={`wl-app wl-app--${theme} wl-docwindow`}>
-      <header className="wl-topbar">
-        <span className="wl-brand">
-          <Logo size={22} />
-        </span>
-        <span className="wl-docwindow__title">{title}</span>
-        <span className="wl-spacer" />
-        <button type="button" className="wl-btn wl-btn--quiet" onClick={() => void toMain()}>
-          {t('Im Hauptfenster öffnen')}
-        </button>
-      </header>
-      {error && (
-        <div className="wl-error" role="alert">
-          <span>{error}</span>
-          <button type="button" className="wl-btn" onClick={() => setError(null)}>
-            {t('Schließen')}
-          </button>
-        </div>
-      )}
-      <DocumentView
-        api={api}
-        id={id}
-        now={now}
-        theme={theme}
-        onOpen={(doc) => void inMain({ view: 'doc', id: doc })}
-        onOpenPerson={(person) => void inMain({ view: 'person', id: person })}
-        onTrashed={() => {
-          void base.notifyDocumentsChanged(id);
-          onClose();
-        }}
-        onError={setError}
-        onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
-        windowButton={false}
-        onClose={onClose}
-      />
-      {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
-    </div>
+    <>
+      <div className={`wl-app wl-app--${theme} wl-docwindow`} inert={covered || quitting}>
+        <header className="wl-topbar">
+          <span className="wl-brand">
+            <Logo size={22} />
+          </span>
+          <span className="wl-docwindow__title">{title}</span>
+          <span className="wl-spacer" />
+          {!missing && (
+            <button type="button" className="wl-btn wl-btn--quiet" onClick={() => void toMain()}>
+              {t('Im Hauptfenster öffnen')}
+            </button>
+          )}
+        </header>
+        {error && (
+          <div className="wl-error" role="alert">
+            <span>{error}</span>
+            <button type="button" className="wl-btn" onClick={() => setError(null)}>
+              {t('Schließen')}
+            </button>
+          </div>
+        )}
+        <DocumentView
+          api={api}
+          id={id}
+          now={now}
+          theme={theme}
+          onOpen={(doc) => void inMain({ view: 'doc', id: doc })}
+          onOpenPerson={(person) => void inMain({ view: 'person', id: person })}
+          onTrashed={() => {
+            void base.notifyDocumentsChanged(id);
+            onClose();
+          }}
+          onError={setError}
+          onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
+          inNoteWindow
+          onClose={onClose}
+          isEcho={isEcho}
+          onCover={setCovered}
+          onMissing={setMissing}
+        />
+        {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
+      </div>
+      <Quitting />
+    </>
   );
 }

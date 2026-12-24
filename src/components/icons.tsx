@@ -37,6 +37,15 @@ export const NewWindowIcon = () => (
   </Svg>
 );
 
+/** Aus zwei Spalten wird eine: Pfeile auseinander. */
+export const PromoteIcon = () => (
+  <Svg>
+    <path d="M4 12h16" />
+    <path d="M8 8l-4 4 4 4" />
+    <path d="M16 8l4 4-4 4" />
+  </Svg>
+);
+
 export const CheckIcon = () => (
   <Svg size={16}>
     <path d="M5 12l5 5 9-10" />

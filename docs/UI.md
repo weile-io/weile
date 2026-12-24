@@ -109,8 +109,9 @@ Decided on 06.12.2026, the same on all three platforms:
   also the Dock icon, and everywhere starting the app again (only one instance runs).
 - **Tray menu:** "Open Weile", "New note" (like the system-wide shortcut), "Quit". On macOS as an
   icon in the menu bar; the Dock icon stays.
-- **Quitting:** tray menu, `Ctrl/⌘ + Q` and "Quit Weile" in the command palette (both only in the
-  desktop app). Everything pending is saved before quitting.
+- **Quitting:** tray menu, `Ctrl/⌘ + Q` (in note windows too) and "Quit Weile" in the command palette (both only in the
+  desktop app). Everything pending is saved before quitting, in every open window. Meanwhile the windows take no
+  input; if it takes longer than a moment, they show "Quitting Weile …".
 - On Linux the tray icon may be invisible (GNOME without the AppIndicator extension). Then
   starting again, the shortcut (X11 only) and `Ctrl + Q` remain.
 
@@ -187,7 +188,8 @@ Decided on 06.12.2026, the same on all three platforms:
 ## 7a. Deleting & trash (phase 3)
 
 - "…" → "Move to trash" in the document header moves it to the trash, goes to the timeline and
-  shows a notice with **Undo**.
+  shows a notice with **Undo**. The notice goes as soon as the document is no longer in the trash (restored or deleted for good, here
+  or elsewhere).
 - Trash view (header bar or palette): Restore, "Delete permanently …" and "Empty trash". Both are
   **confirmed on the button itself** (second click), not in a system dialog.
 - Anyone who reaches a document in the trash via "Back" sees it read-only with "Restore".
@@ -221,6 +223,8 @@ Decided on 06.12.2026, the same on all three platforms:
   document first. Clicking the document header opens the document.
 - Check off directly in the list. The task stays struck through until the view is opened again,
   so a misclick can be undone immediately.
+- What changes elsewhere (another device, a note window, an agent) appears while the view is open; rows stay where they are, new ones
+  are added. While something is being edited in the list, it waits. The trash view follows too.
 - "Done (n)" is collapsed and shows the most recently checked tasks with document and time.
 - Clicking a task in the list opens the document and jumps to it (cursor at the end, brief
   highlight); checking off only happens via the checkbox.
@@ -400,9 +404,34 @@ preview the view says that sync is only available in the desktop app.
   for 3 hr". With several devices one reachable device is enough for "Synced"; the others show it on
   their cards. While attachment files are still on their way, both devices say so ("Sending attachments
   to …", "Loading attachments from …") instead of "Synced". Below it: what waits for a decision
-  (conflicts and deletions, only explained until stage 4; an open deletion question is not a
-  difference). A permanent notice says that this is a test version and that the same note must not be
-  edited on both devices at once.
+  ("To decide" lists the places under the name of their note or person, in the order of the note; a click opens it there.
+  Questions about deletions come first and are answered right in the list; an open one is not a difference). A permanent notice says that this is a test version, to be tried with a test
+  library only.
+- **Changed on two devices:** a mark at the right edge of the block, a button "Choose version" at the title or person
+  field, and in the toolbar of the note (beside the name of a person) "2 places changed on two devices" with "View", in little
+  space only "2 places" on the button. Its place is always kept free and the toolbar never wraps, so the text does not move;
+  meanwhile the other buttons of the note show only their icons, as they always do in little space. All open the same dialog: each version with
+  device, time and its differences from the one shown now, and "Use this version" at each, also at the one shown. For a
+  deletion: "Keep block" / "Delete block". Several are walked through with Back/Continue. The last line says honestly
+  where the other version stays; another title or a list of phone numbers cannot be seen afterwards, a deleted block perhaps not. The palette
+  has "Show conflicts" only while there are any.
+- **Deleted for good on one device, edited on another:** "“Camping” was permanently deleted on Laptop. Independently of
+  that, something was changed here." with "Keep" and "Delete permanently …". Which came first is not said, because the app
+  does not know. Keeping is the default, and the line below says what it does (also "in the trash"); deleting asks once more
+  and names the consequence (all devices, history, possibly changes that have not arrived yet). Escape decides nothing, nor
+  does an Enter key held down. If it takes a moment, "One moment …" says so. The questions are in "To decide", also for notes
+  that this device no longer shows, and in the toolbar of the open note or person ("Keep or delete?", in little space
+  "Deletion?"). If places are open there too, one button opens a menu with both.
+- **Text that could not be saved on leaving** is offered with "Copy text" when the note or person is opened again. As long as
+  nobody has copied it, the note or person cannot be deleted for good by answering such a question; the button is then there too.
+  If copying fails, the text is shown in a field to select, and only then "Discard text" (with a confirmation) is offered.
+  The sentence says how long the text is still there: until quitting, in a note window until that window closes. "Open in main
+  window" does not close the window while it has such text.
+- **Messages about it** float at the bottom of the main window and can be closed: one per new question (several at once:
+  their number) with "View", and one saying how it ended ("Kept: …", "Permanently deleted: …"), with the reminder of what is
+  still open unless that was closed. A message that only says "Kept: …" goes by itself after 8 s; the others stay. Never a dialog by itself, and never over the line being typed: the page scrolls so far
+  that it stays visible, and the end of every view can be scrolled clear of it. Whoever has the note open while it is deleted
+  elsewhere sees only the notice in the note.
 - **Problems name their way out:** keychain locked → "Try again"; key missing or unusable, or this
   device was removed → "Create new key …"; port taken → a field for another port. The raw error is
   folded under "Details" and is never the main text.
@@ -454,9 +483,27 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
 
 **Elsewhere:**
 
-- An open note that changed on another device shows "Changed on another device. Close the note and
-  open it again before you continue writing."; only if its title, text or trash state really differ
-  from what was last loaded or saved here.
+- An open note takes over what changed on another device, at the earliest one second after the last
+  keystroke. Cursor, scroll position and undo stay with the user's own typing. "Changed on
+  Laptop" (or "on another device" if it has no name) shows for six seconds at the top right without moving the text, and only
+  if something visible changed. If the change came from this device, it says "Changed in another window".
+  If the note was moved to the trash there and nothing is unsaved here, it becomes read-only. While the
+  history is open the change waits until it is closed. The person page does the same field by field; only the
+  field with the cursor waits for the second. The title of a note behaves like such a field.
+- **An attachment whose file is missing here** says so in its block (image, video, audio, PDF, text, file), and "Open"
+  is disabled. Weile does not know whether the other device has the file, so it never promises it: "Not here yet.
+  Files are being loaded from "Mac" right now …" while that happens, "Not here yet. If the file is on "Mac", it will
+  arrive once both devices are connected." while it is away, and only "This file is missing on this device." if nothing
+  suggests that it will come. The block keeps room for the longest of these, so nothing moves when the text changes. When
+  the file arrives, only this block changes, and the line with the cursor stays where it is. Without pairing the block shows its error as before.
+- **Back from the trash:** if an edit or "Restore" elsewhere brings a note or person back, the main window says it once,
+  with "Open"; several share one notice that names them ("Camping", "Moving" and 3 more; up to three all by name), without "Open". It waits behind a notice about a deletion question. If
+  the note is gone again before "Open", the notice says so instead of showing an error.
+- **Several notes for one appointment:** "There are 2 notes for this event" in the toolbar of each, with a menu that
+  opens the others; also without pairing and in the normal app. It uses the place of "to decide" (7c4 has the right
+  column, which is missing beside a second note), so nothing moves. Normally only the
+  short form is visible, a button "Event: 2": the labels of the other buttons need the room, at every window width. If there is something to decide, that is shown and the
+  notes are in the same menu.
 - A window that still shows a replaced library says so at the bottom, with "Reload" and, if text is
   unsaved, "Copy text". Not a dialog, so the text stays readable.
 - Restoring a backup warns that this device leaves the group, and whether "Reconnect" or only joining is

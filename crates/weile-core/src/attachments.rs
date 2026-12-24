@@ -675,7 +675,7 @@ impl crate::Store {
     /// Aufräumen im Verbund (Spec 4.8): Ohne gekoppelte Geräte wie [`Self::gc_attachments`].
     /// Mit gekoppelten Geräten nur direkt nach einem vollständigen Abgleich mit allen
     /// (`all_peers_in_sync`), und auch dann nicht, solange hier etwas unvollständig empfangen
-    /// ist ([`Self::missing_attachments`] oder [`Self::wanted_objects`] nicht leer): Eine noch
+    /// ist ([`Self::missing_attachments`] nicht leer oder [`Self::requests_open`]): Eine noch
     /// fehlende Version könnte auf einen scheinbar verwaisten Anhang verweisen.
     ///
     /// Im Verbund wird nur gesucht, wenn seit dem Öffnen oder seit dem letzten Aufräumen ein
@@ -692,10 +692,7 @@ impl crate::Store {
             self.gc_pending = true;
             return Ok(Vec::new());
         }
-        if !self.gc_pending
-            || !self.missing_attachments()?.is_empty()
-            || !self.wanted_objects()?.is_empty()
-        {
+        if !self.gc_pending || !self.missing_attachments()?.is_empty() || self.requests_open()? {
             return Ok(Vec::new());
         }
         let removed = self.gc_attachments()?;

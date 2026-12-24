@@ -804,3 +804,209 @@ async fn too_large_want_answer_is_not_marked_unservable() {
     a.run.stop().await;
     b.run.stop().await;
 }
+
+/// Wie gerade gründlich geprüft: Die Prüfung beim Verbinden vergleicht zunächst nur die Wurzel. Findet
+/// sie einen Unterschied, folgt trotzdem gleich eine Reparatur (R21).
+fn checked(a: &Node, b: &Node) {
+    for (n, other) in [(a, b), (b, a)] {
+        let mut p = n.peer(other);
+        p.last_check = Some(now_ms());
+        n.store.lock().unwrap().update_sync_peer(&p).unwrap();
+    }
+}
+
+fn wants(n: &Node) -> usize {
+    n.hooks.stats.wants_sent.load(Ordering::SeqCst)
+}
+
+/// B hat bearbeitet, A es bekommen und endgültig gelöscht; C antwortet „behalten“, während B nicht
+/// da ist. A und C fragen einander einmal, haben aber beide nichts. B wird gefragt, sobald es da ist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kept_note_is_asked_from_a_peer_that_comes_later() {
+    let lib = lib();
+    let dir = &lib.dir.0;
+    let mut sa = twin(&lib.seed, dir, "dev-a");
+    let t = now_ms() - 5 * MIN;
+    let id = note(&mut sa, "eins", t);
+    let mut sb = twin(&sa, dir, "dev-b");
+    let mut sc = twin(&sa, dir, "dev-c");
+    for (s, text) in [(&mut sb, "von B"), (&mut sc, "von C")] {
+        s.save_document(&id, &[para("b0", text)], t + 2 * MIN)
+            .unwrap();
+    }
+    sync_stores(&sb, &mut sa);
+    sa.trash(&id, t + 3 * MIN).unwrap();
+    sa.purge(&id, t + 3 * MIN + 1).unwrap();
+    sync_stores(&sa, &mut sc);
+    let q = sc.purge_questions().unwrap().remove(0);
+    sc.answer_purge_question(&q, true, t + 4 * MIN).unwrap();
+
+    let a = node_from(dir, sa, "dev-a", TestHooks::default()).await;
+    let b = node_from(dir, sb, "dev-b", TestHooks::default()).await;
+    let c = node_from(dir, sc, "dev-c", TestHooks::default()).await;
+    for (x, y) in [(&a, &b), (&a, &c), (&b, &c)] {
+        pair(x, y).await;
+        checked(x, y);
+    }
+    a.connect(&c);
+    synced(&a, &c).await;
+    assert_eq!((wants(&a), wants(&c)), (1, 1));
+    // Neue Sitzung: Dieselbe Gegenstelle wird nicht noch einmal gefragt.
+    let c = c.restart(dir, TestHooks::default()).await;
+    let before = a.peer(&c).last_sync.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    c.connect(&a);
+    wait_until(Duration::from_secs(10), "zweite Sitzung", || {
+        a.peer(&c).last_sync.is_some_and(|t| t > before)
+    })
+    .await;
+    assert_eq!((wants(&a), wants(&c)), (1, 0));
+
+    b.connect(&a);
+    b.connect(&c);
+    synced(&a, &b).await;
+    synced(&b, &c).await;
+    converge(&[&a, &b, &c]).await;
+    for n in [&a, &b, &c] {
+        assert!(!n.hooks.stats.sent_counts().contains_key("repair_req"));
+        assert!(has_doc(n, &id));
+        assert_eq!(n.store.lock().unwrap().sync_conflicts().unwrap().len(), 1);
+        clean(n);
+    }
+}
+
+/// C konnte nichts liefern, D geht, bevor es geantwortet hat: Der Wunsch bleibt nicht offen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn want_is_settled_when_the_last_open_peer_leaves() {
+    let lib = lib();
+    let dir = &lib.dir.0;
+    let (mut sa, mut sb, id) = purge_vs_edit(&lib, 2);
+    let t = now_ms() - 60 * MIN;
+    let qa = sa.purge_questions().unwrap().remove(0);
+    let qb = sb.purge_questions().unwrap().remove(0);
+    sb.answer_purge_question(&qb, true, t + 20 * MIN).unwrap();
+    sa.answer_purge_question(&qa, false, t + 30 * MIN).unwrap();
+    sync_stores(&sb, &mut sa);
+    drop(sb);
+    let sc = twin(&sa, dir, "dev-c");
+    let sd = twin(&sa, dir, "dev-d");
+    let a = node_from(dir, sa, "dev-a", TestHooks::default()).await;
+    let c = node_from(dir, sc, "dev-c", TestHooks::default()).await;
+    let hold = TestHooks {
+        hold_session: Some(Arc::new(Mutex::new(Some("dev-a".into())))),
+        ..TestHooks::default()
+    };
+    let d = node_from(dir, sd, "dev-d", hold).await;
+    pair(&a, &c).await;
+    pair(&a, &d).await;
+    checked(&a, &c);
+    a.connect(&d);
+    wait_until(Duration::from_secs(5), "D verbunden", || {
+        a.run.sessions().contains(&d.id())
+    })
+    .await;
+    a.connect(&c);
+    synced(&a, &c).await;
+    let wanted = |n: &Node| n.store.lock().unwrap().wanted_objects().unwrap();
+    assert_eq!(wanted(&a), vec![SyncObject::Document(id)]);
+    // Beendet die Sitzung, ohne dass das stehende D noch antworten könnte.
+    a.run.remove_peer(&d.id()).unwrap();
+    wait_until(Duration::from_secs(5), "gemerkt", || wanted(&a).is_empty()).await;
+    d.run.stop().await;
+}
+
+/// Die Wünsche werden nach einer Bestätigung nur neu gesucht, wenn das Paket einen Löschdatensatz
+/// trug (die eigene Antwort „behalten“) oder Fremdes weiterreichte, nicht nach jeder eigenen
+/// Bearbeitung.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn own_edit_does_not_search_for_wants() {
+    let lib = lib();
+    let a = node(&lib, "dev-a").await;
+    let b = node(&lib, "dev-b").await;
+    pair(&a, &b).await;
+    a.connect(&b);
+    synced(&a, &b).await;
+    let scans = |n: &Node| n.hooks.stats.want_scans.load(Ordering::SeqCst);
+    let before = scans(&a);
+    let id = notes(&a, 1, "neu").remove(0);
+    wait_until(LIVE, "Notiz auf B", || has_doc(&b, &id)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(scans(&a), before);
+    {
+        let mut s = a.store.lock().unwrap();
+        let t = now_ms();
+        s.trash(&id, t).unwrap();
+        s.purge(&id, t + 1).unwrap();
+    }
+    a.run.notify_changed();
+    wait_until(LIVE, "gesucht", || scans(&a) > before).await;
+}
+
+/// Y bringt C eine Version, deren Basis Y und C fehlt; nur X hat sie. C fragt X, sobald X die
+/// weitergereichte Version bestätigt hat, auch ohne Löschdatensatz im Paket.
+///
+/// Eine Prüfung zwischen C und X fände die Lücke auch und reparierte sie zu Recht (R21). Damit hier nur
+/// der Wunsch sie schließen kann, entsteht sie auf C erst nach der Prüfung beim Verbinden mit X, und
+/// die nächste käme erst nach der Ruhezeit. Zwischen C und Y prüft Y (kleinere Kennung).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forwarded_version_makes_the_middle_ask_for_its_base() {
+    let lib = lib();
+    let dir = &lib.dir.0;
+    let mut sx = twin(&lib.seed, dir, "dev-x");
+    let t = now_ms() - 5 * MIN;
+    let id = note(&mut sx, "eins", t);
+    sx.save_document(&id, &[para("b0", "zwei")], t + MIN)
+        .unwrap();
+    let sc = twin(&sx, dir, "dev-c");
+    let mut sy = twin(&sx, dir, "dev-b");
+    sy.save_document(&id, &[para("b0", "von Y")], t + 2 * MIN)
+        .unwrap();
+    // Die mittlere Fassung von b0 geht verloren, der Vektor deckt sie weiter.
+    let lose_base = |name: &str| {
+        let conn = rusqlite::Connection::open(dir.join(format!("{name}.db"))).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        let uid: String = conn
+            .query_row(
+                "SELECT uid FROM block_versions WHERE document_id = ?1 AND block_id = 'b0' \
+                 AND content LIKE '%zwei%'",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for table in ["block_versions", "sync_changes"] {
+            let sql = format!("DELETE FROM {table} WHERE uid = ?1");
+            assert_eq!(conn.execute(&sql, [&uid]).unwrap(), 1);
+        }
+    };
+    lose_base("dev-b");
+    let x = node_from(dir, sx, "dev-x", TestHooks::default()).await;
+    let rare = TestHooks {
+        auto_check_quiet_ms: Some(10 * MIN as u64),
+        ..TestHooks::default()
+    };
+    let c = node_from(dir, sc, "dev-c", rare).await;
+    let y = node_from(dir, sy, "dev-b", TestHooks::default()).await;
+    pair(&c, &x).await;
+    pair(&c, &y).await;
+    checked(&c, &x);
+    checked(&c, &y);
+    c.connect(&x);
+    synced(&c, &x).await;
+    wait_until(Duration::from_secs(10), "C hat X geprüft", || {
+        c.hooks.stats.checks_done.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    lose_base("dev-c");
+    assert_ne!(c.root(), x.root());
+    // Ohne die Version von Y weiß C nicht, dass ihm etwas fehlt.
+    assert!(c.store.lock().unwrap().wanted_objects().unwrap().is_empty());
+    assert_eq!(wants(&c), 0);
+    y.connect(&c);
+    converge(&[&x, &c]).await;
+    assert!(c.store.lock().unwrap().wanted_objects().unwrap().is_empty());
+    assert!(x.hooks.stats.objects_sent.load(Ordering::SeqCst) > 0);
+    for n in [&x, &c] {
+        assert!(!n.hooks.stats.sent_counts().contains_key("repair_req"));
+        clean(n);
+    }
+}

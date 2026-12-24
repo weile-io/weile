@@ -6,8 +6,12 @@ import { App } from '../App';
 import { DocWindow } from '../DocWindow';
 import { appMenu, docMenu } from '../test/menu';
 
+const editorApi: { current: WeileApi | null } = { current: null };
 vi.mock('../editor/Editor', () => ({
-  Editor: (props: { documentId: string }) => <div data-testid="editor">editor:{props.documentId}</div>,
+  Editor: (props: { api: WeileApi; documentId: string }) => {
+    editorApi.current = props.api;
+    return <div data-testid="editor">editor:{props.documentId}</div>;
+  },
 }));
 
 const NOW = new Date(2026, 11, 13, 12, 0).getTime();
@@ -102,6 +106,24 @@ describe('DocWindow', () => {
     expect(api.showInMain).toHaveBeenCalledWith({ view: 'doc', id: m.id, moved: true });
   });
 
+  it('reicht den Ausgangsstand beim Speichern weiter', async () => {
+    const { api, onClose } = setup();
+    const m = await api.createDocument('Europe/Berlin', NOW);
+    const { heads } = await api.getDocument(m.id);
+    const save = vi.spyOn(api, 'saveDocument');
+    const setTitle = vi.spyOn(api, 'setTitle');
+    render(<DocWindow api={api} id={m.id} now={() => NOW} onClose={onClose} />);
+    await screen.findByTestId('editor');
+    const base = { meta: heads.meta, edited: [], removed: [], structure: null };
+    const title = { before: '', heads: heads.meta };
+    await act(async () => {
+      await editorApi.current!.saveDocument(m.id, [], base);
+      await editorApi.current!.setTitle(m.id, 'Neu', title);
+    });
+    expect(save).toHaveBeenCalledWith(m.id, [], base);
+    expect(setTitle).toHaveBeenCalledWith(m.id, 'Neu', title);
+  });
+
   it('„Im Hauptfenster öffnen“ verwirft auch eine leere Notiz nicht', async () => {
     const { api, onClose, onCloseRequested, close } = setup();
     const empty = await api.createDocument('Europe/Berlin', NOW);
@@ -128,6 +150,48 @@ describe('DocWindow', () => {
     await screen.findByTestId('editor');
     await close();
     expect((await api.listDocuments()).map((d) => d.title)).toEqual(['Bleibt']);
+  });
+});
+
+describe('Beenden mit offenem Notizfenster', () => {
+  async function shown() {
+    const api = createMemoryApi(() => NOW);
+    const m = await api.createDocument('Europe/Berlin', NOW);
+    render(<DocWindow api={api} id={m.id} now={() => NOW} onClose={vi.fn()} />);
+    await screen.findByTestId('editor');
+    return { api, id: m.id };
+  }
+
+  it('speichert Getipptes und antwortet erst danach', async () => {
+    const { api, id } = await shown();
+    const order: string[] = [];
+    const setTitle = api.setTitle;
+    api.setTitle = async (...args) => {
+      const r = await setTitle(...args);
+      order.push('gespeichert');
+      return r;
+    };
+    api.quitReady = async (unsaved) => void order.push(`fertig:${unsaved}`);
+    fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Eben getippt' } });
+    act(() => api.emit('quit-requested'));
+    await waitFor(() => expect(order).toEqual(['gespeichert', 'fertig:false']));
+    expect((await api.getDocument(id)).title).toBe('Eben getippt');
+  });
+
+  it('meldet, wenn Text ungespeichert blieb', async () => {
+    const { api } = await shown();
+    api.setTitle = () => Promise.reject(new Error('gesperrt'));
+    fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Geht nicht' } });
+    act(() => api.emit('quit-requested'));
+    await waitFor(() => expect(api.calls).toEqual(['quitReady:unsaved']));
+  });
+
+  it('Strg/⌘+Q beendet auch von hier, Strg+Alt+Q (@ auf manchen Tastaturen) nicht', async () => {
+    const { api } = await shown();
+    fireEvent.keyDown(window, { key: 'q', ctrlKey: true, altKey: true });
+    fireEvent.keyDown(window, { key: 'q', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'q', metaKey: true });
+    await waitFor(() => expect(api.calls).toEqual(['requestQuit', 'requestQuit']));
   });
 });
 

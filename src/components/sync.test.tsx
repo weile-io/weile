@@ -1,5 +1,5 @@
-// Koppeln, Beitreten und Wieder verbinden in der Oberfläche, Zeichen in der Kopfzeile, Hinweis an offenen
-// Notizen und die ersetzte Bibliothek.
+// Koppeln, Beitreten und Wieder verbinden in der Oberfläche, Zeichen in der Kopfzeile und die ersetzte
+// Bibliothek. Offene Notizen: src/views/foreign.test.tsx.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useEffect, useRef } from 'react';
@@ -23,7 +23,6 @@ interface FakeEditor {
   documentId: string;
   initialBlocks: BlockJson[];
   onError?: (m: string) => void;
-  onStored?: (blocks: BlockJson[]) => void;
   onLost?: (text: string) => void;
   unsavedRef?: { current: (() => string | null) | null };
 }
@@ -47,7 +46,6 @@ vi.mock('../editor/Editor', () => ({
         const [text, blocks] = [last.current, [para(last.current)]];
         try {
           await p.current.api.saveDocument(props.documentId, blocks);
-          p.current.onStored?.(blocks);
           markSaved(key);
         } catch (e) {
           dirty.current = true;
@@ -781,114 +779,6 @@ describe('Zeichen in der Kopfzeile', () => {
     await app(syncStatus({ peers: [peer({ lastSync: NOW })], openConflicts: 3, openQuestions: 1 }));
     expect(badge()).toHaveAccessibleName('Sync: Abgeglichen mit Mac, 4 Stellen warten auf eine Entscheidung');
     expect(badge()).toHaveTextContent('4');
-  });
-});
-
-describe('Offene Notiz auf einem anderen Gerät geändert', () => {
-  const warning = () => screen.queryAllByText(/^Auf einem anderen Gerät geändert/);
-  const changed = async (api: WeileApi & { emit: (e: 'documents-changed') => void }) => {
-    await act(async () => api.emit('documents-changed'));
-    await act(async () => new Promise((r) => setTimeout(r, 20)));
-  };
-
-  async function open(second = false) {
-    let ids: string[] = [];
-    const a = await app(null, async (api) => {
-      for (const title of ['Garten', 'Steuer']) {
-        const m = await api.createTopic('Europe/Berlin', title);
-        await api.saveDocument(m.id, [para(`${title} alt`)]);
-        ids = [...ids, m.id];
-      }
-    });
-    // Unverfälscht vom Editor: Auf einem anderen Gerät geändert heißt hier, an ihm vorbei gespeichert.
-    const [api, save] = [a.api, a.api.saveDocument];
-    fireEvent.click(button('Themen'));
-    fireEvent.click(await screen.findByText('Garten'));
-    await screen.findByLabelText(`Text ${ids[0]}`);
-    if (second) {
-      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-      fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'Steuer' } });
-      fireEvent.keyDown(await screen.findByRole('option', { name: /Steuer/ }), { key: 'Enter', ctrlKey: true });
-      fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter', ctrlKey: true });
-      await screen.findByLabelText(`Text ${ids[1]}`);
-    }
-    return { ...a, api, ids, save, field: (i = 0) => screen.getByLabelText<HTMLTextAreaElement>(`Text ${ids[i]}`) };
-  }
-
-  it('open_note_shows_the_warning, aber nur, wenn sich diese Notiz geändert hat', async () => {
-    const { api, ids, save, field } = await open();
-    field().focus();
-    await changed(api);
-    await act(async () => void (await save(ids[1], [para('Steuer neu')])));
-    await changed(api);
-    expect(warning()).toHaveLength(0);
-    await act(async () => void (await save(ids[0], [para('Garten neu')])));
-    await changed(api);
-    expect(warning()).toHaveLength(1);
-    expect(field()).toHaveFocus();
-    expect(field()).toHaveValue('Garten alt');
-    // Bleibt, auch wenn weitere Ereignisse nichts Neues bringen.
-    await changed(api);
-    expect(warning()).toHaveLength(1);
-    await click('Neu laden');
-    expect(field()).toHaveValue('Garten neu');
-    expect(warning()).toHaveLength(0);
-    await changed(api);
-    expect(warning()).toHaveLength(0);
-  });
-
-  it('eigenes Speichern ist keine fremde Änderung', async () => {
-    const { api, field } = await open();
-    fireEvent.change(field(), { target: { value: 'von hier' } });
-    fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Neuer Titel' } });
-    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-    await changed(api);
-    expect(warning()).toHaveLength(0);
-  });
-
-  it('getippter Text bleibt, und „Neu laden“ gibt es erst wieder ohne ihn', async () => {
-    const { api, ids, save, field } = await open();
-    await act(async () => void (await save(ids[0], [para('Garten neu')])));
-    fireEvent.change(field(), { target: { value: 'mein Satz' } });
-    await changed(api);
-    expect(warning()).toHaveLength(1);
-    expect(field()).toHaveValue('mein Satz');
-    noButton('Neu laden');
-  });
-
-  it('nur die betroffene Seite der geteilten Ansicht', async () => {
-    const { api, ids, save, field } = await open(true);
-    await act(async () => void (await save(ids[1], [para('Steuer neu')])));
-    await changed(api);
-    expect(warning()).toHaveLength(1);
-    expect(warning()[0].closest('.wl-docwrap')).toBe(field(1).closest('.wl-docwrap'));
-  });
-
-  it('auch im Notizfenster, das von seinem eigenen Speichern erfährt', async () => {
-    const api = createMemoryApi(() => NOW);
-    const m = await api.createTopic('Europe/Berlin', 'Garten');
-    await api.saveDocument(m.id, [para('alt')]);
-    render(<DocWindow api={api} id={m.id} now={() => NOW} onClose={() => {}} />);
-    const field = await screen.findByLabelText(`Text ${m.id}`);
-    fireEvent.change(field, { target: { value: 'von hier' } });
-    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-    await changed(api);
-    expect(warning()).toHaveLength(0);
-    await act(async () => void (await api.saveDocument(m.id, [para('von dort')])));
-    await changed(api);
-    expect(warning()).toHaveLength(1);
-  });
-
-  it('endgültig gelöscht zählt auch', async () => {
-    const { api, ids } = await open();
-    await act(async () => {
-      await api.trash(ids[0]);
-      await api.purge(ids[0]);
-    });
-    await changed(api);
-    expect(warning()).toHaveLength(1);
-    await click('Neu laden');
-    expect(screen.getByText(/endgültig gelöscht/)).toBeInTheDocument();
   });
 });
 

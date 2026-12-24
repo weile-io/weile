@@ -15,7 +15,7 @@ use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, Runtime};
 use weile_core::attachments::{Added, PreparedFile};
 
-use crate::db::{WriteDb, WriteResult};
+use crate::db::{Db, WriteDb, WriteResult};
 
 /// Ein offener Bereich (`bytes=100-`) wird in Stücken dieser Größe geliefert.
 const CHUNK: u64 = 8 * 1024 * 1024;
@@ -79,6 +79,48 @@ fn empty(status: StatusCode) -> Response<Vec<u8>> {
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(Vec::new())
         .expect("Antwort")
+}
+
+/// Woher eine Datei kommen kann, die hier fehlt. Ob die anderen Geräte sie haben, weiß hier niemand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttachmentSource"))]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    /// Gerade von keinem anderen Gerät.
+    Nowhere,
+    /// Von einem verbundenen Gerät werden gerade Dateien geladen, vielleicht auch diese.
+    Loading,
+    /// Vielleicht von einem Gerät, das gerade nicht verbunden ist.
+    Away,
+}
+
+/// Ist die Datei eines Anhangs hier?
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttachmentState"))]
+#[serde(rename_all = "camelCase")]
+pub struct Presence {
+    pub present: bool,
+    /// Nur wenn sie fehlt; `null`: Kein anderes Gerät ist gekoppelt, oder es gibt hier keinen Abgleich.
+    pub source: Option<Source>,
+    /// Name des anderen Geräts, wenn es nur eines gibt und es einen hat.
+    pub device: Option<String>,
+}
+
+/// Für [`crate::sync::attachment_state`]. Der Abgleich wird nur gefragt, wenn die Datei fehlt.
+pub fn state(db: &Db, sync: &crate::sync::Manager, hash: &str) -> Result<Presence, String> {
+    let s = db.lock()?;
+    let present = match s.attachment_path(hash) {
+        Ok(_) => true,
+        Err(weile_core::Error::NotFound(_)) => false,
+        Err(e) => return Err(e.to_string()),
+    };
+    let from = if present { None } else { sync.file_source(&s) };
+    let (source, device) = from.map_or((None, None), |(source, device)| (Some(source), device));
+    Ok(Presence {
+        present,
+        source,
+        device,
+    })
 }
 
 /// Antwort des Protokolls `weile-file`.

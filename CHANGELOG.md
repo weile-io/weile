@@ -62,13 +62,20 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   and say `rustup update stable` instead of failing in the middle of the build.
 
 - **Sync between your own computers, only in DEV and TEST builds.** In the normal app (PROD) there is
-  still no sync: no menu item, and nothing listens on the network. The reason: a note that is open
-  in the editor is not protected yet and overwrites what arrives from the other device in the
-  meantime. In test builds, two computers on the same network find each other, pair with a six-digit
-  code, and then keep one library in step, directly and encrypted, without a server. The computer
+  still no sync: no menu item, and nothing listens on the network, until it has been tested on real
+  Windows and macOS computers. In test builds, two computers on the same network find each other,
+  pair with a six-digit code, and then keep one library in step, directly and encrypted, without a server. The computer
   that joins takes over the other one's library; its own is backed up first ("before sync"). There
   is a view "Sync" with the state, a full check with repair, pause, remove and leave, and an icon in
-  the header. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
+  the header. The same note can be open and edited on both: what changes there appears in the open note
+  after a short pause in typing, without moving the cursor. If the same place was changed on two devices,
+  Weile shows both versions and lets you choose. If a note or person was deleted for good on one device
+  and edited on another, Weile asks
+  whether to keep or delete it. A file that is missing here says so in the note and appears as soon as
+  it has arrived, and a note that comes back from the trash is announced. The lists of tasks and the trash follow
+  the other device too. Update both devices before editing the same note on both, and do not pair a device anew while
+  their versions differ. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
+- **Several notes for one calendar event:** each of them now says so and links to the others.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
   log); no visible change. The library is upgraded to database schema 16.
 - **Preparation for sync, merging:** versions can be merged between devices (tested with files, no
@@ -91,6 +98,16 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   Light and dark mode; all text colours meet WCAG AA contrast.
 
 ### Fixed
+
+- **Quitting no longer loses text in note windows.** Weile saved only the main window before it quit; text typed
+  in a separate note window within the last second was gone. Now every window saves first (for 5 seconds at most).
+  `Ctrl/⌘ + Q` works in note windows too. While they save, the windows take no input, so nothing typed then is lost, and
+  a task that is just being created is still finished.
+- **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.
+- **Text with a colon stays text.** Typing "12:30" or "Thema:Haus" and pressing Enter turned it into an emoji. The emoji
+  picker now opens only after a space or at the start of a line.
+- **A note whose last input cannot be saved is no longer moved to the trash,** because that input brought it back. A
+  message says so.
 
 - **Large libraries are fast again.** Lists of documents (timeline, search, command palette, the
   tools for AI agents) read the open tasks of every listed document in a way that went through all

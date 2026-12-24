@@ -15,6 +15,15 @@ url: string,
  */
 takenAt: string | null, };
 
+/**
+ * Marken von vor einer Übernahme, nur von dem, was dabei anders wurde. Je Block `None`: Es gab ihn hier nicht.
+ */
+export type AdoptedOver = { 
+/**
+ * Titel und Metadaten bzw. die Person.
+ */
+meta?: string, structure?: string, blocks: { [key in string]: string | null }, };
+
 export type AgentLogEntry = { id: number, at: number, tool: string, 
 /**
  * Angaben des Aufrufs (JSON, gekürzt).
@@ -58,6 +67,24 @@ importDir: string | null, port: number,
 defaultPort: number, url: string | null, token: string | null, claudeDesktop: ClaudeDesktopStatus, error: string | null, };
 
 export type Attachment = { hash: string, name: string, mime: string, size: number, createdAt: number, };
+
+/**
+ * Woher eine Datei kommen kann, die hier fehlt. Ob die anderen Geräte sie haben, weiß hier niemand.
+ */
+export type AttachmentSource = "nowhere" | "loading" | "away";
+
+/**
+ * Ist die Datei eines Anhangs hier?
+ */
+export type AttachmentState = { present: boolean, 
+/**
+ * Nur wenn sie fehlt; `null`: Kein anderes Gerät ist gekoppelt, oder es gibt hier keinen Abgleich.
+ */
+source: AttachmentSource | null, 
+/**
+ * Name des anderen Geräts, wenn es nur eines gibt und es einen hat.
+ */
+device: string | null, };
 
 export type Attendee = { name: string, 
 /**
@@ -183,6 +210,57 @@ found: boolean,
  */
 added: boolean, };
 
+/**
+ * Eine Fassung, die zur Wahl steht, siehe `weile_core::ConflictSide`.
+ */
+export type ConflictSide = { 
+/**
+ * Für `syncResolveConflict`.
+ */
+uid: string, 
+/**
+ * `null`: dieses Gerät.
+ */
+device: string | null, 
+/**
+ * Letzte Bearbeitung der Fassung.
+ */
+at: number, 
+/**
+ * Das steht gerade da.
+ */
+current: boolean, 
+/**
+ * Der ganze Block ohne Unterblöcke; `null`: gelöscht (nur bei `conflict.kind` „deleted“) oder kein Block.
+ */
+block: BlockJson | null, 
+/**
+ * Titel bzw. Wert des Personenfelds (Listen: ein Eintrag je Zeile, Geburtstag wie gespeichert).
+ */
+text: string | null, };
+
+/**
+ * Ein offener Konflikt.
+ */
+export type ConflictView = { conflict: SyncConflict, 
+/**
+ * Titel der Notiz bzw. Name der Person; kann leer sein.
+ */
+title: string, 
+/**
+ * Jedes mögliche Ergebnis einmal, das gezeigte zuerst.
+ */
+sides: Array<ConflictSide>, 
+/**
+ * Worin sie sich unterscheiden: `type`, `content`, `props.<Schlüssel>`, `title` oder der Name des Personenfelds.
+ * Leer, wenn eine davon gelöscht ist.
+ */
+fields: Array<string>, 
+/**
+ * Fingerabdruck des Gezeigten; ist es bei der Wahl nicht mehr dasselbe, scheitert sie mit `settled`.
+ */
+seen: string, };
+
 export type DocumentData = { blocks: Array<BlockJson>, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
 /**
  * Anzahl offener Aufgaben im Dokument.
@@ -204,6 +282,15 @@ agentCreated: boolean,
  * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
  */
 agentChangedAt: number | null, };
+
+/**
+ * Marken eines Dokuments, wie es angezeigt ist.
+ */
+export type DocumentHeads = { meta: string, structure: string, 
+/**
+ * Je Block-ID.
+ */
+blocks: { [key in string]: string }, };
 
 /**
  * Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema
@@ -241,6 +328,23 @@ export type DueInput = { at: number, allDay: boolean,
  * IANA-Zone, in der die Fälligkeit gemeint ist.
  */
 tz: string, };
+
+/**
+ * Ein seit dem Ausgangsstand bearbeiteter oder entfernter Block.
+ *
+ * `heads` und `before` sind ein Paar: Sie beschreiben denselben Stand und werden nur zusammen ersetzt, aus dem Laden,
+ * aus `SaveResult::merged` oder nach `SaveResult::saved`. Eine alte Marke mit neuem `before` beschriebe einen Stand, den
+ * es nie gab; dann kann eine Eingabe still verloren gehen.
+ */
+export type EditedBlock = { id: string, 
+/**
+ * `None`: Den Block gab es im Ausgangsstand nicht.
+ */
+heads: string | null, 
+/**
+ * Was der Editor davor zeigte (`children` zählt nicht); `None`: hier neu angelegt oder wieder eingefügt.
+ */
+before: BlockJson | null, };
 
 /**
  * Vom Frontend erzeugte Markdown-Datei (die Umwandlung braucht BlockNote).
@@ -306,6 +410,53 @@ previous: string | null,
  * Liegt im Standardordner eine Bibliothek (zum Zurückwechseln)?
  */
 defaultHasLibrary: boolean, host: string, };
+
+/**
+ * Ein Dokument mit den Marken zu genau diesem Stand.
+ */
+export type LoadedDocument = { heads: DocumentHeads, blocks: Array<BlockJson>, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
+
+/**
+ * Eine Person mit der Marke zu genau diesem Stand. Die Angaben und `heads` sind das nächste Paar für `PersonBase`:
+ * beide übernehmen oder beide alten behalten, auch wenn beim Speichern nichts zu schreiben war.
+ */
+export type LoadedPerson = { heads: string, id: string, displayName: string, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Anrede bzw. akademischer Titel, z. B. „Dr.“.
+ */
+prefix: string, firstName: string, lastName: string, nickname: string, company: string, department: string, 
+/**
+ * Position/Funktion.
+ */
+jobTitle: string, emails: Array<LabeledValue>, phones: Array<LabeledValue>, addresses: Array<PostalAddress>, urls: Array<LabeledValue>, 
+/**
+ * `""`, `"JJJJ-MM-TT"` oder `"--MM-TT"` (Jahr unbekannt, wie in vCard 4).
+ */
+birthday: string, note: string, };
 
 export type MailConfig = { 
 /**
@@ -373,6 +524,14 @@ export type MentionedPerson = { person: Person,
  * Stand zur Ankerzeit des Dokuments, falls die Person damals schon erfasst war.
  */
 then: PersonData | null, };
+
+/**
+ * Der Stand nach einer Speicherung, wenn er vom Gesendeten abweicht.
+ *
+ * `title` und `heads.meta` sind ein Paar wie Block und Marke: beide übernehmen oder, solange hier am Titel geschrieben
+ * wird, den alten Titel mit seiner alten Marke behalten.
+ */
+export type MergedDocument = { title: string, blocks: Array<BlockJson>, heads: DocumentHeads, };
 
 export type NearDocument = { 
 /**
@@ -449,6 +608,11 @@ jobTitle: string, emails: Array<LabeledValue>, phones: Array<LabeledValue>, addr
 birthday: string, note: string, };
 
 /**
+ * Die Angaben, die ein Formular zeigte, mit der Marke dazu. Beide stammen aus demselben Stand.
+ */
+export type PersonBase = { before: PersonData, heads: string, };
+
+/**
  * Bearbeitbare Angaben zu einer Person. Alle Felder sind optional (leer).
  */
 export type PersonData = { 
@@ -476,13 +640,120 @@ validFrom: number, lastEdit: number, data: PersonData, deletedAt: number | null,
 
 export type PostalAddress = { label: string, street: string, postalCode: string, city: string, region: string, country: string, };
 
+/**
+ * Eine offene Löschabfrage: Das Ziel wurde endgültig gelöscht, es gibt aber Versionen, die die
+ * Löschung nicht kannte.
+ */
+export type PurgeQuestion = { target: SyncObject, 
+/**
+ * Titel (Dokument) bzw. Anzeigename (Person) der neuesten Version.
+ */
+title: string, 
+/**
+ * Die Löschung, auf die eine Antwort sich bezieht.
+ */
+deletionUid: string, 
+/**
+ * Gerät, das gelöscht hat.
+ */
+deletedBy: string, 
+/**
+ * Geräte der Bearbeitungen, die die Löschung nicht kannte (sortiert).
+ */
+editedBy: Array<string>, 
+/**
+ * Das Ziel ist auf diesem Gerät sichtbar.
+ */
+presentHere: boolean, };
+
+/**
+ * Eine offene Löschfrage.
+ */
+export type PurgeQuestionView = { question: PurgeQuestion, 
+/**
+ * Name zu `question.deletedBy`; `null`: dieses Gerät.
+ */
+deletedBy: string | null, 
+/**
+ * Namen zu `question.editedBy`, jeder einmal, dieses Gerät (`null`) zuerst. Kann auch das löschende nennen.
+ */
+editedBy: Array<string | null>, 
+/**
+ * Wann gelöscht wurde, nach der Uhr dort.
+ */
+deletedAt: number, 
+/**
+ * Wie `ConflictView.seen`.
+ */
+seen: string, };
+
 export type ReminderSettings = { enabled: boolean, 
 /**
  * Uhrzeit für ganztägige Fälligkeiten, `HH:MM`.
  */
 allDayTime: string, };
 
-export type SaveResult = { created: Array<string>, updated: Array<string>, deleted: Array<string>, structureChanged: boolean, };
+/**
+ * Der Stand, von dem eine Speicherung ausging. Jede Marke gehört zu dem Inhalt, der mit ihr geladen oder gespeichert
+ * wurde (siehe `EditedBlock`); das gilt auch für `structure` und die Reihenfolge, von der der Editor ausging.
+ */
+export type SaveBase = { meta: string, edited: Array<EditedBlock>, removed: Array<EditedBlock>, 
+/**
+ * `None`: Reihenfolge und Einrückung hier nicht geändert.
+ */
+structure: string | null, };
+
+/**
+ * Die Felder ab `saved` füllt nur eine Speicherung mit Ausgangsstand.
+ */
+export type SaveResult = { created: Array<string>, updated: Array<string>, deleted: Array<string>, structureChanged: boolean, 
+/**
+ * Die Marken für die nächste Bearbeitung, falls der Editor bei seinem Inhalt bleibt. Jede bildet mit dem Gesendeten
+ * das neue Paar `heads`/`before`: `before` ist, was gesendet wurde (bei einem gelöschten Block nichts), nicht, was
+ * inzwischen im Editor steht. Genannt ist jeder geschriebene (auch gelöschte) Block und jeder bearbeitete, für den
+ * nichts zu schreiben war, wenn die Marke in `SaveBase` schon die jetzige war.
+ *
+ * Stand die Eingabe durch eine Fassung da, die der Editor nicht kennt, fehlt der Block hier: Mit deren Marke gölte
+ * ein hier ebenfalls gesetzter Haken nicht mehr als Eingabe und ginge mit, wenn das andere Gerät seinen zurücknimmt.
+ * Der Editor behält dann Marke **und** `before` und schickt seine Änderung wieder mit. Fehlt ein gelöschter Block,
+ * gab es ihn schon nicht mehr: Er behält die Marke, `before` wird `None`; wieder eingefügt ist er eine neue Eingabe.
+ */
+saved?: { [key in string]: string }, 
+/**
+ * Dasselbe für die Reihenfolge, falls sie geschrieben wurde. Fehlt sie, behält der Editor die alte Marke **und** die
+ * alte Reihenfolge.
+ */
+savedStructure?: string, 
+/**
+ * Der neue Stand mit seinen Marken, falls er vom Gesendeten abweicht. Blöcke und Marken nur zusammen übernehmen.
+ */
+merged?: MergedDocument, };
+
+/**
+ * Der Stand nach `set_title`. `title` und `heads` sind das nächste Paar für `TitleBase`: beide übernehmen oder beide
+ * alten behalten, auch wenn nichts zu schreiben war.
+ */
+export type SavedTitle = { heads: string, id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
+/**
+ * Anzahl offener Aufgaben im Dokument.
+ */
+openTasks: number, 
+/**
+ * Früheste Fälligkeit einer offenen Aufgabe (ms UTC; ganztägig: Tagesbeginn).
+ */
+nextDueAt: number | null, nextDueAllDay: boolean, 
+/**
+ * Notiz oder Thema; fehlt in älteren Exporten (dann Notiz).
+ */
+kind: DocumentKind, 
+/**
+ * Von einem KI-Agenten angelegt (über MCP).
+ */
+agentCreated: boolean, 
+/**
+ * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
+ */
+agentChangedAt: number | null, };
 
 export type SearchHit = { 
 /**
@@ -559,6 +830,27 @@ titles: Array<string>, checkedAt: number,
 advice: string | null, };
 
 /**
+ * Ein offener Konflikt, wie er in `sync_conflicts` steht.
+ */
+export type SyncConflict = { 
+/**
+ * `block`, `document` oder `person`.
+ */
+objectKind: string, 
+/**
+ * Dokument-ID.
+ */
+objectId: string, 
+/**
+ * Block-ID oder Feldname (`title`; bei Personen der Name des Datenfelds).
+ */
+target: string, 
+/**
+ * `edit` oder `deleted`.
+ */
+kind: string, winnerUid: string, otherUids: Array<string>, };
+
+/**
  * Weg, auf dem sich dieses Gerät mit einem anderen verbindet.
  */
 export type SyncConnectMode = "join" | "reconnect";
@@ -602,7 +894,7 @@ peer: string | null, };
 /**
  * Art eines [`SyncFailure`].
  */
-export type SyncFailureKind = "not_available" | "busy" | "cancelled" | "too_late" | "interrupted" | "bad_address" | "not_found" | "unreachable" | "other_library" | "pairing_closed" | "peer_busy" | "declined" | "pairing_timed_out" | "removed" | "peer_removed" | "key_conflict" | "not_paired" | "version_mismatch" | "behind_own_history" | "damaged" | "still_editing" | "not_running" | "not_connected" | "no_report" | "keychain_unavailable" | "key_missing" | "key_unusable" | "port_in_use" | "no_device_id" | "no_library_id" | "backup_unavailable" | "more_notes" | "library_replaced" | "library_unavailable" | "other";
+export type SyncFailureKind = "not_available" | "busy" | "cancelled" | "too_late" | "interrupted" | "bad_address" | "not_found" | "unreachable" | "other_library" | "pairing_closed" | "peer_busy" | "declined" | "pairing_timed_out" | "removed" | "peer_removed" | "key_conflict" | "not_paired" | "version_mismatch" | "behind_own_history" | "damaged" | "still_editing" | "not_running" | "not_connected" | "no_report" | "keychain_unavailable" | "key_missing" | "key_unusable" | "port_in_use" | "no_device_id" | "no_library_id" | "backup_unavailable" | "more_notes" | "library_replaced" | "library_unavailable" | "settled" | "other";
 
 /**
  * Ein Gerät im Netz.
@@ -617,6 +909,26 @@ sameLibrary: boolean, paired: boolean, };
  * Stand eines Beitritts, siehe [`JoinPhase`].
  */
 export type SyncJoinProgress = { "phase": "waiting_for_code" } | { "phase": "snapshot", done: number, total: number, } | { "phase": "replacing" } | { "phase": "attachments", left: number, done: number, total: number, };
+
+/**
+ * Etwas, das der Nutzer erfahren soll; kommt einmal.
+ */
+export type SyncNotice = { kind: SyncNoticeKind, object: SyncObject, 
+/**
+ * Kann leer sein.
+ */
+title: string, 
+/**
+ * Wer es bearbeitet (`restoredFromTrash`) bzw. endgültig gelöscht hat (`question`); `null`: dieses Gerät.
+ */
+device: string | null, };
+
+export type SyncNoticeKind = "restoredFromTrash" | "question";
+
+/**
+ * Ziel einer Änderung, über das der Bericht Auskunft gibt.
+ */
+export type SyncObject = { "kind": "document", "id": string } | { "kind": "person", "id": string };
 
 /**
  * Eine Kopplung, deren Code der Nutzer vergleicht.
@@ -795,6 +1107,11 @@ export type TaskEdit = { "kind": "status", status: TaskStatus, } | { "kind": "du
  * einer abgehakten Aufgabe), zählt nicht: der Haken im Editor bleibt maßgeblich.
  */
 export type TaskStatus = "open" | "inProgress" | "pending" | "closed" | "archived";
+
+/**
+ * Der Titel, den ein Editor zeigte, mit der Marke dazu (`DocumentHeads::meta`). Beide stammen aus demselben Stand.
+ */
+export type TitleBase = { before: string, heads: string, };
 
 /**
  * Ein Thema in der Themenliste: das Dokument und die Notizen, die darauf verweisen.

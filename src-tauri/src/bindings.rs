@@ -52,6 +52,11 @@ fn generate() -> String {
     };
     c.visit::<Document>();
     c.visit::<TopicSummary>();
+    c.visit::<DocumentHeads>();
+    c.visit::<crate::LoadedDocument>();
+    c.visit::<crate::TitleBase>();
+    c.visit::<crate::SavedTitle>();
+    c.visit::<SaveBase>();
     c.visit::<SaveResult>();
     c.visit::<HistoryPoint>();
     c.visit::<BlockVersion>();
@@ -63,12 +68,15 @@ fn generate() -> String {
     c.visit::<blocks::TaskEdit>();
     c.visit::<graph::Graph>();
     c.visit::<Person>();
+    c.visit::<crate::LoadedPerson>();
+    c.visit::<crate::PersonBase>();
     c.visit::<PersonVersion>();
     c.visit::<MentionedPerson>();
     c.visit::<ImportResult>();
     c.visit::<calendar::Calendar>();
     c.visit::<calendar::CalendarEvent>();
     c.visit::<attachments::Added>();
+    c.visit::<crate::attachments::Presence>();
     c.visit::<agent_log::AgentLogEntry>();
     c.visit::<crate::mail::Info>();
     c.visit::<crate::autostart::Status>();
@@ -84,6 +92,10 @@ fn generate() -> String {
     c.visit::<crate::sync::SyncConnected>();
     c.visit::<crate::sync::PairingEnd>();
     c.visit::<crate::sync::SyncCheckReport>();
+    c.visit::<crate::sync::SyncConflictView>();
+    c.visit::<crate::sync::SyncQuestionView>();
+    c.visit::<crate::sync::SyncNotice>();
+    c.visit::<AdoptedOver>();
     let mut out = HEADER.to_string();
     for decl in c.decls.values() {
         out.push('\n');

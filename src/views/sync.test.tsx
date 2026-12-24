@@ -5,6 +5,7 @@ import type { SyncStatus } from '../api/types';
 import { App } from '../App';
 import { setLang } from '../i18n';
 import { HOUR, MINUTE } from '../lib/time';
+import { personClash } from '../test/conflicts';
 import { appMenu } from '../test/menu';
 import { peer, report, syncError, syncOff, syncStatus } from '../test/sync';
 import { SyncView } from './SyncView';
@@ -47,8 +48,7 @@ describe('Ansicht „Sync“', () => {
 
   it('warnt immer, dass es eine Testversion ist', async () => {
     const { api } = await show(syncOff());
-    const text =
-      'Testversion: Bearbeite dieselbe Notiz nicht auf beiden Geräten gleichzeitig. Eine offene Notiz überschreibt sonst Änderungen vom anderen Gerät.';
+    const text = 'Testversion: Probiere den Sync nur mit einer Testbibliothek aus, nicht mit deinen echten Notizen.';
     expect(screen.getByRole('note')).toHaveTextContent(text);
     await act(async () => api.putSync(syncStatus({ peers: [synced()] })));
     expect(screen.getByRole('note')).toHaveTextContent(text);
@@ -340,17 +340,22 @@ describe('Geräte', () => {
     window.removeEventListener('keydown', outside);
   });
 
-  it('nennt offene Konflikte und Löschfragen als Zahl', async () => {
-    await show(syncStatus({ peers: [synced()], openConflicts: 3, openQuestions: 1 }));
+  it('listet, was zu entscheiden ist, Löschfragen zuerst', async () => {
+    const { api } = await show(null);
+    await act(async () => {
+      await personClash(api, { company: 'Dort' }, { company: 'Hier' });
+      const { id } = await api.createDocument('Europe/Berlin');
+      api.testing.foreignPurge({ kind: 'document', id });
+      api.putSync(syncStatus({ peers: [synced()] }));
+    });
     // Direkt unter der Zustandszeile, nicht zwischen den Hinweisen.
-    expect(document.querySelector('.wl-sync__line')!.nextElementSibling).toHaveTextContent('3 Stellen');
-    expect(screen.getByText(/3 Stellen wurden auf zwei Geräten geändert/)).toBeInTheDocument();
-    expect(screen.getByText('Eine Notiz wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleibt, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.')).toBeInTheDocument();
+    const list = document.querySelector('.wl-sync__line')!.nextElementSibling as HTMLElement;
+    expect(list).toBe(screen.getByRole('region', { name: 'Zu entscheiden' }));
+    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['Behalten', 'Öffnen', 'Endgültig löschen …', 'Firma: Hier']);
   });
 
-  it('offene Löschfragen sind kein Unterschied, und mehrere nennt die Ansicht als Zahl', async () => {
+  it('offene Löschfragen sind kein Unterschied', async () => {
     await show(syncStatus({ peers: [synced({ openQuestions: 2, lastCheck: report() })], openQuestions: 2 }));
-    expect(screen.getByText(/2 Notizen wurden auf einem Gerät endgültig gelöscht/)).toBeInTheDocument();
     expect(state()).toMatch(/^Abgeglichen mit Mac/);
   });
 

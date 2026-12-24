@@ -320,6 +320,8 @@ pub struct TestStats {
     pub imports: AtomicUsize,
     /// Gesendete `Want`-Nachrichten.
     pub wants_sent: AtomicUsize,
+    /// Suchen nach Wünschen (`Store::objects_to_request` über die ganze Bibliothek).
+    pub want_scans: AtomicUsize,
     /// Gesendete `Objects`-Rahmen mit Einträgen (Teile von Antworten).
     pub objects_sent: AtomicUsize,
     /// Vollständig gesendete Anhang-Stücke.
@@ -640,7 +642,7 @@ impl Running {
                 peers.push(p);
             }
         }
-        let (conflicts, questions) = (s.sync_conflicts()?.len(), s.purge_questions()?.len());
+        let (conflicts, questions) = (s.open_conflict_count()?, s.purge_questions()?.len());
         let connected: HashMap<String, Files> = lock_plain(&self.node.sessions)
             .iter()
             .map(|(id, slot)| (id.clone(), slot.files))
@@ -1649,6 +1651,33 @@ impl Node {
         };
         if all_failed {
             with_store(&self.store, move |s| Ok(s.mark_unservable(&[obj])?)).await?;
+        }
+        Ok(())
+    }
+
+    /// Eine Sitzung ist zu Ende. Wünsche, die nur noch auf ihre Gegenstelle warteten, sind jetzt
+    /// entschieden: Haben alle noch verbundenen versagt, gilt der Wunsch als unerfüllbar. Ist keine
+    /// mehr verbunden, wird später neu gefragt.
+    pub(crate) async fn settle_wants(&self) -> Result<()> {
+        let decided: Vec<SyncObject> = {
+            let connected: HashSet<String> = lock_plain(&self.sessions).keys().cloned().collect();
+            let mut wants = lock_plain(&self.wants);
+            if connected.is_empty() {
+                wants.clear();
+                return Ok(());
+            }
+            let decided: Vec<SyncObject> = wants
+                .iter()
+                .filter(|(_, failed)| connected.iter().all(|p| failed.contains(p)))
+                .map(|(o, _)| o.clone())
+                .collect();
+            for o in &decided {
+                wants.remove(o);
+            }
+            decided
+        };
+        if !decided.is_empty() {
+            with_store(&self.store, move |s| Ok(s.mark_unservable(&decided)?)).await?;
         }
         Ok(())
     }

@@ -10,6 +10,9 @@ use crate::model::StructureNode;
 pub(crate) struct TreeSide<'a> {
     pub key: (i64, &'a str, &'a str),
     pub tree: &'a [StructureNode],
+    /// Aufgesetzt auf eine Reihenfolge, die das Gerät mangels Historie nur annahm (`dag::begun_anew`): Auch diese
+    /// Seite fügt nur ein, und zwar hinter dem nächsten vorherigen Geschwister, wo immer es jetzt steht.
+    pub made_up: bool,
 }
 
 /// Position eines Knotens: (Elternteil oder "", vorheriges Geschwister oder "").
@@ -220,7 +223,8 @@ impl Forest {
 /// der anderen Köpfe kommen hinzu. Nur Knoten aus `present` bleiben, alle fehlenden werden
 /// nach ID sortiert hinten angefügt. Zusatzseiten (`key.0 == i64::MIN`, siehe [`TreeSide`])
 /// fügen nur fehlende Knoten ein: Ihre Fassung kann älter als die Basis sein, und eine damals
-/// abgelöste Reihenfolge darf nicht als Änderung zurückkommen.
+/// abgelöste Reihenfolge darf nicht als Änderung zurückkommen. Die angenommene Reihenfolge (`made_up`, höchstens
+/// eine Seite) kommt danach; mindestens eine Seite ist keine solche.
 pub(crate) fn merge_structure(
     base: Option<&[StructureNode]>,
     heads: &[TreeSide],
@@ -228,7 +232,9 @@ pub(crate) fn merge_structure(
 ) -> Vec<StructureNode> {
     let mut sorted: Vec<&TreeSide> = heads.iter().collect();
     sorted.sort_by(|a, b| a.key.cmp(&b.key));
-    let Some((primary, others)) = sorted.split_last() else {
+    let (made_up, known): (Vec<&TreeSide>, Vec<&TreeSide>) =
+        sorted.into_iter().partition(|h| h.made_up);
+    let Some((primary, others)) = known.split_last() else {
         return Vec::new();
     };
 
@@ -245,8 +251,8 @@ pub(crate) fn merge_structure(
         r.remove_promoting(id);
     }
 
-    for h in others {
-        let insert_only = h.key.0 == i64::MIN;
+    for h in others.iter().chain(&made_up) {
+        let insert_only = h.made_up || h.key.0 == i64::MIN;
         let h_pos = positions(h.tree);
         let h_changed = changed_set(base, h.tree);
         let h_forest = Forest::from_tree(h.tree);
@@ -279,7 +285,7 @@ pub(crate) fn merge_structure(
                 for s in h_siblings[..at].iter().rev() {
                     if r.parent.get(s).map(String::as_str) == Some(parent)
                         && !r.within(s, n)
-                        && r.position(s) == h_pos.get(s).cloned()
+                        && (h.made_up || r.position(s) == h_pos.get(s).cloned())
                     {
                         anchor = Some(s.as_str());
                         break;
@@ -301,6 +307,27 @@ pub(crate) fn merge_structure(
         }
     }
     r.to_nodes("")
+}
+
+/// `tree` mit den Blöcken `ids` aus `older` dazu, jeder hinter seinem nächsten vorherigen Geschwister von dort, das noch
+/// unter demselben Elternteil steht. Sonst ändert sich nichts.
+pub(crate) fn insert_missing(
+    tree: &[StructureNode],
+    older: &[StructureNode],
+    ids: BTreeSet<String>,
+) -> Vec<StructureNode> {
+    let side = |tree, time, made_up| TreeSide {
+        key: (time, "", ""),
+        tree,
+        made_up,
+    };
+    let mut present = ids;
+    present.extend(crate::blocks::order(tree));
+    merge_structure(
+        None,
+        &[side(tree, 0, false), side(older, i64::MIN, true)],
+        &present,
+    )
 }
 
 #[cfg(test)]
@@ -366,6 +393,7 @@ mod tests {
             .map(|((k, _), tree)| TreeSide {
                 key: (*k, "d", "u"),
                 tree,
+                made_up: false,
             })
             .collect();
         p(&merge_structure(

@@ -1,24 +1,28 @@
 //! Aktueller Stand eines Dokuments als Funktion seiner Versionen (Regeln 4.1–4.4).
 //!
 //! Der Stand hängt nur von den lokal vorhandenen Versionen ab, nicht von der Ankunftsreihenfolge
-//! oder der Uhrzeit: Aus den Köpfen jedes Objekts wird mit der gemeinsamen Basis feldweise bzw.
-//! als Baum zusammengeführt. Das Ergebnis wird **nicht** als Version gespeichert; die nächste
-//! lokale Bearbeitung nennt alle Köpfe als Basis. Konflikte sind abgeleitete Daten.
+//! oder der Uhrzeit: Aus den Köpfen jedes Objekts wird feldweise nach der Herkunft der Werte bzw.
+//! als Baum gegen die gemeinsame Basis zusammengeführt. Das Ergebnis wird **nicht** als Version gespeichert; die nächste
+//! lokale Bearbeitung nennt alle Köpfe als Basis, bei offenem Konflikt nur, was sie ändert
+//! (`edit`). Konflikte sind abgeleitete Daten.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{Map, Value};
 
-use super::dag::{common_base, heads, load_nodes, parse_bases, VersionNode};
+use super::basis::Mark;
+use super::dag::{begun_anew, common_base, heads, load_nodes, parse_bases, VersionNode};
 use super::deletion::{erase, gate, Gate};
-use super::fields::{merge_fields, FieldConflict, Side};
+use super::fields::{chosen, is_marked, offered, FieldConflict, Fields, Zone, DELETED_AT};
 use super::log::ChangeKind;
 use super::package::SyncObject;
 use super::tree::{merge_structure, TreeSide};
 use crate::blocks::canonical;
-use crate::model::{FlatBlock, PersonData, StructureNode};
+use crate::model::{
+    DocumentKind, DocumentMeta, FlatBlock, Heads, Person, PersonData, StructureNode,
+};
 use crate::people::write_row;
 use crate::store::{
     clear_derived, document_title, reindex_document, reindex_linking, reindex_mentions,
@@ -31,8 +35,6 @@ pub(crate) struct Materialized {
     pub restored_from_trash: bool,
     pub removed: bool,
 }
-
-type Fields = BTreeMap<String, Value>;
 
 /// Gelesene Strukturbäume und Blockinhalte beim Zusammenführen seit dem Öffnen (nur für Tests).
 #[doc(hidden)]
@@ -75,22 +77,18 @@ struct ConflictRow {
     others: Vec<String>,
 }
 
-/// Führt die Felder der Köpfe gegen ihre gemeinsame Basis zusammen.
+/// Führt die Köpfe `hs` nach der Herkunft ihrer Felder zusammen (`fields`).
 fn merge_heads(
     nodes: &[VersionNode],
     hs: &[&VersionNode],
-    fields: &BTreeMap<i64, Fields>,
-) -> (Fields, Vec<FieldConflict>) {
-    let base = common_base(nodes, hs).map(|b| &fields[&b.version_id]);
-    let sides: Vec<Side> = hs
-        .iter()
-        .map(|h| Side {
-            uid: &h.uid,
-            key: h.order_key(),
-            fields: &fields[&h.version_id],
-        })
-        .collect();
-    merge_fields(base, &sides)
+    fields: &mut BTreeMap<i64, Fields>,
+) -> Result<(Fields, Vec<FieldConflict>)> {
+    if let [h] = hs {
+        return Ok((fields.remove(&h.version_id).expect("geladen"), Vec::new()));
+    }
+    let zone = Zone::new(nodes, hs, &BTreeSet::new());
+    let origins = zone.read(|n| Ok(fields.remove(&n.version_id).expect("geladen")))?;
+    Ok(origins.merge(hs))
 }
 
 /// Felder einer Dokumentversion.
@@ -168,11 +166,11 @@ struct BlockState {
 /// Alle Blockversionen des Dokuments (oder nur des Blocks `only`), nach `block_id`, ohne ihre
 /// Inhalte zu lesen.
 fn load_block_versions(
-    tx: &Transaction,
+    conn: &Connection,
     doc: &str,
     only: Option<&str>,
 ) -> Result<BTreeMap<String, Vec<BlockVersion>>> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = conn.prepare_cached(
         "SELECT version_id, block_id, uid, rev, hlc, origin_device, bases, op, last_edit \
          FROM block_versions WHERE document_id = ?1 AND (?2 IS NULL OR block_id = ?2) \
          AND uid IS NOT NULL",
@@ -211,6 +209,20 @@ fn load_block_versions(
     Ok(out)
 }
 
+/// Marken aller vorhandenen Blöcke des Dokuments.
+pub(crate) fn block_marks(conn: &Connection, doc: &str) -> Result<BTreeMap<String, Heads>> {
+    let mut marks = BTreeMap::new();
+    for (id, versions) in load_block_versions(conn, doc, None)? {
+        let deleted = deletions(&versions);
+        let nodes: Vec<VersionNode> = versions.into_iter().map(|v| v.node).collect();
+        let hs = heads(&nodes);
+        if hs.iter().any(|h| !deleted.contains(&h.version_id)) {
+            marks.insert(id, Mark::of(&hs).to_heads());
+        }
+    }
+    Ok(marks)
+}
+
 /// `type`, `props` und `content` einer Blockversion, so wie gespeichert.
 type RawBlock = (Option<String>, Option<String>, Option<String>);
 
@@ -220,33 +232,54 @@ fn raw_block(tx: &Transaction, version_id: i64) -> Result<RawBlock> {
     Ok(stmt.query_row([version_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
 }
 
-/// Felder der Versionen `wanted` (Löschungen ohne Felder); jede gelesene Version zählt.
-fn fields_of(
+/// Felder einer Version des Objekts `id` (bei Blöcken das Dokument; nur lebende).
+pub(crate) fn version_fields(
+    tx: &Transaction,
+    kind: ChangeKind,
+    id: &str,
+    version_id: i64,
+) -> Result<Fields> {
+    match kind {
+        ChangeKind::Block => {
+            let (kind, props, content) = raw_block(tx, version_id)?;
+            block_fields(id, kind, props, content)
+        }
+        ChangeKind::Document => meta_version_fields(tx, version_id),
+        ChangeKind::Person => person_version_fields(tx, id, version_id),
+        _ => unreachable!("ohne Felder"),
+    }
+}
+
+/// Führt die lebenden Köpfe eines Blocks zusammen; jede gelesene Version zählt in `parsed`.
+fn merge_live(
     tx: &Transaction,
     doc: &str,
-    by_vid: &BTreeMap<i64, &BlockVersion>,
-    wanted: &[&VersionNode],
+    nodes: &[VersionNode],
+    live: &[&VersionNode],
+    deleted: &BTreeSet<i64>,
     parsed: &ParseCounter,
-) -> Result<BTreeMap<i64, Fields>> {
-    let mut out = BTreeMap::new();
-    for n in wanted {
-        if out.contains_key(&n.version_id) {
-            continue;
-        }
-        let fields = if by_vid[&n.version_id].delete {
-            Fields::new()
-        } else {
-            let (kind, props, content) = raw_block(tx, n.version_id)?;
-            parsed.block();
-            block_fields(doc, kind, props, content)?
-        };
-        out.insert(n.version_id, fields);
+) -> Result<(Fields, Vec<FieldConflict>)> {
+    let read = |n: &VersionNode| {
+        parsed.block();
+        version_fields(tx, ChangeKind::Block, doc, n.version_id)
+    };
+    match live {
+        [h] => Ok((read(h)?, Vec::new())),
+        _ => Ok(Zone::new(nodes, live, deleted).read(read)?.merge(live)),
     }
-    Ok(out)
+}
+
+/// `version_id`s der Löschungen.
+fn deletions(versions: &[BlockVersion]) -> BTreeSet<i64> {
+    versions
+        .iter()
+        .filter(|v| v.delete)
+        .map(|v| v.node.version_id)
+        .collect()
 }
 
 /// Führt einen Block zusammen. `None`: Der Block fehlt (nur Löschungen als Köpfe). Gelesen
-/// werden nur die Inhalte der lebenden Köpfe und ihrer gemeinsamen Basis; bei genau einem Kopf
+/// werden nur die Inhalte der lebenden Köpfe und der Versionen seit ihrem gemeinsamen Stand; bei genau einem Kopf
 /// ohne Löschung gar keiner, wenn `current` (die bisherige Zeile in `blocks`) schon genau dessen
 /// gespeicherte Fassung ist.
 fn merge_block(
@@ -291,10 +324,8 @@ fn merge_block(
             }));
         }
     }
-    let base = common_base(&nodes, &live);
-    let wanted: Vec<&VersionNode> = live.iter().copied().chain(base).collect();
-    let fields = fields_of(tx, doc, &by_vid, &wanted, parsed)?;
-    let (merged, field_conflicts) = merge_heads(&nodes, &live, &fields);
+    let (merged, field_conflicts) =
+        merge_live(tx, doc, &nodes, &live, &deletions(versions), parsed)?;
     let key_of: BTreeMap<&str, (i64, &str, &str)> = nodes
         .iter()
         .map(|n| (n.uid.as_str(), n.order_key()))
@@ -319,17 +350,12 @@ fn merge_block(
         .map(|c| c.winner.as_str())
         .max_by_key(|u| key_of[u])
     {
-        let others: BTreeSet<String> = field_conflicts
-            .iter()
-            .flat_map(|c| c.others.iter().cloned())
-            .filter(|u| u != winner)
-            .collect();
         conflicts.push(ConflictRow {
             object_kind: "block",
             target: block_id.to_string(),
             kind: "edit",
             winner: winner.to_string(),
-            others: others.into_iter().collect(),
+            others: offered(&field_conflicts, winner),
         });
     }
     let fb = flat_from_fields(doc, block_id, &merged)?;
@@ -342,7 +368,7 @@ fn merge_block(
 }
 
 /// Felder (`type`, `content`, `props.<Schlüssel>`) → Block in Speicherform.
-fn flat_from_fields(doc: &str, block_id: &str, fields: &Fields) -> Result<FlatBlock> {
+pub(crate) fn flat_from_fields(doc: &str, block_id: &str, fields: &Fields) -> Result<FlatBlock> {
     let kind = fields
         .get("type")
         .and_then(Value::as_str)
@@ -388,33 +414,105 @@ pub(crate) fn resolved_block(
         return Ok(None);
     }
     let nodes: Vec<VersionNode> = versions.iter().map(|v| v.node.clone()).collect();
-    let by_vid: BTreeMap<i64, &BlockVersion> =
-        versions.iter().map(|v| (v.node.version_id, v)).collect();
+    let deleted = deletions(&versions);
     let live: Vec<&VersionNode> = heads(&nodes)
         .into_iter()
-        .filter(|h| !by_vid[&h.version_id].delete)
-        .collect();
-    let base = common_base(&nodes, &live);
-    let wanted: Vec<&VersionNode> = live
-        .iter()
-        .copied()
-        .chain(base)
-        .chain([&picked.node])
+        .filter(|h| !deleted.contains(&h.version_id))
         .collect();
     // Keine Zusammenführung eines Dokuments: nicht in dessen Zählern.
-    let fields = fields_of(tx, doc, &by_vid, &wanted, &ParseCounter::default())?;
-    let (mut merged, field_conflicts) = merge_heads(&nodes, &live, &fields);
-    let picked_fields = &fields[&picked.node.version_id];
-    for c in field_conflicts {
-        if c.winner != pick_uid && !c.others.iter().any(|o| o == pick_uid) {
-            continue;
-        }
-        match picked_fields.get(&c.field) {
-            Some(v) => merged.insert(c.field, v.clone()),
-            None => merged.remove(&c.field),
-        };
-    }
-    flat_from_fields(doc, block_id, &merged).map(Some)
+    let (merged, field_conflicts) =
+        merge_live(tx, doc, &nodes, &live, &deleted, &ParseCounter::default())?;
+    let fields = chosen(&merged, &field_conflicts, pick_uid);
+    flat_from_fields(doc, block_id, &fields).map(Some)
+}
+
+/// Felder eines Blocks in Speicherform.
+pub(crate) fn flat_fields(doc: &str, b: &FlatBlock) -> Result<Fields> {
+    block_fields(
+        doc,
+        Some(b.kind.clone()),
+        Some(b.props.clone()),
+        b.content.clone(),
+    )
+}
+
+/// Felder der Metadaten `m`.
+pub(crate) fn meta_fields(m: &DocumentMeta) -> Fields {
+    document_fields(
+        m.title.clone(),
+        m.anchor_at,
+        m.anchor_tz.clone(),
+        m.kind.as_str().to_string(),
+        m.deleted_at,
+    )
+}
+
+fn meta_version_fields(tx: &Transaction, version_id: i64) -> Result<Fields> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT title, anchor_at, anchor_tz, kind, deleted_at \
+         FROM document_versions WHERE version_id = ?1",
+    )?;
+    Ok(stmt.query_row([version_id], |r| {
+        Ok(document_fields(
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+        ))
+    })?)
+}
+
+/// Metadaten `m` mit den Feldern `fields`.
+pub(crate) fn meta_from_fields(m: &DocumentMeta, fields: &Fields) -> Result<DocumentMeta> {
+    let bad = || bad_version(&m.id);
+    let text = |k: &str| fields.get(k).and_then(Value::as_str).ok_or_else(bad);
+    Ok(DocumentMeta {
+        title: text("title")?.to_string(),
+        anchor_at: fields
+            .get("anchor_at")
+            .and_then(Value::as_i64)
+            .ok_or_else(bad)?,
+        anchor_tz: text("anchor_tz")?.to_string(),
+        kind: DocumentKind::parse(text("kind")?).ok_or_else(bad)?,
+        deleted_at: fields.get(DELETED_AT).and_then(Value::as_i64),
+        ..m.clone()
+    })
+}
+
+/// Felder einer Person aus ihren Angaben (JSON-Objekt; ein fehlender Schlüssel fehlt auch hier).
+fn person_fields(id: &str, data: Value, deleted_at: Option<i64>) -> Result<Fields> {
+    let Value::Object(data) = data else {
+        return Err(bad_version(id));
+    };
+    let mut f: Fields = data.into_iter().collect();
+    f.insert(
+        "deleted_at".into(),
+        deleted_at.map_or(Value::Null, Value::from),
+    );
+    Ok(f)
+}
+
+fn person_version_fields(tx: &Transaction, id: &str, version_id: i64) -> Result<Fields> {
+    let mut stmt =
+        tx.prepare_cached("SELECT data, deleted_at FROM person_versions WHERE version_id = ?1")?;
+    let (data, deleted): (String, Option<i64>) =
+        stmt.query_row([version_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let data = serde_json::from_str(&data).map_err(|_| bad_version(id))?;
+    person_fields(id, data, deleted)
+}
+
+pub(crate) fn fields_of_person(p: &Person) -> Result<Fields> {
+    person_fields(&p.id, serde_json::to_value(&p.data)?, p.deleted_at)
+}
+
+/// Angaben einer Person in Speicherform und Papierkorb aus ihren Feldern.
+pub(crate) fn person_from_fields(mut fields: Fields) -> (String, Option<i64>) {
+    let deleted = fields.remove(DELETED_AT).and_then(|v| v.as_i64());
+    (
+        canonical(&Value::Object(fields.into_iter().collect())),
+        deleted,
+    )
 }
 
 /// IDs aller Knoten eines Baums.
@@ -426,6 +524,25 @@ fn ids_of(tree: &[StructureNode]) -> impl Iterator<Item = &str> {
         stack.extend(n.children.iter());
     }
     out.into_iter()
+}
+
+/// Seiten für das Zusammenführen der Köpfe eines Anfangs; `later` ist die Reihenfolge der späteren Anfänge.
+fn start_sides<'a>(
+    heads: &[&'a VersionNode],
+    trees: &'a BTreeMap<i64, Vec<StructureNode>>,
+    later: Option<&'a [StructureNode]>,
+) -> Vec<TreeSide<'a>> {
+    let heads = heads.iter().map(|h| TreeSide {
+        key: h.order_key(),
+        tree: &trees[&h.version_id],
+        made_up: false,
+    });
+    let later = later.map(|tree| TreeSide {
+        key: (i64::MIN, "", ""),
+        tree,
+        made_up: true,
+    });
+    heads.chain(later).collect()
 }
 
 /// Entfernt den Zustand eines Dokuments (Zeilen außerhalb der Versionstabellen). `event_notes` und
@@ -537,7 +654,7 @@ fn edited_unseen_in(
 }
 
 /// Berechnet den Stand der Person aus ihren Versionen (Regel 4.7 ohne Löschen): feldweise
-/// Drei-Wege-Zusammenführung der `data`-Schlüssel und von `deleted_at`, Konflikt je Datenfeld,
+/// Zusammenführung der `data`-Schlüssel und von `deleted_at`, Konflikt je Datenfeld,
 /// Regel 4.5 gegen den Papierkorb. Schreibt `people` und zieht die Erwähnungen nach.
 pub(crate) fn materialize_person(tx: &Transaction, id: &str) -> Result<Materialized> {
     let mut result = Materialized::default();
@@ -568,24 +685,14 @@ pub(crate) fn materialize_person(tx: &Transaction, id: &str) -> Result<Materiali
         let mut rows = stmt.query([id])?;
         while let Some(r) = rows.next()? {
             let text: String = r.get(1)?;
-            let Value::Object(data) = serde_json::from_str(&text).map_err(|_| bad_version(id))?
-            else {
-                return Err(bad_version(id));
-            };
-            // Ein fehlender Schlüssel zählt als abwesend (kein Eintrag in der Map).
-            let mut f: Fields = data.into_iter().collect();
-            let deleted: Option<i64> = r.get(2)?;
-            f.insert(
-                "deleted_at".into(),
-                deleted.map_or(Value::Null, Value::from),
-            );
-            fields.insert(r.get(0)?, f);
+            let data = serde_json::from_str(&text).map_err(|_| bad_version(id))?;
+            fields.insert(r.get(0)?, person_fields(id, data, r.get(2)?)?);
             created_at = created_at.min(r.get(3)?);
             updated_at = updated_at.max(r.get(4)?);
         }
     }
     let hs = heads(&nodes);
-    let (mut merged, field_conflicts) = merge_heads(&nodes, &hs, &fields);
+    let (mut merged, field_conflicts) = merge_heads(&nodes, &hs, &mut fields)?;
     let mut deleted_at = merged.remove("deleted_at").and_then(|v| v.as_i64());
     // Regel 4.5: Der Papierkorb gilt nicht gegen eine Bearbeitung, die der Löschende nie sah.
     if let Some(t) = deleted_at {
@@ -622,12 +729,17 @@ pub(crate) fn materialize_person(tx: &Transaction, id: &str) -> Result<Materiali
     )?;
     for c in field_conflicts
         .into_iter()
-        .filter(|c| c.field != "deleted_at")
+        .filter(|c| is_marked(ChangeKind::Person, &c.field))
     {
         tx.execute(
             "INSERT INTO sync_conflicts (object_kind, object_id, target, kind, winner_uid, other_uids) \
              VALUES ('person', ?1, ?2, 'edit', ?3, ?4)",
-            params![id, c.field, c.winner, serde_json::to_string(&c.others)?],
+            params![
+                id,
+                c.field,
+                c.winner,
+                serde_json::to_string(&offered(std::slice::from_ref(&c), &c.winner))?
+            ],
         )?;
     }
     Ok(result)
@@ -681,14 +793,17 @@ pub(crate) fn materialize_document(
         }
     }
     let doc_heads = heads(&doc_nodes);
-    let (meta, meta_conflicts) = merge_heads(&doc_nodes, &doc_heads, &doc_fields);
-    for c in meta_conflicts.into_iter().filter(|c| c.field == "title") {
+    let (meta, meta_conflicts) = merge_heads(&doc_nodes, &doc_heads, &mut doc_fields)?;
+    for c in meta_conflicts
+        .into_iter()
+        .filter(|c| is_marked(ChangeKind::Document, &c.field))
+    {
         conflicts.push(ConflictRow {
             object_kind: "document",
             target: "title".into(),
             kind: "edit",
+            others: offered(std::slice::from_ref(&c), &c.winner),
             winner: c.winner,
-            others: c.others,
         });
     }
     let title = meta
@@ -754,14 +869,19 @@ pub(crate) fn materialize_document(
     // falls nötig, der Versionen für verwaiste Blöcke (neueste zuerst, bis jeder gefunden ist).
     let present: BTreeSet<String> = blocks.keys().cloned().collect();
     let st_nodes = load_nodes(tx, ChangeKind::Structure, doc, None)?;
-    let last_edits: BTreeMap<i64, i64> = {
+    let mut last_edits: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut valid_from: BTreeMap<i64, i64> = BTreeMap::new();
+    {
         let mut stmt = tx.prepare_cached(
-            "SELECT version_id, last_edit FROM structure_versions \
+            "SELECT version_id, last_edit, valid_from FROM structure_versions \
              WHERE document_id = ?1 AND uid IS NOT NULL",
         )?;
-        let rows = stmt.query_map([doc], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<std::result::Result<_, _>>()?
-    };
+        let mut rows = stmt.query([doc])?;
+        while let Some(r) = rows.next()? {
+            last_edits.insert(r.get(0)?, r.get(1)?);
+            valid_from.insert(r.get(0)?, r.get(2)?);
+        }
+    }
     let load_tree = |vid: i64| -> Result<Vec<StructureNode>> {
         let mut stmt =
             tx.prepare_cached("SELECT structure FROM structure_versions WHERE version_id = ?1")?;
@@ -770,9 +890,21 @@ pub(crate) fn materialize_document(
         serde_json::from_str(&text).map_err(|_| bad_version(doc))
     };
     let st_heads = heads(&st_nodes);
-    let st_base_node = common_base(&st_nodes, &st_heads);
+    // Köpfe je Anfang, der früheste zuerst, jeweils mit ihrer gemeinsamen Basis.
+    let mut starts: Vec<(Vec<&VersionNode>, Option<&VersionNode>)> = Vec::new();
+    let mut rest = st_heads.clone();
+    while !rest.is_empty() {
+        let anew = begun_anew(&st_nodes, &rest, &valid_from);
+        let (later, first): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .partition(|h| anew.contains(h.uid.as_str()));
+        let base = common_base(&st_nodes, &first);
+        starts.push((first, base));
+        rest = later;
+    }
     let mut trees: BTreeMap<i64, Vec<StructureNode>> = BTreeMap::new();
-    for n in st_heads.iter().copied().chain(st_base_node) {
+    let bases = starts.iter().filter_map(|(_, base)| *base);
+    for n in st_heads.iter().copied().chain(bases) {
         if let std::collections::btree_map::Entry::Vacant(e) = trees.entry(n.version_id) {
             e.insert(load_tree(n.version_id)?);
         }
@@ -820,27 +952,34 @@ pub(crate) fn materialize_document(
             trees.extend(loaded);
         }
     }
-    let st_base = st_base_node.map(|b| trees[&b.version_id].as_slice());
-    let mut sides: Vec<TreeSide> = st_heads
-        .iter()
-        .map(|h| TreeSide {
-            key: h.order_key(),
-            tree: &trees[&h.version_id],
-        })
-        .collect();
-    for n in extra {
-        sides.push(TreeSide {
-            key: (i64::MIN, "", &n.uid),
-            tree: &trees[&n.version_id],
-        });
+    let tree_of = |n: &VersionNode| trees[&n.version_id].as_slice();
+    let first = starts.first();
+    // Die Köpfe eines späteren Anfangs erst untereinander: So steht dort schon, was die Geräte zeigten, die den
+    // ersten noch nicht kannten. Das Ergebnis kommt als eine Seite zum nächstfrüheren.
+    let mut later: Option<Vec<StructureNode>> = None;
+    for (heads, base) in starts.iter().skip(1).rev() {
+        let sides = start_sides(heads, &trees, later.as_deref());
+        let ids: BTreeSet<&str> = sides.iter().flat_map(|s| ids_of(s.tree)).collect();
+        let here = present.iter().filter(|b| ids.contains(b.as_str()));
+        let here = here.cloned().collect();
+        later = Some(merge_structure(base.map(tree_of), &sides, &here));
     }
+    let heads = first.map_or(&[][..], |(heads, _)| heads);
+    let mut sides = start_sides(heads, &trees, later.as_deref());
+    sides.extend(extra.into_iter().map(|n| TreeSide {
+        key: (i64::MIN, "", &n.uid),
+        tree: tree_of(n),
+        made_up: false,
+    }));
     if sides.is_empty() {
         // Ohne Strukturversion: alle Blöcke nach ID.
         sides.push(TreeSide {
             key: (i64::MIN, "", ""),
             tree: &[],
+            made_up: false,
         });
     }
+    let st_base = first.and_then(|(_, base)| base.map(tree_of));
     let structure = merge_structure(st_base, &sides, &present);
     let structure_updated = st_heads
         .iter()
@@ -934,6 +1073,86 @@ pub(crate) fn materialize_document(
         )?;
     }
     Ok(result)
+}
+
+/// Nummer der Regeln in diesem Modul, `fields` und `tree`. Erhöhen, wenn dieselben Versionen einen anderen Stand
+/// oder andere Konflikte ergeben; beim nächsten Öffnen wird dann neu zusammengeführt.
+/// 1: nach Herkunft der Werte (Etappe 4); alle Gewinner stehen in der Konfliktzeile.
+const MERGE_RULE: i64 = 1;
+pub(crate) const MERGE_RULE_KEY: &str = "merge_rule";
+
+/// Führt nach einer Änderung der Regeln einmalig alle Objekte mit mehreren Köpfen neu zusammen. Sonst
+/// behielten sie das alte Ergebnis bis zum nächsten Einspielen, und zwei Geräte zeigten Verschiedenes.
+/// Scheitert es (etwa an einer beschädigten Fassung), bleibt alles, wie es war, und die Bibliothek geht
+/// trotzdem auf; beim nächsten Öffnen wird es wieder versucht.
+pub(crate) fn refresh_merged(conn: &mut Connection, parsed: &ParseCounter) {
+    if let Err(e) = merge_again(conn, parsed) {
+        eprintln!("weile: Nach dem Update nicht neu zusammengeführt: {e}");
+    }
+}
+
+fn merge_again(conn: &mut Connection, parsed: &ParseCounter) -> Result<()> {
+    let done: Option<i64> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [MERGE_RULE_KEY],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|v| v.parse().ok());
+    // Wer nur liest, zeigt den gespeicherten Stand.
+    let query_only: bool = conn.pragma_query_value(None, "query_only", |r| r.get(0))?;
+    if done >= Some(MERGE_RULE) || query_only || conn.is_readonly(rusqlite::MAIN_DB)? {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    for doc in with_several_heads(
+        &tx,
+        "SELECT document_id, 'b' || block_id, uid, rev, bases FROM block_versions WHERE uid IS NOT NULL \
+         UNION ALL SELECT document_id, 's', uid, rev, bases FROM structure_versions WHERE uid IS NOT NULL \
+         UNION ALL SELECT document_id, 'd', uid, rev, bases FROM document_versions WHERE uid IS NOT NULL",
+    )? {
+        materialize_document(&tx, &doc, parsed)?;
+    }
+    for person in with_several_heads(
+        &tx,
+        "SELECT person_id, '', uid, rev, bases FROM person_versions WHERE uid IS NOT NULL",
+    )? {
+        materialize_person(&tx, &person)?;
+    }
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![MERGE_RULE_KEY, MERGE_RULE.to_string()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Dokumente bzw. Personen, von denen ein Teil mehrere Köpfe hat. `sql` liefert (Objekt, Teil, `uid`,
+/// Revision, Basen).
+fn with_several_heads(tx: &Transaction, sql: &str) -> Result<BTreeSet<String>> {
+    let mut revs: BTreeMap<String, ((String, String), i64)> = BTreeMap::new();
+    let mut named: BTreeMap<String, i64> = BTreeMap::new();
+    let mut stmt = tx.prepare(sql)?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let uid: String = r.get(2)?;
+        for (base, rev) in parse_bases(&r.get::<_, String>(4)?)? {
+            if base != uid {
+                let e = named.entry(base).or_insert(rev);
+                *e = rev.max(*e);
+            }
+        }
+        revs.insert(uid, ((r.get(0)?, r.get(1)?), r.get(3)?));
+    }
+    let mut parts: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut out = BTreeSet::new();
+    for (uid, (part, rev)) in revs {
+        if named.get(&uid).is_none_or(|n| *n < rev) && !parts.insert(part.clone()) {
+            out.insert(part.0);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1444,5 +1663,19 @@ mod tests {
                 .iter()
                 .any(|h| &h.meta.id == id));
         }
+    }
+
+    /// Wer nur liest, schreibt auch nach einem Update nichts.
+    #[test]
+    fn readers_never_merge_again() {
+        let mut s = Store::open_in_memory().unwrap();
+        let has = |s: &Store| s.get_setting(MERGE_RULE_KEY).unwrap().is_some();
+        assert!(!has(&s));
+        s.conn.pragma_update(None, "query_only", true).unwrap();
+        refresh_merged(&mut s.conn, &s.parsed);
+        assert!(!has(&s));
+        s.conn.pragma_update(None, "query_only", false).unwrap();
+        refresh_merged(&mut s.conn, &s.parsed);
+        assert!(has(&s));
     }
 }

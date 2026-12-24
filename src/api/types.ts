@@ -5,8 +5,10 @@ import type { LangChoice } from '../i18n';
 export type * from './generated';
 import type {
   AddedAttachment,
+  AdoptedOver,
   AgentLogEntry,
   AgentStatus,
+  AttachmentState,
   AutostartStatus,
   BackgroundStatus,
   BackupStatus,
@@ -14,7 +16,7 @@ import type {
   BlockVersion,
   Calendar,
   CalendarEvent,
-  DocumentData,
+  ConflictView,
   DocumentKind,
   DocumentMeta,
   DueInput,
@@ -24,21 +26,29 @@ import type {
   ImportResult,
   LibraryOpenResult,
   LibraryStatus,
+  LoadedDocument,
+  LoadedPerson,
   MailConfig,
   MailInboxInfo,
   MentionedPerson,
   NearDocument,
   ParallelDocument,
   Person,
+  PersonBase,
   PersonData,
   PersonVersion,
+  PurgeQuestionView,
   ReminderSettings,
+  SaveBase,
+  SavedTitle,
   SaveResult,
   SearchHit,
   SyncCheckReport,
   SyncConnected,
   SyncConnectMode,
   SyncJoinProgress,
+  SyncNotice,
+  SyncObject,
   SyncPairing,
   SyncPairingEnd,
   SyncStatus,
@@ -46,6 +56,7 @@ import type {
   Task,
   TaskEdit,
   TaskStatus,
+  TitleBase,
   TopicSummary,
 } from './generated';
 
@@ -85,8 +96,23 @@ export type AgentPermission = 'trash' | 'peopleEdit' | 'filesRead' | 'files';
 /** Alles, was das Frontend vom Backend braucht. Umsetzungen: Tauri (echt) und In-Memory (Browser/Tests). */
 export interface WeileApi {
   createDocument(tz: string, anchorAt?: number): Promise<DocumentMeta>;
-  getDocument(id: string): Promise<DocumentData>;
-  saveDocument(id: string, blocks: BlockJson[]): Promise<SaveResult>;
+  /**
+   * Mit `heads`: Marken zu genau diesem Stand. Eine Marke ist undurchsichtig: nur aufheben und zurückgeben.
+   *
+   * `forEditor`: Der Editor dieses Fensters zeigt danach diesen Stand und geht von seinen Marken aus. Ohne die Angabe
+   * trägt eine Speicherung sonst Haken und Fälligkeiten nach, die er damit schon kennt. Wer nur liest, lässt sie weg.
+   */
+  getDocument(id: string, opts?: { forEditor?: boolean }): Promise<LoadedDocument>;
+  /**
+   * Ohne `base` gilt der gesendete Stand als Ganzes. Mit `base` wird nur geschrieben, was es als bearbeitet nennt, und
+   * was inzwischen dazukam, bleibt: unstrittig steht es im Ergebnis (`merged`), sonst wird es wählbar.
+   *
+   * Marke und Inhalt sind immer ein Paar (siehe `EditedBlock`) und werden nur zusammen ersetzt: aus `merged`, oder die
+   * Marke aus `saved` mit dem gesendeten Block (auch für Blöcke, die `base` nicht nannte). Ein Block, den `saved` nicht
+   * nennt, behält beides; ein entfernter behält die Marke und bekommt `before: null`. Das alles macht `lib/editBase`.
+   * Bei einem Fehler ist nichts gespeichert.
+   */
+  saveDocument(id: string, blocks: BlockJson[], base?: SaveBase): Promise<SaveResult>;
   /**
    * Hängt Blöcke ans Ende eines Dokuments, auch wenn es in einem Editor offen ist: Dann meldet
    * `onBlocksAppended` sie dem Editor, und bis eine Speicherung eines Fensters sie enthält, bringt
@@ -100,7 +126,11 @@ export interface WeileApi {
    * Speicherungen nach (wie bei `appendBlocks`).
    */
   onTaskEdited(handler: (e: { id: string; blockId: string; edit: TaskEdit }) => void): () => void;
-  setTitle(id: string, title: string): Promise<DocumentMeta>;
+  /**
+   * `base`: der gezeigte Titel mit seiner Marke, als Paar. Danach gelten `title` **und** `heads` des Ergebnisses als
+   * nächstes Paar, auch wenn nichts zu schreiben war.
+   */
+  setTitle(id: string, title: string, base?: TitleBase): Promise<SavedTitle>;
   setAnchor(id: string, anchorAt: number, tz: string): Promise<DocumentMeta>;
   /** Notizen für die Timeline (ohne Themen), neueste Ankerzeit zuerst. */
   listDocuments(opts?: ListOptions): Promise<DocumentMeta[]>;
@@ -161,9 +191,12 @@ export interface WeileApi {
   /** Eine Textdatei in den Zielordner für Exporte schreiben (nichts wird überschrieben); gibt den Pfad zurück. */
   saveDownload(name: string, text: string): Promise<string>;
   createPerson(data: PersonData): Promise<Person>;
-  getPerson(id: string): Promise<Person>;
-  /** Vollständigen Stand speichern (versioniert). */
-  updatePerson(id: string, data: PersonData): Promise<Person>;
+  getPerson(id: string): Promise<LoadedPerson>;
+  /**
+   * Vollständigen Stand speichern (versioniert). Mit `base` (die gezeigten Angaben mit ihrer Marke, als Paar) zählen
+   * nur die hier geänderten Felder. Danach gelten die Angaben **und** `heads` des Ergebnisses als nächstes Paar.
+   */
+  updatePerson(id: string, data: PersonData, base?: PersonBase): Promise<LoadedPerson>;
   /** Ohne Papierkorb, nach Nachname sortiert. `company: ''` = ohne Firma. */
   listPeople(query?: string, company?: string): Promise<Person[]>;
   companies(): Promise<[string, number][]>;
@@ -195,8 +228,8 @@ export interface WeileApi {
   answerClose(choice: CloseAnswer): Promise<BackgroundStatus>;
   /** Beenden anfordern; das Backend meldet daraufhin `onQuitRequested`. */
   requestQuit(): Promise<void>;
-  /** Sofort beenden (nach dem Speichern). */
-  quitApp(): Promise<void>;
+  /** Dieses Fenster ist fertig mit Speichern; `unsaved`: Text blieb übrig. Beendet wird, wenn alle geantwortet haben. */
+  quitReady(unsaved: boolean): Promise<void>;
   /** `null` in der Browser-Vorschau. */
   autostartStatus(): Promise<AutostartStatus | null>;
   /** Autostart ein-/ausschalten; beim Autostart startet die App versteckt (nur Tray). */
@@ -212,7 +245,7 @@ export interface WeileApi {
   onBackgroundAsk(handler: () => void): () => void;
   /** Das Fenster wurde versteckt. */
   onWindowHidden(handler: () => void): () => void;
-  /** Die App soll beenden: ausstehende Änderungen speichern, dann `quitApp`. */
+  /** Die App soll beenden (geht an alle Fenster): ausstehende Änderungen speichern, dann `quitReady`. */
   onQuitRequested(handler: () => void): () => void;
   /** `null` in der Browser-Vorschau. */
   agentStatus(): Promise<AgentStatus | null>;
@@ -254,6 +287,8 @@ export interface WeileApi {
   calendarEvents(from: number, to: number): Promise<CalendarEvent[]>;
   /** Merkt, dass `documentId` die Notiz zu diesem Termin ist. */
   linkEventNote(calendarId: string, uid: string, instance: number, documentId: string): Promise<void>;
+  /** Die anderen Notizen zu den Terminen dieser Notiz, ohne Papierkorb. */
+  eventNoteSiblings(id: string): Promise<DocumentMeta[]>;
   /** Termine haben sich geändert (Abruf, Abo entfernt, Notiz verknüpft). */
   onCalendarChanged(handler: () => void): () => void;
   /** Mail-Eingang: Einstellungen, Status des letzten Abrufs, gespeichertes Passwort. */
@@ -292,6 +327,8 @@ export interface WeileApi {
   addAttachment(file: File): Promise<AddedAttachment>;
   /** URL zum Anzeigen eines Anhangs aus `attachment:<hash>`. */
   attachmentUrl(url: string): string;
+  /** Ist die Datei des Anhangs hier? Wenn nicht: woher sie kommen kann. */
+  attachmentState(hash: string): Promise<AttachmentState>;
   /** Anhang im zugehörigen Programm öffnen. */
   openAttachment(hash: string): Promise<void>;
   /** Feste Projektadresse im Standardbrowser öffnen (Website, Quellcode, Lizenz). */
@@ -377,6 +414,25 @@ export interface WeileApi {
   /** Eine Kopplung, die ein anderes Gerät begann, ist vorbei. */
   onSyncPairingEnded(handler: (end: SyncPairingEnd) => void): () => void;
   onSyncJoinProgress(handler: (progress: SyncJoinProgress) => void): () => void;
+  /** Offene Konflikte, alle oder nur die einer Notiz bzw. Person. Neues meldet `onSyncChanged`. */
+  syncConflicts(objectId?: string): Promise<ConflictView[]>;
+  /**
+   * Nimmt die Fassung `uid` aus `view.sides`. Ist er anderswo entschieden oder sieht er nicht mehr so aus wie in `view`,
+   * scheitert sie mit `settled`, und nichts ändert sich.
+   */
+  syncResolveConflict(view: Pick<ConflictView, 'conflict' | 'seen'>, uid: string): Promise<void>;
+  syncQuestions(): Promise<PurgeQuestionView[]>;
+  /** `keep: false` löscht auf allen Geräten, aber nur, was in `view` stand. Zu spät: `settled` wie oben. */
+  syncAnswerQuestion(view: Pick<PurgeQuestionView, 'question' | 'seen'>, keep: boolean): Promise<void>;
+  /**
+   * Von welchem Gerät kam, was dieses Fenster eben übernommen hat? `over`: die Marken davor. `null`: aus einem anderen
+   * Fenster dieses Geräts.
+   */
+  syncAdoptedFrom(object: SyncObject, over: AdoptedOver): Promise<string | null>;
+  /** Eine Bearbeitung von dort hat etwas aus dem Papierkorb geholt, oder es gibt eine neue Löschfrage. Kommt einmal. */
+  onSyncNotice(handler: (notice: SyncNotice) => void): () => void;
+  /** Der Inhalt eines Anhangs ist da und lässt sich jetzt laden. */
+  onAttachmentArrived(handler: (hash: string) => void): () => void;
 }
 
 /** Feste Adressen des Projekts für „Über Weile“. */
