@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { WeileApi, MainRoute } from './api/types';
 import { useColorScheme } from './App';
+import { keptText } from './components/CopyUnsaved';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { LibraryReplaced } from './components/LibraryReplaced';
 import { useLibraryReplaced } from './lib/libraryReplaced';
-import { flushAll } from './lib/pendingSaves';
+import { flushAll, unsavedTexts } from './lib/pendingSaves';
 import { t, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
 
@@ -106,6 +107,10 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const toMain = useCallback(async () => {
     moving.current = true;
     await flushAll();
+    if (unsavedTexts().length) {
+      moving.current = false;
+      return setError(keptText(true)); // mit dem Fenster wäre der Text weg
+    }
     if (await inMain({ view: 'doc', id, moved: true })) onClose();
     else moving.current = false; // die Notiz bleibt hier offen
   }, [inMain, id, onClose]);

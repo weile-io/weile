@@ -625,7 +625,8 @@ order; details in the sections named.
 - **Quitting discards text that could not be saved** without asking (`onQuitRequested` in `App.tsx`: it saves and quits, also if
   saving fails), and with it text kept after leaving a note. Older behaviour, not changed.
 - **Text kept in a note window** is unknown to the main window (each window has its own memory): a deletion there is not held up
-  by it, and it is gone when that window closes.
+  by it, and it is gone when that window closes. "Open in main window" keeps the window open then; closing it by its frame or
+  with "Close" in the note does not ask, like quitting.
 - **Accepted (rulings):**
   - R13: a library used alternately by two installations loses its pairing at each change (2l).
   - R17: two equally new, never edited copies of a library share device ID and key. "Create new key"

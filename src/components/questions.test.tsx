@@ -344,6 +344,124 @@ describe('Liste „Zu entscheiden“', () => {
     expect(JSON.stringify((await api.getDocument(id)).blocks)).toContain(' neu');
   });
 
+  /** Tippt, während der Editor neu aufgebaut wird (ältere Fassung eines Blocks), und das Speichern davon scheitert. */
+  const lose = async (text: string) => {
+    editorIn().cursor('a');
+    fireEvent.keyDown(editorIn().dom, { key: 'h', ctrlKey: true, shiftKey: true });
+    await pass(200);
+    const restore = api.restoreBlock;
+    let go = () => {};
+    api.restoreBlock = async (...args) => {
+      await new Promise<void>((yes) => (go = yes));
+      return restore(...args);
+    };
+    await act(async () => fireEvent.click(screen.getAllByRole('button', { name: /wiederherstellen/i })[0]));
+    editorIn().type(text);
+    const save = vi.spyOn(api, 'saveDocument').mockRejectedValueOnce(new Error('voll'));
+    await act(async () => go());
+    await pass(3000);
+    save.mockRestore();
+    api.restoreBlock = restore;
+  };
+
+  describe.each(['Notiz', 'Notizfenster'])('noch einmal verloren, in derselben offenen Ansicht: %s', (where) => {
+    const show = async () => {
+      await import('../editor/Editor');
+      const id = await note(api, [p('a')], 'Zelten');
+      await pass(1000);
+      await api.saveDocument(id, [p('a', 'zwei')]);
+      if (where === 'Notiz') await openNote(api, id);
+      else render(<DocWindow api={noteWindowApi(api)} id={id} onClose={() => {}} />);
+      await pass(500);
+    };
+    const box = () => document.querySelector<HTMLElement>('.wl-notice--lost')!;
+    const sentence = where === 'Notiz' ? 'Weile hat sie noch, aber nur bis zum Beenden.' : 'Dieses Fenster hat sie noch, aber nur, bis du es schließt.';
+
+    it('nach dem Verwerfen sind Text und Knöpfe wieder da', async () => {
+      Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => Promise.reject(new Error('verboten'))) } });
+      await show();
+      await lose(' eins');
+      expect(box()).toHaveTextContent(`Deine letzte Eingabe ließ sich nicht speichern. ${sentence} Kopiere den Text`);
+      await click('Text kopieren');
+      await click('Text verwerfen');
+      await click('Ja, verwerfen');
+      expect(box()).toHaveTextContent(/^Text verworfen\.$/);
+      await lose(' nochmal');
+      expect(box()).toHaveTextContent(sentence);
+      expect(box()).not.toHaveTextContent('Text verworfen.');
+      await click('Text kopieren');
+      expect((screen.getByRole('textbox', { name: 'Nicht gespeicherter Text' }) as HTMLTextAreaElement).value).toMatch(/ nochmal$/);
+      expect(screen.getByRole('button', { name: 'Text verwerfen' })).toBeInTheDocument();
+    });
+
+    it('nach dem Kopieren steht nicht mehr „Kopiert.“ daneben', async () => {
+      const writeText = vi.fn(async (_: string) => {});
+      Object.assign(navigator, { clipboard: { writeText } });
+      await show();
+      await lose(' eins');
+      await click('Text kopieren');
+      expect(box()).toHaveTextContent('Kopiert.');
+      await lose(' nochmal');
+      expect(box()).toHaveTextContent(sentence);
+      expect(box()).not.toHaveTextContent('Kopiert.');
+      await click('Text kopieren');
+      expect(writeText.mock.lastCall![0]).toMatch(/ nochmal$/);
+      expect(box()).toHaveTextContent('Kopiert.');
+      expect(unsavedTexts()).toEqual([]);
+    });
+  });
+
+  it('geht beim Kopieren noch ein Text verloren, bleibt er', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    let done = () => {};
+    Object.assign(navigator, { clipboard: { writeText: () => new Promise<void>((yes) => (done = yes)) } });
+    const [first, second] = [{ title: 'Zelten', text: 'eins' }, { title: 'Zelten', text: 'zwei' }];
+    keepLost(first, id);
+    await openNote(api, id);
+    await click('Text kopieren');
+    await act(async () => keepLost(second, id));
+    await act(async () => done());
+    expect(unsavedTexts()).toEqual([second]);
+    expect(screen.getByRole('button', { name: 'Text kopieren' })).toBeInTheDocument();
+    expect(document.querySelector('.wl-notice--lost')).not.toHaveTextContent('Kopiert.');
+  });
+
+  it('auch der Dialog im Notizfenster sagt, wie lange der Text noch da ist', async () => {
+    await import('../editor/Editor');
+    const id = await note(api, [p('a')], 'Zelten');
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    keepLost({ title: 'Zelten', text: 'eins' }, id);
+    render(<DocWindow api={noteWindowApi(api)} id={id} onClose={() => {}} />);
+    await pass(300);
+    await click(/^Ansehen/);
+    await click('Endgültig löschen …', dialog()!);
+    await click('Ja, endgültig löschen', dialog()!);
+    expect(dialog()).toHaveTextContent('Dieses Fenster hat sie noch, aber nur, bis du es schließt.');
+  });
+
+  it('„Im Hauptfenster öffnen“ schließt das Notizfenster nicht, solange es noch Text hat', async () => {
+    await import('../editor/Editor');
+    const id = await note(api, [p('a')], 'Zelten');
+    const [onClose, showInMain] = [vi.fn(), vi.spyOn(api, 'showInMain').mockResolvedValue(undefined)];
+    render(<DocWindow api={noteWindowApi(api)} id={id} onClose={onClose} />);
+    await pass(300);
+    const fail = vi.spyOn(api, 'saveDocument').mockRejectedValue(new Error('voll'));
+    editorIn().cursor('a');
+    editorIn().type(' neu');
+    const kept = async () => {
+      await click('Im Hauptfenster öffnen');
+      expect([onClose.mock.calls.length, showInMain.mock.calls.length]).toEqual([0, 0]);
+      expect(document.querySelector('.wl-error')).toHaveTextContent('Deine letzte Eingabe ließ sich nicht speichern. Dieses Fenster hat sie noch, aber nur, bis du es schließt.');
+    };
+    await kept(); // steht noch im Editor
+    fail.mockRestore();
+    await act(async () => keepLost({ title: 'Zelten', text: 'eins' }, id));
+    await kept(); // aufgehoben
+    await act(async () => clearLost());
+    await click('Im Hauptfenster öffnen');
+    expect([onClose.mock.calls.length, showInMain.mock.calls.length]).toEqual([1, 1]);
+  });
+
   it('läuft das Speichern beim Verlassen noch, wartet das Löschen; scheitert es dann, wird nicht gelöscht', async () => {
     const id = await note(api, [p('a')], 'Zelten');
     api.testing.foreignPurge(doc(id), { device: 'Laptop' });
@@ -1039,7 +1157,9 @@ describe('Kein Aufwand ohne Frage', () => {
     await import('../editor/Editor');
     const id = await note(api, [p('a')], 'Zelten');
     const asked = vi.spyOn(api, 'syncQuestions');
-    render(<DocWindow api={noteWindowApi(api)} id={id} onClose={() => {}} />);
+    const view = noteWindowApi(api);
+    const status = vi.spyOn(view, 'syncStatus');
+    render(<DocWindow api={view} id={id} onClose={() => {}} />);
     await pass(500);
     for (let i = 0; i < 3; i++) {
       editorIn().cursor('a');
@@ -1050,6 +1170,7 @@ describe('Kein Aufwand ohne Frage', () => {
     await act(async () => api.testing.foreignEdit(id, [p('a', 'dort')], 'Mac'));
     await pass(3000);
     expect(asked).toHaveBeenCalledTimes(1);
+    expect(status).not.toHaveBeenCalled();
   });
 
   it('in PROD bleibt alles weg', async () => {

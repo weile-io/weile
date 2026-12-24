@@ -52,7 +52,7 @@ interface Props {
   onBack?: () => void;
   /** „Schließen“ in der Werkzeugleiste (Hauptfenster: zur Timeline; Notizfenster: Fenster zu). */
   onClose?: () => void;
-  /** Symbol „In neuem Fenster öffnen“ im Kopf zeigen (nicht, wenn die Notiz schon ein eigenes Fenster ist). */
+  /** Die Notiz hat schon ihr eigenes Fenster (`DocWindow`); dort sind nicht alle Befehle erlaubt. */
   inNoteWindow?: boolean;
   /** Ohne Kontext-Seitenleiste (Hauptdokument, während daneben ein zweites offen ist). */
   hideSidebar?: boolean;
@@ -692,7 +692,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           )}
         </div>
         {hint}
-        <LostText key={id} id={id} />
+        <LostText key={id} id={id} inNoteWindow={inNoteWindow} />
         <div className="wl-doc__head">
           {meta.kind === 'topic' ? (
             <span className="wl-kind" title={t('Ein Thema hat keinen Zeitpunkt und steht nicht in der Timeline. Notizen verweisen mit @ darauf.')}>

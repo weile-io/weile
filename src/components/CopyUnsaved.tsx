@@ -7,26 +7,30 @@ const plain = (texts: UnsavedText[]) => texts.map(({ title, text }) => [title, t
 
 interface Props {
   texts?: () => UnsavedText[];
-  onCopied?: () => void;
+  onCopied?: (texts: UnsavedText[]) => void;
   /** Bietet nach gescheitertem Kopieren an, den Text zu verwerfen. */
-  onDiscard?: () => void;
+  onDiscard?: (texts: UnsavedText[]) => void;
+  /** Es steht noch Text aus: Was mit einem früheren geschah, gilt nicht mehr. */
+  open?: boolean;
 }
 
 /** Kopiert, was sich nicht speichern ließ, mit Titel. Geht das nicht, steht der Text zum Markieren da. */
-export function CopyUnsaved({ texts = unsavedTexts, onCopied, onDiscard }: Props) {
-  const [state, setState] = useState<'copied' | 'failed' | 'discarded' | null>(null);
+export function CopyUnsaved({ texts = unsavedTexts, onCopied, onDiscard, open = false }: Props) {
+  const [last, setState] = useState<'copied' | 'failed' | 'discarded' | null>(null);
+  const state = open && last !== 'failed' ? null : last;
   const end = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (state === 'discarded') end.current?.focus(); // den Knopf von eben gibt es nicht mehr
   }, [state]);
   const copy = async () => {
+    const given = texts();
     try {
-      await navigator.clipboard.writeText(plain(texts()));
+      await navigator.clipboard.writeText(plain(given));
     } catch {
       return setState('failed');
     }
     setState('copied');
-    onCopied?.();
+    onCopied?.(given);
   };
   return (
     <>
@@ -52,7 +56,7 @@ export function CopyUnsaved({ texts = unsavedTexts, onCopied, onDiscard }: Props
               busy={false}
               onYes={async () => {
                 setState('discarded');
-                onDiscard();
+                onDiscard(texts());
                 return true;
               }}
             />
@@ -68,27 +72,33 @@ const useCount = (id: string) => useSyncExternalStore(subscribeSaveState, () => 
 /** Ging beim Verlassen dieser Notiz oder Person etwas nicht zu speichern, das noch niemand kopiert hat? */
 export const useLost = (id: string) => useCount(id) > 0;
 
+/** Wie lange der Text noch da ist: Jedes Fenster hebt nur seinen eigenen auf. */
+export const keptText = (inNoteWindow: boolean) =>
+  inNoteWindow
+    ? t('Deine letzte Eingabe ließ sich nicht speichern. Dieses Fenster hat sie noch, aber nur, bis du es schließt.')
+    : t('Deine letzte Eingabe ließ sich nicht speichern. Weile hat sie noch, aber nur bis zum Beenden.');
+
 /** Bietet an, was beim Verlassen nicht mehr zu speichern war. `deleting`: Es hält das Löschen auf. */
-export function LostText({ id, deleting }: { id: string; deleting?: boolean }) {
+export function LostText({ id, deleting, inNoteWindow = false }: { id: string; deleting?: boolean; inNoteWindow?: boolean }) {
   const lost = useCount(id) > 0;
   // Bleibt stehen, wo es kopiert wurde: Ein zweiter Klick leert sonst die Zwischenablage. Anderswo verschwindet es.
   const done = useRef<UnsavedText[] | null>(null);
   if (lost) done.current = null;
   const texts = lost ? lostTexts(id) : done.current;
   if (!texts) return null;
-  const finish = () => {
-    done.current = texts;
-    clearLost(id);
+  const finish = (given: UnsavedText[]) => {
+    done.current = given;
+    clearLost(given);
   };
   return (
     <div className="wl-notice wl-notice--lost" role={deleting ? 'alert' : 'status'}>
       {lost && (
         <span>
-          {t('Deine letzte Eingabe ließ sich nicht speichern. Weile hat sie noch, aber nur bis zum Beenden. Kopiere den Text, damit er nicht verloren geht.')}
+          {keptText(inNoteWindow)} {t('Kopiere den Text, damit er nicht verloren geht.')}
           {deleting && ` ${t('Danach kannst du löschen.')}`}
         </span>
       )}
-      <CopyUnsaved texts={() => texts} onCopied={finish} onDiscard={finish} />
+      <CopyUnsaved open={lost} texts={() => texts} onCopied={finish} onDiscard={finish} />
     </div>
   );
 }

@@ -18,12 +18,13 @@ interface QuestionProps {
   /** Zu spät: Es ist schon entschieden oder sieht nicht mehr so aus. `message` sagt es. */
   onSettled: (message: string) => Promise<void> | void;
   onBusy?: (busy: boolean) => void;
+  inNoteWindow?: boolean;
   /** Weitere Knöpfe. */
   children?: ReactNode;
 }
 
 /** Eine Frage mit ihren Antworten; gelöscht wird erst nach einer Rückfrage. */
-export function Question({ api, view, save, onAnswered, onSettled, onBusy, children }: QuestionProps) {
+export function Question({ api, view, save, onAnswered, onSettled, onBusy, inNoteWindow, children }: QuestionProps) {
   const text = useId();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -79,7 +80,7 @@ export function Question({ api, view, save, onAnswered, onSettled, onBusy, child
           {failure}
         </p>
       )}
-      {held && <LostText id={target.id} deleting />}
+      {held && <LostText id={target.id} deleting inNoteWindow={inNoteWindow} />}
       <div className="wl-question__answers">
         <Button data-first className="wl-btn wl-btn--small wl-btn--primary" busy={busy} aria-describedby={text} onClick={() => void answer(view, true)}>
           {t('Behalten')}
@@ -193,7 +194,7 @@ export function usePurgeQuestion({ api, kind, id, inNoteWindow = false, ...optio
     open: useCallback(() => opening.open(), [opening.open]),
     dialog: shown && (
       <Opening title={title()} shown={shown} onClose={close}>
-        {(view) => <QuestionDialog api={api} view={view} save={options.save} reload={reload} onClose={close} />}
+        {(view) => <QuestionDialog api={api} view={view} save={options.save} inNoteWindow={inNoteWindow} reload={reload} onClose={close} />}
       </Opening>
     ),
   };
@@ -205,11 +206,12 @@ interface DialogProps {
   api: WeileApi;
   view: PurgeQuestionView;
   save: () => Promise<boolean>;
+  inNoteWindow: boolean;
   reload: () => Promise<PurgeQuestionView | null>;
   onClose: (message?: string) => void;
 }
 
-function QuestionDialog({ api, view: first, save, reload, onClose }: DialogProps) {
+function QuestionDialog({ api, view: first, save, inNoteWindow, reload, onClose }: DialogProps) {
   // Was hier steht, ändert sich nur durch die eigene Antwort.
   const [view, setView] = useState(first);
   const [late, setLate] = useState<string | null>(null);
@@ -231,6 +233,7 @@ function QuestionDialog({ api, view: first, save, reload, onClose }: DialogProps
         api={api}
         view={view}
         save={save}
+        inNoteWindow={inNoteWindow}
         onBusy={setBusy}
         onSettled={again}
         onAnswered={() => {

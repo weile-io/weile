@@ -58,7 +58,7 @@ export interface UnsavedText {
 }
 
 const sources = new Set<() => UnsavedText | null>();
-const lost: (UnsavedText & { id: string })[] = [];
+const lost: { id: string; kept: UnsavedText }[] = [];
 
 /** Meldet eine offene Ansicht an: Sie liefert ihren Text, solange er nicht gespeichert ist, sonst `null`. */
 export function registerUnsaved(source: () => UnsavedText | null): () => void {
@@ -70,21 +70,21 @@ export function registerUnsaved(source: () => UnsavedText | null): () => void {
 
 /** Das Speichern beim Verlassen dieser Notiz oder Person scheiterte: Nirgends sonst steht der Text noch. */
 export function keepLost(text: UnsavedText, id: string): void {
-  lost.push({ ...text, id });
+  lost.push({ id, kept: text });
   notify();
 }
 
-/** Was {@link keepLost} aufhob (zu `id`, sonst alles), ist kopiert. */
-export function clearLost(id?: string): void {
-  lost.splice(0, lost.length, ...lost.filter((x) => id !== undefined && x.id !== id));
+/** Diese Texte aus {@link lostTexts} oder {@link unsavedTexts} (sonst alle) sind kopiert oder verworfen. */
+export function clearLost(texts?: UnsavedText[]): void {
+  lost.splice(0, lost.length, ...lost.filter((x) => texts && !texts.includes(x.kept)));
   notify();
 }
 
 /** Was {@link keepLost} zu dieser Notiz oder Person aufhob. */
-export const lostTexts = (id: string): UnsavedText[] => lost.filter((x) => x.id === id);
+export const lostTexts = (id: string): UnsavedText[] => lost.filter((x) => x.id === id).map((x) => x.kept);
 
 export function unsavedTexts(): UnsavedText[] {
-  return [...lost.map(({ title, text }) => ({ title, text })), ...[...sources].map((s) => s()).filter((x) => x !== null)];
+  return [...lost.map((x) => x.kept), ...[...sources].map((s) => s()).filter((x) => x !== null)];
 }
 
 // ---------------------------------------------------------------- Speicherstatus für die Oberfläche

@@ -421,6 +421,8 @@ preview the view says that sync is only available in the desktop app.
 - **Text that could not be saved on leaving** is offered with "Copy text" when the note or person is opened again. As long as
   nobody has copied it, the note or person cannot be deleted for good by answering such a question; the button is then there too.
   If copying fails, the text is shown in a field to select, and only then "Discard text" (with a confirmation) is offered.
+  The sentence says how long the text is still there: until quitting, in a note window until that window closes. "Open in main
+  window" does not close the window while it has such text.
 - **Messages about it** float at the bottom of the main window and can be closed: one per new question (several at once:
   their number) with "View", and one saying how it ended ("Kept: …", "Permanently deleted: …"), with the reminder of what is
   still open unless that was closed. Never a dialog by itself, and never over the line being typed: the page scrolls so far
