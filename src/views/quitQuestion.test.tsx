@@ -238,3 +238,95 @@ it('Beenden zeichnet die Ansicht nicht neu', async () => {
   expect(answers).toHaveLength(1);
   expect(drawn.timeline).toBe(before);
 });
+
+describe('Notizfenster schließen', () => {
+  async function shown() {
+    const s = setup();
+    const m = await s.api.createDocument('Europe/Berlin', NOW);
+    notes.push(m.id);
+    let handler: (() => Promise<boolean>) | null = null;
+    const closed = vi.fn();
+    const close = async () => {
+      if (await handler!()) closed();
+    };
+    const onClose = vi.fn(() => void close());
+    render(
+      <DocWindow
+        api={s.api}
+        id={m.id}
+        now={() => NOW}
+        onClose={onClose}
+        onCloseRequested={(h) => {
+          handler = h;
+          return () => void (handler = null);
+        }}
+      />,
+    );
+    await screen.findByTestId('editor');
+    return { ...s, id: m.id, close: () => act(close), start: close, closed };
+  }
+  const type = (value: string) => fireEvent.change(screen.getByLabelText('Titel'), { target: { value } });
+
+  it('mit Text, der sich nicht speichern lässt: Es fragt und bleibt nach „Abbrechen“ offen', async () => {
+    const { api, id, close, closed } = await shown();
+    const setTitle = api.setTitle;
+    api.setTitle = () => Promise.reject(new Error('gesperrt'));
+    type('Geht nicht');
+    await close();
+    expect(closed).not.toHaveBeenCalled();
+    expect(dialog()).toHaveTextContent('Geht nicht');
+    expect(dialog()).toHaveTextContent('Schließt du das Fenster jetzt, geht das verloren.');
+    expect(button('Abbrechen')).toHaveFocus();
+    fireEvent.click(button('Abbrechen'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(document.querySelector('.wl-app')).not.toHaveAttribute('inert');
+    // Geht es wieder, schließt es ohne Frage.
+    api.setTitle = setTitle;
+    await close();
+    expect(closed).toHaveBeenCalledOnce();
+    expect((await api.getDocument(id)).title).toBe('Geht nicht');
+  });
+
+  it('„Trotzdem schließen“ schließt, auch wenn das Speichern nie antwortet', async () => {
+    const { api, start, closed } = await shown();
+    api.setTitle = hang;
+    api.discardIfEmpty = hang;
+    vi.useFakeTimers();
+    type('Hängt');
+    void start();
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_MS + 100));
+    expect(dialog()).toHaveTextContent('Hängt');
+    fireEvent.click(button('Trotzdem schließen'));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it('gelingt es, während gefragt wird, steht es da', async () => {
+    const { api, close, closed } = await shown();
+    const setTitle = api.setTitle;
+    api.setTitle = () => Promise.reject(new Error('gesperrt'));
+    type('Später');
+    await close();
+    api.setTitle = setTitle;
+    await waitFor(() => expect(dialog()).toHaveAccessibleName('Jetzt ist alles gespeichert'), { timeout: RETRY_MS + 1000 });
+    fireEvent.click(button('Schließen'));
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+  });
+
+  it('während des Beendens fragt nur das Beenden; Schließen heißt dann „Abbrechen“', async () => {
+    const { api, close, closed, quit, ask } = await shown();
+    api.setTitle = () => Promise.reject(new Error('gesperrt'));
+    type('Geht nicht');
+    await close();
+    expect(button('Trotzdem schließen')).toBeInTheDocument();
+    await quit();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await close();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await ask([win()]);
+    expect(button('Trotzdem beenden')).toBeInTheDocument();
+    await close();
+    expect(api.calls).toContain('cancelQuit');
+    expect(closed).not.toHaveBeenCalled();
+  });
+});

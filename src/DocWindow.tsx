@@ -5,13 +5,15 @@ import { keptText } from './components/CopyUnsaved';
 import { Logo } from './components/Logo';
 import { NoteBoundary } from './components/NoteBoundary';
 import { docLinkStore, documentLabel, personStore, watchLabels } from './editor/docLinkStore';
-import { Quitting } from './components/Quitting';
+import { AppFrame, Quitting } from './components/Quitting';
+import { ReturnFocus } from './components/SyncPairing';
+import { CloseUnsaved } from './components/UnsavedQuestion';
 import { LibraryReplaced } from './components/LibraryReplaced';
 import { useAttachmentHost } from './lib/attachmentState';
 import { useLibraryReplaced } from './lib/libraryReplaced';
-import { flushAll, unsavedTexts } from './lib/pendingSaves';
+import { anythingOpen, flushAll, unsavedTexts } from './lib/pendingSaves';
 import { documentNotFound } from './lib/questions';
-import { answerQuit, isQuitKey, useQuitting } from './lib/quit';
+import { ANSWER_MS, answerQuit, isQuitKey, isQuitting, keepSaving, useQuitQuestion, useQuitting } from './lib/quit';
 import { t, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
 
@@ -21,8 +23,8 @@ interface Props {
   now?: () => number;
   /** Fenster schließen (Desktop: `getCurrentWindow().close()`). */
   onClose: () => void;
-  /** Meldet sich für „Fenster wird geschlossen“ an; gibt die Abmeldung zurück. */
-  onCloseRequested?: (handler: () => Promise<void>) => () => void;
+  /** Meldet sich für „Fenster wird geschlossen“ an; gibt die Abmeldung zurück. Liefert der Handler `false`, bleibt es offen. */
+  onCloseRequested?: (handler: () => Promise<boolean>) => () => void;
 }
 
 /**
@@ -38,6 +40,8 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const replaced = useLibraryReplaced(base);
   const [covered, setCovered] = useState(false);
   const quitting = useQuitting();
+  const asksToQuit = useQuitQuestion() !== null;
+  const [closing, setClosing] = useState(false);
   const [missing, setMissing] = useState(false);
 
   // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
@@ -95,20 +99,38 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
     personStore.setLoader((person) => base.getPerson(person));
   }, [base, inMain]);
 
-  // Beim Schließen speichern; eine Notiz, die nie Inhalt hatte, verschwindet (wie im Hauptfenster).
+  // Beim Schließen speichern; eine Notiz, die nie Inhalt hatte, verschwindet (wie im Hauptfenster). Geht das Speichern nicht
+  // oder dauert es zu lange, wird gefragt.
+  const anyway = useRef(false);
+  const asking = useRef(false);
+  asking.current = asksToQuit;
   useEffect(
     () =>
       onCloseRequested?.(async () => {
-        await flushAll();
-        if (moving.current) return; // wandert ins Hauptfenster, nicht verwerfen
+        if (anyway.current) return true;
+        // Hier steht die Frage zum Beenden: Schließen heißt dann „Abbrechen“.
+        if (asking.current) {
+          void base.cancelQuit().catch((e) => console.error('Beenden:', e));
+          return false;
+        }
+        await Promise.race([flushAll(), new Promise((r) => setTimeout(r, ANSWER_MS))]);
+        if (moving.current) return true; // wandert ins Hauptfenster, nicht verwerfen
+        if (anythingOpen()) {
+          if (!isQuitting()) setClosing(true); // sonst fragt das Beenden
+          return false;
+        }
         try {
           if (await base.discardIfEmpty(id)) await base.notifyDocumentsChanged(id);
         } catch {
           // nicht verworfen ist kein Fehler für den Nutzer
         }
+        return true;
       }),
     [base, id, onCloseRequested],
   );
+  useEffect(() => {
+    if (quitting) setClosing(false);
+  }, [quitting]);
 
   useEffect(() => answerQuit(base), [base]);
   // Strg/⌘+Q auch hier. (Unter macOS kommt es über das App-Menü.)
@@ -137,7 +159,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
 
   return (
     <>
-      <div className={`wl-app wl-app--${theme} wl-docwindow`} inert={covered || quitting}>
+      <AppFrame className={`wl-app wl-app--${theme} wl-docwindow`} inert={covered || closing}>
         <header className="wl-topbar">
           <span className="wl-brand">
             <Logo size={22} />
@@ -180,7 +202,20 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
           />
         </NoteBoundary>
         {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
-      </div>
+      </AppFrame>
+      {closing && <ReturnFocus />}
+      {closing && (
+        <CloseUnsaved
+          onAnyway={() => {
+            anyway.current = true;
+            onClose();
+          }}
+          onCancel={() => {
+            setClosing(false);
+            keepSaving();
+          }}
+        />
+      )}
       <Quitting api={base} />
     </>
   );

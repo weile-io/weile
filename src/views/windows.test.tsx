@@ -82,9 +82,9 @@ describe('DocWindow', () => {
     api.setWindowTitle = vi.fn(async () => {});
     api.showInMain = vi.fn(async () => {});
     api.notifyDocumentsChanged = vi.fn(async () => {});
-    let closing: (() => Promise<void>) | null = null;
+    let closing: (() => Promise<boolean>) | null = null;
     const onClose = vi.fn();
-    const onCloseRequested = (h: () => Promise<void>) => {
+    const onCloseRequested = (h: () => Promise<boolean>) => {
       closing = h;
       return () => (closing = null);
     };
