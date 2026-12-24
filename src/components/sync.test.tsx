@@ -836,6 +836,7 @@ describe('Bibliothek ersetzt', () => {
       throw syncError('library_replaced', 'ersetzt');
     };
     fireEvent.change(field, { target: { value: 'nicht verlieren' } });
+    await screen.findByRole('button', { name: 'Speichern' }); // erst dann hört die Ansicht auf Tasten
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
     await waitFor(() => expect(banner()).not.toBeNull());
     expect(field).toHaveValue('nicht verlieren');
