@@ -38,8 +38,11 @@ pub const EVENT_CANCELLED: &str = "quit-cancelled";
 /// So lange darf es dauern, bis die Frage in einem Fenster steht. Danach fragt ein anderes oder das System.
 const SHOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const ASK_STEP: Duration = Duration::from_millis(100);
-/// So schnell antwortet niemand: Der Dialog des Systems war gar nicht zu sehen (Windows meldet das als „Abbrechen“).
+/// So schnell antwortet kaum jemand: Der Dialog des Systems war vielleicht gar nicht zu sehen (Windows meldet das als
+/// „Abbrechen“). Es kann aber auch eine gehaltene Taste gewesen sein.
 const NOT_SEEN: Duration = Duration::from_millis(200);
+/// Wer danach so bald noch einmal in Tray oder Menü „Beenden“ wählt, meint es auch ohne diesen Dialog.
+const INSIST_WITHIN: Duration = Duration::from_secs(10);
 /// Erst danach beendet ein zweites „Beenden“ über dem Dialog des Systems: Eines von vorhin meinte ihn nicht.
 const AGAIN_AFTER: Duration = Duration::from_secs(1);
 
@@ -225,8 +228,10 @@ struct Round {
     again: bool,
     /// Es fragt der Dialog des Systems.
     native: bool,
-    /// Beim letzten Mal war nicht einmal der Dialog des Systems zu sehen: Dann wird nicht wieder gefragt.
-    unseen: bool,
+    /// Der Dialog des Systems kam eben sofort zurück. Gilt nur, bis wieder beendet oder abgebrochen wird.
+    unseen: Option<Instant>,
+    /// Gleich danach wurde in Tray oder Menü noch einmal „Beenden“ gewählt: Diesmal geht es ohne diesen Dialog.
+    insisted: bool,
 }
 
 /// Antworten der Fenster auf [`EVENT_QUIT`], nach Kennung, und die Frage, die daraus wird.
@@ -352,11 +357,12 @@ pub fn request_quit_from_window<R: Runtime>(app: &AppHandle<R>) {
 /// Beenden anfordern. Weitere Aufrufe, während die Fenster noch speichern, ändern nichts (sonst beendete
 /// eine gehaltene Taste sofort); steht schon die Frage da, kommt sie noch einmal nach vorn.
 pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
-    quit_when_saved(app, QUIT_TIMEOUT, finish_quit);
+    quit_when_saved(app, false, QUIT_TIMEOUT, finish_quit);
 }
 
 fn quit_when_saved<R: Runtime>(
     app: &AppHandle<R>,
+    from_menu: bool,
     timeout: Duration,
     finish: impl FnOnce(&AppHandle<R>, BTreeMap<String, Saved>) + Send + 'static,
 ) {
@@ -364,8 +370,13 @@ fn quit_when_saved<R: Runtime>(
     let (already, round) = {
         let state = app.state::<State>();
         let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
-        let round = answers.round().number;
-        (std::mem::replace(&mut st.quitting, true), round)
+        let already = std::mem::replace(&mut st.quitting, true);
+        let mut r = answers.round();
+        if !already {
+            let unseen = r.unseen.take();
+            r.insisted = from_menu && unseen.is_some_and(|at| at.elapsed() < INSIST_WITHIN);
+        }
+        (already, r.number)
     };
     if already {
         answers.round().again = true;
@@ -392,6 +403,10 @@ fn finish_quit<R: Runtime>(app: &AppHandle<R>, windows: BTreeMap<String, Saved>)
 
 /// Doch nicht beenden: Alles ist wieder wie vorher, und ein späteres Beenden fragt neu.
 pub fn cancel_quit<R: Runtime>(app: &AppHandle<R>) {
+    end_round(app, None);
+}
+
+fn end_round<R: Runtime>(app: &AppHandle<R>, unseen: Option<Instant>) {
     let next = {
         let state = app.state::<State>();
         let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -402,7 +417,7 @@ pub fn cancel_quit<R: Runtime>(app: &AppHandle<R>) {
         *r = Round {
             number: r.number + 1,
             ask: r.ask,
-            unseen: r.unseen,
+            unseen,
             listening,
             ..Round::default()
         };
@@ -537,7 +552,7 @@ fn ask_native<R: Runtime>(
         if r.number != round {
             return false;
         }
-        if r.unseen {
+        if r.insisted {
             return true; // Weile muss sich immer beenden lassen.
         }
         r.ask += 1;
@@ -564,8 +579,7 @@ fn ask_native<R: Runtime>(
         };
         match answered {
             Ok(false) => {
-                answers.round().unseen = opened.elapsed() < NOT_SEEN;
-                cancel_quit(app);
+                end_round(app, (opened.elapsed() < NOT_SEEN).then(Instant::now));
                 return false;
             }
             Err(RecvTimeoutError::Timeout) if !again => {}
@@ -687,7 +701,7 @@ pub fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
         MENU_SHOW => show_main(app),
         MENU_NEW_NOTE => super::quick_note::trigger(app, super::quick_note::Kind::Note),
         MENU_NEW_TASK => super::quick_note::trigger(app, super::quick_note::Kind::Task),
-        MENU_QUIT => request_quit(app),
+        MENU_QUIT => quit_when_saved(app, true, QUIT_TIMEOUT, finish_quit),
         _ => {}
     }
 }
@@ -928,7 +942,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         for _ in 0..2 {
             let tx = tx.clone();
-            quit_when_saved(app.handle(), LONG, move |_, r| tx.send(r).unwrap());
+            quit_when_saved(app.handle(), false, LONG, move |_, r| tx.send(r).unwrap());
         }
         drop(tx);
         let answers = app.state::<Answers>();
@@ -968,7 +982,7 @@ mod tests {
         app.state::<Answers>().put("doc-1", true); // „doc-2“ antwortet nie
         let (tx, rx) = std::sync::mpsc::channel();
         let deadline = Duration::from_millis(100);
-        quit_when_saved(app.handle(), deadline, move |_, windows| {
+        quit_when_saved(app.handle(), false, deadline, move |_, windows| {
             log_unsaved(&windows, Closed);
             tx.send(windows).unwrap();
         });
@@ -1010,7 +1024,7 @@ mod tests {
         let answers = app.state::<Answers>();
         answers.forget("main");
         let (tx, rx) = std::sync::mpsc::channel();
-        quit_when_saved(app.handle(), LONG, move |_, r| tx.send(r).unwrap());
+        quit_when_saved(app.handle(), false, LONG, move |_, r| tx.send(r).unwrap());
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         answers.listen("main");
         answers.put("doc-1", false);
@@ -1059,6 +1073,18 @@ mod tests {
         std::sync::mpsc::Receiver<serde_json::Value>,
         std::sync::mpsc::Receiver<(bool, Vec<QuitWindow>)>,
     ) {
+        asking_from(app, false, native)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn asking_from(
+        app: &MockApp,
+        from_menu: bool,
+        native: impl Fn() -> Receiver<bool> + Send + 'static,
+    ) -> (
+        std::sync::mpsc::Receiver<serde_json::Value>,
+        std::sync::mpsc::Receiver<(bool, Vec<QuitWindow>)>,
+    ) {
         use tauri::Listener;
         let (tx, questions) = std::sync::mpsc::channel();
         app.listen_any(EVENT_QUESTION, move |e| {
@@ -1066,7 +1092,7 @@ mod tests {
         });
         let (tx, end) = std::sync::mpsc::channel();
         let deadline = Duration::from_millis(300);
-        quit_when_saved(app.handle(), deadline, move |app, windows| {
+        quit_when_saved(app.handle(), from_menu, deadline, move |app, windows| {
             let seen = Mutex::new(Vec::new());
             let quit = ask(app, windows.keys(), deadline, |_, windows| {
                 *seen.lock().unwrap() = windows.to_vec();
@@ -1194,15 +1220,57 @@ mod tests {
         assert!(end.recv_timeout(ASK_STEP * 3).is_err());
         request_quit(app.handle());
         assert!(end.recv_timeout(LONG).unwrap().0);
+    }
 
-        // Meldet das System sofort „Abbrechen“, war er nicht zu sehen: Das nächste Mal wird beendet.
+    /// Ein gehaltenes Escape schließt den Dialog des Systems sofort. Später wird trotzdem wieder gefragt.
+    #[test]
+    fn a_dialog_that_came_back_at_once_is_shown_again_next_time() {
         let app = app_with(&["main"]);
         let (_questions, end) = asking(&app, says(false));
         assert!(!end.recv_timeout(LONG).unwrap().0);
         let (native, dialogs) = stays_open();
         let (_questions, end) = asking(&app, native);
-        assert!(end.recv_timeout(LONG).unwrap().0);
-        assert!(dialogs.try_recv().is_err());
+        let dialog = dialogs.recv_timeout(LONG).expect("der Dialog geht auf");
+        assert!(end.recv_timeout(ASK_STEP * 3).is_err());
+        dialog.send(false).unwrap();
+        assert!(!end.recv_timeout(LONG).unwrap().0);
+    }
+
+    /// Weile lässt sich immer beenden, auch wenn der Dialog des Systems nie zu sehen ist: Wer gleich noch einmal in Tray oder
+    /// Menü „Beenden“ wählt, meint es. Zu spät, nach einem Versuch dazwischen oder aus einem Fenster gilt das nicht.
+    #[test]
+    fn choosing_quit_again_right_after_a_dialog_that_came_back_at_once_quits() {
+        let quits_unasked = |from_menu: bool, between: &dyn Fn(&MockApp)| {
+            let app = app_with(&["main"]);
+            let (_questions, end) = asking_from(&app, true, says(false));
+            assert!(!end.recv_timeout(LONG).unwrap().0);
+            between(&app);
+            let (native, dialogs) = stays_open();
+            let (_questions, end) = asking_from(&app, from_menu, native);
+            if let Ok((quit, _)) = end.recv_timeout(Duration::from_millis(700)) {
+                assert!(quit && dialogs.try_recv().is_err());
+                return true;
+            }
+            assert!(dialogs.try_recv().is_ok());
+            cancel_quit(app.handle());
+            false
+        };
+        assert!(quits_unasked(true, &|_| {}));
+        assert!(!quits_unasked(false, &|_| {}));
+        assert!(!quits_unasked(true, &|app| {
+            let late = Instant::now().checked_sub(INSIST_WITHIN);
+            app.state::<Answers>().round().unseen = Some(late.unwrap());
+        }));
+        assert!(!quits_unasked(true, &|app| cancel_quit(app.handle())));
+        // Ein Versuch aus einem Fenster dazwischen, bei dem der Dialog zu sehen war.
+        assert!(!quits_unasked(true, &|app| {
+            let (native, dialogs) = stays_open();
+            let (_questions, end) = asking(app, native);
+            let dialog = dialogs.recv_timeout(LONG).unwrap();
+            std::thread::sleep(NOT_SEEN);
+            dialog.send(false).unwrap();
+            assert!(!end.recv_timeout(LONG).unwrap().0);
+        }));
     }
 
     /// Schließen des Hauptfensters: „Abbrechen“, solange dort die Frage steht, sonst wird es während des Beendens versteckt.

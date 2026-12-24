@@ -637,8 +637,9 @@ Implementation in `src-tauri/src/background.rs`:
   It has 2 s to confirm that the question is visible (`quit_question_shown`); otherwise the next one asks, and at last a dialog of
   the system, so a frozen window never blocks quitting. Before that one opens, the question is withdrawn from the windows: a
   window that recovers shows no second one. The safe button comes first there and has the focus; there are three because
-  the plugin reports Escape as the last button. "Quit" in the tray or menu, more than 1 s after it opened, quits; so does the next
-  attempt if the system answered within 200 ms, because then the dialog was not visible. "Quit anyway" exits at once. "Cancel" (also Escape and closing the
+  the plugin reports Escape as the last button. "Quit" in the tray or menu, more than 1 s after it opened, quits. If the dialog
+  came back within 200 ms, it may not have been visible, or a held key closed it: only choosing "Quit" in the tray or menu again
+  within 10 s then quits without it. Cancelling and any other attempt end that, so a later attempt always shows the dialog. "Quit anyway" exits at once. "Cancel" (also Escape and closing the
   asking window) resets everything and sends `quit-cancelled`. Every attempt has a number, and an answer to an
   earlier one does not count. Meanwhile the windows try to save every 3 s and report changes, so the question always shows
   what is open now; after cancelling every 10 s, without reporting the same failure
