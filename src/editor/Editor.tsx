@@ -77,8 +77,8 @@ interface Props {
   onLost?: (text: string) => void;
   /** Das Speichern ergab: Die Notiz ist endgültig gelöscht. */
   onGone?: () => void;
-  /** Wird mit einer Funktion belegt, die den Text liefert, solange er nicht gespeichert ist. */
-  unsavedRef?: { current: (() => string | null) | null };
+  /** Wird mit einer Funktion belegt, die den Text liefert, solange er nicht gespeichert ist; mit `sending` auch, was gerade geschrieben wird. */
+  unsavedRef?: { current: ((sending?: boolean) => string | null) | null };
   autoFocus?: boolean;
   /** `false`: schreibgeschützte Ansicht (Historie), speichert nichts. */
   editable?: boolean;
@@ -373,7 +373,7 @@ export function Editor({
 
   useEffect(() => {
     if (!unsavedRef) return;
-    unsavedRef.current = () => (dirty.current ? plainText(editor.document as unknown as BlockJson[]) : null);
+    unsavedRef.current = (sending) => (dirty.current || (sending && saving.current) ? plainText(editor.document as unknown as BlockJson[]) : null);
     return () => {
       unsavedRef.current = null;
     };

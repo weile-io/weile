@@ -1,15 +1,17 @@
 import { convertFileSrc, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import type { SyncFailure, SyncFailureKind } from './generated';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import type { QuitQuestion, SyncFailure, SyncFailureKind } from './generated';
 import type { BlockJson, TaskEdit, WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
-function on<T>(event: string, handler: (payload: T) => void): () => void {
+function on<T>(event: string, handler: (payload: T) => void, ready?: () => void): () => void {
   let unlisten: (() => void) | null = null;
   let gone = false;
   void listen<T>(event, (e) => handler(e.payload)).then((u) => {
-    if (gone) u();
-    else unlisten = u;
+    if (gone) return u();
+    unlisten = u;
+    ready?.();
   });
   return () => {
     gone = true;
@@ -219,7 +221,10 @@ export const tauriApi: WeileApi = {
   setRunInBackground: (enabled) => call('set_run_in_background', { enabled }),
   answerClose: (choice) => call('answer_close', { choice }),
   requestQuit: () => call('request_quit'),
-  quitReady: (unsaved) => call('quit_ready', { unsaved }),
+  quitReady: (unsaved, texts, round) => call('quit_ready', { unsaved, texts, round }),
+  quitQuestionShown: (ask) => call('quit_question_shown', { ask }),
+  quitAnyway: () => call('quit_anyway'),
+  cancelQuit: () => call('cancel_quit'),
   autostartStatus: () => call('autostart_status'),
   setAutostart: (enabled) => call('set_autostart', { enabled }),
   reminderSettings: () => call('reminder_settings'),
@@ -228,7 +233,18 @@ export const tauriApi: WeileApi = {
   onOpenTasks: (handler) => on('open-tasks', () => handler()),
   onBackgroundAsk: (handler) => on('background-ask', () => handler()),
   onWindowHidden: (handler) => on('window-hidden', () => handler()),
-  onQuitRequested: (handler) => on('quit-requested', () => handler()),
+  onQuitRequested: (handler) => {
+    // Erst angemeldete Fenster fragt das Backend. Läuft das Beenden da schon, ging das Ereignis womöglich vorbei.
+    const listening = () =>
+      call<number | null>('quit_listening').then(
+        (round) => round !== null && handler(round),
+        () => {}, // Bibliothek noch nicht offen; danach lädt die Seite neu
+      );
+    void listening();
+    return on<number>('quit-requested', handler, listening);
+  },
+  onQuitQuestion: (handler) => on<QuitQuestion>('quit-question', (q) => handler(q.asker === getCurrentWindow().label ? q : null)),
+  onQuitCancelled: (handler) => on('quit-cancelled', () => handler()),
   agentStatus: () => call('agent_status'),
   setAgentAccess: (enabled) => call('set_agent_access', { enabled }),
   setAgentAllowWrite: (allowed) => call('set_agent_allow_write', { allowed }),

@@ -38,6 +38,8 @@ import type {
   PersonData,
   PersonVersion,
   PurgeQuestionView,
+  QuitQuestion,
+  UnsavedText,
   ReminderSettings,
   SaveBase,
   SavedTitle,
@@ -228,8 +230,17 @@ export interface WeileApi {
   answerClose(choice: CloseAnswer): Promise<BackgroundStatus>;
   /** Beenden anfordern; das Backend meldet daraufhin `onQuitRequested`. */
   requestQuit(): Promise<void>;
-  /** Dieses Fenster ist fertig mit Speichern; `unsaved`: Text blieb übrig. Beendet wird, wenn alle geantwortet haben. */
-  quitReady(unsaved: boolean): Promise<void>;
+  /**
+   * Dieses Fenster hat gespeichert, was ging; `unsaved`: Etwas blieb übrig, `texts` davon, was bekannt ist. Haben alle
+   * geantwortet, wird beendet oder gefragt. Kommt noch einmal, wenn sich daran etwas ändert. `round` aus `onQuitRequested`.
+   */
+  quitReady(unsaved: boolean, texts: UnsavedText[], round: number): Promise<void>;
+  /** Die Frage aus `onQuitQuestion` ist zu sehen. */
+  quitQuestionShown(ask: number): Promise<void>;
+  /** Antwort darauf: beenden, auch wenn Text verloren geht. */
+  quitAnyway(): Promise<void>;
+  /** Antwort darauf: nicht beenden. Das Backend meldet daraufhin `onQuitCancelled`. */
+  cancelQuit(): Promise<void>;
   /** `null` in der Browser-Vorschau. */
   autostartStatus(): Promise<AutostartStatus | null>;
   /** Autostart ein-/ausschalten; beim Autostart startet die App versteckt (nur Tray). */
@@ -246,7 +257,11 @@ export interface WeileApi {
   /** Das Fenster wurde versteckt. */
   onWindowHidden(handler: () => void): () => void;
   /** Die App soll beenden (geht an alle Fenster): ausstehende Änderungen speichern, dann `quitReady`. */
-  onQuitRequested(handler: () => void): () => void;
+  onQuitRequested(handler: (round: number) => void): () => void;
+  /** Dieses Fenster soll fragen, weil in einem Fenster etwas nicht gespeichert ist; `null`: ein anderes fragt. */
+  onQuitQuestion(handler: (question: QuitQuestion | null) => void): () => void;
+  /** Es wird doch nicht beendet: alles wieder wie vorher. */
+  onQuitCancelled(handler: () => void): () => void;
   /** `null` in der Browser-Vorschau. */
   agentStatus(): Promise<AgentStatus | null>;
   setAgentAccess(enabled: boolean): Promise<AgentStatus>;

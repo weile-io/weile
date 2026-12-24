@@ -1,3 +1,5 @@
+import type { UnsavedText } from '../api/generated';
+
 /**
  * Ausstehende Speichervorgänge (Editor mit Verzögerung, Titel), die vor dem Beenden oder
  * Verstecken des Fensters sofort geschrieben werden müssen.
@@ -66,10 +68,7 @@ export async function flushAll(): Promise<void> {
 
 // ---------------------------------------------------------------- Text, der nicht gespeichert ist
 
-export interface UnsavedText {
-  title: string;
-  text: string;
-}
+export type { UnsavedText };
 
 const sources = new Set<() => UnsavedText | null>();
 const lost: { id: string; kept: UnsavedText }[] = [];
@@ -100,6 +99,25 @@ export const lostTexts = (id: string): UnsavedText[] => lost.filter((x) => x.id 
 export function unsavedTexts(): UnsavedText[] {
   return [...lost.map((x) => x.kept), ...[...sources].map((s) => s()).filter((x) => x !== null)];
 }
+
+const drafts = new Set<() => UnsavedText | null>();
+
+/**
+ * Halb Getipptes, das von selbst nie gespeichert wird (Dialog „Neue Aufgabe“, halber Geburtstag). Es zählt nur, wenn es mit
+ * dem Fenster verschwände: beim Beenden und beim Schließen.
+ */
+export function registerDraft(source: () => UnsavedText | null): () => void {
+  drafts.add(source);
+  return () => {
+    drafts.delete(source);
+  };
+}
+
+/** Was weg wäre, wenn dieses Fenster jetzt zuginge. */
+export const openTexts = (): UnsavedText[] => [...unsavedTexts(), ...[...drafts].map((s) => s()).filter((x) => x !== null)];
+
+/** Auch ohne bekannten Text: Etwas wird noch gespeichert, oder es ging nicht. */
+export const anythingOpen = (): boolean => saveState() !== 'saved' || openTexts().length > 0;
 
 // ---------------------------------------------------------------- Speicherstatus für die Oberfläche
 

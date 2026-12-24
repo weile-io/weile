@@ -687,6 +687,36 @@ deletedAt: number,
  */
 seen: string, };
 
+/**
+ * Die Frage vor dem Beenden.
+ */
+export type QuitQuestion = { round: number, 
+/**
+ * Zählt, wie oft gefragt wurde; das Fenster bestätigt damit, dass die Frage zu sehen ist.
+ */
+ask: number, 
+/**
+ * Kennung des Fensters, das fragt.
+ */
+asker: string, 
+/**
+ * Leer: Inzwischen ist alles gespeichert.
+ */
+windows: Array<QuitWindow>, };
+
+/**
+ * Ein Fenster, in dem etwas offen ist.
+ */
+export type QuitWindow = { main: boolean, 
+/**
+ * Name eines Notizfensters; leer, wenn er nicht zu haben war.
+ */
+title: string, 
+/**
+ * `false`: Es hat nicht geantwortet, also ist unbekannt, ob dort noch etwas steht.
+ */
+answered: boolean, texts: Array<UnsavedText>, };
+
 export type ReminderSettings = { enabled: boolean, 
 /**
  * Uhrzeit für ganztägige Fälligkeiten, `HH:MM`.
@@ -1145,3 +1175,8 @@ agentCreated: boolean,
  * Letzte Änderung durch einen KI-Agenten (ms UTC), falls es eine gab.
  */
 agentChangedAt: number | null, };
+
+/**
+ * Text, der sich nicht speichern ließ.
+ */
+export type UnsavedText = { title: string, text: string, };

@@ -22,7 +22,7 @@ import { documentNotFound, objectTitle } from '../lib/questions';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 import { keepCaret } from '../lib/keepCaret';
-import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved, othersSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
+import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved, othersSaved, registerDraft, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -135,12 +135,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     foreign.current = false;
     putHint(over);
   }, [putHint]);
-  const unsavedRef = useRef<(() => string | null) | null>(null);
+  const unsavedRef = useRef<((sending?: boolean) => string | null) | null>(null);
   const titleRef = useRef('');
   titleRef.current = title;
   // Titel und Marke sind ein Paar, das nur zusammen ersetzt wird. Dieselbe Marke nennt der Editor beim Speichern.
   const titleBase = useRef({ before: '', heads: '' });
   const titleSaving = useRef<Promise<void> | null>(null);
+  const titleSent = useRef(false);
   // Hier gewählte Fassungen: Dass sie erscheinen, ist keine Änderung von anderswo.
   const ownBlocks = useRef<OwnChoice[]>([]);
   const ownTitle = useRef<{ text: string | null; valid: boolean } | null>(null);
@@ -289,8 +290,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     const next = pendingTitle.current;
     pendingTitle.current = null;
     if (next === null) return Promise.resolve();
+    titleSent.current = true;
     const saving = api
       .setTitle(id, next, titleBase.current)
+      .finally(() => (titleSent.current = false))
       .then((m) => {
         titleSaving.current = null;
         docLinkStore.remember([m]);
@@ -335,6 +338,16 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       registerUnsaved(() => {
         const text = unsavedRef.current?.() ?? null;
         return text === null && pendingTitle.current === null ? null : { title: titleRef.current, text: text ?? '' };
+      }),
+    [],
+  );
+  // Was gerade geschrieben wird, zählt beim Beenden auch: Vielleicht antwortet das Speichern nie.
+  useEffect(
+    () =>
+      registerDraft(() => {
+        if (pendingTitle.current !== null || unsavedRef.current?.() != null) return null; // steht schon in `unsavedTexts`
+        const text = unsavedRef.current?.(true) ?? null;
+        return text === null && !titleSent.current ? null : { title: titleRef.current, text: text ?? '' };
       }),
     [],
   );

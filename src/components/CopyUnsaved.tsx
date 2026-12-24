@@ -12,10 +12,12 @@ interface Props {
   onDiscard?: (texts: UnsavedText[]) => void;
   /** Es steht noch Text aus: Was mit einem früheren geschah, gilt nicht mehr. */
   open?: boolean;
+  /** Neben einem wichtigeren Knopf. */
+  quiet?: boolean;
 }
 
 /** Kopiert, was sich nicht speichern ließ, mit Titel. Geht das nicht, steht der Text zum Markieren da. */
-export function CopyUnsaved({ texts = unsavedTexts, onCopied, onDiscard, open = false }: Props) {
+export function CopyUnsaved({ texts = unsavedTexts, onCopied, onDiscard, open = false, quiet = false }: Props) {
   const [last, setState] = useState<'copied' | 'failed' | 'discarded' | null>(null);
   const state = open && last !== 'failed' ? null : last;
   const end = useRef<HTMLSpanElement>(null);
@@ -35,7 +37,7 @@ export function CopyUnsaved({ texts = unsavedTexts, onCopied, onDiscard, open = 
   return (
     <>
       {state !== 'discarded' && (
-        <button type="button" className="wl-btn wl-btn--primary" onClick={() => void copy()}>
+        <button type="button" className={quiet ? 'wl-btn' : 'wl-btn wl-btn--primary'} onClick={() => void copy()}>
           {t('Text kopieren')}
         </button>
       )}

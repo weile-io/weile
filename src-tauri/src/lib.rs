@@ -1802,15 +1802,58 @@ fn request_quit(app: tauri::AppHandle) {
     background::request_quit(&app);
 }
 
-/// Antwort eines Fensters auf `quit-requested`: Es hat gespeichert, was ging; `unsaved`: Text blieb übrig.
+/// Ein Fenster ist zu oder lädt neu: Beim Beenden wird nicht darauf gewartet.
+#[cfg(desktop)]
+fn forget_window<R: tauri::Runtime>(app: &impl Manager<R>, label: &str) {
+    if let Some(answers) = app.try_state::<background::Answers>() {
+        answers.forget(label);
+    }
+}
+
+/// Ein Fenster hört auf `quit-requested`. Liefert die Nummer des Versuchs, wenn das Beenden schon läuft: Dann ging das Ereignis
+/// womöglich an ihm vorbei.
+#[cfg(desktop)]
+#[tauri::command]
+fn quit_listening(
+    window: tauri::WebviewWindow,
+    answers: tauri::State<background::Answers>,
+) -> Option<u64> {
+    let round = answers.listen(window.label());
+    background::is_quitting(window.app_handle()).then_some(round)
+}
+
+/// Antwort eines Fensters auf `quit-requested`: Es hat gespeichert, was ging; `unsaved`: Etwas blieb übrig.
 #[cfg(desktop)]
 #[tauri::command]
 fn quit_ready(
     window: tauri::WebviewWindow,
     answers: tauri::State<background::Answers>,
     unsaved: bool,
+    texts: Vec<background::UnsavedText>,
+    round: u64,
 ) {
-    answers.put(window.label(), unsaved);
+    answers.answer(window.label(), round, unsaved, texts);
+}
+
+/// Die Frage vor dem Beenden ist in einem Fenster zu sehen.
+#[cfg(desktop)]
+#[tauri::command]
+fn quit_question_shown(answers: tauri::State<background::Answers>, ask: u64) {
+    answers.shown(ask);
+}
+
+/// Antwort auf diese Frage: „Trotzdem beenden“ (oder „Beenden“, wenn inzwischen alles gespeichert ist).
+#[cfg(desktop)]
+#[tauri::command]
+fn quit_anyway(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+/// Antwort auf diese Frage: „Abbrechen“.
+#[cfg(desktop)]
+#[tauri::command]
+fn cancel_quit(app: tauri::AppHandle) {
+    background::cancel_quit(&app);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1854,6 +1897,13 @@ pub fn run() {
                 if let Some(open) = window.try_state::<open_docs::OpenDocs>() {
                     open.close_window(window.label());
                 }
+                forget_window(window, window.label());
+            }
+        })
+        // Eine Seite, die neu lädt, hört erst wieder auf das Beenden, wenn sie da ist.
+        .on_page_load(|webview, page| {
+            if page.event() == tauri::webview::PageLoadEvent::Started {
+                forget_window(webview, webview.label());
             }
         })
         .on_menu_event(|app, event| background::on_menu(app, event.id().as_ref()));
@@ -2025,7 +2075,15 @@ pub fn run() {
             #[cfg(desktop)]
             request_quit,
             #[cfg(desktop)]
+            quit_listening,
+            #[cfg(desktop)]
             quit_ready,
+            #[cfg(desktop)]
+            quit_question_shown,
+            #[cfg(desktop)]
+            quit_anyway,
+            #[cfg(desktop)]
+            cancel_quit,
             #[cfg(desktop)]
             agent_status,
             #[cfg(desktop)]

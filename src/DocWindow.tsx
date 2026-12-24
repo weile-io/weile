@@ -181,7 +181,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
         </NoteBoundary>
         {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
       </div>
-      <Quitting />
+      <Quitting api={base} />
     </>
   );
 }

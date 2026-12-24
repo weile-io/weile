@@ -36,6 +36,7 @@ import {
   type SyncPeerView,
   type SyncStatus,
   type Task,
+  QuitQuestion,
 } from './types';
 
 interface PersonEntry {
@@ -170,7 +171,7 @@ export interface MemoryApiExtras {
   triggerQuickNote: (at: number) => void;
   triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'quit-question' | 'quit-cancelled' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
   /** Aufrufe von requestQuit/quitReady/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
@@ -1132,6 +1133,15 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async quitReady(unsaved) {
       calls.push(`quitReady:${unsaved ? 'unsaved' : 'saved'}`);
     },
+    async quitQuestionShown(ask) {
+      calls.push(`quitQuestionShown:${ask}`);
+    },
+    async quitAnyway() {
+      calls.push('quitAnyway');
+    },
+    async cancelQuit() {
+      calls.push('cancelQuit');
+    },
     async autostartStatus() {
       return null;
     },
@@ -1150,7 +1160,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     onOpenTasks: (h) => subscribe('open-tasks', h),
     onBackgroundAsk: (h) => subscribe('background-ask', h),
     onWindowHidden: (h) => subscribe('window-hidden', h),
-    onQuitRequested: (h) => subscribe('quit-requested', h),
+    onQuitRequested: (h) => subscribe('quit-requested', (round) => h(Number(round ?? 0))),
+    // In Tests ist die Frage JSON, wie über die Brücke zum Backend.
+    onQuitQuestion: (h) => subscribe('quit-question', (q) => h(q ? (JSON.parse(q) as QuitQuestion) : null)),
+    onQuitCancelled: (h) => subscribe('quit-cancelled', () => h()),
     async agentStatus() {
       return null;
     },

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, MainRoute, Person, SyncObject, SyncPeerView } from './api/types';
-import { Quitting } from './components/Quitting';
+import { AppFrame, Quitting } from './components/Quitting';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
@@ -23,7 +23,7 @@ import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { isTrashed, NOT_FOUND } from './lib/questions';
 import { flushAll, trackSave } from './lib/pendingSaves';
-import { answerQuit, isQuitKey, useQuitting } from './lib/quit';
+import { answerQuit, isQuitKey, isQuitting, useQuitCancelled } from './lib/quit';
 import { anchorFromFiles, attachmentBlock, hasFiles } from './lib/attachments';
 import { localTimeZone, parseDay } from './lib/time';
 import { t, tn, useLang } from './i18n';
@@ -127,10 +127,16 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
    */
   // „Auf zwei Geräten geändert“ gehört zur offenen Notiz oder Person; gesperrt ist alles darunter.
   const [deciding, setDeciding] = useState(false);
-  const quitting = useQuitting();
-  const covered = connect !== null || pairing !== null || joining !== null || deciding || quitting;
-  const coveredRef = useRef(covered);
-  coveredRef.current = covered;
+  const covered = connect !== null || pairing !== null || joining !== null || deciding;
+  // Beim Beenden auch, aber ohne alles neu zu zeichnen (`AppFrame`).
+  const coveredRef = useRef({
+    dialog: covered,
+    get current() {
+      return this.dialog || isQuitting();
+    },
+  }).current;
+  coveredRef.dialog = covered;
+  const quitCancelled = useQuitCancelled();
   // Erst wenn auch der Zustand keinen Code mehr nennt: Das Ereignis vom Ende kommt vorher.
   const noCode = !sync?.pairing;
   useEffect(() => {
@@ -309,7 +315,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     [api, openInMain],
   );
   useEffect(() => {
-    if (covered || !waiting.current.length) return;
+    if (coveredRef.current || !waiting.current.length) return;
     // Gerade gesperrt: Welche Bibliothek offen ist, steht gleich fest.
     if (sync && sync.generation === null) {
       const again = setTimeout(() => void loadSync(), 1000);
@@ -317,7 +323,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     }
     const routes = waiting.current.splice(0);
     if (!replaced) routes.filter((r) => r.library === library.current).forEach((r) => openInMain(r.to));
-  }, [covered, replaced, sync, loadSync, openInMain]);
+  }, [covered, coveredRef, quitCancelled, replaced, sync, loadSync, openInMain]);
   // Zweites Dokument neben dem Hauptdokument öffnen (nie dasselbe zweimal: zwei Editoren würden sich überschreiben).
   const openSide = useCallback(
     (id: string) => {
@@ -714,7 +720,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   }, [create, back, forward, go, route.view, overlay, openIsTopic, openTaskDialog, now]);
 
   const app = (
-    <div className={`wl-app wl-app--${theme}`} inert={covered}>
+    <AppFrame className={`wl-app wl-app--${theme}`} inert={covered}>
       <header className="wl-topbar">
         <span className="wl-brand">
           <Logo size={26} title="Weile" />
@@ -1027,7 +1033,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         </FloatingNotice>
       )}
       {replaced && <LibraryReplaced reload={reloadApp} />}
-    </div>
+    </AppFrame>
   );
 
   // Neben der App, nicht darin: `inert` gilt für alles darunter.
@@ -1064,7 +1070,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         />
       )}
       {asking && <CloseQuestion onAnswer={answerClose} />}
-      <Quitting />
+      <Quitting api={api} />
     </>
   );
 }
