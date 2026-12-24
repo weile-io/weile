@@ -1498,6 +1498,21 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   (target: the block). `winner_uid` and `other_uids` name **heads** carrying the claims, not the claiming versions: a
   head can be picked and can be the base of the next edit. Only versions back to the point all heads share are read.
   References that close a cycle (a version later named one that knew its older revision) count as missing bases.
+- **A block as a whole (`Origins::merge`, stage 4):** type and content must fit each other, or the editor cannot load the
+  block (a table with the text of a paragraph). `blocks::fits` says what each block type holds: inline content, plain
+  text (code), a table or nothing. If the result merged by field, or anything a choice would give, does not fit, the block counts as
+  one field: the same rules (1) to (5) on all fields together, the latest open version wins exactly as it is, and
+  every other one can be picked exactly as its author saw it. Text that fits both types (paragraph and heading, list, task or code)
+  is still merged by field, without a conflict. A combination that stands in one of the heads always counts as
+  fitting: somebody wrote it, for example in a block type this version does not know. File name, address and caption count
+  as content of a file block, otherwise they would vanish unseen in a paragraph. The decision depends only on the versions
+  present, so all devices make the same one.
+  While a block counts as a whole, an edit replaces the heads that hold exactly the version shown. If the input would not be shown
+  afterwards or a new version would not fit (the tag that caused the conflict is removed, and the other device's code block
+  would fit again), one version without `bases` enters the block anew. From an older state (`basis`), changes that do not
+  fit the block's present type are contested, never put into it.
+  A new block type goes into `BLOCK_CONTENT` in `blocks.rs`, `src/lib/blockContent.ts` and `testdata/block_content.json`; tests
+  compare all three with the editor's schema and with what BlockNote really loads.
 - **What an edit replaces and stores (`edit`, stage 4):** without a marked conflict one version names all heads,
   unless a base is missing here (`Origins::provisional`; after a cut-off package, or with just two devices after "keep",
   before the history is back): until it arrives its successor counts as having changed every
@@ -2036,6 +2051,12 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   the ":" opens none at all (`notAfterDigit` in `Editor.tsx`): "12:30" and Enter would become a clock. Changes from the task list wait with it, so that foreign text always comes first.
 - **Raw form.** BlockNote adds defaults when it shows a block. What is sent is the form the library has, plus what was edited
   here (`toSend`); otherwise notes stored without defaults would return `merged` on every save.
+- **A block the editor cannot load** (merged by an older version, written by an agent, imported) is shown as a paragraph with its text
+  (`editor/loadable.ts`: BlockNote itself is asked). This applies wherever blocks enter the editor, and to the export. The library
+  keeps its form until somebody edits type or text of that block, so opening writes nothing. If showing a note fails for
+  another reason, `components/NoteBoundary.tsx` says so in its place, and the rest of the window keeps working.
+- **Names in links and mentions** (`editor/labelStore.ts`) are outdated by `documents-changed` and when the window comes to the front. The
+  old name stays until the new one is there, and only names on display are loaded. They are not part of the document.
 - **Saves run one after the other.** Only the answer tells the next save its base. Exception: closing the window while one
   is running sends the last state at once; at worst a version stays to choose from.
 - **Loading** for display only through `load` in `DocumentView` (`forEditor`). Whenever the editor is rebuilt (back from an

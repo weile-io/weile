@@ -747,6 +747,13 @@ order; details in the sections named.
 - **Two versions of Weile in one group:** while one device still runs the build before stage 4, an open note there overwrites what
   arrives. Both must be updated before the same note is edited on both, and no device should be paired anew before that. Weile
   does not check it; SYNC_TESTING.md and the changelog say so.
+- **Blocks merged as a whole** (ARCHITECTURE 6.21a): if one device changes the type of a block and the other its text, and the two do not fit, one
+  version is shown and the other can be picked. They cannot be combined, not even a new colour with the other's text. If typing on
+  makes both fit again, the other version is offered with the text shown now (its own text stays in the history). A device that still runs an
+  older build shows such a block differently until it is updated.
+- **A block that cannot be loaded** is shown as a paragraph with its text. A picture that wrongly has text shows the text, not the picture;
+  its address stays in the library.
+- **Names in links and mentions:** what the main window renames appears in a note window only when that window comes to the front.
 - **Merging, technical:** an older build used in between on the same library leaves results of the old rules until the next import
   (`merge_rule` is already set). A device that joins gets a copy without it, so it merges again after its update. A repair can run although own requests are still open (`check.rs`; sent twice, nothing lost).
   Unchecked: whether a complete clone of a computer can pair with the original. Not measured: saves with an outdated mark without pairing. The comment

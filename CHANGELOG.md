@@ -104,6 +104,13 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   `Ctrl/⌘ + Q` works in note windows too. While they save, the windows take no input, so nothing typed then is lost, and
   a task that is just being created is still finished.
 - **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.
+- **A note could no longer be opened after syncing** (DEV and TEST builds only), and the whole window stayed empty. It
+  happened when a line became a table, a picture, a divider or code on one device while text or a tag was added to it on
+  the other. Weile now shows one version and offers the other as a whole. Libraries that already contain such a block
+  are repaired by the update. A block that still cannot be shown appears as a paragraph with its text, also in the
+  export, and if a note cannot be shown at all, a message says so and the rest of the app keeps working.
+- **Names in links and mentions follow at once** when a note or person is renamed, moved to the trash or restored on
+  another device or by an AI agent; before, an open note kept the old name.
 - **Text with a colon stays text.** Typing "12:30" or "Thema:Haus" and pressing Enter turned it into an emoji. The emoji
   picker now opens only after a space or at the start of a line.
 - **A note whose last input cannot be saved is no longer moved to the trash,** because that input brought it back. A
