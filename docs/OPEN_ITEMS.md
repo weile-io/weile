@@ -703,6 +703,12 @@ order; details in the sections named.
   - Quitting waits for note windows (tried on Linux, 11 of 11 with text typed just before). On Windows and macOS (⌘Q comes from the
     menu there) not tried. Logging out, shutting down and the Dock menu do not take this path (4a).
   - A save that never answers blocks the later ones, and the note window does not close.
+  - With "closing quits Weile", typing extremely fast (10 ms per key) and closing the window at once cut off the last 3 to 5
+    characters (3 of 3 on Linux); at 30 to 60 ms per key nothing was missing (6 of 6).
+  - Importing dropped files counts as a running save: until a large import ends, quitting takes up to 5 s, the task list
+    does not load, and opening a note in a new window waits (read in the code, not tried).
+  - If the file with the device ID cannot be written on exit and there is no error output, `eprintln!` in `library.rs`
+    panics; whether that blocks exiting is untested. The same call sits in the threads for reminders, calendars and backups.
 - **Seen in the trial run, not changed:**
   - On the device that deleted for good, a question cannot name the note, because the title is gone there. It says so and gives the
     time of the deletion; two notes deleted within the same minute look the same. The message afterwards only counts them.
@@ -734,7 +740,8 @@ order; details in the sections named.
   order after "Keep". Texts are not affected.
 - **History:** while the question "deleted or edited" is open and the edit is older than the deletion, the block stands in the
   note but not in the newest point (`document_at` goes by time); restoring that point removes it, its text stays in the point of the
-  edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion.
+  edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion. With clocks hours apart, the
+  newest point can show a paragraph that was deleted (older behaviour, seen in a random test at 10 hours).
 - **Cost of deletions:** the sync status goes through every note and person ever deleted for good (`purge_questions` in
   `deletion.rs`), so it slows down as they add up: measured 54 ms with 1,000 of them, 217 ms with 4,000.
 - **Two versions of Weile in one group:** while one device still runs the build before stage 4, an open note there overwrites what
@@ -757,7 +764,7 @@ order; details in the sections named.
   closes abruptly can leave one own older value to choose from. Spaces around an email address stay until the field is left.
 - **Text kept after a failed save:** in a note window, "Copy text" does not release it if the note was deleted for good
   elsewhere (closing works). "Connect to a device" refuses while such text exists and offers
-  no "Discard". Typing during a slow save can show "could not be saved" although it was. Moving a note to the trash in a
+  no "Discard". Typing during a slow save can show "could not be saved" although it was; the same when typing on during "move to trash". Moving a note to the trash in a
   note window closes it without asking (unverified). No tests for the reset after a refused move to the main window and for
   the order of saving and checking.
 - **Messages:** "back from the trash" is lost if the app quits within the second in which it is collected, and other messages if sync
