@@ -1047,6 +1047,24 @@ describe('Meldungen im Hauptfenster', () => {
     expect(error()).toContain('voll');
   });
 
+  it('kommt nach „Das ist schon entschieden.“ ein anderer Fehler, bleibt der beim Wechsel der Ansicht stehen', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    await open();
+    await openInApp('Zelten');
+    await click(/^Ansehen/);
+    await act(async () => api.testing.decidedThere(id, true));
+    await pass(200);
+    await click('Behalten', dialog()!);
+    const error = () => document.querySelector('.wl-error span')?.textContent ?? '';
+    expect(error()).toBe('Das ist schon entschieden.');
+    vi.spyOn(api, 'createDocument').mockRejectedValueOnce(new Error('voll'));
+    await click(/Neu$/);
+    expect(error()).toContain('voll');
+    await click('Timeline');
+    expect(error()).toContain('voll');
+  });
+
   it('weggeklickt, kommt die Erinnerung mit dem nächsten Ergebnis nicht wieder', async () => {
     const [a, b] = [await note(api, [p('a')], 'Zelten'), await note(api, [p('a')], 'Kochen')];
     await open();

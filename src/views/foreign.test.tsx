@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryApi } from '../api/memory';
 import type { WeileApi } from '../api/types';
 import { DocWindow } from '../DocWindow';
-import { clearLost, markSaved, saveState, unsavedTexts } from '../lib/pendingSaves';
+import { clearLost, keepLost, markFailed, markSaved, saveState, unsavedTexts } from '../lib/pendingSaves';
 import { editorIn, foreign, note, openNote, p, pass, setText, stubLayout, task, textOf, type MemoryApi } from '../test/editor';
 
 let api: MemoryApi;
@@ -881,6 +881,25 @@ describe('Beenden', () => {
     await quit();
     await pass(1000);
     expect(then).toBe('a 日本');
+  });
+
+  it('nur aufgehobener Text einer verlassenen Notiz, oder nur ein gescheitertes Speichern: beides heißt „nicht gespeichert“', async () => {
+    const id = await note(api, [p('a')]);
+    await shown(id);
+    keepLost({ title: 'Andere', text: 'weg' }, 'andere');
+    expect(saveState()).toBe('saved');
+    await quit();
+    await pass(200);
+    expect(api.calls).toEqual(['quitReady:unsaved']);
+    cleanup();
+    clearLost();
+    await shown(id);
+    markFailed('doc:andere');
+    expect(unsavedTexts()).toEqual([]);
+    await quit();
+    await pass(200);
+    markSaved('doc:andere');
+    expect(api.calls).toEqual(['quitReady:unsaved', 'quitReady:unsaved']);
   });
 
   it('kommt der Text nie an, heißt die Antwort „nicht gespeichert“', async () => {
