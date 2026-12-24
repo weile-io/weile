@@ -4,7 +4,7 @@ import { useColorScheme } from './App';
 import { keptText } from './components/CopyUnsaved';
 import { Logo } from './components/Logo';
 import { NoteBoundary } from './components/NoteBoundary';
-import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { docLinkStore, documentLabel, personStore, watchLabels } from './editor/docLinkStore';
 import { Quitting } from './components/Quitting';
 import { LibraryReplaced } from './components/LibraryReplaced';
 import { useAttachmentHost } from './lib/attachmentState';
@@ -86,6 +86,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
     [base],
   );
 
+  useEffect(() => watchLabels(base), [base]);
   // Links in der Notiz öffnen im Hauptfenster.
   useEffect(() => {
     docLinkStore.setOpenHandler((doc) => void inMain({ view: 'doc', id: doc }));

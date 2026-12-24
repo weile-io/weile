@@ -15,7 +15,7 @@ import { FloatingNotice } from './components/FloatingNotice';
 import { useQuestionNotices } from './components/PurgeQuestions';
 import { useRestored } from './components/RestoredNotice';
 import { ReturnFocus, SyncPairing } from './components/SyncPairing';
-import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { docLinkStore, documentLabel, personStore, watchLabels } from './editor/docLinkStore';
 import { useKept } from './lib/afterReload';
 import { useAttachmentHost } from './lib/attachmentState';
 import { useSync } from './lib/sync';
@@ -680,6 +680,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     return api.onBackupWarning(() => void check());
   }, [api]);
 
+  useEffect(() => watchLabels(api), [api]);
   useEffect(() => {
     docLinkStore.setOpenHandler(openDoc);
     docLinkStore.setLoader((id) => api.getDocument(id));

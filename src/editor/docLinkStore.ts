@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import type { DocumentMeta, Person } from '../api/types';
+import type { DocumentMeta, Person, WeileApi } from '../api/types';
 import { formatDay, formatTime } from '../lib/time';
 import { createLabelStore, useLabel } from './labelStore';
 
@@ -25,4 +25,22 @@ export const personStore = createLabelStore<Person>((p) => (p.deletedAt === null
 
 export function usePersonLabel(id: string): string | null | undefined {
   return useLabel(personStore, id);
+}
+
+/**
+ * Hält beide aktuell, auch wenn ein anderes Gerät, ein anderes Fenster oder ein KI-Agent etwas umbenennt, löscht oder
+ * zurückholt. Für Personen gibt es kein eigenes Ereignis: Ohne ID heißt es „alles neu laden“. Was das Hauptfenster ändert,
+ * erfährt ein Notizfenster erst, wenn es wieder nach vorn kommt.
+ */
+export function watchLabels(api: Pick<WeileApi, 'onDocumentsChanged'>): () => void {
+  const all = () => {
+    docLinkStore.outdate();
+    personStore.outdate();
+  };
+  const off = api.onDocumentsChanged((id) => (id ? docLinkStore.outdate(id) : all()));
+  window.addEventListener('focus', all);
+  return () => {
+    off();
+    window.removeEventListener('focus', all);
+  };
 }
