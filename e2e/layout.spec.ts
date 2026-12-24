@@ -459,6 +459,32 @@ test.describe('Schwebende Meldung zu Löschfragen', () => {
       }
     });
 
+  for (const [width, side] of [[1200, false], [420, false], [1200, true]] as const)
+    test(`kommt sie oder wechselt ihr Text, springt am Ende der Seite nichts: ${width} px${side ? ', zwei Notizen' : ''}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 700 });
+      const [long, other] = await start(page);
+      await page.getByText('Lang', { exact: true }).first().click();
+      if (side) await page.locator('.wl-sidebar .wl-card__head').first().click({ modifiers: ['Control'] });
+      const last = page.locator('.wl-editor').first().getByText('Absatz 39', { exact: true });
+      await expect(last).toBeVisible();
+      const toEnd = () =>
+        last.evaluate((el) => {
+          for (let x: Element | null = el; x; x = x.parentElement) if (/auto|scroll/.test(getComputedStyle(x).overflowY)) x.scrollTop = x.scrollHeight;
+          document.scrollingElement!.scrollTop = document.scrollingElement!.scrollHeight;
+        });
+      const top = () => last.evaluate((el) => el.getBoundingClientRect().top);
+      await toEnd();
+      const before = await top();
+      await ask(page, other);
+      expect(await top()).toBeCloseTo(before, 0);
+      await toEnd();
+      const free = await top();
+      const text = await page.locator('.wl-notice--float').textContent();
+      await page.evaluate((id) => (window as unknown as Win).__weileApi.testing.foreignPurge({ kind: 'document', id }, { device: 'Laptop' }), long);
+      await expect(page.locator('.wl-notice--float')).not.toHaveText(text!);
+      expect(await top()).toBeCloseTo(free, 0);
+    });
+
   test('Eingabetaste gehalten: Der Dialog geht auf, beantwortet ist nichts', async ({ page }) => {
     await start(page).then(([, other]) => ask(page, other));
     await page.locator('.wl-notice--float button').last().click();

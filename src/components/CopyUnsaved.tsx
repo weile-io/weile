@@ -1,55 +1,94 @@
-import { useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { clearLost, lostTexts, subscribeSaveState, unsavedTexts, type UnsavedText } from '../lib/pendingSaves';
 import { t } from '../i18n';
+import { Confirm } from './Confirm';
 
-/** Kopiert, was sich nicht speichern ließ, mit Titel. */
-export function CopyUnsaved({ texts = unsavedTexts, onCopied }: { texts?: () => UnsavedText[]; onCopied?: () => void }) {
-  const [state, setState] = useState<'copied' | 'failed' | null>(null);
+const plain = (texts: UnsavedText[]) => texts.map(({ title, text }) => [title, text].filter(Boolean).join('\n\n')).join('\n\n---\n\n');
+
+interface Props {
+  texts?: () => UnsavedText[];
+  onCopied?: () => void;
+  /** Bietet nach gescheitertem Kopieren an, den Text zu verwerfen. */
+  onDiscard?: () => void;
+}
+
+/** Kopiert, was sich nicht speichern ließ, mit Titel. Geht das nicht, steht der Text zum Markieren da. */
+export function CopyUnsaved({ texts = unsavedTexts, onCopied, onDiscard }: Props) {
+  const [state, setState] = useState<'copied' | 'failed' | 'discarded' | null>(null);
+  const end = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (state === 'discarded') end.current?.focus(); // den Knopf von eben gibt es nicht mehr
+  }, [state]);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(
-        texts()
-          .map(({ title, text }) => [title, text].filter(Boolean).join('\n\n'))
-          .join('\n\n---\n\n'),
-      );
-      setState('copied');
-      onCopied?.();
+      await navigator.clipboard.writeText(plain(texts()));
     } catch {
-      setState('failed');
+      return setState('failed');
     }
+    setState('copied');
+    onCopied?.();
   };
   return (
     <>
-      <button type="button" className="wl-btn wl-btn--primary" onClick={() => void copy()}>
-        {t('Text kopieren')}
-      </button>
-      <span className="wl-hint" role="status">
+      {state !== 'discarded' && (
+        <button type="button" className="wl-btn wl-btn--primary" onClick={() => void copy()}>
+          {t('Text kopieren')}
+        </button>
+      )}
+      <span ref={end} className="wl-hint" role="status" tabIndex={-1}>
         {state === 'copied' && t('Kopiert.')}
         {state === 'failed' && t('Kopieren ging nicht. Bitte den Text markieren und von Hand kopieren.')}
+        {state === 'discarded' && t('Text verworfen.')}
       </span>
+      {state === 'failed' && (
+        <>
+          <textarea className="wl-input wl-textarea wl-unsaved" readOnly rows={5} aria-label={t('Nicht gespeicherter Text')} value={plain(texts())} />
+          {onDiscard && (
+            <Confirm
+              label={t('Text verwerfen')}
+              name={t('Text verwerfen bestätigen')}
+              question={t('Danach ist dieser Text weg und lässt sich nicht zurückholen.')}
+              yes={t('Ja, verwerfen')}
+              busy={false}
+              onYes={async () => {
+                setState('discarded');
+                onDiscard();
+                return true;
+              }}
+            />
+          )}
+        </>
+      )}
     </>
   );
 }
 
+const useCount = (id: string) => useSyncExternalStore(subscribeSaveState, () => lostTexts(id).length);
+
 /** Ging beim Verlassen dieser Notiz oder Person etwas nicht zu speichern, das noch niemand kopiert hat? */
-export const useLost = (id: string) => useSyncExternalStore(subscribeSaveState, () => lostTexts(id).length > 0);
+export const useLost = (id: string) => useCount(id) > 0;
 
 /** Bietet an, was beim Verlassen nicht mehr zu speichern war. `deleting`: Es hält das Löschen auf. */
 export function LostText({ id, deleting }: { id: string; deleting?: boolean }) {
-  const lost = useLost(id);
-  // Bleibt nach dem Kopieren stehen: Ein zweiter Klick leert sonst die Zwischenablage.
-  const texts = useRef<UnsavedText[]>([]);
-  if (lost) texts.current = lostTexts(id);
-  if (!texts.current.length) return null;
+  const lost = useCount(id) > 0;
+  // Bleibt stehen, wo es kopiert wurde: Ein zweiter Klick leert sonst die Zwischenablage. Anderswo verschwindet es.
+  const done = useRef<UnsavedText[] | null>(null);
+  if (lost) done.current = null;
+  const texts = lost ? lostTexts(id) : done.current;
+  if (!texts) return null;
+  const finish = () => {
+    done.current = texts;
+    clearLost(id);
+  };
   return (
     <div className="wl-notice wl-notice--lost" role={deleting ? 'alert' : 'status'}>
       {lost && (
         <span>
-          {t('Deine letzte Eingabe ließ sich nicht speichern und steht nur noch hier. Kopiere den Text, damit er nicht verloren geht.')}
+          {t('Deine letzte Eingabe ließ sich nicht speichern. Weile hat sie noch, aber nur bis zum Beenden. Kopiere den Text, damit er nicht verloren geht.')}
           {deleting && ` ${t('Danach kannst du löschen.')}`}
         </span>
       )}
-      <CopyUnsaved texts={() => texts.current} onCopied={() => clearLost(id)} />
+      <CopyUnsaved texts={() => texts} onCopied={finish} onDiscard={finish} />
     </div>
   );
 }

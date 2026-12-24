@@ -12,7 +12,7 @@ import { clearLost } from '../lib/pendingSaves';
 import { clash, personClash, titleClash } from '../test/conflicts';
 import { editorIn, foreign, note, openNote, p, pass, setText, stubLayout, task, type MemoryApi } from '../test/editor';
 import { field, openPerson, type } from '../test/person';
-import { syncStatus } from '../test/sync';
+import { noteWindowApi, syncStatus } from '../test/sync';
 
 let api: MemoryApi;
 beforeEach(() => {
@@ -681,7 +681,7 @@ describe('Dialog', () => {
     await import('../editor/Editor');
     const id = await note(api, [p('a')]);
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
-    render(<DocWindow api={api} id={id} onClose={() => {}} />);
+    render(<DocWindow api={noteWindowApi(api)} id={id} onClose={() => {}} />);
     await pass(100);
     await click(/^Ansehen/);
     const page = document.querySelector('.wl-docwindow')!;

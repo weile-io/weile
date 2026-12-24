@@ -143,7 +143,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
         }}
         onError={setError}
         onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
-        windowButton={false}
+        inNoteWindow
         onClose={onClose}
         isEcho={isEcho}
         onCover={setCovered}

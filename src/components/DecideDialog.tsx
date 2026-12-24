@@ -178,7 +178,7 @@ export function Frame({ title, busy, onClose, top, children }: { title: string; 
             if (!busy) onClose();
           }
           if (e.key !== 'Tab') return;
-          const stops = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled)')];
+          const stops = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled), textarea')];
           const at = stops.indexOf(document.activeElement as HTMLElement);
           const to = e.shiftKey ? (at <= 0 ? stops.length - 1 : null) : at === stops.length - 1 ? 0 : null;
           if (to === null) return;

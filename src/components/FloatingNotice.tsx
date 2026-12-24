@@ -24,6 +24,7 @@ function scrollerOf(el: Element): Element {
 /** Meldung unten über der Ansicht. Sie verdeckt nie die Zeile, in der gerade geschrieben wird, und das Ende bleibt erreichbar. */
 export function FloatingNotice({ text, children }: { text: string; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
+  const refit = useRef(() => {});
   useLayoutEffect(() => {
     const el = box.current!;
     const app = el.parentElement!;
@@ -38,7 +39,7 @@ export function FloatingNotice({ text, children }: { text: string; children: Rea
       app.style.setProperty('--notice', `${el.offsetHeight + 32}px`);
       clear();
     };
-    fit();
+    refit.current = fit;
     window.addEventListener('resize', fit);
     document.addEventListener('selectionchange', clear);
     document.addEventListener('input', clear);
@@ -48,7 +49,9 @@ export function FloatingNotice({ text, children }: { text: string; children: Rea
       document.removeEventListener('input', clear);
       app.style.removeProperty('--notice');
     };
-  }, [text]);
+  }, []);
+  // Ein neuer Text ändert nur die Höhe: Fiele sie dazwischen weg, spränge das Ende der Seite.
+  useLayoutEffect(() => refit.current(), [text]);
   return (
     <div ref={box} className="wl-notice wl-notice--app wl-notice--float" role="status">
       <span>{text}</span>

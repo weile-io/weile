@@ -53,7 +53,7 @@ interface Props {
   /** „Schließen“ in der Werkzeugleiste (Hauptfenster: zur Timeline; Notizfenster: Fenster zu). */
   onClose?: () => void;
   /** Symbol „In neuem Fenster öffnen“ im Kopf zeigen (nicht, wenn die Notiz schon ein eigenes Fenster ist). */
-  windowButton?: boolean;
+  inNoteWindow?: boolean;
   /** Ohne Kontext-Seitenleiste (Hauptdokument, während daneben ein zweites offen ist). */
   hideSidebar?: boolean;
   /** Zweites Dokument daneben: eigene Kopfzeile statt „Löschen“, keine Seitenleiste. */
@@ -96,7 +96,7 @@ export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, windowButton = true, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
@@ -172,7 +172,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     onCover,
     focusBack: (target: string | null) => pane.current?.querySelector<HTMLElement>(target === 'title' ? '.wl-title' : '.bn-editor')?.focus({ preventScroll: true }),
   };
-  const question = usePurgeQuestion({ ...deciding, kind: 'document' });
+  const question = usePurgeQuestion({ ...deciding, kind: 'document', inNoteWindow });
   const conflicts = useConflicts({
     ...deciding,
     readOnly: !doc || doc.deletedAt !== null || points !== null,
@@ -647,7 +647,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             <ClockIcon />
             <span>{t('Historie')}</span>
           </button>
-          {onOpenWindow && windowButton && !side && (
+          {onOpenWindow && !inNoteWindow && !side && (
             <button
               type="button"
               className="wl-btn wl-btn--quiet wl-btn--icon"
@@ -662,7 +662,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             <Menu
               label={t('Weitere Aktionen für dieses Dokument')}
               items={[
-                ...(onOpenWindow && windowButton ? [{ label: t('In neuem Fenster öffnen'), run: () => onOpenWindow(id) }] : []),
+                ...(onOpenWindow && !inNoteWindow ? [{ label: t('In neuem Fenster öffnen'), run: () => onOpenWindow(id) }] : []),
                 meta.kind === 'topic'
                   ? { label: t('In Notiz umwandeln (mit Zeitpunkt)'), run: () => changeKind('note') }
                   : { label: t('In Thema umwandeln (ohne Zeitpunkt)'), run: () => changeKind('topic') },

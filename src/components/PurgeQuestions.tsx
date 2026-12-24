@@ -129,30 +129,48 @@ interface Options extends Omit<OpeningOptions<unknown>, 'load' | 'failed'> {
   api: WeileApi;
   kind: SyncObject['kind'];
   id: string;
+  /** Das eigene Fenster einer Notiz: Den Zustand des Abgleichs darf es nicht lesen. */
+  inNoteWindow?: boolean;
 }
 
 /**
- * Die Löschfrage zur offenen Notiz oder Person und der Dialog dazu. Nachgesehen wird nur, wenn der Zustand des Abgleichs
- * offene Fragen nennt.
+ * Die Löschfrage zur offenen Notiz oder Person und der Dialog dazu. Nachgesehen wird im Hauptfenster nur, wenn der Zustand
+ * des Abgleichs offene Fragen nennt; im Notizfenster beim Öffnen, bei einer neuen Frage und solange eine offen ist.
  */
-export function usePurgeQuestion({ api, kind, id, ...options }: Options) {
+export function usePurgeQuestion({ api, kind, id, inNoteWindow = false, ...options }: Options) {
   const [open, setOpen] = useState(false);
-  const { status } = useSync(api);
+  const { status } = useSync(api, inNoteWindow);
   const asked = useRef(0);
+  const known = useRef(false); // offen, oder es ließ sich noch nicht lesen
   const put = useCallback((view: PurgeQuestionView | null) => {
     asked.current++; // was noch unterwegs ist, ist älter
-    setOpen(view !== null);
+    known.current = view !== null;
+    setOpen(known.current);
   }, []);
   const find = useCallback(async () => (await api.syncQuestions()).find((v) => concerns(v, { kind, id })) ?? null, [api, kind, id]);
-  useEffect(() => {
-    if (!status?.available || !status.openQuestions) return put(null);
+  const look = useCallback(() => {
     const mine = ++asked.current;
+    known.current = true;
     // Scheitert es, bleibt der letzte Stand, bis zum nächsten Anlass.
     find().then(
       (view) => mine === asked.current && put(view),
       () => {},
     );
-  }, [status, find, put]);
+  }, [find, put]);
+  useEffect(() => {
+    if (inNoteWindow) return;
+    if (status?.available && status.openQuestions) look();
+    else put(null);
+  }, [inNoteWindow, status, look, put]);
+  useEffect(() => {
+    if (!inNoteWindow) return;
+    look();
+    const offs = [
+      api.onSyncNotice((n) => n.kind === 'question' && n.object.kind === kind && n.object.id === id && look()),
+      api.onSyncChanged(() => known.current && look()),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [inNoteWindow, api, kind, id, look]);
   useEffect(() => () => put(null), [api, kind, id, put]);
 
   const reload = async () => {

@@ -836,18 +836,20 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-notice--float .wl-btn { flex: none; }
 @media (max-width: 700px) { .wl-notice--float { flex-wrap: wrap; justify-content: flex-end; gap: 8px; } .wl-notice--float > span { flex-basis: 100%; } }
 /* Auch das Ende jeder Ansicht bleibt erreichbar (`--notice`: Höhe der Meldung mit Abstand). */
-.wl-app:has(.wl-notice--float) { padding-bottom: var(--notice); }
+.wl-app:has(.wl-notice--float) { padding-bottom: var(--notice, 0px); }
 @media (min-width: 901px) {
   .wl-app:has(.wl-notice--float):has(.wl-split--two) { padding-bottom: 0; }
-  .wl-app:has(.wl-notice--float) .wl-split--two .wl-doc { padding-bottom: calc(64px + var(--notice)); }
+  .wl-app:has(.wl-notice--float) .wl-split--two .wl-doc { padding-bottom: calc(64px + var(--notice, 0px)); }
 }
 .wl-question__busy { animation: wl-late 0.4s step-end; } /* nur, wenn es dauert */
 @keyframes wl-late { from { visibility: hidden; } }
 .wl-notice--lost { flex-wrap: wrap; margin: 0; }
 .wl-question__text ~ .wl-notice--lost { margin: 8px 0; }
 .wl-notice--lost > span { flex-basis: 220px; }
-.wl-notice--lost > .wl-hint { flex: none; }
+.wl-notice--lost > .wl-hint { flex: 0 1 auto; }
 .wl-notice--lost > .wl-hint:empty { display: none; }
+.wl-notice:has(> .wl-unsaved) { flex-wrap: wrap; }
+.wl-unsaved { flex: 1 1 100%; min-width: 0; max-height: 240px; }
 .wl-sync__conflicts { margin-top: 14px; }
 .wl-sync__conflicts h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }
 .wl-sync__conflicts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }

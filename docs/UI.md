@@ -417,9 +417,10 @@ preview the view says that sync is only available in the desktop app.
   and names the consequence (all devices, history, possibly changes that have not arrived yet). Escape decides nothing, nor
   does an Enter key held down. If it takes a moment, "One moment …" says so. The questions are in "To decide", also for notes
   that this device no longer shows, and in the toolbar of the open note or person ("Keep or delete?", in little space
-  "Deletion"). If places are open there too, one button opens a menu with both.
+  "Deletion?"). If places are open there too, one button opens a menu with both.
 - **Text that could not be saved on leaving** is offered with "Copy text" when the note or person is opened again. As long as
   nobody has copied it, the note or person cannot be deleted for good by answering such a question; the button is then there too.
+  If copying fails, the text is shown in a field to select, and only then "Discard text" (with a confirmation) is offered.
 - **Messages about it** float at the bottom of the main window and can be closed: one per new question (several at once:
   their number) with "View", and one saying how it ended ("Kept: …", "Permanently deleted: …"), with the reminder of what is
   still open unless that was closed. Never a dialog by itself, and never over the line being typed: the page scrolls so far

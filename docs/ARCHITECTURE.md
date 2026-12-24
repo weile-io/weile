@@ -2056,12 +2056,15 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
   deletion everything unsaved is saved; that counts as a change, so the core answers `settled` and the question is shown
   again. If saving fails, nothing is deleted.
 - **Text lost on leaving:** what could not be saved when a note or person was closed is kept with its ID in this window
-  (`keepLost`, `lostTexts`); nothing is left to save, so its save marks go. It blocks a deletion until it is copied (`LostText`).
+  (`keepLost`, `lostTexts`); nothing is left to save, so its save marks go. It blocks a deletion until it is copied (`LostText`) or,
+  only after copying failed, discarded after a confirmation. A failed copy keeps the text and shows it in a read-only field.
   A separate note window has a memory of its own: what is lost there is not known in the main window.
-- **When it loads:** only when the sync status names open questions (`openQuestions`), and again whenever that status changes.
+- **When it loads:** in the main window only when the sync status names open questions (`openQuestions`), and again whenever
+  that status changes. A note window may not read the status (`sync_status` is for the main window only): it asks once on
+  opening, on `sync-notice` for its note, and on `sync-changed` only while a question is open or the last read failed.
   An older list that arrives later is ignored; the notices read one after the other.
 - **`FloatingNotice`** scrolls the line with the caret above itself (when it appears, on typing and on moving the caret) and
-  sets `--notice` to its height, which the views keep free at their end.
+  sets `--notice` to its height, which the views keep free at their end. A new text only changes the value, so nothing jumps.
 - **Outcome:** a question that disappeared was kept if the object exists, and deleted if it is gone but was visible here
   before. If it was not visible here, it may still be on its way after "Keep"; the message then says so instead of guessing.
   Own answers are remembered.
