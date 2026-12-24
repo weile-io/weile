@@ -1116,6 +1116,43 @@ fn decide(
         (agent::EVENT_CHANGED, id.into()),
         (super::super::EVENT_CHANGED, Value::Null),
     ];
+/// Ein Fenster löscht eine Zeile, das andere ändert sie: Sie bleibt, wie sie geändert wurde. Ersetzt wurde nichts, und
+/// verschwunden ist auch nichts. Gleichzeitig Geändertes in einer anderen Zeile wird trotzdem genannt.
+#[test]
+fn a_line_that_stays_was_not_replaced() {
+    use serde_json::json;
+    for edit_first in [true, false] {
+        let lines = json!([para("a", "eins"), para("b", "zwei"), para("c", "drei")]);
+        let x = shared_in(Env::Prod, lines);
+        let loaded = x.load();
+        let structure = &loaded["heads"]["structure"];
+        let edit = || {
+            let sent = json!([para("a", "eins"), para("b", "zwei B"), para("c", "drei B")]);
+            let both = vec![edited(&loaded, "b"), edited(&loaded, "c")];
+            x.save(sent, base(&loaded, both));
+        };
+        let delete = || {
+            let mut b = base(&loaded, vec![edited(&loaded, "c")]);
+            b["removed"] = json!([edited(&loaded, "b")]);
+            b["structure"] = structure.clone();
+            x.save(json!([para("a", "eins"), para("c", "drei C")]), b);
+        };
+        if edit_first {
+            edit();
+            delete();
+        } else {
+            delete();
+            edit();
+        }
+        assert_eq!(x.load()["blocks"][1], para("b", "zwei B"));
+        assert_eq!(x.conflicts(), 2);
+        let replaced = x.call("sync_replaced", json!({"id": x.id})).unwrap();
+        let targets: Vec<_> = replaced.as_array().unwrap().iter().collect();
+        assert_eq!(targets.len(), 1, "{targets:?}");
+        assert_eq!(targets[0]["target"], "c");
+    }
+}
+
     assert!(events.lock().unwrap().starts_with(&want), "{events:?}");
 }
 

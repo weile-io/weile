@@ -2111,7 +2111,8 @@ can merge instead of overwrite. What comes back goes into the running editor; it
 - **Replaced text where there is no choice:** in PROD `sync_conflicts` is empty, but two windows can still write the same line
   within the same moment. `sync_replaced` names the versions that lost, and only where there is no choice. `components/ReplacedNotice.tsx`
   asks whenever the view would look for conflicts, takes the first answer as known, and then says in both windows what was
-  replaced: a block with a button to its history, a title with its text, because titles have no history.
+  replaced: a block with a button to its history, a title with its text, because titles have no history. Several blocks make one message
+  with their number; the button goes through them one by one. A line deleted in one window and edited in the other stays, so it is not named.
 
 ### 6.21e Open person takes over changes (stage 4, 23.12.2026, unreleased)
 

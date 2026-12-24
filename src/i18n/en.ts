@@ -1155,6 +1155,7 @@ export const en: Record<string, string> = {
   'einem anderen Gerät': 'another device',
   'In einem anderen Fenster geändert': 'Changed in another window',
   'Hier wurde in zwei Fenstern zugleich geschrieben, und ein Text hat den anderen ersetzt. Der ersetzte steht im Verlauf des Blocks.': 'Two windows wrote here at the same time, and one text replaced the other. The replaced one is in the history of the block.',
+  'Hier wurde in zwei Fenstern zugleich geschrieben, und an {n} Stellen hat ein Text den anderen ersetzt. Die ersetzten stehen im Verlauf der Blöcke.': 'Two windows wrote here at the same time, and in {n} places one text replaced the other. The replaced ones are in the history of the blocks.',
   'Der Titel wurde in zwei Fenstern zugleich geändert. Ersetzt wurde „{title}“.': 'The title was changed in two windows at the same time. “{title}” was replaced.',
   'Verlauf ansehen': 'Show history',
   'Das ist schon entschieden.': 'This has already been decided.',

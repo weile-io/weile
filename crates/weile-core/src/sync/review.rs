@@ -306,6 +306,10 @@ impl Store {
         let mut replaced = Vec::new();
         let tx = self.conn.unchecked_transaction()?;
         for c in load(&tx, Some(document_id), SHOWN)? {
+            // Hier gelöscht, dort geändert: Die geänderte Zeile bleibt immer stehen, ersetzt wurde nichts.
+            if c.kind == "deleted" {
+                continue;
+            }
             let kind = version_kind(&c)?;
             for uid in c.other_uids {
                 let title = (kind == ChangeKind::Document)

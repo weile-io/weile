@@ -123,6 +123,63 @@ describe('eine Notiz in zwei Fenstern', () => {
     expect(notice()).toHaveLength(1);
   });
 
+  it('in mehreren Zeilen zugleich: Die Meldung sagt es, und jeder Verlauf ist von dort zu erreichen', async () => {
+    api.putSync(syncStatus({ available: false }));
+    const { main, other } = await both();
+    for (const [w, text] of [[main, 'Milch'], [other, 'Eier']] as const) {
+      for (const line of ['a', 'b']) {
+        w.editor().cursor(line);
+        w.editor().type(text);
+      }
+    }
+    await pass(6000);
+    const said = 'Hier wurde in zwei Fenstern zugleich geschrieben, und an 2 Stellen hat ein Text den anderen ersetzt. Die ersetzten stehen im Verlauf der Blöcke.';
+    expect(notice()).toEqual([said, said]);
+    const seen: string[] = [];
+    for (const left of ['Hier wurde in zwei Fenstern zugleich geschrieben, und ein Text hat', undefined]) {
+      fireEvent.click([...main.container.querySelectorAll('button')].find((b) => b.textContent === 'Verlauf ansehen')!);
+      await pass(100);
+      const dialog = document.querySelector('[role="dialog"]')!;
+      seen.push(dialog.textContent!.includes('weiter') ? 'b' : 'a');
+      expect(notice().filter((x) => x !== said)).toEqual(left ? [expect.stringContaining(left)] : []);
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      await pass(100);
+    }
+    expect(seen.sort()).toEqual(['a', 'b']);
+  });
+
+  it('eine zweite Meldung verdrängt die erste nicht', async () => {
+    api.putSync(syncStatus({ available: false }));
+    const { main, other } = await both();
+    for (const line of ['a', 'b']) {
+      main.editor().cursor(line);
+      other.editor().cursor(line);
+      main.editor().type('Milch');
+      other.editor().type('Eier');
+      await pass(6000);
+    }
+    const said = expect.stringContaining('an 2 Stellen');
+    expect(notice()).toEqual([said, said]);
+  });
+
+  it('eine Zeile, die ein Fenster löscht und das andere ändert, bleibt: Ersetzt wurde nichts', async () => {
+    api.putSync(syncStatus({ available: false }));
+    const { id, main, other } = await both();
+    const loaded = await api.getDocument(id);
+    main.editor().cursor('b');
+    main.editor().type(' geht es');
+    const b = loaded.blocks.find((x) => x.id === 'b')!;
+    const gone = [{ id: 'b', heads: loaded.heads.blocks.b, before: b }];
+    await act(async () => {
+      await api.saveDocument(id, loaded.blocks.filter((x) => x !== b), { meta: loaded.heads.meta, edited: [], removed: gone, structure: loaded.heads.structure });
+      api.emit('documents-changed', id);
+    });
+    await pass(6000);
+    for (const w of [main, other]) expect(w.editor().text('b')).toBe('weiter geht es');
+    expect(api.testing.conflicts).toHaveLength(1);
+    expect(notice()).toEqual([]);
+  });
+
   it('was beim Öffnen schon ersetzt war, meldet niemand; mit einer Wahl gibt es die Meldung nicht', async () => {
     const { id, main, other } = await both();
     main.editor().cursor('a');

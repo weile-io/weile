@@ -1360,7 +1360,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async syncReplaced(id) {
       if (!noSync()) return [];
-      const replaced = review.conflicts(id).flatMap((v) => v.sides.map((s) => ({ ...s, target: v.conflict.target })));
+      const replaced = review.conflicts(id).filter((v) => v.conflict.kind !== 'deleted').flatMap((v) => v.sides.map((s) => ({ ...s, target: v.conflict.target })));
       return replaced.filter((s) => !s.current).map(({ target, uid, text }) => ({ target, uid, title: text }));
     },
     async syncAdoptedFrom({ kind, id }, over) {

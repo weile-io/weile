@@ -8,7 +8,8 @@ import { FloatingNotice } from './FloatingNotice';
  * steht. `look` sieht nach; beim ersten Mal nach dem Öffnen gilt, was da ist, als bekannt.
  */
 export function useReplaced(api: WeileApi, id: string, openHistory: (blockId: string) => void): [ReactNode, () => void] {
-  const [shown, setShown] = useState<ReplacedVersion | null>(null);
+  /** Gemeldet und noch nicht angesehen. */
+  const [shown, setShown] = useState<ReplacedVersion[]>([]);
   const known = useRef<Set<string> | null>(null);
   // Der Reihe nach: Nur die erste Antwort ist der Stand beim Öffnen.
   const turn = useRef<Promise<void>>(Promise.resolve());
@@ -19,7 +20,7 @@ export function useReplaced(api: WeileApi, id: string, openHistory: (blockId: st
       current.current = null;
       known.current = null;
       turn.current = Promise.resolve();
-      setShown(null);
+      setShown([]);
     };
   }, [api, id]);
   const look = useCallback(() => {
@@ -31,34 +32,38 @@ export function useReplaced(api: WeileApi, id: string, openHistory: (blockId: st
           const key = (r: ReplacedVersion) => `${r.target} ${r.uid}`;
           const before = known.current;
           known.current = new Set(all.map(key));
-          const fresh = before && all.filter((r) => !before.has(key(r))).at(-1);
-          if (fresh) setShown(fresh);
+          const fresh = before ? all.filter((r) => !before.has(key(r))) : [];
+          if (fresh.length) setShown((s) => [...s, ...fresh]);
         },
         () => {}, // beim nächsten Anlass wieder
       );
     turn.current = mine;
   }, [api, id]);
-  if (!shown) return [null, look];
-  const { target, title } = shown;
-  const text =
-    title === null
-      ? t('Hier wurde in zwei Fenstern zugleich geschrieben, und ein Text hat den anderen ersetzt. Der ersetzte steht im Verlauf des Blocks.')
-      : t('Der Titel wurde in zwei Fenstern zugleich geändert. Ersetzt wurde „{title}“.', { title });
+  if (!shown.length) return [null, look];
+  const places = [...new Set(shown.filter((r) => r.title === null).map((r) => r.target))];
+  const text = [
+    places.length === 1 &&
+      t('Hier wurde in zwei Fenstern zugleich geschrieben, und ein Text hat den anderen ersetzt. Der ersetzte steht im Verlauf des Blocks.'),
+    places.length > 1 &&
+      t('Hier wurde in zwei Fenstern zugleich geschrieben, und an {n} Stellen hat ein Text den anderen ersetzt. Die ersetzten stehen im Verlauf der Blöcke.', { n: places.length }),
+    ...shown.map(({ title }) => title !== null && t('Der Titel wurde in zwei Fenstern zugleich geändert. Ersetzt wurde „{title}“.', { title })),
+  ];
   const notice = (
-    <FloatingNotice text={text}>
-      {title === null && (
+    <FloatingNotice text={text.filter(Boolean).join(' ')}>
+      {places.length > 0 && (
         <button
           type="button"
           className="wl-btn"
           onClick={() => {
-            setShown(null);
-            openHistory(target);
+            // Was noch nicht angesehen ist, bleibt gemeldet.
+            setShown((s) => s.filter((r) => r.title === null && r.target !== places[0]));
+            openHistory(places[0]);
           }}
         >
           {t('Verlauf ansehen')}
         </button>
       )}
-      <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setShown(null)}>
+      <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setShown([])}>
         ×
       </button>
     </FloatingNotice>
