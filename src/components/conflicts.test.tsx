@@ -7,7 +7,7 @@ import { DocWindow } from '../DocWindow';
 import { createMemoryApi } from '../api/memory';
 import type { BlockJson } from '../api/types';
 import { setLang } from '../i18n';
-import { sideViews } from '../lib/conflicts';
+import { afterwards, sideViews } from '../lib/conflicts';
 import { clearLost } from '../lib/pendingSaves';
 import { clash, personClash, titleClash } from '../test/conflicts';
 import { editorIn, foreign, note, openNote, p, pass, setText, stubLayout, task, type MemoryApi } from '../test/editor';
@@ -32,7 +32,7 @@ afterEach(async () => {
 const dialog = () => screen.queryByRole('dialog', { name: 'Auf zwei Geräten geändert' });
 const sides = () => within(within(dialog()!).getAllByRole('list')[0]).getAllByRole('listitem').filter((li) => li.classList.contains('wl-conflict__side'));
 const hint = () => document.querySelector('.wl-doc__foreign')?.textContent ?? '';
-const line = () => document.querySelector('.wl-conflicts')?.textContent ?? '';
+const line = () => [...document.querySelectorAll('.wl-conflicts__long')].map((x) => x.textContent).join('');
 /** Klick, und warten, bis alles nachgeführt ist. */
 const click = async (name: string | RegExp, root: HTMLElement = document.body) => {
   const button = within(root).getByRole('button', { name });
@@ -98,7 +98,8 @@ describe('Block', () => {
       const e = (await openNote(api, id)).editor();
       await click('Ansehen');
       expect(dialog()).toHaveTextContent('Dieser Block wurde gelöscht und unabhängig davon geändert.');
-      expect(dialog()).toHaveTextContent('Auch ein gelöschter Block bleibt in der Historie.');
+      expect(dialog()).toHaveTextContent('Lösche den Block nur, wenn du die geänderte Fassung nicht mehr brauchst. Sie ist danach möglicherweise nicht mehr zu sehen.');
+      expect(dialog()).not.toHaveTextContent('Historie');
       expect(sides().map((s) => within(s).getByRole('button').textContent)).toEqual(['Block behalten', 'Block löschen']);
       expect(sides()[1]).toHaveTextContent('Hier ist der Block gelöscht.');
       await take(n, name);
@@ -275,6 +276,68 @@ describe('Titel und Person', () => {
     expect(hint()).toBe('Auf Laptop geändert');
   });
 
+  describe('ein eben getippter Titel wird vor der Wahl gespeichert', () => {
+    const typed = async () => {
+      const id = await note(api, [p('a')], 'Alt');
+      await titleClash(api, id, 'Von dort', 'Von hier');
+      const view = await openNote(api, id);
+      const title = screen.getByLabelText<HTMLInputElement>('Titel');
+      const enter = (value: string) => fireEvent.change(title, { target: { value } });
+      return { id, title, enter, ...view };
+    };
+    const stored = async (id: string) => (await api.getDocument(id)).title;
+
+    it('sofort geöffnet: Er steht im Dialog und ist gespeichert', async () => {
+      const { id, enter } = await typed();
+      enter('Eben getippt');
+      await click('Ansehen');
+      expect([sides()[0].querySelector('.wl-conflict__text')!.textContent, await stored(id)]).toEqual(['Eben getippt', 'Eben getippt']);
+    });
+
+    it('langsam: Zur Wahl steht erst etwas, wenn er gespeichert ist', async () => {
+      const { id, enter } = await typed();
+      const save = api.setTitle;
+      let go = () => {};
+      api.setTitle = async (...args) => {
+        await new Promise<void>((done) => (go = done));
+        return save(...args);
+      };
+      enter('Eben getippt');
+      await click('Ansehen');
+      await pass(5000);
+      expect([dialog()!.textContent!.includes('Lädt …'), await stored(id)]).toEqual([true, 'Von hier']);
+      await act(async () => go());
+      await pass(100);
+      expect(sides()[0].querySelector('.wl-conflict__text')).toHaveTextContent('Eben getippt');
+    });
+
+    it('scheitert es, gibt es keine Wahl, und er bleibt stehen', async () => {
+      const { id, title, enter, errors } = await typed();
+      const save = api.setTitle;
+      api.setTitle = async () => Promise.reject(new Error('voll'));
+      enter('Eben getippt');
+      await click('Ansehen');
+      expect([dialog(), title.value]).toEqual([null, 'Eben getippt']);
+      expect(errors.at(-1)).toMatch(/^Deine letzte Eingabe ließ sich nicht speichern/);
+      api.setTitle = save;
+      await click('Ansehen');
+      expect([sides()[0].textContent!.includes('Eben getippt'), await stored(id)]).toEqual([true, 'Eben getippt']);
+    });
+  });
+
+  it('halb getippter Geburtstag: Nach der Wahl steht der gewählte da; scheitert sie, bleibt das Getippte', async () => {
+    const id = await personClash(api, { birthday: '1980-12-06' }, { birthday: '1980-12-07' });
+    await openPerson(api, id);
+    type('Geburtstag', '7.1');
+    await click('Geburtstag: Fassung wählen');
+    vi.spyOn(api, 'syncResolveConflict').mockRejectedValueOnce(new Error('voll'));
+    await take(1);
+    expect(field('Geburtstag').value).toBe('7.1');
+    await take(1);
+    await pass(1500);
+    expect([field('Geburtstag').value, (await api.getPerson(id)).birthday, hint()]).toEqual(['6.12.1980', '1980-12-06', '']);
+  });
+
   it('Personenfeld, Liste und Geburtstag', async () => {
     const id = await personClash(
       api,
@@ -356,31 +419,32 @@ describe('Dialog', () => {
     const e = (await openNote(api, id)).editor();
     await click('Ansehen');
     const at = () => within(dialog()!).getByRole('status').textContent;
-    expect(at()).toBe('1 von 3 · Absatz');
+    expect(at()).toBe('1 von 3 · Titel');
     expect(screen.getByRole('button', { name: 'Zurück' , description: '' })).toBeDefined();
     const nav = (name: string) => within(dialog()!).getByRole('button', { name });
     expect(nav('Zurück')).toBeDisabled();
     fireEvent.click(nav('Weiter'));
     fireEvent.click(nav('Weiter'));
-    expect(at()).toBe('3 von 3 · Titel');
+    expect(at()).toBe('3 von 3 · Absatz');
+    expect(sides()[0]).toHaveTextContent('Fassung 1');
     expect(nav('Weiter')).toBeDisabled();
     expect(screen.getByRole('heading', { name: 'Auf zwei Geräten geändert' })).toHaveFocus();
     fireEvent.click(nav('Zurück'));
     expect(at()).toBe('2 von 3 · Absatz');
     await take(1);
-    expect(at()).toBe('Übernommen. Noch 2 Stellen sind zu entscheiden. 2 von 2 · Titel');
+    expect(at()).toBe('Übernommen. Noch 2 Stellen sind zu entscheiden. 2 von 2 · Absatz');
     expect(screen.getByRole('heading', { name: 'Auf zwei Geräten geändert' })).toHaveFocus();
     await take(1);
-    expect(at()).toBe('Übernommen. Noch eine Stelle ist zu entscheiden. Absatz');
+    expect(at()).toBe('Übernommen. Noch eine Stelle ist zu entscheiden. Titel');
     await take(0);
-    expect([dialog(), line(), e.text('a'), e.text('b'), (await api.getDocument(id)).title]).toEqual([null, '', '2', '1', 'T1']);
+    expect([dialog(), line(), e.text('a'), e.text('b'), (await api.getDocument(id)).title]).toEqual([null, '', '1', '1', 'T2']);
   });
 
   it('Escape schließt, ohne zu wählen; der Fokus geht zurück', async () => {
     const id = await three();
     await openNote(api, id);
     await click('Titel: Fassung wählen');
-    expect(dialog()).toHaveTextContent('3 von 3');
+    expect(dialog()).toHaveTextContent('1 von 3');
     const outside = vi.fn();
     window.addEventListener('keydown', outside);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
@@ -416,11 +480,12 @@ describe('Dialog', () => {
     const id = await three();
     const { errors } = await openNote(api, id);
     await click('Ansehen');
-    const [v] = await api.syncConflicts(id);
+    fireEvent.click(within(dialog()!).getByRole('button', { name: 'Weiter' }));
+    const v = (await api.syncConflicts(id))[1];
     await api.syncResolveConflict(v, v.sides[1].uid);
     await take(0);
     expect(within(dialog()!).getByRole('alert')).toHaveTextContent('Das ist schon entschieden.');
-    expect(dialog()).toHaveTextContent('1 von 2');
+    expect(dialog()).toHaveTextContent('2 von 2');
     expect((await texts(id))[0]).toBe('1');
     api.testing.decidedThere(id);
     await take(0);
@@ -488,6 +553,129 @@ describe('Dialog', () => {
     expect(sides()[0]).toHaveTextContent('hier!');
   });
 
+  it('folgt der Notiz: erst der Titel, dann die Blöcke von oben nach unten', async () => {
+    const id = await note(api, [p('z'), p('m', 'm', p('b')), p('a')], 'Alt');
+    const all = (s: string) => Object.fromEntries(['z', 'm', 'b', 'a'].map((k) => [k, p(k, `${k}${s}`)]));
+    await clash(api, id, all('1'), all('2'));
+    await titleClash(api, id, 'T1', 'T2');
+    expect((await api.syncConflicts()).map((v) => v.conflict.target)).toEqual(['title', 'z', 'm', 'b', 'a']);
+  });
+
+  it('langsames Speichern: „Lädt …“; Escape schließt, nichts ist gewählt, die Eingabe bleibt', async () => {
+    const id = await note(api, [p('a'), p('b')]);
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    const { errors, editor } = await openNote(api, id);
+    const e = editor();
+    e.cursor('b');
+    e.type('!');
+    const save = api.saveDocument;
+    let go = () => {};
+    api.saveDocument = async (...args) => {
+      await new Promise<void>((done) => (go = done));
+      return save(...args);
+    };
+    await click('Ansehen');
+    expect(dialog()).toHaveTextContent('Lädt …');
+    expect(within(dialog()!).queryByRole('list')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Auf zwei Geräten geändert' })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await pass(0);
+    expect(dialog()).toBeNull();
+    expect(screen.getByRole('button', { name: 'Ansehen' })).toHaveFocus();
+    // Noch einmal geöffnet, bevor das erste fertig ist: Es bleibt bei einem Dialog mit dem neuen Stand.
+    await click('Ansehen');
+    expect(dialog()).toHaveTextContent('Lädt …');
+    await act(async () => go());
+    await pass(100);
+    expect(sides()).toHaveLength(2);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await pass(3000);
+    expect([dialog(), errors, await texts(id), (await api.syncConflicts(id)).length]).toEqual([null, [], ['hier', 'b!'], 1]);
+  });
+
+  it('nach dem Schließen mitten im Laden geht der Dialog nicht von selbst wieder auf', async () => {
+    const id = await note(api, [p('a')]);
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    const onCover = vi.fn();
+    await openNote(api, id, { onCover });
+    const list = await api.syncConflicts(id);
+    let answer = (_: typeof list) => {};
+    vi.spyOn(api, 'syncConflicts').mockImplementationOnce(() => new Promise((done) => (answer = done)));
+    await click('Ansehen');
+    expect(onCover.mock.calls).toEqual([[true]]);
+    await click('Schließen');
+    expect(onCover.mock.calls).toEqual([[true], [false]]);
+    await act(async () => answer(list));
+    await pass(100);
+    expect([dialog(), onCover.mock.calls.length]).toEqual([null, 2]);
+  });
+
+  it('zweimal schnell geklickt: ein Dialog, einmal gespeichert und geladen', async () => {
+    const id = await note(api, [p('a')]);
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    const onCover = vi.fn();
+    await openNote(api, id, { onCover });
+    const asked = vi.spyOn(api, 'syncConflicts');
+    const button = screen.getByRole('button', { name: 'Ansehen' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await pass(200);
+    expect([asked.mock.calls.length, onCover.mock.calls]).toEqual([1, [[true]]]);
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  });
+
+  it('ein überholtes Laden ändert nichts mehr, weder nach einem neueren noch nach dem Öffnen', async () => {
+    const id = await note(api, [p('a')]);
+    await openNote(api, id);
+    await act(() => clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') }));
+    await act(async () => api.emit('documents-changed'));
+    await pass(2000);
+    const open = await api.syncConflicts(id);
+    const real = api.syncConflicts;
+    let late = (_: typeof open) => {};
+    const slow = () => vi.spyOn(api, 'syncConflicts').mockImplementationOnce(() => new Promise((done) => (late = done)));
+    // Zwei Ladevorgänge, der ältere antwortet zuletzt.
+    slow();
+    await act(async () => api.emit('documents-changed'));
+    await pass(100);
+    await act(async () => api.emit('documents-changed'));
+    await pass(100);
+    await act(async () => late([]));
+    expect(marked()).toEqual(['a']);
+    // Eines ist unterwegs, da lädt der Dialog neuer.
+    api.syncConflicts = real;
+    slow();
+    await act(async () => api.emit('documents-changed'));
+    await pass(100);
+    await click('Ansehen');
+    await act(async () => late([]));
+    expect([sides().length, marked()]).toEqual([2, ['a']]);
+  });
+
+  it('die Ansicht verschwindet mit offenem Dialog: Die App ist wieder frei', async () => {
+    const id = await note(api, [p('a')]);
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    const onCover = vi.fn();
+    const { unmount } = await openNote(api, id, { onCover });
+    await click('Ansehen');
+    expect(onCover).toHaveBeenLastCalledWith(true);
+    unmount();
+    expect(onCover).toHaveBeenLastCalledWith(false);
+  });
+
+  it('auch das eigene Fenster einer Notiz ist unter dem Dialog gesperrt', async () => {
+    await import('../editor/Editor');
+    const id = await note(api, [p('a')]);
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    render(<DocWindow api={api} id={id} onClose={() => {}} />);
+    await pass(100);
+    await click('Ansehen');
+    const page = document.querySelector('.wl-docwindow')!;
+    expect([page.hasAttribute('inert'), dialog()!.closest('[inert]')]).toEqual([true, null]);
+    await click('Schließen', dialog()!);
+    expect(page).not.toHaveAttribute('inert');
+  });
+
   it('auch auf Englisch', async () => {
     setLang('en');
     const id = await note(api, [task('a')]);
@@ -499,6 +687,146 @@ describe('Dialog', () => {
     expect(d).toHaveTextContent('Text color: Red');
     expect(d).toHaveTextContent('Text color: Blue');
     expect(within(d).getAllByRole('button', { name: 'Use this version' })).toHaveLength(2);
+  });
+});
+
+describe('Mehrere eigene Wahlen kurz nacheinander', () => {
+  /** Hält auf, was die Ansicht nach einer Wahl lädt, bis alles gewählt ist. */
+  const hold = <K extends 'getDocument' | 'getPerson'>(name: K) => {
+    const real = api[name] as (...args: unknown[]) => Promise<unknown>;
+    let free = () => {};
+    const gate = new Promise<void>((done) => (free = done));
+    (api as unknown as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+      await gate;
+      return real(...args);
+    };
+    return async () => {
+      (api as unknown as Record<string, unknown>)[name] = real;
+      free();
+      await pass(2500);
+    };
+  };
+
+  it('zwei Blöcke: kein Hinweis; eine Änderung von dort danach meldet sich', async () => {
+    const id = await note(api, [p('a'), p('b')]);
+    await clash(api, id, { a: p('a', 'a1'), b: p('b', 'b1') }, { a: p('a', 'a2'), b: p('b', 'b2') });
+    const e = (await openNote(api, id)).editor();
+    await click('Ansehen');
+    const release = hold('getDocument');
+    await take(1);
+    await take(1);
+    await release();
+    expect([e.text('a'), e.text('b'), hint()]).toEqual(['a1', 'b1', '']);
+    await foreign(api, id, (bs) => setText(bs, 'a', 'a2'), 'Laptop');
+    await pass(2000);
+    expect(hint()).toBe('Auf Laptop geändert');
+    // Die eigene Wahl ist erledigt: Kommt derselbe Text noch einmal, ist er von dort.
+    await pass(8000);
+    expect(hint()).toBe('');
+    await foreign(api, id, (bs) => setText(bs, 'a', 'a1'), 'Laptop');
+    await pass(2000);
+    expect(hint()).toBe('Auf Laptop geändert');
+  });
+
+  it('Titel und Block: kein Hinweis; kommt noch etwas anderes mit, doch', async () => {
+    for (const more of [false, true]) {
+      const id = await note(api, [p('a'), p('b')], 'Alt');
+      await clash(api, id, { a: p('a', 'a1') }, { a: p('a', 'a2') });
+      await titleClash(api, id, 'T1', 'T2');
+      const e = (await openNote(api, id)).editor();
+      await click('Ansehen');
+      // Einmal der Titel zuerst, einmal der Block.
+      if (more) fireEvent.click(within(dialog()!).getByRole('button', { name: 'Weiter' }));
+      const release = hold('getDocument');
+      await take(1);
+      await take(1);
+      await release();
+      expect([e.text('a'), screen.getByLabelText<HTMLInputElement>('Titel').value, hint()]).toEqual(['a1', 'T1', '']);
+      if (more) {
+        // Der eigene Titel ist erledigt: Kommt er später noch einmal von dort, ist es deren Änderung.
+        await act(async () => api.testing.foreignTitle(id, 'Anders', 'Laptop'));
+        await pass(8000);
+        expect(hint()).toBe('');
+        await act(async () => api.testing.foreignTitle(id, 'T1', 'Laptop'));
+        await pass(100);
+        expect(hint()).toBe('Auf Laptop geändert');
+      }
+      cleanup();
+    }
+  });
+
+  it('zwei Personenfelder, und eine leere Zeile daneben: kein Hinweis; eine Änderung von dort dabei schon', async () => {
+    for (const more of [false, true]) {
+      const phones = (value: string) => [{ label: 'Mobil', value }];
+      const id = await personClash(api, { company: 'Dort', phones: phones('1') }, { company: 'Hier', phones: phones('2') });
+      await openPerson(api, id);
+      fireEvent.click(screen.getByRole('button', { name: '+ Telefon' }));
+      await click('Ansehen');
+      const release = hold('getPerson');
+      await take(1);
+      await take(1);
+      if (more) await act(async () => api.testing.foreignPerson(id, { note: 'von dort' }, 'Laptop'));
+      await release();
+      expect([field('Firma').value, hint()]).toEqual(['Dort', more ? 'Auf Laptop geändert' : '']);
+      expect(document.querySelectorAll('[data-field="phones"] .wl-row, [data-field="phones"] input[aria-label*="2"]').length).toBeGreaterThan(0);
+      cleanup();
+    }
+  });
+
+  it('eine gescheiterte Wahl zählt nicht: Kommt derselbe Text von dort, meldet er sich', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    await openNote(api, id);
+    await click('Ansehen');
+    vi.spyOn(api, 'syncResolveConflict').mockRejectedValueOnce(new Error('voll'));
+    await take(1);
+    await click('Schließen');
+    await foreign(api, id, (bs) => setText(bs, 'a', 'dort'), 'Laptop');
+    await pass(2000);
+    expect(hint()).toBe('Auf Laptop geändert');
+  });
+
+  it('mit der Wahl kommt dort verschoben an: Das ist eine Änderung von dort', async () => {
+    const id = await note(api, [p('a'), p('b'), p('c')]);
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    await openNote(api, id);
+    await click('Ansehen');
+    const release = hold('getDocument');
+    await take(1);
+    await release();
+    expect(hint()).toBe('');
+    cleanup();
+    const other = await note(api, [p('a'), p('b'), p('c')]);
+    await clash(api, other, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    const f = (await openNote(api, other)).editor();
+    await click('Ansehen');
+    const resolve = api.syncResolveConflict;
+    api.syncResolveConflict = async (v, uid) => {
+      await resolve(v, uid);
+      const { blocks } = await api.getDocument(other);
+      // Eingerückt: dieselben Blöcke in derselben Folge.
+      api.testing.foreignEdit(other, [blocks[0], { ...blocks[1], children: [blocks[2]] }], 'Laptop');
+    };
+    await take(1);
+    await pass(2000);
+    expect([(await api.getDocument(other)).blocks.length, f.text('a'), hint()]).toEqual([2, 'dort', 'Auf Laptop geändert']);
+  });
+});
+
+describe('Was danach noch zu sehen ist', () => {
+  const footer = async (kind: 'title' | 'company' | 'phones') => {
+    const id = kind === 'title' ? await note(api, [p('a')], 'Alt') : await personClash(api, { company: 'A', phones: [{ label: '', value: '1' }] }, { company: 'B', phones: [{ label: '', value: '2' }] });
+    if (kind === 'title') await titleClash(api, id, 'T1', 'T2');
+    const v = (await api.syncConflicts(id)).find((x) => x.conflict.target === kind)!;
+    return [afterwards(v), afterwards({ ...v, sides: [...v.sides, { ...v.sides[1], uid: 'dritte' }] })];
+  };
+  it('bei drei Fassungen in der Mehrzahl', async () => {
+    expect(await footer('title')).toEqual(['Der andere Titel ist danach nicht mehr zu sehen.', 'Die anderen Titel sind danach nicht mehr zu sehen.']);
+    expect(await footer('company')).toEqual(['Die andere Fassung bleibt im Verlauf der Person.', 'Die anderen Fassungen bleiben im Verlauf der Person.']);
+    expect(await footer('phones')).toEqual([
+      'Die andere Fassung ist danach nicht mehr zu sehen: Der Verlauf nennt hier nur, dass sich etwas geändert hat.',
+      'Die anderen Fassungen sind danach nicht mehr zu sehen: Der Verlauf nennt hier nur, dass sich etwas geändert hat.',
+    ]);
   });
 });
 
@@ -642,7 +970,9 @@ describe('App', () => {
     const person = await personClash(api, { phones: [{ label: '', value: '1' }], company: 'Dort' }, { phones: [{ label: '', value: '2' }], company: 'Hier' });
     await open();
     await go('Sync');
-    expect(within(list()!).getAllByRole('button').map((b) => b.textContent)).toEqual(['Ohne TitelAbsatz: hier und jetzt', 'Anna BergerFirma: Hier', 'Anna BergerTelefon: 2']);
+    expect(within(list()!).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Ohne Titel', 'Anna Berger']);
+    expect(within(list()!).getAllByRole('button').map((b) => b.textContent)).toEqual(['Absatz: hier und jetzt', 'Firma: Hier', 'Telefon: 2']);
+    expect(within(within(list()!).getByRole('list', { name: 'Anna Berger' })).getAllByRole('button')).toHaveLength(2);
     await click(/Telefon/);
     expect(screen.getByRole('button', { name: 'Telefon: Fassung wählen' })).toHaveFocus();
     await click('Telefon: Fassung wählen');
@@ -701,7 +1031,7 @@ describe('App', () => {
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     await open();
     await go('Sync');
-    await click(/Einkauf/);
+    await click(/Absatz: hier/);
     const badge = document.querySelector('.wl-syncbadge')!;
     const before = badge.outerHTML;
     editorIn().act((bn) => bn.removeBlocks(['a']));

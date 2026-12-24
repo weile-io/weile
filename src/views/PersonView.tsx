@@ -8,7 +8,7 @@ import { useForeignHint } from '../components/ForeignHint';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { livePerson, personNotFound, rowId, sameRow, type LivePerson, type PersonState } from '../lib/livePerson';
 import { registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
-import { diffPerson, fieldText, formatBirthday, parseBirthday } from '../lib/people';
+import { diffPerson, fieldText, formatBirthday, normalizePerson, parseBirthday } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
 import { findUnlinkedDocuments, type UnlinkedDocument } from '../lib/unlinked';
@@ -75,8 +75,8 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const report = useRef(onError);
   report.current = onError;
 
-  // Hier gewählte Fassung: Dass sie erscheint, ist keine Änderung von anderswo.
-  const own = useRef<{ field: string; text: string } | null>(null);
+  // Hier gewählte Fassungen, je Feld: Dass sie erscheinen, ist keine Änderung von anderswo.
+  const own = useRef(new Map<string, string>());
   const seen = useRef<PersonData | null>(null);
   const page = useRef<HTMLElement>(null);
   const liveRef = useRef<LivePerson | null>(null);
@@ -88,8 +88,12 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
       await liveRef.current!.flush();
       return liveRef.current!.unsaved() === null;
     },
-    onOwn: (chosen) => {
-      own.current = chosen && { field: chosen.view.conflict.target, text: chosen.side.text ?? '' };
+    onOwn: ({ conflict: { target } }, side) => {
+      if (side) own.current.set(target, side.text ?? '');
+      else own.current.delete(target);
+    },
+    onChosen: ({ conflict: { target } }) => {
+      if (target === 'birthday') liveRef.current!.dropHalfBirthday();
     },
     onError,
     onCover,
@@ -105,10 +109,11 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           seen.current = next.data;
           if (!adopted) return setState(next);
           keepCaret(() => setState(next));
-          const { field, text } = own.current ?? {};
-          const mine = !!field && fieldText(next.data[field as keyof PersonData]) === text;
-          if (mine) own.current = null;
-          if (!mine || (before && diffPerson(before, next.data).some((c) => c.field !== field))) showHint(adopted);
+          // Zeilen ohne Wert gibt es nur hier.
+          const now = normalizePerson(next.data);
+          const mine = [...own.current].filter(([field, text]) => fieldText(now[field as keyof PersonData]) === text).map(([field]) => field);
+          mine.forEach((field) => own.current.delete(field));
+          if (!mine.length || (before && diffPerson(normalizePerson(before), now).some((c) => !mine.includes(c.field)))) showHint(adopted);
         },
         focused: () => document.activeElement?.closest('[data-field]')?.getAttribute('data-field') ?? null,
         onVersion: () => void api.personHistory(id).then(setHistory, () => {}),

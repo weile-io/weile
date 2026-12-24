@@ -260,13 +260,29 @@ fn unseen(nodes: Vec<VersionNode>, over: Option<&Heads>) -> Result<Vec<VersionNo
 }
 
 impl Store {
-    /// Offene Konflikte, alle oder nur die eines Objekts, sortiert wie [`Store::sync_conflicts`]. Was im Papierkorb
-    /// liegt, steht erst nach dem Wiederherstellen wieder zur Wahl.
+    /// Offene Konflikte, alle oder nur die eines Objekts: je Notiz erst der Titel, dann die Blöcke von oben nach unten;
+    /// danach die Personen. Was im Papierkorb liegt, steht erst nach dem Wiederherstellen wieder zur Wahl.
     pub fn conflict_views(&self, object_id: Option<&str>) -> Result<Vec<ConflictView>> {
-        let open = load(&self.conn, object_id, SHOWN)?;
+        let mut open = load(&self.conn, object_id, SHOWN)?;
         if open.is_empty() {
             return Ok(Vec::new());
         }
+        let mut places: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for c in open.iter().filter(|c| c.object_kind == "block") {
+            if !places.contains_key(&c.object_id) {
+                let order = self.structure_order(&c.object_id)?;
+                let order = order.into_iter().enumerate().map(|(i, b)| (b, i));
+                places.insert(c.object_id.clone(), order.collect());
+            }
+        }
+        open.sort_by_cached_key(|c| {
+            // Den Titel hat die Reihenfolge nicht (`None` steht vorn), einen gelöschten Block auch nicht (ans Ende).
+            let place = (c.object_kind == "block").then(|| {
+                let place = places[&c.object_id].get(&c.target);
+                place.copied().unwrap_or(usize::MAX)
+            });
+            (c.object_kind == "person", c.object_id.clone(), place)
+        });
         let tx = self.conn.unchecked_transaction()?;
         open.into_iter().map(|c| conflict_view(&tx, c)).collect()
     }

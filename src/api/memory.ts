@@ -536,6 +536,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const block = findBlock(e?.blocks ?? [], target);
       return block ? blockFields(block) : null;
     },
+    order: (id) => {
+      const ids = (blocks: BlockJson[]): string[] => blocks.flatMap((b) => [b.id!, ...ids(b.children ?? [])]);
+      return ids(docs.get(id)?.blocks ?? []);
+    },
     writer: (kind, id, target) => {
       const e = docs.get(id);
       const stamps = kind === 'person' ? people.get(id)?.stamps : kind === 'document' ? e?.stamps.meta : e?.stamps.blocks.get(target);

@@ -1667,3 +1667,49 @@ fn archiving_that_fails_halfway_makes_no_conflict() {
     assert_eq!(archived, ["Milch und Brot"]);
     assert_eq!(x.conflicts(), 0);
 }
+
+/// Legt ein KI-Agent etwas in den Papierkorb, ändert sich die Zahl der Konflikte ebenso.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_using_the_trash_reports_a_changed_number_of_conflicts() {
+    let _one = mail::ONE_TEST.lock().await;
+    let b = app(TestHooks::default());
+    let id = {
+        let store = b.store();
+        let mut s = store.lock().unwrap();
+        s.create_topic(crate::now(), TZ, "Notiz").unwrap().id
+    };
+    let status = agent::set_permission(&b.handle, "trash", true).unwrap();
+    let reported = Arc::new(Mutex::new(0));
+    let count = reported.clone();
+    b.handle.listen_any(super::super::EVENT_CHANGED, move |_| {
+        *count.lock().unwrap() += 1;
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut session: Option<String> = None;
+    for body in [
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "move_to_trash", "arguments": {"id": id}}}),
+    ] {
+        let mut request = client
+            .post(status.url.as_ref().unwrap())
+            .bearer_auth(status.token.as_ref().unwrap())
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        if let Some(id) = &session {
+            request = request.header("mcp-session-id", id);
+        }
+        let answer = request.send().await.unwrap();
+        assert!(answer.status().is_success(), "{}", answer.status());
+        let given = answer.headers().get("mcp-session-id");
+        session = session.or(given.map(|v| v.to_str().unwrap().to_string()));
+        answer.text().await.unwrap();
+    }
+    let store = b.store();
+    let trashed = store.lock().unwrap().get_document(&id).unwrap();
+    assert!(trashed.meta.deleted_at.is_some());
+    assert_eq!(*reported.lock().unwrap(), 1);
+}

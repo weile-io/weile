@@ -176,7 +176,7 @@ for (const [locale, l] of Object.entries(labels)) for (const width of widths) {
       await fits();
       await page.keyboard.press('Escape');
       await sync();
-      await list.getByRole('button', { name: /Anna Berger/ }).last().click();
+      await list.getByRole('list', { name: 'Anna Berger' }).getByRole('button').last().click();
       await expect(page.getByText(l.choose, { exact: true }).first()).toBeVisible();
       await expectNoOverflow(page);
     });
@@ -190,6 +190,54 @@ for (const [locale, l] of Object.entries(labels)) for (const width of widths) {
     });
   });
 }
+
+test.describe('Konflikte', () => {
+  test.use({ locale: 'de-DE' });
+  for (const width of [1200, 400])
+    test(`${width} px: Text und Angaben stehen mit und ohne Zeile an derselben Stelle`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/');
+      await page.waitForFunction(() => '__weileApi' in window);
+      await page.evaluate(async (status) => {
+        const api = (window as unknown as { __weileApi: WeileApi & MemoryApiExtras }).__weileApi;
+        const { clash, personClash } = await import(/* @vite-ignore */ `${location.origin}/src/test/conflicts.ts`);
+        const block = (id: string, text: string) => ({ id, type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }) as never;
+        const all = (text: string) => Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`b${i}`, block(`b${i}`, text)]));
+        const { id } = await api.createDocument('Europe/Berlin');
+        await api.setTitle(id, 'Zelten');
+        await api.saveDocument(id, Object.values(all('kurz')));
+        await clash(api, id, all('dort'), all('hier'));
+        await personClash(api, { company: 'Dort', note: 'Dort' }, { company: 'Hier', note: 'Hier' });
+        api.emit('documents-changed');
+        api.putSync(status);
+      }, syncStatus());
+      const line = page.locator('.wl-conflicts');
+      for (const [name, frame, inside] of [
+        ['Zelten', '.wl-doc', '.bn-editor'],
+        ['Anna Berger', '.wl-person-page', '[data-field="company"]'],
+      ]) {
+        await page.getByRole('button', { name: 'Weitere Aktionen', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Sync' }).click();
+        await page.getByRole('list', { name }).getByRole('button').first().click();
+        await expect(line).toBeVisible();
+        await expect(page.locator(inside)).toBeVisible();
+        const place = () => page.evaluate(([a, b]) => document.querySelector(b)!.getBoundingClientRect().top - document.querySelector(a)!.getBoundingClientRect().top, [frame, inside]);
+        const sizes = await line.locator('span').evaluateAll((spans) => spans.map((s) => s.getBoundingClientRect().width > 1));
+        const before = await place();
+        // Entschieden, ohne dass sich der Text ändert: Zeile und Knöpfe sind weg.
+        await page.evaluate(async () => {
+          const api = (window as unknown as { __weileApi: WeileApi & MemoryApiExtras }).__weileApi;
+          const { title } = (await api.syncConflicts())[0];
+          for (const v of await api.syncConflicts()) if (v.title === title) await api.syncResolveConflict(v, v.conflict.winnerUid);
+          api.emit('documents-changed');
+        });
+        await expect(line).toHaveCount(0);
+        expect(await place()).toBe(before);
+        // Zahl und Satz, „Ansehen“, kurze Form.
+        expect(sizes).toEqual(width === 1200 ? [true, true, false] : [false, false, true]);
+      }
+    });
+});
 
 test.describe('Editor', () => {
   test.use({ locale: 'de-DE' });

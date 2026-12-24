@@ -148,6 +148,9 @@ function Conflicts({ api, status, onOpen }: { api: WeileApi; status: SyncStatus;
     };
   }, [api, status, again]);
   if (views?.length === 0) return null;
+  // Was zu derselben Notiz oder Person gehört, steht schon beieinander.
+  const groups = new Map<string, ConflictView[]>();
+  for (const v of views ?? []) groups.set(v.conflict.objectId, [...(groups.get(v.conflict.objectId) ?? []), v]);
   return (
     <section className="wl-sync__group" aria-label={t('Zu entscheiden')}>
       <h2 className="wl-tasks__heading">{t('Zu entscheiden')}</h2>
@@ -161,16 +164,23 @@ function Conflicts({ api, status, onOpen }: { api: WeileApi; status: SyncStatus;
         </p>
       )}
       {!views && failure === null && <p className="wl-hint">{t('Lädt …')}</p>}
-      <ul className="wl-sync__conflicts">
-        {views?.map((v) => (
-          <li key={`${v.conflict.objectKind}-${v.conflict.objectId}-${v.conflict.target}`}>
-            <button type="button" className="wl-connect__device" onClick={() => onOpen(v.conflict)}>
-              <strong>{v.title.trim() || t('Ohne Titel')}</strong>
-              <span>{conflictLine(v)}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      {[...groups].map(([id, places]) => {
+        const title = places[0].title.trim() || t('Ohne Titel');
+        return (
+          <div key={id} className="wl-sync__conflicts">
+            <h3>{title}</h3>
+            <ul aria-label={title}>
+              {places.map((v) => (
+                <li key={`${v.conflict.objectKind}-${v.conflict.target}`}>
+                  <button type="button" className="wl-connect__device" onClick={() => onOpen(v.conflict)}>
+                    {conflictLine(v)}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
     </section>
   );
 }

@@ -1661,7 +1661,7 @@ impl Store {
         Ok(())
     }
 
-    fn structure_order(&self, id: &str) -> Result<Vec<String>> {
+    pub(crate) fn structure_order(&self, id: &str) -> Result<Vec<String>> {
         let structure: String = self.conn.query_row(
             "SELECT structure FROM document_structure WHERE document_id = ?1",
             [id],

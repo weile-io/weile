@@ -14,7 +14,7 @@ export async function openPerson(api: WeileApi, id: string, props: Partial<Param
 }
 
 /** Mit einem Fehlerhinweis hat das Feld mehr als seinen Namen als Beschriftung. */
-export const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name === 'Geburtstag' ? /^Geburtstag/ : name);
+export const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name === 'Geburtstag' ? /^Geburtstag/ : name, { selector: 'input, textarea' });
 
 /** Cursor in das Feld, wie mit der Maus oder Tab. */
 export const focus = (name: string) => act(() => field(name).focus());

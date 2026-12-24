@@ -25,7 +25,7 @@ import { DuePicker } from '../components/DuePicker';
 import type { AdoptedOver, BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
 import { applyTaskEdit, blockKey, normalizeTag, replaceStatus, TASK_TYPE, taskEditApplied } from '../lib/blocks';
 import { adoptedOver, editBase, mergedBase, savedBase, saveBase, toSend, type EditBase } from '../lib/editBase';
-import { onlyChoice, type OwnChoice } from '../lib/conflicts';
+import { onlyChoices, type OwnChoice } from '../lib/conflicts';
 import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
@@ -63,11 +63,11 @@ interface Props {
   onMerged?: (merged: MergedDocument) => void;
   /**
    * Der Editor hat einen Stand der Bibliothek übernommen; `changed`: Man sieht jetzt etwas, das nicht hier eingegeben
-   * wurde. `over`: für `syncAdoptedFrom`; `null`: Es war nur die eigene Wahl (`ownChoice`).
+   * wurde. `over`: für `syncAdoptedFrom`; `null`: Es war nur die eigene Wahl (`ownChoices`).
    */
   onAdopted?: (changed: boolean, over: AdoptedOver | null) => void;
   /** Hier gewählte Fassung eines Blocks, bis der Editor sie zeigt; dann `null`. */
-  ownChoice?: { current: OwnChoice | null };
+  ownChoices?: { current: OwnChoice[] };
   /** Der bearbeitbare Editor ist da bzw. (`null`) wieder weg. */
   onLive?: (editor: LiveEditor | null) => void;
   /** Das Speichern beim Schließen des Editors scheiterte; der Text steht danach nirgends mehr. */
@@ -157,7 +157,7 @@ export function Editor({
   removed = [],
   conflicts = NO_CONFLICTS,
   onConflict,
-  ownChoice,
+  ownChoices,
   focusBlockId,
   flushRef,
   onBlockHistory,
@@ -227,16 +227,17 @@ export function Editor({
   const changes = useRef<(() => void)[]>([]);
   const dragging = useRef((): boolean => false);
 
-  /** Kam alles, was seit `before` anders ist, von der eigenen Wahl? Zeigt der Editor sie, ist sie erledigt. */
+  /** Kam alles, was seit `before` anders ist, von eigenen Wahlen? Was der Editor davon zeigt, ist erledigt. */
   const chosen = useRef((_before: BlockJson[]): boolean => false);
   chosen.current = (before) => {
-    if (!ownChoice?.current) return false;
-    const { id, block } = ownChoice.current;
-    const now = editor.document as unknown as BlockJson[];
-    const there = editor.getBlock(id) as unknown as BlockJson | undefined;
-    const choice = { id, block: block && asShown(editor, [{ ...block, id, children: [] }], [])[0] };
-    if (choice.block ? there && blockKey(there) === blockKey(choice.block) : !there) ownChoice.current = null;
-    return onlyChoice(before, now, choice);
+    if (!ownChoices?.current.length) return false;
+    const shown = ownChoices.current.flatMap(({ id, block }) => {
+      const there = editor.getBlock(id) as unknown as BlockJson | undefined;
+      const choice = { id, block: block && asShown(editor, [{ ...block, id, children: [] }], [])[0] };
+      return (choice.block ? there && blockKey(there) === blockKey(choice.block) : !there) ? [choice] : [];
+    });
+    ownChoices.current = ownChoices.current.filter((c) => !shown.some((s) => s.id === c.id));
+    return shown.length > 0 && onlyChoices(before, editor.document as unknown as BlockJson[], shown);
   };
 
   /** Übernimmt, was wartet, sobald es nicht stört, und danach die Änderungen von außen. Sonst versucht es das später wieder. */

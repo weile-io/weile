@@ -350,7 +350,7 @@ describe('Geräte', () => {
     // Direkt unter der Zustandszeile, nicht zwischen den Hinweisen.
     const list = document.querySelector('.wl-sync__line')!.nextElementSibling as HTMLElement;
     expect(list).toBe(screen.getByRole('region', { name: 'Zu entscheiden' }));
-    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['Anna BergerFirma: Hier']);
+    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['Firma: Hier']);
     expect(screen.getByText('Eine Notiz wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleibt, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.')).toBeInTheDocument();
   });
 

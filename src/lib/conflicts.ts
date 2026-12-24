@@ -165,11 +165,17 @@ export function sideViews(v: ConflictView): SideView[] {
 
 /** Wo die nicht gewählte Fassung danach steht. Titel und lange Personenfelder zeigt keine Historie. */
 export function afterwards({ conflict, sides }: ConflictView): string {
-  if (conflict.kind === 'deleted') return t('Auch ein gelöschter Block bleibt in der Historie.');
-  if (conflict.objectKind === 'document') return t('Der andere Titel ist danach nicht mehr zu sehen.');
-  if (conflict.objectKind === 'person')
-    return (SCALAR as string[]).includes(conflict.target) ? t('Die andere Fassung bleibt im Verlauf der Person.') : t('Die andere Fassung ist danach nicht mehr zu sehen: Der Verlauf nennt hier nur, dass sich etwas geändert hat.');
-  return sides.length > 2 ? t('Die anderen Fassungen bleiben in der Historie.') : t('Die andere Fassung bleibt in der Historie.');
+  // War die Änderung älter als die Löschung, zeigt die Historie sie noch, sonst nicht (`history_after_confirming_a_deletion`).
+  if (conflict.kind === 'deleted') return t('Lösche den Block nur, wenn du die geänderte Fassung nicht mehr brauchst. Sie ist danach möglicherweise nicht mehr zu sehen.');
+  const several = sides.length > 2;
+  if (conflict.objectKind === 'document') return several ? t('Die anderen Titel sind danach nicht mehr zu sehen.') : t('Der andere Titel ist danach nicht mehr zu sehen.');
+  if (conflict.objectKind === 'person') {
+    if ((SCALAR as string[]).includes(conflict.target)) return several ? t('Die anderen Fassungen bleiben im Verlauf der Person.') : t('Die andere Fassung bleibt im Verlauf der Person.');
+    return several
+      ? t('Die anderen Fassungen sind danach nicht mehr zu sehen: Der Verlauf nennt hier nur, dass sich etwas geändert hat.')
+      : t('Die andere Fassung ist danach nicht mehr zu sehen: Der Verlauf nennt hier nur, dass sich etwas geändert hat.');
+  }
+  return several ? t('Die anderen Fassungen bleiben in der Historie.') : t('Die andere Fassung bleibt in der Historie.');
 }
 
 // ------------------------------------------------------------------------------------------- Eigene Wahl
@@ -190,9 +196,9 @@ const withChoice = (blocks: BlockJson[], { id, block }: OwnChoice): BlockJson[] 
 
 const flat = (blocks: BlockJson[]): BlockJson[] => blocks.flatMap((b) => [b, ...flat(b.children ?? [])]);
 
-/** Ist alles, was von `before` zu `after` anders wurde, diese Wahl? Dann ist es keine Änderung von anderswo. */
-export function onlyChoice(before: BlockJson[], after: BlockJson[], choice: OwnChoice): boolean {
-  const want = withChoice(before, choice);
+/** Kam alles, was von `before` zu `after` anders wurde, von diesen Wahlen? Dann ist es keine Änderung von anderswo. */
+export function onlyChoices(before: BlockJson[], after: BlockJson[], choices: OwnChoice[]): boolean {
+  const want = choices.reduce(withChoice, before);
   // Eine leere Notiz zeigt der Editor als leeren Absatz.
   if (!want.length) return after.length === 1 && !after[0].children?.length && blockText(after[0], () => '@', () => '-', () => '@') === '';
   const [a, b] = [flat(want), flat(after)];

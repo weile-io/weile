@@ -767,7 +767,17 @@ form.wl-help__check { flex-wrap: wrap; }
 /* Auf zwei Geräten geändert: Zeile, Knopf am Feld, Strich am Block (Editor.tsx) und Dialog */
 :root { --conflict: #b45309; }
 @media (prefers-color-scheme: dark) { :root { --conflict: #f0a642; } }
-.wl-conflicts { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; padding-left: 10px; border-left: 4px solid var(--conflict); font-size: 14px; }
+/* Nimmt nur, was in der Zeile frei ist: Sie bricht seinetwegen nicht um, und der Text darunter rückt nicht. */
+.wl-conflicts { flex: 1 1 0; min-width: 100px; container-type: inline-size; display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 14px; }
+.wl-spacer:has(+ .wl-conflicts) { display: none; }
+.wl-conflicts > .wl-btn { flex: none; border-color: var(--conflict); border-left-width: 4px; }
+.wl-conflicts__short { display: none; }
+@container (max-width: 340px) {
+  .wl-conflicts__long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .wl-conflicts__short { display: inline; }
+}
+/* Dafür stehen in der Notiz so lange nur die Symbole der übrigen Knöpfe da. */
+.wl-doc__toolbar:has(> .wl-conflicts) .wl-tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .wl-conflict-pick { flex: none; border-color: var(--conflict); }
 .wl-field-slot { position: relative; min-width: 0; }
 .wl-field-slot > .wl-conflict-pick, .wl-fieldset > .wl-conflict-pick { position: absolute; top: -7px; right: 0; min-height: 24px; padding: 0 8px; font-size: 12px; }
@@ -794,5 +804,7 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-conflict del { color: var(--muted); text-decoration: line-through; }
 .wl-conflict__notes { margin: 0; padding: 0 0 0 18px; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
 .wl-conflict__image { max-width: min(100%, 260px); max-height: 160px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
-.wl-sync__conflicts { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
-.wl-sync__conflicts span { font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+.wl-sync__conflicts { margin-top: 14px; }
+.wl-sync__conflicts h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }
+.wl-sync__conflicts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.wl-sync__conflicts button { font-size: 14px; overflow-wrap: anywhere; }

@@ -135,7 +135,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const titleBase = useRef({ before: '', heads: '' });
   const titleSaving = useRef<Promise<void> | null>(null);
   // Hier gewählte Fassungen: Dass sie erscheinen, ist keine Änderung von anderswo.
-  const ownBlock = useRef<OwnChoice | null>(null);
+  const ownBlocks = useRef<OwnChoice[]>([]);
   const ownTitle = useRef<string | null>(null);
   /** Die Marke davor, wenn danach ein anderer Titel zu sehen ist. */
   const adoptTitle = useCallback((next: string, heads: string): AdoptedOver | null => {
@@ -167,10 +167,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       await flushTitleRef.current();
       return !isPending(`doc:${id}`, `title:${id}`);
     },
-    onOwn: (chosen) => {
-      const { view, side } = chosen ?? {};
-      ownBlock.current = view?.conflict.objectKind === 'block' ? { id: view.conflict.target, block: side!.block } : null;
-      ownTitle.current = view?.conflict.objectKind === 'document' ? side!.text : null;
+    onOwn: ({ conflict: { objectKind, target } }, side) => {
+      if (objectKind === 'document') return void (ownTitle.current = side && side.text);
+      ownBlocks.current = ownBlocks.current.filter((c) => c.id !== target);
+      if (side) ownBlocks.current.push({ id: target, block: side.block });
     },
     onError,
     onCover,
@@ -618,6 +618,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             </button>
           )}
           <span className="wl-spacer" />
+          <ConflictLine count={conflicts.views.length} onOpen={() => conflicts.open()} />
           {!trashed && <SaveButton />}
           <button
             type="button"
@@ -691,7 +692,6 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             </button>
           )}
           <AgentMark meta={meta} />
-          <ConflictLine count={conflicts.views.length} onOpen={() => conflicts.open()} />
         </div>
         {trashed && (
           <div className="wl-notice" role="status">
@@ -787,7 +787,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               onBlockHistory={trashed ? undefined : (b) => void openBlockHistory(b)}
               conflicts={conflictBlocks}
               onConflict={conflicts.open}
-              ownChoice={ownBlock}
+              ownChoices={ownBlocks}
             />
           )}
         </Suspense>

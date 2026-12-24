@@ -50,6 +50,8 @@ interface Library {
   object: (o: SyncObject) => { title: string; state: string; at: number; trashed: boolean } | null;
   /** Felder eines Blocks, `{ title }` oder die Angaben der Person; `null`: Den Block gibt es nicht. */
   fields: (kind: Kind, id: string, target: string) => Fields | null;
+  /** IDs der Blöcke von oben nach unten. */
+  order: (id: string) => string[];
   /** Wer zuletzt daran schrieb, gleich welches Feld (`null`: dieses Gerät). */
   writer: (kind: Kind, id: string, target: string) => string | null;
 }
@@ -126,10 +128,14 @@ export function memoryReview(library: Library) {
     open
       .filter((o) => (id === undefined || o.id === id) && !objectOf(o)?.trashed)
       .flatMap((o) => view(o) ?? [])
-      .sort((a, b) => {
-        const key = ({ conflict: c }: ConflictView) => `${c.objectKind}\n${c.objectId}\n${c.target}`;
-        return key(a) < key(b) ? -1 : 1;
-      });
+      .map((v) => {
+        const { objectKind, objectId, target } = v.conflict;
+        // Je Notiz erst der Titel, dann die Blöcke von oben nach unten; danach die Personen.
+        const place = objectKind === 'block' ? 1 + library.order(objectId).indexOf(target) : 0;
+        return { v, key: `${objectKind === 'person' ? 1 : 0}\n${objectId}\n${String(place).padStart(9, '0')}\n${target}` };
+      })
+      .sort((a, b) => (a.key < b.key ? -1 : 1))
+      .map(({ v }) => v);
 
   /**
    * Prüft die Wahl. Ergebnis: Felder, die jetzt gelten sollen, `null`: löschen; bei `v0` bleibt alles. `kept`: Der

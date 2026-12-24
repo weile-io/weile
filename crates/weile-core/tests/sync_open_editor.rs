@@ -3884,7 +3884,7 @@ fn two_conflicts_in_one_note_are_answered_one_by_one() {
         arrives(&b, &mut a);
         let shown = a.conflict_views(Some(&id)).unwrap();
         let targets: Vec<_> = shown.iter().map(|v| v.conflict.target.as_str()).collect();
-        assert_eq!(targets, if title { ["x", "title"] } else { ["x", "y"] });
+        assert_eq!(targets, if title { ["title", "x"] } else { ["x", "y"] });
         let (one, other) = (&shown[first], &shown[1 - first]);
         pick(&mut a, one, 1, T0 + 40 * MIN).unwrap();
         let left = view(&a);
@@ -3899,9 +3899,9 @@ fn two_conflicts_in_one_note_are_answered_one_by_one() {
             assert_eq!(s.conflict_views(None).unwrap(), []);
             let doc = s.get_document(&id).unwrap();
             let of = |v: &ConflictView| if v == one { "A" } else { "B" };
-            assert_eq!(doc.blocks[0], para("x", of(&shown[0])));
+            assert_eq!(doc.blocks[0], para("x", of(&shown[usize::from(title)])));
             if title {
-                assert_eq!(doc.meta.title, of(&shown[1]));
+                assert_eq!(doc.meta.title, of(&shown[0]));
             } else {
                 assert_eq!(doc.blocks[1], para("y", of(&shown[1])));
             }
@@ -4157,5 +4157,75 @@ fn a_restored_note_names_the_device_that_edited_it() {
         }
         pull(&c, &mut a);
         assert_eq!(a.restored_by(&object).unwrap().as_deref(), Some("dev-c"));
+    }
+}
+
+/// Die Ansichten folgen der Notiz: erst der Titel, dann die Blöcke von oben nach unten, auch verschachtelte.
+#[test]
+fn conflict_views_follow_the_note() {
+    let all = |s: &str, moved: bool| {
+        let mut m = para("m", s);
+        m.children = vec![para("b", s)];
+        if moved {
+            vec![para("a", s), m, para("z", s)]
+        } else {
+            vec![para("z", s), m, para("a", s)]
+        }
+    };
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &all("eins", false), T0 + MIN).unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    a.save_document(&id, &all("A", false), T0 + 2 * MIN)
+        .unwrap();
+    a.set_title(&id, "A", T0 + 2 * MIN).unwrap();
+    b.save_document(&id, &all("B", false), T0 + 3 * MIN)
+        .unwrap();
+    b.set_title(&id, "B", T0 + 3 * MIN).unwrap();
+    exchange(&mut a, &mut b);
+    let order = |s: &Store| -> Vec<String> {
+        let views = s.conflict_views(None).unwrap();
+        views.into_iter().map(|v| v.conflict.target).collect()
+    };
+    assert_eq!(order(&a), ["title", "z", "m", "b", "a"]);
+    let text = blocks(&a, &id)[0].clone();
+    assert_eq!(text, para("z", "B"));
+    a.save_document(&id, &all("B", true), T0 + 4 * MIN).unwrap();
+    assert_eq!(order(&a), ["title", "a", "m", "b", "z"]);
+}
+
+/// Was die Historie nach „Block löschen“ noch zeigt. Ist die Änderung älter als die Löschung, steht der geänderte Text an
+/// einem Punkt; ist sie neuer, an keinem. Der Dialog verspricht deshalb nichts (`afterwards` in `src/lib/conflicts.ts`).
+/// Ändert sich das hier, darf der Text dort genauer werden.
+#[test]
+fn history_after_confirming_a_deletion() {
+    for (deleted, edited, shown) in [(30, 10, true), (10, 30, false)] {
+        let d = tmp();
+        let mut a = store_a();
+        let id = a.create_document(T0, TZ, None).unwrap().id;
+        let y = para("y", "y");
+        a.save_document(&id, &[para("x", "eins"), y.clone()], T0 + MIN)
+            .unwrap();
+        let mut b = twin(&a, &d.0, "dev-b");
+        a.save_document(&id, std::slice::from_ref(&y), T0 + deleted * MIN)
+            .unwrap();
+        b.save_document(&id, &[para("x", "geändert"), y.clone()], T0 + edited * MIN)
+            .unwrap();
+        exchange(&mut a, &mut b);
+        let v = view(&a);
+        assert_eq!(v.conflict.kind, "deleted");
+        let gone = v.sides.iter().position(|s| s.block.is_none()).unwrap();
+        pick(&mut a, &v, gone, T0 + 60 * MIN).unwrap();
+        arrives(&a, &mut b);
+        for s in [&a, &b] {
+            assert_eq!(blocks(s, &id), std::slice::from_ref(&y));
+            let points = s.history(&id).unwrap();
+            let found = points.iter().any(|p| {
+                let then = s.document_at(&id, p.at).unwrap();
+                then.contains(&para("x", "geändert"))
+            });
+            assert_eq!(found, shown, "gelöscht {deleted}, geändert {edited}");
+        }
     }
 }

@@ -429,7 +429,7 @@ test('Dialog mit der Tastatur: Fokus bleibt darin und kommt zurück; der Kopplun
   const pick = page.getByRole('button', { name: 'Titel: Fassung wählen' });
   await pick.focus();
   await page.keyboard.press('Enter');
-  await expect(deciding(page)).toContainText('5 von 5 · Titel');
+  await expect(deciding(page)).toContainText('1 von 5 · Titel');
   for (let i = 0; i < 9; i++) {
     await page.keyboard.press('Tab');
     expect(await page.evaluate(() => !!document.activeElement?.closest('.wl-conflict'))).toBe(true);

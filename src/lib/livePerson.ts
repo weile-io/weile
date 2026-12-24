@@ -286,6 +286,12 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
       typed();
       set({ birthday });
     },
+    /** Für den Geburtstag ist eine Fassung gewählt: Ein halb getippter weicht. */
+    dropHalfBirthday: () => {
+      if (!state || !halfBirthday()) return;
+      set({ birthday: formatBirthday(state.data.birthday) });
+      adopt();
+    },
     compose: (on: boolean) => {
       composing = on;
       typed();

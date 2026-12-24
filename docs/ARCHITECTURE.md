@@ -2032,14 +2032,19 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
   something arrived that the editor has not taken over yet (`behind` in `DocumentView`, `onSaved` in `livePerson`). Only then
   can a save create a conflict, so typing and saving normally cost nothing. A note window hears its own message; `isEcho`
   tells it apart.
-- **Opening** locks the app (`onCover` → `inert`), saves, then loads fresh. If saving fails there is no dialog. What it shows
+- **Opening** locks the app (`onCover` → `inert`), shows "Loading …", saves, then loads fresh. Escape gives up; what arrives
+  afterwards is ignored. If saving fails there is nothing to choose. What the dialog shows
   changes only through the own choice; if the state has moved on, the core answers `settled` and the dialog shows the new one.
-- **After the choice** the editor takes the version over like any foreign change (6.21d). `ownChoice` keeps the hint away, but
-  only if nothing else changed with it (`onlyChoice`).
+- **After the choice** the editor takes the version over like any foreign change (6.21d). The pending own choices, one per
+  place (`ownChoices`, `ownTitle`, `own` in `PersonView`), keep the hint away, but only if nothing else changed with them
+  (`onlyChoices`). A half-typed birthday gives way once another one is chosen.
+- **After "Delete block"** a point of the history shows the edited text only if the edit was older than the deletion
+  (`history_after_confirming_a_deletion`). So the dialog promises nothing.
+- **Order:** `conflict_views` lists per note the title, then the blocks from top to bottom, then the people.
 - **Two versions never look alike:** with equal text a line per difference (colour, tick, due date, link ...), in the last
   resort a line saying that the difference cannot be shown here.
 - **The mark at the block** is a stylesheet with `::after`, not content: it takes no space, is not copied and not printed.
-- **Number in the header:** trashing and restoring emit `sync-changed`; the view reloads the status when its own number changes.
+- **Number in the header:** trashing, restoring and every write of an AI agent emit `sync-changed`; the view reloads the status when its own number changes.
 
 ## 7. Project structure & tools
 
