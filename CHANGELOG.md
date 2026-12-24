@@ -72,7 +72,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   Weile shows both versions and lets you choose. If a note or person was deleted for good on one device
   and edited on another, Weile asks
   whether to keep or delete it. A file that is missing here says so in the note and appears as soon as
-  it has arrived, and a note that comes back from the trash is announced. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
+  it has arrived, and a note that comes back from the trash is announced. The lists of tasks and the trash follow
+  the other device too. Update both devices before editing the same note on both, and do not pair a device anew while
+  their versions differ. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
 - **Several notes for one calendar event:** each of them now says so and links to the others.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
   log); no visible change. The library is upgraded to database schema 16.
@@ -99,9 +101,13 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 - **Quitting no longer loses text in note windows.** Weile saved only the main window before it quit; text typed
   in a separate note window within the last second was gone. Now every window saves first (for 5 seconds at most).
-  `Ctrl/⌘ + Q` works in note windows too.
-- **Times stay times.** Typing "12:30", pausing and pressing Enter turned it into a clock emoji. The emoji picker no
-  longer opens after a digit.
+  `Ctrl/⌘ + Q` works in note windows too. While they save, the windows take no input, so nothing typed then is lost, and
+  a task that is just being created is still finished.
+- **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.
+- **Text with a colon stays text.** Typing "12:30" or "Thema:Haus" and pressing Enter turned it into an emoji. The emoji
+  picker now opens only after a space or at the start of a line.
+- **A note whose last input cannot be saved is no longer moved to the trash,** because that input brought it back. A
+  message says so.
 
 - **Large libraries are fast again.** Lists of documents (timeline, search, command palette, the
   tools for AI agents) read the open tasks of every listed document in a way that went through all

@@ -735,6 +735,11 @@ order; details in the sections named.
 - **History:** while the question "deleted or edited" is open and the edit is older than the deletion, the block stands in the
   note but not in the newest point (`document_at` goes by time); restoring that point removes it, its text stays in the point of the
   edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion.
+- **Cost of deletions:** the sync status goes through every note and person ever deleted for good (`purge_questions` in
+  `deletion.rs`), so it slows down as they add up: measured 54 ms with 1,000 of them, 217 ms with 4,000.
+- **Two versions of Weile in one group:** while one device still runs the build before stage 4, an open note there overwrites what
+  arrives. Both must be updated before the same note is edited on both, and no device should be paired anew before that. Weile
+  does not check it; SYNC_TESTING.md and the changelog say so.
 - **Merging, technical:** an older build used in between on the same library leaves results of the old rules until the next import
   (`merge_rule` is already set). A device that joins gets a copy without it, so it merges again after its update. A repair can run although own requests are still open (`check.rs`; sent twice, nothing lost).
   Unchecked: whether a complete clone of a computer can pair with the original. Not measured: saves with an outdated mark without pairing. The comment
@@ -908,8 +913,10 @@ order; details in the sections named.
 - **macOS: quitting via the Dock menu, logging out or shutting down** goes through `terminate:`
   and does not wait for saving. Up to 0.8 s of typing may then be missing (training knowledge and
   tao source code, not tried).
-- **Windows not operated:** left click on the tray icon, right-click menu. Whether logging out or
-  shutting down is delayed by the intercepted close has not been checked.
+- **Windows not operated:** left click on the tray icon, right-click menu.
+- **Windows: logging out or shutting down** ends the process at once, without saving: tao 0.38 answers `WM_ENDSESSION` with
+  `std::process::exit(0)` and ignores `WM_QUERYENDSESSION` (`event_loop.rs`; read in the source, not tried). Up to 0.8 s of typing
+  may then be missing.
 - **If the AppIndicator library is missing on Linux,** the app checks beforehand (the same four
   file names as `libappindicator-sys` 0.10.0) and only logs one line; the panic remains caught as
   a fallback. Verified under Xvfb with and without the package installed.

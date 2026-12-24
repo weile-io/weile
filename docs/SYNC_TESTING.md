@@ -50,13 +50,18 @@ noch, was vom anderen Gerät kommt. Den richtigen erkennst du in der Ansicht „
 Probiere den Sync nur mit einer Testbibliothek aus …“. Steht dort „Bearbeite dieselbe Notiz nicht auf
 beiden Geräten gleichzeitig“, ist es der alte.
 
+**Erst beide Rechner aktualisieren, dann weitermachen.** Solange auf einem noch der alte Stand läuft, bearbeite
+dieselbe Notiz nicht auf beiden und verbinde keine Geräte neu.
+
 Gebaut wird aus dem Zweig, in dem Etappe 4 liegt: **`claude/eloquent-curie-suhxs3`**, solange er noch nicht
 zusammengeführt ist, danach **`main`**.
 
-**Weg 1: fertige Installer von GitHub.** Im Browser im Repository auf *Actions*, links auf *Bundle*, rechts auf
+**Weg 1: fertige Installer von GitHub.** Dafür musst du bei GitHub angemeldet sein, mit einem Konto, das in dieses
+Repository schreiben darf; ohne das fehlt der Knopf *Run workflow*. Im Browser im Repository auf *Actions*, links auf *Bundle*, rechts auf
 *Run workflow*. Unter *Use workflow from* den Zweig wählen, „Umgebung“ auf `test` lassen, dann der grüne Knopf
 *Run workflow*. Nach dem Lauf liegen unten auf seiner Seite
-`weile-test-Windows` und `weile-test-macOS` zum Herunterladen.
+`weile-test-Windows` und `weile-test-macOS` zum Herunterladen, jeweils als ZIP-Datei. Entpacke sie zuerst (unter
+Windows: Rechtsklick → „Alle extrahieren …“).
 
 - Windows: die `.exe` starten. Warnt SmartScreen, „Weitere Informationen“, dann „Trotzdem ausführen“.
 - Mac: `.dmg` öffnen, „Weile Test“ nach „Programme“ ziehen, starten. macOS weigert sich beim ersten
@@ -333,10 +338,13 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 - **Tun:** Am PC in „Gemeinsam“ oben auf „…“ → „In neuem Fenster öffnen“, am Mac im Hauptfenster. Schritt 12
   kurz wiederholen, dann Schritt 15 (nur den dritten Absatz) und im Notizfenster wählen. Danach im Notizfenster ein Wort
   tippen und das Fenster sofort schließen. Das Fenster noch einmal öffnen, ein Wort tippen, sofort in das Hauptfenster
-  klicken und Weile mit `Strg`/`⌘` + `Q` beenden; wieder starten. Am Mac dasselbe mit vertauschten Rollen.
+  klicken und Weile mit `Strg`/`⌘` + `Q` beenden; wieder starten. Noch zweimal ein Wort tippen und sofort beenden: einmal
+  mit `Strg`/`⌘` + `Q`, während das Notizfenster vorn ist, einmal über das Symbol neben der Uhr (am Mac in der
+  Menüleiste) mit „Beenden“. Am Mac dasselbe mit vertauschten Rollen.
 - **Zu sehen:** Alles wie im Hauptfenster: Text vom anderen Gerät kommt an, die Frage und der Dialog erscheinen. Foto
-  und PDF sind zu sehen, „Öffnen“ geht. Beide Male ist das zuletzt getippte Wort da.
-- **Gesehen:** PC ☐  Mac ☐  Wort nach dem Schließen ☐  nach dem Beenden ☐  ____________________
+  und PDF sind zu sehen, „Öffnen“ geht. Jedes Mal ist das zuletzt getippte Wort da. Dauert das Beenden länger als einen
+  Moment, steht in den Fenstern „Weile wird beendet …“, und sie nehmen nichts mehr an.
+- **Gesehen:** PC ☐  Mac ☐  Wort nach dem Schließen ☐  nach dem Beenden: Hauptfenster ☐  Notizfenster ☐  Symbol ☐  ____________________
 
 ### 18. Papierkorb und Personen
 
@@ -449,7 +457,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ### 29. Bibliothek verschieben
 
-- **Tun:** Am Mac „Speicherort → Verschieben …“ in einen anderen Ordner.
+- **Tun:** Am Mac „Speicherort → Verschieben …“ in einen neuen, leeren Ordner.
 - **Zu sehen:** Sync läuft danach weiter, ohne Code.
 - **Gesehen:** ☐  ______________________________
 

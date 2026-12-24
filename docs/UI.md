@@ -223,6 +223,8 @@ Decided on 06.12.2026, the same on all three platforms:
   document first. Clicking the document header opens the document.
 - Check off directly in the list. The task stays struck through until the view is opened again,
   so a misclick can be undone immediately.
+- What changes elsewhere (another device, a note window, an agent) appears while the view is open; rows stay where they are, new ones
+  are added. While something is being edited in the list, it waits. The trash view follows too.
 - "Done (n)" is collapsed and shows the most recently checked tasks with document and time.
 - Clicking a task in the list opens the document and jumps to it (cursor at the end, brief
   highlight); checking off only happens via the checkbox.
