@@ -1207,6 +1207,7 @@ impl Inner {
 
     /// Hält Knoten und Suche an und wartet auf beide. Nach [`Running::stop`] fasst der Knoten die
     /// Bibliothek nicht mehr an.
+    /// Wartet auch, bis [`forward`] alles gemeldet hat; das liest die Bibliothek: Der Aufrufer hält sie nicht gesperrt.
     async fn stop(&self) {
         let active = {
             let mut state = self.state();
