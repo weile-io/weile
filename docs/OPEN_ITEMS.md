@@ -746,6 +746,12 @@ order; details in the sections named.
 - **Two windows, same line, in the normal app:** the text that was replaced stays marked as open, because there is nothing to choose
   there. If sync is switched on in that library later, all of these appear at once as "changed in two places", even long after. Nothing
   is lost, and choosing the text shown settles each one. Four collisions in one line leave four versions to choose from.
+- **Two windows, no message about replaced text:** once a line was deleted in one window while it was edited in the other, later collisions
+  in that line are not reported any more. The replaced text is in the history.
+- **"Open in new window" from another note window** while the main window could not save that note: the main window gives the note up and
+  no longer retries on its own. The text can be copied, and quitting still asks. Better would be to keep the note there until it is saved.
+- **An empty note can be discarded although it just got its own window:** new note, then a double click on "Open in new window", if both
+  answers arrive within a few milliseconds. Seen only in a test with simulated times; nothing typed is lost.
 - **Reminders:** once per device and due date. A build before stage 4 used afterwards on the same library, or a computer with
   such a build that joins, reminds once more, in one collective message, because it does not know the new record of what was sent. The same after
   restoring a backup from before the reminder, as always.
