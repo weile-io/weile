@@ -31,6 +31,7 @@ import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
 import { ADOPT_PAUSE_MS, markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
+import { documentNotFound } from '../lib/questions';
 import { formatDay, localTimeZone } from '../lib/time';
 import { applySteps, asShown, editBlock, holdScroll, isBusy, renameDoubles, watchDrag } from './adopt';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
@@ -73,6 +74,8 @@ interface Props {
   onLive?: (editor: LiveEditor | null) => void;
   /** Das Speichern beim Schließen des Editors scheiterte; der Text steht danach nirgends mehr. */
   onLost?: (text: string) => void;
+  /** Das Speichern ergab: Die Notiz ist endgültig gelöscht. */
+  onGone?: () => void;
   /** Wird mit einer Funktion belegt, die den Text liefert, solange er nicht gespeichert ist. */
   unsavedRef?: { current: (() => string | null) | null };
   autoFocus?: boolean;
@@ -157,6 +160,7 @@ export function Editor({
   onAdopted,
   onLive,
   onLost,
+  onGone,
   unsavedRef,
   autoFocus,
   editable = true,
@@ -197,8 +201,8 @@ export function Editor({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirty = useRef(false);
   const gone = useRef(false);
-  const cbs = useRef({ onSaved, onError, onMerged, onAdopted, onLost });
-  cbs.current = { onSaved, onError, onMerged, onAdopted, onLost };
+  const cbs = useRef({ onSaved, onError, onMerged, onAdopted, onLost, onGone });
+  cbs.current = { onSaved, onError, onMerged, onAdopted, onLost, onGone };
 
   // Wovon die nächste Speicherung ausgeht (lib/editBase). Der leere Absatz, den BlockNote für eine leere Notiz anlegt,
   // steht in keiner Bibliothek und gehört nicht dazu: Er ist neu, sobald gespeichert wird.
@@ -324,7 +328,8 @@ export function Editor({
     } catch (e) {
       dirty.current = true;
       markFailed(`doc:${documentId}`);
-      cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
+      if (documentNotFound(e)) cbs.current.onGone?.();
+      else cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
     }
   };
 

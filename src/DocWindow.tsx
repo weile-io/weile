@@ -8,6 +8,7 @@ import { LibraryReplaced } from './components/LibraryReplaced';
 import { useAttachmentHost } from './lib/attachmentState';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { flushAll, unsavedTexts } from './lib/pendingSaves';
+import { documentNotFound } from './lib/questions';
 import { answerQuit, isQuitKey } from './lib/quit';
 import { t, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
@@ -34,6 +35,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const [title, setTitle] = useState<string>('');
   const replaced = useLibraryReplaced(base);
   const [covered, setCovered] = useState(false);
+  const [missing, setMissing] = useState(false);
 
   // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
   // Dieses Fenster hört die eigene Meldung mit; `echoes` zählt, wie viele noch kommen.
@@ -60,7 +62,8 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   useEffect(() => {
     base.getDocument(id).then(
       (d) => setTitle(documentLabel(d)),
-      (e) => setError(t('Notiz konnte nicht geladen werden: {e}', { e: String(e) })),
+      // Ist sie endgültig gelöscht, sagt es die Ansicht darunter.
+      (e) => documentNotFound(e) || setError(t('Notiz konnte nicht geladen werden: {e}', { e: String(e) })),
     );
   }, [base, id]);
   useEffect(() => {
@@ -136,9 +139,11 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
         </span>
         <span className="wl-docwindow__title">{title}</span>
         <span className="wl-spacer" />
-        <button type="button" className="wl-btn wl-btn--quiet" onClick={() => void toMain()}>
-          {t('Im Hauptfenster öffnen')}
-        </button>
+        {!missing && (
+          <button type="button" className="wl-btn wl-btn--quiet" onClick={() => void toMain()}>
+            {t('Im Hauptfenster öffnen')}
+          </button>
+        )}
       </header>
       {error && (
         <div className="wl-error" role="alert">
@@ -165,6 +170,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
         onClose={onClose}
         isEcho={isEcho}
         onCover={setCovered}
+        onMissing={setMissing}
       />
       {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
     </div>

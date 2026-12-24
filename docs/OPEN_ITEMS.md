@@ -701,8 +701,6 @@ order; details in the sections named.
 - **Seen in the trial run, not changed:**
   - On the device that deleted for good, a question cannot name the note, because the title is gone there. It says so and gives the
     time of the deletion; two notes deleted within the same minute look the same. The message afterwards only counts them.
-  - Whoever types on while a note is deleted for good elsewhere sees the notice with "Copy text" and, besides, the raw error
-    "Not found: document …".
   - Typing several times in a place that is already in conflict can give several versions of the same device to choose from.
   - The same calendar added on both devices becomes one; the device whose subscription goes shows no events until its next
     fetch (up to 30 minutes, or "Fetch now").
@@ -749,7 +747,7 @@ order; details in the sections named.
   The focus is lost if the row with the cursor was removed there. A field changed again during a save while the window
   closes abruptly can leave one own older value to choose from. Spaces around an email address stay until the field is left.
 - **Text kept after a failed save:** in a note window, "Copy text" does not release it if the note was deleted for good
-  elsewhere, so "Open in main window" keeps refusing (closing works). "Connect to a device" refuses while such text exists and offers
+  elsewhere (closing works). "Connect to a device" refuses while such text exists and offers
   no "Discard". Typing during a slow save can show "could not be saved" although it was. Moving a note to the trash in a
   note window closes it without asking (unverified). No tests for the reset after a refused move to the main window and for
   the order of saving and checking.

@@ -363,6 +363,57 @@ describe('Endgültig gelöscht', () => {
     expect([unsavedTexts(), view.errors, saveState()]).toEqual([[], [], 'saved']);
   });
 
+  it.each(['Text', 'Titel'])('weitergetippt, bevor das Ereignis kommt (%s): der Hinweis statt einer rohen Fehlermeldung', async (where) => {
+    const id = await note(api, [p('a')], 'Alt');
+    const view = await openNote(api, id);
+    await api.trash(id);
+    await api.purge(id);
+    if (where === 'Titel') fireEvent.change(title(), { target: { value: 'Neu' } });
+    else {
+      view.editor().cursor('a');
+      view.editor().type(' hier');
+    }
+    await pass(2000);
+    expect(screen.getByText(/endgültig gelöscht/)).toBeInTheDocument();
+    expect(view.errors).toEqual([]);
+    expect(unsavedTexts()).toEqual([where === 'Titel' ? { title: 'Neu', text: '' } : { title: 'Alt', text: 'a hier' }]);
+    expect(screen.getByRole('button', { name: 'Text kopieren' })).toBeInTheDocument();
+  });
+
+  it.each(['Text', 'Titel'])('sie ist beim Speichern schon verlassen (%s): Die Meldung sagt es in Worten', async (where) => {
+    const id = await note(api, [p('a')], 'Alt');
+    const view = await openNote(api, id);
+    await api.trash(id);
+    await api.purge(id);
+    if (where === 'Titel') fireEvent.change(title(), { target: { value: 'Neu' } });
+    else {
+      view.editor().cursor('a');
+      view.editor().type(' hier');
+    }
+    view.unmount();
+    await pass(2000);
+    expect(view.errors).toEqual([
+      `„${where === 'Titel' ? 'Neu' : 'Alt'}“ wurde inzwischen endgültig gelöscht. Deine letzte Eingabe ließ sich nicht speichern. Weile hat sie noch, aber nur bis zum Beenden.`,
+    ]);
+    expect(unsavedTexts()).toHaveLength(1);
+  });
+
+  it('im Notizfenster: kein „Im Hauptfenster öffnen“ und kein roher Fehler, auch nicht beim Öffnen', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    const win = render(<DocWindow api={api} id={id} onClose={() => {}} />);
+    await pass(300);
+    expect(screen.getByRole('button', { name: 'Im Hauptfenster öffnen' })).toBeInTheDocument();
+    await purgeThere(id);
+    await pass(100);
+    expect(screen.queryByRole('button', { name: 'Im Hauptfenster öffnen' })).toBeNull();
+    win.unmount();
+    render(<DocWindow api={api} id={id} onClose={() => {}} />);
+    await pass(300);
+    expect(screen.getByText(/endgültig gelöscht/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Im Hauptfenster öffnen' })).toBeNull();
+    expect(document.querySelector('.wl-error')).toBeNull();
+  });
+
   it('nur der Titel war noch offen: auch er lässt sich kopieren', async () => {
     const id = await note(api, [p('a')], 'Alt');
     await openNote(api, id);

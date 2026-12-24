@@ -4,7 +4,7 @@ import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ConflictButton, useConflicts } from '../components/ConflictDialog';
 import { ContextSidebar } from '../components/ContextSidebar';
-import { CopyUnsaved, LostText, useLost } from '../components/CopyUnsaved';
+import { CopyUnsaved, keptText, LostText, useLost } from '../components/CopyUnsaved';
 import { DecideLine } from '../components/DecideDialog';
 import { useEventNotes } from '../components/eventNotes';
 import { useForeignHint } from '../components/ForeignHint';
@@ -18,6 +18,7 @@ import { hasFiles } from '../lib/attachments';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
 import { overtaken, type OwnChoice } from '../lib/conflicts';
+import { documentNotFound, objectTitle } from '../lib/questions';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 import { isPending, keepLost, markFailed, markPending, markSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
@@ -69,6 +70,8 @@ interface Props {
   isEcho?: () => boolean;
   /** Über der Ansicht liegt ein Dialog: Darunter ist nichts zu bedienen. */
   onCover?: (covered: boolean) => void;
+  /** Meldet, ob sie endgültig gelöscht ist. */
+  onMissing?: (missing: boolean) => void;
 }
 
 interface PastState {
@@ -78,8 +81,6 @@ interface PastState {
   /** In diesem Schritt entfernte Blöcke; stehen durchgestrichen an ihrer alten Stelle in `blocks`. */
   removed: string[];
 }
-
-const notFound = (e: unknown) => /Nicht gefunden: Dokument|Not found: Document/.test(String(e));
 
 /** „KI“, wenn ein Agent das Dokument angelegt oder geändert hat (Einzelheiten im Tooltip). */
 export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 'agentChangedAt' | 'createdAt'> }) {
@@ -99,11 +100,12 @@ export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onRestored, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onRestored, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover, onMissing }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
   const [missing, setMissing] = useState(false);
+  useEffect(() => onMissing?.(missing), [missing, onMissing]);
   const lost = useLost(id);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
@@ -230,7 +232,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       })
       .catch((e) => {
         if (!alive) return;
-        if (notFound(e)) setMissing(true);
+        if (documentNotFound(e)) setMissing(true);
         else onError(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
       });
     return () => {
@@ -244,6 +246,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   }, [api, id, onError, load, show]);
 
   const gone = useRef(false);
+  /** Das Speichern ergab: Sie ist endgültig gelöscht. Ist die Ansicht noch da, zeigt sie es selbst. */
+  const onGone = useCallback(() => {
+    if (!gone.current) return setMissing(true);
+    onError(`${t('„{title}“ wurde inzwischen endgültig gelöscht.', { title: objectTitle(titleRef.current, 'document') })} ${keptText(inNoteWindow)}`);
+  }, [onError, inNoteWindow]);
   const flushTitle = useCallback((): Promise<void> => {
     if (titleTimer.current) clearTimeout(titleTimer.current);
     titleTimer.current = null;
@@ -276,11 +283,12 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           pendingTitle.current ??= next;
           markFailed(`title:${id}`);
         }
-        onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
+        if (documentNotFound(e)) onGone();
+        else onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
       });
     titleSaving.current = saving;
     return trackSave(saving, id);
-  }, [api, id, onError, loadConflicts, anyConflicts]);
+  }, [api, id, onError, onGone, loadConflicts, anyConflicts]);
   flushTitleRef.current = flushTitle;
 
   useEffect(() => {
@@ -346,7 +354,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       }
     } catch (e) {
       if (gone.current) return;
-      if (notFound(e)) setMissing(true);
+      if (documentNotFound(e)) setMissing(true);
       else stale.current = true; // beim nächsten Anlass noch einmal
     } finally {
       looking.current = false;
@@ -522,7 +530,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       show(await load());
       then();
     } catch (e) {
-      if (notFound(e)) setMissing(true);
+      if (documentNotFound(e)) setMissing(true);
       else onError(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
     }
   };
@@ -800,6 +808,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               onMerged={onMerged}
               onAdopted={onAdopted}
               onLive={onLive}
+              onGone={onGone}
               onLost={(text) => {
                 keepLost({ title: titleRef.current, text }, id);
                 // Zu speichern ist davon nichts mehr; der nächste Editor derselben Notiz hat vielleicht schon Neues.
