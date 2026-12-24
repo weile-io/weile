@@ -884,6 +884,13 @@ async fn the_trash_reports_a_changed_number_of_conflicts() {
     b.handle.listen_any(super::super::EVENT_CHANGED, move |_| {
         *count.lock().unwrap() += 1;
     });
+    // Zu welchem Termin es eine Notiz gibt, ändert sich nur mit einer Notiz.
+    let events = Arc::new(Mutex::new(0));
+    let count = events.clone();
+    b.handle
+        .listen_any(crate::calendar::EVENT_CHANGED, move |_| {
+            *count.lock().unwrap() += 1;
+        });
     let commands = [
         ("trash", &doc),
         ("restore", &doc),
@@ -903,6 +910,7 @@ async fn the_trash_reports_a_changed_number_of_conflicts() {
     )
     .unwrap_err();
     assert_eq!(*reported.lock().unwrap(), 4);
+    assert_eq!(*events.lock().unwrap(), 2);
 }
 
 /// Ruft den Befehl auf; danach wissen es alle Fenster: Person `""`, Notiz ihre Kennung.

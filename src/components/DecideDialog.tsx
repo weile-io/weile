@@ -119,9 +119,8 @@ interface LineProps {
 }
 
 /**
- * In der Kopfzeile der Notiz oder Person: was dort zu entscheiden ist, sonst die Notizen zum
- * selben Termin. Der Platz ist immer frei gehalten, damit nichts rückt,
- * wenn etwas kommt oder geht. Ist wenig da, steht nur die kurze Form auf dem Knopf.
+ * In der Kopfzeile der Notiz oder Person: was dort zu entscheiden ist, sonst die Notizen zum selben Termin. Der Platz ist
+ * immer frei gehalten, damit nichts rückt, wenn etwas kommt oder geht. Ist wenig da, steht nur die kurze Form auf dem Knopf.
  */
 export function DecideLine({ conflicts, onConflicts, question, onQuestion, eventNotes = [], onOpen }: LineProps) {
   if (!conflicts && !question && !eventNotes.length) return <span className="wl-decide" />;
@@ -136,14 +135,15 @@ export function DecideLine({ conflicts, onConflicts, question, onQuestion, event
         ? [ask, t('Löschfrage')]
         : conflicts
           ? [changed, tn(conflicts, '{n} Stelle', '{n} Stellen')]
-          : [t('Zu diesem Termin gibt es {n} Notizen', { n: total }), t('{n} Notizen', { n: total })];
+          : [t('Zu diesem Termin gibt es {n} Notizen', { n: total }), t('Termin: {n}', { n: total })];
+  const about = toDecide ? short : t('{n} Notizen zum Termin', { n: total });
   // Was zu entscheiden ist, geht vor; die Notizen zum Termin stehen dann mit im Menü.
   const items = [
     ...(question ? [{ label: ask, run: onQuestion }] : []),
     ...(conflicts ? [{ label: changed, run: () => onConflicts(null) }] : []),
     ...eventNotes.map((m) => {
-      const name = m.title.trim() ? `${m.title.trim()} · ${documentWhen(m)}` : documentWhen(m);
-      return { label: toDecide ? t('Zum selben Termin: {title}', { title: name }) : name, run: () => onOpen?.(m.id) };
+      const [title, when] = [m.title.trim(), documentWhen(m)];
+      return { label: toDecide ? t('Zum Termin: {title}', { title: title || when }) : title || when, note: title ? when : undefined, run: () => onOpen?.(m.id) };
     }),
   ];
   const label = (
@@ -157,7 +157,7 @@ export function DecideLine({ conflicts, onConflicts, question, onQuestion, event
       <span className={toDecide ? 'wl-conflicts' : 'wl-conflicts wl-conflicts--calm'} role="group" aria-label={toDecide ? t('Zu entscheiden') : t('Notizen zum Termin')}>
         <span className="wl-conflicts__long">{long}</span>
         {items.length > 1 || !toDecide ? (
-          <Menu className="wl-btn wl-btn--small" label={`${t('Ansehen')}: ${short}`} items={items}>
+          <Menu className="wl-btn wl-btn--small" label={`${t('Ansehen')}: ${about}`} items={items}>
             {label}
           </Menu>
         ) : (

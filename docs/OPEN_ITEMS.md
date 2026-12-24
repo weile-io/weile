@@ -692,8 +692,9 @@ order; details in the sections named.
   3. The dialog for conflicts: built (ARCHITECTURE 6.21f), not tested on real devices; see 2k for the per-field
      question. The one for deletion questions: built (6.21g), not tested on real devices.
   4. The hint in the attachment block (spec 4.8), "back from the trash" and several notes for one appointment: built
-     (6.21h), not tested on real devices. The hint cannot say whether the other device has the file, and stays at
-     "being loaded" if there is no space for it.
+     (6.21h), not tested on real devices. The hint cannot say whether the other device has the file. If
+     there is no space for it here, the connection ends with an error (shown in the view "Sync") and is tried again at
+     growing intervals, up to a minute; the hint then changes between "being loaded" and "missing" without the reason.
   5. Repair stage 3, "take <device>'s state", for entries that still differ after a check. Left out
      of stage 4 (user decision V4, 22.12.2026): the message, the diagnostic and joining again stay.
 

@@ -469,7 +469,7 @@ test('Anhang kommt an, während darunter getippt wird: Er erscheint, die Zeile b
   await page.getByRole('button', { name: 'Timeline', exact: true }).click();
   await page.getByText('Fehlende Dateien').first().click();
   const hints = page.locator('.wl-file__missing');
-  await expect(hints).toHaveText(Array(2).fill('Diese Datei fehlt auf diesem Gerät. Hat „Mac“ sie, wird sie geladen, sobald beide Geräte verbunden sind.'));
+  await expect(hints).toHaveText(Array(2).fill('Fehlt hier noch. Liegt die Datei auf „Mac“, kommt sie, sobald beide Geräte verbunden sind.'));
   const row = page.locator('.wl-editor .bn-block[data-id="unten-1"] .bn-inline-content');
   await row.click();
   await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('.bn-editor'));
@@ -503,7 +503,7 @@ for (const width of [480, 700, 1200])
       await api.setTitle(other.id, 'Protokoll der gemeinsamen Planung für das nächste Vierteljahr mit allen Beteiligten');
       for (const id of [[...api.openDocuments.keys()][0], other.id]) await api.linkEventNote(cal, 'u', 0, id);
     });
-    const button = page.getByRole('button', { name: 'Ansehen: 2 Notizen' });
+    const button = page.getByRole('button', { name: 'Ansehen: 2 Notizen zum Termin' });
     await expect(button).toBeVisible();
     await page.waitForTimeout(300);
     expect([(await page.locator('.wl-doc__toolbar').boundingBox())!.height, (await item.boundingBox())!.y]).toEqual(before);
@@ -516,3 +516,76 @@ for (const width of [480, 700, 1200])
     await page.getByRole('menuitem').click();
     await expect(page.getByLabel('Titel', { exact: true })).toHaveValue(/^Protokoll/);
   });
+
+for (const width of [480, 1200])
+  for (const [kind, n] of [['image', 3], ['video', 2]] as const)
+    for (const scrolled of [false, true])
+      test(`Zustand der Geräte wechselt, während unter ${n} × ${kind} getippt wird: 0 px (${width} px, ${scrolled ? 'geblättert' : 'am Anfang'})`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto('/');
+        await page.evaluate(
+          async ([kind, n, scrolled]) => {
+            const api = (window as unknown as Win).__weileApi;
+            const line = (id: string) => ({ id, type: 'paragraph', props: {}, content: [{ type: 'text', text: id, styles: {} }], children: [] });
+            const blocks = [];
+            for (let i = 0; i < n; i++) {
+              const { url, attachment } = await api.addAttachment(new File([`Datei ${i}`], `Datei ${i}`));
+              api.testing.attachmentAway(attachment.hash);
+              blocks.push({ id: `d${i}`, type: kind, props: { url, name: `Datei ${i}`, caption: '' }, children: [] });
+            }
+            const { id } = await api.createDocument('Europe/Berlin');
+            await api.setTitle(id, 'Fehlende Dateien');
+            await api.saveDocument(id, [...blocks, line('zeile'), ...Array.from({ length: scrolled ? 40 : 0 }, (_, i) => line(`unten-${i}`))]);
+          },
+          [kind, n, scrolled] as const,
+        );
+        await put(page, { peers: [peer({ connected: false })] });
+        await page.getByRole('button', { name: 'Personen', exact: true }).click();
+        await page.getByRole('button', { name: 'Timeline', exact: true }).click();
+        await page.getByText('Fehlende Dateien').first().click();
+        const hints = page.locator('.wl-file__missing');
+        await expect(hints).toHaveCount(n);
+        const row = page.locator('.wl-editor .bn-block[data-id="zeile"] .bn-inline-content');
+        await row.click();
+        await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('.bn-editor'));
+        await page.keyboard.press('End');
+        if (scrolled) await page.evaluate(() => scrollTo(0, 150));
+        const top = (await row.boundingBox())!.y;
+        for (const [peers, text] of [
+          [[peer({ fetchingFiles: true })], 'Gerade werden'],
+          [[peer()], 'fehlt auf diesem'],
+          [[peer({ connected: false })], 'Liegt die Datei'],
+        ] as const) {
+          await put(page, { peers: [...peers] });
+          await expect(hints.first()).toContainText(text);
+          await page.keyboard.type('x');
+          expect([text, (await row.boundingBox())!.y - top]).toEqual([text, 0]);
+        }
+        if (!scrolled) return;
+        // Ein anderer Name kann mehr Zeilen brauchen: Dann blättert die Ansicht mit.
+        await put(page, { peers: [peer({ connected: false, name: 'Rechner im Arbeitszimmer '.repeat(8) })] });
+        await expect(hints.first()).toContainText('Arbeitszimmer');
+        expect((await row.boundingBox())!.y).toBeCloseTo(top, 0);
+      });
+
+test('Zwei Notizen zum Termin bei 1280 px: Die übrigen Knöpfe behalten ihre Beschriftung, das Datum im Menü ist ganz zu sehen', async ({ page }) => {
+  await openNote(page);
+  await page.evaluate(async () => {
+    const api = (window as unknown as Win).__weileApi;
+    const other = await api.createDocument('Europe/Berlin');
+    await api.setTitle(other.id, 'Protokoll der gemeinsamen Planung für das nächste Vierteljahr mit allen Beteiligten');
+    for (const id of [[...api.openDocuments.keys()][0], other.id]) await api.linkEventNote('k', 'u', 0, id);
+  });
+  const bar = page.locator('.wl-doc__toolbar');
+  await expect(bar.getByText('Termin: 2')).toBeVisible();
+  for (const name of ['Zurück', 'Historie', 'Schließen']) expect((await bar.getByText(name, { exact: true }).boundingBox())!.width).toBeGreaterThan(30);
+  for (const width of [1280, 480]) {
+    await page.setViewportSize({ width, height: 800 });
+    await bar.getByRole('button', { name: 'Ansehen: 2 Notizen zum Termin' }).click();
+    const [note, menu] = [page.locator('.wl-menu__note'), page.getByRole('menu')];
+    expect(await note.evaluate((x) => x.scrollWidth <= x.clientWidth)).toBe(true);
+    const [a, b] = [(await note.boundingBox())!, (await menu.boundingBox())!];
+    expect(a.x + a.width).toBeLessThanOrEqual(b.x + b.width);
+    await page.keyboard.press('Escape');
+  }
+});

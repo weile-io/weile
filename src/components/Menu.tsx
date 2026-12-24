@@ -5,6 +5,8 @@ export interface MenuItem {
   run: () => void;
   /** Kurzer Hinweis rechts, z. B. ein Tastenkürzel. */
   hint?: string;
+  /** Zusatz rechts, der nie gekürzt wird. */
+  note?: string;
   danger?: boolean;
 }
 
@@ -98,6 +100,7 @@ export function Menu({ label, items, children = '…', className = 'wl-btn wl-bt
               }}
             >
               <span>{item.label}</span>
+              {item.note && <span className="wl-menu__note">{item.note}</span>}
               {item.hint && <kbd>{item.hint}</kbd>}
             </button>
           ))}

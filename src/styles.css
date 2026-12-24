@@ -476,6 +476,7 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-menu__list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 240px; padding: 4px; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg); }
 .wl-menu__item { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 32px; padding: 0 10px; border: none; border-radius: 5px; background: transparent; font-size: 14px; text-align: left; white-space: nowrap; }
 .wl-menu__item:hover, .wl-menu__item:focus-visible { background: var(--subtle); color: var(--ink); outline: none; }
+.wl-menu__note { flex: none; color: var(--muted); }
 .wl-menu__item--danger { color: var(--danger); }
 .wl-menu__item--danger:hover, .wl-menu__item--danger:focus-visible { background: var(--danger); color: #fff; }
 @media (max-width: 700px) { .wl-nav { margin-left: 0; flex-wrap: wrap; min-width: 0; } .wl-nav__item { padding: 0 8px; } }
@@ -526,7 +527,10 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-file--pending { color: var(--muted); font-style: italic; }
 .wl-file__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wl-file__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.wl-file__missing { margin: 0; }
+.wl-file__missing { margin: 0; display: grid; }
+.wl-file__missing > *, .wl-file__missing::before, .wl-file__missing::after { grid-area: 1 / 1; }
+.wl-file__missing::before { content: attr(data-loading); visibility: hidden; }
+.wl-file__missing::after { content: attr(data-away); visibility: hidden; }
 .wl-file__pdf.wl-file__pdf--missing { display: flex; align-items: center; justify-content: center; padding: 16px; text-align: center; background: var(--bg); }
 .wl-media--missing { width: 100% !important; }
 .wl-media--missing > .bn-visual-media-wrapper, .wl-media--missing > audio { display: none !important; }
@@ -804,9 +808,9 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-conflicts--calm { color: var(--ink-2); }
 .wl-conflicts--calm .wl-btn { border-color: var(--line-strong); border-left-width: 1px; }
 .wl-doc__toolbar .wl-conflicts .wl-menu__list { max-width: min(360px, calc(100vw - 100px)); }
-.wl-conflicts .wl-menu__item > span { overflow: hidden; text-overflow: ellipsis; }
-/* Dafür stehen in der Notiz so lange nur die Symbole der übrigen Knöpfe da. */
-.wl-doc__toolbar:has(.wl-conflicts) .wl-tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.wl-conflicts .wl-menu__item > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+/* Ist etwas zu entscheiden, stehen in der Notiz so lange nur die Symbole der übrigen Knöpfe da. */
+.wl-doc__toolbar:has(.wl-conflicts:not(.wl-conflicts--calm)) .wl-tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .wl-person-page__head { flex-wrap: nowrap; }
 .wl-person-page__head > h1 { min-width: 0; }
 .wl-person-page__head > .wl-btn { flex: none; }

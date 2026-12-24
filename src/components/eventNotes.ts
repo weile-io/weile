@@ -4,9 +4,11 @@ import type { DocumentMeta, WeileApi } from '../api/types';
 /** So lange werden Meldungen gesammelt, bevor neu gelesen wird. */
 const COLLECT_MS = 300;
 
-/** Die anderen Notizen zum Termin dieser Notiz; gelesen, sobald sie dasteht (`ready`), und wenn sich anderswo etwas ändert. */
-export function useEventNotes(api: WeileApi, id: string, ready: boolean): DocumentMeta[] {
+/** Die anderen Notizen zum Termin von `doc`; gelesen, sobald sie dasteht, und wenn sich anderswo etwas ändert. */
+export function useEventNotes(api: WeileApi, id: string, doc: { deletedAt: number | null } | null): DocumentMeta[] {
   const [notes, setNotes] = useState<DocumentMeta[]>([]);
+  const ready = doc !== null;
+  const trashed = ready && doc.deletedAt !== null;
   const asked = useRef(0);
   const read = useCallback(() => {
     const mine = ++asked.current;
@@ -25,14 +27,15 @@ export function useEventNotes(api: WeileApi, id: string, ready: boolean): Docume
         read();
       }, COLLECT_MS);
     };
-    // In den Papierkorb und zurück meldet nur `sync-changed`, auch ohne Abgleich.
-    const offs = [api.onCalendarChanged(soon), api.onDocumentsChanged(soon), api.onSyncChanged(soon)];
+    // Beim eigenen Speichern kommen `sync-changed` und die eigene Kennung: Daran ändert sich hier nichts. Papierkorb und
+    // Zurückholen auf diesem Gerät meldet `calendar-changed`.
+    const offs = [api.onCalendarChanged(soon), api.onDocumentsChanged((changed) => changed !== id && soon())];
     return () => {
       asked.current++;
       clearTimeout(later);
       offs.forEach((off) => off());
     };
-  }, [api, ready, read]);
+  }, [api, id, ready, trashed, read]);
   useEffect(() => () => setNotes([]), [id]);
   return notes;
 }

@@ -188,7 +188,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     },
   });
   const { load: loadConflicts, any: anyConflicts } = conflicts;
-  const eventNotes = useEventNotes(api, id, doc !== null);
+  const eventNotes = useEventNotes(api, id, doc);
   const pane = useRef<HTMLElement>(null);
 
   /** Der einzige Weg, einen Stand zu laden, den der Editor danach zeigt. */

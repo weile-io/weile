@@ -6,6 +6,9 @@ import { isTrashed, NOT_FOUND, objectTitle } from '../lib/questions';
 
 const same = (a: SyncObject, b: SyncObject) => a.kind === b.kind && a.id === b.id;
 
+/** Neben anderen steht von einem langen Titel nur der Anfang. */
+const shorten = (title: string) => (title.length > 40 ? `${title.slice(0, 39).trimEnd()}…` : title);
+
 /** „Geändert oder wiederhergestellt“: Was von beidem es war, sagt der Abgleich nicht. */
 function restoredText(list: SyncNotice[]): string {
   const [{ title, object, device }] = list;
@@ -16,9 +19,14 @@ function restoredText(list: SyncNotice[]): string {
       ? t('„{title}“ ist aus dem Papierkorb zurück: auf {device} geändert oder wiederhergestellt.', { ...it, device: device! })
       : t('„{title}“ ist aus dem Papierkorb zurück.', it);
   }
+  const names = list.map((x) => shorten(objectTitle(x.title, x.object.kind)));
+  const [a, b, c] = names;
+  // Ab vier sind es immer mehrere „weitere“: Das passt für Notizen und Personen.
+  const who =
+    names.length === 2 ? t('„{a}“ und „{b}“', { a, b }) : names.length === 3 ? t('„{a}“, „{b}“ und „{c}“', { a, b, c }) : t('„{a}“, „{b}“ und {n} weitere', { a, b, n: names.length - 2 });
   return cause
-    ? t('{n} Notizen oder Personen sind aus dem Papierkorb zurück: auf einem anderen Gerät geändert oder wiederhergestellt.', { n: list.length })
-    : t('{n} Notizen oder Personen sind aus dem Papierkorb zurück.', { n: list.length });
+    ? t('{who} sind aus dem Papierkorb zurück: auf einem anderen Gerät geändert oder wiederhergestellt.', { who })
+    : t('{who} sind aus dem Papierkorb zurück.', { who });
 }
 
 /** Was seit dem letzten Wegklicken zurückkam, in einer Meldung. */
@@ -35,28 +43,31 @@ export function useRestored(api: WeileApi, onOpen: (o: SyncObject) => void, onEr
       }),
     [api],
   );
+  const drop = useCallback((o: SyncObject) => setList((l) => l.filter((x) => !same(x.object, o))), []);
   const open = async ({ object, title }: SyncNotice) => {
+    const away = (text: string) => {
+      drop(object);
+      setGone(text);
+    };
     const it = { title: objectTitle(title, object.kind) };
     let trashed: boolean;
     try {
       trashed = await isTrashed(api, object);
     } catch (e) {
       if (!NOT_FOUND.test(String(e))) return onError(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
-      return setGone(t('„{title}“ wurde inzwischen endgültig gelöscht.', it));
+      return away(t('„{title}“ wurde inzwischen endgültig gelöscht.', it));
     }
-    if (trashed) return setGone(t('„{title}“ liegt inzwischen wieder im Papierkorb.', it));
-    setList([]);
+    if (trashed) return away(t('„{title}“ liegt inzwischen wieder im Papierkorb.', it));
+    drop(object);
     onOpen(object);
   };
   return {
     text: gone ?? (list.length ? restoredText(list) : null),
     /** Nur bei einer; mehrere stehen wieder, wo sie waren. */
     open: list.length === 1 && gone === null ? () => void open(list[0]) : null,
-    close: () => {
-      setList([]);
-      setGone(null);
-    },
+    /** Was inzwischen noch zurückkam, steht danach da. */
+    close: () => (gone === null ? setList([]) : setGone(null)),
     /** Hier wieder in den Papierkorb gelegt. */
-    drop: useCallback((o: SyncObject) => setList((l) => l.filter((x) => !same(x.object, o))), []),
+    drop,
   };
 }

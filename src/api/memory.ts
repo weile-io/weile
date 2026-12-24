@@ -170,7 +170,7 @@ export interface MemoryApiExtras {
   triggerQuickNote: (at: number) => void;
   triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced') => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
   /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
@@ -1048,12 +1048,14 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const e = get(id);
       setDeleted(e, clock());
       emit('sync-changed');
+      emit('calendar-changed');
       return metaOf(e);
     },
     async restore(id) {
       const e = get(id);
       setDeleted(e, null);
       emit('sync-changed');
+      emit('calendar-changed');
       return metaOf(e);
     },
     async listTrash() {

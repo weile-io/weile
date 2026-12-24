@@ -487,16 +487,18 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
   history is open the change waits until it is closed. The person page does the same field by field; only the
   field with the cursor waits for the second.
 - **An attachment whose file is missing here** says so in its block (image, video, audio, PDF, text, file), and "Open"
-  is disabled. Weile does not know whether the other device has the file, so it never promises it: "Files are being
-  loaded from "Mac" right now …" while that happens, "If "Mac" has it, it will be loaded as soon as both devices are
-  connected." while it is away, and nothing more if the sync is paused or off. When the file arrives, only this block
-  changes, and the line with the cursor stays where it is. Without pairing the block shows its error as before.
+  is disabled. Weile does not know whether the other device has the file, so it never promises it: "Not here yet.
+  Files are being loaded from "Mac" right now …" while that happens, "Not here yet. If the file is on "Mac", it will
+  arrive once both devices are connected." while it is away, and only "This file is missing on this device." if nothing
+  suggests that it will come. The block keeps room for the longest of these, so nothing moves when the text changes. When
+  the file arrives, only this block changes, and the line with the cursor stays where it is. Without pairing the block shows its error as before.
 - **Back from the trash:** if an edit or "Restore" elsewhere brings a note or person back, the main window says it once,
-  with "Open"; several share one notice with their number. It waits behind a notice about a deletion question. If
+  with "Open"; several share one notice that names them ("Camping", "Moving" and 3 more; up to three all by name), without "Open". It waits behind a notice about a deletion question. If
   the note is gone again before "Open", the notice says so instead of showing an error.
 - **Several notes for one appointment:** "There are 2 notes for this event" in the toolbar of each, with a menu that
   opens the others; also without pairing and in the normal app. It uses the place of "to decide" (7c4 has the right
-  column, which is missing beside a second note), so nothing moves. If there is something to decide, that is shown and the
+  column, which is missing beside a second note), so nothing moves; where the
+  labels of the other buttons need the room, it is short ("Event: 2"). If there is something to decide, that is shown and the
   notes are in the same menu.
 - A window that still shows a replaced library says so at the bottom, with "Reload" and, if text is
   unsaved, "Copy text". Not a dialog, so the text stays readable.

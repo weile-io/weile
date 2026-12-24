@@ -46,6 +46,7 @@ const asked = () => api.calls.filter((c) => c.startsWith('attachmentState:')).le
 const KINDS: Kind[] = ['image', 'video', 'audio', 'pdf', 'textFile', 'file'];
 /** Hier merkt der Browser selbst, dass etwas fehlt. */
 const LOADED: string[] = ['image', 'video', 'audio'];
+const SOON = 'Fehlt hier noch.';
 const MISSING = 'Diese Datei fehlt auf diesem Gerät.';
 const hint = (id: string) => el(id).querySelector('.wl-file__missing')?.textContent ?? '';
 const fail = (id: string) => fireEvent.error(media(id));
@@ -97,7 +98,7 @@ describe.each([
     expect(hint('da')).toBe('');
     putPeer({ fetchingFiles: true });
     await pass(500);
-    for (const k of KINDS) expect([k, hint(k)]).toEqual([k, `${MISSING} Gerade werden Dateien von „Mac“ geladen …`]);
+    for (const k of KINDS) expect([k, hint(k)]).toEqual([k, `${SOON} Gerade werden Dateien von „Mac“ geladen …`]);
 
     const editor = editorIn();
     editor.cursor('a', 2);
@@ -110,7 +111,7 @@ describe.each([
       await arrive(urls[k]);
       if (LOADED.includes(k)) {
         // Erst wenn sie geladen ist, geht der Hinweis: So springt nichts zweimal.
-        expect([k, hint(k)]).toEqual([k, expect.stringContaining(MISSING)]);
+        expect([k, hint(k)]).toEqual([k, expect.stringContaining(SOON)]);
         expect(media(k).getAttribute('src')).toBe(address(urls[k]));
         load(k);
       }
@@ -181,8 +182,8 @@ describe('Worte', () => {
   });
   const loading = 'Gerade werden Dateien von „Mac“ geladen …';
   const loadingAny = 'Gerade werden Dateien von einem anderen Gerät geladen …';
-  const away = 'Hat „Mac“ sie, wird sie geladen, sobald beide Geräte verbunden sind.';
-  const awayAny = 'Hat eins deiner anderen Geräte sie, wird sie geladen, sobald es verbunden ist.';
+  const away = 'Liegt die Datei auf „Mac“, kommt sie, sobald beide Geräte verbunden sind.';
+  const awayAny = 'Liegt sie auf einem anderen Gerät, kommt sie, sobald es verbunden ist.';
   const gone = { connected: false } as const;
 
   it.each([
@@ -202,7 +203,7 @@ describe('Worte', () => {
   ] as const)('%s', async (_name, status, more) => {
     api.putSync(syncStatus(status as never));
     await missing();
-    for (const k of ['image', 'file']) expect(hint(k)).toBe(more ? `${MISSING} ${more}` : MISSING);
+    for (const k of ['image', 'file']) expect(hint(k)).toBe(more ? `${SOON} ${more}` : MISSING);
     expect(within(el('file')).getByRole('button', { name: 'Öffnen' })).toBeDisabled();
     expect(el('image')).toHaveTextContent('Bild.png');
   });
@@ -227,7 +228,7 @@ describe('Worte', () => {
     setLang('en');
     api.putSync(syncStatus({ peers: [peer(gone)] }));
     await missing(['file']);
-    expect(hint('file')).toBe('This file is missing on this device. If “Mac” has it, it will be loaded as soon as both devices are connected.');
+    expect(hint('file')).toBe('Not here yet. If the file is on “Mac”, it will arrive once both devices are connected.');
   });
 
   it('folgt der Verbindung, auch bei vielen Meldungen mit wenigen Nachfragen', async () => {
@@ -341,6 +342,61 @@ describe('Nachfragen und Ereignisse', () => {
     expect(media('image').getAttribute('src')).toBe(plain[0]);
     for (const u of urls) await arrive(u);
     expect([media('image'), media('pdf')].map((x) => x.getAttribute('src'))).toEqual(plain.map((u) => `${u}?1`));
+  });
+
+  it('viele fehlende Dateien: je Änderung eine Nachfrage für alle', async () => {
+    const kinds = [...KINDS, ...KINDS];
+    const urls = await Promise.all(kinds.map(async (k, i) => (await api.addAttachment(new File([`${k}${i}`], NAMES[k]))).url));
+    urls.forEach((u) => api.testing.attachmentAway(hash(u)));
+    await openNote(api, await note(api, kinds.map((k, i) => block(urls[i], k, `b${i}`))));
+    kinds.forEach((k, i) => LOADED.includes(k) && fail(`b${i}`));
+    await pass(50);
+    const before = asked();
+    for (let n = 1; n <= 3; n++) {
+      putPeer({ connected: n === 2 });
+      await pass(500);
+      for (const i of kinds.keys()) expect([i, hint(`b${i}`)]).toEqual([i, expect.stringContaining(n === 2 ? MISSING : 'Liegt die Datei auf')]);
+      expect(asked() - before).toBe(n);
+    }
+    // Ist die gefragte Datei inzwischen da, ohne dass es jemand meldete, antwortet die nächste für die übrigen.
+    const first = api.calls.filter((c) => c.startsWith('attachmentState:')).at(-1)!.split(':')[1];
+    api.attachmentState = ((read) => async (h) => (h === first ? { present: true, source: null, device: null } : read(h)))(api.attachmentState);
+    putPeer({ fetchingFiles: true });
+    await pass(500);
+    for (const i of kinds.keys()) if (hash(urls[i]) !== first) expect([i, hint(`b${i}`)]).toEqual([i, expect.stringContaining('Gerade werden')]);
+  });
+
+  it('lässt sich nicht nachsehen, steht das PDF da wie sonst', async () => {
+    const url = await attach('pdf');
+    api.attachmentState = () => Promise.reject(new Error('gesperrt'));
+    await openNote(api, await note(api, [block(url, 'pdf')]));
+    expect(media('pdf').getAttribute('src')).toBe(address(url));
+    expect(hint('pdf')).toBe('');
+  });
+
+  it('eine überholte Antwort gilt nicht', async () => {
+    const { urls } = await missing(['file']);
+    const read = api.attachmentState;
+    let late = () => {};
+    api.attachmentState = (h) => {
+      api.attachmentState = read;
+      return new Promise((r) => (late = () => void read(h).then(() => r({ present: false, source: 'away', device: 'Alt' }))));
+    };
+    await act(async () => api.testing.attachmentArrived(hash(urls[0]))); // fragt, die Antwort dauert
+    await arrive(urls[0]);
+    expect(hint('file')).toBe('');
+    late();
+    await pass(50);
+    expect(hint('file')).toBe('');
+  });
+
+  it('außerhalb der Seite aufgebaut (Kopieren) fragt ein Block nicht nach', async () => {
+    const url = await attach('image');
+    const { editor } = await openNote(api, await note(api, [p('a')]));
+    const before = asked();
+    editor().bn.blocksToFullHTML([{ ...block(url, 'image'), props: { ...block(url, 'image').props, showPreview: false } }]);
+    await pass(500);
+    expect(asked()).toBe(before);
   });
 
   it('eine geschlossene Notiz hört nicht mehr zu', async () => {

@@ -587,6 +587,11 @@ fn conflicts_changed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let _ = tauri::Emitter::emit(app, sync::EVENT_CHANGED, ());
 }
 
+/// Im Papierkorb zählt eine Notiz zu keinem Termin.
+fn event_notes_changed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let _ = tauri::Emitter::emit(app, calendar::EVENT_CHANGED, ());
+}
+
 #[tauri::command(async)]
 fn trash<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -595,6 +600,7 @@ fn trash<R: tauri::Runtime>(
 ) -> WriteResult<DocumentMeta> {
     let result = write(&db, |s| s.trash(&id, now()))?;
     conflicts_changed(&app);
+    event_notes_changed(&app);
     Ok(result)
 }
 
@@ -606,6 +612,7 @@ fn restore<R: tauri::Runtime>(
 ) -> WriteResult<DocumentMeta> {
     let result = write(&db, |s| s.restore(&id, now()))?;
     conflicts_changed(&app);
+    event_notes_changed(&app);
     Ok(result)
 }
 

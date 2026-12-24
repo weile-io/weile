@@ -27,16 +27,62 @@ export function sourceOf(url: string, attempt: number): string {
 }
 
 /** Ob das andere Gerät die Datei hat, weiß hier niemand: Versprochen wird sie nicht. */
-export function missingText({ source, device }: AttachmentState): string {
-  const missing = t('Diese Datei fehlt auf diesem Gerät.');
-  const more = {
-    nowhere: '',
-    loading: device ? t('Gerade werden Dateien von „{device}“ geladen …', { device }) : t('Gerade werden Dateien von einem anderen Gerät geladen …'),
-    away: device
-      ? t('Hat „{device}“ sie, wird sie geladen, sobald beide Geräte verbunden sind.', { device })
-      : t('Hat eins deiner anderen Geräte sie, wird sie geladen, sobald es verbunden ist.'),
-  }[source ?? 'nowhere'];
-  return more ? `${missing} ${more}` : missing;
+export function missingText({ source, device }: Pick<AttachmentState, 'source' | 'device'>): string {
+  if (source === 'loading')
+    return device ? t('Fehlt hier noch. Gerade werden Dateien von „{device}“ geladen …', { device }) : t('Fehlt hier noch. Gerade werden Dateien von einem anderen Gerät geladen …');
+  if (source === 'away')
+    return device
+      ? t('Fehlt hier noch. Liegt die Datei auf „{device}“, kommt sie, sobald beide Geräte verbunden sind.', { device })
+      : t('Fehlt hier noch. Liegt sie auf einem anderen Gerät, kommt sie, sobald es verbunden ist.');
+  return t('Diese Datei fehlt auf diesem Gerät.');
+}
+
+/** Die beiden längeren Texte halten den Platz frei (styles.css): Wechselt der Text, rückt nichts darunter. */
+export const missingRoom = ({ device }: AttachmentState) => ({
+  'data-loading': missingText({ source: 'loading', device }),
+  'data-away': missingText({ source: 'away', device }),
+});
+
+/** Eine fehlende Datei, die auf das andere Gerät wartet. */
+interface Waiting {
+  hash: string;
+  missing: () => boolean;
+  answer: (s: AttachmentState) => void;
+}
+const waiting = new Set<Waiting>();
+let offSync = () => {};
+let later: ReturnType<typeof setTimeout> | undefined;
+
+/** Woher Dateien kommen können, gilt für alle, die fehlen: Eine Antwort reicht. */
+async function askForAll() {
+  for (const one of [...waiting]) {
+    if (!one.missing()) continue;
+    let s: AttachmentState;
+    try {
+      s = await attachmentHost.state(one.hash);
+    } catch {
+      return; // beim nächsten Anlass noch einmal
+    }
+    if (!s.present) return [...waiting].forEach((w) => w.missing() && w.answer(s));
+    if (one.missing()) one.answer(s);
+  }
+}
+
+function wait(w: Waiting): () => void {
+  if (!waiting.size)
+    offSync = attachmentHost.onSyncChanged(() => {
+      later ??= setTimeout(() => {
+        later = undefined;
+        void askForAll();
+      }, ASK_AGAIN_MS);
+    });
+  waiting.add(w);
+  return () => {
+    if (!waiting.delete(w) || waiting.size) return;
+    clearTimeout(later);
+    later = undefined;
+    offSync();
+  };
 }
 
 export interface Shown {
@@ -58,7 +104,6 @@ export function followAttachment(hash: string, show: (s: Shown) => void) {
   let retried = false;
   let probing = false;
   let asked = 0;
-  let later: ReturnType<typeof setTimeout> | undefined;
   let offs: (() => void)[] = [];
 
   const put = (next: Partial<Shown>) => {
@@ -67,14 +112,14 @@ export function followAttachment(hash: string, show: (s: Shown) => void) {
   };
   const rest = () => {
     asked++; // was noch unterwegs ist, gilt nicht mehr
-    clearTimeout(later);
-    later = undefined;
     offs.forEach((off) => off());
     offs = [];
   };
   const answer = (s: AttachmentState | null) => {
     if (s && !s.present) {
+      const same = phase === 'missing' && shown.missing?.source === s.source && shown.missing.device === s.device;
       [phase, retried] = ['missing', false];
+      if (same) return;
       return put({ missing: s.source && s });
     }
     if (s && probing) {
@@ -107,13 +152,7 @@ export function followAttachment(hash: string, show: (s: Shown) => void) {
           retried = false;
           ask();
         }),
-        attachmentHost.onSyncChanged(() => {
-          if (phase !== 'missing') return;
-          later ??= setTimeout(() => {
-            later = undefined;
-            if (phase === 'missing') ask();
-          }, ASK_AGAIN_MS);
-        }),
+        wait({ hash, missing: () => phase === 'missing', answer }),
       ];
     ask();
   };

@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom';
 import type { AttachmentState } from '../api/types';
 import { t } from '../i18n';
 import { attachmentHost, hashOf, TEXT_EXT } from '../lib/attachments';
-import { followAttachment, missingText, sourceOf, useAttachment } from '../lib/attachmentState';
+import { followAttachment, missingRoom, missingText, sourceOf, useAttachment } from '../lib/attachmentState';
 import { holdScroll } from './adopt';
 
 export { ATTACHMENT_PREFIX, attachmentBlock, fileKind, hasFiles, hashOf, type FileKind } from '../lib/attachments';
@@ -45,7 +45,12 @@ function OpenButton({ url, disabled = false }: { url: string; disabled?: boolean
   );
 }
 
-const Missing = ({ state }: { state: AttachmentState | null }) => state && <p className="wl-hint wl-file__missing">{missingText(state)}</p>;
+const Missing = ({ state }: { state: AttachmentState | null }) => 
+  state && (
+    <p className="wl-hint wl-file__missing" {...missingRoom(state)}>
+      <span>{missingText(state)}</span>
+    </p>
+  );
 
 function Pending({ name }: { name: string }) {
   return <div className="wl-file wl-file--pending">{name ? t('„{name}“ wird gespeichert …', { name }) : t('Datei wird gespeichert …')}</div>;
@@ -193,25 +198,31 @@ function watchMedia(kind: keyof typeof ICONS, { url, name }: { url: string; name
   const card = document.createElement('div');
   card.className = 'wl-file wl-file--card';
   card.contentEditable = 'false';
-  const [head, icon, title, text] = ['div', 'span', 'span', 'p'].map((tag) => document.createElement(tag));
+  const [head, icon, title, hint, text] = ['div', 'span', 'span', 'p', 'span'].map((tag) => document.createElement(tag));
   head.className = 'wl-file__head';
   icon.ariaHidden = 'true';
   icon.textContent = ICONS[kind];
   title.className = 'wl-file__name';
   title.textContent = name || t('Datei');
-  text.className = 'wl-hint wl-file__missing';
+  hint.className = 'wl-hint wl-file__missing';
+  hint.append(text);
   head.append(icon, title);
-  card.append(...(media ? [head] : []), text); // ohne Vorschau steht der Name schon da
+  card.append(...(media ? [head] : []), hint); // ohne Vorschau steht der Name schon da
 
   let attempt = 0;
+  let missing: AttachmentState | null = null;
   const follower = followAttachment(hash, (next) => {
-    if (next.missing) text.textContent = missingText(next.missing);
-    if (!!next.missing !== card.isConnected)
+    if (next.missing !== missing)
       hold(editor, () => {
+        if (next.missing) {
+          text.textContent = missingText(next.missing);
+          for (const [k, v] of Object.entries(missingRoom(next.missing))) hint.setAttribute(k, v);
+        }
         box.classList.toggle('wl-media--missing', !!next.missing && !!media);
-        if (next.missing) box.prepend(card);
-        else card.remove();
+        if (!next.missing) card.remove();
+        else if (!card.isConnected) box.prepend(card);
       });
+    missing = next.missing;
     if (media && next.attempt !== attempt) media.src = sourceOf(url, next.attempt);
     attempt = next.attempt;
   });

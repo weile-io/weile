@@ -2328,6 +2328,21 @@ mod tests {
         }
     }
 
+    /// Haben die anderen dieses Gerät entfernt, kommt keine fehlende Datei mehr.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_file_comes_to_a_removed_device() {
+        let r = rig();
+        r.manager.enable().await.unwrap();
+        r.add_peer("dev-c", &"c".repeat(64));
+        let source = || r.manager.file_source(&r.store.lock().unwrap()).unwrap().0;
+        assert_eq!(source(), Source::Away);
+        r.add_peer("ich", &r.fingerprint());
+        let removed = |s: &mut Store| s.remove_paired_peer("ich", crate::now());
+        removed(&mut r.store.lock().unwrap()).unwrap();
+        assert!(r.manager.status().removed_here);
+        assert_eq!(source(), Source::Nowhere);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn new_key_after_removal_by_the_others() {
         let r = rig();
