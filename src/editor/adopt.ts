@@ -5,6 +5,7 @@ import type { BlockJson } from '../api/types';
 import { blockKey } from '../lib/blocks';
 import { wordDiff } from '../lib/diff';
 import type { Step } from '../lib/liveMerge';
+import { loadable } from './loadable';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyEditor = BlockNoteEditor<any, any, any>;
@@ -13,7 +14,7 @@ type PmNode = Tr['doc'];
 
 const nodeOf = (editor: AnyEditor, block: BlockJson): PmNode => blockToNode(block as never, editor.pmSchema, editor.schema.styleSchema);
 
-/** `blocks`, wie BlockNote sie nach dem Laden zeigt (mit seinen Vorgaben). Was schon so in `live` steht, wird nicht umgerechnet. */
+/** `blocks`, wie der Editor sie nach dem Laden zeigt (mit den Vorgaben von BlockNote, siehe auch `loadable`). Was schon so in `live` steht, wird nicht umgerechnet. */
 export function asShown(editor: AnyEditor, blocks: BlockJson[], live: BlockJson[]): BlockJson[] {
   const here = new Map<string, BlockJson>();
   const collect = (bs: BlockJson[]) => bs.forEach((b) => (here.set(b.id, b), collect(b.children ?? [])));
@@ -21,7 +22,7 @@ export function asShown(editor: AnyEditor, blocks: BlockJson[], live: BlockJson[
   const shown = (b: BlockJson): BlockJson => {
     const [now, children] = [here.get(b.id), (b.children ?? []).map(shown)];
     if (now && blockKey(now) === blockKey(b)) return { ...now, children };
-    const node = nodeOf(editor, { ...b, children: [] });
+    const node = nodeOf(editor, loadable([{ ...b, children: [] }])[0]);
     return { ...(nodeToBlock(node, node) as unknown as BlockJson), id: b.id, children };
   };
   return blocks.map(shown);

@@ -17,6 +17,9 @@ vi.mock('@blocknote/core', () => ({
   BlockNoteEditor: { create: () => ({ blocksToMarkdownLossy: (b: BlockJson[]) => JSON.stringify(b.map((x) => x.content)) }) },
 }));
 
+// Die Prüfung, ob BlockNote einen Block laden kann, braucht das echte; siehe `editor/loadable.dom.test.tsx`.
+vi.mock('../editor/loadable', () => ({ loadable: (b: BlockJson[]) => b }));
+
 vi.mock('../editor/Editor', () => ({
   Editor: (props: { initialBlocks: BlockJson[] }) => <div data-testid="editor">{props.initialBlocks.length} Blöcke</div>,
 }));
