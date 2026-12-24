@@ -64,6 +64,8 @@ export interface PersonState {
 }
 
 interface Ui {
+  /** Der einzige Weg, sie zu lesen. */
+  load: () => Promise<LoadedPerson>;
   /** `adopted`: Man sieht jetzt etwas, das nicht hier eingegeben wurde; darin die Marke davor. */
   show: (state: PersonState, adopted: AdoptedOver | null) => void;
   /** Das Feld mit dem Fokus. */
@@ -232,7 +234,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
         await saving;
         stale = false;
         const seen = turn;
-        const p = await api.getPerson(id);
+        const p = await ui.load();
         if (gone || closed) break;
         ui.onLoaded();
         if (turn !== seen) stale = true;
@@ -257,7 +259,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     /** Lädt sie, auch mit dem, was die eben verlassene Seite derselben Person noch schreibt. */
     load: async () => {
       await whenSaved(id);
-      return api.getPerson(id);
+      return ui.load();
     },
     /** Zeigt den geladenen Stand. */
     begin: (p: LoadedPerson) => {
@@ -307,7 +309,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     },
     /** Neuer Stand nach „Wiederherstellen“. */
     refresh: async () => {
-      const p = await api.getPerson(id);
+      const p = await ui.load();
       ui.onSaved(p, true);
       take(p);
     },

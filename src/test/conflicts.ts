@@ -33,9 +33,9 @@ export async function titleClash(api: MemoryApi, id: string, there: string, here
   await api.setTitle(id, here, { before: title, heads: heads.meta });
 }
 
-/** Eine neue Person, an der beide etwas geändert haben. */
-export async function personClash(api: MemoryApi, there: Partial<PersonData>, here: Partial<PersonData>, device = 'Laptop') {
-  const { id } = await api.createPerson(completePerson({ firstName: 'Anna', lastName: 'Berger' }));
+/** Eine neue Person (oder `existing`), an der beide etwas geändert haben. */
+export async function personClash(api: MemoryApi, there: Partial<PersonData>, here: Partial<PersonData>, device = 'Laptop', existing?: string) {
+  const id = existing ?? (await api.createPerson(completePerson({ firstName: 'Anna', lastName: 'Berger' }))).id;
   const shown = await api.getPerson(id);
   api.testing.foreignPerson(id, there, device);
   await api.updatePerson(id, { ...personData(shown), ...here }, { before: personData(shown), heads: shown.heads });

@@ -184,6 +184,8 @@ export function afterwards({ conflict, sides }: ConflictView): string {
 export interface OwnChoice {
   id: string;
   block: BlockJson | null;
+  /** Die Bibliothek hat sie angenommen: Was danach geladen wird, zeigt sie oder etwas Neueres. */
+  valid?: boolean;
 }
 
 /** `blocks` mit dieser Wahl; Kinder eines gelöschten Blocks rücken an seine Stelle. */
@@ -195,6 +197,16 @@ const withChoice = (blocks: BlockJson[], { id, block }: OwnChoice): BlockJson[] 
   });
 
 const flat = (blocks: BlockJson[]): BlockJson[] => blocks.flatMap((b) => [b, ...flat(b.children ?? [])]);
+
+/** Von diesen Wahlen die, an deren Stelle in `blocks` schon etwas anderes steht. */
+export function overtaken(choices: OwnChoice[], blocks: BlockJson[]): OwnChoice[] {
+  if (!choices.length) return [];
+  const there = new Map(flat(blocks).map((b) => [b.id, b]));
+  return choices.filter(({ id, block }) => {
+    const now = there.get(id);
+    return block && now ? blockKey(now) !== blockKey(block) : !!block !== !!now;
+  });
+}
 
 /** Kam alles, was von `before` zu `after` anders wurde, von diesen Wahlen? Dann ist es keine Änderung von anderswo. */
 export function onlyChoices(before: BlockJson[], after: BlockJson[], choices: OwnChoice[]): boolean {

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import type { ConflictSide, ConflictView, WeileApi } from '../api/types';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { attachmentHost } from '../lib/attachments';
@@ -8,36 +7,28 @@ import { wordDiff } from '../lib/diff';
 import { errorKind, errorText, reloadSync } from '../lib/sync';
 import { formatLongDay, formatTime } from '../lib/time';
 import { t, tj, tn } from '../i18n';
-import { ReturnFocus } from './SyncPairing';
+import { Frame, Opening, useOpening, type OpeningOptions } from './DecideDialog';
 
 const NONE: ConflictView[] = [];
 
-interface Options {
+interface Options extends Omit<OpeningOptions<unknown>, 'load' | 'failed'> {
   api: WeileApi;
   /** Die offene Notiz oder Person. */
   id: string;
   /** Liegt im Papierkorb oder zeigt einen früheren Stand: Es gibt nichts zu wählen. */
   readOnly: boolean;
-  /** Speichert Ungespeichertes; `false`: Es gelang nicht. */
-  save: () => Promise<boolean>;
   /** Vor der Wahl, wenn sich dadurch ändert, was zu sehen ist; `null`: Sie gelang nicht. */
   onOwn: (view: ConflictView, side: ConflictSide | null) => void;
   /** Die Wahl gilt. */
   onChosen?: (view: ConflictView) => void;
-  onError: (message: string) => void;
-  /** Der Dialog liegt über der App: Darunter ist nichts zu bedienen. */
-  onCover?: (covered: boolean) => void;
-  /** Fokus, wenn es den Knopf nicht mehr gibt, der den Dialog bei `target` öffnete. */
-  focusBack: (target: string | null) => void;
 }
 
 /**
  * Was an der offenen Notiz oder Person zu entscheiden ist, und der Dialog dazu. `load` liest neu; aufzurufen ist es nur,
  * wenn etwas von anderswo kam oder schon etwas offen ist, nie bei jeder Speicherung.
  */
-export function useConflicts({ api, id, readOnly, save, onOwn, onChosen, onError, onCover, focusBack }: Options) {
+export function useConflicts({ api, id, readOnly, save, onOwn, onChosen, gone, onError, onCover, focusBack }: Options) {
   const [found, setFound] = useState(NONE);
-  const [dialog, setDialog] = useState<'opening' | { views: ConflictView[]; target: string | null } | null>(null);
   const known = useRef(found);
   known.current = found;
   const asked = useRef(0);
@@ -69,51 +60,20 @@ export function useConflicts({ api, id, readOnly, save, onOwn, onChosen, onError
     [api, id],
   );
 
-  const now = useRef({ save, onOwn, onChosen, onError, onCover, focusBack });
-  now.current = { save, onOwn, onChosen, onError, onCover, focusBack };
-  const isOpen = useRef(false);
-  const from = useRef<string | null>(null);
-  // Zählt Öffnen und Schließen: Was zu einem früheren Mal gehört, kommt zu spät.
-  const turn = useRef(0);
-  const close = useCallback((message?: string) => {
-    turn.current++;
-    isOpen.current = false;
-    now.current.onCover?.(false);
-    setDialog(null);
-    if (message) now.current.onError(message);
-  }, []);
-  const open = useCallback(
-    async (target: string | null = null) => {
-      if (isOpen.current) return;
-      isOpen.current = true;
-      const mine = ++turn.current;
-      from.current = target;
-      // Ab hier ist nichts mehr zu tippen, was im Dialog fehlte.
-      now.current.onCover?.(true);
-      setDialog('opening');
-      try {
-        const saved = await now.current.save();
-        if (mine !== turn.current) return;
-        if (!saved) return close(t('Deine letzte Eingabe ließ sich nicht speichern. Damit sie nicht verloren geht, kannst du erst wählen, wenn das Speichern wieder gelingt.'));
-        const views = await api.syncConflicts(id);
-        if (mine !== turn.current) return;
-        put(views);
-        if (views.length) setDialog({ views, target });
-        else close(t('Hier ist nichts mehr zu entscheiden.'));
-      } catch (e) {
-        if (mine === turn.current) close(t('Die Fassungen konnten nicht geladen werden: {e}', { e: errorText(e) }));
-      }
+  const now = useRef({ onOwn, onChosen });
+  now.current = { onOwn, onChosen };
+  const { shown, open, close } = useOpening({
+    save,
+    load: async () => {
+      const views = await api.syncConflicts(id);
+      return { found: views.length ? views : null, use: () => put(views) };
     },
-    [api, id, put, close],
-  );
-  useEffect(
-    () => () => {
-      turn.current++;
-      if (isOpen.current) now.current.onCover?.(false);
-      isOpen.current = false;
-    },
-    [],
-  );
+    failed: (e) => t('Die Fassungen konnten nicht geladen werden: {e}', { e }),
+    gone,
+    onError,
+    onCover,
+    focusBack,
+  });
 
   const choose = async (view: ConflictView, side: ConflictSide) => {
     if (!side.current) now.current.onOwn(view, side);
@@ -131,48 +91,18 @@ export function useConflicts({ api, id, readOnly, save, onOwn, onChosen, onError
     return views;
   };
 
-  // Nach `ReturnFocus`: Der Knopf von eben ist mit der letzten Wahl oft verschwunden.
-  const was = useRef(false);
-  useEffect(() => {
-    if (was.current && !dialog && (document.activeElement === document.body || !document.activeElement)) now.current.focusBack(from.current);
-    was.current = dialog !== null;
-  }, [dialog]);
-
   return {
     views: readOnly ? NONE : found,
     load,
     /** Nach dem eigenen Speichern: Ist etwas offen, kann es erledigt sein. */
     any: useCallback(() => known.current.length > 0, []),
-    open: useCallback((target?: string | null) => void open(target), [open]),
-    dialog: dialog && (
-      <>
-        <ReturnFocus />
-        {dialog === 'opening' ? (
-          <Frame busy={false} onClose={close}>
-            <p role="status">{t('Lädt …')}</p>
-          </Frame>
-        ) : (
-          <ConflictDialog views={dialog.views} target={dialog.target} onChoose={choose} reload={reload} onClose={close} />
-        )}
-      </>
+    open,
+    dialog: shown && (
+      <Opening title={t('Auf zwei Geräten geändert')} shown={shown} onClose={close}>
+        {(views, target) => <ConflictDialog views={views} target={target} onChoose={choose} reload={reload} onClose={close} />}
+      </Opening>
     ),
   };
-}
-
-/** In der Kopfzeile der Notiz oder Person, damit der Text nicht rückt. Ist dort wenig Platz, steht nur die Zahl auf dem Knopf. */
-export function ConflictLine({ count, onOpen }: { count: number; onOpen: () => void }) {
-  if (!count) return null;
-  return (
-    <span className="wl-conflicts" role="group" aria-label={t('Auf zwei Geräten geändert')}>
-      <span className="wl-conflicts__long">{tn(count, '{n} Stelle auf zwei Geräten geändert', '{n} Stellen auf zwei Geräten geändert')}</span>
-      <button type="button" className="wl-btn wl-btn--small" title={t('Auf zwei Geräten geändert')} onClick={onOpen}>
-        <span className="wl-conflicts__long">{t('Ansehen')}</span>
-        <span className="wl-conflicts__short" aria-hidden="true">
-          {tn(count, '{n} Stelle', '{n} Stellen')}
-        </span>
-      </button>
-    </span>
-  );
 }
 
 /** Knopf an einem Feld (Titel, Angaben einer Person). */
@@ -186,52 +116,6 @@ export function ConflictButton({ field, onOpen }: { field: string; onOpen: () =>
 
 const when = (ms: number) => `${formatLongDay(ms)}, ${formatTime(ms)}`;
 const keyOf = (v: ConflictView) => `${v.conflict.objectKind}:${v.conflict.target}`;
-
-/** Das Fenster selbst: Titel, Schließen, Escape, und Tab bleibt darin. `busy`: gerade nicht zu schließen. */
-function Frame({ busy, onClose, top, children }: { busy: boolean; onClose: () => void; /** Wechselt es, geht es oben weiter. */ top?: unknown; children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const id = useId();
-  useEffect(() => {
-    heading.current?.focus();
-    box.current?.scrollTo?.({ top: 0 });
-  }, [top]);
-  return createPortal(
-    <div className="wl-palette__backdrop">
-      <div
-        ref={box}
-        className="wl-palette wl-help wl-connect wl-conflict"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={id}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            if (!busy) onClose();
-          }
-          if (e.key !== 'Tab') return;
-          const stops = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled)')];
-          const at = stops.indexOf(document.activeElement as HTMLElement);
-          const to = e.shiftKey ? (at <= 0 ? stops.length - 1 : null) : at === stops.length - 1 ? 0 : null;
-          if (to === null) return;
-          e.preventDefault();
-          stops[to]?.focus();
-        }}
-      >
-        <div className="wl-help__head">
-          <h2 ref={heading} id={id} tabIndex={-1} className="wl-help__title">
-            {t('Auf zwei Geräten geändert')}
-          </h2>
-          <button type="button" className="wl-btn wl-btn--quiet" aria-disabled={busy || undefined} onClick={() => !busy && onClose()}>
-            {t('Schließen')}
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>,
-    document.body,
-  );
-}
 
 interface Props {
   views: ConflictView[];
@@ -311,7 +195,7 @@ function ConflictDialog({ views, target, onChoose, reload, onClose }: Props) {
   const differs = sides.some((s) => s !== shown && s.side.block !== null === (shown.side.block !== null) && s.text !== shown.text);
 
   return (
-    <Frame busy={busy} onClose={onClose} top={view}>
+    <Frame title={t('Auf zwei Geräten geändert')} busy={busy} onClose={onClose} top={view}>
       <div className="wl-conflict__where">
         <p role="status">
           {said && <span>{said} </span>}

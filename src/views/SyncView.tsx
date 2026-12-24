@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConflictView, SyncCheckReport, SyncConflict, SyncFound, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
+import type { ConflictView, SyncCheckReport, SyncConflict, SyncFound, SyncObject, SyncPeerView, SyncStatus, WeileApi } from '../api/types';
+import { Button, Confirm } from '../components/Confirm';
 import { SyncIcon } from '../components/icons';
+import { QuestionCard } from '../components/PurgeQuestions';
 import { useMinuteTick } from '../lib/clock';
 import { conflictLine } from '../lib/conflicts';
 import { keyLabel } from '../lib/keys';
+import { saveBefore } from '../lib/questions';
 import { CLOCK_SKEW_MS, count, errorKind, errorText, peerLine, syncLine, useSync, type Check, type CheckKind } from '../lib/sync';
 import { daysBetween, formatDay, formatTime, MINUTE } from '../lib/time';
 import { t, tj, tn } from '../i18n';
@@ -20,10 +23,12 @@ interface Props {
   onConnect?: (peer?: SyncPeerView) => void;
   /** Öffnet die Notiz oder Person an der Stelle, an der etwas zu entscheiden ist. */
   onOpenConflict?: (conflict: SyncConflict) => void;
+  /** Öffnet die Notiz oder Person, um die es in einer Löschfrage geht. */
+  onOpenObject?: (o: SyncObject) => void;
 }
 
 /** Abgleich mit anderen Geräten im lokalen Netz (nur Desktop): Stand, Geräte, Prüfen, Verlassen. */
-export function SyncView({ api, now = Date.now, onConnect = () => {}, onOpenConflict = () => {} }: Props) {
+export function SyncView({ api, now = Date.now, onConnect = () => {}, onOpenConflict = () => {}, onOpenObject = () => {} }: Props) {
   const { status, failure, checks, adopt, load, check } = useSync(api);
   useMinuteTick();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -110,8 +115,7 @@ export function SyncView({ api, now = Date.now, onConnect = () => {}, onOpenConf
         <SyncIcon kind={line.kind} />
         <strong className="wl-sync__state">{line.text}</strong>
       </p>
-      {status.openConflicts > 0 && <Conflicts api={api} status={status} onOpen={onOpenConflict} />}
-      {status.openQuestions > 0 && <Open questions={status.openQuestions} />}
+      <Decide api={api} status={status} onOpenConflict={onOpenConflict} onOpenObject={onOpenObject} onSettled={done} onGone={() => heading.current?.focus()} />
       {unread}
       {notice && (
         <p className="wl-notice">
@@ -131,39 +135,93 @@ export function SyncView({ api, now = Date.now, onConnect = () => {}, onOpenConf
   );
 }
 
-/** Was zwischen zwei Fassungen zu entscheiden ist; gewählt wird in der Notiz oder bei der Person selbst. */
-function Conflicts({ api, status, onOpen }: { api: WeileApi; status: SyncStatus; onOpen: (conflict: SyncConflict) => void }) {
-  const [views, setViews] = useState<ConflictView[] | null>(null);
+interface DecideProps {
+  api: WeileApi;
+  status: SyncStatus;
+  onOpenConflict: (conflict: SyncConflict) => void;
+  onOpenObject: (o: SyncObject) => void;
+  /** Was mit einer Frage geschah, die sich nicht mehr beantworten ließ. */
+  onSettled: (message: string) => void;
+  /** Eine beantwortete Frage nimmt den Fokus mit. */
+  onGone: () => void;
+}
+
+/** Was es zu entscheiden gibt; neu gelesen mit jedem neuen Zustand: Auch bei gleicher Zahl kann es um etwas anderes gehen. */
+function useOpen<T>(wanted: boolean, status: SyncStatus, read: () => Promise<T[]>) {
+  const [list, setList] = useState<T[] | null>(null);
   const [failure, setFailure] = useState<unknown>(null);
-  const [again, setAgain] = useState(0);
-  // Mit jedem neuen Zustand: Auch bei gleicher Zahl kann es um etwas anderes gehen.
+  const [turn, setTurn] = useState(0);
+  const latest = useRef(read);
+  latest.current = read;
   useEffect(() => {
     let alive = true;
-    api.syncConflicts().then(
-      (v) => alive && (setViews(v), setFailure(null)),
+    if (!wanted) {
+      setList(null);
+      setFailure(null);
+      return;
+    }
+    latest.current().then(
+      (v) => alive && (setList(v), setFailure(null)),
       (e) => alive && setFailure(e),
     );
     return () => {
       alive = false;
     };
-  }, [api, status, again]);
-  if (views?.length === 0) return null;
+  }, [wanted, status, turn]);
+  return { list, failure, open: wanted && list?.length !== 0, again: useCallback(() => setTurn((n) => n + 1), []) };
+}
+
+/** Löschfragen beantwortet man gleich hier, Fassungen wählt man in der Notiz oder bei der Person selbst. */
+function Decide({ api, status, onOpenConflict, onOpenObject, onSettled, onGone }: DecideProps) {
+  const questions = useOpen(status.openQuestions > 0, status, () => api.syncQuestions());
+  const conflicts = useOpen(status.openConflicts > 0, status, () => api.syncConflicts());
+  if (!questions.open && !conflicts.open) return null;
   // Was zu derselben Notiz oder Person gehört, steht schon beieinander.
   const groups = new Map<string, ConflictView[]>();
-  for (const v of views ?? []) groups.set(v.conflict.objectId, [...(groups.get(v.conflict.objectId) ?? []), v]);
+  for (const v of conflicts.list ?? []) groups.set(v.conflict.objectId, [...(groups.get(v.conflict.objectId) ?? []), v]);
+  const failed = (text: string, again: () => void) => (
+    <p className="wl-hint wl-hint--error" role="alert">
+      {text}{' '}
+      <button type="button" className="wl-btn wl-btn--small" onClick={again}>
+        {t('Erneut versuchen')}
+      </button>
+    </p>
+  );
+  const loading = [questions, conflicts].some((x) => x.open && !x.list && x.failure === null);
   return (
     <section className="wl-sync__group" aria-label={t('Zu entscheiden')}>
       <h2 className="wl-tasks__heading">{t('Zu entscheiden')}</h2>
-      <p className="wl-hint">{t('Hier wurde dieselbe Stelle auf zwei Geräten geändert. Öffne sie und wähle, was gelten soll.')}</p>
-      {failure !== null && (
-        <p className="wl-hint wl-hint--error" role="alert">
-          {t('Die Fassungen konnten nicht geladen werden: {e}', { e: errorText(failure) })}{' '}
-          <button type="button" className="wl-btn wl-btn--small" onClick={() => setAgain((n) => n + 1)}>
-            {t('Erneut versuchen')}
-          </button>
-        </p>
+      {questions.failure !== null && failed(t('Die Löschfragen konnten nicht geladen werden: {e}', { e: errorText(questions.failure) }), questions.again)}
+      {!!questions.list?.length && (
+        <ul className="wl-questions" aria-label={t('Behalten oder endgültig löschen?')}>
+          {questions.list.map((view) => {
+            const { target, presentHere } = view.question;
+            return (
+              <QuestionCard
+                key={`${target.kind}-${target.id}`}
+                api={api}
+                view={view}
+                save={() => saveBefore(target)}
+                onAnswered={questions.again}
+                onSettled={(message) => {
+                  onSettled(message);
+                  questions.again();
+                }}
+                onGone={onGone}
+              >
+                {presentHere && (
+                  <button type="button" className="wl-btn wl-btn--small" onClick={() => onOpenObject(target)}>
+                    {t('Öffnen')}
+                  </button>
+                )}
+              </QuestionCard>
+            );
+          })}
+        </ul>
       )}
-      {!views && failure === null && <p className="wl-hint">{t('Lädt …')}</p>}
+      {conflicts.open && <p className="wl-hint">{t('Hier wurde dieselbe Stelle auf zwei Geräten geändert. Öffne sie und wähle, was gelten soll.')}</p>}
+      {conflicts.failure !== null && failed(t('Die Fassungen konnten nicht geladen werden: {e}', { e: errorText(conflicts.failure) }), conflicts.again)}
+      {loading && <p className="wl-hint">{t('Lädt …')}</p>}
       {[...groups].map(([id, places]) => {
         const title = places[0].title.trim() || t('Ohne Titel');
         return (
@@ -172,7 +230,7 @@ function Conflicts({ api, status, onOpen }: { api: WeileApi; status: SyncStatus;
             <ul aria-label={title}>
               {places.map((v) => (
                 <li key={`${v.conflict.objectKind}-${v.conflict.target}`}>
-                  <button type="button" className="wl-connect__device" onClick={() => onOpen(v.conflict)}>
+                  <button type="button" className="wl-connect__device" onClick={() => onOpenConflict(v.conflict)}>
                     {conflictLine(v)}
                   </button>
                 </li>
@@ -185,21 +243,6 @@ function Conflicts({ api, status, onOpen }: { api: WeileApi; status: SyncStatus;
   );
 }
 
-/** Löschfragen; entscheiden lassen sie sich noch nicht. */
-function Open({ questions }: { questions: number }) {
-  return (
-    <div className="wl-notice wl-sync__open">
-      <p>
-        {tn(
-          questions,
-          'Eine Notiz wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleibt, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.',
-          '{n} Notizen wurden auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. Sie bleiben, wo es sie noch gibt; entscheiden kannst du das in einer späteren Version.',
-        )}
-      </p>
-    </div>
-  );
-}
-
 interface Common {
   api: WeileApi;
   status: SyncStatus;
@@ -209,25 +252,6 @@ interface Common {
   done: (text?: string | null) => void;
   /** Lässt es vorlesen. */
   say: (text: string) => void;
-}
-
-/**
- * Knopf, der während `busy` nichts tut, aber den Fokus behält: Einen mit `disabled` verlöre die
- * Tastatur, und nach dem Ende stünde sie am Anfang der Seite.
- */
-function Button({ busy, onClick, className = 'wl-btn wl-btn--small', ...rest }: { busy: boolean; onClick?: () => void } & React.ComponentProps<'button'>) {
-  return (
-    <button
-      type="button"
-      {...rest}
-      className={className}
-      aria-disabled={busy || undefined}
-      onClick={(e) => {
-        if (busy) e.preventDefault(); // auch kein Absenden des Formulars
-        else onClick?.();
-      }}
-    />
-  );
 }
 
 /** Führt einen Befehl aus und merkt sich seinen Fehler; `true`, wenn er gelang. */
@@ -268,71 +292,6 @@ function Details({ text }: { text: string }) {
       <p className="wl-hint">{text}</p>
     </details>
   ) : null;
-}
-
-interface ConfirmProps {
-  /** Beschriftung des Knopfs, der die Rückfrage öffnet. */
-  label: string;
-  /** Zugänglicher Name der Rückfrage. */
-  name: string;
-  question: string;
-  yes: string;
-  busy: boolean;
-  /** `true`: gelungen, der Aufrufer setzt den Fokus. */
-  onYes: () => Promise<boolean>;
-  /** Die Rückfrage geht auf oder zu. */
-  onAsk?: (open: boolean) => void;
-}
-
-/** Knopf mit Rückfrage an derselben Stelle. Der Fokus geht auf „Abbrechen“ und danach zurück auf den Knopf. */
-function Confirm({ label, name, question, yes, busy, onYes, onAsk }: ConfirmProps) {
-  const [open, setOpen] = useState(false);
-  const back = useRef(false);
-  const opener = useRef<HTMLButtonElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (open) cancel.current?.focus();
-    else if (back.current) opener.current?.focus();
-    back.current = false;
-  }, [open]);
-  const close = (refocus: boolean) => {
-    back.current = refocus;
-    setOpen(false);
-    onAsk?.(false);
-  };
-  return open ? (
-    <div
-      className="wl-sync__confirm"
-      role="group"
-      aria-label={name}
-      onKeyDown={(e) => {
-        if (e.key !== 'Escape') return;
-        e.stopPropagation(); // nicht zusätzlich zur Timeline zurück
-        if (!busy) close(true);
-      }}
-    >
-      <p className="wl-hint">{question}</p>
-      <div className="wl-confirm">
-        <Button className="wl-btn wl-btn--small wl-btn--danger" busy={busy} onClick={() => void onYes().then((ok) => close(!ok))}>
-          {yes}
-        </Button>
-        <Button ref={cancel} busy={busy} onClick={() => close(true)}>
-          {t('Abbrechen')}
-        </Button>
-      </div>
-    </div>
-  ) : (
-    <Button
-      ref={opener}
-      busy={busy}
-      onClick={() => {
-        setOpen(true);
-        onAsk?.(true);
-      }}
-    >
-      {label}
-    </Button>
-  );
 }
 
 function TurnOn(common: Common) {

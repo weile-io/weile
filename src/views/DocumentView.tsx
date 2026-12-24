@@ -2,19 +2,21 @@ import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 
 import type { AdoptedOver, BlockJson, WeileApi, DocumentKind, DocumentMeta, HistoryPoint, LoadedDocument, MergedDocument } from '../api/types';
 import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
-import { ConflictButton, ConflictLine, useConflicts } from '../components/ConflictDialog';
+import { ConflictButton, useConflicts } from '../components/ConflictDialog';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { CopyUnsaved } from '../components/CopyUnsaved';
+import { DecideLine } from '../components/DecideDialog';
 import { useForeignHint } from '../components/ForeignHint';
 import type { EditBlock, LiveEditor } from '../editor/Editor';
 import { HistoryBar } from '../components/HistoryBar';
-import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon } from '../components/icons';
+import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon, PromoteIcon } from '../components/icons';
 import { Menu } from '../components/Menu';
+import { usePurgeQuestion } from '../components/PurgeQuestions';
 import { SaveButton } from '../components/SaveButton';
 import { hasFiles } from '../lib/attachments';
 import { docLinkStore } from '../editor/docLinkStore';
 import { changedBlockIds, withRemovedBlocks } from '../lib/blocks';
-import type { OwnChoice } from '../lib/conflicts';
+import { overtaken, type OwnChoice } from '../lib/conflicts';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 import { isPending, keepLost, markFailed, markPending, markSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
@@ -136,14 +138,14 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const titleSaving = useRef<Promise<void> | null>(null);
   // Hier gewählte Fassungen: Dass sie erscheinen, ist keine Änderung von anderswo.
   const ownBlocks = useRef<OwnChoice[]>([]);
-  const ownTitle = useRef<string | null>(null);
+  const ownTitle = useRef<{ text: string | null; valid: boolean } | null>(null);
   /** Die Marke davor, wenn danach ein anderer Titel zu sehen ist. */
   const adoptTitle = useCallback((next: string, heads: string): AdoptedOver | null => {
     if (pendingTitle.current !== null || titleSaving.current) return null; // wird hier bearbeitet: `flushTitle` übernimmt danach
     const { before, heads: over } = titleBase.current;
     titleBase.current = { before: next, heads };
     setTitle(next);
-    const own = ownTitle.current === next;
+    const own = ownTitle.current?.text === next;
     if (own) ownTitle.current = null;
     // `titleRef` folgt erst mit dem nächsten Rendern.
     return next !== titleRef.current && next !== before && !own ? { meta: over, blocks: {} } : null;
@@ -158,23 +160,32 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const echo = useRef(isEcho);
   echo.current = isEcho;
   const flushTitleRef = useRef((): Promise<void> => Promise.resolve());
-  const conflicts = useConflicts({
+  const deciding = {
     api,
     id,
-    readOnly: !doc || doc.deletedAt !== null || points !== null,
     save: async () => {
       await flushRef.current?.();
       await flushTitleRef.current();
       return !isPending(`doc:${id}`, `title:${id}`);
     },
+    gone: missing,
+    onError,
+    onCover,
+    focusBack: (target: string | null) => pane.current?.querySelector<HTMLElement>(target === 'title' ? '.wl-title' : '.bn-editor')?.focus({ preventScroll: true }),
+  };
+  const question = usePurgeQuestion({ ...deciding, kind: 'document' });
+  const conflicts = useConflicts({
+    ...deciding,
+    readOnly: !doc || doc.deletedAt !== null || points !== null,
     onOwn: ({ conflict: { objectKind, target } }, side) => {
-      if (objectKind === 'document') return void (ownTitle.current = side && side.text);
+      if (objectKind === 'document') return void (ownTitle.current = side && { text: side.text, valid: false });
       ownBlocks.current = ownBlocks.current.filter((c) => c.id !== target);
       if (side) ownBlocks.current.push({ id: target, block: side.block });
     },
-    onError,
-    onCover,
-    focusBack: (target) => pane.current?.querySelector<HTMLElement>(target === 'title' ? '.wl-title' : '.bn-editor')?.focus({ preventScroll: true }),
+    onChosen: ({ conflict: { objectKind, target } }) => {
+      const own = objectKind === 'document' ? ownTitle.current : ownBlocks.current.find((c) => c.id === target);
+      if (own) own.valid = true;
+    },
   });
   const { load: loadConflicts, any: anyConflicts } = conflicts;
   const pane = useRef<HTMLElement>(null);
@@ -182,8 +193,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   /** Der einzige Weg, einen Stand zu laden, den der Editor danach zeigt. */
   const load = useCallback(async () => {
     const { arrived } = news.current;
+    const [blocks, titled] = [ownBlocks.current.filter((c) => c.valid), ownTitle.current?.valid ? ownTitle.current : null];
     const d = await api.getDocument(id, { forEditor: true });
     news.current.loaded = arrived;
+    // Inzwischen steht dort Neueres: Die Wahl erscheint nicht mehr und darf später nichts verschweigen.
+    const late = overtaken(blocks, d.blocks);
+    ownBlocks.current = ownBlocks.current.filter((c) => !late.includes(c));
+    if (titled && titled === ownTitle.current && titled.text !== d.title) ownTitle.current = null;
     return d;
   }, [api, id]);
   /** Diesen Stand zeigen; baut den Editor neu auf, wenn sich `editorKey` oder der Papierkorb ändert. */
@@ -617,8 +633,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               <span>{t('Zurück')}</span>
             </button>
           )}
-          <span className="wl-spacer" />
-          <ConflictLine count={conflicts.views.length} onOpen={() => conflicts.open()} />
+          <DecideLine conflicts={conflicts.views.length} onConflicts={conflicts.open} question={question.asked} onQuestion={question.open} />
           {!trashed && <SaveButton />}
           <button
             type="button"
@@ -659,7 +674,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
                 ⇄
               </button>
               <button type="button" className="wl-btn wl-btn--quiet" title={t('Allein öffnen (mit Kontext)')} onClick={side.onPromote}>
-                {t('Allein öffnen')}
+                <span>{t('Allein öffnen')}</span>
+                <PromoteIcon />
               </button>
               <button type="button" className="wl-btn wl-btn--quiet wl-btn--icon" aria-label={t('Zweites Dokument schließen')} title={t('Schließen')} onClick={side.onClose}>
                 <CloseIcon />
@@ -802,6 +818,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           />
         )}
         {conflicts.dialog}
+        {question.dialog}
       </Pane>
       {!side && !hideSidebar && (
         <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError}

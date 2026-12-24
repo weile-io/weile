@@ -542,7 +542,8 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-btn--icon { min-width: 40px; padding: 0 10px; justify-content: center; }
 
 /* Werkzeugleiste der Notiz */
-.wl-doc__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: -8px 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+/* Immer eine Zeile: Was in ihr kommt und geht, rückt den Text darunter nicht. Wird es eng, bleiben die Symbole. */
+.wl-doc__toolbar { position: relative; z-index: 5; container: toolbar / inline-size; display: flex; align-items: center; gap: 2px; margin: -8px 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .wl-tool { gap: 6px; }
 .wl-tool[aria-pressed='true'] { color: var(--accent-ink); background: var(--accent-soft); }
 .wl-save { gap: 6px; font-size: 13px; }
@@ -550,7 +551,22 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-save--pending { color: var(--accent-ink); }
 .wl-save--failed { color: var(--danger); }
 .wl-save:disabled { cursor: default; background: transparent; }
-@media (max-width: 700px) { .wl-tool span, .wl-save span { display: none; } }
+@media (max-width: 700px) { .wl-split--two .wl-doc__toolbar { margin-left: -52px; margin-right: -20px; } } /* über den Platz für das Seitenmenü */
+.wl-doc__toolbar:has([aria-expanded='true']) { z-index: 7; } /* das Menü liegt über dem Text und dem Hinweis */
+.wl-doc__toolbar .wl-btn { flex: none; white-space: nowrap; }
+.wl-doc__toolbar .wl-save { flex: 0 1 auto; min-width: 40px; }
+.wl-save span { overflow: hidden; text-overflow: ellipsis; }
+.wl-save svg { flex: none; }
+.wl-doc__pane svg { display: none; }
+@container toolbar (max-width: 680px) {
+  .wl-tool span, .wl-doc__pane span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .wl-doc__pane svg { display: inline; }
+}
+@container toolbar (max-width: 480px) { .wl-save span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+@container toolbar (max-width: 400px) {
+  .wl-tool, .wl-save, .wl-btn--icon, .wl-doc__pane .wl-btn, .wl-doc__toolbar .wl-menu > .wl-btn--quiet { min-width: 32px; padding: 0 6px; justify-content: center; }
+  .wl-doc__pane { gap: 2px; }
+}
 
 /* Über Weile */
 .wl-about { display: flex; flex-direction: column; gap: 16px; }
@@ -690,8 +706,6 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-sync__peer .wl-help__subtitle { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .wl-sync .wl-btn[aria-disabled='true'] { cursor: default; opacity: 0.5; }
 .wl-sync .wl-btn[aria-disabled='true']:not(.wl-btn--primary, .wl-btn--danger):hover { background: var(--surface); }
-.wl-sync__open { flex-direction: column; align-items: stretch; gap: 6px; font-size: 14px; }
-.wl-sync__open p { margin: 0; }
 .wl-sync__address { user-select: text; white-space: nowrap; }
 .wl-sync__ready { padding: 8px 12px; border-radius: var(--radius-sm); background: var(--accent-soft); }
 .wl-sync__ready p { margin: 2px 0; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -767,17 +781,26 @@ form.wl-help__check { flex-wrap: wrap; }
 /* Auf zwei Geräten geändert: Zeile, Knopf am Feld, Strich am Block (Editor.tsx) und Dialog */
 :root { --conflict: #b45309; }
 @media (prefers-color-scheme: dark) { :root { --conflict: #f0a642; } }
-/* Nimmt nur, was in der Zeile frei ist: Sie bricht seinetwegen nicht um, und der Text darunter rückt nicht. */
-.wl-conflicts { flex: 1 1 0; min-width: 100px; container-type: inline-size; display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 14px; }
-.wl-spacer:has(+ .wl-conflicts) { display: none; }
-.wl-conflicts > .wl-btn { flex: none; border-color: var(--conflict); border-left-width: 4px; }
+/* Der Platz ist immer da: Kommt oder geht dort etwas, bleibt die Zeile gleich hoch, und der Text darunter rückt nicht. */
+.wl-decide { position: relative; z-index: 1; flex: 1 1 0; min-width: 100px; container: decide / inline-size; }
+.wl-conflicts { display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 14px; white-space: nowrap; }
+.wl-conflicts .wl-btn { flex: none; border-color: var(--conflict); border-left-width: 4px; }
 .wl-conflicts__short { display: none; }
-@container (max-width: 340px) {
-  .wl-conflicts__long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@container decide (max-width: 340px) {
+  .wl-conflicts__long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .wl-conflicts__short { display: inline; }
 }
+/* Rechtsbündig zum Knopf stünde das Menü links außerhalb der Spalte. */
+@container decide (max-width: 280px) {
+  .wl-conflicts .wl-menu { position: static; }
+  .wl-conflicts .wl-menu__list { left: 0; right: auto; width: max-content; }
+  .wl-person-page .wl-conflicts .wl-menu__list { left: auto; right: -60px; } /* bis unter „Löschen“ */
+}
 /* Dafür stehen in der Notiz so lange nur die Symbole der übrigen Knöpfe da. */
-.wl-doc__toolbar:has(> .wl-conflicts) .wl-tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.wl-doc__toolbar:has(.wl-conflicts) .wl-tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.wl-person-page__head { flex-wrap: nowrap; }
+.wl-person-page__head > h1 { min-width: 0; }
+.wl-person-page__head > .wl-btn { flex: none; }
 .wl-conflict-pick { flex: none; border-color: var(--conflict); }
 .wl-field-slot { position: relative; min-width: 0; }
 .wl-field-slot > .wl-conflict-pick, .wl-fieldset > .wl-conflict-pick { position: absolute; top: -7px; right: 0; min-height: 24px; padding: 0 8px; font-size: 12px; }
@@ -804,6 +827,15 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-conflict del { color: var(--muted); text-decoration: line-through; }
 .wl-conflict__notes { margin: 0; padding: 0 0 0 18px; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
 .wl-conflict__image { max-width: min(100%, 260px); max-height: 160px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.wl-questions { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
+.wl-question p, .wl-conflict .wl-question__text { margin: 0; overflow-wrap: anywhere; }
+.wl-question__text { line-height: 1.5; }
+.wl-question__answers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; margin-top: 4px; }
+/* Meldung zu Löschfragen: unten über der Ansicht */
+.wl-notice--float { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 40; width: min(640px, calc(100vw - 24px)); margin: 0; background: color-mix(in srgb, var(--accent-soft) 92%, var(--surface)); box-shadow: var(--shadow-lg); }
+.wl-notice--float .wl-btn { flex: none; }
+@media (max-width: 700px) { .wl-notice--float { flex-wrap: wrap; justify-content: flex-end; gap: 8px; } .wl-notice--float > span { flex-basis: 100%; } }
+.wl-app:has(.wl-notice--float) :is(.wl-doc, .wl-person-page) { padding-bottom: 180px; } /* auch das Ende bleibt erreichbar */
 .wl-sync__conflicts { margin-top: 14px; }
 .wl-sync__conflicts h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }
 .wl-sync__conflicts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }

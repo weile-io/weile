@@ -51,7 +51,7 @@ describe('Block', () => {
     await clash(api, id, { a: p('a', 'Milch und Käse') }, { a: p('a', 'Milch und Eier') });
     const e = (await openNote(api, id)).editor();
     expect([line(), marked()]).toEqual(['1 Stelle auf zwei Geräten geändertAnsehen', ['a']]);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const [here, there] = sides();
     expect(here).toHaveTextContent(/^Fassung 1Dieses Gerät.*\d\d:\d\dWird gerade gezeigtMilch und EierDiese Fassung nehmen$/);
     expect(there).toHaveTextContent(/^Fassung 2Laptop.*\d\d:\d\dMilch und EierKäseDiese Fassung nehmen$/);
@@ -69,7 +69,7 @@ describe('Block', () => {
     const id = await note(api, [p('a')]);
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     await openNote(api, id);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     await take(0);
     expect([await texts(id), await api.syncConflicts(), dialog(), line(), hint()]).toEqual([['hier'], [], null, '', '']);
   });
@@ -78,7 +78,7 @@ describe('Block', () => {
     const id = await note(api, [p('a'), p('b')]);
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     const e = (await openNote(api, id)).editor();
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const resolve = api.syncResolveConflict;
     api.syncResolveConflict = async (v, uid) => {
       await resolve(v, uid);
@@ -96,7 +96,7 @@ describe('Block', () => {
       const id = await note(api, [p('a', 'a', p('k')), p('b')]);
       await clash(api, id, { a: null }, { a: p('a', 'hier') });
       const e = (await openNote(api, id)).editor();
-      await click('Ansehen');
+      await click(/^Ansehen/);
       expect(dialog()).toHaveTextContent('Dieser Block wurde gelöscht und unabhängig davon geändert.');
       expect(dialog()).toHaveTextContent('Lösche den Block nur, wenn du die geänderte Fassung nicht mehr brauchst. Sie ist danach möglicherweise nicht mehr zu sehen.');
       expect(dialog()).not.toHaveTextContent('Historie');
@@ -112,7 +112,7 @@ describe('Block', () => {
     const id = await note(api, [p('a')]);
     await clash(api, id, { a: null }, { a: p('a', 'hier') });
     const e = (await openNote(api, id)).editor();
-    await click('Ansehen');
+    await click(/^Ansehen/);
     await take(1, 'Block löschen');
     expect([e.blocks().map((b) => b.content), (await api.getDocument(id)).blocks, hint()]).toEqual([[[]], [], '']);
   });
@@ -122,7 +122,7 @@ describe('Block', () => {
     await clash(api, id, { a: null }, { a: p('a', 'eins') }, 'Mac');
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     await openNote(api, id);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     await take(0, 'Block behalten');
     expect(sides().map((s) => s.textContent!.includes('Dieses Gerät'))).toEqual([true, true]);
     expect(sides().map((s) => /Fassung (\d)/.exec(s.textContent!)![1])).toEqual(['1', '2']);
@@ -140,7 +140,7 @@ describe('Block', () => {
     expect([marked(), line()]).toEqual([['a'], '1 Stelle auf zwei Geräten geändertAnsehen']);
     // Noch nicht gespeichert: Vor dem Öffnen ist es das.
     e.type(' und weiter');
-    await click('Ansehen');
+    await click(/^Ansehen/);
     expect(sides()[0]).toHaveTextContent('hier weiter und weiter');
     await take(1);
     await pass(1000); // so lange nach der letzten Taste ändert sich der Text nicht
@@ -153,7 +153,7 @@ describe('Block', () => {
     const e = (await openNote(api, id)).editor();
     e.cursor('b');
     e.type('1');
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const save = api.saveDocument;
     api.saveDocument = async () => Promise.reject(new Error('voll'));
     await take(1);
@@ -290,7 +290,7 @@ describe('Titel und Person', () => {
     it('sofort geöffnet: Er steht im Dialog und ist gespeichert', async () => {
       const { id, enter } = await typed();
       enter('Eben getippt');
-      await click('Ansehen');
+      await click(/^Ansehen/);
       expect([sides()[0].querySelector('.wl-conflict__text')!.textContent, await stored(id)]).toEqual(['Eben getippt', 'Eben getippt']);
     });
 
@@ -303,7 +303,7 @@ describe('Titel und Person', () => {
         return save(...args);
       };
       enter('Eben getippt');
-      await click('Ansehen');
+      await click(/^Ansehen/);
       await pass(5000);
       expect([dialog()!.textContent!.includes('Lädt …'), await stored(id)]).toEqual([true, 'Von hier']);
       await act(async () => go());
@@ -316,11 +316,11 @@ describe('Titel und Person', () => {
       const save = api.setTitle;
       api.setTitle = async () => Promise.reject(new Error('voll'));
       enter('Eben getippt');
-      await click('Ansehen');
+      await click(/^Ansehen/);
       expect([dialog(), title.value]).toEqual([null, 'Eben getippt']);
       expect(errors.at(-1)).toMatch(/^Deine letzte Eingabe ließ sich nicht speichern/);
       api.setTitle = save;
-      await click('Ansehen');
+      await click(/^Ansehen/);
       expect([sides()[0].textContent!.includes('Eben getippt'), await stored(id)]).toEqual([true, 'Eben getippt']);
     });
   });
@@ -417,7 +417,7 @@ describe('Dialog', () => {
   it('mehrere: blättern, nach jeder Wahl weiter, nach der letzten zu', async () => {
     const id = await three();
     const e = (await openNote(api, id)).editor();
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const at = () => within(dialog()!).getByRole('status').textContent;
     expect(at()).toBe('1 von 3 · Titel');
     expect(screen.getByRole('button', { name: 'Zurück' , description: '' })).toBeDefined();
@@ -457,7 +457,7 @@ describe('Dialog', () => {
   it('Tab bleibt im Dialog', async () => {
     const id = await three();
     await openNote(api, id);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const buttons = within(dialog()!).getAllByRole('button').filter((b) => !(b as HTMLButtonElement).disabled);
     fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
     expect(buttons.at(-1)).toHaveFocus();
@@ -471,7 +471,7 @@ describe('Dialog', () => {
     const id = await note(api, [p('a')]);
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     const e = (await openNote(api, id)).editor();
-    await click('Ansehen');
+    await click(/^Ansehen/);
     await take(1);
     expect(e.dom).toHaveFocus();
   });
@@ -479,7 +479,7 @@ describe('Dialog', () => {
   it('dort schon entschieden: sagt es, und macht mit dem Übrigen weiter oder schließt', async () => {
     const id = await three();
     const { errors } = await openNote(api, id);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     fireEvent.click(within(dialog()!).getByRole('button', { name: 'Weiter' }));
     const v = (await api.syncConflicts(id))[1];
     await api.syncResolveConflict(v, v.sides[1].uid);
@@ -496,7 +496,7 @@ describe('Dialog', () => {
     const id = await note(api, [task('a')]);
     await clash(api, id, { a: task('a', 'dort') }, { a: task('a', 'hier') });
     await openNote(api, id);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     await act(async () => api.testing.foreignEdit(id, [task('a', 'hier', true)], 'Mac'));
     await pass(2000);
     // Was dasteht, ändert sich nicht von selbst.
@@ -514,7 +514,7 @@ describe('Dialog', () => {
     const { views, fresh } = { views: await api.syncConflicts(id), fresh: structuredClone(await api.syncConflicts(id)) };
     fresh[0].sides[1].device = 'Mac';
     vi.spyOn(api, 'syncConflicts').mockResolvedValueOnce(fresh);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     expect([views[0].sides[1].device, sides()[1].textContent!.includes('Mac')]).toEqual(['Laptop', true]);
   });
 
@@ -522,7 +522,7 @@ describe('Dialog', () => {
     const id = await note(api, [p('a')]);
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     await openNote(api, id);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const resolve = vi.spyOn(api, 'syncResolveConflict').mockRejectedValueOnce(new Error('Datenbank gesperrt'));
     await take(1);
     expect(within(dialog()!).getByRole('alert')).toHaveTextContent('Das hat nicht geklappt: Datenbank gesperrt');
@@ -544,12 +544,12 @@ describe('Dialog', () => {
     e.type('!');
     const save = api.saveDocument;
     api.saveDocument = async () => Promise.reject(new Error('voll'));
-    await click('Ansehen');
+    await click(/^Ansehen/);
     expect([dialog(), e.text('a')]).toEqual([null, 'hier!']);
     expect(errors.at(-1)).toMatch(/^Deine letzte Eingabe ließ sich nicht speichern/);
-    expect(screen.getByRole('button', { name: 'Ansehen' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /^Ansehen/ })).toHaveFocus();
     api.saveDocument = save;
-    await click('Ansehen');
+    await click(/^Ansehen/);
     expect(sides()[0]).toHaveTextContent('hier!');
   });
 
@@ -574,16 +574,16 @@ describe('Dialog', () => {
       await new Promise<void>((done) => (go = done));
       return save(...args);
     };
-    await click('Ansehen');
+    await click(/^Ansehen/);
     expect(dialog()).toHaveTextContent('Lädt …');
     expect(within(dialog()!).queryByRole('list')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Auf zwei Geräten geändert' })).toHaveFocus();
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await pass(0);
     expect(dialog()).toBeNull();
-    expect(screen.getByRole('button', { name: 'Ansehen' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /^Ansehen/ })).toHaveFocus();
     // Noch einmal geöffnet, bevor das erste fertig ist: Es bleibt bei einem Dialog mit dem neuen Stand.
-    await click('Ansehen');
+    await click(/^Ansehen/);
     expect(dialog()).toHaveTextContent('Lädt …');
     await act(async () => go());
     await pass(100);
@@ -591,6 +591,20 @@ describe('Dialog', () => {
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await pass(3000);
     expect([dialog(), errors, await texts(id), (await api.syncConflicts(id)).length]).toEqual([null, [], ['hier', 'b!'], 1]);
+  });
+
+  it('nach dem Schließen mitten im Laden meldet auch ein Fehler nichts mehr', async () => {
+    const id = await note(api, [p('a')]);
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    const { errors } = await openNote(api, id);
+    let fail = (_: Error) => {};
+    vi.spyOn(api, 'syncConflicts').mockImplementationOnce(() => new Promise((_, no) => (fail = no)));
+    await click(/^Ansehen/);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await pass(100);
+    await act(async () => fail(new Error('kaputt')));
+    await pass(200);
+    expect([dialog(), errors]).toEqual([null, []]);
   });
 
   it('nach dem Schließen mitten im Laden geht der Dialog nicht von selbst wieder auf', async () => {
@@ -601,7 +615,7 @@ describe('Dialog', () => {
     const list = await api.syncConflicts(id);
     let answer = (_: typeof list) => {};
     vi.spyOn(api, 'syncConflicts').mockImplementationOnce(() => new Promise((done) => (answer = done)));
-    await click('Ansehen');
+    await click(/^Ansehen/);
     expect(onCover.mock.calls).toEqual([[true]]);
     await click('Schließen');
     expect(onCover.mock.calls).toEqual([[true], [false]]);
@@ -616,7 +630,7 @@ describe('Dialog', () => {
     const onCover = vi.fn();
     await openNote(api, id, { onCover });
     const asked = vi.spyOn(api, 'syncConflicts');
-    const button = screen.getByRole('button', { name: 'Ansehen' });
+    const button = screen.getByRole('button', { name: /^Ansehen/ });
     fireEvent.click(button);
     fireEvent.click(button);
     await pass(200);
@@ -647,7 +661,7 @@ describe('Dialog', () => {
     slow();
     await act(async () => api.emit('documents-changed'));
     await pass(100);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     await act(async () => late([]));
     expect([sides().length, marked()]).toEqual([2, ['a']]);
   });
@@ -657,7 +671,7 @@ describe('Dialog', () => {
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     const onCover = vi.fn();
     const { unmount } = await openNote(api, id, { onCover });
-    await click('Ansehen');
+    await click(/^Ansehen/);
     expect(onCover).toHaveBeenLastCalledWith(true);
     unmount();
     expect(onCover).toHaveBeenLastCalledWith(false);
@@ -669,7 +683,7 @@ describe('Dialog', () => {
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     render(<DocWindow api={api} id={id} onClose={() => {}} />);
     await pass(100);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const page = document.querySelector('.wl-docwindow')!;
     expect([page.hasAttribute('inert'), dialog()!.closest('[inert]')]).toEqual([true, null]);
     await click('Schließen', dialog()!);
@@ -681,7 +695,7 @@ describe('Dialog', () => {
     const id = await note(api, [task('a')]);
     await clash(api, id, { a: { ...task('a'), props: { ...p('a').props, checked: false, textColor: 'blue' } } }, { a: { ...task('a'), props: { ...p('a').props, checked: false, textColor: 'red' } } });
     await openNote(api, id);
-    await click('View');
+    await click(/^View/);
     const d = screen.getByRole('dialog', { name: 'Changed on two devices' });
     expect(d).toHaveTextContent('This device');
     expect(d).toHaveTextContent('Text color: Red');
@@ -711,7 +725,7 @@ describe('Mehrere eigene Wahlen kurz nacheinander', () => {
     const id = await note(api, [p('a'), p('b')]);
     await clash(api, id, { a: p('a', 'a1'), b: p('b', 'b1') }, { a: p('a', 'a2'), b: p('b', 'b2') });
     const e = (await openNote(api, id)).editor();
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const release = hold('getDocument');
     await take(1);
     await take(1);
@@ -734,7 +748,7 @@ describe('Mehrere eigene Wahlen kurz nacheinander', () => {
       await clash(api, id, { a: p('a', 'a1') }, { a: p('a', 'a2') });
       await titleClash(api, id, 'T1', 'T2');
       const e = (await openNote(api, id)).editor();
-      await click('Ansehen');
+      await click(/^Ansehen/);
       // Einmal der Titel zuerst, einmal der Block.
       if (more) fireEvent.click(within(dialog()!).getByRole('button', { name: 'Weiter' }));
       const release = hold('getDocument');
@@ -761,7 +775,7 @@ describe('Mehrere eigene Wahlen kurz nacheinander', () => {
       const id = await personClash(api, { company: 'Dort', phones: phones('1') }, { company: 'Hier', phones: phones('2') });
       await openPerson(api, id);
       fireEvent.click(screen.getByRole('button', { name: '+ Telefon' }));
-      await click('Ansehen');
+      await click(/^Ansehen/);
       const release = hold('getPerson');
       await take(1);
       await take(1);
@@ -773,11 +787,133 @@ describe('Mehrere eigene Wahlen kurz nacheinander', () => {
     }
   });
 
+  it('überholt: Kommt vor der eigenen Wahl etwas Neueres an, ist sie erledigt und verschweigt später nichts', async () => {
+    // Block, Titel und Personenfeld: gewählt, aber zu sehen ist nur noch, was danach von dort kam.
+    const later = async (change: () => void) => {
+      const [resolve, getPerson] = [api.syncResolveConflict, api.getPerson];
+      // Geladen ist die Person erst, wenn beides angekommen ist.
+      api.getPerson = async (id) => (await new Promise((done) => setTimeout(done, 20)), getPerson(id));
+      api.syncResolveConflict = async (v, uid) => {
+        await resolve(v, uid);
+        change();
+      };
+      await click(/^Ansehen/);
+      await take(1);
+      await pass(2500);
+      Object.assign(api, { syncResolveConflict: resolve, getPerson });
+      expect(hint()).toBe('Auf Laptop geändert');
+      await pass(8000);
+      expect(hint()).toBe('');
+    };
+    const id = await note(api, [p('a')], 'Alt');
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    await openNote(api, id);
+    await later(() => api.testing.foreignEdit(id, [p('a', 'neuer')], 'Laptop'));
+    await foreign(api, id, (bs) => setText(bs, 'a', 'dort'), 'Laptop');
+    await pass(2000);
+    expect(hint()).toBe('Auf Laptop geändert');
+    cleanup();
+
+    const titled = await note(api, [p('a')], 'Alt');
+    await titleClash(api, titled, 'T1', 'T2');
+    await openNote(api, titled);
+    await later(() => api.testing.foreignTitle(titled, 'Neuer', 'Laptop'));
+    await act(async () => api.testing.foreignTitle(titled, 'T1', 'Laptop'));
+    await pass(200);
+    expect(hint()).toBe('Auf Laptop geändert');
+    cleanup();
+
+    const person = await personClash(api, { company: 'Dort' }, { company: 'Hier' });
+    await openPerson(api, person);
+    await later(() => api.testing.foreignPerson(person, { company: 'Neuer' }, 'Laptop'));
+    await act(async () => api.testing.foreignPerson(person, { company: 'Dort' }, 'Laptop'));
+    await pass(1500);
+    expect(hint()).toBe('Auf Laptop geändert');
+  });
+
+  it('geladen, bevor die Wahl galt: Sie ist noch nicht überholt und erscheint ohne Hinweis', async () => {
+    const id = await note(api, [p('a'), p('b')], 'Alt');
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    await titleClash(api, id, 'T1', 'T2');
+    const e = (await openNote(api, id)).editor();
+    for (const n of [1, 2]) {
+      await click(/^Ansehen/);
+      const get = api.getDocument;
+      let free = () => {};
+      const gate = new Promise<void>((done) => (free = done));
+      api.getDocument = async (...args) => {
+        const old = await get(...args);
+        await gate;
+        return old;
+      };
+      await act(async () => api.emit('documents-changed')); // lädt jetzt den Stand vor der Wahl
+      await pass(50);
+      await take(1);
+      api.getDocument = get;
+      free();
+      await pass(2500);
+      expect([n, hint()]).toEqual([n, '']);
+      if (dialog()) await click('Schließen');
+    }
+    expect([screen.getByLabelText<HTMLInputElement>('Titel').value, e.text('a')]).toEqual(['T1', 'dort']);
+  });
+
+  it('erscheint zwischen Klick und Wahl etwas anderes von dort, bleibt die Wahl vorgemerkt', async () => {
+    const id = await note(api, [p('a'), p('b')]);
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    const e = (await openNote(api, id)).editor();
+    await click(/^Ansehen/);
+    const resolve = api.syncResolveConflict;
+    let free = () => {};
+    const gate = new Promise<void>((done) => (free = done));
+    api.syncResolveConflict = async (v, uid) => (await gate, resolve(v, uid));
+    fireEvent.click(within(sides()[1]).getByRole('button'));
+    await foreign(api, id, (bs) => setText(bs, 'b', 'von dort'), 'Laptop');
+    await pass(2000);
+    expect([e.text('a'), e.text('b'), hint()]).toEqual(['hier', 'von dort', 'Auf Laptop geändert']);
+    await pass(8000);
+    free();
+    await pass(2500);
+    expect([e.text('a'), hint()]).toEqual(['dort', '']);
+  });
+
+  it('ein Personenfeld: Die erledigte Wahl verschweigt denselben Wert von dort nicht noch einmal', async () => {
+    const id = await personClash(api, { company: 'Dort' }, { company: 'Hier' });
+    await openPerson(api, id);
+    await click(/^Ansehen/);
+    await take(1);
+    await pass(1500);
+    expect([field('Firma').value, hint()]).toEqual(['Dort', '']);
+    type('Firma', 'Eigenes');
+    await pass(3000);
+    await act(async () => (document.activeElement as HTMLElement).blur());
+    await act(async () => api.testing.foreignPerson(id, { company: 'Dort' }, 'Laptop'));
+    await pass(1500);
+    expect([field('Firma').value, hint()]).toEqual(['Dort', 'Auf Laptop geändert']);
+  });
+
+  it('halb getippter Geburtstag: Ist die Wahl schon geladen, bevor sie bestätigt ist, erscheint sie danach', async () => {
+    const id = await personClash(api, { birthday: '1980-12-06' }, { birthday: '1980-12-07' });
+    await openPerson(api, id);
+    type('Geburtstag', '7.1');
+    await click('Geburtstag: Fassung wählen');
+    const resolve = api.syncResolveConflict;
+    let free = () => {};
+    const gate = new Promise<void>((done) => (free = done));
+    api.syncResolveConflict = async (v, uid) => (await resolve(v, uid), gate);
+    await take(1);
+    await pass(2000);
+    expect(field('Geburtstag').value).toBe('7.1');
+    free();
+    await pass(50);
+    expect(field('Geburtstag').value).toBe('6.12.1980');
+  });
+
   it('eine gescheiterte Wahl zählt nicht: Kommt derselbe Text von dort, meldet er sich', async () => {
     const id = await note(api, [p('a')], 'Alt');
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     await openNote(api, id);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     vi.spyOn(api, 'syncResolveConflict').mockRejectedValueOnce(new Error('voll'));
     await take(1);
     await click('Schließen');
@@ -790,7 +926,7 @@ describe('Mehrere eigene Wahlen kurz nacheinander', () => {
     const id = await note(api, [p('a'), p('b'), p('c')]);
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     await openNote(api, id);
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const release = hold('getDocument');
     await take(1);
     await release();
@@ -799,7 +935,7 @@ describe('Mehrere eigene Wahlen kurz nacheinander', () => {
     const other = await note(api, [p('a'), p('b'), p('c')]);
     await clash(api, other, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     const f = (await openNote(api, other)).editor();
-    await click('Ansehen');
+    await click(/^Ansehen/);
     const resolve = api.syncResolveConflict;
     api.syncResolveConflict = async (v, uid) => {
       await resolve(v, uid);
@@ -988,7 +1124,7 @@ describe('App', () => {
     await click(/Absatz/);
     await pass(500);
     expect(editorIn().where().id).toBe('b');
-    await click('Ansehen');
+    await click(/^Ansehen/);
     await take(1);
     await go('Sync');
     expect(within(list()!).getAllByRole('button')).toHaveLength(2);

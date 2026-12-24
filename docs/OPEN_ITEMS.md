@@ -681,8 +681,7 @@ order; details in the sections named.
   2. Then sync in PROD: `Env::sync_available`, remove the notices about the test version, check the
      macOS and Windows points above first.
   3. The dialog for conflicts: built (ARCHITECTURE 6.21f), not tested on real devices; see 2k for the per-field
-     question. The one for deletion questions is missing (spec 4 and 10; so far only a number);
-     reading and answering over the app is built (6.21a, 6.21c).
+     question. The one for deletion questions: built (6.21g), not tested on real devices.
   4. "Is being loaded from …" in the attachment block (spec 4.8); until then it shows its error state,
      and the file appears when the note is opened again.
   5. Repair stage 3, "take <device>'s state", for entries that still differ after a check. Left out

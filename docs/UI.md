@@ -400,17 +400,25 @@ preview the view says that sync is only available in the desktop app.
   for 3 hr". With several devices one reachable device is enough for "Synced"; the others show it on
   their cards. While attachment files are still on their way, both devices say so ("Sending attachments
   to …", "Loading attachments from …") instead of "Synced". Below it: what waits for a decision
-  ("To decide" lists the places under the name of their note or person, in the order of the note; a click opens it there. Deletions are only
-  explained so far; an open deletion question is not a difference). A permanent notice says that this is a test version and that the same note must not be
+  ("To decide" lists the places under the name of their note or person, in the order of the note; a click opens it there.
+  Questions about deletions come first and are answered right in the list; an open one is not a difference). A permanent notice says that this is a test version and that the same note must not be
   edited on both devices at once.
 - **Changed on two devices:** a mark at the right edge of the block, a button "Choose version" at the title or person
   field, and in the toolbar of the note (beside the name of a person) "2 places changed on two devices" with "View", in little
-  space only "2 places" on the button. It uses free space, so the text does not move; meanwhile the other buttons of the
-  note show only their icons. All open the same dialog: each version with
+  space only "2 places" on the button. Its place is always kept free and the toolbar never wraps, so the text does not move;
+  meanwhile the other buttons of the note show only their icons, as they always do in little space. All open the same dialog: each version with
   device, time and its differences from the one shown now, and "Use this version" at each, also at the one shown. For a
   deletion: "Keep block" / "Delete block". Several are walked through with Back/Continue. The last line says honestly
   where the other version stays; another title or a list of phone numbers cannot be seen afterwards, a deleted block perhaps not. The palette
   has "Show conflicts" only while there are any.
+- **Deleted for good on one device, edited on another:** "“Camping” was permanently deleted on Laptop. It has been edited
+  here since." with "Keep" and "Delete permanently …". Keeping is the default; deleting asks once more and names the
+  consequence (all devices, history, changes that have not arrived yet). Escape decides nothing. The questions are in "To
+  decide", also for notes that this device no longer shows, and in the toolbar of the open note or person ("Keep or
+  delete?"). If places are open there too, one button opens a menu with both.
+- **Messages about it** float at the bottom of the main window and can be closed: one per new question (several at once:
+  their number) with "View", and one saying how it ended ("Kept on all devices: …"). Never a dialog by itself. Whoever has
+  the note open while it is deleted elsewhere sees only the notice in the note.
 - **Problems name their way out:** keychain locked → "Try again"; key missing or unusable, or this
   device was removed → "Create new key …"; port taken → a field for another port. The raw error is
   folded under "Details" and is never the main text.

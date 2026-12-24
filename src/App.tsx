@@ -9,6 +9,7 @@ import { LibraryReplaced } from './components/LibraryReplaced';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { SyncBadge } from './components/SyncBadge';
 import { JoinedNotice, SyncConnect, SyncProgress, useJoined } from './components/SyncConnect';
+import { useQuestionNotices } from './components/PurgeQuestions';
 import { ReturnFocus, SyncPairing } from './components/SyncPairing';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { useKept } from './lib/afterReload';
@@ -214,6 +215,16 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     },
     [go, api],
   );
+  // Löschfragen: eine Meldung, wenn eine neue ankommt, und eine, wie sie ausging. Sie liegt unten über der Ansicht, damit
+  // beim Schreiben nichts rückt.
+  const [question, setQuestion] = useState<{ text: string; ask: boolean } | null>(null);
+  useQuestionNotices(api, sync, {
+    isOpen: ({ kind, id }) => {
+      const r = routeRef.current;
+      return kind === 'person' ? r.view === 'person' && r.id === id : r.view === 'doc' && (r.id === id || r.side === id);
+    },
+    tell: (text, ask) => setQuestion(text === null ? null : { text, ask }),
+  });
   const nav = useRef({ stack, pos });
   nav.current = { stack, pos };
   // Notiz in ein eigenes Fenster verschieben: erst speichern, dann Fenster öffnen, hier zurück.
@@ -541,6 +552,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     { id: 'backups', label: t('Backups öffnen'), run: () => go({ view: 'backups' }) },
     { id: 'library', label: t('Speicherort der Bibliothek'), run: () => go({ view: 'library' }) },
     ...(sync?.available && sync.openConflicts > 0 ? [{ id: 'conflicts', label: t('Konflikte ansehen'), run: () => go({ view: 'sync' }) }] : []),
+    ...(sync?.available && sync.openQuestions > 0 ? [{ id: 'questions', label: t('Löschfragen ansehen'), run: () => go({ view: 'sync' }) }] : []),
     ...(syncAvailable ? [{ id: 'sync', label: t('Sync öffnen'), run: () => go({ view: 'sync' }) }] : []),
     { id: 'export', label: t('Alles exportieren (JSON + Markdown + vCard) …'), run: () => void runExport() },
     { id: 'export-vcard', label: t('Personen als vCard exportieren'), run: () => void runVcardExport() },
@@ -833,6 +845,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           now={now}
           onConnect={(peer) => setConnect({ peer })}
           onOpenConflict={(c) => (c.objectKind === 'person' ? go({ view: 'person', id: c.objectId, field: c.target }) : openDoc(c.objectId, c.objectKind === 'block' ? c.target : undefined))}
+          onOpenObject={({ kind, id }) => (kind === 'person' ? go({ view: 'person', id }) : openDoc(id))}
         />
       ) : route.view === 'settings' ? (
         <SettingsView
@@ -928,6 +941,27 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       {overlay === 'help' && <ShortcutHelp onClose={() => toggleOverlay(null)} />}
       {overlay === 'task' && (
         <QuickTaskDialog api={api} at={taskDialog.at} initialText={taskDialog.text} now={now} onCreated={taskCreated} onClose={() => toggleOverlay(null)} />
+      )}
+      {/* In einer anderen Bibliothek ist, was verschwindet, nicht beantwortet. */}
+      {question && !replaced && (
+        <div className="wl-notice wl-notice--app wl-notice--float" role="status">
+          <span>{question.text}</span>
+          {question.ask && (
+            <button
+              type="button"
+              className="wl-btn"
+              onClick={() => {
+                setQuestion(null);
+                go({ view: 'sync' });
+              }}
+            >
+              {t('Ansehen')}
+            </button>
+          )}
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setQuestion(null)}>
+            ×
+          </button>
+        </div>
       )}
       {replaced && <LibraryReplaced reload={reloadApp} />}
     </div>

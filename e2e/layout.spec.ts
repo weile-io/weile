@@ -163,9 +163,9 @@ for (const [locale, l] of Object.entries(labels)) for (const width of widths) {
       await sync();
       await expectNoOverflow(page);
       await list.getByRole('button', { name: /Donau/ }).first().click();
-      await expect(page.getByRole('button', { name: l.view, exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: new RegExp(`^${l.view}`) })).toBeVisible();
       await expectNoOverflow(page);
-      await page.getByRole('button', { name: l.view, exact: true }).click();
+      await page.getByRole('button', { name: new RegExp(`^${l.view}`) }).click();
       const dialog = page.getByRole('dialog');
       const fits = async () => {
         await expectNoOverflow(page);
@@ -236,6 +236,138 @@ test.describe('Konflikte', () => {
         // Zahl und Satz, „Ansehen“, kurze Form.
         expect(sizes).toEqual(width === 1200 ? [true, true, false] : [false, false, true]);
       }
+    });
+});
+
+/** Dicht genug für jede Breite, bei der Beschriftungen wechseln; ab 901 px stehen zwei Notizen nebeneinander. */
+const barWidths = [...Array.from({ length: 46 }, (_, i) => 400 + i * 20), 701, 901, 915].sort((a, b) => a - b);
+
+test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
+  for (const [locale, failed] of [
+    ['de-DE', 'Nicht gespeichert – erneut versuchen'],
+    ['en-US', 'Not saved – try again'],
+  ] as const)
+    test.describe(locale, () => {
+      test.use({ locale });
+      for (const surface of ['Notiz', 'zwei Notizen', 'Person'])
+        test(surface, async ({ page }) => {
+          test.setTimeout(120_000);
+          await page.goto('/');
+          await page.waitForFunction(() => '__weileApi' in window);
+          const ids = await page.evaluate(async () => {
+            const api = (window as unknown as { __weileApi: WeileApi & MemoryApiExtras }).__weileApi;
+            (api as { windowsSupported: boolean }).windowsSupported = true; // wie in der Desktop-App: ein Knopf mehr
+            const block = (text: string) => ({ id: 'a', type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }) as never;
+            const made = [];
+            for (const name of ['Links', 'Rechts']) {
+              const { id } = await api.createDocument('Europe/Berlin');
+              await api.setTitle(id, name);
+              await api.saveDocument(id, [block('kurz')]);
+              made.push(id);
+            }
+            const { completePerson } = await import(/* @vite-ignore */ `${location.origin}/src/lib/people.ts`);
+            const person = await api.createPerson(completePerson({ firstName: 'Annemarie', lastName: 'Sondermann-Kleinschmidt' }));
+            api.emit('documents-changed');
+            return { docs: made, person: person.id };
+          });
+          const targets = surface === 'Person' ? [ids.person] : surface === 'Notiz' ? [ids.docs[0]] : ids.docs;
+          const kind = surface === 'Person' ? 'person' : 'document';
+          if (surface === 'Person') await page.getByRole('button', { name: labels[locale].people, exact: true }).click();
+          await page.getByText(surface === 'Person' ? 'Annemarie Sondermann-Kleinschmidt' : 'Links', { exact: true }).first().click();
+          if (surface === 'zwei Notizen') await page.locator('.wl-sidebar .wl-card__head', { hasText: 'Rechts' }).first().click({ modifiers: ['Control'] });
+          const bars = page.locator(surface === 'Person' ? '.wl-person-page__head' : '.wl-doc__toolbar');
+          await expect(bars).toHaveCount(targets.length);
+
+          /** Je Breite die Höhe jeder Zeile; prüft, dass nichts übersteht oder sich überdeckt. */
+          const measure = async (state: string) => {
+            const all: Record<string, number[]> = {};
+            for (const width of barWidths) {
+              await page.setViewportSize({ width, height: 800 });
+              const found = await bars.evaluateAll((els) =>
+                els.map((bar) => {
+                  const box = bar.getBoundingClientRect();
+                  const shown = [...bar.querySelectorAll('button, h1')].map((e) => e.getBoundingClientRect()).filter((b) => b.width > 0).sort((a, b) => a.left - b.left);
+                  const bad = shown.filter((b, i) => b.right > box.right + 0.5 || b.left < box.left - 0.5 || (i > 0 && b.left < shown[i - 1].right - 0.5)).length;
+                  return { height: box.height, bad };
+                }),
+              );
+              expect([state, width, ...found.map((f) => f.bad)]).toEqual([state, width, ...found.map(() => 0)]);
+              all[width] = found.map((f) => f.height);
+            }
+            return all;
+          };
+          const set = async (what: 'question' | 'conflict' | 'none' | 'hint') => {
+            await page.evaluate(
+              async ([kind, what, ...ids]) => {
+                const api = (window as unknown as { __weileApi: WeileApi & MemoryApiExtras }).__weileApi;
+                const { clash, titleClash, personClash } = await import(/* @vite-ignore */ `${location.origin}/src/test/conflicts.ts`);
+                const block = (text: string) => ({ id: 'a', type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }) as never;
+                for (const id of ids) {
+                  if (what === 'question') api.testing.foreignPurge({ kind, id } as never, { device: 'Laptop' });
+                  if (what === 'none') api.testing.decidedThere(id, true);
+                  if (what === 'conflict' && kind === 'document') {
+                    const n = Math.random();
+                    await clash(api, id, { a: block(`dort ${n}`) }, { a: block(`hier ${n}`) });
+                    await titleClash(api, id, `Dort ${n}`, `Hier ${n}`);
+                  }
+                  if (what === 'conflict' && kind === 'person') await personClash(api, { company: `Dort ${Math.random()}` }, { company: `Hier ${Math.random()}` }, undefined, id);
+                  if (what === 'hint' && kind === 'document') api.testing.foreignTitle(id, `Neu ${Math.random()}`, 'Ein Gerät mit langem Namen');
+                  if (what === 'hint' && kind === 'person') api.testing.foreignPerson(id, { company: `Neu ${Math.random()}` }, 'Ein Gerät mit langem Namen');
+                }
+                api.emit('documents-changed');
+                api.emit('sync-changed');
+              },
+              [kind, what, ...targets],
+            );
+          };
+          const count = (n: number) => expect(page.locator('.wl-conflicts')).toHaveCount(n);
+          const plain = await measure('ohne'); // zuletzt 1300 px: Da ist Platz für die Beschriftungen
+          if (surface === 'Notiz') expect(await bars.locator('.wl-tool span, .wl-save span').evaluateAll((all) => all.filter((x) => x.clientWidth < 20 || x.scrollWidth > x.clientWidth).length)).toBe(0);
+          const same = async (state: string) => expect(await measure(state)).toEqual(plain);
+          await set('question');
+          await count(targets.length);
+          await same('Frage');
+          await set('conflict');
+          await expect(page.locator('.wl-conflicts [aria-haspopup]')).toHaveCount(targets.length);
+          await same('beides');
+          await page.locator('.wl-notice--float button').last().click(); // sie liegt unten über der Ansicht
+          // Das Menü zu beidem steht ganz im Fenster, auch in der linken Spalte.
+          for (const width of [400, 901, 1300]) {
+            await page.setViewportSize({ width, height: 800 });
+            for (const both of await page.locator('.wl-conflicts [aria-haspopup]').all()) {
+              await both.click();
+              await page.locator('.wl-conflicts [role=menuitem]').last().scrollIntoViewIfNeeded();
+              const box = (await page.locator('.wl-conflicts [role=menu]').boundingBox())!;
+              expect([width, box.x >= 0, box.x + box.width <= width]).toEqual([width, true, true]);
+              const hit = await page.locator('.wl-conflicts [role=menuitem]').evaluateAll((items) => items.every((item) => { const b = item.getBoundingClientRect(); return [b.left + 3, b.right - 3].every((x) => item.contains(document.elementFromPoint(x, b.top + b.height / 2))); }));
+              expect([width, hit]).toEqual([width, true]);
+              await page.keyboard.press('Escape');
+            }
+          }
+          await set('none');
+          await count(0);
+          await set('conflict');
+          await count(targets.length);
+          await same('Konflikt');
+          await set('none');
+          await count(0);
+          await set('hint');
+          await expect(page.locator('.wl-doc__foreign .wl-notice').first()).toBeVisible();
+          await same('Hinweis');
+          if (surface === 'Person') return;
+          // Der längste Text am Speichern-Knopf, und dazu eine Frage.
+          await page.evaluate(() => {
+            const api = (window as unknown as { __weileApi: WeileApi }).__weileApi;
+            api.saveDocument = () => Promise.reject(new Error('voll'));
+          });
+          await page.locator('.wl-editor .bn-inline-content').first().click();
+          await page.keyboard.type('x');
+          await expect(page.locator('.wl-save').first()).toContainText(failed);
+          await same('nicht gespeichert');
+          await set('question');
+          await count(targets.length);
+          await same('nicht gespeichert, Frage');
+        });
     });
 });
 

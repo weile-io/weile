@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { WeileApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
-import { ConflictButton, ConflictLine, useConflicts } from '../components/ConflictDialog';
+import { ConflictButton, useConflicts } from '../components/ConflictDialog';
 import { CopyUnsaved } from '../components/CopyUnsaved';
+import { DecideLine } from '../components/DecideDialog';
 import { useForeignHint } from '../components/ForeignHint';
+import { usePurgeQuestion } from '../components/PurgeQuestions';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { livePerson, personNotFound, rowId, sameRow, type LivePerson, type PersonState } from '../lib/livePerson';
 import { registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
-import { diffPerson, fieldText, formatBirthday, normalizePerson, parseBirthday } from '../lib/people';
+import { diffPerson, fieldText, formatBirthday, normalizePerson, parseBirthday, personData } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
 import { findUnlinkedDocuments, type UnlinkedDocument } from '../lib/unlinked';
@@ -76,34 +78,49 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   report.current = onError;
 
   // Hier gewählte Fassungen, je Feld: Dass sie erscheinen, ist keine Änderung von anderswo.
-  const own = useRef(new Map<string, string>());
+  const own = useRef(new Map<string, { text: string; valid: boolean }>());
   const seen = useRef<PersonData | null>(null);
   const page = useRef<HTMLElement>(null);
   const liveRef = useRef<LivePerson | null>(null);
-  const conflicts = useConflicts({
+  const deciding = {
     api,
     id,
-    readOnly: state?.person.deletedAt !== null,
     save: async () => {
       await liveRef.current!.flush();
       return liveRef.current!.unsaved() === null;
     },
+    gone: purged !== null,
+    onError,
+    onCover,
+    focusBack: (field: string | null) => (page.current?.querySelector<HTMLElement>(`[data-field="${field}"] :is(input, textarea)`) ?? page.current?.querySelector<HTMLElement>('.wl-person-page__name'))?.focus(),
+  };
+  const question = usePurgeQuestion({ ...deciding, kind: 'person' });
+  const conflicts = useConflicts({
+    ...deciding,
+    readOnly: state?.person.deletedAt !== null,
     onOwn: ({ conflict: { target } }, side) => {
-      if (side) own.current.set(target, side.text ?? '');
+      if (side) own.current.set(target, { text: side.text ?? '', valid: false });
       else own.current.delete(target);
     },
     onChosen: ({ conflict: { target } }) => {
+      const choice = own.current.get(target);
+      if (choice) choice.valid = true;
       if (target === 'birthday') liveRef.current!.dropHalfBirthday();
     },
-    onError,
-    onCover,
-    focusBack: (field) => (page.current?.querySelector<HTMLElement>(`[data-field="${field}"] :is(input, textarea)`) ?? page.current?.querySelector<HTMLElement>('.wl-person-page__name'))?.focus(),
   });
   const { load: loadConflicts, any: anyConflicts } = conflicts;
 
   const live = useMemo(
     () =>
       livePerson(api, id, {
+        load: async () => {
+          const valid = [...own.current].filter(([, choice]) => choice.valid);
+          const p = await api.getPerson(id);
+          const now = normalizePerson(personData(p));
+          // Inzwischen steht dort Neueres: Die Wahl erscheint nicht mehr und darf später nichts verschweigen.
+          for (const [field, choice] of valid) if (own.current.get(field) === choice && fieldText(now[field as keyof PersonData]) !== choice.text) own.current.delete(field);
+          return p;
+        },
         show: (next, adopted) => {
           const before = seen.current;
           seen.current = next.data;
@@ -111,7 +128,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           keepCaret(() => setState(next));
           // Zeilen ohne Wert gibt es nur hier.
           const now = normalizePerson(next.data);
-          const mine = [...own.current].filter(([field, text]) => fieldText(now[field as keyof PersonData]) === text).map(([field]) => field);
+          const mine = [...own.current].filter(([field, { text }]) => fieldText(now[field as keyof PersonData]) === text).map(([field]) => field);
           mine.forEach((field) => own.current.delete(field));
           if (!mine.length || (before && diffPerson(normalizePerson(before), now).some((c) => !mine.includes(c.field)))) showHint(adopted);
         },
@@ -355,7 +372,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
         onBlur={() => void setTimeout(live.adopt)}
       >
         {hint}
-        <div className="wl-doc__head">
+        <div className="wl-doc__head wl-person-page__head">
           <h1 className="wl-person-page__name" tabIndex={-1}>
             {person.displayName}
             {person.agentCreated && (
@@ -368,7 +385,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
               </>
             )}
           </h1>
-          <ConflictLine count={conflicts.views.length} onOpen={() => conflicts.open()} />
+          <DecideLine conflicts={conflicts.views.length} onConflicts={conflicts.open} question={question.asked} onQuestion={question.open} />
           {!trashed && (
             <button type="button" className="wl-btn" title={t('In den Papierkorb verschieben')} onClick={() => void moveToTrash()}>
               {t('Löschen')}
@@ -500,6 +517,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
           </div>
         </fieldset>
         {conflicts.dialog}
+        {question.dialog}
       </main>
       <aside className="wl-sidebar" aria-label={t('Zur Person')}>
         <section>

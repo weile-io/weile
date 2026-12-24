@@ -195,8 +195,11 @@ export interface MemoryApiExtras {
     foreignPerson: (id: string, change: Partial<PersonData>, device?: string) => void;
     /** Ein anderes Gerät löscht es endgültig, ohne eine Bearbeitung zu kennen: neue Löschfrage. */
     foreignPurge: (object: SyncObject, how?: PurgeThere) => void;
-    /** Ein anderes Gerät hat die Konflikte und Löschfragen hierzu entschieden: Es bleibt, was hier steht. */
-    decidedThere: (id: string) => void;
+    /**
+     * Ein anderes Gerät hat die Konflikte und Löschfragen hierzu entschieden: Es bleibt, was hier steht. `keep`: die
+     * Antwort auf eine Löschfrage; `true` bringt auch zurück, was hier nicht zu sehen war, `false` löscht.
+     */
+    decidedThere: (id: string, keep?: boolean) => void;
     attachmentArrived: (hash: string) => void;
     /** Was neben einer Eingabe wählbar blieb, ältestes zuerst. */
     conflicts: MemoryConflict[];
@@ -725,11 +728,19 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     arrived(object);
     notice({ kind: 'question', object, title, device });
   };
-  const decidedThere = (id: string) => {
+  const decidedThere = (id: string, keep?: boolean) => {
     review.forget(id);
+    const kind = people.has(id) || parkedPeople.has(id) ? 'person' : 'document';
+    if (keep) {
+      move(id, parkedDocs, docs);
+      move(id, parkedPeople, people);
+    } else if (keep === false) {
+      docs.delete(id);
+      people.delete(id);
+    }
     parkedDocs.delete(id);
     parkedPeople.delete(id);
-    arrived({ kind: people.has(id) ? 'person' : 'document', id });
+    arrived({ kind, id });
   };
   const metaOf = (e: Entry): DocumentMeta => {
     const ex = extractBlocks(e.blocks, personName, docTitle);

@@ -280,6 +280,17 @@ describe('Löschfragen', () => {
   });
 });
 
+it('dort beantwortet: „Behalten“ bringt auch zurück, was hier nicht zu sehen war; „Löschen“ nimmt es weg', async () => {
+  const target = { kind: 'document', id } as const;
+  api.testing.foreignPurge(target, { device: null, editedBy: ['Laptop'], presentHere: false });
+  expect(await api.syncQuestions()).toMatchObject([{ deletedBy: null, editedBy: ['Laptop'] }]);
+  api.testing.decidedThere(id, true);
+  expect([(await api.getDocument(id)).title, await api.syncQuestions()]).toEqual(['Einkauf', []]);
+  api.testing.foreignPurge(target);
+  api.testing.decidedThere(id, false);
+  await expect(api.getDocument(id)).rejects.toThrow(/Nicht gefunden/);
+});
+
 it('in PROD bleiben die Listen leer, und nichts lässt sich beantworten', async () => {
   await textConflict();
   api.testing.foreignPurge({ kind: 'document', id });

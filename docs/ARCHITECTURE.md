@@ -2046,6 +2046,22 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
 - **The mark at the block** is a stylesheet with `::after`, not content: it takes no space, is not copied and not printed.
 - **Number in the header:** trashing, restoring and every write of an AI agent emit `sync-changed`; the view reloads the status when its own number changes.
 
+### 6.21g Questions about deletions (stage 4, 24.12.2026, unreleased)
+
+`components/PurgeQuestions.tsx` has the question itself (list and dialog), `usePurgeQuestion` (open note or person) and
+`useQuestionNotices` (main window only). `lib/questions.ts` has the words, answering and the outcome.
+`components/DecideDialog.tsx` is what this shares with 6.21f: opening, the frame and the place in the toolbar.
+
+- **What is confirmed is what was shown:** the answer sends the view from the moment the confirmation opened. Before a
+  deletion everything unsaved is saved; that counts as a change, so the core answers `settled` and the question is shown
+  again. If saving fails, nothing is deleted.
+- **When it loads:** on opening, on `sync-notice` for this object, and on `sync-changed` only while a question is open.
+- **Outcome:** a question that disappeared was kept if the object exists, and deleted if it is gone but was visible here
+  before. If it was not visible here, it may still be on its way after "Keep"; the message then says so instead of guessing.
+  Own answers are remembered.
+- **An own choice (6.21f) that was overtaken** by something newer is dropped as soon as a loaded state shows something else
+  there (`overtaken`); otherwise it would hide a later hint.
+
 ## 7. Project structure & tools
 
 ```

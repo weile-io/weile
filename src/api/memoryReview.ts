@@ -29,8 +29,8 @@ interface Open {
 }
 
 export interface PurgeThere {
-  /** Name des Geräts, das endgültig gelöscht hat. */
-  device?: string;
+  /** Name des Geräts, das endgültig gelöscht hat; `null`: dieses. */
+  device?: string | null;
   /** Wer es bearbeitet hatte; `null`: dieses Gerät. */
   editedBy?: (string | null)[];
   presentHere?: boolean;
@@ -39,7 +39,7 @@ export interface PurgeThere {
 interface Question {
   target: SyncObject;
   uid: string;
-  deletedBy: string;
+  deletedBy: string | null;
   editedBy: (string | null)[];
   presentHere: boolean;
 }
