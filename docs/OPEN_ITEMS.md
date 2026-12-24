@@ -743,6 +743,9 @@ order; details in the sections named.
   note but not in the newest point (`document_at` goes by time); restoring that point removes it, its text stays in the point of the
   edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion. With clocks hours apart, the
   newest point can show a paragraph that was deleted (older behaviour, seen in a random test at 10 hours).
+- **Two windows, same line, in the normal app:** the text that was replaced stays marked as open, because there is nothing to choose
+  there. If sync is switched on in that library later, all of these appear at once as "changed in two places", even long after. Nothing
+  is lost, and choosing the text shown settles each one. Four collisions in one line leave four versions to choose from.
 - **Reminders:** once per device and due date. A build before stage 4 used afterwards on the same library, or a computer with
   such a build that joins, reminds once more, in one collective message, because it does not know the new record of what was sent. The same after
   restoring a backup from before the reminder, as always.
