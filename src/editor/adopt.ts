@@ -305,5 +305,6 @@ export function watchDrag(): { active: () => boolean; stop: () => void } {
 export const isBusy = (editor: AnyEditor, dragging: boolean): boolean =>
   dragging ||
   !!editor.prosemirrorView?.composing ||
-  !!editor.getExtension(SuggestionMenu)?.shown() ||
+  // Nach jedem „:“ wartet BlockNote unsichtbar auf den Namen eines Emojis: Nur ein Menü, das zu sehen ist, zählt.
+  (!!editor.getExtension(SuggestionMenu)?.shown() && document.getElementById('bn-suggestion-menu') !== null) ||
   document.querySelector('.bn-menu-dropdown, .bn-popover-content, .bn-panel, .wl-popover--due') !== null;
