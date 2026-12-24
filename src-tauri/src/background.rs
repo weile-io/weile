@@ -230,7 +230,8 @@ struct Round {
     native: bool,
     /// Der Dialog des Systems kam eben sofort zurück. Gilt nur, bis wieder beendet oder abgebrochen wird.
     unseen: Option<Instant>,
-    /// Gleich danach wurde in Tray oder Menü noch einmal „Beenden“ gewählt: Diesmal geht es ohne diesen Dialog.
+    /// Gleich danach wurde in Tray oder Menü noch einmal „Beenden“ gewählt: Diesmal geht es ohne diesen Dialog,
+    /// solange auch kein Fenster fragen konnte.
     insisted: bool,
 }
 
@@ -282,7 +283,10 @@ impl Answers {
     /// Die Frage ist zu sehen.
     pub fn shown(&self, ask: u64) {
         let mut r = self.round();
-        r.shown |= r.ask == ask;
+        if r.ask == ask {
+            r.shown = true;
+            r.insisted = false; // Ein Fenster kann doch fragen; stürzt es noch ab, ist das ein neuer Fall.
+        }
     }
 
     #[cfg(test)]
@@ -1271,6 +1275,27 @@ mod tests {
             dialog.send(false).unwrap();
             assert!(!end.recv_timeout(LONG).unwrap().0);
         }));
+    }
+
+    /// Das gilt nur für diesen Moment: Konnte ein Fenster doch fragen und stürzt später ab, fragt das System.
+    #[test]
+    fn a_window_that_asked_after_all_ends_the_insisting() {
+        let app = app_with(&["main", "doc-1"]);
+        let (_questions, end) = asking_from(&app, true, says(false));
+        assert!(!end.recv_timeout(LONG).unwrap().0);
+        let answers = app.state::<Answers>();
+        let round = answers.round().number;
+        let (native, dialogs) = stays_open();
+        let (questions, end) = asking_from(&app, true, native);
+        answers.answer("doc-1", round, true, text("Einkauf"), true); // „main“ antwortet nie
+        let q = questions.recv_timeout(LONG).unwrap();
+        assert_eq!(q["asker"], "doc-1");
+        answers.shown(q["ask"].as_u64().unwrap());
+        std::thread::sleep(ASK_STEP * 3);
+        answers.forget("doc-1");
+        let dialog = dialogs.recv_timeout(LONG).expect("der Dialog geht auf");
+        dialog.send(false).unwrap();
+        assert!(!end.recv_timeout(LONG).unwrap().0);
     }
 
     /// Schließen des Hauptfensters: „Abbrechen“, solange dort die Frage steht, sonst wird es während des Beendens versteckt.
