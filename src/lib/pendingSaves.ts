@@ -44,6 +44,14 @@ export async function whenSaved(id: string): Promise<void> {
   await Promise.allSettled([...inflight].filter(([, x]) => x === id).map(([p]) => p));
 }
 
+/** Laufen gerade Speicherungen anderer Notizen oder Personen? `true`, sobald sie durch sind; gab es keine, `false`. */
+export async function othersSaved(id: string): Promise<boolean> {
+  await new Promise((r) => setTimeout(r, 0));
+  const others = [...inflight].filter(([, x]) => x !== undefined && x !== id).map(([p]) => p);
+  await Promise.allSettled(others);
+  return others.length > 0;
+}
+
 /** Alles Ausstehende speichern. Fehler melden die Komponenten selbst; hier wird nur gewartet. */
 export async function flushAll(): Promise<void> {
   await Promise.allSettled([...flushers].map(async (f) => f()));

@@ -759,6 +759,28 @@ describe('Verlassen und gleich wiederkommen', () => {
     answer();
   });
 
+  it('lief beim Öffnen noch die Speicherung einer anderen Notiz, lädt der Rand danach einmal neu', async () => {
+    const [other, id] = [await note(api, [p('x')], 'Andere'), await note(api, [p('a')], 'Ziel')];
+    const [save, context] = [api.saveDocument, vi.spyOn(api, 'backlinks')];
+    const go: (() => void)[] = [];
+    api.saveDocument = async (...args) => {
+      await new Promise<void>((r) => go.push(r));
+      return save(...args);
+    };
+    const first = await openNote(api, other);
+    await act(async () => first.editor().bn.insertBlocks([{ type: 'paragraph', content: [{ type: 'docLink', props: { documentId: id } }] }], 'x', 'after'));
+    first.unmount();
+    await openNote(api, id, { hideSidebar: false });
+    const mentions = () => screen.getByText('Backlinks').parentElement!.textContent;
+    await pass(3000);
+    expect(mentions()).toContain('Noch keine Backlinks.');
+    const before = context.mock.calls.length;
+    await act(async () => go.splice(0).forEach((r) => r()));
+    await pass(3000);
+    expect(mentions()).toContain('Steht schon weiter oben.'); // dieselbe Notiz unter „Zeitlich nah“
+    expect(context.mock.calls.length).toBe(before + 1);
+  });
+
   it('gescheiterte Speicherung hält das Laden nicht auf', async () => {
     const id = await note(api, [p('a')]);
     const first = await openNote(api, id);

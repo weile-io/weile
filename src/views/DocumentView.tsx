@@ -22,7 +22,7 @@ import { documentNotFound, objectTitle } from '../lib/questions';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 import { keepCaret } from '../lib/keepCaret';
-import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
+import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved, othersSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -261,6 +261,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         if (documentNotFound(e)) setMissing(true);
         else onError(t('Dokument konnte nicht geladen werden: {e}', { e: String(e) }));
       });
+    // Was die eben verlassene Notiz noch schreibt, kann hierher verweisen: Danach lädt der Rand einmal neu.
+    void othersSaved(id).then((any) => {
+      if (any && alive) setRefreshKey((k) => k + 1);
+    });
     return () => {
       alive = false;
       // Erst abmelden, wenn das Speichern beim Schließen des Editors durch ist.

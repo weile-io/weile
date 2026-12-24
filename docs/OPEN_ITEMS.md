@@ -741,8 +741,7 @@ order; details in the sections named.
   Changes from elsewhere wait, without a time limit or a hint, while a menu (`#`, `@`, `/`, emoji, block menu), an input field (date, link, file) or a
   drag is open. An answer to a save that is replaced by a load can leave a block visible
   that was deleted or unticked there although "Saved" is shown (`Editor.tsx`, `liveMerge.ts`; not seen in the trial run). A task
-  ticked in the list and then deleted here while saving fails comes back. `checked` on a paragraph is invisible. Backlinks can be missing
-  after opening a freshly linked note while the save is running (`DocumentView.tsx`).
+  ticked in the list and then deleted here while saving fails comes back. `checked` on a paragraph is invisible.
 - **Open person, limits:** no visible save state (an error message and automatic retry only, as before). A second save in rare cases.
   The focus is lost if the row with the cursor was removed there. A field changed again during a save while the window
   closes abruptly can leave one own older value to choose from. Spaces around an email address stay until the field is left.
