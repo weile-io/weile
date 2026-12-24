@@ -171,6 +171,7 @@ fn app_with(env: Env, net: Net) -> App {
                 crate::purge_person,
                 crate::doc_window_open,
                 crate::create_person,
+                crate::import_people,
                 crate::get_person,
                 crate::update_person,
                 crate::trash_person,
@@ -960,7 +961,22 @@ async fn other_windows_learn_of_every_change() {
         json!({"data": PersonData { first_name: "Erika".into(), ..PersonData::default() }});
     let person = b.invoke("create_person", person, library).unwrap();
     let person = person["id"].as_str().unwrap();
-    assert_eq!(told(), []);
+    assert_eq!(told(), to("doc", person));
+    // Auch Neues, aus jedem Fenster. Mehrere Personen auf einmal: eine Meldung, und keine, wenn keine dazukam.
+    for (cmd, args) in [
+        ("create_document", json!({"tz": TZ, "anchorAt": null})),
+        ("create_topic", json!({"tz": TZ, "title": "Garten"})),
+        ("create_person", json!({"data": {"firstName": "Max"}})),
+    ] {
+        let new = b.invoke_in(&note, cmd, args, library).unwrap();
+        assert_eq!(told(), to("main", new["id"].as_str().unwrap()), "{cmd}");
+    }
+    let people = json!({"people": [{"firstName": "Ada"}, {"firstName": "Grace"}]});
+    for want in [to("main", ""), vec![]] {
+        b.invoke_in(&note, "import_people", people.clone(), library)
+            .unwrap();
+        assert_eq!(told(), want);
+    }
 
     let save = |window: &str, text: &str| {
         let args = json!({"id": id, "blocks": line(text), "base": null});
@@ -1009,6 +1025,7 @@ async fn other_windows_learn_of_every_change() {
     let args = json!({"tz": TZ, "anchorAt": null});
     let empty = b.invoke("create_document", args, library).unwrap();
     let empty = empty["id"].as_str().unwrap();
+    assert_eq!(told(), to("doc", empty));
     for want in [to("main", empty), vec![]] {
         b.invoke_in(&note, "discard_if_empty", json!({"id": empty}), library)
             .unwrap();
@@ -1030,23 +1047,6 @@ async fn knows_which_notes_have_a_window() {
     open("../x").unwrap_err();
 }
 
-/// In PROD gibt es keine Wahl zwischen Fassungen: Dort sagt `sync_replaced`, was ersetzt wurde, sonst nichts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn without_a_choice_replaced_versions_are_named() {
-    use serde_json::json;
-    let _one = mail::ONE_TEST.lock().await;
-    for env in [Env::Prod, Env::Test] {
-        let b = app_with(env, local());
-        let library = Some(b.generation());
-        let args = json!({"tz": TZ, "title": "Alt"});
-        let doc = b.invoke("create_topic", args, library).unwrap();
-        let id = doc["id"].as_str().unwrap();
-        let args = json!({"id": id, "blocks": line("Einkauf:"), "base": null});
-        b.invoke("save_document", args, library).unwrap();
-        let loaded = b.invoke("get_document", json!({"id": id}), None).unwrap();
-        let block = loaded["blocks"][0].clone();
-        let mark = &loaded["heads"]["blocks"][block["id"].as_str().unwrap()];
-        for (window, text) in [("main", "Milch"), ("doc-x", "Eier")] {
 /// Öffnet ein Notizfenster eine andere Notiz in einem eigenen Fenster, erfährt es das Hauptfenster: Es zeigt sie dann
 /// nicht mehr. Öffnet es sie selbst, weiß es das schon.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1072,6 +1072,23 @@ async fn the_main_window_learns_of_a_window_opened_elsewhere() {
     assert_eq!(*heard.lock().unwrap(), ["abd"]);
 }
 
+/// In PROD gibt es keine Wahl zwischen Fassungen: Dort sagt `sync_replaced`, was ersetzt wurde, sonst nichts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_choice_replaced_versions_are_named() {
+    use serde_json::json;
+    let _one = mail::ONE_TEST.lock().await;
+    for env in [Env::Prod, Env::Test] {
+        let b = app_with(env, local());
+        let library = Some(b.generation());
+        let args = json!({"tz": TZ, "title": "Alt"});
+        let doc = b.invoke("create_topic", args, library).unwrap();
+        let id = doc["id"].as_str().unwrap();
+        let args = json!({"id": id, "blocks": line("Einkauf:"), "base": null});
+        b.invoke("save_document", args, library).unwrap();
+        let loaded = b.invoke("get_document", json!({"id": id}), None).unwrap();
+        let block = loaded["blocks"][0].clone();
+        let mark = &loaded["heads"]["blocks"][block["id"].as_str().unwrap()];
+        for (window, text) in [("main", "Milch"), ("doc-x", "Eier")] {
             let edited = json!([{"id": block["id"], "heads": mark, "before": block}]);
             let meta = &loaded["heads"]["meta"];
             let base = json!({"meta": meta, "structure": null, "edited": edited, "removed": []});
@@ -1099,23 +1116,6 @@ async fn the_main_window_learns_of_a_window_opened_elsewhere() {
     }
 }
 
-/// Ruft den Befehl auf; danach wissen es alle Fenster: Person `""`, Notiz ihre Kennung.
-#[track_caller]
-fn decide(
-    b: &App,
-    events: &Mutex<Vec<(&'static str, Value)>>,
-    cmd: &str,
-    args: Value,
-    person: bool,
-    object: &str,
-) {
-    events.lock().unwrap().clear();
-    b.invoke(cmd, args, Some(b.generation())).unwrap();
-    let id = if person { "" } else { object };
-    let want = [
-        (agent::EVENT_CHANGED, id.into()),
-        (super::super::EVENT_CHANGED, Value::Null),
-    ];
 /// Ein Fenster löscht eine Zeile, das andere ändert sie: Sie bleibt, wie sie geändert wurde. Ersetzt wurde nichts, und
 /// verschwunden ist auch nichts. Gleichzeitig Geändertes in einer anderen Zeile wird trotzdem genannt.
 #[test]
@@ -1153,6 +1153,23 @@ fn a_line_that_stays_was_not_replaced() {
     }
 }
 
+/// Ruft den Befehl auf; danach wissen es alle Fenster: Person `""`, Notiz ihre Kennung.
+#[track_caller]
+fn decide(
+    b: &App,
+    events: &Mutex<Vec<(&'static str, Value)>>,
+    cmd: &str,
+    args: Value,
+    person: bool,
+    object: &str,
+) {
+    events.lock().unwrap().clear();
+    b.invoke(cmd, args, Some(b.generation())).unwrap();
+    let id = if person { "" } else { object };
+    let want = [
+        (agent::EVENT_CHANGED, id.into()),
+        (super::super::EVENT_CHANGED, Value::Null),
+    ];
     assert!(events.lock().unwrap().starts_with(&want), "{events:?}");
 }
 

@@ -180,13 +180,27 @@ fn library_generation(db: Db) -> CmdResult<u64> {
 }
 
 #[tauri::command(async)]
-fn create_document(db: WriteDb, tz: String, anchor_at: Option<i64>) -> WriteResult<DocumentMeta> {
-    write(&db, |s| s.create_document(now(), &tz, anchor_at))
+fn create_document<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    tz: String,
+    anchor_at: Option<i64>,
+) -> WriteResult<DocumentMeta> {
+    let new = write(&db, |s| s.create_document(now(), &tz, anchor_at))?;
+    tell_others(&window, &new.id);
+    Ok(new)
 }
 
 #[tauri::command(async)]
-fn create_topic(db: WriteDb, tz: String, title: String) -> WriteResult<DocumentMeta> {
-    write(&db, |s| s.create_topic(now(), &tz, &title))
+fn create_topic<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    tz: String,
+    title: String,
+) -> WriteResult<DocumentMeta> {
+    let new = write(&db, |s| s.create_topic(now(), &tz, &title))?;
+    tell_others(&window, &new.id);
+    Ok(new)
 }
 
 #[tauri::command(async)]
@@ -812,6 +826,7 @@ async fn choose_export_dir(app: tauri::AppHandle, db: WriteDb<'_>) -> WriteResul
 #[tauri::command]
 async fn open_doc_window<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    window: tauri::Window<R>,
     id: String,
 ) -> WriteResult<()> {
     // Gleich steht hier womöglich eine andere Bibliothek.
@@ -822,11 +837,13 @@ async fn open_doc_window<R: tauri::Runtime>(
         windows::close(&app, &id);
         return Err(busy.into());
     }
+    if window.label() != "main" {
+        windows::tell_main(&app, &id);
+    }
     Ok(())
 }
 
 /// Holt das Fenster einer Notiz nach vorn; `false`, wenn sie in keinem eigenen Fenster offen ist.
-    window: tauri::Window<R>,
 #[tauri::command]
 fn focus_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<bool> {
     windows::focus(&app, &id)
@@ -837,9 +854,6 @@ fn focus_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<bool> {
 fn doc_window_open<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> CmdResult<bool> {
     Ok(app.get_webview_window(&windows::label(&id)?).is_some())
 }
-    if window.label() != "main" {
-        windows::tell_main(&app, &id);
-    }
 
 /// Aus einem Notizfenster: im Hauptfenster öffnen (Link, Person).
 #[tauri::command]
@@ -1317,8 +1331,14 @@ fn save_download(app: tauri::AppHandle, db: Db, name: String, text: String) -> C
 // ---------------------------------------------------------------- Personen
 
 #[tauri::command(async)]
-fn create_person(db: WriteDb, data: PersonData) -> WriteResult<Person> {
-    write(&db, |s| s.create_person(&data, now()))
+fn create_person<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    data: PersonData,
+) -> WriteResult<Person> {
+    let new = write(&db, |s| s.create_person(&data, now()))?;
+    tell_others(&window, &new.id);
+    Ok(new)
 }
 
 /// Eine Person mit der Marke zu genau diesem Stand. Die Angaben und `heads` sind das nächste Paar für `PersonBase`:
@@ -1438,8 +1458,16 @@ fn purge_person<R: tauri::Runtime>(
 }
 
 #[tauri::command(async)]
-fn import_people(db: WriteDb, people: Vec<PersonData>) -> WriteResult<ImportResult> {
-    write(&db, |s| s.import_people(&people, now()))
+fn import_people<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    people: Vec<PersonData>,
+) -> WriteResult<ImportResult> {
+    let result = write(&db, |s| s.import_people(&people, now()))?;
+    if !result.created.is_empty() {
+        tell_others(&window, "");
+    }
+    Ok(result)
 }
 
 // ---------------------------------------------------------------- Schnellnotiz und -aufgabe (systemweit)
