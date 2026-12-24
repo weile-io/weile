@@ -106,11 +106,23 @@ pub struct WeileServer {
     tool_router: ToolRouter<Self>,
 }
 
+/// Alle Werkzeuge. Die Brücke zeigt dieselbe Liste, auch wenn Weile nicht läuft.
+pub(crate) fn tools() -> ToolRouter<WeileServer> {
+    WeileServer::tool_router() + WeileServer::tool_router_more()
+}
+
+/// Vorstellung gegenüber dem Agenten, vom Server und von der Brücke.
+pub(crate) fn info() -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        .with_server_info(Implementation::new("weile", env!("CARGO_PKG_VERSION")))
+        .with_instructions(INSTRUCTIONS)
+}
+
 impl WeileServer {
     pub fn new(shared: Shared) -> Self {
         Self {
             shared,
-            tool_router: Self::tool_router() + Self::tool_router_more(),
+            tool_router: tools(),
         }
     }
 
@@ -605,8 +617,6 @@ impl<'a> AttachSummary<'a> {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for WeileServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("weile", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+        info()
     }
 }

@@ -422,6 +422,7 @@ span.wl-status { cursor: default; }
 .wl-help__command { margin-top: 8px; }
 .wl-help__command .wl-help__quickstate { margin-top: 4px; }
 .wl-help__commandfield { flex: 1; min-width: 0; min-height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font-family: ui-monospace, monospace; font-size: 12px; }
+.wl-help__commandfield--block { padding: 6px 8px; line-height: 1.5; resize: none; }
 .wl-help__token { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
 
 /* Personen */

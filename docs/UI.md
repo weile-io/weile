@@ -519,7 +519,8 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
   **General** (keep running in the background, autostart, quick-note shortcut), **Tasks**
   (reminders), **Data**, **AI agents** (access; three write permissions: "create notes and
   topics", "create people", "change existing notes and topics"; contact details, port, address,
-  token, command for Claude Code, access log). While any write permission is on, a hint says that
+  token, command for Claude Code, button "Add to Claude Desktop" with the block to add by hand folded below it (open if Claude
+  Desktop was not found), access log). While any write permission is on, a hint says that
   agents never delete or overwrite anything, leave open documents alone, and that their work is
   in the history and marked „KI“.
 - **„KI“ mark** (17.12.2026): a small outlined chip ("AI" in English) in the document head next

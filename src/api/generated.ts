@@ -64,7 +64,7 @@ importDir: string | null, port: number,
 /**
  * Standardport dieser Umgebung (PROD 47321, TEST 47322, DEV 47323, siehe `env`).
  */
-defaultPort: number, url: string | null, token: string | null, error: string | null, };
+defaultPort: number, url: string | null, token: string | null, claudeDesktop: ClaudeDesktopStatus, error: string | null, };
 
 export type Attachment = { hash: string, name: string, mime: string, size: number, createdAt: number, };
 
@@ -187,6 +187,28 @@ export type CalendarEvent = { calendarId: string, calendarName: string, uid: str
  * Notiz zu diesem Termin (nicht im Papierkorb), falls schon angelegt.
  */
 noteId: string | null, };
+
+/**
+ * Was die Einstellungen über Claude Desktop zeigen.
+ */
+export type ClaudeDesktopStatus = { 
+/**
+ * Name des Eintrags; je Umgebung ein anderer, damit TEST nicht den von PROD ersetzt.
+ */
+name: string, 
+/**
+ * Programm, das Claude Desktop startet (mit `--mcp-stdio`). `None`: macOS führt die App unter
+ * einem wechselnden Pfad aus, weil sie noch nicht verschoben wurde.
+ */
+program: string | null, 
+/**
+ * Gibt es Claude Desktop auf diesem Rechner?
+ */
+found: boolean, 
+/**
+ * Steht dieses Weile in seiner Konfiguration?
+ */
+added: boolean, };
 
 /**
  * Eine Fassung, die zur Wahl steht, siehe `weile_core::ConflictSide`.

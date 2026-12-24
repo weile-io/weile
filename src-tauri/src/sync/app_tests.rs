@@ -1801,3 +1801,51 @@ async fn an_agent_using_the_trash_reports_a_changed_number_of_conflicts() {
     assert!(trashed.meta.deleted_at.is_some());
     assert_eq!(*reported.lock().unwrap(), 1);
 }
+
+/// `agent.json` für die Brücke (`weile --mcp-stdio`) folgt dem Server: Token, Pause, aus, Beenden.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn endpoint_file_follows_the_agent() {
+    // Der Agent startet seinen Server blockierend, wie aus einem Befehl der Oberfläche.
+    tokio::task::block_in_place(check_endpoint_file);
+}
+
+fn check_endpoint_file() {
+    use weile_mcp::endpoint::Endpoint;
+    let b = app(TestHooks::default());
+    let cfg = b.dir.0.join("cfg");
+    let expected = |s: agent::Status| {
+        let (url, token) = (s.url.unwrap(), s.token.unwrap());
+        Some(Endpoint { url, token })
+    };
+    let first = Endpoint::read(&cfg);
+    assert_eq!(first, expected(b.agent()));
+
+    agent::renew_token(&b.handle).unwrap();
+    assert_ne!(Endpoint::read(&cfg), first);
+    assert_eq!(Endpoint::read(&cfg), expected(b.agent()));
+
+    agent::pause(&b.handle).unwrap();
+    assert_eq!(Endpoint::read(&cfg), None);
+    agent::init(&b.handle);
+    assert_eq!(Endpoint::read(&cfg), expected(b.agent()));
+
+    agent::set_enabled(&b.handle, false).unwrap();
+    assert_eq!(Endpoint::read(&cfg), None);
+
+    // Rest eines Absturzes: weg, sobald Weile mit ausgeschaltetem Zugang startet.
+    first.unwrap().write(&cfg).unwrap();
+    agent::init(&b.handle);
+    assert_eq!(Endpoint::read(&cfg), None);
+
+    // Port belegt: kein Server, also auch keine Datei.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    agent::set_port(&b.handle, taken.local_addr().unwrap().port()).unwrap();
+    agent::set_enabled(&b.handle, true).unwrap();
+    assert!(b.agent().error.is_some());
+    assert_eq!(Endpoint::read(&cfg), None);
+
+    agent::set_port(&b.handle, free_port()).unwrap();
+    assert_eq!(Endpoint::read(&cfg), expected(b.agent()));
+    agent::shutdown(&b.handle);
+    assert_eq!(Endpoint::read(&cfg), None);
+}

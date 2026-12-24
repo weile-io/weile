@@ -1405,6 +1405,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async renewAgentToken() {
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },
+    async addToClaudeDesktop() {
+      throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
+    },
     async setAgentPort() {
       throw new Error(t('Den Zugang für KI-Agenten gibt es nur in der Desktop-App'));
     },

@@ -266,6 +266,8 @@ export interface WeileApi {
   chooseAgentImportDir(): Promise<AgentStatus>;
   clearAgentImportDir(): Promise<AgentStatus>;
   renewAgentToken(): Promise<AgentStatus>;
+  /** Trägt Weile in die Konfiguration von Claude Desktop ein; andere Einträge bleiben. */
+  addToClaudeDesktop(): Promise<AgentStatus>;
   /** Port des MCP-Servers (1024–65535); ein laufender Server startet darauf neu. */
   setAgentPort(port: number): Promise<AgentStatus>;
   /** Zugriffsprotokoll der KI-Agenten, neueste zuerst (bleibt 90 Tage, höchstens 2000 Einträge). */

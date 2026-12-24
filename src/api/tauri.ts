@@ -241,6 +241,7 @@ export const tauriApi: WeileApi = {
   chooseAgentImportDir: () => call('choose_agent_import_dir'),
   clearAgentImportDir: () => call('clear_agent_import_dir'),
   renewAgentToken: () => call('renew_agent_token'),
+  addToClaudeDesktop: () => call('add_to_claude_desktop'),
   setAgentPort: (port) => call('set_agent_port', { port }),
   onDocumentsChanged: (handler) => on<string>('documents-changed', handler),
   listCalendars: () => call('list_calendars'),
