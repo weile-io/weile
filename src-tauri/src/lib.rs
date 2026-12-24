@@ -1799,7 +1799,7 @@ fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
 #[cfg(desktop)]
 #[tauri::command]
 fn request_quit(app: tauri::AppHandle) {
-    background::request_quit(&app);
+    background::request_quit_from_window(&app);
 }
 
 /// Ein Fenster ist zu oder lädt neu: Beim Beenden wird nicht darauf gewartet.
@@ -1810,16 +1810,15 @@ fn forget_window<R: tauri::Runtime>(app: &impl Manager<R>, label: &str) {
     }
 }
 
-/// Ein Fenster hört auf `quit-requested`. Liefert die Nummer des Versuchs, wenn das Beenden schon läuft: Dann ging das Ereignis
-/// womöglich an ihm vorbei.
+/// Ein Fenster hört auf `quit-requested`. Liefert die Nummer des Versuchs, und ob das Beenden schon läuft: Dann ging das
+/// Ereignis womöglich an ihm vorbei.
 #[cfg(desktop)]
 #[tauri::command]
 fn quit_listening(
     window: tauri::WebviewWindow,
-    answers: tauri::State<background::Answers>,
-) -> Option<u64> {
-    let round = answers.listen(window.label());
-    background::is_quitting(window.app_handle()).then_some(round)
+    _answers: tauri::State<background::Answers>, // fehlt, solange die Bibliothek nicht offen ist
+) -> (u64, bool) {
+    background::listen(window.app_handle(), window.label())
 }
 
 /// Antwort eines Fensters auf `quit-requested`: Es hat gespeichert, was ging; `unsaved`: Etwas blieb übrig.
@@ -1830,9 +1829,10 @@ fn quit_ready(
     answers: tauri::State<background::Answers>,
     unsaved: bool,
     texts: Vec<background::UnsavedText>,
+    retrying: bool,
     round: u64,
 ) {
-    answers.answer(window.label(), round, unsaved, texts);
+    answers.answer(window.label(), round, unsaved, texts, retrying);
 }
 
 /// Die Frage vor dem Beenden ist in einem Fenster zu sehen.

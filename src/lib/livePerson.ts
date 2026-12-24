@@ -2,7 +2,7 @@
 import type { AdoptedOver, LabeledValue, LoadedPerson, Person, PersonBase, PersonData, PostalAddress, WeileApi } from '../api/types';
 import { t } from '../i18n';
 import { exactKey } from './blocks';
-import { ADOPT_PAUSE_MS, keepLost, trackSave, whenSaved, type UnsavedText } from './pendingSaves';
+import { ADOPT_PAUSE_MS, isQuietRetry, keepLost, trackSave, whenSaved, type UnsavedText } from './pendingSaves';
 import { displayName, emptyPerson, formatBirthday, normalizePerson, parseBirthday, personData } from './people';
 
 export const PERSON_SAVE_DELAY_MS = 500;
@@ -215,7 +215,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
         } catch (e) {
           // Eingabe und Paare bleiben, bis es gelingt.
           if (personNotFound(e) && !gone) purged();
-          else if (!closed) ui.onError(t('Person nicht gespeichert: {e}', { e: String(e) }));
+          else if (!closed && !isQuietRetry()) ui.onError(t('Person nicht gespeichert: {e}', { e: String(e) }));
         }
       } while (again);
       saving = sending = null;

@@ -26,18 +26,22 @@ function setup() {
   const api = createMemoryApi(() => NOW);
   api.backgroundStatus = async () => ({ enabled: true, asked: true });
   const answers: [boolean, { title: string; text: string }[], number][] = [];
-  api.quitReady = async (...a) => void answers.push(a);
+  const retried: boolean[] = [];
+  api.quitReady = async (unsaved, texts, retrying, round) => {
+    answers.push([unsaved, texts, round]);
+    retried.push(retrying);
+  };
   const quit = (round = 0) => act(async () => api.emit('quit-requested', String(round)));
   const ask = (windows: QuitWindow[], round = 0, n = 1) => act(async () => api.emit('quit-question', JSON.stringify({ round, ask: n, asker: 'main', windows })));
   const cancel = () => act(async () => api.emit('quit-cancelled'));
-  return { api, answers, quit, ask, cancel };
+  return { api, answers, retried, quit, ask, cancel };
 }
 /** Antwortet erst am Ende des Tests. */
 const hung: (() => void)[] = [];
 /** Notizen, deren Titel am Ende des Tests vielleicht noch als nicht gespeichert gilt. */
 const notes: string[] = [];
 const hang = () => new Promise<never>((_, no) => hung.push(() => no(new Error('zu spät'))));
-const win = (texts = [EINKAUF], over: Partial<QuitWindow> = {}): QuitWindow => ({ main: true, title: '', answered: true, texts, ...over });
+const win = (texts = [EINKAUF], over: Partial<QuitWindow> = {}): QuitWindow => ({ main: true, title: '', answered: true, texts, retrying: true, ...over });
 const dialog = () => screen.getByRole('alertdialog');
 const press = (el: Element, key: string) => fireEvent.keyDown(el, { key });
 const button = (name: string) => within(dialog()).getByRole('button', { name });
@@ -56,7 +60,7 @@ describe('Frage vor dem Beenden', () => {
     const { api, quit, ask } = setup();
     render(<App api={api} now={() => NOW} />);
     await quit();
-    await ask([win(), win([{ title: '', text: 'ohne\nTitel' }]), win([], { main: false, title: 'Reise', answered: false }), win([], { answered: true })]);
+    await ask([win(), win([{ title: '', text: 'ohne\nTitel' }]), win([], { main: false, title: 'Reise', answered: false, retrying: false }), win([], { answered: true })]);
     expect(dialog()).toHaveAccessibleName('Nicht alles ist gespeichert');
     expect(dialog()).toHaveTextContent('Einkauf Milch und Brot');
     expect(dialog()).toHaveTextContent('Notiz ohne Titel ohne Titel');
@@ -99,6 +103,24 @@ describe('Frage vor dem Beenden', () => {
     await screen.findByText('Kopiert.');
     expect(writeText).toHaveBeenCalledWith('Einkauf\n\nMilch und Brot\n\n---\n\nBrief\n\nLiebe Anna');
     expect(dialog()).toBeInTheDocument();
+  });
+
+  it('kopiert und dann abgebrochen: Was nur noch hier steht, zählt danach nicht mehr; anderes schon', async () => {
+    const { api, answers, quit, ask, cancel } = setup();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
+    render(<App api={api} now={() => NOW} />);
+    keepLost(EINKAUF, 'a');
+    await quit();
+    await ask([win([EINKAUF], { retrying: false })]);
+    expect(dialog()).toHaveTextContent('geht das verloren.');
+    expect(dialog()).not.toHaveTextContent('versucht weiter');
+    fireEvent.click(button('Text kopieren'));
+    await screen.findByText('Kopiert.');
+    keepLost({ title: 'Brief', text: 'neu' }, 'b');
+    fireEvent.click(button('Abbrechen'));
+    await cancel();
+    await quit(1);
+    await waitFor(() => expect(answers.at(-1)).toEqual([true, [{ title: 'Brief', text: 'neu' }], 1]));
   });
 
   it('gelingt das Speichern, während gefragt wird, steht es da; geht es doch wieder schief, auch', async () => {
@@ -198,15 +220,54 @@ it('nach „Abbrechen“ wird weiter versucht zu speichern, auch wenn niemand me
   expect((await api.getDocument(m.id)).title).toBe('Später');
 });
 
+it('scheitert es danach wieder, steht die Meldung nicht jedes Mal neu da', async () => {
+  const { api, quit, cancel } = setup();
+  const m = await api.createDocument('Europe/Berlin', NOW);
+  notes.push(m.id);
+  render(<DocWindow api={api} id={m.id} now={() => NOW} onClose={vi.fn()} />);
+  await screen.findByTestId('editor');
+  vi.useFakeTimers();
+  const setTitle = vi.spyOn(api, 'setTitle').mockRejectedValue(new Error('gesperrt'));
+  const type = (value: string) => fireEvent.change(screen.getByLabelText('Titel'), { target: { value } });
+  type('Später');
+  await quit();
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  await cancel();
+  const banner = () => screen.queryByText(/^Titel nicht gespeichert/);
+  expect(banner()).toBeInTheDocument();
+  fireEvent.click(within(banner()!.closest<HTMLElement>('.wl-error')!).getByRole('button', { name: 'Schließen' }));
+  const tried = setTitle.mock.calls.length;
+  await act(() => vi.advanceTimersByTimeAsync(RETRY_LATER_MS * 3 + 100));
+  expect(setTitle.mock.calls.length).toBe(tried + 3);
+  expect(banner()).toBeNull();
+  // Eine neue Eingabe, die scheitert, meldet sich wieder.
+  type('Später!');
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(banner()).toBeInTheDocument();
+});
+
+it('hört ein Fenster erst nach dem Abbrechen von einem Versuch, bleibt es nicht gesperrt', async () => {
+  const { api, answers, quit } = setup();
+  render(<App api={api} now={() => NOW} />);
+  await act(async () => api.emit('quit-cancelled', '1'));
+  await quit(0);
+  expect([screen.queryByText('Weile wird beendet …'), answers]).toEqual([null, []]);
+  await quit(1);
+  await waitFor(() => expect(answers).toEqual([[false, [], 1]]));
+  await act(async () => api.emit('quit-cancelled', '1')); // betrifft diesen Versuch nicht
+  expect(screen.getByText('Weile wird beendet …')).toBeInTheDocument();
+});
+
 describe('Was beim Beenden zählt', () => {
   it('Text, den eine verlassene Notiz nicht speichern konnte, wird weiter versucht und gemeldet, sobald sich etwas ändert', async () => {
-    const { api, answers, quit } = setup();
+    const { api, answers, retried, quit } = setup();
     render(<App api={api} now={() => NOW} />);
     keepLost(EINKAUF, 'a');
     vi.useFakeTimers();
     await quit();
     await act(() => vi.advanceTimersByTimeAsync(RETRY_MS * 2.5));
     expect(answers).toEqual([[true, [EINKAUF], 0]]);
+    expect(retried).toEqual([false]); // speichern lässt es sich nirgends mehr
     clearLost();
     await act(() => vi.advanceTimersByTimeAsync(RETRY_MS));
     expect(answers).toEqual([[true, [EINKAUF], 0], [false, [], 0]]);

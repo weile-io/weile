@@ -22,7 +22,7 @@ import { documentNotFound, objectTitle } from '../lib/questions';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 import { keepCaret } from '../lib/keepCaret';
-import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved, othersSaved, registerDraft, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
+import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, isQuietRetry, markPending, markSaved, othersSaved, registerDraft, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -317,7 +317,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           markFailed(`title:${id}`);
         }
         if (documentNotFound(e)) onGone();
-        else onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
+        else if (!isQuietRetry()) onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
       });
     titleSaving.current = saving;
     return trackSave(saving, id);

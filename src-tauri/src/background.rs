@@ -9,6 +9,7 @@
 //! Fenster, Menü, Tray, Schließen ohne Hintergrundbetrieb) führen über [`request_quit`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use weile_core::tr;
@@ -37,6 +38,10 @@ pub const EVENT_CANCELLED: &str = "quit-cancelled";
 /// So lange darf es dauern, bis die Frage in einem Fenster steht. Danach fragt ein anderes oder das System.
 const SHOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const ASK_STEP: Duration = Duration::from_millis(100);
+/// So schnell antwortet niemand: Der Dialog des Systems war gar nicht zu sehen (Windows meldet das als „Abbrechen“).
+const NOT_SEEN: Duration = Duration::from_millis(200);
+/// Erst danach beendet ein zweites „Beenden“ über dem Dialog des Systems: Eines von vorhin meinte ihn nicht.
+const AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 pub const MENU_SHOW: &str = "show";
 pub const MENU_NEW_NOTE: &str = "new-note";
@@ -181,6 +186,16 @@ pub struct QuitWindow {
     /// `false`: Es hat nicht geantwortet, also ist unbekannt, ob dort noch etwas steht.
     answered: bool,
     texts: Vec<UnsavedText>,
+    /// Das Speichern wird weiter versucht. Text einer endgültig gelöschten Notiz ist nur noch zu kopieren.
+    retrying: bool,
+}
+
+/// Was ein Fenster auf [`EVENT_QUIT`] antwortet.
+#[derive(Debug, Clone)]
+struct Answer {
+    saved: Saved,
+    texts: Vec<UnsavedText>,
+    retrying: bool,
 }
 
 /// Die Frage vor dem Beenden.
@@ -202,12 +217,16 @@ struct Round {
     number: u64,
     /// Fenster, die [`EVENT_QUIT`] hören. Auf andere wird nicht gewartet: Sie laden noch, darin steht nichts.
     listening: BTreeSet<String>,
-    windows: BTreeMap<String, (Saved, Vec<UnsavedText>)>,
+    windows: BTreeMap<String, Answer>,
     ask: u64,
     asker: Option<String>,
     shown: bool,
     /// Während gefragt wird, wurde noch einmal Beenden verlangt.
     again: bool,
+    /// Es fragt der Dialog des Systems.
+    native: bool,
+    /// Beim letzten Mal war nicht einmal der Dialog des Systems zu sehen: Dann wird nicht wieder gefragt.
+    unseen: bool,
 }
 
 /// Antworten der Fenster auf [`EVENT_QUIT`], nach Kennung, und die Frage, die daraus wird.
@@ -221,7 +240,7 @@ impl Answers {
     }
 
     /// Ein Fenster hört von jetzt an auf [`EVENT_QUIT`]. Liefert die Nummer des Versuchs.
-    pub fn listen(&self, label: &str) -> u64 {
+    fn listen(&self, label: &str) -> u64 {
         let mut r = self.round();
         r.listening.insert(label.to_string());
         r.number
@@ -235,11 +254,23 @@ impl Answers {
     }
 
     /// Ein Fenster hat gespeichert, was ging; auch später noch einmal, wenn sich daran etwas ändert.
-    pub fn answer(&self, label: &str, round: u64, unsaved: bool, texts: Vec<UnsavedText>) {
+    pub fn answer(
+        &self,
+        label: &str,
+        round: u64,
+        unsaved: bool,
+        texts: Vec<UnsavedText>,
+        retrying: bool,
+    ) {
         let mut r = self.round();
         if r.number == round {
             let saved = if unsaved { Saved::Unsaved } else { Saved::All };
-            r.windows.insert(label.to_string(), (saved, texts));
+            let answer = Answer {
+                saved,
+                texts,
+                retrying,
+            };
+            r.windows.insert(label.to_string(), answer);
         }
     }
 
@@ -252,7 +283,7 @@ impl Answers {
     #[cfg(test)]
     fn put(&self, label: &str, unsaved: bool) {
         let round = self.round().number;
-        self.answer(label, round, unsaved, Vec::new());
+        self.answer(label, round, unsaved, Vec::new(), unsaved);
     }
 
     fn listens(&self, label: &str) -> bool {
@@ -271,7 +302,10 @@ impl Answers {
         loop {
             let mut result: BTreeMap<_, _> = {
                 let r = self.round(); // `open` braucht die Sperre selbst
-                r.windows.iter().map(|(l, a)| (l.clone(), a.0)).collect()
+                r.windows
+                    .iter()
+                    .map(|(l, a)| (l.clone(), a.saved))
+                    .collect()
             };
             let missing: Vec<_> = asked
                 .iter()
@@ -294,6 +328,27 @@ pub fn is_quitting<R: Runtime>(app: &AppHandle<R>) -> bool {
         .is_some_and(|s| s.lock().unwrap_or_else(PoisonError::into_inner).quitting)
 }
 
+/// Ein Fenster hört von jetzt an auf [`EVENT_QUIT`]: Nummer des Versuchs, und ob er schon läuft. Beides gehört zusammen,
+/// also unter der Sperre, die auch [`cancel_quit`] nimmt.
+pub fn listen<R: Runtime>(app: &AppHandle<R>, label: &str) -> (u64, bool) {
+    let state = app.state::<State>();
+    let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+    (app.state::<Answers>().listen(label), st.quitting)
+}
+
+/// Ein Fenster verlangt Beenden. Über dem Dialog des Systems zählt das nicht: Fing es sich gerade wieder, kann es ein
+/// Tastendruck von vorhin sein.
+pub fn request_quit_from_window<R: Runtime>(app: &AppHandle<R>) {
+    let on_native = {
+        let answers = app.state::<Answers>();
+        let r = answers.round();
+        r.native
+    };
+    if !on_native {
+        request_quit(app);
+    }
+}
+
 /// Beenden anfordern. Weitere Aufrufe, während die Fenster noch speichern, ändern nichts (sonst beendete
 /// eine gehaltene Taste sofort); steht schon die Frage da, kommt sie noch einmal nach vorn.
 pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
@@ -306,17 +361,17 @@ fn quit_when_saved<R: Runtime>(
     finish: impl FnOnce(&AppHandle<R>, BTreeMap<String, Saved>) + Send + 'static,
 ) {
     let answers = app.state::<Answers>().inner().clone();
-    let already = {
+    let (already, round) = {
         let state = app.state::<State>();
         let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::replace(&mut st.quitting, true)
+        let round = answers.round().number;
+        (std::mem::replace(&mut st.quitting, true), round)
     };
     if already {
         answers.round().again = true;
         return;
     }
     let asked: Vec<String> = app.webview_windows().into_keys().collect();
-    let round = answers.round().number;
     let _ = app.emit(EVENT_QUIT, round);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -337,22 +392,23 @@ fn finish_quit<R: Runtime>(app: &AppHandle<R>, windows: BTreeMap<String, Saved>)
 
 /// Doch nicht beenden: Alles ist wieder wie vorher, und ein späteres Beenden fragt neu.
 pub fn cancel_quit<R: Runtime>(app: &AppHandle<R>) {
-    let answers = app.state::<Answers>();
-    {
+    let next = {
+        let state = app.state::<State>();
+        let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.quitting = false;
+        let answers = app.state::<Answers>();
         let mut r = answers.round();
         let listening = std::mem::take(&mut r.listening);
         *r = Round {
             number: r.number + 1,
             ask: r.ask,
+            unseen: r.unseen,
             listening,
             ..Round::default()
         };
-    }
-    app.state::<State>()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .quitting = false;
-    let _ = app.emit(EVENT_CANCELLED, ());
+        r.number
+    };
+    let _ = app.emit(EVENT_CANCELLED, next);
 }
 
 /// Fragt, ob trotzdem beendet werden soll, in dem Fenster, das den Text hat; kann es das nicht (eingefroren, abgestürzt),
@@ -362,7 +418,7 @@ fn ask<'a, R: Runtime>(
     app: &AppHandle<R>,
     known: impl Iterator<Item = &'a String>,
     timeout: Duration,
-    native: impl Fn(&AppHandle<R>, &[QuitWindow]) -> bool,
+    native: impl Fn(&AppHandle<R>, &[QuitWindow]) -> Receiver<bool>,
 ) -> bool {
     let answers = app.state::<Answers>().inner().clone();
     let round = answers.round().number;
@@ -372,10 +428,10 @@ fn ask<'a, R: Runtime>(
     let open_windows = || {
         let r = answers.round();
         let unsaved = titles.iter().filter_map(|(label, title)| {
-            let (answered, texts) = match r.windows.get(*label) {
-                Some((Saved::All, _)) => return None,
-                Some((_, texts)) => (true, texts.clone()),
-                None if r.listening.contains(*label) => (false, Vec::new()),
+            let (answered, texts, retrying) = match r.windows.get(*label) {
+                Some(a) if a.saved == Saved::All => return None,
+                Some(a) => (true, a.texts.clone(), a.retrying),
+                None if r.listening.contains(*label) => (false, Vec::new(), false),
                 None => return None, // zu oder neu geladen
             };
             let window = QuitWindow {
@@ -383,6 +439,7 @@ fn ask<'a, R: Runtime>(
                 title: title.clone(),
                 answered,
                 texts,
+                retrying,
             };
             Some((*label, window))
         });
@@ -419,11 +476,7 @@ fn ask<'a, R: Runtime>(
             .or_else(|| all.clone().find(|l| able(l)));
         let Some(asker) = asker else {
             let windows: Vec<_> = windows.into_iter().map(|(_, w)| w).collect();
-            if native(app, &windows) {
-                return true;
-            }
-            cancel_quit(app);
-            return false;
+            return ask_native(app, round, &windows, native);
         };
         let ask = {
             let mut r = answers.round();
@@ -470,16 +523,74 @@ fn ask<'a, R: Runtime>(
     }
 }
 
+/// Kein Fenster kann fragen: `native` tut es. Von da an gilt nur diese Frage; ein Fenster, das sich wieder fängt, zeigt keine
+/// zweite.
+fn ask_native<R: Runtime>(
+    app: &AppHandle<R>,
+    round: u64,
+    windows: &[QuitWindow],
+    native: impl Fn(&AppHandle<R>, &[QuitWindow]) -> Receiver<bool>,
+) -> bool {
+    let answers = app.state::<Answers>().inner().clone();
+    let ask = {
+        let mut r = answers.round();
+        if r.number != round {
+            return false;
+        }
+        if r.unseen {
+            return true; // Weile muss sich immer beenden lassen.
+        }
+        r.ask += 1;
+        (r.asker, r.shown, r.again, r.native) = (None, false, false, true);
+        r.ask
+    };
+    let nobody = QuitQuestion {
+        round,
+        ask,
+        asker: String::new(),
+        windows: Vec::new(),
+    };
+    let _ = app.emit(EVENT_QUESTION, nobody);
+    let opened = Instant::now();
+    let answer = native(app, windows);
+    loop {
+        let answered = answer.recv_timeout(ASK_STEP);
+        let again = {
+            let mut r = answers.round();
+            if r.number != round {
+                return false;
+            }
+            std::mem::take(&mut r.again) && opened.elapsed() >= AGAIN_AFTER
+        };
+        match answered {
+            Ok(false) => {
+                answers.round().unseen = opened.elapsed() < NOT_SEEN;
+                cancel_quit(app);
+                return false;
+            }
+            Err(RecvTimeoutError::Timeout) if !again => {}
+            // Ja, noch einmal „Beenden“, oder er kam gar nicht zustande.
+            _ => return true,
+        }
+    }
+}
+
 fn window_name<R: Runtime>(app: &AppHandle<R>, label: &str) -> String {
     let window = app.get_webview_window(label);
     let title = window.and_then(|w| w.title().ok()).unwrap_or_default();
     title.strip_suffix(" – Weile").unwrap_or(&title).to_string()
 }
 
-/// Kein Fenster kann fragen: Dann fragt ein Dialog des Systems. `true`: beenden.
-fn native_question<R: Runtime>(app: &AppHandle<R>, windows: &[QuitWindow]) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+/// Dialog des Systems. `true`: beenden. Endet ohne Antwort, wenn er sich nicht öffnen lässt.
+///
+/// Der erste Knopf hat überall den Fokus. Escape und das Schließen des Dialogs meldet das Plugin als letzten Knopf; bei
+/// zweien hieße das „Trotzdem beenden“, sobald „Abbrechen“ der erste ist. Deshalb drei.
+fn native_question<R: Runtime>(app: &AppHandle<R>, windows: &[QuitWindow]) -> Receiver<bool> {
+    use tauri_plugin_dialog::{
+        DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+    };
     let (tx, rx) = std::sync::mpsc::channel();
+    let quit = tr!("Trotzdem beenden", "Quit anyway");
     app.dialog()
         .message(native_text(windows))
         .title(tr!(
@@ -487,15 +598,15 @@ fn native_question<R: Runtime>(app: &AppHandle<R>, windows: &[QuitWindow]) -> bo
             "Not everything is saved"
         ))
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            tr!("Trotzdem beenden", "Quit anyway"),
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            tr!("Weile offen lassen", "Keep Weile open"),
+            quit.clone(),
             tr!("Abbrechen", "Cancel"),
         ))
-        .show(move |quit| {
-            let _ = tx.send(quit);
+        .show_with_result(move |chosen| {
+            let _ = tx.send(chosen == MessageDialogResult::Custom(quit));
         });
-    // Lässt sich nicht einmal der zeigen, wird beendet: Weile muss sich immer beenden lassen.
-    rx.recv().unwrap_or(true)
+    rx
 }
 
 fn native_text(windows: &[QuitWindow]) -> String {
@@ -540,10 +651,13 @@ fn log_unsaved(windows: &BTreeMap<String, Saved>, mut out: impl std::io::Write) 
 
 /// Schließen-Knopf des Hauptfensters.
 pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::CloseRequestApi) {
-    if window.label() != "main" {
-        return;
+    if window.label() == "main" {
+        api.prevent_close();
+        close_main(window.app_handle());
     }
-    let app = window.app_handle();
+}
+
+fn close_main<R: Runtime>(app: &AppHandle<R>) {
     // Es fragt gerade, ob beendet werden soll: Schließen heißt dann „Abbrechen“.
     let asks = {
         let answers = app.state::<Answers>();
@@ -551,7 +665,6 @@ pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::Cl
         r.shown && r.asker.as_deref() == Some("main")
     };
     if asks {
-        api.prevent_close();
         cancel_quit(app);
         return;
     }
@@ -560,7 +673,6 @@ pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::Cl
         let mut st = state.lock().expect("Hintergrund-Status");
         on_close(&mut st)
     };
-    api.prevent_close();
     match action {
         CloseAction::Hide => hide_main(app),
         CloseAction::Ask => {
@@ -914,12 +1026,35 @@ mod tests {
         }]
     }
 
+    /// Dialog des Systems, der gleich so antwortet.
+    fn says(quit: bool) -> impl Fn() -> Receiver<bool> + Send + 'static {
+        move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(quit).unwrap();
+            rx
+        }
+    }
+
+    /// Dialog des Systems, der offen bleibt: meldet, dass er da ist, und mit welchem Ende man ihn beantwortet.
+    fn stays_open() -> (
+        impl Fn() -> Receiver<bool> + Send + 'static,
+        Receiver<std::sync::mpsc::Sender<bool>>,
+    ) {
+        let (opened, dialogs) = std::sync::mpsc::channel();
+        let native = move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            opened.send(tx).unwrap();
+            rx
+        };
+        (native, dialogs)
+    }
+
     /// Beginnt das Beenden und fragt. Liefert die Fragen und am Ende die Entscheidung; `native` ist die Antwort im Dialog
     /// des Systems.
     #[allow(clippy::type_complexity)]
     fn asking(
         app: &MockApp,
-        native: bool,
+        native: impl Fn() -> Receiver<bool> + Send + 'static,
     ) -> (
         std::sync::mpsc::Receiver<serde_json::Value>,
         std::sync::mpsc::Receiver<(bool, Vec<QuitWindow>)>,
@@ -935,7 +1070,7 @@ mod tests {
             let seen = Mutex::new(Vec::new());
             let quit = ask(app, windows.keys(), deadline, |_, windows| {
                 *seen.lock().unwrap() = windows.to_vec();
-                native
+                native()
             });
             tx.send((quit, seen.into_inner().unwrap())).unwrap();
         });
@@ -946,26 +1081,26 @@ mod tests {
     fn asks_in_the_window_with_the_text_and_cancelling_starts_afresh() {
         let app = app_with(&["main", "doc-1"]);
         let answers = app.state::<Answers>();
-        let (questions, end) = asking(&app, true);
-        answers.answer("doc-1", 0, true, text("Einkauf"));
-        answers.answer("main", 0, false, Vec::new());
+        let (questions, end) = asking(&app, says(true));
+        answers.answer("doc-1", 0, true, text("Einkauf"), true);
+        answers.answer("main", 0, false, Vec::new(), false);
         let q = questions.recv_timeout(LONG).unwrap();
         assert_eq!(
             q,
             serde_json::json!({ "round": 0, "ask": 1, "asker": "doc-1", "windows": [
-                { "main": false, "title": "", "answered": true, "texts": [{ "title": "Einkauf", "text": "Milch" }] }
+                { "main": false, "title": "", "answered": true, "texts": [{ "title": "Einkauf", "text": "Milch" }], "retrying": true }
             ] })
         );
         answers.shown(1);
         // Was sich ändert, steht gleich da, auch wenn am Ende alles gespeichert ist.
-        answers.answer("doc-1", 0, false, Vec::new());
+        answers.answer("doc-1", 0, false, Vec::new(), false);
         let q = questions.recv_timeout(LONG).unwrap();
         assert_eq!(
             (&q["ask"], &q["windows"]),
             (&1.into(), &serde_json::json!([]))
         );
         // Noch einmal „Beenden“: Die Frage kommt wieder nach vorn und muss wieder zu sehen sein.
-        answers.answer("doc-1", 0, true, text("Einkauf"));
+        answers.answer("doc-1", 0, true, text("Einkauf"), true);
         questions.recv_timeout(LONG).unwrap();
         request_quit(app.handle());
         assert_eq!(questions.recv_timeout(LONG).unwrap()["ask"], 2);
@@ -975,10 +1110,10 @@ mod tests {
         assert_eq!(end.recv_timeout(LONG).unwrap(), (false, vec![]));
         assert!(!is_quitting(app.handle()));
         // Eine Antwort von eben zählt beim nächsten Mal nicht: Seitdem kann Neues dastehen.
-        answers.answer("doc-1", 0, false, Vec::new());
-        answers.answer("main", 0, false, Vec::new());
-        let (questions, _end) = asking(&app, true);
-        answers.answer("main", 1, true, text("Brief"));
+        answers.answer("doc-1", 0, false, Vec::new(), false);
+        answers.answer("main", 0, false, Vec::new(), false);
+        let (questions, _end) = asking(&app, says(true));
+        answers.answer("main", 1, true, text("Brief"), true);
         let q = questions.recv_timeout(LONG).unwrap();
         assert_eq!((&q["round"], &q["asker"]), (&1.into(), &"main".into()));
         let windows: Vec<_> = (0..2)
@@ -995,9 +1130,9 @@ mod tests {
         for native in [true, false] {
             let app = app_with(&["main", "doc-1", "doc-2"]);
             let answers = app.state::<Answers>();
-            let (questions, end) = asking(&app, native);
-            answers.answer("main", 0, false, Vec::new());
-            answers.answer("doc-1", 0, true, text("Einkauf")); // danach eingefroren; „doc-2“ antwortet nie
+            let (questions, end) = asking(&app, says(native));
+            answers.answer("main", 0, false, Vec::new(), false);
+            answers.answer("doc-1", 0, true, text("Einkauf"), true); // danach eingefroren; „doc-2“ antwortet nie
             let askers: Vec<_> = (0..2)
                 .map(|_| questions.recv_timeout(LONG).unwrap()["asker"].clone())
                 .collect();
@@ -1014,14 +1149,92 @@ mod tests {
         }
     }
 
+    /// Kommt ein Fenster wieder zu sich, während der Dialog des Systems offen ist, steht dort keine zweite Frage, und was
+    /// der Dialog nach dem Abbrechen noch sagt, gilt nicht mehr.
+    #[test]
+    fn only_the_native_dialog_asks_once_it_is_open() {
+        let app = app_with(&["main"]);
+        let answers = app.state::<Answers>();
+        let (native, dialogs) = stays_open();
+        let (questions, end) = asking(&app, native);
+        answers.answer("main", 0, true, text("Einkauf"), true);
+        let dialog = dialogs.recv_timeout(LONG).unwrap();
+        // Das Fenster arbeitet jetzt alles ab, was sich angesammelt hat: Die letzte Frage ist an niemanden gerichtet.
+        let q: Vec<_> = questions.try_iter().collect();
+        assert_eq!(q[0]["asker"], "main");
+        assert_eq!(q.last().unwrap()["asker"], "");
+        answers.shown(1);
+        close_main(app.handle()); // auch das ist keine Antwort auf die alte Frage
+        assert!(is_quitting(app.handle()));
+
+        cancel_quit(app.handle());
+        assert!(!end.recv_timeout(LONG).unwrap().0);
+        let _ = dialog.send(true);
+        // Der nächste Versuch läuft unbeirrt.
+        let (native, dialogs) = stays_open();
+        let (_questions, end) = asking(&app, native);
+        let dialog = dialogs.recv_timeout(LONG).unwrap();
+        std::thread::sleep(NOT_SEEN);
+        dialog.send(false).unwrap();
+        assert!(!end.recv_timeout(LONG).unwrap().0);
+        assert!(!is_quitting(app.handle()));
+    }
+
+    /// Weile lässt sich immer beenden, auch wenn der Dialog des Systems nicht zu sehen ist.
+    #[test]
+    fn quitting_again_over_the_native_dialog_quits() {
+        let app = app_with(&["main"]);
+        let (native, dialogs) = stays_open();
+        let (_questions, end) = asking(&app, native);
+        let _dialog = dialogs.recv_timeout(LONG).unwrap();
+        // Von eben, oder ein Tastendruck, den ein Fenster erst jetzt weitergibt: nicht gemeint.
+        request_quit(app.handle());
+        std::thread::sleep(AGAIN_AFTER);
+        request_quit_from_window(app.handle());
+        assert!(end.recv_timeout(ASK_STEP * 3).is_err());
+        request_quit(app.handle());
+        assert!(end.recv_timeout(LONG).unwrap().0);
+
+        // Meldet das System sofort „Abbrechen“, war er nicht zu sehen: Das nächste Mal wird beendet.
+        let app = app_with(&["main"]);
+        let (_questions, end) = asking(&app, says(false));
+        assert!(!end.recv_timeout(LONG).unwrap().0);
+        let (native, dialogs) = stays_open();
+        let (_questions, end) = asking(&app, native);
+        assert!(end.recv_timeout(LONG).unwrap().0);
+        assert!(dialogs.try_recv().is_err());
+    }
+
+    /// Schließen des Hauptfensters: „Abbrechen“, solange dort die Frage steht, sonst wird es während des Beendens versteckt.
+    #[test]
+    fn closing_the_main_window_while_it_asks_cancels() {
+        use tauri::Listener;
+        let app = app_with(&["main", "doc-1"]);
+        let answers = app.state::<Answers>();
+        let hidden = Arc::new(Mutex::new(0));
+        let count = hidden.clone();
+        app.listen_any(EVENT_HIDDEN, move |_| *count.lock().unwrap() += 1);
+        let (questions, end) = asking(&app, says(true));
+        close_main(app.handle());
+        assert_eq!(*hidden.lock().unwrap(), 1);
+        answers.answer("doc-1", 0, false, Vec::new(), false);
+        answers.answer("main", 0, true, text("Brief"), true);
+        assert_eq!(questions.recv_timeout(LONG).unwrap()["asker"], "main");
+        answers.shown(1);
+        close_main(app.handle());
+        assert!(!end.recv_timeout(LONG).unwrap().0);
+        assert_eq!(*hidden.lock().unwrap(), 1);
+        assert_eq!(listen(app.handle(), "main"), (1, false));
+    }
+
     /// Geht das Fenster mit der Frage zu, fragt das nächste; bleibt nichts offen, wird beendet.
     #[test]
     fn the_question_moves_on_when_its_window_closes() {
         let app = app_with(&["main", "doc-1"]);
         let answers = app.state::<Answers>();
-        let (questions, end) = asking(&app, false);
-        answers.answer("main", 0, true, text("Brief"));
-        answers.answer("doc-1", 0, true, text("Einkauf"));
+        let (questions, end) = asking(&app, says(false));
+        answers.answer("main", 0, true, text("Brief"), true);
+        answers.answer("doc-1", 0, true, text("Einkauf"), true);
         let q = questions.recv_timeout(LONG).unwrap();
         assert_eq!(q["windows"].as_array().unwrap().len(), 2);
         let asker = q["asker"].as_str().unwrap().to_string();

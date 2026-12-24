@@ -231,10 +231,10 @@ export interface WeileApi {
   /** Beenden anfordern; das Backend meldet daraufhin `onQuitRequested`. */
   requestQuit(): Promise<void>;
   /**
-   * Dieses Fenster hat gespeichert, was ging; `unsaved`: Etwas blieb übrig, `texts` davon, was bekannt ist. Haben alle
-   * geantwortet, wird beendet oder gefragt. Kommt noch einmal, wenn sich daran etwas ändert. `round` aus `onQuitRequested`.
+   * Dieses Fenster hat gespeichert, was ging; `unsaved`: Etwas blieb übrig, `texts` davon, was bekannt ist,
+   * `retrying`: Das Speichern wird weiter versucht. Haben alle geantwortet, wird beendet oder gefragt. Kommt noch einmal, wenn sich daran etwas ändert. `round` aus `onQuitRequested`.
    */
-  quitReady(unsaved: boolean, texts: UnsavedText[], round: number): Promise<void>;
+  quitReady(unsaved: boolean, texts: UnsavedText[], retrying: boolean, round: number): Promise<void>;
   /** Die Frage aus `onQuitQuestion` ist zu sehen. */
   quitQuestionShown(ask: number): Promise<void>;
   /** Antwort darauf: beenden, auch wenn Text verloren geht. */
@@ -260,8 +260,8 @@ export interface WeileApi {
   onQuitRequested(handler: (round: number) => void): () => void;
   /** Dieses Fenster soll fragen, weil in einem Fenster etwas nicht gespeichert ist; `null`: ein anderes fragt. */
   onQuitQuestion(handler: (question: QuitQuestion | null) => void): () => void;
-  /** Es wird doch nicht beendet: alles wieder wie vorher. */
-  onQuitCancelled(handler: () => void): () => void;
+  /** Es wird doch nicht beendet: alles wieder wie vorher. Abgebrochen ist jeder Versuch mit kleinerer Nummer als `next`. */
+  onQuitCancelled(handler: (next: number) => void): () => void;
   /** `null` in der Browser-Vorschau. */
   agentStatus(): Promise<AgentStatus | null>;
   setAgentAccess(enabled: boolean): Promise<AgentStatus>;

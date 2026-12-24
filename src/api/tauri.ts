@@ -154,6 +154,10 @@ function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promi
 }
 
 /** Echte Umsetzung: ruft die Commands in src-tauri/src/lib.rs auf. */
+/** Meldet dieses Fenster für `quit-requested` an. Antwort: Nummer des Versuchs zu beenden, und ob er schon läuft. */
+const quitListening = (then: (answer: [round: number, quitting: boolean]) => void) =>
+  void call<[number, boolean]>('quit_listening').then(then, () => {}); // Bibliothek noch nicht offen; danach lädt die Seite neu
+
 export const tauriApi: WeileApi = {
   createDocument: (tz, anchorAt) => call('create_document', { tz, anchorAt: anchorAt ?? null }),
   getDocument: (id, opts) => call('get_document', { id, forEditor: opts?.forEditor ?? false }),
@@ -221,7 +225,7 @@ export const tauriApi: WeileApi = {
   setRunInBackground: (enabled) => call('set_run_in_background', { enabled }),
   answerClose: (choice) => call('answer_close', { choice }),
   requestQuit: () => call('request_quit'),
-  quitReady: (unsaved, texts, round) => call('quit_ready', { unsaved, texts, round }),
+  quitReady: (unsaved, texts, retrying, round) => call('quit_ready', { unsaved, texts, retrying, round }),
   quitQuestionShown: (ask) => call('quit_question_shown', { ask }),
   quitAnyway: () => call('quit_anyway'),
   cancelQuit: () => call('cancel_quit'),
@@ -235,16 +239,13 @@ export const tauriApi: WeileApi = {
   onWindowHidden: (handler) => on('window-hidden', () => handler()),
   onQuitRequested: (handler) => {
     // Erst angemeldete Fenster fragt das Backend. Läuft das Beenden da schon, ging das Ereignis womöglich vorbei.
-    const listening = () =>
-      call<number | null>('quit_listening').then(
-        (round) => round !== null && handler(round),
-        () => {}, // Bibliothek noch nicht offen; danach lädt die Seite neu
-      );
-    void listening();
+    const listening = () => quitListening(([round, quitting]) => quitting && handler(round));
+    listening();
     return on<number>('quit-requested', handler, listening);
   },
   onQuitQuestion: (handler) => on<QuitQuestion>('quit-question', (q) => handler(q.asker === getCurrentWindow().label ? q : null)),
-  onQuitCancelled: (handler) => on('quit-cancelled', () => handler()),
+  // Auch das Abbrechen kann vorbeigegangen sein.
+  onQuitCancelled: (handler) => on<number>('quit-cancelled', handler, () => quitListening(([round]) => handler(round))),
   agentStatus: () => call('agent_status'),
   setAgentAccess: (enabled) => call('set_agent_access', { enabled }),
   setAgentAllowWrite: (allowed) => call('set_agent_allow_write', { allowed }),

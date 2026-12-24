@@ -715,7 +715,11 @@ title: string,
 /**
  * `false`: Es hat nicht geantwortet, also ist unbekannt, ob dort noch etwas steht.
  */
-answered: boolean, texts: Array<UnsavedText>, };
+answered: boolean, texts: Array<UnsavedText>, 
+/**
+ * Das Speichern wird weiter versucht. Text einer endgültig gelöschten Notiz ist nur noch zu kopieren.
+ */
+retrying: boolean, };
 
 export type ReminderSettings = { enabled: boolean, 
 /**

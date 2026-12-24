@@ -475,6 +475,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     for (const b of new Uint8Array(bytes)) h = Math.imul(h ^ b, 16777619);
     return (h >>> 0).toString(16).padStart(8, '0').repeat(8);
   };
+  /** Der letzte Versuch zu beenden. */
+  let quitRound = 0;
   const subscribe = (event: string, h: (payload: string) => void) => {
     if (!handlers.has(event)) handlers.set(event, new Set());
     handlers.get(event)!.add(h);
@@ -1160,10 +1162,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     onOpenTasks: (h) => subscribe('open-tasks', h),
     onBackgroundAsk: (h) => subscribe('background-ask', h),
     onWindowHidden: (h) => subscribe('window-hidden', h),
-    onQuitRequested: (h) => subscribe('quit-requested', (round) => h(Number(round ?? 0))),
+    onQuitRequested: (h) => subscribe('quit-requested', (round) => h((quitRound = Number(round ?? 0)))),
     // In Tests ist die Frage JSON, wie über die Brücke zum Backend.
     onQuitQuestion: (h) => subscribe('quit-question', (q) => h(q ? (JSON.parse(q) as QuitQuestion) : null)),
-    onQuitCancelled: (h) => subscribe('quit-cancelled', () => h()),
+    onQuitCancelled: (h) => subscribe('quit-cancelled', (next) => h(next ? Number(next) : quitRound + 1)),
     async agentStatus() {
       return null;
     },

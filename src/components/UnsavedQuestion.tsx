@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { QuitWindow } from '../api/types';
 import { t } from '../i18n';
-import { anythingOpen, flushAll, openTexts, subscribeSaveState, type UnsavedText } from '../lib/pendingSaves';
+import { anythingOpen, canRetry, clearCopied, openTexts, retryAll, subscribeSaveState, type UnsavedText } from '../lib/pendingSaves';
 import { RETRY_MS } from '../lib/quit';
 import { pressOnce } from './Confirm';
 import { CopyUnsaved } from './CopyUnsaved';
@@ -27,7 +27,7 @@ function Item({ title, text }: UnsavedText) {
 }
 
 /** Beenden oder Schließen, obwohl etwas nicht gespeichert ist: Der Fokus steht auf „Abbrechen“, und dort endet auch Escape. */
-export function UnsavedQuestion({ windows, closing = false, onAnyway, onCancel }: Props) {
+export function UnsavedQuestion({ windows, closing = false, onAnyway, onCancel: cancelled }: Props) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -37,6 +37,12 @@ export function UnsavedQuestion({ windows, closing = false, onAnyway, onCancel }
   const [first] = useState(texts);
   const copyable = texts.length ? texts : first;
   useEffect(() => cancel.current?.focus(), []);
+  // Was kopiert ist und sonst nirgends mehr steht, muss danach nicht noch einmal gefragt werden. Hier bleibt es stehen.
+  const copied = useRef<UnsavedText[]>([]);
+  const onCancel = () => {
+    clearCopied(copied.current);
+    cancelled();
+  };
   const name = (w: QuitWindow) =>
     closing ? t('Dieses Fenster') : w.main ? t('Das Hauptfenster') : w.title ? t('Das Fenster „{title}“', { title: w.title }) : t('Ein Notizfenster');
   return (
@@ -89,12 +95,12 @@ export function UnsavedQuestion({ windows, closing = false, onAnyway, onCancel }
               : closing
                 ? t('Schließt du das Fenster jetzt, geht das verloren.')
                 : t('Beendest du Weile jetzt, geht das verloren.')}
-            {windows.some((w) => w.answered) && ` ${t('Weile versucht weiter, es zu speichern.')}`}
+            {windows.some((w) => w.retrying) && ` ${t('Weile versucht weiter, es zu speichern.')}`}
             {!saved && texts.length > 0 && ` ${t('Du kannst den Text auch kopieren und woanders einfügen.')}`}
           </p>
         </div>
         <div className="wl-close-question__actions">
-          {copyable.length > 0 && <CopyUnsaved texts={() => copyable} quiet />}
+          {copyable.length > 0 && <CopyUnsaved texts={() => copyable} onCopied={(given) => (copied.current = given)} quiet />}
           <button type="button" className={saved ? 'wl-btn wl-btn--primary' : 'wl-btn wl-btn--danger'} onKeyDown={pressOnce} onClick={onAnyway}>
             {saved ? (closing ? t('Schließen') : t('Beenden')) : closing ? t('Trotzdem schließen') : t('Trotzdem beenden')}
           </button>
@@ -109,15 +115,15 @@ export function UnsavedQuestion({ windows, closing = false, onAnyway, onCancel }
 
 /** Dieses Notizfenster soll zugehen, hat aber noch etwas, das nicht gespeichert ist. Solange gefragt wird, wird es weiter versucht. */
 export function CloseUnsaved({ onAnyway, onCancel }: Pick<Props, 'onAnyway' | 'onCancel'>) {
-  const now = useSyncExternalStore(subscribeSaveState, () => JSON.stringify(anythingOpen() ? openTexts() : null));
+  const now = useSyncExternalStore(subscribeSaveState, () => JSON.stringify(anythingOpen() ? [openTexts(), canRetry()] : null));
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const again = () => {
-      timer = setTimeout(() => void flushAll().then(() => anythingOpen() && again()), RETRY_MS);
+      timer = setTimeout(() => void retryAll().then(() => anythingOpen() && again()), RETRY_MS);
     };
     again();
     return () => clearTimeout(timer);
   }, []);
-  const texts = JSON.parse(now) as UnsavedText[] | null;
-  return <UnsavedQuestion closing windows={texts ? [{ main: false, title: '', answered: true, texts }] : []} onAnyway={onAnyway} onCancel={onCancel} />;
+  const open = JSON.parse(now) as [UnsavedText[], boolean] | null;
+  return <UnsavedQuestion closing windows={open ? [{ main: false, title: '', answered: true, texts: open[0], retrying: open[1] }] : []} onAnyway={onAnyway} onCancel={onCancel} />;
 }

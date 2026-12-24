@@ -54,6 +54,19 @@ export async function othersSaved(id: string): Promise<boolean> {
   return others.length > 0;
 }
 
+let quiet = false;
+/** Ein neuer Versuch von selbst: Dass er wieder scheitert, wurde schon gemeldet. */
+export const isQuietRetry = (): boolean => quiet;
+/** Wie {@link flushAll}, aber ohne dieselbe Meldung noch einmal. */
+export async function retryAll(): Promise<void> {
+  quiet = true;
+  try {
+    await flushAll();
+  } finally {
+    quiet = false;
+  }
+}
+
 /**
  * Alles Ausstehende speichern, auch was während einer langsamen Speicherung dazukam. Fehler melden die Komponenten
  * selbst; hier wird nur gewartet. Nach ein paar Runden ist Schluss, falls laufend weitergetippt wird.
@@ -93,6 +106,10 @@ export function clearLost(texts?: UnsavedText[]): void {
   notify();
 }
 
+/** Wie {@link clearLost}, aber nach Inhalt: Kopiert wurde in der Frage vor dem Beenden oder Schließen. */
+export const clearCopied = (texts: UnsavedText[]): void =>
+  clearLost(lost.map((x) => x.kept).filter((x) => texts.some((c) => c.title === x.title && c.text === x.text)));
+
 /** Was {@link keepLost} zu dieser Notiz oder Person aufhob. */
 export const lostTexts = (id: string): UnsavedText[] => lost.filter((x) => x.id === id).map((x) => x.kept);
 
@@ -115,6 +132,9 @@ export function registerDraft(source: () => UnsavedText | null): () => void {
 
 /** Was weg wäre, wenn dieses Fenster jetzt zuginge. */
 export const openTexts = (): UnsavedText[] => [...unsavedTexts(), ...[...drafts].map((s) => s()).filter((x) => x !== null)];
+
+/** Lohnt ein neuer Versuch? Was {@link keepLost} aufhob und halb Getipptes speichert keiner mehr. */
+export const canRetry = (): boolean => saveState() !== 'saved' || [...sources].some((s) => s() !== null);
 
 /** Auch ohne bekannten Text: Etwas wird noch gespeichert, oder es ging nicht. */
 export const anythingOpen = (): boolean => saveState() !== 'saved' || openTexts().length > 0;

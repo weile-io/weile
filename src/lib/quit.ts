@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { QuitQuestion, WeileApi } from '../api/types';
-import { anythingOpen, flushAll, openTexts, saveState } from './pendingSaves';
+import { anythingOpen, canRetry, flushAll, openTexts, retryAll } from './pendingSaves';
 
 /** So lange kommt der Text einer Eingabemethode noch an, nachdem sie abgeschlossen wurde. */
 const COMPOSED_MS = 100;
@@ -11,7 +11,7 @@ const COMPOSED_MS = 100;
 export const ANSWER_MS = 4000;
 /** Solange gefragt wird: So oft wird das Speichern noch einmal versucht. */
 export const RETRY_MS = 3000;
-/** Nach „Abbrechen“ seltener: Scheitert es wieder, steht jedes Mal eine Meldung da. */
+/** Nach „Abbrechen“ seltener: Meist speichert ohnehin die nächste Eingabe. */
 export const RETRY_LATER_MS = 10_000;
 /** So schnell ist meist alles vorbei. Erst danach wird die App darunter gesperrt: Das kostet bei vielen Notizen Zeit. */
 const COVER_MS = 250;
@@ -55,7 +55,7 @@ let later: ReturnType<typeof setTimeout> | undefined;
 /** Nach „Abbrechen“: weiter versuchen, bis es gespeichert ist, auch wenn niemand mehr tippt. */
 export function keepSaving(): void {
   clearTimeout(later);
-  if (!current && saveState() === 'failed') later = setTimeout(() => void flushAll().then(keepSaving), RETRY_LATER_MS);
+  if (!current && canRetry()) later = setTimeout(() => void retryAll().then(keepSaving), RETRY_LATER_MS);
 }
 
 type Api = Pick<WeileApi, 'onQuitRequested' | 'onQuitQuestion' | 'onQuitCancelled' | 'quitReady'>;
@@ -92,11 +92,11 @@ export function answerQuit(api: Api): () => void {
     let sent = '';
     const tell = async () => {
       if (!active()) return;
-      const [unsaved, texts] = [anythingOpen(), openTexts()];
-      const now = JSON.stringify([unsaved, texts]);
+      const [unsaved, texts, retrying] = [anythingOpen(), openTexts(), canRetry()];
+      const now = JSON.stringify([unsaved, texts, retrying]);
       if (now === sent) return;
       sent = now;
-      await api.quitReady(unsaved, texts, round);
+      await api.quitReady(unsaved, texts, retrying, round);
     };
     const early = setTimeout(() => void tell(), ANSWER_MS);
     await flushAll();
@@ -105,7 +105,7 @@ export function answerQuit(api: Api): () => void {
     while (active() && anythingOpen()) {
       await pause(RETRY_MS);
       if (!active()) return;
-      await flushAll();
+      await retryAll();
       await tell();
     }
   };
@@ -116,17 +116,20 @@ export function answerQuit(api: Api): () => void {
     clearTimeout(cover);
     unblock();
   };
+  // Alles davor ist abgebrochen. Ein Fenster, das gerade lädt, kann von einem Versuch erst nach dessen Ende hören.
+  let next = 0;
   const offs = [
     api.onQuitRequested((round) => {
-      if (!current || current.round !== round) void answer(round).catch((e) => console.error('Beenden:', e));
+      if (round >= next && (!current || current.round !== round)) void answer(round).catch((e) => console.error('Beenden:', e));
     }),
     api.onQuitQuestion((q) => {
       question = q && q.round === current?.round ? q : null;
       if (question) covered = true;
       notify();
     }),
-    api.onQuitCancelled(() => {
-      if (!current) return;
+    api.onQuitCancelled((round) => {
+      next = Math.max(next, round);
+      if (!current || current.round >= next) return;
       const { before } = current;
       end();
       cancelled++;
