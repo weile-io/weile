@@ -228,8 +228,8 @@ export interface WeileApi {
   answerClose(choice: CloseAnswer): Promise<BackgroundStatus>;
   /** Beenden anfordern; das Backend meldet daraufhin `onQuitRequested`. */
   requestQuit(): Promise<void>;
-  /** Sofort beenden (nach dem Speichern). */
-  quitApp(): Promise<void>;
+  /** Dieses Fenster ist fertig mit Speichern; `unsaved`: Text blieb übrig. Beendet wird, wenn alle geantwortet haben. */
+  quitReady(unsaved: boolean): Promise<void>;
   /** `null` in der Browser-Vorschau. */
   autostartStatus(): Promise<AutostartStatus | null>;
   /** Autostart ein-/ausschalten; beim Autostart startet die App versteckt (nur Tray). */
@@ -245,7 +245,7 @@ export interface WeileApi {
   onBackgroundAsk(handler: () => void): () => void;
   /** Das Fenster wurde versteckt. */
   onWindowHidden(handler: () => void): () => void;
-  /** Die App soll beenden: ausstehende Änderungen speichern, dann `quitApp`. */
+  /** Die App soll beenden (geht an alle Fenster): ausstehende Änderungen speichern, dann `quitReady`. */
   onQuitRequested(handler: () => void): () => void;
   /** `null` in der Browser-Vorschau. */
   agentStatus(): Promise<AgentStatus | null>;

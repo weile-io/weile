@@ -20,6 +20,7 @@ import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { flushAll } from './lib/pendingSaves';
+import { answerQuit, isQuitKey } from './lib/quit';
 import { anchorFromFiles, attachmentBlock, hasFiles } from './lib/attachments';
 import { localTimeZone, parseDay } from './lib/time';
 import { t, tn, useLang } from './i18n';
@@ -514,9 +515,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         setAsking(false);
         void flushAll();
       }),
-      api.onQuitRequested(() => {
-        void flushAll().finally(() => api.quitApp());
-      }),
+      answerQuit(api),
       api.onOpenTasks(() => {
         if (coveredRef.current) return;
         toggleOverlay(null);
@@ -572,7 +571,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       // Beim Aufnehmen eines neuen Schnellnotiz-Kürzels gehört der Tastendruck dem Aufnahmefeld.
       if (e.target instanceof Element && e.target.closest('.wl-help__recorder')) return;
-      if (desktop && e.key.toLowerCase() === 'q') {
+      if (desktop && isQuitKey(e)) {
         e.preventDefault();
         e.stopPropagation();
         quit();

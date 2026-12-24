@@ -153,6 +153,48 @@ describe('DocWindow', () => {
   });
 });
 
+describe('Beenden mit offenem Notizfenster', () => {
+  async function shown() {
+    const api = createMemoryApi(() => NOW);
+    const m = await api.createDocument('Europe/Berlin', NOW);
+    render(<DocWindow api={api} id={m.id} now={() => NOW} onClose={vi.fn()} />);
+    await screen.findByTestId('editor');
+    return { api, id: m.id };
+  }
+
+  it('speichert Getipptes und antwortet erst danach', async () => {
+    const { api, id } = await shown();
+    const order: string[] = [];
+    const setTitle = api.setTitle;
+    api.setTitle = async (...args) => {
+      const r = await setTitle(...args);
+      order.push('gespeichert');
+      return r;
+    };
+    api.quitReady = async (unsaved) => void order.push(`fertig:${unsaved}`);
+    fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Eben getippt' } });
+    act(() => api.emit('quit-requested'));
+    await waitFor(() => expect(order).toEqual(['gespeichert', 'fertig:false']));
+    expect((await api.getDocument(id)).title).toBe('Eben getippt');
+  });
+
+  it('meldet, wenn Text ungespeichert blieb', async () => {
+    const { api } = await shown();
+    api.setTitle = () => Promise.reject(new Error('gesperrt'));
+    fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Geht nicht' } });
+    act(() => api.emit('quit-requested'));
+    await waitFor(() => expect(api.calls).toEqual(['quitReady:unsaved']));
+  });
+
+  it('Strg/⌘+Q beendet auch von hier, Strg+Alt+Q (@ auf manchen Tastaturen) nicht', async () => {
+    const { api } = await shown();
+    fireEvent.keyDown(window, { key: 'q', ctrlKey: true, altKey: true });
+    fireEvent.keyDown(window, { key: 'q', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'q', metaKey: true });
+    await waitFor(() => expect(api.calls).toEqual(['requestQuit', 'requestQuit']));
+  });
+});
+
 describe('Symbol und Rechtsklick', () => {
   it('Symbol im Notizkopf öffnet das Fenster', async () => {
     const { api } = desktop();

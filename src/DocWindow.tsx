@@ -8,6 +8,7 @@ import { LibraryReplaced } from './components/LibraryReplaced';
 import { useAttachmentHost } from './lib/attachmentState';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { flushAll, unsavedTexts } from './lib/pendingSaves';
+import { answerQuit, isQuitKey } from './lib/quit';
 import { t, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
 
@@ -102,8 +103,18 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
     [base, id, onCloseRequested],
   );
 
-  // Beim Beenden speichern; beenden lässt das Hauptfenster.
-  useEffect(() => base.onQuitRequested(() => void flushAll()), [base]);
+  useEffect(() => answerQuit(base), [base]);
+  // Strg/⌘+Q auch hier. (Unter macOS kommt es über das App-Menü.)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isQuitKey(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      base.requestQuit().catch((err) => setError(t('Beenden fehlgeschlagen: {e}', { e: String(err) })));
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [base]);
 
   const moving = useRef(false);
   const toMain = useCallback(async () => {

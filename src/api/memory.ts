@@ -171,7 +171,7 @@ export interface MemoryApiExtras {
   triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
   emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
-  /** Aufrufe von requestQuit/quitApp/answerClose, in Reihenfolge. */
+  /** Aufrufe von requestQuit/quitReady/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
   recordAgentCall: (entry: Omit<AgentLogEntry, 'id'>) => void;
@@ -1129,8 +1129,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async requestQuit() {
       calls.push('requestQuit');
     },
-    async quitApp() {
-      calls.push('quitApp');
+    async quitReady(unsaved) {
+      calls.push(`quitReady:${unsaved ? 'unsaved' : 'saved'}`);
     },
     async autostartStatus() {
       return null;

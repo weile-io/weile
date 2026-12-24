@@ -72,13 +72,13 @@ describe('Hintergrund und Beenden', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
-  it('Beenden: erst alles speichern, dann quitApp', async () => {
+  it('Beenden: erst alles speichern, dann quitReady', async () => {
     const api = desktopApi({ enabled: true, asked: true });
     const order: string[] = [];
-    const quit = api.quitApp;
-    api.quitApp = async () => {
+    const quit = api.quitReady;
+    api.quitReady = async (unsaved) => {
       order.push('quit');
-      return quit();
+      return quit(unsaved);
     };
     const off = registerFlusher(async () => {
       await new Promise((r) => setTimeout(r, 5));
@@ -98,7 +98,7 @@ describe('Hintergrund und Beenden', () => {
       order.push(`title:${t}`);
       return setTitle(id, t);
     };
-    api.quitApp = async () => void order.push('quit');
+    api.quitReady = async () => void order.push('quit');
     render(<App api={api} now={() => BASE} />);
     await screen.findByText('Noch keine Dokumente.');
     act(() => api.triggerQuickNote(BASE)); // legt ein Dokument an und öffnet es

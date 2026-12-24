@@ -210,7 +210,7 @@ mod tests {
         "get_language",
         "open_doc_window",
         "open_project_link",
-        "quit_app",
+        "quit_ready",
         "request_quit",
         "reveal_library",
         "set_language",

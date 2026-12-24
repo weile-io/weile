@@ -905,7 +905,7 @@ order; details in the sections named.
 - **If the AppIndicator library is missing on Linux,** the app checks beforehand (the same four
   file names as `libappindicator-sys` 0.10.0) and only logs one line; the panic remains caught as
   a fallback. Verified under Xvfb with and without the package installed.
-- **Quitting waits at most 3 s** for saving; if it takes longer (very large documents, hung
+- **Quitting waits at most 5 s** for saving; if it takes longer (very large documents, hung
   frontend), it quits anyway.
 - **Snap/Flatpak:** single instance needs additional D-Bus permissions there (plugin docs). No
   such packages are built at the moment.

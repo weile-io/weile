@@ -80,6 +80,7 @@ fn open_and_start(app: &tauri::AppHandle) {
     );
     #[cfg(desktop)]
     app.manage(background::State::new(background::load(&store)));
+    app.manage(background::Answers::default());
     // Arc: Der MCP-Server für Agenten (agent.rs) teilt sich den Store mit der Oberfläche.
     app.manage(Arc::new(Mutex::new(store)));
     #[cfg(desktop)]
@@ -1781,18 +1782,22 @@ fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
     )
 }
 
-/// Beenden anfordern (Strg/⌘+Q, Befehlspalette); das Frontend speichert und ruft `quit_app`.
+/// Beenden anfordern (Strg/⌘+Q, Befehlspalette); alle Fenster speichern und rufen `quit_ready`.
 #[cfg(desktop)]
 #[tauri::command]
 fn request_quit(app: tauri::AppHandle) {
     background::request_quit(&app);
 }
 
-/// Sofort beenden, nachdem das Frontend gespeichert hat.
+/// Antwort eines Fensters auf `quit-requested`: Es hat gespeichert, was ging; `unsaved`: Text blieb übrig.
 #[cfg(desktop)]
 #[tauri::command]
-fn quit_app(app: tauri::AppHandle) {
-    app.exit(0);
+fn quit_ready(
+    window: tauri::WebviewWindow,
+    answers: tauri::State<background::Answers>,
+    unsaved: bool,
+) {
+    answers.put(window.label(), unsaved);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2001,7 +2006,7 @@ pub fn run() {
             #[cfg(desktop)]
             request_quit,
             #[cfg(desktop)]
-            quit_app,
+            quit_ready,
             #[cfg(desktop)]
             agent_status,
             #[cfg(desktop)]

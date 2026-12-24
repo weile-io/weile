@@ -1,12 +1,14 @@
 //! Weiterlaufen im Hintergrund: Schließen versteckt das Hauptfenster (abschaltbar), ein
 //! Tray-Symbol holt es zurück, Beenden geht über Tray, Strg/⌘+Q oder die Befehlspalette.
 //!
-//! Damit beim Beenden nichts verloren geht, beendet Rust nicht sofort: Es meldet dem Frontend
-//! `quit-requested`, das Frontend speichert ausstehende Änderungen und ruft dann `quit_app`.
-//! Antwortet das Frontend nicht, beendet ein Zeitgeber die App nach [`QUIT_TIMEOUT`].
+//! Damit beim Beenden nichts verloren geht, beendet Rust nicht sofort: Es meldet allen Fenstern
+//! `quit-requested`. Jedes speichert Ausstehendes und antwortet mit `quit_ready`. Beendet wird, wenn
+//! alle geantwortet haben oder zu sind, spätestens nach [`QUIT_TIMEOUT`]. Alle Wege (Kürzel in jedem
+//! Fenster, Menü, Tray, Schließen ohne Hintergrundbetrieb) führen über [`request_quit`].
 
-use std::sync::Mutex;
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use weile_core::tr;
 
 use serde::Serialize;
@@ -20,9 +22,12 @@ pub const SETTING_ASKED: &str = "backgroundAsked";
 pub const EVENT_ASK: &str = "background-ask";
 /// Fenster wurde versteckt: Frontend speichert ausstehende Änderungen sofort.
 pub const EVENT_HIDDEN: &str = "window-hidden";
-/// Frontend speichert und ruft danach `quit_app`.
+/// Jedes Fenster speichert und antwortet danach mit `quit_ready`.
 pub const EVENT_QUIT: &str = "quit-requested";
-pub const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
+/// So lange darf ein Fenster zum Speichern brauchen, wie beim Schließen der Notizfenster vor einem
+/// Bibliothekswechsel (`windows.rs`). Danach beendet sich Weile auch ohne seine Antwort.
+pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+const QUIT_STEP: Duration = Duration::from_millis(20);
 
 pub const MENU_SHOW: &str = "show";
 pub const MENU_NEW_NOTE: &str = "new-note";
@@ -136,23 +141,92 @@ pub fn hide_main<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.emit(EVENT_HIDDEN, ());
 }
 
-/// Beenden anfordern. Ein zweiter Aufruf, während das erste Beenden noch wartet, beendet sofort.
+/// Was ein Fenster vor dem Beenden geschafft hat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    All,
+    /// Es steht noch Text da, der sich nicht speichern ließ.
+    Unsaved,
+    /// Keine Antwort in der Frist.
+    NoAnswer,
+}
+
+/// Antworten der Fenster auf [`EVENT_QUIT`], nach Kennung.
+#[derive(Default, Clone)]
+pub struct Answers(Arc<Mutex<BTreeMap<String, Saved>>>);
+
+impl Answers {
+    /// Ein Fenster ist fertig mit Speichern.
+    pub fn put(&self, label: &str, unsaved: bool) {
+        let saved = if unsaved { Saved::Unsaved } else { Saved::All };
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(label.to_string(), saved);
+        }
+    }
+
+    /// Wartet, bis jedes Fenster aus `asked` geantwortet hat oder nicht mehr offen ist (es speichert beim
+    /// Schließen selbst), höchstens `timeout`.
+    fn wait(
+        &self,
+        asked: &[String],
+        open: impl Fn(&str) -> bool,
+        timeout: Duration,
+    ) -> BTreeMap<String, Saved> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut result = self.0.lock().map(|m| m.clone()).unwrap_or_default();
+            let missing: Vec<_> = asked
+                .iter()
+                .filter(|l| !result.contains_key(*l) && open(l))
+                .collect();
+            if missing.is_empty() {
+                return result;
+            }
+            if Instant::now() >= deadline {
+                result.extend(missing.into_iter().map(|l| (l.clone(), Saved::NoAnswer)));
+                return result;
+            }
+            std::thread::sleep(QUIT_STEP);
+        }
+    }
+}
+
+/// Beenden anfordern. Weitere Aufrufe, während die Fenster noch speichern, ändern nichts (sonst beendete
+/// eine gehaltene Taste sofort).
 pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
-    let state = app.state::<State>();
+    quit_when_saved(app, QUIT_TIMEOUT, finish_quit);
+}
+
+fn quit_when_saved<R: Runtime>(
+    app: &AppHandle<R>,
+    timeout: Duration,
+    finish: impl FnOnce(&AppHandle<R>, BTreeMap<String, Saved>) + Send + 'static,
+) {
     let already = {
+        let state = app.state::<State>();
         let mut st = state.lock().expect("Hintergrund-Status");
         std::mem::replace(&mut st.quitting, true)
     };
     if already {
-        app.exit(0);
         return;
     }
+    let asked: Vec<String> = app.webview_windows().into_keys().collect();
     let _ = app.emit(EVENT_QUIT, ());
-    let handle = app.clone();
+    let (app, answers) = (app.clone(), app.state::<Answers>().inner().clone());
     std::thread::spawn(move || {
-        std::thread::sleep(QUIT_TIMEOUT);
-        handle.exit(0);
+        let open = |label: &str| app.get_webview_window(label).is_some();
+        let result = answers.wait(&asked, open, timeout);
+        finish(&app, result);
     });
+}
+
+/// Die eine Stelle, an der feststeht, was jedes Fenster gespeichert hat. Beendet wird immer, auch wenn Text
+/// ungespeichert blieb; ob dann gefragt wird, ist noch nicht entschieden (docs/OPEN_ITEMS.md 2n).
+fn finish_quit<R: Runtime>(app: &AppHandle<R>, windows: BTreeMap<String, Saved>) {
+    for (label, saved) in windows.iter().filter(|(_, s)| **s != Saved::All) {
+        eprintln!("weile: Beenden, Fenster {label}: {saved:?}");
+    }
+    app.exit(0);
 }
 
 /// Schließen-Knopf des Hauptfensters.
@@ -367,6 +441,75 @@ mod tests {
         assert_eq!(on_close(&mut st), CloseAction::Quit);
         st.quitting = true;
         assert_eq!(on_close(&mut st), CloseAction::Allow);
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    fn labels(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn quitting_waits_for_every_window() {
+        let answers = Answers::default();
+        answers.put("main", false);
+        let late = answers.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            late.put("doc-1", true);
+        });
+        let r = answers.wait(&labels(&["main", "doc-1"]), |_| true, LONG);
+        t.join().unwrap();
+        assert_eq!(
+            r.into_iter().collect::<Vec<_>>(),
+            [
+                ("doc-1".to_string(), Saved::Unsaved),
+                ("main".to_string(), Saved::All)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closed_window_needs_no_answer_a_silent_one_ends_with_the_deadline() {
+        let answers = Answers::default();
+        answers.put("main", false);
+        let asked = labels(&["main", "doc-1", "doc-2"]);
+        let r = answers.wait(&asked, |l| l != "doc-1", Duration::from_millis(60));
+        assert_eq!(r.get("main"), Some(&Saved::All));
+        assert_eq!(r.get("doc-1"), None);
+        assert_eq!(r.get("doc-2"), Some(&Saved::NoAnswer));
+    }
+
+    /// Mit echten (nachgebauten) Fenstern: Alle werden gefragt, ein zweites Beenden ändert nichts.
+    #[test]
+    fn requesting_twice_asks_all_windows_and_finishes_once() {
+        use tauri::{Listener, WebviewUrl, WebviewWindowBuilder};
+        let app = tauri::test::mock_app();
+        app.manage(State::default());
+        app.manage(Answers::default());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        for label in ["main", "doc-1"] {
+            let w = WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .build()
+                .unwrap();
+            let asked = asked.clone();
+            w.listen(EVENT_QUIT, move |_| asked.lock().unwrap().push(label));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..2 {
+            let tx = tx.clone();
+            quit_when_saved(app.handle(), LONG, move |_, r| tx.send(r).unwrap());
+        }
+        drop(tx);
+        let answers = app.state::<Answers>();
+        answers.put("main", false);
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        answers.put("doc-1", false);
+        assert_eq!(rx.recv_timeout(LONG).unwrap().len(), 2);
+        assert!(rx.recv().is_err(), "nur einmal beenden");
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort_unstable();
+        assert_eq!(asked, ["doc-1", "main"]);
     }
 
     #[test]
