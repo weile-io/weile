@@ -147,6 +147,31 @@ fn write<T>(db: &WriteDb, f: impl FnOnce(&mut Store) -> Result<T>) -> WriteResul
     Ok(f(&mut *db.lock()?).map_err(|e| e.to_string())?)
 }
 
+/// Hier wurde `id` geändert: Die anderen Fenster übernehmen es, wie etwas von einem anderen Gerät. Das eigene kennt es
+/// schon; seine Oberfläche meldet sich dafür mit ihrer Kennung an (`onDocumentsChanged`).
+fn tell_others<R: tauri::Runtime>(window: &tauri::Window<R>, id: &str) {
+    use tauri::EventTarget::{AnyLabel, Webview, WebviewWindow, Window};
+    let other = |target: &tauri::EventTarget| match target {
+        AnyLabel { label } | Window { label } | Webview { label } | WebviewWindow { label } => {
+            label != window.label()
+        }
+        _ => true,
+    };
+    let _ = tauri::Emitter::emit_filter(window, agent::EVENT_CHANGED, id, other);
+}
+
+/// Wie [`write`]; danach erfahren es die anderen Fenster ([`tell_others`]).
+fn write_shared<R: tauri::Runtime, T>(
+    window: &tauri::Window<R>,
+    db: &WriteDb,
+    id: &str,
+    f: impl FnOnce(&mut Store) -> Result<T>,
+) -> WriteResult<T> {
+    let result = write(db, f)?;
+    tell_others(window, id);
+    Ok(result)
+}
+
 /// Welche Bibliothek offen ist (`Store::generation`). Die Oberfläche fragt das einmal beim Laden, vor
 /// allem anderen, und schickt es mit jedem Befehl mit.
 #[tauri::command(async)]
@@ -165,8 +190,13 @@ fn create_topic(db: WriteDb, tz: String, title: String) -> WriteResult<DocumentM
 }
 
 #[tauri::command(async)]
-fn set_kind(db: WriteDb, id: String, kind: DocumentKind) -> WriteResult<DocumentMeta> {
-    write(&db, |s| s.set_kind(&id, kind, now()))
+fn set_kind<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    id: String,
+    kind: DocumentKind,
+) -> WriteResult<DocumentMeta> {
+    write_shared(&window, &db, &id, |s| s.set_kind(&id, kind, now()))
 }
 
 #[tauri::command(async)]
@@ -189,6 +219,12 @@ fn load_document(s: &Store, id: &str) -> Result<LoadedDocument> {
         document: s.get_document(id)?,
         heads: s.document_heads(id)?,
     })
+}
+
+/// Ohne Inhalt, für Namen.
+#[tauri::command(async)]
+fn document_meta(db: Db, id: String) -> CmdResult<DocumentMeta> {
+    with(&db, |s| s.get_meta(&id))
 }
 
 /// `for_editor`: Der Editor dieses Fensters zeigt danach diesen Stand (`OpenDocs::loaded`). Wer nur liest, lässt es weg.
@@ -219,7 +255,7 @@ fn save_document<R: tauri::Runtime>(
     base: Option<SaveBase>,
 ) -> WriteResult<SaveResult> {
     // Erst unter der Sperre: Was ausstand, gilt sonst als von diesem Fenster gespeichert.
-    write(&db, |s| {
+    let result = write(&db, |s| {
         // Angehängte Aufgaben, die der Editor dieses Fensters noch nicht kannte, nicht überschreiben.
         let Some(mut base) = base else {
             open.merge_pending(window.label(), &id, &mut blocks);
@@ -245,7 +281,22 @@ fn save_document<R: tauri::Runtime>(
             Err(_) => open.save_failed(window.label(), &id, &pending),
         }
         result
-    })
+    })?;
+    let SaveResult {
+        created,
+        updated,
+        deleted,
+        structure_changed,
+        ..
+    } = &result;
+    if *structure_changed
+        || [created, updated, deleted]
+            .iter()
+            .any(|ids| !ids.is_empty())
+    {
+        tell_others(&window, &id);
+    }
+    Ok(result)
 }
 
 /// Payload von `blocks-appended`: Ein offener Editor fügt die Blöcke selbst ein.
@@ -308,13 +359,14 @@ struct SavedTitle {
 }
 
 #[tauri::command(async)]
-fn set_title(
+fn set_title<R: tauri::Runtime>(
+    window: tauri::Window<R>,
     db: WriteDb,
     id: String,
     title: String,
     base: Option<TitleBase>,
 ) -> WriteResult<SavedTitle> {
-    write(&db, |s| {
+    write_shared(&window, &db, &id, |s| {
         let (meta, heads) = match base {
             Some(b) => s.set_title_from(&id, &title, &b.before, &b.heads, now())?,
             None => {
@@ -327,8 +379,16 @@ fn set_title(
 }
 
 #[tauri::command(async)]
-fn set_anchor(db: WriteDb, id: String, anchor_at: i64, tz: String) -> WriteResult<DocumentMeta> {
-    write(&db, |s| s.set_anchor(&id, anchor_at, &tz, now()))
+fn set_anchor<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    id: String,
+    anchor_at: i64,
+    tz: String,
+) -> WriteResult<DocumentMeta> {
+    write_shared(&window, &db, &id, |s| {
+        s.set_anchor(&id, anchor_at, &tz, now())
+    })
 }
 
 #[tauri::command(async)]
@@ -352,8 +412,13 @@ fn document_at(db: Db, id: String, at: i64) -> CmdResult<Vec<Block>> {
 }
 
 #[tauri::command(async)]
-fn restore_version(db: WriteDb, id: String, at: i64) -> WriteResult<SaveResult> {
-    write(&db, |s| s.restore_version(&id, at, now()))
+fn restore_version<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    id: String,
+    at: i64,
+) -> WriteResult<SaveResult> {
+    write_shared(&window, &db, &id, |s| s.restore_version(&id, at, now()))
 }
 
 #[tauri::command(async)]
@@ -362,8 +427,15 @@ fn block_history(db: Db, id: String, block_id: String) -> CmdResult<Vec<BlockVer
 }
 
 #[tauri::command(async)]
-fn restore_block(db: WriteDb, id: String, version_id: i64) -> WriteResult<SaveResult> {
-    write(&db, |s| s.restore_block(&id, version_id, now()))
+fn restore_block<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    id: String,
+    version_id: i64,
+) -> WriteResult<SaveResult> {
+    write_shared(&window, &db, &id, |s| {
+        s.restore_block(&id, version_id, now())
+    })
 }
 
 #[tauri::command(async)]
@@ -600,10 +672,11 @@ fn event_notes_changed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 #[tauri::command(async)]
 fn trash<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    window: tauri::Window<R>,
     db: WriteDb,
     id: String,
 ) -> WriteResult<DocumentMeta> {
-    let result = write(&db, |s| s.trash(&id, now()))?;
+    let result = write_shared(&window, &db, &id, |s| s.trash(&id, now()))?;
     conflicts_changed(&app);
     event_notes_changed(&app);
     Ok(result)
@@ -612,10 +685,11 @@ fn trash<R: tauri::Runtime>(
 #[tauri::command(async)]
 fn restore<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    window: tauri::Window<R>,
     db: WriteDb,
     id: String,
 ) -> WriteResult<DocumentMeta> {
-    let result = write(&db, |s| s.restore(&id, now()))?;
+    let result = write_shared(&window, &db, &id, |s| s.restore(&id, now()))?;
     conflicts_changed(&app);
     event_notes_changed(&app);
     Ok(result)
@@ -627,13 +701,13 @@ fn list_trash(db: Db) -> CmdResult<Vec<DocumentMeta>> {
 }
 
 #[tauri::command(async)]
-fn purge(db: WriteDb, id: String) -> WriteResult<()> {
-    write(&db, |s| s.purge(&id, now()))
+fn purge<R: tauri::Runtime>(window: tauri::Window<R>, db: WriteDb, id: String) -> WriteResult<()> {
+    write_shared(&window, &db, &id, |s| s.purge(&id, now()))
 }
 
 #[tauri::command(async)]
-fn empty_trash(db: WriteDb) -> WriteResult<usize> {
-    write(&db, |s| s.empty_trash(now()))
+fn empty_trash<R: tauri::Runtime>(window: tauri::Window<R>, db: WriteDb) -> WriteResult<usize> {
+    write_shared(&window, &db, "", |s| s.empty_trash(now()))
 }
 
 #[tauri::command(async)]
@@ -757,6 +831,12 @@ fn focus_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<bool> {
     windows::focus(&app, &id)
 }
 
+/// Ist die Notiz in einem eigenen Fenster offen?
+#[tauri::command]
+fn doc_window_open<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> CmdResult<bool> {
+    Ok(app.get_webview_window(&windows::label(&id)?).is_some())
+}
+
 /// Aus einem Notizfenster: im Hauptfenster öffnen (Link, Person).
 #[tauri::command]
 fn show_in_main<R: tauri::Runtime>(app: tauri::AppHandle<R>, route: Value) -> WriteResult<()> {
@@ -772,8 +852,16 @@ fn set_window_title(window: tauri::Window, title: String) -> CmdResult<()> {
 
 /// Verwirft ein Dokument, das nie Inhalt hatte (beim Verlassen nach „+ Neu“). `true`, wenn gelöscht.
 #[tauri::command(async)]
-fn discard_if_empty(db: WriteDb, id: String) -> WriteResult<bool> {
-    write(&db, |s| s.discard_if_empty(&id))
+fn discard_if_empty<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    id: String,
+) -> WriteResult<bool> {
+    let discarded = write(&db, |s| s.discard_if_empty(&id))?;
+    if discarded {
+        tell_others(&window, &id);
+    }
+    Ok(discarded)
 }
 
 // ---------------------------------------------------------------- Anhänge (F23)
@@ -1258,13 +1346,14 @@ fn get_person(db: Db, id: String) -> CmdResult<LoadedPerson> {
 }
 
 #[tauri::command(async)]
-fn update_person(
+fn update_person<R: tauri::Runtime>(
+    window: tauri::Window<R>,
     db: WriteDb,
     id: String,
     data: PersonData,
     base: Option<PersonBase>,
 ) -> WriteResult<LoadedPerson> {
-    write(&db, |s| {
+    write_shared(&window, &db, &id, |s| {
         let (person, heads) = match base {
             Some(b) => s.update_person_from(&id, &data, &b.before, &b.heads, now())?,
             None => {
@@ -1309,10 +1398,11 @@ fn document_people(db: Db, id: String) -> CmdResult<Vec<MentionedPerson>> {
 #[tauri::command(async)]
 fn trash_person<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    window: tauri::Window<R>,
     db: WriteDb,
     id: String,
 ) -> WriteResult<Person> {
-    let result = write(&db, |s| s.trash_person(&id, now()))?;
+    let result = write_shared(&window, &db, &id, |s| s.trash_person(&id, now()))?;
     conflicts_changed(&app);
     Ok(result)
 }
@@ -1320,10 +1410,11 @@ fn trash_person<R: tauri::Runtime>(
 #[tauri::command(async)]
 fn restore_person<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    window: tauri::Window<R>,
     db: WriteDb,
     id: String,
 ) -> WriteResult<Person> {
-    let result = write(&db, |s| s.restore_person(&id, now()))?;
+    let result = write_shared(&window, &db, &id, |s| s.restore_person(&id, now()))?;
     conflicts_changed(&app);
     Ok(result)
 }
@@ -1334,8 +1425,12 @@ fn list_trashed_people(db: Db) -> CmdResult<Vec<Person>> {
 }
 
 #[tauri::command(async)]
-fn purge_person(db: WriteDb, id: String) -> WriteResult<()> {
-    write(&db, |s| s.purge_person(&id, now()))
+fn purge_person<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    id: String,
+) -> WriteResult<()> {
+    write_shared(&window, &db, &id, |s| s.purge_person(&id, now()))
 }
 
 #[tauri::command(async)]
@@ -1972,6 +2067,7 @@ pub fn run() {
             language::get_language,
             language::set_language,
             create_document,
+            document_meta,
             get_document,
             save_document,
             set_title,
@@ -2026,6 +2122,7 @@ pub fn run() {
             discard_if_empty,
             open_doc_window,
             focus_doc_window,
+            doc_window_open,
             show_in_main,
             set_window_title,
             add_attachment,
@@ -2145,6 +2242,7 @@ pub fn run() {
             sync::sync_save_diagnostic,
             #[cfg(desktop)]
             sync::sync_conflicts,
+            sync::sync_replaced,
             #[cfg(desktop)]
             sync::sync_resolve_conflict,
             #[cfg(desktop)]

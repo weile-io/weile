@@ -2083,8 +2083,9 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   (`editor/loadable.ts`: BlockNote itself is asked). This applies wherever blocks enter the editor, and to the export. The library
   keeps its form until somebody edits type or text of that block, so opening writes nothing. If showing a note fails for
   another reason, `components/NoteBoundary.tsx` says so in its place, and the rest of the window keeps working.
-- **Names in links and mentions** (`editor/labelStore.ts`) are outdated by `documents-changed` and when the window comes to the front. The
-  old name stays until the new one is there, and only names on display are loaded. They are not part of the document.
+- **Names in links and mentions** (`editor/labelStore.ts`) are outdated by `documents-changed`, which names a note or a person, and when the
+  window comes to the front. The old name stays until the new one is there, and only names on display are loaded: per
+  name at most one load at a time and one more after it, without the content (`document_meta`). They are not part of the document.
 - **Saves run one after the other.** Only the answer tells the next save its base. Exception: closing the window while one
   is running sends the last state at once; at worst a version stays to choose from.
 - **Loading** for display only through `load` in `DocumentView` (`forEditor`). Whenever the editor is rebuilt (back from an
@@ -2099,6 +2100,16 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   counts as another window.
 - **Title:** its own pair in the view, used for `setTitle` and `SaveBase.meta`. A mark that knows the trash is not taken over
   while unsaved input exists; otherwise later saves would count as made in the trash and be refused.
+
+- **Two windows of one app** (24.12.2026, in every build): each command that changes a note or person sends
+  `documents-changed` to all windows but the one that called it (`tell_others` in `src-tauri/src/lib.rs`). A window listens
+  with its own label, so it never hears itself. If nothing was written, nothing is sent; that is why it cannot loop. The
+  other window takes the change over as above. Normally no note is open twice: opening one brings its window to the front, and
+  Back and Forward skip it (`step` in `App.tsx`). People open only in the main window.
+- **Replaced text where there is no choice:** in PROD `sync_conflicts` is empty, but two windows can still write the same line
+  within the same moment. `sync_replaced` names the versions that lost, and only where there is no choice. `components/ReplacedNotice.tsx`
+  asks whenever the view would look for conflicts, takes the first answer as known, and then says in both windows what was
+  replaced: a block with a button to its history, a title with its text, because titles have no history.
 
 ### 6.21e Open person takes over changes (stage 4, 23.12.2026, unreleased)
 
@@ -2122,8 +2133,8 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
 
 - **When it loads:** on opening, after `documents-changed`, and after an own save only if something is open already or
   something arrived that the editor has not taken over yet (`behind` in `DocumentView`, `onSaved` in `livePerson`). Only then
-  can a save create a conflict, so typing and saving normally cost nothing. A note window hears its own message; `isEcho`
-  tells it apart.
+  can a save create a conflict, so typing and saving normally cost nothing. A window does not
+  hear what it saved itself.
 - **Opening** locks the app (`onCover` → `inert`), shows "Loading …", saves, then loads fresh. Escape gives up; what arrives
   afterwards is ignored. If saving fails there is nothing to choose. What the dialog shows
   changes only through the own choice; if the state has moved on, the core answers `settled` and the dialog shows the new one.

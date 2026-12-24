@@ -6,6 +6,7 @@ export type * from './generated';
 import type {
   AddedAttachment,
   AdoptedOver,
+  ReplacedVersion,
   AgentLogEntry,
   AgentStatus,
   AttachmentState,
@@ -104,6 +105,8 @@ export interface WeileApi {
    * `forEditor`: Der Editor dieses Fensters zeigt danach diesen Stand und geht von seinen Marken aus. Ohne die Angabe
    * trägt eine Speicherung sonst Haken und Fälligkeiten nach, die er damit schon kennt. Wer nur liest, lässt sie weg.
    */
+  /** Ohne Inhalt, für Namen. */
+  documentMeta(id: string): Promise<DocumentMeta>;
   getDocument(id: string, opts?: { forEditor?: boolean }): Promise<LoadedDocument>;
   /**
    * Ohne `base` gilt der gesendete Stand als Ganzes. Mit `base` wird nur geschrieben, was es als bearbeitet nennt, und
@@ -329,13 +332,13 @@ export interface WeileApi {
   openDocWindow(id: string): Promise<void>;
   /** Holt das Fenster einer Notiz nach vorn; `false`, wenn sie in keinem eigenen Fenster offen ist. */
   focusDocWindow(id: string): Promise<boolean>;
+  /** Ist die Notiz in einem eigenen Fenster offen? */
+  docWindowOpen(id: string): Promise<boolean>;
   /** Aus einem Notizfenster heraus etwas im Hauptfenster öffnen. */
   showInMain(route: MainRoute): Promise<void>;
   /** Hauptfenster: Ein Notizfenster möchte hier etwas öffnen. */
   onOpenInMain(handler: (route: MainRoute) => void): () => void;
   setWindowTitle(title: string): Promise<void>;
-  /** Andere Fenster über eine Änderung informieren (Timeline neu laden). */
-  notifyDocumentsChanged(id: string): Promise<void>;
   /** Verwirft ein Dokument, das nie Inhalt hatte (kein Titel, kein Text, kein Anhang); `true`, wenn gelöscht. */
   discardIfEmpty(id: string): Promise<boolean>;
   /** Datei als Anhang speichern (gleicher Inhalt liegt nur einmal vor). */
@@ -444,6 +447,8 @@ export interface WeileApi {
    * Fenster dieses Geräts.
    */
   syncAdoptedFrom(object: SyncObject, over: AdoptedOver): Promise<string | null>;
+  /** Was in dieser Notiz ersetzt wurde, als zwei Fenster zugleich schrieben. Leer, wo `syncConflicts` es zur Wahl stellt. */
+  syncReplaced(id: string): Promise<ReplacedVersion[]>;
   /** Eine Bearbeitung von dort hat etwas aus dem Papierkorb geholt, oder es gibt eine neue Löschfrage. Kommt einmal. */
   onSyncNotice(handler: (notice: SyncNotice) => void): () => void;
   /** Der Inhalt eines Anhangs ist da und lässt sich jetzt laden. */

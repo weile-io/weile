@@ -51,6 +51,18 @@ pub struct ConflictView {
     pub seen: String,
 }
 
+/// Eine Fassung, die eine andere ersetzt hat und die niemand mehr ansieht, wo es keine Wahl gibt.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ReplacedVersion {
+    /// Block-ID oder `title`.
+    pub target: String,
+    pub uid: String,
+    /// Der ersetzte Titel. Anders als ein Block hat er keine Historie.
+    pub title: Option<String>,
+}
+
 /// Eine offene Löschabfrage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuestionView {
@@ -287,6 +299,34 @@ impl Store {
         });
         let tx = self.conn.unchecked_transaction()?;
         open.into_iter().map(|c| conflict_view(&tx, c)).collect()
+    }
+
+    /// Was in dieser Notiz neben dem Gezeigten offen ist: der Ersatz für [`Store::conflict_views`], wo es keine Wahl gibt.
+    pub fn replaced_versions(&self, document_id: &str) -> Result<Vec<ReplacedVersion>> {
+        let mut replaced = Vec::new();
+        let tx = self.conn.unchecked_transaction()?;
+        for c in load(&tx, Some(document_id), SHOWN)? {
+            let kind = version_kind(&c)?;
+            for uid in c.other_uids {
+                let title = (kind == ChangeKind::Document)
+                    .then(|| -> Result<String> {
+                        let version = tx.query_row(
+                            "SELECT version_id FROM document_versions WHERE uid = ?1",
+                            [&uid],
+                            |r| r.get(0),
+                        )?;
+                        let fields = version_fields(&tx, kind, document_id, version)?;
+                        Ok(fields.get(&c.target).map_or_else(String::new, field_text))
+                    })
+                    .transpose()?;
+                replaced.push(ReplacedVersion {
+                    target: c.target.clone(),
+                    uid,
+                    title,
+                });
+            }
+        }
+        Ok(replaced)
     }
 
     /// Wie viele Konflikte [`Store::conflict_views`] zeigt.

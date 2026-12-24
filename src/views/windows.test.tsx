@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { createMemoryApi } from '../api/memory';
 import type { WeileApi } from '../api/types';
@@ -24,6 +24,7 @@ function desktop() {
   Object.defineProperty(api, 'windowsSupported', { value: true });
   api.openDocWindow = vi.fn(async (id: string) => void open.add(id));
   api.focusDocWindow = vi.fn(async (id: string) => open.has(id));
+  api.docWindowOpen = async (id) => open.has(id);
   api.onOpenInMain = (h) => {
     toMain = h;
     return () => (toMain = null);
@@ -64,6 +65,75 @@ describe('Notiz in eigenem Fenster', () => {
     await waitFor(() => expect(screen.getByTestId('editor')).toHaveTextContent(m.id));
   });
 
+  describe('Zurück und Vorwärts', () => {
+    const key = (k: string) => fireEvent.keyDown(window, { key: k, ctrlKey: true });
+    const settled = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+
+    it('zeigen eine Notiz nicht, die ihr eigenes Fenster hat', async () => {
+      const { api } = desktop();
+      const m = await api.createDocument('Europe/Berlin', NOW);
+      await api.setTitle(m.id, 'Einkauf');
+      render(<App api={api} now={() => NOW} />);
+      fireEvent.click(await screen.findByRole('button', { name: /Einkauf/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'In neuem Fenster öffnen' }));
+      await waitFor(() => expect(screen.queryByTestId('editor')).toBeNull());
+      // Dahinter kommt nichts mehr: Das Fenster der Notiz kommt nach vorn.
+      key(']');
+      await waitFor(() => expect(api.focusDocWindow).toHaveBeenLastCalledWith(m.id));
+      await settled();
+      expect(screen.queryByTestId('editor')).toBeNull();
+      expect(screen.getByRole('button', { name: /Einkauf/ })).toBeInTheDocument();
+    });
+
+    it('überspringen sie, auch bei schnellem Drücken, und zeigen sie wieder, wenn das Fenster zu ist', async () => {
+      const { api, open, sendToMain } = desktop();
+      const ids: string[] = [];
+      for (const title of ['Eins', 'Zwei', 'Drei']) {
+        const m = await api.createDocument('Europe/Berlin', NOW);
+        await api.setTitle(m.id, title);
+        ids.push(m.id);
+      }
+      render(<App api={api} now={() => NOW} />);
+      await screen.findByRole('button', { name: /Eins/ });
+      for (const id of ids) {
+        sendToMain({ view: 'doc', id, moved: true });
+        await waitFor(() => expect(screen.getByTestId('editor')).toHaveTextContent(id));
+      }
+      open.add(ids[1]);
+      vi.mocked(api.focusDocWindow).mockClear();
+      key('[');
+      await waitFor(() => expect(screen.getByTestId('editor')).toHaveTextContent(ids[0]));
+      key(']');
+      await waitFor(() => expect(screen.getByTestId('editor')).toHaveTextContent(ids[2]));
+      key('[');
+      key('[');
+      await waitFor(() => expect(screen.queryByTestId('editor')).toBeNull());
+      expect(api.focusDocWindow).not.toHaveBeenCalled();
+      open.clear();
+      key(']');
+      key(']');
+      await waitFor(() => expect(screen.getByTestId('editor')).toHaveTextContent(ids[1]));
+    });
+
+    it('zeigen eine zweite Notiz nicht daneben, wenn sie ihr eigenes Fenster hat', async () => {
+      const { api, open } = desktop();
+      const [a, b] = [await api.createDocument('Europe/Berlin', NOW), await api.createDocument('Europe/Berlin', NOW)];
+      await api.setTitle(a.id, 'Links');
+      await api.setTitle(b.id, 'Rechts');
+      render(<App api={api} now={() => NOW} />);
+      fireEvent.click(await screen.findByRole('button', { name: /Links/ }));
+      const near = await screen.findByRole('complementary', { name: 'Kontext' });
+      fireEvent.click((await within(near).findAllByRole('button', { name: /Rechts/ }))[0], { metaKey: true });
+      await waitFor(() => expect(screen.getAllByTestId('editor')).toHaveLength(2));
+      key('[');
+      await waitFor(() => expect(screen.getAllByTestId('editor')).toHaveLength(1));
+      open.add(b.id);
+      key(']');
+      await settled();
+      expect(screen.getAllByTestId('editor').map((e) => e.textContent)).toEqual([`editor:${a.id}`]);
+    });
+  });
+
   it('Browser-Vorschau: kein Menüpunkt für Fenster', async () => {
     const api = createMemoryApi(() => NOW);
     const m = await api.createDocument('Europe/Berlin', NOW);
@@ -81,7 +151,6 @@ describe('DocWindow', () => {
     const api: WeileApi = createMemoryApi(() => NOW);
     api.setWindowTitle = vi.fn(async () => {});
     api.showInMain = vi.fn(async () => {});
-    api.notifyDocumentsChanged = vi.fn(async () => {});
     let closing: (() => Promise<boolean>) | null = null;
     const onClose = vi.fn();
     const onCloseRequested = (h: () => Promise<boolean>) => {
@@ -91,7 +160,7 @@ describe('DocWindow', () => {
     return { api, onClose, onCloseRequested, close: () => closing!() };
   }
 
-  it('Titel als Fenstertitel, Speichern meldet sich, „Im Hauptfenster öffnen“', async () => {
+  it('Titel als Fenstertitel, „Im Hauptfenster öffnen“', async () => {
     const { api, onClose, onCloseRequested } = setup();
     const m = await api.createDocument('Europe/Berlin', NOW);
     await api.setTitle(m.id, 'Protokoll');
@@ -100,10 +169,19 @@ describe('DocWindow', () => {
     fireEvent.change(await screen.findByLabelText('Titel'), { target: { value: 'Protokoll Vorstand' } });
     fireEvent.blur(screen.getByLabelText('Titel'));
     await waitFor(() => expect(api.setWindowTitle).toHaveBeenLastCalledWith('Protokoll Vorstand – Weile'));
-    expect(api.notifyDocumentsChanged).toHaveBeenCalledWith(m.id);
     fireEvent.click(screen.getByRole('button', { name: 'Im Hauptfenster öffnen' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(api.showInMain).toHaveBeenCalledWith({ view: 'doc', id: m.id, moved: true });
+  });
+
+  it('der Fenstertitel folgt, wenn die Notiz woanders umbenannt wird', async () => {
+    const { api, onClose } = setup();
+    const m = await api.createDocument('Europe/Berlin', NOW);
+    await api.setTitle(m.id, 'Protokoll');
+    render(<DocWindow api={api} id={m.id} now={() => NOW} onClose={onClose} />);
+    await waitFor(() => expect(api.setWindowTitle).toHaveBeenLastCalledWith('Protokoll – Weile'));
+    act(() => (api as ReturnType<typeof createMemoryApi>).testing.foreignTitle(m.id, 'Beschluss'));
+    await waitFor(() => expect(api.setWindowTitle).toHaveBeenLastCalledWith('Beschluss – Weile'));
   });
 
   it('reicht den Ausgangsstand beim Speichern weiter', async () => {

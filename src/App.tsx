@@ -368,11 +368,41 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     })();
   }, [route, api]);
 
-  const back = useCallback(() => setHistory((h) => ({ ...h, pos: Math.max(0, h.pos - 1) })), []);
-  const forward = useCallback(
-    () => setHistory((h) => ({ ...h, pos: Math.min(h.stack.length - 1, h.pos + 1) })),
-    [],
+  // Zurück und Vorwärts überspringen, was sein eigenes Fenster hat (nie zwei Editoren auf einer Notiz). Kommt danach nichts
+  // mehr, holen sie dieses Fenster nach vorn. Schnelles Drücken: ein Schritt nach dem anderen.
+  const stepping = useRef<Promise<void> | null>(null);
+  const step = useCallback(
+    (by: 1 | -1) => {
+      const show = (stack: Route[], pos: number) => {
+        nav.current = { stack, pos }; // der nächste Schritt wartet nicht auf das Zeichnen
+        setHistory(nav.current);
+      };
+      const { stack: s, pos: p } = nav.current;
+      if (!stepping.current && (!api.windowsSupported || s[p + by]?.view !== 'doc')) return void (s[p + by] && show(s, p + by));
+      const elsewhere = (id: string) => api.docWindowOpen(id).catch(() => false);
+      const run = async () => {
+        const { stack, pos } = nav.current;
+        let inWindow: string | null = null;
+        for (let to = pos + by; stack[to]; to += by) {
+          const r = stack[to];
+          if (r.view === 'doc' && (await elsewhere(r.id))) {
+            inWindow ??= r.id;
+            continue;
+          }
+          const alone = r.view === 'doc' && r.side && (await elsewhere(r.side));
+          if (nav.current.stack !== stack || nav.current.pos !== pos) return; // inzwischen woanders
+          return show(alone ? stack.map((x) => (x === r ? { ...r, side: undefined } : x)) : stack, to);
+        }
+        if (inWindow) await api.focusDocWindow(inWindow);
+      };
+      const mine: Promise<void> = (stepping.current ?? Promise.resolve()).then(run).catch(() => {});
+      stepping.current = mine;
+      void mine.then(() => stepping.current === mine && (stepping.current = null));
+    },
+    [api],
   );
+  const back = useCallback(() => step(-1), [step]);
+  const forward = useCallback(() => step(1), [step]);
   // Was nur die offene Notiz oder Person betrifft („schon entschieden“), steht nicht über der nächsten.
   const errorHere = useRef<string | null>(null);
   const onError = useCallback((m: string, here = false) => {
@@ -689,7 +719,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   useEffect(() => watchLabels(api), [api]);
   useEffect(() => {
     docLinkStore.setOpenHandler(openDoc);
-    docLinkStore.setLoader((id) => api.getDocument(id));
+    docLinkStore.setLoader((id) => api.documentMeta(id));
     personStore.setOpenHandler((id) => go({ view: 'person', id }));
     personStore.setLoader((id) => api.getPerson(id));
   }, [api, go, openDoc]);

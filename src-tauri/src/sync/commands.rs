@@ -3,7 +3,7 @@
 //! und fehlenden Anhängen: Die stehen auch in Notizfenstern an.
 
 use tauri::{AppHandle, Manager as _};
-use weile_core::{tr, AdoptedOver, PurgeQuestion, SyncConflict, SyncObject};
+use weile_core::{tr, AdoptedOver, PurgeQuestion, ReplacedVersion, SyncConflict, SyncObject};
 
 use super::{
     review, ConnectMode, State, SyncCheckReport, SyncConflictView, SyncConnected, SyncFailure,
@@ -187,6 +187,19 @@ pub fn sync_conflicts(
     }
     let s = db.lock()?;
     Ok(review::conflicts(&s, object_id.as_deref())?)
+}
+
+/// Welche Fassungen dieser Notiz eine andere ersetzt hat. Leer, wo `sync_conflicts` sie zur Wahl stellt.
+#[tauri::command(async)]
+pub fn sync_replaced(
+    db: Db,
+    manager: tauri::State<State>,
+    id: String,
+) -> Done<Vec<ReplacedVersion>> {
+    if manager.available().is_ok() {
+        return Ok(Vec::new());
+    }
+    Ok(db.lock()?.replaced_versions(&id)?)
 }
 
 /// Nimmt die Fassung `uid`, wenn der Konflikt noch so ist, wie `sync_conflicts` ihn mit `seen` lieferte.

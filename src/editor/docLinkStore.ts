@@ -29,15 +29,18 @@ export function usePersonLabel(id: string): string | null | undefined {
 
 /**
  * Hält beide aktuell, auch wenn ein anderes Gerät, ein anderes Fenster oder ein KI-Agent etwas umbenennt, löscht oder
- * zurückholt. Für Personen gibt es kein eigenes Ereignis: Ohne ID heißt es „alles neu laden“. Was das Hauptfenster ändert,
- * erfährt ein Notizfenster erst, wenn es wieder nach vorn kommt.
+ * zurückholt. Das Ereignis nennt eine Notiz oder Person oder nichts; dann heißt es „alles neu laden“.
  */
 export function watchLabels(api: Pick<WeileApi, 'onDocumentsChanged'>): () => void {
   const all = () => {
     docLinkStore.outdate();
     personStore.outdate();
   };
-  const off = api.onDocumentsChanged((id) => (id ? docLinkStore.outdate(id) : all()));
+  const off = api.onDocumentsChanged((id) => {
+    if (!id) return all();
+    docLinkStore.outdate(id);
+    personStore.outdate(id);
+  });
   window.addEventListener('focus', all);
   return () => {
     off();

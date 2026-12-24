@@ -814,6 +814,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       taskEditHandlers.add(handler);
       return () => taskEditHandlers.delete(handler);
     },
+    async documentMeta(id) {
+      return metaOf(get(id));
+    },
     async getDocument(id, opts) {
       const e = get(id);
       const heads = headsOf(e);
@@ -1071,12 +1074,12 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async focusDocWindow() {
       return false;
     },
+    async docWindowOpen() {
+      return false;
+    },
     async showInMain() {},
     onOpenInMain: () => () => {},
     async setWindowTitle() {},
-    async notifyDocumentsChanged(id) {
-      emit('documents-changed', id);
-    },
     async discardIfEmpty(id) {
       const e = docs.get(id);
       if (!e || e.meta.deletedAt !== null || e.meta.title !== '' || e.everTitled) return false;
@@ -1353,6 +1356,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         people.delete(target.id);
       }
       arrived(target);
+    },
+    async syncReplaced(id) {
+      if (!noSync()) return [];
+      const replaced = review.conflicts(id).flatMap((v) => v.sides.map((s) => ({ ...s, target: v.conflict.target })));
+      return replaced.filter((s) => !s.current).map(({ target, uid, text }) => ({ target, uid, title: text }));
     },
     async syncAdoptedFrom({ kind, id }, over) {
       const from = (stamps: Stamps | undefined, heads: string | null) => [...(stamps?.values() ?? [])].filter((s) => s.by !== null && !knows(heads, s.at));

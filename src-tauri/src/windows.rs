@@ -1,6 +1,6 @@
-//! Notizen in eigenen Fenstern. Jede Notiz hat höchstens ein Fenster (Kennung `doc-<id>`); zwei
-//! Editoren auf derselben Notiz würden sich gegenseitig überschreiben, denn jeder speichert seinen
-//! ganzen Stand. Das Frontend erkennt ein Notizfenster an seiner Kennung.
+//! Notizen in eigenen Fenstern. Jede Notiz hat höchstens ein Fenster (Kennung `doc-<id>`); sonst
+//! zeigt sie das Hauptfenster. Ist sie doch in zweien offen, übernimmt jedes, was das andere speichert
+//! (`tell_others` in lib.rs). Das Frontend erkennt ein Notizfenster an seiner Kennung.
 
 use std::time::{Duration, Instant};
 use weile_core::tr;

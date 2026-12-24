@@ -12,6 +12,7 @@ import type { EditBlock, LiveEditor } from '../editor/Editor';
 import { HistoryBar } from '../components/HistoryBar';
 import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon, PromoteIcon } from '../components/icons';
 import { Menu } from '../components/Menu';
+import { useReplaced } from '../components/ReplacedNotice';
 import { usePurgeQuestion } from '../components/PurgeQuestions';
 import { SaveButton } from '../components/SaveButton';
 import { hasFiles } from '../lib/attachments';
@@ -67,8 +68,6 @@ interface Props {
   onKind?: (kind: DocumentKind) => void;
   /** Großen Graphen öffnen (Knoten hervorgehoben). */
   onOpenGraph?: (focus: string) => void;
-  /** Kommt das Ereignis, das gerade eintrifft, vom eigenen Speichern? (Nur im Notizfenster.) */
-  isEcho?: () => boolean;
   /** Über der Ansicht liegt ein Dialog: Darunter ist nichts zu bedienen. */
   onCover?: (covered: boolean) => void;
   /** Meldet, ob sie endgültig gelöscht ist. */
@@ -101,7 +100,7 @@ export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onRestored, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover, onMissing }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onRestored, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, onCover, onMissing }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
@@ -187,8 +186,6 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const news = useRef({ arrived: 0, loaded: 0, shown: 0 });
   const merging = useRef(false); // die Antwort einer Speicherung wartet noch auf den Editor
   const behind = () => news.current.shown < news.current.arrived;
-  const echo = useRef(isEcho);
-  echo.current = isEcho;
   const flushTitleRef = useRef((): Promise<void> => Promise.resolve());
   const deciding = {
     api,
@@ -217,7 +214,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       if (own) own.valid = true;
     },
   });
-  const { load: loadConflicts, any: anyConflicts } = conflicts;
+  const openHistoryRef = useRef((_: string) => {});
+  const [replaced, lookReplaced] = useReplaced(api, id, useCallback((blockId: string) => openHistoryRef.current(blockId), []));
+  const { load: loadOpen, any: anyConflicts } = conflicts;
+  const loadConflicts = useCallback(() => {
+    loadOpen();
+    lookReplaced();
+  }, [loadOpen, lookReplaced]);
   const eventNotes = useEventNotes(api, id, doc);
   const pane = useRef<HTMLElement>(null);
 
@@ -427,13 +430,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     },
     [id, look],
   );
-  // Das Ereignis nennt auch Unverändertes und kommt auch nach eigenem Speichern (Notizfenster).
+  // Das Ereignis nennt auch Unverändertes. Was dieses Fenster selbst speichert, meldet es nicht.
   useEffect(
     () =>
       api.onDocumentsChanged((changed) => {
         if (changed && changed !== id) return;
         foreign.current = true;
-        if (!echo.current?.()) news.current.arrived++;
+        news.current.arrived++;
         if (historyRef.current) stale.current = true;
         else void look();
       }),
@@ -663,6 +666,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     await flushRef.current?.(); // die letzte Fassung soll dem Editor entsprechen
     setBlockHistory(blockId);
   };
+
+  openHistoryRef.current = (blockId) => void openBlockHistory(blockId);
 
   // Fehler wirft BlockHistory selbst an, damit er im Dialog steht.
   const restoreBlock = async (versionId: number) => {
@@ -907,6 +912,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         )}
         {conflicts.dialog}
         {question.dialog}
+        {replaced}
       </Pane>
       {!side && !hideSidebar && (
         <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError}

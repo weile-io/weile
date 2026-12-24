@@ -110,11 +110,15 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   the background no longer takes 5 seconds, and with thousands of notes it no longer redraws the whole list first.
 - **No torn backups in the list.** If Weile was killed or the power failed while a backup was being written, a damaged file stayed in
   the list and could not be restored. A backup now appears only when it is complete and checked, also in the second backup location.
+- **The same note in two windows:** after "Open in new window", Back or Forward could show the note in the main window
+  too, and typing in one window then replaced text from the other without a word. Now Back and Forward skip a note that has its
+  own window, and what one window saves appears in the others at once. Should both write in the same line at the same moment, a
+  message says that a text was replaced and where to find it.
 - **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.
 - **A note could no longer be opened after syncing** (DEV and TEST builds only), and the whole window stayed empty. It
   happened when a line became a table, a picture, a divider or code on one device while text or a tag was added to it on
-  the other. Weile now shows one version and offers the other as a whole. Libraries that already contain such a block
-  are repaired by the update. A block that still cannot be shown appears as a paragraph with its text, also in the
+  the other. Weile now shows one version and offers the other as a whole. The update repairs most
+  blocks of this kind that a library already contains. A block that still cannot be shown appears as a paragraph with its text, also in the
   export, and if a note cannot be shown at all, a message says so and the rest of the app keeps working.
 - **Names in links and mentions follow at once** when a note or person is renamed, moved to the trash or restored on
   another device or by an AI agent; before, an open note kept the old name.

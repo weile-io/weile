@@ -1,14 +1,14 @@
 import { convertFileSrc, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
-import { emit, listen } from '@tauri-apps/api/event';
+import { listen, type Options } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { QuitQuestion, SyncFailure, SyncFailureKind } from './generated';
 import type { BlockJson, TaskEdit, WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
-function on<T>(event: string, handler: (payload: T) => void, ready?: () => void): () => void {
+function on<T>(event: string, handler: (payload: T) => void, ready?: () => void, options?: Options): () => void {
   let unlisten: (() => void) | null = null;
   let gone = false;
-  void listen<T>(event, (e) => handler(e.payload)).then((u) => {
+  void listen<T>(event, (e) => handler(e.payload), options).then((u) => {
     if (gone) return u();
     unlisten = u;
     ready?.();
@@ -28,6 +28,7 @@ export const ORDERED_COMMANDS: ReadonlySet<string> = new Set([
   'create_topic',
   'set_kind',
   'list_topics',
+  'document_meta',
   'get_document',
   'save_document',
   'append_blocks',
@@ -160,6 +161,7 @@ const quitListening = (then: (answer: [round: number, quitting: boolean]) => voi
 
 export const tauriApi: WeileApi = {
   createDocument: (tz, anchorAt) => call('create_document', { tz, anchorAt: anchorAt ?? null }),
+  documentMeta: (id) => call('document_meta', { id }),
   getDocument: (id, opts) => call('get_document', { id, forEditor: opts?.forEditor ?? false }),
   saveDocument: (id, blocks, base) => call('save_document', { id, blocks, base: base ?? null }),
   appendBlocks: (id, blocks) => call('append_blocks', { id, blocks }),
@@ -260,7 +262,8 @@ export const tauriApi: WeileApi = {
   renewAgentToken: () => call('renew_agent_token'),
   addToClaudeDesktop: () => call('add_to_claude_desktop'),
   setAgentPort: (port) => call('set_agent_port', { port }),
-  onDocumentsChanged: (handler) => on<string>('documents-changed', handler),
+  // Mit der eigenen Kennung: Was dieses Fenster selbst ändert, meldet die App nur den anderen (`tell_others`).
+  onDocumentsChanged: (handler) => on<string>('documents-changed', handler, undefined, { target: getCurrentWindow().label }),
   listCalendars: () => call('list_calendars'),
   addCalendar: (name, url) => call('add_calendar', { name, url }),
   renameCalendar: (id, name) => call('rename_calendar', { id, name }),
@@ -283,10 +286,10 @@ export const tauriApi: WeileApi = {
   windowsSupported: true,
   openDocWindow: (id) => call('open_doc_window', { id }),
   focusDocWindow: (id) => call('focus_doc_window', { id }),
+  docWindowOpen: (id) => call('doc_window_open', { id }),
   showInMain: (route) => call('show_in_main', { route }),
   onOpenInMain: (handler) => on('open-in-main', handler),
   setWindowTitle: (title) => call('set_window_title', { title }),
-  notifyDocumentsChanged: (id) => emit('documents-changed', id),
   addAttachment: async (file) =>
     call('add_attachment', new Uint8Array(await file.arrayBuffer()), {
       headers: { 'x-name': encodeURIComponent(file.name), 'x-mime': encodeURIComponent(file.type) },
@@ -343,6 +346,7 @@ export const tauriApi: WeileApi = {
   syncResolveConflict: ({ conflict, seen }, uid) => call('sync_resolve_conflict', { conflict, seen, uid }),
   syncQuestions: () => call('sync_questions'),
   syncAnswerQuestion: ({ question, seen }, keep) => call('sync_answer_question', { question, seen, keep }),
+  syncReplaced: (id) => call('sync_replaced', { id }),
   syncAdoptedFrom: (object, over) => call('sync_adopted_from', { object, over }),
   onSyncNotice: (handler) => on('sync-notice', handler),
   onAttachmentArrived: (handler) => on('attachment-arrived', handler),

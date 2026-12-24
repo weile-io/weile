@@ -97,6 +97,7 @@ fn generate() -> String {
     c.visit::<crate::sync::SyncQuestionView>();
     c.visit::<crate::sync::SyncNotice>();
     c.visit::<AdoptedOver>();
+    c.visit::<ReplacedVersion>();
     let mut out = HEADER.to_string();
     for decl in c.decls.values() {
         out.push('\n');

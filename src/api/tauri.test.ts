@@ -18,7 +18,8 @@ vi.mock('@tauri-apps/api/core', () => ({
     });
   },
 }));
-vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(), listen: vi.fn(() => Promise.resolve(() => {})) }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'doc-a' }) }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
 const { listen } = await import('@tauri-apps/api/event');
 const { ApiError, ORDERED_COMMANDS, tauriApi } = await import('./tauri');
@@ -59,6 +60,12 @@ it('fragt nach dem Anmelden nach, ob ein Versuch zu beenden vorbeiging, auch ein
   await tick();
   expect(heard).toEqual(['beenden 4', 'vor 5 abgebrochen']);
   offs.forEach((off) => off());
+});
+
+it('hört Änderungen an Notizen mit der eigenen Kennung: Die App lässt das Fenster aus, das sie machte', () => {
+  vi.mocked(listen).mockClear();
+  tauriApi.onDocumentsChanged(() => {})();
+  expect(vi.mocked(listen).mock.calls[0]).toEqual(['documents-changed', expect.any(Function), { target: 'doc-a' }]);
 });
 
 describe('Tauri-Commands im Thread-Pool', () => {

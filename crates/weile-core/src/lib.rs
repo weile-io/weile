@@ -27,8 +27,8 @@ pub mod sync;
 pub use sync::{
     bucket_of, differing_buckets, digest_from_objects, AdoptedOver, ChangeEntry, ChangeKind,
     ChangePackage, ConflictSide, ConflictView, DigestState, ImportReport, LibraryView,
-    MaterializeStats, ObjectRequest, PackageEntry, PurgeQuestion, QuestionView, SyncConflict,
-    SyncDigest, SyncObject, SyncPeer,
+    MaterializeStats, ObjectRequest, PackageEntry, PurgeQuestion, QuestionView, ReplacedVersion,
+    SyncConflict, SyncDigest, SyncObject, SyncPeer,
 };
 
 pub use agent_log::{AgentLogEntry, AgentLogRef};

@@ -31,4 +31,4 @@ pub use materialize::MaterializeStats;
 pub use package::{ChangePackage, ImportReport, SyncObject};
 pub use peers::SyncPeer;
 pub use record::PackageEntry;
-pub use review::{AdoptedOver, ConflictSide, ConflictView, QuestionView};
+pub use review::{AdoptedOver, ConflictSide, ConflictView, QuestionView, ReplacedVersion};

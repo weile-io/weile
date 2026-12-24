@@ -728,6 +728,19 @@ export type ReminderSettings = { enabled: boolean,
 allDayTime: string, };
 
 /**
+ * Eine Fassung, die eine andere ersetzt hat und die niemand mehr ansieht, wo es keine Wahl gibt.
+ */
+export type ReplacedVersion = { 
+/**
+ * Block-ID oder `title`.
+ */
+target: string, uid: string, 
+/**
+ * Der ersetzte Titel. Anders als ein Block hat er keine Historie.
+ */
+title: string | null, };
+
+/**
  * Der Stand, von dem eine Speicherung ausging. Jede Marke gehört zu dem Inhalt, der mit ihr geladen oder gespeichert
  * wurde (siehe `EditedBlock`); das gilt auch für `structure` und die Reihenfolge, von der der Editor ausging.
  */

@@ -755,9 +755,15 @@ order; details in the sections named.
   version is shown and the other can be picked. They cannot be combined, not even a new colour with the other's text. If typing on
   makes both fit again, the other version is offered with the text shown now (its own text stays in the history). A device that still runs an
   older build shows such a block differently until it is updated.
-- **A block that cannot be loaded** is shown as a paragraph with its text. A picture that wrongly has text shows the text, not the picture;
+  If both devices change the type of the same block in turn, the versions to choose from pile up (9 at most in the random test);
+  one choice settles them all. A tick here and "turn into paragraph" there give two versions that look the same, because a
+  paragraph shows no tick.
+- **A choice the author does not know of yet:** a chosen text is replaced when the device that wrote it types on before
+  the choice has arrived there (random test, seed 53070312; older behaviour). The chosen text stays in the history.
+- **A block that cannot be loaded** is shown as a paragraph with its text. This stays so for a block whose conflict was already
+  settled by an older build: the update only merges again what is still open, and the library keeps the damaged form until type or text
+  of that block is edited. Restoring a point of the history that contains such a block writes the damaged form again. A picture that wrongly has text shows the text, not the picture;
   its address stays in the library.
-- **Names in links and mentions:** what the main window renames appears in a note window only when that window comes to the front.
 - **Merging, technical:** an older build used in between on the same library leaves results of the old rules until the next import
   (`merge_rule` is already set). A device that joins gets a copy without it, so it merges again after its update. A repair can run although own requests are still open (`check.rs`; sent twice, nothing lost).
   Unchecked: whether a complete clone of a computer can pair with the original. Not measured: saves with an outdated mark without pairing. The comment
@@ -786,7 +792,7 @@ order; details in the sections named.
   between "being loaded" and "missing" without the reason. After adding a missing file again by hand, the hint stays until the
   note is reopened. Short hints keep empty lines on narrow screens; a much longer device name makes the hint grow.
 - **Notes for one appointment:** if the other note is renamed, its old title stays in the menu until the next message
-  about notes or calendars. `discard_if_empty` sends no message, so a discarded empty note stays listed until then.
+  about notes or calendars.
 - **Small things in the interface:** the buttons of the dialog jump at 400 px with long names; places of a person are ordered by the internal
   name of the field; printing shows the line "changed on two devices"; every write of an AI agent reloads the
   status (50 writes, 50 loads).

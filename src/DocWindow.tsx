@@ -29,7 +29,7 @@ interface Props {
 
 /**
  * Eine Notiz in einem eigenen Fenster. Links und Personen öffnen im Hauptfenster; Änderungen
- * melden sich dort, damit Timeline & Co. neu laden.
+ * meldet die App dort (`tell_others`), damit Timeline & Co. neu laden.
  */
 export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseRequested }: Props) {
   const theme = useColorScheme();
@@ -44,34 +44,27 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const [closing, setClosing] = useState(false);
   const [missing, setMissing] = useState(false);
 
-  // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
-  // Dieses Fenster hört die eigene Meldung mit; `echoes` zählt, wie viele noch kommen.
-  const echoes = useRef(0);
-  const isEcho = useCallback(() => echoes.current > 0 && !!echoes.current--, []);
+  // Der Titel wird zum Fenstertitel.
   const api = useMemo<WeileApi>(() => {
-    const tell = () => {
-      echoes.current++;
-      base.notifyDocumentsChanged(id).catch(() => echoes.current--);
-    };
-    const notify = <T,>(p: Promise<T>) => p.then((r) => (tell(), r));
-    const own: Pick<WeileApi, 'saveDocument' | 'setAnchor' | 'setTitle'> = {
-      saveDocument: (...args) => notify(base.saveDocument(...args)),
-      setAnchor: (...args) => notify(base.setAnchor(...args)),
+    const own: Pick<WeileApi, 'setTitle'> = {
       setTitle: (...args) =>
-        notify(base.setTitle(...args)).then((m) => {
+        base.setTitle(...args).then((m) => {
           setTitle(documentLabel(m));
           return m;
         }),
     };
     return Object.assign(Object.create(base) as WeileApi, own);
-  }, [base, id]);
+  }, [base]);
 
   useEffect(() => {
-    base.getDocument(id).then(
-      (d) => setTitle(documentLabel(d)),
-      // Ist sie endgültig gelöscht, sagt es die Ansicht darunter.
-      (e) => documentNotFound(e) || setError(t('Notiz konnte nicht geladen werden: {e}', { e: String(e) })),
-    );
+    const load = () =>
+      base.documentMeta(id).then(
+        (d) => setTitle(documentLabel(d)),
+        // Ist sie endgültig gelöscht, sagt es die Ansicht darunter.
+        (e) => documentNotFound(e) || setError(t('Notiz konnte nicht geladen werden: {e}', { e: String(e) })),
+      );
+    void load();
+    return base.onDocumentsChanged((changed) => (!changed || changed === id) && void load());
   }, [base, id]);
   useEffect(() => {
     void base.setWindowTitle(title ? `${title} – Weile` : 'Weile');
@@ -94,7 +87,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   // Links in der Notiz öffnen im Hauptfenster.
   useEffect(() => {
     docLinkStore.setOpenHandler((doc) => void inMain({ view: 'doc', id: doc }));
-    docLinkStore.setLoader((doc) => base.getDocument(doc));
+    docLinkStore.setLoader((doc) => base.documentMeta(doc));
     personStore.setOpenHandler((person) => void inMain({ view: 'person', id: person }));
     personStore.setLoader((person) => base.getPerson(person));
   }, [base, inMain]);
@@ -120,7 +113,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
           return false;
         }
         try {
-          if (await base.discardIfEmpty(id)) await base.notifyDocumentsChanged(id);
+          await base.discardIfEmpty(id);
         } catch {
           // nicht verworfen ist kein Fehler für den Nutzer
         }
@@ -188,15 +181,11 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
             theme={theme}
             onOpen={(doc) => void inMain({ view: 'doc', id: doc })}
             onOpenPerson={(person) => void inMain({ view: 'person', id: person })}
-            onTrashed={() => {
-              void base.notifyDocumentsChanged(id);
-              onClose();
-            }}
+            onTrashed={onClose}
             onError={setError}
             onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
             inNoteWindow
             onClose={onClose}
-            isEcho={isEcho}
             onCover={setCovered}
             onMissing={setMissing}
           />
