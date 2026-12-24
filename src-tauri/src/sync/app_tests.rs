@@ -1047,6 +1047,31 @@ async fn without_a_choice_replaced_versions_are_named() {
         let block = loaded["blocks"][0].clone();
         let mark = &loaded["heads"]["blocks"][block["id"].as_str().unwrap()];
         for (window, text) in [("main", "Milch"), ("doc-x", "Eier")] {
+/// Öffnet ein Notizfenster eine andere Notiz in einem eigenen Fenster, erfährt es das Hauptfenster: Es zeigt sie dann
+/// nicht mehr. Öffnet es sie selbst, weiß es das schon.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_main_window_learns_of_a_window_opened_elsewhere() {
+    let _one = mail::ONE_TEST.lock().await;
+    let b = app(TestHooks::default());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let told = heard.clone();
+    b.main.listen(crate::windows::EVENT_DOC_WINDOW, move |e| {
+        let id: String = serde_json::from_str(e.payload()).unwrap();
+        told.lock().unwrap().push(id);
+    });
+    let library = Some(b.generation());
+    let open = |window: &str, id: &str| {
+        let args = serde_json::json!({"id": id});
+        b.invoke_in(window, "open_doc_window", args, library)
+    };
+    open("main", "abc").unwrap();
+    assert!(heard.lock().unwrap().is_empty());
+    open("doc-abc", "../x").unwrap_err();
+    assert!(heard.lock().unwrap().is_empty());
+    open("doc-abc", "abd").unwrap();
+    assert_eq!(*heard.lock().unwrap(), ["abd"]);
+}
+
             let edited = json!([{"id": block["id"], "heads": mark, "before": block}]);
             let meta = &loaded["heads"]["meta"];
             let base = json!({"meta": meta, "structure": null, "edited": edited, "removed": []});

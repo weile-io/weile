@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryApi } from '../api/memory';
 import type { WeileApi } from '../api/types';
 import { App } from '../App';
 import { DocWindow } from '../DocWindow';
+import { clearLost, unsavedTexts } from '../lib/pendingSaves';
 import { appMenu, docMenu } from '../test/menu';
 
 const editorApi: { current: WeileApi | null } = { current: null };
@@ -21,6 +22,7 @@ function desktop() {
   const api = createMemoryApi(() => NOW);
   const open = new Set<string>();
   let toMain: ((r: { view: 'doc' | 'person'; id: string; moved?: boolean }) => void) | null = null;
+  let opened: ((id: string) => void) | null = null;
   Object.defineProperty(api, 'windowsSupported', { value: true });
   api.openDocWindow = vi.fn(async (id: string) => void open.add(id));
   api.focusDocWindow = vi.fn(async (id: string) => open.has(id));
@@ -29,7 +31,16 @@ function desktop() {
     toMain = h;
     return () => (toMain = null);
   };
-  return { api, open, sendToMain: (r: { view: 'doc' | 'person'; id: string; moved?: boolean }) => act(() => toMain?.(r)) };
+  api.onDocWindowOpened = (h) => {
+    opened = h;
+    return () => (opened = null);
+  };
+  /** Ein Notizfenster öffnet `id` in einem eigenen Fenster. */
+  const openedElsewhere = (id: string) => {
+    open.add(id);
+    return act(async () => opened?.(id));
+  };
+  return { api, open, openedElsewhere, sendToMain: (r: { view: 'doc' | 'person'; id: string; moved?: boolean }) => act(() => toMain?.(r)) };
 }
 
 describe('Notiz in eigenem Fenster', () => {
@@ -131,6 +142,131 @@ describe('Notiz in eigenem Fenster', () => {
       key(']');
       await settled();
       expect(screen.getAllByTestId('editor').map((e) => e.textContent)).toEqual([`editor:${a.id}`]);
+    });
+  });
+
+  describe('Was sein eigenes Fenster bekommt, steht im Hauptfenster nirgends mehr', () => {
+    const key = (k: string) => fireEvent.keyDown(window, { key: k, ctrlKey: true });
+    const settled = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+    const shown = () => screen.queryAllByTestId('editor').map((e) => e.textContent!.replace('editor:', ''));
+    afterEach(() => clearLost());
+    const inWindow = async () => fireEvent.click((await screen.findAllByRole('button', { name: 'In neuem Fenster öffnen' }))[0]);
+
+    async function main(...titles: string[]) {
+      const d = desktop();
+      const ids: string[] = [];
+      for (const title of titles) {
+        const m = await d.api.createDocument('Europe/Berlin', NOW);
+        await d.api.setTitle(m.id, title);
+        ids.push(m.id);
+      }
+      render(<App api={d.api} now={() => NOW} />);
+      await screen.findByRole('button', { name: new RegExp(titles[0]) });
+      const show = async (id: string) => {
+        d.sendToMain({ view: 'doc', id, moved: true });
+        await waitFor(() => expect(shown()).toEqual([id]));
+      };
+      const beside = async (title: string) => {
+        const near = await screen.findByRole('complementary', { name: 'Kontext' });
+        fireEvent.click((await within(near).findAllByRole('button', { name: new RegExp(title) }))[0], { metaKey: true });
+        await waitFor(() => expect(shown()).toHaveLength(2));
+      };
+      return { ...d, ids, show, beside };
+    }
+
+    it('auch wenn sie davor allein offen war und nun eine zweite daneben steht', async () => {
+      const { api, ids, show, beside } = await main('Links', 'Rechts');
+      await show(ids[0]);
+      await beside('Rechts');
+      await inWindow();
+      await waitFor(() => expect(api.openDocWindow).toHaveBeenCalledWith(ids[0]));
+      await settled();
+      expect(shown()).toEqual([]);
+      expect(screen.getByRole('button', { name: /Links/ })).toBeInTheDocument();
+    });
+
+    it('auch wenn sie zweimal hintereinander im Verlauf steht', async () => {
+      const { api, ids, sendToMain, show } = await main('Eins', 'Zwei');
+      await show(ids[1]);
+      await show(ids[0]);
+      sendToMain({ view: 'doc', id: ids[0], moved: true });
+      await settled();
+      await inWindow();
+      await waitFor(() => expect(api.openDocWindow).toHaveBeenCalledWith(ids[0]));
+      await waitFor(() => expect(shown()).toEqual([ids[1]]));
+    });
+
+    it('auch nicht die davor, die schon ihr eigenes Fenster hat', async () => {
+      const { api, ids, show } = await main('Eins', 'Zwei');
+      await show(ids[0]);
+      await show(ids[1]);
+      key('[');
+      await waitFor(() => expect(shown()).toEqual([ids[0]]));
+      await inWindow();
+      await waitFor(() => expect(shown()).toEqual([]));
+      key(']');
+      await waitFor(() => expect(shown()).toEqual([ids[1]]));
+      await inWindow();
+      await waitFor(() => expect(api.openDocWindow).toHaveBeenLastCalledWith(ids[1]));
+      await settled();
+      expect(shown()).toEqual([]);
+      expect(screen.getByRole('button', { name: /Zwei/ })).toBeInTheDocument();
+    });
+
+    it('auch wenn ein Notizfenster sie öffnet: als Hauptansicht und daneben', async () => {
+      const { ids, show, beside, openedElsewhere } = await main('Links', 'Rechts');
+      await show(ids[0]);
+      await beside('Rechts');
+      await openedElsewhere('eine-andere');
+      await settled();
+      expect(shown()).toEqual(ids);
+      await openedElsewhere(ids[1]);
+      await waitFor(() => expect(shown()).toEqual([ids[0]]));
+      await openedElsewhere(ids[0]);
+      await waitFor(() => expect(shown()).toEqual([]));
+    });
+
+    it('auch dann verwirft das Hauptfenster keine leere Notiz und verliert keinen Text', async () => {
+      const { api, openedElsewhere } = desktop();
+      render(<App api={api} now={() => NOW} />);
+      await screen.findByText('Noch keine Dokumente.');
+      fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+      await screen.findByTestId('editor');
+      const [empty] = await api.listDocuments();
+      await openedElsewhere(empty.id);
+      await waitFor(() => expect(shown()).toEqual([]));
+      await settled();
+      expect((await api.listDocuments()).map((d) => d.id)).toEqual([empty.id]);
+
+      fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+      await screen.findByTestId('editor');
+      const id = shown()[0];
+      fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Eben getippt' } });
+      await openedElsewhere(id);
+      await waitFor(() => expect(shown()).toEqual([]));
+      expect((await api.getDocument(id)).title).toBe('Eben getippt');
+    });
+
+    it('was sich nicht speichern ließ, bleibt zum Kopieren', async () => {
+      const { api, ids, show, openedElsewhere } = await main('Eins');
+      await show(ids[0]);
+      api.setTitle = () => Promise.reject(new Error('gesperrt'));
+      fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Geht nicht' } });
+      await openedElsewhere(ids[0]);
+      await waitFor(() => expect(shown()).toEqual([]));
+      await waitFor(() => expect(unsavedTexts().map((x) => x.title)).toEqual(['Geht nicht']));
+    });
+
+    it('aus der Liste der Themen kommt ihr Fenster nach vorn', async () => {
+      const { api, open } = desktop();
+      const m = await api.createTopic('Europe/Berlin', 'Garten');
+      open.add(m.id);
+      render(<App api={api} now={() => NOW} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Themen' }));
+      fireEvent.click((await screen.findAllByRole('button', { name: /Garten/ }))[0]);
+      await waitFor(() => expect(api.focusDocWindow).toHaveBeenCalledWith(m.id));
+      await settled();
+      expect(shown()).toEqual([]);
     });
   });
 

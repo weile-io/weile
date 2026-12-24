@@ -338,6 +338,8 @@ export interface WeileApi {
   showInMain(route: MainRoute): Promise<void>;
   /** Hauptfenster: Ein Notizfenster möchte hier etwas öffnen. */
   onOpenInMain(handler: (route: MainRoute) => void): () => void;
+  /** Hauptfenster: Ein Notizfenster hat diese Notiz in einem eigenen Fenster geöffnet. */
+  onDocWindowOpened(handler: (id: string) => void): () => void;
   setWindowTitle(title: string): Promise<void>;
   /** Verwirft ein Dokument, das nie Inhalt hatte (kein Titel, kein Text, kein Anhang); `true`, wenn gelöscht. */
   discardIfEmpty(id: string): Promise<boolean>;

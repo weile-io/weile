@@ -111,8 +111,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **No torn backups in the list.** If Weile was killed or the power failed while a backup was being written, a damaged file stayed in
   the list and could not be restored. A backup now appears only when it is complete and checked, also in the second backup location.
 - **The same note in two windows:** after "Open in new window", Back or Forward could show the note in the main window
-  too, and typing in one window then replaced text from the other without a word. Now Back and Forward skip a note that has its
-  own window, and what one window saves appears in the others at once. Should both write in the same line at the same moment, a
+  too, and typing in one window then replaced text from the other without a word. Now the main window no longer
+  shows a note that has its own window, however it got there, and what one window saves appears in the others at once. Should both write in the same line at the same moment, a
   message says that a text was replaced and where to find it.
 - **A new note with nothing but an embedded picture, video or file** (a web address instead of an uploaded file) and no
   title counted as empty: Weile threw it away when it was closed or at the next start.

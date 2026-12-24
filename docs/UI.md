@@ -153,8 +153,8 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Separate window** (13.12.2026, desktop only): icon (window with arrow) next to "History",
   **right-click** on a note in the timeline or sidebar (menu "Open", "Open beside",
   "Open in new window"), "…" → "Open in new window" in the note, or "Open note in new window" in
-  the command palette. From the timeline and sidebar the main window stays where it is; from the
-  note itself it goes back. The main window goes back, the note opens in its own window (window
+  the command palette. From the timeline and sidebar the main window stays where it is; if it shows
+  the note itself, it goes back to what it showed before (also when a note window opened it). The note opens in its own window (window
   title = note title). Each note has at most one window: if it is opened again (timeline, link,
   task, beside), its window comes to the front. Links and people in the note window open in the
   main window; "Open in main window" brings them back. Saving in the window reloads the timeline

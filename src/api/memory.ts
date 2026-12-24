@@ -1079,6 +1079,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async showInMain() {},
     onOpenInMain: () => () => {},
+    onDocWindowOpened: () => () => {},
     async setWindowTitle() {},
     async discardIfEmpty(id) {
       const e = docs.get(id);

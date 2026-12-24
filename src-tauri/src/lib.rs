@@ -826,6 +826,7 @@ async fn open_doc_window<R: tauri::Runtime>(
 }
 
 /// Holt das Fenster einer Notiz nach vorn; `false`, wenn sie in keinem eigenen Fenster offen ist.
+    window: tauri::Window<R>,
 #[tauri::command]
 fn focus_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<bool> {
     windows::focus(&app, &id)
@@ -836,6 +837,9 @@ fn focus_doc_window(app: tauri::AppHandle, id: String) -> CmdResult<bool> {
 fn doc_window_open<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> CmdResult<bool> {
     Ok(app.get_webview_window(&windows::label(&id)?).is_some())
 }
+    if window.label() != "main" {
+        windows::tell_main(&app, &id);
+    }
 
 /// Aus einem Notizfenster: im Hauptfenster öffnen (Link, Person).
 #[tauri::command]

@@ -289,6 +289,7 @@ export const tauriApi: WeileApi = {
   docWindowOpen: (id) => call('doc_window_open', { id }),
   showInMain: (route) => call('show_in_main', { route }),
   onOpenInMain: (handler) => on('open-in-main', handler),
+  onDocWindowOpened: (handler) => on('doc-window-opened', handler),
   setWindowTitle: (title) => call('set_window_title', { title }),
   addAttachment: async (file) =>
     call('add_attachment', new Uint8Array(await file.arrayBuffer()), {

@@ -2104,8 +2104,10 @@ can merge instead of overwrite. What comes back goes into the running editor; it
 - **Two windows of one app** (24.12.2026, in every build): each command that changes a note or person sends
   `documents-changed` to all windows but the one that called it (`tell_others` in `src-tauri/src/lib.rs`). A window listens
   with its own label, so it never hears itself. If nothing was written, nothing is sent; that is why it cannot loop. The
-  other window takes the change over as above. Normally no note is open twice: opening one brings its window to the front, and
-  Back and Forward skip it (`step` in `App.tsx`). People open only in the main window.
+  other window takes the change over as above. A note with its own window is not shown in the main window as
+  well: opening it brings its window to the front, Back and Forward skip it, and when it gets a window the main window goes back to
+  what it showed before, or to the timeline (`step` and `giveToWindow` in `App.tsx`). If a note window opened it, the main window learns that
+  from `doc-window-opened`; until it has saved and gone back, both show the note for a moment. People open only in the main window.
 - **Replaced text where there is no choice:** in PROD `sync_conflicts` is empty, but two windows can still write the same line
   within the same moment. `sync_replaced` names the versions that lost, and only where there is no choice. `components/ReplacedNotice.tsx`
   asks whenever the view would look for conflicts, takes the first answer as known, and then says in both windows what was

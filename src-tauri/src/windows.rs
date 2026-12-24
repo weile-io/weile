@@ -1,5 +1,6 @@
 //! Notizen in eigenen Fenstern. Jede Notiz hat höchstens ein Fenster (Kennung `doc-<id>`); sonst
-//! zeigt sie das Hauptfenster. Ist sie doch in zweien offen, übernimmt jedes, was das andere speichert
+//! zeigt sie das Hauptfenster. Bekommt sie eines, gibt das Hauptfenster sie ab, auch wenn ein anderes Notizfenster es öffnete
+//! ([`EVENT_DOC_WINDOW`]). Bis dahin ist sie kurz in zweien offen: Dann übernimmt jedes, was das andere speichert
 //! (`tell_others` in lib.rs). Das Frontend erkennt ein Notizfenster an seiner Kennung.
 
 use std::time::{Duration, Instant};
@@ -12,6 +13,9 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Ereignis an das Hauptfenster: dort etwas öffnen (Link aus einem Notizfenster).
 pub const EVENT_OPEN_IN_MAIN: &str = "open-in-main";
+
+/// Ereignis an das Hauptfenster: Ein Notizfenster hat diese Notiz in einem eigenen Fenster geöffnet.
+pub const EVENT_DOC_WINDOW: &str = "doc-window-opened";
 
 /// Fensterkennung einer Notiz; nur IDs aus Buchstaben, Ziffern und `-` (UUIDs).
 pub fn label(id: &str) -> Result<String, String> {
@@ -54,6 +58,11 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
         .build()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Das Hauptfenster zeigt eine Notiz nicht mehr, die jetzt ihr eigenes Fenster hat. Öffnete es sie selbst, weiß es das schon.
+pub fn tell_main<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    let _ = app.emit_to("main", EVENT_DOC_WINDOW, id);
 }
 
 /// Schließt das Fenster einer Notiz, falls es offen ist.
