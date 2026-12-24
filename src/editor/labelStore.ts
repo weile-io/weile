@@ -13,8 +13,9 @@ export function createLabelStore<T extends { id: string }>(labelOf: (item: T) =>
   const labels = new Map<string, string | null>();
   // Vielleicht überholt: Bis der neue Name da ist, gilt der alte. Geladen wird nur, was noch jemand zeigt.
   const stale = new Set<string>();
-  // Der jeweils letzte Ladevorgang; ältere Antworten zählen nicht mehr.
-  const loading = new Map<string, object>();
+  // Je Eintrag läuft höchstens ein Ladevorgang. `outdated`: Seither hat sich der Name vielleicht wieder geändert, dann zählt
+  // die Antwort nicht, und es wird danach noch einmal geladen.
+  const loading = new Map<string, { outdated: boolean }>();
   const listeners = new Set<Listener>();
   let version = 0;
   let openHandler: (id: string) => void = () => {};
@@ -33,17 +34,24 @@ export function createLabelStore<T extends { id: string }>(labelOf: (item: T) =>
   };
   const load = (id: string) => {
     const known = labels.has(id);
-    const turn = {};
+    const turn = { outdated: false };
     stale.delete(id);
     loading.set(id, turn);
+    const done = (answer: () => boolean) => {
+      if (loading.get(id) !== turn) return;
+      if (!turn.outdated) return void (answer() && emit());
+      loading.delete(id);
+      stale.add(id);
+      emit(); // wer ihn noch zeigt, fragt wieder danach
+    };
     loader!(id).then(
-      (m) => loading.get(id) === turn && put(id, labelOf(m)) && emit(),
-      (e) => {
-        if (loading.get(id) !== turn) return;
-        // Ein bekannter Name bleibt stehen, wenn nur das Nachladen scheiterte.
-        if (known && !NOT_FOUND.test(String(e))) loading.delete(id);
-        else if (put(id, null)) emit();
-      },
+      (m) => done(() => put(id, labelOf(m))),
+      (e) =>
+        done(() => {
+          if (!known || NOT_FOUND.test(String(e))) return put(id, null);
+          loading.delete(id); // ein bekannter Name bleibt stehen, wenn nur das Nachladen scheiterte
+          return false;
+        }),
     );
   };
 
@@ -68,7 +76,10 @@ export function createLabelStore<T extends { id: string }>(labelOf: (item: T) =>
       emit(); // wer einen davon zeigt, fragt wieder danach
     },
     label(id: string): string | null | undefined {
-      if (loader && (stale.has(id) || (!labels.has(id) && !loading.has(id)))) load(id);
+      const running = loading.get(id);
+      if (running) {
+        if (stale.delete(id)) running.outdated = true;
+      } else if (loader && (stale.has(id) || !labels.has(id))) load(id);
       return labels.get(id);
     },
     subscribe(l: Listener) {

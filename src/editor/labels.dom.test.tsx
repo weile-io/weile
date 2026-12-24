@@ -97,9 +97,13 @@ describe('Namen in Links und Erwähnungen', () => {
     await pass(10);
     await act(async () => api.testing.foreignTitle(linked, 'zwei'));
     await pass(10);
-    await act(async () => answers.reverse().forEach((go) => go()));
-    await pass(10);
+    // Je Name läuft ein Laden: Das zweite beginnt, wenn das erste geantwortet hat.
+    expect(answers).toHaveLength(1);
+    for (let i = 0; i < 2; i++) {
+      await act(async () => answers.splice(0).forEach((go) => go()));
+      await pass(10);
+      expect(line()).not.toContain('eins');
+    }
     expect(line()).toContain('zwei');
-    expect(line()).not.toContain('eins');
   });
 });
