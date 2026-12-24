@@ -5,7 +5,8 @@ import { App } from '../App';
 import { CalendarSettings } from '../components/CalendarSettings';
 import { DuePicker } from '../components/DuePicker';
 import { DocWindow } from '../DocWindow';
-import { clearLost, keepLost, markSaved, openTexts } from '../lib/pendingSaves';
+import { clearLost, keepLost, markSaved, openTexts, retryAll } from '../lib/pendingSaves';
+import { emptyPerson } from '../lib/people';
 import { ANSWER_MS, RETRY_LATER_MS, RETRY_MS } from '../lib/quit';
 
 vi.mock('../editor/Editor', () => ({
@@ -242,6 +243,44 @@ it('scheitert es danach wieder, steht die Meldung nicht jedes Mal neu da', async
   expect(banner()).toBeNull();
   // Eine neue Eingabe, die scheitert, meldet sich wieder.
   type('Später!');
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(banner()).toBeInTheDocument();
+});
+
+it.each(['Notiz', 'Person'])('hängt ein stiller neuer Versuch, meldet sich etwas anderes trotzdem: %s', async (other) => {
+  const { api } = setup();
+  const a = await api.createDocument('Europe/Berlin', NOW);
+  const b = await api.createDocument('Europe/Berlin', NOW);
+  const p = await api.createPerson({ ...emptyPerson(), firstName: 'Ada' });
+  notes.push(a.id, b.id);
+  const first = render(<DocWindow api={api} id={a.id} now={() => NOW} onClose={vi.fn()} />);
+  await within(first.container).findByTestId('editor');
+  let open: Parameters<typeof api.onOpenInMain>[0] = () => {};
+  api.onOpenInMain = (h) => {
+    open = h;
+    return () => {};
+  };
+  const second = render(other === 'Notiz' ? <DocWindow api={api} id={b.id} now={() => NOW} onClose={vi.fn()} /> : <App api={api} now={() => NOW} />);
+  if (other === 'Person') act(() => open({ view: 'person', id: p.id }));
+  const field = await within(second.container).findByLabelText(other === 'Notiz' ? 'Titel' : 'Vorname');
+  vi.useFakeTimers();
+  api.setTitle = (id) => (id === a.id ? hang() : Promise.reject(new Error('gesperrt')));
+  api.updatePerson = () => Promise.reject(new Error('gesperrt'));
+  fireEvent.change(within(first.container).getByLabelText('Titel'), { target: { value: 'Hängt' } });
+  let retry = Promise.resolve();
+  await act(async () => void (retry = retryAll()));
+  fireEvent.change(field, { target: { value: 'Neu' } });
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  const banner = () => within(second.container).queryByText(/nicht gespeichert: /);
+  expect(banner()).toBeInTheDocument();
+  // Derselbe Fehler im nächsten stillen Versuch meldet sich nicht noch einmal, eine neue Eingabe schon.
+  api.setTitle = () => Promise.reject(new Error('gesperrt'));
+  hung.splice(0).forEach((end) => end());
+  await act(() => retry);
+  fireEvent.click(within(banner()!.closest<HTMLElement>('.wl-error')!).getByRole('button', { name: 'Schließen' }));
+  await act(() => retryAll());
+  expect(banner()).toBeNull();
+  fireEvent.change(field, { target: { value: 'Noch neuer' } });
   await act(() => vi.advanceTimersByTimeAsync(1000));
   expect(banner()).toBeInTheDocument();
 });

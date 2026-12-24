@@ -30,7 +30,7 @@ import { onlyChoices, type OwnChoice } from '../lib/conflicts';
 import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
-import { ADOPT_PAUSE_MS, isQuietRetry, markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
+import { ADOPT_PAUSE_MS, markFailed, markPending, markSaved, registerFlusher, reportFailure, trackSave } from '../lib/pendingSaves';
 import { documentNotFound } from '../lib/questions';
 import { formatDay, localTimeZone } from '../lib/time';
 import { applySteps, asShown, editBlock, holdScroll, isBusy, renameDoubles, watchDrag } from './adopt';
@@ -333,7 +333,7 @@ export function Editor({
       dirty.current = true;
       markFailed(`doc:${documentId}`);
       if (documentNotFound(e)) cbs.current.onGone?.();
-      else if (!isQuietRetry()) cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
+      else reportFailure(`doc:${documentId}`, () => cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) })));
     }
   };
 

@@ -54,16 +54,29 @@ export async function othersSaved(id: string): Promise<boolean> {
   return others.length > 0;
 }
 
-let quiet = false;
-/** Ein neuer Versuch von selbst: Dass er wieder scheitert, wurde schon gemeldet. */
-export const isQuietRetry = (): boolean => quiet;
-/** Wie {@link flushAll}, aber ohne dieselbe Meldung noch einmal. */
-export async function retryAll(): Promise<void> {
-  quiet = true;
-  try {
-    await flushAll();
-  } finally {
-    quiet = false;
+/** Schlüssel wie bei {@link markPending}: Dass das Speichern scheiterte, ist gemeldet, und seitdem kam nichts Neues dazu. */
+const told = new Set<string>();
+/** Davon, was gerade von selbst noch einmal versucht wird. */
+const retried = new Set<string>();
+
+/** Meldet, dass das Speichern scheiterte; nach einem neuen Versuch von selbst nicht noch einmal dasselbe. */
+export function reportFailure(key: string, report: () => void): void {
+  told.add(key);
+  if (!retried.delete(key)) report();
+}
+
+/** Neue Eingabe oder gespeichert: Der nächste Fehler wird wieder gemeldet. */
+export function forgetFailure(key: string): void {
+  told.delete(key);
+  retried.delete(key);
+}
+
+async function flushRounds(retry: boolean): Promise<void> {
+  for (let round = 0; round < 5; round++) {
+    if (retry) told.forEach((key) => retried.add(key));
+    await Promise.allSettled([...flushers].map(async (f) => f()));
+    await Promise.allSettled([...inflight.keys()]);
+    if (!inflight.size && [...pending].every((key) => failed.has(key))) return;
   }
 }
 
@@ -71,11 +84,14 @@ export async function retryAll(): Promise<void> {
  * Alles Ausstehende speichern, auch was während einer langsamen Speicherung dazukam. Fehler melden die Komponenten
  * selbst; hier wird nur gewartet. Nach ein paar Runden ist Schluss, falls laufend weitergetippt wird.
  */
-export async function flushAll(): Promise<void> {
-  for (let round = 0; round < 5; round++) {
-    await Promise.allSettled([...flushers].map(async (f) => f()));
-    await Promise.allSettled([...inflight.keys()]);
-    if (!inflight.size && [...pending].every((key) => failed.has(key))) return;
+export const flushAll = (): Promise<void> => flushRounds(false);
+
+/** Wie {@link flushAll}, aber ohne dieselbe Meldung noch einmal. */
+export async function retryAll(): Promise<void> {
+  try {
+    await flushRounds(true);
+  } finally {
+    retried.clear();
   }
 }
 
@@ -151,6 +167,7 @@ const notify = () => listeners.forEach((l) => l());
 
 /** Eine Änderung (z. B. `doc:<id>`, `title:<id>`) wartet aufs Speichern. */
 export function markPending(key: string): void {
+  forgetFailure(key);
   pending.add(key);
   failed.delete(key);
   notify();
@@ -158,6 +175,7 @@ export function markPending(key: string): void {
 
 /** Gespeichert: Markierung entfernen. */
 export function markSaved(key: string): void {
+  forgetFailure(key);
   pending.delete(key);
   failed.delete(key);
   notify();
