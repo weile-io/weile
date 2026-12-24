@@ -48,8 +48,7 @@ describe('Ansicht „Sync“', () => {
 
   it('warnt immer, dass es eine Testversion ist', async () => {
     const { api } = await show(syncOff());
-    const text =
-      'Testversion: Bearbeite dieselbe Notiz nicht auf beiden Geräten gleichzeitig. Eine offene Notiz überschreibt sonst Änderungen vom anderen Gerät.';
+    const text = 'Testversion: Probiere den Sync nur mit einer Testbibliothek aus, nicht mit deinen echten Notizen.';
     expect(screen.getByRole('note')).toHaveTextContent(text);
     await act(async () => api.putSync(syncStatus({ peers: [synced()] })));
     expect(screen.getByRole('note')).toHaveTextContent(text);

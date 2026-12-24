@@ -57,14 +57,15 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   and say `rustup update stable` instead of failing in the middle of the build.
 
 - **Sync between your own computers, only in DEV and TEST builds.** In the normal app (PROD) there is
-  still no sync: no menu item, and nothing listens on the network. The reason: a note that is open
-  in the editor is not protected yet and overwrites what arrives from the other device in the
-  meantime. In test builds, two computers on the same network find each other, pair with a six-digit
-  code, and then keep one library in step, directly and encrypted, without a server. The computer
+  still no sync: no menu item, and nothing listens on the network, until it has been tested on real
+  Windows and macOS computers. In test builds, two computers on the same network find each other,
+  pair with a six-digit code, and then keep one library in step, directly and encrypted, without a server. The computer
   that joins takes over the other one's library; its own is backed up first ("before sync"). There
   is a view "Sync" with the state, a full check with repair, pause, remove and leave, and an icon in
-  the header. If the same place was changed on two devices, Weile shows both versions and lets you
-  choose. If a note or person was deleted for good on one device and edited on another, Weile asks
+  the header. The same note can be open and edited on both: what changes there appears in the open note
+  after a short pause in typing, without moving the cursor. If the same place was changed on two devices,
+  Weile shows both versions and lets you choose. If a note or person was deleted for good on one device
+  and edited on another, Weile asks
   whether to keep or delete it. A file that is missing here says so in the note and appears as soon as
   it has arrived, and a note that comes back from the trash is announced. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
 - **Several notes for one calendar event:** each of them now says so and links to the others.

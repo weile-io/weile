@@ -214,8 +214,7 @@ Versionen, nicht der Ankunftsreihenfolge.
    Papierkorb und endgültiges Löschen wie bei Dokumenten.
 8. **Anhänge:** unveränderlich, nach SHA-256 benannt. Metadaten-Zeile mit; die Datei wird
    angefordert, sobald ein Block auf einen fehlenden Hash verweist. Bis sie da ist, zeigt der Block
-   „Wird von <Gerät> geladen …“ (**verschoben auf Etappe 4**, 3b Abweichung 7: Bis dahin zeigt er den
-   vorhandenen Fehlerzustand; die Datei erscheint beim nächsten Öffnen der Notiz). Die Bereinigung
+   „Wird von <Gerät> geladen …“ (in Etappe 4 mit anderem Text umgesetzt, dort Abweichung 11). Die Bereinigung
    verwaister Anhänge (`gc_attachments`) darf nichts löschen, worauf eine noch nicht vollständig empfangene Version verweisen könnte (Builder legt die
    Regel fest; im Zweifel nur Anhänge löschen, die auf allen bekannten Geräten bestätigt verwaist
    sind, oder erst nach vollständigem Abgleich).
@@ -260,10 +259,7 @@ zweiter Schutz gegen Dubletten.
 
 ### 6. Offener Editor
 
-**Stand 3b (Nutzerentscheidung V1):** Dieser Abschnitt ist noch **nicht** umgesetzt, er gehört zu
-Etappe 4. Bis dahin überschreibt oder löscht eine offene Notiz beim nächsten Speichern, was
-inzwischen vom anderen Gerät kam; nur die Historie behält es. Eine offene Notiz zeigt lediglich den
-Hinweis, sie zu schließen und neu zu öffnen. Deshalb gibt es Sync vorerst nur in DEV und TEST.
+**Umgesetzt in Etappe 4,** aber ohne Neuladen; siehe „Abweichungen in Etappe 4“, 10 und 13.
 
 Der Sync kann – anders als Agenten – nicht abgewiesen werden. Trifft eine Änderung für ein
 Dokument ein, das in einem Editor (Hauptfenster, Seite-an-Seite, Notizfenster) offen ist: Der
@@ -406,8 +402,7 @@ Stand und ein Knopf dorthin; vorerst nur in DEV und TEST, Abweichung 1):
 
 ### 10. Konflikte in der Oberfläche
 
-**Stand 3b (Abweichung 8):** Konflikte und Löschabfragen erscheinen nur als Zahl in der Ansicht „Sync“ und
-am Zeichen in der Kopfzeile. Das Folgende kommt mit Etappe 4.
+**Umgesetzt in Etappe 4** mit einem eigenen Dialog; siehe „Abweichungen in Etappe 4“, 7, 8 und 14 bis 17.
 
 - Markierter Block: dezente Markierung am Rand „Auf zwei Geräten geändert“. Klick öffnet die
   Blockhistorie (vorhanden, 6.3a) mit beiden Fassungen und Wortdiff, Knöpfe „Diese Fassung nehmen“
@@ -598,7 +593,7 @@ nur den Bau betraf, fehlt hier):
   er nicht erreichbar, wird nichts ersetzt. Die alte Bibliothek erfährt von einem Beitritt nichts, bis
   sie ersetzt wird.
 
-## Abweichungen in Etappe 4 (Stand 23.12.2026, in Arbeit)
+## Abweichungen in Etappe 4 (Stand 24.12.2026)
 
 1. **Weiterschreiben löst einen Konflikt nicht auf** (4.1). Eine Bearbeitung löst bei offenem Konflikt je
    geändertem Feld nur die Fassungen ab, die den angezeigten Wert tragen; entschieden wird durch Wählen oder durch
@@ -611,7 +606,7 @@ nur den Bau betraf, fehlt hier):
    neu geschrieben, während das andere Gerät ihn änderte, ohne davon zu wissen, stehen bei verschiedenen Werten
    beide zur Wahl. Hingenommen: ein Konflikt mehr als nötig, dafür nie ein stiller Verlust.
    Wer einen Block mit offenem Konflikt löscht, entscheidet ihn für alle Geräte. Antwortet das andere
-   „Behalten“, bleibt nur die Fassung, die es selbst bearbeitet hat. Macht der Löschende es rückgängig und steht der
+   „Behalten“, bleiben nur die Fassungen, die es selbst geschrieben hat, ohne vom Löschen zu wissen. Macht der Löschende es rückgängig und steht der
    Block genau so wieder da wie beim Löschen, ist auch der Konflikt mit derselben Auswahl wieder da, auf allen
    Geräten. Jede andere Eingabe (etwa zugleich umgefärbt) gilt als neu geschrieben und entscheidet. Ebenso,
    wenn hier eine der gelöschten Fassungen fehlt oder inzwischen anders lautet.
@@ -644,6 +639,23 @@ nur den Bau betraf, fehlt hier):
     dass gerade Dateien geladen werden, oder dass sie kommt, falls sie auf dem anderen Gerät liegt. Ob es sie hat, weiß Weile
     nicht. Kommt sie an, erscheint sie sofort.
 12. **Mehrere Notizen zum Termin** (4.10): Der Hinweis nennt die Zahl und steht in der Kopfzeile, auch ohne Kopplung.
+13. **Der Editor wird nicht neu geladen** (6), sondern blockweise nachgeführt, frühestens eine Sekunde nach dem letzten
+    Tastendruck. Cursor, Scrollstand und „Rückgängig“ für eigene Eingaben bleiben. Die Personenseite macht dasselbe je Feld. Zwei Fenster
+    mit derselben Notiz auf einem Gerät folgen denselben Regeln; der Hinweis heißt dann „In einem anderen Fenster geändert“.
+14. **Eigener Dialog statt Blockhistorie** (10): Er zeigt alle Fassungen mit Gerät, Uhrzeit und Unterschieden. Gewählt wird je Stelle,
+    nicht je Feld. Ob die andere Fassung danach noch zu sehen ist, sagt er je nach Art der Stelle; ein gelöschter Block, ein
+    Titel oder eine Liste sind es nicht immer.
+15. **Konflikte im Papierkorb** werden nicht gezeigt und nicht gezählt, bis die Notiz oder Person zurückgeholt ist. Sonst holte eine
+    Wahl sie ungefragt zurück.
+16. **Löschfrage** (4.6): Sie sagt nicht, was zuerst geschah, weil Weile es nicht weiß. „Endgültig löschen“ gilt auf allen Geräten,
+    womöglich auch für Änderungen, die hier noch nicht angekommen sind; das steht in der Bestätigung. Vorher wird
+    gespeichert, was offen ist; scheitert das, wird nichts gelöscht.
+17. **Zweite Antwort:** Hat ein anderes Gerät oder Fenster schon entschieden, steht da „Das ist schon entschieden.“, ohne Gerät. Hat sich
+    inzwischen etwas geändert, wird der neue Stand gezeigt.
+18. **Zurück aus dem Papierkorb** (4.5): Eine Meldung nennt bis zu drei Titel. Ob bearbeitet oder wiederhergestellt wurde, weiß Weile nicht und
+    nennt beides.
+19. **Reparatur Stufe 3** (12) entfällt vorerst (Entscheidung des Nutzers V4). Meldung, Diagnose und neues Beitreten bleiben.
+20. **PROD** folgt nicht mit dieser Etappe, sondern erst nach dem Test mit echten Geräten (`docs/SYNC_TESTING.md`).
 
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 
@@ -660,12 +672,12 @@ nur den Bau betraf, fehlt hier):
    verschlüsselte Verbindung, Einschalten/Beitreten mit Schnappschuss,
    Status, Versionsprüfung, Anhänge, Prüfung mit Reparatur Stufe 1–2 und „Jetzt vollständig
    prüfen“ / „Alles neu abgleichen“.
-4. **Oberfläche für Konflikte und Löschabfragen**, offener Editor.
+4. **Oberfläche für Konflikte und Löschabfragen**, offener Editor (erledigt am 24.12.2026, nur DEV und TEST).
 5. **Rest von „alles“:** Kalender-Abos (Personen schon in Etappe 2), Einstellungen, Erinnerungen,
    Mail-Eingang-Regel.
 
-Ab Etappe 3 ist Sync verwendbar (mit Notizen und Anhängen), wegen V1 aber nur in Testversionen; in der
-normalen App ab Etappe 4.
+Ab Etappe 3 ist Sync verwendbar (mit Notizen und Anhängen), aber nur in Testversionen; in der
+normalen App erst nach dem Test mit echten Geräten.
 
 ## Risiken
 

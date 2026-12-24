@@ -890,7 +890,7 @@ export const en: Record<string, string> = {
   'Weile konnte nicht feststellen, wie es um den Sync steht: {e}': 'Could not read the sync status: {e}',
   'Erneut versuchen': 'Try again',
   'Sync gibt es in dieser Version noch nicht.': 'Sync is not available in this version yet.',
-  'Testversion: Bearbeite dieselbe Notiz nicht auf beiden Geräten gleichzeitig. Eine offene Notiz überschreibt sonst Änderungen vom anderen Gerät.': 'Test version: do not edit the same note on both devices at the same time. Otherwise an open note overwrites changes from the other device.',
+  'Testversion: Probiere den Sync nur mit einer Testbibliothek aus, nicht mit deinen echten Notizen.': 'Test version: only try sync with a test library, not with your real notes.',
   'Einzelheiten': 'Details',
   'Sync einschalten': 'Turn on sync',
   'Gleicht deine Notizen mit deinen anderen Rechnern ab, direkt im eigenen Netz und verschlüsselt, ohne Server dazwischen.': 'Syncs your notes with your other computers, directly on your own network and encrypted, with no server in between.',

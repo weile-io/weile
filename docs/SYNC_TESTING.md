@@ -1,16 +1,21 @@
 # Sync prüfen: Windows-PC und MacBook
 
-Stand 22.12.2026 (Etappe 3b). Hier steht alles, was sich ohne deine beiden Rechner nicht prüfen
-ließ: das echte Netz, Firewall und Systemabfragen, die Schlüsselbunde, Ruhezustand und echte
-Fenster. Geprüft ist bisher nur auf einem Linux-Rechner, mit automatischen Tests und mit zwei echten
-Weile-Fenstern in einem nachgebauten Netz; was unter „Zu sehen“ steht, ist auf Windows und macOS noch
-**nicht** gesehen worden.
+Stand 24.12.2026 (Etappe 4). Neu ist: Beide Geräte dürfen **dieselbe Notiz gleichzeitig** bearbeiten.
+Was sich nicht zusammenführen lässt, legt Weile dir zur Wahl vor. Das ist der wichtigste Teil dieses
+Durchgangs (Schritte 12 und 14 bis 17).
 
-- **Kurzer Durchgang:** nur die zehn Schritte mit **★**, in dieser Reihenfolge. Dafür brauchst du
+Geprüft ist bisher nur auf einem Linux-Rechner: mit automatischen Tests und mit zwei echten
+Weile-Fenstern in einem nachgebauten Netz. Was unter „Zu sehen“ steht, ist auf Windows und macOS noch
+**nicht** gesehen worden. Hier geht es deshalb um das, was nur deine beiden Rechner zeigen: das echte
+Netz, Firewall und Systemabfragen, die Schlüsselbunde, Ruhezustand, echte Fenster und Tastaturen.
+
+- **Kurzer Durchgang:** nur die zwölf Schritte mit **★**, in dieser Reihenfolge. Dafür brauchst du
   vorher Teil A.
 - **Voller Durchgang:** alles der Reihe nach. Was etwas trennt oder löscht, steht am Ende.
 - Kreuze unter **Gesehen** an, was stimmte, und schreibe dazu, was anders war. Eine Abweichung ist
   auch dann nützlich, wenn es am Ende doch ging.
+- **Fehlt irgendwo ein Text, den du getippt hast,** ist das die wichtigste Meldung von allen: Schritt,
+  Uhrzeit und den fehlenden Text notieren, auch wenn er in der Historie der Notiz steht.
 
 In der Anleitung ist der **PC** das Gerät, dessen Notizen bleiben, und das **MacBook** das, das
 beitritt.
@@ -21,13 +26,14 @@ beitritt.
 
 ### Zuerst lesen: nur mit einer Testbibliothek
 
-**Nimm nie deine echte Bibliothek.** Zwei Gründe:
+**Nimm nie deine echte Bibliothek.** Drei Gründe:
 
-1. Diese Version schützt offene Notizen noch nicht. Steht eine Notiz auf einem Gerät offen und du
-   tippst darin weiter, überschreibt oder löscht das, was inzwischen vom anderen Gerät kam. Es steht
-   dann nur noch in der Historie. Den Schutz bringt Etappe 4.
+1. Auf echten Rechnern ist das gleichzeitige Bearbeiten noch nie gelaufen. Genau das prüfst du hier.
 2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 18. Weile 0.2.0 und ältere können sie
    danach nicht mehr öffnen.
+3. Eine Lücke ist bekannt: Tippst du in einem **eigenen Notizfenster** und beendest Weile weniger als
+   eine Sekunde danach mit `Strg`/`⌘` + `Q` im Hauptfenster, fehlen die letzten Zeichen. Warte vor dem
+   Beenden, bis im Notizfenster „Gespeichert“ steht.
 
 Der TEST-Build („Weile Test“, im Fenstertitel „Weile (TEST)“) hat eigene Ordner und fasst deine
 echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
@@ -39,11 +45,18 @@ echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
 
 ### TEST-Build besorgen
 
-Beide Rechner brauchen **denselben Stand** von `main`.
+**Alle Schritte brauchen den TEST-Build, und zwar einen mit Etappe 4, auf beiden Rechnern denselben Stand.**
+Ein „Weile Test“ vom ersten Durchgang (Etappe 3b) reicht nicht: Darin überschreibt eine offene Notiz
+noch, was vom anderen Gerät kommt. Den richtigen erkennst du in der Ansicht „Sync“ am Satz „Testversion:
+Probiere den Sync nur mit einer Testbibliothek aus …“. Steht dort „Bearbeite dieselbe Notiz nicht auf
+beiden Geräten gleichzeitig“, ist es der alte.
 
-**Weg 1: fertige Installer von GitHub.** Im Browser: *Actions → Bundle → Run workflow*, Zweig wählen,
-Umgebung `test` lassen, starten. Nach dem Lauf liegen unten auf seiner Seite `weile-test-Windows` und
-`weile-test-macOS` zum Herunterladen.
+Gebaut wird aus dem Zweig, in dem Etappe 4 liegt: `main`, sobald sie dort zusammengeführt ist, sonst
+der Zweig aus dem Pull Request.
+
+**Weg 1: fertige Installer von GitHub.** Im Browser: *Actions → Bundle → Run workflow*, diesen Zweig
+wählen, Umgebung `test` lassen, starten. Nach dem Lauf liegen unten auf seiner Seite
+`weile-test-Windows` und `weile-test-macOS` zum Herunterladen.
 
 - Windows: die `.exe` starten. Warnt SmartScreen, „Weitere Informationen“, dann „Trotzdem ausführen“.
 - Mac: `.dmg` öffnen, „Weile Test“ nach „Programme“ ziehen, starten. macOS weigert sich beim ersten
@@ -52,7 +65,9 @@ Umgebung `test` lassen, starten. Nach dem Lauf liegen unten auf seiner Seite `we
 **Weg 2: selbst bauen,** wo nicht signierte Downloads gesperrt sind. Gebraucht werden Git, Rust ab 1.94,
 Node.js 22 und unter Windows die Visual Studio Build Tools mit C++, auf dem Mac die Xcode Command Line
 Tools. Welches Rust da ist, zeigt `rustc --version`; ist es älter, hilft `rustup update stable`. Nimm
-einen eigenen Ordner, nicht `weile-src`.
+einen eigenen Ordner, nicht `weile-src`. Gibt es ihn vom letzten Mal schon, lass `git clone` weg und gib
+nach `cd …` zuerst `git pull` ein. Liegt Etappe 4 noch nicht in `main`, gib nach `cd …` außerdem
+`git fetch` und `git switch <Name des Zweigs>` ein.
 
 Mac (Terminal):
 
@@ -97,6 +112,8 @@ um:
 - **PC:** etwa zehn Notizen, darunter eine mit einem Foto, eine mit einer PDF-Datei, ein Thema und eine
   Person. Dazu eine Notiz „Großer Anhang“ mit einer Datei von mehreren hundert MB (höchstens 512 MB),
   für Schritt 10. (Im kurzen Durchgang kannst du sie weglassen.)
+- **Für die Schritte 12 bis 17:** am PC eine Notiz „Gemeinsam“ mit fünf kurzen Absätzen. Lege dir außerdem
+  eine große Datei (mehrere hundert MB, höchstens 512) und ein kurzes Video zurecht.
 - **Mac:** drei Notizen „Mac alt 1“ bis „Mac alt 3“. Sie verschwinden beim Beitritt; das ist der Test.
 
 Beide Rechner im selben WLAN oder Netz, kein Gast-WLAN. Unter Windows muss das Netz als „Privates
@@ -224,24 +241,24 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   jemand sagt; entferne ihn dort und fange von vorn an.
 - **Gesehen:** 1 ☐  2 ☐  3 ☐  4 ☐  5 ☐  6 ☐  beim Beenden: ☐  ____________________
 
-### ★ 11. Änderungen gehen in beide Richtungen
+### 11. Änderungen gehen in beide Richtungen
 
 - **Tun:** Am PC eine Notiz „Vom PC“ schreiben und schließen, am Mac eine „Vom Mac“ mit einem Foto. Dann am
   Mac eine Notiz vom PC ergänzen, am PC eine löschen, am Mac eine Person ändern.
 - **Zu sehen:** Alles ist nach wenigen Sekunden drüben, auch das Foto und die Löschung (Papierkorb).
 - **Gesehen:** PC → Mac ☐  Mac → PC ☐  nach etwa ____ Sekunden
 
-### 12. Eine offene Notiz warnt
+### ★ 12. Gleichzeitig in derselben Notiz tippen
 
-- **Tun:** Am PC eine Notiz öffnen und offen lassen, einmal auch in einem eigenen Fenster. Dieselbe Notiz
-  am Mac ändern.
-- **Zu sehen:** Am PC der Hinweis „Auf einem anderen Gerät geändert. Schließe die Notiz und öffne sie
-  neu, bevor du weiterschreibst.“ Nach dem Schließen und Öffnen steht der neue Text da. Beim
-  Schreiben in einer Notiz, die sonst niemand ändert, erscheint der Hinweis **nicht**.
-- **Und die Historie:** Ergänze am Mac in der am PC offenen Notiz eine Zeile und schreibe am PC gleich
-  weiter. Die Zeile verschwindet (bekannt, siehe Teil A). In der Historie der Notiz gibt es auf beiden
-  Rechnern einen Stand, der sie zeigt.
-- **Gesehen:** Hauptfenster ☐  eigenes Fenster ☐  Zeile in der Historie ☐  ____________________
+- **Tun:** Die Notiz „Gemeinsam“ auf **beiden** öffnen. Am PC in den ersten Absatz schreiben und
+  gleichzeitig am Mac in den vierten, je ein bis zwei Sätze. Dann eine Sekunde nichts tun. Danach noch einmal,
+  und am Mac dabei einen Buchstaben mit Akzent über die gehaltene Taste (`e` halten, `é` wählen) und ein
+  Emoji eingeben (Mac: Globus-Taste oder `ctrl` + `⌘` + Leertaste, Windows: `Windows` + `.`).
+- **Zu sehen:** Etwa eine Sekunde nach deinem letzten Tastendruck erscheint der Text vom anderen Gerät in
+  der offenen Notiz, ohne Neuladen. Oben rechts steht kurz „Auf <Name des anderen Geräts> geändert“. Dein
+  Cursor bleibt, wo er war, die Seite springt nicht, und dein eigener Text ist vollständig. Am Ende steht
+  auf beiden dasselbe. Mit `Strg`/`⌘` + `Z` nimmst du nur deine eigenen Eingaben zurück.
+- **Gesehen:** PC ☐  Mac ☐  Cursor bleibt ☐  Akzent und Emoji ☐  Rückgängig ☐  ____________________
 
 ### 13. Prüfen lassen
 
@@ -250,21 +267,81 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   Ergebnis. Während der Prüfung kannst du schreiben, ohne dass es stockt.
 - **Gesehen:** ☐  ______________________________
 
-### 14. Beenden, während Anhänge kommen
+### ★ 14. Großer Anhang, während die Notiz offen ist
 
-- **Tun:** Am PC eine Notiz mit einer neuen Datei von mehreren hundert MB anlegen. Während sie
-  übertragen wird, am Mac Weile ganz beenden, zehn Sekunden warten, neu starten.
-- **Zu sehen:** Am PC „Überträgt Anhänge an …“, am Mac „Lädt Anhänge von …“, bis die Datei da ist. So
-  lange zeigt der Anhang am Mac einen Fehler (ein „wird geladen“ gibt es
-  erst ab Etappe 4). Nach dem Neustart geht es von selbst weiter; danach die Notiz schließen und neu
-  öffnen, dann öffnet sich die Datei.
-- **Gesehen:** ☐  Größe ____ MB, Dauer etwa ____
+- **Tun:** „Gemeinsam“ auf beiden offen lassen. Am PC ein Foto, eine PDF-Datei, das Video und die große
+  Datei hineinziehen. Am Mac währenddessen weiter oben in der Notiz schreiben. Solange die große Datei
+  übertragen wird, am Mac Weile ganz beenden, zehn Sekunden warten, neu starten und die Notiz öffnen.
+- **Zu sehen:** Am Mac steht anstelle einer Datei, die noch fehlt, „Fehlt hier noch. Gerade werden Dateien
+  von „…“ geladen …“, und „Öffnen“ geht noch nicht. Kommt sie an, erscheint sie von selbst, ohne dass die
+  Zeile wegspringt, in der du schreibst. Nach dem Neustart geht es von selbst weiter. Am Ende sind Foto
+  und PDF in der Notiz zu sehen, die große Datei lässt sich öffnen, und das **Video spielt ab** und lässt
+  sich vorspulen, auf beiden Rechnern. (Unter Linux ließ es sich in der Notiz nicht abspielen.)
+- **Gesehen:** Hinweis ☐  erscheint von selbst ☐  Neustart ☐  Video PC ☐  Video Mac ☐  Dauer etwa ____
 
 ---
 
-## Teil D: Alltag
+## Teil D: Zwei Fassungen und Löschfragen
 
-### ★ 15. MacBook zuklappen, zehn Minuten
+„Pausieren“ in der Ansicht „Sync“ steht hier für „die Geräte sind gerade nicht verbunden“.
+
+### ★ 15. Dieselbe Stelle auf zwei Geräten geändert
+
+- **Tun:** Am PC „Pausieren“ ankreuzen. In „Gemeinsam“ auf beiden **denselben** Absatz verschieden
+  ändern, dazu nur am PC den ersten und nur am Mac den letzten. Pause beenden, warten, bis beide
+  „Abgeglichen“ zeigen.
+- **Zu sehen:** Die Änderungen am ersten und letzten Absatz stehen auf beiden, ohne Frage. Am strittigen Absatz ist
+  rechts eine Markierung, oben in der Notiz steht „1 Stelle auf zwei Geräten geändert“ mit „Ansehen“, am Zeichen in
+  der Kopfzeile eine 1. „Ansehen“ zeigt beide Fassungen mit Gerät und Uhrzeit, Unterschiede sind
+  hervorgehoben.
+- **Und dann:** Vor dem Wählen am PC in dem Absatz noch ein Wort tippen: Die Frage bleibt. Dann auf **einem**
+  Gerät bei der Fassung des anderen „Diese Fassung nehmen“.
+- **Zu sehen:** Nach wenigen Sekunden steht auf beiden die gewählte Fassung, und Markierung, Zeile und Zahl sind auf
+  beiden weg. Die andere Fassung steht in der Historie der Notiz.
+- **Gesehen:** Frage auf beiden ☐  Wahl gilt auf beiden ☐  Historie ☐  ____________________
+
+### ★ 16. Endgültig gelöscht und zugleich geändert
+
+- **Tun:** Zwei Notizen „Bleibt“ und „Geht“ anlegen und warten, bis sie auf beiden sind. Am PC „Pausieren“. Am PC
+  beide in den Papierkorb legen und dort „Endgültig löschen …“, am Mac in beiden etwas ergänzen. Pause beenden.
+- **Zu sehen:** Auf beiden meldet Weile unten, dass etwas endgültig gelöscht und unabhängig davon
+  geändert wurde, und fragt „Behalten“ oder „Endgültig löschen …“. Es geht kein Dialog von selbst auf. Unter „Sync“ steht
+  beides unter „Zu entscheiden“. Der PC kennt die Titel nicht mehr und schreibt „Notiz ohne Titel“.
+- **Und dann:** Am Mac „Bleibt“ öffnen und oben „Behalten“ wählen, „Geht“ endgültig löschen.
+- **Zu sehen:** „Bleibt“ ist auf beiden da, mit der Ergänzung vom Mac. „Geht“ gibt es nirgends mehr. Beide Geräte
+  sagen, was entschieden wurde, und die Zahl am Zeichen ist weg.
+- **Gesehen:** Frage PC ☐  Frage Mac ☐  „Bleibt“ auf beiden ☐  „Geht“ weg ☐  ____________________
+
+### ★ 17. Notiz in einem eigenen Fenster
+
+- **Tun:** Am PC „Gemeinsam“ mit dem Knopf „In neuem Fenster öffnen“ öffnen, am Mac im Hauptfenster. Schritt 12
+  kurz wiederholen, dann Schritt 15 (nur den strittigen Absatz) und im Notizfenster wählen. Danach im Notizfenster ein Wort
+  tippen und das Fenster sofort schließen. Am Mac dasselbe mit vertauschten Rollen.
+- **Zu sehen:** Alles wie im Hauptfenster: Text vom anderen Gerät kommt an, die Frage und der Dialog erscheinen. Foto
+  und PDF sind zu sehen, „Öffnen“ geht. Das zuletzt getippte Wort ist da.
+- **Gesehen:** PC ☐  Mac ☐  letztes Wort da ☐  ____________________
+
+### 18. Papierkorb und Personen
+
+- **Tun:** Eine Notiz auf beiden öffnen. Am Mac darin schreiben, ohne aufzuhören, am PC sie in den Papierkorb
+  legen. Danach eine Person auf beiden öffnen, am PC die Firma und am Mac die Position eintragen, gleichzeitig.
+- **Zu sehen:** Die Notiz kommt zurück, und am PC steht „„…“ ist aus dem Papierkorb zurück: auf … geändert
+  oder wiederhergestellt.“ mit „Öffnen“. Bei der Person stehen beide Angaben auf beiden.
+- **Gesehen:** Notiz zurück ☐  Person ☐  ____________________
+
+### 19. Zwei Notizen zu einem Termin
+
+- **Tun:** Nur wenn du einen Kalender abonnieren magst: auf einem Gerät unter „Einstellungen → Kalender“ hinzufügen und warten,
+  bis das andere die Termine zeigt (dort „Jetzt abrufen“; von selbst dauert es bis zu einer halben Stunde). Am PC „Pausieren“, auf
+  beiden zum selben Termin eine Notiz anlegen und etwas hineinschreiben, Pause beenden.
+- **Zu sehen:** In beiden Notizen steht oben „Zu diesem Termin gibt es 2 Notizen“, und „Ansehen“ führt zur anderen.
+- **Gesehen:** ☐  ______________________________
+
+---
+
+## Teil E: Alltag
+
+### ★ 20. MacBook zuklappen, zehn Minuten
 
 - **Tun:** Mac zuklappen. Am PC eine Notiz schreiben. Nach zehn Minuten aufklappen und nichts anfassen.
 - **Zu sehen:** Am PC nach höchstens etwa einer halben Minute „… nicht erreichbar“. Nach dem Aufklappen
@@ -272,7 +349,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   am Mac.
 - **Gesehen:** „nicht erreichbar“ nach ____ s ☐  wieder verbunden nach ____ s ☐
 
-### ★ 16. Anderes WLAN und zurück
+### 21. Anderes WLAN und zurück
 
 - **Tun:** Den Mac in ein anderes Netz bringen (z. B. Hotspot am Telefon), dort etwas schreiben, nach ein
   paar Minuten zurück ins alte WLAN.
@@ -280,13 +357,13 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   noch einmal nach dem lokalen Netzwerk, notiere das.
 - **Gesehen:** ☐  wieder verbunden nach ____ s
 
-### ★ 17. Beide neu starten
+### ★ 22. Beide neu starten
 
 - **Tun:** Beide Rechner neu starten, erst den einen, dann den anderen, „Weile Test“ öffnen.
 - **Zu sehen:** Beide verbinden sich ohne Code. Keine neue Abfrage zu Firewall, Netz oder Schlüsselbund.
 - **Gesehen:** PC ☐  Mac ☐  Abfragen: ______________________________
 
-### 18. Autostart
+### 23. Autostart
 
 - **Tun:** Auf beiden „Einstellungen → Beim Anmelden starten“ einschalten, neu anmelden, Weile **nicht**
   selbst öffnen. Auf dem einen Gerät etwas ändern.
@@ -294,7 +371,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   Abfrage des Schlüsselbunds, notiere sie.
 - **Gesehen:** PC ☐  Mac ☐  ______________________________
 
-### 19. Mac: Schlüsselbund gesperrt
+### 24. Mac: Schlüsselbund gesperrt
 
 - **Tun:** Weile am Mac ganz beenden. Im Terminal `security lock-keychain` eingeben, dann „Weile Test“
   öffnen. Fragt macOS nach dem Kennwort, zuerst **abbrechen**. Danach unter „Sync“ „Erneut versuchen“ und
@@ -305,29 +382,26 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 - **Gesehen:** ☐  ______________________________
 - Unter Windows gibt es dazu nichts zu tun: Der Speicher dort ist mit der Anmeldung offen.
 
-### 20. Pause
+### 25. Pause
 
 - **Tun:** Am PC „Pausieren“ ankreuzen, auf beiden etwas schreiben, nach einer Minute die Pause beenden.
 - **Zu sehen:** In der Pause kommt nichts an, am Mac steht „nicht erreichbar“. Danach kommt alles nach,
   ohne Code.
-- **Dasselbe mit einer Löschung:** In der nächsten Pause am PC eine Notiz in den Papierkorb legen und dort
-  „Endgültig löschen …“, am Mac dieselbe Notiz ergänzen, Pause beenden. Auf beiden steht dann „Eine Notiz
-  wurde auf einem Gerät endgültig gelöscht und auf dem anderen weiter bearbeitet. …“, darüber weiter
-  „Abgeglichen“; die Prüfung aus Schritt 13 sagt „Alles gleich“. Die Notiz gibt es nur noch am Mac.
-- **Gesehen:** ☐  Löschung: ☐  ______________________________
+- **Gesehen:** ☐  ______________________________
 
-### 21. Aussehen und Sprache
+### 26. Aussehen und Sprache
 
 - **Tun:** Die Ansicht „Sync“ und den Dialog „Mit einem Gerät verbinden …“ (bis vor „Weiter“) auf beiden
-  Rechnern ansehen: hell, dunkel, Deutsch, Englisch, und einmal in einem schmalen Fenster.
+  Rechnern ansehen: hell, dunkel, Deutsch, Englisch, und einmal in einem schmalen Fenster. Dasselbe mit dem
+  Dialog aus Schritt 15.
 - **Zu sehen:** Alles ist lesbar, nichts abgeschnitten, das Zeichen in der Kopfzeile bricht nicht um.
 - **Gesehen:** PC ☐  Mac ☐  ______________________________
 
 ---
 
-## Teil E: Bibliothek wechseln und zurückholen
+## Teil F: Bibliothek wechseln und zurückholen
 
-### ★ 22. Sicherung zurückspielen und wieder verbinden
+### 27. Sicherung zurückspielen und wieder verbinden
 
 - **Tun:** Am Mac „Backups → Jetzt sichern“. Dann am Mac eine Notiz „Nach der Sicherung“ schreiben und
   warten, bis sie am PC ist. Am Mac die eben gemachte Sicherung zurückspielen. Danach am Mac „Sync
@@ -342,7 +416,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   der neue bleibt verbunden.
 - **Gesehen:** Warnung ☐  Notiz zurück ☐  alter Eintrag entfernt ☐
 
-### 23. Zu einer anderen Bibliothek und zurück
+### 28. Zu einer anderen Bibliothek und zurück
 
 - **Tun:** Am Mac unter „Speicherort“ „Bibliothek aus Sicherung anlegen …“, die neue in einen leeren Ordner.
   Ansehen. Dann „Andere Bibliothek öffnen …“ und die bisherige wählen.
@@ -354,7 +428,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   „anderen Rechner“; nach „Trotzdem öffnen“ verbinden sich beide ebenso von selbst.
 - **Gesehen:** ☐  mit Rückfrage ☐  ______________________________
 
-### 24. Bibliothek verschieben
+### 29. Bibliothek verschieben
 
 - **Tun:** Am Mac „Speicherort → Verschieben …“ in einen anderen Ordner.
 - **Zu sehen:** Sync läuft danach weiter, ohne Code.
@@ -362,9 +436,9 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ---
 
-## Teil F: Trennen
+## Teil G: Trennen
 
-### ★ 25. Gerät entfernen und mit neuem Schlüssel zurück
+### ★ 30. Gerät entfernen und mit neuem Schlüssel zurück
 
 - **Tun:** Am PC beim Mac „Entfernen …“ → „Ja, entfernen“. Den Mac ansehen. Dann am PC „Gerät
   hinzufügen“ und am Mac „Wieder verbinden …“ (oder „Mit einem Gerät verbinden …“).
@@ -372,7 +446,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   Verbund entfernt wurde. Nach dem neuen Code sind beide wieder verbunden; ersetzt wird nichts.
 - **Gesehen:** ☐  ______________________________
 
-### 26. Neuer Schlüssel von Hand
+### 31. Neuer Schlüssel von Hand
 
 - **Tun:** Am Mac „Sync → Erweitert → Neuen Schlüssel erzeugen …“ und bestätigen. Eine Minute warten. Dann
   am PC „Gerät hinzufügen“, am Mac „Mit einem Gerät verbinden …“ → PC → „Wieder verbinden“, Code auf
@@ -382,14 +456,14 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   den alten Eintrag entfernst.
 - **Gesehen:** ☐  ______________________________
 
-### 27. Verlassen, wenn der andere da ist
+### 32. Verlassen, wenn der andere da ist
 
 - **Tun:** Beide Geräte sind verbunden. Am Mac „Verbund verlassen …“ → „Ja, verlassen“.
 - **Zu sehen:** Sync ist am Mac aus, die Notizen bleiben. Am PC verschwindet der Mac nach wenigen Sekunden
   von selbst.
 - **Gesehen:** ☐  ______________________________
 
-### 28. Verlassen, wenn der andere aus ist
+### 33. Verlassen, wenn der andere aus ist
 
 - **Tun:** Am Mac „Sync einschalten“, am PC „Gerät hinzufügen“, am Mac „Mit einem Gerät verbinden …“ → PC →
   „Wieder verbinden“, Code auf beiden bestätigen, bis „Abgeglichen“ dasteht. Dann am PC Weile ganz
@@ -409,12 +483,14 @@ Weile schreibt **keine Protokolldatei**. Schick stattdessen:
 2. Den Text unter **„Einzelheiten“** in der Ansicht „Sync“ oder im Dialog, von beiden Geräten.
 3. Ein **Bildschirmfoto** der Ansicht „Sync“. Achtung: Nach einer Prüfung mit Abweichungen stehen dort
    Titel von Notizen, unter „Geräte“ die Namen deiner Rechner.
-4. Nach einer Prüfung mit Abweichungen: **„Diagnose speichern …“**. Die Datei `weile-sync-<Zahl>.json`
+4. **Fehlt Text oder steht der falsche da:** Bildschirmfotos derselben Notiz auf beiden Geräten und ihrer
+   Historie. Lass die Notiz danach, wie sie ist.
+5. Nach einer Prüfung mit Abweichungen: **„Diagnose speichern …“**. Die Datei `weile-sync-<Zahl>.json`
    liegt im Zielordner für Exporte (sonst „Downloads“). Sie enthält Kennungen, Prüfwerte und Zahlen,
    keinen Text, keine Titel und keine Schlüssel.
-5. Falls es um gekoppelte oder doppelte Geräte geht: `device.json` aus dem Ordner von „Weile Test“ (siehe
+6. Falls es um gekoppelte oder doppelte Geräte geht: `device.json` aus dem Ordner von „Weile Test“ (siehe
    „Frisch anfangen“). Darin stehen nur Kennungen und Zähler.
-6. Stürzt Weile ab: am Mac der Bericht aus „Konsole → Absturzberichte“, unter Windows der Eintrag aus
+7. Stürzt Weile ab: am Mac der Bericht aus „Konsole → Absturzberichte“, unter Windows der Eintrag aus
    „Ereignisanzeige → Windows-Protokolle → Anwendung“. Beide stammen vom System und können Pfade mit
    deinem Benutzernamen enthalten; sieh sie vorher durch.
 

@@ -401,8 +401,8 @@ preview the view says that sync is only available in the desktop app.
   their cards. While attachment files are still on their way, both devices say so ("Sending attachments
   to …", "Loading attachments from …") instead of "Synced". Below it: what waits for a decision
   ("To decide" lists the places under the name of their note or person, in the order of the note; a click opens it there.
-  Questions about deletions come first and are answered right in the list; an open one is not a difference). A permanent notice says that this is a test version and that the same note must not be
-  edited on both devices at once.
+  Questions about deletions come first and are answered right in the list; an open one is not a difference). A permanent notice says that this is a test version, to be tried with a test
+  library only.
 - **Changed on two devices:** a mark at the right edge of the block, a button "Choose version" at the title or person
   field, and in the toolbar of the note (beside the name of a person) "2 places changed on two devices" with "View", in little
   space only "2 places" on the button. Its place is always kept free and the toolbar never wraps, so the text does not move;

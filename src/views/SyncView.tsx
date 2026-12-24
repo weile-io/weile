@@ -108,7 +108,7 @@ export function SyncView({ api, now = Date.now, onConnect = () => {}, onOpenConf
     <>
       <p className="wl-notice wl-sync__test" role="note">
         <span>
-          {t('Testversion: Bearbeite dieselbe Notiz nicht auf beiden Geräten gleichzeitig. Eine offene Notiz überschreibt sonst Änderungen vom anderen Gerät.')}
+          {t('Testversion: Probiere den Sync nur mit einer Testbibliothek aus, nicht mit deinen echten Notizen.')}
         </span>
       </p>
       <p className={`wl-sync__line wl-sync__line--${line.kind}`}>

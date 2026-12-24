@@ -1537,7 +1537,8 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
     superseded by typing. For a title, a first version puts the version shown back to the old title and the input
     builds on it, because a version without `bases` would also claim the date. An unreadable mark is still an error.
 - **Deleting a block with an open conflict, and undo (`Object::undo`, stage 4):** the deletion names all heads, so it
-  decides the conflict for all devices; if the other device answers "keep", only the variant it edited itself stays.
+  decides the conflict for all devices; if the other device answers "keep", only the variants stay that
+  it wrote itself without knowing the deletion.
   Undo brings the conflict back: if only deletions are heads and the reinserted block equals what merging the live bases
   of one of them shows, one version per distinct result of a choice is written, each naming the deletions, the shown one
   last. The versions hold what choosing that head would give (`fields::chosen`), not what the head stores; otherwise a
@@ -1838,7 +1839,7 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   one that arrives after an unequal comparison starts the quiet period again (`FilesArrived` tells
   the checking side). `resync_all` resends everything both ways, then `check_now`.
   `CheckReport::diagnostic_json` has IDs and check values only. Stage 3 of the repair ("take
-  <device>'s state") is stage 4.
+  <device>'s state") is not built (OPEN_ITEMS 2m).
 - **Node:** `start(config) -> Running` with `status() -> Vec<PeerStatus>`, `remove_peer`, `leave`,
   `allow_pairing`, `pair_with`, `pairing_requests`, `connect`, `check_now`, `resync_all`,
   `last_report`, `notify_changed` (the app does not call it; the 250 ms poll is enough),
@@ -1893,8 +1894,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
 
 ### 6.21c Sync between devices (stage 3b: in the app, 22.12.2026, unreleased)
 
-Sync can be used, but **only in DEV and TEST builds** (`Env::sync_available`): notes open in an
-editor are not protected yet (stage 4). In PROD the node never starts, nothing listens, there is no
+Sync can be used, but **only in DEV and TEST builds** (`Env::sync_available`), until it has passed the
+test on real devices. Open notes are protected since stage 4 (6.21d). In PROD the node never starts, nothing listens, there is no
 menu item or view, `sync_status` only says "not available" and every other `sync_*` command fails.
 Plan: [docs/superpowers/plans/2026-12-21-sync-etappe-3b-app.md](superpowers/plans/2026-12-21-sync-etappe-3b-app.md);
 checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md 7c6.
@@ -1990,7 +1991,8 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   If the state was only loaded, a block that differs from its `before` is left alone too, whatever the dirty flag said:
   nothing has confirmed it yet. The answer to a save, in contrast, already accounts for everything that was sent.
   It also waits while something is dragged (a drop inserts the old copy) and while a menu or an input field of the editor is
-  open (`isBusy`). Changes from the task list wait with it, so that foreign text always comes first.
+  open (`isBusy`). A suggestion menu counts only while it is really shown: after ":" BlockNote reports one that never appears,
+  and nothing would arrive until the cursor left the line. Changes from the task list wait with it, so that foreign text always comes first.
 - **Raw form.** BlockNote adds defaults when it shows a block. What is sent is the form the library has, plus what was edited
   here (`toSend`); otherwise notes stored without defaults would return `merged` on every save.
 - **Saves run one after the other.** Only the answer tells the next save its base. Exception: closing the window while one
