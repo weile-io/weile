@@ -1006,6 +1006,10 @@ describe('Derselbe Text', () => {
     expect((await view(file('attachment:1', 'a.png', 'image'), file('attachment:2', 'a.png', 'image'), file('attachment:0', 'c.png', 'image'))).map((s) => s.image)).toEqual(['attachment:2', 'attachment:1']);
     const table = (rows: number): BlockJson => ({ id: 'a', type: 'table', props: { textColor: 'default' }, content: { type: 'tableContent', rows: Array.from({ length: rows }, () => ({ cells: [[], []] })) }, children: [] }) as unknown as BlockJson;
     expect((await view(table(1), table(2), table(3))).map((s) => [s.text, s.notes])).toEqual([['', ['Größe: 2 Zeilen, 2 Spalten']], ['', ['Größe: 1 Zeile, 2 Spalten']]]);
+    // Ein Absatz hat weder Größe noch Kopfzeile: Seine Fassung nennt sie auch nicht als fehlend.
+    const [one, other] = await notes(table(1), p('a', 'b'), p('a', 'c'));
+    expect([one, other].flat().filter((n) => n.includes('ohne'))).toEqual([]);
+    expect([one, other].flat()).toEqual(expect.arrayContaining(['Art: Tabelle', 'Größe: 1 Zeile, 2 Spalten']));
   });
 
   it('nur Leerzeichen, und was sich gar nicht zeigen lässt: nie zwei gleiche Fassungen', async () => {
