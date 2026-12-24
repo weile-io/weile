@@ -169,6 +169,8 @@ fn app_with(env: Env, net: Net) -> App {
                 crate::append_blocks,
                 crate::archive_closed_tasks,
                 crate::set_setting,
+                super::super::attachment_state,
+                crate::calendar::event_note_siblings,
                 crate::open_doc_window,
                 crate::show_in_main,
                 super::super::sync_conflicts,
@@ -638,6 +640,84 @@ fn conflicts_are_shown_and_chosen_by_command() {
     assert_eq!(x.load()["blocks"][0]["content"], text("von B"));
     let e = note("sync_resolve_conflict", choice, library).unwrap_err();
     assert_eq!(e["kind"], "settled");
+}
+
+/// Auch das Notizfenster fragt danach; ohne anderes Gerät fehlt die Datei einfach, und ein Pfad ist kein Anhang.
+#[test]
+fn attachment_state_by_command() {
+    let app = app(TestHooks::default());
+    let hash = {
+        let store = app.store();
+        let mut s = store.lock().unwrap();
+        let added = s.add_attachment("a.txt", "", b"Inhalt", crate::now());
+        added.unwrap().attachment.hash
+    };
+    let ask = |hash: &str| {
+        let args = serde_json::json!({ "hash": hash });
+        app.invoke_in("doc-1", "attachment_state", args, None)
+    };
+    let state = |present, source: Value, device: Value| serde_json::json!({"present": present, "source": source, "device": device});
+    let there = ask(&hash).unwrap();
+    assert_eq!(there, state(true, Value::Null, Value::Null));
+    let path = app.store().lock().unwrap().attachment_path(&hash);
+    std::fs::remove_file(path.unwrap().1).unwrap();
+    let lone = state(false, Value::Null, Value::Null);
+    assert_eq!(ask(&hash).unwrap(), lone);
+    assert_eq!(ask(&"0".repeat(64)).unwrap(), lone); // ohne Metadaten
+    let peer = SyncPeer {
+        device_id: "dev-b".into(),
+        name: "Mac".into(),
+        fingerprint: "b".repeat(64),
+        address: String::new(),
+        acked: Default::default(),
+        last_seen: None,
+        last_sync: None,
+        last_error: String::new(),
+        app_version: String::new(),
+        schema_version: 18,
+        paired_at: 1,
+        last_check: None,
+    };
+    app.store().lock().unwrap().add_sync_peer(&peer).unwrap();
+    // Gekoppelt, aber der Abgleich ist aus: Es kommt nichts.
+    let off = state(false, "nowhere".into(), "Mac".into());
+    assert_eq!(ask(&hash).unwrap(), off);
+    for bad in ["../../weile.db", "", "a"] {
+        assert!(ask(bad).is_err(), "{bad}");
+    }
+}
+
+/// Auch aus dem Notizfenster; was im Papierkorb liegt, zählt nicht.
+#[test]
+fn event_note_siblings_by_command() {
+    let app = app(TestHooks::default());
+    let (a, b, other) = {
+        let store = app.store();
+        let mut s = store.lock().unwrap();
+        let url = "https://example.org/k.ics";
+        let cal = s.add_calendar("Arbeit", url, crate::now()).unwrap().id;
+        let mut note = |title: &str, instance: i64| {
+            let id = s.create_topic(crate::now(), TZ, title).unwrap().id;
+            s.link_event_note(&cal, "serie", instance, &id, crate::now())
+                .unwrap();
+            id
+        };
+        (note("A", 0), note("B", 0), note("Nächste Woche", 7))
+    };
+    let ask = |id: &str| {
+        let args = serde_json::json!({ "id": id });
+        let list = app.invoke_in("doc-1", "event_note_siblings", args, None);
+        let list = list.unwrap();
+        let of = |m: &Value| (m["id"].clone(), m["title"].clone());
+        list.as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(ask(&a), [(b.as_str().into(), "B".into())]);
+    assert_eq!(ask(&b), [(a.as_str().into(), "A".into())]);
+    assert_eq!(ask(&other), []);
+    let store = app.store();
+    store.lock().unwrap().trash(&a, crate::now()).unwrap();
+    assert_eq!(ask(&b), []);
+    assert_eq!(ask(&a), []);
 }
 
 #[test]

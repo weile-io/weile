@@ -11,6 +11,7 @@ import {
   type BlockJson,
   type TaskEdit,
   type Attachment,
+  type AttachmentState,
   type Calendar,
   type CalendarEvent,
   type MailConfig,
@@ -32,6 +33,7 @@ import {
   type SyncNotice,
   type SyncObject,
   type SyncPairingEnd,
+  type SyncPeerView,
   type SyncStatus,
   type Task,
 } from './types';
@@ -200,6 +202,8 @@ export interface MemoryApiExtras {
      * Antwort auf eine Löschfrage; `true` bringt auch zurück, was hier nicht zu sehen war, `false` löscht.
      */
     decidedThere: (id: string, keep?: boolean) => void;
+    /** Die Datei dieses Anhangs fehlt hier, bis `attachmentArrived` sie bringt. */
+    attachmentAway: (hash: string) => void;
     attachmentArrived: (hash: string) => void;
     /** Was neben einer Eingabe wählbar blieb, ältestes zuerst. */
     conflicts: MemoryConflict[];
@@ -398,7 +402,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const openDocuments = new Map<string, number>();
   const calendars: Calendar[] = [];
   const calendarEventList: Omit<CalendarEvent, 'noteId'>[] = [];
-  const eventNotes = new Map<string, string>();
+  /** Je Termin alle Notizen dazu; im Kalender zählt die erste, die nicht im Papierkorb liegt. */
+  const eventNotes = new Map<string, string[]>();
+  const liveNotes = (key: string) => (eventNotes.get(key) ?? []).filter((id) => docs.get(id)?.meta.deletedAt === null);
   const eventKey = (c: string, uid: string, instance: number) => `${c}|${uid}|${instance}`;
   // Mail-Eingang: Die Vorschau kann keinen Server erreichen; Einstellungen werden nur gemerkt.
   const emptyMailConfig = (): MailConfig => ({ enabled: false, host: '', port: 993, username: '', allowedSenders: [] });
@@ -448,6 +454,17 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   };
   // Anhänge der Browser-Vorschau: Inhalt im Speicher, angezeigt über Blob-URLs.
   const attachments = new Map<string, { file: Blob; attachment: Attachment; objectUrl?: string }>();
+  /** Bekannt, aber die Datei ist noch nicht hier. */
+  const filesAway = new Set<string>();
+  /** Wie `Manager::file_source`. */
+  const attachmentState = (hash: string): AttachmentState => {
+    const present = attachments.has(hash) && !filesAway.has(hash);
+    const peers = sync?.available ? sync.peers : [];
+    if (present || !peers.length) return { present, source: null, device: null };
+    const away = (p: SyncPeerView) => !p.connected && p.paused === null && (p.problem === null || p.problem === 'unreachable');
+    const source = !sync!.running || sync!.removedHere ? 'nowhere' : peers.some((p) => p.connected && p.fetchingFiles) ? 'loading' : peers.some(away) ? 'away' : 'nowhere';
+    return { present, source, device: peers.length === 1 ? peers[0].name.trim() || null : null };
+  };
   const fakeHash = async (bytes: ArrayBuffer) => {
     if (globalThis.crypto?.subtle) {
       const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -1156,13 +1173,17 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     attachmentUrl(url: string) {
       const hash = url.startsWith('attachment:') ? url.slice('attachment:'.length) : null;
-      const e = hash ? attachments.get(hash) : undefined;
+      const e = hash && !filesAway.has(hash) ? attachments.get(hash) : undefined;
       if (!e) return url;
       if (!e.objectUrl) e.objectUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(e.file) : `blob:vorschau/${hash}`;
       return e.objectUrl;
     },
+    async attachmentState(hash: string) {
+      calls.push(`attachmentState:${hash}`);
+      return attachmentState(hash);
+    },
     async openAttachment(hash: string) {
-      const e = attachments.get(hash);
+      const e = filesAway.has(hash) ? undefined : attachments.get(hash);
       if (!e) throw new Error(t('Anhang nicht gefunden'));
       calls.push(`openAttachment:${e.attachment.name}`);
       window.open(api.attachmentUrl(`attachment:${hash}`), '_blank');
@@ -1417,16 +1438,19 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
           .filter((e) => e.startAt < to && (e.endAt > from || (e.endAt === e.startAt && e.startAt >= from)))
           .sort((a, b) => a.startAt - b.startAt || a.summary.localeCompare(b.summary))
           .map((e) => {
-            const note = eventNotes.get(eventKey(e.calendarId, e.uid, e.instance));
-            const live = note !== undefined && docs.get(note)?.meta.deletedAt === null;
-            return { ...e, noteId: live ? note! : null };
+            return { ...e, noteId: liveNotes(eventKey(e.calendarId, e.uid, e.instance))[0] ?? null };
           }),
       );
     },
     async linkEventNote(calendarId, uid, instance, documentId) {
       if (!docs.has(documentId)) throw new Error(`Nicht gefunden: Dokument ${documentId}`);
-      eventNotes.set(eventKey(calendarId, uid, instance), documentId);
+      const key = eventKey(calendarId, uid, instance);
+      eventNotes.set(key, [...new Set([...(eventNotes.get(key) ?? []), documentId])]);
       emit('calendar-changed');
+    },
+    async eventNoteSiblings(id) {
+      const events = [...eventNotes.keys()].map(liveNotes).filter((notes) => notes.includes(id));
+      return [...new Set(events.flat())].filter((other) => other !== id).map((other) => clone(metaOf(get(other))));
     },
     onCalendarChanged: (h) => subscribe('calendar-changed', h),
     async mailInboxInfo() {
@@ -1620,7 +1644,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       foreignPerson,
       foreignPurge,
       decidedThere,
-      attachmentArrived: (hash: string) => attachmentHandlers.forEach((h) => h(hash)),
+      attachmentAway: (hash: string) => void filesAway.add(hash),
+      attachmentArrived: (hash: string) => {
+        filesAway.delete(hash);
+        attachmentHandlers.forEach((h) => h(hash));
+      },
       conflicts,
       failNextSave: () => void (failNext = true),
     },

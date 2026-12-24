@@ -7,7 +7,8 @@ import { flushAll, lostTexts } from './pendingSaves';
 export const unsavedText = () =>
   t('Deine letzte Eingabe ließ sich nicht speichern. Damit sie nicht verloren geht, kannst du erst wählen, wenn das Speichern wieder gelingt.');
 
-export const questionTitle = ({ question: { title, target } }: PurgeQuestionView) => title.trim() || (target.kind === 'person' ? t('Person ohne Namen') : t('Notiz ohne Titel'));
+export const objectTitle = (title: string, kind: SyncObject['kind']) => title.trim() || (kind === 'person' ? t('Person ohne Namen') : t('Notiz ohne Titel'));
+export const questionTitle = ({ question: { title, target } }: PurgeQuestionView) => objectTitle(title, target.kind);
 
 /** „hier, dort und auf Mac“: wo es geändert wurde. */
 function editedWhere({ question, deletedBy, editedBy }: PurgeQuestionView): string {
@@ -82,6 +83,8 @@ const read = (api: WeileApi, { kind, id }: SyncObject) => (kind === 'person' ? a
 
 export const isTrashed = async (api: WeileApi, target: SyncObject) => (await read(api, target)).deletedAt !== null;
 
+export const NOT_FOUND = /Nicht gefunden: |Not found: /;
+
 /** `null`: lässt sich nicht sagen. War es hier nicht zu sehen, kann „Behalten“ gelten und die Übertragung noch fehlen. */
 export async function wasKept(api: WeileApi, { question: { target, deletionUid, presentHere } }: PurgeQuestionView): Promise<boolean | null> {
   const mine = own.get(api)?.get(deletionUid);
@@ -90,6 +93,6 @@ export async function wasKept(api: WeileApi, { question: { target, deletionUid, 
     await read(api, target);
     return true;
   } catch (e) {
-    return presentHere && /Nicht gefunden: |Not found: /.test(String(e)) ? false : null;
+    return presentHere && NOT_FOUND.test(String(e)) ? false : null;
   }
 }

@@ -2,6 +2,8 @@
 // Dialog aufgeht, und sein Rahmen.
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import type { DocumentMeta } from '../api/types';
+import { documentWhen } from '../editor/docLinkStore';
 import { unsavedText } from '../lib/questions';
 import { errorText } from '../lib/sync';
 import { t, tn } from '../i18n';
@@ -106,20 +108,44 @@ export function Opening<T>({ title, shown, onClose, children }: { title: string;
   );
 }
 
+interface LineProps {
+  conflicts: number;
+  onConflicts: (target: null) => void;
+  question: boolean;
+  onQuestion: () => void;
+  /** Die anderen Notizen zum selben Termin. */
+  eventNotes?: DocumentMeta[];
+  onOpen?: (id: string) => void;
+}
+
 /**
- * In der Kopfzeile der Notiz oder Person: was dort zu entscheiden ist. Der Platz ist immer frei gehalten, damit nichts rückt,
+ * In der Kopfzeile der Notiz oder Person: was dort zu entscheiden ist, sonst die Notizen zum
+ * selben Termin. Der Platz ist immer frei gehalten, damit nichts rückt,
  * wenn etwas kommt oder geht. Ist wenig da, steht nur die kurze Form auf dem Knopf.
  */
-export function DecideLine({ conflicts, onConflicts, question, onQuestion }: { conflicts: number; onConflicts: (target: null) => void; question: boolean; onQuestion: () => void }) {
-  if (!conflicts && !question) return <span className="wl-decide" />;
+export function DecideLine({ conflicts, onConflicts, question, onQuestion, eventNotes = [], onOpen }: LineProps) {
+  if (!conflicts && !question && !eventNotes.length) return <span className="wl-decide" />;
+  const total = eventNotes.length + 1;
   const changed = tn(conflicts, '{n} Stelle auf zwei Geräten geändert', '{n} Stellen auf zwei Geräten geändert');
   const ask = t('Behalten oder löschen?');
-  const both = conflicts > 0 && question;
-  const [long, short] = both
-    ? [tn(conflicts, 'Löschfrage und {n} Stelle offen', 'Löschfrage und {n} Stellen offen'), t('{n} offen', { n: conflicts + 1 })]
-    : question
-      ? [ask, t('Löschfrage')]
-      : [changed, tn(conflicts, '{n} Stelle', '{n} Stellen')];
+  const toDecide = conflicts > 0 || question;
+  const [long, short] =
+    conflicts > 0 && question
+      ? [tn(conflicts, 'Löschfrage und {n} Stelle offen', 'Löschfrage und {n} Stellen offen'), t('{n} offen', { n: conflicts + 1 })]
+      : question
+        ? [ask, t('Löschfrage')]
+        : conflicts
+          ? [changed, tn(conflicts, '{n} Stelle', '{n} Stellen')]
+          : [t('Zu diesem Termin gibt es {n} Notizen', { n: total }), t('{n} Notizen', { n: total })];
+  // Was zu entscheiden ist, geht vor; die Notizen zum Termin stehen dann mit im Menü.
+  const items = [
+    ...(question ? [{ label: ask, run: onQuestion }] : []),
+    ...(conflicts ? [{ label: changed, run: () => onConflicts(null) }] : []),
+    ...eventNotes.map((m) => {
+      const name = m.title.trim() ? `${m.title.trim()} · ${documentWhen(m)}` : documentWhen(m);
+      return { label: toDecide ? t('Zum selben Termin: {title}', { title: name }) : name, run: () => onOpen?.(m.id) };
+    }),
+  ];
   const label = (
     <>
       <span className="wl-conflicts__long">{t('Ansehen')}</span>
@@ -128,21 +154,14 @@ export function DecideLine({ conflicts, onConflicts, question, onQuestion }: { c
   );
   return (
     <span className="wl-decide">
-      <span className="wl-conflicts" role="group" aria-label={t('Zu entscheiden')}>
+      <span className={toDecide ? 'wl-conflicts' : 'wl-conflicts wl-conflicts--calm'} role="group" aria-label={toDecide ? t('Zu entscheiden') : t('Notizen zum Termin')}>
         <span className="wl-conflicts__long">{long}</span>
-        {both ? (
-          <Menu
-            className="wl-btn wl-btn--small"
-            label={`${t('Ansehen')}: ${short}`}
-            items={[
-              { label: ask, run: onQuestion },
-              { label: changed, run: () => onConflicts(null) },
-            ]}
-          >
+        {items.length > 1 || !toDecide ? (
+          <Menu className="wl-btn wl-btn--small" label={`${t('Ansehen')}: ${short}`} items={items}>
             {label}
           </Menu>
         ) : (
-          <button type="button" className="wl-btn wl-btn--small" title={long} onClick={() => (question ? onQuestion() : onConflicts(null))}>
+          <button type="button" className="wl-btn wl-btn--small" title={long} onClick={items[0].run}>
             {label}
           </button>
         )}

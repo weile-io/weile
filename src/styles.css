@@ -526,6 +526,10 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-file--pending { color: var(--muted); font-style: italic; }
 .wl-file__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wl-file__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.wl-file__missing { margin: 0; }
+.wl-file__pdf.wl-file__pdf--missing { display: flex; align-items: center; justify-content: center; padding: 16px; text-align: center; background: var(--bg); }
+.wl-media--missing { width: 100% !important; }
+.wl-media--missing > .bn-visual-media-wrapper, .wl-media--missing > audio { display: none !important; }
 .wl-file__pdf { width: 100%; height: min(70vh, 720px); border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .wl-file__text { margin: 0; max-height: 360px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: var(--bg); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -796,6 +800,11 @@ form.wl-help__check { flex-wrap: wrap; }
   .wl-conflicts .wl-menu__list { left: 0; right: auto; width: max-content; }
   .wl-person-page .wl-conflicts .wl-menu__list { left: auto; right: -60px; } /* bis unter „Löschen“ */
 }
+/* Nur ein Hinweis, nichts zu entscheiden */
+.wl-conflicts--calm { color: var(--ink-2); }
+.wl-conflicts--calm .wl-btn { border-color: var(--line-strong); border-left-width: 1px; }
+.wl-doc__toolbar .wl-conflicts .wl-menu__list { max-width: min(360px, calc(100vw - 100px)); }
+.wl-conflicts .wl-menu__item > span { overflow: hidden; text-overflow: ellipsis; }
 /* Dafür stehen in der Notiz so lange nur die Symbole der übrigen Knöpfe da. */
 .wl-doc__toolbar:has(.wl-conflicts) .wl-tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .wl-person-page__head { flex-wrap: nowrap; }

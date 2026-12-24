@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { MemoryApiExtras } from '../src/api/memory';
 import type { SyncStatus, WeileApi } from '../src/api/types';
-import { syncStatus } from '../src/test/sync';
+import { peer, syncStatus } from '../src/test/sync';
 
 // Was nur mit dem echten Editor und einem echten Browser zu sehen ist: `inert`, Fokus, und dass der
 // gespeicherte Stand mit dem übereinstimmt, was der Editor kennt.
@@ -441,3 +441,78 @@ test('Dialog mit der Tastatur: Fokus bleibt darin und kommt zurück; der Kopplun
   await askCode(page);
   expect(await page.evaluate(() => [...document.querySelectorAll('.wl-connect:not(.wl-conflict)')].some((d) => { const r = d.getBoundingClientRect(); return d.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 30)); }))).toBe(true);
 });
+
+/** Ein Bild (400 × 300) und eine Textdatei, deren Dateien hier fehlen, darunter und darüber viel Text. */
+const withMissingFiles = (page: Page) =>
+  page.evaluate(async () => {
+    const api = (window as unknown as Win).__weileApi;
+    const canvas = Object.assign(document.createElement('canvas'), { width: 400, height: 300 });
+    canvas.getContext('2d')!.fillRect(0, 0, 400, 300);
+    const png = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), 'image/png'));
+    const files = [new File([png], 'Plan.png', { type: 'image/png' }), new File([Array.from({ length: 12 }, (_, i) => `Zeile ${i}`).join('\n')], 'Liste.txt', { type: 'text/plain' })];
+    const hashes: string[] = [];
+    for (const f of files) hashes.push((await api.addAttachment(f)).attachment.hash);
+    hashes.forEach((h) => api.testing.attachmentAway(h));
+    const line = (id: string) => ({ id, type: 'paragraph', props: {}, content: [{ type: 'text', text: id, styles: {} }], children: [] });
+    const file = (type: string, i: number) => ({ id: type, type, props: { url: `attachment:${hashes[i]}`, name: files[i].name, caption: '' }, children: [] });
+    const { id } = await api.createDocument('Europe/Berlin');
+    await api.setTitle(id, 'Fehlende Dateien');
+    await api.saveDocument(id, [...Array.from({ length: 4 }, (_, i) => line(`oben-${i}`)), file('image', 0), file('textFile', 1), ...Array.from({ length: 40 }, (_, i) => line(`unten-${i}`))]);
+    return hashes;
+  });
+
+test('Anhang kommt an, während darunter getippt wird: Er erscheint, die Zeile bleibt stehen', async ({ page }) => {
+  await page.goto('/');
+  const hashes = await withMissingFiles(page);
+  await put(page, { peers: [peer({ connected: false })] });
+  await page.getByRole('button', { name: 'Personen', exact: true }).click();
+  await page.getByRole('button', { name: 'Timeline', exact: true }).click();
+  await page.getByText('Fehlende Dateien').first().click();
+  const hints = page.locator('.wl-file__missing');
+  await expect(hints).toHaveText(Array(2).fill('Diese Datei fehlt auf diesem Gerät. Hat „Mac“ sie, wird sie geladen, sobald beide Geräte verbunden sind.'));
+  const row = page.locator('.wl-editor .bn-block[data-id="unten-1"] .bn-inline-content');
+  await row.click();
+  await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('.bn-editor'));
+  await page.keyboard.press('End');
+  await page.keyboard.type(' a');
+  for (const [i, hash] of hashes.entries()) {
+    const top = (await row.boundingBox())!.y;
+    await page.evaluate((h) => (window as unknown as Win).__weileApi.testing.attachmentArrived(h), hash);
+    await expect(hints).toHaveCount(1 - i);
+    expect((await row.boundingBox())!.y).toBeCloseTo(top, 0);
+  }
+  const image = page.locator('.wl-editor [data-content-type="image"] img');
+  await expect(image).toBeVisible();
+  expect((await image.boundingBox())!.height).toBeGreaterThan(200);
+  await expect(page.locator('.wl-file__text')).toContainText('Zeile 11');
+  await page.keyboard.type('b');
+  await expect(row).toHaveText('unten-1 ab');
+});
+
+for (const width of [480, 700, 1200])
+  test(`Mehrere Notizen zum Termin: Kommt die Zeile dazu, rückt nichts (${width} px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const item = await openNote(page);
+    const before = [(await page.locator('.wl-doc__toolbar').boundingBox())!.height, (await item.boundingBox())!.y];
+    await page.evaluate(async () => {
+      const api = (window as unknown as Win).__weileApi;
+      const at = Date.now();
+      const event = { uid: 'u', instance: 0, startAt: at, endAt: at + 3_600_000, allDay: false, tz: '', summary: 'Planung', location: '', description: '', attendees: [] };
+      const { id: cal } = api.putCalendar('Arbeit', [event]);
+      const other = await api.createDocument('Europe/Berlin');
+      await api.setTitle(other.id, 'Protokoll der gemeinsamen Planung für das nächste Vierteljahr mit allen Beteiligten');
+      for (const id of [[...api.openDocuments.keys()][0], other.id]) await api.linkEventNote(cal, 'u', 0, id);
+    });
+    const button = page.getByRole('button', { name: 'Ansehen: 2 Notizen' });
+    await expect(button).toBeVisible();
+    await page.waitForTimeout(300);
+    expect([(await page.locator('.wl-doc__toolbar').boundingBox())!.height, (await item.boundingBox())!.y]).toEqual(before);
+    await page.keyboard.type('neue ');
+    await expect(item).toContainText('neue Spielkarten');
+    await button.click();
+    const menu = (await page.getByRole('menu').boundingBox())!;
+    expect(menu.x).toBeGreaterThanOrEqual(0);
+    expect(menu.x + menu.width).toBeLessThanOrEqual(width);
+    await page.getByRole('menuitem').click();
+    await expect(page.getByLabel('Titel', { exact: true })).toHaveValue(/^Protokoll/);
+  });

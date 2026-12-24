@@ -1,6 +1,6 @@
 //! Befehle der Ansicht „Sync“. Sie scheitern mit [`SyncFailure`]: Die Art steht in `kind`, der Text ist
-//! nur zum Anzeigen da. Aufrufen darf sie nur das Hauptfenster, außer denen zu Konflikten und Löschfragen: Die
-//! stehen auch in Notizfenstern an.
+//! nur zum Anzeigen da. Aufrufen darf sie nur das Hauptfenster, außer denen zu Konflikten, Löschfragen
+//! und fehlenden Anhängen: Die stehen auch in Notizfenstern an.
 
 use tauri::{AppHandle, Manager as _};
 use weile_core::{tr, AdoptedOver, PurgeQuestion, SyncConflict, SyncObject};
@@ -246,4 +246,14 @@ pub fn sync_answer_question(
 pub fn sync_adopted_from(db: Db, object: SyncObject, over: AdoptedOver) -> Done<Option<String>> {
     let s = db.lock()?;
     Ok(review::adopted_from(&s, &object, &over)?)
+}
+
+/// Ist die Datei eines Anhangs hier, und wenn nicht, woher kann sie kommen?
+#[tauri::command(async)]
+pub fn attachment_state(
+    db: Db,
+    manager: tauri::State<State>,
+    hash: String,
+) -> Result<crate::attachments::Presence, String> {
+    crate::attachments::state(&db, &manager, &hash)
 }

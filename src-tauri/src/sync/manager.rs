@@ -47,8 +47,8 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use weile_core::sync::device;
 use weile_core::{tr, Store, SyncObject};
 use weile_sync::{
-    Announce, Cancel, CheckReport, Discovery, Found, Identity, JoinPhase, NodeEvent, PeerStatus,
-    Running, SyncError,
+    Announce, Cancel, CheckReport, Discovery, Found, Identity, JoinPhase, NodeEvent, PeerProblem,
+    PeerStatus, Running, SyncError,
 };
 
 pub use flows::Before;
@@ -60,6 +60,7 @@ use super::{
     review, Paths, Sink, StartProblem, SyncCheckReport, SyncEvent, SyncFound, SyncNotice,
     SyncPeerView, SyncStatus, MAX_DOCUMENT_EVENTS,
 };
+use crate::attachments::Source;
 use crate::env::Env;
 use crate::SharedStore;
 
@@ -727,6 +728,30 @@ impl Manager {
         }
     }
 
+    /// Woher eine Datei kommen kann, die hier fehlt, und der Name des anderen Geräts, wenn es nur eines gibt.
+    /// `None`: Keins ist gekoppelt, oder es gibt hier keinen Abgleich.
+    pub fn file_source(&self, s: &Store) -> Option<(Source, Option<String>)> {
+        let inner = &self.inner;
+        if !inner.env.sync_available() {
+            return None;
+        }
+        let state = inner.state();
+        let Some(active) = &state.active else {
+            let (_, device) = file_source(&resting_peers(s).ok()?)?;
+            return Some((Source::Nowhere, device));
+        };
+        let (source, device) = file_source(&active.run.status_of(s).ok()?)?;
+        let removed_here = s.peer_removed(&active.fingerprint).ok()?;
+        Some((
+            if removed_here {
+                Source::Nowhere
+            } else {
+                source
+            },
+            device,
+        ))
+    }
+
     pub fn available(&self) -> Result<(), SyncFailure> {
         if self.inner.env.sync_available() {
             Ok(())
@@ -1333,6 +1358,27 @@ fn clean_name(name: &str) -> String {
     let name: String = name.chars().filter(|c| !bad(*c)).collect();
     let name: String = name.trim().chars().take(MAX_NAME).collect();
     name.trim_end().to_string()
+}
+
+/// Siehe [`Manager::file_source`].
+fn file_source(peers: &[PeerStatus]) -> Option<(Source, Option<String>)> {
+    let coming = |p: &PeerStatus| {
+        let gone = matches!(p.problem, None | Some(PeerProblem::Unreachable));
+        !p.connected && p.paused.is_none() && gone
+    };
+    let source = if peers.iter().any(|p| p.connected && p.fetching_files) {
+        Source::Loading
+    } else if peers.iter().any(coming) {
+        Source::Away
+    } else {
+        Source::Nowhere
+    };
+    let device = match peers {
+        [] => return None,
+        [only] => Some(only.name.trim().to_string()).filter(|n| !n.is_empty()),
+        _ => None,
+    };
+    Some((source, device))
 }
 
 /// Eingetragene Gegenstellen, deren Schlüssel nicht entfernt ist.
@@ -2085,6 +2131,9 @@ mod tests {
         assert!(r.manager.retry().await.is_err());
         let s = r.manager.status();
         assert!(!s.available && !s.enabled && !s.running);
+        r.add_peer("dev-b", &"b".repeat(64));
+        let missing = r.manager.file_source(&r.store.lock().unwrap());
+        assert_eq!(missing, None, "kein Wort vom Abgleich");
         assert!(r.manager.addr().is_none());
         for key in [PAUSED_SETTING, PORT_SETTING, NAME_SETTING] {
             assert_eq!(r.saved(key), None);

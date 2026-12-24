@@ -1554,6 +1554,79 @@ async fn an_arrived_attachment_is_reported_once() {
     assert_eq!(arrived(), 1);
 }
 
+/// Was über eine fehlende Datei gesagt werden darf, folgt der Verbindung.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_file_can_come_from_a_paired_device() {
+    let (a, b) = joined_with(rig(), rig()).await;
+    let source = || b.manager.file_source(&b.store.lock().unwrap());
+    let name = b.manager.status().peers[0].name.clone();
+    let from = |source| Some((source, Some(name.clone())));
+    // Verbunden, aber es lädt nichts: Das andere Gerät hat die Datei wohl auch nicht.
+    wait("nichts unterwegs", || source() == from(Source::Nowhere)).await;
+    a.manager.shutdown().await;
+    wait("getrennt", || source() == from(Source::Away)).await;
+    b.manager.set_paused(true).await.unwrap();
+    assert_eq!(source(), from(Source::Nowhere));
+}
+
+#[test]
+fn which_peers_can_bring_a_file() {
+    let peer = |connected, fetching_files, problem, paused: bool| PeerStatus {
+        device_id: "b".into(),
+        name: "Mac".into(),
+        connected,
+        fetching_files,
+        problem,
+        paused: paused.then(|| "ruht".into()),
+        sending_files: false,
+        last_sync: None,
+        last_seen: None,
+        last_error: String::new(),
+        clock_skew_ms: None,
+        open_conflicts: 0,
+        open_questions: 0,
+        rejected_attempts: 0,
+    };
+    let of = |peers: &[PeerStatus]| file_source(peers).map(|(source, _)| source);
+    let (idle, busy) = (
+        peer(true, false, None, false),
+        peer(true, true, None, false),
+    );
+    let gone = |problem| peer(false, false, problem, false);
+    let away = [None, Some(PeerProblem::Unreachable)].map(gone);
+    assert_eq!(of(&[]), None);
+    assert_eq!(of(std::slice::from_ref(&idle)), Some(Source::Nowhere));
+    assert_eq!(of(&[idle.clone(), busy.clone()]), Some(Source::Loading));
+    assert_eq!(of(&[away[0].clone(), busy]), Some(Source::Loading));
+    for p in away {
+        assert_eq!(of(&[idle.clone(), p]), Some(Source::Away));
+    }
+    // Was der Nutzer erst beheben muss, verbindet sich nicht von selbst.
+    for problem in [
+        PeerProblem::RefusedThere,
+        PeerProblem::DeviceIdChanged,
+        PeerProblem::Paused,
+        PeerProblem::BehindOwnHistory,
+        PeerProblem::Other,
+    ] {
+        assert_eq!(
+            of(&[gone(Some(problem))]),
+            Some(Source::Nowhere),
+            "{problem:?}"
+        );
+    }
+    assert_eq!(of(&[peer(false, false, None, true)]), Some(Source::Nowhere));
+    // Genannt wird nur ein Gerät, das einen Namen hat und das einzige ist.
+    let named = |peers: &[PeerStatus]| file_source(peers).unwrap().1;
+    assert_eq!(named(std::slice::from_ref(&idle)).as_deref(), Some("Mac"));
+    assert_eq!(named(&[idle.clone(), idle.clone()]), None);
+    let nameless = PeerStatus {
+        name: " ".into(),
+        ..idle
+    };
+    assert_eq!(named(&[nameless]), None);
+}
+
 #[test]
 fn devices_without_a_name() {
     let mut s = Store::open_in_memory().unwrap().with_device("ich").unwrap();

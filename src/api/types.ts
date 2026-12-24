@@ -8,6 +8,7 @@ import type {
   AdoptedOver,
   AgentLogEntry,
   AgentStatus,
+  AttachmentState,
   AutostartStatus,
   BackgroundStatus,
   BackupStatus,
@@ -284,6 +285,8 @@ export interface WeileApi {
   calendarEvents(from: number, to: number): Promise<CalendarEvent[]>;
   /** Merkt, dass `documentId` die Notiz zu diesem Termin ist. */
   linkEventNote(calendarId: string, uid: string, instance: number, documentId: string): Promise<void>;
+  /** Die anderen Notizen zu den Terminen dieser Notiz, ohne Papierkorb. */
+  eventNoteSiblings(id: string): Promise<DocumentMeta[]>;
   /** Termine haben sich geändert (Abruf, Abo entfernt, Notiz verknüpft). */
   onCalendarChanged(handler: () => void): () => void;
   /** Mail-Eingang: Einstellungen, Status des letzten Abrufs, gespeichertes Passwort. */
@@ -322,6 +325,8 @@ export interface WeileApi {
   addAttachment(file: File): Promise<AddedAttachment>;
   /** URL zum Anzeigen eines Anhangs aus `attachment:<hash>`. */
   attachmentUrl(url: string): string;
+  /** Ist die Datei des Anhangs hier? Wenn nicht: woher sie kommen kann. */
+  attachmentState(hash: string): Promise<AttachmentState>;
   /** Anhang im zugehörigen Programm öffnen. */
   openAttachment(hash: string): Promise<void>;
   /** Feste Projektadresse im Standardbrowser öffnen (Website, Quellcode, Lizenz). */

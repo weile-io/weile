@@ -2,6 +2,20 @@
 // Fehlt ein Eintrag, erscheint der deutsche Text; i18n.test.ts meldet das.
 
 export const en: Record<string, string> = {
+  '„{title}“ ist aus dem Papierkorb zurück: auf {device} geändert oder wiederhergestellt.': '“{title}” is back from the trash: changed or restored on {device}.',
+  '„{title}“ ist aus dem Papierkorb zurück.': '“{title}” is back from the trash.',
+  '{n} Notizen oder Personen sind aus dem Papierkorb zurück: auf einem anderen Gerät geändert oder wiederhergestellt.': '{n} notes or people are back from the trash: changed or restored on another device.',
+  '{n} Notizen oder Personen sind aus dem Papierkorb zurück.': '{n} notes or people are back from the trash.',
+  '„{title}“ wurde inzwischen endgültig gelöscht.': '“{title}” has since been permanently deleted.',
+  '„{title}“ liegt inzwischen wieder im Papierkorb.': '“{title}” has since been moved back to the trash.',
+  'Zu diesem Termin gibt es {n} Notizen': 'There are {n} notes for this event',
+  'Notizen zum Termin': 'Notes for the event',
+  'Zum selben Termin: {title}': 'For the same event: {title}',
+  'Diese Datei fehlt auf diesem Gerät.': 'This file is missing on this device.',
+  'Gerade werden Dateien von „{device}“ geladen …': 'Files are being loaded from “{device}” right now …',
+  'Gerade werden Dateien von einem anderen Gerät geladen …': 'Files are being loaded from another device right now …',
+  'Hat „{device}“ sie, wird sie geladen, sobald beide Geräte verbunden sind.': 'If “{device}” has it, it will be loaded as soon as both devices are connected.',
+  'Hat eins deiner anderen Geräte sie, wird sie geladen, sobald es verbunden ist.': 'If one of your other devices has it, it will be loaded as soon as that device is connected.',
   // AboutView.tsx
   'Link nicht geöffnet: {e}': 'Link not opened: {e}',
   'Version {version}': 'Version {version}',

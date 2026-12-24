@@ -85,9 +85,9 @@ export function Menu({ label, items, children = '…', className = 'wl-btn wl-bt
       </button>
       {open && (
         <div ref={list} id={id} role="menu" aria-label={label} className="wl-menu__list" onKeyDown={onKeyDown}>
-          {items.map((item) => (
+          {items.map((item, i) => (
             <button
-              key={item.label}
+              key={i}
               type="button"
               role="menuitem"
               tabIndex={-1}

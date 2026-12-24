@@ -1877,6 +1877,7 @@ pub fn run() {
             calendar::remove_calendar,
             calendar::calendar_events,
             calendar::link_event_note,
+            calendar::event_note_siblings,
             #[cfg(desktop)]
             mail::mail_inbox_info,
             #[cfg(desktop)]
@@ -1948,6 +1949,7 @@ pub fn run() {
             set_window_title,
             add_attachment,
             open_attachment,
+            sync::attachment_state,
             open_project_link,
             library_status,
             move_library,

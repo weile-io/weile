@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use weile_core::calendar::{normalize_url, Calendar};
-use weile_core::{ical, tr};
+use weile_core::{ical, tr, DocumentMeta};
 
-use crate::db::{Checked, WriteDb, WriteResult};
+use crate::db::{Checked, Db, WriteDb, WriteResult};
 
 pub const EVENT_CHANGED: &str = "calendar-changed";
 pub const INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -257,6 +257,15 @@ pub fn link_event_note(
         .map_err(|e| e.to_string())?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(())
+}
+
+/// Die anderen Notizen zu den Terminen dieser Notiz (für „Zu diesem Termin gibt es 2 Notizen“). Auch für Notizfenster.
+#[tauri::command(async)]
+pub fn event_note_siblings(db: Db, id: String) -> Result<Vec<DocumentMeta>, String> {
+    let s = db.lock()?;
+    let others = s.event_note_siblings(&id).map_err(|e| e.to_string())?;
+    let metas = others.iter().map(|id| s.get_meta(id));
+    metas.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

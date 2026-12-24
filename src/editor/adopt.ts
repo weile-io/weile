@@ -253,12 +253,18 @@ export function editBlock(editor: AnyEditor, block: BlockJson) {
   editor.transact((tr) => setContent(tr, place(tr, block.id).at, nodeOf(editor, { ...block, children: [] })));
 }
 
-/** Führt `change` aus; der oberste sichtbare Block, der danach noch da ist, bleibt an seiner Stelle. */
-export function holdScroll(root: HTMLElement | undefined, change: () => void) {
+/**
+ * Führt `change` aus; der oberste sichtbare Block, der danach noch da ist, bleibt an seiner Stelle, oder `first`, wenn er
+ * zu sehen ist.
+ */
+export function holdScroll(root: HTMLElement | undefined, change: () => void, first?: string) {
   if (!root) return change();
-  let scroller: Element | null = root.parentElement;
-  while (scroller && !(/auto|scroll/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight)) scroller = scroller.parentElement;
-  scroller ??= document.scrollingElement;
+  const find = () => {
+    let el = root.parentElement;
+    while (el && !(/auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight)) el = el.parentElement;
+    return el ?? document.scrollingElement;
+  };
+  const scroller = find();
   // Darüber liegt im Fenster die Kopfzeile.
   const edge = scroller === document.scrollingElement ? 64 : (scroller?.getBoundingClientRect().top ?? 0);
   const visible: { id: string; top: number }[] = [];
@@ -267,12 +273,13 @@ export function holdScroll(root: HTMLElement | undefined, change: () => void) {
     if (r.bottom > edge && r.top < window.innerHeight) visible.push({ id: el.dataset.id!, top: r.top });
     else if (visible.length) break;
   }
+  visible.sort((a, b) => Number(b.id === first) - Number(a.id === first));
   change();
   for (const { id, top } of visible) {
     const el = root.querySelector(`.bn-block[data-id="${CSS.escape(id)}"]`);
     if (!el) continue;
     const by = (el.firstElementChild ?? el).getBoundingClientRect().top - top;
-    if (by && scroller) scroller.scrollTop += by;
+    if (by) (find() ?? scroller)!.scrollTop += by; // passte vorher alles, blättert erst jetzt etwas
     return;
   }
 }

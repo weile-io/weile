@@ -321,6 +321,21 @@ test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
               [kind, what, ...targets],
             );
           };
+          /** Das Menü der Zeile steht ganz im Fenster, auch in der linken Spalte. */
+          const menusFit = async () => {
+            for (const width of [400, 901, 1300]) {
+              await page.setViewportSize({ width, height: 800 });
+              for (const both of await page.locator('.wl-conflicts [aria-haspopup]').all()) {
+                await both.click();
+                await page.locator('.wl-conflicts [role=menuitem]').last().scrollIntoViewIfNeeded();
+                const box = (await page.locator('.wl-conflicts [role=menu]').boundingBox())!;
+                expect([width, box.x >= 0, box.x + box.width <= width]).toEqual([width, true, true]);
+                const hit = await page.locator('.wl-conflicts [role=menuitem]').evaluateAll((items) => items.every((item) => { const b = item.getBoundingClientRect(); return [b.left + 3, b.right - 3].every((x) => item.contains(document.elementFromPoint(x, b.top + b.height / 2))); }));
+                expect([width, hit]).toEqual([width, true]);
+                await page.keyboard.press('Escape');
+              }
+            }
+          };
           const count = (n: number) => expect(page.locator('.wl-conflicts')).toHaveCount(n);
           const plain = await measure('ohne'); // zuletzt 1300 px: Da ist Platz für die Beschriftungen
           if (surface === 'Notiz') expect(await bars.locator('.wl-tool span, .wl-save span').evaluateAll((all) => all.filter((x) => x.clientWidth < 20 || x.scrollWidth > x.clientWidth).length)).toBe(0);
@@ -332,19 +347,7 @@ test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
           await expect(page.locator('.wl-conflicts [aria-haspopup]')).toHaveCount(targets.length);
           await same('beides');
           await page.locator('.wl-notice--float button').last().click(); // sie liegt unten über der Ansicht
-          // Das Menü zu beidem steht ganz im Fenster, auch in der linken Spalte.
-          for (const width of [400, 901, 1300]) {
-            await page.setViewportSize({ width, height: 800 });
-            for (const both of await page.locator('.wl-conflicts [aria-haspopup]').all()) {
-              await both.click();
-              await page.locator('.wl-conflicts [role=menuitem]').last().scrollIntoViewIfNeeded();
-              const box = (await page.locator('.wl-conflicts [role=menu]').boundingBox())!;
-              expect([width, box.x >= 0, box.x + box.width <= width]).toEqual([width, true, true]);
-              const hit = await page.locator('.wl-conflicts [role=menuitem]').evaluateAll((items) => items.every((item) => { const b = item.getBoundingClientRect(); return [b.left + 3, b.right - 3].every((x) => item.contains(document.elementFromPoint(x, b.top + b.height / 2))); }));
-              expect([width, hit]).toEqual([width, true]);
-              await page.keyboard.press('Escape');
-            }
-          }
+          await menusFit();
           await set('none');
           await count(0);
           await set('conflict');
@@ -356,6 +359,22 @@ test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
           await expect(page.locator('.wl-doc__foreign .wl-notice').first()).toBeVisible();
           await same('Hinweis');
           if (surface === 'Person') return;
+          // Eine weitere Notiz zum selben Termin, allein und zusammen mit einem Konflikt.
+          await page.evaluate(async (docs) => {
+            const api = (window as unknown as { __weileApi: WeileApi & MemoryApiExtras }).__weileApi;
+            const { id } = await api.createDocument('Europe/Berlin');
+            await api.setTitle(id, 'Protokoll der gemeinsamen Planung für das nächste Vierteljahr mit allen Beteiligten');
+            for (const [i, doc] of docs.entries()) for (const x of [doc, id]) await api.linkEventNote('k', 'u', i, x);
+          }, targets);
+          await count(targets.length);
+          await same('Termin');
+          await menusFit();
+          await set('conflict');
+          await expect(page.locator('.wl-conflicts--calm')).toHaveCount(0);
+          await same('Termin und Konflikt');
+          await menusFit();
+          await set('none');
+          await expect(page.locator('.wl-conflicts--calm')).toHaveCount(targets.length);
           // Der längste Text am Speichern-Knopf, und dazu eine Frage.
           await page.evaluate(() => {
             const api = (window as unknown as { __weileApi: WeileApi }).__weileApi;

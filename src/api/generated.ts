@@ -68,6 +68,24 @@ defaultPort: number, url: string | null, token: string | null, error: string | n
 
 export type Attachment = { hash: string, name: string, mime: string, size: number, createdAt: number, };
 
+/**
+ * Woher eine Datei kommen kann, die hier fehlt. Ob die anderen Geräte sie haben, weiß hier niemand.
+ */
+export type AttachmentSource = "nowhere" | "loading" | "away";
+
+/**
+ * Ist die Datei eines Anhangs hier?
+ */
+export type AttachmentState = { present: boolean, 
+/**
+ * Nur wenn sie fehlt; `null`: Kein anderes Gerät ist gekoppelt, oder es gibt hier keinen Abgleich.
+ */
+source: AttachmentSource | null, 
+/**
+ * Name des anderen Geräts, wenn es nur eines gibt und es einen hat.
+ */
+device: string | null, };
+
 export type Attendee = { name: string, 
 /**
  * Kleingeschrieben; leer, wenn keine `mailto:`-Adresse angegeben ist.

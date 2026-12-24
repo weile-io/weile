@@ -5,6 +5,7 @@ import { keptText } from './components/CopyUnsaved';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { LibraryReplaced } from './components/LibraryReplaced';
+import { useAttachmentHost } from './lib/attachmentState';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { flushAll, unsavedTexts } from './lib/pendingSaves';
 import { t, useLang } from './i18n';
@@ -27,6 +28,7 @@ interface Props {
 export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseRequested }: Props) {
   const theme = useColorScheme();
   useLang();
+  useAttachmentHost(base);
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState<string>('');
   const replaced = useLibraryReplaced(base);

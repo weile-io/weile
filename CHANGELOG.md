@@ -65,7 +65,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   is a view "Sync" with the state, a full check with repair, pause, remove and leave, and an icon in
   the header. If the same place was changed on two devices, Weile shows both versions and lets you
   choose. If a note or person was deleted for good on one device and edited on another, Weile asks
-  whether to keep or delete it. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
+  whether to keep or delete it. A file that is missing here says so in the note and appears as soon as
+  it has arrived, and a note that comes back from the trash is announced. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
+- **Several notes for one calendar event:** each of them now says so and links to the others.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
   log); no visible change. The library is upgraded to database schema 16.
 - **Preparation for sync, merging:** versions can be merged between devices (tested with files, no

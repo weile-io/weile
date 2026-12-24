@@ -76,6 +76,7 @@ fn generate() -> String {
     c.visit::<calendar::Calendar>();
     c.visit::<calendar::CalendarEvent>();
     c.visit::<attachments::Added>();
+    c.visit::<crate::attachments::Presence>();
     c.visit::<agent_log::AgentLogEntry>();
     c.visit::<crate::mail::Info>();
     c.visit::<crate::autostart::Status>();

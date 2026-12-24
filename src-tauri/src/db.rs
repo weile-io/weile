@@ -154,6 +154,7 @@ mod tests {
         // Lesen; `Db` gibt nichts anderes her.
         "agent_log",
         "all_tags",
+        "attachment_state",
         "backlinks",
         "backup_is_other_library",
         "backup_now",
@@ -163,6 +164,7 @@ mod tests {
         "departments",
         "document_at",
         "document_people",
+        "event_note_siblings",
         "export_all",
         "get_document",
         "get_person",

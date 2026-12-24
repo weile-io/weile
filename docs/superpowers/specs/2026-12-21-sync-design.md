@@ -640,6 +640,10 @@ nur den Bau betraf, fehlt hier):
     wenn es schon so dastand. Eine Eingabe wird nie abgewiesen:
     Stünde sie nach dem Zusammenführen nicht da, gibt eine Version ohne Basen sie neu ein (Einzelheiten in
     `docs/ARCHITECTURE.md` 6.21a).
+11. **Fehlende Anhänge** (4.8): Statt „Wird von <Gerät> geladen …“ steht da, dass die Datei fehlt, und nur, was sicher ist:
+    dass gerade Dateien geladen werden, oder dass sie kommt, falls das andere Gerät sie hat. Ob es sie hat, weiß Weile
+    nicht. Kommt sie an, erscheint sie sofort.
+12. **Mehrere Notizen zum Termin** (4.10): Der Hinweis nennt die Zahl und steht in der Kopfzeile, auch ohne Kopplung.
 
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 

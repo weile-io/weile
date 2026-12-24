@@ -6,6 +6,7 @@ import { ConflictButton, useConflicts } from '../components/ConflictDialog';
 import { ContextSidebar } from '../components/ContextSidebar';
 import { CopyUnsaved, LostText, useLost } from '../components/CopyUnsaved';
 import { DecideLine } from '../components/DecideDialog';
+import { useEventNotes } from '../components/eventNotes';
 import { useForeignHint } from '../components/ForeignHint';
 import type { EditBlock, LiveEditor } from '../editor/Editor';
 import { HistoryBar } from '../components/HistoryBar';
@@ -187,6 +188,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     },
   });
   const { load: loadConflicts, any: anyConflicts } = conflicts;
+  const eventNotes = useEventNotes(api, id, doc !== null);
   const pane = useRef<HTMLElement>(null);
 
   /** Der einzige Weg, einen Stand zu laden, den der Editor danach zeigt. */
@@ -635,7 +637,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               <span>{t('Zurück')}</span>
             </button>
           )}
-          <DecideLine conflicts={conflicts.views.length} onConflicts={conflicts.open} question={question.asked} onQuestion={question.open} />
+          <DecideLine conflicts={conflicts.views.length} onConflicts={conflicts.open} question={question.asked} onQuestion={question.open} eventNotes={eventNotes} onOpen={onOpen} />
           {!trashed && <SaveButton />}
           <button
             type="button"

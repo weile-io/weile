@@ -11,14 +11,16 @@ import { SyncBadge } from './components/SyncBadge';
 import { JoinedNotice, SyncConnect, SyncProgress, useJoined } from './components/SyncConnect';
 import { FloatingNotice } from './components/FloatingNotice';
 import { useQuestionNotices } from './components/PurgeQuestions';
+import { useRestored } from './components/RestoredNotice';
 import { ReturnFocus, SyncPairing } from './components/SyncPairing';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { useKept } from './lib/afterReload';
+import { useAttachmentHost } from './lib/attachmentState';
 import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { flushAll } from './lib/pendingSaves';
-import { anchorFromFiles, attachmentBlock, attachmentHost, hasFiles } from './lib/attachments';
+import { anchorFromFiles, attachmentBlock, hasFiles } from './lib/attachments';
 import { localTimeZone, parseDay } from './lib/time';
 import { t, tn, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
@@ -86,6 +88,7 @@ const reloadPage = () => window.location.reload();
 export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Props) {
   const theme = useColorScheme();
   useLang(); // Sprachwechsel (Einstellungen): alles neu rendern
+  useAttachmentHost(api);
   // Den Menüpunkt gibt es auch im Browser (mit Hinweis), aber nicht, wo die App Sync ausschließt.
   const { status: sync, load: loadSync } = useSync(api);
   const syncAvailable = sync === null || sync?.available === true;
@@ -227,6 +230,8 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     asking: () => question?.ask === true,
     tell: (text, ask) => setQuestion(text === null ? null : { text, ask }),
   });
+  const restoredThere = useRestored(api, ({ kind, id }) => (kind === 'person' ? go({ view: 'person', id }) : openDoc(id)), setError);
+  const dropRestored = restoredThere.drop;
   const nav = useRef({ stack, pos });
   nav.current = { stack, pos };
   // Notiz in ein eigenes Fenster verschieben: erst speichern, dann Fenster öffnen, hier zurück.
@@ -344,12 +349,6 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     [api, go],
   );
 
-  // Anhänge (F23): Anzeige und Öffnen für die Dateiblöcke im Editor.
-  useEffect(() => {
-    attachmentHost.url = (u) => api.attachmentUrl(u);
-    attachmentHost.open = (hash) => api.openAttachment(hash);
-  }, [api]);
-
   // Dateien außerhalb einer Notiz losgelassen: neue Notiz mit allen Dateien, Ankerzeit = Datum der
   // Dateien (EXIF, sonst Änderungsdatum; das früheste).
   const createFromFiles = useCallback(
@@ -432,6 +431,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
 
   const onTrashed = useCallback(
     (m: DocumentMeta) => {
+      dropRestored({ kind: 'document', id: m.id });
       go({ view: 'timeline' });
       setNotice({
         text: t('„{name}“ liegt jetzt im Papierkorb.', { name: documentLabel(m) }),
@@ -448,7 +448,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         },
       });
     },
-    [api, go],
+    [api, go, dropRestored],
   );
 
   const goRef = useRef(go);
@@ -470,6 +470,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
 
   const onPersonTrashed = useCallback(
     (p: Person) => {
+      dropRestored({ kind: 'person', id: p.id });
       go({ view: 'people' });
       setNotice({
         text: t('„{name}“ liegt jetzt im Papierkorb.', { name: p.displayName }),
@@ -487,7 +488,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         },
       });
     },
-    [api, go],
+    [api, go, dropRestored],
   );
 
   // Desktop: Schließen versteckt das Fenster (abschaltbar), Beenden speichert vorher alles.
@@ -960,6 +961,19 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
             </button>
           )}
           <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setQuestion(null)}>
+            ×
+          </button>
+        </FloatingNotice>
+      )}
+      {/* Erst danach: Es steht immer nur eine Meldung da, und keine ersetzt die andere. */}
+      {!question && restoredThere.text !== null && !replaced && (
+        <FloatingNotice text={restoredThere.text}>
+          {restoredThere.open && (
+            <button type="button" className="wl-btn" onClick={restoredThere.open}>
+              {t('Öffnen')}
+            </button>
+          )}
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={restoredThere.close}>
             ×
           </button>
         </FloatingNotice>

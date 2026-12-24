@@ -2071,6 +2071,25 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
 - **An own choice (6.21f) that was overtaken** by something newer is dropped as soon as a loaded state shows something else
   there (`overtaken`); otherwise it would hide a later hint.
 
+### 6.21h Quiet hints: missing files, back from the trash, one appointment (stage 4, 24.12.2026, unreleased)
+
+- **Missing attachments** (`lib/attachmentState.ts`, `editor/attachments.tsx`): a block that fails to load asks
+  `attachment_state` (present or not; if not, where the file could come from and the only other device's name), then
+  listens to `attachment-arrived` for its hash and, collected for 300 ms, to `sync-changed`. PDF and file card cannot
+  notice a failure and ask once when shown. What is present is not asked about again, and there is no polling.
+- **`attachment_state` works in note windows,** which may not read `sync_status`. It checks the hash like
+  `open_attachment` and asks the manager only if the file is missing. Whether a peer has the file is not known: a session keeps
+  that to itself, and "is fetching" is per device, not per file. The texts are worded accordingly.
+- **Reloading** changes the address (`?1`), because the browser may remember the failure, and touches only the view: no
+  transaction, so no save and no undo step. `holdScroll` keeps the block with the cursor in place. A file that is present but
+  cannot be shown is tried once more, then left alone.
+- **`useAttachmentHost`** connects the blocks with the interface in the main window and in note windows.
+- **Back from the trash** (`components/RestoredNotice.tsx`, main window only): collects `sync-notice` of the kind
+  `restoredFromTrash` until it is closed. The core does not say whether it was an edit or "Restore", so the text names both.
+- **Notes for one appointment** (`components/eventNotes.ts`): `event_note_siblings` gives the living notes of the same
+  occurrence. It is read once the note is shown, and 300 ms after `calendar-changed`, `documents-changed` or `sync-changed`.
+  A note without an appointment costs one look into an index.
+
 ## 7. Project structure & tools
 
 ```

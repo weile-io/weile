@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { ConflictSide, ConflictView, WeileApi } from '../api/types';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
-import { attachmentHost } from '../lib/attachments';
+import { missingText, useAttachment } from '../lib/attachmentState';
 import { afterwards, emptyText, sideViews, targetLabel, type SideView } from '../lib/conflicts';
 import { wordDiff } from '../lib/diff';
 import { errorKind, errorText, reloadSync } from '../lib/sync';
@@ -236,6 +236,16 @@ function ConflictDialog({ views, target, onChoose, reload, onClose }: Props) {
   );
 }
 
+function SideImage({ url, alt }: { url: string; alt: string }) {
+  const { missing, src, failed, loaded } = useAttachment(url);
+  return (
+    <>
+      {missing && <p className="wl-hint">{missingText(missing)}</p>}
+      <img className="wl-conflict__image" hidden={missing !== null} src={src} alt={alt} onError={failed} onLoad={loaded} />
+    </>
+  );
+}
+
 interface SideProps {
   n: number;
   view: SideView;
@@ -268,7 +278,7 @@ function Side({ n, view: { side, text, notes, image }, shown, deleted, busy, id,
         <span>{when(side.at)}</span>
         {side.current && <span className="wl-blockhistory__state wl-blockhistory__state--current">{t('Wird gerade gezeigt')}</span>}
       </p>
-      {image && <img className="wl-conflict__image" src={attachmentHost.url(image)} alt={text} />}
+      {image && <SideImage key={image} url={image} alt={text} />}
       <p className="wl-conflict__text">{content}</p>
       {notes.length > 0 && (
         <ul className="wl-conflict__notes">
