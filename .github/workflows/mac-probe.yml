@@ -1,0 +1,30 @@
+# Vorübergehend: sucht einen seltenen Zeitfehler, den nur macOS zeigt. Kommt wieder heraus.
+name: Mac-Probe
+on:
+  pull_request:
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          shared-key: probe
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci && npm run build
+      - name: Probe
+        run: |
+          bin=$(cargo test -p weile-app --lib --locked --no-run 2>&1 | grep -o 'target/debug/[^)]*' | tail -1)
+          bin="$PWD/$bin"; cd src-tauri; mkdir -p ../probe
+          export bin
+          t=sync::manager::flow_tests::a_question_is_reported_once_and_answered_for_both
+          export t
+          seq 1 200 | xargs -P 6 -I{} sh -c '"$bin" --exact $t > ../probe/q{} 2>&1 || echo "rot q{}"'
+          for i in 1 2 3 4 5 6; do "$bin" sync:: > ../probe/s$i 2>&1 || echo "rot s$i"; done
+          grep -hE 'FAILED|panicked|Zeitlimit' ../probe/* | cut -c1-6000 || true
