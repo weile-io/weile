@@ -307,7 +307,9 @@ fn full_disk_child() {
     backup::create(&c, &dir.join("backups"), Reason::Manual, T0 + DAY, "").unwrap_err();
     let id = backup::library_id_of(&dir.join("weile.db")).unwrap();
     let tags = backup::Tags::default();
-    weile_core::second::sync(&id, &tags, &dir.join("gut"), &dir.join("cloud"), T0).unwrap_err();
+    let copied = weile_core::second::sync(&id, &tags, &dir.join("gut"), &dir.join("cloud"), T0);
+    // macOS klont die Datei auf demselben Datenträger: Dabei wird nichts geschrieben, also kann es gelingen.
+    assert!(copied.is_err() || cfg!(target_os = "macos"));
 }
 
 /// Ist der Datenträger voll, bleibt keine Teildatei liegen: Sie nähme den letzten Platz weg.
@@ -333,19 +335,30 @@ fn a_failed_backup_leaves_nothing_behind() {
         std::fs::create_dir_all(d.0.join(dir)).unwrap();
     }
     // Ohne das Signal scheitert das Schreiben wie auf einem vollen Datenträger. 2 MiB (je nach Shell 1 MiB).
-    let ok = std::process::Command::new("sh")
+    let child = std::process::Command::new("sh")
         .args(["-c", "trap '' XFSZ; ulimit -f 2048; exec \"$@\"", "sh"])
         .arg(std::env::current_exe().unwrap())
         .args(["--exact", "full_disk_child"])
         .env("WEILE_TEST_FULL_DISK_CHILD", &d.0)
-        .stdout(std::process::Stdio::null())
-        .status()
+        .output()
         .unwrap();
-    assert!(ok.success());
-    for dir in ["backups", "cloud"] {
-        let left = std::fs::read_dir(d.0.join(dir)).unwrap().flatten();
-        let left: Vec<_> = left.map(|f| f.file_name()).collect();
-        assert!(left.is_empty(), "{dir}: {left:?}");
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    let left = |dir: &str| -> Vec<String> {
+        let files = std::fs::read_dir(d.0.join(dir)).unwrap().flatten();
+        files
+            .map(|f| f.file_name().into_string().unwrap())
+            .collect()
+    };
+    assert_eq!(left("backups"), [""; 0]);
+    let cloud = left("cloud");
+    if cfg!(target_os = "macos") && !cloud.is_empty() {
+        assert_eq!(cloud, left("gut")); // geklont, also vollständig, und nichts daneben
+    } else {
+        assert_eq!(cloud, [""; 0]);
     }
 }
 
