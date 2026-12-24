@@ -114,6 +114,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   too, and typing in one window then replaced text from the other without a word. Now Back and Forward skip a note that has its
   own window, and what one window saves appears in the others at once. Should both write in the same line at the same moment, a
   message says that a text was replaced and where to find it.
+- **A new note with nothing but an embedded picture, video or file** (a web address instead of an uploaded file) and no
+  title counted as empty: Weile threw it away when it was closed or at the next start.
 - **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.
 - **A note could no longer be opened after syncing** (DEV and TEST builds only), and the whole window stayed empty. It
   happened when a line became a table, a picture, a divider or code on one device while text or a tag was added to it on

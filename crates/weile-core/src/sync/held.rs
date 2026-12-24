@@ -133,6 +133,24 @@ mod tests {
         assert!(s.sync_invariant_violations().unwrap().is_empty());
     }
 
+    /// Auch eine Adresse ohne Anhang (eingebettetes Bild) geht an die anderen Geräte.
+    #[test]
+    fn an_embedded_file_releases_the_document() {
+        let mut s = store();
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        let image = |url: &str| Block {
+            kind: "image".into(),
+            props: json!({ "url": url }),
+            content: None,
+            ..para("a", "")
+        };
+        s.save_document(&id, &[image("")], T0 + 1_000).unwrap();
+        assert!(is_held(&s, &id), "noch kein Bild gewählt");
+        s.save_document(&id, &[image("https://example.org/a.png")], T0 + 2_000)
+            .unwrap();
+        assert!(!is_held(&s, &id));
+    }
+
     #[test]
     fn title_releases_document() {
         let mut s = store();

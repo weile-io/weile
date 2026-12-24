@@ -1695,8 +1695,8 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   device `""` neither exports nor appears in packages. **Clock:** an entry with
   `wall_ms(hlc) > now + 1 day` makes the whole package fail (error naming the device, nothing is
   imported); up to one day is accepted and the own clock follows (`Stamper::observe`).
-- **Empty new notes (`held`, rule 4.9):** a document that never had content stays in
-  `sync_held` and is not exported; only when it gets content are its versions logged again and
+- **Empty new notes (`held`, rule 4.9):** a document that never had content (title, text, or a file
+  block with a `url`, attachment or not) stays in `sync_held` and is not exported; only when it gets content are its versions logged again and
   become visible to the exchange. `discard_if_empty` (and the start-up sweep
   `discard_empty_documents`) only discards held notes: they were never exported and need no
   tombstone. A foreign note whose document version arrived before its blocks looks empty but is

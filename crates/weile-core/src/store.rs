@@ -2918,15 +2918,16 @@ pub(crate) fn check_unique_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Re
     Ok(())
 }
 
+/// Kein Titel, kein Text, keine Datei, weder Anhang noch eingebettete Adresse, auch in keiner früheren Fassung.
 pub(crate) fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
         .query_row(
             "SELECT coalesce((SELECT title = '' AND deleted_at IS NULL FROM documents WHERE id = ?1), 0) \
                AND NOT EXISTS (SELECT 1 FROM document_versions WHERE document_id = ?1 AND title != '') \
                AND NOT EXISTS (SELECT 1 FROM blocks WHERE document_id = ?1 \
-                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR props LIKE '%attachment:%')) \
+                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR json_extract(props, '$.url') != '')) \
                AND NOT EXISTS (SELECT 1 FROM block_versions WHERE document_id = ?1 \
-                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR coalesce(props, '') LIKE '%attachment:%'))",
+                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR json_extract(props, '$.url') != ''))",
             [id],
             |r| r.get::<_, bool>(0),
         )

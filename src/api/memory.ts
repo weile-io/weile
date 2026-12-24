@@ -75,7 +75,7 @@ const hasContent = (blocks: BlockJson[]): boolean =>
   blocks.some(
     (b) =>
       (Array.isArray(b.content) ? b.content.length > 0 : b.content != null) ||
-      (typeof b.props?.url === 'string' && b.props.url.startsWith('attachment:')) ||
+      (typeof b.props?.url === 'string' && b.props.url !== '') ||
       hasContent(b.children ?? []),
   );
 
