@@ -1,5 +1,5 @@
 import { documentWhen } from '../editor/docLinkStore';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { WeileApi, Task, TaskStatus } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { DuePicker } from '../components/DuePicker';
@@ -9,6 +9,7 @@ import { BOARD_COLUMNS, statusLabel, TASK_STATUSES } from '../lib/taskStatus';
 import { isTaskSort, PHASE_ORDER, sortTasks, TASK_SORT_SETTING, TASK_SORTS, taskComparator, type TaskSort } from '../lib/taskSort';
 import { useMinuteTick } from '../lib/clock';
 import { flushAll } from '../lib/pendingSaves';
+import { mergeRows, newRow, taskKey as key, type Row } from '../lib/taskRows';
 import { keyLabel } from '../lib/keys';
 import { dueStatus, formatDay, formatDue, formatTime, localTimeZone, type Due } from '../lib/time';
 import { t, tn } from '../i18n';
@@ -21,13 +22,6 @@ interface Props {
   /** Dialog „Neue Aufgabe“ öffnen. */
   onNewTask: () => void;
   onError: (message: string) => void;
-}
-
-/** Eine Zeile der Liste. `wasDone` = Stand beim Laden; bestimmt den Abschnitt, damit nichts springt. */
-interface Row extends Task {
-  wasDone: boolean;
-  /** Phase beim Laden; bestimmt den Abschnitt bei „Nach Phase“, damit Abhaken nichts springen lässt. */
-  wasStatus: TaskStatus;
 }
 
 const SORT_LABELS: Record<TaskSort, string> = {
@@ -44,8 +38,6 @@ const SECTIONS = [
   ['today', 'Heute'],
   ['later', 'Demnächst'],
 ] as const;
-
-const key = (t: Pick<Task, 'documentId' | 'blockId'>) => `${t.documentId}/${t.blockId}`;
 
 /** Ansicht der Aufgaben; gemerkt in den Einstellungen. */
 type Layout = 'list' | 'board';
@@ -149,13 +141,56 @@ export function TasksView({ api, now, onOpen, onNewTask, onError }: Props) {
     flushAll()
       .then(() => api.listTasks(true))
       .then(
-        (tasks) => alive && setRows(tasks.map((t) => ({ ...t, wasDone: t.checked, wasStatus: t.status }))),
+        (tasks) => alive && setRows(tasks.map(newRow)),
         (e) => onError(t('Aufgaben konnten nicht geladen werden: {e}', { e: String(e) })),
       );
     return () => {
       alive = false;
     };
   }, [api, onError]);
+
+  // Änderungen von anderswo (anderes Gerät, Agent) einarbeiten, aber nicht, während hier etwas geändert wird: Was dann
+  // geladen ist, kann älter sein als die eigene Änderung.
+  const hands = useRef({ loaded: false, busy: false, archive: false });
+  hands.current = { loaded: rows !== null, busy: busy !== null || editing !== null, archive: archived !== null };
+  const own = useRef(0); // zählt, was hier begonnen und beendet wurde
+  useEffect(() => {
+    own.current++;
+  }, [busy, editing]);
+  const reload = useRef({ wanted: false, running: false });
+  const follow = useCallback(async () => {
+    const state = reload.current;
+    if (state.running) return;
+    state.running = true;
+    while (state.wanted && hands.current.loaded && !hands.current.busy) {
+      state.wanted = false;
+      const before = own.current;
+      try {
+        const [tasks, archive] = await Promise.all([api.listTasks(true), hands.current.archive ? api.listArchivedTasks() : null]);
+        if (hands.current.busy || own.current !== before || state.wanted) {
+          state.wanted = true;
+          continue;
+        }
+        setRows((rs) => rs && mergeRows(rs, tasks));
+        if (archive) setArchived(archive);
+      } catch (e) {
+        onError(t('Aufgaben konnten nicht geladen werden: {e}', { e: String(e) }));
+      }
+    }
+    state.running = false;
+  }, [api, onError]);
+  useEffect(
+    () =>
+      api.onDocumentsChanged(() => {
+        reload.current.wanted = true;
+        void follow();
+      }),
+    [api, follow],
+  );
+  const free = rows !== null && busy === null && editing === null;
+  useEffect(() => {
+    if (free) void follow();
+  }, [free, follow]);
 
   const toggle = async (row: Row) => {
     const checked = !row.checked;

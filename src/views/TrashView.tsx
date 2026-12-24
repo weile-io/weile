@@ -1,5 +1,5 @@
 import { documentWhen } from '../editor/docLinkStore';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WeileApi, DocumentMeta, Person } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { personSubtitle } from '../lib/people';
@@ -21,15 +21,19 @@ export function TrashView({ api, onError }: Props) {
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [busy, setBusy] = useState(false);
 
+  const asked = useRef(0);
   const load = useCallback(
-    () =>
-      Promise.all([api.listTrash(), api.listTrashedPeople()]).then(
+    () => {
+      const mine = ++asked.current;
+      return Promise.all([api.listTrash(), api.listTrashedPeople()]).then(
         ([d, p]) => {
+          if (mine !== asked.current) return; // Es ist schon Neueres unterwegs.
           setItems([...d].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)));
           setPeople(p);
         },
         (e) => onError(t('Papierkorb konnte nicht geladen werden: {e}', { e: String(e) })),
-      ),
+      );
+    },
     [api, onError],
   );
   /** Papierkorb leeren: Dokumente und Personen. */
@@ -42,6 +46,7 @@ export function TrashView({ api, onError }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => api.onDocumentsChanged(() => void load()), [api, load]);
 
   const act = async (what: () => Promise<unknown>, failure: string) => {
     setBusy(true);
