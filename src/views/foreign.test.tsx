@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryApi } from '../api/memory';
 import type { WeileApi } from '../api/types';
 import { DocWindow } from '../DocWindow';
-import { clearLost, keepLost, markFailed, markSaved, saveState, unsavedTexts } from '../lib/pendingSaves';
+import { anythingOpen, canRetry, clearLost, keepLost, markFailed, markSaved, openTexts, saveState, unsavedTexts } from '../lib/pendingSaves';
 import { editorIn, foreign, note, openNote, p, pass, setText, stubLayout, task, textOf, type MemoryApi } from '../test/editor';
 
 let api: MemoryApi;
@@ -483,6 +483,34 @@ describe('Endgültig gelöscht', () => {
     expect(screen.getByText(/endgültig gelöscht/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Im Hauptfenster öffnen' })).toBeNull();
     expect(document.querySelector('.wl-error')).toBeNull();
+  });
+
+  it.each([
+    ['Text', { title: 'Alt', text: 'a hier' }],
+    ['Titel', { title: 'Neu', text: '' }],
+    ['beides', { title: 'Neu', text: 'a hier' }],
+  ])('steht nur noch zum Kopieren da und ist damit erledigt (%s)', async (what, kept) => {
+    const id = await note(api, [p('a')], 'Alt');
+    const view = await openNote(api, id);
+    await api.trash(id);
+    await api.purge(id);
+    if (what !== 'Titel') {
+      view.editor().cursor('a');
+      view.editor().type(' hier');
+    }
+    if (what !== 'Text') fireEvent.change(title(), { target: { value: 'Neu' } });
+    await pass(2000);
+    expect(openTexts()).toEqual([kept]);
+    expect([canRetry(), anythingOpen()]).toEqual([false, true]);
+    Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+    await click('Text kopieren');
+    expect(screen.getByText('Kopiert.')).toBeInTheDocument();
+    expect([openTexts(), anythingOpen()]).toEqual([[], false]);
+    await click('Text kopieren'); // noch einmal geht, mit demselben Text
+    expect(vi.mocked(navigator.clipboard.writeText).mock.calls.map(([x]) => x)).toEqual(Array(2).fill([kept.title, kept.text].filter(Boolean).join('\n\n')));
+    view.unmount();
+    await pass(2000);
+    expect(anythingOpen()).toBe(false);
   });
 
   it('nur der Titel war noch offen: auch er lässt sich kopieren', async () => {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryApi } from '../api/memory';
 import type { PersonBase, PersonData } from '../api/types';
 import { personStore } from '../editor/docLinkStore';
-import { clearLost, flushAll, saveState, unsavedTexts } from '../lib/pendingSaves';
+import { anythingOpen, clearLost, flushAll, saveState, unsavedTexts } from '../lib/pendingSaves';
 import { completePerson } from '../lib/people';
 import { pass, type MemoryApi } from '../test/editor';
 import { field, focus, foreignPerson, openPerson, type } from '../test/person';
@@ -644,9 +644,10 @@ describe('Endgültig gelöscht', () => {
     vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
     await click('Text kopieren');
     expect(writeText.mock.calls[0][0]).toMatch(/^Anne Berger\n\n[^]*Mobil 1[^]*6\.12\.198$/);
+    expect(screen.getByText('Kopiert.')).toBeInTheDocument();
     view.unmount();
     await pass(50);
-    expect([unsavedTexts().length, view.errors]).toEqual([1, []]);
+    expect([anythingOpen(), view.errors]).toEqual([false, []]); // kopiert ist es erledigt
   });
 
   it('nur der halbe Geburtstag stand noch da: auch er lässt sich kopieren', async () => {

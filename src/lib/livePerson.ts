@@ -72,8 +72,8 @@ interface Ui {
   focused: () => string | null;
   /** Es gibt eine neue Fassung. */
   onVersion: () => void;
-  /** Endgültig gelöscht; `unsaved`: Hier stand noch Ungespeichertes, jetzt in `unsavedTexts`. */
-  onPurged: (unsaved: boolean) => void;
+  /** Endgültig gelöscht; was hier noch ungespeichert stand, ist jetzt in `lostTexts`. */
+  onPurged: () => void;
   /** `behind`: Sie ging nicht vom neuesten Stand aus; daraus kann ein Konflikt geworden sein. */
   onSaved: (person: Person, behind: boolean) => void;
   /** Ein Stand ist geladen, der nicht von hier kommt. */
@@ -189,7 +189,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     const text = unsaved() ?? (halfBirthday() ? unsavedPerson({ ...state!.data, birthday: state!.birthday }) : null);
     closed = true;
     if (text) keepLost(text, id);
-    ui.onPurged(text !== null);
+    ui.onPurged();
   };
 
   /** Eine Speicherung nach der anderen: Erst die Antwort sagt der nächsten, wovon sie ausgeht. */

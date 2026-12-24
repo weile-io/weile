@@ -71,27 +71,33 @@ export function CopyUnsaved({ texts = unsavedTexts, onCopied, onDiscard, open = 
 
 const useCount = (id: string) => useSyncExternalStore(subscribeSaveState, () => lostTexts(id).length);
 
-/** Ging beim Verlassen dieser Notiz oder Person etwas nicht zu speichern, das noch niemand kopiert hat? */
-export const useLost = (id: string) => useCount(id) > 0;
-
 /** Wie lange der Text noch da ist: Jedes Fenster hebt nur seinen eigenen auf. */
 export const keptText = (inNoteWindow: boolean) =>
   inNoteWindow
     ? t('Deine letzte Eingabe ließ sich nicht speichern. Dieses Fenster hat sie noch, aber nur, bis du es schließt.')
     : t('Deine letzte Eingabe ließ sich nicht speichern. Weile hat sie noch, aber nur bis zum Beenden.');
 
-/** Bietet an, was beim Verlassen nicht mehr zu speichern war. `deleting`: Es hält das Löschen auf. */
-export function LostText({ id, deleting, inNoteWindow = false }: { id: string; deleting?: boolean; inNoteWindow?: boolean }) {
+/** Was beim Verlassen nicht mehr zu speichern war; `null`: nichts. `lost`: Es ist weder kopiert noch verworfen. */
+function useLostTexts(id: string) {
   const lost = useCount(id) > 0;
   // Bleibt stehen, wo es kopiert wurde: Ein zweiter Klick leert sonst die Zwischenablage. Anderswo verschwindet es.
   const done = useRef<UnsavedText[] | null>(null);
   if (lost) done.current = null;
   const texts = lost ? lostTexts(id) : done.current;
-  if (!texts) return null;
   const finish = (given: UnsavedText[]) => {
     done.current = given;
     clearLost(given);
   };
+  return { lost, copy: texts && <CopyUnsaved open={lost} texts={() => texts} onCopied={finish} onDiscard={finish} /> };
+}
+
+/** Neben dem Hinweis, dass die Notiz oder Person endgültig gelöscht ist: Kopiert ist es erledigt. */
+export const CopyLost = ({ id }: { id: string }) => useLostTexts(id).copy;
+
+/** Bietet an, was beim Verlassen nicht mehr zu speichern war. `deleting`: Es hält das Löschen auf. */
+export function LostText({ id, deleting, inNoteWindow = false }: { id: string; deleting?: boolean; inNoteWindow?: boolean }) {
+  const { lost, copy } = useLostTexts(id);
+  if (!copy) return null;
   return (
     <div className="wl-notice wl-notice--lost" role={deleting ? 'alert' : 'status'}>
       {lost && (
@@ -100,7 +106,7 @@ export function LostText({ id, deleting, inNoteWindow = false }: { id: string; d
           {deleting && ` ${t('Danach kannst du löschen.')}`}
         </span>
       )}
-      <CopyUnsaved open={lost} texts={() => texts} onCopied={finish} onDiscard={finish} />
+      {copy}
     </div>
   );
 }

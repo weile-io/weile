@@ -4,7 +4,7 @@ import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ConflictButton, useConflicts } from '../components/ConflictDialog';
 import { ContextSidebar } from '../components/ContextSidebar';
-import { CopyUnsaved, keptText, LostText, useLost } from '../components/CopyUnsaved';
+import { CopyLost, keptText, LostText } from '../components/CopyUnsaved';
 import { DecideLine } from '../components/DecideDialog';
 import { useEventNotes } from '../components/eventNotes';
 import { useForeignHint } from '../components/ForeignHint';
@@ -107,7 +107,6 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
   const [missing, setMissing] = useState(false);
   useEffect(() => onMissing?.(missing), [missing, onMissing]);
-  const lost = useLost(id);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
   const [picking, setPicking] = useState(false);
@@ -333,6 +332,21 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     };
   }, [flushTitle]);
   useEffect(() => registerFlusher(flushTitle), [flushTitle]);
+  const missingRef = useRef(missing);
+  missingRef.current = missing;
+  const dropTitle = useCallback(() => {
+    pendingTitle.current = null;
+    markSaved(`title:${id}`);
+  }, [id]);
+  // Endgültig gelöscht: Auch der Titel ist nicht mehr zu speichern, nur noch zu kopieren. Erst nach dem Text, der ihn mitnimmt.
+  useEffect(() => {
+    if (!missing) return;
+    void whenSaved(id).then(() => {
+      if (pendingTitle.current === null) return;
+      keepLost({ title: pendingTitle.current, text: '' }, id);
+      dropTitle();
+    });
+  }, [missing, id, dropTitle]);
   useEffect(
     () =>
       registerUnsaved(() => {
@@ -530,7 +544,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           </div>
           <div className="wl-notice" role="status">
             <span>{t('Dieses Dokument wurde endgültig gelöscht und lässt sich nicht mehr öffnen.')}</span>
-            {(lost || pendingTitle.current !== null) && <CopyUnsaved />}
+            <CopyLost id={id} />
           </div>
         </Pane>
       </div>
@@ -864,6 +878,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               onLive={onLive}
               onGone={onGone}
               onLost={(text) => {
+                if (missingRef.current) dropTitle(); // er steht über dem Text
                 keepLost({ title: titleRef.current, text }, id);
                 // Zu speichern ist davon nichts mehr; der nächste Editor derselben Notiz hat vielleicht schon Neues.
                 if (unsavedRef.current?.() == null) markSaved(`doc:${id}`);
