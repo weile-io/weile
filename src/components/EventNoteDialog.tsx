@@ -3,6 +3,7 @@ import type { CalendarEvent, WeileApi } from '../api/types';
 import { personStore } from '../editor/docLinkStore';
 import { eventNoteBlocks, eventTime, matchAttendees, MY_EMAILS_SETTING, normalizeEmail, othersOf, readMyEmails, type AttendeeMatch } from '../lib/calendar';
 import { emptyPerson, splitName } from '../lib/people';
+import { trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 
@@ -153,7 +154,7 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
           </fieldset>
         )}
         <div className="wl-event-dialog__actions">
-          <button type="button" className="wl-btn wl-btn--primary" disabled={busy || matches === null} autoFocus onClick={() => void create()}>
+          <button type="button" className="wl-btn wl-btn--primary" disabled={busy || matches === null} autoFocus onClick={() => void trackSave(create())}>
             {t('Notiz anlegen')}
           </button>
           <button type="button" className="wl-btn wl-btn--quiet" onClick={onClose}>

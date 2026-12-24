@@ -110,7 +110,8 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Tray menu:** "Open Weile", "New note" (like the system-wide shortcut), "Quit". On macOS as an
   icon in the menu bar; the Dock icon stays.
 - **Quitting:** tray menu, `Ctrl/⌘ + Q` (in note windows too) and "Quit Weile" in the command palette (both only in the
-  desktop app). Everything pending is saved before quitting, in every open window.
+  desktop app). Everything pending is saved before quitting, in every open window. Meanwhile the windows take no
+  input; if it takes longer than a moment, they show "Quitting Weile …".
 - On Linux the tray icon may be invisible (GNOME without the AppIndicator extension). Then
   starting again, the shortcut (X11 only) and `Ctrl + Q` remain.
 

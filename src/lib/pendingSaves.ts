@@ -52,10 +52,16 @@ export async function othersSaved(id: string): Promise<boolean> {
   return others.length > 0;
 }
 
-/** Alles Ausstehende speichern. Fehler melden die Komponenten selbst; hier wird nur gewartet. */
+/**
+ * Alles Ausstehende speichern, auch was während einer langsamen Speicherung dazukam. Fehler melden die Komponenten
+ * selbst; hier wird nur gewartet. Nach ein paar Runden ist Schluss, falls laufend weitergetippt wird.
+ */
 export async function flushAll(): Promise<void> {
-  await Promise.allSettled([...flushers].map(async (f) => f()));
-  await Promise.allSettled([...inflight.keys()]);
+  for (let round = 0; round < 5; round++) {
+    await Promise.allSettled([...flushers].map(async (f) => f()));
+    await Promise.allSettled([...inflight.keys()]);
+    if (!inflight.size && [...pending].every((key) => failed.has(key))) return;
+  }
 }
 
 // ---------------------------------------------------------------- Text, der nicht gespeichert ist

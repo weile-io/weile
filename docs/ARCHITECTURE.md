@@ -623,11 +623,13 @@ Implementation in `src-tauri/src/background.rs`:
   answered (protection against a hung frontend). If the setting is off, closing quits the app.
 - **Quitting** (tray menu, `Ctrl/⌘ + Q`, command palette, closing with the setting turned off)
   always goes through `request_quit`, from the main window and from note windows: Rust emits
-  `quit-requested` to all windows. Each one writes its pending changes (otherwise the editor only saves
-  after 800 ms, the title after 500 ms; `src/lib/pendingSaves.ts`, `src/lib/quit.ts`) and answers with
-  `quit_ready`, saying whether text is left that could not be saved. Weile quits when every window has
+  `quit-requested` to all windows. From then on each one shows "Quitting Weile …" and takes no input (an input method
+  is finished first). It writes its pending changes (otherwise the editor only saves
+  after 800 ms, the title after 500 ms; `src/lib/pendingSaves.ts`, `src/lib/quit.ts`), again if something was added during a slow save, waits for a note or task that
+  is being created, and answers with `quit_ready`, saying whether text is left that could not be saved. Weile quits when every window has
   answered or is closed, after 5 s at the latest (`QUIT_TIMEOUT`, as long as a note window may take to
-  close before a library switch). Quitting again while waiting changes nothing. The result of each window (saved,
+  close before a library switch). Quitting again while waiting changes nothing. No new window and no quick note opens meanwhile, and
+  closing the main window only hides it, because it is still saving. The result of each window (saved,
   text left, no answer) reaches one place, `finish_quit`. Today it only logs it and quits.
 - **macOS:** Tauri's default menu quits with ⌘Q via `terminate:` immediately, without
   `ExitRequested` (checked in the source of tao 0.38: `applicationWillTerminate` →

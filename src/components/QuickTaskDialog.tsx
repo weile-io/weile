@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { DocumentMeta, WeileApi } from '../api/types';
 import { t } from '../i18n';
+import { trackSave } from '../lib/pendingSaves';
 import { quickTaskBlocks, splitDue } from '../lib/quickTask';
 import { formatDue, formatLong, formatTime, localTimeZone, type Due } from '../lib/time';
 import { cardTitle } from './ContextSidebar';
@@ -109,7 +110,7 @@ export function QuickTaskDialog({ api, at, initialText = '', now, onCreated, onC
         aria-labelledby={titleId}
         onSubmit={(e) => {
           e.preventDefault();
-          void create();
+          void trackSave(create()); // auch das Beenden wartet darauf
         }}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {

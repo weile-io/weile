@@ -74,6 +74,7 @@ export const en: Record<string, string> = {
   '{n} Personen als vCard exportiert nach {path}': 'Exported {n} people as vCard to {path}',
   'Keine Personen zum Exportieren.': 'No people to export.',
   'vCard-Export fehlgeschlagen: {e}': 'vCard export failed: {e}',
+  'Weile wird beendet …': 'Quitting Weile …',
   'Beenden fehlgeschlagen: {e}': 'Quit failed: {e}',
   'Einstellung nicht gespeichert: {e}': 'Setting not saved: {e}',
   'Neues Dokument': 'New document',

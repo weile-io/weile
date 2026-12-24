@@ -793,3 +793,104 @@ describe('Verlassen und gleich wiederkommen', () => {
     expect(unsavedTexts()).toEqual([{ title: '', text: 'a weg' }]);
   });
 });
+
+describe('Beenden', () => {
+  const cover = () => document.querySelector('.wl-quitting');
+  const quit = () => act(async () => api.emit('quit-requested'));
+  /** Speicherungen antworten erst auf Zuruf. */
+  const heldSaves = () => {
+    const save = api.saveDocument;
+    const go: (() => void)[] = [];
+    api.saveDocument = async (...args) => {
+      await new Promise<void>((r) => go.push(r));
+      return save(...args);
+    };
+    return go;
+  };
+  const next = async (go: (() => void)[]) => {
+    await act(async () => go.shift()!());
+    await pass(200);
+  };
+  const shown = async (id: string) => {
+    await import('../editor/Editor');
+    render(<DocWindow api={api} id={id} onClose={() => {}} />);
+    await pass(300);
+    return editorIn();
+  };
+
+  it('von da an nimmt das Fenster keine Eingabe mehr an und sagt, warum', async () => {
+    const id = await note(api, [p('a')]);
+    const e = await shown(id);
+    const go = heldSaves();
+    e.cursor('a');
+    act(() => e.dom.focus());
+    e.type(' eins');
+    expect(cover()).toBeNull();
+    await quit();
+    await pass(500);
+    expect(cover()).toHaveTextContent('Weile wird beendet …');
+    expect(cover()!.closest('[inert]')).toBeNull();
+    expect(document.querySelector('.wl-app')).toHaveAttribute('inert');
+    expect(e.dom).not.toHaveFocus();
+    for (const type of ['keydown', 'beforeinput', 'paste', 'drop']) {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      const seen = vi.fn();
+      e.dom.addEventListener(type, seen);
+      e.dom.dispatchEvent(event);
+      expect([type, event.defaultPrevented, seen.mock.calls.length]).toEqual([type, true, 0]);
+    }
+    expect(api.calls).toEqual([]);
+    await next(go);
+    expect(api.calls).toEqual(['quitReady:saved']);
+  });
+
+  it('kommt während einer langsamen Speicherung noch Text dazu, wird auch er gespeichert, bevor das Fenster antwortet', async () => {
+    const id = await note(api, [p('a')]);
+    const e = await shown(id);
+    const go = heldSaves();
+    e.cursor('a');
+    e.type(' eins');
+    await quit();
+    await pass(200);
+    e.type(' zwei'); // etwa das Ende einer Eingabemethode
+    await next(go);
+    expect(api.calls).toEqual([]);
+    await next(go);
+    expect(api.calls).toEqual(['quitReady:saved']);
+    expect(textOf((await stored(id))[0])).toBe('a eins zwei');
+  });
+
+  it('eine laufende Eingabemethode wird erst abgeschlossen', async () => {
+    const id = await note(api, [p('a')]);
+    const e = await shown(id);
+    act(() => e.dom.focus());
+    fireEvent.compositionStart(e.dom);
+    // Der Browser schließt sie ab, wenn das Feld den Fokus verliert; der Text kommt kurz danach an.
+    e.dom.addEventListener('blur', () => {
+      const event = new Event('beforeinput', { bubbles: true, cancelable: true });
+      e.dom.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      fireEvent.compositionEnd(e.dom);
+      setTimeout(() => {
+        e.cursor('a');
+        e.type(' 日本');
+      }, 50);
+    });
+    let then = '';
+    api.quitReady = async () => void (then = textOf((await stored(id))[0]));
+    await quit();
+    await pass(1000);
+    expect(then).toBe('a 日本');
+  });
+
+  it('kommt der Text nie an, heißt die Antwort „nicht gespeichert“', async () => {
+    const id = await note(api, [p('a')]);
+    const e = await shown(id);
+    vi.spyOn(api, 'saveDocument').mockRejectedValue(new Error('voll'));
+    e.cursor('a');
+    e.type(' eins');
+    await quit();
+    await pass(1000);
+    expect(api.calls).toEqual(['quitReady:unsaved']);
+  });
+});

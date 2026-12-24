@@ -4,12 +4,13 @@ import { useColorScheme } from './App';
 import { keptText } from './components/CopyUnsaved';
 import { Logo } from './components/Logo';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { Quitting } from './components/Quitting';
 import { LibraryReplaced } from './components/LibraryReplaced';
 import { useAttachmentHost } from './lib/attachmentState';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { flushAll, unsavedTexts } from './lib/pendingSaves';
 import { documentNotFound } from './lib/questions';
-import { answerQuit, isQuitKey } from './lib/quit';
+import { answerQuit, isQuitKey, useQuitting } from './lib/quit';
 import { t, useLang } from './i18n';
 import { DocumentView } from './views/DocumentView';
 
@@ -35,6 +36,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const [title, setTitle] = useState<string>('');
   const replaced = useLibraryReplaced(base);
   const [covered, setCovered] = useState(false);
+  const quitting = useQuitting();
   const [missing, setMissing] = useState(false);
 
   // Speichern meldet sich bei den anderen Fenstern; der Titel wird zum Fenstertitel.
@@ -132,47 +134,50 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   }, [inMain, id, onClose]);
 
   return (
-    <div className={`wl-app wl-app--${theme} wl-docwindow`} inert={covered}>
-      <header className="wl-topbar">
-        <span className="wl-brand">
-          <Logo size={22} />
-        </span>
-        <span className="wl-docwindow__title">{title}</span>
-        <span className="wl-spacer" />
-        {!missing && (
-          <button type="button" className="wl-btn wl-btn--quiet" onClick={() => void toMain()}>
-            {t('Im Hauptfenster öffnen')}
-          </button>
+    <>
+      <div className={`wl-app wl-app--${theme} wl-docwindow`} inert={covered || quitting}>
+        <header className="wl-topbar">
+          <span className="wl-brand">
+            <Logo size={22} />
+          </span>
+          <span className="wl-docwindow__title">{title}</span>
+          <span className="wl-spacer" />
+          {!missing && (
+            <button type="button" className="wl-btn wl-btn--quiet" onClick={() => void toMain()}>
+              {t('Im Hauptfenster öffnen')}
+            </button>
+          )}
+        </header>
+        {error && (
+          <div className="wl-error" role="alert">
+            <span>{error}</span>
+            <button type="button" className="wl-btn" onClick={() => setError(null)}>
+              {t('Schließen')}
+            </button>
+          </div>
         )}
-      </header>
-      {error && (
-        <div className="wl-error" role="alert">
-          <span>{error}</span>
-          <button type="button" className="wl-btn" onClick={() => setError(null)}>
-            {t('Schließen')}
-          </button>
-        </div>
-      )}
-      <DocumentView
-        api={api}
-        id={id}
-        now={now}
-        theme={theme}
-        onOpen={(doc) => void inMain({ view: 'doc', id: doc })}
-        onOpenPerson={(person) => void inMain({ view: 'person', id: person })}
-        onTrashed={() => {
-          void base.notifyDocumentsChanged(id);
-          onClose();
-        }}
-        onError={setError}
-        onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
-        inNoteWindow
-        onClose={onClose}
-        isEcho={isEcho}
-        onCover={setCovered}
-        onMissing={setMissing}
-      />
-      {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
-    </div>
+        <DocumentView
+          api={api}
+          id={id}
+          now={now}
+          theme={theme}
+          onOpen={(doc) => void inMain({ view: 'doc', id: doc })}
+          onOpenPerson={(person) => void inMain({ view: 'person', id: person })}
+          onTrashed={() => {
+            void base.notifyDocumentsChanged(id);
+            onClose();
+          }}
+          onError={setError}
+          onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
+          inNoteWindow
+          onClose={onClose}
+          isEcho={isEcho}
+          onCover={setCovered}
+          onMissing={setMissing}
+        />
+        {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
+      </div>
+      <Quitting />
+    </>
   );
 }

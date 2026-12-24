@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, MainRoute, Person, SyncObject, SyncPeerView } from './api/types';
+import { Quitting } from './components/Quitting';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
@@ -20,8 +21,8 @@ import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { isTrashed, NOT_FOUND } from './lib/questions';
-import { flushAll } from './lib/pendingSaves';
-import { answerQuit, isQuitKey } from './lib/quit';
+import { flushAll, trackSave } from './lib/pendingSaves';
+import { answerQuit, isQuitKey, useQuitting } from './lib/quit';
 import { anchorFromFiles, attachmentBlock, hasFiles } from './lib/attachments';
 import { localTimeZone, parseDay } from './lib/time';
 import { t, tn, useLang } from './i18n';
@@ -125,7 +126,8 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
    */
   // „Auf zwei Geräten geändert“ gehört zur offenen Notiz oder Person; gesperrt ist alles darunter.
   const [deciding, setDeciding] = useState(false);
-  const covered = connect !== null || pairing !== null || joining !== null || deciding;
+  const quitting = useQuitting();
+  const covered = connect !== null || pairing !== null || joining !== null || deciding || quitting;
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   // Erst wenn auch der Zustand keinen Code mehr nennt: Das Ereignis vom Ende kommt vorher.
@@ -438,7 +440,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       setDropping(false);
       if (!hasFiles(e) || e.defaultPrevented) return;
       e.preventDefault();
-      if (outside && !coveredRef.current && e.dataTransfer?.files.length) void createFromFiles(Array.from(e.dataTransfer.files));
+      if (outside && !coveredRef.current && e.dataTransfer?.files.length) void trackSave(createFromFiles(Array.from(e.dataTransfer.files)));
     };
     window.addEventListener('dragover', over);
     window.addEventListener('drop', drop);
@@ -1058,6 +1060,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         />
       )}
       {asking && <CloseQuestion onAnswer={answerClose} />}
+      <Quitting />
     </>
   );
 }

@@ -772,6 +772,10 @@ form.wl-help__check { flex-wrap: wrap; }
 
 /* Fenster zeigt eine ersetzte Bibliothek: unten, damit der Text darüber zu sehen bleibt */
 .wl-replaced { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 40; width: min(640px, calc(100vw - 24px)); padding: 14px 18px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line)); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg); }
+/* Beim Beenden über allem. Geht es schnell, bleibt es unsichtbar. */
+.wl-quitting { position: fixed; inset: 0; z-index: 10000; display: flex; justify-content: center; align-items: center; background: rgb(15 18 25 / 0.32); animation: wl-quitting 0.15s 0.25s both; }
+.wl-quitting p { margin: 0; padding: 14px 20px; border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg); }
+@keyframes wl-quitting { from { opacity: 0; } }
 .wl-replaced p { margin: 6px 0; line-height: 1.45; }
 .wl-replaced .wl-sync__actions { align-items: center; margin-bottom: 0; }
 .wl-app:has(.wl-replaced) .wl-doc { padding-bottom: 220px; } /* auch das Ende der Notiz bleibt erreichbar */

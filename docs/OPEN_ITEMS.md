@@ -695,6 +695,11 @@ order; details in the sections named.
     leaving a note (tried with a locked database). The same if a window does not answer within 5 s. Older behaviour; whether to
     ask is a decision for the user. `finish_quit` (`background.rs`) knows the result of every window and is the place for it.
     "Close" and the frame of a note window do not ask either.
+  - *Never seen as unsaved:* text in the open dialog "New task", a half-typed birthday, and what stands in an open field for a due date, a
+    link or a calendar address. Quitting waits only for a task or note whose creation has already begun. If the question is built,
+    such text should count for it.
+  - Whether an input method hands over its text when the window loses the focus (`src/lib/quit.ts`) was only tested with
+    simulated events.
   - Quitting waits for note windows (tried on Linux, 11 of 11 with text typed just before). On Windows and macOS (⌘Q comes from the
     menu there) not tried. Logging out, shutting down and the Dock menu do not take this path (4a).
   - A save that never answers blocks the later ones, and the note window does not close.

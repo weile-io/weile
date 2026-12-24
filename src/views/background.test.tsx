@@ -109,6 +109,32 @@ describe('Hintergrund und Beenden', () => {
     expect(doc.title).toBe('Neu');
   });
 
+  it('Beenden wartet auf eine Aufgabe, die gerade angelegt wird; Schnellnotiz und Links öffnen nichts mehr', async () => {
+    const api = desktopApi({ enabled: true, asked: true });
+    const create = api.createDocument;
+    let go = () => {};
+    api.createDocument = async (...args) => {
+      await new Promise<void>((r) => (go = r));
+      return create(...args);
+    };
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByText('Noch keine Dokumente.');
+    act(() => api.triggerQuickTask(BASE));
+    const text = await screen.findByRole('textbox', { name: 'Aufgabe' });
+    fireEvent.change(text, { target: { value: 'Steuer' } });
+    fireEvent.submit(text.closest('form')!);
+    await act(async () => api.emit('quit-requested'));
+    const made = vi.spyOn(api, 'createDocument');
+    act(() => api.triggerQuickNote(BASE));
+    act(() => api.emit('open-tasks'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(made).not.toHaveBeenCalled();
+    expect(api.calls).toEqual([]);
+    go();
+    await waitFor(() => expect(api.calls).toEqual(['quitReady:saved']));
+    expect((await api.listDocuments()).map((d) => d.openTasks)).toEqual([1]);
+  });
+
   it('Strg/⌘+Q und Palettenbefehl fordern das Beenden an (nur Desktop)', async () => {
     const api = desktopApi({ enabled: true, asked: true });
     render(<App api={api} now={() => BASE} />);
