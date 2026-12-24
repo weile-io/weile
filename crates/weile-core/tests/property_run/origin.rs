@@ -5,8 +5,9 @@
 //! Feldern; bei einer Wahl die übrigen bekannten im gewählten Feld (am Block: in jedem, in dem mehrere
 //! Werte offen waren); beim Wiederanlegen eines gelöschten Blocks alle bekannten, denn es gibt jedes Feld neu
 //! ein. Nur wer ihn genau so wieder anlegt, wie er beim Löschen dastand (rückgängig), stellt wieder her, was da
-//! offen war. Alle anderen bleiben offen. „Bekannt“ heißt: Das Gerät hielt ihre Version oder
-//! einen Nachfolger.
+//! offen war. Passt der Inhalt eines Kopfes nicht zur Art eines anderen, kann der Block im Ganzen strittig sein: Dann
+//! entscheidet die Wahl auch jedes Feld, das sie ändert oder in dem ein anderer Wert offen war. Alle anderen bleiben
+//! offen. „Bekannt“ heißt: Das Gerät hielt ihre Version oder einen Nachfolger.
 //!
 //! Eine Speicherung mit Ausgangsstand (`Stale`) geht von einem älteren Stand aus: Ein Feld zählt als geändert, wenn das
 //! Gesendete von dem abweicht, was der Editor zeigte. Er kennt, was er beim Laden sah und was er selbst eingab. Steht
@@ -147,6 +148,12 @@ fn versions(c: &Connection) -> Vec<Written> {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
+}
+
+/// Zeigte ein Block der Art `kind` alles, was in dieser Fassung steht?
+fn fits_into(kind: &str, fields: &BTreeMap<String, Value>) -> bool {
+    let url = fields.get("props.url").is_some_and(|v| v != "");
+    super::editor::loadable(kind, &fields["content"]) && (kind == "image" || !url)
 }
 
 /// Felder eines Blocks, benannt wie in `state`.
@@ -353,18 +360,20 @@ impl History {
         self.removed.get(uid) == Some(is) && self.bases[uid].iter().all(here)
     }
 
-    /// Werte, um die es am Block im Feld `f` geht, nach dem, was das Gerät kennt (`held`): die offenen Eingaben;
+    /// Werte, um die es am Block in diesem Feld geht, nach dem, was das Gerät kennt (`held`): die offenen Eingaben;
     /// Eingaben, die ein Kopf noch trägt, obwohl sie jemand gelöscht oder ersetzt hat, sofern die ersetzende
     /// Fassung nicht hier in den Köpfen steckt (sie kann noch fehlen oder nur unter einer „behaltenen“ Löschung
     /// liegen); und was ein Kopf aus einer Fassung in `unclear` trägt.
     fn open_values(
         &self,
-        object: &Object,
-        f: &str,
+        c: &Connection,
+        field: &(Object, String),
         held: &BTreeMap<String, i64>,
+        here: &BTreeMap<String, i64>,
         heads: &[Head],
         unclear: &[(At, BTreeMap<String, Value>)],
     ) -> BTreeSet<String> {
+        let (object, f) = field;
         let one = std::slice::from_ref::<At>;
         let carried = |at: &At, v: &Value| {
             let mut heads = heads.iter();
@@ -372,11 +381,16 @@ impl History {
         };
         let superseded = |i: &Input, at: &At| {
             i.replaced.iter().flatten().any(|by| {
-                heads.iter().any(|h| knows(&h.known, one(by)))
+                // Eine Speicherung kann mehrere Fassungen schreiben: Die hier trägt den Wert vielleicht weiter.
+                let still = here.contains_key(&by.0)
+                    && stored(c, &object.0, &by.0)
+                        .is_some_and(|b| b.get(f).unwrap_or(&Value::Null) == &i.value);
+                !still
+                    && heads.iter().any(|h| knows(&h.known, one(by)))
                     && knows(&self.known_to_head(by), one(at))
             })
         };
-        let inputs = self.inputs.get(&(object.clone(), f.to_string()));
+        let inputs = self.inputs.get(field);
         let open = inputs.into_iter().flatten().filter(|i| {
             let mut at = i.at.iter();
             knows(held, &i.at)
@@ -406,8 +420,9 @@ impl History {
         let null = Value::Null;
         let held = self.known(&before.versions);
         let mut written: BTreeMap<Object, Vec<Written>> = BTreeMap::new();
-        // Fassungen eines Blocks, die einen überholten oder fehlenden Stand nennen: Jeder ihrer Werte zählt
-        // als geändert und kann strittig sein, auch einer, den sein Autor längst überschrieb.
+        // Fassungen eines Blocks, die keinen, einen überholten oder einen fehlenden Stand nennen, und die spätere
+        // Revision dazu: Jeder ihrer Werte zählt als geändert und kann strittig sein, auch einer, den sein Autor
+        // längst überschrieb, aber keiner, den einer der Köpfe schon ersetzt hat.
         let mut unclear: Vec<(At, BTreeMap<String, Value>)> = Vec::new();
         let mut deletes: BTreeSet<String> = BTreeSet::new();
         let (old, new): (Vec<Written>, Vec<Written>) = versions(c)
@@ -423,6 +438,55 @@ impl History {
                 fields: stored(c, "block", &w.key.2).unwrap(),
             })
             .collect();
+        // Ohne Basen neben älteren Fassungen: Der Editor gab den ganzen Block neu ein.
+        let first = |o: &Object| old.iter().filter(|w| w.object == *o).map(|w| &w.key).min();
+        let anew: BTreeSet<String> = old
+            .iter()
+            .filter(|w| w.object.0 == "block" && w.bases.is_empty())
+            .filter(|w| first(&w.object) != Some(&w.key))
+            .map(|w| w.key.2.clone())
+            .collect();
+        let anew = |w: &Written| anew.contains(&w.key.2);
+        // Auf Löschungen allein beruht, was ein Rückgängigmachen oder Wiederanlegen schrieb: Auch das gibt jedes Feld neu ein.
+        let deleted: BTreeSet<String> = self.removed.keys().cloned().collect();
+        let reborn = |w: &Written| {
+            let mut bases = w.bases.iter();
+            !w.bases.is_empty() && bases.all(|(u, _)| deleted.contains(u))
+        };
+        // Auch was es in einer Fassung nicht gibt, ist ein Wert (Häkchen, Datei eines Bilds).
+        let known: BTreeSet<String> = self
+            .inputs
+            .keys()
+            .filter(|(o, _)| chosen.is_some_and(|c| o.1 == c.object_id && o.2 == c.target))
+            .map(|(_, f)| f.clone())
+            .collect();
+        let complete = |fields: &mut BTreeMap<String, Value>| {
+            for f in known.iter().map(String::as_str).chain([CHECKED]) {
+                fields.entry(f.into()).or_insert(Value::Null);
+            }
+        };
+        // Hat eine Fassung in den Köpfen den Wert in `f` schon durch einen anderen ersetzt? Dann ist er nicht mehr offen.
+        let over: Vec<(BTreeMap<String, i64>, BTreeMap<String, Value>)> = old
+            .iter()
+            .filter(|w| !w.delete && w.object.0 == "block")
+            .filter(|w| chosen.is_some_and(|c| w.object.1 == c.object_id && w.object.2 == c.target))
+            .filter(|w| {
+                let at = (w.key.2.clone(), w.rev);
+                heads
+                    .iter()
+                    .any(|h| knows(&h.known, std::slice::from_ref(&at)))
+            })
+            .map(|w| {
+                let mut known = self.known_to_head(&(w.key.2.clone(), w.rev));
+                known.remove(&w.key.2);
+                (known, stored(c, "block", &w.key.2).unwrap())
+            })
+            .collect();
+        let overwritten = |at: &At, f: &String, v: &Value| {
+            over.iter().any(|(known, fields)| {
+                knows(known, std::slice::from_ref(at)) && fields.get(f).unwrap_or(&null) != v
+            })
+        };
         for w in old.into_iter().chain(new) {
             if w.delete {
                 deletes.insert(w.key.2.clone());
@@ -431,9 +495,11 @@ impl History {
                 self.bases.insert(w.key.2.clone(), w.bases.clone());
                 written.entry(w.object.clone()).or_default().push(w);
             } else if chosen.is_some_and(|c| w.object.1 == c.object_id && w.object.2 == c.target)
-                && w.bases
-                    .iter()
-                    .any(|(u, r)| before.versions.get(u).is_none_or(|now| now > r))
+                && (anew(&w)
+                    || reborn(&w)
+                    || w.bases
+                        .iter()
+                        .any(|(u, r)| before.versions.get(u).is_none_or(|now| now > r)))
             {
                 // Ein Feld, in dem die Basis auch heute so lautet, reicht sie nur weiter.
                 let bases: Vec<_> = w
@@ -446,14 +512,42 @@ impl History {
                     .collect();
                 let same = |f: &String, v: &Value| {
                     let v = |b: &BTreeMap<String, Value>| b.get(f).unwrap_or(&null) == v;
-                    bases.iter().all(|b| b.as_ref().is_some_and(v))
+                    !bases.is_empty() && bases.iter().all(|b| b.as_ref().is_some_and(v))
                 };
                 if let Some(mut fields) = stored(c, &w.object.0, &w.key.2) {
                     if w.object.0 == "block" {
-                        // Auch ein fehlendes Häkchen ist ein Wert.
-                        fields.entry(CHECKED.into()).or_insert(Value::Null);
+                        complete(&mut fields);
                     }
-                    fields.retain(|f, v| !same(f, v));
+                    let at = (w.key.2.clone(), w.rev);
+                    fields.retain(|f, v| !same(f, v) && !overwritten(&at, f, v));
+                    // Die spätere Revision der Basis steht daneben, und was darin neu ist, ist nicht mehr zu sehen.
+                    for (u, _) in w
+                        .bases
+                        .iter()
+                        .filter(|(u, r)| before.versions.get(u) > Some(r))
+                    {
+                        if let Some(mut later) = stored(c, &w.object.0, u) {
+                            complete(&mut later);
+                            let at = (u.clone(), before.versions[u]);
+                            // Was sie selbst nur weiterreicht, gab sie nicht ein.
+                            let under: Vec<_> = self.bases[u]
+                                .iter()
+                                .map(|(b, r)| {
+                                    let now = before.versions.get(b) == Some(r);
+                                    now.then(|| stored(c, &w.object.0, b)).flatten()
+                                })
+                                .collect();
+                            let passes = |f: &String, v: &Value| {
+                                let v =
+                                    |b: &BTreeMap<String, Value>| b.get(f).unwrap_or(&null) == v;
+                                !under.is_empty() && under.iter().all(|b| b.as_ref().is_some_and(v))
+                            };
+                            later.retain(|f, v| {
+                                fields.contains_key(f) && !passes(f, v) && !overwritten(&at, f, v)
+                            });
+                            unclear.push((at, later));
+                        }
+                    }
                     unclear.push(((w.key.2, w.rev), fields));
                 }
             }
@@ -519,10 +613,29 @@ impl History {
             if object.0 == "block" {
                 // Auch dass es kein Häkchen gibt, lässt sich eingeben und wählen.
                 names.insert(CHECKED.into());
+                // Ebenso, was der Block früher hatte oder nur der Editor mit älterem Stand zeigte, etwa die Datei eines Bilds.
+                let before = self.inputs.keys().filter(|(o, _)| *o == object);
+                names.extend(before.map(|(_, f)| f.clone()));
+                names.extend(editor.iter().flat_map(|(s, _)| s.was.keys().cloned()));
             }
+            let misfit = object.0 == "block"
+                && heads.iter().any(|a| {
+                    let kind = a.fields["type"].as_str().unwrap();
+                    heads.iter().any(|b| !fits_into(kind, &b.fields))
+                });
             for f in &names {
                 let contested = choice.is_some()
-                    && self.open_values(&object, f, &held, &heads, &unclear).len() > 1;
+                    && self
+                        .open_values(
+                            c,
+                            &(object.clone(), f.clone()),
+                            &held,
+                            &before.versions,
+                            &heads,
+                            &unclear,
+                        )
+                        .len()
+                        > 1;
                 let inputs = self.inputs.entry((object.clone(), f.clone())).or_default();
                 let seen: BTreeSet<usize> = (0..inputs.len())
                     .filter(|i| knows(&held, &inputs[*i].at))
@@ -634,7 +747,8 @@ impl History {
                 let settles = choice.is_some_and(|c| {
                     if object.0 == "block" {
                         // Die Zeile steht für alle Felder; entschieden sind nur die wirklich strittigen.
-                        contested
+                        let other = |i: &usize| inputs[*i].open(&held) && inputs[*i].value != *new;
+                        contested || misfit && (old != new || seen.iter().any(other))
                     } else {
                         c.target == *f
                     }
@@ -689,6 +803,9 @@ impl History {
                     }
                     continue;
                 }
+                // Um dieses Feld allein ging es nicht: Mit der Fassung gewählt ist dann die Eingabe, die es schon gab.
+                let taken = |i: &usize| inputs[*i].open(&held) && inputs[*i].value == *new;
+                let taken = settles && !contested && misfit && seen.iter().any(taken);
                 for i in &seen {
                     let value = &inputs[*i].value;
                     if was.is_empty() || (settles && value != new) || (old != new && value == old) {
@@ -696,7 +813,7 @@ impl History {
                     }
                 }
                 // Auch wer das Angezeigte wählt, gibt es ein: Es gilt ab jetzt durch diese Fassung.
-                if old == new && !was.is_empty() && !settles {
+                if taken || old == new && !was.is_empty() && !settles {
                     continue;
                 }
                 let holding: Vec<&Written> = fields

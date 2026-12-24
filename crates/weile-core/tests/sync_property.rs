@@ -58,6 +58,25 @@ fn choices_lose_nothing() {
     }
 }
 
+/// Blöcke wechseln die Art, während andere darin schreiben: Was dasteht und was zur Wahl steht, lässt sich laden.
+#[test]
+fn changing_types_stays_loadable() {
+    let s = property("changing_types_stays_loadable", 2, 60, Mode::Types);
+    if s.seeds >= 60 {
+        assert!(s.conflicts_resolved > s.seeds);
+    }
+}
+
+#[test]
+fn changing_types_on_three_devices_stays_loadable() {
+    property(
+        "changing_types_on_three_devices_stays_loadable",
+        3,
+        40,
+        Mode::Types,
+    );
+}
+
 /// Löschen, „Behalten“ und noch einmal Löschen, während immer wieder ein Gerät fehlt.
 #[test]
 fn keeps_with_absent_devices_converge() {

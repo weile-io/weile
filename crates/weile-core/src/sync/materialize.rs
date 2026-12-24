@@ -1078,7 +1078,8 @@ pub(crate) fn materialize_document(
 /// Nummer der Regeln in diesem Modul, `fields` und `tree`. Erhöhen, wenn dieselben Versionen einen anderen Stand
 /// oder andere Konflikte ergeben; beim nächsten Öffnen wird dann neu zusammengeführt.
 /// 1: nach Herkunft der Werte (Etappe 4); alle Gewinner stehen in der Konfliktzeile.
-const MERGE_RULE: i64 = 1;
+/// 2: Passen Art und Inhalt nicht zusammen, gilt ein Block im Ganzen.
+const MERGE_RULE: i64 = 2;
 pub(crate) const MERGE_RULE_KEY: &str = "merge_rule";
 
 /// Führt nach einer Änderung der Regeln einmalig alle Objekte mit mehreren Köpfen neu zusammen. Sonst

@@ -3,7 +3,7 @@
 import { t } from '../i18n';
 import { exactKey } from '../lib/blocks';
 import { fieldText } from '../lib/people';
-import { blockOf, changedFields, type Fields, type Other } from './memoryMarks';
+import { blockOf, changedFields, fitsAs, type Fields, type Other } from './memoryMarks';
 import type { ConflictSide, ConflictView, PurgeQuestionView, SyncConflict, SyncObject } from './types';
 
 /** Fehler mit Art, wie `ApiError` in tauri.ts. */
@@ -19,6 +19,8 @@ interface Variant {
   at: number;
   /** Nur die strittigen Felder; `null`: gelöscht. */
   values: Fields | null;
+  /** Der Block, wie er in dieser Fassung stand. */
+  whole: Fields | null;
 }
 
 interface Open {
@@ -71,7 +73,7 @@ export function memoryReview(library: Library) {
     const add = (target: string, device: string | null, values: Fields | null) => {
       let entry = open.find((o) => o.kind === kind && o.id === id && o.target === target);
       if (!entry) open.push((entry = { kind, id, target, others: [] }));
-      entry.others.push({ uid: `v${++seq}`, device, at: library.now(), values: structuredClone(values) });
+      entry.others.push({ uid: `v${++seq}`, device, at: library.now(), values: structuredClone(values), whole: kind === 'block' ? library.fields(kind, id, target) : null });
     };
     if (block === null) return others.forEach((o) => add(o.field, o.device, { [o.field]: o.value }));
     // Je Gerät eine Fassung, auch wenn mehrere Felder strittig sind.
@@ -82,6 +84,12 @@ export function memoryReview(library: Library) {
   };
 
   const objectOf = (o: Open) => library.object({ kind: o.kind === 'person' ? 'person' : 'document', id: o.id });
+
+  /** Was die Wahl von `v` ergäbe: das Gezeigte mit ihren strittigen Feldern; passt das nicht zusammen, sie ganz. */
+  const resultOf = (v: Variant, now: Fields): Fields => {
+    const result = { ...now, ...v.values };
+    return !v.whole || fitsAs(result, now, v.whole) ? result : v.whole;
+  };
 
   /** `null`: nichts mehr zu entscheiden. */
   const view = (o: Open): ConflictView | null => {
@@ -102,7 +110,7 @@ export function memoryReview(library: Library) {
     if (deletions.length) sides.push(side(deletions[0].uid, deletions[0].device, deletions[0].at, null));
     else
       for (const v of o.others) {
-        const result = { ...now, ...v.values };
+        const result = resultOf(v, now);
         if (results.some((r) => !changedFields(r, result).length)) continue;
         results.push(result);
         sides.push(side(v.uid, v.device, v.at, result));
@@ -166,7 +174,12 @@ export function memoryReview(library: Library) {
       const same = (device: string | null) => exactKey(there.has(device) ? there.get(device) : current[o.target]) === exactKey(value);
       for (const x of open) if (x.kind === o.kind && x.id === o.id) x.others.filter((v) => !same(v.device)).forEach(rewrite);
     }
-    return { values: picked ? picked.values : {}, kept };
+    if (!picked) return { values: {}, kept };
+    const current = library.fields(o.kind, o.id, o.target)!;
+    const values = picked.values && resultOf(picked, current);
+    // Was es darin nicht gibt, gibt es danach nicht mehr.
+    const missing = Object.keys(current).map((k) => [k, undefined]);
+    return { values: values && (o.kind === 'block' ? { ...Object.fromEntries(missing), ...values } : picked.values), kept };
   };
 
   const questionSeen = (q: Question) => JSON.stringify([q.uid, library.object(q.target)?.state]);

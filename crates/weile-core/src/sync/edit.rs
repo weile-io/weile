@@ -9,6 +9,9 @@
 //! - **Wahl bei Titel und Personenfeld:** je Kopf mit offenem anderem Wert eine Version, nur mit diesem Feld.
 //! - **„Behalten“:** Nur die Löschung wird abgelöst; jede Fassung bleibt, wie sie ist.
 //! - **Löschen rückgängig (Block):** je Fassung, die beim Löschen zur Wahl stand, eine Version.
+//! - **Block im Ganzen** (`fields`): Abgelöst wird, wer die angezeigte Fassung trägt, und die neue enthält die ganze
+//!   Eingabe. Stünde sie nach einer Bearbeitung nicht da oder passte in einer der Versionen der Inhalt nicht zur Art,
+//!   gibt stattdessen eine Version ohne Basen den Block neu ein (`without_bases`). Sie gilt als späteste und löst nichts ab.
 //!
 //! Köpfe, die danach gleich aussähen, löst **eine** Version gemeinsam ab (`distinct`). Sonst verdoppelte sich ihre
 //! Zahl mit jeder Runde, in der zwei Geräte dasselbe tun.
@@ -16,13 +19,14 @@
 //! Mehrere Versionen einer Aktion können getrennt ankommen: Jede ist für sich gültig, bis zur letzten
 //! bleibt höchstens ein Konflikt stehen.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{params, Transaction};
 
 use super::dag::{bases_json, heads, load_nodes, VersionNode};
 use super::fields::{
-    changed_fields, chosen, is_marked, own_fields, FieldConflict, Fields, Origins, Zone, DELETED_AT,
+    changed_fields, chosen, fits_as, is_marked, own_fields, FieldConflict, Fields, Origins, Zone,
+    DELETED_AT,
 };
 use super::log::ChangeKind;
 use super::materialize::version_fields;
@@ -50,6 +54,15 @@ impl Draft<'_> {
             .collect();
         bases_json(&pairs)
     }
+}
+
+/// Gibt ein Objekt neu ein: eine Version ohne Basen.
+pub(super) fn without_bases<'a>(fields: Fields) -> Vec<Draft<'a>> {
+    vec![Draft {
+        bases: vec![],
+        fields: Some(fields),
+        join: false,
+    }]
 }
 
 /// Die geschriebenen Versionen einer Aktion.
@@ -100,7 +113,8 @@ pub(super) fn assign<'a>(groups: &mut Groups<'a>, head: &'a VersionNode, key: &s
 }
 
 /// Je Gruppe eine Version, die nur diese Felder ändert (`own_fields`), gleiche gemeinsam (`distinct`). `seen`
-/// nennt je Version die bekannte Revision. Zusammengefasst wird nach `joins` und `Origins::extendable`.
+/// nennt je Version die bekannte Revision. Zusammengefasst wird nach `joins` und `Origins::extendable`. `None`: In einer
+/// passte der Inhalt nicht zur Art des Blocks (`fits_as`; wie in der Eingabe oder der Basis zählt).
 pub(super) fn per_head<'a>(
     origins: &mut Origins,
     groups: &Groups<'a>,
@@ -108,12 +122,20 @@ pub(super) fn per_head<'a>(
     input: &Fields,
     shown: &Fields,
     joins: &dyn Fn(&VersionNode) -> Result<bool>,
-) -> Result<Vec<Draft<'a>>> {
+) -> Result<Option<Vec<Draft<'a>>>> {
     let mut list = distinct(groups.iter().map(|(h, fields)| {
         let base = seen.iter().find(|(n, _)| n.uid == h.uid);
         let base = *base.expect("eine der bekannten Versionen");
         (base, own_fields(origins.stored(h), input, shown, fields))
     }));
+    let fit = |d: &Draft| {
+        let bases = d.bases.iter().map(|(h, _)| origins.stored(h));
+        let fields = d.fields.as_ref();
+        fields.is_none_or(|f| fits_as(f, bases.chain([input])))
+    };
+    if !list.iter().all(fit) {
+        return Ok(None);
+    }
     for d in &mut list {
         if let ([(h, _)], Some(after)) = (d.bases.as_slice(), &d.fields) {
             let (_, fields) = groups
@@ -123,7 +145,7 @@ pub(super) fn per_head<'a>(
             d.join = joins(h)? && origins.extendable(h, fields, after.clone());
         }
     }
-    Ok(list)
+    Ok(Some(list))
 }
 
 /// Nach dem Speichern muss genau die Eingabe dastehen (`same`). Sonst ist es ein Fehler in den Regeln: im Test
@@ -326,8 +348,11 @@ impl<'t> Object<'t> {
         let (first, rest): (Vec<&String>, Vec<&String>) =
             changed.iter().partition(|k| contested(k));
         let mut groups: Groups<'a> = Vec::new();
+        let whole = origins.is_whole(&nodes);
         for key in first.into_iter().chain(rest) {
-            let targets = if key == DELETED_AT {
+            let targets = if whole {
+                origins.whole_carriers(&nodes, &shown)
+            } else if key == DELETED_AT {
                 // Der Papierkorb gilt dem ganzen Objekt: Bliebe ein Kopf anderer Meinung, müsste jede
                 // Bearbeitung an ihm den Zustand neu behaupten und überstimmte ein gleichzeitiges Zurückholen.
                 nodes.clone()
@@ -355,10 +380,48 @@ impl<'t> Object<'t> {
                 h.order_key(),
             )
         });
-        Ok(Drafts {
-            list: per_head(&mut origins, &groups, &live, &input, &shown, joins)?,
-            beside: true,
-        })
+        let block = self.kind == ChangeKind::Block;
+        let list = match per_head(&mut origins, &groups, &live, &input, &shown, joins)? {
+            Some(list) if !block || self.shows(&list, &input)? => list,
+            _ => without_bases(input),
+        };
+        Ok(Drafts { list, beside: true })
+    }
+
+    /// Steht nach dem Schreiben von `list` genau `input` da?
+    fn shows(&self, list: &[Draft], input: &Fields) -> Result<bool> {
+        let mut nodes = self.nodes.clone();
+        let latest = nodes.iter().map(|n| n.hlc).max().unwrap_or(0);
+        let mut new: BTreeMap<String, &Fields> = BTreeMap::new();
+        for (i, d) in (1..).zip(list) {
+            let (uid, hlc) = (format!("neu-{i}"), latest + i);
+            let joined = d.bases.first().filter(|_| d.join).map(|(h, _)| &h.uid);
+            let uid = match nodes.iter_mut().find(|n| Some(&n.uid) == joined) {
+                Some(n) => {
+                    (n.rev, n.hlc) = (n.rev + 1, hlc);
+                    n.uid.clone()
+                }
+                None => {
+                    nodes.push(VersionNode {
+                        version_id: -i,
+                        uid: uid.clone(),
+                        rev: 1,
+                        hlc,
+                        origin: String::new(),
+                        bases: d.bases.iter().map(|(n, r)| (n.uid.clone(), *r)).collect(),
+                    });
+                    uid
+                }
+            };
+            new.insert(uid, d.fields.as_ref().unwrap_or(input));
+        }
+        let mut live = heads(&nodes);
+        live.retain(|h| !self.deleted.contains(&h.version_id));
+        let origins = Zone::new(&nodes, &live, &self.deleted).read(|n| match new.get(&n.uid) {
+            Some(f) => Ok((*f).clone()),
+            None => version_fields(self.tx, self.kind, self.id, n.version_id),
+        })?;
+        Ok(origins.merge(&live).0 == *input)
     }
 
     /// Wahl der Fassung `pick` im Konflikt um `field` (Titel, Personenfeld). `shown` ist der angezeigte Stand.

@@ -161,6 +161,8 @@ pub enum Mode {
     Rapid,
     /// Wie `Rapid`, und oft wird in einem offenen Konflikt gewählt.
     Choices,
+    /// Wie `Choices`, dazu wechseln Blöcke die Art (Tabelle, Bild, Trenner, Code …) und bekommen Tags.
+    Types,
 }
 
 /// Ein offenes Fenster, wie es zu einem früheren Zeitpunkt lud (oder zuletzt speicherte).
@@ -223,6 +225,8 @@ struct Run {
     rapid: bool,
     /// Siehe `Mode::Choices`.
     choices: bool,
+    /// Siehe `Mode::Types`.
+    types: bool,
     /// Offene Editoren je Gerät mit dem Stand der letzten Schritte, ältester zuerst (nur `rapid`).
     editors: BTreeMap<usize, VecDeque<Open>>,
     /// Was die letzte Aktion mit älterem Stand speicherte.
@@ -274,6 +278,17 @@ fn task(id: &str, s: &str) -> Block {
 
 fn text_content(s: &str) -> Value {
     json!([{"type": "text", "text": s, "styles": {}}])
+}
+
+fn tagged_content(s: &str) -> Value {
+    json!([
+        {"type": "text", "text": s, "styles": {}},
+        {"type": "tag", "props": {"name": "moos"}}
+    ])
+}
+
+fn table_content(s: &str) -> Value {
+    json!({"type": "tableContent", "rows": [{"cells": [text_content(s)]}]})
 }
 
 fn target_of(e: &PackageEntry) -> SyncObject {
@@ -384,9 +399,13 @@ impl Run {
             conns,
             via_files,
             sets: mode == Mode::Sets,
-            focus: matches!(mode, Mode::Conflicts | Mode::Rapid | Mode::Choices),
-            rapid: matches!(mode, Mode::Rapid | Mode::Choices),
-            choices: mode == Mode::Choices,
+            focus: matches!(
+                mode,
+                Mode::Conflicts | Mode::Rapid | Mode::Choices | Mode::Types
+            ),
+            rapid: matches!(mode, Mode::Rapid | Mode::Choices | Mode::Types),
+            choices: matches!(mode, Mode::Choices | Mode::Types),
+            types: mode == Mode::Types,
             editors: BTreeMap::new(),
             stale: Vec::new(),
             typed: BTreeMap::new(),
@@ -435,6 +454,56 @@ impl Run {
             task(&id, &text)
         } else {
             para(&id, &text)
+        }
+    }
+
+    /// Schreibt `text` in den Block, so wie es seine Art zulässt; mit `types` manchmal mit einem Tag.
+    fn write(&mut self, b: &mut Block, text: &str) {
+        let tagged = self.types && self.rng.below(3) == 0;
+        if b.kind == "divider" {
+            b.kind = "paragraph".into();
+        }
+        match b.kind.as_str() {
+            "table" => b.content = Some(table_content(text)),
+            "image" => b.props = json!({ "url": text }),
+            kind if tagged && kind != "codeBlock" => b.content = Some(tagged_content(text)),
+            _ => b.content = Some(text_content(text)),
+        }
+    }
+
+    /// Hakt einen Block ab oder macht ihn zur Aufgabe; mit `types` auch zu etwas anderem, wie der Editor es täte.
+    fn retype(&mut self, b: &mut Block) {
+        const KINDS: &[&str] = &[
+            "paragraph",
+            "heading",
+            "codeBlock",
+            "table",
+            "image",
+            "divider",
+            TASK_TYPE,
+        ];
+        let kind = if self.types {
+            *self.rng.pick(KINDS).unwrap()
+        } else {
+            TASK_TYPE
+        };
+        if kind == TASK_TYPE {
+            let done = b.kind == TASK_TYPE && blocks::is_checked(&b.props);
+            b.props = json!({ "checked": !done });
+        } else {
+            b.props = json!({});
+        }
+        let inline = editor::loadable("paragraph", &json!(b.content));
+        b.kind = kind.into();
+        match kind {
+            "table" => b.content = Some(table_content(&self.word())),
+            "image" => (b.content, b.props) = (None, json!({ "url": self.word() })),
+            "divider" => b.content = None,
+            "codeBlock" if !editor::loadable(kind, &json!(b.content)) => {
+                b.content = Some(text_content(&self.word()));
+            }
+            _ if !inline => b.content = Some(text_content("")),
+            _ => {}
         }
     }
 
@@ -594,19 +663,15 @@ impl Run {
             }
             n => {
                 let mut blocks = store.get_document(&id).unwrap().blocks;
-                let Some(b) = blocks.first_mut() else {
+                if blocks.is_empty() {
                     return false;
-                };
-                if n == 2 {
-                    let done = b.kind == TASK_TYPE && blocks::is_checked(&b.props);
-                    b.kind = TASK_TYPE.into();
-                    b.props = json!({ "checked": !done });
-                } else {
-                    b.content = Some(text_content(&w));
                 }
-                store.save_document(&id, &blocks, now).unwrap();
-                let shown = store.get_document(&id).unwrap().blocks;
-                assert_eq!(shown, blocks, "Seed {}", self.seed);
+                if n == 2 {
+                    self.retype(&mut blocks[0]);
+                } else {
+                    self.write(&mut blocks[0], &w);
+                }
+                self.save_shown(d, &id, &blocks, now);
             }
         }
         true
@@ -631,7 +696,8 @@ impl Run {
         let own = self.removed.get(&d).is_some_and(missing);
         if !own && self.rng.coin() {
             if let Some(mut b) = self.rng.pick(&foreign).cloned() {
-                b.content = Some(text_content(&self.word()));
+                let text = self.word();
+                self.write(&mut b, &text);
                 blocks.insert(0, b);
                 self.save_shown(d, id, &blocks, now);
                 return true;
@@ -866,12 +932,9 @@ impl Run {
                     e.blocks.insert(self.rng.below(e.blocks.len() + 1), b);
                 }
                 2 | 3 => {
-                    let b = block_at(&mut e.blocks, &p);
-                    let done = b.kind == TASK_TYPE && blocks::is_checked(&b.props);
-                    b.kind = TASK_TYPE.into();
-                    b.props = json!({ "checked": !done });
+                    self.retype(block_at(&mut e.blocks, &p));
                 }
-                _ => block_at(&mut e.blocks, &p).content = Some(text_content(&w)),
+                _ => self.write(block_at(&mut e.blocks, &p), &w),
             }
         }
         let base = e.base();
@@ -993,7 +1056,7 @@ impl Run {
                     return false;
                 };
                 let text = run.word();
-                block_at(blocks, &p).content = Some(text_content(&text));
+                run.write(block_at(blocks, &p), &text);
                 true
             }),
             // Aufgabe abhaken bzw. zurücknehmen.
@@ -1242,6 +1305,11 @@ impl Run {
             Ok(n) => self.stats.coincidences = self.stats.coincidences.max(n),
             Err(e) => self.fail(format!("{}: {e}", self.devs[d].name)),
         }
+        if self.types {
+            if let Err(e) = editor::check_loadable(&self.devs[d].store) {
+                self.fail(format!("{}: {e}", self.devs[d].name));
+            }
+        }
     }
 
     fn deliver(&mut self, pkg: ChangePackage, to: usize) {
@@ -1289,7 +1357,7 @@ impl Run {
             if self.trace {
                 let r = &e.record;
                 eprintln!(
-                    "    {}/{} {:?} {} rev {} hlc {} -> {:?} op={} block={} title={} del={} bases={} \
+                    "    {}/{} {:?} {} rev {} hlc {} -> {:?} op={} type={} block={} title={} del={} bases={} \
                      dec={} known={} props={} text={}",
                     name,
                     e.seq,
@@ -1299,6 +1367,7 @@ impl Run {
                     e.hlc,
                     target,
                     r.get("op").unwrap_or(&Value::Null),
+                    r.get("type").unwrap_or(&Value::Null),
                     r.get("block_id").unwrap_or(&Value::Null),
                     r.get("title").unwrap_or(&Value::Null),
                     r.get("deleted_at").unwrap_or(&Value::Null),
@@ -1780,6 +1849,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
             Mode::Absences => 30,
             Mode::Rapid => 40,
             Mode::Choices => 50,
+            Mode::Types => 60,
         };
     for seed in seeds(SEED_SPACE * space, default_seeds) {
         match catch_unwind(AssertUnwindSafe(|| run_seed(seed, devices, false, mode))) {
