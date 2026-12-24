@@ -689,15 +689,32 @@ impl History {
                         .filter(|(_, s)| s.get(f).unwrap_or(&null) == sent)
                         .map(|(w, _)| *w)
                         .collect();
-                    // Eingegeben ist er dort, wo er nicht schon in der Basis stand.
+                    // Eingegeben ist er dort, wo er nicht schon in der Basis stand. Lautet eine zweite Basis anders, zählt das
+                    // nicht, wenn alles, was dort so eingegeben wurde, durch etwas ersetzt ist, das die erste kennt.
                     let passes = |w: &&Written| {
-                        let value = |u: &String| stored(c, &object.0, u);
-                        let here = |u: &String| before.versions.contains_key(u);
-                        !w.bases.is_empty()
-                            && w.bases.iter().all(|(u, _)| {
-                                here(u)
-                                    && value(u).is_some_and(|b| b.get(f).unwrap_or(&null) == sent)
-                            })
+                        let value = |(u, _): &&(String, i64)| {
+                            let b =
+                                stored(c, &object.0, u).filter(|_| before.versions.contains_key(u));
+                            b.map(|b| b.get(f).unwrap_or(&null).clone())
+                        };
+                        let (same, other): (Vec<_>, Vec<_>) = w
+                            .bases
+                            .iter()
+                            .partition(|b| value(b).as_ref() == Some(sent));
+                        let known = self.known(&same.iter().map(|b| (*b).clone()).collect());
+                        let outdated = |b: &&(String, i64)| {
+                            let there = self.known(&BTreeMap::from([(*b).clone()]));
+                            let inputs = &self.inputs[&(object.clone(), f.clone())];
+                            let mut inputs = inputs
+                                .iter()
+                                .filter(|i| {
+                                    Some(&i.value) == value(b).as_ref() && knows(&there, &i.at)
+                                })
+                                .peekable();
+                            inputs.peek().is_some()
+                                && inputs.all(|i| i.replaced.iter().any(|by| knows(&known, by)))
+                        };
+                        !same.is_empty() && other.iter().all(outdated)
                     };
                     if !holding.iter().all(passes) {
                         holding.retain(|w| !passes(w));

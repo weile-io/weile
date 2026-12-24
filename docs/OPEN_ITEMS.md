@@ -760,9 +760,6 @@ order; details in the sections named.
   paragraph shows no tick.
 - **A choice the author does not know of yet:** a chosen text is replaced when the device that wrote it types on before
   the choice has arrived there (random test, seed 53070312; older behaviour). The chosen text stays in the history.
-- **False alarm in the random test (persons):** seeds 62150897 (before the last change to the generator) and 63000987 report a lost
-  field of a person, about one in some thousand seeds, none in the default run. One device typed a value that already stood there, and the
-  other, which had seen that value, replaced it. Nothing is lost; the check does not yet see that the second entry was no new one.
 - **A block that cannot be loaded** is shown as a paragraph with its text. This stays so for a block whose conflict was already
   settled by an older build: the update only merges again what is still open, and the library keeps the damaged form until type or text
   of that block is edited. Restoring a point of the history that contains such a block writes the damaged form again. A picture that wrongly has text shows the text, not the picture;

@@ -49,6 +49,14 @@ fn a_color_entered_anew_is_contested() {
     run_seed(62_001_782, 2, false, Mode::Types);
 }
 
+/// Ein Gerät gibt ein, was dort schon steht; eine der beiden Fassungen, auf denen das beruht, trägt noch den
+/// ersetzten Wert. Das ist keine neue Eingabe: Wer den Wert kennt, darf ihn ersetzen. Einmal am Block, einmal an der Person.
+#[test]
+fn repeating_what_stands_there_is_no_entry() {
+    run_seed(62_050_530, 2, false, Mode::Types);
+    run_seed(63_000_987, 3, false, Mode::Types);
+}
+
 /// Ein altes Fenster löscht, was es zeigte; ein anderes Gerät macht seine eigene Löschung einer anderen Fassung
 /// rückgängig. Damit kommt nicht zurück, was das Fenster bewusst gelöscht hat.
 #[test]
