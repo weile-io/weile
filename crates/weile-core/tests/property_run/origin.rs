@@ -477,8 +477,10 @@ impl History {
                 None => knows(&held, &i.at),
             };
             if list.iter().any(|w| w.delete) {
+                // Ein Editor mit älterem Stand löscht, was er zeigte. Was hier inzwischen steht, ging nicht mit.
+                let removed = editor.as_ref().map_or(was, |(s, _)| &s.was);
                 for w in &list {
-                    self.removed.insert(w.key.2.clone(), was.clone());
+                    self.removed.insert(w.key.2.clone(), removed.clone());
                 }
                 for ((o, _), inputs) in &mut self.inputs {
                     if *o == object {
@@ -534,7 +536,11 @@ impl History {
                     (s.was.is_empty() || shown != sent).then_some((s, known, shown, sent))
                 });
                 if let Some((s, known, shown, sent)) = typed {
-                    if new != sent {
+                    // Ein Häkchen an einem Block, der keine Aufgabe ist, sieht niemand: Bringt eine nebenläufige Fassung
+                    // es mit, ist nichts überschrieben. Eingegeben ist es dann auch nicht.
+                    let task = is.get("type") == Some(&json!("checkListItem"));
+                    let unseen = f == CHECKED && !task && new != sent;
+                    if new != sent && !unseen {
                         return Err(format!("{object:?} {f}: gesendet {sent}, danach {new}"));
                     }
                     let mut holding: Vec<&Written> = fields
@@ -591,6 +597,9 @@ impl History {
                         if value && his || below {
                             i.replaced.push(all_at.clone());
                         }
+                    }
+                    if unseen {
+                        continue;
                     }
                     inputs.push(Input {
                         value: sent.clone(),

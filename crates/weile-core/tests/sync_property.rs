@@ -35,6 +35,20 @@ fn rapid_edits_lose_nothing() {
     }
 }
 
+/// Ein Absatz trifft auf eine nebenläufige Fassung, die noch eine abgehakte Aufgabe war: Das unsichtbare Häkchen am
+/// Absatz ist kein Verlust.
+#[test]
+fn an_invisible_tick_is_no_loss() {
+    run_seed(42_400_760, 2, false, Mode::Rapid);
+}
+
+/// Ein altes Fenster löscht, was es zeigte; ein anderes Gerät macht seine eigene Löschung einer anderen Fassung
+/// rückgängig. Damit kommt nicht zurück, was das Fenster bewusst gelöscht hat.
+#[test]
+fn undoing_one_deletion_leaves_the_other() {
+    run_seed(42_500_535, 2, false, Mode::Rapid);
+}
+
 /// Wählen mitten im Bearbeiten: Es entscheidet nur, worum es geht.
 #[test]
 fn choices_lose_nothing() {
