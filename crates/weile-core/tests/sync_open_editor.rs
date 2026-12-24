@@ -4195,12 +4195,12 @@ fn conflict_views_follow_the_note() {
     assert_eq!(order(&a), ["title", "a", "m", "b", "z"]);
 }
 
-/// Was die Historie nach „Block löschen“ noch zeigt. Ist die Änderung älter als die Löschung, steht der geänderte Text an
-/// einem Punkt; ist sie neuer, an keinem. Der Dialog verspricht deshalb nichts (`afterwards` in `src/lib/conflicts.ts`).
-/// Ändert sich das hier, darf der Text dort genauer werden.
+/// Was die Historie nach „Block löschen“ noch zeigt: den geänderten Text an einem Punkt, ob die Änderung älter oder
+/// jünger als die Löschung ist. Versprechen kann der Dialog es trotzdem nicht (`afterwards` in `src/lib/conflicts.ts`),
+/// siehe `an_edit_before_a_deletion_can_miss_every_history_point`.
 #[test]
 fn history_after_confirming_a_deletion() {
-    for (deleted, edited, shown) in [(30, 10, true), (10, 30, false)] {
+    for (deleted, edited) in [(30, 10), (10, 30)] {
         let d = tmp();
         let mut a = store_a();
         let id = a.create_document(T0, TZ, None).unwrap().id;
@@ -4225,7 +4225,158 @@ fn history_after_confirming_a_deletion() {
                 let then = s.document_at(&id, p.at).unwrap();
                 then.contains(&para("x", "geändert"))
             });
-            assert_eq!(found, shown, "gelöscht {deleted}, geändert {edited}");
+            assert!(found, "gelöscht {deleted}, geändert {edited}");
         }
     }
+}
+
+/// Der jüngste Punkt der Historie.
+fn newest(s: &Store, id: &str) -> Vec<Block> {
+    let at = s.history(id).unwrap().last().unwrap().at;
+    s.document_at(id, at).unwrap()
+}
+
+/// Haben beide getrennt etwas eingefügt, fehlt an keinem späteren Punkt der Absatz des einen, und jeder steht, wo er
+/// stand: solange keine spätere Reihenfolge beide nennt, und danach.
+#[test]
+fn history_keeps_what_both_inserted_while_apart() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[para("x", "x"), para("y", "y")], T0 + MIN)
+        .unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let own = [para("x", "x"), para("a", "von A"), para("y", "y")];
+    a.save_document(&id, &own, T0 + 10 * MIN).unwrap();
+    let own = [para("x", "x"), para("y", "y"), para("b", "von B")];
+    b.save_document(&id, &own, T0 + 20 * MIN).unwrap();
+    exchange(&mut a, &mut b);
+    let both = blocks(&a, &id);
+    let ids: Vec<&str> = both.iter().map(|b| b.id.as_str()).collect();
+    assert_eq!(ids, ["x", "a", "y", "b"]);
+    for s in [&a, &b] {
+        assert_eq!(newest(s, &id), both);
+    }
+    // A schreibt nur um: Die Reihenfolge bleibt ungeschrieben.
+    let mut rewritten = both.clone();
+    rewritten[1] = para("a", "von A, länger");
+    a.save_document(&id, &rewritten, T0 + 30 * MIN).unwrap();
+    arrives(&a, &mut b);
+    for s in [&a, &b] {
+        assert_eq!(newest(s, &id), rewritten);
+    }
+    // A löscht einen Absatz: Er ist ab da weg, davor nicht.
+    let left = [
+        rewritten[0].clone(),
+        rewritten[1].clone(),
+        rewritten[3].clone(),
+    ];
+    a.save_document(&id, &left, T0 + 40 * MIN).unwrap();
+    arrives(&a, &mut b);
+    for s in [&a, &b] {
+        assert_eq!(newest(s, &id), left);
+        assert_eq!(s.document_at(&id, T0 + 35 * MIN).unwrap(), rewritten);
+        assert_eq!(s.document_at(&id, T0 + 5 * MIN).unwrap().len(), 2);
+    }
+    let at = a.history(&id).unwrap().last().unwrap().at;
+    a.restore_version(&id, at, T0 + 50 * MIN).unwrap();
+    assert_eq!(blocks(&a, &id), left);
+}
+
+/// „Block behalten“, danach an drei Tagen weitergeschrieben: Der behaltene Absatz fehlt an keinem Punkt, und den
+/// jüngsten wiederherzustellen nimmt nichts weg. Auch mit Unterblock, der an seinem Platz bleibt.
+#[test]
+fn history_keeps_a_kept_block() {
+    for (deleted, edited) in [(30, 10), (10, 30)] {
+        let d = tmp();
+        let mut a = store_a();
+        let id = a.create_document(T0, TZ, None).unwrap().id;
+        let mut parent = para("m", "m");
+        parent.children = vec![para("x", "eins")];
+        let end = para("z", "z");
+        a.save_document(
+            &id,
+            &[para("y", "y"), parent.clone(), end.clone()],
+            T0 + MIN,
+        )
+        .unwrap();
+        let mut b = twin(&a, &d.0, "dev-b");
+        let without = [para("y", "y"), para("m", "m"), end.clone()];
+        a.save_document(&id, &without, T0 + deleted * MIN).unwrap();
+        parent.children = vec![para("x", "geändert")];
+        b.save_document(&id, &[para("y", "y"), parent, end], T0 + edited * MIN)
+            .unwrap();
+        exchange(&mut a, &mut b);
+        let v = view(&a);
+        let kept = v.sides.iter().position(|s| s.block.is_some()).unwrap();
+        pick(&mut a, &v, kept, T0 + 60 * MIN).unwrap();
+        arrives(&a, &mut b);
+        let mut all = blocks(&a, &id);
+        assert_eq!(all[1].children, [para("x", "geändert")]);
+        for day in 1..=3 {
+            all[0] = para("y", &format!("Tag {day}"));
+            a.save_document(&id, &all, T0 + day * DAY).unwrap();
+            arrives(&a, &mut b);
+            for s in [&a, &b] {
+                assert_eq!(newest(s, &id), all, "gelöscht {deleted}, Tag {day}");
+            }
+        }
+        let at = b.history(&id).unwrap().last().unwrap().at;
+        b.restore_version(&id, at, T0 + 4 * DAY).unwrap();
+        assert_eq!(blocks(&b, &id), all);
+    }
+}
+
+/// Ging die Uhr dessen vor, der den Absatz zuletzt schrieb, bringt die Historie ihn nach dem Löschen nicht zurück.
+#[test]
+fn history_does_not_bring_back_a_block_from_a_fast_clock() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[para("x", "eins"), para("y", "y")], T0 + MIN)
+        .unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    b.save_document(&id, &[para("x", "geändert"), para("y", "y")], T0 + DAY)
+        .unwrap();
+    arrives(&b, &mut a);
+    // Eine weitere Fassung dazwischen: Die Löschung nennt nur sie.
+    a.save_document(&id, &[para("x", "von A"), para("y", "y")], T0 + 10 * MIN)
+        .unwrap();
+    a.save_document(&id, &[para("y", "y")], T0 + 20 * MIN)
+        .unwrap();
+    arrives(&a, &mut b);
+    for s in [&a, &b] {
+        assert_eq!(blocks(s, &id), [para("y", "y")]);
+        assert_eq!(newest(s, &id), [para("y", "y")]);
+    }
+}
+
+/// Schrieb das andere Gerät nach der Änderung am gelöschten Absatz ohne Pause anderswo weiter, endet seine
+/// Bearbeitungsphase erst nach der Löschung: Dann zeigt kein Punkt den geänderten Text.
+#[test]
+fn an_edit_before_a_deletion_can_miss_every_history_point() {
+    let d = tmp();
+    let mut a = store_a();
+    let id = a.create_document(T0, TZ, None).unwrap().id;
+    a.save_document(&id, &[para("x", "eins"), para("y", "y")], T0 + MIN)
+        .unwrap();
+    let mut b = twin(&a, &d.0, "dev-b");
+    for n in 0..=12 {
+        let x = if n < 3 { "eins" } else { "geändert" };
+        let both = [para("x", x), para("y", &format!("y{n}"))];
+        b.save_document(&id, &both, T0 + 10 * MIN + n * 10 * SEC)
+            .unwrap();
+    }
+    a.save_document(&id, &[para("y", "y")], T0 + 11 * MIN)
+        .unwrap();
+    exchange(&mut a, &mut b);
+    let v = view(&a);
+    let gone = v.sides.iter().position(|s| s.block.is_none()).unwrap();
+    pick(&mut a, &v, gone, T0 + 60 * MIN).unwrap();
+    let points = a.history(&id).unwrap();
+    let shown = |at| {
+        let then = a.document_at(&id, at).unwrap();
+        then.contains(&para("x", "geändert"))
+    };
+    assert!(!points.iter().any(|p| shown(p.at)));
 }

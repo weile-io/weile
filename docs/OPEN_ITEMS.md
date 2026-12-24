@@ -730,8 +730,9 @@ order; details in the sections named.
 - **Order of blocks:** never marked. An outdated order can win; with three devices, a move can be undone
   if a block was deleted on one and edited on another device; clocks more than some minutes apart can prefer a made-up
   order after "Keep". Texts are not affected.
-- **History:** a version edited after the block was deleted elsewhere is stored but not shown by any point of the history
-  (`document_at`). After "Keep block" the newest point lacks the block; restoring that point would remove it.
+- **History:** while the question "deleted or edited" is open and the edit is older than the deletion, the block stands in the
+  note but not in the newest point (`document_at` goes by time); restoring that point removes it, its text stays in the point of the
+  edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion.
 - **Merging, technical:** an older build used in between leaves results of the old rules until the next import
   (`merge_rule` is already set). A repair can run although own requests are still open (`check.rs`; sent twice, nothing lost).
   Unchecked: whether a complete clone of a computer can pair with the original. Not measured: saves with an outdated mark without pairing. The comment

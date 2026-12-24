@@ -23,6 +23,7 @@ use crate::sync::materialize::{
 use crate::sync::peers::has_peers;
 use crate::sync::sets;
 use crate::sync::stamp::{claim_unassigned, Stamper};
+use crate::sync::tree::insert_missing;
 use crate::{Error, Result};
 
 /// Änderungen am selben Block innerhalb dieses Fensters werden zu einer Version zusammengefasst.
@@ -978,7 +979,10 @@ impl Store {
     ///
     /// Haben auch andere Geräte an dem Dokument geschrieben, überlappen sich ihre Phasen. Dann zählt für
     /// eine abgeschlossene Phase ihr Ende: Sonst zeigte der Punkt einer Fassung nicht sie, sondern
-    /// eine, die später begann, aber früher endete.
+    /// eine, die später begann, aber früher endete. Außerdem nennt die gewählte Reihenfolge dann nicht jeden
+    /// Block, den es gab: Haben beide getrennt etwas eingefügt oder wurde ein gelöschter Block behalten, steht die
+    /// gemeinsame Reihenfolge erst nach der nächsten Umstellung in einer Fassung. Solche Blöcke kommen dazu, an
+    /// die Stelle, die sie zuletzt hatten.
     pub fn document_at(&self, id: &str, at: i64) -> Result<Vec<Block>> {
         load_meta(&self.conn, id)?;
         let shared: bool = self.conn.query_row(
@@ -1003,18 +1007,24 @@ impl Store {
         let Some(structure) = structure else {
             return Ok(Vec::new());
         };
-        let structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
+        let mut structure: Vec<StructureNode> = serde_json::from_str(&structure)?;
 
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT block_id, op, type, props, content FROM block_versions \
+            "SELECT block_id, op, type, props, content, coalesce(hlc, 0) FROM block_versions \
              WHERE document_id = ?1 AND valid_from <= ?2 ORDER BY {SINCE}, version_id"
         ))?;
         let mut contents: HashMap<String, FlatBlock> = HashMap::new();
+        // Je Block die Stempel seiner jüngsten Fassung und seiner spätesten Löschung.
+        let mut stamps: HashMap<String, (i64, i64)> = HashMap::new();
         let mut rows = stmt.query(params![id, at, shared])?;
         while let Some(r) = rows.next()? {
             let block_id: String = r.get(0)?;
             let op: String = r.get(1)?;
+            let hlc: i64 = r.get(5)?;
+            let stamp = stamps.entry(block_id.clone()).or_insert((hlc, i64::MIN));
+            stamp.0 = hlc;
             if op == "delete" {
+                stamp.1 = stamp.1.max(hlc);
                 contents.remove(&block_id);
             } else {
                 contents.insert(
@@ -1026,6 +1036,39 @@ impl Store {
                         content: r.get(4)?,
                     },
                 );
+            }
+        }
+        if shared {
+            let named: HashSet<String> = blocks::order(&structure).into_iter().collect();
+            // Ging die Uhr des Schreibenden vor, liegt seine Fassung scheinbar nach der Löschung, die sie schon kannte.
+            contents.retain(|b, _| named.contains(b) || stamps[b].0 >= stamps[b].1);
+            let mut missing: BTreeSet<String> = contents.keys().cloned().collect();
+            missing.retain(|b| !named.contains(b));
+            if !missing.is_empty() {
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT structure FROM structure_versions WHERE document_id = ?1 AND valid_from <= ?2 \
+                     ORDER BY {SINCE} DESC, version_id DESC"
+                ))?;
+                let mut rows = stmt.query(params![id, at, shared])?;
+                while let Some(r) = rows.next()? {
+                    if missing.is_empty() {
+                        break;
+                    }
+                    let older: Vec<StructureNode> = serde_json::from_str(&r.get::<_, String>(0)?)?;
+                    let ids = blocks::order(&older);
+                    let found: Vec<&String> = ids.iter().filter(|b| missing.contains(*b)).collect();
+                    if found.is_empty() {
+                        continue;
+                    }
+                    let found: BTreeSet<String> = found.into_iter().cloned().collect();
+                    missing.retain(|b| !found.contains(b));
+                    structure = insert_missing(&structure, &older, found);
+                }
+                // Steht ein Block in keiner Reihenfolge, die da schon galt, kommt er ans Ende.
+                structure.extend(missing.into_iter().map(|id| StructureNode {
+                    id,
+                    children: Vec::new(),
+                }));
             }
         }
         Ok(blocks::assemble(&structure, &contents))

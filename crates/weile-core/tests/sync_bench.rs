@@ -354,3 +354,53 @@ fn save_document_from_of_a_long_note() {
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Ein alter Stand einer langen, geteilten Notiz: 2.000 Absätze, 400 Umstellungen, und zuletzt haben beide
+/// getrennt etwas eingefügt.
+#[test]
+#[ignore = "Messung, dauert Minuten"]
+fn document_at_of_a_long_shared_note() {
+    let dir = std::env::temp_dir().join(format!("weile-bench-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("b.db");
+    let mut a = Store::open(&dir.join("a.db"))
+        .unwrap()
+        .with_device("dev-a")
+        .unwrap();
+    a.ensure_library_id().unwrap();
+    let id = a.create_document(T0, "Europe/Berlin", None).unwrap().id;
+    let para = |i: i64| {
+        let mut b = blocks(1, 1, None).remove(1);
+        b.id = format!("long-{i:06}");
+        b
+    };
+    let mut all: Vec<Block> = (0..2_000).map(para).collect();
+    for n in 0..400 {
+        all.insert(5, para(10_000 + n));
+        a.save_document(&id, &all, T0 + (n + 1) * LATER).unwrap();
+    }
+    a.sync_snapshot(&path, &[]).unwrap();
+    let mut b = Store::open(&path).unwrap().with_device("dev-b").unwrap();
+    let time = |what: &str, s: &Store| {
+        let at = s.history(&id).unwrap().last().unwrap().at;
+        let (min, median) = measure(|| s.document_at(&id, at).unwrap());
+        println!("{what}: {min:?}, Median {median:?}");
+    };
+    time("nicht geteilt", &a);
+    let own = |n: i64| {
+        let mut own = all.clone();
+        own.push(para(n));
+        own
+    };
+    a.save_document(&id, &own(20_000), T0 + 500 * LATER)
+        .unwrap();
+    b.save_document(&id, &own(20_001), T0 + 501 * LATER)
+        .unwrap();
+    let pkg = b
+        .export_changes(&a.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    a.import_changes(&pkg, T0 + 502 * LATER).unwrap();
+    time("geteilt, ein Block fehlt in der Reihenfolge", &a);
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(&dir);
+}

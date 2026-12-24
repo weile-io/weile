@@ -309,6 +309,27 @@ pub(crate) fn merge_structure(
     r.to_nodes("")
 }
 
+/// `tree` mit den Blöcken `ids` aus `older` dazu, jeder hinter seinem nächsten vorherigen Geschwister von dort, das noch
+/// unter demselben Elternteil steht. Sonst ändert sich nichts.
+pub(crate) fn insert_missing(
+    tree: &[StructureNode],
+    older: &[StructureNode],
+    ids: BTreeSet<String>,
+) -> Vec<StructureNode> {
+    let side = |tree, time, made_up| TreeSide {
+        key: (time, "", ""),
+        tree,
+        made_up,
+    };
+    let mut present = ids;
+    present.extend(crate::blocks::order(tree));
+    merge_structure(
+        None,
+        &[side(tree, 0, false), side(older, i64::MIN, true)],
+        &present,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

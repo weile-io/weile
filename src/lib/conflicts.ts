@@ -165,7 +165,7 @@ export function sideViews(v: ConflictView): SideView[] {
 
 /** Wo die nicht gewählte Fassung danach steht. Titel und lange Personenfelder zeigt keine Historie. */
 export function afterwards({ conflict, sides }: ConflictView): string {
-  // War die Änderung älter als die Löschung, zeigt die Historie sie noch, sonst nicht (`history_after_confirming_a_deletion`).
+  // Meist zeigt die Historie sie noch, aber nicht immer (`an_edit_before_a_deletion_can_miss_every_history_point`).
   if (conflict.kind === 'deleted') return t('Lösche den Block nur, wenn du die geänderte Fassung nicht mehr brauchst. Sie ist danach möglicherweise nicht mehr zu sehen.');
   const several = sides.length > 2;
   if (conflict.objectKind === 'document') return several ? t('Die anderen Titel sind danach nicht mehr zu sehen.') : t('Der andere Titel ist danach nicht mehr zu sehen.');

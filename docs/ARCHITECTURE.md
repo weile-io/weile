@@ -315,7 +315,10 @@ History points (for the slider) are the `last_edit` times of all versions; point
 middle of another (coalesced) editing phase **of the same device** are dropped, because reconstruction
 there already shows the end of that phase. A version of another device that arrived meanwhile stays a
 point: the end of the phase may already have overwritten it. If other devices wrote in the document,
-phases overlap; `document_at` then orders finished phases by their end. Without versions of other
+phases overlap; `document_at` then orders finished phases by their end. The chosen structure version need
+not name every block that existed then (both devices inserted while apart, or a deleted block was kept: the
+merged order is only written with the next change of the order). Such blocks are added at the place they had
+in the latest structure version that names them, otherwise at the end. Without versions of other
 devices nothing differs from before. A `delete` is never coalesced; if another version of the same ID
 follows (BlockNote undo, see `docs/spikes/blocknote-ids.md`), it is recorded as a new `create`.
 
