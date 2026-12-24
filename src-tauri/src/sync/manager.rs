@@ -145,7 +145,12 @@ struct Active {
     facts: Facts,
     fingerprint: String,
     search: Option<Search>,
+    /// Sagt [`forward`], dass der Knoten angehalten ist.
+    halted: oneshot::Sender<Reported>,
 }
+
+/// Antwort von [`forward`]: Es ist alles gemeldet.
+type Reported = oneshot::Sender<()>;
 
 struct Search {
     /// Aus [`Finder::stop`].
@@ -1158,7 +1163,9 @@ impl Inner {
         // Weckt `follow`: Vielleicht ist eine Sitzung zu Ende.
         let nudge = Arc::new(Notify::new());
         let changes = Changes::new(self.store.clone(), asked);
-        tokio::spawn(forward(rx, changes, self.sink.clone(), nudge.clone()));
+        let (halted, stopped) = oneshot::channel();
+        let sink = self.sink.clone();
+        tokio::spawn(forward(rx, stopped, changes, sink, nudge.clone()));
         tokio::spawn(flows::ask(Arc::downgrade(self), run.pairing_requests()));
         let announce = Announce {
             device_id: facts.device.clone(),
@@ -1176,6 +1183,7 @@ impl Inner {
             facts,
             fingerprint,
             search: None,
+            halted,
         });
         if let Some(discover) = self.net.discover.clone() {
             let searching = spawn_blocking(move || discover(announce)).await;
@@ -1218,6 +1226,11 @@ impl Inner {
             let _ = task.await;
         }
         active.run.stop().await;
+        // Erst dann darf der nächste Knoten starten: Sonst stellen beide dieselbe Löschfrage.
+        let (reported, done) = oneshot::channel();
+        if active.halted.send(reported).is_ok() {
+            let _ = done.await;
+        }
         if let Some(goodbye) = goodbye {
             let _ = goodbye.await;
         }
@@ -1493,13 +1506,18 @@ fn search(announce: Announce) -> Result<Finder, String> {
 /// Reicht die Ereignisse des Knotens weiter; endet mit ihm. Eingespieltes wird gesammelt: das Erste
 /// sofort, Weiteres höchstens alle [`CHANGES_EVERY`], das Letzte immer noch. Sonst lüde die Oberfläche
 /// beim Aufholen nach jedem Paket ihre Listen neu.
+///
+/// Nach dem Anhalten kann der Knoten noch gehalten werden, etwa von einer Prüfung. Über `halted` kommt der Rest dann
+/// sofort; Hinweise gibt danach nur noch der nächste.
 async fn forward(
     mut events: mpsc::UnboundedReceiver<NodeEvent>,
+    mut halted: oneshot::Receiver<Reported>,
     mut changes: Changes,
     sink: Arc<dyn Sink>,
     nudge: Arc<Notify>,
 ) {
     let mut next = tokio::time::Instant::now();
+    let mut running = true;
     loop {
         let due = if changes.new.is_empty() {
             changes.retry
@@ -1508,6 +1526,19 @@ async fn forward(
         };
         let event = tokio::select! {
             e = events.recv() => e,
+            reported = &mut halted, if running => {
+                running = false;
+                if let Ok(reported) = reported {
+                    while let Ok(e) = events.try_recv() {
+                        changes.new.add(e);
+                    }
+                    changes.emit(&*sink).await;
+                    changes.retry = None;
+                    changes.read = |_, _, _| Ok(Vec::new());
+                    let _ = reported.send(());
+                }
+                continue;
+            }
             _ = tokio::time::sleep_until(due.unwrap_or(next)), if due.is_some() => {
                 changes.emit(&*sink).await;
                 next = tokio::time::Instant::now() + CHANGES_EVERY;
@@ -3114,7 +3145,9 @@ mod tests {
                 store.clear_poison();
                 // Es kommt auch, wenn nichts mehr eingespielt wird.
                 let (tx, rx) = mpsc::unbounded_channel();
-                let forwarding = tokio::spawn(forward(rx, changes, log.clone(), Arc::default()));
+                let halted = oneshot::channel().1;
+                let forwarding = forward(rx, halted, changes, log.clone(), Arc::default());
+                let forwarding = tokio::spawn(forwarding);
                 tokio::time::sleep(NOTICES_RETRY * 2).await;
                 let mut want = vec![RestoredFromTrash];
                 want.extend((!asked).then_some(Question));
@@ -3167,7 +3200,9 @@ mod tests {
         let log = Arc::new(Log::default());
         let (tx, rx) = mpsc::unbounded_channel();
         let changes = Changes::new(memory(), BTreeSet::new());
-        let forwarding = tokio::spawn(forward(rx, changes, log.clone(), Arc::default()));
+        let halted = oneshot::channel().1;
+        let forwarding = forward(rx, halted, changes, log.clone(), Arc::default());
+        let forwarding = tokio::spawn(forwarding);
         let reported = || {
             let events = log.events.lock().unwrap();
             let lists = events.iter().filter_map(|e| match e {
