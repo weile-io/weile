@@ -489,6 +489,21 @@ test('Anhang kommt an, während darunter getippt wird: Er erscheint, die Zeile b
   await expect(row).toHaveText('unten-1 ab');
 });
 
+test('Fehlende Datei, langer Gerätename ohne Leerstelle: Die Seite wird nicht breiter als das Fenster (360 px)', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/');
+  await withMissingFiles(page);
+  await put(page, { peers: [peer({ connected: false, name: 'Arbeitszimmerrechner'.repeat(5) })] });
+  await page.getByRole('button', { name: 'Personen', exact: true }).click();
+  await page.getByRole('button', { name: 'Timeline', exact: true }).click();
+  await page.getByText('Fehlende Dateien').first().click();
+  const hints = page.locator('.wl-file__missing');
+  await expect(hints).toHaveCount(2);
+  await expect(hints.first()).toContainText('Arbeitszimmer');
+  for (const hint of await hints.all()) expect(await hint.evaluate((x) => x.scrollWidth - x.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+});
+
 for (const width of [480, 700, 1200])
   test(`Mehrere Notizen zum Termin: Kommt die Zeile dazu, rückt nichts (${width} px)`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });

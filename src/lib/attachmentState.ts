@@ -52,9 +52,11 @@ interface Waiting {
 const waiting = new Set<Waiting>();
 let offSync = () => {};
 let later: ReturnType<typeof setTimeout> | undefined;
+let round = 0;
 
 /** Woher Dateien kommen können, gilt für alle, die fehlen: Eine Antwort reicht. */
 async function askForAll() {
+  const mine = ++round;
   for (const one of [...waiting]) {
     if (!one.missing()) continue;
     let s: AttachmentState;
@@ -63,6 +65,7 @@ async function askForAll() {
     } catch {
       return; // beim nächsten Anlass noch einmal
     }
+    if (mine !== round) return; // inzwischen neu gefragt
     if (!s.present) return [...waiting].forEach((w) => w.missing() && w.answer(s));
     if (one.missing()) one.answer(s);
   }

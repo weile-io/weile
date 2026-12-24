@@ -366,6 +366,24 @@ describe('Nachfragen und Ereignisse', () => {
     for (const i of kinds.keys()) if (hash(urls[i]) !== first) expect([i, hint(`b${i}`)]).toEqual([i, expect.stringContaining('Gerade werden')]);
   });
 
+  it('viele fehlende Dateien: Eine langsame ältere Antwort überschreibt die neuere nicht', async () => {
+    await missing(['image', 'file']);
+    const read = api.attachmentState;
+    let late = () => {};
+    api.attachmentState = () => {
+      api.attachmentState = read;
+      return new Promise((r) => (late = () => r({ present: false, source: 'loading', device: 'Alt' })));
+    };
+    putPeer({ fetchingFiles: true }); // fragt, die Antwort dauert
+    await pass(500);
+    putPeer({ connected: false });
+    await pass(500);
+    for (const id of ['image', 'file']) expect(hint(id)).toContain('Liegt die Datei auf');
+    late();
+    await pass(50);
+    for (const id of ['image', 'file']) expect(hint(id)).toContain('Liegt die Datei auf');
+  });
+
   it('lässt sich nicht nachsehen, steht das PDF da wie sonst', async () => {
     const url = await attach('pdf');
     api.attachmentState = () => Promise.reject(new Error('gesperrt'));

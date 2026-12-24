@@ -527,7 +527,7 @@ button.wl-nav__item:not([aria-current]):hover { color: var(--ink); background: v
 .wl-file--pending { color: var(--muted); font-style: italic; }
 .wl-file__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wl-file__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.wl-file__missing { margin: 0; display: grid; }
+.wl-file__missing { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .wl-file__missing > *, .wl-file__missing::before, .wl-file__missing::after { grid-area: 1 / 1; }
 .wl-file__missing::before { content: attr(data-loading); visibility: hidden; }
 .wl-file__missing::after { content: attr(data-away); visibility: hidden; }

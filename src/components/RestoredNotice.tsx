@@ -6,8 +6,11 @@ import { isTrashed, NOT_FOUND, objectTitle } from '../lib/questions';
 
 const same = (a: SyncObject, b: SyncObject) => a.kind === b.kind && a.id === b.id;
 
-/** Neben anderen steht von einem langen Titel nur der Anfang. */
-const shorten = (title: string) => (title.length > 40 ? `${title.slice(0, 39).trimEnd()}…` : title);
+/** Neben anderen steht von einem langen Titel nur der Anfang, geschnitten zwischen ganzen Zeichen (Emoji). */
+function shorten(title: string): string {
+  const chars = Array.from(new Intl.Segmenter().segment(title), (x) => x.segment);
+  return chars.length > 40 ? `${chars.slice(0, 39).join('').trimEnd()}…` : title;
+}
 
 /** „Geändert oder wiederhergestellt“: Was von beidem es war, sagt der Abgleich nicht. */
 function restoredText(list: SyncNotice[]): string {

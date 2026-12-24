@@ -124,6 +124,14 @@ describe('Aus dem Papierkorb zurück', () => {
     expect(text()).toBe(`${cut}, “B” and 2 more are back from the trash.`);
   });
 
+  it('kürzt zwischen ganzen Zeichen: Ein Emoji am Schnitt bleibt heil', async () => {
+    const family = '👨‍👩‍👧‍👦';
+    const ids = [await trashed(`${'x'.repeat(38)}${family} und noch mehr`), await trashed('B'), await trashed(family.repeat(40))];
+    await app();
+    for (const id of ids) await back(id, 'Laptop');
+    expect(text()).toBe(`„${'x'.repeat(38)}${family}…“, „B“ und „${family.repeat(40)}“ ${elsewhere}`);
+  });
+
   it('dieselbe zweimal zählt einmal; hier wieder in den Papierkorb gelegt, ist die Meldung weg', async () => {
     const id = await trashed('Zelten');
     await app();
@@ -194,6 +202,24 @@ describe('Aus dem Papierkorb zurück', () => {
     await pass(2000);
     expect(text()).toBe('„Zelten“ liegt inzwischen wieder im Papierkorb.');
     await click('Hinweis schließen', notices()[0]);
+    expect(text()).toBe('„Umzug“ ist aus dem Papierkorb zurück: auf Laptop geändert oder wiederhergestellt.');
+  });
+
+  it('öffnet sie, und eine andere kam inzwischen zurück: Die andere steht noch da', async () => {
+    const [a, b] = [await trashed('Zelten'), await trashed('Umzug')];
+    await app();
+    await back(a, 'Laptop');
+    const read = api.getDocument;
+    api.getDocument = async (...x) => {
+      await new Promise((r) => setTimeout(r, 1000));
+      return read(...x);
+    };
+    await click('Öffnen');
+    await back(b, 'Laptop');
+    api.getDocument = read;
+    await pass(2000);
+    await pass(500);
+    expect(screen.getByLabelText('Titel')).toHaveValue('Zelten');
     expect(text()).toBe('„Umzug“ ist aus dem Papierkorb zurück: auf Laptop geändert oder wiederhergestellt.');
   });
 
