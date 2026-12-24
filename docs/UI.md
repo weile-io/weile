@@ -497,8 +497,8 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
   the note is gone again before "Open", the notice says so instead of showing an error.
 - **Several notes for one appointment:** "There are 2 notes for this event" in the toolbar of each, with a menu that
   opens the others; also without pairing and in the normal app. It uses the place of "to decide" (7c4 has the right
-  column, which is missing beside a second note), so nothing moves; where the
-  labels of the other buttons need the room, it is short ("Event: 2"). If there is something to decide, that is shown and the
+  column, which is missing beside a second note), so nothing moves. Normally only the
+  short form is visible, a button "Event: 2": the labels of the other buttons need the room, at every window width. If there is something to decide, that is shown and the
   notes are in the same menu.
 - A window that still shows a replaced library says so at the bottom, with "Reload" and, if text is
   unsaved, "Copy text". Not a dialog, so the text stays readable.

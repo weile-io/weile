@@ -31,9 +31,8 @@ beitritt.
 1. Auf echten Rechnern ist das gleichzeitige Bearbeiten noch nie gelaufen. Genau das prüfst du hier.
 2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 18. Weile 0.2.0 und ältere können sie
    danach nicht mehr öffnen.
-3. Eine Lücke ist bekannt: Tippst du in einem **eigenen Notizfenster** und beendest Weile weniger als
-   eine Sekunde danach mit `Strg`/`⌘` + `Q` im Hauptfenster, fehlen die letzten Zeichen. Warte vor dem
-   Beenden, bis im Notizfenster „Gespeichert“ steht.
+3. Eine Lücke ist bekannt: Steht in einer Notiz „Nicht gespeichert – erneut versuchen“ und du beendest
+   Weile, ist dieser Text ohne Nachfrage weg. Klicke vorher darauf, bis „Gespeichert“ dasteht.
 
 Der TEST-Build („Weile Test“, im Fenstertitel „Weile (TEST)“) hat eigene Ordner und fasst deine
 echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
@@ -51,11 +50,12 @@ noch, was vom anderen Gerät kommt. Den richtigen erkennst du in der Ansicht „
 Probiere den Sync nur mit einer Testbibliothek aus …“. Steht dort „Bearbeite dieselbe Notiz nicht auf
 beiden Geräten gleichzeitig“, ist es der alte.
 
-Gebaut wird aus dem Zweig, in dem Etappe 4 liegt: `main`, sobald sie dort zusammengeführt ist, sonst
-der Zweig aus dem Pull Request.
+Gebaut wird aus dem Zweig, in dem Etappe 4 liegt: **`claude/eloquent-curie-suhxs3`**, solange er noch nicht
+zusammengeführt ist, danach **`main`**.
 
-**Weg 1: fertige Installer von GitHub.** Im Browser: *Actions → Bundle → Run workflow*, diesen Zweig
-wählen, Umgebung `test` lassen, starten. Nach dem Lauf liegen unten auf seiner Seite
+**Weg 1: fertige Installer von GitHub.** Im Browser im Repository auf *Actions*, links auf *Bundle*, rechts auf
+*Run workflow*. Unter *Use workflow from* den Zweig wählen, „Umgebung“ auf `test` lassen, dann der grüne Knopf
+*Run workflow*. Nach dem Lauf liegen unten auf seiner Seite
 `weile-test-Windows` und `weile-test-macOS` zum Herunterladen.
 
 - Windows: die `.exe` starten. Warnt SmartScreen, „Weitere Informationen“, dann „Trotzdem ausführen“.
@@ -65,15 +65,18 @@ wählen, Umgebung `test` lassen, starten. Nach dem Lauf liegen unten auf seiner 
 **Weg 2: selbst bauen,** wo nicht signierte Downloads gesperrt sind. Gebraucht werden Git, Rust ab 1.94,
 Node.js 22 und unter Windows die Visual Studio Build Tools mit C++, auf dem Mac die Xcode Command Line
 Tools. Welches Rust da ist, zeigt `rustc --version`; ist es älter, hilft `rustup update stable`. Nimm
-einen eigenen Ordner, nicht `weile-src`. Gibt es ihn vom letzten Mal schon, lass `git clone` weg und gib
-nach `cd …` zuerst `git pull` ein. Liegt Etappe 4 noch nicht in `main`, gib nach `cd …` außerdem
-`git fetch` und `git switch <Name des Zweigs>` ein.
+einen eigenen Ordner, nicht `weile-src`. Gibt es ihn vom letzten Mal schon, lass die Zeile mit `git clone`
+weg. Ist der Zweig schon zusammengeführt, schreib statt `git switch claude/eloquent-curie-suhxs3` die Zeile
+`git switch main`.
 
 Mac (Terminal):
 
 ```bash
 git clone https://github.com/weile-io/weile.git ~/weile-test-src
 cd ~/weile-test-src
+git fetch
+git switch claude/eloquent-curie-suhxs3
+git pull
 npm ci
 npx tauri build --bundles app
 mkdir -p ~/Applications
@@ -86,6 +89,9 @@ Windows (PowerShell):
 ```powershell
 git clone https://github.com/weile-io/weile.git "$env:USERPROFILE\weile-test-src"
 cd "$env:USERPROFILE\weile-test-src"
+git fetch
+git switch claude/eloquent-curie-suhxs3
+git pull
 npm.cmd ci
 npx.cmd tauri build --bundles nsis
 explorer target\release\bundle\nsis
@@ -134,8 +140,8 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ### ★ 2. Windows: einschalten, Firewall-Abfrage
 
-- **Tun:** Am PC „Sync einschalten“. Fragt Windows, ob die App in Netzwerken kommunizieren darf,
-  mindestens „Private Netzwerke“ erlauben.
+- **Tun:** Am PC „Weile Test“ starten, oben rechts „…“ → „Sync“, dort „Sync einschalten“.
+  Fragt Windows, ob die App in Netzwerken kommunizieren darf, mindestens „Private Netzwerke“ erlauben.
 - **Zu sehen:** Die Abfrage erscheint und nennt „Weile Test“ oder `weile-test.exe`. Danach „Wartet auf
   ein anderes Gerät“, in der Kopfzeile ein Zeichen.
 - **Gut zu wissen:** Laut Microsoft legt Windows Sperrregeln an, wenn du ablehnst oder keine
@@ -146,7 +152,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ### ★ 3. Mac: einschalten, Abfrage „Lokales Netzwerk“
 
-- **Tun:** Am Mac „Sync einschalten“, die Abfrage erlauben.
+- **Tun:** Am Mac „Weile Test“ starten, „…“ → „Sync“ → „Sync einschalten“, die Abfrage erlauben.
 - **Zu sehen:** Ab macOS 15 die Abfrage zum lokalen Netzwerk, mit „Weile Test“ und dem Satz „Weile
   gleicht deine Notizen direkt mit deinen anderen Geräten im lokalen Netz ab. / Weile syncs your notes …“.
   Kommt eine Abfrage zum Schlüsselbund, „Immer erlauben“ wählen und notieren. Danach steht „Weile Test“
@@ -196,21 +202,21 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ## Teil C: Beitreten
 
-### 8. Eigene Sicherungsordner am Mac wählen
-
-- **Tun:** Am Mac unter „Backups“ einen anderen Ordner für die Backups wählen (z. B. auf dem Schreibtisch) und
-  dazu einen „Zweiten Sicherungsort“. Eine Notiz per Rechtsklick in einem eigenen Fenster öffnen. Unter
-  „Einstellungen → KI-Agenten“ den Zugang einschalten. Hast du ein Testpostfach, dazu den Mail-Eingang.
-- **Zu sehen:** Nichts Besonderes. Schritt 10 schaut nach, was daraus wurde.
-- **Gesehen:** ☐
-
-### 9. Beenden, während der Code dasteht
+### 8. Beenden, während der Code dasteht
 
 - **Tun:** Am PC „Gerät hinzufügen“, am Mac verbinden bis zum Code. Dann am Mac Weile ganz beenden
   (`⌘` + `Q`) und neu starten.
 - **Zu sehen:** Am PC verschwindet der Code mit einem Hinweis. Am Mac ist alles wie vorher: drei Notizen,
   Sync an, kein gekoppeltes Gerät.
 - **Gesehen:** ☐  ______________________________
+
+### 9. Eigene Sicherungsordner am Mac wählen
+
+- **Tun:** Am Mac unter „Backups“ als Ordner für die Backups einen neuen, leeren Ordner wählen und dazu
+  einen zweiten neuen, leeren als „Zweiten Sicherungsort“. Eine Notiz per Rechtsklick in einem eigenen Fenster öffnen. Unter
+  „Einstellungen → KI-Agenten“ den Zugang einschalten. Hast du ein Testpostfach, dazu den Mail-Eingang.
+- **Zu sehen:** Nichts Besonderes. Schritt 10 schaut nach, was daraus wurde.
+- **Gesehen:** ☐
 
 ### ★ 10. Beitreten, mit Anhängen und Warnung zur Richtung
 
@@ -227,9 +233,9 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   3. Am Mac Fortschritt, dann „Weile lädt neu …“ und die Notizen vom PC. Foto und PDF öffnen sich.
   4. Der Hinweis, dass die alte Bibliothek unter „Backups“ als „vor Sync“ steht. Sie steht dort
      wirklich, und in dem Ordner, den „Backups“ als „Ort“ nennt, liegt eine Datei mit `vor-sync` im
-     Namen. Nur wenn du Schritt 8 gemacht hast: Das ist der Ordner von dort, und eine Kopie liegt am
+     Namen. Nur wenn du Schritt 9 gemacht hast: Das ist der Ordner von dort, und eine Kopie liegt am
      zweiten Sicherungsort.
-  5. Nur wenn du Schritt 8 gemacht hast: Das Notizfenster hat sich geschlossen, der Zugang für
+  5. Nur wenn du Schritt 9 gemacht hast: Das Notizfenster hat sich geschlossen, der Zugang für
      KI-Agenten ist wieder an.
   6. Auf beiden „Abgeglichen mit … · gerade eben“.
 - **Voller Durchgang, mit „Großer Anhang“:** Am Mac steht „Noch … Anhänge werden geladen: … MB von … MB“,
@@ -270,7 +276,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 ### ★ 14. Großer Anhang, während die Notiz offen ist
 
 - **Tun:** „Gemeinsam“ auf beiden offen lassen. Am PC ein Foto, eine PDF-Datei, das Video und die große
-  Datei hineinziehen. Am Mac währenddessen weiter oben in der Notiz schreiben. Solange die große Datei
+  Datei ans Ende der Notiz ziehen. Am Mac währenddessen weiter oben in der Notiz schreiben. Solange die große Datei
   übertragen wird, am Mac Weile ganz beenden, zehn Sekunden warten, neu starten und die Notiz öffnen.
 - **Zu sehen:** Am Mac steht anstelle einer Datei, die noch fehlt, „Fehlt hier noch. Gerade werden Dateien
   von „…“ geladen …“, und „Öffnen“ geht noch nicht. Kommt sie an, erscheint sie von selbst, ohne dass die
@@ -287,39 +293,49 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ### ★ 15. Dieselbe Stelle auf zwei Geräten geändert
 
-- **Tun:** Am PC „Pausieren“ ankreuzen. In „Gemeinsam“ auf beiden **denselben** Absatz verschieden
-  ändern, dazu nur am PC den ersten und nur am Mac den letzten. Pause beenden, warten, bis beide
-  „Abgeglichen“ zeigen.
-- **Zu sehen:** Die Änderungen am ersten und letzten Absatz stehen auf beiden, ohne Frage. Am strittigen Absatz ist
-  rechts eine Markierung, oben in der Notiz steht „1 Stelle auf zwei Geräten geändert“ mit „Ansehen“, am Zeichen in
-  der Kopfzeile eine 1. „Ansehen“ zeigt beide Fassungen mit Gerät und Uhrzeit, Unterschiede sind
-  hervorgehoben.
-- **Und dann:** Vor dem Wählen am PC in dem Absatz noch ein Wort tippen: Die Frage bleibt. Dann auf **einem**
-  Gerät bei der Fassung des anderen „Diese Fassung nehmen“.
+- **Tun:** Am PC unter „…“ → „Sync“ „Pausieren“ ankreuzen. In „Gemeinsam“ auf beiden den **dritten** Absatz
+  verschieden ändern, dazu nur am PC den ersten und nur am Mac den fünften. Pause beenden, warten, bis beide
+  „Abgeglichen“ zeigen, und „Gemeinsam“ wieder öffnen.
+- **Zu sehen:** Die Änderungen am ersten und fünften Absatz stehen auf beiden, ohne Frage. Am dritten ist
+  rechts eine Markierung, oben in der Notiz steht „1 Stelle auf zwei Geräten geändert“ mit „Ansehen“ (in einem
+  schmalen Fenster nur ein Knopf „1 Stelle“), am Zeichen in der Kopfzeile eine 1. „Ansehen“ öffnet einen Dialog
+  mit beiden Fassungen, mit Gerät und Uhrzeit; Unterschiede sind hervorgehoben.
+- **Und dann:** Den Dialog schließen und am PC in dem Absatz noch ein Wort tippen: Die Frage bleibt. Dann auf **einem**
+  Gerät wieder „Ansehen“ und bei der Fassung **ohne** „Wird gerade gezeigt“ „Diese Fassung nehmen“. (Nach dem
+  Tippen kann bei beiden Fassungen „Dieses Gerät“ stehen.)
 - **Zu sehen:** Nach wenigen Sekunden steht auf beiden die gewählte Fassung, und Markierung, Zeile und Zahl sind auf
   beiden weg. Die andere Fassung steht in der Historie der Notiz.
 - **Gesehen:** Frage auf beiden ☐  Wahl gilt auf beiden ☐  Historie ☐  ____________________
 
 ### ★ 16. Endgültig gelöscht und zugleich geändert
 
-- **Tun:** Zwei Notizen „Bleibt“ und „Geht“ anlegen und warten, bis sie auf beiden sind. Am PC „Pausieren“. Am PC
-  beide in den Papierkorb legen und dort „Endgültig löschen …“, am Mac in beiden etwas ergänzen. Pause beenden.
-- **Zu sehen:** Auf beiden meldet Weile unten, dass etwas endgültig gelöscht und unabhängig davon
-  geändert wurde, und fragt „Behalten“ oder „Endgültig löschen …“. Es geht kein Dialog von selbst auf. Unter „Sync“ steht
-  beides unter „Zu entscheiden“. Der PC kennt die Titel nicht mehr und schreibt „Notiz ohne Titel“.
-- **Und dann:** Am Mac „Bleibt“ öffnen und oben „Behalten“ wählen, „Geht“ endgültig löschen.
-- **Zu sehen:** „Bleibt“ ist auf beiden da, mit der Ergänzung vom Mac. „Geht“ gibt es nirgends mehr. Beide Geräte
-  sagen, was entschieden wurde, und die Zahl am Zeichen ist weg.
+- **Tun:** Zwei Notizen „Bleibt“ und „Geht“ anlegen, in jede etwas schreiben und warten, bis sie auf beiden sind.
+  Am PC „Pausieren“. Am PC beide in den Papierkorb legen und unter „…“ → „Papierkorb“ „Endgültig löschen …“, am Mac
+  in beiden etwas ergänzen. Pause beenden.
+- **Zu sehen, unten im Fenster:** auf beiden eine Meldung mit dem Knopf „Ansehen“: „2 Notizen oder Personen
+  wurden auf einem Gerät endgültig gelöscht und unabhängig davon geändert. Du entscheidest, was bleibt.“
+  Ist es nur eine Notiz, steht am Mac „„Bleibt“ wurde auf … endgültig gelöscht. Unabhängig davon wurde hier etwas
+  geändert.“ und am PC „„Notiz ohne Titel“ hast du hier endgültig gelöscht. Unabhängig davon wurde auf … etwas
+  geändert.“ (Der PC kennt die Titel nicht mehr.) Es geht kein Dialog von selbst auf.
+- **Zu sehen, unter „Sync“:** „Ansehen“ in der Meldung führt dorthin. Unter „Zu entscheiden“ stehen beide Fragen, jede mit
+  „Behalten“ und „Endgültig löschen …“. Hier noch nichts wählen.
+- **Und dann:** Am Mac „Bleibt“ öffnen. Oben in der Notiz steht „Behalten oder löschen?“ mit „Ansehen“ (in einem
+  schmalen Fenster nur ein Knopf „Löschfrage“). „Ansehen“ öffnet einen Dialog; dort „Behalten“. Dann „Geht“
+  öffnen, „Ansehen“ → „Endgültig löschen …“ → „Ja, endgültig löschen“.
+- **Zu sehen:** „Bleibt“ ist auf beiden da, mit der Ergänzung vom Mac. „Geht“ gibt es nirgends mehr; am Mac steht in
+  der noch offenen Notiz, dass sie endgültig gelöscht wurde. Am PC sagt unten eine Meldung, was entschieden wurde. („Behalten: …“
+  verschwindet nach acht Sekunden von selbst.) Die Zahl am Zeichen ist weg.
 - **Gesehen:** Frage PC ☐  Frage Mac ☐  „Bleibt“ auf beiden ☐  „Geht“ weg ☐  ____________________
 
 ### ★ 17. Notiz in einem eigenen Fenster
 
-- **Tun:** Am PC „Gemeinsam“ mit dem Knopf „In neuem Fenster öffnen“ öffnen, am Mac im Hauptfenster. Schritt 12
-  kurz wiederholen, dann Schritt 15 (nur den strittigen Absatz) und im Notizfenster wählen. Danach im Notizfenster ein Wort
-  tippen und das Fenster sofort schließen. Am Mac dasselbe mit vertauschten Rollen.
+- **Tun:** Am PC in „Gemeinsam“ oben auf „…“ → „In neuem Fenster öffnen“, am Mac im Hauptfenster. Schritt 12
+  kurz wiederholen, dann Schritt 15 (nur den dritten Absatz) und im Notizfenster wählen. Danach im Notizfenster ein Wort
+  tippen und das Fenster sofort schließen. Das Fenster noch einmal öffnen, ein Wort tippen, sofort in das Hauptfenster
+  klicken und Weile mit `Strg`/`⌘` + `Q` beenden; wieder starten. Am Mac dasselbe mit vertauschten Rollen.
 - **Zu sehen:** Alles wie im Hauptfenster: Text vom anderen Gerät kommt an, die Frage und der Dialog erscheinen. Foto
-  und PDF sind zu sehen, „Öffnen“ geht. Das zuletzt getippte Wort ist da.
-- **Gesehen:** PC ☐  Mac ☐  letztes Wort da ☐  ____________________
+  und PDF sind zu sehen, „Öffnen“ geht. Beide Male ist das zuletzt getippte Wort da.
+- **Gesehen:** PC ☐  Mac ☐  Wort nach dem Schließen ☐  nach dem Beenden ☐  ____________________
 
 ### 18. Papierkorb und Personen
 
@@ -334,7 +350,8 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 - **Tun:** Nur wenn du einen Kalender abonnieren magst: auf einem Gerät unter „Einstellungen → Kalender“ hinzufügen und warten,
   bis das andere die Termine zeigt (dort „Jetzt abrufen“; von selbst dauert es bis zu einer halben Stunde). Am PC „Pausieren“, auf
   beiden zum selben Termin eine Notiz anlegen und etwas hineinschreiben, Pause beenden.
-- **Zu sehen:** In beiden Notizen steht oben „Zu diesem Termin gibt es 2 Notizen“, und „Ansehen“ führt zur anderen.
+- **Zu sehen:** In beiden Notizen steht oben ein Knopf „Termin: 2“, egal wie breit das Fenster ist. Er öffnet ein Menü
+  mit der anderen Notiz; ein Klick darauf öffnet sie.
 - **Gesehen:** ☐  ______________________________
 
 ---
@@ -361,6 +378,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 - **Tun:** Beide Rechner neu starten, erst den einen, dann den anderen, „Weile Test“ öffnen.
 - **Zu sehen:** Beide verbinden sich ohne Code. Keine neue Abfrage zu Firewall, Netz oder Schlüsselbund.
+- **Stimmt alles überein?** Am PC „…“ → „Sync“, beim Mac „Jetzt vollständig prüfen“: „Alles gleich: …“.
 - **Gesehen:** PC ☐  Mac ☐  Abfragen: ______________________________
 
 ### 23. Autostart
@@ -393,7 +411,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 - **Tun:** Die Ansicht „Sync“ und den Dialog „Mit einem Gerät verbinden …“ (bis vor „Weiter“) auf beiden
   Rechnern ansehen: hell, dunkel, Deutsch, Englisch, und einmal in einem schmalen Fenster. Dasselbe mit dem
-  Dialog aus Schritt 15.
+  Dialog aus Schritt 15; dafür dort noch einmal einen Unterschied anlegen und erst am Ende wählen.
 - **Zu sehen:** Alles ist lesbar, nichts abgeschnitten, das Zeichen in der Kopfzeile bricht nicht um.
 - **Gesehen:** PC ☐  Mac ☐  ______________________________
 
@@ -501,5 +519,6 @@ private Sync-Schlüssel steht in keiner Datei von Weile, nur im Schlüsselbund.
 ## Danach aufräumen
 
 Auf beiden „Weile Test“ beenden und deinstallieren. Den Ordner `io.weile.desktop.test` (wieder: mit
-`.test` am Ende) und die gewählten Testordner löschen. Einträge im Schlüsselbund heißen
+`.test` am Ende) löschen, dazu die Ordner, die du für diesen Test **neu angelegt** hast (Schritte 9, 28 und 29),
+und `weile-test-src`, falls du selbst gebaut hast. Einträge im Schlüsselbund heißen
 `io.weile.desktop.test.sync` und können weg.

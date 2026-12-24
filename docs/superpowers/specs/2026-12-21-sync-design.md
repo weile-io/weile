@@ -609,7 +609,8 @@ nur den Bau betraf, fehlt hier):
    „Behalten“, bleiben nur die Fassungen, die es selbst geschrieben hat, ohne vom Löschen zu wissen. Macht der Löschende es rückgängig und steht der
    Block genau so wieder da wie beim Löschen, ist auch der Konflikt mit derselben Auswahl wieder da, auf allen
    Geräten. Jede andere Eingabe (etwa zugleich umgefärbt) gilt als neu geschrieben und entscheidet. Ebenso,
-   wenn hier eine der gelöschten Fassungen fehlt oder inzwischen anders lautet.
+   wenn hier eine der gelöschten Fassungen fehlt oder inzwischen anders lautet. Eine Frage „gelöscht oder geändert“, die
+   beim Löschen offen war, kommt nicht wieder: Das Löschen hat sie entschieden.
 4. **Mit gekoppelten Geräten entstehen mehr Fassungen.** Zusammengefasst wird nur, was dieselben Felder ändert
    („abhaken, dann tippen“ gibt zwei). Sonst wäre nicht zu erkennen, was ein anderes Gerät schon kannte. Ohne
    Kopplung bleibt die Historie wie bisher.
@@ -640,7 +641,7 @@ nur den Bau betraf, fehlt hier):
     nicht. Kommt sie an, erscheint sie sofort.
 12. **Mehrere Notizen zum Termin** (4.10): Der Hinweis nennt die Zahl und steht in der Kopfzeile, auch ohne Kopplung.
 13. **Der Editor wird nicht neu geladen** (6), sondern blockweise nachgeführt, frühestens eine Sekunde nach dem letzten
-    Tastendruck. Cursor, Scrollstand und „Rückgängig“ für eigene Eingaben bleiben. Die Personenseite macht dasselbe je Feld. Zwei Fenster
+    Tastendruck. Nur Änderungen aus der Aufgabenliste dieses Geräts kommen ohne Pause. Cursor, Scrollstand und „Rückgängig“ für eigene Eingaben bleiben. Die Personenseite macht dasselbe je Feld. Zwei Fenster
     mit derselben Notiz auf einem Gerät folgen denselben Regeln; der Hinweis heißt dann „In einem anderen Fenster geändert“.
 14. **Eigener Dialog statt Blockhistorie** (10): Er zeigt alle Fassungen mit Gerät, Uhrzeit und Unterschieden. Gewählt wird je Stelle,
     nicht je Feld. Ob die andere Fassung danach noch zu sehen ist, sagt er je nach Art der Stelle; ein gelöschter Block, ein
@@ -649,7 +650,8 @@ nur den Bau betraf, fehlt hier):
     Wahl sie ungefragt zurück.
 16. **Löschfrage** (4.6): Sie sagt nicht, was zuerst geschah, weil Weile es nicht weiß. „Endgültig löschen“ gilt auf allen Geräten,
     womöglich auch für Änderungen, die hier noch nicht angekommen sind; das steht in der Bestätigung. Vorher wird
-    gespeichert, was offen ist; scheitert das, wird nichts gelöscht.
+    gespeichert, was in diesem Fenster offen ist; scheitert das, wird nichts gelöscht. Ungespeicherter Text in einem anderen
+    Notizfenster hält das Löschen nicht auf.
 17. **Zweite Antwort:** Hat ein anderes Gerät oder Fenster schon entschieden, steht da „Das ist schon entschieden.“, ohne Gerät. Hat sich
     inzwischen etwas geändert, wird der neue Stand gezeigt.
 18. **Zurück aus dem Papierkorb** (4.5): Eine Meldung nennt bis zu drei Titel. Ob bearbeitet oder wiederhergestellt wurde, weiß Weile nicht und

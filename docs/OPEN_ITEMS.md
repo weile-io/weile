@@ -676,8 +676,9 @@ order; details in the sections named.
   flaky); the last check right before a session starts has no test of its own; losing the mDNS
   subscription after an event flood is only tested in parts.
 - **Still to come:**
-  1. Sync in PROD: `Env::sync_available`, remove the notices about the test version. First the steps marked ★ in
-     SYNC_TESTING.md on Windows and macOS, and the user's explicit yes.
+  1. Sync in PROD: `Env::sync_available`, remove the notices about the test version. First the full run of
+     SYNC_TESTING.md on Windows and macOS, not only the steps marked ★ (at least restoring a backup and changing the network
+     too), and the user's explicit yes.
   2. Repair stage 3, "take <device>'s state", for entries that still differ after a check. Left out
      of stage 4 (user decision V4, 22.12.2026): the message, the diagnostic and joining again stay.
 
@@ -690,13 +691,12 @@ order; details in the sections named.
   appointment, the person page. **Nothing of it on Windows or macOS**, nor with a real input method (accents by holding a key,
   emoji, Chinese or Japanese) or over a real network: [SYNC_TESTING.md](SYNC_TESTING.md).
 - **Text can be lost on quitting (decide first):**
-  - *Note window:* text typed in a separate note window less than about a second before `Ctrl/⌘ + Q` in the main window is
-    gone, without a message (5 of 5 tries on Linux). The main window saves its own text and quits without waiting for the
-    other windows (`onQuitRequested` in `App.tsx` and `DocWindow.tsx`). Closing the note window itself saves. Older than
-    sync. Idea: wait for the answer of every note window, with a time limit.
-  - *Failing save:* quitting discards text that could not be saved without asking, also text kept after leaving a note
-    (tried with a locked database). Older behaviour; whether to ask is a decision for the user. "Close" and the frame of a
-    note window do not ask either.
+  - *Failing save:* quitting while "Not saved – try again" is shown discards that text without asking, also text kept after
+    leaving a note (tried with a locked database). The same if a window does not answer within 5 s. Older behaviour; whether to
+    ask is a decision for the user. `finish_quit` (`background.rs`) knows the result of every window and is the place for it.
+    "Close" and the frame of a note window do not ask either.
+  - Quitting waits for note windows (tried on Linux, 11 of 11 with text typed just before). On Windows and macOS (⌘Q comes from the
+    menu there) not tried. Logging out, shutting down and the Dock menu do not take this path (4a).
   - A save that never answers blocks the later ones, and the note window does not close.
 - **Seen in the trial run, not changed:**
   - On the device that deleted for good, a question can only say "Untitled note", because the title is gone there. Several
@@ -707,8 +707,9 @@ order; details in the sections named.
   - Typing several times in a place that is already in conflict can give several versions of the same device to choose from.
   - The same calendar added on both devices becomes one; the device whose subscription goes shows no events until its next
     fetch (up to 30 minutes, or "Fetch now").
-  - Linux: a video does not play in the note (media error 4 for `weile-file://`, while the same file loads from
-    memory, so the format is not the reason; cause not looked into). Windows and macOS: SYNC_TESTING step 14.
+  - Linux: a video does not play in the note (media error 4 for `weile-file://`). This is a limit of WebKitGTK for own
+    schemes: a minimal program without any code of Weile fails the same way. That it works on Windows and macOS is only assumed:
+    SYNC_TESTING step 14.
 - **Merging, rare cases where a value wins without a question** (all devices end up equal; except for deletions the other
   value stays in the stored history):
   - Both devices enter the same value independently while one of them coalesces: a later change can win unmarked.
@@ -716,6 +717,10 @@ order; details in the sections named.
     Ticked and unticked there, only text saved here, then ticked here: ticked. A title taken back there (ARCHITECTURE 6.21a).
   - Three or more devices: a cut-off package, "Keep" and a second deletion by a device that never saw an edit can delete that
     edit without a question. The same if an empty new note was held back in between (`held.rs`, untested).
+  - After "Keep", own versions that the device had deleted for good and not yet fetched again can go with a second permanent
+    deletion, without a question. Accepted: the same user had them and deleted them.
+  - Undoing the deletion of a block brings its conflict back, but not a question "deleted or edited" that was open at that
+    moment: the deletion decided it.
   - Text the deleting device knew can go if it undoes or retypes while the other device answers "Keep".
   - Editing a version that was deleted elsewhere can bring back an older value of a field nobody touched (e.g. the type).
 - **Merging, a question too many:** typing on in a text the other device is writing at that moment (within 30 s); a second
@@ -735,7 +740,8 @@ order; details in the sections named.
 - **Open note, limits:** if foreign text arrives inside something typed here, that one step can no longer be undone. If undo
   brings back several deleted blocks at once and one has returned from the other device meanwhile, both are shown.
   Undo never takes back a choice between versions; after one it can bring a deleted word into the chosen version (visible).
-  While a `#`, `@` or `/` menu is open, changes wait. An answer to a save that is replaced by a load can leave a block visible
+  Changes from elsewhere wait, without a time limit or a hint, while a menu (`#`, `@`, `/`, emoji, block menu), an input field (date, link, file) or a
+  drag is open. An answer to a save that is replaced by a load can leave a block visible
   that was deleted or unticked there although "Saved" is shown (`Editor.tsx`, `liveMerge.ts`; not seen in the trial run). A task
   ticked in the list and then deleted here while saving fails comes back. `checked` on a paragraph is invisible. Backlinks can be missing
   after opening a freshly linked note while the save is running (`DocumentView.tsx`).

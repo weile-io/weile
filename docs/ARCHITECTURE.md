@@ -1994,8 +1994,9 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   If the state was only loaded, a block that differs from its `before` is left alone too, whatever the dirty flag said:
   nothing has confirmed it yet. The answer to a save, in contrast, already accounts for everything that was sent.
   It also waits while something is dragged (a drop inserts the old copy) and while a menu or an input field of the editor is
-  open (`isBusy`). A suggestion menu counts only while it is really shown: after ":" BlockNote reports one that never appears,
-  and nothing would arrive until the cursor left the line. Changes from the task list wait with it, so that foreign text always comes first.
+  open (`isBusy`). A suggestion menu counts only while it is really shown: after ":" BlockNote reports one at once, but shows
+  it only from two characters that match an emoji, and otherwise nothing would arrive until the cursor left the line. After a digit
+  the ":" opens none at all (`notAfterDigit` in `Editor.tsx`): "12:30" and Enter would become a clock. Changes from the task list wait with it, so that foreign text always comes first.
 - **Raw form.** BlockNote adds defaults when it shows a block. What is sent is the form the library has, plus what was edited
   here (`toSend`); otherwise notes stored without defaults would return `merged` on every save.
 - **Saves run one after the other.** Only the answer tells the next save its base. Exception: closing the window while one

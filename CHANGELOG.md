@@ -92,6 +92,12 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Fixed
 
+- **Quitting no longer loses text in note windows.** Weile saved only the main window before it quit; text typed
+  in a separate note window within the last second was gone. Now every window saves first (for 5 seconds at most).
+  `Ctrl/⌘ + Q` works in note windows too.
+- **Times stay times.** Typing "12:30", pausing and pressing Enter turned it into a clock emoji. The emoji picker no
+  longer opens after a digit.
+
 - **Large libraries are fast again.** Lists of documents (timeline, search, command palette, the
   tools for AI agents) read the open tasks of every listed document in a way that went through all
   open tasks of the whole library each time. With 20 000 notes and 15 000 open tasks a search or
