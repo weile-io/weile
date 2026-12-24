@@ -112,6 +112,11 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Quitting:** tray menu, `Ctrl/⌘ + Q` (in note windows too) and "Quit Weile" in the command palette (both only in the
   desktop app). Everything pending is saved before quitting, in every open window. Meanwhile the windows take no
   input; if it takes longer than a moment, they show "Quitting Weile …".
+- **If something is not saved,** Weile asks before quitting, in the window with the text, also if that was hidden: "Not everything
+  is saved", with the title and beginning of each text from all windows, or that a window does not respond. "Copy text" leaves
+  the question open, "Quit anyway" quits, "Cancel" (focused, also Escape) leaves everything as it was. If saving succeeds
+  meanwhile, the question says so and the button reads "Quit". The dialog "New task", a half-typed birthday or due date and a
+  new calendar that is not added yet count too. Closing a note window asks the same, with "Close anyway".
 - On Linux the tray icon may be invisible (GNOME without the AppIndicator extension). Then
   starting again, the shortcut (X11 only) and `Ctrl + Q` remain.
 
@@ -425,7 +430,7 @@ preview the view says that sync is only available in the desktop app.
 - **Text that could not be saved on leaving** is offered with "Copy text" when the note or person is opened again. As long as
   nobody has copied it, the note or person cannot be deleted for good by answering such a question; the button is then there too.
   If copying fails, the text is shown in a field to select, and only then "Discard text" (with a confirmation) is offered.
-  The sentence says how long the text is still there: until quitting, in a note window until that window closes. "Open in main
+  The sentence says how long the text is still there: until quitting (which asks), in a note window until that window closes. "Open in main
   window" does not close the window while it has such text.
 - **Messages about it** float at the bottom of the main window and can be closed: one per new question (several at once:
   their number) with "View", and one saying how it ended ("Kept: …", "Permanently deleted: …"), with the reminder of what is

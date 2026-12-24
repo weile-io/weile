@@ -31,8 +31,9 @@ beitritt.
 1. Auf echten Rechnern ist das gleichzeitige Bearbeiten noch nie gelaufen. Genau das prüfst du hier.
 2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 18. Weile 0.2.0 und ältere können sie
    danach nicht mehr öffnen.
-3. Eine Lücke ist bekannt: Steht in einer Notiz „Nicht gespeichert – erneut versuchen“ und du beendest
-   Weile, ist dieser Text ohne Nachfrage weg. Klicke vorher darauf, bis „Gespeichert“ dasteht.
+3. Steht in einer Notiz „Nicht gespeichert – erneut versuchen“, fragt Weile vor dem Beenden und vor dem
+   Schließen des Notizfensters. Auf Windows und macOS ist das noch nicht ausprobiert, und beim Abmelden
+   oder Herunterfahren fragt es nie. Klicke vorher darauf, bis „Gespeichert“ dasteht.
 
 Der TEST-Build („Weile Test“, im Fenstertitel „Weile (TEST)“) hat eigene Ordner und fasst deine
 echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:

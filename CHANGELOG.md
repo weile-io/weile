@@ -103,6 +103,10 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   in a separate note window within the last second was gone. Now every window saves first (for 5 seconds at most).
   `Ctrl/⌘ + Q` works in note windows too. While they save, the windows take no input, so nothing typed then is lost, and
   a task that is just being created is still finished.
+- **Weile asks before text is lost.** If something could not be saved, or a window does not respond, quitting and closing a note
+  window now ask first, naming the note, with "Copy text", "Quit anyway" and "Cancel". Text in the open dialog "New task" and a
+  half-typed birthday or due date count too. Until now such text was gone without a question. Also: quitting right after a start in
+  the background no longer takes 5 seconds, and with thousands of notes it no longer redraws the whole list first.
 - **No torn backups in the list.** If Weile was killed or the power failed while a backup was being written, a damaged file stayed in
   the list and could not be restored. A backup now appears only when it is complete and checked, also in the second backup location.
 - **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.

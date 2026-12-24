@@ -615,8 +615,7 @@ order; details in the sections named.
   vector (`vector_of`). With four devices an edit can therefore be deleted without its author ever seeing a question. Not
   changed; the confirmation says "possibly changes that have not arrived here yet".
 - **Text kept in a note window** is unknown to the main window (each window has its own memory): a deletion there is not held up
-  by it, and it is gone when that window closes. "Open in main window" keeps the window open then; closing it by its frame or
-  with "Close" in the note does not ask, like quitting.
+  by it, and it is gone when that window closes. "Open in main window" keeps the window open then; closing it asks first (UI.md 3a).
 - **Accepted (rulings):**
   - R13: a library used alternately by two installations loses its pairing at each change (2l).
   - R17: two equally new, never edited copies of a library share device ID and key. "Create new key"
@@ -690,22 +689,23 @@ order; details in the sections named.
   disconnecting, conflicts, deletion questions, note windows, attachments over a slow link, two notes for one
   appointment, the person page. **Nothing of it on Windows or macOS**, nor with a real input method (accents by holding a key,
   emoji, Chinese or Japanese) or over a real network: [SYNC_TESTING.md](SYNC_TESTING.md).
-- **Text can be lost on quitting (decide first):**
-  - *Failing save:* quitting while "Not saved – try again" is shown discards that text without asking, also text kept after
-    leaving a note (tried with a locked database). The same if a window does not answer within 5 s. Older behaviour; whether to
-    ask is a decision for the user. `finish_quit` (`background.rs`) knows the result of every window and is the place for it.
-    "Close" and the frame of a note window do not ask either.
-  - *Never seen as unsaved:* text in the open dialog "New task", a half-typed birthday, and what stands in an open field for a due date, a
-    link or a calendar address. Quitting waits only for a task or note whose creation has already begun. If the question is built,
-    such text should count for it.
+- **Quitting with unsaved text asks first** (ARCHITECTURE.md 6.8, UI.md 3a), and so does closing a note window. Tried on
+  Linux in the real app (locked database, frozen window, hidden main window, note window). Open:
+  - Not tried on Windows and macOS: whether the window with the question really comes to the front there, and the dialog of the
+    system that asks if no window can. On Linux "Quit anyway" has the focus in that one; GTK decides it.
+  - What stands in the open link field of the editor does not count. Text whose window crashed is unknown: the question says only
+    that the window does not respond.
+  - On X11 without a clipboard manager, copied text is gone once Weile quits: paste it elsewhere first.
+  - Logging out and shutting down do not ask (4a).
+  - Switching the library or restoring a backup is refused while a note window has text that cannot be saved.
   - Whether an input method hands over its text when the window loses the focus (`src/lib/quit.ts`) was only tested with
     simulated events.
   - Quitting waits for note windows (tried on Linux, 11 of 11 with text typed just before). On Windows and macOS (⌘Q comes from the
     menu there) not tried. Logging out, shutting down and the Dock menu do not take this path (4a).
-  - A save that never answers blocks the later ones, and the note window does not close.
+  - A save that never answers blocks the later ones. Quitting and closing the note window ask after 4 s then.
   - With "closing quits Weile", typing extremely fast (10 ms per key) and closing the window at once cut off the last 3 to 5
     characters (3 of 3 on Linux); at 30 to 60 ms per key nothing was missing (6 of 6).
-  - Importing dropped files counts as a running save: until a large import ends, quitting takes up to 5 s, the task list
+  - Importing dropped files counts as a running save: until a large import ends, quitting asks after 4 s, the task list
     does not load, and opening a note in a new window waits (read in the code, not tried).
   - If the file with the device ID cannot be written on exit and there is no error output, `eprintln!` in `library.rs`
     panics; whether that blocks exiting is untested. The same call sits in the threads for reminders, calendars and backups.
@@ -935,7 +935,7 @@ order; details in the sections named.
   file names as `libappindicator-sys` 0.10.0) and only logs one line; the panic remains caught as
   a fallback. Verified under Xvfb with and without the package installed.
 - **Quitting waits at most 5 s** for saving; if it takes longer (very large documents, hung
-  frontend), it quits anyway.
+  frontend), it asks (ARCHITECTURE.md 6.8). Logging out and shutting down never ask or wait longer than before.
 - **Snap/Flatpak:** single instance needs additional D-Bus permissions there (plugin docs). No
   such packages are built at the moment.
 

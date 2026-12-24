@@ -628,9 +628,20 @@ Implementation in `src-tauri/src/background.rs`:
   after 800 ms, the title after 500 ms; `src/lib/pendingSaves.ts`, `src/lib/quit.ts`), again if something was added during a slow save, waits for a note or task that
   is being created, and answers with `quit_ready`, saying whether text is left that could not be saved. Weile quits when every window has
   answered or is closed, after 5 s at the latest (`QUIT_TIMEOUT`, as long as a note window may take to
-  close before a library switch). Quitting again while waiting changes nothing. No new window and no quick note opens meanwhile, and
-  closing the main window only hides it, because it is still saving. The result of each window (saved,
-  text left, no answer) reaches one place, `finish_quit`. Today it only logs it and quits.
+  close before a library switch). A window whose page is still loading is not waited for: it registers with `quit_listening` once
+  it hears the event, and holds no text before that. Quitting again while waiting changes nothing. No new window and no quick note
+  opens meanwhile, and closing the main window only hides it, because it is still saving. The result of each window (saved,
+  text left, no answer) reaches one place, `finish_quit`. If everything is saved, it quits.
+- **Asking before quitting** (`ask` in `background.rs`): if a window has text left or did not answer, one window is brought to
+  the front, also a hidden one, and asks (`quit-question`): the one with the text, else the main window, else any that answered.
+  It has 2 s to confirm that the question is visible (`quit_question_shown`); otherwise the next one asks, and at last a dialog of
+  the system, so a frozen window never blocks quitting. "Quit anyway" exits at once. "Cancel" (also Escape and closing the
+  asking window) resets everything and sends `quit-cancelled`. Every attempt has a number, and an answer to an
+  earlier one does not count. Meanwhile the windows try to save every 3 s and report changes, so the question always shows
+  what is open now; after cancelling every 10 s. What counts is `openTexts` in `pendingSaves.ts`: failed and running saves, text kept
+  after leaving a note or person, and drafts (`registerDraft`) such as the dialog "New task". A window whose save hangs answers
+  after 4 s with what is open. Closing a note window asks the same way, by itself, without Rust. Logging out and shutting down
+  take none of these paths.
 - **macOS:** Tauri's default menu quits with ⌘Q via `terminate:` immediately, without
   `ExitRequested` (checked in the source of tao 0.38: `applicationWillTerminate` →
   `LoopDestroyed`). Therefore a custom entry "Quit Weile" with ⌘Q replaces the last entry of the
