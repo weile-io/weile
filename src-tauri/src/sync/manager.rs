@@ -1955,10 +1955,23 @@ mod tests {
         }
     }
 
-    pub async fn wait(what: &str, mut cond: impl FnMut() -> bool) {
+    pub async fn wait(what: &str, cond: impl FnMut() -> bool) {
+        wait_or(what, cond, || ()).await;
+    }
+
+    /// Wie [`wait`]; wird es nicht wahr, steht `state` in der Meldung.
+    pub async fn wait_or<T: std::fmt::Debug>(
+        what: &str,
+        mut cond: impl FnMut() -> bool,
+        state: impl Fn() -> T,
+    ) {
         let start = Instant::now();
         while !cond() {
-            assert!(start.elapsed() < LIMIT, "Zeitlimit: {what}");
+            assert!(
+                start.elapsed() < LIMIT,
+                "Zeitlimit: {what}, Stand: {:?}",
+                state()
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

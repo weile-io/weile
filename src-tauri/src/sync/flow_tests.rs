@@ -13,7 +13,7 @@ use super::super::{
     titles, ConnectMode, PairingResult, SyncCheckReport, SyncConflictView, SyncConnected,
     SyncQuestionView,
 };
-use super::tests::{ends, local, rig, rig_with, wait, Rig};
+use super::tests::{ends, local, rig, rig_with, wait, wait_or, Rig};
 use super::*;
 
 const TZ: &str = "Europe/Berlin";
@@ -922,9 +922,12 @@ async fn failed_switch_resumes_sync() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn check_reports_counts() {
-    let (a, b) = ends(joined_with(rig(), rig())).await;
+    // Vor dem Verbinden: Gleich danach prüft eines der Geräte schon von selbst.
+    let b = rig();
+    let e = b.manager.diagnostic("unbekannt").unwrap_err();
+    assert_eq!(e.kind, Kind::NoReport);
+    let (a, b) = ends(joined_with(rig(), b)).await;
     let id = a.device();
-    assert_eq!(b.manager.diagnostic(&id).unwrap_err().kind, Kind::NoReport);
     let note = a.note("GEHEIMER TITEL");
     wait("angekommen", || b.has(&note)).await;
     same(&a, &b).await;
@@ -1475,8 +1478,13 @@ async fn a_question_is_reported_once_and_answered_for_both() {
         s.purge(id, crate::now()).unwrap();
     };
     let (a, b, id) = diverged(purge, save("von B")).await;
-    wait("gemeldet", || {
-        a.notices().len() == 1 && b.notices().len() == 1
+    let told = || a.notices().len() == 1 && b.notices().len() == 1;
+    wait_or("gemeldet", told, || {
+        [&a, &b].map(|r| {
+            let events = r.log.events.lock().unwrap();
+            let events = format!("{events:?}");
+            (events, r.questions(), r.manager.status())
+        })
     })
     .await;
     let notice = |title: &str, device: Option<String>| SyncNotice {
