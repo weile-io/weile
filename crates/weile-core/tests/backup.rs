@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use weile_core::backup::{self, Reason};
+use weile_core::backup::{self, Reason, Tags};
+use weile_core::second;
 use weile_core::*;
 
 const TZ: &str = "Europe/Berlin";
@@ -293,6 +294,59 @@ fn killed_backup_child() {
     for i in 0.. {
         s.backup_now(&dir.join("backups"), Reason::Manual, T0 + i * 1000)
             .unwrap();
+    }
+}
+
+/// Kein eigener Test: sichert als Kindprozess, der keine größeren Dateien schreiben darf, an beide Orte.
+#[cfg(unix)]
+#[test]
+fn full_disk_child() {
+    let Some(dir) = std::env::var_os("WEILE_TEST_FULL_DISK_CHILD").map(PathBuf::from) else {
+        return;
+    };
+    let c = rusqlite::Connection::open(dir.join("weile.db")).unwrap();
+    backup::create(&c, &dir.join("backups"), Reason::Manual, T0 + DAY, "").unwrap_err();
+    let id = backup::library_id_of(&dir.join("weile.db")).unwrap();
+    let tags = Tags::default();
+    second::sync(&id, &tags, &dir.join("gut"), &dir.join("cloud"), T0).unwrap_err();
+}
+
+/// Ist der Datenträger voll, bleibt keine Teildatei liegen: Sie nähme den letzten Platz weg.
+#[cfg(unix)]
+#[test]
+fn a_failed_backup_leaves_nothing_behind() {
+    let d = tmp("full");
+    let db = d.0.join("weile.db");
+    let mut s = Store::open(&db).unwrap();
+    s.ensure_library_id().unwrap();
+    drop(s);
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(
+        "CREATE TABLE ballast (b BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+         INSERT INTO ballast SELECT randomblob(8000) FROM n;
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+    backup::create(&c, &d.0.join("gut"), Reason::Manual, T0, "").unwrap();
+    drop(c);
+    for dir in ["backups", "cloud"] {
+        std::fs::create_dir_all(d.0.join(dir)).unwrap();
+    }
+    // Ohne das Signal scheitert das Schreiben wie auf einem vollen Datenträger. 2 MiB (je nach Shell 1 MiB).
+    let ok = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 2048; exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "full_disk_child"])
+        .env("WEILE_TEST_FULL_DISK_CHILD", &d.0)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    for dir in ["backups", "cloud"] {
+        let left = std::fs::read_dir(d.0.join(dir)).unwrap().flatten();
+        let left: Vec<_> = left.map(|f| f.file_name()).collect();
+        assert!(left.is_empty(), "{dir}: {left:?}");
     }
 }
 

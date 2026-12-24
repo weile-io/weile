@@ -65,10 +65,10 @@ fn is_ours(dir: &Path, b: &BackupInfo, library_id: &str) -> bool {
 
 /// Kopiert `src` nach `dst` über `<dst>.tmp`.
 fn copy_atomic(src: &Path, dst: &Path) -> Result<()> {
-    let tmp = backup::tmp_of(dst);
-    std::fs::copy(src, &tmp)?;
-    std::fs::rename(&tmp, dst)?;
-    Ok(())
+    backup::via_tmp(dst, |tmp| {
+        std::fs::copy(src, tmp)?;
+        Ok(())
+    })
 }
 
 /// Ergänzt in `dst` alle Dateien aus `src` (rekursiv), die fehlen oder eine andere Größe haben.
@@ -188,13 +188,10 @@ pub fn sync(
         let Some(name) = target_name(second_dir, &b, library_id) else {
             continue;
         };
-        let dst = second_dir.join(&name);
-        let tmp = backup::tmp_of(&dst);
-        std::fs::copy(local_dir.join(&b.file_name), &tmp)?;
-        if let Err(e) = backup::place(&tmp, &dst) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
+        backup::place(&second_dir.join(&name), |tmp| {
+            std::fs::copy(local_dir.join(&b.file_name), tmp)?;
+            Ok(())
+        })?;
         report.copied.push(name);
     }
     report.removed = backup::prune_matching(second_dir, now, |b| {

@@ -131,22 +131,17 @@ pub fn create(
         path = dir.join(format!("{base}-{n}.db"));
         n += 1;
     }
-    let tmp = tmp_of(&path);
-    let target = tmp.to_str().ok_or_else(|| {
-        Error::Invalid(tr!(
-            "Pfad ist kein gültiges UTF-8: {}",
-            "Path is not valid UTF-8: {}",
-            path.display()
-        ))
-    })?;
-    let written = || -> Result<()> {
+    place(&path, |tmp| {
+        let target = tmp.to_str().ok_or_else(|| {
+            Error::Invalid(tr!(
+                "Pfad ist kein gültiges UTF-8: {}",
+                "Path is not valid UTF-8: {}",
+                path.display()
+            ))
+        })?;
         conn.execute("VACUUM INTO ?1", [target])?;
-        place(&tmp, &path)
-    };
-    if let Err(e) = written() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+        Ok(())
+    })?;
     info(&path).ok_or_else(|| {
         Error::Invalid(tr!(
             "Backup nicht lesbar: {}",
@@ -156,23 +151,47 @@ pub fn create(
     })
 }
 
-/// Name, unter dem die Sicherung `path` entsteht. [`list`] kennt ihn nicht.
-pub(crate) fn tmp_of(path: &Path) -> PathBuf {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    PathBuf::from(tmp)
+/// Lässt `write` die Sicherung `path` unter einem Namen schreiben, den [`list`] nicht kennt, und benennt sie erst um, wenn
+/// sie geprüft ist.
+pub(crate) fn place(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    via_tmp(path, |tmp| {
+        write(tmp)?;
+        verify(tmp)?;
+        // Sonst steht nach einem Stromausfall womöglich der Name da, aber nicht der Inhalt. Nicht jeder Ordner kann das.
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(tmp)
+            .and_then(|f| f.sync_all());
+        Ok(())
+    })
 }
 
-/// Prüft die fertig geschriebene Datei `tmp` und gibt ihr erst dann den Namen einer Sicherung.
-pub(crate) fn place(tmp: &Path, path: &Path) -> Result<()> {
-    verify(tmp)?;
-    // Sonst steht nach einem Stromausfall womöglich der Name da, aber nicht der Inhalt. Nicht jeder Ordner kann das.
-    let _ = std::fs::File::options()
-        .write(true)
-        .open(tmp)
-        .and_then(|f| f.sync_all());
-    std::fs::rename(tmp, path)?;
-    Ok(())
+/// Schreibt `path` über `<path>.tmp`. Scheitert etwas, bleibt davon nichts liegen, auch kein Journal von SQLite.
+pub(crate) fn via_tmp(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let with = |end: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(end);
+        PathBuf::from(name)
+    };
+    let tmp = with(".tmp");
+    let done = write(&tmp).and_then(|()| Ok(patiently(|| std::fs::rename(&tmp, path))?));
+    if done.is_err() {
+        for rest in [tmp, with(".tmp-journal")] {
+            let _ = std::fs::remove_file(rest);
+        }
+    }
+    done
+}
+
+/// Unter Windows hält ein Virenscanner oder Cloud-Dienst eine neue Datei gern kurz fest, und das Umbenennen scheitert.
+fn patiently(mut attempt: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..5 {
+        if attempt().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    attempt()
 }
 
 /// So alt muss eine liegengebliebene Teildatei sein, bevor sie gelöscht wird: Eine jüngere schreibt
@@ -877,5 +896,24 @@ mod tests {
             10
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renaming_is_tried_again_for_a_moment() {
+        let mut left = 3;
+        let mut attempt = || {
+            left -= 1;
+            match left {
+                0 => Ok(()),
+                _ => Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            }
+        };
+        assert!(patiently(&mut attempt).is_ok());
+        let mut tries = 0;
+        let held = patiently(|| {
+            tries += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        assert_eq!((held.is_err(), tries), (true, 6));
     }
 }
