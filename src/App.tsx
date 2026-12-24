@@ -6,6 +6,7 @@ import { CommandPalette, type Command } from './components/CommandPalette';
 import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
 import { Logo } from './components/Logo';
 import { Menu } from './components/Menu';
+import { NoteBoundary } from './components/NoteBoundary';
 import { LibraryReplaced } from './components/LibraryReplaced';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { SyncBadge } from './components/SyncBadge';
@@ -927,47 +928,49 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         />
       ) : (
         <div className={route.side ? 'wl-split wl-split--two' : 'wl-split'}>
-          <DocumentView
-            key={route.id}
-            api={api}
-            id={route.id}
-            now={now}
-            theme={theme}
-            autoFocus={route.fresh}
-            focusBlock={route.block}
-            onOpen={openDoc}
-            onOpenPerson={(personId) => go({ view: 'person', id: personId })}
-            onOpenSide={openSide}
-            onOpenWindow={api.windowsSupported ? (docId) => void openInWindow(docId) : undefined}
-            onBack={() => (pos > 0 ? back() : go({ view: openIsTopic ? 'topics' : 'timeline' }))}
-            onClose={() => go({ view: openIsTopic ? 'topics' : 'timeline' })}
-            onKind={(kind) => setOpenKind((p) => (p?.id === route.id && p.kind === kind ? p : { id: route.id, kind }))}
-            hideSidebar={route.side !== undefined}
-            onOpenGraph={(focus) => go({ view: 'graph', focus })}
-            onTrashed={onTrashed}
-            onRestored={checkTrashed}
-            onError={onError}
-            onCover={setDeciding}
-          />
-          {route.side && (
+          <NoteBoundary key={route.id} onClose={() => go({ view: openIsTopic ? 'topics' : 'timeline' })}>
             <DocumentView
-              key={`side-${route.side}`}
               api={api}
-              id={route.side}
+              id={route.id}
               now={now}
               theme={theme}
+              autoFocus={route.fresh}
+              focusBlock={route.block}
               onOpen={openDoc}
               onOpenPerson={(personId) => go({ view: 'person', id: personId })}
+              onOpenSide={openSide}
+              onOpenWindow={api.windowsSupported ? (docId) => void openInWindow(docId) : undefined}
+              onBack={() => (pos > 0 ? back() : go({ view: openIsTopic ? 'topics' : 'timeline' }))}
+              onClose={() => go({ view: openIsTopic ? 'topics' : 'timeline' })}
+              onKind={(kind) => setOpenKind((p) => (p?.id === route.id && p.kind === kind ? p : { id: route.id, kind }))}
+              hideSidebar={route.side !== undefined}
+              onOpenGraph={(focus) => go({ view: 'graph', focus })}
               onTrashed={onTrashed}
               onRestored={checkTrashed}
               onError={onError}
               onCover={setDeciding}
-              side={{
-                onClose: () => go({ view: 'doc', id: route.id }),
-                onSwap: () => go({ view: 'doc', id: route.side!, side: route.id }),
-                onPromote: () => go({ view: 'doc', id: route.side! }),
-              }}
             />
+          </NoteBoundary>
+          {route.side && (
+            <NoteBoundary key={`side-${route.side}`} side onClose={() => go({ view: 'doc', id: route.id })}>
+              <DocumentView
+                api={api}
+                id={route.side}
+                now={now}
+                theme={theme}
+                onOpen={openDoc}
+                onOpenPerson={(personId) => go({ view: 'person', id: personId })}
+                onTrashed={onTrashed}
+                onRestored={checkTrashed}
+                onError={onError}
+                onCover={setDeciding}
+                side={{
+                  onClose: () => go({ view: 'doc', id: route.id }),
+                  onSwap: () => go({ view: 'doc', id: route.side!, side: route.id }),
+                  onPromote: () => go({ view: 'doc', id: route.side! }),
+                }}
+              />
+            </NoteBoundary>
           )}
         </div>
       )}

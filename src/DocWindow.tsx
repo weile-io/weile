@@ -3,6 +3,7 @@ import type { WeileApi, MainRoute } from './api/types';
 import { useColorScheme } from './App';
 import { keptText } from './components/CopyUnsaved';
 import { Logo } from './components/Logo';
+import { NoteBoundary } from './components/NoteBoundary';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
 import { Quitting } from './components/Quitting';
 import { LibraryReplaced } from './components/LibraryReplaced';
@@ -156,25 +157,27 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
             </button>
           </div>
         )}
-        <DocumentView
-          api={api}
-          id={id}
-          now={now}
-          theme={theme}
-          onOpen={(doc) => void inMain({ view: 'doc', id: doc })}
-          onOpenPerson={(person) => void inMain({ view: 'person', id: person })}
-          onTrashed={() => {
-            void base.notifyDocumentsChanged(id);
-            onClose();
-          }}
-          onError={setError}
-          onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
-          inNoteWindow
-          onClose={onClose}
-          isEcho={isEcho}
-          onCover={setCovered}
-          onMissing={setMissing}
-        />
+        <NoteBoundary onClose={onClose}>
+          <DocumentView
+            api={api}
+            id={id}
+            now={now}
+            theme={theme}
+            onOpen={(doc) => void inMain({ view: 'doc', id: doc })}
+            onOpenPerson={(person) => void inMain({ view: 'person', id: person })}
+            onTrashed={() => {
+              void base.notifyDocumentsChanged(id);
+              onClose();
+            }}
+            onError={setError}
+            onOpenWindow={(doc) => void base.openDocWindow(doc).catch((e) => setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) })))}
+            inNoteWindow
+            onClose={onClose}
+            isEcho={isEcho}
+            onCover={setCovered}
+            onMissing={setMissing}
+          />
+        </NoteBoundary>
         {replaced && <LibraryReplaced reload={() => window.location.reload()} />}
       </div>
       <Quitting />

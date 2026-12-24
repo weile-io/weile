@@ -240,6 +240,7 @@ export const en: Record<string, string> = {
   'Allein öffnen': 'Open alone',
   'Zweites Dokument schließen': 'Close second document',
   'Notiz schließen': 'Close note',
+  'Diese Notiz lässt sich gerade nicht anzeigen. Gelöscht ist nichts, und alles andere geht weiter.': 'This note cannot be shown right now. Nothing has been deleted, and everything else keeps working.',
   'Dieses Dokument liegt im Papierkorb und ist schreibgeschützt.': 'This document is in the trash and is read-only.',
   'Titel': 'Title',
   'Titel (optional)': 'Title (optional)',
