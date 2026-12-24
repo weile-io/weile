@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Calendar, WeileApi } from '../api/types';
 import { looksLikeEmail, MY_EMAILS_SETTING, normalizeEmail, readMyEmails } from '../lib/calendar';
+import { registerDraft } from '../lib/pendingSaves';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
 
@@ -19,6 +20,9 @@ export function CalendarSettings({ api }: { api: WeileApi }) {
   const [calendars, setCalendars] = useState<Calendar[] | null>(null);
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
+  const draft = useRef('');
+  draft.current = [name, url].filter((x) => x.trim()).join('\n');
+  useEffect(() => registerDraft(() => (draft.current ? { title: t('Neuer Kalender'), text: draft.current } : null)), []);
   const [busy, setBusy] = useState<'add' | 'refresh' | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);

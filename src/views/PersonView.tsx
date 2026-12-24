@@ -8,7 +8,7 @@ import { useForeignHint } from '../components/ForeignHint';
 import { usePurgeQuestion } from '../components/PurgeQuestions';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { livePerson, personNotFound, rowId, sameRow, type LivePerson, type PersonState } from '../lib/livePerson';
-import { registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
+import { registerDraft, registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
 import { keepCaret } from '../lib/keepCaret';
 import { diffPerson, fieldText, formatBirthday, normalizePerson, parseBirthday, personData } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
@@ -215,6 +215,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRe
     const offs = [
       registerFlusher(live.flush),
       registerUnsaved(live.unsaved),
+      registerDraft(live.draft),
       // Für Personen gibt es kein eigenes Ereignis: Ohne ID heißt es „alles neu laden“.
       api.onDocumentsChanged((changed) => {
         if (!changed) live.look();

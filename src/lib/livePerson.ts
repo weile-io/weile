@@ -113,6 +113,10 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
   const unsaved = (): UnsavedText | null =>
     state && !closed && edited().length ? unsavedPerson(halfBirthday() ? { ...state.data, birthday: state.birthday } : state.data) : null;
 
+  /** Ein halb getippter Geburtstag, wenn sonst alles gespeichert ist: `unsaved` nennt ihn sonst mit. */
+  const draft = (): UnsavedText | null =>
+    state && !closed && halfBirthday() && !edited().length ? { title: displayName(state.data), text: `${t('Geburtstag')}: ${state.birthday}` } : null;
+
   const set = (next: Partial<PersonState>, adopted: AdoptedOver | null = null) => {
     state = { ...state!, ...next };
     ui.show(state, adopted);
@@ -302,6 +306,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     adopt,
     flush,
     unsaved,
+    draft,
     look: () => void look(),
     /** Holt nach, was beim Laden scheiterte. */
     catchUp: () => {

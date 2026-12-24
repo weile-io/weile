@@ -2,8 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryApi } from '../api/memory';
 import type { QuitWindow } from '../api/types';
 import { App } from '../App';
+import { CalendarSettings } from '../components/CalendarSettings';
+import { DuePicker } from '../components/DuePicker';
 import { DocWindow } from '../DocWindow';
-import { clearLost, keepLost, markSaved } from '../lib/pendingSaves';
+import { clearLost, keepLost, markSaved, openTexts } from '../lib/pendingSaves';
 import { ANSWER_MS, RETRY_LATER_MS, RETRY_MS } from '../lib/quit';
 
 vi.mock('../editor/Editor', () => ({
@@ -224,6 +226,48 @@ describe('Was beim Beenden zählt', () => {
     expect(answers).toEqual([]);
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(answers).toEqual([[true, [{ title: 'Hängt', text: '' }], 0]]);
+  });
+
+  it('auch der offene Dialog „Neue Aufgabe“, aber nur mit Text', async () => {
+    const { api, answers, quit, cancel } = setup();
+    render(<App api={api} now={() => NOW} />);
+    act(() => api.triggerQuickTask(NOW));
+    const text = await screen.findByRole('textbox', { name: 'Aufgabe' });
+    await quit(0);
+    await waitFor(() => expect(answers).toEqual([[false, [], 0]]));
+    await cancel();
+    fireEvent.change(text, { target: { value: 'Steuer abgeben' } });
+    await quit(1);
+    await waitFor(() => expect(answers.at(-1)).toEqual([true, [{ title: 'Neue Aufgabe', text: 'Steuer abgeben' }], 1]));
+    await cancel();
+    expect(text).toHaveValue('Steuer abgeben');
+  });
+
+  it('auch ein halb getippter Geburtstag', async () => {
+    const { api, answers, quit } = setup();
+    const p = await api.createPerson({ ...(await import('../lib/people')).emptyPerson(), firstName: 'Anna' });
+    let open: Parameters<typeof api.onOpenInMain>[0] = () => {};
+    api.onOpenInMain = (h) => {
+      open = h;
+      return () => {};
+    };
+    render(<App api={api} now={() => NOW} />);
+    act(() => open({ view: 'person', id: p.id }));
+    fireEvent.change(await screen.findByLabelText('Geburtstag'), { target: { value: '12.3' } });
+    await quit();
+    await waitFor(() => expect(answers).toEqual([[true, [{ title: 'Anna', text: 'Geburtstag: 12.3' }], 0]]));
+  });
+
+  it('auch eine getippte Fälligkeit und ein noch nicht hinzugefügter Kalender, solange sie dastehen', async () => {
+    const due = render(<DuePicker value={null} now={() => NOW} onApply={vi.fn()} onRemove={vi.fn()} onCancel={vi.fn()} />);
+    expect(openTexts()).toEqual([]);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'morgen 1' } });
+    expect(openTexts()).toEqual([{ title: 'Fälligkeit', text: 'morgen 1' }]);
+    due.unmount();
+    render(<CalendarSettings api={setup().api} />);
+    await act(async () => {});
+    fireEvent.change(screen.getByPlaceholderText(/^https/), { target: { value: 'https://example.org/k.ics' } });
+    expect(openTexts()).toEqual([{ title: 'Neuer Kalender', text: 'https://example.org/k.ics' }]);
   });
 });
 
