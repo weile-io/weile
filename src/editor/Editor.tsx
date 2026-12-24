@@ -20,7 +20,7 @@ import {
   type DefaultReactSuggestionItem,
   type SideMenuProps,
 } from '@blocknote/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
 import type { AdoptedOver, BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
@@ -113,11 +113,12 @@ export interface LiveEditor {
 
 export type EditBlock = (blockId: string, transform: (content: unknown) => unknown | null) => Promise<boolean>;
 
-/** „12:30“ ist eine Uhrzeit, kein Anfang eines Emojis: Die Auswahl ersetzte sie bei Enter sonst durch eine Uhr. */
-const notAfterDigit = (tr: { selection: { $from: { parent: { textBetween(from: number, to: number): string }; parentOffset: number } } }) => {
-  const { parent, parentOffset } = tr.selection.$from;
-  return !/\d$/.test(parent.textBetween(0, parentOffset));
-};
+/**
+ * Die Auswahl der Emojis geht nur am Zeilenanfang und nach einem Leerzeichen auf: In „12:30“ oder „Thema:Haus“ ersetzte sie
+ * bei Enter sonst den Text.
+ */
+const atWordStart: ComponentProps<typeof EmojiPickerController>['shouldOpen'] = ({ selection: { $from } }) =>
+  /(^|\s)$/.test($from.parent.textBetween(0, $from.parentOffset, null, (leaf) => (leaf.type.name === 'hardBreak' ? '\n' : '\ufffc')));
 
 const ClockIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -698,7 +699,7 @@ ${conflictCss.map((c) => `${c}::after`).join(',')} { content: ''; position: abso
       <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
       <SuggestionMenuController triggerCharacter="#" getItems={tagItems} />
       <SuggestionMenuController triggerCharacter="/" getItems={slashItems} />
-      <EmojiPickerController triggerCharacter=":" shouldOpen={notAfterDigit} />
+      <EmojiPickerController triggerCharacter=":" shouldOpen={atWordStart} />
       {duePrompt &&
         createPortal(
           <div style={popoverPosition(duePrompt)}>

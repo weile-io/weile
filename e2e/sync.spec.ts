@@ -252,8 +252,8 @@ test('Doppelpunkt mitten im Satz: Ohne sichtbares Menü hält er das Neue von do
   await expect(text(page)).toContainText('zwei von dort');
 });
 
-for (const typed of ['um 12:30', ' 10:30 Uhr', '1:2']) {
-  test(`Uhrzeit „${typed}“: keine Auswahl der Emojis, Enter lässt sie stehen, Neues von dort erscheint`, async ({ page }) => {
+for (const typed of ['um 12:30', ' 10:30 Uhr', '1:2', ' Raum:12', ' Text:smile', ' Thema:Haus']) {
+  test(`„${typed}“: keine Auswahl der Emojis, Enter lässt sie stehen, Neues von dort erscheint`, async ({ page }) => {
     await lines(page, ['a', 'b']);
     await page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] .bn-inline-content').click();
     await page.keyboard.press('End');
@@ -267,19 +267,21 @@ for (const typed of ['um 12:30', ' 10:30 Uhr', '1:2']) {
   });
 }
 
-test('„:smile“ nach Leerzeichen und am Zeilenanfang wählt weiter ein Emoji', async ({ page }) => {
+test('„:smile“ nach Leerzeichen und am Zeilenanfang wählt weiter ein Emoji, auch nach einer Zahl mit Leerzeichen', async ({ page }) => {
   await lines(page, ['a', 'b']);
   await page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] .bn-inline-content').click();
   await page.keyboard.press('End');
-  for (const before of [' ', '']) {
-    if (!before) await page.keyboard.press('Enter');
+  for (const [key, before] of [['', ' '], ['', ' 3 '], ['Enter', ''], ['Shift+Enter', '']]) {
+    if (key) await page.keyboard.press(key);
     await page.keyboard.type(`${before}:smile`, { delay: 40 });
-    await expect(page.locator('#bn-suggestion-menu')).toBeVisible();
+    // Enter wählt erst, wenn die Auswahl den ganzen Namen kennt und darin ein Emoji markiert ist (dann hat es eine Kennung).
+    await expect(page.locator('#bn-suggestion-menu input')).toHaveValue('smile');
+    await expect(page.locator('#bn-suggestion-menu [aria-selected="true"][id]')).toBeVisible();
     await page.keyboard.press('Enter');
     await expect(page.locator('#bn-suggestion-menu')).toHaveCount(0);
     await expect(text(page)).not.toContainText(':smile');
   }
-  await expect(text(page)).toContainText(/\p{Extended_Pictographic}[^]*\p{Extended_Pictographic}/u);
+  await expect(text(page)).toContainText(/(\p{Extended_Pictographic}[^]*){4}/u);
 });
 
 test('offene Datumswahl und offenes Blockmenü überstehen eine Änderung von dort', async ({ page }) => {
