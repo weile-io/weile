@@ -2,7 +2,9 @@
 //!
 //! - Sichern mit `VACUUM INTO`: konsistenter Schnappschuss auch der laufenden Datenbank, ohne die
 //!   WAL-Datei getrennt mitkopieren zu müssen. Jede Sicherung wird danach mit
-//!   `PRAGMA integrity_check` geprüft; eine fehlerhafte wird gelöscht und gemeldet.
+//!   `PRAGMA integrity_check` geprüft; eine fehlerhafte wird gelöscht und gemeldet. Bis dahin heißt sie
+//!   `….db.tmp` und steht in keiner Liste: Wird Weile mitten darin beendet, bleibt nur diese Datei liegen
+//!   und wird später aufgeräumt.
 //! - Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>-<dev8>.db` (UTC), damit die Liste ohne Datenbank
 //!   auskommt und sich nach Namen sortieren lässt. `<dev8>` sind die letzten 8 Hex-Zeichen der
 //!   Gerätekennung ohne Bindestriche (bei UUID v7 der Zufallsteil, der Anfang ist ein Zeitstempel); so überschreiben sich zwei Geräte im selben Ordner nicht und
@@ -115,6 +117,7 @@ pub fn create(
     device: &str,
 ) -> Result<BackupInfo> {
     std::fs::create_dir_all(dir)?;
+    remove_stale_tmp(dir);
     let tag = device_tag(device);
     let dev = if tag.is_empty() {
         String::new()
@@ -128,16 +131,20 @@ pub fn create(
         path = dir.join(format!("{base}-{n}.db"));
         n += 1;
     }
-    let target = path.to_str().ok_or_else(|| {
+    let tmp = tmp_of(&path);
+    let target = tmp.to_str().ok_or_else(|| {
         Error::Invalid(tr!(
             "Pfad ist kein gültiges UTF-8: {}",
             "Path is not valid UTF-8: {}",
             path.display()
         ))
     })?;
-    conn.execute("VACUUM INTO ?1", [target])?;
-    if let Err(e) = verify(&path) {
-        let _ = std::fs::remove_file(&path);
+    let written = || -> Result<()> {
+        conn.execute("VACUUM INTO ?1", [target])?;
+        place(&tmp, &path)
+    };
+    if let Err(e) = written() {
+        let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
     info(&path).ok_or_else(|| {
@@ -147,6 +154,51 @@ pub fn create(
             path.display()
         ))
     })
+}
+
+/// Name, unter dem die Sicherung `path` entsteht. [`list`] kennt ihn nicht.
+pub(crate) fn tmp_of(path: &Path) -> PathBuf {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    PathBuf::from(tmp)
+}
+
+/// Prüft die fertig geschriebene Datei `tmp` und gibt ihr erst dann den Namen einer Sicherung.
+pub(crate) fn place(tmp: &Path, path: &Path) -> Result<()> {
+    verify(tmp)?;
+    // Sonst steht nach einem Stromausfall womöglich der Name da, aber nicht der Inhalt. Nicht jeder Ordner kann das.
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(tmp)
+        .and_then(|f| f.sync_all());
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
+/// So alt muss eine liegengebliebene Teildatei sein, bevor sie gelöscht wird: Eine jüngere schreibt
+/// vielleicht gerade ein anderer Rechner in denselben Ordner.
+const STALE_TMP: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Ist `path` eine alte, liegengebliebene Teildatei?
+pub(crate) fn is_stale_tmp(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= STALE_TMP)
+}
+
+/// Entfernt alte Reste abgebrochener Sicherungen (`weile-….db.tmp`, auch mit dem Journal von SQLite). Fremde Dateien
+/// bleiben, Fehler werden übergangen.
+pub(crate) fn remove_stale_tmp(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let ours = name.starts_with(PREFIX)
+            && (name.ends_with(".db.tmp") || name.ends_with(".db.tmp-journal"));
+        if ours && is_stale_tmp(&e.path()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Prüft eine Sicherung: `integrity_check` muss „ok“ melden, und es muss eine Weile-Datenbank

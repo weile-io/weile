@@ -279,3 +279,88 @@ fn restoring_keeps_backup_folders_of_today() {
         .unwrap();
     assert_eq!(s.second_backup_dir(), Some(second));
 }
+
+/// Name der Umgebungsvariablen, mit der [`killed_backup_child`] zum Prozess wird, den der Test darunter beendet.
+const CHILD_DIR: &str = "WEILE_TEST_BACKUP_CHILD";
+
+/// Kein eigener Test: sichert als Kindprozess eine größere Bibliothek, bis es beendet wird.
+#[test]
+fn killed_backup_child() {
+    let Some(dir) = std::env::var_os(CHILD_DIR).map(PathBuf::from) else {
+        return;
+    };
+    let s = Store::open(&dir.join("weile.db")).unwrap();
+    for i in 0.. {
+        s.backup_now(&dir.join("backups"), Reason::Manual, T0 + i * 1000)
+            .unwrap();
+    }
+}
+
+/// Wird Weile mitten im Sichern beendet, steht nichts Halbes in der Liste, und der Rest verschwindet später.
+#[test]
+fn killed_during_a_backup_leaves_no_torn_backup() {
+    let d = tmp("killed");
+    let bdir = d.0.join("backups");
+    let db = d.0.join("weile.db");
+    drop(Store::open(&db).unwrap());
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(
+        "CREATE TABLE ballast (b BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000)
+         INSERT INTO ballast SELECT randomblob(8000) FROM n;",
+    )
+    .unwrap();
+    drop(c);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "killed_backup_child"])
+        .env(CHILD_DIR, &d.0)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Sobald die erste Datei wächst, ist es mitten darin.
+    let written = || {
+        let files = std::fs::read_dir(&bdir).into_iter().flatten().flatten();
+        files
+            .map(|f| f.metadata().map_or(0, |m| m.len()))
+            .sum::<u64>()
+    };
+    while written() < 1_000_000u64 {
+        assert!(child.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    for b in backup::list(&bdir).unwrap() {
+        backup::verify(&bdir.join(&b.file_name)).unwrap();
+    }
+    let left = || {
+        let files = std::fs::read_dir(&bdir).unwrap().flatten();
+        files
+            .map(|f| f.file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("weile-") && !n.ends_with(".db"))
+            .collect::<Vec<_>>()
+    };
+    assert!(!left().is_empty(), "mitten im Sichern beendet");
+
+    // Eine junge Datei schreibt vielleicht gerade ein anderer Rechner; eine alte ist liegengeblieben.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    let age = |p: &Path| {
+        let f = std::fs::File::options().write(true).open(p).unwrap();
+        f.set_modified(old).unwrap();
+    };
+    for n in left() {
+        age(&bdir.join(n));
+    }
+    let journal = bdir.join("weile-2025-12-13_120501Z-manuell.db.tmp-journal");
+    let foreign = bdir.join("notiz.db.tmp");
+    let fresh = bdir.join("weile-2025-12-14_120501Z-taeglich.db.tmp");
+    for p in [&journal, &foreign, &fresh] {
+        std::fs::write(p, b"x").unwrap();
+    }
+    age(&journal);
+    age(&foreign);
+    let s = Store::open(&db).unwrap();
+    s.backup_now(&bdir, Reason::Manual, T0 + DAY).unwrap();
+    assert_eq!(left(), [fresh.file_name().unwrap().to_str().unwrap()]);
+    assert!(foreign.exists());
+}

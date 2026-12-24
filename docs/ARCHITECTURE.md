@@ -953,7 +953,9 @@ now, we would have to build it a second time with attachments.
 
 **Implementation status** (`crates/weile-core/src/backup.rs`, `src-tauri/src/backups.rs`):
 `VACUUM INTO` instead of the backup API for backing up (one file, no WAL leftovers), verification
-with `integrity_check` and "is a Weile database"; faulty copies are deleted and reported. File
+with `integrity_check` and "is a Weile database"; faulty copies are deleted and reported. Until it is
+verified the file is called `….db.tmp`, which no list shows, also in the second location: if Weile is killed in the middle, no torn
+backup appears. Such leftovers go with a later backup, once they are an hour old (a younger one may belong to another computer). File
 name `weile-YYYY-MM-DD_hhmmssZ-<reason>.db` (UTC). On start: back up before a migration (if that
 fails, no migration happens, and the app reports it and quits), then daily if the last one is
 older than 24 h; while the app is running, it checks hourly. Restoring via the backup API into

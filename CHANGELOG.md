@@ -103,6 +103,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   in a separate note window within the last second was gone. Now every window saves first (for 5 seconds at most).
   `Ctrl/⌘ + Q` works in note windows too. While they save, the windows take no input, so nothing typed then is lost, and
   a task that is just being created is still finished.
+- **No torn backups in the list.** If Weile was killed or the power failed while a backup was being written, a damaged file stayed in
+  the list and could not be restored. A backup now appears only when it is complete and checked, also in the second backup location.
 - **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.
 - **A note could no longer be opened after syncing** (DEV and TEST builds only), and the whole window stayed empty. It
   happened when a line became a table, a picture, a divider or code on one device while text or a tag was added to it on
