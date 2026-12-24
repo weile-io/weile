@@ -351,7 +351,7 @@ pub enum StartProblem {
 }
 
 /// Eine gekoppelte Gegenstelle, siehe [`PeerStatus`].
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPeerView {

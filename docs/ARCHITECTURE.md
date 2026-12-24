@@ -509,9 +509,9 @@ sidebar is dropped for that time, because three columns would get too narrow.
 - **Reminders** (desktop only, `src-tauri/src/reminders.rs`): every 30 s a thread asks
   `Store::pending_reminders` for open tasks whose reminder time has been reached: the due time,
   for all-day tasks the configured time (default 9:00) on that day. Sent reminders are recorded
-  in `reminders_sent` (migration 0004), keyed by document, block **and** due date; a changed due
-  date therefore reminds again. The table is not derived and so survives the rewriting of `tasks`
-  on save.
+  in the setting `remindersSent` (`crates/weile-core/src/reminders.rs`), keyed by document, block **and** due date; a
+  changed due date therefore reminds again. Every device reminds on its own (6.21b). Before, they were in
+  `reminders_sent` (migration 0004), which is synced.
   - Several due tasks at once (e.g. after starting the app) produce **one** combined notification
     ("5 tasks due", the first three by name).
   - Recorded before showing: better a lost notification than the same one every 30 s.
@@ -1956,6 +1956,15 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   stay when two devices create the same link, reading counts it once and ignores rows whose
   document is missing or in the trash. `record_mail_import` is immutable; `:` in an incoming
   reminder ID is rejected.
+- **Reminders on every device** (24.12.2026, replaces spec 4.10 for reminders): what was sent is a setting of the library
+  file (`remindersSent`, `core/reminders.rs`), not a set record, so it never travels. It belongs to the file, not to the
+  device ID: backup, restore, a copy or a new ID keep it, as `reminders_sent` did, and `write_snapshot` leaves it out.
+  - *Update:* the first start (or restore) without the setting takes over everything in `reminders_sent`, so nothing old
+    comes again. *Joining:* the copy counts what the other device had sent and every task that is already due as sent.
+  - *Old builds* keep writing `reminder` records. They are passed on, but silence nobody else; only records of this
+    device itself count, for the case that an old build ran on the library in between.
+  - *Ticked or moved elsewhere:* after a start or a sleep the thread first waits up to 30 s until a paired device has been
+    synced with (`Catchup` in `src-tauri/src/reminders.rs`), so that what was done there stays silent here.
 - **Hardening and speed (from stage 2):** incoming package checks (Task 1), import with short
   history (Task 2), `serde_json` with `float_roundtrip` so canonical JSON is idempotent.
 - **Backups:** `BackupReason::BeforeSync` ("before sync", label in the UI); the backup is local

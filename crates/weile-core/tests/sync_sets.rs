@@ -79,7 +79,7 @@ fn assert_in_sync(a: &Store, b: &Store) {
 }
 
 #[test]
-fn reminder_sent_on_one_device_counts_on_both() {
+fn reminder_records_of_older_versions_travel_and_silence_nobody() {
     let (_d, mut a, mut b) = pair();
     let id = a.create_document(T0, TZ, None).unwrap().id;
     let task = Block {
@@ -106,12 +106,18 @@ fn reminder_sent_on_one_device_counts_on_both() {
 
     let pending = a.pending_reminders(at, 0).unwrap();
     assert_eq!(pending.len(), 1);
-    a.mark_reminded(&pending, at).unwrap();
-    sync(&a, &mut b).unwrap();
+    assert!(a.share_reminder(&pending[0], due.at, at).unwrap());
     assert!(
-        b.pending_reminders(at + MIN, 0).unwrap().is_empty(),
-        "B schickt die Erinnerung nicht noch einmal"
+        a.pending_reminders(at + MIN, 0).unwrap().is_empty(),
+        "A hat sie selbst gezeigt"
     );
+    sync(&a, &mut b).unwrap();
+    let rows = b.object_digests(None).unwrap();
+    assert!(rows.keys().any(|k| k.starts_with("rem:")), "{rows:?}");
+    let pending = b.pending_reminders(at + MIN, 0).unwrap();
+    assert_eq!(pending.len(), 1, "B erinnert selbst");
+    b.mark_reminded(&pending).unwrap();
+    assert!(b.pending_reminders(at + MIN, 0).unwrap().is_empty());
     sync(&b, &mut a).unwrap();
     assert_in_sync(&a, &b);
 }

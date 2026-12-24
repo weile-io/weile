@@ -507,16 +507,16 @@ impl Run {
         }
     }
 
-    /// Erinnerung an eine zufällige offene Aufgabe als verschickt merken. Die Fälligkeit kommt aus
+    /// Erinnerung an eine zufällige offene Aufgabe als verschickt merken, wie es ältere Fassungen tun. Die Fälligkeit kommt aus
     /// einem kleinen Vorrat, damit Geräte offline dieselbe Erinnerung verschicken.
     fn remind(&mut self, d: usize, now: i64) -> bool {
         let tasks = self.devs[d].store.list_tasks(false, 0).unwrap();
-        let Some(mut t) = self.rng.pick(&tasks).cloned() else {
+        let Some(t) = self.rng.pick(&tasks).cloned() else {
             return false;
         };
-        t.due_at = Some(T0 + self.rng.below(3) as i64 * MIN);
-        if let Err(e) = self.devs[d].store.mark_reminded(&[t], now) {
-            self.fail(format!("mark_reminded auf {}: {e}", self.devs[d].name));
+        let due_at = T0 + self.rng.below(3) as i64 * MIN;
+        if let Err(e) = self.devs[d].store.share_reminder(&t, due_at, now) {
+            self.fail(format!("share_reminder auf {}: {e}", self.devs[d].name));
         }
         self.stats.reminders += 1;
         true

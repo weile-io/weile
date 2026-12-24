@@ -20,6 +20,7 @@ pub mod library;
 pub mod mail;
 pub mod model;
 pub mod people;
+pub mod reminders;
 pub mod second;
 mod store;
 pub mod sync;

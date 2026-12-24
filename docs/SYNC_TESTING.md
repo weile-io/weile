@@ -257,8 +257,10 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 - **Tun:** Am PC eine Notiz „Vom PC“ schreiben und schließen, am Mac eine „Vom Mac“ mit einem Foto. Dann am
   Mac eine Notiz vom PC ergänzen, am PC eine löschen, am Mac eine Person ändern.
-- **Zu sehen:** Alles ist nach wenigen Sekunden drüben, auch das Foto und die Löschung (Papierkorb).
-- **Gesehen:** PC → Mac ☐  Mac → PC ☐  nach etwa ____ Sekunden
+- **Erinnerungen:** Zwei Aufgaben anlegen, beide in fünf Minuten fällig. Nach drei Minuten am Mac die eine abhaken.
+- **Zu sehen:** Alles ist nach wenigen Sekunden drüben, auch das Foto und die Löschung (Papierkorb). An die offene Aufgabe
+  erinnern beide Geräte, jedes einmal; an die abgehakte keines.
+- **Gesehen:** PC → Mac ☐  Mac → PC ☐  nach etwa ____ Sekunden  Erinnerung: PC ☐  Mac ☐  keine zur abgehakten ☐
 
 ### ★ 12. Gleichzeitig in derselben Notiz tippen
 

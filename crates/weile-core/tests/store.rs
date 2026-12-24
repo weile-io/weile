@@ -1501,7 +1501,7 @@ fn reminders_fire_once_per_due_date() {
     let both = s.pending_reminders(day + 14 * 60 * MIN, NINE_H).unwrap();
     assert_eq!(ids(both.clone()), ["b", "a"], "früheste zuerst");
 
-    s.mark_reminded(&both, day + 14 * 60 * MIN).unwrap();
+    s.mark_reminded(&both).unwrap();
     assert!(s
         .pending_reminders(day + 20 * 60 * MIN, NINE_H)
         .unwrap()

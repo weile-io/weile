@@ -560,12 +560,13 @@ pub const SHARED_SETTINGS: &[&str] = &[
 ];
 
 /// Einstellungen, die zur Datenbankdatei gehören: Sie kommen mit dem Schnappschuss, dürfen danach
-/// aber nie übertragen werden. Ausnahme: [`device::LAST_DEVICE_SETTING`] lässt schon der
-/// Schnappschuss weg, denn die Kennung eines Geräts darf kein anderes übernehmen.
+/// aber nie übertragen werden. Ausnahmen, die schon der Schnappschuss weglässt: die Kennung eines Geräts
+/// ([`device::LAST_DEVICE_SETTING`]) und seine gezeigten Erinnerungen darf kein anderes übernehmen.
 pub const LIBRARY_SETTINGS: &[&str] = &[
     crate::LIBRARY_ID_SETTING,
     crate::store::DERIVED_VERSION_KEY,
     crate::sync::materialize::MERGE_RULE_KEY,
+    crate::reminders::SENT_KEY,
     device::LAST_DEVICE_SETTING,
 ];
 
@@ -708,6 +709,7 @@ pub fn join_from_snapshot(
                     )?;
                 }
             }
+            crate::reminders::take_over_due(&copy, now)?;
         }
         backup::verify(&tmp)?;
         if let Some(src) = attachments_src {

@@ -461,7 +461,7 @@ order; details in the sections named.
 - The property tests (150 and 60 seeds) take about 58 s serially in debug, close to the 60 s
   target; `WEILE_SYNC_SEEDS` adjusts.
 - **Spec 4.10/4.11: done in stage 3a** (union of `event_notes`, `mail_imports` and
-  `reminders_sent`, calendar subscriptions row-wise; ARCHITECTURE 6.21b). `event_notes` and
+  `reminders_sent`, calendar subscriptions row-wise; ARCHITECTURE 6.21b; since stage 4 every device reminds on its own). `event_notes` and
   `mail_imports.document_id` no longer have foreign keys, so hiding or purging a document no longer
   cascades. See 2l.
 - **Import cost grows with history (stage 3):** materializing parses every structure tree and
@@ -743,6 +743,9 @@ order; details in the sections named.
   note but not in the newest point (`document_at` goes by time); restoring that point removes it, its text stays in the point of the
   edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion. With clocks hours apart, the
   newest point can show a paragraph that was deleted (older behaviour, seen in a random test at 10 hours).
+- **Reminders:** once per device and due date. A build before stage 4 used afterwards on the same library, or a computer with
+  such a build that joins, reminds once more, in one collective message, because it does not know the new record of what was sent. The same after
+  restoring a backup from before the reminder, as always.
 - **Cost of deletions:** the sync status goes through every note and person ever deleted for good (`purge_questions` in
   `deletion.rs`), so it slows down as they add up: measured 54 ms with 1,000 of them, 217 ms with 4,000.
 - **Two versions of Weile in one group:** while one device still runs the build before stage 4, an open note there overwrites what

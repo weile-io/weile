@@ -396,7 +396,8 @@ impl Store {
     /// `reset_settings` genannten Einstellungen (Geräteeigenes wie Sicherungsordner), alle
     /// Gegenstellen, gemerkten unerfüllbaren Wünsche und gehaltenen leeren Notizen (Regel 4.9).
     /// Es fehlt auch, unter welcher Gerätekennung diese Bibliothek läuft: Das beitretende Gerät
-    /// darf sie nie übernehmen. Ebenso fehlt die Nummer der Regeln, nach denen zusammengeführt wurde.
+    /// darf sie nie übernehmen. Ebenso fehlen die Nummer der Regeln, nach denen zusammengeführt wurde, und
+    /// die Erinnerungen, die dieses Gerät gezeigt hat.
     /// Das Änderungsprotokoll bleibt sonst vollständig.
     pub fn sync_snapshot(&self, target: &Path, reset_settings: &[&str]) -> Result<()> {
         write_snapshot(&self.conn, target, reset_settings)
@@ -425,7 +426,9 @@ pub fn write_snapshot(
         let last_device = super::device::LAST_DEVICE_SETTING;
         // Auch die Nummer der Regeln: Ein älteres Weile führt nach seinen zusammen und muss es nach dem Update merken.
         let merge_rule = super::materialize::MERGE_RULE_KEY;
-        for key in reset_settings.iter().chain([&last_device, &merge_rule]) {
+        let reminded = crate::reminders::SENT_KEY;
+        let own = [&last_device, &merge_rule, &reminded];
+        for key in reset_settings.iter().chain(own) {
             tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         }
         tx.execute_batch("DELETE FROM sync_peers; DELETE FROM sync_unservable;")?;

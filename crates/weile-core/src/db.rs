@@ -59,6 +59,12 @@ pub fn schema_version(conn: &Connection) -> Result<i64> {
     Ok(conn.pragma_query_value(None, "user_version", |r| r.get(0))?)
 }
 
+/// Schreiben scheitert hier: Wer nur liest, zeigt den gespeicherten Stand.
+pub(crate) fn reads_only(conn: &Connection) -> Result<bool> {
+    let query_only: bool = conn.pragma_query_value(None, "query_only", |r| r.get(0))?;
+    Ok(query_only || conn.is_readonly(rusqlite::MAIN_DB)?)
+}
+
 pub fn open_in_memory() -> Result<Connection> {
     prepare(Connection::open_in_memory()?)
 }

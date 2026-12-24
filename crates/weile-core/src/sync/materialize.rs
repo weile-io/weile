@@ -1101,9 +1101,7 @@ fn merge_again(conn: &mut Connection, parsed: &ParseCounter) -> Result<()> {
         )
         .optional()?
         .and_then(|v| v.parse().ok());
-    // Wer nur liest, zeigt den gespeicherten Stand.
-    let query_only: bool = conn.pragma_query_value(None, "query_only", |r| r.get(0))?;
-    if done >= Some(MERGE_RULE) || query_only || conn.is_readonly(rusqlite::MAIN_DB)? {
+    if done >= Some(MERGE_RULE) || crate::db::reads_only(conn)? {
         return Ok(());
     }
     let tx = conn.transaction()?;

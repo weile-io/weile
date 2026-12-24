@@ -73,7 +73,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   and edited on another, Weile asks
   whether to keep or delete it. A file that is missing here says so in the note and appears as soon as
   it has arrived, and a note that comes back from the trash is announced. The lists of tasks and the trash follow
-  the other device too. Update both devices before editing the same note on both, and do not pair a device anew while
+  the other device too. Every device reminds you of due tasks itself; what you tick off or move on one before the other
+  reminds you stays silent there. Update both devices before editing the same note on both, and do not pair a device anew while
   their versions differ. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
 - **Several notes for one calendar event:** each of them now says so and links to the others.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
@@ -85,7 +86,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **Preparation for sync, network core:** the new crate `weile-sync` lets two or three devices
   pair with a six-digit code, connect over an encrypted connection (TLS 1.3, pinned keys), join by
   snapshot, transfer attachments and check each other with repair (tested over `127.0.0.1` only).
-  Calendar subscriptions, event notes, mail imports, sent reminders and attachment records now
+  Calendar subscriptions, event notes, mail imports, and attachment records now
   take part in the sync log. In the normal app nothing of this is visible and nothing listens. The
   library is upgraded to database schema 18.
 
