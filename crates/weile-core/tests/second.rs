@@ -111,6 +111,37 @@ fn size_mismatch_is_copied_again() {
     backup::verify(&copy).unwrap();
 }
 
+/// Eine beschädigte Sicherung ersetzt die Kopie dort nicht, auch nicht für einen Moment.
+#[test]
+fn a_damaged_backup_never_takes_the_place_of_the_copy() {
+    let d = tmp("damaged");
+    let (s, local, id) = library(&d.0, "lib");
+    let second_dir = d.0.join("cloud");
+    std::fs::create_dir_all(&second_dir).unwrap();
+    let info = s.backup_now(&local, Reason::Manual, T0).unwrap();
+    second::sync(&id, &Tags::default(), &local, &second_dir, T0).unwrap();
+    // Hier ist inzwischen eine Seite der Datei kaputt; an Kennung und Größe ist das nicht zu sehen.
+    let file = local.join(&info.file_name);
+    let mut good = std::fs::read(&file).unwrap();
+    good.extend([0; 4096]);
+    let broken = (1..good.len() / 4096).any(|page| {
+        let mut bytes = good.clone();
+        bytes[page * 4096..(page + 1) * 4096].fill(0x5a);
+        std::fs::write(&file, bytes).unwrap();
+        backup::library_id_of(&file).as_ref() == Some(&id) && backup::verify(&file).is_err()
+    });
+    assert!(broken);
+
+    assert!(second::sync(&id, &Tags::default(), &local, &second_dir, T0).is_err());
+    backup::verify(&second_dir.join(&info.file_name)).unwrap();
+    let left = std::fs::read_dir(&second_dir).unwrap().flatten();
+    assert_eq!(
+        left.filter(|f| f.path().is_file()).count(),
+        1,
+        "keine Teilkopie"
+    );
+}
+
 #[test]
 fn foreign_backups_are_not_copied() {
     let d = tmp("foreign-copy");

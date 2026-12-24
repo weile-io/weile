@@ -73,7 +73,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   and edited on another, Weile asks
   whether to keep or delete it. A file that is missing here says so in the note and appears as soon as
   it has arrived, and a note that comes back from the trash is announced. The lists of tasks and the trash follow
-  the other device too. Update both devices before editing the same note on both, and do not pair a device anew while
+  the other device too. Every device reminds you of due tasks itself; what you tick off or move on one before the other
+  reminds you stays silent there. Update both devices before editing the same note on both, and do not pair a device anew while
   their versions differ. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
 - **Several notes for one calendar event:** each of them now says so and links to the others.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
@@ -85,7 +86,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **Preparation for sync, network core:** the new crate `weile-sync` lets two or three devices
   pair with a six-digit code, connect over an encrypted connection (TLS 1.3, pinned keys), join by
   snapshot, transfer attachments and check each other with repair (tested over `127.0.0.1` only).
-  Calendar subscriptions, event notes, mail imports, sent reminders and attachment records now
+  Calendar subscriptions, event notes, mail imports and attachment records now
   take part in the sync log. In the normal app nothing of this is visible and nothing listens. The
   library is upgraded to database schema 18.
 
@@ -103,7 +104,27 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   in a separate note window within the last second was gone. Now every window saves first (for 5 seconds at most).
   `Ctrl/⌘ + Q` works in note windows too. While they save, the windows take no input, so nothing typed then is lost, and
   a task that is just being created is still finished.
+- **Weile asks before text is lost.** If something could not be saved, or a window does not respond, quitting and closing a note
+  window now ask first, naming the note, with "Copy text", "Quit anyway" and "Cancel". Text in the open dialog "New task" and a
+  half-typed birthday or due date count too. Until now such text was gone without a question. Also: quitting right after a start in
+  the background no longer takes 5 seconds, and with thousands of notes it no longer redraws the whole list first.
+- **No torn backups in the list.** If Weile was killed or the power failed while a backup was being written, a damaged file stayed in
+  the list and could not be restored. A backup now appears only when it is complete and checked, also in the second backup location.
+- **The same note in two windows:** after "Open in new window", Back or Forward could show the note in the main window
+  too, and typing in one window then replaced text from the other without a word. Now the main window no longer
+  shows a note that has its own window, however it got there, and what one window saves appears in the others at once. Should both write in the same line at the same moment, a
+  message says that a text was replaced and where to find it.
+- **Notes, topics and people created from a note window** appeared in the lists of the main window only later. Now they do at once.
+- **A new note with nothing but an embedded picture, video or file** (a web address instead of an uploaded file) and no
+  title counted as empty: Weile threw it away when it was closed or at the next start.
 - **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.
+- **A note could no longer be opened after syncing** (DEV and TEST builds only), and the whole window stayed empty. It
+  happened when a line became a table, a picture, a divider or code on one device while text or a tag was added to it on
+  the other. Weile now shows one version and offers the other as a whole. The update repairs most
+  blocks of this kind that a library already contains. A block that still cannot be shown appears as a paragraph with its text, also in the
+  export, and if a note cannot be shown at all, a message says so and the rest of the app keeps working.
+- **Names in links and mentions follow at once** when a note or person is renamed, moved to the trash or restored on
+  another device or by an AI agent; before, an open note kept the old name.
 - **Text with a colon stays text.** Typing "12:30" or "Thema:Haus" and pressing Enter turned it into an emoji. The emoji
   picker now opens only after a space or at the start of a line.
 - **A note whose last input cannot be saved is no longer moved to the trash,** because that input brought it back. A

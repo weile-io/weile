@@ -42,6 +42,21 @@ fn an_invisible_tick_is_no_loss() {
     run_seed(42_400_760, 2, false, Mode::Rapid);
 }
 
+/// Eine Fassung ohne Basen gibt einem Block eine Farbe, der nie eine hatte. Damit ist auch strittig, dass er keine
+/// hat: Die Wahl der anderen Fassung nimmt die Farbe weg.
+#[test]
+fn a_color_entered_anew_is_contested() {
+    run_seed(62_001_782, 2, false, Mode::Types);
+}
+
+/// Ein Gerät gibt ein, was dort schon steht; eine der beiden Fassungen, auf denen das beruht, trägt noch den
+/// ersetzten Wert. Das ist keine neue Eingabe: Wer den Wert kennt, darf ihn ersetzen. Einmal am Block, einmal an der Person.
+#[test]
+fn repeating_what_stands_there_is_no_entry() {
+    run_seed(62_050_530, 2, false, Mode::Types);
+    run_seed(63_000_987, 3, false, Mode::Types);
+}
+
 /// Ein altes Fenster löscht, was es zeigte; ein anderes Gerät macht seine eigene Löschung einer anderen Fassung
 /// rückgängig. Damit kommt nicht zurück, was das Fenster bewusst gelöscht hat.
 #[test]
@@ -56,6 +71,25 @@ fn choices_lose_nothing() {
     if s.seeds >= 40 {
         assert!(s.conflicts_resolved > s.seeds);
     }
+}
+
+/// Blöcke wechseln die Art, während andere darin schreiben: Was dasteht und was zur Wahl steht, lässt sich laden.
+#[test]
+fn changing_types_stays_loadable() {
+    let s = property("changing_types_stays_loadable", 2, 60, Mode::Types);
+    if s.seeds >= 60 {
+        assert!(s.conflicts_resolved > s.seeds);
+    }
+}
+
+#[test]
+fn changing_types_on_three_devices_stays_loadable() {
+    property(
+        "changing_types_on_three_devices_stays_loadable",
+        3,
+        40,
+        Mode::Types,
+    );
 }
 
 /// Löschen, „Behalten“ und noch einmal Löschen, während immer wieder ein Gerät fehlt.

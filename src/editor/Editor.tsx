@@ -20,7 +20,7 @@ import {
   type DefaultReactSuggestionItem,
   type SideMenuProps,
 } from '@blocknote/react';
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 import { DuePicker } from '../components/DuePicker';
 import type { AdoptedOver, BlockJson, DocumentHeads, LoadedDocument, MergedDocument, SaveBase, WeileApi } from '../api/types';
@@ -30,12 +30,13 @@ import { onlyChoices, type OwnChoice } from '../lib/conflicts';
 import { liveMerge } from '../lib/liveMerge';
 import { statusLabel } from '../lib/taskStatus';
 import { emptyPerson, personSubtitle, splitName } from '../lib/people';
-import { ADOPT_PAUSE_MS, markFailed, markPending, markSaved, registerFlusher, trackSave } from '../lib/pendingSaves';
+import { ADOPT_PAUSE_MS, markFailed, markPending, markSaved, registerFlusher, reportFailure, trackSave } from '../lib/pendingSaves';
 import { documentNotFound } from '../lib/questions';
 import { formatDay, localTimeZone } from '../lib/time';
 import { applySteps, asShown, editBlock, holdScroll, isBusy, renameDoubles, watchDrag } from './adopt';
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { attachmentBlock } from './attachments';
+import { loadable } from './loadable';
 import { plainText } from './plainText';
 import { popoverPosition, popoverRoot, schema } from './schema';
 
@@ -76,8 +77,8 @@ interface Props {
   onLost?: (text: string) => void;
   /** Das Speichern ergab: Die Notiz ist endgültig gelöscht. */
   onGone?: () => void;
-  /** Wird mit einer Funktion belegt, die den Text liefert, solange er nicht gespeichert ist. */
-  unsavedRef?: { current: (() => string | null) | null };
+  /** Wird mit einer Funktion belegt, die den Text liefert, solange er nicht gespeichert ist; mit `sending` auch, was gerade geschrieben wird. */
+  unsavedRef?: { current: ((sending?: boolean) => string | null) | null };
   autoFocus?: boolean;
   /** `false`: schreibgeschützte Ansicht (Historie), speichert nichts. */
   editable?: boolean;
@@ -176,6 +177,8 @@ export function Editor({
   filesRef,
   editRef,
 }: Props) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const shownBlocks = useMemo(() => loadable(initialBlocks), [documentId]);
   const editor = useCreateBlockNote(
     {
       schema,
@@ -194,7 +197,7 @@ export function Editor({
       },
       resolveFileUrl: async (url: string) => api.attachmentUrl(url),
       // Leere Dokumente: BlockNote legt selbst einen leeren Absatz an.
-      initialContent: initialBlocks.length ? (initialBlocks as never) : undefined,
+      initialContent: shownBlocks.length ? (shownBlocks as never) : undefined,
     },
     [documentId],
   );
@@ -330,7 +333,7 @@ export function Editor({
       dirty.current = true;
       markFailed(`doc:${documentId}`);
       if (documentNotFound(e)) cbs.current.onGone?.();
-      else cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) }));
+      else reportFailure(`doc:${documentId}`, () => cbs.current.onError?.(t('Speichern fehlgeschlagen: {e}', { e: String(e) })));
     }
   };
 
@@ -370,7 +373,7 @@ export function Editor({
 
   useEffect(() => {
     if (!unsavedRef) return;
-    unsavedRef.current = () => (dirty.current ? plainText(editor.document as unknown as BlockJson[]) : null);
+    unsavedRef.current = (sending) => (dirty.current || (sending && saving.current) ? plainText(editor.document as unknown as BlockJson[]) : null);
     return () => {
       unsavedRef.current = null;
     };
@@ -443,7 +446,7 @@ export function Editor({
     return api.onBlocksAppended(({ id, blocks }) => {
       if (id !== documentId) return;
       outside.current(() => {
-        const missing = blocks.filter((b) => !editor.getBlock(b.id));
+        const missing = loadable(blocks).filter((b) => !editor.getBlock(b.id));
         if (!missing.length) return;
         const doc = editor.document;
         const last = doc[doc.length - 1];

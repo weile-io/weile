@@ -5,6 +5,9 @@
 //! zur Fälligkeit, bei ganztägigen zur eingestellten Uhrzeit des Tages. Mehrere fällige Aufgaben
 //! auf einmal (z. B. nach dem Start der App) ergeben eine Sammelmeldung statt vieler einzelner.
 //!
+//! Jedes Gerät erinnert selbst (`weile_core::reminders`). Damit es nicht an etwas erinnert, das auf einem anderen
+//! inzwischen erledigt ist, wartet es nach dem Start und nach dem Ruhezustand kurz auf den Abgleich ([`Catchup`]).
+//!
 //! Das wirkt nur, solange die App läuft (auch versteckt im Hintergrund). Ein Klick auf die
 //! Meldung holt das Fenster nach vorn und öffnet die Aufgabenansicht.
 
@@ -14,12 +17,20 @@ use weile_core::tr;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
+use weile_core::reminders::{parse_time, DEFAULT_ALL_DAY_TIME, SETTING};
 use weile_core::{blocks::truncate, Store, Task};
 
-pub const SETTING: &str = "reminders";
+use crate::sync::SyncStatus;
+
 /// Frontend soll die Aufgabenansicht öffnen (Klick auf eine Meldung).
 pub const EVENT_OPEN_TASKS: &str = "open-tasks";
 pub const TICK: Duration = Duration::from_secs(30);
+/// Höchstens so lange wartet eine Erinnerung auf den Abgleich …
+const CATCHUP_LIMIT_MS: i64 = 30_000;
+/// … und so oft wird dabei nachgesehen.
+const CATCHUP_STEP: Duration = Duration::from_secs(3);
+/// Liegt die letzte Prüfung länger zurück, hat der Rechner geschlafen.
+const ASLEEP_MS: i64 = 3 * TICK.as_millis() as i64;
 /// So viele Aufgaben nennt eine Sammelmeldung einzeln.
 const LISTED: usize = 3;
 const TEXT_CHARS: usize = 80;
@@ -37,20 +48,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: true,
-            all_day_time: "09:00".into(),
+            all_day_time: DEFAULT_ALL_DAY_TIME.into(),
         }
     }
-}
-
-/// `HH:MM` → Millisekunden nach Tagesbeginn; `None` bei ungültiger Angabe.
-pub fn parse_time(s: &str) -> Option<i64> {
-    let (hs, ms) = s.trim().split_once(':')?;
-    let digits = |p: &str| (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
-    if !digits(hs) || !digits(ms) {
-        return None;
-    }
-    let (h, m): (i64, i64) = (hs.parse().ok()?, ms.parse().ok()?);
-    (h < 24 && m < 60).then_some((h * 60 + m) * 60_000)
 }
 
 pub fn load(store: &Store) -> Settings {
@@ -153,7 +153,7 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, at: i64) -> Result<(), String> {
         let tasks = store
             .pending_reminders(at, offset)
             .map_err(|e| e.to_string())?;
-        store.mark_reminded(&tasks, at).map_err(|e| e.to_string())?;
+        store.mark_reminded(&tasks).map_err(|e| e.to_string())?;
         tasks
     };
     if let Some((title, body)) = compose(&tasks) {
@@ -176,6 +176,34 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, title: &str, body: &str) -> Result<(
         })
 }
 
+/// Wartet nach dem Start und nach dem Ruhezustand, bis ein anderes Gerät seine Änderungen geschickt hat.
+#[derive(Default)]
+struct Catchup {
+    since: i64,
+    last: i64,
+}
+
+impl Catchup {
+    /// Soll die Prüfung um `at` noch warten? `sync`: `None` ohne Abgleich.
+    fn waits(&mut self, at: i64, sync: Option<&SyncStatus>) -> bool {
+        // Oder die Uhr ging vor und wurde zurückgestellt.
+        if at < self.since || at - self.last > ASLEEP_MS {
+            self.since = at;
+        }
+        self.last = at;
+        let Some(sync) = sync.filter(|s| s.available && s.enabled && !s.paused) else {
+            return false;
+        };
+        let current = |last: Option<i64>| last.is_some_and(|l| l >= self.since);
+        let behind = !sync.peers.is_empty()
+            && !sync
+                .peers
+                .iter()
+                .any(|p| p.connected && current(p.last_sync));
+        behind && at - self.since < CATCHUP_LIMIT_MS
+    }
+}
+
 /// Startet den Zeitgeber und meldet Klicks auf Meldungen an das Frontend.
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
@@ -186,11 +214,20 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         }
     });
     let handle = app.clone();
-    std::thread::spawn(move || loop {
-        if let Err(e) = tick(&handle, now()) {
-            eprintln!("weile: Erinnerung: {e}");
+    std::thread::spawn(move || {
+        let mut catchup = Catchup::default();
+        loop {
+            let at = now();
+            let sync = handle.try_state::<crate::sync::State>().map(|m| m.status());
+            if catchup.waits(at, sync.as_ref()) {
+                std::thread::sleep(CATCHUP_STEP);
+                continue;
+            }
+            if let Err(e) = tick(&handle, at) {
+                eprintln!("weile: Erinnerung: {e}");
+            }
+            std::thread::sleep(TICK);
         }
-        std::thread::sleep(TICK);
     });
 }
 
@@ -230,12 +267,54 @@ mod tests {
     }
 
     #[test]
-    fn parses_times() {
-        assert_eq!(parse_time("09:00"), Some(9 * 3_600_000));
-        assert_eq!(parse_time(" 7:5 "), Some((7 * 60 + 5) * 60_000));
-        assert_eq!(parse_time("23:59"), Some((23 * 60 + 59) * 60_000));
-        for bad in ["24:00", "12:60", "9", "", "a:b", "-1:00", "12:005"] {
-            assert_eq!(parse_time(bad), None, "{bad}");
+    fn waits_for_other_devices_after_start_and_sleep() {
+        const S: i64 = 1_000;
+        const T: i64 = 1_796_000_000_000;
+        let peer = |connected, last_sync| crate::sync::SyncPeerView {
+            connected,
+            last_sync,
+            ..Default::default()
+        };
+        let status = |peers| SyncStatus {
+            available: true,
+            enabled: true,
+            peers,
+            ..SyncStatus::default()
+        };
+        let away = status(vec![peer(false, Some(T - S))]);
+        let mut c = Catchup::default();
+        assert!(c.waits(T, Some(&away)));
+        assert!(c.waits(T + 27 * S, Some(&away)));
+        assert!(!c.waits(T + 30 * S, Some(&away)), "nicht für immer");
+        assert!(!c.waits(T + 60 * S, Some(&away)));
+        // Verbunden, aber noch nicht abgeglichen; ein Gerät genügt.
+        let mut c = Catchup::default();
+        assert!(c.waits(T, Some(&status(vec![peer(true, Some(T - S))]))));
+        let one = status(vec![peer(false, None), peer(true, Some(T + S))]);
+        assert!(!c.waits(T + 3 * S, Some(&one)));
+        // Nach dem Ruhezustand wieder.
+        assert!(c.waits(T + 8 * 3600 * S, Some(&one)));
+        // Die Uhr ging beim Start eine Stunde vor und wurde dann berichtigt: Ab da gilt sie.
+        let mut c = Catchup::default();
+        assert!(c.waits(T + 3600 * S, Some(&away)));
+        assert!(c.waits(T, Some(&away)));
+        assert!(c.waits(T + 27 * S, Some(&away)));
+        assert!(!c.waits(T + 30 * S, Some(&away)));
+        let mut c = Catchup::default();
+        assert!(c.waits(T + 3600 * S, Some(&away)));
+        assert!(c.waits(T, Some(&away)));
+        assert!(!c.waits(T + 3 * S, Some(&one)), "abgeglichen");
+        // Ohne Abgleich, ohne Geräte und angehalten sofort.
+        let paused = SyncStatus {
+            paused: true,
+            ..away.clone()
+        };
+        let prod = SyncStatus {
+            available: false,
+            ..away.clone()
+        };
+        for sync in [None, Some(&status(vec![])), Some(&paused), Some(&prod)] {
+            assert!(!Catchup::default().waits(T, sync));
         }
     }
 

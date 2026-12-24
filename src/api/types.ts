@@ -6,6 +6,7 @@ export type * from './generated';
 import type {
   AddedAttachment,
   AdoptedOver,
+  ReplacedVersion,
   AgentLogEntry,
   AgentStatus,
   AttachmentState,
@@ -38,6 +39,8 @@ import type {
   PersonData,
   PersonVersion,
   PurgeQuestionView,
+  QuitQuestion,
+  UnsavedText,
   ReminderSettings,
   SaveBase,
   SavedTitle,
@@ -103,6 +106,8 @@ export interface WeileApi {
    * trägt eine Speicherung sonst Haken und Fälligkeiten nach, die er damit schon kennt. Wer nur liest, lässt sie weg.
    */
   getDocument(id: string, opts?: { forEditor?: boolean }): Promise<LoadedDocument>;
+  /** Ohne Inhalt, für Namen. */
+  documentMeta(id: string): Promise<DocumentMeta>;
   /**
    * Ohne `base` gilt der gesendete Stand als Ganzes. Mit `base` wird nur geschrieben, was es als bearbeitet nennt, und
    * was inzwischen dazukam, bleibt: unstrittig steht es im Ergebnis (`merged`), sonst wird es wählbar.
@@ -228,8 +233,17 @@ export interface WeileApi {
   answerClose(choice: CloseAnswer): Promise<BackgroundStatus>;
   /** Beenden anfordern; das Backend meldet daraufhin `onQuitRequested`. */
   requestQuit(): Promise<void>;
-  /** Dieses Fenster ist fertig mit Speichern; `unsaved`: Text blieb übrig. Beendet wird, wenn alle geantwortet haben. */
-  quitReady(unsaved: boolean): Promise<void>;
+  /**
+   * Dieses Fenster hat gespeichert, was ging; `unsaved`: Etwas blieb übrig, `texts` davon, was bekannt ist,
+   * `retrying`: Das Speichern wird weiter versucht. Haben alle geantwortet, wird beendet oder gefragt. Kommt noch einmal, wenn sich daran etwas ändert. `round` aus `onQuitRequested`.
+   */
+  quitReady(unsaved: boolean, texts: UnsavedText[], retrying: boolean, round: number): Promise<void>;
+  /** Die Frage aus `onQuitQuestion` ist zu sehen. */
+  quitQuestionShown(ask: number): Promise<void>;
+  /** Antwort darauf: beenden, auch wenn Text verloren geht. */
+  quitAnyway(): Promise<void>;
+  /** Antwort darauf: nicht beenden. Das Backend meldet daraufhin `onQuitCancelled`. */
+  cancelQuit(): Promise<void>;
   /** `null` in der Browser-Vorschau. */
   autostartStatus(): Promise<AutostartStatus | null>;
   /** Autostart ein-/ausschalten; beim Autostart startet die App versteckt (nur Tray). */
@@ -246,7 +260,11 @@ export interface WeileApi {
   /** Das Fenster wurde versteckt. */
   onWindowHidden(handler: () => void): () => void;
   /** Die App soll beenden (geht an alle Fenster): ausstehende Änderungen speichern, dann `quitReady`. */
-  onQuitRequested(handler: () => void): () => void;
+  onQuitRequested(handler: (round: number) => void): () => void;
+  /** Dieses Fenster soll fragen, weil in einem Fenster etwas nicht gespeichert ist; `null`: ein anderes fragt. */
+  onQuitQuestion(handler: (question: QuitQuestion | null) => void): () => void;
+  /** Es wird doch nicht beendet: alles wieder wie vorher. Abgebrochen ist jeder Versuch mit kleinerer Nummer als `next`. */
+  onQuitCancelled(handler: (next: number) => void): () => void;
   /** `null` in der Browser-Vorschau. */
   agentStatus(): Promise<AgentStatus | null>;
   setAgentAccess(enabled: boolean): Promise<AgentStatus>;
@@ -314,13 +332,15 @@ export interface WeileApi {
   openDocWindow(id: string): Promise<void>;
   /** Holt das Fenster einer Notiz nach vorn; `false`, wenn sie in keinem eigenen Fenster offen ist. */
   focusDocWindow(id: string): Promise<boolean>;
+  /** Ist die Notiz in einem eigenen Fenster offen? */
+  docWindowOpen(id: string): Promise<boolean>;
   /** Aus einem Notizfenster heraus etwas im Hauptfenster öffnen. */
   showInMain(route: MainRoute): Promise<void>;
   /** Hauptfenster: Ein Notizfenster möchte hier etwas öffnen. */
   onOpenInMain(handler: (route: MainRoute) => void): () => void;
+  /** Hauptfenster: Ein Notizfenster hat diese Notiz in einem eigenen Fenster geöffnet. */
+  onDocWindowOpened(handler: (id: string) => void): () => void;
   setWindowTitle(title: string): Promise<void>;
-  /** Andere Fenster über eine Änderung informieren (Timeline neu laden). */
-  notifyDocumentsChanged(id: string): Promise<void>;
   /** Verwirft ein Dokument, das nie Inhalt hatte (kein Titel, kein Text, kein Anhang); `true`, wenn gelöscht. */
   discardIfEmpty(id: string): Promise<boolean>;
   /** Datei als Anhang speichern (gleicher Inhalt liegt nur einmal vor). */
@@ -429,6 +449,8 @@ export interface WeileApi {
    * Fenster dieses Geräts.
    */
   syncAdoptedFrom(object: SyncObject, over: AdoptedOver): Promise<string | null>;
+  /** Was in dieser Notiz ersetzt wurde, als zwei Fenster zugleich schrieben. Leer, wo `syncConflicts` es zur Wahl stellt. */
+  syncReplaced(id: string): Promise<ReplacedVersion[]>;
   /** Eine Bearbeitung von dort hat etwas aus dem Papierkorb geholt, oder es gibt eine neue Löschfrage. Kommt einmal. */
   onSyncNotice(handler: (notice: SyncNotice) => void): () => void;
   /** Der Inhalt eines Anhangs ist da und lässt sich jetzt laden. */

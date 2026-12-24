@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::blocks::{self, canonical, extract_with, flatten, normalize_tag, truncate};
 use crate::db;
 use crate::model::*;
+use crate::reminders;
 use crate::sync::basis::{is_shown, not_shown, Basis, Mark, Written};
 use crate::sync::dag::{bases_json, heads, load_nodes, trash_known, VersionNode};
 use crate::sync::deletion::tombstone_document;
@@ -193,6 +194,7 @@ impl Store {
         };
         store.refresh_derived()?;
         refresh_merged(&mut store.conn, &store.parsed);
+        reminders::take_over_sent(&store.conn)?;
         db::optimize(&store.conn);
         Ok(store)
     }
@@ -223,7 +225,7 @@ impl Store {
         self.stamper = Stamper::load(&self.conn, &device)?;
         self.refresh_derived()?;
         refresh_merged(&mut self.conn, &self.parsed);
-        Ok(())
+        reminders::take_over_sent(&self.conn)
     }
 
     /// Schreibt abgeleitete Daten (Suchindex, Textanfang …) einmalig neu, wenn sich ihre
@@ -1670,38 +1672,56 @@ impl Store {
         Ok(count)
     }
 
-    /// Offene Aufgaben, an die jetzt erinnert werden soll und noch nicht erinnert wurde,
-    /// früheste zuerst. Erinnert wird zur Fälligkeit, bei ganztägigen `all_day_offset_ms` nach
-    /// Tagesbeginn (z. B. 9 h). Dokumente im Papierkorb zählen nicht.
+    /// Offene Aufgaben, an die dieses Gerät jetzt erinnern soll und noch nicht erinnert hat (siehe
+    /// [`crate::reminders`]), früheste zuerst. Erinnert wird zur Fälligkeit, bei ganztägigen
+    /// `all_day_offset_ms` nach Tagesbeginn (z. B. 9 h). Dokumente im Papierkorb zählen nicht.
     pub fn pending_reminders(&self, now: i64, all_day_offset_ms: i64) -> Result<Vec<Task>> {
+        let at = reminders::remind_at(2);
         let sql = format!(
             "SELECT {TASK_COLS}, {META_COLS} \
              FROM tasks t JOIN documents d ON d.id = t.document_id \
              WHERE d.deleted_at IS NULL AND t.checked = 0 AND t.due_at IS NOT NULL \
-             AND t.due_at + CASE WHEN t.due_all_day THEN ?2 ELSE 0 END <= ?1 \
-             AND NOT EXISTS (SELECT 1 FROM reminders_sent r WHERE r.document_id = t.document_id \
-                             AND r.block_id = t.block_id AND r.due_at = t.due_at) \
-             ORDER BY t.due_at + CASE WHEN t.due_all_day THEN ?2 ELSE 0 END, d.id, t.block_id"
+             AND {at} <= ?1 AND {} \
+             ORDER BY {at}, d.id, t.block_id",
+            reminders::not_sent(3)
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![now, all_day_offset_ms], task_from_row)?;
+        let device = self.stamper.device();
+        let rows = stmt.query_map(params![now, all_day_offset_ms, device], task_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Merkt, dass an diese Aufgaben (mit ihrer jetzigen Fälligkeit) erinnert wurde.
-    pub fn mark_reminded(&mut self, tasks: &[Task], now: i64) -> Result<()> {
-        let tx = self.conn.transaction()?;
+    /// Merkt, dass dieses Gerät an diese Aufgaben (mit ihrer jetzigen Fälligkeit) erinnert hat.
+    pub fn mark_reminded(&mut self, tasks: &[Task]) -> Result<()> {
+        let sent = self.get_setting(reminders::SENT_KEY)?;
+        let mut sent = match sent {
+            Some(Value::Array(sent)) => sent,
+            _ => Vec::new(),
+        };
+        let before = sent.len();
         for t in tasks {
             if let Some(due) = t.due_at {
-                let rec = serde_json::json!({
-                    "document_id": t.document_id, "block_id": t.block_id,
-                    "due_at": due, "sent_at": now,
-                });
-                sets::insert_local(&tx, &mut self.stamper, ChangeKind::Reminder, rec, now)?;
+                let key = reminders::key(&t.document_id, &t.block_id, due);
+                sent.push(Value::String(key));
             }
         }
+        if sent.len() == before {
+            return Ok(());
+        }
+        self.set_setting(reminders::SENT_KEY, &Value::Array(sent))
+    }
+
+    /// Wie ein älteres Weile: Die Erinnerung geht als Datensatz an alle Geräte. Nur für Tests, was solche
+    /// Datensätze hier anrichten.
+    #[doc(hidden)]
+    pub fn share_reminder(&mut self, t: &Task, due_at: i64, now: i64) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let rec = serde_json::json!({
+            "document_id": t.document_id, "block_id": t.block_id, "due_at": due_at, "sent_at": now,
+        });
+        let new = sets::insert_local(&tx, &mut self.stamper, ChangeKind::Reminder, rec, now)?;
         tx.commit()?;
-        Ok(())
+        Ok(new)
     }
 
     pub(crate) fn structure_order(&self, id: &str) -> Result<Vec<String>> {
@@ -2898,15 +2918,16 @@ pub(crate) fn check_unique_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Re
     Ok(())
 }
 
+/// Kein Titel, kein Text, keine Datei, weder Anhang noch eingebettete Adresse, auch in keiner früheren Fassung.
 pub(crate) fn never_had_content(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
         .query_row(
             "SELECT coalesce((SELECT title = '' AND deleted_at IS NULL FROM documents WHERE id = ?1), 0) \
                AND NOT EXISTS (SELECT 1 FROM document_versions WHERE document_id = ?1 AND title != '') \
                AND NOT EXISTS (SELECT 1 FROM blocks WHERE document_id = ?1 \
-                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR props LIKE '%attachment:%')) \
+                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR json_extract(props, '$.url') != '')) \
                AND NOT EXISTS (SELECT 1 FROM block_versions WHERE document_id = ?1 \
-                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR coalesce(props, '') LIKE '%attachment:%'))",
+                     AND (coalesce(content, '[]') NOT IN ('[]', '') OR json_extract(props, '$.url') != ''))",
             [id],
             |r| r.get::<_, bool>(0),
         )

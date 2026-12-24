@@ -4,7 +4,7 @@
 //!
 //! - Kopiert werden nur Sicherungen mit der eigenen Kennung (`libraryId`); fremde oder ältere ohne
 //!   Kennung bleiben, wo sie sind.
-//! - Jede Kopie geht über eine temporäre Datei und wird mit [`backup::verify`] geprüft.
+//! - Jede Kopie geht über eine temporäre Datei und wird mit [`backup::verify`] geprüft, bevor sie ihren Namen bekommt.
 //! - Aufgeräumt wird im zweiten Ordner nach derselben Regel wie lokal, aber nur unter den eigenen
 //!   Sicherungen. Liegen dort Sicherungen einer anderen Bibliothek, bleiben sie unangetastet.
 //!   Kopien dieser Bibliothek von einem anderen Gerät oder ohne Gerätekürzel bleiben 12 Monate, dann
@@ -65,12 +65,10 @@ fn is_ours(dir: &Path, b: &BackupInfo, library_id: &str) -> bool {
 
 /// Kopiert `src` nach `dst` über `<dst>.tmp`.
 fn copy_atomic(src: &Path, dst: &Path) -> Result<()> {
-    let mut tmp = dst.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::copy(src, &tmp)?;
-    std::fs::rename(&tmp, dst)?;
-    Ok(())
+    backup::via_tmp(dst, |tmp| {
+        std::fs::copy(src, tmp)?;
+        Ok(())
+    })
 }
 
 /// Ergänzt in `dst` alle Dateien aus `src` (rekursiv), die fehlen oder eine andere Größe haben.
@@ -132,19 +130,6 @@ fn target_name(second_dir: &Path, b: &BackupInfo, library_id: &str) -> Option<St
     unreachable!("unendliche Zählung")
 }
 
-/// So alt muss eine liegengebliebene `.tmp`-Datei sein, bevor sie gelöscht wird: Eine jüngere
-/// schreibt vielleicht gerade ein anderer Rechner in denselben Ordner.
-const STALE_TMP: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-
-/// Ist `path` eine alte, liegengebliebene Teilkopie?
-fn is_stale_tmp(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age >= STALE_TMP)
-}
-
 /// Entfernt alte Teilkopien von Weile: `weile-….db.tmp` im zweiten Ordner und `*.tmp` unter
 /// `attachments/`. Fremde Dateien bleiben. Fehler beim Löschen werden übergangen.
 fn remove_stale_tmp(second_dir: &Path) {
@@ -156,19 +141,12 @@ fn remove_stale_tmp(second_dir: &Path) {
             let path = e.path();
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 walk(&path);
-            } else if path.extension().is_some_and(|x| x == "tmp") && is_stale_tmp(&path) {
+            } else if path.extension().is_some_and(|x| x == "tmp") && backup::is_stale_tmp(&path) {
                 let _ = std::fs::remove_file(&path);
             }
         }
     }
-    if let Ok(entries) = std::fs::read_dir(second_dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with("weile-") && name.ends_with(".db.tmp") && is_stale_tmp(&e.path()) {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-    }
+    backup::remove_stale_tmp(second_dir);
     walk(&second_dir.join("attachments"));
 }
 
@@ -210,12 +188,10 @@ pub fn sync(
         let Some(name) = target_name(second_dir, &b, library_id) else {
             continue;
         };
-        let dst = second_dir.join(&name);
-        copy_atomic(&local_dir.join(&b.file_name), &dst)?;
-        if let Err(e) = backup::verify(&dst) {
-            let _ = std::fs::remove_file(&dst);
-            return Err(e);
-        }
+        backup::place(&second_dir.join(&name), |tmp| {
+            std::fs::copy(local_dir.join(&b.file_name), tmp)?;
+            Ok(())
+        })?;
         report.copied.push(name);
     }
     report.removed = backup::prune_matching(second_dir, now, |b| {

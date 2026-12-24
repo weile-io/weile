@@ -703,6 +703,29 @@ describe('Aus einem Notizfenster', () => {
     expect(await screen.findByLabelText(`Text ${m.id}`)).toBeInTheDocument();
   });
 
+  it('was dort ein eigenes Fenster bekam, geht hier erst nach der Sperre, und nur, wenn das Fenster noch offen ist', async () => {
+    for (const still of [true, false]) {
+      let opened: (id: string) => void = () => {};
+      let send: (r: { view: 'doc'; id: string; moved: boolean }) => void = () => {};
+      const { api } = await app(syncStatus({ pairing: null }), (x) => {
+        x.onOpenInMain = (h) => ((send = h), () => {});
+        x.onDocWindowOpened = (h) => ((opened = h), () => {});
+        x.docWindowOpen = async () => still;
+      });
+      const { id } = await api.createTopic('Europe/Berlin', 'Garten');
+      act(() => send({ view: 'doc', id, moved: true }));
+      const text = () => screen.queryByLabelText(`Text ${id}`);
+      await waitFor(() => expect(text()).toBeInTheDocument());
+      await act(async () => api.putSync(syncStatus({ pairing: code({ incoming: true }) })));
+      await act(async () => opened(id));
+      expect(text()).toBeInTheDocument();
+      await act(async () => api.endPairing({ name: 'Mac', result: 'cancelled' }));
+      await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+      expect(text() !== null).toBe(!still);
+      cleanup();
+    }
+  });
+
   /** Eine Notiz wartet, bis der Code verschwindet; dann gilt `after`. */
   const queued = async (after: Partial<SyncStatus>) => {
     let send: (r: { view: 'doc'; id: string; moved: boolean }) => void = () => {};
@@ -813,6 +836,7 @@ describe('Bibliothek ersetzt', () => {
       throw syncError('library_replaced', 'ersetzt');
     };
     fireEvent.change(field, { target: { value: 'nicht verlieren' } });
+    await screen.findByRole('button', { name: 'Speichern' }); // erst dann hört die Ansicht auf Tasten
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
     await waitFor(() => expect(banner()).not.toBeNull());
     expect(field).toHaveValue('nicht verlieren');

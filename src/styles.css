@@ -776,6 +776,12 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-quitting { position: fixed; inset: 0; z-index: 10000; display: flex; justify-content: center; align-items: center; background: rgb(15 18 25 / 0.32); animation: wl-quitting 0.15s 0.25s both; }
 .wl-quitting p { margin: 0; padding: 14px 20px; border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg); }
 @keyframes wl-quitting { from { opacity: 0; } }
+.wl-palette__backdrop:has(.wl-unsaved-question) { z-index: 10002; }
+.wl-unsaved-question { line-height: 1.45; }
+.wl-unsaved-question__list { margin: 0 0 8px; padding: 0; list-style: none; max-height: 34vh; overflow-y: auto; display: grid; gap: 6px; }
+.wl-unsaved-question__list li { overflow-wrap: anywhere; }
+.wl-unsaved-question__list span { color: var(--ink-2); font-size: 14px; }
+.wl-unsaved-question .wl-close-question__actions { flex-wrap: wrap; align-items: center; }
 .wl-replaced p { margin: 6px 0; line-height: 1.45; }
 .wl-replaced .wl-sync__actions { align-items: center; margin-bottom: 0; }
 .wl-app:has(.wl-replaced) .wl-doc { padding-bottom: 220px; } /* auch das Ende der Notiz bleibt erreichbar */

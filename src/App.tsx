@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, MainRoute, Person, SyncObject, SyncPeerView } from './api/types';
-import { Quitting } from './components/Quitting';
+import { AppFrame, Quitting } from './components/Quitting';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
 import { Logo } from './components/Logo';
 import { Menu } from './components/Menu';
+import { NoteBoundary } from './components/NoteBoundary';
 import { LibraryReplaced } from './components/LibraryReplaced';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { SyncBadge } from './components/SyncBadge';
@@ -14,7 +15,7 @@ import { FloatingNotice } from './components/FloatingNotice';
 import { useQuestionNotices } from './components/PurgeQuestions';
 import { useRestored } from './components/RestoredNotice';
 import { ReturnFocus, SyncPairing } from './components/SyncPairing';
-import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
+import { docLinkStore, documentLabel, personStore, watchLabels } from './editor/docLinkStore';
 import { useKept } from './lib/afterReload';
 import { useAttachmentHost } from './lib/attachmentState';
 import { useSync } from './lib/sync';
@@ -22,7 +23,7 @@ import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { isTrashed, NOT_FOUND } from './lib/questions';
 import { flushAll, trackSave } from './lib/pendingSaves';
-import { answerQuit, isQuitKey, useQuitting } from './lib/quit';
+import { answerQuit, isQuitKey, isQuitting, useQuitCancelled } from './lib/quit';
 import { anchorFromFiles, attachmentBlock, hasFiles } from './lib/attachments';
 import { localTimeZone, parseDay } from './lib/time';
 import { t, tn, useLang } from './i18n';
@@ -126,10 +127,16 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
    */
   // „Auf zwei Geräten geändert“ gehört zur offenen Notiz oder Person; gesperrt ist alles darunter.
   const [deciding, setDeciding] = useState(false);
-  const quitting = useQuitting();
-  const covered = connect !== null || pairing !== null || joining !== null || deciding || quitting;
-  const coveredRef = useRef(covered);
-  coveredRef.current = covered;
+  const covered = connect !== null || pairing !== null || joining !== null || deciding;
+  // Beim Beenden auch, aber ohne alles neu zu zeichnen (`AppFrame`).
+  const coveredRef = useRef({
+    dialog: covered,
+    get current() {
+      return this.dialog || isQuitting();
+    },
+  }).current;
+  coveredRef.dialog = covered;
+  const quitCancelled = useQuitCancelled();
   // Erst wenn auch der Zustand keinen Code mehr nennt: Das Ereignis vom Ende kommt vorher.
   const noCode = !sync?.pairing;
   useEffect(() => {
@@ -265,28 +272,87 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   }, [api, inTrash, checkTrashed]);
   const nav = useRef({ stack, pos });
   nav.current = { stack, pos };
-  // Notiz in ein eigenes Fenster verschieben: erst speichern, dann Fenster öffnen, hier zurück.
+  // Was ins eigene Fenster wandert und hier nicht als „leer verlassen“ verworfen wird.
   const inWindow = useRef(new Set<string>());
+  // Zurück und Vorwärts überspringen, was sein eigenes Fenster hat (nie zwei Editoren auf einer Notiz). Kommt danach nichts
+  // mehr, holen sie dieses Fenster nach vorn. Schnelles Drücken: ein Schritt nach dem anderen.
+  const stepping = useRef<Promise<void> | null>(null);
+  const inTurn = useCallback((run: () => Promise<void>) => {
+    const mine: Promise<void> = (stepping.current ?? Promise.resolve()).then(run).catch(() => {});
+    stepping.current = mine;
+    void mine.then(() => stepping.current === mine && (stepping.current = null));
+    return mine;
+  }, []);
+  const showAt = useCallback((stack: Route[], pos: number) => {
+    nav.current = { stack, pos }; // der nächste Schritt wartet nicht auf das Zeichnen
+    setHistory(nav.current);
+  }, []);
+  /** Der nächste Eintrag im Verlauf, der hier zu zeigen ist; `skipped`: die erste Notiz, die ihr eigenes Fenster hat. */
+  const nextHere = useCallback(
+    async ({ stack, pos }: { stack: Route[]; pos: number }, by: 1 | -1) => {
+      const elsewhere = (id: string) => api.docWindowOpen(id).catch(() => false);
+      let skipped: string | null = null;
+      for (let to = pos + by; stack[to]; to += by) {
+        const r = stack[to];
+        if (r.view === 'doc' && (await elsewhere(r.id))) {
+          skipped ??= r.id;
+          continue;
+        }
+        const alone = r.view === 'doc' && r.side && (await elsewhere(r.side));
+        return { skipped, found: { stack: alone ? stack.map((x) => (x === r ? { ...r, side: undefined } : x)) : stack, pos: to } };
+      }
+      return { skipped, found: null };
+    },
+    [api],
+  );
+  const step = useCallback(
+    (by: 1 | -1) => {
+      const { stack: s, pos: p } = nav.current;
+      if (!stepping.current && (!api.windowsSupported || s[p + by]?.view !== 'doc')) return void (s[p + by] && showAt(s, p + by));
+      void inTurn(async () => {
+        const from = nav.current;
+        const { skipped, found } = await nextHere(from, by);
+        if (nav.current.stack !== from.stack || nav.current.pos !== from.pos) return; // inzwischen woanders
+        if (found) showAt(found.stack, found.pos);
+        else if (skipped) await api.focusDocWindow(skipped);
+      });
+    },
+    [api, inTurn, nextHere, showAt],
+  );
+  // Diese Notiz hat jetzt ihr eigenes Fenster: Hier steht sie nicht mehr, weder allein noch neben einer anderen. Was davor
+  // kam, wird gezeigt wie bei „Zurück“, sonst die Zeitleiste.
+  const giveToWindow = useCallback(
+    (id: string) =>
+      inTurn(async () => {
+        for (;;) {
+          const from = nav.current;
+          const { stack, pos } = from;
+          const r = stack[pos];
+          if (r.view !== 'doc' || (r.id !== id && r.side !== id)) return void inWindow.current.delete(id);
+          inWindow.current.add(id);
+          const on = (next: Route) => showAt([...stack.slice(0, pos + 1), next], pos + 1);
+          if (r.id !== id) return on({ view: 'doc', id: r.id });
+          const { found } = await nextHere(from, -1);
+          if (nav.current.stack !== stack || nav.current.pos !== pos) continue; // inzwischen woanders
+          return found ? showAt(found.stack, found.pos) : on({ view: 'timeline' });
+        }
+      }),
+    [inTurn, nextHere, showAt],
+  );
+  // Notiz in ein eigenes Fenster verschieben: erst speichern, dann Fenster öffnen, hier zurück.
   const openInWindow = useCallback(
     async (id: string) => {
-      inWindow.current.add(id); // nicht als „leer verlassen“ verwerfen
+      inWindow.current.add(id);
       try {
         await flushAll();
         await api.openDocWindow(id);
-        // Zeigt das Hauptfenster gerade diese Notiz, geht es zurück (bzw. schließt die zweite Spalte).
-        const { stack: s, pos: p } = nav.current;
-        const r = s[p];
-        if (r.view === 'doc' && r.side === id) go({ view: 'doc', id: r.id });
-        else if (r.view === 'doc' && r.id === id) {
-          if (p > 0) setHistory((h) => ({ ...h, pos: Math.max(0, h.pos - 1) }));
-          else go({ view: 'timeline' });
-        } else inWindow.current.delete(id);
+        await giveToWindow(id);
       } catch (e) {
         inWindow.current.delete(id);
         setError(t('Fenster konnte nicht geöffnet werden: {e}', { e: String(e) }));
       }
     },
-    [api, go],
+    [api, giveToWindow],
   );
   // Aus einem Notizfenster: Link oder Person im Hauptfenster öffnen.
   const openInMain = useCallback(
@@ -300,23 +366,33 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   );
   // Was währenddessen kommt, wartet, bis die App wieder frei ist. Ist die Bibliothek dann eine andere,
   // gibt es die Notiz womöglich nicht mehr.
-  const waiting = useRef<{ to: MainRoute; library: number | null }[]>([]);
+  const waiting = useRef<{ run: () => void; library: number | null }[]>([]);
   const library = useRef<number | null>(null);
   library.current = sync?.generation ?? library.current;
-  useEffect(
-    () => api.onOpenInMain((to) => void (coveredRef.current ? waiting.current.push({ to, library: library.current }) : openInMain(to))),
-    [api, openInMain],
-  );
   useEffect(() => {
-    if (covered || !waiting.current.length) return;
+    const soon = (run: () => void) => void (coveredRef.current ? waiting.current.push({ run, library: library.current }) : run());
+    const offs = [
+      api.onOpenInMain((to) => soon(() => openInMain(to))),
+      // Ein Notizfenster hat eine Notiz in einem eigenen Fenster geöffnet. Bis das hier an der Reihe ist, kann es wieder zu sein.
+      api.onDocWindowOpened((id) =>
+        soon(async () => {
+          await flushAll();
+          if (await api.docWindowOpen(id).catch(() => true)) await giveToWindow(id);
+        }),
+      ),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [api, coveredRef, openInMain, giveToWindow]);
+  useEffect(() => {
+    if (coveredRef.current || !waiting.current.length) return;
     // Gerade gesperrt: Welche Bibliothek offen ist, steht gleich fest.
     if (sync && sync.generation === null) {
       const again = setTimeout(() => void loadSync(), 1000);
       return () => clearTimeout(again);
     }
-    const routes = waiting.current.splice(0);
-    if (!replaced) routes.filter((r) => r.library === library.current).forEach((r) => openInMain(r.to));
-  }, [covered, replaced, sync, loadSync, openInMain]);
+    const later = waiting.current.splice(0);
+    if (!replaced) later.filter((w) => w.library === library.current).forEach((w) => w.run());
+  }, [covered, coveredRef, quitCancelled, replaced, sync, loadSync]);
   // Zweites Dokument neben dem Hauptdokument öffnen (nie dasselbe zweimal: zwei Editoren würden sich überschreiben).
   const openSide = useCallback(
     (id: string) => {
@@ -361,11 +437,8 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     })();
   }, [route, api]);
 
-  const back = useCallback(() => setHistory((h) => ({ ...h, pos: Math.max(0, h.pos - 1) })), []);
-  const forward = useCallback(
-    () => setHistory((h) => ({ ...h, pos: Math.min(h.stack.length - 1, h.pos + 1) })),
-    [],
-  );
+  const back = useCallback(() => step(-1), [step]);
+  const forward = useCallback(() => step(1), [step]);
   // Was nur die offene Notiz oder Person betrifft („schon entschieden“), steht nicht über der nächsten.
   const errorHere = useRef<string | null>(null);
   const onError = useCallback((m: string, here = false) => {
@@ -679,9 +752,10 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     return api.onBackupWarning(() => void check());
   }, [api]);
 
+  useEffect(() => watchLabels(api), [api]);
   useEffect(() => {
     docLinkStore.setOpenHandler(openDoc);
-    docLinkStore.setLoader((id) => api.getDocument(id));
+    docLinkStore.setLoader((id) => api.documentMeta(id));
     personStore.setOpenHandler((id) => go({ view: 'person', id }));
     personStore.setLoader((id) => api.getPerson(id));
   }, [api, go, openDoc]);
@@ -712,7 +786,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   }, [create, back, forward, go, route.view, overlay, openIsTopic, openTaskDialog, now]);
 
   const app = (
-    <div className={`wl-app wl-app--${theme}`} inert={covered}>
+    <AppFrame className={`wl-app wl-app--${theme}`} inert={covered}>
       <header className="wl-topbar">
         <span className="wl-brand">
           <Logo size={26} title="Weile" />
@@ -857,7 +931,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           key={`topics-${pos}-${reload}`}
           api={api}
           focusNew={route.focusNew}
-          onOpen={(id, fresh) => go({ view: 'doc', id, fresh })}
+          onOpen={(id, fresh) => (fresh ? go({ view: 'doc', id, fresh }) : openDoc(id))}
           onError={onError}
         />
       ) : route.view === 'graph' ? (
@@ -897,7 +971,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           api={api}
           now={now}
           onOpen={(view) => go({ view })}
-          onOpenRef={(ref) => go(ref.kind === 'person' ? { view: 'person', id: ref.id } : { view: 'doc', id: ref.id })}
+          onOpenRef={(ref) => (ref.kind === 'person' ? go({ view: 'person', id: ref.id }) : openDoc(ref.id))}
         />
       ) : route.view === 'about' ? (
         <AboutView key={`about-${pos}`} api={api} onError={onError} />
@@ -927,47 +1001,49 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         />
       ) : (
         <div className={route.side ? 'wl-split wl-split--two' : 'wl-split'}>
-          <DocumentView
-            key={route.id}
-            api={api}
-            id={route.id}
-            now={now}
-            theme={theme}
-            autoFocus={route.fresh}
-            focusBlock={route.block}
-            onOpen={openDoc}
-            onOpenPerson={(personId) => go({ view: 'person', id: personId })}
-            onOpenSide={openSide}
-            onOpenWindow={api.windowsSupported ? (docId) => void openInWindow(docId) : undefined}
-            onBack={() => (pos > 0 ? back() : go({ view: openIsTopic ? 'topics' : 'timeline' }))}
-            onClose={() => go({ view: openIsTopic ? 'topics' : 'timeline' })}
-            onKind={(kind) => setOpenKind((p) => (p?.id === route.id && p.kind === kind ? p : { id: route.id, kind }))}
-            hideSidebar={route.side !== undefined}
-            onOpenGraph={(focus) => go({ view: 'graph', focus })}
-            onTrashed={onTrashed}
-            onRestored={checkTrashed}
-            onError={onError}
-            onCover={setDeciding}
-          />
-          {route.side && (
+          <NoteBoundary key={route.id} onClose={() => go({ view: openIsTopic ? 'topics' : 'timeline' })}>
             <DocumentView
-              key={`side-${route.side}`}
               api={api}
-              id={route.side}
+              id={route.id}
               now={now}
               theme={theme}
+              autoFocus={route.fresh}
+              focusBlock={route.block}
               onOpen={openDoc}
               onOpenPerson={(personId) => go({ view: 'person', id: personId })}
+              onOpenSide={openSide}
+              onOpenWindow={api.windowsSupported ? (docId) => void openInWindow(docId) : undefined}
+              onBack={() => (pos > 0 ? back() : go({ view: openIsTopic ? 'topics' : 'timeline' }))}
+              onClose={() => go({ view: openIsTopic ? 'topics' : 'timeline' })}
+              onKind={(kind) => setOpenKind((p) => (p?.id === route.id && p.kind === kind ? p : { id: route.id, kind }))}
+              hideSidebar={route.side !== undefined}
+              onOpenGraph={(focus) => go({ view: 'graph', focus })}
               onTrashed={onTrashed}
               onRestored={checkTrashed}
               onError={onError}
               onCover={setDeciding}
-              side={{
-                onClose: () => go({ view: 'doc', id: route.id }),
-                onSwap: () => go({ view: 'doc', id: route.side!, side: route.id }),
-                onPromote: () => go({ view: 'doc', id: route.side! }),
-              }}
             />
+          </NoteBoundary>
+          {route.side && (
+            <NoteBoundary key={`side-${route.side}`} side onClose={() => go({ view: 'doc', id: route.id })}>
+              <DocumentView
+                api={api}
+                id={route.side}
+                now={now}
+                theme={theme}
+                onOpen={openDoc}
+                onOpenPerson={(personId) => go({ view: 'person', id: personId })}
+                onTrashed={onTrashed}
+                onRestored={checkTrashed}
+                onError={onError}
+                onCover={setDeciding}
+                side={{
+                  onClose: () => go({ view: 'doc', id: route.id }),
+                  onSwap: () => go({ view: 'doc', id: route.side!, side: route.id }),
+                  onPromote: () => go({ view: 'doc', id: route.side! }),
+                }}
+              />
+            </NoteBoundary>
           )}
         </div>
       )}
@@ -1023,7 +1099,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         </FloatingNotice>
       )}
       {replaced && <LibraryReplaced reload={reloadApp} />}
-    </div>
+    </AppFrame>
   );
 
   // Neben der App, nicht darin: `inert` gilt für alles darunter.
@@ -1060,7 +1136,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         />
       )}
       {asking && <CloseQuestion onAnswer={answerClose} />}
-      <Quitting />
+      <Quitting api={api} />
     </>
   );
 }

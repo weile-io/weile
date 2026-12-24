@@ -1,3 +1,5 @@
+import type { UnsavedText } from '../api/generated';
+
 /**
  * Ausstehende Speichervorgänge (Editor mit Verzögerung, Titel), die vor dem Beenden oder
  * Verstecken des Fensters sofort geschrieben werden müssen.
@@ -52,24 +54,50 @@ export async function othersSaved(id: string): Promise<boolean> {
   return others.length > 0;
 }
 
-/**
- * Alles Ausstehende speichern, auch was während einer langsamen Speicherung dazukam. Fehler melden die Komponenten
- * selbst; hier wird nur gewartet. Nach ein paar Runden ist Schluss, falls laufend weitergetippt wird.
- */
-export async function flushAll(): Promise<void> {
+/** Schlüssel wie bei {@link markPending}: Dass das Speichern scheiterte, ist gemeldet, und seitdem kam nichts Neues dazu. */
+const told = new Set<string>();
+/** Davon, was gerade von selbst noch einmal versucht wird. */
+const retried = new Set<string>();
+
+/** Meldet, dass das Speichern scheiterte; nach einem neuen Versuch von selbst nicht noch einmal dasselbe. */
+export function reportFailure(key: string, report: () => void): void {
+  told.add(key);
+  if (!retried.delete(key)) report();
+}
+
+/** Neue Eingabe oder gespeichert: Der nächste Fehler wird wieder gemeldet. */
+export function forgetFailure(key: string): void {
+  told.delete(key);
+  retried.delete(key);
+}
+
+async function flushRounds(retry: boolean): Promise<void> {
   for (let round = 0; round < 5; round++) {
+    if (retry) told.forEach((key) => retried.add(key));
     await Promise.allSettled([...flushers].map(async (f) => f()));
     await Promise.allSettled([...inflight.keys()]);
     if (!inflight.size && [...pending].every((key) => failed.has(key))) return;
   }
 }
 
+/**
+ * Alles Ausstehende speichern, auch was während einer langsamen Speicherung dazukam. Fehler melden die Komponenten
+ * selbst; hier wird nur gewartet. Nach ein paar Runden ist Schluss, falls laufend weitergetippt wird.
+ */
+export const flushAll = (): Promise<void> => flushRounds(false);
+
+/** Wie {@link flushAll}, aber ohne dieselbe Meldung noch einmal. */
+export async function retryAll(): Promise<void> {
+  try {
+    await flushRounds(true);
+  } finally {
+    retried.clear();
+  }
+}
+
 // ---------------------------------------------------------------- Text, der nicht gespeichert ist
 
-export interface UnsavedText {
-  title: string;
-  text: string;
-}
+export type { UnsavedText };
 
 const sources = new Set<() => UnsavedText | null>();
 const lost: { id: string; kept: UnsavedText }[] = [];
@@ -94,12 +122,38 @@ export function clearLost(texts?: UnsavedText[]): void {
   notify();
 }
 
+/** Wie {@link clearLost}, aber nach Inhalt: Kopiert wurde in der Frage vor dem Beenden oder Schließen. */
+export const clearCopied = (texts: UnsavedText[]): void =>
+  clearLost(lost.map((x) => x.kept).filter((x) => texts.some((c) => c.title === x.title && c.text === x.text)));
+
 /** Was {@link keepLost} zu dieser Notiz oder Person aufhob. */
 export const lostTexts = (id: string): UnsavedText[] => lost.filter((x) => x.id === id).map((x) => x.kept);
 
 export function unsavedTexts(): UnsavedText[] {
   return [...lost.map((x) => x.kept), ...[...sources].map((s) => s()).filter((x) => x !== null)];
 }
+
+const drafts = new Set<() => UnsavedText | null>();
+
+/**
+ * Halb Getipptes, das von selbst nie gespeichert wird (Dialog „Neue Aufgabe“, halber Geburtstag). Es zählt nur, wenn es mit
+ * dem Fenster verschwände: beim Beenden und beim Schließen.
+ */
+export function registerDraft(source: () => UnsavedText | null): () => void {
+  drafts.add(source);
+  return () => {
+    drafts.delete(source);
+  };
+}
+
+/** Was weg wäre, wenn dieses Fenster jetzt zuginge. */
+export const openTexts = (): UnsavedText[] => [...unsavedTexts(), ...[...drafts].map((s) => s()).filter((x) => x !== null)];
+
+/** Lohnt ein neuer Versuch? Was {@link keepLost} aufhob und halb Getipptes speichert keiner mehr. */
+export const canRetry = (): boolean => saveState() !== 'saved' || [...sources].some((s) => s() !== null);
+
+/** Auch ohne bekannten Text: Etwas wird noch gespeichert, oder es ging nicht. */
+export const anythingOpen = (): boolean => saveState() !== 'saved' || openTexts().length > 0;
 
 // ---------------------------------------------------------------- Speicherstatus für die Oberfläche
 
@@ -113,6 +167,7 @@ const notify = () => listeners.forEach((l) => l());
 
 /** Eine Änderung (z. B. `doc:<id>`, `title:<id>`) wartet aufs Speichern. */
 export function markPending(key: string): void {
+  forgetFailure(key);
   pending.add(key);
   failed.delete(key);
   notify();
@@ -120,6 +175,7 @@ export function markPending(key: string): void {
 
 /** Gespeichert: Markierung entfernen. */
 export function markSaved(key: string): void {
+  forgetFailure(key);
   pending.delete(key);
   failed.delete(key);
   notify();

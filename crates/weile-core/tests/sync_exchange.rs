@@ -958,7 +958,9 @@ fn objects_for_keys_covers_every_digest_key() {
         .unwrap();
     let pending = a.pending_reminders(T0 + 31 * MIN, 0).unwrap();
     assert_eq!(pending.len(), 1);
-    a.mark_reminded(&pending, T0 + 31 * MIN).unwrap();
+    let due_at = pending[0].due_at.unwrap();
+    a.share_reminder(&pending[0], due_at, T0 + 31 * MIN)
+        .unwrap();
     let keys: Vec<String> = a.object_digests(None).unwrap().into_keys().collect();
     for prefix in ["doc:", "person:", "del:", "cal:", "evn:", "mail:", "rem:"] {
         assert!(

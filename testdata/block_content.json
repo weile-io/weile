@@ -1,0 +1,36 @@
+{
+ "_": "Was in welchem Block stehen kann. Geprüft von blocks.rs (Kern) und src/editor/blockContent.test.ts (Editor, In-Memory-API).",
+ "blocks": {
+  "paragraph": "inline",
+  "heading": "inline",
+  "quote": "inline",
+  "bulletListItem": "inline",
+  "numberedListItem": "inline",
+  "checkListItem": "inline",
+  "toggleListItem": "inline",
+  "codeBlock": "plain",
+  "table": "table",
+  "divider": "none",
+  "image": "none",
+  "video": "none",
+  "audio": "none",
+  "file": "none",
+  "pdf": "none",
+  "textFile": "none"
+ },
+ "inline": ["text", "link", "docLink", "personMention", "tag", "due", "status"],
+ "contents": [
+  {"name": "nichts", "content": null, "fits": ["none"]},
+  {"name": "leer", "content": [], "fits": ["inline", "plain"]},
+  {"name": "Text", "content": [{"type": "text", "text": "Brot", "styles": {}}], "fits": ["inline", "plain"]},
+  {"name": "fetter Text", "content": [{"type": "text", "text": "Brot", "styles": {"bold": true}}], "fits": ["inline"]},
+  {"name": "Link", "content": [{"type": "link", "href": "https://example.org", "content": [{"type": "text", "text": "Brot", "styles": {}}]}], "fits": ["inline"]},
+  {"name": "Tag", "content": [{"type": "text", "text": "Brot", "styles": {}}, {"type": "tag", "props": {"name": "moos"}}], "fits": ["inline"]},
+  {"name": "Notiz", "content": [{"type": "docLink", "props": {"documentId": "d1"}}], "fits": ["inline"]},
+  {"name": "Person", "content": [{"type": "personMention", "props": {"personId": "p1"}}], "fits": ["inline"]},
+  {"name": "Fälligkeit", "content": [{"type": "due", "props": {"at": 1796000000000, "allDay": true}}], "fits": ["inline"]},
+  {"name": "Phase", "content": [{"type": "status", "props": {"value": "pending"}}], "fits": ["inline"]},
+  {"name": "Tabelle", "content": {"type": "tableContent", "rows": [{"cells": [[{"type": "text", "text": "Brot", "styles": {}}]]}]}, "fits": ["table"]},
+  {"name": "unbekannt", "content": [{"type": "ausDerZukunft", "props": {}}], "fits": []}
+ ]
+}

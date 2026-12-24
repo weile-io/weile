@@ -151,7 +151,9 @@ export function sideViews(v: ConflictView): SideView[] {
   const files = all.some(otherFile);
   const seen: string[] = [];
   return all.map((x) => {
-    const notes = x.map ? labels.map((l) => t('{what}: {text}', { what: l, text: x.map!.get(l) ?? t('ohne') })) : [];
+    // „ohne“ nur, wo die Art des Blocks die Angabe kennt: Ein Absatz hat keine Kopfzeile, die Art steht schon da.
+    const known = (l: string) => all.some((o) => o.side.block?.type === x.side.block?.type && o.map?.has(l));
+    const notes = x.map ? labels.filter(known).map((l) => t('{what}: {text}', { what: l, text: x.map!.get(l) ?? t('ohne') })) : [];
     if (x !== shown && x.text !== shown.text && x.text.replace(/\s/g, '') === shown.text.replace(/\s/g, '')) notes.push(t('Im Text sind nur Leerzeichen oder Zeilenumbrüche anders.'));
     if (x !== shown && otherFile(x) && x.text === shown.text) notes.push(t('Eine andere Datei mit demselben Namen.'));
     const looks = exactKey([x.side.block === null && x.side.text === null, x.text, notes]);

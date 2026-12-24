@@ -27,7 +27,7 @@ export function FloatingNotice({ text, children }: { text: string; children: Rea
   const refit = useRef(() => {});
   useLayoutEffect(() => {
     const el = box.current!;
-    const app = el.parentElement!;
+    const app = el.closest<HTMLElement>('.wl-app') ?? el.parentElement!;
     const clear = () => {
       const line = caretLine();
       if (!line || line.top > window.innerHeight) return; // weggeblättert

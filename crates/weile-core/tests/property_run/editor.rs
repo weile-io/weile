@@ -5,7 +5,52 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{json, Value};
 use weile_core::*;
+
+/// Arten, deren Inhalt eine Datei ist (`props.url`).
+pub fn is_file(kind: &str) -> bool {
+    matches!(kind, "image" | "video" | "file")
+}
+
+/// Kann der Editor den Block laden? Von `blocks::fits` unabhängig aufgeschrieben, nur für die Arten der Tests.
+pub fn loadable(kind: &str, content: &Value) -> bool {
+    let items = content.as_array();
+    match kind {
+        "table" => content["type"] == "tableContent",
+        "divider" => content.is_null(),
+        kind if is_file(kind) => content.is_null(),
+        "codeBlock" => items.is_some_and(|l| {
+            let plain = |i: &Value| i["type"] == "text" && i["styles"] == json!({});
+            l.iter().all(plain)
+        }),
+        _ => items.is_some(),
+    }
+}
+
+/// Alle Blöcke und alles, was zur Wahl steht, lässt sich laden.
+pub fn check_loadable(s: &Store) -> std::result::Result<(), String> {
+    let check = |place: &str, b: &Block| {
+        let content = b.content.clone().unwrap_or(Value::Null);
+        // Eine Adresse an einem Block ohne Datei wäre nirgends zu sehen.
+        let url = b.props.get("url").is_some_and(|u| u != "");
+        match loadable(&b.kind, &content) && (is_file(&b.kind) || !url) {
+            true => Ok(()),
+            false => Err(format!("{place}: nicht ladbar: {b:?}")),
+        }
+    };
+    for m in s.list_all_documents().unwrap() {
+        for b in flat(&s.get_document(&m.id).unwrap().blocks) {
+            check(&m.id, &b)?;
+        }
+    }
+    for v in s.conflict_views(None).unwrap() {
+        for b in v.sides.iter().filter_map(|x| x.block.as_ref()) {
+            check("zur Wahl", b)?;
+        }
+    }
+    Ok(())
+}
 
 /// Marke und gezeigter Inhalt eines Blocks (`None`: hier entfernt).
 type Known = (Option<Heads>, Option<Block>);

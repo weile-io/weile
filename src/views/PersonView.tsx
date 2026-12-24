@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { WeileApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { ConflictButton, useConflicts } from '../components/ConflictDialog';
-import { CopyUnsaved, LostText, useLost } from '../components/CopyUnsaved';
+import { CopyLost, LostText } from '../components/CopyUnsaved';
 import { DecideLine } from '../components/DecideDialog';
 import { useForeignHint } from '../components/ForeignHint';
 import { usePurgeQuestion } from '../components/PurgeQuestions';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { livePerson, personNotFound, rowId, sameRow, type LivePerson, type PersonState } from '../lib/livePerson';
-import { registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
+import { registerDraft, registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
 import { keepCaret } from '../lib/keepCaret';
 import { diffPerson, fieldText, formatBirthday, normalizePerson, parseBirthday, personData } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
@@ -57,8 +57,7 @@ function describe(v: PersonVersion, prev: PersonVersion | undefined): string {
 export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRestored, onError, focusField, onCover }: Props) {
   const [state, setState] = useState<PersonState | null>(null);
   // Endgültig gelöscht; `unsaved`: Hier stand noch Ungespeichertes.
-  const [purged, setPurged] = useState<{ unsaved: boolean } | null>(null);
-  const lost = useLost(id);
+  const [purged, setPurged] = useState(false);
   const [docs, setDocs] = useState<DocumentMeta[]>([]);
   const [unlinked, setUnlinked] = useState<UnlinkedDocument[]>([]);
   const [history, setHistory] = useState<PersonVersion[]>([]);
@@ -80,7 +79,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRe
       await liveRef.current!.flush();
       return liveRef.current!.unsaved() === null;
     },
-    gone: purged !== null,
+    gone: purged,
     onError,
     onCover,
     focusBack: (field: string | null) => (page.current?.querySelector<HTMLElement>(`[data-field="${field}"] :is(input, textarea)`) ?? page.current?.querySelector<HTMLElement>('.wl-person-page__name'))?.focus(),
@@ -125,7 +124,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRe
         },
         focused: () => document.activeElement?.closest('[data-field]')?.getAttribute('data-field') ?? null,
         onVersion: () => void api.personHistory(id).then(setHistory, () => {}),
-        onPurged: (unsaved) => setPurged({ unsaved }),
+        onPurged: () => setPurged(true),
         onSaved: (p, behind) => {
           personStore.remember([p]);
           if (behind || anyConflicts()) loadConflicts();
@@ -157,7 +156,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRe
       })
       .catch((e) => {
         if (!alive) return;
-        if (personNotFound(e)) setPurged({ unsaved: false });
+        if (personNotFound(e)) setPurged(true);
         else report.current(t('Person konnte nicht geladen werden: {e}', { e: String(e) }));
       });
     return () => {
@@ -215,6 +214,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRe
     const offs = [
       registerFlusher(live.flush),
       registerUnsaved(live.unsaved),
+      registerDraft(live.draft),
       // Für Personen gibt es kein eigenes Ereignis: Ohne ID heißt es „alles neu laden“.
       api.onDocumentsChanged((changed) => {
         if (!changed) live.look();
@@ -235,7 +235,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRe
       <main className="wl-person-page">
         <div className="wl-notice" role="status">
           <span>{t('Diese Person wurde endgültig gelöscht und lässt sich nicht mehr öffnen.')}</span>
-          {(purged.unsaved || lost) && <CopyUnsaved />}
+          <CopyLost id={id} />
         </div>
       </main>
     );

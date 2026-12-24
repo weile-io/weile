@@ -31,8 +31,9 @@ beitritt.
 1. Auf echten Rechnern ist das gleichzeitige Bearbeiten noch nie gelaufen. Genau das prüfst du hier.
 2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 18. Weile 0.2.0 und ältere können sie
    danach nicht mehr öffnen.
-3. Eine Lücke ist bekannt: Steht in einer Notiz „Nicht gespeichert – erneut versuchen“ und du beendest
-   Weile, ist dieser Text ohne Nachfrage weg. Klicke vorher darauf, bis „Gespeichert“ dasteht.
+3. Steht in einer Notiz „Nicht gespeichert – erneut versuchen“, fragt Weile vor dem Beenden und vor dem
+   Schließen des Notizfensters. Auf Windows und macOS ist das noch nicht ausprobiert, und beim Abmelden
+   oder Herunterfahren fragt es nie. Klicke vorher darauf, bis „Gespeichert“ dasteht.
 
 Der TEST-Build („Weile Test“, im Fenstertitel „Weile (TEST)“) hat eigene Ordner und fasst deine
 echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
@@ -256,8 +257,10 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 - **Tun:** Am PC eine Notiz „Vom PC“ schreiben und schließen, am Mac eine „Vom Mac“ mit einem Foto. Dann am
   Mac eine Notiz vom PC ergänzen, am PC eine löschen, am Mac eine Person ändern.
-- **Zu sehen:** Alles ist nach wenigen Sekunden drüben, auch das Foto und die Löschung (Papierkorb).
-- **Gesehen:** PC → Mac ☐  Mac → PC ☐  nach etwa ____ Sekunden
+- **Erinnerungen:** Zwei Aufgaben anlegen, beide in fünf Minuten fällig. Nach drei Minuten am Mac die eine abhaken.
+- **Zu sehen:** Alles ist nach wenigen Sekunden drüben, auch das Foto und die Löschung (Papierkorb). An die offene Aufgabe
+  erinnern beide Geräte, jedes einmal; an die abgehakte keines.
+- **Gesehen:** PC → Mac ☐  Mac → PC ☐  nach etwa ____ Sekunden  Erinnerung: PC ☐  Mac ☐  keine zur abgehakten ☐
 
 ### ★ 12. Gleichzeitig in derselben Notiz tippen
 

@@ -1,5 +1,6 @@
 // Marken der In-Memory-API: die sichtbaren Regeln des Kerns je Feld (docs/ARCHITECTURE.md 6.21a), ohne Versionsgraph.
 // Jeder Schreibvorgang hat eine Nummer; jedes Feld merkt sich die letzte. Eine Marke sagt, welche Nummern jemand kennt.
+import { fits } from '../lib/blockContent';
 import { exactKey } from '../lib/blocks';
 import type { BlockJson } from './types';
 
@@ -54,6 +55,16 @@ export function blockOf(id: string, f: Fields): BlockJson {
   return { id, type: f.type as string, props: Object.fromEntries(props.map(([k, v]) => [k.slice(6), v])), content: f.content, children: [] };
 }
 
+const FILE_PROPS = ['props.url', 'props.name', 'props.caption'];
+
+/** Wie `fits_as` im Kern: Passt alles zur Art des Blocks, oder schrieb es jemand schon so (`authored`)? */
+export function fitsAs(f: Fields, ...authored: Fields[]): boolean {
+  if (typeof f.type !== 'string') return true;
+  const file = f.type !== 'divider' && fits(f.type, null);
+  if (fits(f.type, f.content) && (file || FILE_PROPS.every((k) => f[k] === undefined || f[k] === ''))) return true;
+  return authored.some((a) => ['type', 'content', ...FILE_PROPS].every((k) => exactKey(a[k]) === exactKey(f[k])));
+}
+
 /** Felder, in denen `a` und `b` sich unterscheiden. */
 export const changedFields = (a: Fields, b: Fields): string[] =>
   [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => exactKey(a[k]) !== exactKey(b[k]));
@@ -71,7 +82,8 @@ export interface Other {
 
 /**
  * Trägt in `now` ein, was hier gegenüber `before` geändert wurde. Steht dort inzwischen anderes, das `heads` nicht
- * kennt, gilt die Eingabe, und der andere Wert kommt in `others`.
+ * kennt, gilt die Eingabe, und der andere Wert kommt in `others`. Passt danach der Inhalt nicht zur Art des Blocks, gilt
+ * die Eingabe ganz, und die andere Fassung steht ganz daneben.
  */
 export function applyInput(now: Fields, stamps: Stamps, before: Fields, input: Fields, heads: string | null) {
   parseMark(heads); // eine unlesbare ist immer ein Fehler
@@ -84,6 +96,11 @@ export function applyInput(now: Fields, stamps: Stamps, before: Fields, input: F
     // Drüben geändert und zurückgenommen zählt auch; ein anderes Fenster hier nicht.
     if (unseen && (last.by !== null || exactKey(now[k]) !== exactKey(before[k]))) others.push({ field: k, value: now[k], device: last.by });
     next[k] = input[k];
+  }
+  if (!fitsAs(next, now, input)) {
+    const differs = changedFields(now, input);
+    const last = [...stamps.values()].filter((x) => !knows(heads, x.at)).sort((a, b) => b.at - a.at)[0];
+    return { next: { ...input }, written: differs, others: last ? differs.map((field) => ({ field, value: now[field], device: last.by })) : [] };
   }
   return { next, written, others };
 }

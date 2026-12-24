@@ -658,7 +658,10 @@ nur den Bau betraf, fehlt hier):
 18. **Zurück aus dem Papierkorb** (4.5): Eine Meldung nennt bis zu drei Titel. Ob bearbeitet oder wiederhergestellt wurde, weiß Weile nicht und
     nennt beides.
 19. **Reparatur Stufe 3** (12) entfällt vorerst (Entscheidung des Nutzers V4). Meldung, Diagnose und neues Beitreten bleiben.
-20. **PROD** folgt nicht mit dieser Etappe, sondern erst nach dem Test mit echten Geräten (`docs/SYNC_TESTING.md`).
+20. **Erinnerungen auf jedem Gerät** (4.10, 5; Entscheidung des Nutzers vom 24.12.2026): Was erinnert wurde, gilt nur für das Gerät,
+    das es zeigte. Jedes erinnert einmal je Fälligkeit, auch wenn ein anderes es schon tat. `reminders_sent` wächst nur noch
+    durch ältere Versionen und bringt niemanden sonst zum Schweigen. Beim Update und beim Beitritt gilt das Vorhandene als erinnert.
+21. **PROD** folgt nicht mit dieser Etappe, sondern erst nach dem Test mit echten Geräten (`docs/SYNC_TESTING.md`).
 
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 

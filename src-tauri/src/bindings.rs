@@ -81,6 +81,7 @@ fn generate() -> String {
     c.visit::<crate::mail::Info>();
     c.visit::<crate::autostart::Status>();
     c.visit::<crate::background::Status>();
+    c.visit::<crate::background::QuitQuestion>();
     c.visit::<crate::reminders::Settings>();
     c.visit::<crate::claude_desktop::Status>();
     c.visit::<crate::agent::Status>();
@@ -96,6 +97,7 @@ fn generate() -> String {
     c.visit::<crate::sync::SyncQuestionView>();
     c.visit::<crate::sync::SyncNotice>();
     c.visit::<AdoptedOver>();
+    c.visit::<ReplacedVersion>();
     let mut out = HEADER.to_string();
     for decl in c.decls.values() {
         out.push('\n');

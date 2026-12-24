@@ -53,6 +53,36 @@ describe('Konflikte', () => {
     expect(await api.syncConflicts()).toEqual([]);
   });
 
+  describe('Art und Inhalt passen nicht zusammen', () => {
+    const text = (s: string) => [{ type: 'text', text: s, styles: {} }];
+    const table: BlockJson = { id: 'a', type: 'table', props: {}, content: { type: 'tableContent', rows: [{ cells: [text('Zelle')] }] }, children: [] };
+    const para = (s: string): BlockJson => ({ id: 'a', type: 'paragraph', props: {}, content: text(s), children: [] });
+
+    it('beide Fassungen stehen ganz zur Wahl, auch wenn hier nur der Text geändert wurde', async () => {
+      await textConflict(table, task('a', 'hier'));
+      const v = await only();
+      expect(v.sides.map((s) => s.block)).toEqual([task('a', 'hier'), table]);
+      await api.syncResolveConflict(v, v.sides[1].uid);
+      expect((await blocks())[0]).toEqual(table);
+      expect(await api.syncConflicts()).toEqual([]);
+    });
+
+    it('wird der Block danach zur Tabelle, bleibt die andere Fassung, wie sie war', async () => {
+      await textConflict(para('dort'), para('hier'));
+      await api.saveDocument(id, [table, (await blocks())[1]]);
+      const v = await only();
+      expect(v.sides.map((s) => s.block)).toEqual([table, para('dort')]);
+      await api.syncResolveConflict(v, v.sides[1].uid);
+      expect((await blocks())[0]).toEqual(para('dort'));
+    });
+
+    it('passt der Text in die neue Art, gilt beides, ohne Konflikt', async () => {
+      await textConflict({ ...task('a', 'eins'), type: 'heading', props: { level: 2 } }, task('a', 'hier'));
+      expect((await blocks())[0]).toEqual({ ...para('hier'), type: 'heading', props: { level: 2 } });
+      expect(await api.syncConflicts()).toEqual([]);
+    });
+  });
+
   it('nur Farbe oder Haken verschieden: `fields` nennt es', async () => {
     const red = (color: string) => ({ ...task('a', 'eins'), props: { checked: false, color } });
     await textConflict(red('red'), red('blue'));

@@ -13,7 +13,7 @@ use super::super::{
     titles, ConnectMode, PairingResult, SyncCheckReport, SyncConflictView, SyncConnected,
     SyncQuestionView,
 };
-use super::tests::{ends, local, rig, rig_with, wait, Rig};
+use super::tests::{ends, local, rig, rig_with, wait, wait_or, Rig};
 use super::*;
 
 const TZ: &str = "Europe/Berlin";
@@ -922,9 +922,12 @@ async fn failed_switch_resumes_sync() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn check_reports_counts() {
-    let (a, b) = ends(joined_with(rig(), rig())).await;
+    // Vor dem Verbinden: Gleich danach prüft eines der Geräte schon von selbst.
+    let b = rig();
+    let e = b.manager.diagnostic("unbekannt").unwrap_err();
+    assert_eq!(e.kind, Kind::NoReport);
+    let (a, b) = ends(joined_with(rig(), b)).await;
     let id = a.device();
-    assert_eq!(b.manager.diagnostic(&id).unwrap_err().kind, Kind::NoReport);
     let note = a.note("GEHEIMER TITEL");
     wait("angekommen", || b.has(&note)).await;
     same(&a, &b).await;
@@ -1475,8 +1478,13 @@ async fn a_question_is_reported_once_and_answered_for_both() {
         s.purge(id, crate::now()).unwrap();
     };
     let (a, b, id) = diverged(purge, save("von B")).await;
-    wait("gemeldet", || {
-        a.notices().len() == 1 && b.notices().len() == 1
+    let told = || a.notices().len() == 1 && b.notices().len() == 1;
+    wait_or("gemeldet", told, || {
+        [&a, &b].map(|r| {
+            let events = r.log.events.lock().unwrap();
+            let events = format!("{events:?}");
+            (events, r.questions(), r.manager.status())
+        })
     })
     .await;
     let notice = |title: &str, device: Option<String>| SyncNotice {
@@ -1510,6 +1518,31 @@ async fn a_question_is_reported_once_and_answered_for_both() {
     wait("beantwortet", || a.questions().is_empty() && a.has(&id)).await;
     let e = SyncFailure::from(answer(&a, &qa.question, &qa.seen).unwrap_err());
     assert_eq!(e.kind, Kind::Settled);
+}
+
+/// Nach einem Neustart kurz nach etwas Eingespieltem fragt nur einer, auch wenn den alten Knoten noch jemand hält.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_node_does_not_ask_twice() {
+    let (a, b) = joined_with(rig(), rig()).await;
+    let id = a.note("Einkauf");
+    wait("angekommen", || b.has(&id)).await;
+    // Kommt gleich nach dem Ersten: Das meldet `b` erst nach `CHANGES_EVERY`.
+    a.save_text(&id, "eins");
+    wait("angekommen", || !b.blocks(&id).is_empty()).await;
+    same(&a, &b).await;
+    let held = b.manager.inner.state().active.as_ref().unwrap().run.clone();
+    b.manager.suspend().await;
+    {
+        let mut s = a.store.lock().unwrap();
+        s.trash(&id, crate::now()).unwrap();
+        s.purge(&id, crate::now()).unwrap();
+    }
+    save("von B")(&mut b.store.lock().unwrap(), &id);
+    b.manager.start_if_enabled().await;
+    wait("gemeldet", || !b.notices().is_empty()).await;
+    tokio::time::sleep(CHANGES_EVERY * 2).await;
+    assert_eq!(b.notices().len(), 1);
+    drop(held);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

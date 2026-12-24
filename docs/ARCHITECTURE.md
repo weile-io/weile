@@ -509,9 +509,9 @@ sidebar is dropped for that time, because three columns would get too narrow.
 - **Reminders** (desktop only, `src-tauri/src/reminders.rs`): every 30 s a thread asks
   `Store::pending_reminders` for open tasks whose reminder time has been reached: the due time,
   for all-day tasks the configured time (default 9:00) on that day. Sent reminders are recorded
-  in `reminders_sent` (migration 0004), keyed by document, block **and** due date; a changed due
-  date therefore reminds again. The table is not derived and so survives the rewriting of `tasks`
-  on save.
+  in the setting `remindersSent` (`crates/weile-core/src/reminders.rs`), keyed by document, block **and** due date; a
+  changed due date therefore reminds again. Every device reminds on its own (6.21b). Before, they were in
+  `reminders_sent` (migration 0004), which is synced.
   - Several due tasks at once (e.g. after starting the app) produce **one** combined notification
     ("5 tasks due", the first three by name).
   - Recorded before showing: better a lost notification than the same one every 30 s.
@@ -628,9 +628,26 @@ Implementation in `src-tauri/src/background.rs`:
   after 800 ms, the title after 500 ms; `src/lib/pendingSaves.ts`, `src/lib/quit.ts`), again if something was added during a slow save, waits for a note or task that
   is being created, and answers with `quit_ready`, saying whether text is left that could not be saved. Weile quits when every window has
   answered or is closed, after 5 s at the latest (`QUIT_TIMEOUT`, as long as a note window may take to
-  close before a library switch). Quitting again while waiting changes nothing. No new window and no quick note opens meanwhile, and
-  closing the main window only hides it, because it is still saving. The result of each window (saved,
-  text left, no answer) reaches one place, `finish_quit`. Today it only logs it and quits.
+  close before a library switch). A window whose page is still loading is not waited for: it registers with `quit_listening` once
+  it hears the event, and holds no text before that. Quitting again while waiting changes nothing. No new window and no quick note
+  opens meanwhile, and closing the main window only hides it, because it is still saving. The result of each window (saved,
+  text left, no answer) reaches one place, `finish_quit`. If everything is saved, it quits.
+- **Asking before quitting** (`ask` in `background.rs`): if a window has text left or did not answer, one window is brought to
+  the front, also a hidden one, and asks (`quit-question`): the one with the text, else the main window, else any that answered.
+  It has 2 s to confirm that the question is visible (`quit_question_shown`); otherwise the next one asks, and at last a dialog of
+  the system, so a frozen window never blocks quitting. Before that one opens, the question is withdrawn from the windows: a
+  window that recovers shows no second one. The safe button comes first there and has the focus; there are three because
+  the plugin reports Escape as the last button. "Quit" in the tray or menu, more than 1 s after it opened, quits. If the dialog
+  came back within 200 ms, it may not have been visible, or a held key closed it: only choosing "Quit" in the tray or menu again
+  within 10 s then quits without it. Cancelling and any other attempt end that, so a later attempt always shows the dialog. "Quit anyway" exits at once. "Cancel" (also Escape and closing the
+  asking window) resets everything and sends `quit-cancelled`. Every attempt has a number, and an answer to an
+  earlier one does not count. Meanwhile the windows try to save every 3 s and report changes, so the question always shows
+  what is open now; after cancelling every 10 s, without reporting the same failure
+  again. Text of a note or person that was deleted for good is no longer retried, only offered to copy; once copied it no longer
+  counts. What counts is `openTexts` in `pendingSaves.ts`: failed and running saves, text kept
+  after leaving a note or person, and drafts (`registerDraft`) such as the dialog "New task". A window whose save hangs answers
+  after 4 s with what is open. Closing a note window asks the same way, by itself, without Rust. Logging out and shutting down
+  take none of these paths.
 - **macOS:** Tauri's default menu quits with ⌘Q via `terminate:` immediately, without
   `ExitRequested` (checked in the source of tao 0.38: `applicationWillTerminate` →
   `LoopDestroyed`). Therefore a custom entry "Quit Weile" with ⌘Q replaces the last entry of the
@@ -953,7 +970,9 @@ now, we would have to build it a second time with attachments.
 
 **Implementation status** (`crates/weile-core/src/backup.rs`, `src-tauri/src/backups.rs`):
 `VACUUM INTO` instead of the backup API for backing up (one file, no WAL leftovers), verification
-with `integrity_check` and "is a Weile database"; faulty copies are deleted and reported. File
+with `integrity_check` and "is a Weile database"; faulty copies are deleted and reported. Until it is
+verified the file is called `….db.tmp`, which no list shows, also in the second location: if Weile is killed in the middle, no torn
+backup appears. Such leftovers go with a later backup, once they are an hour old (a younger one may belong to another computer). File
 name `weile-YYYY-MM-DD_hhmmssZ-<reason>.db` (UTC). On start: back up before a migration (if that
 fails, no migration happens, and the app reports it and quits), then daily if the last one is
 older than 24 h; while the app is running, it checks hourly. Restoring via the backup API into
@@ -1498,6 +1517,21 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   (target: the block). `winner_uid` and `other_uids` name **heads** carrying the claims, not the claiming versions: a
   head can be picked and can be the base of the next edit. Only versions back to the point all heads share are read.
   References that close a cycle (a version later named one that knew its older revision) count as missing bases.
+- **A block as a whole (`Origins::merge`, stage 4):** type and content must fit each other, or the editor cannot load the
+  block (a table with the text of a paragraph). `blocks::fits` says what each block type holds: inline content, plain
+  text (code), a table or nothing. If the result merged by field, or anything a choice would give, does not fit, the block counts as
+  one field: the same rules (1) to (5) on all fields together, the latest open version wins exactly as it is, and
+  every other one can be picked exactly as its author saw it. Text that fits both types (paragraph and heading, list, task or code)
+  is still merged by field, without a conflict. A combination that stands in one of the heads always counts as
+  fitting: somebody wrote it, for example in a block type this version does not know. File name, address and caption count
+  as content of a file block, otherwise they would vanish unseen in a paragraph. The decision depends only on the versions
+  present, so all devices make the same one.
+  While a block counts as a whole, an edit replaces the heads that hold exactly the version shown. If the input would not be shown
+  afterwards or a new version would not fit (the tag that caused the conflict is removed, and the other device's code block
+  would fit again), one version without `bases` enters the block anew. From an older state (`basis`), changes that do not
+  fit the block's present type are contested, never put into it.
+  A new block type goes into `BLOCK_CONTENT` in `blocks.rs`, `src/lib/blockContent.ts` and `testdata/block_content.json`; tests
+  compare all three with the editor's schema and with what BlockNote really loads.
 - **What an edit replaces and stores (`edit`, stage 4):** without a marked conflict one version names all heads,
   unless a base is missing here (`Origins::provisional`; after a cut-off package, or with just two devices after "keep",
   before the history is back): until it arrives its successor counts as having changed every
@@ -1661,8 +1695,8 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   device `""` neither exports nor appears in packages. **Clock:** an entry with
   `wall_ms(hlc) > now + 1 day` makes the whole package fail (error naming the device, nothing is
   imported); up to one day is accepted and the own clock follows (`Stamper::observe`).
-- **Empty new notes (`held`, rule 4.9):** a document that never had content stays in
-  `sync_held` and is not exported; only when it gets content are its versions logged again and
+- **Empty new notes (`held`, rule 4.9):** a document that never had content (title, text, or a file
+  block with a `url`, attachment or not) stays in `sync_held` and is not exported; only when it gets content are its versions logged again and
   become visible to the exchange. `discard_if_empty` (and the start-up sweep
   `discard_empty_documents`) only discards held notes: they were never exported and need no
   tombstone. A foreign note whose document version arrived before its blocks looks empty but is
@@ -1922,6 +1956,15 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   stay when two devices create the same link, reading counts it once and ignores rows whose
   document is missing or in the trash. `record_mail_import` is immutable; `:` in an incoming
   reminder ID is rejected.
+- **Reminders on every device** (24.12.2026, replaces spec 4.10 for reminders): what was sent is a setting of the library
+  file (`remindersSent`, `core/reminders.rs`), not a set record, so it never travels. It belongs to the file, not to the
+  device ID: backup, restore, a copy or a new ID keep it, as `reminders_sent` did, and `write_snapshot` leaves it out.
+  - *Update:* the first start (or restore) without the setting takes over everything in `reminders_sent`, so nothing old
+    comes again. *Joining:* the copy counts what the other device had sent and every task that is already due as sent.
+  - *Old builds* keep writing `reminder` records. They are passed on, but silence nobody else; only records of this
+    device itself count, for the case that an old build ran on the library in between.
+  - *Ticked or moved elsewhere:* after a start or a sleep the thread first waits up to 30 s until a paired device has been
+    synced with (`Catchup` in `src-tauri/src/reminders.rs`), so that what was done there stays silent here.
 - **Hardening and speed (from stage 2):** incoming package checks (Task 1), import with short
   history (Task 2), `serde_json` with `float_roundtrip` so canonical JSON is idempotent.
 - **Backups:** `BackupReason::BeforeSync` ("before sync", label in the UI); the backup is local
@@ -2036,6 +2079,13 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   the ":" opens none at all (`notAfterDigit` in `Editor.tsx`): "12:30" and Enter would become a clock. Changes from the task list wait with it, so that foreign text always comes first.
 - **Raw form.** BlockNote adds defaults when it shows a block. What is sent is the form the library has, plus what was edited
   here (`toSend`); otherwise notes stored without defaults would return `merged` on every save.
+- **A block the editor cannot load** (merged by an older version, written by an agent, imported) is shown as a paragraph with its text
+  (`editor/loadable.ts`: BlockNote itself is asked). This applies wherever blocks enter the editor, and to the export. The library
+  keeps its form until somebody edits type or text of that block, so opening writes nothing. If showing a note fails for
+  another reason, `components/NoteBoundary.tsx` says so in its place, and the rest of the window keeps working.
+- **Names in links and mentions** (`editor/labelStore.ts`) are outdated by `documents-changed`, which names a note or a person, and when the
+  window comes to the front. The old name stays until the new one is there, and only names on display are loaded: per
+  name at most one load at a time and one more after it, without the content (`document_meta`). They are not part of the document.
 - **Saves run one after the other.** Only the answer tells the next save its base. Exception: closing the window while one
   is running sends the last state at once; at worst a version stays to choose from.
 - **Loading** for display only through `load` in `DocumentView` (`forEditor`). Whenever the editor is rebuilt (back from an
@@ -2050,6 +2100,19 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   counts as another window.
 - **Title:** its own pair in the view, used for `setTitle` and `SaveBase.meta`. A mark that knows the trash is not taken over
   while unsaved input exists; otherwise later saves would count as made in the trash and be refused.
+
+- **Two windows of one app** (24.12.2026, in every build): each command that changes a note or person sends
+  `documents-changed` to all windows but the one that called it (`tell_others` in `src-tauri/src/lib.rs`). A window listens
+  with its own label, so it never hears itself. If nothing was written, nothing is sent; that is why it cannot loop. The
+  other window takes the change over as above. A note with its own window is not shown in the main window as
+  well: opening it brings its window to the front, Back and Forward skip it, and when it gets a window the main window goes back to
+  what it showed before, or to the timeline (`step` and `giveToWindow` in `App.tsx`). If a note window opened it, the main window learns that
+  from `doc-window-opened`; until it has saved and gone back, both show the note for a moment. People open only in the main window.
+- **Replaced text where there is no choice:** in PROD `sync_conflicts` is empty, but two windows can still write the same line
+  within the same moment. `sync_replaced` names the versions that lost, and only where there is no choice. `components/ReplacedNotice.tsx`
+  asks whenever the view would look for conflicts, takes the first answer as known, and then says in both windows what was
+  replaced: a block with a button to its history, a title with its text, because titles have no history. Several blocks make one message
+  with their number; the button goes through them one by one. A line deleted in one window and edited in the other stays, so it is not named.
 
 ### 6.21e Open person takes over changes (stage 4, 23.12.2026, unreleased)
 
@@ -2073,8 +2136,8 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
 
 - **When it loads:** on opening, after `documents-changed`, and after an own save only if something is open already or
   something arrived that the editor has not taken over yet (`behind` in `DocumentView`, `onSaved` in `livePerson`). Only then
-  can a save create a conflict, so typing and saving normally cost nothing. A note window hears its own message; `isEcho`
-  tells it apart.
+  can a save create a conflict, so typing and saving normally cost nothing. A window does not
+  hear what it saved itself.
 - **Opening** locks the app (`onCover` → `inert`), shows "Loading …", saves, then loads fresh. Escape gives up; what arrives
   afterwards is ignored. If saving fails there is nothing to choose. What the dialog shows
   changes only through the own choice; if the state has moved on, the core answers `settled` and the dialog shows the new one.

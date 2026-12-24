@@ -2,7 +2,7 @@ import { emptyPerson } from '../lib/people';
 import rust from '../../src-tauri/src/lib.rs?raw';
 import sync from '../../src-tauri/src/sync/mod.rs?raw';
 
-const calls: { cmd: string; args: unknown; headers: Record<string, string>; done: () => void; fail: (e?: unknown) => void }[] = [];
+const calls: { cmd: string; args: unknown; headers: Record<string, string>; done: () => void; answer: (value: unknown) => void; fail: (e?: unknown) => void }[] = [];
 // Antwort auf `library_generation`; `null`: Die Bibliothek ist noch nicht offen.
 let library: number | null = null;
 let asked = 0;
@@ -13,12 +13,13 @@ vi.mock('@tauri-apps/api/core', () => ({
       asked++;
       return library === null ? Promise.reject(new Error('state not managed')) : Promise.resolve(library);
     }
-    return new Promise<string>((ok, err) => {
-      calls.push({ cmd, args, headers: options!.headers, done: () => ok(cmd), fail: (e = new Error(cmd)) => err(e) });
+    return new Promise<unknown>((ok, err) => {
+      calls.push({ cmd, args, headers: options?.headers ?? {}, done: () => ok(cmd), answer: ok, fail: (e = new Error(cmd)) => err(e) });
     });
   },
 }));
-vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(), listen: vi.fn(() => Promise.resolve(() => {})) }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'doc-a' }) }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
 const { listen } = await import('@tauri-apps/api/event');
 const { ApiError, ORDERED_COMMANDS, tauriApi } = await import('./tauri');
@@ -40,6 +41,31 @@ it('hört auf die Ereignisse, die sync/mod.rs meldet', () => {
     NOTICE: heard(onSyncNotice),
     ATTACHMENT: heard(onAttachmentArrived),
   }).toEqual(sent);
+});
+
+it('fragt nach dem Anmelden nach, ob ein Versuch zu beenden vorbeiging, auch ein abgebrochener', async () => {
+  calls.length = 0;
+  const heard: string[] = [];
+  const reply = (value: unknown) => {
+    const call = calls.shift()!;
+    expect(call.cmd).toBe('quit_listening');
+    call.answer(value);
+  };
+  const offs = [tauriApi.onQuitRequested((round) => heard.push(`beenden ${round}`)), tauriApi.onQuitCancelled((next) => heard.push(`vor ${next} abgebrochen`))];
+  await tick();
+  expect(calls).toHaveLength(3); // sofort, und sobald jedes der beiden Ereignisse ankommt
+  reply([4, true]);
+  reply([5, false]);
+  reply([5, false]);
+  await tick();
+  expect(heard).toEqual(['beenden 4', 'vor 5 abgebrochen']);
+  offs.forEach((off) => off());
+});
+
+it('hört Änderungen an Notizen mit der eigenen Kennung: Die App lässt das Fenster aus, das sie machte', () => {
+  vi.mocked(listen).mockClear();
+  tauriApi.onDocumentsChanged(() => {})();
+  expect(vi.mocked(listen).mock.calls[0]).toEqual(['documents-changed', expect.any(Function), { target: 'doc-a' }]);
 });
 
 describe('Tauri-Commands im Thread-Pool', () => {

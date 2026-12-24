@@ -112,6 +112,11 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Quitting:** tray menu, `Ctrl/⌘ + Q` (in note windows too) and "Quit Weile" in the command palette (both only in the
   desktop app). Everything pending is saved before quitting, in every open window. Meanwhile the windows take no
   input; if it takes longer than a moment, they show "Quitting Weile …".
+- **If something is not saved,** Weile asks before quitting, in the window with the text, also if that was hidden: "Not everything
+  is saved", with the title and beginning of each text from all windows, or that a window does not respond. "Copy text" leaves
+  the question open, "Quit anyway" quits, "Cancel" (focused, also Escape) leaves everything as it was. If saving succeeds
+  meanwhile, the question says so and the button reads "Quit". The dialog "New task", a half-typed birthday or due date and a
+  new calendar that is not added yet count too. Closing a note window asks the same, with "Close anyway".
 - On Linux the tray icon may be invisible (GNOME without the AppIndicator extension). Then
   starting again, the shortcut (X11 only) and `Ctrl + Q` remain.
 
@@ -148,8 +153,8 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Separate window** (13.12.2026, desktop only): icon (window with arrow) next to "History",
   **right-click** on a note in the timeline or sidebar (menu "Open", "Open beside",
   "Open in new window"), "…" → "Open in new window" in the note, or "Open note in new window" in
-  the command palette. From the timeline and sidebar the main window stays where it is; from the
-  note itself it goes back. The main window goes back, the note opens in its own window (window
+  the command palette. From the timeline and sidebar the main window stays where it is; if it shows
+  the note itself, it goes back to what it showed before (also when a note window opened it). The note opens in its own window (window
   title = note title). Each note has at most one window: if it is opened again (timeline, link,
   task, beside), its window comes to the front. Links and people in the note window open in the
   main window; "Open in main window" brings them back. Saving in the window reloads the timeline
@@ -425,7 +430,7 @@ preview the view says that sync is only available in the desktop app.
 - **Text that could not be saved on leaving** is offered with "Copy text" when the note or person is opened again. As long as
   nobody has copied it, the note or person cannot be deleted for good by answering such a question; the button is then there too.
   If copying fails, the text is shown in a field to select, and only then "Discard text" (with a confirmation) is offered.
-  The sentence says how long the text is still there: until quitting, in a note window until that window closes. "Open in main
+  The sentence says how long the text is still there: until quitting (which asks), in a note window until that window closes. "Open in main
   window" does not close the window while it has such text.
 - **Messages about it** float at the bottom of the main window and can be closed: one per new question (several at once:
   their number) with "View", and one saying how it ended ("Kept: …", "Permanently deleted: …"), with the reminder of what is

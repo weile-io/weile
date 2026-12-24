@@ -36,6 +36,7 @@ import {
   type SyncPeerView,
   type SyncStatus,
   type Task,
+  QuitQuestion,
 } from './types';
 
 interface PersonEntry {
@@ -74,7 +75,7 @@ const hasContent = (blocks: BlockJson[]): boolean =>
   blocks.some(
     (b) =>
       (Array.isArray(b.content) ? b.content.length > 0 : b.content != null) ||
-      (typeof b.props?.url === 'string' && b.props.url.startsWith('attachment:')) ||
+      (typeof b.props?.url === 'string' && b.props.url !== '') ||
       hasContent(b.children ?? []),
   );
 
@@ -170,7 +171,7 @@ export interface MemoryApiExtras {
   triggerQuickNote: (at: number) => void;
   triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'quit-question' | 'quit-cancelled' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
   /** Aufrufe von requestQuit/quitReady/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
@@ -474,6 +475,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     for (const b of new Uint8Array(bytes)) h = Math.imul(h ^ b, 16777619);
     return (h >>> 0).toString(16).padStart(8, '0').repeat(8);
   };
+  /** Der letzte Versuch zu beenden. */
+  let quitRound = 0;
   const subscribe = (event: string, h: (payload: string) => void) => {
     if (!handlers.has(event)) handlers.set(event, new Set());
     handlers.get(event)!.add(h);
@@ -811,6 +814,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       taskEditHandlers.add(handler);
       return () => taskEditHandlers.delete(handler);
     },
+    async documentMeta(id) {
+      return metaOf(get(id));
+    },
     async getDocument(id, opts) {
       const e = get(id);
       const heads = headsOf(e);
@@ -1068,12 +1074,13 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async focusDocWindow() {
       return false;
     },
+    async docWindowOpen() {
+      return false;
+    },
     async showInMain() {},
     onOpenInMain: () => () => {},
+    onDocWindowOpened: () => () => {},
     async setWindowTitle() {},
-    async notifyDocumentsChanged(id) {
-      emit('documents-changed', id);
-    },
     async discardIfEmpty(id) {
       const e = docs.get(id);
       if (!e || e.meta.deletedAt !== null || e.meta.title !== '' || e.everTitled) return false;
@@ -1132,6 +1139,15 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async quitReady(unsaved) {
       calls.push(`quitReady:${unsaved ? 'unsaved' : 'saved'}`);
     },
+    async quitQuestionShown(ask) {
+      calls.push(`quitQuestionShown:${ask}`);
+    },
+    async quitAnyway() {
+      calls.push('quitAnyway');
+    },
+    async cancelQuit() {
+      calls.push('cancelQuit');
+    },
     async autostartStatus() {
       return null;
     },
@@ -1150,7 +1166,10 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     onOpenTasks: (h) => subscribe('open-tasks', h),
     onBackgroundAsk: (h) => subscribe('background-ask', h),
     onWindowHidden: (h) => subscribe('window-hidden', h),
-    onQuitRequested: (h) => subscribe('quit-requested', h),
+    onQuitRequested: (h) => subscribe('quit-requested', (round) => h((quitRound = Number(round ?? 0)))),
+    // In Tests ist die Frage JSON, wie über die Brücke zum Backend.
+    onQuitQuestion: (h) => subscribe('quit-question', (q) => h(q ? (JSON.parse(q) as QuitQuestion) : null)),
+    onQuitCancelled: (h) => subscribe('quit-cancelled', (next) => h(next ? Number(next) : quitRound + 1)),
     async agentStatus() {
       return null;
     },
@@ -1338,6 +1357,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         people.delete(target.id);
       }
       arrived(target);
+    },
+    async syncReplaced(id) {
+      if (!noSync()) return [];
+      const replaced = review.conflicts(id).filter((v) => v.conflict.kind !== 'deleted').flatMap((v) => v.sides.map((s) => ({ ...s, target: v.conflict.target })));
+      return replaced.filter((s) => !s.current).map(({ target, uid, text }) => ({ target, uid, title: text }));
     },
     async syncAdoptedFrom({ kind, id }, over) {
       const from = (stamps: Stamps | undefined, heads: string | null) => [...(stamps?.values() ?? [])].filter((s) => s.by !== null && !knows(heads, s.at));

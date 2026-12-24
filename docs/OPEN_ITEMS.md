@@ -461,7 +461,7 @@ order; details in the sections named.
 - The property tests (150 and 60 seeds) take about 58 s serially in debug, close to the 60 s
   target; `WEILE_SYNC_SEEDS` adjusts.
 - **Spec 4.10/4.11: done in stage 3a** (union of `event_notes`, `mail_imports` and
-  `reminders_sent`, calendar subscriptions row-wise; ARCHITECTURE 6.21b). `event_notes` and
+  `reminders_sent`, calendar subscriptions row-wise; ARCHITECTURE 6.21b; since stage 4 every device reminds on its own). `event_notes` and
   `mail_imports.document_id` no longer have foreign keys, so hiding or purging a document no longer
   cascades. See 2l.
 - **Import cost grows with history (stage 3):** materializing parses every structure tree and
@@ -615,8 +615,7 @@ order; details in the sections named.
   vector (`vector_of`). With four devices an edit can therefore be deleted without its author ever seeing a question. Not
   changed; the confirmation says "possibly changes that have not arrived here yet".
 - **Text kept in a note window** is unknown to the main window (each window has its own memory): a deletion there is not held up
-  by it, and it is gone when that window closes. "Open in main window" keeps the window open then; closing it by its frame or
-  with "Close" in the note does not ask, like quitting.
+  by it, and it is gone when that window closes. "Open in main window" keeps the window open then; closing it asks first (UI.md 3a).
 - **Accepted (rulings):**
   - R13: a library used alternately by two installations loses its pairing at each change (2l).
   - R17: two equally new, never edited copies of a library share device ID and key. "Create new key"
@@ -690,22 +689,24 @@ order; details in the sections named.
   disconnecting, conflicts, deletion questions, note windows, attachments over a slow link, two notes for one
   appointment, the person page. **Nothing of it on Windows or macOS**, nor with a real input method (accents by holding a key,
   emoji, Chinese or Japanese) or over a real network: [SYNC_TESTING.md](SYNC_TESTING.md).
-- **Text can be lost on quitting (decide first):**
-  - *Failing save:* quitting while "Not saved – try again" is shown discards that text without asking, also text kept after
-    leaving a note (tried with a locked database). The same if a window does not answer within 5 s. Older behaviour; whether to
-    ask is a decision for the user. `finish_quit` (`background.rs`) knows the result of every window and is the place for it.
-    "Close" and the frame of a note window do not ask either.
-  - *Never seen as unsaved:* text in the open dialog "New task", a half-typed birthday, and what stands in an open field for a due date, a
-    link or a calendar address. Quitting waits only for a task or note whose creation has already begun. If the question is built,
-    such text should count for it.
+- **Quitting with unsaved text asks first** (ARCHITECTURE.md 6.8, UI.md 3a), and so does closing a note window. Tried on
+  Linux in the real app (locked database, frozen window, hidden main window, note window). Open:
+  - Not tried on Windows and macOS: whether the window with the question really comes to the front there, and the dialog of the
+    system that asks if no window can. On macOS it is not known what Escape does there (first button: "Keep Weile open").
+  - What stands in the open link field of the editor does not count. Text whose window crashed is unknown: the question says only
+    that the window does not respond.
+  - Copying in the question settles only text of the window that asks and that is kept nowhere else; other windows keep theirs.
+  - On X11 without a clipboard manager, copied text is gone once Weile quits: paste it elsewhere first.
+  - Logging out and shutting down do not ask (4a).
+  - Switching the library or restoring a backup is refused while a note window has text that cannot be saved.
   - Whether an input method hands over its text when the window loses the focus (`src/lib/quit.ts`) was only tested with
     simulated events.
   - Quitting waits for note windows (tried on Linux, 11 of 11 with text typed just before). On Windows and macOS (⌘Q comes from the
     menu there) not tried. Logging out, shutting down and the Dock menu do not take this path (4a).
-  - A save that never answers blocks the later ones, and the note window does not close.
+  - A save that never answers blocks the later ones. Quitting and closing the note window ask after 4 s then.
   - With "closing quits Weile", typing extremely fast (10 ms per key) and closing the window at once cut off the last 3 to 5
     characters (3 of 3 on Linux); at 30 to 60 ms per key nothing was missing (6 of 6).
-  - Importing dropped files counts as a running save: until a large import ends, quitting takes up to 5 s, the task list
+  - Importing dropped files counts as a running save: until a large import ends, quitting asks after 4 s, the task list
     does not load, and opening a note in a new window waits (read in the code, not tried).
   - If the file with the device ID cannot be written on exit and there is no error output, `eprintln!` in `library.rs`
     panics; whether that blocks exiting is untested. The same call sits in the threads for reminders, calendars and backups.
@@ -742,11 +743,36 @@ order; details in the sections named.
   note but not in the newest point (`document_at` goes by time); restoring that point removes it, its text stays in the point of the
   edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion. With clocks hours apart, the
   newest point can show a paragraph that was deleted (older behaviour, seen in a random test at 10 hours).
+- **Two windows, same line, in the normal app:** the text that was replaced stays marked as open, because there is nothing to choose
+  there. If sync is switched on in that library later, all of these appear at once as "changed in two places", even long after. Nothing
+  is lost, and choosing the text shown settles each one. Four collisions in one line leave four versions to choose from.
+- **Two windows, no message about replaced text:** once a line was deleted in one window while it was edited in the other, later collisions
+  in that line are not reported any more. The replaced text is in the history.
+- **"Open in new window" from another note window** while the main window could not save that note: the main window gives the note up and
+  no longer retries on its own. The text can be copied, and quitting still asks. Better would be to keep the note there until it is saved.
+- **An empty note can be discarded although it just got its own window:** new note, then a double click on "Open in new window", if both
+  answers arrive within a few milliseconds. Seen only in a test with simulated times; nothing typed is lost.
+- **Reminders:** once per device and due date. A build before stage 4 used afterwards on the same library, or a computer with
+  such a build that joins, reminds once more, in one collective message, because it does not know the new record of what was sent. The same after
+  restoring a backup from before the reminder, as always.
 - **Cost of deletions:** the sync status goes through every note and person ever deleted for good (`purge_questions` in
   `deletion.rs`), so it slows down as they add up: measured 54 ms with 1,000 of them, 217 ms with 4,000.
 - **Two versions of Weile in one group:** while one device still runs the build before stage 4, an open note there overwrites what
   arrives. Both must be updated before the same note is edited on both, and no device should be paired anew before that. Weile
   does not check it; SYNC_TESTING.md and the changelog say so.
+- **Blocks merged as a whole** (ARCHITECTURE 6.21a): if one device changes the type of a block and the other its text, and the two do not fit, one
+  version is shown and the other can be picked. They cannot be combined, not even a new colour with the other's text. If typing on
+  makes both fit again, the other version is offered with the text shown now (its own text stays in the history). A device that still runs an
+  older build shows such a block differently until it is updated.
+  If both devices change the type of the same block in turn, the versions to choose from pile up (9 at most in the random test);
+  one choice settles them all. A tick here and "turn into paragraph" there give two versions that look the same, because a
+  paragraph shows no tick.
+- **A choice the author does not know of yet:** a chosen text is replaced when the device that wrote it types on before
+  the choice has arrived there (random test, seed 53070312; older behaviour). The chosen text stays in the history.
+- **A block that cannot be loaded** is shown as a paragraph with its text. This stays so for a block whose conflict was already
+  settled by an older build: the update only merges again what is still open, and the library keeps the damaged form until type or text
+  of that block is edited. Restoring a point of the history that contains such a block writes the damaged form again. A picture that wrongly has text shows the text, not the picture;
+  its address stays in the library.
 - **Merging, technical:** an older build used in between on the same library leaves results of the old rules until the next import
   (`merge_rule` is already set). A device that joins gets a copy without it, so it merges again after its update. A repair can run although own requests are still open (`check.rs`; sent twice, nothing lost).
   Unchecked: whether a complete clone of a computer can pair with the original. Not measured: saves with an outdated mark without pairing. The comment
@@ -775,7 +801,7 @@ order; details in the sections named.
   between "being loaded" and "missing" without the reason. After adding a missing file again by hand, the hint stays until the
   note is reopened. Short hints keep empty lines on narrow screens; a much longer device name makes the hint grow.
 - **Notes for one appointment:** if the other note is renamed, its old title stays in the menu until the next message
-  about notes or calendars. `discard_if_empty` sends no message, so a discarded empty note stays listed until then.
+  about notes or calendars.
 - **Small things in the interface:** the buttons of the dialog jump at 400 px with long names; places of a person are ordered by the internal
   name of the field; printing shows the line "changed on two devices"; every write of an AI agent reloads the
   status (50 writes, 50 loads).
@@ -928,7 +954,7 @@ order; details in the sections named.
   file names as `libappindicator-sys` 0.10.0) and only logs one line; the panic remains caught as
   a fallback. Verified under Xvfb with and without the package installed.
 - **Quitting waits at most 5 s** for saving; if it takes longer (very large documents, hung
-  frontend), it quits anyway.
+  frontend), it asks (ARCHITECTURE.md 6.8). Logging out and shutting down never ask or wait longer than before.
 - **Snap/Flatpak:** single instance needs additional D-Bus permissions there (plugin docs). No
   such packages are built at the moment.
 

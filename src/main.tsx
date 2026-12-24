@@ -35,7 +35,9 @@ Promise.all([createApi(), windowKind()]).then(async ([api, kind]) => {
           onCloseRequested={(handler) => {
             let off: (() => void) | null = null;
             let gone = false;
-            void win.onCloseRequested(() => handler()).then((u) => (gone ? u() : (off = u)));
+            void win.onCloseRequested(async (e) => {
+              if (!(await handler())) e.preventDefault();
+            }).then((u) => (gone ? u() : (off = u)));
             return () => {
               gone = true;
               off?.();

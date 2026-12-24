@@ -76,9 +76,9 @@ describe('Hintergrund und Beenden', () => {
     const api = desktopApi({ enabled: true, asked: true });
     const order: string[] = [];
     const quit = api.quitReady;
-    api.quitReady = async (unsaved) => {
+    api.quitReady = async (...answer) => {
       order.push('quit');
-      return quit(unsaved);
+      return quit(...answer);
     };
     const off = registerFlusher(async () => {
       await new Promise((r) => setTimeout(r, 5));

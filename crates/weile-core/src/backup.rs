@@ -2,7 +2,9 @@
 //!
 //! - Sichern mit `VACUUM INTO`: konsistenter Schnappschuss auch der laufenden Datenbank, ohne die
 //!   WAL-Datei getrennt mitkopieren zu müssen. Jede Sicherung wird danach mit
-//!   `PRAGMA integrity_check` geprüft; eine fehlerhafte wird gelöscht und gemeldet.
+//!   `PRAGMA integrity_check` geprüft; eine fehlerhafte wird gelöscht und gemeldet. Bis dahin heißt sie
+//!   `….db.tmp` und steht in keiner Liste: Wird Weile mitten darin beendet, bleibt nur diese Datei liegen
+//!   und wird später aufgeräumt.
 //! - Dateiname `weile-JJJJ-MM-TT_hhmmssZ-<anlass>-<dev8>.db` (UTC), damit die Liste ohne Datenbank
 //!   auskommt und sich nach Namen sortieren lässt. `<dev8>` sind die letzten 8 Hex-Zeichen der
 //!   Gerätekennung ohne Bindestriche (bei UUID v7 der Zufallsteil, der Anfang ist ein Zeitstempel); so überschreiben sich zwei Geräte im selben Ordner nicht und
@@ -115,6 +117,7 @@ pub fn create(
     device: &str,
 ) -> Result<BackupInfo> {
     std::fs::create_dir_all(dir)?;
+    remove_stale_tmp(dir);
     let tag = device_tag(device);
     let dev = if tag.is_empty() {
         String::new()
@@ -128,18 +131,17 @@ pub fn create(
         path = dir.join(format!("{base}-{n}.db"));
         n += 1;
     }
-    let target = path.to_str().ok_or_else(|| {
-        Error::Invalid(tr!(
-            "Pfad ist kein gültiges UTF-8: {}",
-            "Path is not valid UTF-8: {}",
-            path.display()
-        ))
+    place(&path, |tmp| {
+        let target = tmp.to_str().ok_or_else(|| {
+            Error::Invalid(tr!(
+                "Pfad ist kein gültiges UTF-8: {}",
+                "Path is not valid UTF-8: {}",
+                path.display()
+            ))
+        })?;
+        conn.execute("VACUUM INTO ?1", [target])?;
+        Ok(())
     })?;
-    conn.execute("VACUUM INTO ?1", [target])?;
-    if let Err(e) = verify(&path) {
-        let _ = std::fs::remove_file(&path);
-        return Err(e);
-    }
     info(&path).ok_or_else(|| {
         Error::Invalid(tr!(
             "Backup nicht lesbar: {}",
@@ -147,6 +149,75 @@ pub fn create(
             path.display()
         ))
     })
+}
+
+/// Lässt `write` die Sicherung `path` unter einem Namen schreiben, den [`list`] nicht kennt, und benennt sie erst um, wenn
+/// sie geprüft ist.
+pub(crate) fn place(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    via_tmp(path, |tmp| {
+        write(tmp)?;
+        verify(tmp)?;
+        // Sonst steht nach einem Stromausfall womöglich der Name da, aber nicht der Inhalt. Nicht jeder Ordner kann das.
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(tmp)
+            .and_then(|f| f.sync_all());
+        Ok(())
+    })
+}
+
+/// Schreibt `path` über `<path>.tmp`. Scheitert etwas, bleibt davon nichts liegen, auch kein Journal von SQLite.
+pub(crate) fn via_tmp(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let with = |end: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(end);
+        PathBuf::from(name)
+    };
+    let tmp = with(".tmp");
+    let done = write(&tmp).and_then(|()| Ok(patiently(|| std::fs::rename(&tmp, path))?));
+    if done.is_err() {
+        for rest in [tmp, with(".tmp-journal")] {
+            let _ = std::fs::remove_file(rest);
+        }
+    }
+    done
+}
+
+/// Unter Windows hält ein Virenscanner oder Cloud-Dienst eine neue Datei gern kurz fest, und das Umbenennen scheitert.
+fn patiently(mut attempt: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..5 {
+        if attempt().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    attempt()
+}
+
+/// So alt muss eine liegengebliebene Teildatei sein, bevor sie gelöscht wird: Eine jüngere schreibt
+/// vielleicht gerade ein anderer Rechner in denselben Ordner.
+const STALE_TMP: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Ist `path` eine alte, liegengebliebene Teildatei?
+pub(crate) fn is_stale_tmp(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= STALE_TMP)
+}
+
+/// Entfernt alte Reste abgebrochener Sicherungen (`weile-….db.tmp`, auch mit dem Journal von SQLite). Fremde Dateien
+/// bleiben, Fehler werden übergangen.
+pub(crate) fn remove_stale_tmp(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let ours = name.starts_with(PREFIX)
+            && (name.ends_with(".db.tmp") || name.ends_with(".db.tmp-journal"));
+        if ours && is_stale_tmp(&e.path()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Prüft eine Sicherung: `integrity_check` muss „ok“ melden, und es muss eine Weile-Datenbank
@@ -825,5 +896,24 @@ mod tests {
             10
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renaming_is_tried_again_for_a_moment() {
+        let mut left = 3;
+        let mut attempt = || {
+            left -= 1;
+            match left {
+                0 => Ok(()),
+                _ => Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            }
+        };
+        assert!(patiently(&mut attempt).is_ok());
+        let mut tries = 0;
+        let held = patiently(|| {
+            tries += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        assert_eq!((held.is_err(), tries), (true, 6));
     }
 }

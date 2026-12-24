@@ -42,6 +42,74 @@ fn flatten_into(blocks: &[Block], flat: &mut Vec<FlatBlock>) -> Vec<StructureNod
         .collect()
 }
 
+/// Was in einem Block steht. Namen wie `content` in den Block-Arten von BlockNote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentKind {
+    /// Text mit Links, Tags, Erwähnungen usw.
+    Inline,
+    /// Nur Text, ohne Auszeichnung.
+    Plain,
+    Table,
+    None,
+}
+
+/// Alle Block-Arten des Editors (`src/editor/schema.tsx`). `testdata/block_content.json` hält diese Liste, die in
+/// `src/lib/blockContent.ts` und den Editor selbst zusammen.
+pub const BLOCK_CONTENT: &[(&str, ContentKind)] = &[
+    ("paragraph", ContentKind::Inline),
+    ("heading", ContentKind::Inline),
+    ("quote", ContentKind::Inline),
+    ("bulletListItem", ContentKind::Inline),
+    ("numberedListItem", ContentKind::Inline),
+    ("checkListItem", ContentKind::Inline),
+    ("toggleListItem", ContentKind::Inline),
+    ("codeBlock", ContentKind::Plain),
+    ("table", ContentKind::Table),
+    ("divider", ContentKind::None),
+    ("image", ContentKind::None),
+    ("video", ContentKind::None),
+    ("audio", ContentKind::None),
+    ("file", ContentKind::None),
+    ("pdf", ContentKind::None),
+    ("textFile", ContentKind::None),
+];
+
+const INLINE_TYPES: &[&str] = &[
+    "text",
+    "link",
+    "docLink",
+    "personMention",
+    "tag",
+    "due",
+    "status",
+];
+
+pub(crate) fn content_kind(kind: &str) -> Option<ContentKind> {
+    let found = BLOCK_CONTENT.iter().find(|(k, _)| *k == kind);
+    found.map(|(_, holds)| *holds)
+}
+
+/// Zeigt ein Block der Art `kind` den ganzen Inhalt `content` (`null`: keiner)? Sonst kann der Editor ihn nicht laden,
+/// oder es ginge etwas verloren. Eine unbekannte Art, etwa aus einer neueren Fassung von Weile, passt zu nichts.
+pub fn fits(kind: &str, content: &Value) -> bool {
+    let Some(holds) = content_kind(kind) else {
+        return false;
+    };
+    let type_of = |v: &Value| v.get("type").and_then(Value::as_str).map(str::to_string);
+    let all = |ok: &dyn Fn(&Value) -> bool| content.as_array().is_some_and(|l| l.iter().all(ok));
+    match holds {
+        ContentKind::Inline => {
+            all(&|i| type_of(i).is_some_and(|t| INLINE_TYPES.contains(&t.as_str())))
+        }
+        ContentKind::Plain => all(&|i| {
+            let styles = i.get("styles").and_then(Value::as_object);
+            type_of(i).as_deref() == Some("text") && styles.is_none_or(|s| s.is_empty())
+        }),
+        ContentKind::Table => type_of(content).as_deref() == Some("tableContent"),
+        ContentKind::None => content.is_null(),
+    }
+}
+
 /// Setzt aus Struktur und Inhalten wieder einen Block-Baum zusammen.
 /// IDs ohne Inhalt werden samt ihrer Kinder übersprungen, die Kinder rücken eine Ebene hoch.
 pub fn assemble(structure: &[StructureNode], contents: &HashMap<String, FlatBlock>) -> Vec<Block> {
@@ -478,6 +546,8 @@ pub fn truncate(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use serde_json::json;
 
@@ -489,6 +559,27 @@ mod tests {
             content: Some(json!([{"type": "text", "text": text, "styles": {}}])),
             children,
         }
+    }
+
+    /// Dieselbe Datei prüft `src/editor/blockContent.test.ts` gegen den Editor: Eine neue Block-Art fällt hier auf.
+    #[test]
+    fn fits_knows_every_block_of_the_editor() {
+        let file: Value =
+            serde_json::from_str(include_str!("../../../testdata/block_content.json")).unwrap();
+        let name = |k: ContentKind| format!("{k:?}").to_lowercase();
+        let here: BTreeMap<_, _> = BLOCK_CONTENT
+            .iter()
+            .map(|(k, holds)| (k.to_string(), json!(name(*holds))))
+            .collect();
+        assert_eq!(json!(here), file["blocks"]);
+        assert_eq!(json!(INLINE_TYPES), file["inline"]);
+        for (kind, holds) in BLOCK_CONTENT {
+            for c in file["contents"].as_array().unwrap() {
+                let expected = c["fits"].as_array().unwrap().contains(&json!(name(*holds)));
+                assert_eq!(fits(kind, &c["content"]), expected, "{kind}: {}", c["name"]);
+            }
+        }
+        assert!(!fits("ausDerZukunft", &json!([])));
     }
 
     #[test]

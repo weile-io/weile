@@ -30,7 +30,11 @@ function rawOf(base: EditBase, b: BlockJson): BlockJson {
     if (key in now) props[key] = now[key];
     else delete props[key];
   }
-  return { ...raw, type: b.type, props, content: same(before.content, b.content) ? raw.content : b.content, children: b.children };
+  // Gezeigt wird vielleicht nur sein Text (`editor/loadable`): Art und Inhalt gehen erst zusammen in die Bibliothek, wenn hier
+  // eines davon geändert wurde.
+  const untouched = same([before.type, before.content], [b.type, b.content]);
+  const content = untouched || (raw.type === before.type && same(before.content, b.content)) ? raw.content : b.content;
+  return { ...raw, type: untouched ? raw.type : b.type, props, content, children: b.children };
 }
 
 /** Was `saveDocument` bekommt, wenn der Editor `blocks` zeigt. */

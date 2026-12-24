@@ -1,5 +1,6 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { t } from '../i18n';
+import { registerDraft } from '../lib/pendingSaves';
 import { formatDue, formatLong, parseDue, type Due } from '../lib/time';
 
 interface Props {
@@ -23,6 +24,9 @@ const QUICK: [string, string][] = [
 export function DuePicker({ value, now, onApply, onRemove, onCancel }: Props) {
   const inputId = useId();
   const [text, setText] = useState('');
+  const draft = useRef('');
+  draft.current = text;
+  useEffect(() => registerDraft(() => (draft.current.trim() ? { title: t('Fälligkeit'), text: draft.current } : null)), []);
   const parsed = text ? parseDue(text, now()) : null;
   const apply = (due: Due | null) => due && onApply(due);
   const describe = (d: Due) => (d.allDay ? t('{day} (ganztägig)', { day: formatDue(d, now()) }) : formatLong(d.at));

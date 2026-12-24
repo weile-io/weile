@@ -155,13 +155,23 @@ fn app_with(env: Env, net: Net) -> App {
             .invoke_handler(tauri::generate_handler![
                 crate::library_generation,
                 crate::create_document,
+                crate::create_topic,
                 crate::save_document,
                 crate::get_document,
                 crate::restore_version,
                 crate::set_title,
                 crate::trash,
                 crate::restore,
+                crate::set_kind,
+                crate::set_anchor,
+                crate::restore_block,
+                crate::purge,
+                crate::empty_trash,
+                crate::discard_if_empty,
+                crate::purge_person,
+                crate::doc_window_open,
                 crate::create_person,
+                crate::import_people,
                 crate::get_person,
                 crate::update_person,
                 crate::trash_person,
@@ -174,6 +184,7 @@ fn app_with(env: Env, net: Net) -> App {
                 crate::open_doc_window,
                 crate::show_in_main,
                 super::super::sync_conflicts,
+                super::super::sync_replaced,
                 super::super::sync_resolve_conflict,
                 super::super::sync_questions,
                 super::super::sync_answer_question,
@@ -911,6 +922,235 @@ async fn the_trash_reports_a_changed_number_of_conflicts() {
     .unwrap_err();
     assert_eq!(*reported.lock().unwrap(), 4);
     assert_eq!(*events.lock().unwrap(), 2);
+}
+
+fn line(text: &str) -> Vec<weile_core::Block> {
+    let content = serde_json::json!([{"type": "text", "text": text, "styles": {}}]);
+    let block = serde_json::json!({"id": "a", "type": "paragraph", "props": {}, "content": content, "children": []});
+    vec![serde_json::from_value(block).unwrap()]
+}
+
+/// Was ein Fenster an einer Notiz oder Person ändert, erfahren alle anderen, auch ohne Abgleich; es selbst nicht.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_windows_learn_of_every_change() {
+    use serde_json::json;
+    let _one = mail::ONE_TEST.lock().await;
+    let b = app_with(Env::Prod, local());
+    let args = json!({"tz": TZ, "anchorAt": null});
+    let doc = b
+        .invoke("create_document", args, Some(b.generation()))
+        .unwrap();
+    let id = doc["id"].as_str().unwrap();
+    let note = format!("doc-{id}");
+    let library = Some(b.generation());
+    b.invoke_in(&note, "library_generation", json!({}), None)
+        .unwrap();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    for label in ["main", &note] {
+        let heard = heard.clone();
+        let window = b.handle.get_webview_window(label).unwrap();
+        let name = label.split('-').next().unwrap().to_string();
+        window.listen(agent::EVENT_CHANGED, move |e| {
+            let id: String = serde_json::from_str(e.payload()).unwrap();
+            heard.lock().unwrap().push((name.clone(), id));
+        });
+    }
+    let told = || std::mem::take(&mut *heard.lock().unwrap());
+    let to = |window: &str, id: &str| vec![(window.to_string(), id.to_string())];
+    let person =
+        json!({"data": PersonData { first_name: "Erika".into(), ..PersonData::default() }});
+    let person = b.invoke("create_person", person, library).unwrap();
+    let person = person["id"].as_str().unwrap();
+    assert_eq!(told(), to("doc", person));
+    // Auch Neues, aus jedem Fenster. Mehrere Personen auf einmal: eine Meldung, und keine, wenn keine dazukam.
+    for (cmd, args) in [
+        ("create_document", json!({"tz": TZ, "anchorAt": null})),
+        ("create_topic", json!({"tz": TZ, "title": "Garten"})),
+        ("create_person", json!({"data": {"firstName": "Max"}})),
+    ] {
+        let new = b.invoke_in(&note, cmd, args, library).unwrap();
+        assert_eq!(told(), to("main", new["id"].as_str().unwrap()), "{cmd}");
+    }
+    let people = json!({"people": [{"firstName": "Ada"}, {"firstName": "Grace"}]});
+    for want in [to("main", ""), vec![]] {
+        b.invoke_in(&note, "import_people", people.clone(), library)
+            .unwrap();
+        assert_eq!(told(), want);
+    }
+
+    let save = |window: &str, text: &str| {
+        let args = json!({"id": id, "blocks": line(text), "base": null});
+        b.invoke_in(window, "save_document", args, library).unwrap()
+    };
+    save("main", "eins");
+    assert_eq!(told(), to("doc", id));
+    save(&note, "zwei");
+    assert_eq!(told(), to("main", id));
+    // Nichts zu schreiben: Es gibt nichts zu melden.
+    save(&note, "zwei");
+    assert_eq!(told(), []);
+
+    let at = b.store().lock().unwrap().history(id).unwrap()[0].at;
+    let block = "a";
+    let versions = b.store().lock().unwrap().block_history(id, block).unwrap();
+    let mut data = b.invoke("get_person", json!({"id": person}), None).unwrap();
+    data["note"] = "neu".into();
+    for (cmd, args, id) in [
+        ("set_title", json!({"id": id, "title": "Neu"}), id),
+        ("set_anchor", json!({"id": id, "anchorAt": 1, "tz": TZ}), id),
+        ("set_kind", json!({"id": id, "kind": "topic"}), id),
+        ("restore_version", json!({"id": id, "at": at}), id),
+        (
+            "restore_block",
+            json!({"id": id, "versionId": versions[0].version_id}),
+            id,
+        ),
+        ("trash", json!({"id": id}), id),
+        ("restore", json!({"id": id}), id),
+        ("trash", json!({"id": id}), id),
+        ("purge", json!({"id": id}), id),
+        ("empty_trash", json!({}), ""),
+        ("update_person", json!({"id": person, "data": data}), person),
+        ("trash_person", json!({"id": person}), person),
+        ("restore_person", json!({"id": person}), person),
+        ("trash_person", json!({"id": person}), person),
+        ("purge_person", json!({"id": person}), person),
+    ] {
+        b.invoke(cmd, args, library).unwrap();
+        assert_eq!(told(), to("doc", id), "{cmd}");
+    }
+    // Gescheitert oder nichts verworfen: keine Meldung.
+    b.invoke("trash", json!({"id": "fehlt"}), library)
+        .unwrap_err();
+    let args = json!({"tz": TZ, "anchorAt": null});
+    let empty = b.invoke("create_document", args, library).unwrap();
+    let empty = empty["id"].as_str().unwrap();
+    assert_eq!(told(), to("doc", empty));
+    for want in [to("main", empty), vec![]] {
+        b.invoke_in(&note, "discard_if_empty", json!({"id": empty}), library)
+            .unwrap();
+        assert_eq!(told(), want);
+    }
+}
+
+/// Ob eine Notiz ihr eigenes Fenster hat, lässt sich fragen, ohne es nach vorn zu holen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn knows_which_notes_have_a_window() {
+    let _one = mail::ONE_TEST.lock().await;
+    let b = app(TestHooks::default());
+    let open = |id: &str| b.invoke("doc_window_open", serde_json::json!({"id": id}), None);
+    assert_eq!(open("abc").unwrap(), false);
+    b.invoke_in("doc-abc", "library_generation", serde_json::json!({}), None)
+        .unwrap();
+    assert_eq!(open("abc").unwrap(), true);
+    assert_eq!(open("abd").unwrap(), false);
+    open("../x").unwrap_err();
+}
+
+/// Öffnet ein Notizfenster eine andere Notiz in einem eigenen Fenster, erfährt es das Hauptfenster: Es zeigt sie dann
+/// nicht mehr. Öffnet es sie selbst, weiß es das schon.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_main_window_learns_of_a_window_opened_elsewhere() {
+    let _one = mail::ONE_TEST.lock().await;
+    let b = app(TestHooks::default());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let told = heard.clone();
+    b.main.listen(crate::windows::EVENT_DOC_WINDOW, move |e| {
+        let id: String = serde_json::from_str(e.payload()).unwrap();
+        told.lock().unwrap().push(id);
+    });
+    let library = Some(b.generation());
+    let open = |window: &str, id: &str| {
+        let args = serde_json::json!({"id": id});
+        b.invoke_in(window, "open_doc_window", args, library)
+    };
+    open("main", "abc").unwrap();
+    assert!(heard.lock().unwrap().is_empty());
+    open("doc-abc", "../x").unwrap_err();
+    assert!(heard.lock().unwrap().is_empty());
+    open("doc-abc", "abd").unwrap();
+    assert_eq!(*heard.lock().unwrap(), ["abd"]);
+}
+
+/// In PROD gibt es keine Wahl zwischen Fassungen: Dort sagt `sync_replaced`, was ersetzt wurde, sonst nichts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_choice_replaced_versions_are_named() {
+    use serde_json::json;
+    let _one = mail::ONE_TEST.lock().await;
+    for env in [Env::Prod, Env::Test] {
+        let b = app_with(env, local());
+        let library = Some(b.generation());
+        let args = json!({"tz": TZ, "title": "Alt"});
+        let doc = b.invoke("create_topic", args, library).unwrap();
+        let id = doc["id"].as_str().unwrap();
+        let args = json!({"id": id, "blocks": line("Einkauf:"), "base": null});
+        b.invoke("save_document", args, library).unwrap();
+        let loaded = b.invoke("get_document", json!({"id": id}), None).unwrap();
+        let block = loaded["blocks"][0].clone();
+        let mark = &loaded["heads"]["blocks"][block["id"].as_str().unwrap()];
+        for (window, text) in [("main", "Milch"), ("doc-x", "Eier")] {
+            let edited = json!([{"id": block["id"], "heads": mark, "before": block}]);
+            let meta = &loaded["heads"]["meta"];
+            let base = json!({"meta": meta, "structure": null, "edited": edited, "removed": []});
+            let args = json!({"id": id, "blocks": line(text), "base": base});
+            b.invoke_in(window, "save_document", args, library).unwrap();
+            let base = json!({"before": "Alt", "heads": meta});
+            let args = json!({"id": id, "title": text, "base": base});
+            b.invoke_in(window, "set_title", args, library).unwrap();
+        }
+        let open = b.store().lock().unwrap().conflict_views(Some(id)).unwrap();
+        assert_eq!(open.len(), 2);
+        let replaced = b.invoke("sync_replaced", json!({"id": id}), None).unwrap();
+        let shown = b.invoke("sync_conflicts", json!({"objectId": id}), None);
+        let shown = shown.unwrap().as_array().unwrap().len();
+        if env == Env::Test {
+            assert_eq!((replaced, shown), (json!([]), 2));
+            continue;
+        }
+        let uid = |n: usize| open[n].sides[1].uid.clone();
+        let title = json!({"target": "title", "uid": uid(0), "title": open[0].sides[1].text});
+        let text = json!({"target": block["id"], "uid": uid(1), "title": null});
+        let mut replaced = replaced.as_array().unwrap().clone();
+        replaced.sort_by_key(|r| r["title"].is_null());
+        assert_eq!((replaced, shown), (vec![title, text], 0));
+    }
+}
+
+/// Ein Fenster löscht eine Zeile, das andere ändert sie: Sie bleibt, wie sie geändert wurde. Ersetzt wurde nichts, und
+/// verschwunden ist auch nichts. Gleichzeitig Geändertes in einer anderen Zeile wird trotzdem genannt.
+#[test]
+fn a_line_that_stays_was_not_replaced() {
+    use serde_json::json;
+    for edit_first in [true, false] {
+        let lines = json!([para("a", "eins"), para("b", "zwei"), para("c", "drei")]);
+        let x = shared_in(Env::Prod, lines);
+        let loaded = x.load();
+        let structure = &loaded["heads"]["structure"];
+        let edit = || {
+            let sent = json!([para("a", "eins"), para("b", "zwei B"), para("c", "drei B")]);
+            let both = vec![edited(&loaded, "b"), edited(&loaded, "c")];
+            x.save(sent, base(&loaded, both));
+        };
+        let delete = || {
+            let mut b = base(&loaded, vec![edited(&loaded, "c")]);
+            b["removed"] = json!([edited(&loaded, "b")]);
+            b["structure"] = structure.clone();
+            x.save(json!([para("a", "eins"), para("c", "drei C")]), b);
+        };
+        if edit_first {
+            edit();
+            delete();
+        } else {
+            delete();
+            edit();
+        }
+        assert_eq!(x.load()["blocks"][1], para("b", "zwei B"));
+        assert_eq!(x.conflicts(), 2);
+        let replaced = x.call("sync_replaced", json!({"id": x.id})).unwrap();
+        let targets: Vec<_> = replaced.as_array().unwrap().iter().collect();
+        assert_eq!(targets.len(), 1, "{targets:?}");
+        assert_eq!(targets[0]["target"], "c");
+    }
 }
 
 /// Ruft den Befehl auf; danach wissen es alle Fenster: Person `""`, Notiz ihre Kennung.

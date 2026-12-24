@@ -3,6 +3,10 @@
 //! Je Feld zählt nicht, welcher Kopf einen Wert trägt, sondern welche Version ihn eingeführt hat
 //! (ihr „Anspruch“). Eine Version, die ein Feld nicht anfasst, trägt nur die Ansprüche ihrer Basen
 //! weiter. So wirkt ein bloß mitgeschriebener Wert nie wie eine neue Änderung.
+//!
+//! **Blöcke im Ganzen:** Passt danach ein Inhalt nicht zur Art des Blocks (Tabelle auf dem einen Gerät, Text auf dem
+//! anderen), im Ergebnis oder in einer Fassung, die zur Wahl stünde, gilt der Block als ein einziges Feld: Die späteste
+//! Fassung gilt ganz, jede andere steht ganz zur Wahl.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +15,7 @@ use serde_json::Value;
 
 use super::dag::{ancestors, by_uid, ByUid, VersionNode};
 use super::log::ChangeKind;
+use crate::blocks::{self, ContentKind};
 use crate::Result;
 
 pub(crate) type Fields = BTreeMap<String, Value>;
@@ -58,6 +63,30 @@ pub(crate) fn chosen(shown: &Fields, conflicts: &[FieldConflict], uid: &str) -> 
         };
     }
     fields
+}
+
+/// Passt alles in diesem Block zu seiner Art? Neben dem Inhalt auch, was nur ein Datei-Block zeigt: Ein neues Bild in
+/// einem Absatz wäre nicht mehr zu sehen. Dokumente und Personen haben keine Art.
+fn fits(fields: &Fields) -> bool {
+    let Some(kind) = fields.get("type").and_then(Value::as_str) else {
+        return true;
+    };
+    let empty = |key: &&str| fields.get(*key).is_none_or(|v| v == "");
+    let file = blocks::content_kind(kind) == Some(ContentKind::None) && kind != "divider";
+    (file || FILE_PROPS.iter().all(empty))
+        && blocks::fits(kind, fields.get("content").unwrap_or(&Value::Null))
+}
+
+const FILE_PROPS: [&str; 3] = ["props.url", "props.name", "props.caption"];
+
+/// Wie `fits`; was in einer der Fassungen `authored` schon so zusammensteht, gilt auch: Das schrieb jemand so, etwa in
+/// einer Block-Art, die diese Fassung von Weile nicht kennt.
+pub(crate) fn fits_as<'f>(fields: &Fields, authored: impl IntoIterator<Item = &'f Fields>) -> bool {
+    let same = |a: &Fields| {
+        let mut keys = ["type", "content"].into_iter().chain(FILE_PROPS);
+        keys.all(|k| a.get(k) == fields.get(k))
+    };
+    fits(fields) || authored.into_iter().any(same)
 }
 
 /// Was eine Konfliktzeile für `conflicts` neben `winner` zur Wahl stellt: von allen Köpfen, deren Wahl dasselbe
@@ -399,6 +428,11 @@ impl<'a> Origins<'a> {
         self.fields[c.by].get(key)
     }
 
+    /// Die Version, die den Anspruch trägt, im Ganzen.
+    fn whole(&self, c: Claim) -> &Fields {
+        &self.fields[c.by]
+    }
+
     fn index(&self, head: &VersionNode) -> usize {
         self.zone
             .nodes
@@ -447,6 +481,16 @@ impl<'a> Origins<'a> {
     /// aufsetzt (rückgängig, neu geschrieben), gibt jedes Feld selbst ein. Neben einer lebenden Basis zählt sie
     /// gar nicht (`ended_deletions`).
     fn claims(&self, key: &str) -> Vec<BTreeSet<Claim>> {
+        self.claims_on(|i| self.fields[i].get(key))
+    }
+
+    /// Ansprüche auf den Block als Ganzes, nach denselben Regeln.
+    fn claims_on_whole(&self) -> Vec<BTreeSet<Claim>> {
+        self.claims_on(|i| &self.fields[i])
+    }
+
+    /// `value`: worum es geht, je Version.
+    fn claims_on<T: PartialEq>(&self, value: impl Fn(usize) -> T) -> Vec<BTreeSet<Claim>> {
         let mut all: Vec<BTreeSet<Claim>> = Vec::with_capacity(self.fields.len());
         for (i, bases) in self.zone.bases.iter().enumerate() {
             if self.zone.deleted[i] {
@@ -459,11 +503,11 @@ impl<'a> Origins<'a> {
                 all.push(own(i));
                 continue;
             }
-            let value = self.fields[i].get(key);
+            let own_value = value(i);
             let w = self.winning(&passed);
-            all.push(if passed.iter().all(|c| self.value(*c, key) == value) {
+            all.push(if passed.iter().all(|c| value(c.by) == own_value) {
                 passed
-            } else if self.value(w, key) == value {
+            } else if value(w.by) == own_value {
                 // Strittig, und übernommen ist der geltende Wert: nichts geändert.
                 own(w.rank)
             } else {
@@ -473,23 +517,70 @@ impl<'a> Origins<'a> {
         all
     }
 
-    /// Führt die Köpfe `heads` (Startversionen des Bereichs) zusammen. Je Feld: alle offenen
-    /// Ansprüche auf denselben Wert → dieser; sonst gilt der späteste, und es gibt einen Konflikt.
-    pub(crate) fn merge(&self, heads: &[&VersionNode]) -> (Fields, Vec<FieldConflict>) {
-        let heads: Vec<usize> = (0..self.fields.len())
+    /// Die Köpfe `heads` (Startversionen des Bereichs) im Bereich, Basen vor ihren Nachfolgern.
+    fn indices(&self, heads: &[&VersionNode]) -> Vec<usize> {
+        (0..self.fields.len())
             .filter(|i| heads.iter().any(|h| h.uid == self.zone.nodes[*i].uid))
-            .collect();
+            .collect()
+    }
+
+    /// Die offenen Ansprüche der Köpfe, der geltende und der späteste Kopf, der ihn trägt.
+    fn decide(
+        &self,
+        heads: &[usize],
+        claims: &[BTreeSet<Claim>],
+    ) -> (BTreeSet<Claim>, Claim, &'a VersionNode) {
+        let all = heads.iter().flat_map(|h| claims[*h].iter().copied());
+        let open = self.prune(all.collect());
+        let w = self.winning(&open);
+        let winner = heads
+            .iter()
+            .filter(|h| claims[**h].contains(&w))
+            .map(|h| self.zone.nodes[*h])
+            .max_by(|a, b| a.order_key().cmp(&b.order_key()))
+            .expect("ein Kopf trägt den Anspruch");
+        (open, w, winner)
+    }
+
+    /// Führt die Köpfe `heads` (Startversionen des Bereichs) zusammen: Feld für Feld, oder im Ganzen, wenn dabei etwas
+    /// nicht zusammenpasst.
+    pub(crate) fn merge(&self, heads: &[&VersionNode]) -> (Fields, Vec<FieldConflict>) {
+        let heads = self.indices(heads);
+        let free = self.merge_fields(&heads);
+        if self.holds(&heads, &free) {
+            free
+        } else {
+            self.merge_whole(&heads)
+        }
+    }
+
+    /// Gilt für die Köpfe `heads` der Block im Ganzen?
+    pub(crate) fn is_whole(&self, heads: &[&VersionNode]) -> bool {
+        let heads = self.indices(heads);
+        !self.holds(&heads, &self.merge_fields(&heads))
+    }
+
+    /// Passt in dem Ergebnis `merged`, und was auch immer davon gewählt wird, der Inhalt zur Art? Was ein Kopf selbst so
+    /// enthält, bleibt gültig: Das schrieb jemand zusammen.
+    fn holds(&self, heads: &[usize], (merged, conflicts): &(Fields, Vec<FieldConflict>)) -> bool {
+        let ok = |f: &Fields| fits_as(f, heads.iter().map(|h| &self.fields[*h]));
+        let picks = conflicts
+            .iter()
+            .flat_map(|c| c.others.keys().chain([&c.winner]));
+        ok(merged)
+            && picks
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .all(|uid| ok(&chosen(merged, conflicts, uid)))
+    }
+
+    /// Je Feld: alle offenen Ansprüche auf denselben Wert → dieser; sonst gilt der späteste, und es gibt einen Konflikt.
+    fn merge_fields(&self, heads: &[usize]) -> (Fields, Vec<FieldConflict>) {
         let mut merged = Fields::new();
         let mut conflicts = Vec::new();
         for key in self.keys() {
             let claims = self.claims(key);
-            let open = self.prune(
-                heads
-                    .iter()
-                    .flat_map(|h| claims[*h].iter().copied())
-                    .collect(),
-            );
-            let w = self.winning(&open);
+            let (open, w, winner) = self.decide(heads, &claims);
             let value = self.value(w, key);
             if let Some(v) = value {
                 merged.insert(key.clone(), v.clone());
@@ -497,17 +588,13 @@ impl<'a> Origins<'a> {
             if open.iter().all(|c| self.value(*c, key) == value) {
                 continue;
             }
-            let node = |h: &usize| self.zone.nodes[*h];
-            let winner = heads
-                .iter()
-                .filter(|h| claims[**h].contains(&w))
-                .map(node)
-                .max_by(|a, b| a.order_key().cmp(&b.order_key()))
-                .expect("ein Kopf trägt den Anspruch");
             let others = heads
                 .iter()
                 .filter(|h| self.fields[**h].get(key) != value && !claims[**h].is_disjoint(&open))
-                .map(|h| (node(h).uid.clone(), self.fields[*h].get(key).cloned()))
+                .map(|h| {
+                    let uid = self.zone.nodes[*h].uid.clone();
+                    (uid, self.fields[*h].get(key).cloned())
+                })
                 .collect();
             conflicts.push(FieldConflict {
                 field: key.clone(),
@@ -515,6 +602,35 @@ impl<'a> Origins<'a> {
                 value: value.cloned(),
                 others,
             });
+        }
+        (merged, conflicts)
+    }
+
+    /// Alle Felder als eines: Die späteste Fassung gilt, wie sie ist. Strittig ist jedes Feld, in dem eine andere mit
+    /// offenem Anspruch abweicht; wer sie wählt, bekommt so genau sie (`chosen`).
+    fn merge_whole(&self, heads: &[usize]) -> (Fields, Vec<FieldConflict>) {
+        let claims = self.claims_on_whole();
+        let (open, w, winner) = self.decide(heads, &claims);
+        let merged = self.whole(w).clone();
+        let mut conflicts = Vec::new();
+        for key in self.keys() {
+            let value = merged.get(key);
+            let others: BTreeMap<String, Option<Value>> = heads
+                .iter()
+                .filter(|h| !claims[**h].is_disjoint(&open) && self.fields[**h].get(key) != value)
+                .map(|h| {
+                    let uid = self.zone.nodes[*h].uid.clone();
+                    (uid, self.fields[*h].get(key).cloned())
+                })
+                .collect();
+            if !others.is_empty() {
+                conflicts.push(FieldConflict {
+                    field: key.clone(),
+                    winner: winner.uid.clone(),
+                    value: value.cloned(),
+                    others,
+                });
+            }
         }
         (merged, conflicts)
     }
@@ -529,6 +645,24 @@ impl<'a> Origins<'a> {
         replaced: impl Fn(Option<&Value>) -> bool,
     ) -> Vec<&'h VersionNode> {
         let claims = self.claims(key);
+        self.carriers_of(heads, &claims, |c| replaced(self.value(c, key)))
+    }
+
+    /// Dasselbe, wenn der Block im Ganzen gilt: Abzulösen ist, wer genau die Fassung `shown` trägt.
+    pub(crate) fn whole_carriers<'h>(
+        &self,
+        heads: &[&'h VersionNode],
+        shown: &Fields,
+    ) -> Vec<&'h VersionNode> {
+        self.carriers_of(heads, &self.claims_on_whole(), |c| self.whole(c) == shown)
+    }
+
+    fn carriers_of<'h>(
+        &self,
+        heads: &[&'h VersionNode],
+        claims: &[BTreeSet<Claim>],
+        replaced: impl Fn(Claim) -> bool,
+    ) -> Vec<&'h VersionNode> {
         let own: Vec<(usize, &'h VersionNode)> =
             heads.iter().map(|h| (self.index(h), *h)).collect();
         let open = self.prune(
@@ -541,7 +675,7 @@ impl<'a> Origins<'a> {
         for (i, h) in own {
             let needed = claims[i].iter().any(|c| {
                 open.contains(c)
-                    && replaced(self.value(*c, key))
+                    && replaced(*c)
                     && !chosen.iter().any(|o| *o == c.by || self.descends(*o, c.by))
             });
             if needed {

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { DocumentMeta, WeileApi } from '../api/types';
 import { t } from '../i18n';
-import { trackSave } from '../lib/pendingSaves';
+import { registerDraft, trackSave } from '../lib/pendingSaves';
 import { quickTaskBlocks, splitDue } from '../lib/quickTask';
 import { formatDue, formatLong, formatTime, localTimeZone, type Due } from '../lib/time';
 import { cardTitle } from './ContextSidebar';
@@ -72,6 +72,12 @@ export function QuickTaskDialog({ api, at, initialText = '', now, onCreated, onC
 
   const describe = (d: Due) => formatDue(d, now());
 
+  // Beim Beenden zählt auch, was hier steht und noch nicht angelegt ist.
+  const draft = useRef('');
+  draft.current = text;
+  const created = useRef(false);
+  useEffect(() => registerDraft(() => (draft.current.trim() && !created.current ? { title: t('Neue Aufgabe'), text: draft.current } : null)), []);
+
   const create = async () => {
     if (!finalText || busy) return;
     setBusy(true);
@@ -87,6 +93,7 @@ export function QuickTaskDialog({ api, at, initialText = '', now, onCreated, onC
         await api.saveDocument(doc.id, blocks);
         documentId = doc.id;
       }
+      created.current = true;
       onCreated({ documentId, blockId: blocks[0].id, target: target ? cardTitle(target) : null });
     } catch (e) {
       setError(t('Aufgabe nicht angelegt: {e}', { e: e instanceof Error ? e.message : String(e) }));

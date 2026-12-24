@@ -1501,7 +1501,7 @@ fn reminders_fire_once_per_due_date() {
     let both = s.pending_reminders(day + 14 * 60 * MIN, NINE_H).unwrap();
     assert_eq!(ids(both.clone()), ["b", "a"], "früheste zuerst");
 
-    s.mark_reminded(&both, day + 14 * 60 * MIN).unwrap();
+    s.mark_reminded(&both).unwrap();
     assert!(s
         .pending_reminders(day + 20 * 60 * MIN, NINE_H)
         .unwrap()
@@ -1633,6 +1633,28 @@ fn documents_that_ever_had_content_stay() {
     assert!(!s.discard_if_empty(&d).unwrap());
     // Unbekannt: nichts.
     assert!(!s.discard_if_empty("gibt-es-nicht").unwrap());
+}
+
+/// Eine eingebettete Datei ist nur eine Adresse, kein Anhang. Auch sie ist Inhalt.
+#[test]
+fn an_embedded_file_is_content() {
+    let mut s = store();
+    for kind in ["image", "video", "audio", "file"] {
+        let mut b = p("f", "");
+        (b.kind, b.content) = (kind.into(), None);
+        // Noch ohne Datei: leer.
+        b.props = json!({ "url": "" });
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[b.clone()], T0).unwrap();
+        assert!(s.discard_if_empty(&id).unwrap(), "{kind}");
+        b.props = json!({ "url": "https://example.org/a" });
+        let id = s.create_document(T0, TZ, None).unwrap().id;
+        s.save_document(&id, &[b], T0).unwrap();
+        assert_eq!(s.discard_empty_documents().unwrap(), 0, "{kind}");
+        assert!(!s.discard_if_empty(&id).unwrap(), "{kind}");
+        s.trash(&id, T0).unwrap();
+        s.purge(&id, T0).unwrap();
+    }
 }
 
 #[test]

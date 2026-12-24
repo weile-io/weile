@@ -2,7 +2,7 @@
 import type { AdoptedOver, LabeledValue, LoadedPerson, Person, PersonBase, PersonData, PostalAddress, WeileApi } from '../api/types';
 import { t } from '../i18n';
 import { exactKey } from './blocks';
-import { ADOPT_PAUSE_MS, keepLost, trackSave, whenSaved, type UnsavedText } from './pendingSaves';
+import { ADOPT_PAUSE_MS, forgetFailure, keepLost, reportFailure, trackSave, whenSaved, type UnsavedText } from './pendingSaves';
 import { displayName, emptyPerson, formatBirthday, normalizePerson, parseBirthday, personData } from './people';
 
 export const PERSON_SAVE_DELAY_MS = 500;
@@ -72,8 +72,8 @@ interface Ui {
   focused: () => string | null;
   /** Es gibt eine neue Fassung. */
   onVersion: () => void;
-  /** Endgültig gelöscht; `unsaved`: Hier stand noch Ungespeichertes, jetzt in `unsavedTexts`. */
-  onPurged: (unsaved: boolean) => void;
+  /** Endgültig gelöscht; was hier noch ungespeichert stand, ist jetzt in `lostTexts`. */
+  onPurged: () => void;
   /** `behind`: Sie ging nicht vom neuesten Stand aus; daraus kann ein Konflikt geworden sein. */
   onSaved: (person: Person, behind: boolean) => void;
   /** Ein Stand ist geladen, der nicht von hier kommt. */
@@ -112,6 +112,10 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
   const halfBirthday = () => state !== null && parseBirthday(state.birthday) === null;
   const unsaved = (): UnsavedText | null =>
     state && !closed && edited().length ? unsavedPerson(halfBirthday() ? { ...state.data, birthday: state.birthday } : state.data) : null;
+
+  /** Ein halb getippter Geburtstag, wenn sonst alles gespeichert ist: `unsaved` nennt ihn sonst mit. */
+  const draft = (): UnsavedText | null =>
+    state && !closed && halfBirthday() && !edited().length ? { title: displayName(state.data), text: `${t('Geburtstag')}: ${state.birthday}` } : null;
 
   const set = (next: Partial<PersonState>, adopted: AdoptedOver | null = null) => {
     state = { ...state!, ...next };
@@ -185,7 +189,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     const text = unsaved() ?? (halfBirthday() ? unsavedPerson({ ...state!.data, birthday: state!.birthday }) : null);
     closed = true;
     if (text) keepLost(text, id);
-    ui.onPurged(text !== null);
+    ui.onPurged();
   };
 
   /** Eine Speicherung nach der anderen: Erst die Antwort sagt der nächsten, wovon sie ausgeht. */
@@ -208,10 +212,11 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
         again = false;
         try {
           await saveOpen();
+          forgetFailure(`person:${id}`);
         } catch (e) {
           // Eingabe und Paare bleiben, bis es gelingt.
           if (personNotFound(e) && !gone) purged();
-          else if (!closed) ui.onError(t('Person nicht gespeichert: {e}', { e: String(e) }));
+          else if (!closed) reportFailure(`person:${id}`, () => ui.onError(t('Person nicht gespeichert: {e}', { e: String(e) })));
         }
       } while (again);
       saving = sending = null;
@@ -280,6 +285,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     },
     change: (next: Partial<PersonData>) => {
       typed();
+      forgetFailure(`person:${id}`);
       set({ data: { ...state!.data, ...next } });
       clearTimeout(timer);
       timer = setTimeout(() => void flush(), PERSON_SAVE_DELAY_MS);
@@ -302,6 +308,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     adopt,
     flush,
     unsaved,
+    draft,
     look: () => void look(),
     /** Holt nach, was beim Laden scheiterte. */
     catchUp: () => {

@@ -12,7 +12,10 @@
 //! Ist ein Feld strittig, stehen in dieser Version auch die geänderten, die schon so dastehen: Sonst hinge seine Eingabe
 //! dort allein an einer fremden Fassung und ginge mit ihr.
 //!
-//! Alles andere, was er mitschickt, ist veraltet und wird nie geschrieben.
+//! Passt der Inhalt mit den Änderungen nicht zur jetzigen Art des Blocks (hier ein Tag gesetzt, dort ist er inzwischen ein
+//! Codeblock), ist alles strittig, was er änderte.
+//!
+//! Alles andere, was er mitschickt, ist veraltet und wird nie geschrieben, außer ohne es ließe sich der Block nicht laden.
 //!
 //! Stünde die Eingabe nach dem Zusammenführen nicht da, ersetzt eine Version ohne Basen diese Versionen (`plan` mit
 //! `anew`). Abgewiesen wird deshalb keine Eingabe.
@@ -28,8 +31,8 @@ use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 
 use super::dag::{bases_json, by_uid, collect_strict, VersionNode};
-use super::edit::{assign, per_head, Change, Draft, Drafts, Groups, Object, Seen};
-use super::fields::{changed_fields, Fields, DELETED_AT};
+use super::edit::{assign, per_head, without_bases, Change, Draft, Drafts, Groups, Object, Seen};
+use super::fields::{changed_fields, fits_as, Fields, DELETED_AT};
 use super::log::ChangeKind;
 use super::materialize::version_fields;
 use crate::model::Heads;
@@ -220,12 +223,11 @@ impl<'t> Basis<'t> {
         let mut changed = changed_fields(input, before);
         if anew {
             let mut fields = now.unwrap_or(input).clone();
-            take(&mut fields, input, &changed.into_iter().collect());
-            let list = vec![Draft {
-                bases: vec![],
-                fields: Some(fields.clone()),
-                join: false,
-            }];
+            take(&mut fields, input, &changed);
+            if !fits_as(&fields, now.into_iter().chain([input])) {
+                fields = input.clone();
+            }
+            let list = without_bases(fields.clone());
             let drafts = Drafts { list, beside: true };
             return Ok(Some(Plan { drafts, fields }));
         }
@@ -241,6 +243,11 @@ impl<'t> Basis<'t> {
         for k in self.taken_back(&plain, alone)? {
             plain.remove(&k);
             contested.insert(k);
+        }
+        let mut mixed = shown.clone();
+        take(&mut mixed, input, &plain);
+        if !fits_as(&mixed, [shown, input]) {
+            contested.append(&mut plain);
         }
         if !contested.is_empty() {
             contested.extend(there);
@@ -327,7 +334,8 @@ impl<'t> Basis<'t> {
     }
 
     /// Versionen für strittige Felder. Sie nennen nur, was die Marke nennt, mit deren Revision: Was inzwischen dazukam,
-    /// auch als spätere Revision derselben Version, bleibt daneben stehen. `None`: Keine davon zeigte, was er änderte.
+    /// auch als spätere Revision derselben Version, bleibt daneben stehen. `None`: Keine davon zeigte, was er änderte, oder
+    /// der Inhalt passte darin nicht zur Art.
     fn beside(
         &self,
         now: Option<&Fields>,
@@ -346,6 +354,9 @@ impl<'t> Basis<'t> {
             let whole = before.is_empty() || now.is_none();
             let mut fields = if whole { input } else { merged }.clone();
             take(&mut fields, input, contested);
+            if !fits_as(&fields, [merged, input]) {
+                fields = input.clone();
+            }
             let bases = if live.is_empty() { deletes } else { live };
             return Ok(Some(vec![Draft {
                 bases: bases.into_iter().chain(self.stand_ins()).collect(),
@@ -357,6 +368,7 @@ impl<'t> Basis<'t> {
         let nodes: Vec<&VersionNode> = all.iter().map(|(n, _)| *n).collect();
         let mut origins = self.object.origins(&nodes)?;
         let mut groups: Groups = Vec::new();
+        let whole = origins.is_whole(&nodes);
         for key in contested {
             let old = before.get(key);
             let mut order = nodes.clone();
@@ -364,7 +376,11 @@ impl<'t> Basis<'t> {
                 let taken = groups.iter().any(|(g, _)| g.uid == n.uid);
                 std::cmp::Reverse((taken, n.order_key()))
             });
-            let mut targets = origins.carriers(&order, key, |v| v == old);
+            let mut targets = if whole {
+                origins.whole_carriers(&order, before)
+            } else {
+                origins.carriers(&order, key, |v| v == old)
+            };
             if targets.is_empty() {
                 // Die gezeigte Fassung ist fortgeschrieben. Eine genügt, denn die spätere Revision bleibt daneben
                 // stehen; trüge sie schon die Eingabe, wäre es keine neue. Was unverändert anders lautet, sah der Editor
@@ -395,7 +411,7 @@ impl<'t> Basis<'t> {
         // Zusammengefasst wird nur in einen Kopf: Auf einer abgelösten Version baut schon jemand auf.
         let heads = self.object.heads();
         let joins = |h: &VersionNode| Ok(heads.iter().any(|(n, _)| n.uid == h.uid) && joins(h)?);
-        per_head(&mut origins, &groups, &all, input, merged, &joins).map(Some)
+        per_head(&mut origins, &groups, &all, input, merged, &joins)
     }
 
     /// Hier vorhandene Versionen der Marke mit der bekannten Revision: ganz gesehene und eigene, die auch Ungesehenes

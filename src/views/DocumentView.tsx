@@ -4,7 +4,7 @@ import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ConflictButton, useConflicts } from '../components/ConflictDialog';
 import { ContextSidebar } from '../components/ContextSidebar';
-import { CopyUnsaved, keptText, LostText, useLost } from '../components/CopyUnsaved';
+import { CopyLost, keptText, LostText } from '../components/CopyUnsaved';
 import { DecideLine } from '../components/DecideDialog';
 import { useEventNotes } from '../components/eventNotes';
 import { useForeignHint } from '../components/ForeignHint';
@@ -12,6 +12,7 @@ import type { EditBlock, LiveEditor } from '../editor/Editor';
 import { HistoryBar } from '../components/HistoryBar';
 import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon, PromoteIcon } from '../components/icons';
 import { Menu } from '../components/Menu';
+import { useReplaced } from '../components/ReplacedNotice';
 import { usePurgeQuestion } from '../components/PurgeQuestions';
 import { SaveButton } from '../components/SaveButton';
 import { hasFiles } from '../lib/attachments';
@@ -22,7 +23,7 @@ import { documentNotFound, objectTitle } from '../lib/questions';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 import { keepCaret } from '../lib/keepCaret';
-import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved, othersSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
+import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved, othersSaved, registerDraft, registerFlusher, registerUnsaved, reportFailure, trackSave, whenSaved } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -67,8 +68,6 @@ interface Props {
   onKind?: (kind: DocumentKind) => void;
   /** Großen Graphen öffnen (Knoten hervorgehoben). */
   onOpenGraph?: (focus: string) => void;
-  /** Kommt das Ereignis, das gerade eintrifft, vom eigenen Speichern? (Nur im Notizfenster.) */
-  isEcho?: () => boolean;
   /** Über der Ansicht liegt ein Dialog: Darunter ist nichts zu bedienen. */
   onCover?: (covered: boolean) => void;
   /** Meldet, ob sie endgültig gelöscht ist. */
@@ -101,13 +100,12 @@ export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onRestored, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover, onMissing }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onRestored, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, onCover, onMissing }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
   const [missing, setMissing] = useState(false);
   useEffect(() => onMissing?.(missing), [missing, onMissing]);
-  const lost = useLost(id);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
   const [picking, setPicking] = useState(false);
@@ -135,12 +133,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     foreign.current = false;
     putHint(over);
   }, [putHint]);
-  const unsavedRef = useRef<(() => string | null) | null>(null);
+  const unsavedRef = useRef<((sending?: boolean) => string | null) | null>(null);
   const titleRef = useRef('');
   titleRef.current = title;
   // Titel und Marke sind ein Paar, das nur zusammen ersetzt wird. Dieselbe Marke nennt der Editor beim Speichern.
   const titleBase = useRef({ before: '', heads: '' });
   const titleSaving = useRef<Promise<void> | null>(null);
+  const titleSent = useRef(false);
   // Hier gewählte Fassungen: Dass sie erscheinen, ist keine Änderung von anderswo.
   const ownBlocks = useRef<OwnChoice[]>([]);
   const ownTitle = useRef<{ text: string | null; valid: boolean } | null>(null);
@@ -187,8 +186,6 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const news = useRef({ arrived: 0, loaded: 0, shown: 0 });
   const merging = useRef(false); // die Antwort einer Speicherung wartet noch auf den Editor
   const behind = () => news.current.shown < news.current.arrived;
-  const echo = useRef(isEcho);
-  echo.current = isEcho;
   const flushTitleRef = useRef((): Promise<void> => Promise.resolve());
   const deciding = {
     api,
@@ -217,7 +214,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       if (own) own.valid = true;
     },
   });
-  const { load: loadConflicts, any: anyConflicts } = conflicts;
+  const openHistoryRef = useRef((_: string) => {});
+  const [replaced, lookReplaced] = useReplaced(api, id, useCallback((blockId: string) => openHistoryRef.current(blockId), []));
+  const { load: loadOpen, any: anyConflicts } = conflicts;
+  const loadConflicts = useCallback(() => {
+    loadOpen();
+    lookReplaced();
+  }, [loadOpen, lookReplaced]);
   const eventNotes = useEventNotes(api, id, doc);
   const pane = useRef<HTMLElement>(null);
 
@@ -289,8 +292,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     const next = pendingTitle.current;
     pendingTitle.current = null;
     if (next === null) return Promise.resolve();
+    titleSent.current = true;
     const saving = api
       .setTitle(id, next, titleBase.current)
+      .finally(() => (titleSent.current = false))
       .then((m) => {
         titleSaving.current = null;
         docLinkStore.remember([m]);
@@ -314,7 +319,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           markFailed(`title:${id}`);
         }
         if (documentNotFound(e)) onGone();
-        else onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
+        else reportFailure(`title:${id}`, () => onError(t('Titel nicht gespeichert: {e}', { e: String(e) })));
       });
     titleSaving.current = saving;
     return trackSave(saving, id);
@@ -330,11 +335,36 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     };
   }, [flushTitle]);
   useEffect(() => registerFlusher(flushTitle), [flushTitle]);
+  const missingRef = useRef(missing);
+  missingRef.current = missing;
+  const dropTitle = useCallback(() => {
+    pendingTitle.current = null;
+    markSaved(`title:${id}`);
+  }, [id]);
+  // Endgültig gelöscht: Auch der Titel ist nicht mehr zu speichern, nur noch zu kopieren. Erst nach dem Text, der ihn mitnimmt.
+  useEffect(() => {
+    if (!missing) return;
+    void whenSaved(id).then(() => {
+      if (pendingTitle.current === null) return;
+      keepLost({ title: pendingTitle.current, text: '' }, id);
+      dropTitle();
+    });
+  }, [missing, id, dropTitle]);
   useEffect(
     () =>
       registerUnsaved(() => {
         const text = unsavedRef.current?.() ?? null;
         return text === null && pendingTitle.current === null ? null : { title: titleRef.current, text: text ?? '' };
+      }),
+    [],
+  );
+  // Was gerade geschrieben wird, zählt beim Beenden auch: Vielleicht antwortet das Speichern nie.
+  useEffect(
+    () =>
+      registerDraft(() => {
+        if (pendingTitle.current !== null || unsavedRef.current?.() != null) return null; // steht schon in `unsavedTexts`
+        const text = unsavedRef.current?.(true) ?? null;
+        return text === null && !titleSent.current ? null : { title: titleRef.current, text: text ?? '' };
       }),
     [],
   );
@@ -400,13 +430,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     },
     [id, look],
   );
-  // Das Ereignis nennt auch Unverändertes und kommt auch nach eigenem Speichern (Notizfenster).
+  // Das Ereignis nennt auch Unverändertes. Was dieses Fenster selbst speichert, meldet es nicht.
   useEffect(
     () =>
       api.onDocumentsChanged((changed) => {
         if (changed && changed !== id) return;
         foreign.current = true;
-        if (!echo.current?.()) news.current.arrived++;
+        news.current.arrived++;
         if (historyRef.current) stale.current = true;
         else void look();
       }),
@@ -517,7 +547,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           </div>
           <div className="wl-notice" role="status">
             <span>{t('Dieses Dokument wurde endgültig gelöscht und lässt sich nicht mehr öffnen.')}</span>
-            {(lost || pendingTitle.current !== null) && <CopyUnsaved />}
+            <CopyLost id={id} />
           </div>
         </Pane>
       </div>
@@ -636,6 +666,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     await flushRef.current?.(); // die letzte Fassung soll dem Editor entsprechen
     setBlockHistory(blockId);
   };
+
+  openHistoryRef.current = (blockId) => void openBlockHistory(blockId);
 
   // Fehler wirft BlockHistory selbst an, damit er im Dialog steht.
   const restoreBlock = async (versionId: number) => {
@@ -851,6 +883,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               onLive={onLive}
               onGone={onGone}
               onLost={(text) => {
+                if (missingRef.current) dropTitle(); // er steht über dem Text
                 keepLost({ title: titleRef.current, text }, id);
                 // Zu speichern ist davon nichts mehr; der nächste Editor derselben Notiz hat vielleicht schon Neues.
                 if (unsavedRef.current?.() == null) markSaved(`doc:${id}`);
@@ -879,6 +912,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         )}
         {conflicts.dialog}
         {question.dialog}
+        {replaced}
       </Pane>
       {!side && !hideSidebar && (
         <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError}

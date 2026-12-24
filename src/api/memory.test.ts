@@ -386,9 +386,8 @@ describe('Speichern mit Ausgangsstand', () => {
     const changed = vi.fn();
     e.api.onDocumentsChanged(changed);
     e.api.testing.foreignEdit(e.id, [p('a', txt('zwei'))]);
-    await e.api.notifyDocumentsChanged(e.id);
     e.api.emit('documents-changed');
-    expect(changed.mock.calls).toEqual([[e.id], [e.id], ['']]);
+    expect(changed.mock.calls).toEqual([[e.id], ['']]);
   });
 
   it('Papierkorb: Eine Bearbeitung holt die Notiz zurück, außer der Editor wusste davon', async () => {
