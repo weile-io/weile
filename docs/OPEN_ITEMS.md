@@ -701,7 +701,6 @@ order; details in the sections named.
 - **Seen in the trial run, not changed:**
   - On the device that deleted for good, a question cannot name the note, because the title is gone there. It says so and gives the
     time of the deletion; two notes deleted within the same minute look the same. The message afterwards only counts them.
-  - "… is now in the trash. Undo" stays after the note was deleted for good or came back, beside the message that it is back.
   - Whoever types on while a note is deleted for good elsewhere sees the notice with "Copy text" and, besides, the raw error
     "Not found: document …".
   - Typing several times in a place that is already in conflict can give several versions of the same device to choose from.

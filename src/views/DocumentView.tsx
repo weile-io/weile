@@ -44,6 +44,8 @@ interface Props {
   onOpenPerson: (id: string) => void;
   /** Nach dem Verschieben in den Papierkorb (App geht zur Timeline und bietet „Rückgängig“). */
   onTrashed: (meta: DocumentMeta) => void;
+  /** Hier aus dem Papierkorb geholt. */
+  onRestored?: () => void;
   onError: (message: string, here?: boolean) => void;
   /** Dokument aus der Kontext-Seitenleiste neben diesem öffnen. */
   onOpenSide?: (id: string) => void;
@@ -97,7 +99,7 @@ export function AgentMark({ meta }: { meta: Pick<DocumentMeta, 'agentCreated' | 
 }
 
 /** Dokumentansicht: Zeitstempel, Titel, Tags, Editor bzw. Historie, Kontext-Seitenleiste. */
-export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover }: Props) {
+export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpen, onOpenPerson, onTrashed, onRestored, onError, onOpenSide, onOpenWindow, inNoteWindow = false, onBack, onClose, hideSidebar, side, onKind, onOpenGraph, isEcho, onCover }: Props) {
   const titleId = useId();
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
@@ -582,6 +584,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const restoreFromTrash = () =>
     api.restore(id).then(load).then(
       (d) => {
+        onRestored?.();
         show(d);
         setRefreshKey((k) => k + 1);
       },

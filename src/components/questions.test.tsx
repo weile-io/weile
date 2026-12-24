@@ -1203,6 +1203,74 @@ describe('Meldungen im Hauptfenster', () => {
   });
 });
 
+describe('„… liegt jetzt im Papierkorb. Rückgängig“ geht, sobald es nicht mehr stimmt', () => {
+  const trashed = async (kind: 'document' | 'person') => {
+    const id = kind === 'person' ? await newPerson() : await note(api, [p('a')], 'Zelten');
+    await open();
+    if (kind === 'person') await openPersonInApp();
+    else {
+      await openInApp('Zelten');
+      await click('Weitere Aktionen für dieses Dokument');
+    }
+    if (kind === 'person') await click('Löschen');
+    else fireEvent.click(screen.getByRole('menuitem', { name: 'In den Papierkorb' }));
+    await pass(300);
+    expect(notice()).toMatch(/liegt jetzt im Papierkorb\.Rückgängig/);
+    return { kind, id } as SyncObject;
+  };
+  const openPersonInApp = async () => {
+    await click('Personen');
+    await click(/Anna Berger/);
+  };
+
+  it.each(['document', 'person'] as const)('%s: anderswo endgültig gelöscht', async (kind) => {
+    const { id } = await trashed(kind);
+    await act(async () => {
+      await (kind === 'person' ? api.purgePerson(id) : api.purge(id));
+      api.emit('documents-changed', kind === 'person' ? '' : id);
+    });
+    await pass(100);
+    expect(notice()).toBe('');
+  });
+
+  it.each(['document', 'person'] as const)('%s: im Papierkorb hier wiederhergestellt', async (kind) => {
+    await trashed(kind);
+    await go('Papierkorb');
+    expect(notice()).toMatch(/liegt jetzt im Papierkorb/);
+    await click('Wiederherstellen');
+    expect(notice()).toBe('');
+  });
+
+  it.each(['document', 'person'] as const)('%s: über „Zurück“ geöffnet und dort wiederhergestellt', async (kind) => {
+    await trashed(kind);
+    fireEvent.keyDown(window, { key: '[', ctrlKey: true });
+    await pass(500);
+    await click('Wiederherstellen');
+    expect(notice()).toBe('');
+  });
+
+  it.each(['document', 'person'] as const)('%s: auf dem anderen Gerät geändert: nur noch die Meldung, dass es zurück ist', async (kind) => {
+    const { id } = await trashed(kind);
+    const ask = kind === 'person' ? 'getPerson' : 'getDocument';
+    vi.spyOn(api, ask).mockRejectedValue(new Error('gesperrt')); // nachsehen geht gerade nicht
+    await act(async () => (kind === 'person' ? api.testing.foreignPerson(id, { company: 'Dort' }, 'Laptop') : api.testing.foreignEdit(id, [p('a', 'dort')], 'Laptop')));
+    await pass(100);
+    expect(document.body).toHaveTextContent(/ist aus dem Papierkorb zurück/);
+    expect(document.body).not.toHaveTextContent(/liegt jetzt im Papierkorb/);
+  });
+
+  it('eine andere Notiz geändert, oder nachsehen geht nicht: Sie bleibt', async () => {
+    const other = await note(api, [p('x')], 'Kochen');
+    await trashed('document');
+    await act(async () => api.testing.foreignEdit(other, [p('x', 'dort')], 'Laptop'));
+    await pass(100);
+    vi.spyOn(api, 'getDocument').mockRejectedValue(new Error('gesperrt'));
+    await act(async () => api.emit('documents-changed'));
+    await pass(100);
+    expect(notice()).toMatch(/liegt jetzt im Papierkorb/);
+  });
+});
+
 describe('Kein Aufwand ohne Frage', () => {
   it('nachgesehen wird nie, auch nicht beim Öffnen, Tippen, Speichern oder bei neuem Zustand', async () => {
     const id = await note(api, [p('a')], 'Zelten');

@@ -187,7 +187,8 @@ Decided on 06.12.2026, the same on all three platforms:
 ## 7a. Deleting & trash (phase 3)
 
 - "…" → "Move to trash" in the document header moves it to the trash, goes to the timeline and
-  shows a notice with **Undo**.
+  shows a notice with **Undo**. The notice goes as soon as the document is no longer in the trash (restored or deleted for good, here
+  or elsewhere).
 - Trash view (header bar or palette): Restore, "Delete permanently …" and "Empty trash". Both are
   **confirmed on the button itself** (second click), not in a system dialog.
 - Anyone who reaches a document in the trash via "Back" sees it read-only with "Restore".

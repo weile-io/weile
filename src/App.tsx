@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, MainRoute, Person, SyncPeerView } from './api/types';
+import type { CloseAnswer, WeileApi, DocumentKind, DocumentMeta, MainRoute, Person, SyncObject, SyncPeerView } from './api/types';
 import { CloseQuestion } from './components/CloseQuestion';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { QuickTaskDialog, type QuickTaskCreated } from './components/QuickTaskDialog';
@@ -19,6 +19,7 @@ import { useAttachmentHost } from './lib/attachmentState';
 import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
+import { isTrashed, NOT_FOUND } from './lib/questions';
 import { flushAll } from './lib/pendingSaves';
 import { answerQuit, isQuitKey } from './lib/quit';
 import { anchorFromFiles, attachmentBlock, hasFiles } from './lib/attachments';
@@ -56,6 +57,8 @@ type Route =
 interface Notice {
   text: string;
   action?: { label: string; run: () => void };
+  /** „… liegt jetzt im Papierkorb“: gilt nur, solange das stimmt. */
+  trashed?: SyncObject;
   /** Vom Koppeln oder Verbinden: gilt nur bis zum nächsten Versuch. */
   sync?: true;
   /** Name des Geräts, mit dem laut Meldung jetzt eine Verbindung besteht. */
@@ -238,6 +241,26 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   });
   const restoredThere = useRestored(api, ({ kind, id }) => (kind === 'person' ? go({ view: 'person', id }) : openDoc(id)), setError);
   const dropRestored = restoredThere.drop;
+  // „… liegt jetzt im Papierkorb. Rückgängig“: weg, sobald sie dort nicht mehr liegt.
+  const inTrash = notice?.trashed;
+  const checkTrashed = useCallback(() => {
+    if (!inTrash) return;
+    const drop = () => setNotice((n) => (n?.trashed === inTrash ? null : n));
+    isTrashed(api, inTrash).then(
+      (still) => still || drop(),
+      (e) => NOT_FOUND.test(String(e)) && drop(),
+    );
+  }, [api, inTrash]);
+  useEffect(() => {
+    if (!inTrash) return;
+    const offs = [
+      api.onDocumentsChanged(checkTrashed),
+      api.onSyncNotice(({ kind, object }) => {
+        if (kind === 'restoredFromTrash' && object.kind === inTrash.kind && object.id === inTrash.id) setNotice((n) => (n?.trashed === inTrash ? null : n));
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [api, inTrash, checkTrashed]);
   const nav = useRef({ stack, pos });
   nav.current = { stack, pos };
   // Notiz in ein eigenes Fenster verschieben: erst speichern, dann Fenster öffnen, hier zurück.
@@ -450,6 +473,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       dropRestored({ kind: 'document', id: m.id });
       go({ view: 'timeline' });
       setNotice({
+        trashed: { kind: 'document', id: m.id },
         text: t('„{name}“ liegt jetzt im Papierkorb.', { name: documentLabel(m) }),
         action: {
           label: t('Rückgängig'),
@@ -489,6 +513,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       dropRestored({ kind: 'person', id: p.id });
       go({ view: 'people' });
       setNotice({
+        trashed: { kind: 'person', id: p.id },
         text: t('„{name}“ liegt jetzt im Papierkorb.', { name: p.displayName }),
         action: {
           label: t('Rückgängig'),
@@ -852,7 +877,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           onError={onError}
         />
       ) : route.view === 'trash' ? (
-        <TrashView key={`trash-${pos}`} api={api} onError={onError} />
+        <TrashView key={`trash-${pos}`} api={api} onError={onError} onChanged={checkTrashed} />
       ) : route.view === 'library' ? (
         <LibraryView key={`library-${pos}`} api={api} />
       ) : route.view === 'sync' ? (
@@ -894,6 +919,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           focusField={route.field}
           onOpenDocument={(docId) => openDoc(docId)}
           onTrashed={onPersonTrashed}
+          onRestored={checkTrashed}
           onError={onError}
           onCover={setDeciding}
         />
@@ -917,6 +943,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
             hideSidebar={route.side !== undefined}
             onOpenGraph={(focus) => go({ view: 'graph', focus })}
             onTrashed={onTrashed}
+            onRestored={checkTrashed}
             onError={onError}
             onCover={setDeciding}
           />
@@ -930,6 +957,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
               onOpen={openDoc}
               onOpenPerson={(personId) => go({ view: 'person', id: personId })}
               onTrashed={onTrashed}
+              onRestored={checkTrashed}
               onError={onError}
               onCover={setDeciding}
               side={{

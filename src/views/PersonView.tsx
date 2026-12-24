@@ -23,6 +23,8 @@ interface Props {
   onOpenDocument: (id: string) => void;
   /** Nach dem Verschieben in den Papierkorb (App geht zur Personenliste und bietet „Rückgängig“). */
   onTrashed: (person: Person) => void;
+  /** Hier aus dem Papierkorb geholt. */
+  onRestored?: () => void;
   onError: (message: string, here?: boolean) => void;
   /** Feld, zu dem beim Öffnen gesprungen wird, weil dort eine Fassung zu wählen ist. */
   focusField?: string;
@@ -64,7 +66,7 @@ function keepCaret(render: () => void) {
 }
 
 /** Personenseite: alle Angaben bearbeiten (speichert automatisch), dazu Notizen und Verlauf. */
-export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onError, focusField, onCover }: Props) {
+export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRestored, onError, focusField, onCover }: Props) {
   const [state, setState] = useState<PersonState | null>(null);
   // Endgültig gelöscht; `unsaved`: Hier stand noch Ungespeichertes.
   const [purged, setPurged] = useState<{ unsaved: boolean } | null>(null);
@@ -359,7 +361,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const restore = () =>
     api
       .restorePerson(id)
-      .then(live.refresh)
+      .then(() => (onRestored?.(), live.refresh()))
       .catch((e) => onError(t('Wiederherstellen fehlgeschlagen: {e}', { e: String(e) })));
 
   return (

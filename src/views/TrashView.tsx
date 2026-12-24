@@ -9,13 +9,15 @@ import { t } from '../i18n';
 interface Props {
   api: WeileApi;
   onError: (message: string) => void;
+  /** Hier wurde etwas wiederhergestellt oder endgültig gelöscht. */
+  onChanged?: () => void;
 }
 
 /** Bestätigung direkt am Knopf: erster Klick fragt nach, zweiter Klick führt aus. */
 type Confirm = { kind: 'purge'; id: string } | { kind: 'purge-person'; id: string } | { kind: 'empty' } | null;
 
 /** Papierkorb: Dokumente und Personen wiederherstellen oder endgültig löschen (einzeln oder alles). */
-export function TrashView({ api, onError }: Props) {
+export function TrashView({ api, onError, onChanged }: Props) {
   const [items, setItems] = useState<DocumentMeta[] | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [confirm, setConfirm] = useState<Confirm>(null);
@@ -57,6 +59,7 @@ export function TrashView({ api, onError }: Props) {
     } finally {
       setConfirm(null);
       setBusy(false);
+      onChanged?.();
       await load();
     }
   };
