@@ -733,8 +733,8 @@ order; details in the sections named.
 - **History:** while the question "deleted or edited" is open and the edit is older than the deletion, the block stands in the
   note but not in the newest point (`document_at` goes by time); restoring that point removes it, its text stays in the point of the
   edit. An edit is in no point if its device went on typing elsewhere in the note until after the deletion.
-- **Merging, technical:** an older build used in between leaves results of the old rules until the next import
-  (`merge_rule` is already set). A repair can run although own requests are still open (`check.rs`; sent twice, nothing lost).
+- **Merging, technical:** an older build used in between on the same library leaves results of the old rules until the next import
+  (`merge_rule` is already set). A device that joins gets a copy without it, so it merges again after its update. A repair can run although own requests are still open (`check.rs`; sent twice, nothing lost).
   Unchecked: whether a complete clone of a computer can pair with the original. Not measured: saves with an outdated mark without pairing. The comment
   on the known versions in `deletion.rs` is not true for first versions from migration 0016. No test for
   `removed_by` returning `None`, nor for `notify_changed` after a decision.
