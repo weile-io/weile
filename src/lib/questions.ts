@@ -1,14 +1,30 @@
 // Löschfragen in Worten und wie sie ausgingen: auf einem Gerät endgültig gelöscht, auf einem anderen bearbeitet.
 import type { PurgeQuestionView, SyncObject, WeileApi } from '../api/types';
-import { t } from '../i18n';
+import { t, tn } from '../i18n';
 import { flushAll, lostTexts } from './pendingSaves';
+import { formatDay, formatTime } from './time';
 
 /** Statt einer Antwort. */
 export const unsavedText = () =>
   t('Deine letzte Eingabe ließ sich nicht speichern. Damit sie nicht verloren geht, kannst du erst wählen, wenn das Speichern wieder gelingt.');
 
 export const objectTitle = (title: string, kind: SyncObject['kind']) => title.trim() || (kind === 'person' ? t('Person ohne Namen') : t('Notiz ohne Titel'));
-export const questionTitle = ({ question: { title, target } }: PurgeQuestionView) => objectTitle(title, target.kind);
+const questionTitle = ({ question: { title, target } }: PurgeQuestionView) => objectTitle(title, target.kind);
+
+/** Wer endgültig gelöscht hat, hat auch den Titel nicht mehr: Da ist sie nicht „ohne Titel“, er ist nur nicht bekannt. */
+const nameless = ({ question: { title }, deletedBy }: PurgeQuestionView) => deletedBy === null && !title.trim();
+
+/** „Zelten“, 2 Notizen: worum es in diesen Fragen ging. */
+export function questionTitles(views: PurgeQuestionView[]): string {
+  const unknown = views.filter(nameless);
+  const count = (kind: SyncObject['kind']) => unknown.filter((v) => v.question.target.kind === kind).length;
+  const [notes, people] = [count('document'), count('person')];
+  return [
+    ...views.filter((v) => !nameless(v)).map((v) => t('„{title}“', { title: questionTitle(v) })),
+    ...(notes ? [tn(notes, 'eine Notiz', '{n} Notizen')] : []),
+    ...(people ? [tn(people, 'eine Person', '{n} Personen')] : []),
+  ].join(', ');
+}
 
 /** „hier, dort und auf Mac“: wo es geändert wurde. */
 function editedWhere({ question, deletedBy, editedBy }: PurgeQuestionView): string {
@@ -26,6 +42,13 @@ function editedWhere({ question, deletedBy, editedBy }: PurgeQuestionView): stri
 /** Wer gelöscht und wer geändert hat; jedes Gerät einmal. Was zuerst war, weiß die App nicht. */
 export function questionText(view: PurgeQuestionView): string {
   const [title, device, where] = [questionTitle(view), view.deletedBy, editedWhere(view)];
+  if (nameless(view)) {
+    const [person, at] = [view.question.target.kind === 'person', { day: formatDay(view.deletedAt), time: formatTime(view.deletedAt) }];
+    // Der Zeitpunkt unterscheidet mehrere solche Fragen.
+    return person
+      ? `${t('Eine Person, die du hier endgültig gelöscht hast, wurde unabhängig davon {where} geändert. Ihr Name ist hier nicht mehr bekannt; auf dem anderen Gerät steht er in derselben Frage.', { where })} ${t('Gelöscht hast du sie am {day} um {time}.', at)}`
+      : `${t('Eine Notiz, die du hier endgültig gelöscht hast, wurde unabhängig davon {where} geändert. Ihr Titel ist hier nicht mehr bekannt; auf dem anderen Gerät steht er in derselben Frage.', { where })} ${t('Gelöscht hast du sie am {day} um {time}.', at)}`;
+  }
   return device === null
     ? t('„{title}“ hast du hier endgültig gelöscht. Unabhängig davon wurde {where} etwas geändert.', { title, where })
     : t('„{title}“ wurde auf {device} endgültig gelöscht. Unabhängig davon wurde {where} etwas geändert.', { title, device, where });

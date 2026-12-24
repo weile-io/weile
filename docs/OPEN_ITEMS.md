@@ -699,8 +699,8 @@ order; details in the sections named.
     menu there) not tried. Logging out, shutting down and the Dock menu do not take this path (4a).
   - A save that never answers blocks the later ones, and the note window does not close.
 - **Seen in the trial run, not changed:**
-  - On the device that deleted for good, a question can only say "Untitled note", because the title is gone there. Several
-    look the same, and so do the messages afterwards.
+  - On the device that deleted for good, a question cannot name the note, because the title is gone there. It says so and gives the
+    time of the deletion; two notes deleted within the same minute look the same. The message afterwards only counts them.
   - "… is now in the trash. Undo" stays after the note was deleted for good or came back, beside the message that it is back.
   - Whoever types on while a note is deleted for good elsewhere sees the notice with "Copy text" and, besides, the raw error
     "Not found: document …".

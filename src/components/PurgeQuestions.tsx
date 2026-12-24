@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { PurgeQuestionView, SyncObject, SyncStatus, WeileApi } from '../api/types';
 import { lostTexts } from '../lib/pendingSaves';
-import { answerQuestion, isTrashed, keepText, purgeText, questionText, questionTitle, wasKept } from '../lib/questions';
+import { answerQuestion, isTrashed, keepText, purgeText, questionText, questionTitles, wasKept } from '../lib/questions';
 import { errorKind, errorText, useSync } from '../lib/sync';
 import { t } from '../i18n';
 import { Button, Confirm } from './Confirm';
@@ -286,8 +286,8 @@ export function useQuestionNotices(api: WeileApi, status: SyncStatus | null | un
     if (announcing) list.forEach((v) => told.current.add(v.question.deletionUid));
     if (!news && !gone.length) return;
     const ends = await Promise.all(gone.map(async (v) => ({ v, kept: await wasKept(api, v) })));
-    const named = (kept: boolean | null) => ends.filter((x) => x.kept === kept && !(kept === false && now.current.isOpen(x.v.question.target))).map(({ v }) => t('„{title}“', { title: questionTitle(v) }));
-    const say = (titles: string[], text: (titles: string) => string) => (titles.length ? [text(titles.join(', '))] : []);
+    const named = (kept: boolean | null) => ends.filter((x) => x.kept === kept && !(kept === false && now.current.isOpen(x.v.question.target))).map(({ v }) => v);
+    const say = (views: PurgeQuestionView[], text: (titles: string) => string) => (views.length ? [text(questionTitles(views))] : []);
     // Wer die Erinnerung nicht weggeklickt hat, behält sie, solange noch etwas offen ist.
     const ask = news || (list.length > 0 && now.current.asking());
     const text = [

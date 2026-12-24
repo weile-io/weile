@@ -315,16 +315,17 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 - **Zu sehen, unten im Fenster:** auf beiden eine Meldung mit dem Knopf „Ansehen“: „2 Notizen oder Personen
   wurden auf einem Gerät endgültig gelöscht und unabhängig davon geändert. Du entscheidest, was bleibt.“
   Ist es nur eine Notiz, steht am Mac „„Bleibt“ wurde auf … endgültig gelöscht. Unabhängig davon wurde hier etwas
-  geändert.“ und am PC „„Notiz ohne Titel“ hast du hier endgültig gelöscht. Unabhängig davon wurde auf … etwas
-  geändert.“ (Der PC kennt die Titel nicht mehr.) Es geht kein Dialog von selbst auf.
+  geändert.“ und am PC „Eine Notiz, die du hier endgültig gelöscht hast, wurde unabhängig davon auf … geändert. Ihr
+  Titel ist hier nicht mehr bekannt; auf dem anderen Gerät steht er in derselben Frage.“, dazu der Zeitpunkt der
+  Löschung. Es geht kein Dialog von selbst auf.
 - **Zu sehen, unter „Sync“:** „Ansehen“ in der Meldung führt dorthin. Unter „Zu entscheiden“ stehen beide Fragen, jede mit
   „Behalten“ und „Endgültig löschen …“. Hier noch nichts wählen.
 - **Und dann:** Am Mac „Bleibt“ öffnen. Oben in der Notiz steht „Behalten oder löschen?“ mit „Ansehen“ (in einem
   schmalen Fenster nur ein Knopf „Löschfrage“). „Ansehen“ öffnet einen Dialog; dort „Behalten“. Dann „Geht“
   öffnen, „Ansehen“ → „Endgültig löschen …“ → „Ja, endgültig löschen“.
 - **Zu sehen:** „Bleibt“ ist auf beiden da, mit der Ergänzung vom Mac. „Geht“ gibt es nirgends mehr; am Mac steht in
-  der noch offenen Notiz, dass sie endgültig gelöscht wurde. Am PC sagt unten eine Meldung, was entschieden wurde. („Behalten: …“
-  verschwindet nach acht Sekunden von selbst.) Die Zahl am Zeichen ist weg.
+  der noch offenen Notiz, dass sie endgültig gelöscht wurde. Am PC sagt unten eine Meldung, was entschieden wurde, ohne die
+  Titel („Behalten: eine Notiz.“). („Behalten: …“ verschwindet nach acht Sekunden von selbst.) Die Zahl am Zeichen ist weg.
 - **Gesehen:** Frage PC ☐  Frage Mac ☐  „Bleibt“ auf beiden ☐  „Geht“ weg ☐  ____________________
 
 ### ★ 17. Notiz in einem eigenen Fenster

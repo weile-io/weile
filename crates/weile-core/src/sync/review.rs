@@ -55,6 +55,8 @@ pub struct ConflictView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuestionView {
     pub question: PurgeQuestion,
+    /// Wann gelöscht wurde, nach der Uhr dort.
+    pub deleted_at: i64,
     pub seen: String,
 }
 
@@ -298,7 +300,16 @@ impl Store {
     pub fn question_views(&self) -> Result<Vec<QuestionView>> {
         let view = |question| {
             let seen = question_seen(&self.conn, &question)?;
-            Ok(QuestionView { question, seen })
+            let deleted_at = self.conn.query_row(
+                "SELECT at FROM sync_deletions WHERE uid = ?1",
+                [&question.deletion_uid],
+                |r| r.get(0),
+            )?;
+            Ok(QuestionView {
+                question,
+                deleted_at,
+                seen,
+            })
         };
         self.purge_questions()?.into_iter().map(view).collect()
     }

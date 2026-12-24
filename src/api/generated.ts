@@ -679,6 +679,10 @@ deletedBy: string | null,
  */
 editedBy: Array<string | null>, 
 /**
+ * Wann gelöscht wurde, nach der Uhr dort.
+ */
+deletedAt: number, 
+/**
  * Wie `ConflictView.seen`.
  */
 seen: string, };

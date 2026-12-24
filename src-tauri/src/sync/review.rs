@@ -55,6 +55,8 @@ pub struct SyncQuestionView {
     pub deleted_by: Option<String>,
     /// Namen zu `question.editedBy`, jeder einmal, dieses Gerät (`null`) zuerst. Kann auch das löschende nennen.
     pub edited_by: Vec<Option<String>>,
+    /// Wann gelöscht wurde, nach der Uhr dort.
+    pub deleted_at: i64,
     /// Wie `ConflictView.seen`.
     pub seen: String,
 }
@@ -151,6 +153,7 @@ pub fn questions(s: &Store) -> Result<Vec<SyncQuestionView>> {
             deleted_by: names.of(&v.question.deleted_by),
             edited_by: edited_by.into_iter().collect(),
             question: v.question,
+            deleted_at: v.deleted_at,
             seen: v.seen,
         }
     };

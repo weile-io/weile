@@ -648,7 +648,8 @@ nur den Bau betraf, fehlt hier):
     Titel oder eine Liste sind es nicht immer.
 15. **Konflikte im Papierkorb** werden nicht gezeigt und nicht gezählt, bis die Notiz oder Person zurückgeholt ist. Sonst holte eine
     Wahl sie ungefragt zurück.
-16. **Löschfrage** (4.6): Sie sagt nicht, was zuerst geschah, weil Weile es nicht weiß. „Endgültig löschen“ gilt auf allen Geräten,
+16. **Löschfrage** (4.6): Sie sagt nicht, was zuerst geschah, weil Weile es nicht weiß. Auf dem löschenden Gerät ist der Titel
+    nicht mehr bekannt; die Frage sagt das und nennt den Zeitpunkt der Löschung. „Endgültig löschen“ gilt auf allen Geräten,
     womöglich auch für Änderungen, die hier noch nicht angekommen sind; das steht in der Bestätigung. Vorher wird
     gespeichert, was in diesem Fenster offen ist; scheitert das, wird nichts gelöscht. Ungespeicherter Text in einem anderen
     Notizfenster hält das Löschen nicht auf.

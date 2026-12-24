@@ -1387,6 +1387,9 @@ fn a_question_can_have_no_title() {
         ("", false)
     );
     assert_eq!(v.question, question(&a));
+    // Der Zeitpunkt der Löschung unterscheidet solche Fragen; er ist auf beiden derselbe.
+    assert_eq!(v.deleted_at, T0 + 3 * MIN);
+    assert_eq!(question_view(&b).deleted_at, v.deleted_at);
     assert!(question_view(&b).question.present_here);
 }
 

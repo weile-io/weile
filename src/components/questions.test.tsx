@@ -81,6 +81,7 @@ describe('Worte', () => {
     },
     deletedBy,
     editedBy,
+    deletedAt: new Date(2026, 11, 24, 10, 5).getTime(),
     seen: 'geheim-3',
   });
   const unknown = 'einem anderen Gerät';
@@ -99,6 +100,16 @@ describe('Worte', () => {
     ['unbekanntes löschte', view(unknown, [null]), '„Zelten“ wurde auf einem anderen Gerät endgültig gelöscht. Unabhängig davon wurde hier etwas geändert.'],
     ['unbekanntes bearbeitete', view(null, [unknown]), '„Zelten“ hast du hier endgültig gelöscht. Unabhängig davon wurde auf einem anderen Gerät etwas geändert.'],
     ['zwei verschiedene unbekannte', view(unknown, [unknown], 'Zelten', ['x', ['y']]), '„Zelten“ wurde auf einem anderen Gerät endgültig gelöscht. Unabhängig davon wurde auf einem weiteren Gerät etwas geändert.'],
+    [
+      'hier gelöscht, Titel unbekannt',
+      view(null, ['Laptop'], ''),
+      'Eine Notiz, die du hier endgültig gelöscht hast, wurde unabhängig davon auf Laptop geändert. Ihr Titel ist hier nicht mehr bekannt; auf dem anderen Gerät steht er in derselben Frage. Gelöscht hast du sie am Do., 24. Dez. um 10:05.',
+    ],
+    [
+      'hier gelöscht, Name unbekannt',
+      view(null, ['Laptop'], '', undefined, 'person'),
+      'Eine Person, die du hier endgültig gelöscht hast, wurde unabhängig davon auf Laptop geändert. Ihr Name ist hier nicht mehr bekannt; auf dem anderen Gerät steht er in derselben Frage. Gelöscht hast du sie am Do., 24. Dez. um 10:05.',
+    ],
   ])('%s', (_, v, text) => {
     expect(questionText(v)).toBe(text);
     expect(text).not.toContain('geheim');
@@ -110,10 +121,14 @@ describe('Worte', () => {
       questionText(view('Laptop', [null, 'Mac'])),
       questionText(view(null, ['Laptop'])),
       questionText(view('Laptop', ['Laptop', 'Mac'], '')),
+      questionText(view(null, ['Laptop'], '')),
+      questionText(view(null, ['Laptop'], '', undefined, 'person')),
     ]).toEqual([
       '“Zelten” was permanently deleted on Laptop. Independently of that, something was changed here and on Mac.',
       'You permanently deleted “Zelten” here. Independently of that, something was changed on Laptop.',
       '“Untitled note” was permanently deleted on Laptop. Independently of that, something was changed there and on Mac.',
+      'A note you permanently deleted here was changed independently on Laptop. Its title is no longer known here; the other device shows it in the same question. You deleted it on Thu 24 Dec at 10:05.',
+      'A person you permanently deleted here was changed independently on Laptop. Their name is no longer known here; the other device shows it in the same question. You deleted it on Thu 24 Dec at 10:05.',
     ]);
   });
 });
@@ -126,7 +141,7 @@ describe('Liste „Zu entscheiden“', () => {
     await open();
     await go('Sync');
     expect(cards().map((c) => c.textContent)).toEqual([
-      expect.stringMatching(/^„Zelten“ hast du hier endgültig gelöscht\. Unabhängig davon wurde auf Laptop etwas geändert\.Auf diesem Gerät ist die Notiz nicht zu sehen\. Behältst du sie, bleibt sie auf allen Geräten erhalten\./),
+      expect.stringMatching(/^Eine Notiz, die du hier endgültig gelöscht hast, wurde unabhängig davon auf Laptop geändert\. .*Gelöscht hast du sie am .*\.Auf diesem Gerät ist die Notiz nicht zu sehen\. Behältst du sie, bleibt sie auf allen Geräten erhalten\./),
       expect.stringMatching(/^„Anna Berger“ wurde auf Laptop endgültig gelöscht\. Unabhängig davon wurde hier etwas geändert\.Behältst du die Person, bleibt sie auf allen Geräten erhalten\./),
     ]);
     expect(within(cards()[0]).queryByRole('button', { name: 'Öffnen' })).toBeNull();
@@ -1149,7 +1164,7 @@ describe('Meldungen im Hauptfenster', () => {
     await open();
     await act(async () => api.testing.decidedThere(id, false));
     await pass(200);
-    expect(notice()).toMatch(/^Auf einem anderen Gerät entschieden: „Zelten“\. Wurde „Behalten“ gewählt, kommt der Inhalt noch hier an\./);
+    expect(notice()).toMatch(/^Auf einem anderen Gerät entschieden: eine Notiz\. Wurde „Behalten“ gewählt, kommt der Inhalt noch hier an\./);
   });
 
   it('hier beantwortet: auch dann das Ergebnis, selbst wenn es noch nicht übertragen ist', async () => {
@@ -1160,7 +1175,18 @@ describe('Meldungen im Hauptfenster', () => {
     const get = api.getDocument;
     api.getDocument = async (x, o) => (x === id ? Promise.reject(new Error('Nicht gefunden: Dokument')) : get(x, o));
     await click('Behalten');
-    expect(notice()).toMatch(/^Behalten: „Zelten“\./);
+    expect(notice()).toMatch(/^Behalten: eine Notiz\./);
+  });
+
+  it('mehrere ohne Titel: Das Ergebnis zählt sie', async () => {
+    const ids: string[] = [];
+    for (const title of ['Eins', 'Zwei', 'Drei']) ids.push(await note(api, [p('a')], title));
+    api.testing.foreignPurge(doc(ids[0]), { device: 'Laptop' });
+    for (const id of ids.slice(1)) api.testing.foreignPurge(doc(id), { device: null, editedBy: ['Laptop'], presentHere: false });
+    await open();
+    await act(async () => ids.forEach((id) => api.testing.decidedThere(id, true)));
+    await pass(200);
+    expect(notice()).toMatch(/^Behalten: „Eins“, 2 Notizen\./);
   });
 
   it('dort gelöscht, während sie hier offen ist: nur der Hinweis in der Notiz', async () => {

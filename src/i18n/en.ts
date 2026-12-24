@@ -1284,6 +1284,13 @@ export const en: Record<string, string> = {
   'Danach kannst du löschen.': 'After that you can delete.',
   '{n} Notizen oder Personen wurden auf einem Gerät endgültig gelöscht und unabhängig davon geändert. Du entscheidest, was bleibt.': '{n} notes or people were permanently deleted on one device and changed independently of that. You decide what stays.',
   'Behalten: {titles}.': 'Kept: {titles}.',
+  'eine Notiz': 'a note',
+  'eine Person': 'a person',
+  'Eine Notiz, die du hier endgültig gelöscht hast, wurde unabhängig davon {where} geändert. Ihr Titel ist hier nicht mehr bekannt; auf dem anderen Gerät steht er in derselben Frage.':
+    'A note you permanently deleted here was changed independently {where}. Its title is no longer known here; the other device shows it in the same question.',
+  'Eine Person, die du hier endgültig gelöscht hast, wurde unabhängig davon {where} geändert. Ihr Name ist hier nicht mehr bekannt; auf dem anderen Gerät steht er in derselben Frage.':
+    'A person you permanently deleted here was changed independently {where}. Their name is no longer known here; the other device shows it in the same question.',
+  'Gelöscht hast du sie am {day} um {time}.': 'You deleted it on {day} at {time}.',
   'Endgültig gelöscht: {titles}.': 'Permanently deleted: {titles}.',
   'Auf einem anderen Gerät entschieden: {titles}. Wurde „Behalten“ gewählt, kommt der Inhalt noch hier an.': 'Decided on another device: {titles}. If “Keep” was chosen, the content will still arrive here.',
   'Behalten': 'Keep',

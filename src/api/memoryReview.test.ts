@@ -283,7 +283,8 @@ describe('Löschfragen', () => {
 it('dort beantwortet: „Behalten“ bringt auch zurück, was hier nicht zu sehen war; „Löschen“ nimmt es weg', async () => {
   const target = { kind: 'document', id } as const;
   api.testing.foreignPurge(target, { device: null, editedBy: ['Laptop'], presentHere: false });
-  expect(await api.syncQuestions()).toMatchObject([{ deletedBy: null, editedBy: ['Laptop'] }]);
+  // Wer endgültig gelöscht hat, kennt den Titel nicht mehr.
+  expect(await api.syncQuestions()).toMatchObject([{ deletedBy: null, editedBy: ['Laptop'], question: { title: '' } }]);
   api.testing.decidedThere(id, true);
   expect([(await api.getDocument(id)).title, await api.syncQuestions()]).toEqual(['Einkauf', []]);
   api.testing.foreignPurge(target);

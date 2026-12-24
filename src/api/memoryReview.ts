@@ -31,6 +31,8 @@ interface Open {
 export interface PurgeThere {
   /** Name des Geräts, das endgültig gelöscht hat; `null`: dieses. */
   device?: string | null;
+  /** Was das Gerät noch vom Titel weiß. Ohne Angabe: Wer selbst eine Notiz gelöscht hat, nichts mehr. */
+  title?: string;
   /** Wer es bearbeitet hatte; `null`: dieses Gerät. */
   editedBy?: (string | null)[];
   presentHere?: boolean;
@@ -42,6 +44,8 @@ interface Question {
   deletedBy: string | null;
   editedBy: (string | null)[];
   presentHere: boolean;
+  title?: string;
+  at: number;
 }
 
 interface Library {
@@ -171,7 +175,7 @@ export function memoryReview(library: Library) {
     asked().map((q) => ({
       question: {
         target: q.target,
-        title: library.object(q.target)!.title,
+        title: q.title ?? (q.deletedBy === null && q.target.kind === 'document' ? '' : library.object(q.target)!.title),
         deletionUid: q.uid,
         deletedBy: deviceId(q.deletedBy),
         editedBy: q.editedBy.map(deviceId).sort(),
@@ -179,6 +183,7 @@ export function memoryReview(library: Library) {
       },
       deletedBy: q.deletedBy,
       editedBy: [...new Set(q.editedBy)].sort((a, b) => (a === null ? -1 : b === null ? 1 : a < b ? -1 : 1)),
+      deletedAt: q.at,
       seen: questionSeen(q),
     }));
 
@@ -195,9 +200,9 @@ export function memoryReview(library: Library) {
     choose,
     questions: questionViews,
     answer,
-    ask: (target: SyncObject, { device = t('einem anderen Gerät'), editedBy = [null], presentHere = true }: PurgeThere) => {
+    ask: (target: SyncObject, { device = t('einem anderen Gerät'), editedBy = [null], presentHere = true, title }: PurgeThere) => {
       questions = questions.filter((q) => q.target.id !== target.id);
-      questions.push({ target, uid: `del-${++seq}`, deletedBy: device, editedBy, presentHere });
+      questions.push({ target, uid: `del-${++seq}`, deletedBy: device, editedBy, presentHere, title, at: library.now() });
       return device;
     },
     /** Auf einem anderen Gerät beantwortet. */
