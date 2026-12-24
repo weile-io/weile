@@ -692,9 +692,10 @@ order; details in the sections named.
 - **Quitting with unsaved text asks first** (ARCHITECTURE.md 6.8, UI.md 3a), and so does closing a note window. Tried on
   Linux in the real app (locked database, frozen window, hidden main window, note window). Open:
   - Not tried on Windows and macOS: whether the window with the question really comes to the front there, and the dialog of the
-    system that asks if no window can. On Linux "Quit anyway" has the focus in that one; GTK decides it.
+    system that asks if no window can. On macOS it is not known what Escape does there (first button: "Keep Weile open").
   - What stands in the open link field of the editor does not count. Text whose window crashed is unknown: the question says only
     that the window does not respond.
+  - Copying in the question settles only text of the window that asks and that is kept nowhere else; other windows keep theirs.
   - On X11 without a clipboard manager, copied text is gone once Weile quits: paste it elsewhere first.
   - Logging out and shutting down do not ask (4a).
   - Switching the library or restoring a backup is refused while a note window has text that cannot be saved.
