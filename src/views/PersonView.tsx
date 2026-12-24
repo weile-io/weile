@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
 import type { WeileApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { ConflictButton, useConflicts } from '../components/ConflictDialog';
@@ -10,6 +9,7 @@ import { usePurgeQuestion } from '../components/PurgeQuestions';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { livePerson, personNotFound, rowId, sameRow, type LivePerson, type PersonState } from '../lib/livePerson';
 import { registerFlusher, registerUnsaved, whenSaved } from '../lib/pendingSaves';
+import { keepCaret } from '../lib/keepCaret';
 import { diffPerson, fieldText, formatBirthday, normalizePerson, parseBirthday, personData } from '../lib/people';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
@@ -51,18 +51,6 @@ function describe(v: PersonVersion, prev: PersonVersion | undefined): string {
   return changes
     .map((c) => (c.from !== undefined ? `${t(c.label)}: ${c.from || '–'} → ${c.to || '–'}` : t('{field} geändert', { field: t(c.label) })))
     .join(' · ');
-}
-
-/** Zeigt sofort, was `render` ändert; der Cursor bleibt an seiner Stelle im Text. */
-function keepCaret(render: () => void) {
-  const el = document.activeElement;
-  const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
-  const [before, at] = [field?.value ?? '', field?.selectionStart ?? null];
-  flushSync(render);
-  if (!field || at === null || field.value === before) return;
-  const now = field.value;
-  const to = now.startsWith(before.slice(0, at)) ? at : Math.max(0, now.length - (before.length - at));
-  field.setSelectionRange(to, to);
 }
 
 /** Personenseite: alle Angaben bearbeiten (speichert automatisch), dazu Notizen und Verlauf. */

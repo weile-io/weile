@@ -21,7 +21,8 @@ import { overtaken, type OwnChoice } from '../lib/conflicts';
 import { documentNotFound, objectTitle } from '../lib/questions';
 import { formatLong, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
-import { isPending, keepLost, markFailed, markPending, markSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
+import { keepCaret } from '../lib/keepCaret';
+import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved, registerFlusher, registerUnsaved, trackSave, whenSaved } from '../lib/pendingSaves';
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
@@ -143,17 +144,42 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   // Hier gewählte Fassungen: Dass sie erscheinen, ist keine Änderung von anderswo.
   const ownBlocks = useRef<OwnChoice[]>([]);
   const ownTitle = useRef<{ text: string | null; valid: boolean } | null>(null);
-  /** Die Marke davor, wenn danach ein anderer Titel zu sehen ist. */
+  const titleField = useRef<HTMLInputElement>(null);
+  const titleTyped = useRef({ at: -Infinity, composing: false });
+  /** Ein Titel von anderswo, der auf die Tipp-Pause wartet. */
+  const titleLater = useRef<{ timer: ReturnType<typeof setTimeout>; adopt: () => void } | null>(null);
+  const dropLater = () => {
+    clearTimeout(titleLater.current?.timer);
+    titleLater.current = null;
+  };
+  /**
+   * Die Marke davor, wenn danach ein anderer Titel zu sehen ist. Steht der Cursor darin, erscheint er wie bei den Feldern
+   * einer Person erst nach der Tipp-Pause; bis dahin geht, was hier getippt wird, vom alten aus.
+   */
   const adoptTitle = useCallback((next: string, heads: string): AdoptedOver | null => {
+    dropLater();
     if (pendingTitle.current !== null || titleSaving.current) return null; // wird hier bearbeitet: `flushTitle` übernimmt danach
-    const { before, heads: over } = titleBase.current;
+    const focused = document.activeElement !== null && document.activeElement === titleField.current;
+    const { at, composing } = titleTyped.current;
+    const rest = composing ? ADOPT_PAUSE_MS : ADOPT_PAUSE_MS - (performance.now() - at);
+    if (focused && rest > 0 && next !== titleField.current!.value) {
+      const adopt = () => {
+        const over = adoptTitle(next, heads);
+        if (!over) return;
+        foreign.current = true; // die Blöcke können den Hinweis schon verbraucht haben
+        showHint(over);
+      };
+      titleLater.current = { timer: setTimeout(adopt, rest), adopt };
+      return null;
+    }
+    const [{ before, heads: over }, shown] = [titleBase.current, titleRef.current];
     titleBase.current = { before: next, heads };
-    setTitle(next);
+    if (focused) keepCaret(() => setTitle(next));
+    else setTitle(next);
     const own = ownTitle.current?.text === next;
     if (own) ownTitle.current = null;
-    // `titleRef` folgt erst mit dem nächsten Rendern.
-    return next !== titleRef.current && next !== before && !own ? { meta: over, blocks: {} } : null;
-  }, []);
+    return next !== shown && next !== before && !own ? { meta: over, blocks: {} } : null;
+  }, [showHint]);
 
   // Wo zwischen Fassungen zu wählen ist. Solange etwas ankam, das der Editor noch nicht übernommen hat, kann die nächste
   // Speicherung daraus einen Konflikt machen (`behind`). Sonst fragt das Speichern nicht nach. Gezählt wird, was ankam,
@@ -267,8 +293,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         setMeta(m);
         // Im Papierkorb drüben und hier nichts geändert: Marke behalten, sonst gölte die nächste Eingabe als dorthin gewollt.
         if (m.deletedAt === null) {
-          titleBase.current = { before: m.title, heads: m.heads };
-          if (pendingTitle.current === null && titleRef.current !== m.title) setTitle(m.title);
+          if (pendingTitle.current === null) adoptTitle(m.title, m.heads);
+          else titleBase.current = { before: m.title, heads: m.heads };
         }
         if (pendingTitle.current === null) markSaved(`title:${id}`);
         if (behind() || anyConflicts()) loadConflicts();
@@ -288,13 +314,14 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       });
     titleSaving.current = saving;
     return trackSave(saving, id);
-  }, [api, id, onError, onGone, loadConflicts, anyConflicts]);
+  }, [api, id, onError, onGone, adoptTitle, loadConflicts, anyConflicts]);
   flushTitleRef.current = flushTitle;
 
   useEffect(() => {
     gone.current = false;
     return () => {
       gone.current = true;
+      dropLater();
       void flushTitle();
     };
   }, [flushTitle]);
@@ -743,6 +770,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         </label>
         <div className="wl-titleline">
           <input
+            ref={titleField}
             id={titleId}
             className="wl-title"
             placeholder={meta.kind === 'topic' ? t('Name des Themas') : t('Titel (optional)')}
@@ -750,12 +778,19 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
             readOnly={trashed}
             onChange={(e) => {
               setTitle(e.target.value);
+              dropLater();
+              titleTyped.current.at = performance.now();
               pendingTitle.current = e.target.value;
               markPending(`title:${id}`);
               if (titleTimer.current) clearTimeout(titleTimer.current);
               titleTimer.current = setTimeout(flushTitle, TITLE_SAVE_DELAY_MS);
             }}
-            onBlur={flushTitle}
+            onCompositionStart={() => (titleTyped.current.composing = true)}
+            onCompositionEnd={() => (titleTyped.current = { at: performance.now(), composing: false })}
+            onBlur={() => {
+              void flushTitle();
+              setTimeout(() => titleLater.current?.adopt());
+            }}
           />
           {conflicts.views.some((v) => v.conflict.objectKind === 'document') && <ConflictButton field={t('Titel')} onOpen={() => conflicts.open('title')} />}
         </div>

@@ -140,6 +140,56 @@ describe('Titel', () => {
     expect(hint()).not.toBe('');
   });
 
+  /** Tippt „Hier“, bis es gespeichert ist; der Cursor steht nach dem dritten Zeichen. */
+  const typeHere = async () => {
+    act(() => title().focus());
+    fireEvent.change(title(), { target: { value: 'Hier' } });
+    title().setSelectionRange(3, 3);
+    await pass(600);
+  };
+
+  it('der Cursor steht darin: erst nach der Tipp-Pause, und er bleibt an seiner Stelle', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    await openNote(api, id);
+    await typeHere();
+    await foreignTitle(id, 'Hier und dort');
+    await pass(100);
+    expect([title().value, hint()]).toEqual(['Hier', '']);
+    await pass(500);
+    expect([title().value, title().selectionStart]).toEqual(['Hier und dort', 3]);
+    expect(hint()).not.toBe('');
+    await foreignTitle(id, 'Von: Hier und dort');
+    await pass(100);
+    expect([title().value, title().selectionStart]).toEqual(['Von: Hier und dort', 8]);
+  });
+
+  it('vor Ablauf der Pause weitergetippt: Das Getippte bleibt, der andere ist wählbar', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    await openNote(api, id);
+    await typeHere();
+    await foreignTitle(id, 'Von dort');
+    await pass(100);
+    fireEvent.change(title(), { target: { value: 'Hier!' } });
+    await pass(3000);
+    expect(title()).toHaveValue('Hier!');
+    expect((await api.getDocument(id)).title).toBe('Hier!');
+    expect(api.testing.conflicts).toEqual([expect.objectContaining({ field: 'title', value: 'Von dort' })]);
+  });
+
+  it('verlässt der Cursor das Feld, erscheint er gleich; während eine Eingabemethode läuft, nicht', async () => {
+    const id = await note(api, [p('a')], 'Alt');
+    await openNote(api, id);
+    await typeHere();
+    fireEvent.compositionStart(title());
+    await foreignTitle(id, 'Von dort');
+    await pass(5000);
+    expect(title()).toHaveValue('Hier');
+    fireEvent.compositionEnd(title());
+    act(() => title().blur());
+    await pass(50);
+    expect(title()).toHaveValue('Von dort');
+  });
+
   it('hier in Bearbeitung: Der getippte bleibt, der andere ist wählbar', async () => {
     const id = await note(api, [p('a')], 'Alt');
     await openNote(api, id);

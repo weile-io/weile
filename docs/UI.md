@@ -486,7 +486,7 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
   if something visible changed. If the change came from this device, it says "Changed in another window".
   If the note was moved to the trash there and nothing is unsaved here, it becomes read-only. While the
   history is open the change waits until it is closed. The person page does the same field by field; only the
-  field with the cursor waits for the second.
+  field with the cursor waits for the second. The title of a note behaves like such a field.
 - **An attachment whose file is missing here** says so in its block (image, video, audio, PDF, text, file), and "Open"
   is disabled. Weile does not know whether the other device has the file, so it never promises it: "Not here yet.
   Files are being loaded from "Mac" right now …" while that happens, "Not here yet. If the file is on "Mac", it will
