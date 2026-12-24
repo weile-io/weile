@@ -86,7 +86,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **Preparation for sync, network core:** the new crate `weile-sync` lets two or three devices
   pair with a six-digit code, connect over an encrypted connection (TLS 1.3, pinned keys), join by
   snapshot, transfer attachments and check each other with repair (tested over `127.0.0.1` only).
-  Calendar subscriptions, event notes, mail imports, and attachment records now
+  Calendar subscriptions, event notes, mail imports and attachment records now
   take part in the sync log. In the normal app nothing of this is visible and nothing listens. The
   library is upgraded to database schema 18.
 

@@ -154,11 +154,11 @@ function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promi
   return p;
 }
 
-/** Echte Umsetzung: ruft die Commands in src-tauri/src/lib.rs auf. */
 /** Meldet dieses Fenster für `quit-requested` an. Antwort: Nummer des Versuchs zu beenden, und ob er schon läuft. */
 const quitListening = (then: (answer: [round: number, quitting: boolean]) => void) =>
   void call<[number, boolean]>('quit_listening').then(then, () => {}); // Bibliothek noch nicht offen; danach lädt die Seite neu
 
+/** Echte Umsetzung: ruft die Commands in src-tauri/src/lib.rs auf. */
 export const tauriApi: WeileApi = {
   createDocument: (tz, anchorAt) => call('create_document', { tz, anchorAt: anchorAt ?? null }),
   documentMeta: (id) => call('document_meta', { id }),
