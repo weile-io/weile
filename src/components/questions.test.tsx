@@ -794,7 +794,7 @@ describe('In der offenen Notiz', () => {
     api.testing.foreignPurge(doc(id), { device: 'Laptop' });
     await openNote(api, id);
     expect(document.querySelectorAll('.wl-conflicts')).toHaveLength(1);
-    expect(line()).toBe('Löschfrage und 1 Stelle offen|Ansehen');
+    expect(line()).toBe('Behalten oder löschen? Dazu 1 Stelle|Ansehen');
     const items = async () => {
       await click('Ansehen: 2 offen');
       return screen.getAllByRole('menuitem').map((x) => x.textContent);
@@ -1147,7 +1147,7 @@ describe('Meldungen im Hauptfenster', () => {
     const entry = async () => {
       fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true });
       await pass(200);
-      return screen.queryByText('Löschfragen ansehen');
+      return screen.queryByText('Gelöscht oder behalten: ansehen');
     };
     expect(await entry()).toBeNull();
     fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true });

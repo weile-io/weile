@@ -131,7 +131,7 @@ export function DecideLine({ conflicts, onConflicts, question, onQuestion, event
   const toDecide = conflicts > 0 || question;
   const [long, short] =
     conflicts > 0 && question
-      ? [tn(conflicts, 'Löschfrage und {n} Stelle offen', 'Löschfrage und {n} Stellen offen'), t('{n} offen', { n: conflicts + 1 })]
+      ? [tn(conflicts, 'Behalten oder löschen? Dazu {n} Stelle', 'Behalten oder löschen? Dazu {n} Stellen'), t('{n} offen', { n: conflicts + 1 })]
       : question
         ? [ask, t('Löschfrage')]
         : conflicts

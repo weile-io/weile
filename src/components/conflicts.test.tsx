@@ -1095,9 +1095,9 @@ describe('App', () => {
   const palette = async () => {
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await pass(100);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Konflikte' } });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Geändertes' } });
     await pass(500);
-    return screen.queryByRole('option', { name: /Konflikte ansehen/ });
+    return screen.queryByRole('option', { name: /Auf zwei Geräten Geändertes ansehen/ });
   };
 
   it('„Zu entscheiden“ öffnet Notiz und Person an ihrer Stelle; der Dialog sperrt die App', async () => {
