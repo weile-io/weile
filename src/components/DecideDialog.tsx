@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { unsavedText } from '../lib/questions';
 import { errorText } from '../lib/sync';
 import { t, tn } from '../i18n';
+import { pressOnce } from './Confirm';
 import { Menu } from './Menu';
 import { ReturnFocus } from './SyncPairing';
 
@@ -117,7 +118,7 @@ export function DecideLine({ conflicts, onConflicts, question, onQuestion }: { c
   const [long, short] = both
     ? [tn(conflicts, 'Löschfrage und {n} Stelle offen', 'Löschfrage und {n} Stellen offen'), t('{n} offen', { n: conflicts + 1 })]
     : question
-      ? [ask, t('Behalten?')]
+      ? [ask, t('Löschfrage')]
       : [changed, tn(conflicts, '{n} Stelle', '{n} Stellen')];
   const label = (
     <>
@@ -171,6 +172,7 @@ export function Frame({ title, busy, onClose, top, children }: { title: string; 
         aria-modal="true"
         aria-labelledby={id}
         onKeyDown={(e) => {
+          pressOnce(e);
           if (e.key === 'Escape') {
             e.stopPropagation();
             if (!busy) onClose();

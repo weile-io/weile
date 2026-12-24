@@ -134,7 +134,7 @@ export function useSync(api: WeileApi): SyncState & Pick<Shared, 'adopt' | 'load
   return { ...state, adopt: s.adopt, load: s.load, check: s.check };
 }
 
-/** Liest den Zustand neu, wenn ihn hier jemand zeigt (ein Notizfenster nicht). */
+/** Liest den Zustand neu, wenn ihn hier jemand braucht. */
 export function reloadSync(api: WeileApi): void {
   const s = shared.get(api);
   if (s?.get().status !== undefined) void s?.load();

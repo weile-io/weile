@@ -6,25 +6,25 @@ import { DocWindow } from '../DocWindow';
 import { createMemoryApi } from '../api/memory';
 import type { PurgeQuestionView, SyncObject } from '../api/types';
 import { setLang } from '../i18n';
-import { clearLost, markSaved } from '../lib/pendingSaves';
+import { clearLost, keepLost, unsavedTexts } from '../lib/pendingSaves';
 import { questionText } from '../lib/questions';
 import { clash } from '../test/conflicts';
 import { editorIn, note, openNote, p, pass, stubLayout, type MemoryApi } from '../test/editor';
 import { field, openPerson, type } from '../test/person';
 import { syncError, syncStatus } from '../test/sync';
+import { DocumentView } from '../views/DocumentView';
 
 let api: MemoryApi;
 beforeEach(() => {
   vi.useFakeTimers();
   stubLayout();
   api = createMemoryApi();
+  api.putSync(syncStatus());
 });
 afterEach(async () => {
   cleanup();
   await pass(5000);
   clearLost();
-  // Was ein Test absichtlich nicht speichern ließ, gilt sonst im nächsten weiter: Die Kennungen sind dieselben.
-  ['doc-0001', 'doc-0002'].forEach((id) => markSaved(`doc:${id}`));
   setLang('de');
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -86,19 +86,19 @@ describe('Worte', () => {
   const unknown = 'einem anderen Gerät';
 
   it.each([
-    ['dort gelöscht, hier bearbeitet', view('Laptop', [null]), '„Zelten“ wurde auf Laptop endgültig gelöscht. Hier wurde es seitdem bearbeitet.'],
-    ['hier gelöscht, dort bearbeitet', view(null, ['Laptop']), '„Zelten“ hast du hier endgültig gelöscht. Auf Laptop wurde es seitdem bearbeitet.'],
-    ['beides auf anderen', view('Laptop', ['Mac']), '„Zelten“ wurde auf Laptop endgültig gelöscht und auf Mac bearbeitet.'],
-    ['ohne Titel', view('Laptop', [null], ' '), '„Notiz ohne Titel“ wurde auf Laptop endgültig gelöscht. Hier wurde es seitdem bearbeitet.'],
-    ['ohne Namen', view('Laptop', [null], '', undefined, 'person'), '„Person ohne Namen“ wurde auf Laptop endgültig gelöscht. Hier wurde es seitdem bearbeitet.'],
-    ['hier und dort bearbeitet', view('Laptop', [null, 'Mac']), '„Zelten“ wurde auf Laptop endgültig gelöscht. Hier und auf Mac wurde es seitdem bearbeitet.'],
-    ['mehrere andere', view(null, ['Handy', 'Laptop', 'Mac']), '„Zelten“ hast du hier endgültig gelöscht. Auf Handy, auf Laptop und auf Mac wurde es seitdem bearbeitet.'],
-    ['auch auf dem löschenden', view('Laptop', [null, 'Laptop']), '„Zelten“ wurde auf Laptop endgültig gelöscht. Hier und dort wurde es seitdem bearbeitet.'],
-    ['nur auf dem löschenden', view('Laptop', ['Laptop']), '„Zelten“ wurde auf Laptop endgültig gelöscht und dort bearbeitet.'],
-    ['beides hier', view(null, [null]), '„Zelten“ hast du hier endgültig gelöscht. Hier wurde es seitdem bearbeitet.'],
-    ['unbekanntes löschte', view(unknown, [null]), '„Zelten“ wurde auf einem anderen Gerät endgültig gelöscht. Hier wurde es seitdem bearbeitet.'],
-    ['unbekanntes bearbeitete', view(null, [unknown]), '„Zelten“ hast du hier endgültig gelöscht. Auf einem anderen Gerät wurde es seitdem bearbeitet.'],
-    ['zwei verschiedene unbekannte', view(unknown, [unknown], 'Zelten', ['x', ['y']]), '„Zelten“ wurde auf einem anderen Gerät endgültig gelöscht und auf einem weiteren Gerät bearbeitet.'],
+    ['dort gelöscht, hier bearbeitet', view('Laptop', [null]), '„Zelten“ wurde auf Laptop endgültig gelöscht. Unabhängig davon wurde hier etwas geändert.'],
+    ['hier gelöscht, dort bearbeitet', view(null, ['Laptop']), '„Zelten“ hast du hier endgültig gelöscht. Unabhängig davon wurde auf Laptop etwas geändert.'],
+    ['beides auf anderen', view('Laptop', ['Mac']), '„Zelten“ wurde auf Laptop endgültig gelöscht. Unabhängig davon wurde auf Mac etwas geändert.'],
+    ['ohne Titel', view('Laptop', [null], ' '), '„Notiz ohne Titel“ wurde auf Laptop endgültig gelöscht. Unabhängig davon wurde hier etwas geändert.'],
+    ['ohne Namen', view('Laptop', [null], '', undefined, 'person'), '„Person ohne Namen“ wurde auf Laptop endgültig gelöscht. Unabhängig davon wurde hier etwas geändert.'],
+    ['hier und dort bearbeitet', view('Laptop', [null, 'Mac']), '„Zelten“ wurde auf Laptop endgültig gelöscht. Unabhängig davon wurde hier und auf Mac etwas geändert.'],
+    ['mehrere andere', view(null, ['Handy', 'Laptop', 'Mac']), '„Zelten“ hast du hier endgültig gelöscht. Unabhängig davon wurde auf Handy, auf Laptop und auf Mac etwas geändert.'],
+    ['auch auf dem löschenden', view('Laptop', [null, 'Laptop']), '„Zelten“ wurde auf Laptop endgültig gelöscht. Unabhängig davon wurde hier und dort etwas geändert.'],
+    ['nur auf dem löschenden', view('Laptop', ['Laptop']), '„Zelten“ wurde auf Laptop endgültig gelöscht. Unabhängig davon wurde dort etwas geändert.'],
+    ['beides hier', view(null, [null]), '„Zelten“ hast du hier endgültig gelöscht. Unabhängig davon wurde hier etwas geändert.'],
+    ['unbekanntes löschte', view(unknown, [null]), '„Zelten“ wurde auf einem anderen Gerät endgültig gelöscht. Unabhängig davon wurde hier etwas geändert.'],
+    ['unbekanntes bearbeitete', view(null, [unknown]), '„Zelten“ hast du hier endgültig gelöscht. Unabhängig davon wurde auf einem anderen Gerät etwas geändert.'],
+    ['zwei verschiedene unbekannte', view(unknown, [unknown], 'Zelten', ['x', ['y']]), '„Zelten“ wurde auf einem anderen Gerät endgültig gelöscht. Unabhängig davon wurde auf einem weiteren Gerät etwas geändert.'],
   ])('%s', (_, v, text) => {
     expect(questionText(v)).toBe(text);
     expect(text).not.toContain('geheim');
@@ -111,9 +111,9 @@ describe('Worte', () => {
       questionText(view(null, ['Laptop'])),
       questionText(view('Laptop', ['Laptop', 'Mac'], '')),
     ]).toEqual([
-      '“Zelten” was permanently deleted on Laptop. It has been edited here and on Mac since.',
-      'You permanently deleted “Zelten” here. It has been edited on Laptop since.',
-      '“Untitled note” was permanently deleted on Laptop and edited there and on Mac.',
+      '“Zelten” was permanently deleted on Laptop. Independently of that, something was changed here and on Mac.',
+      'You permanently deleted “Zelten” here. Independently of that, something was changed on Laptop.',
+      '“Untitled note” was permanently deleted on Laptop. Independently of that, something was changed there and on Mac.',
     ]);
   });
 });
@@ -126,8 +126,8 @@ describe('Liste „Zu entscheiden“', () => {
     await open();
     await go('Sync');
     expect(cards().map((c) => c.textContent)).toEqual([
-      expect.stringMatching(/^„Zelten“ hast du hier endgültig gelöscht\. Auf Laptop wurde es seitdem bearbeitet\.Auf diesem Gerät ist die Notiz nicht zu sehen\. Behältst du sie, steht sie danach wieder auf allen Geräten\./),
-      expect.stringMatching(/^„Anna Berger“ wurde auf Laptop endgültig gelöscht\. Hier wurde es seitdem bearbeitet\.Behältst du die Person, steht sie danach wieder auf allen Geräten\./),
+      expect.stringMatching(/^„Zelten“ hast du hier endgültig gelöscht\. Unabhängig davon wurde auf Laptop etwas geändert\.Auf diesem Gerät ist die Notiz nicht zu sehen\. Behältst du sie, bleibt sie auf allen Geräten erhalten\./),
+      expect.stringMatching(/^„Anna Berger“ wurde auf Laptop endgültig gelöscht\. Unabhängig davon wurde hier etwas geändert\.Behältst du die Person, bleibt sie auf allen Geräten erhalten\./),
     ]);
     expect(within(cards()[0]).queryByRole('button', { name: 'Öffnen' })).toBeNull();
     // Womit die Knöpfe zu tun haben, sagt auch das Vorleseprogramm.
@@ -149,7 +149,7 @@ describe('Liste „Zu entscheiden“', () => {
     for (const back of [() => click('Abbrechen'), escape]) {
       await click('Endgültig löschen …');
       expect(screen.getByRole('group', { name: 'Endgültig löschen bestätigen' })).toHaveTextContent(
-        'Das löscht die Notiz auf allen Geräten, samt Historie, auch Änderungen, die hier noch nicht angekommen sind.',
+        'Das löscht die Notiz auf allen Geräten, samt Historie, womöglich auch Änderungen, die hier noch nicht angekommen sind.',
       );
       expect(screen.getByRole('button', { name: 'Abbrechen' })).toHaveFocus();
       await back();
@@ -216,9 +216,127 @@ describe('Liste „Zu entscheiden“', () => {
     await go('Sync');
     await click('Endgültig löschen …');
     await click('Ja, endgültig löschen');
-    expect(within(cards()[0]).getByRole('alert')).toHaveTextContent('Deine letzte Eingabe ließ sich nicht speichern.');
+    expect(within(cards()[0]).getByRole('alert')).toHaveTextContent('Deine letzte Eingabe ließ sich nicht speichern und steht nur noch hier.');
     expect(await exists(id)).toBe(true);
     save.mockRestore();
+  });
+
+  it.each(['Text', 'Titel', 'Person'])('%s ging beim Verlassen nicht zu speichern: erst kopieren, dann geht Löschen', async (what) => {
+    const id = what === 'Person' ? await newPerson() : await note(api, [p('a')], 'Zelten');
+    const target = what === 'Person' ? person(id) : doc(id);
+    api.testing.foreignPurge(target, { device: 'Laptop' });
+    const clip = vi.fn(async (_: string) => {});
+    Object.assign(navigator, { clipboard: { writeText: clip } });
+    await open();
+    await go('Sync');
+    await click('Öffnen');
+    await pass(500);
+    const fail = vi.spyOn(api, ({ Text: 'saveDocument', Titel: 'setTitle', Person: 'updatePerson' } as const)[what]!).mockRejectedValue(new Error('voll'));
+    if (what === 'Text') {
+      editorIn().cursor('a');
+      editorIn().type(' neu');
+    } else if (what === 'Titel') fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'a neu' } });
+    else type('Firma', 'a neu');
+    await go('Sync');
+    fail.mockRestore();
+    keepLost({ title: 'Andere', text: 'bleibt' }, 'andere');
+    await click('Endgültig löschen …');
+    await click('Ja, endgültig löschen');
+    expect(within(cards()[0]).getByRole('alert')).toHaveTextContent('Deine letzte Eingabe ließ sich nicht speichern und steht nur noch hier.');
+    expect((await api.syncQuestions()).length).toBe(1);
+    await click('Text kopieren', cards()[0]);
+    expect(clip.mock.lastCall![0]).toContain('a neu');
+    expect(clip.mock.lastCall![0]).not.toContain('bleibt');
+    expect(cards()[0]).toHaveTextContent('Kopiert.');
+    // Noch einmal gedrückt, steht wieder dasselbe in der Zwischenablage.
+    await click('Text kopieren', cards()[0]);
+    expect(clip.mock.lastCall![0]).toContain('a neu');
+    await click('Endgültig löschen …');
+    await click('Ja, endgültig löschen');
+    expect(await api.syncQuestions()).toEqual([]);
+    expect(unsavedTexts()).toEqual([{ title: 'Andere', text: 'bleibt' }]);
+  });
+
+  it('läuft das Speichern beim Verlassen noch, wartet das Löschen; scheitert es dann, wird nicht gelöscht', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    await open();
+    await openInApp('Zelten');
+    editorIn().cursor('a');
+    editorIn().type(' neu');
+    let refuse!: (e: Error) => void;
+    vi.spyOn(api, 'saveDocument').mockImplementation(() => new Promise((_, no) => (refuse = no)));
+    const send = vi.spyOn(api, 'syncAnswerQuestion');
+    await go('Sync');
+    await click('Endgültig löschen …');
+    await click('Ja, endgültig löschen');
+    expect(send).not.toHaveBeenCalled();
+    refuse(new Error('voll'));
+    await pass(200);
+    expect(send).not.toHaveBeenCalled();
+    expect(within(cards()[0]).getByRole('alert')).toHaveTextContent('Deine letzte Eingabe ließ sich nicht speichern und steht nur noch hier.');
+  });
+
+  it('nach dem Verlassen mit gescheitertem Speichern: Wieder geöffnet, gibt es keinen toten Knopf, und der Text lässt sich kopieren', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    const anna = await newPerson();
+    await open();
+    await openInApp('Zelten');
+    editorIn().cursor('a');
+    editorIn().type(' neu');
+    fireEvent.change(screen.getByLabelText('Titel'), { target: { value: 'Zelten neu' } });
+    const fail = [vi.spyOn(api, 'saveDocument').mockRejectedValue(new Error('voll')), vi.spyOn(api, 'setTitle').mockRejectedValue(new Error('voll'))];
+    await go('Sync');
+    fail.forEach((f) => f.mockRestore());
+    const view = await openNote(api, id);
+    expect(within(view.container).getByRole('button', { name: 'Gespeichert' })).toBeDisabled();
+    expect(within(view.container).getByRole('button', { name: 'Text kopieren' })).toBeInTheDocument();
+    expect(view.container).toHaveTextContent('Deine letzte Eingabe ließ sich nicht speichern und steht nur noch hier.');
+    view.unmount();
+    const page = await openPerson(api, anna);
+    expect(within(page.container).queryByRole('button', { name: 'Text kopieren' })).toBeNull();
+    type('Firma', 'Neu GmbH');
+    const failed = vi.spyOn(api, 'updatePerson').mockRejectedValue(new Error('voll'));
+    page.unmount();
+    await pass(100);
+    failed.mockRestore();
+    expect(within((await openPerson(api, anna)).container).getByRole('button', { name: 'Text kopieren' })).toBeInTheDocument();
+  });
+
+  it('liegt sie im Papierkorb, sagt es der Satz zu „Behalten“', async () => {
+    const [id, anna] = [await note(api, [p('a')], 'Zelten'), await newPerson()];
+    await api.trash(id);
+    await api.trashPerson(anna);
+    for (const o of [doc(id), person(anna)]) api.testing.foreignPurge(o, { device: 'Laptop' });
+    await open();
+    await go('Sync');
+    expect(cards().map((c) => c.querySelector('.wl-hint')!.textContent)).toEqual([
+      'Behältst du die Notiz, bleibt sie auf allen Geräten im Papierkorb erhalten.',
+      'Behältst du die Person, bleibt sie auf allen Geräten im Papierkorb erhalten.',
+    ]);
+  });
+
+  it('eine gehaltene Eingabetaste antwortet nicht', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    await open();
+    await go('Sync');
+    const press = (name: string, repeat: boolean) => fireEvent.keyDown(screen.getByRole('button', { name }), { key: 'Enter', repeat });
+    expect([press('Behalten', false), press('Behalten', true), press('Endgültig löschen …', true)]).toEqual([true, false, false]);
+  });
+
+  it('dauert die Antwort, steht da, dass etwas geschieht; der alte Fehler ist weg', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    await open();
+    await go('Sync');
+    const send = vi.spyOn(api, 'syncAnswerQuestion').mockRejectedValueOnce(new Error('voll'));
+    await click('Behalten');
+    expect(within(cards()[0]).getByRole('alert')).toHaveTextContent('voll');
+    send.mockImplementationOnce(() => new Promise(() => {}));
+    await click('Behalten');
+    expect(within(cards()[0]).queryByRole('alert')).toBeNull();
+    expect(within(cards()[0]).getByRole('status')).toHaveTextContent('Einen Moment …');
   });
 
   it('lässt sie sich nicht laden, steht das da', async () => {
@@ -239,7 +357,7 @@ describe('In der offenen Notiz', () => {
     const e = (await openNote(api, id)).editor();
     expect(line()).toBe('Behalten oder löschen?|Ansehen');
     await click(/^Ansehen/);
-    expect(dialog()).toHaveTextContent('„Zelten“ wurde auf Laptop endgültig gelöscht. Hier wurde es seitdem bearbeitet.');
+    expect(dialog()).toHaveTextContent('„Zelten“ wurde auf Laptop endgültig gelöscht. Unabhängig davon wurde hier etwas geändert.');
     expect(within(dialog()!).getByRole('button', { name: 'Behalten' })).toHaveFocus();
     await escape();
     expect([dialog(), (await api.syncQuestions()).length, line()]).toEqual([null, 1, 'Behalten oder löschen?|Ansehen']);
@@ -320,6 +438,77 @@ describe('In der offenen Notiz', () => {
     expect(within(dialog()!).getByRole('alert')).toHaveTextContent('Deine letzte Eingabe ließ sich nicht speichern.');
     expect([await exists(id), e.text('a')]).toEqual([true, 'a neuer']);
     again.mockRestore();
+  });
+
+  it('ein früher verlorener Text hält im Dialog nur das Löschen auf, bis er kopiert ist', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    Object.assign(navigator, { clipboard: { writeText: async () => {} } });
+    keepLost({ title: 'Zelten', text: 'verloren' }, id);
+    await openNote(api, id);
+    await click(/^Ansehen/);
+    await click('Endgültig löschen …');
+    await click('Ja, endgültig löschen');
+    expect(await exists(id)).toBe(true);
+    await click('Text kopieren', dialog()!);
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+    await click('Endgültig löschen …');
+    await click('Ja, endgültig löschen');
+    expect(await exists(id)).toBe(false);
+  });
+
+  it('während die Antwort läuft, schließt Escape nichts und entscheidet nichts', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    await openNote(api, id);
+    await click(/^Ansehen/);
+    let done = () => {};
+    const send = vi.spyOn(api, 'syncAnswerQuestion').mockImplementationOnce(() => new Promise<void>((_, no) => (done = () => no(new Error('voll')))));
+    await click('Endgültig löschen …');
+    await click('Ja, endgültig löschen');
+    await escape();
+    expect([dialog() !== null, screen.queryByRole('group', { name: 'Endgültig löschen bestätigen' }) !== null]).toEqual([true, true]);
+    await act(async () => done());
+    await pass(100);
+    expect([send.mock.calls.length, await exists(id)]).toEqual([1, true]);
+    send.mockImplementationOnce(() => new Promise(() => {}));
+    await click('Behalten', dialog()!);
+    await escape();
+    expect(dialog()).not.toBeNull();
+  });
+
+  it('eine gehaltene Eingabetaste, die den Dialog öffnete, antwortet darin nicht', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
+    await openNote(api, id);
+    await click(/^Ansehen/);
+    const take = screen.getAllByRole('button', { name: 'Diese Fassung nehmen' })[0];
+    expect([fireEvent.keyDown(take, { key: 'Enter' }), fireEvent.keyDown(take, { key: 'Enter', repeat: true })]).toEqual([true, false]);
+  });
+
+  it('eine ältere Liste, die später ankommt, bringt die Zeile nicht zurück; eine andere Notiz fängt ohne an', async () => {
+    const [id, other] = [await note(api, [p('a')], 'Zelten'), await note(api, [p('a')], 'Andere')];
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    const view = await openNote(api, id);
+    expect(line()).not.toBe('');
+    const ask = api.syncQuestions;
+    const old = await ask();
+    let late = () => {};
+    api.syncQuestions = () => new Promise((yes) => (late = () => yes(old)));
+    await act(async () => api.emit('sync-changed'));
+    api.syncQuestions = ask;
+    await act(async () => api.testing.decidedThere(id, true));
+    await pass(100);
+    await act(async () => late());
+    await pass(100);
+    expect(line()).toBe('');
+    await purge(doc(id));
+    await pass(100);
+    expect(line()).not.toBe('');
+    api.syncQuestions = () => new Promise(() => {});
+    view.rerender(<DocumentView {...view.props} id={other} />);
+    await pass(100);
+    expect(line()).toBe('');
   });
 
   it('inzwischen dort entschieden: sagt es und schließt', async () => {
@@ -407,6 +596,7 @@ describe('In der offenen Notiz', () => {
     await api.trash(id);
     api.testing.foreignPurge(doc(id), { device: 'Laptop' });
     await openNote(api, id);
+    expect(screen.getByRole('button', { name: /^Ansehen/ })).toHaveTextContent('Ansehen Löschfrage');
     expect(line()).toBe('Behalten oder löschen?|Ansehen');
     await click('Historie');
     expect(line()).toBe('Behalten oder löschen?|Ansehen');
@@ -421,7 +611,7 @@ describe('In der offenen Notiz', () => {
     await click(/^View/);
     await click('Delete permanently …');
     expect(screen.getByRole('group', { name: 'Confirm permanent deletion' })).toHaveTextContent(
-      'This deletes the note on all devices, including its history and any changes that have not arrived here yet.',
+      'This deletes the note on all devices, including the history and possibly changes that have not arrived here yet.',
     );
   });
 });
@@ -437,7 +627,7 @@ describe('Person', () => {
     expect((await api.getPerson(id)).company).toBe('Neu GmbH');
     await click('Endgültig löschen …');
     expect(screen.getByRole('group', { name: 'Endgültig löschen bestätigen' })).toHaveTextContent(
-      'Das löscht die Person auf allen Geräten, samt Historie, auch Änderungen, die hier noch nicht angekommen sind.',
+      'Das löscht die Person auf allen Geräten, samt Historie, womöglich auch Änderungen, die hier noch nicht angekommen sind.',
     );
     type('Firma', 'Noch neuer');
     await click('Ja, endgültig löschen');
@@ -469,7 +659,7 @@ describe('Meldungen im Hauptfenster', () => {
     await open();
     await purge(doc(id));
     await pass(200);
-    expect(notice()).toMatch(/^„Zelten“ wurde auf Laptop endgültig gelöscht\. Hier wurde es seitdem bearbeitet\.Ansehen/);
+    expect(notice()).toMatch(/^„Zelten“ wurde auf Laptop endgültig gelöscht\. Unabhängig davon wurde hier etwas geändert\.Ansehen/);
     expect(screen.queryByRole('dialog')).toBeNull();
     await click('Hinweis schließen');
     await act(async () => api.emit('sync-changed'));
@@ -504,7 +694,7 @@ describe('Meldungen im Hauptfenster', () => {
     });
     await pass(200);
     expect(document.querySelectorAll('.wl-notice--app')).toHaveLength(1);
-    expect(notice()).toMatch(/^3 Notizen oder Personen wurden auf einem Gerät endgültig gelöscht und auf einem anderen bearbeitet\. Du entscheidest, was bleibt\.Ansehen/);
+    expect(notice()).toMatch(/^3 Notizen oder Personen wurden auf einem Gerät endgültig gelöscht und unabhängig davon geändert\. Du entscheidest, was bleibt\.Ansehen/);
   });
 
   it('beim Start schon offene melden sich nicht', async () => {
@@ -520,6 +710,7 @@ describe('Meldungen im Hauptfenster', () => {
     api.testing.foreignPurge(doc(other), { device: 'Laptop' }); // schon vor dem Öffnen offen
     render(<DocWindow api={api} id={id} onClose={() => {}} />);
     await pass(200);
+    expect([line(), notice()]).toEqual(['', '']);
     await purge(doc(other));
     await pass(200);
     expect([line(), notice()]).toEqual(['', '']);
@@ -536,10 +727,78 @@ describe('Meldungen im Hauptfenster', () => {
     await pass(200);
     await act(async () => api.testing.decidedThere(a, true));
     await pass(200);
-    expect(notice()).toMatch(/^Behalten, auf allen Geräten: „Zelten“\.×$/);
+    expect(notice()).toMatch(/^Behalten: „Zelten“\. „Kochen“ wurde auf Laptop endgültig gelöscht\. Unabhängig davon wurde hier etwas geändert\.Ansehen×$/);
     await act(async () => api.testing.decidedThere(b, false));
     await pass(200);
-    expect(notice()).toMatch(/^Endgültig gelöscht, auf allen Geräten: „Kochen“\.×$/);
+    expect(notice()).toMatch(/^Endgültig gelöscht: „Kochen“\.×$/);
+  });
+
+  it('kommt mit einem Ergebnis eine neue Frage, steht beides da', async () => {
+    const [a, b] = [await note(api, [p('a')], 'Zelten'), await note(api, [p('a')], 'Kochen')];
+    api.testing.foreignPurge(doc(a), { device: 'Laptop' });
+    await open();
+    await act(async () => {
+      api.testing.decidedThere(a, true);
+      api.testing.foreignPurge(doc(b), { device: 'Laptop' });
+    });
+    await pass(200);
+    expect(notice()).toMatch(/^Behalten: „Zelten“\. „Kochen“ wurde auf Laptop .*Ansehen×$/);
+  });
+
+  it('weggeklickt, kommt die Erinnerung mit dem nächsten Ergebnis nicht wieder', async () => {
+    const [a, b] = [await note(api, [p('a')], 'Zelten'), await note(api, [p('a')], 'Kochen')];
+    await open();
+    await purge(doc(a));
+    await purge(doc(b));
+    await pass(200);
+    await click('Hinweis schließen');
+    await act(async () => api.testing.decidedThere(a, true));
+    await pass(200);
+    expect(notice()).toMatch(/^Behalten: „Zelten“\.×$/);
+  });
+
+  it('eine ältere Liste, die später ankommt, meldet kein falsches Ergebnis', async () => {
+    const [a, b] = [await note(api, [p('a')], 'Zelten'), await note(api, [p('a')], 'Kochen')];
+    api.testing.foreignPurge(doc(a), { device: 'Laptop' });
+    await open();
+    const ask = api.syncQuestions;
+    const old = await ask();
+    let late = () => {};
+    api.syncQuestions = () => new Promise((yes) => (late = () => yes(old)));
+    await act(async () => api.emit('sync-changed'));
+    api.syncQuestions = ask;
+    await purge(doc(b));
+    await pass(200);
+    await act(async () => late());
+    await pass(200);
+    expect(notice()).toMatch(/^2 Notizen oder Personen/);
+  });
+
+  it('die eigene Antwort scheiterte, dort wurde anders entschieden: Es zählt, was gilt', async () => {
+    const id = await note(api, [p('a')], 'Zelten');
+    api.testing.foreignPurge(doc(id), { device: 'Laptop' });
+    await open();
+    await go('Sync');
+    vi.spyOn(api, 'syncAnswerQuestion').mockRejectedValueOnce(new Error('voll'));
+    await click('Behalten');
+    await act(async () => api.testing.decidedThere(id, false));
+    await pass(200);
+    expect(notice()).toMatch(/^Endgültig gelöscht: „Zelten“\./);
+  });
+
+  it('auch für die rechte Notiz gilt: dort gelöscht, nur ihr eigener Hinweis', async () => {
+    const [left, right] = [await note(api, [p('a')], 'Links'), await note(api, [p('a')], 'Rechts')];
+    void left;
+    api.testing.foreignPurge(doc(right), { device: 'Laptop' });
+    await open();
+    await openInApp('Links');
+    fireEvent.click(document.querySelector<HTMLElement>('.wl-sidebar')!.querySelectorAll<HTMLElement>('.wl-card__head')[0], { ctrlKey: true });
+    await pass(500);
+    expect(document.querySelector('.wl-docwrap--side')).not.toBeNull();
+    await act(async () => api.testing.decidedThere(right, false));
+    await pass(2000);
+    expect(screen.getByText(/Dokument wurde endgültig gelöscht/)).toBeInTheDocument();
+    expect(notice()).toBe('');
   });
 
   it('mehrere zugleich beantwortet: beides in einer Meldung', async () => {
@@ -552,7 +811,7 @@ describe('Meldungen im Hauptfenster', () => {
       api.testing.decidedThere(ids[2], true);
     });
     await pass(200);
-    expect(notice()).toMatch(/^Behalten, auf allen Geräten: „Eins“, „Drei“\. Endgültig gelöscht, auf allen Geräten: „Zwei“\./);
+    expect(notice()).toMatch(/^Behalten: „Eins“, „Drei“\. Endgültig gelöscht: „Zwei“\./);
   });
 
   it('das Ergebnis auch auf Englisch, mit den Anführungszeichen dort', async () => {
@@ -562,7 +821,7 @@ describe('Meldungen im Hauptfenster', () => {
     await open();
     await act(async () => ids.forEach((id) => api.testing.decidedThere(id, true)));
     await pass(200);
-    expect(notice()).toMatch(/^Kept on all devices: “One”, “Untitled note”\./);
+    expect(notice()).toMatch(/^Kept: “One”, “Untitled note”\./);
   });
 
   it('eine andere Bibliothek: Verschwundene Fragen sind nicht beantwortet', async () => {
@@ -603,7 +862,7 @@ describe('Meldungen im Hauptfenster', () => {
     await open();
     await act(async () => api.testing.decidedThere(id, false));
     await pass(200);
-    expect(notice()).toMatch(/^Auf einem anderen Gerät entschieden: „Zelten“\. Wurde „Behalten“ gewählt, steht es hier, sobald es übertragen ist\./);
+    expect(notice()).toMatch(/^Auf einem anderen Gerät entschieden: „Zelten“\. Wurde „Behalten“ gewählt, kommt der Inhalt noch hier an\./);
   });
 
   it('hier beantwortet: auch dann das Ergebnis, selbst wenn es noch nicht übertragen ist', async () => {
@@ -614,7 +873,7 @@ describe('Meldungen im Hauptfenster', () => {
     const get = api.getDocument;
     api.getDocument = async (x, o) => (x === id ? Promise.reject(new Error('Nicht gefunden: Dokument')) : get(x, o));
     await click('Behalten');
-    expect(notice()).toMatch(/^Behalten, auf allen Geräten: „Zelten“\./);
+    expect(notice()).toMatch(/^Behalten: „Zelten“\./);
   });
 
   it('dort gelöscht, während sie hier offen ist: nur der Hinweis in der Notiz', async () => {
@@ -632,20 +891,20 @@ describe('Meldungen im Hauptfenster', () => {
 });
 
 describe('Kein Aufwand ohne Frage', () => {
-  it('nur beim Öffnen wird nachgesehen, nicht beim Tippen, Speichern oder bei neuem Zustand', async () => {
+  it('nachgesehen wird nie, auch nicht beim Öffnen, Tippen, Speichern oder bei neuem Zustand', async () => {
     const id = await note(api, [p('a')], 'Zelten');
     const asked = vi.spyOn(api, 'syncQuestions');
     await open();
-    expect(asked).not.toHaveBeenCalled();
     await openInApp('Zelten');
-    expect(asked).toHaveBeenCalledTimes(1);
     editorIn().cursor('a');
     editorIn().type('x');
     await pass(3000);
     await act(async () => api.emit('sync-changed'));
     await act(async () => api.testing.foreignEdit(id, [p('a', 'dort')], 'Mac'));
     await pass(3000);
-    expect(asked).toHaveBeenCalledTimes(1);
+    render(<DocWindow api={api} id={id} onClose={() => {}} />);
+    await pass(500);
+    expect(asked).not.toHaveBeenCalled();
     expect(document.querySelector('.wl-conflicts, .wl-questions')).toBeNull();
   });
 

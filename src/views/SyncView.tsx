@@ -201,7 +201,7 @@ function Decide({ api, status, onOpenConflict, onOpenObject, onSettled, onGone }
                 key={`${target.kind}-${target.id}`}
                 api={api}
                 view={view}
-                save={() => saveBefore(target)}
+                save={saveBefore}
                 onAnswered={questions.again}
                 onSettled={(message) => {
                   onSettled(message);

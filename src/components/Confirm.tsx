@@ -1,5 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { t } from '../i18n';
+
+/** Eine gehaltene Eingabetaste drückt nur einmal: Der nächste Knopf unter dem Fokus fragt vielleicht etwas anderes. */
+export const pressOnce = (e: KeyboardEvent) => {
+  if (e.repeat && e.key === 'Enter') e.preventDefault();
+};
 
 /**
  * Knopf, der während `busy` nichts tut, aber den Fokus behält: Einen mit `disabled` verlöre die
@@ -12,6 +17,7 @@ export function Button({ busy, onClick, className = 'wl-btn wl-btn--small', ...r
       {...rest}
       className={className}
       aria-disabled={busy || undefined}
+      onKeyDown={pressOnce}
       onClick={(e) => {
         if (busy) e.preventDefault(); // auch kein Absenden des Formulars
         else onClick?.();

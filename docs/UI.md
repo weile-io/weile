@@ -411,14 +411,20 @@ preview the view says that sync is only available in the desktop app.
   deletion: "Keep block" / "Delete block". Several are walked through with Back/Continue. The last line says honestly
   where the other version stays; another title or a list of phone numbers cannot be seen afterwards, a deleted block perhaps not. The palette
   has "Show conflicts" only while there are any.
-- **Deleted for good on one device, edited on another:** "“Camping” was permanently deleted on Laptop. It has been edited
-  here since." with "Keep" and "Delete permanently …". Keeping is the default; deleting asks once more and names the
-  consequence (all devices, history, changes that have not arrived yet). Escape decides nothing. The questions are in "To
-  decide", also for notes that this device no longer shows, and in the toolbar of the open note or person ("Keep or
-  delete?"). If places are open there too, one button opens a menu with both.
+- **Deleted for good on one device, edited on another:** "“Camping” was permanently deleted on Laptop. Independently of
+  that, something was changed here." with "Keep" and "Delete permanently …". Which came first is not said, because the app
+  does not know. Keeping is the default, and the line below says what it does (also "in the trash"); deleting asks once more
+  and names the consequence (all devices, history, possibly changes that have not arrived yet). Escape decides nothing, nor
+  does an Enter key held down. If it takes a moment, "One moment …" says so. The questions are in "To decide", also for notes
+  that this device no longer shows, and in the toolbar of the open note or person ("Keep or delete?", in little space
+  "Deletion"). If places are open there too, one button opens a menu with both.
+- **Text that could not be saved on leaving** is offered with "Copy text" when the note or person is opened again. As long as
+  nobody has copied it, the note or person cannot be deleted for good by answering such a question; the button is then there too.
 - **Messages about it** float at the bottom of the main window and can be closed: one per new question (several at once:
-  their number) with "View", and one saying how it ended ("Kept on all devices: …"). Never a dialog by itself. Whoever has
-  the note open while it is deleted elsewhere sees only the notice in the note.
+  their number) with "View", and one saying how it ended ("Kept: …", "Permanently deleted: …"), with the reminder of what is
+  still open unless that was closed. Never a dialog by itself, and never over the line being typed: the page scrolls so far
+  that it stays visible, and the end of every view can be scrolled clear of it. Whoever has the note open while it is deleted
+  elsewhere sees only the notice in the note.
 - **Problems name their way out:** keychain locked → "Try again"; key missing or unusable, or this
   device was removed → "Create new key …"; port taken → a field for another port. The raw error is
   folded under "Details" and is never the main text.

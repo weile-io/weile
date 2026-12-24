@@ -9,6 +9,7 @@ import { LibraryReplaced } from './components/LibraryReplaced';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { SyncBadge } from './components/SyncBadge';
 import { JoinedNotice, SyncConnect, SyncProgress, useJoined } from './components/SyncConnect';
+import { FloatingNotice } from './components/FloatingNotice';
 import { useQuestionNotices } from './components/PurgeQuestions';
 import { ReturnFocus, SyncPairing } from './components/SyncPairing';
 import { docLinkStore, documentLabel, personStore } from './editor/docLinkStore';
@@ -223,6 +224,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       const r = routeRef.current;
       return kind === 'person' ? r.view === 'person' && r.id === id : r.view === 'doc' && (r.id === id || r.side === id);
     },
+    asking: () => question?.ask === true,
     tell: (text, ask) => setQuestion(text === null ? null : { text, ask }),
   });
   const nav = useRef({ stack, pos });
@@ -944,8 +946,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       )}
       {/* In einer anderen Bibliothek ist, was verschwindet, nicht beantwortet. */}
       {question && !replaced && (
-        <div className="wl-notice wl-notice--app wl-notice--float" role="status">
-          <span>{question.text}</span>
+        <FloatingNotice text={question.text}>
           {question.ask && (
             <button
               type="button"
@@ -961,7 +962,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setQuestion(null)}>
             ×
           </button>
-        </div>
+        </FloatingNotice>
       )}
       {replaced && <LibraryReplaced reload={reloadApp} />}
     </div>

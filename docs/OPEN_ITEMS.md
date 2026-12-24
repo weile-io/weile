@@ -618,6 +618,10 @@ order; details in the sections named.
   know and has no others: it then shows no question while the other device shows one, and the check says
   equal until the question is answered. After "keep" on a device that already cleaned up the
   attachment, its record comes back with the next repair, not at once.
+- **Answer "delete" covers more than a deletion (core, `deletion.rs`, `write_record`):** a deletion records only what this
+  device has really seen of the note (`tombstone_known`), the answer "delete" to a question records its whole version
+  vector (`vector_of`). With four devices an edit can therefore be deleted without its author ever seeing a question. Not
+  changed; the confirmation says "possibly changes that have not arrived here yet".
 - **Accepted (rulings):**
   - R13: a library used alternately by two installations loses its pairing at each change (2l).
   - R17: two equally new, never edited copies of a library share device ID and key. "Create new key"

@@ -254,7 +254,7 @@ test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
           test.setTimeout(120_000);
           await page.goto('/');
           await page.waitForFunction(() => '__weileApi' in window);
-          const ids = await page.evaluate(async () => {
+          const ids = await page.evaluate(async (status) => {
             const api = (window as unknown as { __weileApi: WeileApi & MemoryApiExtras }).__weileApi;
             (api as { windowsSupported: boolean }).windowsSupported = true; // wie in der Desktop-App: ein Knopf mehr
             const block = (text: string) => ({ id: 'a', type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }) as never;
@@ -267,9 +267,10 @@ test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
             }
             const { completePerson } = await import(/* @vite-ignore */ `${location.origin}/src/lib/people.ts`);
             const person = await api.createPerson(completePerson({ firstName: 'Annemarie', lastName: 'Sondermann-Kleinschmidt' }));
+            api.putSync(status); // ohne Zustand des Abgleichs gibt es keine Fragen
             api.emit('documents-changed');
             return { docs: made, person: person.id };
-          });
+          }, syncStatus());
           const targets = surface === 'Person' ? [ids.person] : surface === 'Notiz' ? [ids.docs[0]] : ids.docs;
           const kind = surface === 'Person' ? 'person' : 'document';
           if (surface === 'Person') await page.getByRole('button', { name: labels[locale].people, exact: true }).click();
@@ -369,6 +370,108 @@ test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
           await same('nicht gespeichert, Frage');
         });
     });
+});
+
+test.describe('Schwebende Meldung zu Löschfragen', () => {
+  test.use({ locale: 'de-DE' });
+  type Win = { __weileApi: WeileApi & MemoryApiExtras };
+
+  /** Eine lange Notiz und eine zweite, zu der gleich eine Löschfrage kommt. */
+  const start = async (page: Page) => {
+    await page.goto('/');
+    await page.waitForFunction(() => '__weileApi' in window);
+    const ids = await page.evaluate(async (status) => {
+      const api = (window as unknown as Win).__weileApi;
+      const made = [];
+      for (const name of ['Lang', 'Zelten']) {
+        const { id } = await api.createDocument('Europe/Berlin');
+        await api.setTitle(id, name);
+        await api.saveDocument(id, Array.from({ length: 40 }, (_, i) => ({ id: `${name}-${i}`, type: 'paragraph', props: {}, content: [{ type: 'text', text: `Absatz ${i}`, styles: {} }], children: [] })) as never);
+        made.push(id);
+      }
+      api.putSync(status);
+      api.emit('documents-changed');
+      return made;
+    }, syncStatus());
+    return ids;
+  };
+  const ask = async (page: Page, id: string) => {
+    await page.evaluate((id) => (window as unknown as Win).__weileApi.testing.foreignPurge({ kind: 'document', id }, { device: 'Laptop' }), id);
+    await expect(page.locator('.wl-notice--float')).toBeVisible();
+  };
+  /** Platz zwischen der Zeile mit dem Cursor und der Meldung. */
+  const room = (page: Page) =>
+    page.evaluate(() => {
+      const { focusNode: node, focusOffset } = getSelection()!;
+      const range = document.createRange();
+      range.setStart(node!, focusOffset);
+      const caret = [...range.getClientRects()].at(-1) ?? (node instanceof Element ? node : node!.parentElement!).getBoundingClientRect();
+      return { above: document.querySelector('.wl-notice--float')!.getBoundingClientRect().top - caret.bottom, top: caret.top };
+    });
+
+  for (const [width, side] of [[1200, false], [800, false], [420, false], [1200, true]] as const)
+    test(`verdeckt nie die Zeile mit dem Cursor: ${width} px${side ? ', zwei Notizen' : ''}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 700 });
+      const [, other] = await start(page);
+      await page.getByText('Lang', { exact: true }).first().click();
+      if (side) await page.locator('.wl-sidebar .wl-card__head').first().click({ modifiers: ['Control'] });
+      const last = page.locator('.wl-editor').first().getByText('Absatz 39', { exact: true });
+      await last.click();
+      await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('.bn-editor'));
+      await page.keyboard.press('End');
+      // Der Cursor steht am unteren Rand, wie nach langem Schreiben.
+      await last.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+      await ask(page, other);
+      const free = async () => {
+        await expect.poll(async () => (await room(page)).above).toBeGreaterThan(0);
+        expect((await room(page)).top).toBeGreaterThan(56); // auch nicht unter der Kopfleiste
+      };
+      await free();
+      await page.keyboard.type(' und noch viel mehr Text, der über das Ende der Zeile hinausgeht und umbricht, '.repeat(3));
+      await free();
+      for (let i = 0; i < 4; i++) {
+        await page.keyboard.press('Enter');
+        await free();
+        await page.keyboard.type('weiter');
+        await free();
+      }
+      await expect(page.locator('.wl-editor').first()).toContainText('weiter');
+    });
+
+  for (const width of [1200, 420])
+    test(`auch das Ende jeder Ansicht bleibt erreichbar: ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 700 });
+      const [, other] = await start(page);
+      await ask(page, other);
+      for (const view of ['Timeline', 'Sync']) {
+        if (view === 'Sync') {
+          await page.getByRole('button', { name: 'Weitere Aktionen' }).click();
+          await page.getByRole('menuitem', { name: 'Sync' }).click();
+          await expect(page.locator('.wl-questions')).toBeVisible();
+        }
+        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        const under = await page.evaluate(() => {
+          const { top } = document.querySelector('.wl-notice--float')!.getBoundingClientRect();
+          const all = [...document.querySelectorAll('.wl-app button')].filter((b) => !b.closest('.wl-notice--float, .wl-topbar') && b.checkVisibility({ contentVisibilityAuto: true }));
+          return { n: all.length, covered: all.filter((b) => b.getBoundingClientRect().bottom > top).map((b) => b.textContent) };
+        });
+        expect([view, under.n > 0, under.covered]).toEqual([view, true, []]);
+      }
+    });
+
+  test('Eingabetaste gehalten: Der Dialog geht auf, beantwortet ist nichts', async ({ page }) => {
+    await start(page).then(([, other]) => ask(page, other));
+    await page.locator('.wl-notice--float button').last().click();
+    await page.getByText('Zelten', { exact: true }).first().click();
+    await page.locator('.wl-conflicts button').focus();
+    await page.keyboard.down('Enter');
+    await expect(page.getByRole('dialog').getByRole('button', { name: 'Behalten' })).toBeFocused();
+    for (let i = 0; i < 5; i++) await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await page.waitForTimeout(200);
+    await expect(page.getByRole('dialog')).toBeVisible();
+    expect(await page.evaluate(async () => (await (window as unknown as Win).__weileApi.syncQuestions()).length)).toBe(1);
+  });
 });
 
 test.describe('Editor', () => {

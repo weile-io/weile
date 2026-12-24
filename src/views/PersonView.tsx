@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import type { WeileApi, DocumentMeta, LabeledValue, Person, PersonData, PersonVersion, PostalAddress } from '../api/types';
 import { cardTitle } from '../components/ContextSidebar';
 import { ConflictButton, useConflicts } from '../components/ConflictDialog';
-import { CopyUnsaved } from '../components/CopyUnsaved';
+import { CopyUnsaved, LostText, useLost } from '../components/CopyUnsaved';
 import { DecideLine } from '../components/DecideDialog';
 import { useForeignHint } from '../components/ForeignHint';
 import { usePurgeQuestion } from '../components/PurgeQuestions';
@@ -68,6 +68,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
   const [state, setState] = useState<PersonState | null>(null);
   // Endgültig gelöscht; `unsaved`: Hier stand noch Ungespeichertes.
   const [purged, setPurged] = useState<{ unsaved: boolean } | null>(null);
+  const lost = useLost(id);
   const [docs, setDocs] = useState<DocumentMeta[]>([]);
   const [unlinked, setUnlinked] = useState<UnlinkedDocument[]>([]);
   const [history, setHistory] = useState<PersonVersion[]>([]);
@@ -244,7 +245,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
       <main className="wl-person-page">
         <div className="wl-notice" role="status">
           <span>{t('Diese Person wurde endgültig gelöscht und lässt sich nicht mehr öffnen.')}</span>
-          {purged.unsaved && <CopyUnsaved />}
+          {(purged.unsaved || lost) && <CopyUnsaved />}
         </div>
       </main>
     );
@@ -392,6 +393,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onEr
             </button>
           )}
         </div>
+        <LostText key={id} id={id} />
         {trashed && (
           <div className="wl-notice" role="status">
             <span>{t('Diese Person liegt im Papierkorb und ist schreibgeschützt.')}</span>

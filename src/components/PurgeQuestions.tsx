@@ -1,10 +1,12 @@
 // „Behalten oder endgültig löschen?“: Auf einem Gerät endgültig gelöscht, auf einem anderen bearbeitet.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { PurgeQuestionView, SyncObject, SyncStatus, WeileApi } from '../api/types';
-import { answerQuestion, keepText, purgeText, questionText, questionTitle, wasKept } from '../lib/questions';
-import { errorKind, errorText } from '../lib/sync';
+import { lostTexts } from '../lib/pendingSaves';
+import { answerQuestion, isTrashed, keepText, purgeText, questionText, questionTitle, wasKept } from '../lib/questions';
+import { errorKind, errorText, useSync } from '../lib/sync';
 import { t } from '../i18n';
 import { Button, Confirm } from './Confirm';
+import { LostText } from './CopyUnsaved';
 import { Frame, Opening, useOpening, type OpeningOptions } from './DecideDialog';
 
 interface QuestionProps {
@@ -25,6 +27,21 @@ export function Question({ api, view, save, onAnswered, onSettled, onBusy, child
   const text = useId();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // Früher Getipptes, das nur noch hier steht, hielt das Löschen auf.
+  const [held, setHeld] = useState(false);
+  const { target, presentHere } = view.question;
+  const [trashed, setTrashed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    if (presentHere)
+      isTrashed(api, target).then(
+        (is) => alive && setTrashed(is),
+        () => {}, // dann sagt der Satz nichts vom Papierkorb
+      );
+    return () => {
+      alive = false;
+    };
+  }, [api, target, presentHere]);
   // Was beim Nachfragen dastand: Nur das ist bestätigt, auch wenn inzwischen etwas dazukam.
   const confirming = useRef(view);
   const answer = async (shown: PurgeQuestionView, keep: boolean): Promise<boolean> => {
@@ -34,6 +51,7 @@ export function Question({ api, view, save, onAnswered, onSettled, onBusy, child
     };
     work(true);
     setFailure(null);
+    setHeld(false);
     try {
       await answerQuestion(api, shown, keep, save);
       onAnswered();
@@ -43,7 +61,8 @@ export function Question({ api, view, save, onAnswered, onSettled, onBusy, child
         await onSettled(errorText(e));
         return true;
       }
-      setFailure(t('Das hat nicht geklappt: {e}', { e: errorText(e) }));
+      if (!keep && lostTexts(target.id).length) setHeld(true);
+      else setFailure(t('Das hat nicht geklappt: {e}', { e: errorText(e) }));
       return false;
     } finally {
       work(false);
@@ -54,12 +73,13 @@ export function Question({ api, view, save, onAnswered, onSettled, onBusy, child
       <p id={text} className="wl-question__text">
         {questionText(view)}
       </p>
-      <p className="wl-hint">{keepText(view)}</p>
+      <p className="wl-hint">{keepText(view, trashed)}</p>
       {failure && (
         <p className="wl-hint wl-hint--error" role="alert">
           {failure}
         </p>
       )}
+      {held && <LostText id={target.id} deleting />}
       <div className="wl-question__answers">
         <Button data-first className="wl-btn wl-btn--small wl-btn--primary" busy={busy} aria-describedby={text} onClick={() => void answer(view, true)}>
           {t('Behalten')}
@@ -75,6 +95,11 @@ export function Question({ api, view, save, onAnswered, onSettled, onBusy, child
           onAsk={(open) => open && (confirming.current = view)}
           onYes={() => answer(confirming.current, false)}
         />
+        {busy && (
+          <span className="wl-hint wl-question__busy" role="status">
+            {t('Einen Moment …')}
+          </span>
+        )}
       </div>
     </>
   );
@@ -107,38 +132,28 @@ interface Options extends Omit<OpeningOptions<unknown>, 'load' | 'failed'> {
 }
 
 /**
- * Die Löschfrage zur offenen Notiz oder Person und der Dialog dazu. Nachgesehen wird beim Öffnen, wenn eine neue gemeldet
- * wird und, solange eine offen ist, bei jedem neuen Zustand; sonst nie.
+ * Die Löschfrage zur offenen Notiz oder Person und der Dialog dazu. Nachgesehen wird nur, wenn der Zustand des Abgleichs
+ * offene Fragen nennt.
  */
 export function usePurgeQuestion({ api, kind, id, ...options }: Options) {
   const [open, setOpen] = useState(false);
-  const known = useRef(false);
+  const { status } = useSync(api);
   const asked = useRef(0);
   const put = useCallback((view: PurgeQuestionView | null) => {
     asked.current++; // was noch unterwegs ist, ist älter
-    known.current = view !== null;
-    setOpen(known.current);
+    setOpen(view !== null);
   }, []);
   const find = useCallback(async () => (await api.syncQuestions()).find((v) => concerns(v, { kind, id })) ?? null, [api, kind, id]);
   useEffect(() => {
-    const load = () => {
-      const mine = ++asked.current;
-      // Scheitert es, bleibt der letzte Stand, bis zum nächsten Anlass.
-      find().then(
-        (view) => mine === asked.current && put(view),
-        () => {},
-      );
-    };
-    load();
-    const offs = [
-      api.onSyncNotice((n) => n.kind === 'question' && n.object.kind === kind && n.object.id === id && load()),
-      api.onSyncChanged(() => known.current && load()),
-    ];
-    return () => {
-      offs.forEach((off) => off());
-      put(null);
-    };
-  }, [api, kind, id, find, put]);
+    if (!status?.available || !status.openQuestions) return put(null);
+    const mine = ++asked.current;
+    // Scheitert es, bleibt der letzte Stand, bis zum nächsten Anlass.
+    find().then(
+      (view) => mine === asked.current && put(view),
+      () => {},
+    );
+  }, [status, find, put]);
+  useEffect(() => () => put(null), [api, kind, id, put]);
 
   const reload = async () => {
     const view = await find();
@@ -214,9 +229,16 @@ const keyOf = ({ question: { target } }: PurgeQuestionView) => `${target.kind}:$
 interface NoticeOptions {
   /** Ist sie gerade hier offen? Dann sagt sie selbst, dass sie gelöscht ist. */
   isOpen: (o: SyncObject) => boolean;
-  /** `ask`: Es ist zu entscheiden; sonst ist es das Ergebnis. `null`: Was zu Fragen dastand, gilt nicht mehr. */
+  /** Steht gerade eine Meldung da, dass etwas zu entscheiden ist? */
+  asking: () => boolean;
+  /** `ask`: Es ist zu entscheiden; sonst ist es nur das Ergebnis. `null`: Was zu Fragen dastand, gilt nicht mehr. */
   tell: (text: string | null, ask: boolean) => void;
 }
+
+const toDecide = (list: PurgeQuestionView[]) =>
+  list.length === 1
+    ? questionText(list[0])
+    : t('{n} Notizen oder Personen wurden auf einem Gerät endgültig gelöscht und unabhängig davon geändert. Du entscheidest, was bleibt.', { n: list.length });
 
 /** Meldungen im Hauptfenster: neue Löschfragen, jede einmal, und wie sie ausgingen. */
 export function useQuestionNotices(api: WeileApi, status: SyncStatus | null | undefined, options: NoticeOptions) {
@@ -225,40 +247,48 @@ export function useQuestionNotices(api: WeileApi, status: SyncStatus | null | un
   const known = useRef(new Map<string, PurgeQuestionView>());
   const told = useRef(new Set<string>());
   const announce = useRef(false);
-  const turn = useRef(0);
-  const read = useCallback(async () => {
-    const mine = ++turn.current;
+  const readOnce = useCallback(async () => {
+    const announcing = announce.current;
+    announce.current = false;
     let list: PurgeQuestionView[];
     try {
       list = await api.syncQuestions();
     } catch {
+      announce.current ||= announcing;
       return; // beim nächsten Anlass noch einmal
     }
-    if (mine !== turn.current) return;
     const open = new Map(list.map((v) => [keyOf(v), v]));
     const gone = [...known.current].filter(([key]) => !open.has(key)).map(([, v]) => v);
     known.current = open;
-    const news = announce.current && list.some((v) => !told.current.has(v.question.deletionUid));
-    if (announce.current) list.forEach((v) => told.current.add(v.question.deletionUid));
-    announce.current = false;
-    if (news) {
-      const text =
-        list.length === 1
-          ? questionText(list[0])
-          : t('{n} Notizen oder Personen wurden auf einem Gerät endgültig gelöscht und auf einem anderen bearbeitet. Du entscheidest, was bleibt.', { n: list.length });
-      return now.current.tell(text, true);
-    }
-    if (!gone.length) return;
+    const news = announcing && list.some((v) => !told.current.has(v.question.deletionUid));
+    if (announcing) list.forEach((v) => told.current.add(v.question.deletionUid));
+    if (!news && !gone.length) return;
     const ends = await Promise.all(gone.map(async (v) => ({ v, kept: await wasKept(api, v) })));
     const named = (kept: boolean | null) => ends.filter((x) => x.kept === kept && !(kept === false && now.current.isOpen(x.v.question.target))).map(({ v }) => t('„{title}“', { title: questionTitle(v) }));
     const say = (titles: string[], text: (titles: string) => string) => (titles.length ? [text(titles.join(', '))] : []);
+    // Wer die Erinnerung nicht weggeklickt hat, behält sie, solange noch etwas offen ist.
+    const ask = news || (list.length > 0 && now.current.asking());
     const text = [
-      ...say(named(true), (titles) => t('Behalten, auf allen Geräten: {titles}.', { titles })),
-      ...say(named(false), (titles) => t('Endgültig gelöscht, auf allen Geräten: {titles}.', { titles })),
-      ...say(named(null), (titles) => t('Auf einem anderen Gerät entschieden: {titles}. Wurde „Behalten“ gewählt, steht es hier, sobald es übertragen ist.', { titles })),
+      ...say(named(true), (titles) => t('Behalten: {titles}.', { titles })),
+      ...say(named(false), (titles) => t('Endgültig gelöscht: {titles}.', { titles })),
+      ...say(named(null), (titles) => t('Auf einem anderen Gerät entschieden: {titles}. Wurde „Behalten“ gewählt, kommt der Inhalt noch hier an.', { titles })),
+      ...(ask ? [toDecide(list)] : []),
     ];
-    now.current.tell(text.join(' ') || null, false);
+    now.current.tell(text.join(' ') || null, ask);
   }, [api]);
+  // Nacheinander: Eine ältere Liste, die später ankäme, meldete sonst Falsches.
+  const reading = useRef(false);
+  const again = useRef(false);
+  const read = useCallback(async () => {
+    again.current = true;
+    if (reading.current) return;
+    reading.current = true;
+    while (again.current) {
+      again.current = false;
+      await readOnce();
+    }
+    reading.current = false;
+  }, [readOnce]);
 
   useEffect(() => {
     if (status?.available && (status.openQuestions > 0 || known.current.size > 0)) void read();

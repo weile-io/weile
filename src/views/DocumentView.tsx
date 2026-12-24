@@ -4,7 +4,7 @@ import { AnchorTimePicker } from '../components/AnchorTimePicker';
 import { BlockHistory } from '../components/BlockHistory';
 import { ConflictButton, useConflicts } from '../components/ConflictDialog';
 import { ContextSidebar } from '../components/ContextSidebar';
-import { CopyUnsaved } from '../components/CopyUnsaved';
+import { CopyUnsaved, LostText, useLost } from '../components/CopyUnsaved';
 import { DecideLine } from '../components/DecideDialog';
 import { useForeignHint } from '../components/ForeignHint';
 import type { EditBlock, LiveEditor } from '../editor/Editor';
@@ -101,8 +101,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   // Endgültig gelöscht (z. B. per „Zurück“ erreicht): eigener Hinweis statt Ladefehler.
   const [missing, setMissing] = useState(false);
-  // Der Text dieser Notiz ließ sich beim Schließen des Editors nicht mehr speichern.
-  const [lost, setLost] = useState(false);
+  const lost = useLost(id);
   const [meta, setMeta] = useState<DocumentMeta | null>(null);
   const [title, setTitle] = useState('');
   const [picking, setPicking] = useState(false);
@@ -215,7 +214,6 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     let alive = true;
     setDoc(null);
     setMissing(false);
-    setLost(false);
     foreign.current = false;
     // Vor dem Laden anmelden: Solange der Editor offen ist, ändern KI-Agenten das Dokument nicht
     // (sonst überschriebe der Editor ihre Änderung beim nächsten Speichern).
@@ -267,9 +265,13 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       .catch((e) => {
         titleSaving.current = null;
         // Bleibt offen, bis es gelingt; ist die Ansicht schon zu, steht er nur noch hier.
-        if (gone.current) keepLost({ title: next, text: '' });
-        else pendingTitle.current ??= next;
-        markFailed(`title:${id}`);
+        if (gone.current) {
+          keepLost({ title: next, text: '' }, id);
+          markSaved(`title:${id}`); // zu speichern ist hier nichts mehr
+        } else {
+          pendingTitle.current ??= next;
+          markFailed(`title:${id}`);
+        }
         onError(t('Titel nicht gespeichert: {e}', { e: String(e) }));
       });
     titleSaving.current = saving;
@@ -690,6 +692,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
           )}
         </div>
         {hint}
+        <LostText key={id} id={id} />
         <div className="wl-doc__head">
           {meta.kind === 'topic' ? (
             <span className="wl-kind" title={t('Ein Thema hat keinen Zeitpunkt und steht nicht in der Timeline. Notizen verweisen mit @ darauf.')}>
@@ -793,8 +796,10 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               onAdopted={onAdopted}
               onLive={onLive}
               onLost={(text) => {
-                setLost(true);
-                keepLost({ title: titleRef.current, text });
+                keepLost({ title: titleRef.current, text }, id);
+                // Zu speichern ist davon nichts mehr; der nächste Editor derselben Notiz hat vielleicht schon Neues.
+                if (unsavedRef.current?.() == null) markSaved(`doc:${id}`);
+                else markPending(`doc:${id}`);
               }}
               unsavedRef={unsavedRef}
               flushRef={flushRef}

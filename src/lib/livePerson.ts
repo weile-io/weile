@@ -184,7 +184,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     if (closed) return;
     const text = unsaved() ?? (halfBirthday() ? unsavedPerson({ ...state!.data, birthday: state!.birthday }) : null);
     closed = true;
-    if (text) keepLost(text);
+    if (text) keepLost(text, id);
     ui.onPurged(text !== null);
   };
 
@@ -217,7 +217,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
       saving = sending = null;
       // Ist die Seite schon zu, steht es nur noch hier.
       const text = gone && unsaved();
-      if (text) keepLost(text);
+      if (text) keepLost(text, id);
       adopt();
     };
     saving = run();
@@ -317,7 +317,7 @@ export function livePerson(api: WeileApi, id: string, ui: Ui) {
     trashed: () => {
       const text = unsaved();
       closed = true;
-      if (text) keepLost(text);
+      if (text) keepLost(text, id);
     },
     /** Das Fenster geht zu: Auf eine laufende Speicherung zu warten, käme zu spät. Schlimmstenfalls bleibt eine Fassung wählbar. */
     unload: () => {
