@@ -8,6 +8,7 @@ import { SideMenuExtension } from '@blocknote/core/extensions';
 import {
   AddBlockButton,
   DragHandleButton,
+  EmojiPickerController,
   SideMenu,
   SideMenuController,
   SuggestionMenuController,
@@ -108,6 +109,12 @@ export interface LiveEditor {
 }
 
 export type EditBlock = (blockId: string, transform: (content: unknown) => unknown | null) => Promise<boolean>;
+
+/** „12:30“ ist eine Uhrzeit, kein Anfang eines Emojis: Die Auswahl ersetzte sie bei Enter sonst durch eine Uhr. */
+const notAfterDigit = (tr: { selection: { $from: { parent: { textBetween(from: number, to: number): string }; parentOffset: number } } }) => {
+  const { parent, parentOffset } = tr.selection.$from;
+  return !/\d$/.test(parent.textBetween(0, parentOffset));
+};
 
 const ClockIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -648,6 +655,7 @@ export function Editor({
       editable={editable}
       onChange={onChange}
       slashMenu={false}
+      emojiPicker={false}
       sideMenu={!onBlockHistory}
       className={editable ? 'wl-editor' : 'wl-editor wl-editor--readonly'}
       // Vor dem Editor: Der setzte sonst den Cursor in den Block.
@@ -685,6 +693,7 @@ ${conflictCss.map((c) => `${c}::after`).join(',')} { content: ''; position: abso
       <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
       <SuggestionMenuController triggerCharacter="#" getItems={tagItems} />
       <SuggestionMenuController triggerCharacter="/" getItems={slashItems} />
+      <EmojiPickerController triggerCharacter=":" shouldOpen={notAfterDigit} />
       {duePrompt &&
         createPortal(
           <div style={popoverPosition(duePrompt)}>

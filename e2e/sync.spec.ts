@@ -252,6 +252,36 @@ test('Doppelpunkt mitten im Satz: Ohne sichtbares Menü hält er das Neue von do
   await expect(text(page)).toContainText('zwei von dort');
 });
 
+for (const typed of ['um 12:30', ' 10:30 Uhr', '1:2']) {
+  test(`Uhrzeit „${typed}“: keine Auswahl der Emojis, Enter lässt sie stehen, Neues von dort erscheint`, async ({ page }) => {
+    await lines(page, ['a', 'b']);
+    await page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] .bn-inline-content').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(typed, { delay: 40 });
+    await page.waitForTimeout(1500);
+    await expect(page.locator('#bn-suggestion-menu')).toHaveCount(0);
+    await foreignBlocks(page, [['a', 'eins von dort'], ['b', `Text b${typed}`]]);
+    await expect(text(page)).toContainText('eins von dort');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] .bn-inline-content')).toHaveText(`Text b${typed}`);
+  });
+}
+
+test('„:smile“ nach Leerzeichen und am Zeilenanfang wählt weiter ein Emoji', async ({ page }) => {
+  await lines(page, ['a', 'b']);
+  await page.locator('.wl-docwrap .wl-editor .bn-block[data-id="b"] .bn-inline-content').click();
+  await page.keyboard.press('End');
+  for (const before of [' ', '']) {
+    if (!before) await page.keyboard.press('Enter');
+    await page.keyboard.type(`${before}:smile`, { delay: 40 });
+    await expect(page.locator('#bn-suggestion-menu')).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#bn-suggestion-menu')).toHaveCount(0);
+    await expect(text(page)).not.toContainText(':smile');
+  }
+  await expect(text(page)).toContainText(/\p{Extended_Pictographic}[^]*\p{Extended_Pictographic}/u);
+});
+
 test('offene Datumswahl und offenes Blockmenü überstehen eine Änderung von dort', async ({ page }) => {
   await openNote(page);
   await page.locator('.wl-docwrap .wl-editor .wl-due').first().click();
