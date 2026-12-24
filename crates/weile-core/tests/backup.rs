@@ -3,8 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use weile_core::backup::{self, Reason, Tags};
-use weile_core::second;
+use weile_core::backup::{self, Reason};
 use weile_core::*;
 
 const TZ: &str = "Europe/Berlin";
@@ -291,7 +290,7 @@ fn killed_backup_child() {
         return;
     };
     let s = Store::open(&dir.join("weile.db")).unwrap();
-    for i in 0.. {
+    for i in 0..=i64::MAX {
         s.backup_now(&dir.join("backups"), Reason::Manual, T0 + i * 1000)
             .unwrap();
     }
@@ -307,8 +306,8 @@ fn full_disk_child() {
     let c = rusqlite::Connection::open(dir.join("weile.db")).unwrap();
     backup::create(&c, &dir.join("backups"), Reason::Manual, T0 + DAY, "").unwrap_err();
     let id = backup::library_id_of(&dir.join("weile.db")).unwrap();
-    let tags = Tags::default();
-    second::sync(&id, &tags, &dir.join("gut"), &dir.join("cloud"), T0).unwrap_err();
+    let tags = backup::Tags::default();
+    weile_core::second::sync(&id, &tags, &dir.join("gut"), &dir.join("cloud"), T0).unwrap_err();
 }
 
 /// Ist der Datenträger voll, bleibt keine Teildatei liegen: Sie nähme den letzten Platz weg.

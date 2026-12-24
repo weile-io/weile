@@ -412,97 +412,6 @@ pub fn resolve(config_dir: &Path, default_dir: &Path) -> (PathBuf, bool) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sync_folders_are_recognized() {
-        let s = |p: &str| sync_service(Path::new(p));
-        assert_eq!(
-            s("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/Weile").as_deref(),
-            Some("iCloud Drive")
-        );
-        assert_eq!(s("/Users/a/Dropbox/Notizen").as_deref(), Some("Dropbox"));
-        assert_eq!(
-            s("/Users/a/Library/CloudStorage/Dropbox/Notizen").as_deref(),
-            Some("Dropbox")
-        );
-        assert_eq!(
-            s("/Users/a/OneDrive - Firma/Weile").as_deref(),
-            Some("OneDrive")
-        );
-        assert_eq!(s("/Users/a/OneDrive/Weile").as_deref(), Some("OneDrive"));
-        assert_eq!(
-            s("/Users/a/Library/CloudStorage/GoogleDrive-a@b.de/Meine Ablage/x").as_deref(),
-            Some("Google Drive")
-        );
-        assert_eq!(
-            s("/Users/a/Library/CloudStorage/Box-Box/x").as_deref(),
-            Some("einem Cloud-Speicher")
-        );
-        assert_eq!(s("/Volumes/Daten/Weile").as_deref(), None);
-        assert_eq!(s("/Users/a/Documents/dropboxer").as_deref(), None);
-    }
-
-    #[test]
-    fn format_and_location_round_trip() {
-        assert_eq!(format_utc(1_765_627_501_000), "13.12.2025, 12:05 UTC");
-        let d = std::env::temp_dir().join(format!("weile-loc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        assert_eq!(load_location(&d), Location::default());
-        assert_eq!(
-            resolve(&d, Path::new("/std")),
-            (PathBuf::from("/std"), true)
-        );
-        let loc = Location {
-            dir: Some("/x/y".into()),
-            previous: Some("/alt".into()),
-        };
-        save_location(&d, &loc).unwrap();
-        assert_eq!(load_location(&d), loc);
-        assert_eq!(
-            resolve(&d, Path::new("/std")),
-            (PathBuf::from("/x/y"), false)
-        );
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn locks_of_other_hosts_count_own_do_not() {
-        let d = std::env::temp_dir().join(format!("weile-lock-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        assert_eq!(foreign_lock(&d, "hier"), None);
-        write_lock(&d, "dort", 5).unwrap();
-        assert_eq!(foreign_lock(&d, "hier").unwrap().host, "dort");
-        release_lock(&d, "hier"); // fremde Sperre bleibt
-        assert!(read_lock(&d).is_some());
-        write_lock(&d, "hier", 6).unwrap();
-        assert_eq!(foreign_lock(&d, "hier"), None);
-        release_lock(&d, "hier");
-        assert!(read_lock(&d).is_none());
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn cleanup_after_failed_restore_keeps_the_chosen_folder() {
-        let dir = std::env::temp_dir().join(format!("weile-cleanup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(ATTACHMENTS)).unwrap();
-        for f in [".DS_Store", DB_FILE, "weile.db.tmp"] {
-            std::fs::write(dir.join(f), b"x").unwrap();
-        }
-        remove_created(&dir, true).unwrap();
-        assert!(dir.join(".DS_Store").exists(), "Ordner des Nutzers bleibt");
-        assert!(!dir.join(DB_FILE).exists());
-        assert!(!dir.join("weile.db.tmp").exists());
-        assert!(!dir.join(ATTACHMENTS).exists());
-
-        remove_created(&dir, false).unwrap();
-        assert!(!dir.exists(), "selbst angelegter Ordner wird entfernt");
-    }
-}
-
 /// Einstellungen, die pro Gerät bleiben und nie zwischen Geräten wandern (Spec 5, „Was pro Gerät
 /// bleibt“). Der Absender eines Schnappschusses übergibt sie als `reset_settings` an
 /// [`crate::Store::sync_snapshot`]; [`join_from_snapshot`] behält dafür die Werte des
@@ -734,4 +643,95 @@ pub fn join_from_snapshot(
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_folders_are_recognized() {
+        let s = |p: &str| sync_service(Path::new(p));
+        assert_eq!(
+            s("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/Weile").as_deref(),
+            Some("iCloud Drive")
+        );
+        assert_eq!(s("/Users/a/Dropbox/Notizen").as_deref(), Some("Dropbox"));
+        assert_eq!(
+            s("/Users/a/Library/CloudStorage/Dropbox/Notizen").as_deref(),
+            Some("Dropbox")
+        );
+        assert_eq!(
+            s("/Users/a/OneDrive - Firma/Weile").as_deref(),
+            Some("OneDrive")
+        );
+        assert_eq!(s("/Users/a/OneDrive/Weile").as_deref(), Some("OneDrive"));
+        assert_eq!(
+            s("/Users/a/Library/CloudStorage/GoogleDrive-a@b.de/Meine Ablage/x").as_deref(),
+            Some("Google Drive")
+        );
+        assert_eq!(
+            s("/Users/a/Library/CloudStorage/Box-Box/x").as_deref(),
+            Some("einem Cloud-Speicher")
+        );
+        assert_eq!(s("/Volumes/Daten/Weile").as_deref(), None);
+        assert_eq!(s("/Users/a/Documents/dropboxer").as_deref(), None);
+    }
+
+    #[test]
+    fn format_and_location_round_trip() {
+        assert_eq!(format_utc(1_765_627_501_000), "13.12.2025, 12:05 UTC");
+        let d = std::env::temp_dir().join(format!("weile-loc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(load_location(&d), Location::default());
+        assert_eq!(
+            resolve(&d, Path::new("/std")),
+            (PathBuf::from("/std"), true)
+        );
+        let loc = Location {
+            dir: Some("/x/y".into()),
+            previous: Some("/alt".into()),
+        };
+        save_location(&d, &loc).unwrap();
+        assert_eq!(load_location(&d), loc);
+        assert_eq!(
+            resolve(&d, Path::new("/std")),
+            (PathBuf::from("/x/y"), false)
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn locks_of_other_hosts_count_own_do_not() {
+        let d = std::env::temp_dir().join(format!("weile-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(foreign_lock(&d, "hier"), None);
+        write_lock(&d, "dort", 5).unwrap();
+        assert_eq!(foreign_lock(&d, "hier").unwrap().host, "dort");
+        release_lock(&d, "hier"); // fremde Sperre bleibt
+        assert!(read_lock(&d).is_some());
+        write_lock(&d, "hier", 6).unwrap();
+        assert_eq!(foreign_lock(&d, "hier"), None);
+        release_lock(&d, "hier");
+        assert!(read_lock(&d).is_none());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn cleanup_after_failed_restore_keeps_the_chosen_folder() {
+        let dir = std::env::temp_dir().join(format!("weile-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(ATTACHMENTS)).unwrap();
+        for f in [".DS_Store", DB_FILE, "weile.db.tmp"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        remove_created(&dir, true).unwrap();
+        assert!(dir.join(".DS_Store").exists(), "Ordner des Nutzers bleibt");
+        assert!(!dir.join(DB_FILE).exists());
+        assert!(!dir.join("weile.db.tmp").exists());
+        assert!(!dir.join(ATTACHMENTS).exists());
+
+        remove_created(&dir, false).unwrap();
+        assert!(!dir.exists(), "selbst angelegter Ordner wird entfernt");
+    }
 }
