@@ -328,8 +328,10 @@ export interface WeileApi {
    * das gespeicherte. Eingeschaltet folgt sofort ein Abruf im Hintergrund.
    * `turnOff`: Geräte aus `MailInboxInfo.others`, die nicht mehr abholen sollen, weil dieses es übernimmt.
    * Zählt nur beim Einschalten; wer nicht (mehr) in `others` steht, wird übergangen.
+   * `wasEnabled`: War er nach dem letzten gelesenen Stand an? Dann schaltet bloßes Speichern ihn nicht wieder ein, wenn
+   * ihn ein anderes Gerät inzwischen ausgeschaltet hat; das Ergebnis sagt, was gilt.
    */
-  saveMailInbox(config: MailConfig, password: string | null, turnOff?: string[]): Promise<MailInboxInfo>;
+  saveMailInbox(config: MailConfig, password: string | null, turnOff?: string[], wasEnabled?: boolean): Promise<MailInboxInfo>;
   /** Prüft Server und Anmeldung ohne Import; gibt die Zahl der Mails im Posteingang zurück. */
   testMailInbox(config: MailConfig, password: string | null): Promise<number>;
   /** Jetzt abrufen (sonst beim Start und alle 5 Minuten). Fehler stehen danach im Status. */

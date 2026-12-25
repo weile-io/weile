@@ -283,7 +283,7 @@ export const tauriApi: WeileApi = {
   eventNoteSiblings: (id) => call('event_note_siblings', { id }),
   onCalendarChanged: (handler) => on<null>('calendar-changed', () => handler()),
   mailInboxInfo: () => call('mail_inbox_info'),
-  saveMailInbox: (config, password, turnOff = []) => call('mail_inbox_save', { input: { config, password, turnOff } }),
+  saveMailInbox: (config, password, turnOff = [], wasEnabled) => call('mail_inbox_save', { input: { config, password, turnOff, wasEnabled } }),
   testMailInbox: (config, password) => call('mail_inbox_test', { input: { config, password } }),
   checkMailInbox: () => call('mail_inbox_check'),
   removeMailInbox: () => call('mail_inbox_remove'),

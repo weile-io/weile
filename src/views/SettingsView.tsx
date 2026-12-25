@@ -786,6 +786,8 @@ interface Props {
   jump?: SettingsJump;
   /** Über der Ansicht liegt ein Dialog: Darunter ist nichts zu bedienen. */
   onCover?: (covered: boolean) => void;
+  /** Etwas ging schief, nachdem die Ansicht verlassen wurde. */
+  onError?: (message: string) => void;
 }
 
 export interface SettingsJump {
@@ -793,7 +795,7 @@ export interface SettingsJump {
 }
 
 /** Einstellungen (Strg/⌘ + ,): alles, was sich dauerhaft einstellen lässt, an einem Ort. */
-export function SettingsView({ api, now, onOpen, onOpenRef, jump, onCover }: Props) {
+export function SettingsView({ api, now, onOpen, onOpenRef, jump, onCover, onError }: Props) {
   const page = useRef<HTMLElement>(null);
   useEffect(() => {
     const heading = jump && page.current?.querySelector<HTMLElement>(`#wl-settings-${jump.section}`);
@@ -859,7 +861,7 @@ export function SettingsView({ api, now, onOpen, onOpenRef, jump, onCover }: Pro
         <h2 id="wl-settings-mail" tabIndex={-1} className="wl-tasks__heading">
           {t('Mail-Eingang')}
         </h2>
-        <MailSettings api={api} onCover={onCover} />
+        <MailSettings api={api} onCover={onCover} onError={onError} />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-data">
         <h2 id="wl-settings-data" className="wl-tasks__heading">

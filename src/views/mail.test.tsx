@@ -153,7 +153,7 @@ describe('Mail-Eingang auf mehreren Geräten', () => {
     press('Dort ausschalten');
     expect(await screen.findByText(WHEN_CONNECTED)).toBeInTheDocument();
     expect(dialog()).toBeNull();
-    expect(save.mock.calls).toEqual([[{ ...CONFIG, username: 'neu' }, 'anderes', ['a']]]);
+    expect(save.mock.calls).toEqual([[{ ...CONFIG, username: 'neu' }, 'anderes', ['a'], false]]);
     expect(await api.mailInboxInfo()).toMatchObject({ config: { enabled: true, username: 'neu' }, others: [] });
     expect(box()).toBeChecked();
     // Dort wieder eingeschaltet: Der Satz stimmt nicht mehr.
@@ -171,7 +171,7 @@ describe('Mail-Eingang auf mehreren Geräten', () => {
     expect(await screen.findByText(question)).toBeInTheDocument();
     press(keep);
     expect(await screen.findByText('Gespeichert. Weile ruft jetzt ab.')).toBeInTheDocument();
-    expect(save.mock.calls).toEqual([[{ ...CONFIG, username: 'neu' }, 'anderes', []]]);
+    expect(save.mock.calls).toEqual([[{ ...CONFIG, username: 'neu' }, 'anderes', [], false]]);
     expect(screen.queryByText(WHEN_CONNECTED)).toBeNull();
     fireEvent.change(field('Erlaubte Absender'), { target: { value: 'andere@example.org' } });
     press('Speichern');
@@ -271,7 +271,7 @@ describe('Mail-Eingang auf mehreren Geräten', () => {
     const done = await screen.findByText(`„PC“: ${WHEN_CONNECTED}`);
     expect(done).toHaveFocus(); // den Knopf gibt es nicht mehr
     expect(dialog()).toBeNull();
-    expect(save.mock.calls).toEqual([[CONFIG, null, ['a']]]);
+    expect(save.mock.calls).toEqual([[CONFIG, null, ['a'], true]]);
     expect(screen.queryByText('„PC“ holt auch Mails ab.')).toBeNull();
     expect(screen.getByText('„MacBook“ holt auch Mails ab.')).toBeInTheDocument();
     expect([field('Benutzername').value, field('Passwort').value]).toEqual(['halb', 'fertig']);
@@ -301,7 +301,7 @@ describe('Mail-Eingang auf mehreren Geräten', () => {
     press('Speichern');
     expect(await screen.findByText('Gespeichert.')).toBeInTheDocument();
     expect(dialog()).toBeNull();
-    expect(save.mock.calls).toEqual([[{ ...CONFIG, enabled: false, allowedSenders: ['neu@example.org'] }, 'anderes', []]]);
+    expect(save.mock.calls).toEqual([[{ ...CONFIG, enabled: false, allowedSenders: ['neu@example.org'] }, 'anderes', [], false]]);
   });
 
   it('anderswo ausgeschaltet, hier noch nicht gemeldet: Speichern schaltet nicht wieder ein, auch ohne Gegenstelle', async () => {
@@ -349,19 +349,80 @@ describe('Mail-Eingang auf mehreren Geräten', () => {
     expect(await screen.findByText('Datenbank gesperrt')).toBeInTheDocument();
   });
 
-  it('entfernt, aber das Passwort ließ sich nicht löschen: Der Fehler steht da, die Felder sind leer', async () => {
+  it('zwischen dem Nachsehen und dem Speichern ausgeschaltet: bleibt aus, alles andere ist gespeichert', async () => {
+    const api = await stored(true);
+    const save = await shown(api);
+    fireEvent.change(field('Erlaubte Absender'), { target: { value: 'neu@example.org' } });
+    const read = api.mailInboxInfo;
+    api.mailInboxInfo = async () => {
+      const now = await read();
+      if (now.config.enabled) api.turnMailOff('PC');
+      return now;
+    };
+    press('Speichern');
+    expect(await screen.findByText('Gespeichert.')).toBeInTheDocument();
+    expect(save.mock.calls[0][0].enabled).toBe(true);
+    expect((await read()).config).toEqual({ ...CONFIG, enabled: false, allowedSenders: ['neu@example.org'] });
+    expect(box()).not.toBeChecked();
+    expect(dialog()).toBeNull();
+  });
+
+  it.each([
+    ['de', 'Gespeichert. Weile ruft jetzt ab.', 'Nur das alte Passwort ließ sich nicht aus dem Schlüsselbund entfernen: klemmt', WHEN_CONNECTED],
+    ['en', 'Saved. Weile is checking for mail now.', 'Only the old password could not be removed from the keychain: klemmt', 'Will be turned off there once it is connected.'],
+  ] as const)('gespeichert, nur das alte Passwort ließ sich nicht löschen (%s)', async (lang, saved, left, whenConnected) => {
+    const api = await stored(false);
+    const save = await switchOn(api);
+    const real = api.saveMailInbox;
+    save.mockImplementation(async (...args) => {
+      save.mockRestore();
+      return { ...(await real(...args)), oldPasswordError: 'klemmt' };
+    });
+    await screen.findByRole('dialog');
+    act(() => setLang(lang));
+    press('Dort ausschalten');
+    expect(await screen.findByText(saved)).toBeInTheDocument();
+    expect(screen.getByText(left)).toBeInTheDocument();
+    expect(screen.getByText(whenConnected)).toBeInTheDocument();
+    expect([screen.getByDisplayValue('neu'), document.querySelector<HTMLInputElement>('[type=password]')!.value]).toEqual([expect.anything(), '']);
+  });
+
+  it('entfernt, nur das Passwort ließ sich nicht löschen: Das steht da, die Felder sind leer', async () => {
     const api = await stored(true, []);
     await shown(api);
     const remove = api.removeMailInbox;
-    api.removeMailInbox = async () => {
-      await remove();
-      throw new Error('Schlüsselbund: klemmt');
-    };
+    api.removeMailInbox = async () => ({ ...(await remove()), oldPasswordError: 'klemmt' });
     press('Entfernen');
     press('Wirklich entfernen');
-    expect(await screen.findByText('Schlüsselbund: klemmt')).toBeInTheDocument();
-    await waitFor(() => expect(field('IMAP-Server').value).toBe(''));
+    expect(await screen.findByText('Entfernt, aber das Passwort ließ sich nicht aus dem Schlüsselbund löschen: klemmt')).toBeInTheDocument();
+    expect(field('IMAP-Server').value).toBe('');
     expect(box()).not.toBeChecked();
+  });
+
+  it('während des Speicherns ist nichts zu ändern, und der Fokus bleibt', async () => {
+    const api = await stored(true, []);
+    const save = await shown(api);
+    let go = () => {};
+    save.mockImplementationOnce(async (config) => {
+      await new Promise<void>((done) => (go = done));
+      return { ...(await api.mailInboxInfo()), config };
+    });
+    const names = ['IMAP-Server', 'IMAP-Port', 'Benutzername', 'Passwort', 'Erlaubte Absender'];
+    const locked = () => names.map((n) => field(n).readOnly);
+    fireEvent.change(field('Benutzername'), { target: { value: 'neu' } });
+    field('Benutzername').focus();
+    fireEvent.submit(field('Benutzername').form!);
+    expect(locked()).toEqual(names.map(() => true));
+    fireEvent.click(box());
+    expect(box()).toBeChecked();
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(locked()).toEqual(names.map(() => true));
+    expect(field('Benutzername')).toHaveFocus();
+    await act(async () => go());
+    expect(await screen.findByText('Gespeichert. Weile ruft jetzt ab.')).toBeInTheDocument();
+    expect(locked()).toEqual(names.map(() => false));
+    expect(field('Benutzername')).toHaveFocus();
+    expect(field('Benutzername').value).toBe('neu');
   });
 
   it('auf Englisch', async () => {
@@ -430,6 +491,30 @@ describe('Mail-Eingang auf mehreren Geräten', () => {
       act(() => api.turnMailOff('PC'));
       expect(told).toHaveBeenCalled();
       expect(screen.queryByText(TEXT)).toBeNull();
+    });
+
+    it.each([
+      ['wäre zu fragen', 'Ein anderes Gerät holt schon Mails ab.'],
+      ['scheitert das Lesen', 'klemmt'],
+    ])('Einstellungen beim Speichern verlassen, und dann %s: Es wird gesagt, nicht verschluckt', async (_, why) => {
+      const api = await stored(false);
+      const save = vi.spyOn(api, 'saveMailInbox');
+      render(<App api={api} />);
+      fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Mails abrufen' }));
+      const read = api.mailInboxInfo;
+      let go = () => {};
+      api.mailInboxInfo = async () => {
+        await new Promise<void>((done) => (go = done));
+        if (why === 'klemmt') throw why;
+        return read();
+      };
+      press('Speichern');
+      fireEvent.click(nav('Aufgaben'));
+      await act(async () => go());
+      expect(await screen.findByText(`Der Mail-Eingang wurde nicht gespeichert: ${why}`)).toBeInTheDocument();
+      expect(save).not.toHaveBeenCalled();
+      expect(dialog()).toBeNull();
     });
 
     it('unter der Rückfrage ist nichts zu bedienen', async () => {

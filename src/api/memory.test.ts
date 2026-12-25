@@ -495,6 +495,14 @@ test('Mail-Eingang: übernehmen und ausgeschaltet werden', async () => {
   expect((await api.saveMailInbox(config, null)).others).toEqual([pc, mac]);
   expect((await api.saveMailInbox(config, null, ['a', 'x'])).others).toEqual([mac]);
   api.turnMailOff('PC');
+  // Wer ihn für eingeschaltet hielt, schaltet ihn nicht wieder ein; neu einschalten oder `turnOff` schon.
+  expect((await api.saveMailInbox(config, null, [], true)).config.enabled).toBe(false);
+  expect((await api.saveMailInbox(config, null, [], false)).config.enabled).toBe(true);
+  api.turnMailOff('PC');
+  expect((await api.saveMailInbox(config, null, ['b'], true)).config.enabled).toBe(true);
+  expect(told).toHaveBeenCalledTimes(2);
+  told.mockClear();
+  api.turnMailOff('PC');
   api.turnMailOff('PC');
   expect((await api.mailInboxInfo()).config).toEqual({ ...config, enabled: false });
   expect(told.mock.calls).toEqual([[{ kind: 'mailTurnedOff', object: null, title: '', device: 'PC' }]]);

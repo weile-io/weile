@@ -491,7 +491,12 @@ importedTotal: number, importedFolder: string, rejectedFolder: string,
 /**
  * Gekoppelte Geräte, die auch Mails abholen.
  */
-others: Array<MailOtherInbox>, };
+others: Array<MailOtherInbox>, 
+/**
+ * Nur nach dem Speichern oder Entfernen: Das hat geklappt, aber das Passwort des bisherigen Kontos ließ sich
+ * nicht löschen, aus diesem Grund.
+ */
+oldPasswordError?: string, };
 
 /**
  * Ein anderes Gerät, das Mails abholt.

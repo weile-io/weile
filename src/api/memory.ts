@@ -1537,7 +1537,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async mailInboxInfo() {
       return mailInfo();
     },
-    async saveMailInbox(config, password, turnOff = []) {
+    async saveMailInbox(config, password, turnOff = [], wasEnabled = mailConfig.enabled) {
       const senders = config.allowedSenders
         .flatMap((x) => x.split(/[,;\s]+/))
         .map((x) => x.trim().replace(/^<|>$/g, '').toLowerCase())
@@ -1552,6 +1552,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         if (!password && !mailPassword) throw new Error('Bitte das Passwort eingeben');
       }
       if (password) mailPassword = true;
+      // Inzwischen von einem anderen Gerät ausgeschaltet: Bloßes Speichern schaltet nicht wieder ein.
+      if (wasEnabled && !mailConfig.enabled && !turnOff.length) next.enabled = false;
       mailConfig = next;
       if (next.enabled) mailOthers = mailOthers.filter((o) => !turnOff.includes(o.deviceId));
       emit('mail-inbox-changed');

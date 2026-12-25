@@ -2254,12 +2254,24 @@ impl Inbox {
 
     /// Speichert das Konto `user` mit dem Absender `{user}@example.org`.
     fn try_save(&self, user: &str, enabled: bool, turn_off: &[String]) -> Result<Value, Value> {
+        self.try_input(user, enabled, turn_off, Value::Null)
+    }
+
+    /// Wie `try_save`; `was_enabled`: was die Oberfläche zuletzt sah.
+    fn try_input(
+        &self,
+        user: &str,
+        enabled: bool,
+        turn_off: &[String],
+        was_enabled: Value,
+    ) -> Result<Value, Value> {
         let config = serde_json::json!({
             "enabled": enabled, "host": "127.0.0.1", "port": free_port(),
             "username": user, "allowedSenders": [format!("{user}@example.org")],
         });
-        let input =
-            serde_json::json!({"config": config, "password": "geheim", "turnOff": turn_off});
+        let input = serde_json::json!({
+            "config": config, "password": "geheim", "turnOff": turn_off, "wasEnabled": was_enabled,
+        });
         self.try_call("mail_inbox_save", serde_json::json!({ "input": input }))
     }
 
@@ -2482,6 +2494,44 @@ async fn saving_does_not_undo_a_pending_turn_off() {
     }
 }
 
+/// Zwischen dem Lesen der Oberfläche und dem Speichern hat ein anderes Gerät ausgeschaltet, und es ist schon
+/// umgesetzt: Wer ihn für eingeschaltet hielt, schaltet ihn damit nicht wieder ein.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saving_with_an_old_view_does_not_switch_on_again() {
+    let _one = mail::ONE_TEST.lock().await;
+    let (a, b) = both_paired().await;
+    let own = || fetches(&b.app.store(), &b.device());
+    take_over(&a, b.device());
+    wait("gemeldet", || !b.notices().is_empty()).await;
+    assert!(!b.enabled());
+    let save = |was: Value, off: &[String]| b.try_input("neu", true, off, was).unwrap();
+    let info = save(true.into(), &[]);
+    assert_eq!(
+        (&info["config"]["enabled"], &info["config"]["username"]),
+        (&false.into(), &"neu".into())
+    );
+    assert_eq!((own(), b.notices().len()), (Some(false), 1));
+    // Neu eingeschaltet oder dort ausgeschaltet: Das gilt.
+    for (was, off) in [(false, vec![]), (true, vec![a.device()])] {
+        assert_eq!(save(was.into(), &off)["config"]["enabled"], true);
+        assert_eq!(own(), Some(true));
+        b.save(false, &[]);
+    }
+    assert_eq!(b.notices().len(), 1);
+    // Dasselbe, bevor es umgesetzt ist: Dann gehört die Meldung dazu.
+    b.save(true, &[]);
+    wait("A weiß es", || {
+        fetches(&a.store, &b.device()) == Some(true)
+    })
+    .await;
+    let running = ends(mail::run_alone()).await.unwrap();
+    take_over(&a, b.device());
+    wait("angekommen", || own() == Some(false)).await;
+    assert_eq!(save(true.into(), &[])["config"]["enabled"], false);
+    drop(running);
+    wait("gemeldet", || b.notices().len() == 2).await;
+}
+
 /// Erst speichern, dann das alte Passwort löschen: Scheitert das eine, bleibt das andere brauchbar.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_old_password_goes_only_after_saving() {
@@ -2489,9 +2539,9 @@ async fn the_old_password_goes_only_after_saving() {
     let b = inbox(app(TestHooks::default()));
     // Zu diesem Konto lässt sich das Passwort nicht löschen.
     b.try_save(mail::UNDELETABLE, true, &[]).unwrap();
-    let error = b.try_save("neu", true, &[]).unwrap_err();
-    assert!(error.to_string().contains("klemmt"), "{error}");
-    let info = b.info();
+    let info = b.try_save("neu", true, &[]).unwrap();
+    let error = info["oldPasswordError"].to_string();
+    assert!(error.contains("klemmt"), "{error}");
     assert_eq!(
         (&info["config"]["username"], &info["hasPassword"]),
         (&"neu".into(), &true.into())
@@ -2499,9 +2549,28 @@ async fn the_old_password_goes_only_after_saving() {
     assert_eq!(info["config"]["enabled"], true);
 
     b.try_save(mail::UNDELETABLE, true, &[]).unwrap();
-    let error = b.try_call("mail_inbox_remove", Value::Null).unwrap_err();
-    assert!(error.to_string().contains("klemmt"), "{error}");
-    assert_eq!(b.info()["config"]["host"], "");
+    let info = b.call("mail_inbox_remove", Value::Null);
+    let error = info["oldPasswordError"].to_string();
+    assert!(error.contains("klemmt"), "{error}");
+    assert_eq!(info["config"]["host"], "");
+    assert_eq!(b.info().get("oldPasswordError"), None);
+
+    // Nur die Schreibweise geändert: Hier sind das zwei Einträge, der alte wird gelöscht. Windows kennt nur einen.
+    let service = format!("{}.mail-inbox", b.app.handle.config().identifier);
+    let there = |user| {
+        let entry = keyring::Entry::new(&service, &format!("{user}@localhost:7")).unwrap();
+        entry.get_password().is_ok()
+    };
+    for user in ["Neu", "neu"] {
+        let config = serde_json::json!({
+            "enabled": false, "host": "localhost", "port": 7, "username": user, "allowedSenders": [],
+        });
+        let input = serde_json::json!({"config": config, "password": "geheim"});
+        let info = b.call("mail_inbox_save", serde_json::json!({ "input": input }));
+        assert_eq!(info["hasPassword"], true);
+        assert!(there(user));
+    }
+    assert_eq!(there("Neu"), cfg!(windows));
 
     // Das Speichern scheitert: Das bisherige Konto geht weiter.
     b.save(true, &[]);

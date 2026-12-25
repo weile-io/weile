@@ -999,6 +999,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           onOpenRef={(ref) => (ref.kind === 'person' ? go({ view: 'person', id: ref.id }) : openDoc(ref.id))}
           jump={route.jump}
           onCover={setDeciding}
+          onError={onError}
         />
       ) : route.view === 'about' ? (
         <AboutView key={`about-${pos}`} api={api} onError={onError} />

@@ -83,9 +83,9 @@ function AlsoThere({ device, busy, onTurnOff }: { device: MailOtherInbox; busy: 
  *
  * Auf jedem Gerät für sich; gekoppelte Geräte wissen nur, wer abholt. Wer hier einschaltet, während es ein anderes tut,
  * wird gefragt. Umgekehrt kann ein anderes ihn hier jederzeit ausschalten: Das gilt, auch wenn gerade etwas eingegeben wird.
- * `onCover`: Die Frage liegt über der App.
+ * `onCover`: Die Frage liegt über der App. `onError`: für das, was erst nach dem Verlassen der Einstellungen schiefging.
  */
-export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (covered: boolean) => void }) {
+export function MailSettings({ api, onCover, onError }: { api: WeileApi; onCover?: (covered: boolean) => void; onError?: (message: string) => void }) {
   const [info, setInfo] = useState<MailInboxInfo | null>(null);
   /** Eingaben; für `enabled` gilt `wanted`. */
   const [draft, setDraft] = useState<MailConfig | null>(null);
@@ -145,7 +145,6 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
   /** Öffnet oder schließt die Frage; in einem Zug mit der Sperre, damit der Fokus danach zurückfindet. */
   const ask = (others: MailOtherInbox[] | null) => {
     const c = cover.current;
-    if (!c.alive) return;
     c.asking = others !== null;
     c.onCover?.(c.asking);
     setAsking(others);
@@ -187,29 +186,38 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
     }
   };
 
-  const store = async (enabled: boolean, turnOff: MailOtherInbox[]) => {
+  /** `wasEnabled`: Stand, von dem diese Eingaben ausgehen. */
+  const store = async (enabled: boolean, wasEnabled: boolean, turnOff: MailOtherInbox[] = []) => {
     const ids = turnOff.map((o) => o.deviceId);
-    const saved = await write(() => api.saveMailInbox({ ...current(), enabled }, password || null, ids));
+    const saved = await write(() => api.saveMailInbox({ ...current(), enabled }, password || null, ids, wasEnabled));
     adopt(saved);
     // Ein anderes Gerät kann ihn inzwischen ausgeschaltet haben.
     setNotice(saved.config.enabled ? t('Gespeichert. Weile ruft jetzt ab.') : t('Gespeichert.'));
     if (saved.config.enabled) setTurnedOff(turnOff);
+    if (saved.oldPasswordError) setFailure(t('Nur das alte Passwort ließ sich nicht aus dem Schlüsselbund entfernen: {e}', { e: saved.oldPasswordError }));
   };
 
   const save = () =>
     run('save', async () => {
-      if (!enabled) return store(false, []);
+      if (!enabled) return store(false, info.config.enabled);
       // Zählt, was jetzt gilt: Vielleicht holt inzwischen ein anderes Gerät ab, oder es hat ihn hier ausgeschaltet.
-      const now = await api.mailInboxInfo();
-      show(now);
-      const on = wanted ?? now.config.enabled;
-      if (on && !now.config.enabled && now.others.length) ask(now.others);
-      else await store(on, []);
+      try {
+        const now = await api.mailInboxInfo();
+        show(now);
+        const on = wanted ?? now.config.enabled;
+        if (!on || now.config.enabled || !now.others.length) return await store(on, now.config.enabled);
+        if (!cover.current.alive) throw new Error(t('Ein anderes Gerät holt schon Mails ab.'));
+        ask(now.others);
+      } catch (e) {
+        // Die Einstellungen sind schon zu: Hier sähe es niemand mehr.
+        if (!cover.current.alive) onError?.(t('Der Mail-Eingang wurde nicht gespeichert: {e}', { e: message(e) }));
+        throw e;
+      }
     });
 
   const answer = (others: MailOtherInbox[]) => {
     ask(null);
-    void run('save', () => store(true, others));
+    void run('save', () => store(true, false, others));
   };
 
   /** Schaltet nur dort aus; Eingaben hier werden dabei nicht gespeichert. */
@@ -220,7 +228,7 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
       const id = device.deviceId;
       // Hier inzwischen aus oder dort schon: nichts mehr zu tun.
       if (!now.config.enabled || !now.others.some((o) => o.deviceId === id)) return;
-      show(await write(() => api.saveMailInbox(now.config, null, [id])));
+      show(await write(() => api.saveMailInbox(now.config, null, [id], true)));
       setTurnedOff([device]);
     });
 
@@ -234,21 +242,15 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
 
   const remove = () =>
     run('remove', async () => {
-      try {
-        adopt(await write(() => api.removeMailInbox()));
-        setConfirmRemove(false);
-      } catch (e) {
-        // Vielleicht ließ sich nur das Passwort nicht löschen: Die Einstellungen sind dann trotzdem weg.
-        const now = await api.mailInboxInfo().catch(() => null);
-        if (now && !now.config.host) {
-          adopt(now);
-          setConfirmRemove(false);
-        }
-        throw e;
-      }
+      const removed = await write(() => api.removeMailInbox());
+      adopt(removed);
+      setConfirmRemove(false);
+      if (removed.oldPasswordError) setFailure(t('Entfernt, aber das Passwort ließ sich nicht aus dem Schlüsselbund löschen: {e}', { e: removed.oldPasswordError }));
     });
 
   const { status } = info;
+  // Danach steht in den Feldern, was gespeichert ist: Was währenddessen getippt würde, ginge verloren.
+  const locked = busy === 'save' || busy === 'remove';
   const others = info.config.enabled ? info.others : [];
   // Holt eins davon doch (wieder) ab, stimmt der Satz nicht mehr.
   const pending = info.config.enabled && turnedOff.length > 0 && !others.some((o) => turnedOff.some((x) => x.deviceId === o.deviceId));
@@ -275,6 +277,7 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
           {t('IMAP-Server')}
           <input
             className="wl-input"
+            readOnly={locked}
             autoComplete="off"
             spellCheck={false}
             placeholder="imap.example.org"
@@ -286,6 +289,7 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
           {t('IMAP-Port')}
           <input
             className="wl-input wl-mail-form__port"
+            readOnly={locked}
             type="number"
             min={1}
             max={65535}
@@ -297,6 +301,7 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
           {t('Benutzername')}
           <input
             className="wl-input"
+            readOnly={locked}
             autoComplete="off"
             spellCheck={false}
             value={draft.username}
@@ -307,6 +312,7 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
           {t('Passwort')}
           <input
             className="wl-input"
+            readOnly={locked}
             type="password"
             autoComplete="new-password"
             placeholder={info.hasPassword ? t('gespeichert – leer lassen, um es zu behalten') : ''}
@@ -318,6 +324,7 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
           {t('Erlaubte Absender (eine Adresse pro Zeile)')}
           <textarea
             className="wl-input"
+            readOnly={locked}
             rows={3}
             spellCheck={false}
             placeholder="ich@example.org"
@@ -326,7 +333,7 @@ export function MailSettings({ api, onCover }: { api: WeileApi; onCover?: (cover
           />
         </label>
         <label className="wl-help__check">
-          <input type="checkbox" checked={enabled} onChange={(e) => setWanted(e.target.checked === info.config.enabled ? null : e.target.checked)} />
+          <input type="checkbox" checked={enabled} aria-disabled={locked || undefined} onChange={(e) => locked || setWanted(e.target.checked === info.config.enabled ? null : e.target.checked)} />
           {t('Mails abrufen')}
         </label>
         <div className="wl-card__actions">

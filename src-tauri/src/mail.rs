@@ -107,6 +107,11 @@ pub struct Info {
     pub rejected_folder: &'static str,
     /// Gekoppelte Geräte, die auch Mails abholen.
     pub others: Vec<OtherInbox>,
+    /// Nur nach dem Speichern oder Entfernen: Das hat geklappt, aber das Passwort des bisherigen Kontos ließ sich
+    /// nicht löschen, aus diesem Grund.
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_password_error: Option<String>,
 }
 
 /// Ein anderes Gerät, das Mails abholt.
@@ -129,6 +134,10 @@ pub struct Input {
     /// hier eingeschaltet wird; Kennungen, die (nicht mehr) dort stehen, werden übergangen.
     #[serde(default)]
     pub turn_off: Vec<String>,
+    /// War er nach dem letzten Stand der Oberfläche an? Dann ist `enabled` kein neues Einschalten, auch wenn ein
+    /// anderes Gerät ihn hier inzwischen ausgeschaltet hat. Fehlt es, zählt, was gespeichert ist.
+    #[serde(default)]
+    pub was_enabled: Option<bool>,
 }
 
 // ------------------------------------------------------------------------------ Schlüsselbund
@@ -175,6 +184,17 @@ fn delete_password<R: Runtime>(app: &AppHandle<R>, config: &MailConfig) -> Resul
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(keyring_message(e)),
     }
+}
+
+/// Liegen die Passwörter beider Konten unter demselben Namen im Schlüsselbund? `ignores_case`: Er unterscheidet
+/// keine Groß- und Kleinschreibung, so unter Windows, und zwar beim ganzen Namen, auch beim Server. Wie genau
+/// Windows vergleicht, ist nicht festgelegt; im Zweifel ist es derselbe Eintrag: Lieber bleibt ein altes Passwort
+/// liegen, als dass das neue gelöscht wird.
+fn same_entry(a: &MailConfig, b: &MailConfig, ignores_case: bool) -> bool {
+    let (a, b) = (a.credential_user(), b.credential_user());
+    a == b
+        || ignores_case
+            && (a.to_lowercase() == b.to_lowercase() || a.to_uppercase() == b.to_uppercase())
 }
 
 /// Löscht das Passwort eines Kontos, das nicht mehr gilt.
@@ -242,6 +262,7 @@ async fn info<R: Runtime>(app: &AppHandle<R>) -> Result<Info, String> {
         imported_folder: weile_mail::imap::IMPORTED_FOLDER,
         rejected_folder: weile_mail::imap::REJECTED_FOLDER,
         others,
+        old_password_error: None,
     })
 }
 
@@ -439,8 +460,9 @@ pub async fn mail_inbox_info<R: Runtime>(app: AppHandle<R>) -> Result<Info, Stri
 /// Angaben und einem Passwort; danach folgt sofort ein Abruf im Hintergrund. Die anderen Geräte erfahren,
 /// ob dieses abholt, und die in `turn_off`, dass sie es nicht mehr tun.
 ///
-/// Hat ein anderes Gerät ihn hier gerade ausgeschaltet, hebt bloßes Speichern das nicht auf: Alles andere wird
-/// gespeichert, der Mail-Eingang geht aus und meldet es. Neu einschalten oder `turn_off` geht vor.
+/// Hat ein anderes Gerät ihn hier inzwischen ausgeschaltet, hebt bloßes Speichern das nicht auf: Alles andere wird
+/// gespeichert, der Mail-Eingang bleibt oder geht aus, und das wird einmal gemeldet. Neu einschalten
+/// (`was_enabled`) oder `turn_off` geht vor.
 #[tauri::command]
 pub async fn mail_inbox_save<R: Runtime>(
     _current: Checked,
@@ -470,10 +492,12 @@ pub async fn mail_inbox_save<R: Runtime>(
         let db = store(&app);
         let mut s = lock(&db)?;
         let (all, off) = (shared(&app), &input.turn_off);
+        let stored = config::load(&s).enabled;
         // Gespeichert ist noch „an“: Das Ausschalten von dort wartet auf [`reconcile`].
-        let saves_only = all && config.enabled && off.is_empty() && config::load(&s).enabled;
-        let turned_off = saves_only && turned_off_elsewhere(&s).map_err(|e| e.to_string())?;
-        config.enabled &= !turned_off;
+        let pending = all && stored && turned_off_elsewhere(&s).map_err(|e| e.to_string())?;
+        let saves_only = off.is_empty() && input.was_enabled.unwrap_or(stored);
+        let turned_off = config.enabled && saves_only && pending;
+        config.enabled &= !saves_only || stored && !pending;
         config::save_shared(&mut s, &config, None, all, off, crate::now())
             .map_err(|e| e.to_string())?;
         turned_off.then(|| crate::sync::mail_turned_off(&s))
@@ -491,11 +515,15 @@ pub async fn mail_inbox_save<R: Runtime>(
         });
     }
     // Anderes Konto oder anderer Server: das alte Passwort nicht liegen lassen. Erst jetzt: Wäre das Speichern
-    // gescheitert, gälte das bisherige Konto noch.
-    if old.credential_user() != config.credential_user() {
-        forget_password(&app, old).await?;
-    }
-    Ok(info(&app).await?)
+    // gescheitert, gälte das bisherige Konto noch. Und gespeichert ist gespeichert, auch wenn das hier scheitert.
+    let forgotten = if same_entry(&old, &config, cfg!(windows)) {
+        Ok(())
+    } else {
+        forget_password(&app, old).await
+    };
+    let mut info = info(&app).await?;
+    info.old_password_error = forgotten.err();
+    Ok(info)
 }
 
 /// Prüft Server, Anmeldung und Posteingang, ohne etwas zu importieren. Gibt die Zahl der Mails
@@ -559,8 +587,10 @@ pub async fn mail_inbox_remove<R: Runtime>(
     drop(_guard);
     let _ = app.emit(EVENT_CHANGED, ());
     // Erst nach dem Speichern, wie in [`mail_inbox_save`].
-    forget_password(&app, old).await?;
-    Ok(info(&app).await?)
+    let forgotten = forget_password(&app, old).await;
+    let mut info = info(&app).await?;
+    info.old_password_error = forgotten.err();
+    Ok(info)
 }
 
 /// Einstellungen, die nur über die Befehle hier geändert werden.
@@ -805,12 +835,44 @@ mod tests {
         assert!(s.version_vector().unwrap().is_empty());
     }
 
+    /// Windows unterscheidet bei den Namen keine Groß- und Kleinschreibung: Das Passwort der anderen Schreibweise ist
+    /// das gerade gespeicherte. Anderswo sind es zwei.
+    #[test]
+    fn another_spelling_is_the_same_entry_on_windows() {
+        let account = |user: &str, host: &str, port| MailConfig {
+            username: user.into(),
+            host: host.into(),
+            port,
+            ..inbox(true)
+        };
+        let old = account("Jörg@example.org", "imap.example.org", 993);
+        for user in ["jörg@example.org", "JÖRG@Example.org"] {
+            let new = account(user, "imap.example.org", 993);
+            assert!(same_entry(&old, &new, true), "{user}");
+            assert!(!same_entry(&old, &new, false), "{user}");
+        }
+        // Eine Bibliothek kann den Server noch in anderer Schreibweise enthalten.
+        let server = account("Jörg@example.org", "IMAP.example.org", 993);
+        assert!(same_entry(&old, &server, true));
+        for ignores_case in [true, false] {
+            assert!(same_entry(&old, &old, ignores_case));
+            for other in [
+                account("jana@example.org", "imap.example.org", 993),
+                account("Jörg@example.org", "mail.example.org", 993),
+                account("Jörg@example.org", "imap.example.org", 1993),
+            ] {
+                assert!(!same_entry(&old, &other, ignores_case), "{other:?}");
+            }
+        }
+    }
+
     /// Vorhandene Aufrufer schicken kein `turnOff`.
     #[test]
     fn input_without_turn_off_still_works() {
         let json = serde_json::json!({"config": inbox(true), "password": null});
         let input: Input = serde_json::from_value(json.clone()).unwrap();
         assert_eq!((input.config, input.turn_off), (inbox(true), vec![]));
+        assert_eq!(input.was_enabled, None);
         let mut json = json;
         json["turnOff"] = serde_json::json!(["b"]);
         let input: Input = serde_json::from_value(json).unwrap();
