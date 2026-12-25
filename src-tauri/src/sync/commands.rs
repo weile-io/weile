@@ -175,7 +175,7 @@ pub async fn sync_save_diagnostic(
     Ok(written.map_err(|e| e.to_string())??)
 }
 
-/// Offene Konflikte, alle oder nur die einer Notiz bzw. Person. In PROD keine.
+/// Offene Konflikte, alle oder nur die einer Notiz bzw. Person. Ohne Abgleich (`Env::sync_available`) keine.
 #[tauri::command(async)]
 pub fn sync_conflicts(
     db: Db,
@@ -225,7 +225,7 @@ pub fn sync_resolve_conflict(
     Ok(())
 }
 
-/// Offene Löschfragen. In PROD keine.
+/// Offene Löschfragen. Ohne Abgleich (`Env::sync_available`) keine.
 #[tauri::command(async)]
 pub fn sync_questions(db: Db, manager: tauri::State<State>) -> Done<Vec<SyncQuestionView>> {
     if manager.available().is_err() {
@@ -254,7 +254,7 @@ pub fn sync_answer_question(
 }
 
 /// Woher kam, was ein Fenster eben übernommen hat? `over`: die Marken davor. `null`: aus einem anderen Fenster dieses
-/// Geräts. Geht auch in PROD.
+/// Geräts. Geht auch ohne Abgleich.
 #[tauri::command(async)]
 pub fn sync_adopted_from(db: Db, object: SyncObject, over: AdoptedOver) -> Done<Option<String>> {
     let s = db.lock()?;

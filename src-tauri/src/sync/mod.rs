@@ -2,7 +2,7 @@
 //! `weile-sync`, die Suche im Netz und der Zustand für die Oberfläche.
 //!
 //! Der [`Manager`] kennt Tauri nicht und ist ohne Fenster testbar; [`init`] und [`shutdown`] binden
-//! ihn in die App ein. In PROD ist der Abgleich nicht verfügbar (`Env::sync_available`): Es wird
+//! ihn in die App ein. Wo der Abgleich nicht verfügbar ist (`Env::sync_available`), wird
 //! nie gelauscht, und der Zustand sagt nur das.
 //!
 //! Einstellungen je Bibliothek und Gerät: `syncEnabled`, `syncPaused`, `syncPort`, `syncName`

@@ -1325,7 +1325,7 @@ describe('Kein Aufwand ohne Frage', () => {
     expect(status).not.toHaveBeenCalled();
   });
 
-  it('in PROD bleibt alles weg', async () => {
+  it('ohne Abgleich bleibt alles weg', async () => {
     const id = await note(api, [p('a')], 'Zelten');
     api.testing.foreignPurge(doc(id), { device: 'Laptop' });
     await open({ available: false });

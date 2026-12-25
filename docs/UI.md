@@ -395,7 +395,7 @@ Decided on 06.12.2026, the same on all three platforms:
   system keychain; senders can be forged, DMARC, and the closing paragraph „By mail from …“ with
   `#mail`.
 - In a note from mail, the last paragraph is in italics: „Per Mail von Name <address> #mail“.
-- **With paired devices** (DEV and TEST builds only):
+- **With paired devices:**
   - Turning it on while another device fetches asks first: "“PC” is already checking for mail. Should this device take over?" with
     "Turn off there", "Keep on both" (below it: only for different mailboxes) and "Cancel". Escape cancels; nothing is saved then.
   - If both fetch, the section says "“PC” is also checking for mail." with "Turn off there". Afterwards: "Will be turned
@@ -407,9 +407,9 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Leaving the settings while saving:** if saving, removing or turning off elsewhere fails afterwards, the message appears in the app and
   names the mail inbox. "Test connection" and "Fetch now" then say nothing.
 
-## 7c6. Sync (22.12.2026, unreleased, DEV and TEST builds only)
+## 7c6. Sync (22.12.2026, unreleased)
 
-Technical side: ARCHITECTURE.md 6.21c. In PROD builds nothing of this is visible. In the browser
+Technical side: ARCHITECTURE.md 6.21c. In the browser
 preview the view says that sync is only available in the desktop app.
 
 - **Where:** "…" → "Sync", the palette ("Open sync"), a short group in the settings with the state and
@@ -421,8 +421,8 @@ preview the view says that sync is only available in the desktop app.
   their cards. While attachment files are still on their way, both devices say so ("Sending attachments
   to …", "Loading attachments from …") instead of "Synced". Below it: what waits for a decision
   ("To decide" lists the places under the name of their note or person, in the order of the note; a click opens it there.
-  Questions about deletions come first and are answered right in the list; an open one is not a difference). A permanent notice says that this is a test version, to be tried with a test
-  library only.
+  Questions about deletions come first and are answered right in the list; an open one is not a difference). A permanent notice says that sync is new, hardly tried on
+  real devices, and to make a backup on both first.
 - **Changed on two devices:** a mark at the right edge of the block, a button "Choose version" at the title or person
   field, and in the toolbar of the note (beside the name of a person) "2 places changed on two devices" with "View", in little
   space only "2 places" on the button. Its place is always kept free and the toolbar never wraps, so the text does not move;
@@ -558,7 +558,7 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
 - **Data** only shows where the library and backups are, and leads to their own views with
   "Change library location …" and "Backups and target folder …". Moving, switching and restoring
   are consequential actions and deliberately do not sit between simple toggles.
-- **On all paired devices the same** (DEV and TEST builds): the sidebar's time window, the time for all-day tasks, the own email
+- **On all paired devices the same:** the sidebar's time window, the time for all-day tasks, the own email
   addresses and hidden name suggestions. A change made elsewhere appears at once in an open view and does not touch what is being typed.
   Everything else belongs to the device.
 - Not here: the sidebar's time window ("Close in time") is set where it takes effect.

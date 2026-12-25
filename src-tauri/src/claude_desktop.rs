@@ -45,6 +45,8 @@ pub fn status(env: Env) -> Status {
         Env::Prod => "weile",
         Env::Test => "weile-test",
         Env::Dev => "weile-dev",
+        #[cfg(test)]
+        Env::NoSync => "weile-nosync",
     };
     let exe = std::env::current_exe().ok();
     let program = exe.and_then(|exe| program_from(appimage(), exe));

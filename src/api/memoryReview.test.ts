@@ -322,7 +322,7 @@ it('dort beantwortet: „Behalten“ bringt auch zurück, was hier nicht zu sehe
   await expect(api.getDocument(id)).rejects.toThrow(/Nicht gefunden/);
 });
 
-it('in PROD bleiben die Listen leer, und nichts lässt sich beantworten', async () => {
+it('ohne Abgleich bleiben die Listen leer, und nichts lässt sich beantworten', async () => {
   await textConflict();
   api.testing.foreignPurge({ kind: 'document', id });
   const [[v], [q]] = [await api.syncConflicts(), await api.syncQuestions()];

@@ -210,7 +210,7 @@ describe('Worte', () => {
 
   it.each([
     ['nicht gekoppelt', syncStatus()],
-    ['Sync gibt es hier nicht (PROD)', syncStatus({ available: false, enabled: false, running: false, peers: [peer({ connected: false })] })],
+    ['Sync gibt es hier nicht', syncStatus({ available: false, enabled: false, running: false, peers: [peer({ connected: false })] })],
     ['Browser', null],
   ])('%s: der Fehler bleibt, wie er war', async (_name, status) => {
     api.putSync(status);

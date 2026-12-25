@@ -611,7 +611,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     emit('documents-changed', kind === 'person' ? '' : id);
     emit('sync-changed');
   };
-  /** In PROD gibt es keinen Abgleich. */
+  /** Ohne Abgleich (`available: false`). */
   const noSync = () => sync?.available === false;
   const needSync = () => {
     if (noSync()) throw failure('not_available', t('Sync gibt es in dieser Version noch nicht.'));

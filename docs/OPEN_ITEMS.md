@@ -569,7 +569,7 @@ order; details in the sections named.
 ## 2m. Sync between devices, stage 3b (in the app): not verified
 
 - Implemented on 22.12.2026 (ARCHITECTURE.md 6.21b and 6.21c, UI.md 7c6), not part of a release,
-  visible only in DEV and TEST builds. Verified with automated tests on Linux: two managers in one
+  at first only in DEV and TEST builds. Verified with automated tests on Linux: two managers in one
   process over `127.0.0.1` with a keychain in memory, the interface in jsdom and Chromium, mDNS by
   hand in the container. In addition two real instances of the app were driven against each other in the
   container (own network namespace, session bus and gnome-keyring each): search, pairing, join, edits
@@ -671,16 +671,17 @@ order; details in the sections named.
   flaky); the last check right before a session starts has no test of its own; losing the mDNS
   subscription after an event flood is only tested in parts.
 - **Still to come:**
-  1. Sync in PROD: `Env::sync_available`, remove the notices about the test version. First the full run of
-     SYNC_TESTING.md on Windows and macOS, not only the steps marked ★ (at least restoring a backup and changing the network
-     too), and the user's explicit yes.
+  1. Before a release with sync: the full run of SYNC_TESTING.md on Windows and macOS, not only the steps marked ★ (at least
+     restoring a backup and changing the network too). Sync is in PROD builds since 25.12.2026, off until turned on, because the
+     user wants to test there directly ("In PROD testen" in SYNC_TESTING.md). If the test shows something serious,
+     `Env::sync_available` takes it out again. Going back to an older version was rehearsed with the core of 0.2.0 and of
+     21.12.2026 on Linux only, not with the app on Windows or macOS. Then also reword the notice in the view "Sync".
   2. Repair stage 3, "take <device>'s state", for entries that still differ after a check. Left out
      of stage 4 (user decision V4, 22.12.2026): the message, the diagnostic and joining again stay.
 
 ## 2n. Sync between devices, stage 4 (open notes, conflicts, deletion questions): not verified
 
-- Implemented on 24.12.2026 (ARCHITECTURE.md 6.21a and 6.21d to 6.21h, UI.md 7c6), not part of a release, visible only in
-  DEV and TEST builds. Verified with automated tests, and by driving two real instances of the app (WebKitGTK) against
+- Implemented on 24.12.2026 (ARCHITECTURE.md 6.21a and 6.21d to 6.21h, UI.md 7c6), not part of a release. Verified with automated tests, and by driving two real instances of the app (WebKitGTK) against
   each other in the container: typing at the same time in different blocks and in the same one, a note with 1,700 blocks,
   disconnecting, conflicts, deletion questions, note windows, attachments over a slow link, two notes for one
   appointment, the person page. **Nothing of it on Windows or macOS**, nor with a real input method (accents by holding a key,
@@ -804,7 +805,7 @@ order; details in the sections named.
 
 ## 2o. Sync between devices, stage 5 (shared settings, mail inbox): not verified
 
-- Implemented on 25.12.2026 (ARCHITECTURE.md 6.21i, UI.md 7c5 and 7d), not part of a release, visible only in DEV and TEST builds.
+- Implemented on 25.12.2026 (ARCHITECTURE.md 6.21i, UI.md 7c5 and 7d), not part of a release.
   Verified with automated tests, and with two real instances of the app on Linux: both paired with schema 18, then updated one after the
   other; settings changed in both directions, connected and disconnected; the mail inbox with a mail server made for the test; restoring
   a backup from before the update.
