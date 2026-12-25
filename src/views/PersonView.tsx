@@ -186,7 +186,9 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRe
     return () => clearTimeout(timer);
   }, []);
 
-  // Notizen, in denen der Name steht, ohne Erwähnung (nach Namensänderungen neu).
+  // Notizen, in denen der Name steht, ohne Erwähnung (neu nach Namensänderungen, und wenn ein Vorschlag ausgeblendet wurde).
+  const [settingsVersion, setSettingsVersion] = useState(0);
+  useEffect(() => api.onSettingsChanged(() => setSettingsVersion((v) => v + 1)), [api]);
   const nameKey = person ? `${person.firstName}|${person.lastName}|${person.nickname}` : '';
   useEffect(() => {
     if (!nameKey) return;
@@ -198,7 +200,7 @@ export function PersonView({ api, id, autoFocus, onOpenDocument, onTrashed, onRe
     return () => {
       alive = false;
     };
-  }, [api, id, nameKey]);
+  }, [api, id, nameKey, settingsVersion]);
 
   // Abteilungen passend zur eingetragenen Firma vorschlagen.
   const company = data?.company.trim() ?? '';

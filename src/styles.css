@@ -669,6 +669,14 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-mail-form textarea.wl-input { resize: vertical; font: inherit; }
 .wl-mail-form > .wl-help__check { flex-direction: row; align-items: center; color: inherit; }
 .wl-mail-form__port { width: 6.5em; }
+.wl-mail-form .wl-btn[aria-disabled='true'], .wl-mail-other .wl-btn[aria-disabled='true'] { cursor: default; opacity: 0.5; }
+.wl-mail-other { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 6px 0; }
+.wl-mail-other > p { margin: 0; overflow-wrap: anywhere; }
+.wl-mail-later:focus, #wl-settings-mail:focus { outline: none; } /* bekommt den Fokus nur vom Programm, zum Weiterlesen */
+#wl-settings-mail { scroll-margin-top: 80px; } /* nicht unter der festen Kopfleiste */
+@media (max-width: 700px) { #wl-settings-mail { scroll-margin-top: 170px; } } /* dort hat sie bis zu drei Zeilen */
+.wl-mail-ask { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-top: 16px; }
+.wl-mail-ask p { margin: 4px 0 0; }
 .wl-mail-rejected { margin: 4px 0 0; padding-left: 18px; }
 .wl-my-emails { margin-top: 20px; }
 .wl-my-emails__list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }

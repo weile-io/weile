@@ -80,6 +80,7 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
+use weile_core::library::redacted_setting;
 use weile_core::{
     bucket_of, differing_buckets, digest_from_objects, tr, ChangeKind, ChangePackage, SyncDigest,
 };
@@ -156,7 +157,7 @@ impl CheckReport {
 
     /// Bericht und die Prüfwerte der abweichenden Objekte als JSON, ohne Inhalt: nur Kennungen
     /// und Prüfwerte. Schlüssel, die fremde Kennungen enthalten (Mail-Kennung, iCalendar-UID),
-    /// erscheinen gehasht.
+    /// erscheinen gehasht, bei Einstellungen alles nach dem Namen (etwa eine eigene E-Mail-Adresse).
     pub fn diagnostic_json(&self) -> String {
         let objects: Vec<serde_json::Value> = self
             .digests
@@ -180,8 +181,12 @@ impl CheckReport {
     }
 }
 
-/// Objektschlüssel für die Diagnose: `mail:` und `evn:` mit SHA-256 über den Rest.
+/// Objektschlüssel für die Diagnose: `mail:` und `evn:` mit SHA-256 über den Rest, `set:` über alles nach dem Namen
+/// der Einstellung ([`redacted_setting`]).
 fn diagnostic_key(key: &str) -> String {
+    if let Some(setting) = key.strip_prefix("set:") {
+        return format!("set:{}", redacted_setting(setting));
+    }
     for prefix in ["mail:", "evn:"] {
         if let Some(rest) = key.strip_prefix(prefix) {
             let h: String = Sha256::digest(rest.as_bytes())
@@ -1093,5 +1098,54 @@ fn copy_error(e: &SyncError) -> SyncError {
         SyncError::StillEditing => SyncError::StillEditing,
         SyncError::Cancelled => SyncError::Cancelled,
         SyncError::Core(c) => SyncError::Protocol(c.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sha(text: &str) -> String {
+        let h = Sha256::digest(text.as_bytes());
+        h.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Der Name einer Einstellung bleibt lesbar, was danach steht (Adresse, Notiz und Person, Gerät) nicht. Einen
+    /// Namen, den diese Version nicht kennt, kann ein anderes Gerät frei wählen: Dann bleibt nichts lesbar.
+    #[test]
+    fn diagnostic_shows_no_entry_of_a_setting() {
+        for (key, want) in [
+            ("contextWindowHours", "contextWindowHours".to_string()),
+            ("reminderTime", "reminderTime".to_string()),
+            (
+                "calendar.myEmails:anna@example.org",
+                format!("calendar.myEmails:{}", sha("anna@example.org")),
+            ),
+            (
+                "unlinkedHidden:doc-1:pers-1",
+                format!("unlinkedHidden:{}", sha("doc-1:pers-1")),
+            ),
+            ("mailInbox:dev-a", format!("mailInbox:{}", sha("dev-a"))),
+            // Kein bekannter Name, auch nicht fast.
+            ("neu:anna@example.org", sha("neu:anna@example.org")),
+            ("anna@example.org", sha("anna@example.org")),
+            (
+                "calendar.myEmailsanna@example.org",
+                sha("calendar.myEmailsanna@example.org"),
+            ),
+            (
+                "Calendar.myEmails:anna@example.org",
+                sha("Calendar.myEmails:anna@example.org"),
+            ),
+        ] {
+            let digests = (Some("aa".to_string()), None);
+            let diff = Diff::from([(format!("set:{key}"), digests)]);
+            let text = CheckReport::new(false, (0, 0, 0), 0, diff).diagnostic_json();
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(json["differing"][0]["key"], format!("set:{want}"), "{key}");
+            for secret in ["anna", "example.org", "doc-1", "pers-1", "dev-a"] {
+                assert!(!text.contains(secret), "{key}: {text}");
+            }
+        }
     }
 }

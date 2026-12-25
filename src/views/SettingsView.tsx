@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CalendarSettings } from "../components/CalendarSettings";
 import { MailSettings } from "../components/MailSettings";
 import type {
@@ -13,6 +13,7 @@ import type {
   ReminderSettings,
 } from "../api/types";
 import { acceleratorFromEvent, acceleratorLabel, keyLabel } from "../lib/keys";
+import { useSettingsReload } from "../lib/settingsReload";
 import { getLang, resolveLang, setLang, t, tj, tn, type LangChoice } from "../i18n";
 import { AgentLog } from "../components/AgentLog";
 import { SyncSettings } from "./SyncView";
@@ -615,32 +616,43 @@ function AutostartSettings({ api }: { api: WeileApi }) {
 /** Erinnerungen an fällige Aufgaben (nur Desktop). */
 function ReminderSection({ api }: { api: WeileApi }) {
   const [settings, setSettings] = useState<ReminderSettings | null>(null);
-  const [time, setTime] = useState("");
+  // Solange das Feld benutzt wird: was darin steht, und was es beim Betreten zeigte.
+  const [typed, setTyped] = useState<{ value: string; from: string } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  // Eigener Zustand: Der nächste gelesene Stand löscht ihn, einen Fehler beim Speichern dagegen nicht.
+  const [unread, setUnread] = useState<string | null>(null);
   const [tested, setTested] = useState(false);
 
-  useEffect(() => {
-    api.reminderSettings().then(
-      (s) => {
-        setSettings(s);
-        if (s) setTime(s.allDayTime);
-      },
-      (e) => setFailure(String(e)),
-    );
-  }, [api]);
+  const save = useSettingsReload(
+    api,
+    () => api.reminderSettings(),
+    (now) => {
+      setSettings(now);
+      setUnread(null);
+    },
+    (e) => setUnread(String(e)),
+  );
 
-  if (!settings && !failure) return null;
+  const problem = failure ?? unread;
+  if (!settings && !problem) return null;
 
-  const change = async (next: ReminderSettings) => {
+  const change = async (next: Partial<ReminderSettings>) => {
     setFailure(null);
     try {
-      const saved = await api.setReminderSettings(next);
-      setSettings(saved);
-      setTime(saved.allDayTime);
+      await save(async () => setSettings(await api.setReminderSettings(next)));
     } catch (e) {
       setFailure(String(e));
-      if (settings) setTime(settings.allDayTime);
     }
+  };
+
+  const shown = typed?.value ?? settings?.allDayTime ?? "";
+  /** Ohne Änderung zeigt das Feld wieder, was gilt; vielleicht kam inzwischen etwas vom anderen Gerät. */
+  const leaveTime = async () => {
+    // Nicht mit `settings` vergleichen: Ein laufendes Speichern ändert es vielleicht gerade.
+    if (typed && typed.value !== typed.from)
+      await change({ allDayTime: typed.value });
+    // Außer es wird schon wieder benutzt.
+    setTyped((now) => (now === typed ? null : now));
   };
 
   const test = async () => {
@@ -663,7 +675,7 @@ function ReminderSection({ api }: { api: WeileApi }) {
               type="checkbox"
               checked={settings.enabled}
               onChange={(e) =>
-                void change({ ...settings, enabled: e.target.checked })
+                void change({ enabled: e.target.checked })
               }
             />
             {t('Bei Fälligkeit einer Aufgabe benachrichtigen')}
@@ -674,13 +686,14 @@ function ReminderSection({ api }: { api: WeileApi }) {
               type="time"
               className="wl-input wl-input--time"
               aria-label={t('Uhrzeit für ganztägige Aufgaben')}
-              value={time}
+              value={shown}
               disabled={!settings.enabled}
-              onChange={(e) => setTime(e.target.value)}
-              onBlur={() =>
-                time !== settings.allDayTime &&
-                void change({ ...settings, allDayTime: time })
-              }
+              onFocus={() => setTyped({ value: shown, from: shown })}
+              onChange={(e) => {
+                const { value } = e.target;
+                setTyped((now) => ({ value, from: now?.from ?? shown }));
+              }}
+              onBlur={() => void leaveTime()}
             />
           </label>
           <p className="wl-hint">
@@ -696,7 +709,7 @@ function ReminderSection({ api }: { api: WeileApi }) {
           </p>
         </>
       )}
-      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
+      {problem && <p className="wl-hint wl-hint--error">{problem}</p>}
     </section>
   );
 }
@@ -769,10 +782,44 @@ interface Props {
   onOpen: (view: "library" | "backups" | "sync") => void;
   /** Ein Dokument oder eine Person aus dem Zugriffsprotokoll öffnen. */
   onOpenRef?: (ref: AgentLogRef) => void;
+  /** Zu diesem Abschnitt springen; ein neues Objekt springt noch einmal. */
+  jump?: SettingsJump;
+  /** Über der Ansicht liegt ein Dialog: Darunter ist nichts zu bedienen. */
+  onCover?: (covered: boolean) => void;
+  /** Etwas ging schief, nachdem die Ansicht verlassen wurde. */
+  onError?: (message: string) => void;
+}
+
+export interface SettingsJump {
+  section: "mail";
 }
 
 /** Einstellungen (Strg/⌘ + ,): alles, was sich dauerhaft einstellen lässt, an einem Ort. */
-export function SettingsView({ api, now, onOpen, onOpenRef }: Props) {
+export function SettingsView({ api, now, onOpen, onOpenRef, jump, onCover, onError }: Props) {
+  const page = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const heading = jump && page.current?.querySelector<HTMLElement>(`#wl-settings-${jump.section}`);
+    if (!heading) return;
+    let focused = false;
+    const go = () => {
+      if (!focused) heading.focus({ preventScroll: true });
+      focused ||= document.activeElement === heading;
+      heading.scrollIntoView?.({ block: "start" });
+    };
+    go();
+    // Die Abschnitte laden einzeln: Bis dahin ist dieser unsichtbar, und die darüber schieben ihn noch weg. Also
+    // dranbleiben, bis der Nutzer selbst etwas tut.
+    if (typeof ResizeObserver === "undefined") return;
+    const moved = new ResizeObserver(go);
+    moved.observe(page.current!);
+    const acts = ["wheel", "touchstart", "pointerdown", "keydown"];
+    const stop = () => {
+      moved.disconnect();
+      acts.forEach((a) => window.removeEventListener(a, stop, true));
+    };
+    acts.forEach((a) => window.addEventListener(a, stop, { capture: true, passive: true }));
+    return stop;
+  }, [jump]);
   // Browser-Vorschau: die Desktop-Abschnitte blenden sich selbst aus, leere Gruppen per CSS.
   const [preview, setPreview] = useState(false);
   useEffect(() => {
@@ -783,7 +830,7 @@ export function SettingsView({ api, now, onOpen, onOpenRef }: Props) {
   }, [api]);
 
   return (
-    <main className="wl-trash wl-settings" aria-label={t('Einstellungen')}>
+    <main ref={page} className="wl-trash wl-settings" aria-label={t('Einstellungen')}>
       <h1 className="wl-trash__title">{t('Einstellungen')}</h1>
       {preview && (
         <p className="wl-hint">{t('Die meisten Einstellungen gibt es nur in der Desktop-App.')}</p>
@@ -811,10 +858,10 @@ export function SettingsView({ api, now, onOpen, onOpenRef }: Props) {
         <CalendarSettings api={api} />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-mail">
-        <h2 id="wl-settings-mail" className="wl-tasks__heading">
+        <h2 id="wl-settings-mail" tabIndex={-1} className="wl-tasks__heading">
           {t('Mail-Eingang')}
         </h2>
-        <MailSettings api={api} />
+        <MailSettings api={api} onCover={onCover} onError={onError} />
       </section>
       <section className="wl-settings__group" aria-labelledby="wl-settings-data">
         <h2 id="wl-settings-data" className="wl-tasks__heading">

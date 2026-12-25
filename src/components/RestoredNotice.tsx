@@ -4,6 +4,8 @@ import type { SyncNotice, SyncObject, WeileApi } from '../api/types';
 import { t } from '../i18n';
 import { isTrashed, NOT_FOUND, objectTitle } from '../lib/questions';
 
+type Restored = SyncNotice & { object: SyncObject };
+
 const same = (a: SyncObject, b: SyncObject) => a.kind === b.kind && a.id === b.id;
 
 /** Neben anderen steht von einem langen Titel nur der Anfang, geschnitten zwischen ganzen Zeichen (Emoji). */
@@ -13,7 +15,7 @@ function shorten(title: string): string {
 }
 
 /** „Geändert oder wiederhergestellt“: Was von beidem es war, sagt der Abgleich nicht. */
-function restoredText(list: SyncNotice[]): string {
+function restoredText(list: Restored[]): string {
   const [{ title, object, device }] = list;
   const cause = list.every((x) => x.device !== null);
   if (list.length === 1) {
@@ -34,20 +36,21 @@ function restoredText(list: SyncNotice[]): string {
 
 /** Was seit dem letzten Wegklicken zurückkam, in einer Meldung. */
 export function useRestored(api: WeileApi, onOpen: (o: SyncObject) => void, onError: (message: string) => void) {
-  const [list, setList] = useState<SyncNotice[]>([]);
+  const [list, setList] = useState<Restored[]>([]);
   /** Statt „Öffnen“: Sie ist schon wieder weg. */
   const [gone, setGone] = useState<string | null>(null);
   useEffect(
     () =>
       api.onSyncNotice((n) => {
-        if (n.kind !== 'restoredFromTrash') return;
+        const { kind, object } = n;
+        if (kind !== 'restoredFromTrash' || !object) return;
         setGone(null);
-        setList((l) => [...l.filter((x) => !same(x.object, n.object)), n]);
+        setList((l) => [...l.filter((x) => !same(x.object, object)), { ...n, object }]);
       }),
     [api],
   );
   const drop = useCallback((o: SyncObject) => setList((l) => l.filter((x) => !same(x.object, o))), []);
-  const open = async ({ object, title }: SyncNotice) => {
+  const open = async ({ object, title }: Restored) => {
     const away = (text: string) => {
       drop(object);
       setGone(text);

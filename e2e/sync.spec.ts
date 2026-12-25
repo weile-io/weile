@@ -655,3 +655,72 @@ test('Zwei Notizen zum Termin bei 1280 px: Die übrigen Knöpfe behalten ihre Be
     await page.keyboard.press('Escape');
   }
 });
+
+test.describe('Mail-Eingang auf zwei Geräten', () => {
+  test.use({ viewport: { width: 400, height: 760 } });
+  const LONG = 'Arbeitszimmer-Windows-Rechner-von-Maximiliane-Oberhuber-Schützenverein-2026';
+
+  const setUp = (page: Page, enabled: boolean) =>
+    page.evaluate(
+      async ({ enabled, name }) => {
+        const api = (window as unknown as Win).__weileApi;
+        await api.saveMailInbox({ enabled, host: 'imap.example.org', port: 993, username: 'notizen', allowedSenders: ['ich@example.org'] }, 'geheim');
+        api.putMailOthers([{ deviceId: 'a', name }]);
+      },
+      { enabled, name: LONG },
+    );
+
+  test('Rückfrage: Escape behält alles, der Fokus kehrt zurück; nichts ragt hinaus', async ({ page }) => {
+    await page.goto('/');
+    await setUp(page, false);
+    await page.keyboard.press('Control+,');
+    await page.getByRole('checkbox', { name: 'Mails abrufen' }).check();
+    const password = page.getByLabel('Passwort');
+    await password.fill('anderes');
+    await password.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Mail-Eingang' });
+    await expect(dialog).toContainText(`„${LONG}“ holt schon Mails ab.`);
+    // Eine gehaltene Eingabetaste oder weiteres Tippen antwortet nicht und landet nirgends.
+    await page.keyboard.type('verirrt');
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(password).toBeFocused();
+    await expect(password).toHaveValue('anderes');
+    const save = page.getByRole('button', { name: 'Speichern' });
+    await save.click();
+    await dialog.getByRole('button', { name: 'Dort ausschalten' }).click();
+    await expect(page.getByText('Wird dort ausgeschaltet, sobald es verbunden ist.')).toBeVisible();
+    await expect(save).toBeFocused();
+  });
+
+  test('Ausgeschaltet: Die Meldung führt zum Abschnitt, auch wenn die Einstellungen erst laden', async ({ page }) => {
+    await page.goto('/');
+    await setUp(page, true);
+    // Was darüber steht, kommt später und schiebt.
+    await page.evaluate(() => {
+      const api = (window as unknown as Win).__weileApi;
+      const read = api.language;
+      const open = new Promise<void>((done) => ((window as unknown as { __go: () => void }).__go = done));
+      api.language = async () => (await open, read());
+      api.turnMailOff('PC');
+    });
+    const notice = page.getByText('Der Mail-Eingang ist hier jetzt aus: Er läuft auf einem anderen Gerät.');
+    await expect(notice).toHaveCount(1);
+    await page.locator('.wl-notice--float').getByRole('button', { name: 'Einstellungen' }).click();
+    await expect(notice).toHaveCount(0);
+    const heading = page.getByRole('heading', { name: 'Mail-Eingang' });
+    await expect(heading).toBeFocused();
+    const free = () => page.evaluate(() => document.getElementById('wl-settings-mail')!.getBoundingClientRect().top - document.querySelector('.wl-topbar')!.getBoundingClientRect().bottom);
+    const inPlace = async () => {
+      await expect.poll(free).toBeGreaterThanOrEqual(0);
+      await expect.poll(free).toBeLessThan(60);
+    };
+    await inPlace();
+    await page.evaluate(() => (window as unknown as { __go: () => void }).__go());
+    await expect(page.getByLabel('Oberfläche')).toBeAttached();
+    await inPlace();
+  });
+});

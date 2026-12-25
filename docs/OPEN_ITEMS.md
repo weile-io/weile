@@ -539,13 +539,9 @@ order; details in the sections named.
   devices stay in the second backup location for 12 months. In the local folder a device that is only
   known through another one (not paired directly) keeps its copies of the last seven days for sure; older
   ones count together with this device's, if both use the same folder.
-- **Settings the spec does not mention** are classified provisionally: `graphLocal`, `graphView`,
-  `tasks.*`, `timelineAxisZoom` and `timelineEvents` stay on the device, `calendar.myEmails` and
-  `unlinkedHidden` are shared, `derived_version` belongs to the database file. Confirm before
-  stage 5 syncs `SHARED_SETTINGS`. `unlinkedHidden` needs care there: it is one map for all notes
-  (`src/lib/unlinked.ts`), so syncing it as one value would lose one of two changes made at the
-  same time on two devices, even for different notes; it has to be merged per note. The spec's
-  `contextWindow` is the key `contextWindowHours`.
+- **Settings the spec does not mention: decided with stage 5** (ARCHITECTURE.md 6.21i). `calendar.myEmails` and `unlinkedHidden`
+  are shared, one entry per address and per hidden name; the views (`graphLocal`, `graphView`, `tasks.*`, `timelineAxisZoom`,
+  `timelineEvents`) stay on the device. The spec's `contextWindow` is the key `contextWindowHours`.
 - **Attachment clean-up can stay pending (no data loss, only disk space):** after the last paired
   device is removed, until the next purge; after a purge that arrives through a repair, until the
   next change or reconnect; and for as long as any referenced file cannot be obtained from a peer.
@@ -805,6 +801,43 @@ order; details in the sections named.
 - **Small things in the interface:** the buttons of the dialog jump at 400 px with long names; places of a person are ordered by the internal
   name of the field; printing shows the line "changed on two devices"; every write of an AI agent reloads the
   status (50 writes, 50 loads).
+
+## 2o. Sync between devices, stage 5 (shared settings, mail inbox): not verified
+
+- Implemented on 25.12.2026 (ARCHITECTURE.md 6.21i, UI.md 7c5 and 7d), not part of a release, visible only in DEV and TEST builds.
+  Verified with automated tests, and with two real instances of the app on Linux: both paired with schema 18, then updated one after the
+  other; settings changed in both directions, connected and disconnected; the mail inbox with a mail server made for the test; restoring
+  a backup from before the update.
+- **Not tried:** Windows and macOS with their keychains (among them the user name that differs only in upper and lower case on Windows), a
+  real mail server, three devices, the English texts in the real app. The new message for equal version numbers was only seen in
+  tests. Checklist: [SYNC_TESTING.md](SYNC_TESTING.md), steps 20 to 23.
+- **Settings, limits:**
+  - A faulty device that sends an invalid setting stops the sync with it: the package is refused as a whole and
+    the error is shown in the view "Sync". Nothing more arrives from it until that device is repaired or removed.
+  - At the first merge after the update nobody knows which value is newer: that of the device with the larger ID holds. A
+    deliberately chosen 09:00 for all-day tasks always loses to another time, because it cannot be told from the default.
+  - With three or more devices, deleting a note or person for good can bring one more question "Keep or delete?" than needed. After the
+    migration the log alone does not always prove what the deleting device knew; in doubt Weile asks (`last_before` in `deletion.rs`).
+- **Mail inbox, limits:**
+  - Turning it off elsewhere takes effect only once the devices have synced. If both fetch the same mailbox before that, a mail can
+    become two notes, on both devices. Weile does not merge them.
+  - If it was turned off from elsewhere, but no device is paired any more when this one learns of it, it goes on
+    fetching (decided: otherwise nobody would). If both fetch the same mailbox, a mail lands only on the device that comes
+    first, or on both if they fetch at the same moment.
+  - Restoring an older backup brings back the inbox as it was then, possibly switched on, without a word. After pairing again
+    each device names the other one in the settings.
+  - Only directly paired devices are listed and can be turned off. One that is known only through a third is not mentioned.
+  - The notice "now off here" is kept in memory only: if Weile ends before the main window has shown it, it does not come again. The inbox
+    is off, as the settings show.
+  - "Will be turned off there once it is connected." stays until the next action or until the settings are left, also when it has happened.
+  - If "Remove" cannot delete the password from the keychain, it says so, but there is no way to try again in Weile: the account is no longer known. The
+    entry has to be deleted in the keychain (`<app identifier>.mail-inbox`).
+  - Saving, leaving the settings, coming back and saving again while the first save still runs starts two saves; the one that ends last
+    wins.
+- **Seen in the trial run, not changed:**
+  - "The backup is restored. Sync is now off on this device." stays until it is closed, even when sync is on and connected again.
+  - Other notices, such as "back from the trash", may be lost right after the start in the same way as the one for the mail inbox was
+    (read in the code, not tried).
 
 ## 3. Platforms and distribution
 

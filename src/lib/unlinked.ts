@@ -13,10 +13,6 @@ import { fold } from './people';
  * in Links und nicht in Codeblöcken. Tabellenzellen werden durchsucht.
  */
 
-/** Setting: je Dokument die Personen, deren Vorschlag „nicht verknüpft“ ausgeblendet wurde. */
-export const HIDDEN_UNLINKED_SETTING = 'unlinkedHidden';
-export type HiddenMap = Record<string, string[]>;
-
 export interface NamePattern {
   personId: string;
   /** Wie der Name gesucht wird, z. B. „Anna Berger“ oder „Anna“. */
@@ -198,7 +194,7 @@ export const UNLINKED_DOCUMENT_LIMIT = 40;
  * Regeln wie in der Seitenleiste geprüft werden; neueste Ankerzeit zuerst.
  */
 export async function findUnlinkedDocuments(api: WeileApi, personId: string, limit = UNLINKED_DOCUMENT_LIMIT): Promise<UnlinkedDocument[]> {
-  const [all, hidden] = await Promise.all([api.listPeople(), api.getSetting<HiddenMap>(HIDDEN_UNLINKED_SETTING).catch(() => null)]);
+  const [all, hidden] = await Promise.all([api.listPeople(), api.sharedSettings().then((s) => s.unlinkedHidden, () => null)]);
   const patterns = namePatterns(all).filter((p) => p.personId === personId);
   if (!patterns.length) return [];
   const hits = new Map<string, DocumentMeta>();

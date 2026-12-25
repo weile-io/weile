@@ -223,7 +223,7 @@ fn migration_18_backfills_uids() {
         )
         .unwrap();
         db::migrate(&mut c).unwrap();
-        assert_eq!(db::schema_version(&c).unwrap(), 18);
+        assert_eq!(db::schema_version(&c).unwrap(), db::SCHEMA_VERSION);
         let rows: Vec<(String, i64, i64, String)> = c
             .prepare(
                 "SELECT uid, hlc, sent_at, origin_device FROM reminders_sent \
@@ -298,7 +298,7 @@ fn sets_converge_in_property_run() {
         property_run::Mode::Sets,
     );
     if s.seeds > 1 {
-        assert!(s.reminders > 0 && s.mail_imports > 0);
+        assert!(s.reminders > 0 && s.mail_imports > 0 && s.settings > 0);
         assert!(
             s.set_duplicates > 0,
             "offline doppelt erzeugte Schlüssel kommen vor"

@@ -1,7 +1,7 @@
 import { createMemoryApi } from '../api/memory';
 import type { BlockJson, Person } from '../api/types';
 import { emptyPerson } from './people';
-import { findUnlinked, findUnlinkedDocuments, HIDDEN_UNLINKED_SETTING, linkFirst, namePatterns } from './unlinked';
+import { findUnlinked, findUnlinkedDocuments, linkFirst, namePatterns } from './unlinked';
 
 const person = (id: string, firstName: string, lastName: string, nickname = ''): Person =>
   ({ ...emptyPerson(), id, firstName, lastName, nickname, displayName: `${firstName} ${lastName}`.trim(), createdAt: 0, updatedAt: 0, deletedAt: null }) as Person;
@@ -116,7 +116,7 @@ describe('findUnlinkedDocuments', () => {
       [hidden, 'Anna', true],
       [plain, 'Anna Berger', false],
     ]);
-    await api.setSetting(HIDDEN_UNLINKED_SETTING, { [hidden]: [p.id] });
+    await api.hideUnlinked(hidden, p.id);
     expect((await findUnlinkedDocuments(api, p.id)).map((u) => u.doc.id)).toEqual([plain]);
   });
 });

@@ -13,7 +13,7 @@ use super::super::{
     titles, ConnectMode, PairingResult, SyncCheckReport, SyncConflictView, SyncConnected,
     SyncQuestionView,
 };
-use super::tests::{ends, local, rig, rig_with, wait, wait_or, Rig};
+use super::tests::{ends, local, open, rig, rig_with, wait, wait_or, Rig};
 use super::*;
 
 const TZ: &str = "Europe/Berlin";
@@ -1489,7 +1489,7 @@ async fn a_question_is_reported_once_and_answered_for_both() {
     .await;
     let notice = |title: &str, device: Option<String>| SyncNotice {
         kind: review::SyncNoticeKind::Question,
-        object: SyncObject::Document(id.clone()),
+        object: Some(SyncObject::Document(id.clone())),
         title: title.into(),
         device,
     };
@@ -1555,12 +1555,113 @@ async fn a_note_back_from_the_trash_is_reported_once() {
     tokio::time::sleep(CHANGES_EVERY * 2).await;
     let want = SyncNotice {
         kind: review::SyncNoticeKind::RestoredFromTrash,
-        object: SyncObject::Document(id),
+        object: Some(SyncObject::Document(id)),
         title: "Einkauf".into(),
         device: Some(b.name()),
     };
     assert_eq!(a.notices(), [want]);
     assert_eq!(b.notices(), []);
+}
+
+/// Das Zeitfenster der Seitenleiste, auf A geändert: B meldet es, und nichts sonst zum Neuladen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shared_setting_is_reported_on_the_other_device() {
+    let (a, b) = joined_with(rig(), rig()).await;
+    same(&a, &b).await;
+    let set = |r: &Rig, hours: u32| {
+        let mut s = r.store.lock().unwrap();
+        s.set_shared_setting("contextWindowHours", &hours.into(), crate::now())
+            .unwrap();
+    };
+    let reported = |r: &Rig| r.log.events.lock().unwrap().contains(&SyncEvent::Settings);
+    // Gemeldet wird der Reihe nach, Einstellungen nach allem anderen: Danach steht vom Beitritt nichts mehr aus.
+    set(&a, 48);
+    wait("der Beitritt ist gemeldet", || reported(&b)).await;
+    b.log.events.lock().unwrap().clear();
+    set(&a, 72);
+    wait("B meldet es", || reported(&b)).await;
+    let hours = |r: &Rig| {
+        let s = r.store.lock().unwrap();
+        s.shared_setting("contextWindowHours").unwrap()
+    };
+    assert_eq!(hours(&b), Some(72.into()));
+    let events = b.log.events.lock().unwrap().clone();
+    let of_content = |e: &&SyncEvent| {
+        let calendars = matches!(e, SyncEvent::Calendars);
+        calendars || matches!(e, SyncEvent::Documents(_) | SyncEvent::People)
+    };
+    assert_eq!(events.iter().find(of_content), None);
+
+    // Und zurück.
+    set(&b, 24);
+    wait("A meldet es", || reported(&a)).await;
+    wait("A hat es", || hours(&a) == Some(24.into())).await;
+}
+
+/// B schaltet den Mail-Eingang von A aus: A meldet es genau einmal, auch nach weiteren Ereignissen und einem
+/// Neustart. Die Meldung in der App selbst prüft `app_tests`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn b_turns_the_mail_inbox_of_a_off_and_a_reports_it_once() {
+    use crate::mail::{reconcile, Reconciled};
+    use weile_mail::config;
+    let (a, b) = joined_with(rig(), rig()).await;
+    let inbox = |enabled| config::MailConfig {
+        enabled,
+        host: "imap.example.org".into(),
+        username: "u".into(),
+        ..Default::default()
+    };
+    let done = |r: &Rig| reconcile(&mut r.store.lock().unwrap(), crate::now()).unwrap();
+    let on =
+        |r: &Rig, id: &str| r.store.lock().unwrap().mail_devices().unwrap().get(id) == Some(&true);
+    config::save(&mut a.store.lock().unwrap(), &inbox(true)).unwrap();
+    assert_eq!(done(&a), Reconciled::Announced);
+    wait("B weiß es", || on(&b, &a.device())).await;
+    a.log.events.lock().unwrap().clear();
+    {
+        let mut s = b.store.lock().unwrap();
+        config::save_shared(
+            &mut s,
+            &inbox(true),
+            None,
+            true,
+            &[a.device()],
+            crate::now(),
+        )
+        .unwrap();
+    }
+    let reported = || a.log.events.lock().unwrap().contains(&SyncEvent::Settings);
+    wait("A erfährt es", || reported() && on(&a, &b.device())).await;
+    assert_eq!(done(&a), Reconciled::TurnedOff);
+    let notice = review::mail_turned_off(&a.store.lock().unwrap());
+    let want = SyncNotice {
+        kind: review::SyncNoticeKind::MailTurnedOff,
+        object: None,
+        title: String::new(),
+        device: Some(b.name()),
+    };
+    assert_eq!(notice, want);
+    // Noch ein Ereignis, und ein Neustart.
+    a.log.events.lock().unwrap().clear();
+    let mail = || {
+        b.store
+            .lock()
+            .unwrap()
+            .set_my_email("ich@example.org", true, crate::now())
+    };
+    mail().unwrap();
+    wait("noch ein Ereignis", reported).await;
+    assert_eq!(done(&a), Reconciled::Unchanged);
+    a.manager.suspend().await;
+    a.manager.start_if_enabled().await;
+    let again = open(a.dir());
+    assert_eq!(config::load(&again), inbox(false));
+    drop(again);
+    assert_eq!(
+        (done(&a), done(&b)),
+        (Reconciled::Unchanged, Reconciled::Unchanged)
+    );
+    assert!(config::load(&b.store.lock().unwrap()).enabled);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

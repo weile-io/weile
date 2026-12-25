@@ -10,7 +10,7 @@ use super::clock::wall_ms;
 use super::deletion::DropCheck;
 use super::log::ChangeKind;
 use super::materialize::{materialize_document, materialize_person};
-use super::record::{affected_targets, read_entry, store_foreign, PackageEntry, Stored};
+use super::record::{affected_targets, read_entry, shown, store_foreign, PackageEntry, Stored};
 use crate::{db, tr, Error, Result, Store};
 
 /// Format der Paketdatei.
@@ -56,6 +56,8 @@ pub struct ImportReport {
     pub removed: Vec<SyncObject>,
     /// Ein Kalender-Abo oder eine Termin-Notiz wurde neu gespeichert oder ersetzt.
     pub calendars: bool,
+    /// Eine geteilte Einstellung wurde neu gespeichert oder ersetzt.
+    pub settings: bool,
     /// Nur [`Store::import_repair`]: Einträge jenseits des eigenen Versionsvektors, nicht
     /// eingespielt (sie kommen mit dem geordneten Paketstrom).
     pub ahead: usize,
@@ -205,6 +207,7 @@ impl Store {
                     report.applied += 1;
                     report.calendars |=
                         matches!(e.kind, ChangeKind::Calendar | ChangeKind::EventNote);
+                    report.settings |= e.kind == ChangeKind::Setting;
                 }
                 Stored::Ignored => report.ignored += 1,
             }
@@ -365,14 +368,14 @@ impl Store {
                 return Err(Error::Invalid(tr!(
                     "Paketeintrag {} ohne Gerätekennung",
                     "Package entry {} without device ID",
-                    e.uid
+                    shown(e.kind, &e.uid)
                 )));
             }
             if e.hlc < 0 {
                 return Err(Error::Invalid(tr!(
                     "Paketeintrag {} hat einen ungültigen Zeitstempel",
                     "Package entry {} has an invalid timestamp",
-                    e.uid
+                    shown(e.kind, &e.uid)
                 )));
             }
             if wall_ms(e.hlc) > now.saturating_add(FUTURE_LIMIT_MS) {
@@ -380,7 +383,7 @@ impl Store {
                     "Die Uhr von Gerät {0} geht mehr als einen Tag vor (Eintrag {1}); Paket abgewiesen",
                     "The clock of device {0} is more than a day ahead (entry {1}); package rejected",
                     e.origin_device,
-                    e.uid
+                    shown(e.kind, &e.uid)
                 )));
             }
         }

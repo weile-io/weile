@@ -229,8 +229,8 @@ fn joining_uses_the_chosen_time() {
     let mut a = open(&d.0, "a");
     let doc = tasks(&mut a, &[("heute", T0)]);
     due(&mut a, &doc, "heute", T0, true);
-    let early = json!({"enabled": true, "allDayTime": "00:05"});
-    a.set_setting("reminders", &early).unwrap();
+    a.set_shared_setting("reminderTime", &json!("00:05"), T0)
+        .unwrap();
     let mut b = join(&d.0, &a, T0 + 10 * MIN);
     assert_eq!(remind(&mut b, T0 + NINE), NONE);
 }

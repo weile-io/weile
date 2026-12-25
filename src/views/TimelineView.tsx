@@ -2,7 +2,7 @@ import { t, tn } from '../i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { WeileApi, CalendarEvent, DocumentMeta, SearchHit } from '../api/types';
 import { EventNoteDialog } from '../components/EventNoteDialog';
-import { eventTime, TIMELINE_EVENTS_SETTING, TIMELINE_FUTURE_DAYS, MY_EMAILS_SETTING, othersOf, readMyEmails } from '../lib/calendar';
+import { eventTime, loadMyEmails, othersOf, TIMELINE_EVENTS_SETTING, TIMELINE_FUTURE_DAYS } from '../lib/calendar';
 import { useContextMenu } from '../components/ContextMenu';
 import { Excerpt } from '../components/Excerpt';
 import { TaskBadge } from '../components/TaskBadge';
@@ -52,7 +52,12 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
   const [showEvents, setShowEvents] = useState(true);
   const [eventDialog, setEventDialog] = useState<CalendarEvent | null>(null);
   const [calendarVersion, setCalendarVersion] = useState(0);
-  useEffect(() => api.onCalendarChanged(() => setCalendarVersion((v) => v + 1)), [api]);
+  useEffect(() => {
+    const changed = () => setCalendarVersion((v) => v + 1);
+    // Mit den eigenen Adressen ändert sich die Zahl der Teilnehmer.
+    const offs = [api.onCalendarChanged(changed), api.onSettingsChanged(changed)];
+    return () => offs.forEach((off) => off());
+  }, [api]);
   useEffect(() => {
     api.getSetting<boolean>(TIMELINE_EVENTS_SETTING).then(
       (v) => setShowEvents(v !== false),
@@ -64,7 +69,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     Promise.all([
       api.listCalendars(),
       api.calendarEvents(0, now() + TIMELINE_FUTURE_DAYS * DAY),
-      api.getSetting(MY_EMAILS_SETTING).then(readMyEmails, () => []),
+      loadMyEmails(api),
     ])
       .then(([cals, evs, own]) => {
         if (!alive) return;

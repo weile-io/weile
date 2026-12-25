@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0016_sync_foundation.sql"),
     include_str!("../migrations/0017_sync_merge.sql"),
     include_str!("../migrations/0018_sync_net.sql"),
+    include_str!("../migrations/0019_sync_settings.sql"),
 ];
 
 /// Schema-Version nach allen Migrationen.
@@ -45,6 +46,14 @@ pub fn open_unmigrated(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     pragmas(&conn)?;
     Ok(conn)
+}
+
+/// Öffnet die Kopie einer Bibliothek, um Einstellungen daraus zu entfernen, und bringt sie vorher auf
+/// das aktuelle Schema: In einem älteren kann eine Geräteeinstellung noch etwas enthalten, das
+/// inzwischen geteilt ist und bleiben muss (`reminders` bis Schema 18: die Uhrzeit). Ohne WAL: Die
+/// Kopie wird danach umbenannt. Gelöschtes wird überschrieben ([`overwrite_deleted`]).
+pub(crate) fn open_copy(path: &Path) -> Result<Connection> {
+    prepare(Connection::open(path)?)
 }
 
 /// Was auf dieser Verbindung gelöscht wird, überschreibt SQLite mit Nullen. Sonst stünde es weiter in der
@@ -119,6 +128,9 @@ pub fn migrate_to(conn: &mut Connection, target: i64) -> Result<()> {
         .skip(current)
     {
         let tx = conn.transaction()?;
+        if i + 1 == 19 {
+            crate::sync::settings::prepare_migration(&tx)?;
+        }
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;

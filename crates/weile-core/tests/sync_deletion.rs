@@ -786,6 +786,87 @@ fn second_purge_asks_about_an_edit_this_device_never_had() {
     }
 }
 
+/// Bringt die geschlossene Bibliothek auf Schema 18 zurück (sie enthält noch keine geteilten Einstellungen)
+/// und legt darin eigene Adressen ab, wie sie eine ältere Version speicherte.
+fn back_to_schema_18(path: &std::path::Path, emails: &str) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sync_settings", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+    conn.execute_batch("DROP TABLE sync_settings; PRAGMA user_version = 18;")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('calendar.myEmails', ?1)",
+        [emails],
+    )
+    .unwrap();
+}
+
+/// Wie oben, aber B stellt dazwischen auf Schema 19 um: Die übernommenen Einstellungen stehen mit
+/// `hlc` 0 hinter seiner Bearbeitung im Protokoll und sagen nichts über die Lücke davor.
+#[test]
+fn second_purge_asks_about_an_edit_before_migrated_settings() {
+    for keep in [true, false] {
+        let (d, mut a, b, mut c, id) = kept_while_holder_is_away();
+        let before = doc_entries(&b, &id);
+        drop(b);
+        let path = d.0.join("dev-b.db");
+        back_to_schema_18(&path, r#"["ich@example.org"]"#);
+        let mut b = Store::open(&path).unwrap().with_device("dev-b").unwrap();
+        assert_eq!(b.my_emails().unwrap(), ["ich@example.org"]);
+        assert_eq!(doc_entries(&b, &id), before);
+        stream(&b, &mut c);
+        assert_eq!(c.my_emails().unwrap(), ["ich@example.org"]);
+        c.trash(&id, T0 + 25 * MIN).unwrap();
+        c.purge(&id, T0 + 26 * MIN).unwrap();
+        stream(&c, &mut a);
+        stream(&c, &mut b);
+        assert_eq!(doc_entries(&b, &id), before);
+        assert!(question(&b).present_here);
+        stream(&b, &mut a);
+        stream(&b, &mut c);
+        let q = question(&b);
+        b.answer_purge_question(&q, keep, T0 + 30 * MIN).unwrap();
+        stream(&b, &mut a);
+        stream(&b, &mut c);
+        wishes_converge(&mut [&mut a, &mut b, &mut c], &id);
+        assert_eq!(b.get_document(&id).is_ok(), keep);
+    }
+}
+
+/// B hatte vor dem Anlegen der Notiz eine leere begonnen und füllt sie nach seiner Bearbeitung: Ihre
+/// Fassungen stehen dann mit altem `hlc` hinter der Bearbeitung im Protokoll (`sync_held`).
+#[test]
+fn second_purge_asks_about_an_edit_before_a_released_note() {
+    let (d, mut a, _) = pair();
+    let mut b = twin(&a, &d.0, "dev-b");
+    let mut c = twin(&a, &d.0, "dev-c");
+    know_each_other(&mut [&mut a, &mut b, &mut c]);
+    let early = b.create_document(T0 - MIN, TZ, None).unwrap().id;
+    let id = filled(&mut a, &["eins", "zwei"]);
+    stream(&a, &mut b);
+    stream(&a, &mut c);
+    for (s, text, at) in [(&mut b, "von B", 4), (&mut c, "von C", 5)] {
+        s.save_document(&id, &[para("b0", "eins"), para("b1", text)], T0 + at * MIN)
+            .unwrap();
+    }
+    b.save_document(&early, &[para("x", "doch noch")], T0 + 5 * MIN)
+        .unwrap();
+    stream(&b, &mut a);
+    a.trash(&id, T0 + 6 * MIN).unwrap();
+    a.purge(&id, T0 + 7 * MIN).unwrap();
+    stream(&a, &mut c);
+    let q = question(&c);
+    c.answer_purge_question(&q, true, T0 + 20 * MIN).unwrap();
+    let before = doc_entries(&b, &id);
+    c.trash(&id, T0 + 25 * MIN).unwrap();
+    c.purge(&id, T0 + 26 * MIN).unwrap();
+    stream(&c, &mut b);
+    assert_eq!(doc_entries(&b, &id), before);
+    assert!(question(&b).present_here);
+}
+
 #[test]
 fn kept_target_is_asked_from_every_peer_even_a_late_one() {
     let (_d, mut a, mut b, mut c, id) = kept_while_holder_is_away();

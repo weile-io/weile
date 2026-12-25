@@ -1,10 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import type { BlockJson, WeileApi } from '../api/types';
 import { App } from '../App';
 import type { EditBlock } from '../editor/Editor';
 import { emptyPerson } from '../lib/people';
-import { HIDDEN_UNLINKED_SETTING } from '../lib/unlinked';
 
 // Editor-Attrappe mit der Brücke `editRef`: formt den Block um und speichert wie der echte Editor.
 vi.mock('../editor/Editor', () => ({
@@ -71,7 +70,52 @@ describe('Nicht verlinkte Erwähnungen', () => {
     const card = (await within(side).findByText('Max Huber')).closest('li')!;
     fireEvent.click(within(card).getByRole('button', { name: 'Ausblenden' }));
     await waitFor(() => expect(within(side).queryByText('Max Huber')).toBeNull());
-    expect(await api.getSetting(HIDDEN_UNLINKED_SETTING)).toEqual({ [doc]: [max.id] });
+    expect((await api.sharedSettings()).unlinkedHidden).toEqual({ [doc]: [max.id] });
+  });
+
+  it('„Ausblenden“ mit altem Stand lässt stehen, was inzwischen dazukam', async () => {
+    const { api, anna, max, doc } = await world();
+    api.onSettingsChanged = () => () => {}; // die Meldung kommt erst nach dem Klick
+    const side = await openDoc(api);
+    const card = (await within(side).findByText('Max Huber')).closest('li')!;
+    // Vom anderen Gerät; die offene Seitenleiste weiß davon nichts.
+    await api.hideUnlinked(doc, anna.id);
+    await api.hideUnlinked('andere', anna.id);
+    fireEvent.click(within(card).getByRole('button', { name: 'Ausblenden' }));
+    await waitFor(() => expect(within(side).queryByText('Max Huber')).toBeNull());
+    expect((await api.sharedSettings()).unlinkedHidden).toEqual({ [doc]: [anna.id, max.id].sort(), andere: [anna.id] });
+  });
+
+  it('was auf dem anderen Gerät ausgeblendet wurde, verschwindet aus der offenen Seitenleiste', async () => {
+    const { api, max, doc } = await world();
+    const side = await openDoc(api);
+    expect(await within(side).findByText('Max Huber')).toBeInTheDocument();
+    await act(() => api.hideUnlinked(doc, max.id));
+    await waitFor(() => expect(within(side).queryByText('Max Huber')).toBeNull());
+    expect(within(side).getByText('Anna Berger')).toBeInTheDocument();
+  });
+
+  it('und von der offenen Personenseite', async () => {
+    const { api, anna, doc } = await world();
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Personen' }));
+    fireEvent.click(await screen.findByText('Anna Berger'));
+    const side = await screen.findByRole('complementary', { name: 'Zur Person' });
+    expect(await within(side).findByText('Name im Text, nicht verknüpft')).toBeInTheDocument();
+    await act(() => api.hideUnlinked(doc, anna.id));
+    await waitFor(() => expect(within(side).queryByText('Name im Text, nicht verknüpft')).toBeNull());
+  });
+
+  it('scheitert „Ausblenden“, steht der Vorschlag wieder da und der Fehler wird gemeldet', async () => {
+    const { api } = await world();
+    api.hideUnlinked = async () => {
+      throw new Error('Datenbank gesperrt');
+    };
+    const side = await openDoc(api);
+    const card = (await within(side).findByText('Max Huber')).closest('li')!;
+    fireEvent.click(within(card).getByRole('button', { name: 'Ausblenden' }));
+    expect(await screen.findByText(/Einstellung nicht gespeichert: .*Datenbank gesperrt/)).toBeInTheDocument();
+    expect(await within(side).findByText('Max Huber')).toBeInTheDocument();
   });
 
   it('die Personenseite zeigt Notizen mit dem Namen ohne Erwähnung', async () => {

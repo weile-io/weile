@@ -1,16 +1,18 @@
 # Sync prüfen: Windows-PC und MacBook
 
-Stand 24.12.2026 (Etappe 4). Neu ist: Beide Geräte dürfen **dieselbe Notiz gleichzeitig** bearbeiten.
-Was sich nicht zusammenführen lässt, legt Weile dir zur Wahl vor. Das ist der wichtigste Teil dieses
-Durchgangs (Schritte 12 und 14 bis 17).
+Stand 25.12.2026 (Etappe 5). Das Wichtigste ist: Beide Geräte dürfen **dieselbe Notiz gleichzeitig**
+bearbeiten. Was sich nicht zusammenführen lässt, legt Weile dir zur Wahl vor (Schritte 12 und 14 bis 17).
+
+Neu in Etappe 5: Einige **Einstellungen** sind auf beiden Geräten gleich, und beim **Mail-Eingang** fragt Weile,
+welches Gerät ihn abholen soll (Teil E, Schritte 20 bis 23).
 
 Geprüft ist bisher nur auf einem Linux-Rechner: mit automatischen Tests und mit zwei echten
 Weile-Fenstern in einem nachgebauten Netz. Was unter „Zu sehen“ steht, ist auf Windows und macOS noch
 **nicht** gesehen worden. Hier geht es deshalb um das, was nur deine beiden Rechner zeigen: das echte
 Netz, Firewall und Systemabfragen, die Schlüsselbunde, Ruhezustand, echte Fenster und Tastaturen.
 
-- **Kurzer Durchgang:** nur die zwölf Schritte mit **★**, in dieser Reihenfolge. Dafür brauchst du
-  vorher Teil A.
+- **Kurzer Durchgang:** nur die dreizehn Schritte mit **★**, in dieser Reihenfolge (ohne Etappe 5 zwölf, siehe Teil A).
+  Dafür brauchst du vorher Teil A.
 - **Voller Durchgang:** alles der Reihe nach. Was etwas trennt oder löscht, steht am Ende.
 - Kreuze unter **Gesehen** an, was stimmte, und schreibe dazu, was anders war. Eine Abweichung ist
   auch dann nützlich, wenn es am Ende doch ging.
@@ -29,7 +31,7 @@ beitritt.
 **Nimm nie deine echte Bibliothek.** Drei Gründe:
 
 1. Auf echten Rechnern ist das gleichzeitige Bearbeiten noch nie gelaufen. Genau das prüfst du hier.
-2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 18. Weile 0.2.0 und ältere können sie
+2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 19 (mit Etappe 4: 18). Weile 0.2.0 und ältere können sie
    danach nicht mehr öffnen.
 3. Steht in einer Notiz „Nicht gespeichert – erneut versuchen“, fragt Weile vor dem Beenden und vor dem
    Schließen des Notizfensters. Auf Windows und macOS ist das noch nicht ausprobiert, und beim Abmelden
@@ -41,25 +43,35 @@ echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
 - Öffne in „Weile Test“ unter „Speicherort“ **nie** den Ordner deiner echten Bibliothek.
 - Benutze für diesen Test **nicht** die Scripts zum Selbstbauen (`scripts/macos-build-from-source.sh`
   und `scripts/windows-build-from-source.ps1`). Sie bauen die PROD-Version: Darin gibt es keinen
-  Sync, und sie öffnet deine **echte** Bibliothek und hebt sie auf Schema 18.
+  Sync, und sie öffnet deine **echte** Bibliothek und hebt sie auf das neue Schema.
 
 ### TEST-Build besorgen
 
-**Alle Schritte brauchen den TEST-Build, und zwar einen mit Etappe 4, auf beiden Rechnern denselben Stand.**
-Ein „Weile Test“ vom ersten Durchgang (Etappe 3b) reicht nicht: Darin überschreibt eine offene Notiz
-noch, was vom anderen Gerät kommt. Den richtigen erkennst du in der Ansicht „Sync“ am Satz „Testversion:
-Probiere den Sync nur mit einer Testbibliothek aus …“. Steht dort „Bearbeite dieselbe Notiz nicht auf
-beiden Geräten gleichzeitig“, ist es der alte.
+**Alle Schritte brauchen den TEST-Build, und zwar auf beiden Rechnern denselben Stand.** Gebaut wird aus **`main`**.
+Etappe 5 ist dort enthalten, sobald sie zusammengeführt ist.
 
-**Erst beide Rechner aktualisieren, dann weitermachen.** Solange auf einem noch der alte Stand läuft, bearbeite
-dieselbe Notiz nicht auf beiden und verbinde keine Geräte neu.
+**Hat dein Build Etappe 5?** Das siehst du in „Weile Test“, auf jedem Rechner für sich: „Einstellungen“ → „Kalender“ →
+„Meine E-Mail-Adressen“. Trage in das Feld `zz@example.org, aa@example.org` ein, in dieser Reihenfolge, und klicke auf
+„Hinzufügen“.
 
-Gebaut wird aus dem Zweig, in dem Etappe 4 liegt: **`claude/eloquent-curie-suhxs3`**, solange er noch nicht
-zusammengeführt ist, danach **`main`**.
+- `aa@example.org` steht **oben**: Etappe 5 ist enthalten. Sie sortiert die Adressen.
+- `zz@example.org` steht **oben**: Etappe 5 fehlt. Dann lass Teil E weg; alles andere gilt genauso.
+
+Entferne beide Adressen danach wieder mit „×“. Standen dort schon andere, zählt nur, welche der beiden weiter oben steht.
+
+Ein „Weile Test“ vom ersten Durchgang (Etappe 3b) reicht nicht: Darin überschreibt eine offene Notiz noch, was vom
+anderen Gerät kommt. Den alten erkennst du in der Ansicht „Sync“ am Satz „Bearbeite dieselbe Notiz nicht auf beiden
+Geräten gleichzeitig“.
+
+**Erst beide Rechner aktualisieren, dann weitermachen.** Etappe 5 hat Schema 19, Etappe 4 Schema 18. Haben die
+Rechner verschiedene, gleichen sie nicht ab. In der Ansicht „Sync“ steht dann auf beiden „Abgleich mit … ruht:
+verschiedene Weile-Versionen“ und darunter, welcher Rechner ein Update braucht. Die Versionsnummer hilft dabei nicht,
+sie ist auf beiden dieselbe. Es geht nichts verloren: Was du inzwischen schreibst, kommt nach dem Update an.
+Verbinde bis dahin keine Geräte neu.
 
 **Weg 1: fertige Installer von GitHub.** Dafür musst du bei GitHub angemeldet sein, mit einem Konto, das in dieses
 Repository schreiben darf; ohne das fehlt der Knopf *Run workflow*. Im Browser im Repository auf *Actions*, links auf *Bundle*, rechts auf
-*Run workflow*. Unter *Use workflow from* den Zweig wählen, „Umgebung“ auf `test` lassen, dann der grüne Knopf
+*Run workflow*. Unter *Use workflow from* `main` stehen lassen, „Umgebung“ auf `test` lassen, dann der grüne Knopf
 *Run workflow*. Nach dem Lauf liegen unten auf seiner Seite
 `weile-test-Windows` und `weile-test-macOS` zum Herunterladen, jeweils als ZIP-Datei. Entpacke sie zuerst (unter
 Windows: Rechtsklick → „Alle extrahieren …“).
@@ -72,8 +84,7 @@ Windows: Rechtsklick → „Alle extrahieren …“).
 Node.js 22 und unter Windows die Visual Studio Build Tools mit C++, auf dem Mac die Xcode Command Line
 Tools. Welches Rust da ist, zeigt `rustc --version`; ist es älter, hilft `rustup update stable`. Nimm
 einen eigenen Ordner, nicht `weile-src`. Gibt es ihn vom letzten Mal schon, lass die Zeile mit `git clone`
-weg. Ist der Zweig schon zusammengeführt, schreib statt `git switch claude/eloquent-curie-suhxs3` die Zeile
-`git switch main`.
+weg.
 
 Mac (Terminal):
 
@@ -81,7 +92,7 @@ Mac (Terminal):
 git clone https://github.com/weile-io/weile.git ~/weile-test-src
 cd ~/weile-test-src
 git fetch
-git switch claude/eloquent-curie-suhxs3
+git switch main
 git pull
 npm ci
 npx tauri build --bundles app
@@ -96,7 +107,7 @@ Windows (PowerShell):
 git clone https://github.com/weile-io/weile.git "$env:USERPROFILE\weile-test-src"
 cd "$env:USERPROFILE\weile-test-src"
 git fetch
-git switch claude/eloquent-curie-suhxs3
+git switch main
 git pull
 npm.cmd ci
 npx.cmd tauri build --bundles nsis
@@ -368,9 +379,69 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ---
 
-## Teil E: Alltag
+## Teil E: Einstellungen und Mail-Eingang
 
-### ★ 20. MacBook zuklappen, zehn Minuten
+Nur mit Etappe 5 auf beiden Rechnern; woran du sie erkennst, steht in Teil A.
+
+### ★ 20. Dieselben Einstellungen auf beiden
+
+- **Tun:** „Gemeinsam“ auf beiden öffnen. Am PC in der Seitenleiste neben „Zeitlich nah“ den Zeitraum ändern. Dann auf beiden
+  die „Einstellungen“ öffnen. Am Mac unter „Aufgaben“ die Uhrzeit bei „Ganztägige Aufgaben um“ ändern und das Feld verlassen, am
+  PC unter „Kalender“ bei „Meine E-Mail-Adressen“ eine Adresse hinzufügen. Danach am Mac den Haken „Bei Fälligkeit einer Aufgabe
+  benachrichtigen“ umstellen.
+- **Zu sehen:** Zeitraum, Uhrzeit und Adresse stehen nach wenigen Sekunden auch auf dem anderen Gerät, ohne dass du etwas
+  neu öffnest. Der Haken gilt nur am Mac; am PC bleibt er, wie er war. Stell ihn danach zurück.
+- **Gesehen:** Zeitraum ☐  Uhrzeit ☐  Adresse ☐  Haken nur am Mac ☐  ____________________
+
+### 21. Einstellungen ohne Verbindung geändert
+
+- **Tun:** Am PC „Pausieren“. Auf **jedem** Gerät eine andere eigene E-Mail-Adresse hinzufügen und am PC die aus Schritt 20
+  entfernen. Am PC die Uhrzeit auf 07:15 stellen, eine Minute später am Mac auf 06:45. Pause beenden.
+- **Zu sehen:** Auf beiden stehen beide neuen Adressen, die entfernte ist weg. Es gilt überall die spätere Änderung, also 06:45.
+- **Gesehen:** Adressen ☐  Uhrzeit ☐  ____________________
+
+### 22. Mail-Eingang: nur ein Gerät holt ab
+
+- **Vorher:** Nur mit einem Testpostfach. Nimm **nie** dein echtes: Weile arbeitet den ganzen Posteingang ab. Beide Geräte sind
+  verbunden. Hast du den Mail-Eingang in Schritt 9 am Mac eingerichtet, nimm dort zuerst unter „Einstellungen → Mail-Eingang“ den
+  Haken „Mails abrufen“ weg und klicke auf „Speichern“. Warte ein paar Sekunden, bis beide „Abgeglichen“ zeigen.
+- **Tun, am PC:** Unter „Einstellungen → Mail-Eingang“ Server, Benutzername und Passwort des Testpostfachs eintragen, unter
+  „Erlaubte Absender“ die Adresse, **von** der du gleich eine Testmail schickst. „Mails abrufen“ ankreuzen, „Speichern“. Es kommt keine
+  Frage. Wieder ein paar Sekunden warten.
+- **Tun, am Mac:** Dort dasselbe eintragen, auch den Absender. (Steht es aus Schritt 9 noch da, bleibt es so; das Passwort kann dann
+  leer bleiben.) „Mails abrufen“ ankreuzen, „Speichern“.
+- **Zu sehen:** Am Mac die Frage „„…“ holt schon Mails ab. Soll dieses Gerät das übernehmen?“ mit dem Namen des PCs. `Esc`
+  schließt sie; gespeichert ist dann nichts, deine Eingaben stehen noch da.
+- **Und dann:** Am Mac noch einmal „Speichern“, diesmal „Dort ausschalten“.
+- **Zu sehen:** Am PC erscheint unten „Der Mail-Eingang ist hier jetzt aus: Er läuft auf einem anderen Gerät.“ Klicke dort auf
+  „Einstellungen“: Der Haken ist weg; Server, Benutzername und Absender stehen noch da.
+- **Eine Mail:** Schick von der erlaubten Adresse eine Mail an das Testpostfach. Klicke, sobald sie angekommen sein müsste, am Mac auf
+  „Jetzt abrufen“; steht dann „0 neue Notizen“ da und gibt es die Notiz noch nicht, nach einer Minute noch einmal.
+- **Zu sehen:** Aus der Mail wird **eine** Notiz, und nach ein paar Sekunden ist sie auch am PC.
+- **Und zurück, während Weile am Mac geschlossen ist:** Am Mac Weile ganz beenden (`⌘` + `Q`). Am PC „Mails abrufen“ wieder ankreuzen, das
+  Passwort leer lassen, „Speichern“. Auch hier kommt die Frage, mit dem Namen des Macs: „Dort ausschalten“. Darunter steht „Wird dort
+  ausgeschaltet, sobald es verbunden ist.“ Dann Weile am Mac starten.
+- **Zu sehen:** Kurz nach dem Verbinden erscheint die Meldung am Mac. Am PC läuft der Mail-Eingang weiter, ohne dass du das Passwort neu
+  eingeben musstest.
+- **Gut zu wissen:** Ist ein Gerät nicht verbunden, holt es weiter ab, bis es davon erfährt. Holen beide dieselbe Mail ab,
+  bevor sie sich abgeglichen haben, wird sie zweimal zur Notiz.
+- **Gesehen:** Frage ☐  Meldung PC ☐  eine Notiz ☐  Meldung Mac nach dem Start ☐  ____________________
+
+### 23. Windows: Benutzername anders geschrieben
+
+- **Tun:** Nur wenn der Mail-Eingang am PC läuft. Dort beim Benutzernamen nur die Groß- und Kleinschreibung ändern, zum Beispiel
+  `Test@…` statt `test@…`. Das Passwort leer lassen, „Speichern“, dann „Jetzt abrufen“. Weile beenden, neu starten und noch
+  einmal „Jetzt abrufen“.
+- **Zu sehen:** Beide Male „Abgerufen …“. Im Feld für das Passwort steht weiter „gespeichert – leer lassen, um es zu behalten“.
+  Lehnt der Mail-Server die andere Schreibweise ab, steht „Letzter Abruf fehlgeschlagen“ mit seiner Antwort da; notiere sie. Verlangt Weile
+  dagegen das Passwort neu, ist das ein Fehler in Weile.
+- **Gesehen:** ☐  nach dem Neustart ☐  ____________________
+
+---
+
+## Teil F: Alltag
+
+### ★ 24. MacBook zuklappen, zehn Minuten
 
 - **Tun:** Mac zuklappen. Am PC eine Notiz schreiben. Nach zehn Minuten aufklappen und nichts anfassen.
 - **Zu sehen:** Am PC nach höchstens etwa einer halben Minute „… nicht erreichbar“. Nach dem Aufklappen
@@ -378,7 +449,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   am Mac.
 - **Gesehen:** „nicht erreichbar“ nach ____ s ☐  wieder verbunden nach ____ s ☐
 
-### 21. Anderes WLAN und zurück
+### 25. Anderes WLAN und zurück
 
 - **Tun:** Den Mac in ein anderes Netz bringen (z. B. Hotspot am Telefon), dort etwas schreiben, nach ein
   paar Minuten zurück ins alte WLAN.
@@ -386,14 +457,14 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   noch einmal nach dem lokalen Netzwerk, notiere das.
 - **Gesehen:** ☐  wieder verbunden nach ____ s
 
-### ★ 22. Beide neu starten
+### ★ 26. Beide neu starten
 
 - **Tun:** Beide Rechner neu starten, erst den einen, dann den anderen, „Weile Test“ öffnen.
 - **Zu sehen:** Beide verbinden sich ohne Code. Keine neue Abfrage zu Firewall, Netz oder Schlüsselbund.
 - **Stimmt alles überein?** Am PC „…“ → „Sync“, beim Mac „Jetzt vollständig prüfen“: „Alles gleich: …“.
 - **Gesehen:** PC ☐  Mac ☐  Abfragen: ______________________________
 
-### 23. Autostart
+### 27. Autostart
 
 - **Tun:** Auf beiden „Einstellungen → Beim Anmelden starten“ einschalten, neu anmelden, Weile **nicht**
   selbst öffnen. Auf dem einen Gerät etwas ändern.
@@ -401,7 +472,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   Abfrage des Schlüsselbunds, notiere sie.
 - **Gesehen:** PC ☐  Mac ☐  ______________________________
 
-### 24. Mac: Schlüsselbund gesperrt
+### 28. Mac: Schlüsselbund gesperrt
 
 - **Tun:** Weile am Mac ganz beenden. Im Terminal `security lock-keychain` eingeben, dann „Weile Test“
   öffnen. Fragt macOS nach dem Kennwort, zuerst **abbrechen**. Danach unter „Sync“ „Erneut versuchen“ und
@@ -412,14 +483,14 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 - **Gesehen:** ☐  ______________________________
 - Unter Windows gibt es dazu nichts zu tun: Der Speicher dort ist mit der Anmeldung offen.
 
-### 25. Pause
+### 29. Pause
 
 - **Tun:** Am PC „Pausieren“ ankreuzen, auf beiden etwas schreiben, nach einer Minute die Pause beenden.
 - **Zu sehen:** In der Pause kommt nichts an, am Mac steht „nicht erreichbar“. Danach kommt alles nach,
   ohne Code.
 - **Gesehen:** ☐  ______________________________
 
-### 26. Aussehen und Sprache
+### 30. Aussehen und Sprache
 
 - **Tun:** Die Ansicht „Sync“ und den Dialog „Mit einem Gerät verbinden …“ (bis vor „Weiter“) auf beiden
   Rechnern ansehen: hell, dunkel, Deutsch, Englisch, und einmal in einem schmalen Fenster. Dasselbe mit dem
@@ -429,9 +500,9 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ---
 
-## Teil F: Bibliothek wechseln und zurückholen
+## Teil G: Bibliothek wechseln und zurückholen
 
-### 27. Sicherung zurückspielen und wieder verbinden
+### 31. Sicherung zurückspielen und wieder verbinden
 
 - **Tun:** Am Mac „Backups → Jetzt sichern“. Dann am Mac eine Notiz „Nach der Sicherung“ schreiben und
   warten, bis sie am PC ist. Am Mac die eben gemachte Sicherung zurückspielen. Danach am Mac „Sync
@@ -444,9 +515,11 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   nichts ersetzt. Nach dem Verbinden ist „Nach der Sicherung“ wieder da.
 - **Danach:** Am PC steht der Mac zweimal in der Liste. Den alten Eintrag (nicht verbunden) entfernen;
   der neue bleibt verbunden.
+- **Mail-Eingang:** War er beim Sichern am Mac an, ist er es danach wieder, auch wenn ihn inzwischen der PC
+  übernommen hatte. Schalte ihn dann auf einem der beiden aus.
 - **Gesehen:** Warnung ☐  Notiz zurück ☐  alter Eintrag entfernt ☐
 
-### 28. Zu einer anderen Bibliothek und zurück
+### 32. Zu einer anderen Bibliothek und zurück
 
 - **Tun:** Am Mac unter „Speicherort“ „Bibliothek aus Sicherung anlegen …“, die neue in einen leeren Ordner.
   Ansehen. Dann „Andere Bibliothek öffnen …“ und die bisherige wählen.
@@ -458,7 +531,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   „anderen Rechner“; nach „Trotzdem öffnen“ verbinden sich beide ebenso von selbst.
 - **Gesehen:** ☐  mit Rückfrage ☐  ______________________________
 
-### 29. Bibliothek verschieben
+### 33. Bibliothek verschieben
 
 - **Tun:** Am Mac „Speicherort → Verschieben …“ in einen neuen, leeren Ordner.
 - **Zu sehen:** Sync läuft danach weiter, ohne Code.
@@ -466,9 +539,9 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ---
 
-## Teil G: Trennen
+## Teil H: Trennen
 
-### ★ 30. Gerät entfernen und mit neuem Schlüssel zurück
+### ★ 34. Gerät entfernen und mit neuem Schlüssel zurück
 
 - **Tun:** Am PC beim Mac „Entfernen …“ → „Ja, entfernen“. Den Mac ansehen. Dann am PC „Gerät
   hinzufügen“ und am Mac „Wieder verbinden …“ (oder „Mit einem Gerät verbinden …“).
@@ -476,7 +549,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   Verbund entfernt wurde. Nach dem neuen Code sind beide wieder verbunden; ersetzt wird nichts.
 - **Gesehen:** ☐  ______________________________
 
-### 31. Neuer Schlüssel von Hand
+### 35. Neuer Schlüssel von Hand
 
 - **Tun:** Am Mac „Sync → Erweitert → Neuen Schlüssel erzeugen …“ und bestätigen. Eine Minute warten. Dann
   am PC „Gerät hinzufügen“, am Mac „Mit einem Gerät verbinden …“ → PC → „Wieder verbinden“, Code auf
@@ -486,14 +559,14 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
   den alten Eintrag entfernst.
 - **Gesehen:** ☐  ______________________________
 
-### 32. Verlassen, wenn der andere da ist
+### 36. Verlassen, wenn der andere da ist
 
 - **Tun:** Beide Geräte sind verbunden. Am Mac „Verbund verlassen …“ → „Ja, verlassen“.
 - **Zu sehen:** Sync ist am Mac aus, die Notizen bleiben. Am PC verschwindet der Mac nach wenigen Sekunden
   von selbst.
 - **Gesehen:** ☐  ______________________________
 
-### 33. Verlassen, wenn der andere aus ist
+### 37. Verlassen, wenn der andere aus ist
 
 - **Tun:** Am Mac „Sync einschalten“, am PC „Gerät hinzufügen“, am Mac „Mit einem Gerät verbinden …“ → PC →
   „Wieder verbinden“, Code auf beiden bestätigen, bis „Abgeglichen“ dasteht. Dann am PC Weile ganz
@@ -517,7 +590,7 @@ Weile schreibt **keine Protokolldatei**. Schick stattdessen:
    Historie. Lass die Notiz danach, wie sie ist.
 5. Nach einer Prüfung mit Abweichungen: **„Diagnose speichern …“**. Die Datei `weile-sync-<Zahl>.json`
    liegt im Zielordner für Exporte (sonst „Downloads“). Sie enthält Kennungen, Prüfwerte und Zahlen,
-   keinen Text, keine Titel und keine Schlüssel.
+   keinen Text, keine Titel und keine Schlüssel. Von Einstellungen steht nur der Name darin, deine E-Mail-Adressen nicht.
 6. Falls es um gekoppelte oder doppelte Geräte geht: `device.json` aus dem Ordner von „Weile Test“ (siehe
    „Frisch anfangen“). Darin stehen nur Kennungen und Zähler.
 7. Stürzt Weile ab: am Mac der Bericht aus „Konsole → Absturzberichte“, unter Windows der Eintrag aus
@@ -531,6 +604,7 @@ private Sync-Schlüssel steht in keiner Datei von Weile, nur im Schlüsselbund.
 ## Danach aufräumen
 
 Auf beiden „Weile Test“ beenden und deinstallieren. Den Ordner `io.weile.desktop.test` (wieder: mit
-`.test` am Ende) löschen, dazu die Ordner, die du für diesen Test **neu angelegt** hast (Schritte 9, 28 und 29),
+`.test` am Ende) löschen, dazu die Ordner, die du für diesen Test **neu angelegt** hast (Schritte 9, 32 und 33),
 und `weile-test-src`, falls du selbst gebaut hast. Einträge im Schlüsselbund heißen
-`io.weile.desktop.test.sync` und können weg.
+`io.weile.desktop.test.sync` und (mit Mail-Eingang)
+`io.weile.desktop.test.mail-inbox` und können weg.

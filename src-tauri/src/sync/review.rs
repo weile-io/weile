@@ -67,10 +67,12 @@ pub struct SyncQuestionView {
 #[serde(rename_all = "camelCase")]
 pub struct SyncNotice {
     pub kind: SyncNoticeKind,
-    pub object: SyncObject,
+    /// `null` nur bei `mailTurnedOff`.
+    pub object: Option<SyncObject>,
     /// Kann leer sein.
     pub title: String,
-    /// Wer es bearbeitet (`restoredFromTrash`) bzw. endgültig gelöscht hat (`question`); `null`: dieses Gerät.
+    /// Wer es bearbeitet (`restoredFromTrash`), endgültig gelöscht (`question`) bzw. den Mail-Eingang hier
+    /// ausgeschaltet hat (`mailTurnedOff`); `null`: dieses Gerät.
     pub device: Option<String>,
 }
 
@@ -82,6 +84,8 @@ pub enum SyncNoticeKind {
     RestoredFromTrash,
     /// Eine neue Löschfrage.
     Question,
+    /// Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet.
+    MailTurnedOff,
 }
 
 /// Namen der Geräte, wie sie gerade heißen.
@@ -207,7 +211,7 @@ pub fn notices(
         let device = s.restored_by(object)?;
         out.push(SyncNotice {
             kind: SyncNoticeKind::RestoredFromTrash,
-            object: object.clone(),
+            object: Some(object.clone()),
             title,
             device: device.map_or_else(|| Some(unknown_device()), |d| names.of(&d)),
         });
@@ -215,9 +219,23 @@ pub fn notices(
     out.extend(new.into_iter().map(|q| SyncNotice {
         kind: SyncNoticeKind::Question,
         device: names.of(&q.deleted_by),
-        object: q.target,
+        object: Some(q.target),
         title: q.title,
     }));
     *asked = now;
     Ok(out)
+}
+
+/// Meldung, dass der Mail-Eingang hier ausgeschaltet wurde. Er ist es schon: Kein Fehler darf sie verhindern.
+pub fn mail_turned_off(s: &Store) -> SyncNotice {
+    let by = || {
+        let id = s.mail_set_by()?.unwrap_or_default();
+        Ok::<_, Error>(Names::read(s)?.of(&id))
+    };
+    SyncNotice {
+        kind: SyncNoticeKind::MailTurnedOff,
+        object: None,
+        title: String::new(),
+        device: by().unwrap_or_else(|_| Some(unknown_device())),
+    }
 }

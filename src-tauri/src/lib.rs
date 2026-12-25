@@ -754,6 +754,92 @@ fn set_setting(db: WriteDb, key: String, value: Value) -> WriteResult<()> {
     write(&db, |s| s.set_setting(&key, &value))
 }
 
+/// Eine geteilte Einstellung hat sich geändert, hier oder auf einem anderen Gerät: Wer eine zeigt, lädt sie neu.
+pub(crate) const SETTINGS_CHANGED: &str = "settings-changed";
+
+/// Wie [`write`]; danach erfahren es alle Fenster, auch das eigene.
+fn write_setting<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &WriteDb,
+    f: impl FnOnce(&mut Store) -> Result<()>,
+) -> WriteResult<()> {
+    write(db, f)?;
+    settings_changed(app);
+    Ok(())
+}
+
+fn settings_changed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let _ = tauri::Emitter::emit(app, SETTINGS_CHANGED, ());
+}
+
+/// Zeitfenster der Seitenleiste in Stunden.
+const CONTEXT_WINDOW_KEY: &str = "contextWindowHours";
+
+/// Geteilte Einstellungen, die die Oberfläche direkt liest (`weile_core::sync::settings`). Geändert
+/// werden sie einzeln: Eine Ansicht mit altem Stand überschriebe sonst, was inzwischen vom anderen
+/// Gerät kam.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SharedSettings {
+    /// Zeitfenster der Seitenleiste; `null`: nie gewählt.
+    context_window_hours: Option<u32>,
+    /// Eigene E-Mail-Adressen, klein geschrieben und sortiert.
+    my_emails: Vec<String>,
+    /// Ausgeblendete Namensvorschläge: Dokument → Personen.
+    unlinked_hidden: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+#[tauri::command(async)]
+fn shared_settings(db: Db) -> CmdResult<SharedSettings> {
+    with(&db, |s| {
+        let hours = s.shared_setting(CONTEXT_WINDOW_KEY)?;
+        Ok(SharedSettings {
+            context_window_hours: hours
+                .and_then(|v| v.as_u64())
+                .and_then(|h| h.try_into().ok()),
+            my_emails: s.my_emails()?,
+            unlinked_hidden: s.unlinked_hidden()?,
+        })
+    })
+}
+
+#[tauri::command(async)]
+fn set_context_window<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    hours: u32,
+) -> WriteResult<()> {
+    let hours = Value::from(hours);
+    write_setting(&app, &db, |s| {
+        s.set_shared_setting(CONTEXT_WINDOW_KEY, &hours, now())
+    })
+}
+
+/// Ergänzt (`mine`) oder entfernt eine eigene Adresse.
+#[tauri::command(async)]
+fn set_my_email<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    address: String,
+    mine: bool,
+) -> WriteResult<()> {
+    write_setting(&app, &db, |s| s.set_my_email(&address, mine, now()))
+}
+
+/// Blendet den Vorschlag, die Person im Dokument zu verknüpfen, aus.
+#[tauri::command(async)]
+fn hide_unlinked<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    document_id: String,
+    person_id: String,
+) -> WriteResult<()> {
+    write_setting(&app, &db, |s| {
+        s.hide_unlinked(&document_id, &person_id, now())
+    })
+}
+
 /// Zielordner für Exporte: der gewählte (`export_dir`), sonst Downloads, Dokumente oder Home.
 fn export_base(app: &tauri::AppHandle, db: &SharedStore) -> CmdResult<std::path::PathBuf> {
     let p = app.path();
@@ -1883,12 +1969,16 @@ fn reminder_settings(db: Db) -> CmdResult<reminders::Settings> {
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_reminder_settings(
+fn set_reminder_settings<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     db: WriteDb,
-    settings: reminders::Settings,
+    enabled: Option<bool>,
+    all_day_time: Option<String>,
 ) -> WriteResult<reminders::Settings> {
-    let mut store = db.lock()?;
-    Ok(reminders::save(&mut store, &settings)?)
+    let time = all_day_time.as_deref();
+    let saved = reminders::change(&mut *db.lock()?, enabled, time, now())?;
+    settings_changed(&app);
+    Ok(saved)
 }
 
 /// Autostart beim Anmelden (Eintrag beim Betriebssystem).
@@ -2047,6 +2137,8 @@ pub fn run() {
             app.manage(backups::State::default());
             app.manage(second_backup::State::default());
             app.manage(open_docs::OpenDocs::default());
+            #[cfg(desktop)]
+            app.manage(mail::Unseen::default());
             app.manage(library::State::new(app.handle())?);
             // Bibliotheksordner prüfen (F22). Gibt es ein Problem, fragt ein Dialog in einem
             // eigenen Thread; die App startet danach weiter.
@@ -2096,6 +2188,8 @@ pub fn run() {
             mail::mail_inbox_check,
             #[cfg(desktop)]
             mail::mail_inbox_remove,
+            #[cfg(desktop)]
+            mail::mail_inbox_turned_off,
             language::get_language,
             language::set_language,
             create_document,
@@ -2133,6 +2227,10 @@ pub fn run() {
             empty_trash,
             get_setting,
             set_setting,
+            shared_settings,
+            set_context_window,
+            set_my_email,
+            hide_unlinked,
             export_all,
             save_download,
             create_person,

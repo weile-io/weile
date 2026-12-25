@@ -167,7 +167,7 @@ export function usePurgeQuestion({ api, kind, id, inNoteWindow = false, ...optio
     if (!inNoteWindow) return;
     look();
     const offs = [
-      api.onSyncNotice((n) => n.kind === 'question' && n.object.kind === kind && n.object.id === id && look()),
+      api.onSyncNotice((n) => n.kind === 'question' && n.object?.kind === kind && n.object.id === id && look()),
       api.onSyncChanged(() => known.current && look()),
     ];
     return () => offs.forEach((off) => off());

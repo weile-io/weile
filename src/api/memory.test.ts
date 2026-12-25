@@ -106,6 +106,54 @@ describe('createMemoryApi', () => {
     await api.setSetting('k', { h: 12 });
     expect(await api.getSetting('k')).toEqual({ h: 12 });
   });
+
+  it('geteilte Einstellungen einzeln; die allgemeinen Befehle lehnen sie ab', async () => {
+    const api = createMemoryApi();
+    expect(await api.sharedSettings()).toEqual({ contextWindowHours: null, myEmails: [], unlinkedHidden: {} });
+    await api.setContextWindow(72);
+    await api.setMyEmail(' Privat@Example.net ', true);
+    await api.setMyEmail('ich@example.org', true);
+    await api.setMyEmail('alt@example.org', true);
+    await api.setMyEmail('ALT@example.org', false);
+    await api.hideUnlinked('d1', 'p2');
+    await api.hideUnlinked('d1', 'p1');
+    await api.hideUnlinked('d1', 'p2');
+    expect(await api.sharedSettings()).toEqual({
+      contextWindowHours: 72,
+      myEmails: ['ich@example.org', 'privat@example.net'],
+      unlinkedHidden: { d1: ['p1', 'p2'] },
+    });
+    await expect(api.setMyEmail(' ', true)).rejects.toThrow('Adresse fehlt');
+    // Wie im Kern: Der Schlüssel trennt Dokument und Person am ersten Doppelpunkt und hat höchstens 512 Zeichen.
+    for (const [doc, person] of [['', 'p'], ['d:1', 'p'], ['d', ''], ['d', 'p'.repeat(512)]]) {
+      await expect(api.hideUnlinked(doc, person)).rejects.toThrow('Ungültig');
+    }
+    expect((await api.sharedSettings()).unlinkedHidden).toEqual({ d1: ['p1', 'p2'] });
+    for (const key of ['contextWindowHours', 'reminderTime', 'calendar.myEmails', 'calendar.myEmails:a@example.org', 'unlinkedHidden', 'mailInbox:dev-a']) {
+      await expect(api.getSetting(key)).rejects.toThrow(key);
+      await expect(api.setSetting(key, [])).rejects.toThrow(key);
+    }
+    await api.setSetting('mailInbox', {});
+  });
+});
+
+it('jede eigene Änderung an geteilten Einstellungen wird gemeldet, eine abgelehnte nicht', async () => {
+  const api = createMemoryApi();
+  const heard = vi.fn();
+  const off = api.onSettingsChanged(heard);
+  await api.setContextWindow(72);
+  expect(heard).toHaveBeenCalledTimes(1);
+  await api.setMyEmail('ich@example.org', true);
+  expect(heard).toHaveBeenCalledTimes(2);
+  await api.hideUnlinked('d1', 'p1');
+  expect(heard).toHaveBeenCalledTimes(3);
+  await expect(api.setMyEmail(' ', true)).rejects.toThrow();
+  await expect(api.hideUnlinked('', 'p1')).rejects.toThrow();
+  await api.sharedSettings();
+  expect(heard).toHaveBeenCalledTimes(3);
+  off();
+  await api.setContextWindow(24);
+  expect(heard).toHaveBeenCalledTimes(3);
 });
 
 describe('Suchauszug', () => {
@@ -431,4 +479,32 @@ describe('Speichern mit Ausgangsstand', () => {
     expect(r).toEqual(await api.getPerson(id));
     expect(api.testing.conflicts).toEqual([]);
   });
+});
+
+test('Mail-Eingang: übernehmen und ausgeschaltet werden', async () => {
+  const api = createMemoryApi();
+  const told = vi.fn();
+  const off = api.onSyncNotice(told);
+  const config = { enabled: true, host: 'imap.example.org', port: 993, username: 'u', allowedSenders: ['ich@example.org'] };
+  const [pc, mac] = [{ deviceId: 'a', name: 'PC' }, { deviceId: 'b', name: 'Mac' }];
+  api.putMailOthers([pc, mac]);
+  // Nur einschalten nimmt den anderen etwas ab, wie in der App.
+  expect((await api.saveMailInbox({ ...config, enabled: false }, 'geheim', ['a'])).others).toEqual([pc, mac]);
+  api.turnMailOff('PC');
+  expect(told).not.toHaveBeenCalled();
+  expect((await api.saveMailInbox(config, null)).others).toEqual([pc, mac]);
+  expect((await api.saveMailInbox(config, null, ['a', 'x'])).others).toEqual([mac]);
+  api.turnMailOff('PC');
+  // Wer ihn für eingeschaltet hielt, schaltet ihn nicht wieder ein; neu einschalten oder `turnOff` schon.
+  expect((await api.saveMailInbox(config, null, [], true)).config.enabled).toBe(false);
+  expect((await api.saveMailInbox(config, null, [], false)).config.enabled).toBe(true);
+  api.turnMailOff('PC');
+  expect((await api.saveMailInbox(config, null, ['b'], true)).config.enabled).toBe(true);
+  expect(told).toHaveBeenCalledTimes(2);
+  told.mockClear();
+  api.turnMailOff('PC');
+  api.turnMailOff('PC');
+  expect((await api.mailInboxInfo()).config).toEqual({ ...config, enabled: false });
+  expect(told.mock.calls).toEqual([[{ kind: 'mailTurnedOff', object: null, title: '', device: 'PC' }]]);
+  off();
 });

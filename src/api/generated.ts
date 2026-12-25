@@ -487,7 +487,25 @@ keyringError: string | null,
 /**
  * Bisher importierte Mails (alle Abrufe).
  */
-importedTotal: number, importedFolder: string, rejectedFolder: string, };
+importedTotal: number, importedFolder: string, rejectedFolder: string, 
+/**
+ * Gekoppelte Geräte, die auch Mails abholen.
+ */
+others: Array<MailOtherInbox>, 
+/**
+ * Nur nach dem Speichern oder Entfernen: Das hat geklappt, aber das Passwort des bisherigen Kontos ließ sich
+ * nicht löschen, aus diesem Grund.
+ */
+oldPasswordError?: string, };
+
+/**
+ * Ein anderes Gerät, das Mails abholt.
+ */
+export type MailOtherInbox = { 
+/**
+ * Für `turnOff` beim Speichern.
+ */
+deviceId: string, name: string, };
 
 export type MailRejected = { 
 /**
@@ -850,6 +868,25 @@ stale: boolean,
 error: string | null, };
 
 /**
+ * Geteilte Einstellungen, die die Oberfläche direkt liest (`weile_core::sync::settings`). Geändert
+ * werden sie einzeln: Eine Ansicht mit altem Stand überschriebe sonst, was inzwischen vom anderen
+ * Gerät kam.
+ */
+export type SharedSettings = { 
+/**
+ * Zeitfenster der Seitenleiste; `null`: nie gewählt.
+ */
+contextWindowHours: number | null, 
+/**
+ * Eigene E-Mail-Adressen, klein geschrieben und sortiert.
+ */
+myEmails: Array<string>, 
+/**
+ * Ausgeblendete Namensvorschläge: Dokument → Personen.
+ */
+unlinkedHidden: { [key in string]: Array<string> }, };
+
+/**
  * Ergebnis einer Prüfung, siehe [`CheckReport`].
  */
 export type SyncCheckReport = { 
@@ -960,17 +997,22 @@ export type SyncJoinProgress = { "phase": "waiting_for_code" } | { "phase": "sna
 /**
  * Etwas, das der Nutzer erfahren soll; kommt einmal.
  */
-export type SyncNotice = { kind: SyncNoticeKind, object: SyncObject, 
+export type SyncNotice = { kind: SyncNoticeKind, 
+/**
+ * `null` nur bei `mailTurnedOff`.
+ */
+object: SyncObject | null, 
 /**
  * Kann leer sein.
  */
 title: string, 
 /**
- * Wer es bearbeitet (`restoredFromTrash`) bzw. endgültig gelöscht hat (`question`); `null`: dieses Gerät.
+ * Wer es bearbeitet (`restoredFromTrash`), endgültig gelöscht (`question`) bzw. den Mail-Eingang hier
+ * ausgeschaltet hat (`mailTurnedOff`); `null`: dieses Gerät.
  */
 device: string | null, };
 
-export type SyncNoticeKind = "restoredFromTrash" | "question";
+export type SyncNoticeKind = "restoredFromTrash" | "question" | "mailTurnedOff";
 
 /**
  * Ziel einer Änderung, über das der Bericht Auskunft gibt.

@@ -1670,6 +1670,56 @@ async fn import_reports_changed_documents() {
     b.run.stop().await;
 }
 
+/// Eine geteilte Einstellung meldet sich allein, auch nach einer Reparatur.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn import_reports_shared_settings() {
+    const KEY: &str = "contextWindowHours";
+    let d = tmp("node-settings");
+    let s = seed(&d.0);
+    let a = dev(&d.0, &s, "dev-a").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let b = dev_events(&d.0, &s, "dev-b", TestHooks::default(), Some(tx)).await;
+    couple(&a, &b).await;
+    b.connect(&a);
+    wait_until(CONVERGE, "verbunden", || a.connected(&b) && b.connected(&a)).await;
+    let only_settings = NodeEvent::Imported {
+        documents: vec![],
+        people: vec![],
+        removed: vec![],
+        restored_from_trash: vec![],
+        calendars: false,
+        settings: true,
+    };
+    let hours = || b.store.lock().unwrap().shared_setting(KEY).unwrap();
+
+    a.store
+        .lock()
+        .unwrap()
+        .set_shared_setting(KEY, &72.into(), now_ms())
+        .unwrap();
+    a.run.notify_changed();
+    let e = next_event(&mut rx, "Einstellung", |e| imported(e).then(|| e.clone())).await;
+    assert_eq!(e, only_settings);
+    assert_eq!(hours(), Some(72.into()), "erst gespeichert, dann gemeldet");
+
+    // B verliert sie; die Reparatur meldet sie wieder.
+    a.run.check_now(&b.id()).await.unwrap();
+    drain(&mut rx);
+    let lost = rusqlite::Connection::open(d.0.join("dev-b/weile.db")).unwrap();
+    for sql in [
+        "DELETE FROM sync_changes WHERE uid = ?1",
+        "DELETE FROM sync_settings WHERE key = ?1",
+    ] {
+        assert_eq!(lost.execute(sql, [KEY]).unwrap(), 1, "{sql}");
+    }
+    assert!(a.run.check_now(&b.id()).await.unwrap().repaired > 0);
+    assert_eq!(hours(), Some(72.into()));
+    let seen = drain(&mut rx);
+    assert!(seen.contains(&only_settings), "{seen:?}");
+    a.run.stop().await;
+    b.run.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn arrived_attachments_are_reported() {
     let d = tmp("node-events-att");

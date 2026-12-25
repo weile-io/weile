@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::PART_DIR;
-use crate::db::overwrite_deleted;
+use crate::db::open_copy;
 use crate::sync::device;
+use crate::sync::digest::sha_hex;
 use crate::{backup, Error, Result};
 
 pub const DB_FILE: &str = "weile.db";
@@ -300,8 +301,7 @@ pub fn create_from_backup(
         std::fs::rename(&tmp, &db)?;
         backup::verify(&db)?;
         {
-            let conn = rusqlite::Connection::open(&db)?;
-            overwrite_deleted(&conn)?;
+            let conn = open_copy(&db)?;
             for key in reset_settings {
                 conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
@@ -448,6 +448,8 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "syncPaused",
     "syncPort",
     "syncName",
+    // Nur an/aus; die Uhrzeit ganztägiger Aufgaben ist geteilt (`reminderTime`).
+    "reminders",
     // Ansichten; in der Spec nicht genannt, vorläufig hier.
     "graphLocal",
     "graphView",
@@ -458,15 +460,41 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "timelineEvents",
 ];
 
-/// Einstellungen, die auf allen Geräten gleich sein sollen (Spec 5). Bisher nur benannt: Sie
-/// kommen mit dem Schnappschuss, einzeln überträgt sie erst Etappe 5.
+/// Einstellungen, die auf allen Geräten gleich sind (Spec 5). Sie stehen in `sync_settings`, nicht in
+/// `settings` ([`crate::Store::shared_setting`]).
 pub const SHARED_SETTINGS: &[&str] = &[
     "contextWindowHours",
-    "reminders",
-    // Betreffen den Inhalt der Bibliothek; in der Spec nicht genannt, vorläufig hier.
+    "reminderTime",
+    // Listen: je Eintrag ein Schlüssel, der so beginnt.
     "calendar.myEmails",
     "unlinkedHidden",
+    // Wer Mails abholt, je Gerätekennung; nicht zu verwechseln mit `mailInbox` oben.
+    "mailInbox:",
 ];
+
+/// Gehört `key` zu [`SHARED_SETTINGS`], auch als Eintrag einer Liste (`name:eintrag`)?
+pub fn is_shared_setting(key: &str) -> bool {
+    SHARED_SETTINGS.iter().any(|name| {
+        let rest = key.strip_prefix(name);
+        rest.is_some_and(|r| r.is_empty() || r.starts_with(':') || name.ends_with(':'))
+    })
+}
+
+/// `key` für Diagnose und Fehlertexte: Der Name der Einstellung bleibt lesbar, der Eintrag danach (Adresse, Notiz
+/// und Person, Gerät) wird zum SHA-256. Einen unbekannten Namen hat ein anderes Gerät gewählt; er kann alles
+/// enthalten und wird ganz zum SHA-256.
+pub fn redacted_setting(key: &str) -> String {
+    for name in SHARED_SETTINGS {
+        let name = name.trim_end_matches(':');
+        if key == name {
+            return key.to_string();
+        }
+        if let Some(entry) = key.strip_prefix(name).and_then(|r| r.strip_prefix(':')) {
+            return format!("{name}:{}", sha_hex(entry.as_bytes()));
+        }
+    }
+    sha_hex(key.as_bytes())
+}
 
 /// Einstellungen, die zur Datenbankdatei gehören: Sie kommen mit dem Schnappschuss, dürfen danach
 /// aber nie übertragen werden. Ausnahmen, die schon der Schnappschuss weglässt: die Kennung eines Geräts
@@ -522,7 +550,7 @@ fn mirror_missing(src: &Path, dst: &Path) -> Result<()> {
 ///
 /// Ablauf: Schnappschuss neben die Datenbank kopieren und dort prüfen (`integrity_check`, Schema
 /// nicht neuer als diese Version), die bisherige Bibliothek samt Anhängen sichern (Anlass
-/// „vor-sync“, Name mit Kürzel von `device_id`), die Geräteeinstellungen des Beitretenden
+/// „vor-sync“, Name mit Kürzel von `device_id`), die Kopie auf das aktuelle Schema bringen, die Geräteeinstellungen des Beitretenden
 /// ([`DEVICE_SETTINGS`]) in die Kopie übertragen (fehlt eine dort, wird sie in der Kopie
 /// entfernt, damit Werte des Absenders nie durchsickern), die Anhänge ergänzen und zuletzt
 /// `weile.db` durch Umbenennen ersetzen. Schlägt etwas vor dem Umbenennen fehl, bleibt die
@@ -591,8 +619,7 @@ pub fn join_from_snapshot(
         }
         let joined_id;
         {
-            let copy = rusqlite::Connection::open(&tmp)?;
-            overwrite_deleted(&copy)?;
+            let copy = open_copy(&tmp)?;
             let known: bool = copy.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sync_seq WHERE origin_device = ?1)
                      OR EXISTS(SELECT 1 FROM sync_changes WHERE origin_device = ?1)",

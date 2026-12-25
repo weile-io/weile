@@ -46,6 +46,7 @@ import type {
   SavedTitle,
   SaveResult,
   SearchHit,
+  SharedSettings,
   SyncCheckReport,
   SyncConnected,
   SyncConnectMode,
@@ -181,8 +182,18 @@ export interface WeileApi {
   listTrash(): Promise<DocumentMeta[]>;
   purge(id: string): Promise<void>;
   emptyTrash(): Promise<number>;
+  /** Einstellung dieses Geräts; geteilte (`sharedSettings`) lehnen beide ab. */
   getSetting<T = unknown>(key: string): Promise<T | null>;
   setSetting(key: string, value: unknown): Promise<void>;
+  /** Einstellungen, die auf allen Geräten gleich sind. Geändert werden sie einzeln, nie als ganze Liste. */
+  sharedSettings(): Promise<SharedSettings>;
+  setContextWindow(hours: number): Promise<void>;
+  /** Eigene E-Mail-Adresse ergänzen oder entfernen (Groß-/Kleinschreibung egal). */
+  setMyEmail(address: string, mine: boolean): Promise<void>;
+  /** Den Vorschlag ausblenden, die Person in diesem Dokument zu verknüpfen. */
+  hideUnlinked(documentId: string, personId: string): Promise<void>;
+  /** Eine geteilte Einstellung (`sharedSettings`, Uhrzeit der Erinnerungen) hat sich geändert, hier oder auf einem anderen Gerät. */
+  onSettingsChanged(handler: () => void): () => void;
   /**
    * Schreibt JSON (alle Dokumente und Personen, mit Historie), die Markdown-Dateien und
    * optional `personen.vcf` in einen neuen Ordner; gibt den Pfad zurück.
@@ -250,7 +261,8 @@ export interface WeileApi {
   setAutostart(enabled: boolean): Promise<AutostartStatus>;
   /** `null` in der Browser-Vorschau (dort gibt es keine Systembenachrichtigungen). */
   reminderSettings(): Promise<ReminderSettings | null>;
-  setReminderSettings(settings: ReminderSettings): Promise<ReminderSettings>;
+  /** Ändert nur, was angegeben ist; zurück kommt der ganze gespeicherte Stand. */
+  setReminderSettings(change: Partial<ReminderSettings>): Promise<ReminderSettings>;
   /** Zeigt eine Probemeldung, um zu prüfen, ob das System Benachrichtigungen von Weile zeigt. */
   testNotification(): Promise<void>;
   /** Klick auf eine Erinnerung: Aufgabenansicht öffnen. */
@@ -314,8 +326,12 @@ export interface WeileApi {
   /**
    * Speichert die Einstellungen; `password` (nicht leer) kommt in den Schlüsselbund, `null` lässt
    * das gespeicherte. Eingeschaltet folgt sofort ein Abruf im Hintergrund.
+   * `turnOff`: Geräte aus `MailInboxInfo.others`, die nicht mehr abholen sollen, weil dieses es übernimmt.
+   * Zählt nur beim Einschalten; wer nicht (mehr) in `others` steht, wird übergangen.
+   * `wasEnabled`: War er nach dem letzten gelesenen Stand an? Dann schaltet bloßes Speichern ihn nicht wieder ein, wenn
+   * ihn ein anderes Gerät inzwischen ausgeschaltet hat; das Ergebnis sagt, was gilt.
    */
-  saveMailInbox(config: MailConfig, password: string | null): Promise<MailInboxInfo>;
+  saveMailInbox(config: MailConfig, password: string | null, turnOff?: string[], wasEnabled?: boolean): Promise<MailInboxInfo>;
   /** Prüft Server und Anmeldung ohne Import; gibt die Zahl der Mails im Posteingang zurück. */
   testMailInbox(config: MailConfig, password: string | null): Promise<number>;
   /** Jetzt abrufen (sonst beim Start und alle 5 Minuten). Fehler stehen danach im Status. */
@@ -324,6 +340,11 @@ export interface WeileApi {
   removeMailInbox(): Promise<MailInboxInfo>;
   /** Einstellungen oder Status des Mail-Eingangs haben sich geändert. */
   onMailInboxChanged(handler: () => void): () => void;
+  /**
+   * Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet; auch, wenn das vor dem Anmelden geschah, etwa beim Start.
+   * Jedes Mal einmal, und nur für einen: Zuhören soll nur das Hauptfenster.
+   */
+  onMailTurnedOff(handler: () => void): () => void;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
   /** Können Notizen in eigenen Fenstern geöffnet werden (nur Desktop)? */

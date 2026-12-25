@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { applyTaskEdit, blockKey, exactKey, extractBlocks, findTasks, normalizeTag, structureKey, TASK_TYPE, taskEditApplied } from '../lib/blocks';
+import { normalizeEmail } from '../lib/calendar';
 import { displayName, fold, normalizePerson, personData, searchText, sortKey } from '../lib/people';
 import { applyInput, arrange, blockFields, blockOf, changedFields, knows, knowsAll, markOf, parseMark, stamp, withWrite, type Fields, type Other, type Stamps } from './memoryMarks';
 import { failure, memoryReview, type PurgeThere } from './memoryReview';
@@ -16,6 +17,7 @@ import {
   type CalendarEvent,
   type MailConfig,
   type MailInboxInfo,
+  type MailOtherInbox,
   type MailStatus,
   type BlockVersion,
   type WeileApi,
@@ -171,7 +173,7 @@ export interface MemoryApiExtras {
   triggerQuickNote: (at: number) => void;
   triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'quit-question' | 'quit-cancelled' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'quit-question' | 'quit-cancelled' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'settings-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
   /** Aufrufe von requestQuit/quitReady/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
@@ -185,6 +187,10 @@ export interface MemoryApiExtras {
   putCalendar: (name: string, events: Omit<CalendarEvent, 'calendarId' | 'calendarName' | 'noteId'>[]) => Calendar;
   /** Zustand des Abgleichs vorgeben und melden (`null`: wie im Browser). Die Befehle landen in `calls`. */
   putSync: (status: SyncStatus | null) => void;
+  /** Andere Geräte, die Mails abholen, vorgeben und melden. */
+  putMailOthers: (others: MailOtherInbox[]) => void;
+  /** Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet; war er aus, geschieht nichts. */
+  turnMailOff: (device: string) => void;
   /** Eine Kopplung von einem anderen Gerät ist vorbei: Zustand ohne Code, dazu der Ausgang. */
   endPairing: (end: SyncPairingEnd) => void;
   testing: {
@@ -213,10 +219,18 @@ export interface MemoryApiExtras {
   };
 }
 
+/** Wie `library::SHARED_SETTINGS` im Kern: Diese Schlüssel haben eigene Befehle. */
+function rejectShared(key: string) {
+  if (/^(contextWindowHours|reminderTime|calendar\.myEmails|unlinkedHidden)(:|$)|^mailInbox:/.test(key)) throw new Error(`Ungültig: Einstellung ${key} ist geteilt und hat eigene Befehle`);
+}
+
 export function createMemoryApi(clock: () => number = Date.now): WeileApi & MemoryApiExtras {
   const docs = new Map<string, Entry>();
   const people = new Map<string, PersonEntry>();
   const settings = new Map<string, unknown>();
+  let contextWindow: number | null = null;
+  const myEmails = new Set<string>();
+  const hiddenUnlinked = new Map<string, Set<string>>();
   const exports: { folder: string; files: ExportFile[]; vcard?: string }[] = [];
   const downloads: { name: string; text: string }[] = [];
   const quickNoteHandlers = new Set<(at: number) => void>();
@@ -413,6 +427,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   let mailConfig = emptyMailConfig();
   let mailStatus = emptyMailStatus();
   let mailPassword = false;
+  let mailOthers: MailOtherInbox[] = [];
+  /** Noch nicht gemeldet, wie `mail::Unseen`. */
+  let mailTurnedOff = false;
   const mailInfo = (): MailInboxInfo =>
     clone({
       config: mailConfig,
@@ -422,6 +439,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       importedTotal: 0,
       importedFolder: 'Weile-Imported',
       rejectedFolder: 'Weile-Rejected',
+      others: mailOthers,
     });
   let languageChoice: LangChoice = 'system';
   // Abgleich: Die Vorschau erreicht kein anderes Gerät; die Befehle ändern nur den vorgegebenen Zustand.
@@ -577,6 +595,17 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const noticeHandlers = new Set<(n: SyncNotice) => void>();
   const attachmentHandlers = new Set<(hash: string) => void>();
   const notice = (n: SyncNotice) => noticeHandlers.forEach((h) => h(clone(n)));
+  const putMailOthers = (others: MailOtherInbox[]) => {
+    mailOthers = clone(others);
+    emit('settings-changed');
+  };
+  const turnMailOff = (device: string) => {
+    if (!mailConfig.enabled) return;
+    mailConfig = { ...mailConfig, enabled: false };
+    mailTurnedOff = true;
+    emit('mail-inbox-changed');
+    notice({ kind: 'mailTurnedOff', object: null, title: '', device });
+  };
   /** Eine Notiz nennt ihre ID, für Personen gibt es kein eigenes Ereignis. */
   const arrived = ({ kind, id }: SyncObject) => {
     emit('documents-changed', kind === 'person' ? '' : id);
@@ -1098,11 +1127,37 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return ids.length;
     },
     async getSetting<T>(key: string) {
+      rejectShared(key);
       return (settings.has(key) ? clone(settings.get(key)) : null) as T | null;
     },
     async setSetting(key, value) {
+      rejectShared(key);
       settings.set(key, clone(value));
     },
+    async sharedSettings() {
+      const unlinkedHidden: Record<string, string[]> = {};
+      for (const [doc, people] of hiddenUnlinked) unlinkedHidden[doc] = [...people].sort();
+      return { contextWindowHours: contextWindow, myEmails: [...myEmails].sort(), unlinkedHidden };
+    },
+    async setContextWindow(hours) {
+      contextWindow = hours;
+      emit('settings-changed');
+    },
+    async setMyEmail(address, mine) {
+      const email = normalizeEmail(address);
+      if (!email) throw new Error('Ungültig: Adresse fehlt');
+      if (mine) myEmails.add(email);
+      else myEmails.delete(email);
+      emit('settings-changed');
+    },
+    async hideUnlinked(documentId, personId) {
+      // Wie `hide_unlinked` im Kern, samt der größten Länge eines Schlüssels.
+      const tooLong = [...`unlinkedHidden:${documentId}:${personId}`].length > 512;
+      if (!documentId || documentId.includes(':') || !personId || tooLong) throw new Error('Ungültig: Kennung des Dokuments oder der Person fehlt oder ist ungültig');
+      hiddenUnlinked.set(documentId, (hiddenUnlinked.get(documentId) ?? new Set()).add(personId));
+      emit('settings-changed');
+    },
+    onSettingsChanged: (h) => subscribe('settings-changed', h),
     async quickNoteStatus() {
       return null;
     },
@@ -1485,7 +1540,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async mailInboxInfo() {
       return mailInfo();
     },
-    async saveMailInbox(config, password) {
+    async saveMailInbox(config, password, turnOff = [], wasEnabled = mailConfig.enabled) {
       const senders = config.allowedSenders
         .flatMap((x) => x.split(/[,;\s]+/))
         .map((x) => x.trim().replace(/^<|>$/g, '').toLowerCase())
@@ -1500,7 +1555,11 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         if (!password && !mailPassword) throw new Error('Bitte das Passwort eingeben');
       }
       if (password) mailPassword = true;
+      // Inzwischen von einem anderen Gerät ausgeschaltet: Bloßes Speichern schaltet nicht wieder ein.
+      if (wasEnabled && !mailConfig.enabled && !turnOff.length) next.enabled = false;
       mailConfig = next;
+      if (next.enabled) mailTurnedOff = false;
+      if (next.enabled) mailOthers = mailOthers.filter((o) => !turnOff.includes(o.deviceId));
       emit('mail-inbox-changed');
       return mailInfo();
     },
@@ -1518,6 +1577,17 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return mailInfo();
     },
     onMailInboxChanged: (h) => subscribe('mail-inbox-changed', h),
+    onMailTurnedOff: (h) => {
+      const look = () => {
+        const off = mailTurnedOff;
+        mailTurnedOff = false;
+        if (off) h();
+      };
+      const heard = ({ kind }: SyncNotice) => kind === 'mailTurnedOff' && look();
+      noticeHandlers.add(heard);
+      look();
+      return () => void noticeHandlers.delete(heard);
+    },
     async chooseExportDir() {
       calls.push('chooseExportDir');
       return 'Browser-Vorschau';
@@ -1666,7 +1736,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     return clone(c);
   };
   return Object.assign(api, {
-    exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, endPairing,
+    exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, putMailOthers, turnMailOff, endPairing,
     testing: {
       foreignEdit,
       foreignTitle,

@@ -43,6 +43,41 @@ it('hört auf die Ereignisse, die sync/mod.rs meldet', () => {
   }).toEqual(sent);
 });
 
+it('hört auf das Ereignis zu geteilten Einstellungen, das lib.rs meldet', () => {
+  vi.mocked(listen).mockClear();
+  const handler = vi.fn();
+  tauriApi.onSettingsChanged(handler)();
+  const [name] = vi.mocked(listen).mock.calls[0];
+  expect(name).toBe(rust.match(/const SETTINGS_CHANGED: &str = "([^"]+)";/)![1]);
+});
+
+it('fragt nach dem Anmelden nach, ob ein anderes Gerät den Mail-Eingang schon ausgeschaltet hat', async () => {
+  calls.length = 0;
+  vi.mocked(listen).mockClear();
+  const told = vi.fn();
+  const off = tauriApi.onMailTurnedOff(told);
+  await tick();
+  const answer = (value: boolean) => {
+    const call = calls.shift()!;
+    expect(call.cmd).toBe('mail_inbox_turned_off');
+    call.answer(value);
+    return tick();
+  };
+  await answer(false);
+  expect(told).not.toHaveBeenCalled();
+  // Danach fragt es bei jeder Meldung, die ihn betrifft.
+  const [name, heard] = vi.mocked(listen).mock.calls[0];
+  expect(name).toBe('sync-notice');
+  const notice = (kind: string) => heard({ event: name, id: 1, payload: { kind } });
+  notice('question');
+  expect(calls).toHaveLength(0);
+  notice('mailTurnedOff');
+  await tick();
+  await answer(true);
+  expect(told).toHaveBeenCalledTimes(1);
+  off();
+});
+
 it('fragt nach dem Anmelden nach, ob ein Versuch zu beenden vorbeiging, auch ein abgebrochener', async () => {
   calls.length = 0;
   const heard: string[] = [];

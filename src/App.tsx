@@ -35,7 +35,7 @@ import { TimelineView } from './views/TimelineView';
 import { TrashView } from './views/TrashView';
 import { LibraryView } from './views/LibraryView';
 import { BackupSettings, RESTORED } from './components/BackupSettings';
-import { SettingsView } from './views/SettingsView';
+import { SettingsView, type SettingsJump } from './views/SettingsView';
 import { SyncView } from './views/SyncView';
 import { AboutView } from './views/AboutView';
 import { TopicsView } from './views/TopicsView';
@@ -50,7 +50,7 @@ type Route =
   | { view: 'backups' }
   | { view: 'library' }
   | { view: 'sync' }
-  | { view: 'settings' }
+  | { view: 'settings'; jump?: SettingsJump }
   | { view: 'about' }
   | { view: 'doc'; id: string; fresh?: boolean; block?: string; side?: string }
   | { view: 'people'; focusNew?: boolean }
@@ -125,7 +125,8 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
    * Nichts unter dem Dialog ist zu bedienen, auch nicht über Tastenkürzel, Ziehen oder Ereignisse von außen.
    * Schließen und Beenden gehen weiter.
    */
-  // „Auf zwei Geräten geändert“ gehört zur offenen Notiz oder Person; gesperrt ist alles darunter.
+  // „Auf zwei Geräten geändert“ gehört zur offenen Notiz oder Person, die Frage beim Einschalten des Mail-Eingangs zu den
+  // Einstellungen; gesperrt ist alles darunter.
   const [deciding, setDeciding] = useState(false);
   const covered = connect !== null || pairing !== null || joining !== null || deciding;
   // Beim Beenden auch, aber ohne alles neu zu zeichnen (`AppFrame`).
@@ -250,6 +251,30 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   });
   const restoredThere = useRestored(api, ({ kind, id }) => (kind === 'person' ? go({ view: 'person', id }) : openDoc(id)), setError);
   const dropRestored = restoredThere.drop;
+  // Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet. Gilt, bis er hier wieder läuft.
+  const [mailOff, setMailOff] = useState(false);
+  useEffect(() => api.onMailTurnedOff(() => setMailOff(true)), [api]);
+  useEffect(() => {
+    if (!mailOff) return;
+    let alive = true;
+    const off = api.onMailInboxChanged(() => {
+      api.mailInboxInfo().then(
+        (i) => alive && i.config.enabled && setMailOff(false),
+        () => {},
+      );
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [api, mailOff]);
+  const openMailSettings = useCallback(() => {
+    setMailOff(false);
+    const to: Route = { view: 'settings', jump: { section: 'mail' } };
+    // Schon offen: nur hinspringen. Als neuer Schritt im Verlauf ginge verloren, was dort gerade eingegeben ist.
+    if (routeRef.current.view === 'settings') setHistory(({ stack, pos }) => ({ stack: stack.map((r, i) => (i === pos ? to : r)), pos }));
+    else go(to);
+  }, [go]);
   // „… liegt jetzt im Papierkorb. Rückgängig“: weg, sobald sie dort nicht mehr liegt.
   const inTrash = notice?.trashed;
   const checkTrashed = useCallback(() => {
@@ -265,7 +290,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     const offs = [
       api.onDocumentsChanged(checkTrashed),
       api.onSyncNotice(({ kind, object }) => {
-        if (kind === 'restoredFromTrash' && object.kind === inTrash.kind && object.id === inTrash.id) setNotice((n) => (n?.trashed === inTrash ? null : n));
+        if (kind === 'restoredFromTrash' && object?.kind === inTrash.kind && object.id === inTrash.id) setNotice((n) => (n?.trashed === inTrash ? null : n));
       }),
     ];
     return () => offs.forEach((off) => off());
@@ -972,6 +997,9 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           now={now}
           onOpen={(view) => go({ view })}
           onOpenRef={(ref) => (ref.kind === 'person' ? go({ view: 'person', id: ref.id }) : openDoc(ref.id))}
+          jump={route.jump}
+          onCover={setDeciding}
+          onError={onError}
         />
       ) : route.view === 'about' ? (
         <AboutView key={`about-${pos}`} api={api} onError={onError} />
@@ -1094,6 +1122,16 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
             </button>
           )}
           <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={restoredThere.close}>
+            ×
+          </button>
+        </FloatingNotice>
+      )}
+      {!question && restoredThere.text === null && mailOff && !replaced && (
+        <FloatingNotice text={t('Der Mail-Eingang ist hier jetzt aus: Er läuft auf einem anderen Gerät.')}>
+          <button type="button" className="wl-btn" onClick={openMailSettings}>
+            {t('Einstellungen')}
+          </button>
+          <button type="button" className="wl-btn wl-btn--quiet" aria-label={t('Hinweis schließen')} onClick={() => setMailOff(false)}>
             ×
           </button>
         </FloatingNotice>

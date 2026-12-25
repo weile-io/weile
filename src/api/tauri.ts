@@ -1,7 +1,7 @@
 import { convertFileSrc, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { listen, type Options } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { QuitQuestion, SyncFailure, SyncFailureKind } from './generated';
+import type { QuitQuestion, SyncFailure, SyncFailureKind, SyncNotice } from './generated';
 import type { BlockJson, TaskEdit, WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
@@ -60,6 +60,10 @@ export const ORDERED_COMMANDS: ReadonlySet<string> = new Set([
   'empty_trash',
   'get_setting',
   'set_setting',
+  'shared_settings',
+  'set_context_window',
+  'set_my_email',
+  'hide_unlinked',
   'discard_if_empty',
   'create_person',
   'get_person',
@@ -200,6 +204,11 @@ export const tauriApi: WeileApi = {
   emptyTrash: () => call('empty_trash'),
   getSetting: (key) => call('get_setting', { key }),
   setSetting: (key, value) => call('set_setting', { key, value }),
+  sharedSettings: () => call('shared_settings'),
+  setContextWindow: (hours) => call('set_context_window', { hours }),
+  setMyEmail: (address, mine) => call('set_my_email', { address, mine }),
+  hideUnlinked: (documentId, personId) => call('hide_unlinked', { documentId, personId }),
+  onSettingsChanged: (handler) => on<null>('settings-changed', () => handler()),
   exportAll: (folder, files, vcard) => call('export_all', { folder, files, vcard: vcard ?? null }),
   chooseExportDir: () => call('choose_export_dir'),
   saveDownload: (name, text) => call('save_download', { name, text }),
@@ -234,7 +243,7 @@ export const tauriApi: WeileApi = {
   autostartStatus: () => call('autostart_status'),
   setAutostart: (enabled) => call('set_autostart', { enabled }),
   reminderSettings: () => call('reminder_settings'),
-  setReminderSettings: (settings) => call('set_reminder_settings', { settings }),
+  setReminderSettings: (change) => call('set_reminder_settings', { enabled: change.enabled ?? null, allDayTime: change.allDayTime ?? null }),
   testNotification: () => call('test_notification'),
   onOpenTasks: (handler) => on('open-tasks', () => handler()),
   onBackgroundAsk: (handler) => on('background-ask', () => handler()),
@@ -274,11 +283,16 @@ export const tauriApi: WeileApi = {
   eventNoteSiblings: (id) => call('event_note_siblings', { id }),
   onCalendarChanged: (handler) => on<null>('calendar-changed', () => handler()),
   mailInboxInfo: () => call('mail_inbox_info'),
-  saveMailInbox: (config, password) => call('mail_inbox_save', { input: { config, password } }),
+  saveMailInbox: (config, password, turnOff = [], wasEnabled) => call('mail_inbox_save', { input: { config, password, turnOff, wasEnabled } }),
   testMailInbox: (config, password) => call('mail_inbox_test', { input: { config, password } }),
   checkMailInbox: () => call('mail_inbox_check'),
   removeMailInbox: () => call('mail_inbox_remove'),
   onMailInboxChanged: (handler) => on<null>('mail-inbox-changed', () => handler()),
+  onMailTurnedOff: (handler) => {
+    // Das Ereignis ging womöglich vorbei, bevor dieses Fenster zuhörte: Es zählt, was das Backend sich gemerkt hat.
+    const look = () => void call<boolean>('mail_inbox_turned_off').then((off) => off && handler(), () => {});
+    return on<SyncNotice>('sync-notice', ({ kind }) => kind === 'mailTurnedOff' && look(), look);
+  },
   agentLog: (limit) => call('agent_log', { limit }),
   clearAgentLog: () => call('clear_agent_log'),
   onAgentActivity: (handler) => on('agent-activity', () => handler()),

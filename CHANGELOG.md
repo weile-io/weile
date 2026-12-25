@@ -9,8 +9,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 18 (mail inbox, faster
-> search index, searchable topic titles, sync preparation, merging and the network core). Weile
+> **Before updating:** this version upgrades the library to database schema 19 (mail inbox, faster
+> search index, searchable topic titles, sync preparation, merging, the network core and shared settings). Weile
 > 0.2.0 cannot open it afterwards.
 > A backup is made automatically before the upgrade.
 
@@ -31,7 +31,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   from a backup file, for example on a new computer.
 - **Mail inbox** (Settings → Mail inbox, desktop, off by default): send notes from your phone by
   mail. Weile fetches a mailbox of your own by IMAP over TLS (at startup, every 5 minutes and with
-  "Check now") and makes every mail from an allowed sender a note: the subject becomes the title,
+  "Fetch now") and makes every mail from an allowed sender a note: the subject becomes the title,
   the text the content (with `#tags` and `- [ ]` tasks), attachments such as photos and voice
   memos come along, and the note sits at the time the mail was sent. It ends with "By mail from …"
   and `#mail`. Afterwards the mail is moved to `Weile-Imported` on the server, mails from other
@@ -67,14 +67,17 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   pair with a six-digit code, and then keep one library in step, directly and encrypted, without a server. The computer
   that joins takes over the other one's library; its own is backed up first ("before sync"). There
   is a view "Sync" with the state, a full check with repair, pause, remove and leave, and an icon in
-  the header. The same note can be open and edited on both: what changes there appears in the open note
+  the header. If the versions differ, sync waits and says which device needs the update. The same note can be open and edited on both: what changes there appears in the open note
   after a short pause in typing, without moving the cursor. If the same place was changed on two devices,
   Weile shows both versions and lets you choose. If a note or person was deleted for good on one device
   and edited on another, Weile asks
   whether to keep or delete it. A file that is missing here says so in the note and appears as soon as
   it has arrived, and a note that comes back from the trash is announced. The lists of tasks and the trash follow
   the other device too. Every device reminds you of due tasks itself; what you tick off or move on one before the other
-  reminds you stays silent there. Update both devices before editing the same note on both, and do not pair a device anew while
+  reminds you stays silent there. Some settings are the same on all devices: the time window of the sidebar, the
+  time for all-day tasks, your own email addresses and hidden name suggestions. If you turn on the mail inbox while another
+  device already fetches, Weile asks whether this one should take over, and the other one says that it stopped; server and
+  password never leave the device. Update both devices before editing the same note on both, and do not pair a device anew while
   their versions differ. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
 - **Several notes for one calendar event:** each of them now says so and links to the others.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change

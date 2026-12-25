@@ -274,7 +274,7 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Reminders** (desktop): system notification "Due: Get prices – in "Wattturnier"" at the due
   time, for all-day tasks at the configured time; several at once as a combined notification.
   Clicking opens the task view. Settings (`Ctrl/⌘ + ,`, group "Tasks"): on/off, time for all-day
-  tasks, "Test notification" to check whether the system shows notifications.
+  tasks, "Test notification" to check whether the system shows notifications. The time is the same on all paired devices, on/off is not.
 
 ## 7b. Export (phase 3)
 
@@ -373,7 +373,7 @@ Decided on 06.12.2026, the same on all three platforms:
 - **My email addresses** (Settings → Calendar, below the subscriptions): any number of addresses
   (work, personal …), several at once separated by comma, semicolon or space; each removable with
   ×. Attendees with these addresses are left out of the dialog and of the attendee count in the
-  timeline. Stored in the setting `calendar.myEmails`.
+  timeline. The same on all paired devices.
 - **Sidebar of a note:** "Events" lists events within the sidebar's time window (±12 h by default) around the note's point in time;
   the note's own event is marked „Event of this note“, others offer "Open note" or "Create
   note".
@@ -382,19 +382,30 @@ Decided on 06.12.2026, the same on all three platforms:
 
 - **Settings → Mail inbox**, a group of its own after Calendar. Two hints first: what becomes of
   a mail (subject → title, text with `#tags` and `- [ ]`, attachments, time of sending; checked at
-  startup, every 5 minutes and with "Check now"), and that the mailbox should be one just for
+  startup, every 5 minutes and with "Fetch now"), and that the mailbox should be one just for
   Weile, naming the two folders on the server.
 - Form: **IMAP server** and **IMAP port** (993) on one row, **Username**, **Password** (always
   empty; the placeholder says „saved – leave empty to keep it“), **Allowed senders** (one address
   per line; comma or semicolon work too), **Check for mail**. Buttons: **Save**, **Test
   connection** (uses what is typed, saves nothing, answers „Connection works · n mails in the
-  inbox“), **Check now** (only while on), **Remove** (asks once more inline; notes stay).
+  inbox“), **Fetch now** (only while on), **Remove** (asks once more inline; notes stay).
 - Status after a check: „Checked <day>, <time> · n new notes“ or the error in red; below it
   „Not imported:“ with sender and reason for each mail of that check; „n mails imported so far“.
   Two closing hints: TLS only and app passwords for Gmail/iCloud/Outlook, the password is in the
   system keychain; senders can be forged, DMARC, and the closing paragraph „By mail from …“ with
   `#mail`.
 - In a note from mail, the last paragraph is in italics: „Per Mail von Name <address> #mail“.
+- **With paired devices** (DEV and TEST builds only):
+  - Turning it on while another device fetches asks first: "“PC” is already checking for mail. Should this device take over?" with
+    "Turn off there", "Keep on both" (below it: only for different mailboxes) and "Cancel". Escape cancels; nothing is saved then.
+  - If both fetch, the section says "“PC” is also checking for mail." with "Turn off there". Afterwards: "Will be turned
+    off there once it is connected."
+  - The other device says at the bottom of its main window: "The mail inbox is now off here: it is running on another device." with
+    "Settings", which leads to the section. Everything entered there stays, only the box is off. Nothing is said if the user
+    turned it off there.
+  - What is being typed in the form stays when something arrives from the other device; only the box follows.
+- **Leaving the settings while saving:** if saving, removing or turning off elsewhere fails afterwards, the message appears in the app and
+  names the mail inbox. "Test connection" and "Fetch now" then say nothing.
 
 ## 7c6. Sync (22.12.2026, unreleased, DEV and TEST builds only)
 
@@ -547,6 +558,9 @@ decisions (99+ at most). Tooltip and screen-reader text give the state in words.
 - **Data** only shows where the library and backups are, and leads to their own views with
   "Change library location …" and "Backups and target folder …". Moving, switching and restoring
   are consequential actions and deliberately do not sit between simple toggles.
+- **On all paired devices the same** (DEV and TEST builds): the sidebar's time window, the time for all-day tasks, the own email
+  addresses and hidden name suggestions. A change made elsewhere appears at once in an open view and does not touch what is being typed.
+  Everything else belongs to the device.
 - Not here: the sidebar's time window ("Close in time") is set where it takes effect.
 - In the browser preview there is a notice; groups without content are hidden.
 - The keyboard shortcut overview is a pure overview again and points to `Ctrl/⌘ + ,`.
