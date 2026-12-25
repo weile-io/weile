@@ -7,7 +7,7 @@
 //! `WEILE_SYNC_SEEDS`, ab einem anderen Anfang per `WEILE_SYNC_OFFSET`, ein einzelner Seed per
 //! `WEILE_SYNC_SEED` (zum Nachstellen).
 //!
-//! Mit `sets` kommen zufällige Erinnerungen und Mail-Importe hinzu (Mengen, Regel 4.10).
+//! Mit `sets` kommen zufällige Erinnerungen und Mail-Importe hinzu (Mengen, Regel 4.10), dazu geteilte Einstellungen.
 
 #![allow(dead_code)]
 
@@ -145,6 +145,8 @@ pub struct Stats {
     keep_lifted: usize,
     pub reminders: usize,
     pub mail_imports: usize,
+    /// Geschriebene geteilte Einstellungen (ohne solche, die nichts änderten).
+    pub settings: usize,
     /// Mengenschlüssel mit mehreren Datensätzen (offline doppelt erzeugt).
     pub set_duplicates: usize,
 }
@@ -217,8 +219,10 @@ struct Run {
     history: origin::History,
     /// Pakete über Dateien (`write_to`/`read_from`) transportieren.
     via_files: bool,
-    /// Auch Erinnerungen und Mail-Importe erzeugen.
+    /// Auch Erinnerungen, Mail-Importe und geteilte Einstellungen erzeugen.
     sets: bool,
+    /// Je Schlüssel, was am Ende überall gelten muss: `(hlc, Gerät, Wert)` der größten Fassung.
+    settings: BTreeMap<String, (i64, String, String)>,
     /// Jede zweite Aktion trifft ein Objekt mit offenem Konflikt (sonst selten).
     focus: bool,
     /// Kurze Abstände und wiederkehrende Werte, siehe `Mode::Rapid`.
@@ -407,6 +411,7 @@ impl Run {
             conns,
             via_files,
             sets: mode == Mode::Sets,
+            settings: BTreeMap::new(),
             focus: matches!(
                 mode,
                 Mode::Conflicts | Mode::Rapid | Mode::Choices | Mode::Types
@@ -571,6 +576,45 @@ impl Run {
             self.fail(format!("record_mail_import auf {}: {e}", self.devs[d].name));
         }
         self.stats.mail_imports += 1;
+        true
+    }
+
+    /// Ändert eine geteilte Einstellung: einen Wert, oder eine Adresse kommt dazu bzw. geht. Wenige
+    /// Schlüssel, damit Geräte offline dasselbe ändern.
+    fn change_setting(&mut self, d: usize, action: usize, now: i64) -> bool {
+        let address = format!("ich{}@example.org", self.rng.below(3));
+        let hours = self.rng.range(1, 5);
+        let store = &mut self.devs[d].store;
+        let (key, result) = match action {
+            21 => (
+                "contextWindowHours".to_string(),
+                store.set_shared_setting("contextWindowHours", &json!(hours), now),
+            ),
+            _ => (
+                format!("calendar.myEmails:{address}"),
+                store.set_my_email(&address, action == 22, now),
+            ),
+        };
+        if let Err(e) = result {
+            self.fail(format!("{key} auf {}: {e}", self.devs[d].name));
+        }
+        // Was das Gerät geschrieben hat, trägt seine Kennung; ohne Änderung steht es schon da.
+        let written = self.conns[d].query_row(
+            "SELECT hlc, origin_device, value FROM sync_settings WHERE key = ?1",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        );
+        let Ok(written) = written else {
+            return false; // Entfernt, was es nie gab.
+        };
+        let best = self.settings.entry(key).or_insert_with(|| {
+            self.stats.settings += 1;
+            written.clone()
+        });
+        if written > *best {
+            self.stats.settings += 1;
+            *best = written;
+        }
         true
     }
 
@@ -1069,12 +1113,13 @@ impl Run {
         } else if self.absences && self.rng.coin() {
             *self.rng.pick(&[2, 11, 11, 12, 12, 18]).unwrap()
         } else {
-            self.rng.below(if self.sets { 21 } else { 19 })
+            self.rng.below(if self.sets { 24 } else { 19 })
         };
         self.action = action;
         match action {
             19 => self.remind(d, now),
             20 => self.import_mail(d, now),
+            21..=23 => self.change_setting(d, action, now),
             // Notiz mit 1–3 Absätzen bzw. Aufgaben.
             0 | 1 => {
                 let id = self.devs[d]
@@ -1386,7 +1431,10 @@ impl Run {
         if let Some(&seq) = pkg.covers.get(&name) {
             self.devs[d].seen = seq;
         }
-        for e in pkg.entries.iter().filter(|e| e.origin_device == name) {
+        let mut entries = pkg.entries;
+        // Einstellungen haben kein Ziel, das man löschen kann; sie prüft `check` (g).
+        entries.retain(|e| e.origin_device == name && e.kind != ChangeKind::Setting);
+        for e in &entries {
             let known = self.memory.get(&e.uid).map(|m| m.seq);
             if known.is_some_and(|s| s >= e.seq) {
                 continue;
@@ -1798,6 +1846,22 @@ impl Run {
                 }
             }
         }
+        // (g) Einstellungen: Überall gilt je Schlüssel die größte je geschriebene Fassung.
+        for (c, d) in conns.iter().zip(&self.devs) {
+            let rows: BTreeMap<String, (i64, String, String)> = c
+                .prepare("SELECT key, hlc, origin_device, value FROM sync_settings")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            if rows != self.settings {
+                self.fail(format!(
+                    "Einstellungen auf {}: {rows:?}, erwartet {:?}",
+                    d.name, self.settings
+                ));
+            }
+        }
         self.stats.r9_cases += r9.len();
         self.stats.keep_lifted += keep_lifted.len();
         self.stats.remembered += self.memory.len();
@@ -1910,6 +1974,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
                 total.keep_lifted += s.keep_lifted;
                 total.reminders += s.reminders;
                 total.mail_imports += s.mail_imports;
+                total.settings += s.settings;
                 total.set_duplicates += s.set_duplicates;
             }
             Err(_) => failed.push(seed),
@@ -1920,7 +1985,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
          {} Bearbeitungen neben anderen Köpfen, \
          {} aus altem Stand gespeichert ({} mit Fremdem, {} neu angesetzt), \
          {} Löschabfragen beantwortet, {} endgültig gelöscht, {} Versionen gemerkt, \
-         {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} doppelte Mengenschlüssel, \
+         {} R9-Fälle, {} aufgehobene Löschungen, {} Erinnerungen, {} Mail-Importe, {} Einstellungen, {} doppelte Mengenschlüssel, \
          {} Anfragen, {} vorsichtige Grabsteine, {} gleiche Werte unabhängig eingegeben",
         total.seeds,
         start.elapsed(),
@@ -1938,6 +2003,7 @@ pub fn property(name: &str, devices: usize, default_seeds: u64, mode: Mode) -> S
         total.keep_lifted,
         total.reminders,
         total.mail_imports,
+        total.settings,
         total.set_duplicates,
         total.requests,
         total.cautious_purges,

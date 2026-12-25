@@ -1,9 +1,10 @@
 //! Migration 0016: Versionen werden global eindeutig, bekommen HLC/Revision/Basis und landen
-//! im Änderungsprotokoll.
+//! im Änderungsprotokoll. Migration 0019: geteilte Einstellungen.
 
 use rusqlite::Connection;
+use serde_json::json;
 use std::time::Instant;
-use weile_core::db;
+use weile_core::{db, library, Store};
 
 /// Räumt das Temp-Verzeichnis der Testdatenbank am Testende weg.
 struct TempDir(std::path::PathBuf);
@@ -343,7 +344,8 @@ fn migration_17_keeps_log_and_accepts_deletion_kind() {
 
 #[test]
 fn migration_18_event_note_row_uid_is_required() {
-    let (c, _dir) = migrated("m18-rowuid");
+    let (mut c, _dir) = open("m18-rowuid");
+    db::migrate_to(&mut c, 18).unwrap();
     assert_eq!(db::schema_version(&c).unwrap(), 18);
     // Ein Primärschlüssel aus TEXT erlaubt in SQLite sonst NULL (mehrfach).
     assert!(c
@@ -376,4 +378,313 @@ fn migration_18_removals_are_final() {
         [&fp],
     )
     .unwrap();
+}
+
+// ------------------------------------------------------------------ 0019: geteilte Einstellungen
+
+const T0: i64 = 1_796_000_000_000;
+
+/// Bibliothek mit Schema 18 und diesen Einstellungen (Wert als Text, wie er in der Tabelle steht).
+fn library_18(path: &std::path::Path, settings: &[(&str, &str)]) {
+    let mut c = Connection::open(path).unwrap();
+    db::migrate_to(&mut c, 18).unwrap();
+    for (key, value) in settings.iter().chain(&[("libraryId", "\"lib-1\"")]) {
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            [key, value],
+        )
+        .unwrap();
+    }
+}
+
+fn dir(name: &str) -> TempDir {
+    let d = std::env::temp_dir().join(format!("weile-syncmig-{name}-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&d).unwrap();
+    TempDir(d)
+}
+
+fn opened(path: &std::path::Path, device: &str) -> Store {
+    let s = Store::open(path).unwrap().with_device(device).unwrap();
+    assert_eq!(s.sync_invariant_violations().unwrap(), Vec::<String>::new());
+    s
+}
+
+/// Rohe Zeilen `(key, value)` aus `settings` ohne die, die beim Öffnen entstehen.
+fn left_settings(path: &std::path::Path) -> Vec<(String, String)> {
+    let c = Connection::open(path).unwrap();
+    let rows = c
+        .prepare(
+            "SELECT key, value FROM settings WHERE key IN \
+             ('contextWindowHours','reminders','calendar.myEmails','unlinkedHidden') ORDER BY key",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    rows
+}
+
+const FULL_18: &[(&str, &str)] = &[
+    ("contextWindowHours", "36"),
+    ("reminders", r#"{"allDayTime":"07:30","enabled":false}"#),
+    (
+        "calendar.myEmails",
+        r#"[" Ich@Example.org","arbeit@example.org","ich@example.org",7,null,"  "]"#,
+    ),
+    (
+        "unlinkedHidden",
+        r#"{"d1":["p2","p1",3],"d2":["p1"],"d3":"p1","":["p1"]}"#,
+    ),
+];
+
+fn assert_full(s: &Store) {
+    let shared = |k: &str| s.shared_setting(k).unwrap();
+    assert_eq!(shared("contextWindowHours"), Some(json!(36)));
+    assert_eq!(shared("reminderTime"), Some(json!("07:30")));
+    assert_eq!(
+        s.my_emails().unwrap(),
+        ["arbeit@example.org", "ich@example.org"]
+    );
+    let hidden = json!({"d1": ["p1", "p2"], "d2": ["p1"]});
+    assert_eq!(json!(s.unlinked_hidden().unwrap()), hidden);
+}
+
+#[test]
+fn settings_move_to_schema_19() {
+    let d = dir("m19");
+    let path = d.0.join("voll.db");
+    library_18(&path, FULL_18);
+    {
+        // Vor der Zuordnung: ohne Gerät, `hlc` 0, je Zeile ein Eintrag.
+        let mut c = Connection::open(&path).unwrap();
+        db::migrate(&mut c).unwrap();
+        assert_eq!(db::schema_version(&c).unwrap(), 19);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_settings"), 7);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM sync_settings s JOIN sync_changes l ON l.uid = s.key
+                 WHERE l.kind = 'setting' AND s.origin_device = '' AND l.origin_device = ''
+                   AND s.hlc = 0 AND l.hlc = 0 AND s.rev = 1 AND l.rev = 1"
+            ),
+            7
+        );
+    }
+    let mut s = opened(&path, "dev-a");
+    assert_full(&s);
+    assert_eq!(s.version_vector().unwrap()["dev-a"], 7);
+    assert_eq!(
+        left_settings(&path),
+        [("reminders".to_string(), r#"{"enabled":false}"#.to_string())]
+    );
+    // Eine spätere Änderung gewinnt, auch wenn die Uhr auf 1970 steht.
+    s.set_shared_setting("contextWindowHours", &json!(12), 0)
+        .unwrap();
+    assert_eq!(
+        s.shared_setting("contextWindowHours").unwrap(),
+        Some(json!(12))
+    );
+    assert_eq!(s.sync_invariant_violations().unwrap(), Vec::<String>::new());
+
+    // Kaputte Werte werden übersprungen, die übrigen kommen trotzdem mit.
+    let long = format!("[\"{}\",\"ich@example.org\"]", "x".repeat(600));
+    let broken: &[&[(&str, &str)]] = &[
+        &[
+            ("contextWindowHours", "\"viel\""),
+            ("reminders", r#"{"allDayTime":"25:00","enabled":"ja"}"#),
+            ("calendar.myEmails", &long),
+            ("unlinkedHidden", r#"["d1"]"#),
+        ],
+        &[
+            ("contextWindowHours", "{kaputt"),
+            ("reminders", "{kaputt"),
+            ("calendar.myEmails", r#"["ich@example.org"]"#),
+            ("unlinkedHidden", "{kaputt"),
+        ],
+        &[
+            ("contextWindowHours", "1e999"),
+            ("reminders", r#"{"allDayTime":930}"#),
+            ("calendar.myEmails", r#"["ich@example.org"]"#),
+            ("unlinkedHidden", "null"),
+        ],
+    ];
+    for (i, settings) in broken.iter().enumerate() {
+        let path = d.0.join(format!("kaputt-{i}.db"));
+        library_18(&path, settings);
+        let s = opened(&path, "dev-a");
+        assert_eq!(s.my_emails().unwrap(), ["ich@example.org"], "{i}");
+        assert_eq!(s.version_vector().unwrap()["dev-a"], 1, "{i}");
+        assert_eq!(left_settings(&path), [], "{i}");
+    }
+
+    // Der andere Teil kaputt: An/aus bleibt trotzdem bzw. die Uhrzeit.
+    let path = d.0.join("halb-1.db");
+    library_18(
+        &path,
+        &[("reminders", r#"{"allDayTime":"x","enabled":false}"#)],
+    );
+    let s = opened(&path, "dev-a");
+    assert_eq!(s.shared_setting("reminderTime").unwrap(), None);
+    assert_eq!(
+        s.get_setting("reminders").unwrap(),
+        Some(json!({"enabled": false}))
+    );
+    let path = d.0.join("halb-2.db");
+    library_18(&path, &[("reminders", r#"{"allDayTime":"23:59"}"#)]);
+    let s = opened(&path, "dev-a");
+    let time = s.shared_setting("reminderTime").unwrap();
+    assert_eq!(time, Some(json!("23:59")));
+
+    // Ohne Einstellungen entsteht nichts.
+    let path = d.0.join("leer.db");
+    library_18(&path, &[]);
+    assert!(opened(&path, "dev-a").version_vector().unwrap().is_empty());
+}
+
+#[test]
+fn paired_devices_agree_after_migration() {
+    for a_first in [true, false] {
+        let d = dir("m19-paar");
+        let (pa, pb) = (d.0.join("a.db"), d.0.join("b.db"));
+        library_18(
+            &pa,
+            &[
+                ("contextWindowHours", "48"),
+                ("reminders", r#"{"allDayTime":"10:00","enabled":true}"#),
+                (
+                    "calendar.myEmails",
+                    r#"["a@example.org","beide@example.org"]"#,
+                ),
+                ("unlinkedHidden", r#"{"d1":["p1"]}"#),
+            ],
+        );
+        library_18(
+            &pb,
+            &[
+                ("reminders", r#"{"allDayTime":"07:30","enabled":false}"#),
+                (
+                    "calendar.myEmails",
+                    r#"["beide@example.org","b@example.org"]"#,
+                ),
+                ("unlinkedHidden", r#"{"d1":["p2"]}"#),
+            ],
+        );
+        let (mut a, mut b) = (opened(&pa, "dev-a"), opened(&pb, "dev-b"));
+        let sync = |from: &Store, to: &mut Store| {
+            let known = to.version_vector().unwrap();
+            let pkg = from.export_changes(&known, usize::MAX).unwrap();
+            to.import_changes(&pkg, T0).unwrap()
+        };
+        if a_first {
+            sync(&a, &mut b);
+            sync(&b, &mut a);
+        } else {
+            sync(&b, &mut a);
+            sync(&a, &mut b);
+        }
+        for s in [&a, &b] {
+            let shared = |k: &str| s.shared_setting(k).unwrap();
+            // Bei Gleichstand gilt die größere Gerätekennung.
+            assert_eq!(shared("reminderTime"), Some(json!("07:30")));
+            assert_eq!(shared("contextWindowHours"), Some(json!(48)));
+            assert_eq!(
+                s.my_emails().unwrap(),
+                ["a@example.org", "b@example.org", "beide@example.org"]
+            );
+            assert_eq!(
+                json!(s.unlinked_hidden().unwrap()),
+                json!({"d1": ["p1", "p2"]})
+            );
+            assert_eq!(s.sync_invariant_violations().unwrap(), Vec::<String>::new());
+        }
+        assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+        // An/aus bleibt je Gerät.
+        let enabled = |s: &Store| s.get_setting("reminders").unwrap().unwrap()["enabled"].clone();
+        assert_eq!((enabled(&a), enabled(&b)), (json!(true), json!(false)));
+        // Danach gewinnt, wer zuletzt ändert, auch das Gerät mit der kleineren Kennung.
+        a.set_shared_setting("reminderTime", &json!("06:00"), T0)
+            .unwrap();
+        sync(&a, &mut b);
+        assert_eq!(
+            b.shared_setting("reminderTime").unwrap(),
+            Some(json!("06:00"))
+        );
+        assert_eq!(a.sync_digest().unwrap(), b.sync_digest().unwrap());
+    }
+}
+
+/// Sicherung mit Schema 18: Zurückspielen, neue Bibliothek daraus und Beitritt behalten, was jetzt
+/// geteilt ist, obwohl `reminders` als Geräteeinstellung aus der Kopie verschwindet.
+#[test]
+fn backup_of_schema_18_keeps_shared_settings() {
+    let d = dir("m19-sicherung");
+    let mut settings = FULL_18.to_vec();
+    settings.push(("agentToken", "\"geheim-vom-alten\""));
+    let backups = d.0.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let name = "weile-2026-11-24_120000Z-manuell.db";
+    let file = backups.join(name);
+    library_18(&file, &settings);
+    {
+        // Eine ganztägige Aufgabe: heute um 07:30 fällig, um 09:00 wäre sie noch offen.
+        let c = Connection::open(&file).unwrap();
+        c.execute_batch(&format!(
+            "INSERT INTO documents (id, anchor_at, anchor_tz, created_at, updated_at) VALUES ('d', 1, 'UTC', 1, 1);
+             INSERT INTO tasks (document_id, block_id, checked, text, status, due_at, due_all_day)
+               VALUES ('d', 't', 0, 'Anrufen', 'open', {T0}, 1);"
+        ))
+        .unwrap();
+    }
+
+    // Neue Bibliothek daraus.
+    let created = d.0.join("neu");
+    library::create_from_backup(&file, &created, library::DEVICE_SETTINGS).unwrap();
+    let s = opened(&created.join(library::DB_FILE), "dev-neu");
+    assert_full(&s);
+    assert_eq!(s.get_setting("reminders").unwrap(), None);
+    assert_eq!(s.get_setting("agentToken").unwrap(), None);
+    drop(s);
+    let bytes = std::fs::read(created.join(library::DB_FILE)).unwrap();
+    let secret = b"geheim-vom-alten";
+    assert!(!bytes.windows(secret.len()).any(|w| w == secret));
+
+    // In eine laufende Bibliothek zurückgespielt.
+    let mut s = opened(&d.0.join("laufend.db"), "dev-a");
+    s.set_shared_setting("reminderTime", &json!("11:00"), T0)
+        .unwrap();
+    s.set_my_email("spaeter@example.org", true, T0).unwrap();
+    s.restore_backup(&backups, &d.0.join("cfg"), name, T0 + 1)
+        .unwrap();
+    assert_full(&s);
+    assert_eq!(
+        s.get_setting("reminders").unwrap(),
+        Some(json!({"enabled": false}))
+    );
+    assert_eq!(s.sync_invariant_violations().unwrap(), Vec::<String>::new());
+    drop(s);
+
+    // Als Schnappschuss: Geräteeinstellungen des Beitretenden bleiben, die des anderen nicht.
+    let joined = d.0.join("beitritt");
+    std::fs::create_dir_all(&joined).unwrap();
+    let db_file = joined.join(library::DB_FILE);
+    {
+        let mut own = opened(&db_file, "dev-b");
+        own.set_setting("reminders", &json!({"enabled": true}))
+            .unwrap();
+        own.set_shared_setting("reminderTime", &json!("11:00"), T0)
+            .unwrap();
+    }
+    let eight = T0 + 8 * 3_600_000;
+    library::join_from_snapshot(&file, None, &joined, &d.0.join("bk"), "dev-b", eight).unwrap();
+    let s = opened(&db_file, "dev-b");
+    assert_full(&s);
+    assert_eq!(
+        s.get_setting("reminders").unwrap(),
+        Some(json!({"enabled": true}))
+    );
+    assert_eq!(s.get_setting("agentToken").unwrap(), None);
+    // Um 07:30 hat schon das andere Gerät erinnert.
+    let nine = 9 * 3_600_000;
+    assert!(s.pending_reminders(T0 + nine, nine).unwrap().is_empty());
 }

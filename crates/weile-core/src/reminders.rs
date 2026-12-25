@@ -8,13 +8,16 @@
 
 use rusqlite::{params, Connection};
 
+use crate::sync::settings;
 use crate::Result;
 
 /// Gezeigte Erinnerungen als Liste aus [`TASK_ID`]. Sie gehört zur Datei: Sicherungen und Kopien behalten sie, wie zuvor
 /// `reminders_sent`.
 pub(crate) const SENT_KEY: &str = "remindersSent";
-/// Uhrzeit ganztägiger Aufgaben und ob überhaupt erinnert wird.
+/// Ob dieses Gerät erinnert: `{"enabled": bool}`.
 pub const SETTING: &str = "reminders";
+/// Uhrzeit ganztägiger Aufgaben, `"HH:MM"`: geteilte Einstellung (`Store::shared_setting`).
+pub const TIME_SETTING: &str = "reminderTime";
 pub const DEFAULT_ALL_DAY_TIME: &str = "09:00";
 
 /// Aufgabe und Fälligkeit; `t` hat die Spalten von `tasks` oder `reminders_sent`.
@@ -65,16 +68,10 @@ pub(crate) fn take_over_sent(conn: &Connection) -> Result<()> {
 }
 
 /// Für die Kopie, mit der ein Gerät einem Verbund beitritt: An alles, was `now` schon fällig ist, hat das andere
-/// Gerät erinnert.
+/// Gerät erinnert. Die Kopie ist schon auf dem aktuellen Schema (`db::open_copy`).
 pub(crate) fn take_over_due(copy: &Connection, now: i64) -> Result<()> {
-    let time: Option<String> = copy
-        .query_row(
-            "SELECT json_extract(value, '$.allDayTime') FROM settings WHERE key = ?1",
-            [SETTING],
-            |r| r.get(0),
-        )
-        .unwrap_or_default();
-    let offset = time.and_then(|t| parse_time(&t));
+    let time = settings::read(copy, TIME_SETTING).unwrap_or_default();
+    let offset = time.and_then(|t| parse_time(t.as_str()?));
     let offset = offset.or_else(|| parse_time(DEFAULT_ALL_DAY_TIME));
     copy.execute(
         &format!(

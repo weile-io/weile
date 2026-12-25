@@ -56,6 +56,8 @@ pub struct ImportReport {
     pub removed: Vec<SyncObject>,
     /// Ein Kalender-Abo oder eine Termin-Notiz wurde neu gespeichert oder ersetzt.
     pub calendars: bool,
+    /// Eine geteilte Einstellung wurde neu gespeichert oder ersetzt.
+    pub settings: bool,
     /// Nur [`Store::import_repair`]: Einträge jenseits des eigenen Versionsvektors, nicht
     /// eingespielt (sie kommen mit dem geordneten Paketstrom).
     pub ahead: usize,
@@ -205,6 +207,7 @@ impl Store {
                     report.applied += 1;
                     report.calendars |=
                         matches!(e.kind, ChangeKind::Calendar | ChangeKind::EventNote);
+                    report.settings |= e.kind == ChangeKind::Setting;
                 }
                 Stored::Ignored => report.ignored += 1,
             }

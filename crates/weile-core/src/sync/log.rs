@@ -33,6 +33,8 @@ pub enum ChangeKind {
     /// `sync_removals`, Kennung = Fingerabdruck.
     #[serde(rename = "device_removal")]
     DeviceRemoval,
+    /// Geteilte Einstellung (Etappe 5), Zeile in `sync_settings`, Kennung = Schlüssel.
+    Setting,
 }
 
 /// Fehler beim Lesen einer unbekannten Art aus dem Protokoll.
@@ -67,6 +69,7 @@ impl std::str::FromStr for ChangeKind {
             "reminder" => Ok(ChangeKind::Reminder),
             "attachment" => Ok(ChangeKind::Attachment),
             "device_removal" => Ok(ChangeKind::DeviceRemoval),
+            "setting" => Ok(ChangeKind::Setting),
             _ => Err(UnknownKind),
         }
     }
@@ -86,6 +89,7 @@ impl ChangeKind {
             ChangeKind::Reminder => "reminder",
             ChangeKind::Attachment => "attachment",
             ChangeKind::DeviceRemoval => "device_removal",
+            ChangeKind::Setting => "setting",
         }
     }
 
@@ -107,6 +111,7 @@ impl ChangeKind {
             ChangeKind::Calendar => "calendars",
             ChangeKind::EventNote => "event_notes",
             ChangeKind::DeviceRemoval => "sync_removals",
+            ChangeKind::Setting => "sync_settings",
             ChangeKind::MailImport | ChangeKind::Reminder | ChangeKind::Attachment => {
                 "sync_set_records"
             }
@@ -202,6 +207,7 @@ impl Store {
             ChangeKind::Calendar,
             ChangeKind::EventNote,
             ChangeKind::DeviceRemoval,
+            ChangeKind::Setting,
         ]
         .into_iter()
         .chain(super::sets::KINDS)
@@ -964,6 +970,7 @@ mod tests {
             (ChangeKind::Reminder, "reminder"),
             (ChangeKind::Attachment, "attachment"),
             (ChangeKind::DeviceRemoval, "device_removal"),
+            (ChangeKind::Setting, "setting"),
         ] {
             assert_eq!(kind.as_str(), name);
             assert_eq!(name.parse::<ChangeKind>(), Ok(kind));

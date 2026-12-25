@@ -1888,7 +1888,7 @@ fn set_reminder_settings(
     settings: reminders::Settings,
 ) -> WriteResult<reminders::Settings> {
     let mut store = db.lock()?;
-    Ok(reminders::save(&mut store, &settings)?)
+    Ok(reminders::save(&mut store, &settings, now())?)
 }
 
 /// Autostart beim Anmelden (Eintrag beim Betriebssystem).

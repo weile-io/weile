@@ -16,6 +16,8 @@ type Source = (String, String);
 const DYNAMIC: &[(&str, &str)] = &[
     ("crates/weile-core/src/backup.rs", "k"),
     ("crates/weile-core/src/backup.rs", "key"),
+    // Listen geteilter Einstellungen: Name aus einer Konstante, dahinter der Eintrag.
+    ("crates/weile-core/src/sync/settings.rs", "&key"),
     ("src-tauri/src/lib.rs", "&key"),
     ("src-tauri/src/lib.rs", "kind.setting()"),
 ];
@@ -30,6 +32,18 @@ const HELPERS: &[(&str, &str, usize)] = &[
     ("src-tauri/src/agent.rs", "flag", 0),
     ("src-tauri/src/background.rs", "flag", 0),
 ];
+
+/// Aufrufe für geteilte Einstellungen (`sync_settings`). Ihr Schlüssel muss in [`SHARED_SETTINGS`]
+/// stehen; bei `name:eintrag` zählt `name` oder `name:`.
+const SHARED_CALLS: &[&str] = &["shared_setting", "set_shared_setting"];
+
+/// Der Eintrag in [`SHARED_SETTINGS`], zu dem ein Schlüssel gehört, sonst der Schlüssel selbst.
+fn shared_base(key: &str) -> &str {
+    let Some(at) = key.find(':') else { return key };
+    let bases = [&key[..at], &key[..=at]];
+    let known = bases.into_iter().find(|b| SHARED_SETTINGS.contains(b));
+    known.unwrap_or(key)
+}
 
 /// Heißt eine Konstante so, ist ihr Wert ein Schlüssel, egal wie er benutzt wird.
 fn is_setting_const(name: &str) -> bool {
@@ -175,8 +189,9 @@ fn setting_keys(sources: &[Source]) -> Result<BTreeMap<String, String>, Vec<Stri
     for (path, text) in &sources {
         let bodies = helper_bodies(path, text);
         let settings = ["get_setting", "set_setting", "getSetting", "setSetting"].map(|c| (c, 0));
+        let shared = SHARED_CALLS.iter().map(|c| (*c, 0));
         let helpers = HELPERS.iter().filter(|h| h.0 == path).map(|h| (h.1, h.2));
-        for (call, n) in settings.into_iter().chain(helpers) {
+        for (call, n) in settings.into_iter().chain(shared).chain(helpers) {
             for (at, arg) in arguments(text, call, n) {
                 // Schnittstelle der Oberfläche: `getSetting<T>(key: string)`.
                 if arg.starts_with("key: ") || arg == "key" && path.starts_with("src/api/") {
@@ -186,12 +201,21 @@ fn setting_keys(sources: &[Source]) -> Result<BTreeMap<String, String>, Vec<Stri
                     continue;
                 }
                 let name = arg.rsplit("::").next().unwrap_or(arg);
-                if let Some(key) = literal(arg) {
-                    keys.insert(key.to_string(), path.clone());
-                } else if let Some(values) = consts.get(name) {
-                    for v in values {
-                        keys.insert(v.clone(), path.clone());
+                let mut found = |key: &str| {
+                    if !SHARED_CALLS.contains(&call) {
+                        keys.insert(key.to_string(), path.clone());
+                        return;
                     }
+                    let base = shared_base(key);
+                    if !SHARED_SETTINGS.contains(&base) {
+                        unknown.push(format!("{path}: {call}({key}) ist nicht geteilt"));
+                    }
+                    keys.insert(base.to_string(), path.clone());
+                };
+                if let Some(key) = literal(arg) {
+                    found(key);
+                } else if let Some(values) = consts.get(name) {
+                    values.iter().for_each(|v| found(v));
                 } else if !DYNAMIC.contains(&(path.as_str(), arg)) {
                     unknown.push(format!("{path}: {call}({arg})"));
                 }
@@ -266,6 +290,8 @@ fn every_setting_key_is_classified() {
         "agentToken",
         "quickNoteShortcut",
         "reminders",
+        "reminderTime",
+        "mailInbox:",
         "contextWindowHours",
         "tasks.layout",
         "graphView",
@@ -310,6 +336,27 @@ fn a_new_key_is_noticed() {
             "neu (",
         ),
         ("a.rs", "const KEY_X: &str = \"neu\";", "neu ("),
+        // Als geteilt gelesen oder geschrieben, aber nicht so eingestuft.
+        (
+            "a.rs",
+            "s.shared_setting(\"neu\")?;",
+            "a.rs: shared_setting(neu) ist nicht geteilt",
+        ),
+        (
+            "a.rs",
+            "s.set_shared_setting(\"mailInbox\", &v, now)",
+            "a.rs: set_shared_setting(mailInbox) ist nicht geteilt",
+        ),
+        (
+            "a.rs",
+            "const X: &str = \"neu:x\";\ns.set_shared_setting(X, &v, now)",
+            "a.rs: set_shared_setting(neu:x) ist nicht geteilt",
+        ),
+        (
+            "a.rs",
+            "s.set_shared_setting(&key, &v, now)",
+            "a.rs: set_shared_setting(&key)",
+        ),
         (
             "a.rs",
             "s.get_setting(&f(a, b))",
@@ -352,9 +399,13 @@ fn a_new_key_is_noticed() {
         assert_eq!(found.len(), 1, "{call}: {found:?}");
         assert!(found[0].starts_with(expected), "{call}: {found:?}");
     }
-    let known = [(
-        "a.rs".to_string(),
-        "s.get_setting(\"language\")".to_string(),
-    )];
-    assert_eq!(problems(&known), Vec::<String>::new());
+    for call in [
+        "s.get_setting(\"language\")",
+        "s.shared_setting(\"reminderTime\")",
+        "s.shared_setting(\"mailInbox:dev-a\")",
+        "s.set_shared_setting(\"calendar.myEmails:a@example.org\", &v, now)",
+    ] {
+        let known = [("a.rs".to_string(), call.to_string())];
+        assert_eq!(problems(&known), Vec::<String>::new(), "{call}");
+    }
 }

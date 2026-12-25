@@ -17,6 +17,7 @@ pub mod peers;
 pub(crate) mod record;
 pub mod review;
 pub(crate) mod sets;
+pub(crate) mod settings;
 pub(crate) mod stamp;
 pub(crate) mod tree;
 

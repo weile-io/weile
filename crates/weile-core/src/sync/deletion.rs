@@ -580,6 +580,7 @@ fn entry_target(e: &PackageEntry) -> Option<SyncObject> {
         | ChangeKind::Calendar
         | ChangeKind::EventNote
         | ChangeKind::DeviceRemoval
+        | ChangeKind::Setting
         | ChangeKind::MailImport
         | ChangeKind::Reminder
         | ChangeKind::Attachment => None,

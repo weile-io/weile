@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::PART_DIR;
-use crate::db::overwrite_deleted;
+use crate::db::open_copy;
 use crate::sync::device;
 use crate::{backup, Error, Result};
 
@@ -300,8 +300,7 @@ pub fn create_from_backup(
         std::fs::rename(&tmp, &db)?;
         backup::verify(&db)?;
         {
-            let conn = rusqlite::Connection::open(&db)?;
-            overwrite_deleted(&conn)?;
+            let conn = open_copy(&db)?;
             for key in reset_settings {
                 conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
@@ -448,6 +447,8 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "syncPaused",
     "syncPort",
     "syncName",
+    // Nur an/aus; die Uhrzeit ganztägiger Aufgaben ist geteilt (`reminderTime`).
+    "reminders",
     // Ansichten; in der Spec nicht genannt, vorläufig hier.
     "graphLocal",
     "graphView",
@@ -458,14 +459,16 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "timelineEvents",
 ];
 
-/// Einstellungen, die auf allen Geräten gleich sein sollen (Spec 5). Bisher nur benannt: Sie
-/// kommen mit dem Schnappschuss, einzeln überträgt sie erst Etappe 5.
+/// Einstellungen, die auf allen Geräten gleich sind (Spec 5). Sie stehen in `sync_settings`, nicht in
+/// `settings` ([`crate::Store::shared_setting`]).
 pub const SHARED_SETTINGS: &[&str] = &[
     "contextWindowHours",
-    "reminders",
-    // Betreffen den Inhalt der Bibliothek; in der Spec nicht genannt, vorläufig hier.
+    "reminderTime",
+    // Listen: je Eintrag ein Schlüssel, der so beginnt.
     "calendar.myEmails",
     "unlinkedHidden",
+    // Wer Mails abholt, je Gerätekennung; nicht zu verwechseln mit `mailInbox` oben.
+    "mailInbox:",
 ];
 
 /// Einstellungen, die zur Datenbankdatei gehören: Sie kommen mit dem Schnappschuss, dürfen danach
@@ -522,7 +525,7 @@ fn mirror_missing(src: &Path, dst: &Path) -> Result<()> {
 ///
 /// Ablauf: Schnappschuss neben die Datenbank kopieren und dort prüfen (`integrity_check`, Schema
 /// nicht neuer als diese Version), die bisherige Bibliothek samt Anhängen sichern (Anlass
-/// „vor-sync“, Name mit Kürzel von `device_id`), die Geräteeinstellungen des Beitretenden
+/// „vor-sync“, Name mit Kürzel von `device_id`), die Kopie auf das aktuelle Schema bringen, die Geräteeinstellungen des Beitretenden
 /// ([`DEVICE_SETTINGS`]) in die Kopie übertragen (fehlt eine dort, wird sie in der Kopie
 /// entfernt, damit Werte des Absenders nie durchsickern), die Anhänge ergänzen und zuletzt
 /// `weile.db` durch Umbenennen ersetzen. Schlägt etwas vor dem Umbenennen fehl, bleibt die
@@ -591,8 +594,7 @@ pub fn join_from_snapshot(
         }
         let joined_id;
         {
-            let copy = rusqlite::Connection::open(&tmp)?;
-            overwrite_deleted(&copy)?;
+            let copy = open_copy(&tmp)?;
             let known: bool = copy.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sync_seq WHERE origin_device = ?1)
                      OR EXISTS(SELECT 1 FROM sync_changes WHERE origin_device = ?1)",

@@ -1,0 +1,178 @@
+//! Geteilte Einstellungen (Spec 5): Was den Inhalt der Bibliothek betrifft, ist auf allen Geräten
+//! gleich. Jeder Schlüssel ist eine Zeile in `sync_settings`, protokolliert unter dem Schlüssel
+//! selbst; es gilt die mit dem höheren `(hlc, origin_device)`.
+//!
+//! Listen sind in Einträge zerlegt (ein Schlüssel je Eintrag, Wert `true`): Was zwei Geräte
+//! unabhängig ergänzen, bleibt beides. Entfernen schreibt `null`; die Zeile bleibt, sonst käme der
+//! Eintrag vom anderen Gerät zurück.
+//!
+//! Schlüssel, die diese Version nicht kennt, werden gespeichert und weitergegeben.
+
+use std::collections::BTreeMap;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+
+use super::log::{log_change, ChangeKind};
+use crate::blocks::canonical;
+use crate::{tr, Error, Result, Store};
+
+/// Eigene E-Mail-Adressen: je Adresse `calendar.myEmails:<adresse>`.
+const MY_EMAILS_KEY: &str = "calendar.myEmails";
+/// Ausgeblendete Namensvorschläge: `unlinkedHidden:<dokument>:<person>`.
+const UNLINKED_HIDDEN_KEY: &str = "unlinkedHidden";
+/// Wer Mails abholt: `mailInbox:<gerätekennung>`. Mit Doppelpunkt, denn `mailInbox` allein ist die
+/// Geräteeinstellung mit den Zugangsdaten.
+const MAIL_DEVICES_KEY: &str = "mailInbox:";
+
+/// So viele Zeichen darf ein Schlüssel haben …
+const MAX_KEY: usize = 512;
+/// … und so viele Bytes ein Wert.
+const MAX_VALUE: usize = 64 * 1024;
+
+/// Prüft Schlüssel und Wert, eigene wie fremde: Was hier durchgeht, nimmt jede Gegenstelle an.
+pub(crate) fn check(key: &str, value: &str) -> Result<()> {
+    if !(1..=MAX_KEY).contains(&key.chars().count()) {
+        return Err(Error::Invalid(tr!(
+            "Einstellung: Der Schlüssel muss 1 bis {MAX_KEY} Zeichen haben",
+            "Setting: the key must have 1 to {MAX_KEY} characters"
+        )));
+    }
+    if value.len() > MAX_VALUE || serde_json::from_str::<Value>(value).is_err() {
+        return Err(Error::Invalid(tr!(
+            "Einstellung {}: Der Wert ist kein JSON oder zu groß",
+            "Setting {}: the value is not JSON or too large",
+            key
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_email(address: &str) -> String {
+    address.trim().to_lowercase()
+}
+
+/// Gespeicherter Wert als Text, auch `null`.
+fn stored(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM sync_settings WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Wert einer geteilten Einstellung; `None`, wenn es sie nicht gibt oder sie entfernt ist.
+pub(crate) fn read(conn: &Connection, key: &str) -> Result<Option<Value>> {
+    let value = stored(conn, key)?
+        .map(|v| serde_json::from_str(&v))
+        .transpose()?;
+    Ok(value.filter(|v: &Value| !v.is_null()))
+}
+
+impl Store {
+    pub fn shared_setting(&self, key: &str) -> Result<Option<Value>> {
+        read(&self.conn, key)
+    }
+
+    /// Setzt eine geteilte Einstellung; `null` entfernt sie. Gilt der Wert schon, wird nichts
+    /// geschrieben: Sonst verdrängte er eine Änderung, die noch vom anderen Gerät unterwegs ist.
+    pub fn set_shared_setting(&mut self, key: &str, value: &Value, now: i64) -> Result<()> {
+        let text = canonical(value);
+        check(key, &text)?;
+        let tx = self.conn.transaction()?;
+        if read(&tx, key)?.as_ref().unwrap_or(&Value::Null) == value {
+            return Ok(());
+        }
+        let hlc = self.stamper.next(now);
+        let device = self.stamper.device();
+        let rev: i64 = tx.query_row(
+            "INSERT INTO sync_settings (key, value, origin_device, hlc, rev)
+             VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+               origin_device = excluded.origin_device, hlc = excluded.hlc, rev = rev + 1
+             RETURNING rev",
+            params![key, text, device, hlc],
+            |r| r.get(0),
+        )?;
+        log_change(&tx, device, ChangeKind::Setting, key, rev, hlc)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Schlüssel (ohne `prefix`) und Werte aller Einstellungen, die mit `prefix` beginnen, sortiert;
+    /// ohne entfernte.
+    fn shared_entries(&self, prefix: &str) -> Result<Vec<(String, Value)>> {
+        let mut st = self.conn.prepare(
+            "SELECT substr(key, length(?1) + 1), value FROM sync_settings
+             WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+        )?;
+        let rows = st.query_map([prefix], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (key, value) = row?;
+            let value: Value = serde_json::from_str(&value)?;
+            if !value.is_null() {
+                out.push((key, value));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Einträge einer Liste: die Schlüssel mit dem Wert `true`.
+    fn shared_list(&self, prefix: &str) -> Result<Vec<String>> {
+        let all = self.shared_entries(prefix)?.into_iter();
+        Ok(all
+            .filter(|(_, v)| *v == Value::Bool(true))
+            .map(|(k, _)| k)
+            .collect())
+    }
+
+    /// Eigene E-Mail-Adressen, klein geschrieben und sortiert.
+    pub fn my_emails(&self) -> Result<Vec<String>> {
+        self.shared_list(&format!("{MY_EMAILS_KEY}:"))
+    }
+
+    /// Ergänzt oder entfernt eine eigene Adresse; Groß-/Kleinschreibung ist egal.
+    pub fn set_my_email(&mut self, address: &str, mine: bool, now: i64) -> Result<()> {
+        let address = normalize_email(address);
+        if address.is_empty() {
+            return Err(Error::Invalid(tr!("Adresse fehlt", "Address missing")));
+        }
+        let value = if mine { Value::Bool(true) } else { Value::Null };
+        let key = format!("{MY_EMAILS_KEY}:{address}");
+        self.set_shared_setting(&key, &value, now)
+    }
+
+    /// Ausgeblendete Namensvorschläge: Dokument → Personen.
+    pub fn unlinked_hidden(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for entry in self.shared_list(&format!("{UNLINKED_HIDDEN_KEY}:"))? {
+            if let Some((document, person)) = entry.split_once(':') {
+                let people = out.entry(document.to_string()).or_default();
+                people.push(person.to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Blendet den Vorschlag, `person` in `document` zu verknüpfen, aus.
+    pub fn hide_unlinked(&mut self, document: &str, person: &str, now: i64) -> Result<()> {
+        // Am ersten Doppelpunkt trennt `unlinked_hidden`.
+        if document.is_empty() || document.contains(':') || person.is_empty() {
+            return Err(Error::Invalid(tr!(
+                "Kennung des Dokuments oder der Person fehlt oder ist ungültig",
+                "The document or person ID is missing or invalid"
+            )));
+        }
+        let key = format!("{UNLINKED_HIDDEN_KEY}:{document}:{person}");
+        self.set_shared_setting(&key, &Value::Bool(true), now)
+    }
+
+    /// Je Gerät (Kennung), ob es den Mail-Eingang abholt.
+    pub fn mail_devices(&self) -> Result<BTreeMap<String, bool>> {
+        let all = self.shared_entries(MAIL_DEVICES_KEY)?.into_iter();
+        Ok(all.filter_map(|(k, v)| Some((k, v.as_bool()?))).collect())
+    }
+}

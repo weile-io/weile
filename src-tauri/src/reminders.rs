@@ -15,9 +15,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use weile_core::tr;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
-use weile_core::reminders::{parse_time, DEFAULT_ALL_DAY_TIME, SETTING};
+use weile_core::reminders::{parse_time, DEFAULT_ALL_DAY_TIME, SETTING, TIME_SETTING};
 use weile_core::{blocks::truncate, Store, Task};
 
 use crate::sync::SyncStatus;
@@ -54,16 +55,24 @@ impl Default for Settings {
 }
 
 pub fn load(store: &Store) -> Settings {
-    store
-        .get_setting(SETTING)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_value::<Settings>(v).ok())
-        .filter(|s| parse_time(&s.all_day_time).is_some())
-        .unwrap_or_default()
+    let enabled = store.get_setting(SETTING).ok().flatten();
+    let time = store.shared_setting(TIME_SETTING).ok().flatten();
+    let default = Settings::default();
+    Settings {
+        enabled: enabled
+            .and_then(|v| v["enabled"].as_bool())
+            .unwrap_or(default.enabled),
+        all_day_time: time
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|t| parse_time(t).is_some())
+            .unwrap_or(default.all_day_time),
+    }
 }
 
-pub fn save(store: &mut Store, settings: &Settings) -> Result<Settings, String> {
+/// Speichert an/aus für dieses Gerät und die Uhrzeit für alle. Die Uhrzeit nur, wenn sie sich
+/// ändert: Wer an- oder ausschaltet, soll keine verdrängen, die gerade vom anderen Gerät unterwegs
+/// ist.
+pub fn save(store: &mut Store, settings: &Settings, now: i64) -> Result<Settings, String> {
     let ms = parse_time(&settings.all_day_time).ok_or_else(|| {
         tr!(
             "Ungültige Uhrzeit: {}",
@@ -75,9 +84,13 @@ pub fn save(store: &mut Store, settings: &Settings) -> Result<Settings, String> 
         enabled: settings.enabled,
         all_day_time: format!("{:02}:{:02}", ms / 3_600_000, ms / 60_000 % 60),
     };
-    let value = serde_json::to_value(&clean).map_err(|e| e.to_string())?;
+    if clean.all_day_time != load(store).all_day_time {
+        store
+            .set_shared_setting(TIME_SETTING, &json!(clean.all_day_time), now)
+            .map_err(|e| e.to_string())?;
+    }
     store
-        .set_setting(SETTING, &value)
+        .set_setting(SETTING, &json!({"enabled": clean.enabled}))
         .map_err(|e| e.to_string())?;
     Ok(clean)
 }
@@ -322,32 +335,46 @@ mod tests {
     fn settings_default_roundtrip_and_validation() {
         let mut store = Store::open_in_memory().unwrap();
         assert_eq!(load(&store), Settings::default());
+        // Nur an/aus geändert: Die Uhrzeit bleibt ungeschrieben.
+        let off = Settings {
+            enabled: false,
+            ..Settings::default()
+        };
+        save(&mut store, &off, 1).unwrap();
+        assert_eq!(load(&store), off);
+        assert_eq!(store.shared_setting(TIME_SETTING).unwrap(), None);
         let saved = save(
             &mut store,
             &Settings {
                 enabled: false,
                 all_day_time: "7:5".into(),
             },
+            2,
         )
         .unwrap();
         assert_eq!(saved.all_day_time, "07:05");
         assert_eq!(load(&store), saved);
+        // Getrennt gespeichert: an/aus hier, die Uhrzeit für alle Geräte.
+        let own = store.get_setting(SETTING).unwrap();
+        assert_eq!(own, Some(json!({"enabled": false})));
+        let time = store.shared_setting(TIME_SETTING).unwrap();
+        assert_eq!(time, Some(json!("07:05")));
         assert!(save(
             &mut store,
             &Settings {
                 enabled: true,
                 all_day_time: "25:00".into()
-            }
+            },
+            3
         )
         .is_err());
         assert_eq!(load(&store), saved, "ungültiges wird nicht gespeichert");
-        // Kaputter Wert in der DB → Standard.
+        // Kaputter Wert in der DB → Standard, je für sich.
         store
-            .set_setting(
-                SETTING,
-                &serde_json::json!({"enabled": true, "allDayTime": "x"}),
-            )
+            .set_shared_setting(TIME_SETTING, &json!("x"), 4)
             .unwrap();
+        assert_eq!(load(&store), off);
+        store.set_setting(SETTING, &json!({"enabled": 1})).unwrap();
         assert_eq!(load(&store), Settings::default());
     }
 

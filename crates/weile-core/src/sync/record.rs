@@ -133,6 +133,8 @@ pub(crate) fn columns(kind: ChangeKind) -> &'static [(&'static str, Col)] {
         ],
         // Entfernen eines Geräteschlüssels; der Fingerabdruck steht als `uid` im Eintrag.
         ChangeKind::DeviceRemoval => &[("device_id", Text), ("removed", Int)],
+        // Geteilte Einstellung: JSON als Text; der Schlüssel steht als `uid` im Eintrag.
+        ChangeKind::Setting => &[("value", Text)],
     }
 }
 
@@ -142,6 +144,7 @@ pub(crate) fn uid_column(kind: ChangeKind) -> &'static str {
         ChangeKind::Calendar => "id",
         ChangeKind::EventNote => "row_uid",
         ChangeKind::DeviceRemoval => "fingerprint",
+        ChangeKind::Setting => "key",
         _ => "uid",
     }
 }
@@ -161,7 +164,7 @@ fn object_columns(kind: ChangeKind) -> &'static [&'static str] {
         // `created_at` legt fest, welches von mehreren Abos derselben Adresse kanonisch ist.
         ChangeKind::Calendar => &["created_at"],
         // Die ganze Zeile wird ersetzt (wer zuletzt entschieden hat, gilt).
-        ChangeKind::DeviceRemoval => &[],
+        ChangeKind::DeviceRemoval | ChangeKind::Setting => &[],
         // Löschdatensätze, Termin-Notizen und Mengen sind unveränderlich.
         ChangeKind::Deletion
         | ChangeKind::EventNote
@@ -337,6 +340,10 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
         ChangeKind::DeviceRemoval => {
             crate::sync::peers::check_foreign_removal(&e.uid, &e.origin_device, obj)?
         }
+        ChangeKind::Setting => {
+            let value = obj.get("value").and_then(Value::as_str);
+            super::settings::check(&e.uid, value.unwrap_or_default())?
+        }
         _ => {}
     }
     let table = e.kind.table();
@@ -354,14 +361,25 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
     let names: Vec<&str> = cols.iter().map(|(n, _)| *n).collect();
     // Neuer als der vorhandene Stand? Versionen ersetzen nach Revision, ein Kalender-Abo und ein
     // Entfernen-Datensatz nach `(hlc, origin_device)` (gleiche Kennung: höherer Stempel gewinnt,
-    // Regel 4.11).
-    let order = existing.as_ref().map(|(rev, hlc, origin)| match e.kind {
-        ChangeKind::Calendar | ChangeKind::DeviceRemoval => {
+    // Regel 4.11), eine Einstellung ebenso.
+    let mut order = existing.as_ref().map(|(rev, hlc, origin)| match e.kind {
+        ChangeKind::Calendar | ChangeKind::DeviceRemoval | ChangeKind::Setting => {
             (e.hlc, e.origin_device.as_str()).cmp(&(*hlc, origin.as_str()))
         }
         _ if with_rev => e.rev.cmp(rev),
         _ => std::cmp::Ordering::Equal,
     });
+    // Derselbe Stempel mit anderem Wert ist ein beschädigter Stand. Der Text entscheidet, damit die
+    // Reparatur beide Geräte auf denselben Wert bringt.
+    if e.kind == ChangeKind::Setting && order == Some(std::cmp::Ordering::Equal) {
+        let old: String = tx.query_row(
+            "SELECT value FROM sync_settings WHERE key = ?1",
+            [&e.uid],
+            |r| r.get(0),
+        )?;
+        let new = obj.get("value").and_then(Value::as_str);
+        order = new.map(|new| new.cmp(old.as_str()));
+    }
     let stored = match order {
         None => {
             let mut all: Vec<&str> = names.clone();
@@ -475,6 +493,7 @@ pub(crate) fn affected_targets(entries: &[PackageEntry]) -> (BTreeSet<String>, B
             // Mengen ändern keinen Dokument- oder Personenstand.
             ChangeKind::Calendar
             | ChangeKind::DeviceRemoval
+            | ChangeKind::Setting
             | ChangeKind::EventNote
             | ChangeKind::MailImport
             | ChangeKind::Reminder
