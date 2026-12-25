@@ -269,7 +269,7 @@ async fn info<R: Runtime>(app: &AppHandle<R>) -> Result<Info, String> {
 
 // ------------------------------------------------------------------------------ Andere Geräte
 
-/// Gibt es den Abgleich? In PROD nicht: Dann geht der Mail-Eingang nur dieses Gerät etwas an.
+/// Gibt es den Abgleich? Ohne ihn geht der Mail-Eingang nur dieses Gerät etwas an.
 fn shared<R: Runtime>(app: &AppHandle<R>) -> bool {
     Env::of(app.config()).sync_available()
 }

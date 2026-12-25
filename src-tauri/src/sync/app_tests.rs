@@ -154,6 +154,7 @@ fn app_with(env: Env, net: Net) -> App {
             Env::Dev => "io.weile.desktop.dev",
             Env::Test => "io.weile.desktop.test",
             Env::Prod => "io.weile.desktop",
+            Env::NoSync => "io.weile.desktop.nosync",
         }
         .into();
         let app = mock_builder()
@@ -1089,12 +1090,12 @@ async fn the_main_window_learns_of_a_window_opened_elsewhere() {
     assert_eq!(*heard.lock().unwrap(), ["abd"]);
 }
 
-/// In PROD gibt es keine Wahl zwischen Fassungen: Dort sagt `sync_replaced`, was ersetzt wurde, sonst nichts.
+/// Ohne Abgleich gibt es keine Wahl zwischen Fassungen: Dort sagt `sync_replaced`, was ersetzt wurde, sonst nichts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn without_a_choice_replaced_versions_are_named() {
     use serde_json::json;
     let _one = mail::ONE_TEST.lock().await;
-    for env in [Env::Prod, Env::Test] {
+    for env in [Env::NoSync, Env::Prod] {
         let b = app_with(env, local());
         let library = Some(b.generation());
         let args = json!({"tz": TZ, "title": "Alt"});
@@ -1120,7 +1121,7 @@ async fn without_a_choice_replaced_versions_are_named() {
         let replaced = b.invoke("sync_replaced", json!({"id": id}), None).unwrap();
         let shown = b.invoke("sync_conflicts", json!({"objectId": id}), None);
         let shown = shown.unwrap().as_array().unwrap().len();
-        if env == Env::Test {
+        if env == Env::Prod {
             assert_eq!((replaced, shown), (json!([]), 2));
             continue;
         }
@@ -1140,7 +1141,7 @@ fn a_line_that_stays_was_not_replaced() {
     use serde_json::json;
     for edit_first in [true, false] {
         let lines = json!([para("a", "eins"), para("b", "zwei"), para("c", "drei")]);
-        let x = shared_in(Env::Prod, lines);
+        let x = shared_in(Env::NoSync, lines);
         let loaded = x.load();
         let structure = &loaded["heads"]["structure"];
         let edit = || {
@@ -1190,10 +1191,10 @@ fn decide(
     assert!(events.lock().unwrap().starts_with(&want), "{events:?}");
 }
 
-/// In PROD gibt es nichts zu entscheiden; woher Übernommenes kam, erfährt die Notiz trotzdem.
+/// Ohne Abgleich gibt es nichts zu entscheiden; woher Übernommenes kam, erfährt die Notiz trotzdem.
 #[test]
-fn prod_shows_no_conflicts_but_names_the_other_window() {
-    let x = shared_in(Env::Prod, serde_json::json!([para("a", "eins")]));
+fn without_sync_no_conflicts_but_the_other_window_is_named() {
+    let x = shared_in(Env::NoSync, serde_json::json!([para("a", "eins")]));
     let loaded = x.load();
     for s in ["Fenster zwei", "Fenster eins"] {
         let sent = serde_json::json!([para("a", s)]);
@@ -2665,11 +2666,11 @@ async fn saving_and_removing_keep_the_own_entry() {
     );
 }
 
-/// In PROD gibt es keinen Abgleich: Nichts wird festgehalten, nichts von selbst ausgeschaltet.
+/// Ohne Abgleich: Nichts wird festgehalten, nichts von selbst ausgeschaltet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn prod_fetches_as_before() {
+async fn without_sync_it_fetches_as_before() {
     let _one = mail::ONE_TEST.lock().await;
-    let b = inbox(app_with(Env::Prod, local()));
+    let b = inbox(app_with(Env::NoSync, local()));
     let own = || fetches(&b.app.store(), &b.device());
     b.save(true, &[]);
     assert_eq!((own(), b.enabled()), (None, true));

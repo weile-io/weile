@@ -26,9 +26,10 @@ beitritt.
 
 ## Teil A: Vorbereiten
 
-### Zuerst lesen: nur mit einer Testbibliothek
+### Zuerst lesen: am besten mit einer Testbibliothek
 
-**Nimm nie deine echte Bibliothek.** Drei Gründe:
+**Empfohlen ist der TEST-Build mit einer eigenen Testbibliothek.** Willst du trotzdem mit der normalen App und deinen echten Notizen
+testen, lies zuerst „In PROD testen“ weiter unten. Drei Gründe dagegen:
 
 1. Auf echten Rechnern ist das gleichzeitige Bearbeiten noch nie gelaufen. Genau das prüfst du hier.
 2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 19 (mit Etappe 4: 18). Weile 0.2.0 und ältere können sie
@@ -42,8 +43,8 @@ echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
 
 - Öffne in „Weile Test“ unter „Speicherort“ **nie** den Ordner deiner echten Bibliothek.
 - Benutze für diesen Test **nicht** die Scripts zum Selbstbauen (`scripts/macos-build-from-source.sh`
-  und `scripts/windows-build-from-source.ps1`). Sie bauen die PROD-Version: Darin gibt es keinen
-  Sync, und sie öffnet deine **echte** Bibliothek und hebt sie auf das neue Schema.
+  und `scripts/windows-build-from-source.ps1`). Sie bauen die PROD-Version: Sie öffnet deine **echte**
+  Bibliothek und hebt sie auf das neue Schema.
 
 ### TEST-Build besorgen
 
@@ -129,6 +130,89 @@ um:
 - Mac: `~/Library/Application Support/io.weile.desktop.test`
 
 **Vergewissere dich, dass der Name auf `.test` endet.** Ohne diese Endung ist es deine echte Bibliothek.
+
+### In PROD testen
+
+Der Sync ist auch in der normalen App („Weile“) da, ausgeschaltet, bis du ihn einschaltest. Der sichere Weg bleibt der
+TEST-Build: Er enthält denselben Sync und zeigt dieselben Fehler, ohne deine Notizen zu berühren. Willst du trotzdem gleich
+in PROD testen, gilt dieser Abschnitt statt „TEST-Build besorgen“ und „Frisch anfangen“.
+
+**Das ist anders als mit einer Testbibliothek:**
+
+- **Die Notizen auf dem Gerät, das beitritt (hier das MacBook), werden ersetzt.** Sie stehen danach nur noch in der Sicherung.
+  Was es nur dort gibt und bleiben soll, überträgst du vorher auf den PC. Hat das MacBook die wichtigeren Notizen, vertausche
+  in der ganzen Anleitung die Rollen.
+- **Schon der erste Start stellt die Bibliothek auf Schema 19 um,** auch wenn du den Sync nie einschaltest. Ältere Versionen
+  öffnen sie dann nicht mehr.
+- Fehler und Löschungen kommen auf dem anderen Gerät genauso an. Der Sync ist keine Sicherung.
+
+**1. Vorher sichern, auf beiden Geräten, bevor du die neue Version startest.** Beende Weile ganz (am Mac `⌘` + `Q`, unter
+Windows über das Symbol neben der Uhr → „Beenden“). Kopiere dann den ganzen Ordner und die bisherige App:
+
+Mac (Terminal):
+
+```bash
+mkdir ~/weile-vor-sync
+ditto "$HOME/Library/Application Support/io.weile.desktop" ~/weile-vor-sync/bibliothek
+ditto "$HOME/Applications/Weile.app" ~/weile-vor-sync/Weile.app   # oder /Applications/Weile.app
+```
+
+Windows (PowerShell):
+
+```powershell
+mkdir "$env:USERPROFILE\weile-vor-sync"
+Copy-Item -Recurse "$env:APPDATA\io.weile.desktop" "$env:USERPROFILE\weile-vor-sync\bibliothek"
+Copy-Item "$env:USERPROFILE\weile-src\.installers\Weile-current-setup.exe" "$env:USERPROFILE\weile-vor-sync\Weile-alt-setup.exe"
+```
+
+- Hast du Weile unter Windows nicht mit dem Script gebaut, fehlt die letzte Datei. Lege dann den Installer, mit dem du es
+  installiert hast, selbst in den Ordner.
+- Nennt „…“ → „Speicherort“ einen anderen Ordner, kopiere auch diesen; dort liegt dann die Bibliothek.
+- Sieh nach, dass in der Kopie `weile.db` und, falls du Anhänge hast, `attachments` liegen.
+- Die Kopie der **App** ist wichtig: Einen fertigen Installer für 0.2.0 gibt es auf GitHub nicht, und „0.2.0“ steht auch in
+  allen späteren Ständen, obwohl sie verschiedene Datenbanken schreiben. Nur die App, die du bisher benutzt hast, passt
+  sicher zu deiner Kopie.
+
+**2. PROD-Build besorgen, auf beiden Geräten denselben Stand.** Eines von beiden:
+
+- **Fertige Installer:** wie unter „TEST-Build besorgen“, Weg 1, aber „Umgebung“ auf `prod`. Die Dateien heißen
+  `weile-prod-Windows` und `weile-prod-macOS`. Ein Release entsteht dabei nicht.
+- **Selbst bauen:** mit `scripts/macos-build-from-source.sh` und `scripts/windows-build-from-source.ps1` (README, „Building from
+  source“). Sie bauen PROD aus `main`, installieren und starten es. Einen anderen Zweig nehmen sie mit `--ref ZWEIG` am Mac und
+  `-Ref ZWEIG` unter Windows.
+
+**3. Was du in den Schritten anders machst:**
+
+- Statt „Weile Test“, `weile-test.exe` und „Weile (TEST)“ steht überall „Weile“, `weile.exe` und „Weile“. Der Ordner heißt
+  `io.weile.desktop`, ohne `.test`; benenne ihn **nicht** um.
+- Mach den **kurzen Durchgang** (★) und **lass die Schritte 9, 31, 32 und 33 weg:** Sie ändern deine Sicherungsordner, spielen
+  eine Sicherung zurück oder verschieben die Bibliothek.
+- Schritt 10: Es steht deine wirkliche Zahl von Notizen da. Stimmt die **Richtung** nicht, brich ab.
+- Schritt 16: Lösche nur die beiden dafür angelegten Notizen endgültig.
+- Schritt 22: Holt dein Weile schon Mails aus einem echten Postfach ab, lass ihn weg.
+- Danach aufräumen: nur die Testnotizen löschen. Den Ordner `io.weile.desktop` und die Einträge im Schlüsselbund lässt du.
+  `weile-vor-sync` behältst du, bis alles einige Wochen gut lief.
+
+**Zurück zur bisherigen Version.** Immer auf **beiden** Geräten, sonst passen sie nicht mehr zusammen. Alles, was du seit der Kopie
+geschrieben hast, fehlt dann; hebe die neue Bibliothek deshalb auf:
+
+1. Notizen, die du noch brauchst, vorher als Text herauskopieren. Weile auf beiden Geräten ganz beenden.
+2. Den Ordner `io.weile.desktop` in `io.weile.desktop-schema19` umbenennen und die Kopie `bibliothek` an seine Stelle legen, mit dem
+   Namen `io.weile.desktop`. Lag die Bibliothek an einem anderen Speicherort, dort genauso.
+3. Die alte App zurückholen: am Mac `Weile.app` aus `weile-vor-sync` an den alten Platz legen, unter Windows `Weile-alt-setup.exe`
+   ausführen. Erst dann starten.
+
+**Kopie vergessen?** Weile legt vor der Umstellung selbst eine Sicherung an, `weile-…-vor-migration….db` im Ordner für die Backups. Sie
+bleibt mindestens 30 Tage. Beende Weile, nimm im Ordner der Bibliothek `weile.db`, `weile.db-wal` und `weile.db-shm` heraus (aufheben)
+und lege eine Kopie der Sicherung als `weile.db` hinein. `attachments` bleibt, wo es ist. Die alte App brauchst du auch hier.
+
+**Alte App nicht mehr da?** Dann musst du sie bauen, und zwar passend zum alten Schema. In einem eigenen Klon `git checkout 0a2fb22`
+(Version 0.2.0, Schema 11), `ec35aaa` (Stand vom 21.12.2026, Schema 15) oder `11698ee` (24.12.2026, Schema 18), danach `npm ci` und
+`npx tauri build --config src-tauri/tauri.prod.conf.json`. Kennt der gebaute Stand das Schema nicht, sagt er es beim Start und ändert
+nichts; ein neuerer der drei öffnet auch eine ältere Bibliothek.
+
+Nachgestellt ist der Rückweg mit dem Datenbank-Teil beider alten Stände unter Linux: Die Kopie und auch die Sicherung „vor
+Migration“ ließen sich öffnen, die umgestellte Bibliothek nicht. Mit der ganzen App auf Windows und macOS ist er **nicht** ausprobiert.
 
 ### Testnotizen anlegen
 

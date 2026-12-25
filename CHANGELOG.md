@@ -61,9 +61,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   is new enough for the chosen source (the `rust-version` of the dependencies, via `cargo metadata`)
   and say `rustup update stable` instead of failing in the middle of the build.
 
-- **Sync between your own computers, only in DEV and TEST builds.** In the normal app (PROD) there is
-  still no sync: no menu item, and nothing listens on the network, until it has been tested on real
-  Windows and macOS computers. In test builds, two computers on the same network find each other,
+- **Sync between your own computers** ("…" → "Sync"), off until you turn it on; before that nothing listens on the network. It
+  is new and not tested on real Windows and macOS computers yet, so make a backup on both first. Two computers on the same network find each other,
   pair with a six-digit code, and then keep one library in step, directly and encrypted, without a server. The computer
   that joins takes over the other one's library; its own is backed up first ("before sync"). There
   is a view "Sync" with the state, a full check with repair, pause, remove and leave, and an icon in
@@ -78,7 +77,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   time for all-day tasks, your own email addresses and hidden name suggestions. If you turn on the mail inbox while another
   device already fetches, Weile asks whether this one should take over, and the other one says that it stopped; server and
   password never leave the device. Update both devices before editing the same note on both, and do not pair a device anew while
-  their versions differ. Not tested on real devices yet; checklist: docs/SYNC_TESTING.md.
+  their versions differ. Checklist: docs/SYNC_TESTING.md.
 - **Several notes for one calendar event:** each of them now says so and links to the others.
 - **Preparation for sync:** versions are now unique across devices (device ID, clock, change
   log); no visible change. The library is upgraded to database schema 16.
@@ -90,7 +89,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   pair with a six-digit code, connect over an encrypted connection (TLS 1.3, pinned keys), join by
   snapshot, transfer attachments and check each other with repair (tested over `127.0.0.1` only).
   Calendar subscriptions, event notes, mail imports and attachment records now
-  take part in the sync log. In the normal app nothing of this is visible and nothing listens. The
+  take part in the sync log. Nothing listens until sync is turned on. The
   library is upgraded to database schema 18.
 
 ### Changed
@@ -121,7 +120,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **A new note with nothing but an embedded picture, video or file** (a web address instead of an uploaded file) and no
   title counted as empty: Weile threw it away when it was closed or at the next start.
 - **Weile could refuse to quit** if some text was not saved and the terminal it was started from had been closed.
-- **A note could no longer be opened after syncing** (DEV and TEST builds only), and the whole window stayed empty. It
+- **A note could no longer be opened after syncing** (only builds with sync), and the whole window stayed empty. It
   happened when a line became a table, a picture, a divider or code on one device while text or a tag was added to it on
   the other. Weile now shows one version and offers the other as a whole. The update repairs most
   blocks of this kind that a library already contains. A block that still cannot be shown appears as a paragraph with its text, also in the

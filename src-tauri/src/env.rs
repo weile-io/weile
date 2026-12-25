@@ -17,13 +17,22 @@ pub enum Env {
     Dev,
     Test,
     Prod,
+    /// Nur in Tests: eine Umgebung ohne Abgleich ([`Env::sync_available`]).
+    #[cfg(test)]
+    NoSync,
 }
 
 const DEV_SUFFIX: &str = ".dev";
 const TEST_SUFFIX: &str = ".test";
+#[cfg(test)]
+pub const NO_SYNC_SUFFIX: &str = ".nosync";
 
 impl Env {
     pub fn of(config: &Config) -> Self {
+        #[cfg(test)]
+        if config.identifier.ends_with(NO_SYNC_SUFFIX) {
+            return Env::NoSync;
+        }
         if config.identifier.ends_with(DEV_SUFFIX) {
             Env::Dev
         } else if config.identifier.ends_with(TEST_SUFFIX) {
@@ -39,6 +48,8 @@ impl Env {
             Env::Dev => Some("DEV"),
             Env::Test => Some("TEST"),
             Env::Prod => None,
+            #[cfg(test)]
+            Env::NoSync => None,
         }
     }
 
@@ -48,6 +59,8 @@ impl Env {
             Env::Prod => 47_321,
             Env::Test => 47_322,
             Env::Dev => 47_323,
+            #[cfg(test)]
+            Env::NoSync => 47_324,
         }
     }
 
@@ -57,13 +70,20 @@ impl Env {
             Env::Prod => 47_331,
             Env::Test => 47_332,
             Env::Dev => 47_333,
+            #[cfg(test)]
+            Env::NoSync => 47_334,
         }
     }
 
-    /// Gibt es den Abgleich in dieser Umgebung? In PROD erst, wenn der Test mit echten
-    /// Geräten (`docs/SYNC_TESTING.md`) bestanden ist.
+    /// Gibt es den Abgleich in dieser Umgebung? Inzwischen in jeder; eingeschaltet wird er immer von Hand.
+    /// Der Schalter bleibt: Zeigt der Test mit echten Geräten (`docs/SYNC_TESTING.md`) etwas Ernstes, lässt sich der
+    /// Abgleich in PROD hier wieder herausnehmen.
     pub fn sync_available(self) -> bool {
-        self != Env::Prod
+        match self {
+            Env::Dev | Env::Test | Env::Prod => true,
+            #[cfg(test)]
+            Env::NoSync => false,
+        }
     }
 }
 
@@ -155,6 +175,6 @@ mod tests {
         assert_eq!(ports, [47_331, 47_332, 47_333]);
         let agent = all.map(Env::default_agent_port);
         assert!(ports.iter().all(|p| !agent.contains(p)));
-        assert_eq!(all.map(Env::sync_available), [false, true, true]);
+        assert_eq!(all.map(Env::sync_available), [true, true, true]);
     }
 }

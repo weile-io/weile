@@ -1052,7 +1052,7 @@ describe('Kein Aufwand ohne Konflikt', () => {
     expect([before, asked.mock.calls.length]).toEqual([1, 1]);
   });
 
-  it('in PROD bleibt alles weg', async () => {
+  it('ohne Abgleich bleibt alles weg', async () => {
     const id = await note(api, [p('a')]);
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     api.putSync(syncStatus({ available: false }));

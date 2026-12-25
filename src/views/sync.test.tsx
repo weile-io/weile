@@ -46,9 +46,9 @@ describe('Ansicht „Sync“', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('warnt immer, dass es eine Testversion ist', async () => {
+  it('sagt immer, dass der Sync neu ist', async () => {
     const { api } = await show(syncOff());
-    const text = 'Testversion: Probiere den Sync nur mit einer Testbibliothek aus, nicht mit deinen echten Notizen.';
+    const text = 'Der Sync ist neu und auf echten Geräten noch kaum erprobt. Mach vorher auf beiden Geräten eine Sicherung unter „Backups“.';
     expect(screen.getByRole('note')).toHaveTextContent(text);
     await act(async () => api.putSync(syncStatus({ peers: [synced()] })));
     expect(screen.getByRole('note')).toHaveTextContent(text);

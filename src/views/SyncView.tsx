@@ -108,7 +108,7 @@ export function SyncView({ api, now = Date.now, onConnect = () => {}, onOpenConf
     <>
       <p className="wl-notice wl-sync__test" role="note">
         <span>
-          {t('Testversion: Probiere den Sync nur mit einer Testbibliothek aus, nicht mit deinen echten Notizen.')}
+          {t('Der Sync ist neu und auf echten Geräten noch kaum erprobt. Mach vorher auf beiden Geräten eine Sicherung unter „Backups“.')}
         </span>
       </p>
       <p className={`wl-sync__line wl-sync__line--${line.kind}`}>
@@ -897,7 +897,7 @@ export function SyncSettings({ api, now = Date.now, onOpen }: { api: WeileApi; n
           <SyncIcon kind={line.kind} />
           <span>{line.text}</span>
         </p>
-        <p className="wl-hint">{t('Gleicht deine Notizen mit deinen anderen Rechnern im selben Netz ab (Testversion).')}</p>
+        <p className="wl-hint">{t('Gleicht deine Notizen mit deinen anderen Rechnern im selben Netz ab.')}</p>
         <button type="button" className="wl-btn wl-btn--small" onClick={onOpen}>
           {t('Sync öffnen …')}
         </button>

@@ -1984,9 +1984,10 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
 
 ### 6.21c Sync between devices (stage 3b: in the app, 22.12.2026, unreleased)
 
-Sync can be used, but **only in DEV and TEST builds** (`Env::sync_available`), until it has passed the
-test on real devices. Open notes are protected since stage 4 (6.21d). In PROD the node never starts, nothing listens, there is no
-menu item or view, `sync_status` only says "not available" and every other `sync_*` command fails.
+Sync is available in every environment (`Env::sync_available`; in PROD since 25.12.2026) and off until turned on: before that
+the node does not start and nothing listens. It has not passed the test on real devices yet. Open notes are protected since stage 4
+(6.21d). The switch stays, so that sync can be taken out of PROD again. Where it is off (in tests `Env::NoSync`), there is no menu item
+or view, `sync_status` only says "not available" and every other `sync_*` command fails.
 Plan: [docs/superpowers/plans/2026-12-21-sync-etappe-3b-app.md](superpowers/plans/2026-12-21-sync-etappe-3b-app.md);
 checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md 7c6.
 
@@ -2053,7 +2054,7 @@ checklist for real devices: [SYNC_TESTING.md](SYNC_TESTING.md); interface: UI.md
   `sync_answer_question` and `sync_adopted_from` put names in place of device IDs. `null` is this device; a removed
   one, one known only through a third and one without a name read "another device". A late answer fails with the kind `settled`.
   Number and list agree: neither has what is in the trash (6.21a). These commands work
-  from note windows too and need no running node; a decision made while sync is off goes out later. PROD lists are empty.
+  from note windows too and need no running node; a decision made while sync is off goes out later. Without sync (`Env::sync_available`) the lists are empty.
 - **Quitting** cancels a join while that is still possible and waits at most 2 s for the node. If the
   app ends while attachments are still missing, the next start fetches them.
 - **macOS local network privacy** (Apple TN3179; macOS 15 and later): Bonjour, multicast and outgoing
@@ -2115,7 +2116,7 @@ can merge instead of overwrite. What comes back goes into the running editor; it
   well: opening it brings its window to the front, Back and Forward skip it, and when it gets a window the main window goes back to
   what it showed before, or to the timeline (`step` and `giveToWindow` in `App.tsx`). If a note window opened it, the main window learns that
   from `doc-window-opened`; until it has saved and gone back, both show the note for a moment. People open only in the main window.
-- **Replaced text where there is no choice:** in PROD `sync_conflicts` is empty, but two windows can still write the same line
+- **Replaced text where there is no choice:** without sync (`Env::sync_available`) `sync_conflicts` is empty, but two windows can still write the same line
   within the same moment. `sync_replaced` names the versions that lost, and only where there is no choice. `components/ReplacedNotice.tsx`
   asks whenever the view would look for conflicts, takes the first answer as known, and then says in both windows what was
   replaced: a block with a button to its history, a title with its text, because titles have no history. Several blocks make one message
@@ -2251,7 +2252,7 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
 - **Password:** the old entry in the keychain is deleted only after the new settings are saved. The Windows
   Credential Manager ignores the case of the user name, so there both spellings are the same entry (`same_entry`), which must not
   be deleted.
-- **PROD** has no sync: no `others`, no question, no entry.
+- **Without sync** (`Env::sync_available`): no `others`, no question, no entry.
 
 ## 7. Project structure & tools
 

@@ -1177,6 +1177,8 @@ impl Inner {
                 Env::Prod => "prod",
                 Env::Test => "test",
                 Env::Dev => "dev",
+                #[cfg(test)]
+                Env::NoSync => "nosync",
             },
         };
         self.state().active = Some(Active {
@@ -2181,9 +2183,24 @@ mod tests {
         assert_eq!(r.keys.saves.load(SeqCst), 1);
     }
 
+    /// Auch die normale App: Es gibt den Abgleich, aber ohne Einschalten lauscht nichts.
     #[tokio::test(flavor = "multi_thread")]
-    async fn prod_is_unavailable() {
+    async fn prod_has_sync_but_off() {
         let r = rig_with(Env::Prod, local(), |_| {});
+        r.manager.start_if_enabled().await;
+        let s = r.manager.status();
+        assert!(s.available && !s.enabled && !s.running);
+        assert_eq!(s.default_port, 47_331);
+        assert!(r.manager.addr().is_none());
+        assert_eq!(r.keys.loads.load(SeqCst), 0);
+        r.manager.enable().await.unwrap();
+        assert!(r.listens() && r.manager.status().running);
+        r.manager.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_sync_nothing_is_available() {
+        let r = rig_with(Env::NoSync, local(), |_| {});
         r.save(ENABLED_SETTING, Value::Bool(true));
         r.manager.start_if_enabled().await;
         assert!(r.manager.enable().await.is_err());
