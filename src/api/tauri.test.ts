@@ -238,7 +238,7 @@ describe('Konflikte und Löschfragen', () => {
       return [calls[0].cmd, calls[0].args];
     };
     const conflict = { objectKind: 'document', objectId: 'd', target: 'title', kind: 'edit', winnerUid: 'x', otherUids: ['y'] };
-    const view = { conflict, seen: 's', title: 'T', sides: [], fields: ['title'] };
+    const view = { conflict, seen: 's', title: 'T', sides: [], more: [], fields: ['title'] };
     expect(await sent(() => tauriApi.syncConflicts())).toEqual(['sync_conflicts', { objectId: null }]);
     expect(await sent(() => tauriApi.syncConflicts('d'))).toEqual(['sync_conflicts', { objectId: 'd' }]);
     expect(await sent(() => tauriApi.syncResolveConflict(view, 'y'))).toEqual(['sync_resolve_conflict', { conflict, seen: 's', uid: 'y' }]);

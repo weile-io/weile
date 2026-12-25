@@ -428,7 +428,8 @@ preview the view says that sync is only available in the desktop app.
   space only "2 places" on the button. Its place is always kept free and the toolbar never wraps, so the text does not move;
   meanwhile the other buttons of the note show only their icons, as they always do in little space. All open the same dialog: each version with
   device, time and its differences from the one shown now, and "Use this version" at each, also at the one shown. For a
-  deletion: "Keep block" / "Delete block". Several are walked through with Back/Continue. The last line says honestly
+  deletion: "Keep block" / "Delete block"; if both devices went on editing the block, the other text is listed too, without a
+  button: it can be chosen after "Keep block", and "Delete block" deletes it as well. Several are walked through with Back/Continue. The last line says honestly
   where the other version stays; another title or a list of phone numbers cannot be seen afterwards, a deleted block perhaps not. The palette
   has "Show conflicts" only while there are any.
 - **Deleted for good on one device, edited on another:** "“Camping” was permanently deleted on Laptop. Independently of

@@ -14,7 +14,7 @@ use super::dag::{by_uid, collect_strict, heads, load_nodes, VersionNode};
 use super::deletion::{question_for, sha256_lines, target_parts, versions_fingerprint};
 use super::fields::Fields;
 use super::log::ChangeKind;
-use super::materialize::{flat_fields, resolved_block, version_fields};
+use super::materialize::{beside_deletion, flat_fields, resolved_block, version_fields};
 use super::{PurgeQuestion, SyncObject};
 use crate::blocks::{assemble, canonical};
 use crate::model::{Block, FlatBlock, Heads, StructureNode};
@@ -45,6 +45,9 @@ pub struct ConflictView {
     /// Titel der Notiz bzw. Name der Person; kann leer sein.
     pub title: String,
     pub sides: Vec<ConflictSide>,
+    /// Nur neben einer Löschung: weitere Fassungen des Blocks. Löschen träfe auch sie; nach „Behalten“ stehen sie zur
+    /// Wahl.
+    pub more: Vec<ConflictSide>,
     /// Worin sich die Fassungen unterscheiden: `type`, `content` oder `props.<Schlüssel>`, `title` oder der Name des
     /// Personenfelds. Leer, wenn eine davon gelöscht ist.
     pub fields: Vec<String>,
@@ -150,13 +153,8 @@ fn conflict_view(tx: &Transaction, conflict: SyncConflict) -> Result<ConflictVie
             r.get(0)
         })?
     };
-    let mut sides: Vec<ConflictSide> = Vec::new();
-    // Je Fassung die strittigen Felder; für Blöcke alle.
-    let mut contents: Vec<Option<Fields>> = Vec::new();
-    for uid in [&conflict.winner_uid]
-        .into_iter()
-        .chain(&conflict.other_uids)
-    {
+    // Dazu die strittigen Felder der Fassung; für Blöcke alle.
+    let side = |uid: &String| -> Result<(ConflictSide, Option<Fields>)> {
         let (version, device, at): (i64, String, i64) = tx
             .prepare_cached(&format!(
                 "SELECT version_id, origin_device, last_edit FROM {} WHERE uid = ?1",
@@ -164,7 +162,7 @@ fn conflict_view(tx: &Transaction, conflict: SyncConflict) -> Result<ConflictVie
             ))?
             .query_row([uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let (mut block, mut text) = (None, None);
-        contents.push(if kind == ChangeKind::Block {
+        let content = if kind == ChangeKind::Block {
             let flat = resolved_block(tx, id, &conflict.target, uid)?;
             let fields = flat.as_ref().map(|b| flat_fields(id, b)).transpose()?;
             block = flat.and_then(single);
@@ -178,16 +176,27 @@ fn conflict_view(tx: &Transaction, conflict: SyncConflict) -> Result<ConflictVie
                     .map_or_else(String::new, field_text),
             );
             Some(fields)
-        });
-        sides.push(ConflictSide {
+        };
+        let side = ConflictSide {
             uid: uid.clone(),
             device,
             at,
             current: *uid == conflict.winner_uid,
             block,
             text,
-        });
-    }
+        };
+        Ok((side, content))
+    };
+    let shown = [&conflict.winner_uid];
+    let all = shown.into_iter().chain(&conflict.other_uids).map(side);
+    let (sides, contents): (Vec<_>, Vec<_>) = all.collect::<Result<Vec<_>>>()?.into_iter().unzip();
+    let more = if conflict.kind == "deleted" {
+        beside_deletion(tx, id, &conflict.target, &conflict.winner_uid)?
+    } else {
+        Vec::new()
+    };
+    let more = more.iter().map(|uid| Ok(side(uid)?.0));
+    let more = more.collect::<Result<Vec<_>>>()?;
 
     let mut lines = vec![serde_json::to_string(&conflict)?];
     lines.extend(contents.iter().map(|f| match f {
@@ -213,6 +222,7 @@ fn conflict_view(tx: &Transaction, conflict: SyncConflict) -> Result<ConflictVie
     Ok(ConflictView {
         title,
         sides,
+        more,
         fields: fields.into_iter().collect(),
         seen: sha256_lines(&lines),
         conflict,

@@ -139,11 +139,11 @@ export interface SideView {
 }
 
 /**
- * Die Seiten eines Konflikts, wie sie zu zeigen sind. Zwei sehen nie gleich aus: Notfalls sagt eine Zeile, dass der
+ * Die Seiten eines Konflikts, wie sie zu zeigen sind, danach die Fassungen aus `more`. Zwei sehen nie gleich aus: Notfalls sagt eine Zeile, dass der
  * Unterschied hier nicht zu zeigen ist.
  */
 export function sideViews(v: ConflictView): SideView[] {
-  const all = v.sides.map((side) => ({ side, text: sideText(v, side), map: side.block ? details(side.block) : null }));
+  const all = [...v.sides, ...v.more].map((side) => ({ side, text: sideText(v, side), map: side.block ? details(side.block) : null }));
   const maps = all.flatMap((x) => x.map ?? []);
   const labels = [...new Set(maps.flatMap((m) => [...m.keys()]))].filter((l) => new Set(maps.map((m) => m.get(l))).size > 1);
   const shown = all.find((x) => x.side.current) ?? all[0];
@@ -166,8 +166,10 @@ export function sideViews(v: ConflictView): SideView[] {
 }
 
 /** Wo die nicht gewählte Fassung danach steht. Titel und lange Personenfelder zeigt keine Historie. */
-export function afterwards({ conflict, sides }: ConflictView): string {
+export function afterwards({ conflict, sides, more }: ConflictView): string {
   // Meist zeigt die Historie sie noch, aber nicht immer (`an_edit_before_a_deletion_can_miss_every_history_point`).
+  if (conflict.kind === 'deleted' && more.length)
+    return t('Lösche den Block nur, wenn du keine der geänderten Fassungen mehr brauchst. Sie sind danach möglicherweise nicht mehr zu sehen.');
   if (conflict.kind === 'deleted') return t('Lösche den Block nur, wenn du die geänderte Fassung nicht mehr brauchst. Sie ist danach möglicherweise nicht mehr zu sehen.');
   const several = sides.length > 2;
   if (conflict.objectKind === 'document') return several ? t('Die anderen Titel sind danach nicht mehr zu sehen.') : t('Der andere Titel ist danach nicht mehr zu sehen.');

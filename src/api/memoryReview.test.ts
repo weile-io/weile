@@ -172,7 +172,7 @@ describe('Konflikte', () => {
     await textConflict();
     api.testing.foreignEdit(id, [task('a', 'hier', true), before[1]], 'Laptop');
     const v = await only();
-    expect([v.conflict.kind, devices(v)]).toEqual(['deleted', ['Laptop', 'Mac']]);
+    expect([v.conflict.kind, devices(v), devices({ sides: v.more })]).toEqual(['deleted', ['Laptop', 'Mac'], ['Laptop']]);
     await api.syncResolveConflict(v, v.sides[0].uid);
     const left = await only();
     expect([left.conflict.kind, left.fields, devices(left)]).toEqual(['edit', ['content'], [null, null]]);

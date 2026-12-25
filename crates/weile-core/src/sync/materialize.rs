@@ -269,6 +269,21 @@ fn merge_live(
     }
 }
 
+/// [`merge_live`] über die lebenden Köpfe von `versions`. Keine Zusammenführung eines Dokuments: nicht in dessen Zählern.
+fn merge_versions(
+    tx: &Transaction,
+    doc: &str,
+    versions: &[BlockVersion],
+) -> Result<(Fields, Vec<FieldConflict>)> {
+    let nodes: Vec<VersionNode> = versions.iter().map(|v| v.node.clone()).collect();
+    let deleted = deletions(versions);
+    let live: Vec<&VersionNode> = heads(&nodes)
+        .into_iter()
+        .filter(|h| !deleted.contains(&h.version_id))
+        .collect();
+    merge_live(tx, doc, &nodes, &live, &deleted, &ParseCounter::default())
+}
+
 /// `version_id`s der Löschungen.
 fn deletions(versions: &[BlockVersion]) -> BTreeSet<i64> {
     versions
@@ -413,17 +428,24 @@ pub(crate) fn resolved_block(
     if picked.delete {
         return Ok(None);
     }
-    let nodes: Vec<VersionNode> = versions.iter().map(|v| v.node.clone()).collect();
-    let deleted = deletions(&versions);
-    let live: Vec<&VersionNode> = heads(&nodes)
-        .into_iter()
-        .filter(|h| !deleted.contains(&h.version_id))
-        .collect();
-    // Keine Zusammenführung eines Dokuments: nicht in dessen Zählern.
-    let (merged, field_conflicts) =
-        merge_live(tx, doc, &nodes, &live, &deleted, &ParseCounter::default())?;
+    let (merged, field_conflicts) = merge_versions(tx, doc, &versions)?;
     let fields = chosen(&merged, &field_conflicts, pick_uid);
     flat_from_fields(doc, block_id, &fields).map(Some)
+}
+
+/// Was neben einer Löschung außer `winner` an lebenden Fassungen da ist, jedes Ergebnis einmal: Nach „Behalten“ stehen
+/// sie zur Wahl.
+pub(crate) fn beside_deletion(
+    tx: &Transaction,
+    doc: &str,
+    block_id: &str,
+    winner: &str,
+) -> Result<Vec<String>> {
+    let versions = load_block_versions(tx, doc, Some(block_id))?
+        .remove(block_id)
+        .unwrap_or_default();
+    let (_, conflicts) = merge_versions(tx, doc, &versions)?;
+    Ok(offered(&conflicts, winner))
 }
 
 /// Felder eines Blocks in Speicherform.

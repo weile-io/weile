@@ -228,7 +228,7 @@ function ConflictDialog({ views, target, onChoose, reload, onClose }: Props) {
       )}
       <ol className="wl-conflict__sides">
         {sides.map((s, i) => (
-          <Side key={`${keyOf(view)}-${s.side.uid}`} n={i + 1} view={s} shown={shown} deleted={deleted} busy={busy} id={`${labels}-${i}`} onChoose={() => void choose(s.side)} />
+          <Side key={`${keyOf(view)}-${s.side.uid}`} n={i + 1} view={s} shown={shown} deleted={deleted} busy={busy} id={`${labels}-${i}`} onChoose={view.more.includes(s.side) ? null : () => void choose(s.side)} />
         ))}
       </ol>
       <p className="wl-hint">{afterwards(view)}</p>
@@ -253,7 +253,8 @@ interface SideProps {
   deleted: boolean;
   busy: boolean;
   id: string;
-  onChoose: () => void;
+  /** `null`: steht neben einer Löschung und erst danach zur Wahl. */
+  onChoose: (() => void) | null;
 }
 
 function Side({ n, view: { side, text, notes, image }, shown, deleted, busy, id, onChoose }: SideProps) {
@@ -287,9 +288,13 @@ function Side({ n, view: { side, text, notes, image }, shown, deleted, busy, id,
           ))}
         </ul>
       )}
-      <button type="button" className={gone ? 'wl-btn wl-btn--danger' : 'wl-btn'} aria-describedby={id} aria-disabled={busy || undefined} onClick={onChoose}>
-        {gone ? t('Block löschen') : deleted ? t('Block behalten') : t('Diese Fassung nehmen')}
-      </button>
+      {onChoose ? (
+        <button type="button" className={gone ? 'wl-btn wl-btn--danger' : 'wl-btn'} aria-describedby={id} aria-disabled={busy || undefined} onClick={onChoose}>
+          {gone ? t('Block löschen') : deleted ? t('Block behalten') : t('Diese Fassung nehmen')}
+        </button>
+      ) : (
+        <p className="wl-hint">{t('Behältst du den Block, kannst du danach auch diese Fassung wählen. „Block löschen“ löscht sie mit.')}</p>
+      )}
     </li>
   );
 }

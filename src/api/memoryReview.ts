@@ -108,13 +108,14 @@ export function memoryReview(library: Library) {
     const results: Fields[] = [now];
     const sides = [side('v0', library.writer(o.kind, o.id, o.target), object.at, now)];
     if (deletions.length) sides.push(side(deletions[0].uid, deletions[0].device, deletions[0].at, null));
-    else
-      for (const v of o.others) {
-        const result = resultOf(v, now);
-        if (results.some((r) => !changedFields(r, result).length)) continue;
-        results.push(result);
-        sides.push(side(v.uid, v.device, v.at, result));
-      }
+    const more: ConflictSide[] = [];
+    for (const v of o.others) {
+      if (v.values === null) continue;
+      const result = resultOf(v, now);
+      if (results.some((r) => !changedFields(r, result).length)) continue;
+      results.push(result);
+      (deletions.length ? more : sides).push(side(v.uid, v.device, v.at, result));
+    }
     if (sides.length < 2) return null;
     const fields = deletions.length ? [] : [...new Set(results.slice(1).flatMap((r) => changedFields(now, r)))].sort();
     const conflict: SyncConflict = {
@@ -129,6 +130,7 @@ export function memoryReview(library: Library) {
       conflict,
       title: object.title,
       sides,
+      more,
       fields,
       // Neben einer Löschung stehen auch Fassungen, die gerade nicht zur Wahl stehen.
       seen: exactKey([conflict, results, o.others.map((v) => [v.uid, v.values])]),
