@@ -34,7 +34,7 @@ Weile is a local desktop app, but some parts accept input from outside the app's
 - the **attachment protocol** `weile-file://` and the handling of dropped or pasted files (6.11)
 - **imports** of vCard files and opening an existing library (6.10, 6.11)
 - the **sync between devices** (6.21b and 6.21c, code in `crates/weile-sync` and
-  `src-tauri/src/sync`; only in DEV and TEST builds so far), see the next section. Reports about the
+  `src-tauri/src/sync`), see the next section. Reports about the
   pairing, the handshake or the checks of received data are very welcome.
 
 Notes, contact details and the MCP token are stored unencrypted in the database by design
@@ -46,7 +46,7 @@ folder; Weile relies on disk encryption. Reports that only restate this are out 
 **What it relies on**
 
 - Nothing listens unless sync is turned on and not paused. Then one TCP port is open on all network
-  interfaces (47332 in TEST, 47333 in DEV builds). For the search it also takes part in mDNS: UDP port
+  interfaces (47331 in PROD, 47332 in TEST, 47333 in DEV builds). For the search it also takes part in mDNS: UDP port
   5353, multicast in the local network, shared with the system's own service.
 - TLS 1.3 only. Both sides present a self-signed Ed25519 key; a device is recognised by the SHA-256
   fingerprint of that key, never by name or address. A key that is not paired is rejected before a

@@ -100,6 +100,8 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 - **Search finds words spread over a note.** Several words no longer have to be in the same
   paragraph: they can be anywhere in the text or the title. This also applies to AI agents. The
   library format stays the same.
+- The command for Claude Code in Settings now registers Weile for all folders (`--scope user`), not
+  just the one it is run in.
 
 - **Quieter, more business-like design:** cool neutral greys instead of warm ones, a more muted
   blue as the only accent colour, fine lines and flat shadows instead of coloured areas. The active

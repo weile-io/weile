@@ -122,7 +122,7 @@ only, bearer token; port configurable in Settings; TEST and DEV builds default t
 ready-made command for Claude Code:
 
 ```bash
-claude mcp add --transport http weile http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"
+claude mcp add --scope user --transport http weile http://127.0.0.1:47321/mcp --header "Authorization: Bearer <token>"
 ```
 
 For **Claude Desktop**, quit it completely, press **"Add to Claude Desktop"** in Weile's Settings and
