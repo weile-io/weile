@@ -177,6 +177,15 @@ fn delete_password<R: Runtime>(app: &AppHandle<R>, config: &MailConfig) -> Resul
     }
 }
 
+/// Löscht das Passwort eines Kontos, das nicht mehr gilt.
+async fn forget_password<R: Runtime>(app: &AppHandle<R>, old: MailConfig) -> Result<(), String> {
+    if old.host.is_empty() || old.username.is_empty() {
+        return Ok(());
+    }
+    let a = app.clone();
+    blocking(move || delete_password(&a, &old)).await
+}
+
 /// Schlüsselbund-Zugriffe blockieren (D-Bus, Dialoge des Systems): nicht im UI-Thread.
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -262,6 +271,13 @@ pub enum Reconciled {
     TurnedOff,
 }
 
+/// Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet; umgesetzt ist das vielleicht noch nicht. Ohne
+/// gekoppeltes Gerät gilt der Eintrag nicht mehr.
+fn turned_off_elsewhere(s: &Store) -> weile_core::Result<bool> {
+    let own = s.mail_devices()?.get(s.device_id()).copied();
+    Ok(own == Some(false) && !s.sync_peers()?.is_empty())
+}
+
 /// Bringt den Mail-Eingang hier und seinen Eintrag bei den geteilten Einstellungen zusammen; vor jedem Abruf,
 /// solange kein anderer läuft.
 ///
@@ -276,11 +292,10 @@ pub fn reconcile(s: &mut Store, now: i64) -> weile_core::Result<Reconciled> {
     if !config.enabled || s.device_id().is_empty() {
         return Ok(Reconciled::Unchanged);
     }
-    let own = s.mail_devices()?.get(s.device_id()).copied();
-    if own == Some(true) {
+    if s.mail_devices()?.get(s.device_id()) == Some(&true) {
         return Ok(Reconciled::Unchanged);
     }
-    if own == Some(false) && !s.sync_peers()?.is_empty() {
+    if turned_off_elsewhere(s)? {
         config.enabled = false;
         config::save(s, &config)?;
         return Ok(Reconciled::TurnedOff);
@@ -328,11 +343,22 @@ fn system_tz() -> String {
 
 /// Ein Abruf, falls eingeschaltet. Speichert das Ergebnis und meldet neue Notizen.
 pub async fn check<R: Runtime>(app: &AppHandle<R>) -> WriteResult<()> {
+    let error = fetch(app).await?;
+    if error.is_empty() {
+        Ok(())
+    } else {
+        Err(error.into())
+    }
+}
+
+/// Wie [`check`]. Scheitert der Abruf selbst, steht der Fehler im Status und kommt als Text zurück (leer: keiner);
+/// `Err` ist, was in keinem Status steht.
+async fn fetch<R: Runtime>(app: &AppHandle<R>) -> WriteResult<String> {
     let alone = run_alone().await?;
     settle(app, &alone)?;
     let config = load(app)?;
     if !config.enabled {
-        return Ok(());
+        return Ok(String::new());
     }
     let pw = {
         let (a, c) = (app.clone(), config.clone());
@@ -371,11 +397,7 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>) -> WriteResult<()> {
         let _ = app.emit(crate::agent::EVENT_CHANGED, id.clone());
     }
     let _ = app.emit(EVENT_CHANGED, ());
-    if error.is_empty() {
-        Ok(())
-    } else {
-        Err(error.into())
-    }
+    Ok(error)
 }
 
 /// Wartet bis zum nächsten Abruf: `every`; kam dem letzten eine Pause dazwischen, nur bis zu deren Ende.
@@ -416,24 +438,23 @@ pub async fn mail_inbox_info<R: Runtime>(app: AppHandle<R>) -> Result<Info, Stri
 /// Speichert die Einstellungen (und ein neues Passwort). Eingeschaltet wird nur mit vollständigen
 /// Angaben und einem Passwort; danach folgt sofort ein Abruf im Hintergrund. Die anderen Geräte erfahren,
 /// ob dieses abholt, und die in `turn_off`, dass sie es nicht mehr tun.
+///
+/// Hat ein anderes Gerät ihn hier gerade ausgeschaltet, hebt bloßes Speichern das nicht auf: Alles andere wird
+/// gespeichert, der Mail-Eingang geht aus und meldet es. Neu einschalten oder `turn_off` geht vor.
 #[tauri::command]
 pub async fn mail_inbox_save<R: Runtime>(
     _current: Checked,
     app: AppHandle<R>,
     input: Input,
 ) -> WriteResult<Info> {
-    let config = input.config.normalized()?;
+    let mut config = input.config.normalized()?;
     let old = load(&app)?;
     let new_pw = input.password.filter(|p| !p.is_empty());
     {
-        let (a, c, o, pw) = (app.clone(), config.clone(), old.clone(), new_pw.clone());
+        let (a, c) = (app.clone(), config.clone());
         blocking(move || {
-            if let Some(pw) = pw {
+            if let Some(pw) = new_pw {
                 set_password(&a, &c, &pw)?;
-            }
-            // Anderes Konto oder anderer Server: das alte Passwort nicht liegen lassen.
-            if !o.host.is_empty() && o.credential_user() != c.credential_user() {
-                delete_password(&a, &o)?;
             }
             if c.enabled && password(&a, &c)?.is_none() {
                 return Err(tr!(
@@ -445,14 +466,22 @@ pub async fn mail_inbox_save<R: Runtime>(
         })
         .await?;
     }
-    {
+    let notice = {
         let db = store(&app);
         let mut s = lock(&db)?;
         let (all, off) = (shared(&app), &input.turn_off);
+        // Gespeichert ist noch „an“: Das Ausschalten von dort wartet auf [`reconcile`].
+        let saves_only = all && config.enabled && off.is_empty() && config::load(&s).enabled;
+        let turned_off = saves_only && turned_off_elsewhere(&s).map_err(|e| e.to_string())?;
+        config.enabled &= !turned_off;
         config::save_shared(&mut s, &config, None, all, off, crate::now())
             .map_err(|e| e.to_string())?;
-    }
+        turned_off.then(|| crate::sync::mail_turned_off(&s))
+    };
     let _ = app.emit(EVENT_CHANGED, ());
+    if let Some(notice) = notice {
+        let _ = app.emit(crate::sync::EVENT_NOTICE, notice);
+    }
     if config.enabled {
         let a = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -460,6 +489,11 @@ pub async fn mail_inbox_save<R: Runtime>(
                 eprintln!("weile: Mail-Eingang: {e:?}");
             }
         });
+    }
+    // Anderes Konto oder anderer Server: das alte Passwort nicht liegen lassen. Erst jetzt: Wäre das Speichern
+    // gescheitert, gälte das bisherige Konto noch.
+    if old.credential_user() != config.credential_user() {
+        forget_password(&app, old).await?;
     }
     Ok(info(&app).await?)
 }
@@ -494,11 +528,8 @@ pub async fn mail_inbox_check<R: Runtime>(
     _current: Checked,
     app: AppHandle<R>,
 ) -> WriteResult<Info> {
-    // Ein Fehler steht danach im Status; die Oberfläche zeigt ihn von dort.
-    // Andere Fehler stehen im Ergebnis des letzten Abrufs.
-    if let Err(e @ CmdError::Typed(_)) = check(&app).await {
-        return Err(e);
-    }
+    // Scheitert der Abruf selbst, steht das im Status; die Oberfläche zeigt es von dort.
+    fetch(&app).await?;
     Ok(info(&app).await?)
 }
 
@@ -511,10 +542,6 @@ pub async fn mail_inbox_remove<R: Runtime>(
 ) -> WriteResult<Info> {
     let _guard = run_alone().await?;
     let old = load(&app)?;
-    if !old.host.is_empty() && !old.username.is_empty() {
-        let a = app.clone();
-        blocking(move || delete_password(&a, &old)).await?;
-    }
     {
         let db = store(&app);
         let mut s = lock(&db)?;
@@ -531,6 +558,8 @@ pub async fn mail_inbox_remove<R: Runtime>(
     }
     drop(_guard);
     let _ = app.emit(EVENT_CHANGED, ());
+    // Erst nach dem Speichern, wie in [`mail_inbox_save`].
+    forget_password(&app, old).await?;
     Ok(info(&app).await?)
 }
 
@@ -538,6 +567,10 @@ pub async fn mail_inbox_remove<R: Runtime>(
 pub fn is_protected(key: &str) -> bool {
     key == config::SETTING || key == config::STATUS_SETTING
 }
+
+/// Benutzername, dessen Passwort sich bei [`remember_passwords`] nicht löschen lässt.
+#[cfg(test)]
+pub const UNDELETABLE: &str = "klemmt";
 
 /// Merkt sich Passwörter ab jetzt im ganzen Testprozess statt im Schlüsselbund des Systems.
 #[cfg(test)]
@@ -562,6 +595,9 @@ pub fn remember_passwords() {
             all.get(&self.0).cloned().ok_or(Error::NoEntry)
         }
         fn delete_credential(&self) -> Result<()> {
+            if self.0 .1.starts_with(UNDELETABLE) {
+                return Err(Error::Invalid(UNDELETABLE.into(), "Test".into()));
+            }
             let old = ALL.lock().unwrap().remove(&self.0);
             old.map(drop).ok_or(Error::NoEntry)
         }

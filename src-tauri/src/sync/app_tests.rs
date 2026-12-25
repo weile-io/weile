@@ -2241,8 +2241,7 @@ fn inbox(app: App) -> Inbox {
 
 impl Inbox {
     fn call(&self, cmd: &str, args: Value) -> Value {
-        let library = Some(self.app.generation());
-        self.app.invoke(cmd, args, library).unwrap()
+        self.try_call(cmd, args).unwrap()
     }
 
     fn info(&self) -> Value {
@@ -2250,13 +2249,33 @@ impl Inbox {
     }
 
     fn save(&self, enabled: bool, turn_off: &[String]) -> Value {
+        self.try_save("u", enabled, turn_off).unwrap()
+    }
+
+    /// Speichert das Konto `user` mit dem Absender `{user}@example.org`.
+    fn try_save(&self, user: &str, enabled: bool, turn_off: &[String]) -> Result<Value, Value> {
         let config = serde_json::json!({
             "enabled": enabled, "host": "127.0.0.1", "port": free_port(),
-            "username": "u", "allowedSenders": ["ich@example.org"],
+            "username": user, "allowedSenders": [format!("{user}@example.org")],
         });
         let input =
             serde_json::json!({"config": config, "password": "geheim", "turnOff": turn_off});
-        self.call("mail_inbox_save", serde_json::json!({ "input": input }))
+        self.try_call("mail_inbox_save", serde_json::json!({ "input": input }))
+    }
+
+    fn try_call(&self, cmd: &str, args: Value) -> Result<Value, Value> {
+        let library = Some(self.app.generation());
+        self.app.invoke(cmd, args, library)
+    }
+
+    /// Ab jetzt lassen sich die Einstellungen des Mail-Eingangs nicht mehr speichern.
+    fn break_saving(&self) {
+        let db = rusqlite::Connection::open(self.app.dir.0.join("lib").join("weile.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER kaputt BEFORE UPDATE ON settings WHEN NEW.key = 'mailInbox' \
+             BEGIN SELECT RAISE(ABORT, 'kaputt'); END",
+        )
+        .unwrap();
     }
 
     /// Von vorn: Danach zeigt der Status, ob wieder abgerufen wurde.
@@ -2410,6 +2429,111 @@ async fn nothing_is_turned_off_during_a_join() {
     b.check().await.unwrap();
     assert!(!b.enabled());
     assert_eq!(b.notices().len(), 1);
+}
+
+/// Das Ausschalten von dort ist schon da, aber noch nicht umgesetzt: Wer nur etwas anderes speichert, hebt es
+/// nicht auf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saving_does_not_undo_a_pending_turn_off() {
+    let _one = mail::ONE_TEST.lock().await;
+    let (a, b) = both_paired().await;
+    let own = || fetches(&b.app.store(), &b.device());
+    let running = ends(mail::run_alone()).await.unwrap();
+    take_over(&a, b.device());
+    wait("angekommen", || own() == Some(false)).await;
+    assert!(b.enabled());
+    let info = b.try_save("neu", true, &[]).unwrap();
+    assert_eq!(
+        (&info["config"]["enabled"], &info["config"]["username"]),
+        (&false.into(), &"neu".into())
+    );
+    assert_eq!(
+        info["config"]["allowedSenders"],
+        serde_json::json!(["neu@example.org"])
+    );
+    assert_eq!(info["hasPassword"], true);
+    assert_eq!(own(), Some(false));
+    wait("gemeldet", || !b.notices().is_empty()).await;
+    assert_eq!(b.notices()[0]["kind"], "mailTurnedOff");
+    assert_eq!(b.notices()[0]["device"], a.manager.status().name);
+    drop(running);
+    b.check().await.unwrap();
+    assert_eq!(b.notices().len(), 1);
+    // Hier war er aus: Das ist ein neues Einschalten und gilt.
+    assert_eq!(b.save(true, &[])["config"]["enabled"], true);
+    assert_eq!(own(), Some(true));
+    wait("abgerufen", || !b.info()["status"]["checkedAt"].is_null()).await;
+
+    // Wer es dort ausschaltet, übernimmt; wer hier selbst ausschaltet, braucht keine Meldung.
+    for (on, turn_off) in [(true, vec![a.device()]), (false, vec![])] {
+        b.save(true, &[]);
+        wait("A weiß es", || {
+            fetches(&a.store, &b.device()) == Some(true)
+        })
+        .await;
+        let running = ends(mail::run_alone()).await.unwrap();
+        take_over(&a, b.device());
+        wait("angekommen", || own() == Some(false)).await;
+        assert!(b.enabled());
+        assert_eq!(b.save(on, &turn_off)["config"]["enabled"], on);
+        assert_eq!(own(), Some(on));
+        drop(running);
+        assert_eq!(b.notices().len(), 1);
+    }
+}
+
+/// Erst speichern, dann das alte Passwort löschen: Scheitert das eine, bleibt das andere brauchbar.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_old_password_goes_only_after_saving() {
+    let _one = mail::ONE_TEST.lock().await;
+    let b = inbox(app(TestHooks::default()));
+    // Zu diesem Konto lässt sich das Passwort nicht löschen.
+    b.try_save(mail::UNDELETABLE, true, &[]).unwrap();
+    let error = b.try_save("neu", true, &[]).unwrap_err();
+    assert!(error.to_string().contains("klemmt"), "{error}");
+    let info = b.info();
+    assert_eq!(
+        (&info["config"]["username"], &info["hasPassword"]),
+        (&"neu".into(), &true.into())
+    );
+    assert_eq!(info["config"]["enabled"], true);
+
+    b.try_save(mail::UNDELETABLE, true, &[]).unwrap();
+    let error = b.try_call("mail_inbox_remove", Value::Null).unwrap_err();
+    assert!(error.to_string().contains("klemmt"), "{error}");
+    assert_eq!(b.info()["config"]["host"], "");
+
+    // Das Speichern scheitert: Das bisherige Konto geht weiter.
+    b.save(true, &[]);
+    b.break_saving();
+    let error = b.try_save("neu", true, &[]).unwrap_err();
+    assert!(error.to_string().contains("kaputt"), "{error}");
+    b.try_call("mail_inbox_remove", Value::Null).unwrap_err();
+    let info = b.info();
+    assert_eq!(
+        (&info["config"]["username"], &info["hasPassword"]),
+        (&"u".into(), &true.into())
+    );
+}
+
+/// „Jetzt abrufen“: Was vor dem Abruf scheitert, steht in keinem Status und kommt als Fehler zurück.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checking_reports_what_stops_it_before_the_fetch() {
+    let _one = mail::ONE_TEST.lock().await;
+    let (a, b) = both_paired().await;
+    // Der Fehler des Abrufs selbst steht im Status.
+    let info = b.call("mail_inbox_check", Value::Null);
+    assert_ne!(info["status"]["error"], "");
+    let running = ends(mail::run_alone()).await.unwrap();
+    take_over(&a, b.device());
+    wait("angekommen", || {
+        fetches(&b.app.store(), &b.device()) == Some(false)
+    })
+    .await;
+    b.break_saving();
+    drop(running);
+    let error = b.try_call("mail_inbox_check", Value::Null).unwrap_err();
+    assert!(error.to_string().contains("kaputt"), "{error}");
 }
 
 /// Der eigene Eintrag folgt jedem Speichern und dem Entfernen.
