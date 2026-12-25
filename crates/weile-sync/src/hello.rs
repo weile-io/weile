@@ -162,24 +162,26 @@ mod tests {
     /// Zwei Stände mit derselben Versionsnummer, etwa zwei selbst gebaute: Nur zweimal dieselbe Zahl erklärt nichts.
     #[test]
     fn same_version_number_says_which_is_older() {
-        let text = |own, peer| {
-            let r = check_hello(
-                &hello("0.2.0", own, None, 0),
-                &hello("0.2.0", peer, None, 0),
-            );
-            let HelloOutcome::Paused(t) = r.unwrap() else {
+        // Je Seite Protokoll und Schema.
+        let text = |own: (u32, i64), peer: (u32, i64)| {
+            let side = |(protocol, schema)| Hello {
+                protocol,
+                ..hello("0.2.0", schema, None, 0)
+            };
+            let HelloOutcome::Paused(t) = check_hello(&side(own), &side(peer)).unwrap() else {
                 panic!("nicht angehalten")
             };
             t
         };
-        assert_eq!(
-            text(19, 18),
-            "Laptop hat auch Weile 0.2.0, aber einen älteren Stand. Bitte Weile auf Laptop aktualisieren."
-        );
-        assert_eq!(
-            text(18, 19),
-            "Laptop hat auch Weile 0.2.0, aber einen neueren Stand. Bitte Weile auf diesem Gerät aktualisieren."
-        );
+        let older = "Laptop hat auch Weile 0.2.0, aber einen älteren Stand. Bitte Weile auf Laptop aktualisieren.";
+        let newer = "Laptop hat auch Weile 0.2.0, aber einen neueren Stand. Bitte Weile auf diesem Gerät aktualisieren.";
+        assert_eq!(text((1, 19), (1, 18)), older);
+        assert_eq!(text((1, 18), (1, 19)), newer);
+        // Nur das Protokoll verschieden, und beides gegenläufig: Das Protokoll entscheidet.
+        assert_eq!(text((2, 19), (1, 19)), older);
+        assert_eq!(text((1, 19), (2, 19)), newer);
+        assert_eq!(text((2, 18), (1, 19)), older);
+        assert_eq!(text((1, 19), (2, 18)), newer);
     }
 
     #[test]

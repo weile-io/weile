@@ -2407,6 +2407,26 @@ async fn turned_off_elsewhere_stops_fetching() {
     assert_eq!(missed(), false);
 }
 
+/// Ob eine Meldung aussteht, passt immer zu dem, was gespeichert ist: Schon wer von der Änderung hört, findet
+/// beides zusammen. Sonst träfe ein Speichern dazwischen und nähme die Meldung weg, oder sie käme zu spät dazu.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pending_notice_changes_together_with_the_inbox() {
+    let _one = mail::ONE_TEST.lock().await;
+    let (a, b) = both_paired().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (list, app, store) = (seen.clone(), b.app.handle.clone(), b.app.store());
+    b.app.handle.listen_any(mail::EVENT_CHANGED, move |_| {
+        let on = weile_mail::config::load(&store.lock().unwrap()).enabled;
+        list.lock().unwrap().push((on, mail::notice_pending(&app)));
+    });
+    take_over(&a, b.device());
+    wait("gemeldet", || !b.notices().is_empty()).await;
+    assert_eq!(*seen.lock().unwrap(), [(false, true)]);
+    // Wieder an, bevor jemand die Meldung geholt hat.
+    b.save(true, &[]);
+    assert_eq!(seen.lock().unwrap()[1], (true, false));
+}
+
 /// Der Abgleich reicht nur weiter, was kam: Ein laufender Abruf wird zu Ende geführt, erst dann wird
 /// ausgeschaltet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

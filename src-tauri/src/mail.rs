@@ -338,10 +338,11 @@ fn settle<R: Runtime>(app: &AppHandle<R>, _alone: &Alone) -> Result<(), String> 
         if reconcile(&mut s, crate::now()).map_err(|e| e.to_string())? != Reconciled::TurnedOff {
             return Ok(());
         }
+        app.state::<Unseen>().set(&s, true);
         crate::sync::mail_turned_off(&s)
     };
     let _ = app.emit(EVENT_CHANGED, ());
-    tell_turned_off(app, notice);
+    let _ = app.emit(crate::sync::EVENT_NOTICE, notice);
     Ok(())
 }
 
@@ -350,9 +351,17 @@ fn settle<R: Runtime>(app: &AppHandle<R>, _alone: &Alone) -> Result<(), String> 
 #[derive(Default)]
 pub struct Unseen(AtomicBool);
 
-fn tell_turned_off<R: Runtime>(app: &AppHandle<R>, notice: crate::sync::SyncNotice) {
-    app.state::<Unseen>().0.store(true, SeqCst);
-    let _ = app.emit(crate::sync::EVENT_NOTICE, notice);
+impl Unseen {
+    /// Nur unter derselben Sperre der Bibliothek wie die Änderung, zu der es gehört: Sonst träfe ein gleichzeitiges
+    /// Einschalten dazwischen, und die Meldung fehlte oder käme, obwohl er wieder an ist.
+    fn set(&self, _locked: &Store, turned_off: bool) {
+        self.0.store(turned_off, SeqCst);
+    }
+}
+
+#[cfg(test)]
+pub fn notice_pending<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.state::<Unseen>().0.load(SeqCst)
 }
 
 /// Geteilte Einstellungen kamen vom anderen Gerät. Wartet auf einen laufenden Abruf; während eines Beitritts
@@ -511,14 +520,16 @@ pub async fn mail_inbox_save<R: Runtime>(
         config.enabled &= !saves_only || stored && !pending;
         config::save_shared(&mut s, &config, None, all, off, crate::now())
             .map_err(|e| e.to_string())?;
+        if turned_off || config.enabled {
+            app.state::<Unseen>().set(&s, turned_off);
+        }
         turned_off.then(|| crate::sync::mail_turned_off(&s))
     };
     let _ = app.emit(EVENT_CHANGED, ());
     if let Some(notice) = notice {
-        tell_turned_off(&app, notice);
+        let _ = app.emit(crate::sync::EVENT_NOTICE, notice);
     }
     if config.enabled {
-        app.state::<Unseen>().0.store(false, SeqCst);
         let a = app.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(e) = check(&a).await {
