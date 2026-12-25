@@ -172,7 +172,11 @@ export function MailSettings({ api, onCover, onError }: { api: WeileApi; onCover
   const current = (): MailConfig => ({ ...draft, enabled, allowedSenders: sendersList(senders) });
   const configured = info.config.host !== '' && info.config.username !== '';
 
-  const run = async (what: NonNullable<typeof busy>, f: () => Promise<void>) => {
+  /** Zeigt einen Fehler hier an, nach dem Verlassen der Einstellungen in der App: `later` sagt dort, worum es geht. */
+  const fail = (text: string, later: string) => (cover.current.alive ? setFailure(text) : onError?.(later));
+
+  /** `later`: Fehlertext für die App, falls die Einstellungen dann schon zu sind; ohne ihn sagt sie nichts. */
+  const run = async (what: NonNullable<typeof busy>, f: () => Promise<void>, later?: (e: string) => string) => {
     setFailure(null);
     setNotice(null);
     setTurnedOff([]);
@@ -180,7 +184,8 @@ export function MailSettings({ api, onCover, onError }: { api: WeileApi; onCover
     try {
       await f();
     } catch (e) {
-      setFailure(message(e));
+      if (later) fail(message(e), later(message(e)));
+      else setFailure(message(e));
     } finally {
       setBusy(null);
     }
@@ -194,30 +199,29 @@ export function MailSettings({ api, onCover, onError }: { api: WeileApi; onCover
     // Ein anderes Gerät kann ihn inzwischen ausgeschaltet haben.
     setNotice(saved.config.enabled ? t('Gespeichert. Weile ruft jetzt ab.') : t('Gespeichert.'));
     if (saved.config.enabled) setTurnedOff(turnOff);
-    if (saved.oldPasswordError) setFailure(t('Nur das alte Passwort ließ sich nicht aus dem Schlüsselbund entfernen: {e}', { e: saved.oldPasswordError }));
+    if (saved.oldPasswordError) {
+      const left = t('Nur das alte Passwort ließ sich nicht aus dem Schlüsselbund entfernen: {e}', { e: saved.oldPasswordError });
+      fail(left, `${t('Der Mail-Eingang ist gespeichert.')} ${left}`);
+    }
   };
+  const notSaved = (e: string) => t('Der Mail-Eingang wurde nicht gespeichert: {e}', { e });
 
   const save = () =>
     run('save', async () => {
       if (!enabled) return store(false, info.config.enabled);
       // Zählt, was jetzt gilt: Vielleicht holt inzwischen ein anderes Gerät ab, oder es hat ihn hier ausgeschaltet.
-      try {
-        const now = await api.mailInboxInfo();
-        show(now);
-        const on = wanted ?? now.config.enabled;
-        if (!on || now.config.enabled || !now.others.length) return await store(on, now.config.enabled);
-        if (!cover.current.alive) throw new Error(t('Ein anderes Gerät holt schon Mails ab.'));
-        ask(now.others);
-      } catch (e) {
-        // Die Einstellungen sind schon zu: Hier sähe es niemand mehr.
-        if (!cover.current.alive) onError?.(t('Der Mail-Eingang wurde nicht gespeichert: {e}', { e: message(e) }));
-        throw e;
-      }
-    });
+      const now = await api.mailInboxInfo();
+      show(now);
+      const on = wanted ?? now.config.enabled;
+      if (!on || now.config.enabled || !now.others.length) return store(on, now.config.enabled);
+      // Sind die Einstellungen schon zu, sähe niemand die Frage.
+      if (!cover.current.alive) throw new Error(t('Ein anderes Gerät holt schon Mails ab.'));
+      ask(now.others);
+    }, notSaved);
 
   const answer = (others: MailOtherInbox[]) => {
     ask(null);
-    void run('save', () => store(true, false, others));
+    void run('save', () => store(true, false, others), notSaved);
   };
 
   /** Schaltet nur dort aus; Eingaben hier werden dabei nicht gespeichert. */
@@ -230,7 +234,7 @@ export function MailSettings({ api, onCover, onError }: { api: WeileApi; onCover
       if (!now.config.enabled || !now.others.some((o) => o.deviceId === id)) return;
       show(await write(() => api.saveMailInbox(now.config, null, [id], true)));
       setTurnedOff([device]);
-    });
+    }, (e) => t('Der Mail-Eingang auf „{device}“ wurde nicht ausgeschaltet: {e}', { device: device.name, e }));
 
   const test = () =>
     run('test', async () => {
@@ -245,8 +249,9 @@ export function MailSettings({ api, onCover, onError }: { api: WeileApi; onCover
       const removed = await write(() => api.removeMailInbox());
       adopt(removed);
       setConfirmRemove(false);
-      if (removed.oldPasswordError) setFailure(t('Entfernt, aber das Passwort ließ sich nicht aus dem Schlüsselbund löschen: {e}', { e: removed.oldPasswordError }));
-    });
+      const e = removed.oldPasswordError;
+      if (e) fail(t('Entfernt, aber das Passwort ließ sich nicht aus dem Schlüsselbund löschen: {e}', { e }), t('Der Mail-Eingang ist entfernt, aber das Passwort ließ sich nicht aus dem Schlüsselbund löschen: {e}', { e }));
+    }, (e) => t('Der Mail-Eingang wurde nicht entfernt: {e}', { e }));
 
   const { status } = info;
   // Danach steht in den Feldern, was gespeichert ist: Was währenddessen getippt würde, ginge verloren.

@@ -517,6 +517,60 @@ describe('Mail-Eingang auf mehreren Geräten', () => {
       expect(dialog()).toBeNull();
     });
 
+    /** Hält diesen Befehl auf, bis `go` ihn weiterlaufen lässt. */
+    function hold(api: ReturnType<typeof createMemoryApi>, name: 'saveMailInbox' | 'removeMailInbox', result: (real: () => Promise<MailInboxInfo>) => Promise<MailInboxInfo>) {
+      const real = api[name].bind(api) as (...args: unknown[]) => Promise<MailInboxInfo>;
+      let go = () => {};
+      const spy = vi.spyOn(api, name).mockImplementation(async (...args: unknown[]) => {
+        await new Promise<void>((done) => (go = done));
+        return result(() => real(...args));
+      });
+      return { spy, go: () => go() };
+    }
+    const fails = () => Promise.reject('klemmt');
+    const leavesPassword = async (real: () => Promise<MailInboxInfo>) => ({ ...(await real()), oldPasswordError: 'klemmt' });
+    const remove = () => {
+      press('Entfernen');
+      press('Wirklich entfernen');
+    };
+
+    it.each([
+      ['Speichern ohne Haken', true, () => (fireEvent.click(screen.getByRole('checkbox', { name: 'Mails abrufen' })), press('Speichern')), 'saveMailInbox', fails, 'Der Mail-Eingang wurde nicht gespeichert: klemmt'],
+      ['Speichern, ohne etwas zu ändern', true, () => press('Speichern'), 'saveMailInbox', fails, 'Der Mail-Eingang wurde nicht gespeichert: klemmt'],
+      ['Speichern nach der Rückfrage', false, async () => {
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Mails abrufen' }));
+        press('Speichern');
+        await screen.findByRole('dialog');
+        press('Dort ausschalten');
+      }, 'saveMailInbox', fails, 'Der Mail-Eingang wurde nicht gespeichert: klemmt'],
+      ['Ausschalten auf dem anderen Gerät', true, () => press('Dort ausschalten'), 'saveMailInbox', fails, 'Der Mail-Eingang auf „PC“ wurde nicht ausgeschaltet: klemmt'],
+      ['Entfernen', false, remove, 'removeMailInbox', fails, 'Der Mail-Eingang wurde nicht entfernt: klemmt'],
+      ['altes Passwort nach dem Speichern', true, () => press('Speichern'), 'saveMailInbox', leavesPassword, 'Der Mail-Eingang ist gespeichert. Nur das alte Passwort ließ sich nicht aus dem Schlüsselbund entfernen: klemmt'],
+      ['altes Passwort nach dem Entfernen', false, remove, 'removeMailInbox', leavesPassword, 'Der Mail-Eingang ist entfernt, aber das Passwort ließ sich nicht aus dem Schlüsselbund löschen: klemmt'],
+    ] as const)('Einstellungen verlassen, bevor das Ergebnis da ist: %s', async (_, enabled, doIt, name, result, text) => {
+      const api = await stored(enabled);
+      const { spy, go } = hold(api, name, result);
+      render(<App api={api} />);
+      fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+      await screen.findByRole('checkbox', { name: 'Mails abrufen' });
+      await doIt();
+      await waitFor(() => expect(spy).toHaveBeenCalled());
+      fireEvent.click(nav('Aufgaben'));
+      await act(async () => go());
+      expect(await screen.findByText(text)).toBeInTheDocument();
+    });
+
+    it('bleiben die Einstellungen offen, steht das Ergebnis nur dort', async () => {
+      const api = await stored(true);
+      vi.spyOn(api, 'saveMailInbox').mockRejectedValue('klemmt');
+      render(<App api={api} />);
+      fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+      await screen.findByRole('checkbox', { name: 'Mails abrufen' });
+      press('Speichern');
+      expect(await screen.findByText('klemmt')).toBeInTheDocument();
+      expect(screen.queryByText(/wurde nicht gespeichert/)).toBeNull();
+    });
+
     it('unter der Rückfrage ist nichts zu bedienen', async () => {
       const api = await stored(false);
       const { container } = render(<App api={api} />);
