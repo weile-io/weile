@@ -252,6 +252,10 @@ loses its foreign key. New tables: `sync_peers` (paired devices: `device_id`, `n
 fingerprint of the versions) and `sync_removals` (removal records per key fingerprint). The three
 peer tables are not transferred; the snapshot for joining empties them.
 
+Shared settings (migration 0019, schema 19; details in 6.21i): `sync_changes.kind` additionally allows `setting`. New table
+`sync_settings(key PRIMARY KEY, value, origin_device, hlc, rev)`; `value` is JSON, `null` means removed. Existing values move
+there from `settings`.
+
 ### Why content per block, structure per document?
 
 If the position were part of every block version, inserting a paragraph at the top would create a
@@ -517,7 +521,8 @@ sidebar is dropped for that time, because three columns would get too narrow.
   - Recorded before showing: better a lost notification than the same one every 30 s.
   - Notifications via `tauri-plugin-notification` (2.8.1). A click (`tap`) brings the window to
     the front and sends `open-tasks` to the frontend, which opens the task view.
-  - Settings in `settings` under `reminders`: `{ enabled, allDayTime: "HH:MM" }`, on by default.
+  - On/off is in `settings` under `reminders` (`{ enabled }`, on by default) and belongs to the device. The time for all-day
+    tasks is the shared setting `reminderTime` (6.21i).
   - Only works while the app is running (also hidden in the background).
 - **Phases / board** (16.12.2026): every task has one of five phases: `open`, `inProgress`,
   `pending` (waiting for someone or something), `closed`, `archived`. Like the due date, the
@@ -1301,7 +1306,7 @@ data.
   after every save. "Link" turns the *first* occurrence into a `personMention` through the open
   editor (`Editor` `editRef`, then saved at once), so it is an ordinary user edit with history.
   The mention then shows the display name: „Anna“ becomes „Anna Berger“ in the text. "Hide"
-  stores the person per document in the setting `unlinkedHidden`. Not offered in the trash, the
+  stores the person per document in the shared setting `unlinkedHidden:<document>:<person>` (6.21i). Not offered in the trash, the
   history view or the second column.
 - **Person page** ("Name in the text, not linked"): candidates from the full-text search for
   each name form, at most 40 documents (newest first) loaded and checked with the same rules;
@@ -1344,7 +1349,7 @@ data.
   time = start, text = "Attendees: " with mentions, "Location: …". Attendees are matched to
   people by email first, then by name („Huber, Sepp“ is tried both ways). Unknown attendees are
   offered unticked; ticked ones become people with their email (label "Work"). Your own
-  addresses (setting `calendar.myEmails`, any number) are left out entirely. The event's
+  addresses (shared setting `calendar.myEmails:<address>`, 6.21i, any number) are left out entirely. The event's
   description is **not** copied: it often holds dial-in links and PINs.
 - **Privacy:** the ICS address is a secret (whoever has it can read the calendar). It is stored
   in plain text in the library database (like everything else there) and shown shortened
@@ -1404,6 +1409,7 @@ data.
   the blocking pool. `set_setting` refuses `mailInbox` and `mailInboxStatus`; they change only
   through the `mail_inbox_*` commands, which normalise and check them. New notes are announced
   with `documents-changed`, so the timeline reloads.
+- **With paired devices** the devices know of each other who fetches, and one can take over; see 6.21i.
 - **UI** (`src/components/MailSettings.tsx`, Settings → Mail inbox): server, port, username,
   password (empty field; the placeholder says whether one is stored), allowed senders (one per
   line), on/off, "Test connection" (logs in and counts the inbox, imports nothing), "Check now",
@@ -1452,7 +1458,7 @@ plan: [docs/superpowers/plans/2026-12-21-sync-etappe-1-fundament.md](superpowers
   for the library and of `formerIds` (`device::known_ids`, `Store::device_tags`), and in the local folder also those of nobody
   known (6.11).
 - **Settings:** every key is in exactly one of `library::DEVICE_SETTINGS`, `SHARED_SETTINGS`
-  (named only, synced from stage 5) and `LIBRARY_SETTINGS`. The tests in
+  (synced since stage 5, 6.21i) and `LIBRARY_SETTINGS`. The tests in
   `src-tauri/src/setting_keys.rs` read the sources of all crates, the app and the front end and
   fail for an unclassified key.
 - **Stamping:** the five write paths (`write_block_version`, `write_structure_version`,
@@ -1814,7 +1820,7 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
 - **Session:** `Hello` (protocol, schema, app version, library ID, device ID, name, wall clock,
   version vector); the device ID must match the `sync_peers` row for the fingerprint. Different
   library → rejected; different protocol or schema → nothing transferred, status "paused" naming
-  both versions; clock difference ≥ 300,000 ms is reported (`clock_skew_ms`). Then each side
+  both versions and the device to update (with equal version numbers: which one has the older build); clock difference ≥ 300,000 ms is reported (`clock_skew_ms`). Then each side
   sends `export_changes` after the peer's vector (≤ 500 entries, fewer if the frame would exceed
   16 MiB), one package at a time, the receiver imports and answers `Ack { covers, vector }`
   (`vector` is its own state afterwards, used only for the attachment clean-up below); only then
@@ -2197,6 +2203,49 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
   occurrence. It is read once the note is shown, and 300 ms after `calendar-changed` or a `documents-changed` that names
   another note; the note's own saves do not ask. `trash` and `restore` therefore emit `calendar-changed` too.
   A note without an appointment costs one look into an index.
+
+### 6.21i Shared settings and the mail inbox (stage 5, 25.12.2026, unreleased)
+
+- **What is shared:** settings about the content of the library (`library::SHARED_SETTINGS`), one row each in `sync_settings`:
+
+  | Key | Value |
+  |---|---|
+  | `contextWindowHours` | number |
+  | `reminderTime` | `"HH:MM"` |
+  | `calendar.myEmails:<address>` | `true` |
+  | `unlinkedHidden:<document>:<person>` | `true` |
+  | `mailInbox:<device ID>` | `true` / `false` |
+
+  Views (graph, tasks, timeline), language, shortcuts, reminders on/off and the account of the mail inbox stay on the device.
+- **Merging** (`sync/settings.rs`): a mutable row like a calendar subscription. The higher `(hlc, origin_device)` wins. Lists are
+  split into one key per entry, so what two devices add independently is both kept. Removing writes `null` and
+  keeps the row, otherwise the entry would come back from the other device. Writing the value that already holds does nothing: it
+  would displace a change still on its way. Keys this version does not know are stored and passed on.
+- **Kind `setting`** in the log, in packages and in the check (`set:<key>`); its `uid` is the key itself. A key of more than 512
+  characters, a value that is not JSON or larger than 64 KiB, or a key that is already the `uid` of another kind makes the import of the
+  package fail, for own writes and foreign ones alike (`settings::check`).
+- **Existing values** get `hlc` 0, so every later change wins. If two paired devices had different values, that of the device with the
+  larger ID holds; the lists are united. A time of 09:00 is not taken over, because it is the default and nobody may have chosen it.
+  `prepare_migration` turns both lists into their keys before the SQL runs, so that they are exactly those the app
+  addresses later. Copies with an older schema (backup, snapshot) are migrated before the settings of the device are taken out.
+- **Commands:** `shared_settings`, `set_context_window`, `set_my_email`, `hide_unlinked`, `set_reminder_settings` (only the
+  part that changed). They change one entry each, so an outdated view cannot remove what came in the meantime.
+  `get_setting` and `set_setting` refuse shared keys. After every change, own or from elsewhere, all windows get
+  `settings-changed` and read again (`src/lib/settingsReload.ts`).
+- **Mail inbox, who fetches:** only the device ID and on/off are shared, never server, user name, senders or password.
+  `mail_inbox_save` takes `turn_off`, the devices that should stop, and writes `false` for them in the same transaction as its own
+  settings (`Store::save_mail_inbox`). `mail_inbox_info` lists in `others` the paired devices that fetch.
+- **`mail::reconcile`** runs before every fetch and when settings arrive, never next to a running fetch. On here without an own entry: write one.
+  On here but the entry says `false`: switch off, keep the account, tell the user. Without any paired device such an entry no longer
+  counts and is renewed; otherwise nobody would fetch.
+- **Being told:** `sync-notice` of the kind `mailTurnedOff`. Right after the start the main window does not listen yet, so
+  the app remembers the notice in memory (`mail::Unseen`) and the window asks once with `mail_inbox_turned_off`.
+- **Saving with an outdated view:** the interface sends the state its form started from (`wasEnabled`). If another device
+  switched the inbox off meanwhile, saving other fields does not switch it on again.
+- **Password:** the old entry in the keychain is deleted only after the new settings are saved. The Windows
+  Credential Manager ignores the case of the user name, so there both spellings are the same entry (`same_entry`), which must not
+  be deleted.
+- **PROD** has no sync: no `others`, no question, no entry.
 
 ## 7. Project structure & tools
 

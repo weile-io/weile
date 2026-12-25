@@ -663,6 +663,30 @@ nur den Bau betraf, fehlt hier):
     durch ältere Versionen und bringt niemanden sonst zum Schweigen. Beim Update und beim Beitritt gilt das Vorhandene als erinnert.
 21. **PROD** folgt nicht mit dieser Etappe, sondern erst nach dem Test mit echten Geräten (`docs/SYNC_TESTING.md`).
 
+## Abweichungen in Etappe 5 (Stand 25.12.2026)
+
+1. **Welche Einstellungen geteilt sind** (5): das Zeitfenster der Seitenleiste (im Code `contextWindowHours`), die Uhrzeit für ganztägige
+   Aufgaben, dazu die eigenen E-Mail-Adressen und ausgeblendete Namensvorschläge. Ansichten (Graph, Aufgaben, Timeline)
+   bleiben je Gerät.
+2. **Erinnerungen an/aus bleibt je Gerät** (Entscheidung des Nutzers W1, 24.12.2026). Geteilt ist nur die Uhrzeit.
+3. **Je Schlüssel gilt die spätere Änderung.** Listen haben einen Schlüssel je Eintrag: Was zwei Geräte unabhängig ergänzen, bleibt beides.
+   Entfernt heißt `null`, die Zeile bleibt.
+4. **Bestand:** Wann ein alter Wert entstand, ist nicht bekannt. Haben zwei gekoppelte Geräte verschiedene, gilt der des Geräts mit der größeren
+   Kennung; Listen werden vereinigt. Die Uhrzeit 09:00 wird nicht übernommen, weil sie die Vorgabe ist: Eine bewusst gewählte
+   09:00 verliert gegen die Uhrzeit des anderen Geräts.
+5. **Schema 19** (8): Das Protokoll prüft die erlaubten Arten in der Datenbank. Bis beide Geräte aktualisiert sind, ruht der Abgleich. Haben beide
+   dieselbe Versionsnummer, sagt die Meldung, wer den älteren Stand hat.
+6. **Ungültige Einstellungen** einer fehlerhaften Gegenstelle lassen das ganze Paket scheitern; der Abgleich mit ihr hält mit einer Meldung an.
+7. **„Auf beiden lassen“** (5, Mail-Eingang): Die Frage lässt das zu, für verschiedene Postfächer. Wer es wählt, sieht in den Einstellungen
+   weiter, dass das andere Gerät auch abholt.
+8. **Ausschalten wirkt erst nach dem Abgleich.** Bis dahin holt das andere Gerät weiter ab. Holen beide dieselbe Mail ab, bevor sie sich
+   abgeglichen haben, entstehen zwei Notizen; `mail_imports` verhindert das erst danach.
+9. **Meldung statt Rückfrage auf dem anderen Gerät:** Dort steht „Der Mail-Eingang ist hier jetzt aus …“. Server, Benutzername, Absender und
+   Passwort bleiben, sie verlassen das Gerät nie. Geteilt ist nur, welches Gerät abholt.
+10. **Kein gekoppeltes Gerät mehr:** Ein Ausschalten von anderswo gilt dann nicht, der Mail-Eingang läuft weiter. Sonst holte niemand mehr ab.
+11. **Nur direkt gekoppelte Geräte** werden genannt und lassen sich ausschalten.
+12. **PROD** folgt auch mit dieser Etappe nicht (`docs/SYNC_TESTING.md`).
+
 ## Etappen (Vorschlag, jede für sich testbar und auslieferbar)
 
 1. **Fundament, unsichtbar:** `deviceId`, HLC, `uid`/`origin_device`/`hlc`/`rev`/`bases` an allen
@@ -680,7 +704,7 @@ nur den Bau betraf, fehlt hier):
    prüfen“ / „Alles neu abgleichen“.
 4. **Oberfläche für Konflikte und Löschabfragen**, offener Editor (erledigt am 24.12.2026, nur DEV und TEST).
 5. **Rest von „alles“:** Kalender-Abos (Personen schon in Etappe 2), Einstellungen, Erinnerungen,
-   Mail-Eingang-Regel.
+   Mail-Eingang-Regel (erledigt am 25.12.2026, nur DEV und TEST).
 
 Ab Etappe 3 ist Sync verwendbar (mit Notizen und Anhängen), aber nur in Testversionen; in der
 normalen App erst nach dem Test mit echten Geräten.
@@ -730,5 +754,5 @@ normalen App erst nach dem Test mit echten Geräten.
 - Block gelöscht gegen bearbeitet: Bearbeitung gewinnt vorläufig, markiert mit Wahl.
 - Mail-Eingang nur auf einem Gerät, mit Rückfrage beim Einschalten.
 - Sicherung wiederherstellen nimmt das Gerät aus dem Verbund.
-- Synchronisierte Einstellungen: nur `contextWindow` und `reminders`.
+- Synchronisierte Einstellungen: nur `contextWindow` und `reminders` (seit Etappe 5 mehr, siehe dort).
 - Kopplung per Code-Vergleich auf beiden Geräten; manuelle Adresse als Rückfall.
