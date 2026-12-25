@@ -1,5 +1,5 @@
 // Was Konflikte und Löschfragen an der offenen Notiz oder Person gemeinsam haben: die Zeile in ihrer Kopfzeile, wie der
-// Dialog aufgeht, und sein Rahmen.
+// Dialog aufgeht, und sein Rahmen (`Frame`, auch für andere Fragen).
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { DocumentMeta } from '../api/types';
@@ -175,7 +175,7 @@ export function DecideLine({ conflicts, onConflicts, question, onQuestion, event
  * Das Fenster selbst: Titel, Schließen, Escape, und Tab bleibt darin. `busy`: gerade nicht zu schließen. Den Fokus bekommt
  * `data-first`, sonst die Überschrift.
  */
-export function Frame({ title, busy, onClose, top, children }: { title: string; busy: boolean; onClose: () => void; /** Wechselt es, geht es oben weiter. */ top?: unknown; children: ReactNode }) {
+export function Frame({ title, describedBy, busy, onClose, top, children }: { title: string; /** ID des Texts, um den es geht. */ describedBy?: string; busy: boolean; onClose: () => void; /** Wechselt es, geht es oben weiter. */ top?: unknown; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
@@ -191,6 +191,7 @@ export function Frame({ title, busy, onClose, top, children }: { title: string; 
         role="dialog"
         aria-modal="true"
         aria-labelledby={id}
+        aria-describedby={describedBy}
         onKeyDown={(e) => {
           pressOnce(e);
           if (e.key === 'Escape') {
