@@ -2090,7 +2090,10 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            background::show_main(app)
+            // Vorher steht dort nur der Dialog, der beim Start fragt.
+            if db::is_open(app) {
+                background::show_main(app)
+            }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -2167,7 +2170,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(db::when_open(tauri::generate_handler![
             library_generation,
             append_blocks,
             calendar::add_calendar,
@@ -2381,7 +2384,7 @@ pub fn run() {
             sync::sync_answer_question,
             #[cfg(desktop)]
             sync::sync_adopted_from
-        ])
+        ]))
         .build(context)
         .expect("Fehler beim Start von Weile");
     app.run(|_app, _event| {
@@ -2402,7 +2405,9 @@ pub fn run() {
             ..
         } = _event
         {
-            background::show_main(_app);
+            if db::is_open(_app) {
+                background::show_main(_app);
+            }
         }
     });
 }
