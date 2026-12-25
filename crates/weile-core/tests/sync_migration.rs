@@ -542,6 +542,124 @@ fn settings_move_to_schema_19() {
     assert!(opened(&path, "dev-a").version_vector().unwrap().is_empty());
 }
 
+/// Zahlen am Rand des Darstellbaren brechen das Umstellen nicht ab: Sonst ließe sich die Bibliothek
+/// nicht mehr öffnen.
+#[test]
+fn migration_skips_extreme_numbers() {
+    let d = dir("m19-zahl");
+    let cases = [
+        ("-9223372036854775808", false),
+        ("9223372036854775807", false),
+        ("-9223372036854775809", false),
+        ("1e300", false),
+        ("-1e300", false),
+        ("-1e999", false),
+        ("-5", true),
+        ("36.5", true),
+    ];
+    for (i, (value, kept)) in cases.into_iter().enumerate() {
+        let path = d.0.join(format!("{i}.db"));
+        library_18(&path, &[("contextWindowHours", value)]);
+        let s = opened(&path, "dev-a");
+        let got = s.shared_setting("contextWindowHours").unwrap();
+        assert_eq!(got.is_some(), kept, "{value}: {got:?}");
+    }
+}
+
+/// Jede übernommene Adresse ist genau die, die `set_my_email` anspricht: Sie lässt sich entfernen.
+/// Was entsteht, nimmt auch jede Gegenstelle an.
+#[test]
+fn migrated_lists_can_be_changed_and_sent() {
+    let d = dir("m19-adressen");
+    let (pa, pb) = (d.0.join("a.db"), d.0.join("b.db"));
+    let long = "x".repeat(600);
+    let emails = json!([
+        "Ärger@Example.org",
+        "\tTab@example.org\n",
+        "\u{a0}breit@example.org",
+        "ärger@example.org",
+        "ΟΔΟΣ@example.org",
+        "ich@example.org",
+        format!("a\0{long}"),
+    ]);
+    let hidden = json!({"d1": ["p1", format!("p\0{long}")], format!("d\0{long}"): ["p1"]});
+    library_18(
+        &pa,
+        &[
+            ("calendar.myEmails", &emails.to_string()),
+            ("unlinkedHidden", &hidden.to_string()),
+        ],
+    );
+    library_18(&pb, &[]);
+    let (mut a, mut b) = (opened(&pa, "dev-a"), opened(&pb, "dev-b"));
+    let mine = a.my_emails().unwrap();
+    assert_eq!(
+        mine,
+        [
+            "breit@example.org",
+            "ich@example.org",
+            "tab@example.org",
+            "ärger@example.org",
+            "οδος@example.org",
+        ]
+    );
+    assert_eq!(json!(a.unlinked_hidden().unwrap()), json!({"d1": ["p1"]}));
+    let sync = |from: &Store, to: &mut Store| {
+        let known = to.version_vector().unwrap();
+        let pkg = from.export_changes(&known, usize::MAX).unwrap();
+        to.import_changes(&pkg, T0).unwrap();
+    };
+    sync(&a, &mut b);
+    assert_eq!(b.my_emails().unwrap(), mine);
+    for address in &mine {
+        b.set_my_email(address, false, T0).unwrap();
+    }
+    sync(&b, &mut a);
+    for s in [&a, &b] {
+        assert_eq!(s.my_emails().unwrap(), Vec::<String>::new());
+    }
+
+    // Eine halbe Ersatzdarstellung ist kein Text: SQLite nähme sie an, beim Lesen scheiterte der Abgleich.
+    let path = d.0.join("halb.db");
+    library_18(
+        &path,
+        &[
+            ("calendar.myEmails", r#"["\ud800@example.org"]"#),
+            ("unlinkedHidden", r#"{"d1":["\ud800"]}"#),
+        ],
+    );
+    let s = opened(&path, "dev-c");
+    assert_eq!(s.my_emails().unwrap(), Vec::<String>::new());
+    s.export_changes(&Default::default(), usize::MAX).unwrap();
+}
+
+/// 09:00 stand auch in `reminders`, wenn nie jemand eine Uhrzeit gewählt hat: Die gewählte des anderen
+/// Geräts gilt, egal welche Kennung größer ist.
+#[test]
+fn chosen_reminder_time_beats_the_default_after_migration() {
+    for (default, chosen) in [("dev-a", "dev-b"), ("dev-b", "dev-a")] {
+        let d = dir("m19-zeit");
+        let (pd, pc) = (d.0.join("d.db"), d.0.join("c.db"));
+        let time = |t: &str| json!({"allDayTime": t, "enabled": true}).to_string();
+        library_18(&pd, &[("reminders", &time("09:00"))]);
+        library_18(&pc, &[("reminders", &time("07:30"))]);
+        let (mut std, mut own) = (opened(&pd, default), opened(&pc, chosen));
+        assert_eq!(std.shared_setting("reminderTime").unwrap(), None);
+        let sync = |from: &Store, to: &mut Store| {
+            let known = to.version_vector().unwrap();
+            let pkg = from.export_changes(&known, usize::MAX).unwrap();
+            to.import_changes(&pkg, T0).unwrap();
+        };
+        sync(&std, &mut own);
+        sync(&own, &mut std);
+        for s in [&std, &own] {
+            let time = s.shared_setting("reminderTime").unwrap();
+            assert_eq!(time, Some(json!("07:30")), "{default} {}", s.device_id());
+        }
+        assert_eq!(std.sync_digest().unwrap(), own.sync_digest().unwrap());
+    }
+}
+
 #[test]
 fn paired_devices_agree_after_migration() {
     for a_first in [true, false] {

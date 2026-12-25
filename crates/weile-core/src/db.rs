@@ -128,6 +128,9 @@ pub fn migrate_to(conn: &mut Connection, target: i64) -> Result<()> {
         .skip(current)
     {
         let tx = conn.transaction()?;
+        if i + 1 == 19 {
+            crate::sync::settings::prepare_migration(&tx)?;
+        }
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;

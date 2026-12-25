@@ -342,7 +342,20 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
         }
         ChangeKind::Setting => {
             let value = obj.get("value").and_then(Value::as_str);
-            super::settings::check(&e.uid, value.unwrap_or_default())?
+            super::settings::check(&e.uid, value.unwrap_or_default())?;
+            // Der Eintrag verdrängte sonst den der anderen Art (`uid` ist über alle eindeutig).
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_changes WHERE uid = ?1 AND kind <> 'setting')",
+                [&e.uid],
+                |r| r.get(0),
+            )?;
+            if taken {
+                return Err(Error::Invalid(tr!(
+                    "Einstellung {}: Der Schlüssel bezeichnet schon etwas anderes",
+                    "Setting {}: the key already identifies something else",
+                    e.uid
+                )));
+            }
         }
         _ => {}
     }

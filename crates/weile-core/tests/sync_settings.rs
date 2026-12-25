@@ -350,3 +350,30 @@ fn snapshot_brings_shared_settings() {
     assert!(!a.mail_devices().unwrap()["dev-a"]);
     assert_in_sync(&a, &n);
 }
+
+/// Kennungen sind über alle Arten eindeutig: Ein Schlüssel, der schon eine andere Art bezeichnet, würde
+/// deren Protokolleintrag verdrängen.
+#[test]
+fn setting_must_not_take_the_id_of_another_kind() {
+    let (_d, mut a, mut b) = pair();
+    let id = b.add_calendar("Arbeit", "https://example.org/a.ics", T0);
+    let id = id.unwrap().id;
+    a.set_shared_setting(&id, &json!(true), T0 + MIN).unwrap();
+    let before = (b.version_vector().unwrap(), b.sync_digest().unwrap());
+    let err = sync(&a, &mut b).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert_eq!(
+        (b.version_vector().unwrap(), b.sync_digest().unwrap()),
+        before
+    );
+    assert_eq!(b.sync_invariant_violations().unwrap(), Vec::<String>::new());
+    assert_eq!(b.shared_setting(&id).unwrap(), None);
+
+    // Umgekehrte Reihenfolge: Die andere Art verdrängt den Eintrag der Einstellung. Der Wert bleibt,
+    // und die Prüfung meldet es.
+    sync(&b, &mut a).unwrap();
+    assert_eq!(a.shared_setting(&id).unwrap(), Some(json!(true)));
+    let found = a.sync_invariant_violations().unwrap();
+    let text = format!("setting {id}: rev, hlc oder Art weichen vom Protokoll ab");
+    assert_eq!(found, [text]);
+}

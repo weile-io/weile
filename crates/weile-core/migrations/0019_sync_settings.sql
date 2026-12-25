@@ -43,35 +43,24 @@ SELECT key, trim(value), '', 0, 1 FROM settings
 WHERE key = 'contextWindowHours'
   AND CASE WHEN NOT json_valid(value) OR length(value) > 100 THEN 0
            WHEN json_type(value) NOT IN ('integer', 'real') THEN 0
-           ELSE abs(json_extract(value, '$')) < 1e15 END;
+           ELSE json_extract(value, '$') BETWEEN -1e15 AND 1e15 END;
 
+-- 09:00 ist die Vorgabe und stand auch da, wenn nie jemand eine Uhrzeit gewählt hat: Sie gilt weiter, aber
+-- eine gewählte Uhrzeit des anderen Geräts soll gewinnen.
 INSERT INTO sync_settings (key, value, origin_device, hlc, rev)
 SELECT 'reminderTime', json_quote(json_extract(value, '$.allDayTime')), '', 0, 1 FROM settings
 WHERE key = 'reminders'
   AND CASE WHEN NOT json_valid(value) THEN 0
            WHEN json_type(value, '$.allDayTime') IS NOT 'text' THEN 0
            ELSE json_extract(value, '$.allDayTime') GLOB '[0-2][0-9]:[0-5][0-9]'
-                AND json_extract(value, '$.allDayTime') < '24:00' END;
+                AND json_extract(value, '$.allDayTime') < '24:00'
+                AND json_extract(value, '$.allDayTime') <> '09:00' END;
 
+-- Beide Listen hat `sync::settings::prepare_migration` eben durch ihre fertigen Schlüssel ersetzt.
 INSERT OR IGNORE INTO sync_settings (key, value, origin_device, hlc, rev)
-SELECT 'calendar.myEmails:' || address, 'true', '', 0, 1
-FROM (SELECT lower(trim(j.value)) AS address
-      FROM settings s,
-           json_each(CASE WHEN NOT json_valid(s.value) THEN '[]'
-                          WHEN json_type(s.value) = 'array' THEN s.value ELSE '[]' END) j
-      WHERE s.key = 'calendar.myEmails' AND j.type = 'text')
-WHERE address <> '' AND length('calendar.myEmails:' || address) <= 512;
-
-INSERT OR IGNORE INTO sync_settings (key, value, origin_device, hlc, rev)
-SELECT 'unlinkedHidden:' || document || ':' || person, 'true', '', 0, 1
-FROM (SELECT d.key AS document, p.value AS person
-      FROM settings s,
-           json_each(CASE WHEN NOT json_valid(s.value) THEN '{}'
-                          WHEN json_type(s.value) = 'object' THEN s.value ELSE '{}' END) d,
-           json_each(CASE WHEN d.type = 'array' THEN d.value ELSE '[]' END) p
-      WHERE s.key = 'unlinkedHidden' AND p.type = 'text')
-WHERE document <> '' AND instr(document, ':') = 0 AND person <> ''
-  AND length('unlinkedHidden:' || document || ':' || person) <= 512;
+SELECT j.value, 'true', '', 0, 1
+FROM settings s,
+     json_each(CASE WHEN s.key IN ('calendar.myEmails', 'unlinkedHidden') THEN s.value ELSE '[]' END) j;
 
 -- `reminders` bleibt je Gerät und sagt nur noch, ob erinnert wird.
 DELETE FROM settings

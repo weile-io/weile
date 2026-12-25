@@ -52,6 +52,51 @@ fn normalize_email(address: &str) -> String {
     address.trim().to_lowercase()
 }
 
+/// Vor der Umstellung auf Schema 19: ersetzt die beiden alten Listen in `settings` durch die Schlüssel, die
+/// daraus werden (JSON-Array); die Migration übernimmt sie unverändert. Hier statt in SQL, denn nur so ist
+/// jeder Schlüssel genau der, den [`Store::set_my_email`] anspricht (`lower()` in SQLite kennt nur ASCII),
+/// und besteht [`check`]. Unlesbares wird übersprungen.
+pub(crate) fn prepare_migration(conn: &Connection) -> Result<()> {
+    for list in [MY_EMAILS_KEY, UNLINKED_HIDDEN_KEY] {
+        let old: Option<Value> = conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [list], |r| {
+                Ok(serde_json::from_slice(r.get_ref(0)?.as_bytes().unwrap_or_default()).ok())
+            })
+            .optional()?
+            .flatten();
+        let mut keys: Vec<String> = Vec::new();
+        match &old {
+            Some(Value::Array(all)) if list == MY_EMAILS_KEY => {
+                let all = all.iter().filter_map(Value::as_str).map(normalize_email);
+                keys.extend(all.filter(|a| !a.is_empty()).map(|a| format!("{list}:{a}")));
+            }
+            Some(Value::Object(all)) if list == UNLINKED_HIDDEN_KEY => {
+                for (document, people) in all {
+                    let people = people.as_array().into_iter().flatten();
+                    for person in people.filter_map(Value::as_str) {
+                        if hidden_ids_ok(document, person) {
+                            keys.push(format!("{list}:{document}:{person}"));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        // SQLite schnitte Text am Nullzeichen ab.
+        keys.retain(|k| !k.contains('\0') && check(k, "true").is_ok());
+        conn.execute(
+            "UPDATE settings SET value = ?2 WHERE key = ?1",
+            params![list, serde_json::to_string(&keys)?],
+        )?;
+    }
+    Ok(())
+}
+
+/// Am ersten Doppelpunkt trennt `unlinked_hidden`.
+fn hidden_ids_ok(document: &str, person: &str) -> bool {
+    !document.is_empty() && !document.contains(':') && !person.is_empty()
+}
+
 /// Gespeicherter Wert als Text, auch `null`.
 fn stored(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn
@@ -159,8 +204,7 @@ impl Store {
 
     /// Blendet den Vorschlag, `person` in `document` zu verknüpfen, aus.
     pub fn hide_unlinked(&mut self, document: &str, person: &str, now: i64) -> Result<()> {
-        // Am ersten Doppelpunkt trennt `unlinked_hidden`.
-        if document.is_empty() || document.contains(':') || person.is_empty() {
+        if !hidden_ids_ok(document, person) {
             return Err(Error::Invalid(tr!(
                 "Kennung des Dokuments oder der Person fehlt oder ist ungültig",
                 "The document or person ID is missing or invalid"

@@ -22,7 +22,7 @@ use super::review::check_question;
 use super::stamp::Stamper;
 use crate::model::PersonData;
 use crate::people::{display_name, purge_person_rows};
-use crate::store::purge_rows;
+use crate::store::{never_had_content, purge_rows};
 use crate::{tr, Error, Result, Store};
 
 /// Löschzustand eines Ziels.
@@ -390,7 +390,7 @@ fn tombstone_known(
         (lifted_range(conn, target)?.0, creation(conn, target)?)
     };
     for (dev, upto) in range.into_iter().filter(|(dev, _)| dev != me) {
-        if let Some(first) = first_missing(conn, &dev, upto, created)? {
+        if let Some(first) = first_missing(conn, target, &dev, upto, created)? {
             if let Some(seq) = known.get_mut(&dev) {
                 *seq = (*seq).min(first - 1);
             }
@@ -434,22 +434,86 @@ fn creation(conn: &Connection, target: &SyncObject) -> Result<i64> {
     Ok((ms << 16) - 1)
 }
 
-/// Kleinste fehlende Protokollnummer von `dev` bis `upto`; Lücken, auf die ein Eintrag mit `hlc` bis
-/// `created` folgt, zählen nicht (Einträge eines Geräts sind nach `hlc` geordnet).
-fn first_missing(conn: &Connection, dev: &str, upto: i64, created: i64) -> Result<Option<i64>> {
+/// Kleinste Protokollnummer von `dev` bis `upto`, die hier fehlt und unter der eine Bearbeitung von
+/// `target` stehen könnte, das nach `created` entstand. Bis [`last_before`] ist das ausgeschlossen.
+fn first_missing(
+    conn: &Connection,
+    target: &SyncObject,
+    dev: &str,
+    upto: i64,
+    created: i64,
+) -> Result<Option<i64>> {
+    let mut next = last_before(conn, target, dev, created)? + 1;
     let mut stmt = conn.prepare_cached(
-        "SELECT seq, hlc FROM sync_changes WHERE origin_device = ?1 ORDER BY seq",
+        "SELECT seq FROM sync_changes WHERE origin_device = ?1 AND seq >= ?2 ORDER BY seq",
     )?;
-    let mut rows = stmt.query([dev])?;
-    let mut next = 1;
+    let mut rows = stmt.query(params![dev, next])?;
     while let Some(r) = rows.next()? {
-        let (seq, hlc): (i64, i64) = (r.get(0)?, r.get(1)?);
-        if next > upto || (seq > next && hlc > created) {
+        if next > upto || r.get::<_, i64>(0)? > next {
             break;
         }
-        next = seq + 1;
+        next += 1;
     }
     Ok((next <= upto).then_some(next))
+}
+
+/// Höchste Protokollnummer von `dev`, bis zu der sicher nichts zu `target` steht, das nach `created` entstand
+/// (0: keine). Das belegt ein Eintrag mit `hlc` bis `created`, der beim Protokollieren frisch gestempelt war:
+/// Alles davor hat einen kleineren.
+///
+/// Nach `hlc` geordnet ist ein Protokoll nämlich nicht. Mit altem `hlc` stehen hinter neueren Einträgen:
+/// - was eine Umstellung des Schemas nachtrug: Einstellungen (`hlc` 0), Kalender, Termin-Notizen und Mengen
+///   (Zeit des Anlegens). Diese Arten belegen nichts, Einstellungen erst mit echtem Stempel;
+/// - die Fassungen einer Notiz, die leer zurückgehalten war (`sync::held`). Mit ihnen kam die
+///   erste Fassung mit Inhalt, frisch gestempelt: Ein Eintrag zählt nur, wenn die Notiz Inhalt hat
+///   und keine Fassung mit höherem `hlc`.
+///
+/// Der unveränderte Anfang des Ziels zählt immer: Vor ihm steht keine andere Fassung des Ziels.
+fn last_before(conn: &Connection, target: &SyncObject, dev: &str, created: i64) -> Result<i64> {
+    let own = match target {
+        SyncObject::Document(id) => id.as_str(),
+        SyncObject::Person(_) => "",
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, kind, uid, rev, hlc FROM sync_changes \
+         WHERE origin_device = ?1 AND hlc BETWEEN 1 AND ?2 ORDER BY seq DESC",
+    )?;
+    let mut rows = stmt.query(params![dev, created])?;
+    while let Some(r) = rows.next()? {
+        let seq: i64 = r.get(0)?;
+        let kind = r.get::<_, String>(1)?.parse::<ChangeKind>();
+        let table = match kind {
+            Ok(ChangeKind::Person | ChangeKind::Deletion | ChangeKind::Setting) => return Ok(seq),
+            Ok(k @ (ChangeKind::Block | ChangeKind::Structure | ChangeKind::Document)) => k.table(),
+            _ => continue,
+        };
+        let (uid, rev, hlc): (String, i64, i64) = (r.get(2)?, r.get(3)?, r.get(4)?);
+        let version: Option<(String, bool)> = conn
+            .prepare_cached(&format!(
+                "SELECT document_id, bases = '[]' FROM {table} WHERE uid = ?1"
+            ))?
+            .query_row([&uid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((doc, root)) = version else {
+            continue;
+        };
+        if doc == own && root && rev == 1 && kind == Ok(ChangeKind::Document) {
+            return Ok(seq);
+        }
+        let latest: bool = conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1) AND NOT EXISTS( \
+                   SELECT 1 FROM (SELECT hlc FROM block_versions WHERE document_id = ?1 \
+                     UNION ALL SELECT hlc FROM structure_versions WHERE document_id = ?1 \
+                     UNION ALL SELECT hlc FROM document_versions WHERE document_id = ?1) \
+                   WHERE hlc > ?2)",
+            )?
+            .query_row(params![doc, hlc], |r| r.get(0))?;
+        if latest && !never_had_content(conn, &doc)? {
+            return Ok(seq);
+        }
+    }
+    Ok(0)
 }
 
 /// SHA-256 hex über die Zeilen, durch Zeilenumbrüche getrennt.
