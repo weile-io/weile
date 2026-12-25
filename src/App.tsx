@@ -265,7 +265,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     const offs = [
       api.onDocumentsChanged(checkTrashed),
       api.onSyncNotice(({ kind, object }) => {
-        if (kind === 'restoredFromTrash' && object.kind === inTrash.kind && object.id === inTrash.id) setNotice((n) => (n?.trashed === inTrash ? null : n));
+        if (kind === 'restoredFromTrash' && object?.kind === inTrash.kind && object.id === inTrash.id) setNotice((n) => (n?.trashed === inTrash ? null : n));
       }),
     ];
     return () => offs.forEach((off) => off());

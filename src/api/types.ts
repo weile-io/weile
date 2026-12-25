@@ -326,8 +326,10 @@ export interface WeileApi {
   /**
    * Speichert die Einstellungen; `password` (nicht leer) kommt in den Schlüsselbund, `null` lässt
    * das gespeicherte. Eingeschaltet folgt sofort ein Abruf im Hintergrund.
+   * `turnOff`: Geräte aus `MailInboxInfo.others`, die nicht mehr abholen sollen, weil dieses es übernimmt.
+   * Zählt nur beim Einschalten; wer nicht (mehr) in `others` steht, wird übergangen.
    */
-  saveMailInbox(config: MailConfig, password: string | null): Promise<MailInboxInfo>;
+  saveMailInbox(config: MailConfig, password: string | null, turnOff?: string[]): Promise<MailInboxInfo>;
   /** Prüft Server und Anmeldung ohne Import; gibt die Zahl der Mails im Posteingang zurück. */
   testMailInbox(config: MailConfig, password: string | null): Promise<number>;
   /** Jetzt abrufen (sonst beim Start und alle 5 Minuten). Fehler stehen danach im Status. */

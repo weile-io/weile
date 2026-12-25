@@ -17,6 +17,7 @@ import {
   type CalendarEvent,
   type MailConfig,
   type MailInboxInfo,
+  type MailOtherInbox,
   type MailStatus,
   type BlockVersion,
   type WeileApi,
@@ -186,6 +187,10 @@ export interface MemoryApiExtras {
   putCalendar: (name: string, events: Omit<CalendarEvent, 'calendarId' | 'calendarName' | 'noteId'>[]) => Calendar;
   /** Zustand des Abgleichs vorgeben und melden (`null`: wie im Browser). Die Befehle landen in `calls`. */
   putSync: (status: SyncStatus | null) => void;
+  /** Andere Geräte, die Mails abholen, vorgeben und melden. */
+  putMailOthers: (others: MailOtherInbox[]) => void;
+  /** Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet; war er aus, geschieht nichts. */
+  turnMailOff: (device: string) => void;
   /** Eine Kopplung von einem anderen Gerät ist vorbei: Zustand ohne Code, dazu der Ausgang. */
   endPairing: (end: SyncPairingEnd) => void;
   testing: {
@@ -422,6 +427,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   let mailConfig = emptyMailConfig();
   let mailStatus = emptyMailStatus();
   let mailPassword = false;
+  let mailOthers: MailOtherInbox[] = [];
   const mailInfo = (): MailInboxInfo =>
     clone({
       config: mailConfig,
@@ -431,6 +437,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       importedTotal: 0,
       importedFolder: 'Weile-Imported',
       rejectedFolder: 'Weile-Rejected',
+      others: mailOthers,
     });
   let languageChoice: LangChoice = 'system';
   // Abgleich: Die Vorschau erreicht kein anderes Gerät; die Befehle ändern nur den vorgegebenen Zustand.
@@ -586,6 +593,16 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const noticeHandlers = new Set<(n: SyncNotice) => void>();
   const attachmentHandlers = new Set<(hash: string) => void>();
   const notice = (n: SyncNotice) => noticeHandlers.forEach((h) => h(clone(n)));
+  const putMailOthers = (others: MailOtherInbox[]) => {
+    mailOthers = clone(others);
+    emit('settings-changed');
+  };
+  const turnMailOff = (device: string) => {
+    if (!mailConfig.enabled) return;
+    mailConfig = { ...mailConfig, enabled: false };
+    emit('mail-inbox-changed');
+    notice({ kind: 'mailTurnedOff', object: null, title: '', device });
+  };
   /** Eine Notiz nennt ihre ID, für Personen gibt es kein eigenes Ereignis. */
   const arrived = ({ kind, id }: SyncObject) => {
     emit('documents-changed', kind === 'person' ? '' : id);
@@ -1520,7 +1537,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async mailInboxInfo() {
       return mailInfo();
     },
-    async saveMailInbox(config, password) {
+    async saveMailInbox(config, password, turnOff = []) {
       const senders = config.allowedSenders
         .flatMap((x) => x.split(/[,;\s]+/))
         .map((x) => x.trim().replace(/^<|>$/g, '').toLowerCase())
@@ -1536,6 +1553,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       }
       if (password) mailPassword = true;
       mailConfig = next;
+      if (next.enabled) mailOthers = mailOthers.filter((o) => !turnOff.includes(o.deviceId));
       emit('mail-inbox-changed');
       return mailInfo();
     },
@@ -1701,7 +1719,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     return clone(c);
   };
   return Object.assign(api, {
-    exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, endPairing,
+    exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, putMailOthers, turnMailOff, endPairing,
     testing: {
       foreignEdit,
       foreignTitle,

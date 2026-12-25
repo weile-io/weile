@@ -10,12 +10,14 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use super::log::{log_change, ChangeKind};
+use super::stamp::Stamper;
 use crate::blocks::canonical;
-use crate::{tr, Error, Result, Store};
+use crate::library::DEVICE_SETTINGS;
+use crate::{tr, Error, Result, Store, SyncPeer};
 
 /// Eigene E-Mail-Adressen: je Adresse `calendar.myEmails:<adresse>`.
 const MY_EMAILS_KEY: &str = "calendar.myEmails";
@@ -116,6 +118,43 @@ pub(crate) fn read(conn: &Connection, key: &str) -> Result<Option<Value>> {
     Ok(value.filter(|v: &Value| !v.is_null()))
 }
 
+/// Schreibt, wenn der Wert nicht schon gilt.
+fn put(tx: &Transaction, stamper: &mut Stamper, key: &str, value: &Value, now: i64) -> Result<()> {
+    check(key, &canonical(value))?;
+    if read(tx, key)?.as_ref().unwrap_or(&Value::Null) == value {
+        return Ok(());
+    }
+    write(tx, stamper, key, value, now)
+}
+
+/// Schreibt auf jeden Fall, mit neuem Stempel und Protokolleintrag.
+fn write(
+    tx: &Transaction,
+    stamper: &mut Stamper,
+    key: &str,
+    value: &Value,
+    now: i64,
+) -> Result<()> {
+    let text = canonical(value);
+    check(key, &text)?;
+    let hlc = stamper.next(now);
+    let device = stamper.device();
+    let rev: i64 = tx.query_row(
+        "INSERT INTO sync_settings (key, value, origin_device, hlc, rev)
+         VALUES (?1, ?2, ?3, ?4, 1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+           origin_device = excluded.origin_device, hlc = excluded.hlc, rev = rev + 1
+         RETURNING rev",
+        params![key, text, device, hlc],
+        |r| r.get(0),
+    )?;
+    log_change(tx, device, ChangeKind::Setting, key, rev, hlc)
+}
+
+fn mail_key(device: &str) -> String {
+    format!("{MAIL_DEVICES_KEY}{device}")
+}
+
 impl Store {
     pub fn shared_setting(&self, key: &str) -> Result<Option<Value>> {
         read(&self.conn, key)
@@ -124,24 +163,8 @@ impl Store {
     /// Setzt eine geteilte Einstellung; `null` entfernt sie. Gilt der Wert schon, wird nichts
     /// geschrieben: Sonst verdrängte er eine Änderung, die noch vom anderen Gerät unterwegs ist.
     pub fn set_shared_setting(&mut self, key: &str, value: &Value, now: i64) -> Result<()> {
-        let text = canonical(value);
-        check(key, &text)?;
         let tx = self.conn.transaction()?;
-        if read(&tx, key)?.as_ref().unwrap_or(&Value::Null) == value {
-            return Ok(());
-        }
-        let hlc = self.stamper.next(now);
-        let device = self.stamper.device();
-        let rev: i64 = tx.query_row(
-            "INSERT INTO sync_settings (key, value, origin_device, hlc, rev)
-             VALUES (?1, ?2, ?3, ?4, 1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-               origin_device = excluded.origin_device, hlc = excluded.hlc, rev = rev + 1
-             RETURNING rev",
-            params![key, text, device, hlc],
-            |r| r.get(0),
-        )?;
-        log_change(&tx, device, ChangeKind::Setting, key, rev, hlc)?;
+        put(&tx, &mut self.stamper, key, value, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -218,5 +241,76 @@ impl Store {
     pub fn mail_devices(&self) -> Result<BTreeMap<String, bool>> {
         let all = self.shared_entries(MAIL_DEVICES_KEY)?.into_iter();
         Ok(all.filter_map(|(k, v)| Some((k, v.as_bool()?))).collect())
+    }
+
+    /// Gekoppelte Geräte, die den Mail-Eingang abholen, wie [`Store::sync_peers`] sortiert. Eigene frühere
+    /// Kennungen und entkoppelte Geräte gehören nicht dazu.
+    pub fn mail_peers(&self) -> Result<Vec<SyncPeer>> {
+        let devices = self.mail_devices()?;
+        let mut peers = self.sync_peers()?;
+        let own = self.device_id();
+        peers.retain(|p| p.device_id != own && devices.get(&p.device_id) == Some(&true));
+        Ok(peers)
+    }
+
+    /// Welches Gerät zuletzt bestimmt hat, ob dieses hier den Mail-Eingang abholt.
+    pub fn mail_set_by(&self) -> Result<Option<String>> {
+        let key = mail_key(self.device_id());
+        let sql = "SELECT origin_device FROM sync_settings WHERE key = ?1";
+        let by = self.conn.query_row(sql, [key], |r| r.get(0));
+        Ok(by.optional()?)
+    }
+
+    /// Speichert Einstellungen dieses Geräts zusammen mit dem, was die anderen davon wissen: ob es den
+    /// Mail-Eingang abholt (`fetch`; `None`: nichts dazu festhalten) und welche es dafür nicht mehr tun
+    /// sollen (`turn_off`, nur mit `fetch` = `true`). Alles oder nichts.
+    ///
+    /// In `turn_off` zählt nur, wer in [`Store::mail_peers`] steht; alles andere wird übergangen. Ohne
+    /// Gerätekennung wird nur `settings` gespeichert.
+    pub fn save_mail_inbox(
+        &mut self,
+        settings: &[(&str, Value)],
+        fetch: Option<bool>,
+        turn_off: &[String],
+        now: i64,
+    ) -> Result<()> {
+        if let Some((key, _)) = settings.iter().find(|(k, _)| !DEVICE_SETTINGS.contains(k)) {
+            return Err(Error::Invalid(tr!(
+                "Einstellung {key} gehört nicht zu diesem Gerät",
+                "Setting {key} does not belong to this device"
+            )));
+        }
+        let own = self.device_id().to_string();
+        let fetch = fetch.filter(|_| !own.is_empty());
+        let mut off: Vec<String> = Vec::new();
+        if fetch == Some(true) && !turn_off.is_empty() {
+            let peers = self.mail_peers()?.into_iter().map(|p| p.device_id);
+            off.extend(peers.filter(|id| turn_off.contains(id)));
+        }
+        let tx = self.conn.transaction()?;
+        for (key, value) in settings {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, canonical(value)],
+            )?;
+        }
+        for id in &off {
+            let (key, off) = (mail_key(id), Value::Bool(false));
+            put(&tx, &mut self.stamper, &key, &off, now)?;
+        }
+        if let Some(on) = fetch {
+            let (key, on) = (mail_key(&own), Value::Bool(on));
+            // Der eigene Eintrag kommt zuletzt und immer neu, wenn andere aufhören sollen: Schalten
+            // sich zwei Geräte ohne Verbindung gegenseitig aus, bleibt so das an, auf dem es zuletzt
+            // geschah, statt keines.
+            if off.is_empty() {
+                put(&tx, &mut self.stamper, &key, &on, now)?;
+            } else {
+                write(&tx, &mut self.stamper, &key, &on, now)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 }

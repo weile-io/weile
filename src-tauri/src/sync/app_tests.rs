@@ -150,7 +150,12 @@ fn app_with(env: Env, net: Net) -> App {
     let shared = store.clone();
     let thread = std::thread::spawn(move || {
         let mut context = mock_context(noop_assets());
-        context.config_mut().identifier = "io.weile.desktop.dev".into();
+        context.config_mut().identifier = match env {
+            Env::Dev => "io.weile.desktop.dev",
+            Env::Test => "io.weile.desktop.test",
+            Env::Prod => "io.weile.desktop",
+        }
+        .into();
         let app = mock_builder()
             .invoke_handler(tauri::generate_handler![
                 crate::library_generation,
@@ -189,6 +194,10 @@ fn app_with(env: Env, net: Net) -> App {
                 crate::calendar::event_note_siblings,
                 crate::open_doc_window,
                 crate::show_in_main,
+                mail::mail_inbox_info,
+                mail::mail_inbox_save,
+                mail::mail_inbox_check,
+                mail::mail_inbox_remove,
                 super::super::sync_conflicts,
                 super::super::sync_replaced,
                 super::super::sync_resolve_conflict,
@@ -2199,4 +2208,276 @@ async fn changed_settings_reach_all_windows() {
     }
     AppSink::new(&b.handle).emit(SyncEvent::Settings);
     assert_eq!(told(), ["doc-a", "main"]);
+}
+
+// ------------------------------------------------------------------------------ Mail-Eingang
+
+/// Eine App mit eingerichtetem Mail-Eingang und was sie meldet. An der Adresse antwortet niemand: Ein Abruf
+/// hinterlässt nur einen Fehler im Status.
+struct Inbox {
+    app: App,
+    notices: Arc<Mutex<Vec<Value>>>,
+    changed: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn inbox(app: App) -> Inbox {
+    mail::remember_passwords();
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let changed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (n, c) = (notices.clone(), changed.clone());
+    app.handle.listen_any(super::super::EVENT_NOTICE, move |e| {
+        let notice = serde_json::from_str(e.payload()).unwrap();
+        n.lock().unwrap().push(notice);
+    });
+    app.handle.listen_any(mail::EVENT_CHANGED, move |_| {
+        c.fetch_add(1, SeqCst);
+    });
+    Inbox {
+        app,
+        notices,
+        changed,
+    }
+}
+
+impl Inbox {
+    fn call(&self, cmd: &str, args: Value) -> Value {
+        let library = Some(self.app.generation());
+        self.app.invoke(cmd, args, library).unwrap()
+    }
+
+    fn info(&self) -> Value {
+        self.call("mail_inbox_info", Value::Null)
+    }
+
+    fn save(&self, enabled: bool, turn_off: &[String]) -> Value {
+        let config = serde_json::json!({
+            "enabled": enabled, "host": "127.0.0.1", "port": free_port(),
+            "username": "u", "allowedSenders": ["ich@example.org"],
+        });
+        let input =
+            serde_json::json!({"config": config, "password": "geheim", "turnOff": turn_off});
+        self.call("mail_inbox_save", serde_json::json!({ "input": input }))
+    }
+
+    /// Von vorn: Danach zeigt der Status, ob wieder abgerufen wurde.
+    fn forget_status(&self) {
+        let store = self.app.store();
+        weile_mail::config::save_status(&mut store.lock().unwrap(), &Default::default()).unwrap();
+    }
+
+    fn device(&self) -> String {
+        self.app.store().lock().unwrap().device_id().to_string()
+    }
+
+    fn enabled(&self) -> bool {
+        weile_mail::config::load(&self.app.store().lock().unwrap()).enabled
+    }
+
+    fn notices(&self) -> Vec<Value> {
+        self.notices.lock().unwrap().clone()
+    }
+
+    /// Wie ein Abruf im Hintergrund.
+    async fn check(&self) -> Result<(), CmdError> {
+        ends(mail::check(&self.app.handle)).await
+    }
+}
+
+fn fetches(s: &SharedStore, device: &str) -> Option<bool> {
+    let all = s.lock().unwrap().mail_devices().unwrap();
+    all.get(device).copied()
+}
+
+/// `a` holt den Abruf zu sich und schaltet ihn auf `off` aus.
+fn take_over(a: &Rig, off: String) {
+    let config = weile_mail::MailConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let mut s = a.store.lock().unwrap();
+    weile_mail::config::save_shared(&mut s, &config, None, true, &[off], crate::now()).unwrap();
+}
+
+/// `b` ist `a` beigetreten und holt Mails ab, und `a` weiß es.
+async fn both_paired() -> (Rig, Inbox) {
+    let (a, b) = (rig(), inbox(app(TestHooks::default())));
+    a.manager.enable().await.unwrap();
+    join(&b.app, &a, || {}).await.unwrap();
+    let info = b.save(true, &[]);
+    assert_eq!(info["config"]["enabled"], true);
+    wait("A weiß es", || {
+        fetches(&a.store, &b.device()) == Some(true)
+    })
+    .await;
+    // Der Abruf nach dem Speichern ist vorbei.
+    wait("abgerufen", || !b.info()["status"]["checkedAt"].is_null()).await;
+    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turned_off_elsewhere_stops_fetching() {
+    let _one = mail::ONE_TEST.lock().await;
+    let (a, b) = both_paired().await;
+    let before = b.info();
+    assert_eq!(before["others"], serde_json::json!([]));
+    b.forget_status();
+    let changed = b.changed.load(SeqCst);
+    take_over(&a, b.device());
+    wait("gemeldet", || !b.notices().is_empty()).await;
+    let want = serde_json::json!({
+        "kind": "mailTurnedOff", "object": null, "title": "", "device": a.manager.status().name,
+    });
+    assert_eq!(b.notices(), [want]);
+    wait("Ansicht lädt neu", || b.changed.load(SeqCst) > changed).await;
+    // Nur ausgeschaltet; alles andere ist noch da.
+    let mut config = before["config"].clone();
+    config["enabled"] = false.into();
+    let info = b.info();
+    assert_eq!(
+        (&info["config"], &info["hasPassword"]),
+        (&config, &true.into())
+    );
+    let other = serde_json::json!([{"deviceId": a.device(), "name": a.manager.status().name}]);
+    assert_eq!(info["others"], other);
+    // Kein Abruf mehr, und keine zweite Meldung.
+    b.check().await.unwrap();
+    b.call("mail_inbox_check", Value::Null);
+    ends(mail::settings_arrived(b.app.handle.clone())).await;
+    assert!(b.info()["status"]["checkedAt"].is_null());
+    assert_eq!(b.notices().len(), 1);
+
+    // Hier wieder eingeschaltet, und zwar nur hier.
+    let info = b.save(true, &[a.device()]);
+    assert_eq!(
+        (&info["config"]["enabled"], &info["others"]),
+        (&true.into(), &serde_json::json!([]))
+    );
+    wait("A holt nicht mehr ab", || {
+        fetches(&a.store, &a.device()) == Some(false)
+    })
+    .await;
+    wait("abgerufen", || !b.info()["status"]["checkedAt"].is_null()).await;
+    assert!(b.enabled());
+    assert_eq!(b.notices().len(), 1);
+}
+
+/// Der Abgleich reicht nur weiter, was kam: Ein laufender Abruf wird zu Ende geführt, erst dann wird
+/// ausgeschaltet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_fetch_finishes_before_turning_off() {
+    let _one = mail::ONE_TEST.lock().await;
+    let (a, b) = both_paired().await;
+    let running = ends(mail::run_alone()).await.unwrap();
+    take_over(&a, b.device());
+    wait("angekommen", || {
+        fetches(&b.app.store(), &b.device()) == Some(false)
+    })
+    .await;
+    // Der Abgleich läuft weiter, auch über dieses Ereignis hinaus.
+    let id = a
+        .store
+        .lock()
+        .unwrap()
+        .create_topic(crate::now(), TZ, "neu")
+        .unwrap()
+        .id;
+    let there = |s: SharedStore| s.lock().unwrap().get_document(&id).is_ok();
+    wait("Notiz da", || there(b.app.store())).await;
+    assert!(b.enabled());
+    assert_eq!(b.notices(), [] as [Value; 0]);
+    drop(running);
+    wait("gemeldet", || !b.notices().is_empty()).await;
+    assert!(!b.enabled());
+}
+
+/// Während eines Beitritts bleibt alles, wie es ist; der nächste Abruf holt es nach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_turned_off_during_a_join() {
+    let _one = mail::ONE_TEST.lock().await;
+    let (a, b) = both_paired().await;
+    let pause = tokio::task::spawn_blocking(mail::pause_blocking).await;
+    let pause = pause.unwrap().unwrap();
+    take_over(&a, b.device());
+    wait("angekommen", || {
+        fetches(&b.app.store(), &b.device()) == Some(false)
+    })
+    .await;
+    ends(mail::settings_arrived(b.app.handle.clone())).await;
+    assert_eq!(kind(b.check().await.unwrap_err()), Kind::Busy);
+    assert!(b.enabled());
+    assert_eq!(b.notices(), [] as [Value; 0]);
+    drop(pause);
+    b.check().await.unwrap();
+    assert!(!b.enabled());
+    assert_eq!(b.notices().len(), 1);
+}
+
+/// Der eigene Eintrag folgt jedem Speichern und dem Entfernen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saving_and_removing_keep_the_own_entry() {
+    let _one = mail::ONE_TEST.lock().await;
+    let b = inbox(app(TestHooks::default()));
+    let own = || fetches(&b.app.store(), &b.device());
+    assert_eq!(own(), None);
+    b.save(true, &["unbekannt".into()]);
+    assert_eq!(own(), Some(true));
+    b.save(false, &[]);
+    assert_eq!((own(), b.enabled()), (Some(false), false));
+    b.save(true, &[]);
+    assert_eq!(own(), Some(true));
+    let info = b.call("mail_inbox_remove", Value::Null);
+    assert_eq!(
+        (&info["config"]["host"], &info["hasPassword"]),
+        (&"".into(), &false.into())
+    );
+    assert_eq!(own(), Some(false));
+    assert_eq!(
+        b.app.store().lock().unwrap().mail_devices().unwrap().len(),
+        1
+    );
+}
+
+/// In PROD gibt es keinen Abgleich: Nichts wird festgehalten, nichts von selbst ausgeschaltet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prod_fetches_as_before() {
+    let _one = mail::ONE_TEST.lock().await;
+    let b = inbox(app_with(Env::Prod, local()));
+    let own = || fetches(&b.app.store(), &b.device());
+    b.save(true, &[]);
+    assert_eq!((own(), b.enabled()), (None, true));
+    // Auch mit Resten aus einer Bibliothek, die einmal gekoppelt war.
+    {
+        let store = b.app.store();
+        let mut s = store.lock().unwrap();
+        s.save_mail_inbox(&[], Some(false), &[], crate::now())
+            .unwrap();
+        s.set_shared_setting("mailInbox:weg", &true.into(), crate::now())
+            .unwrap();
+        s.add_sync_peer(&SyncPeer {
+            device_id: "weg".into(),
+            name: "Laptop".into(),
+            fingerprint: "f".repeat(64),
+            address: String::new(),
+            acked: Default::default(),
+            last_seen: None,
+            last_sync: None,
+            last_error: String::new(),
+            app_version: String::new(),
+            schema_version: 19,
+            paired_at: 1,
+            last_check: None,
+        })
+        .unwrap();
+    }
+    b.forget_status();
+    b.check().await.unwrap_err();
+    let info = b.info();
+    assert!(!info["status"]["checkedAt"].is_null());
+    assert_eq!(
+        (&info["config"]["enabled"], &info["others"]),
+        (&true.into(), &serde_json::json!([]))
+    );
+    b.call("mail_inbox_remove", Value::Null);
+    assert_eq!(own(), Some(false));
+    assert_eq!(b.notices(), [] as [Value; 0]);
 }

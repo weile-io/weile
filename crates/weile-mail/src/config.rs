@@ -183,6 +183,24 @@ pub fn save(store: &mut Store, config: &MailConfig) -> weile_core::Result<()> {
     store.set_setting(SETTING, &serde_json::to_value(config)?)
 }
 
+/// Speichert die Einstellungen (und `status`) zusammen mit dem, was die anderen Geräte davon wissen: ob
+/// dieses abholt, und dass es die in `turn_off` nicht mehr tun. `shared`: Es gibt den Abgleich. Alles oder
+/// nichts, siehe [`Store::save_mail_inbox`].
+pub fn save_shared(
+    store: &mut Store,
+    config: &MailConfig,
+    status: Option<&MailStatus>,
+    shared: bool,
+    turn_off: &[String],
+    now: i64,
+) -> weile_core::Result<()> {
+    let mut settings = vec![(SETTING, serde_json::to_value(config)?)];
+    if let Some(status) = status {
+        settings.push((STATUS_SETTING, serde_json::to_value(status)?));
+    }
+    store.save_mail_inbox(&settings, shared.then_some(config.enabled), turn_off, now)
+}
+
 pub fn load_status(store: &Store) -> MailStatus {
     store
         .get_setting(STATUS_SETTING)

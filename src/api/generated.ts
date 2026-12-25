@@ -487,7 +487,20 @@ keyringError: string | null,
 /**
  * Bisher importierte Mails (alle Abrufe).
  */
-importedTotal: number, importedFolder: string, rejectedFolder: string, };
+importedTotal: number, importedFolder: string, rejectedFolder: string, 
+/**
+ * Gekoppelte Geräte, die auch Mails abholen.
+ */
+others: Array<MailOtherInbox>, };
+
+/**
+ * Ein anderes Gerät, das Mails abholt.
+ */
+export type MailOtherInbox = { 
+/**
+ * Für `turnOff` beim Speichern.
+ */
+deviceId: string, name: string, };
 
 export type MailRejected = { 
 /**
@@ -979,17 +992,22 @@ export type SyncJoinProgress = { "phase": "waiting_for_code" } | { "phase": "sna
 /**
  * Etwas, das der Nutzer erfahren soll; kommt einmal.
  */
-export type SyncNotice = { kind: SyncNoticeKind, object: SyncObject, 
+export type SyncNotice = { kind: SyncNoticeKind, 
+/**
+ * `null` nur bei `mailTurnedOff`.
+ */
+object: SyncObject | null, 
 /**
  * Kann leer sein.
  */
 title: string, 
 /**
- * Wer es bearbeitet (`restoredFromTrash`) bzw. endgültig gelöscht hat (`question`); `null`: dieses Gerät.
+ * Wer es bearbeitet (`restoredFromTrash`), endgültig gelöscht (`question`) bzw. den Mail-Eingang hier
+ * ausgeschaltet hat (`mailTurnedOff`); `null`: dieses Gerät.
  */
 device: string | null, };
 
-export type SyncNoticeKind = "restoredFromTrash" | "question";
+export type SyncNoticeKind = "restoredFromTrash" | "question" | "mailTurnedOff";
 
 /**
  * Ziel einer Änderung, über das der Bericht Auskunft gibt.

@@ -396,3 +396,170 @@ fn shared_keys_are_no_device_settings() {
         assert_eq!(s.get_setting(key).unwrap(), Some(json!(1)));
     }
 }
+
+/// Macht die Geräte einander bekannt, wie eine Kopplung.
+fn know(s: &mut Store, others: &[&str]) {
+    for id in others {
+        let peer = SyncPeer {
+            device_id: (*id).into(),
+            name: format!("Name von {id}"),
+            fingerprint: format!("{id:0>64}"),
+            address: String::new(),
+            acked: Default::default(),
+            last_seen: None,
+            last_sync: None,
+            last_error: String::new(),
+            app_version: String::new(),
+            schema_version: 19,
+            paired_at: 1,
+            last_check: None,
+        };
+        s.add_sync_peer(&peer).unwrap();
+    }
+}
+
+fn inbox(enabled: bool) -> [(&'static str, Value); 1] {
+    [("mailInbox", json!({"enabled": enabled, "host": "imap"}))]
+}
+
+fn both_know(a: &mut Store, b: &mut Store) {
+    know(a, &["dev-b"]);
+    know(b, &["dev-a"]);
+}
+
+fn fetching(s: &Store) -> Vec<String> {
+    let all = s.mail_devices().unwrap().into_iter();
+    all.filter(|(_, on)| *on).map(|(id, _)| id).collect()
+}
+
+#[test]
+fn only_paired_devices_that_fetch_can_be_turned_off() {
+    let (_d, mut a, mut b) = pair();
+    both_know(&mut a, &mut b);
+    for id in ["dev-a", "dev-b", "früher", "entkoppelt"] {
+        b.set_shared_setting(&format!("mailInbox:{id}"), &json!(true), T0)
+            .unwrap();
+    }
+    sync(&b, &mut a).unwrap();
+    let names = |s: &Store| {
+        let peers = s.mail_peers().unwrap().into_iter();
+        peers.map(|p| p.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&a), ["Name von dev-b"]);
+    let all = ["dev-b", "früher", "entkoppelt", "erfunden", "dev-a"].map(String::from);
+    a.save_mail_inbox(&inbox(true), Some(true), &all, T0 + MIN)
+        .unwrap();
+    assert_eq!(fetching(&a), ["dev-a", "entkoppelt", "früher"]);
+    assert!(!a.mail_devices().unwrap().contains_key("erfunden"));
+    assert_eq!(names(&a), [] as [String; 0]);
+    // Wer hier nicht einschaltet, schaltet auch dort nichts aus.
+    b.save_mail_inbox(&inbox(false), Some(false), &["dev-a".into()], T0 + MIN)
+        .unwrap();
+    assert!(b.mail_devices().unwrap()["dev-a"]);
+    assert!(!b.mail_devices().unwrap()["dev-b"]);
+}
+
+/// Konfiguration und Einträge gelten zusammen oder gar nicht, wo immer es scheitert.
+#[test]
+fn mail_inbox_is_saved_completely_or_not_at_all() {
+    let (d, mut a, mut b) = pair();
+    both_know(&mut a, &mut b);
+    a.save_mail_inbox(&inbox(false), Some(false), &[], T0)
+        .unwrap();
+    a.set_shared_setting("mailInbox:dev-b", &json!(true), T0)
+        .unwrap();
+    let state = |s: &Store| {
+        let config = s.get_setting("mailInbox").unwrap();
+        (config, s.mail_devices().unwrap(), seq(s))
+    };
+    let before = state(&a);
+    let c = rusqlite::Connection::open(d.0.join("dev-a.db")).unwrap();
+    for broken in [
+        "BEFORE UPDATE ON settings",
+        "BEFORE UPDATE ON sync_settings WHEN NEW.key = 'mailInbox:dev-a'",
+        "BEFORE UPDATE ON sync_settings WHEN NEW.key = 'mailInbox:dev-b'",
+        "BEFORE INSERT ON sync_changes",
+    ] {
+        c.execute_batch(&format!(
+            "CREATE TRIGGER kaputt {broken} BEGIN SELECT RAISE(ABORT, 'kaputt'); END"
+        ))
+        .unwrap();
+        a.save_mail_inbox(&inbox(true), Some(true), &["dev-b".into()], T0 + MIN)
+            .unwrap_err();
+        assert_eq!(state(&a), before, "{broken}");
+        c.execute_batch("DROP TRIGGER kaputt").unwrap();
+    }
+    // Hier gehören nur Einstellungen dieses Geräts hin.
+    for key in ["contextWindowHours", "libraryId", "neu"] {
+        a.save_mail_inbox(&[(key, json!(1))], Some(true), &[], T0 + MIN)
+            .unwrap_err();
+        assert_eq!(state(&a), before);
+    }
+    a.save_mail_inbox(&inbox(true), Some(true), &["dev-b".into()], T0 + MIN)
+        .unwrap();
+    assert_eq!(fetching(&a), ["dev-a"]);
+}
+
+/// Beide holen ab, und jedes schaltet ohne Verbindung das andere aus: Es bleibt genau das, auf dem es
+/// später geschah. Sonst holte danach keines mehr ab.
+#[test]
+fn devices_turning_each_other_off_leave_the_later_one_on() {
+    let (_d, mut a, mut b) = pair();
+    both_know(&mut a, &mut b);
+    a.save_mail_inbox(&inbox(true), Some(true), &[], T0)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    b.save_mail_inbox(&inbox(true), Some(true), &[], T0)
+        .unwrap();
+    sync(&b, &mut a).unwrap();
+    assert_eq!(fetching(&a), ["dev-a", "dev-b"]);
+    a.save_mail_inbox(&inbox(true), Some(true), &["dev-b".into()], T0 + MIN)
+        .unwrap();
+    b.save_mail_inbox(&inbox(true), Some(true), &["dev-a".into()], T0 + 2 * MIN)
+        .unwrap();
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    for s in [&a, &b] {
+        assert_eq!(fetching(s), ["dev-b"], "{}", s.device_id());
+    }
+    assert_eq!(a.mail_set_by().unwrap().as_deref(), Some("dev-b"));
+    assert_in_sync(&a, &b);
+}
+
+/// In derselben Millisekunde, mit denselben Uhren: Eines bleibt auf jeden Fall an.
+#[test]
+fn turning_each_other_off_at_the_same_moment_leaves_one_on() {
+    let (_d, mut a, mut b) = pair();
+    both_know(&mut a, &mut b);
+    for (s, id) in [(&mut a, "dev-b"), (&mut b, "dev-a")] {
+        s.set_shared_setting(&format!("mailInbox:{id}"), &json!(true), T0)
+            .unwrap();
+        s.save_mail_inbox(&inbox(true), Some(true), &[id.into()], T0 + MIN)
+            .unwrap();
+    }
+    sync(&a, &mut b).unwrap();
+    sync(&b, &mut a).unwrap();
+    assert!(!fetching(&a).is_empty());
+    assert_eq!(fetching(&a), fetching(&b));
+    assert_in_sync(&a, &b);
+}
+
+#[test]
+fn saving_the_mail_inbox_again_writes_no_entry() {
+    let (_d, mut a, _b) = pair();
+    a.save_mail_inbox(&inbox(true), Some(true), &[], T0)
+        .unwrap();
+    let n = seq(&a);
+    assert_eq!(fetching(&a), ["dev-a"]);
+    a.save_mail_inbox(&inbox(true), Some(true), &[], T0 + MIN)
+        .unwrap();
+    assert_eq!(seq(&a), n);
+    // Ohne Abgleich (PROD) nur die Einstellung.
+    a.save_mail_inbox(&inbox(false), None, &["dev-b".into()], T0 + MIN)
+        .unwrap();
+    assert_eq!(seq(&a), n);
+    assert_eq!(
+        a.get_setting("mailInbox").unwrap().unwrap()["enabled"],
+        false
+    );
+}

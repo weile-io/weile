@@ -72,6 +72,7 @@ describe('Mail-Eingang', () => {
       importedTotal: 4,
       importedFolder: 'Weile-Imported',
       rejectedFolder: 'Weile-Rejected',
+      others: [],
     };
     vi.spyOn(api, 'mailInboxInfo').mockResolvedValue(info);
     const check = vi.spyOn(api, 'checkMailInbox').mockResolvedValue({ ...info, status: { ...info.status, error: '', lastImported: 2, lastRejected: [] } });

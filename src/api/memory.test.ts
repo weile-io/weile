@@ -480,3 +480,23 @@ describe('Speichern mit Ausgangsstand', () => {
     expect(api.testing.conflicts).toEqual([]);
   });
 });
+
+test('Mail-Eingang: übernehmen und ausgeschaltet werden', async () => {
+  const api = createMemoryApi();
+  const told = vi.fn();
+  const off = api.onSyncNotice(told);
+  const config = { enabled: true, host: 'imap.example.org', port: 993, username: 'u', allowedSenders: ['ich@example.org'] };
+  const [pc, mac] = [{ deviceId: 'a', name: 'PC' }, { deviceId: 'b', name: 'Mac' }];
+  api.putMailOthers([pc, mac]);
+  // Nur einschalten nimmt den anderen etwas ab, wie in der App.
+  expect((await api.saveMailInbox({ ...config, enabled: false }, 'geheim', ['a'])).others).toEqual([pc, mac]);
+  api.turnMailOff('PC');
+  expect(told).not.toHaveBeenCalled();
+  expect((await api.saveMailInbox(config, null)).others).toEqual([pc, mac]);
+  expect((await api.saveMailInbox(config, null, ['a', 'x'])).others).toEqual([mac]);
+  api.turnMailOff('PC');
+  api.turnMailOff('PC');
+  expect((await api.mailInboxInfo()).config).toEqual({ ...config, enabled: false });
+  expect(told.mock.calls).toEqual([[{ kind: 'mailTurnedOff', object: null, title: '', device: 'PC' }]]);
+  off();
+});

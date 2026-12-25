@@ -29,7 +29,7 @@ pub use commands::*;
 pub use failure::{SyncFailure, SyncFailureKind};
 use keys::SystemKeys;
 pub use manager::{is_protected, Before, Exclusive, Manager};
-pub use review::{SyncConflictView, SyncNotice, SyncQuestionView};
+pub use review::{mail_turned_off, SyncConflictView, SyncNotice, SyncQuestionView};
 pub use target::Target;
 use weile_core::tr;
 
@@ -494,7 +494,11 @@ impl<R: Runtime> Sink for AppSink<R> {
             // Dafür gibt es kein eigenes Ereignis; auch die Personen laden darauf neu.
             SyncEvent::People => app.emit(crate::agent::EVENT_CHANGED, ""),
             SyncEvent::Calendars => app.emit(crate::calendar::EVENT_CHANGED, ()),
-            SyncEvent::Settings => app.emit(crate::SETTINGS_CHANGED, ()),
+            SyncEvent::Settings => {
+                // In einer eigenen Aufgabe: Ein laufender Abruf hielte sonst den Abgleich auf.
+                tauri::async_runtime::spawn(crate::mail::settings_arrived(app.clone()));
+                app.emit(crate::SETTINGS_CHANGED, ())
+            }
         };
     }
 
