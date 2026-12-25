@@ -123,6 +123,10 @@ describe('Block', () => {
     await clash(api, id, { a: p('a', 'dort') }, { a: p('a', 'hier') });
     await openNote(api, id);
     await click(/^Ansehen/);
+    // „Block löschen“ träfe auch den anderen Text: Er steht da, wählen lässt er sich erst danach.
+    expect(sides().map((s) => within(s).queryByRole('button')?.textContent)).toEqual(['Block behalten', 'Block löschen', undefined]);
+    expect(sides()[2]).toHaveTextContent(/^Fassung 3Laptop.*dort.*„Block löschen“ löscht sie mit\.$/);
+    expect(dialog()).toHaveTextContent('Lösche den Block nur, wenn du keine der geänderten Fassungen mehr brauchst.');
     await take(0, 'Block behalten');
     expect(sides().map((s) => s.textContent!.includes('Dieses Gerät'))).toEqual([true, true]);
     expect(sides().map((s) => /Fassung (\d)/.exec(s.textContent!)![1])).toEqual(['1', '2']);

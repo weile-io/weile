@@ -598,7 +598,8 @@ Weile schreibt **keine Protokolldatei**. Schick stattdessen:
    deinem Benutzernamen enthalten; sieh sie vorher durch.
 
 **Nie schicken:** `weile.db` (auch nicht `-wal`), den Ordner `backups` mit den Sicherungen,
-`attachments` und Exporte. Dort stehen deine Notizen, in der Datenbank auch das Token für KI-Agenten. Der
+`attachments`, Exporte und `agent.json`. In den ersten stehen deine Notizen, in der Datenbank und in `agent.json`
+(neben `device.json`, solange der Zugang für KI-Agenten an ist) auch das Token für KI-Agenten. Der
 private Sync-Schlüssel steht in keiner Datei von Weile, nur im Schlüsselbund.
 
 ## Danach aufräumen

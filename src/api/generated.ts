@@ -252,6 +252,11 @@ title: string,
  */
 sides: Array<ConflictSide>, 
 /**
+ * Nur neben einer Löschung: weitere Fassungen des Blocks. Löschen träfe auch sie; nach „Behalten“ stehen sie zur
+ * Wahl.
+ */
+more: Array<ConflictSide>, 
+/**
  * Worin sie sich unterscheiden: `type`, `content`, `props.<Schlüssel>`, `title` oder der Name des Personenfelds.
  * Leer, wenn eine davon gelöscht ist.
  */

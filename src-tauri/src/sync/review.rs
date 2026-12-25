@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 use weile_core::{
-    tr, AdoptedOver, Block, ConflictView, Error, PurgeQuestion, QuestionView, Result, Store,
-    SyncConflict, SyncObject, SyncPeer,
+    tr, AdoptedOver, Block, ConflictSide, ConflictView, Error, PurgeQuestion, QuestionView, Result,
+    Store, SyncConflict, SyncObject, SyncPeer,
 };
 
 /// Eine Fassung, die zur Wahl steht, siehe `weile_core::ConflictSide`.
@@ -38,6 +38,9 @@ pub struct SyncConflictView {
     pub title: String,
     /// Jedes mögliche Ergebnis einmal, das gezeigte zuerst.
     pub sides: Vec<ConflictSideView>,
+    /// Nur neben einer Löschung: weitere Fassungen des Blocks. Löschen träfe auch sie; nach „Behalten“ stehen sie zur
+    /// Wahl.
+    pub more: Vec<ConflictSideView>,
     /// Worin sie sich unterscheiden: `type`, `content`, `props.<Schlüssel>`, `title` oder der Name des Personenfelds.
     /// Leer, wenn eine davon gelöscht ist.
     pub fields: Vec<String>,
@@ -124,21 +127,19 @@ pub fn conflicts(s: &Store, object_id: Option<&str>) -> Result<Vec<SyncConflictV
         return Ok(Vec::new());
     }
     let names = Names::read(s)?;
+    let side = |side: ConflictSide| ConflictSideView {
+        uid: side.uid,
+        device: names.of(&side.device),
+        at: side.at,
+        current: side.current,
+        block: side.block,
+        text: side.text,
+    };
     let view = |v: ConflictView| SyncConflictView {
         conflict: v.conflict,
         title: v.title,
-        sides: v
-            .sides
-            .into_iter()
-            .map(|side| ConflictSideView {
-                uid: side.uid,
-                device: names.of(&side.device),
-                at: side.at,
-                current: side.current,
-                block: side.block,
-                text: side.text,
-            })
-            .collect(),
+        sides: v.sides.into_iter().map(side).collect(),
+        more: v.more.into_iter().map(side).collect(),
         fields: v.fields,
         seen: v.seen,
     };

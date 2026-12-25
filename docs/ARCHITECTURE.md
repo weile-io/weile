@@ -1671,7 +1671,7 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   side and a text conflict on another: picking the other text keeps the tick). In a `deleted`
   conflict picking the delete writes a delete; picking the edit repeats every live head unchanged in a version
   that also names the deletions (`Object::keep`). The shown block stays the same, and if the live heads are
-  contested among themselves, an `edit` row follows. For a title or person field every head with another
+  contested among themselves, an `edit` row follows; until then `ConflictView.more` names the other live versions, because deleting would hit them too. For a title or person field every head with another
   open value gets a version with only that field changed (`Object::choose`), so conflicts about other fields stay.
 - **Showing and answering (`review`, stage 4):** `conflict_views` gives each side exactly as choosing it would leave
   the block, title or person field, and names the fields that differ. `question_views` gives the open deletion questions.

@@ -1418,6 +1418,14 @@ fn keeping_a_deleted_block_leaves_both_texts() {
             save(&mut a, Some("B1 von A"), 5);
             save(&mut b, Some("B1 von B"), 6);
             exchange(&mut a, &mut b);
+            // „Löschen“ träfe beide: Auch die andere Fassung ist zu sehen, auf jedem Gerät.
+            for s in [&a, &b] {
+                let v = view(s);
+                assert_eq!(v.sides[0].block, Some(para("x", "B1 von B")));
+                let more: Vec<_> = v.more.iter().map(|m| (&*m.device, &m.block)).collect();
+                assert_eq!(more, [("dev-a", &Some(para("x", "B1 von A")))]);
+                assert!(!v.more[0].current);
+            }
             let asked = only(&a);
             assert_eq!(asked.kind, "deleted");
             a.resolve_conflict(&asked, &asked.winner_uid, T0 + 7 * MIN)
@@ -3746,7 +3754,7 @@ fn a_title_and_a_person_field_show_their_values() {
     assert_eq!(a.get_person(&id).unwrap().data.emails.len(), 2);
 }
 
-/// Geändert gegen gelöscht, samt einer Fassung, die daneben nicht zur Wahl steht.
+/// Geändert gegen gelöscht, ohne weitere Fassung daneben.
 #[test]
 fn a_deleted_conflict_shows_the_block_and_no_block() {
     let (_d, mut a, _b, id) = conflict(
@@ -3763,6 +3771,7 @@ fn a_deleted_conflict_shows_the_block_and_no_block() {
     assert_eq!(sides, [(true, Some(para("x", "B"))), (false, None)]);
     assert_eq!(v.sides[1].device, "dev-a");
     assert_eq!((v.conflict.kind.as_str(), v.fields.len()), ("deleted", 0));
+    assert_eq!(v.more, []);
     pick(&mut a, &v, 1, T0 + 5 * MIN).unwrap();
     assert_eq!(blocks(&a, &id), [para("y", "y")]);
 }
