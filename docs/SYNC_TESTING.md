@@ -11,8 +11,8 @@ Weile-Fenstern in einem nachgebauten Netz. Was unter „Zu sehen“ steht, ist a
 **nicht** gesehen worden. Hier geht es deshalb um das, was nur deine beiden Rechner zeigen: das echte
 Netz, Firewall und Systemabfragen, die Schlüsselbunde, Ruhezustand, echte Fenster und Tastaturen.
 
-- **Kurzer Durchgang:** nur die dreizehn Schritte mit **★**, in dieser Reihenfolge. Dafür brauchst du
-  vorher Teil A.
+- **Kurzer Durchgang:** nur die dreizehn Schritte mit **★**, in dieser Reihenfolge (ohne Etappe 5 zwölf, siehe Teil A).
+  Dafür brauchst du vorher Teil A.
 - **Voller Durchgang:** alles der Reihe nach. Was etwas trennt oder löscht, steht am Ende.
 - Kreuze unter **Gesehen** an, was stimmte, und schreibe dazu, was anders war. Eine Abweichung ist
   auch dann nützlich, wenn es am Ende doch ging.
@@ -48,8 +48,16 @@ echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
 ### TEST-Build besorgen
 
 **Alle Schritte brauchen den TEST-Build, und zwar auf beiden Rechnern denselben Stand.** Gebaut wird aus **`main`**.
-Etappe 5 ist dort enthalten, sobald sie zusammengeführt ist. Ist sie es noch nicht, lass Teil E weg; alles andere gilt
-genauso.
+Etappe 5 ist dort enthalten, sobald sie zusammengeführt ist.
+
+**Hat dein Build Etappe 5?** Das siehst du in „Weile Test“, auf jedem Rechner für sich: „Einstellungen“ → „Kalender“ →
+„Meine E-Mail-Adressen“. Trage in das Feld `zz@example.org, aa@example.org` ein, in dieser Reihenfolge, und klicke auf
+„Hinzufügen“.
+
+- `aa@example.org` steht **oben**: Etappe 5 ist enthalten. Sie sortiert die Adressen.
+- `zz@example.org` steht **oben**: Etappe 5 fehlt. Dann lass Teil E weg; alles andere gilt genauso.
+
+Entferne beide Adressen danach wieder mit „×“. Standen dort schon andere, zählt nur, welche der beiden weiter oben steht.
 
 Ein „Weile Test“ vom ersten Durchgang (Etappe 3b) reicht nicht: Darin überschreibt eine offene Notiz noch, was vom
 anderen Gerät kommt. Den alten erkennst du in der Ansicht „Sync“ am Satz „Bearbeite dieselbe Notiz nicht auf beiden
@@ -373,7 +381,7 @@ Netzwerk“ eingestellt sein (Einstellungen → Netzwerk und Internet → Eigens
 
 ## Teil E: Einstellungen und Mail-Eingang
 
-Nur mit Etappe 5 auf beiden Rechnern.
+Nur mit Etappe 5 auf beiden Rechnern; woran du sie erkennst, steht in Teil A.
 
 ### ★ 20. Dieselben Einstellungen auf beiden
 
@@ -394,19 +402,27 @@ Nur mit Etappe 5 auf beiden Rechnern.
 
 ### 22. Mail-Eingang: nur ein Gerät holt ab
 
-- **Tun:** Nur mit einem Testpostfach. Nimm **nie** dein echtes: Weile arbeitet den ganzen Posteingang ab. Am PC unter
-  „Einstellungen → Mail-Eingang“ das Postfach eintragen, „Mails abrufen“ ankreuzen, „Speichern“. Ist der Mail-Eingang am Mac noch
-  an (Schritt 9), dort zuerst den Haken wegnehmen und speichern. Warten, bis beide „Abgeglichen“ zeigen. Dann am Mac dasselbe
-  Postfach eintragen, den Haken setzen, „Speichern“.
+- **Vorher:** Nur mit einem Testpostfach. Nimm **nie** dein echtes: Weile arbeitet den ganzen Posteingang ab. Beide Geräte sind
+  verbunden. Hast du den Mail-Eingang in Schritt 9 am Mac eingerichtet, nimm dort zuerst unter „Einstellungen → Mail-Eingang“ den
+  Haken „Mails abrufen“ weg und klicke auf „Speichern“. Warte ein paar Sekunden, bis beide „Abgeglichen“ zeigen.
+- **Tun, am PC:** Unter „Einstellungen → Mail-Eingang“ Server, Benutzername und Passwort des Testpostfachs eintragen, unter
+  „Erlaubte Absender“ die Adresse, **von** der du gleich eine Testmail schickst. „Mails abrufen“ ankreuzen, „Speichern“. Es kommt keine
+  Frage. Wieder ein paar Sekunden warten.
+- **Tun, am Mac:** Dort dasselbe eintragen, auch den Absender. (Steht es aus Schritt 9 noch da, bleibt es so; das Passwort kann dann
+  leer bleiben.) „Mails abrufen“ ankreuzen, „Speichern“.
 - **Zu sehen:** Am Mac die Frage „„…“ holt schon Mails ab. Soll dieses Gerät das übernehmen?“ mit dem Namen des PCs. `Esc`
-  schließt sie, und es ist nichts gespeichert.
-- **Und dann:** Noch einmal „Speichern“, diesmal „Dort ausschalten“.
-- **Zu sehen:** Am PC erscheint unten „Der Mail-Eingang ist hier jetzt aus: Er läuft auf einem anderen Gerät.“ mit
-  „Einstellungen“. Dort ist der Haken weg; Server, Benutzername und Absender stehen noch da. Eine Mail an das Postfach wird
-  **eine** Notiz, und sie ist auf beiden.
-- **Und zurück, mit geschlossenem Weile:** Am Mac Weile ganz beenden. Am PC den Haken wieder setzen, „Speichern“, „Dort
-  ausschalten“; darunter steht „Wird dort ausgeschaltet, sobald es verbunden ist.“ Dann Weile am Mac starten.
-- **Zu sehen:** Kurz nach dem Verbinden erscheint die Meldung am Mac. Das Passwort musstest du am PC nicht neu eingeben.
+  schließt sie; gespeichert ist dann nichts, deine Eingaben stehen noch da.
+- **Und dann:** Am Mac noch einmal „Speichern“, diesmal „Dort ausschalten“.
+- **Zu sehen:** Am PC erscheint unten „Der Mail-Eingang ist hier jetzt aus: Er läuft auf einem anderen Gerät.“ Klicke dort auf
+  „Einstellungen“: Der Haken ist weg; Server, Benutzername und Absender stehen noch da.
+- **Eine Mail:** Schick von der erlaubten Adresse eine Mail an das Testpostfach. Klicke, sobald sie angekommen sein müsste, am Mac auf
+  „Jetzt abrufen“; steht dann „0 neue Notizen“ da und gibt es die Notiz noch nicht, nach einer Minute noch einmal.
+- **Zu sehen:** Aus der Mail wird **eine** Notiz, und nach ein paar Sekunden ist sie auch am PC.
+- **Und zurück, während Weile am Mac geschlossen ist:** Am Mac Weile ganz beenden (`⌘` + `Q`). Am PC „Mails abrufen“ wieder ankreuzen, das
+  Passwort leer lassen, „Speichern“. Auch hier kommt die Frage, mit dem Namen des Macs: „Dort ausschalten“. Darunter steht „Wird dort
+  ausgeschaltet, sobald es verbunden ist.“ Dann Weile am Mac starten.
+- **Zu sehen:** Kurz nach dem Verbinden erscheint die Meldung am Mac. Am PC läuft der Mail-Eingang weiter, ohne dass du das Passwort neu
+  eingeben musstest.
 - **Gut zu wissen:** Ist ein Gerät nicht verbunden, holt es weiter ab, bis es davon erfährt. Holen beide dieselbe Mail ab,
   bevor sie sich abgeglichen haben, wird sie zweimal zur Notiz.
 - **Gesehen:** Frage ☐  Meldung PC ☐  eine Notiz ☐  Meldung Mac nach dem Start ☐  ____________________

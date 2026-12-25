@@ -382,13 +382,13 @@ Decided on 06.12.2026, the same on all three platforms:
 
 - **Settings → Mail inbox**, a group of its own after Calendar. Two hints first: what becomes of
   a mail (subject → title, text with `#tags` and `- [ ]`, attachments, time of sending; checked at
-  startup, every 5 minutes and with "Check now"), and that the mailbox should be one just for
+  startup, every 5 minutes and with "Fetch now"), and that the mailbox should be one just for
   Weile, naming the two folders on the server.
 - Form: **IMAP server** and **IMAP port** (993) on one row, **Username**, **Password** (always
   empty; the placeholder says „saved – leave empty to keep it“), **Allowed senders** (one address
   per line; comma or semicolon work too), **Check for mail**. Buttons: **Save**, **Test
   connection** (uses what is typed, saves nothing, answers „Connection works · n mails in the
-  inbox“), **Check now** (only while on), **Remove** (asks once more inline; notes stay).
+  inbox“), **Fetch now** (only while on), **Remove** (asks once more inline; notes stay).
 - Status after a check: „Checked <day>, <time> · n new notes“ or the error in red; below it
   „Not imported:“ with sender and reason for each mail of that check; „n mails imported so far“.
   Two closing hints: TLS only and app passwords for Gmail/iCloud/Outlook, the password is in the
@@ -405,7 +405,7 @@ Decided on 06.12.2026, the same on all three platforms:
     turned it off there.
   - What is being typed in the form stays when something arrives from the other device; only the box follows.
 - **Leaving the settings while saving:** if saving, removing or turning off elsewhere fails afterwards, the message appears in the app and
-  names the mail inbox. "Test connection" and "Check now" then say nothing.
+  names the mail inbox. "Test connection" and "Fetch now" then say nothing.
 
 ## 7c6. Sync (22.12.2026, unreleased, DEV and TEST builds only)
 

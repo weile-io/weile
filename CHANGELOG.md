@@ -31,7 +31,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
   from a backup file, for example on a new computer.
 - **Mail inbox** (Settings → Mail inbox, desktop, off by default): send notes from your phone by
   mail. Weile fetches a mailbox of your own by IMAP over TLS (at startup, every 5 minutes and with
-  "Check now") and makes every mail from an allowed sender a note: the subject becomes the title,
+  "Fetch now") and makes every mail from an allowed sender a note: the subject becomes the title,
   the text the content (with `#tags` and `- [ ]` tasks), attachments such as photos and voice
   memos come along, and the note sits at the time the mail was sent. It ends with "By mail from …"
   and `#mail`. Afterwards the mail is moved to `Weile-Imported` on the server, mails from other

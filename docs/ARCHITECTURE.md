@@ -1401,7 +1401,7 @@ data.
   that nothing readable about the mail remains after the note is deleted for good. The key is
   computed once, from the header, and passed on to the note.
 - **App** (`src-tauri/src/mail.rs`, desktop only): check 10 s after start, then every 5 minutes,
-  plus "Check now"; one check at a time (an async mutex), because two at once could create the
+  plus "Fetch now"; one check at a time (an async mutex), because two at once could create the
   same note twice. The password lives in the system keychain (`keyring` 3: macOS Keychain,
   Windows Credential Manager, Secret Service over D-Bus in pure Rust on Linux), service
   `<app identifier>.mail-inbox` (DEV/TEST separate), account `user@host:port`; never in the
@@ -1412,7 +1412,7 @@ data.
 - **With paired devices** the devices know of each other who fetches, and one can take over; see 6.21i.
 - **UI** (`src/components/MailSettings.tsx`, Settings → Mail inbox): server, port, username,
   password (empty field; the placeholder says whether one is stored), allowed senders (one per
-  line), on/off, "Test connection" (logs in and counts the inbox, imports nothing), "Check now",
+  line), on/off, "Test connection" (logs in and counts the inbox, imports nothing), "Fetch now",
   "Remove" (settings and password; notes and `mail_imports` stay). Status of the last check with
   the mails not imported and why.
 - **Risks that stay:** `From` can be forged. The allowlist only keeps out mail that does not
@@ -2243,7 +2243,9 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
   On here but the entry says `false`: switch off, keep the account, tell the user. Without any paired device such an entry no longer
   counts and is renewed; otherwise nobody would fetch.
 - **Being told:** `sync-notice` of the kind `mailTurnedOff`. Right after the start the main window does not listen yet, so
-  the app remembers the notice in memory (`mail::Unseen`) and the window asks once with `mail_inbox_turned_off`.
+  the app remembers the notice in memory (`mail::Unseen`). The window asks with `mail_inbox_turned_off` once it listens, and
+  again whenever such a notice arrives; only a "yes" shows anything, and asking clears it. It is set and cleared under the lock of the
+  library together with the setting it belongs to, so it cannot contradict it.
 - **Saving with an outdated view:** the interface sends the state its form started from (`wasEnabled`). If another device
   switched the inbox off meanwhile, saving other fields does not switch it on again.
 - **Password:** the old entry in the keychain is deleted only after the new settings are saved. The Windows
