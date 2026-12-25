@@ -428,6 +428,8 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   let mailStatus = emptyMailStatus();
   let mailPassword = false;
   let mailOthers: MailOtherInbox[] = [];
+  /** Noch nicht gemeldet, wie `mail::Unseen`. */
+  let mailTurnedOff = false;
   const mailInfo = (): MailInboxInfo =>
     clone({
       config: mailConfig,
@@ -600,6 +602,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   const turnMailOff = (device: string) => {
     if (!mailConfig.enabled) return;
     mailConfig = { ...mailConfig, enabled: false };
+    mailTurnedOff = true;
     emit('mail-inbox-changed');
     notice({ kind: 'mailTurnedOff', object: null, title: '', device });
   };
@@ -1555,6 +1558,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       // Inzwischen von einem anderen Gerät ausgeschaltet: Bloßes Speichern schaltet nicht wieder ein.
       if (wasEnabled && !mailConfig.enabled && !turnOff.length) next.enabled = false;
       mailConfig = next;
+      if (next.enabled) mailTurnedOff = false;
       if (next.enabled) mailOthers = mailOthers.filter((o) => !turnOff.includes(o.deviceId));
       emit('mail-inbox-changed');
       return mailInfo();
@@ -1573,6 +1577,17 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return mailInfo();
     },
     onMailInboxChanged: (h) => subscribe('mail-inbox-changed', h),
+    onMailTurnedOff: (h) => {
+      const look = () => {
+        const off = mailTurnedOff;
+        mailTurnedOff = false;
+        if (off) h();
+      };
+      const heard = ({ kind }: SyncNotice) => kind === 'mailTurnedOff' && look();
+      noticeHandlers.add(heard);
+      look();
+      return () => void noticeHandlers.delete(heard);
+    },
     async chooseExportDir() {
       calls.push('chooseExportDir');
       return 'Browser-Vorschau';

@@ -253,7 +253,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   const dropRestored = restoredThere.drop;
   // Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet. Gilt, bis er hier wieder läuft.
   const [mailOff, setMailOff] = useState(false);
-  useEffect(() => api.onSyncNotice(({ kind }) => kind === 'mailTurnedOff' && setMailOff(true)), [api]);
+  useEffect(() => api.onMailTurnedOff(() => setMailOff(true)), [api]);
   useEffect(() => {
     if (!mailOff) return;
     let alive = true;

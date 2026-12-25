@@ -198,6 +198,7 @@ fn app_with(env: Env, net: Net) -> App {
                 mail::mail_inbox_save,
                 mail::mail_inbox_check,
                 mail::mail_inbox_remove,
+                mail::mail_inbox_turned_off,
                 super::super::sync_conflicts,
                 super::super::sync_replaced,
                 super::super::sync_resolve_conflict,
@@ -213,6 +214,7 @@ fn app_with(env: Env, net: Net) -> App {
         app.manage(second_backup::State::default());
         app.manage(open_docs::OpenDocs::default());
         app.manage(agent::State::default());
+        app.manage(mail::Unseen::default());
         agent::init(app.handle());
         let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default());
         tx.send((app.handle().clone(), main.build().unwrap()))
@@ -2370,6 +2372,9 @@ async fn turned_off_elsewhere_stops_fetching() {
     );
     let other = serde_json::json!([{"deviceId": a.device(), "name": a.manager.status().name}]);
     assert_eq!(info["others"], other);
+    // Wer erst jetzt zuhört, erfährt es auch, aber nur einer.
+    let missed = || b.call("mail_inbox_turned_off", Value::Null);
+    assert_eq!([missed(), missed()], [true, false]);
     // Kein Abruf mehr, und keine zweite Meldung.
     b.check().await.unwrap();
     b.call("mail_inbox_check", Value::Null);
@@ -2390,6 +2395,16 @@ async fn turned_off_elsewhere_stops_fetching() {
     wait("abgerufen", || !b.info()["status"]["checkedAt"].is_null()).await;
     assert!(b.enabled());
     assert_eq!(b.notices().len(), 1);
+
+    // Noch einmal aus und hier wieder an, bevor jemand die Meldung geholt hat: Sie stimmt nicht mehr.
+    wait("A weiß es", || {
+        fetches(&a.store, &b.device()) == Some(true)
+    })
+    .await;
+    take_over(&a, b.device());
+    wait("gemeldet", || b.notices().len() == 2).await;
+    b.save(true, &[]);
+    assert_eq!(missed(), false);
 }
 
 /// Der Abgleich reicht nur weiter, was kam: Ein laufender Abruf wird zu Ende geführt, erst dann wird

@@ -468,6 +468,18 @@ describe('Mail-Eingang auf mehreren Geräten', () => {
       expect(field('Benutzername').value).toBe('halb');
     });
 
+    it('kam die Meldung, bevor das Fenster zuhörte, steht sie nach dem Start da, und nur einmal', async () => {
+      const api = await stored(true);
+      api.turnMailOff('PC');
+      const { unmount } = render(<App api={api} />);
+      await screen.findByText(TEXT);
+      unmount();
+      render(<App api={api} />);
+      await screen.findByRole('navigation', { name: 'Bereiche' });
+      await act(async () => {});
+      expect(screen.queryByText(TEXT)).toBeNull();
+    });
+
     it('geht, sobald hier wieder abgeholt wird, und lässt sich schließen', async () => {
       const api = await stored(true);
       render(<App api={api} />);

@@ -193,6 +193,7 @@ mod tests {
         "list_calendars",
         "mail_inbox_info",
         "mail_inbox_test",
+        "mail_inbox_turned_off",
         "agent_status",
         "autostart_status",
         "background_status",

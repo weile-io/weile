@@ -1,7 +1,7 @@
 import { convertFileSrc, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { listen, type Options } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { QuitQuestion, SyncFailure, SyncFailureKind } from './generated';
+import type { QuitQuestion, SyncFailure, SyncFailureKind, SyncNotice } from './generated';
 import type { BlockJson, TaskEdit, WeileApi } from './types';
 
 /** listen() meldet sich asynchron an; wer vorher abmeldet, wird danach sofort wieder abgemeldet. */
@@ -288,6 +288,11 @@ export const tauriApi: WeileApi = {
   checkMailInbox: () => call('mail_inbox_check'),
   removeMailInbox: () => call('mail_inbox_remove'),
   onMailInboxChanged: (handler) => on<null>('mail-inbox-changed', () => handler()),
+  onMailTurnedOff: (handler) => {
+    // Das Ereignis ging womöglich vorbei, bevor dieses Fenster zuhörte: Es zählt, was das Backend sich gemerkt hat.
+    const look = () => void call<boolean>('mail_inbox_turned_off').then((off) => off && handler(), () => {});
+    return on<SyncNotice>('sync-notice', ({ kind }) => kind === 'mailTurnedOff' && look(), look);
+  },
   agentLog: (limit) => call('agent_log', { limit }),
   clearAgentLog: () => call('clear_agent_log'),
   onAgentActivity: (handler) => on('agent-activity', () => handler()),

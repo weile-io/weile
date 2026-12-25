@@ -15,6 +15,7 @@
 //! **Sperren.** Erst [`RUNNING`], dann die Bibliothek, nie umgekehrt. Der Abgleich wartet auf keine von
 //! beiden: Er übergibt an eine eigene Aufgabe ([`settings_arrived`]).
 
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -340,8 +341,18 @@ fn settle<R: Runtime>(app: &AppHandle<R>, _alone: &Alone) -> Result<(), String> 
         crate::sync::mail_turned_off(&s)
     };
     let _ = app.emit(EVENT_CHANGED, ());
-    let _ = app.emit(crate::sync::EVENT_NOTICE, notice);
+    tell_turned_off(app, notice);
     Ok(())
+}
+
+/// Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet, und das Hauptfenster weiß es noch nicht. Gleich nach
+/// dem Start hört es noch nicht zu: Es fragt danach, sobald es so weit ist ([`mail_inbox_turned_off`]).
+#[derive(Default)]
+pub struct Unseen(AtomicBool);
+
+fn tell_turned_off<R: Runtime>(app: &AppHandle<R>, notice: crate::sync::SyncNotice) {
+    app.state::<Unseen>().0.store(true, SeqCst);
+    let _ = app.emit(crate::sync::EVENT_NOTICE, notice);
 }
 
 /// Geteilte Einstellungen kamen vom anderen Gerät. Wartet auf einen laufenden Abruf; während eines Beitritts
@@ -504,9 +515,10 @@ pub async fn mail_inbox_save<R: Runtime>(
     };
     let _ = app.emit(EVENT_CHANGED, ());
     if let Some(notice) = notice {
-        let _ = app.emit(crate::sync::EVENT_NOTICE, notice);
+        tell_turned_off(&app, notice);
     }
     if config.enabled {
+        app.state::<Unseen>().0.store(false, SeqCst);
         let a = app.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(e) = check(&a).await {
@@ -591,6 +603,12 @@ pub async fn mail_inbox_remove<R: Runtime>(
     let mut info = info(&app).await?;
     info.old_password_error = forgotten.err();
     Ok(info)
+}
+
+/// Hat ein anderes Gerät ihn hier ausgeschaltet? `true` nur beim ersten Mal danach: Wer fragt, zeigt es an.
+#[tauri::command]
+pub fn mail_inbox_turned_off<R: Runtime>(app: AppHandle<R>) -> bool {
+    app.state::<Unseen>().0.swap(false, SeqCst)
 }
 
 /// Einstellungen, die nur über die Befehle hier geändert werden.

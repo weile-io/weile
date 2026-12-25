@@ -2137,6 +2137,7 @@ pub fn run() {
             app.manage(backups::State::default());
             app.manage(second_backup::State::default());
             app.manage(open_docs::OpenDocs::default());
+            app.manage(mail::Unseen::default());
             app.manage(library::State::new(app.handle())?);
             // Bibliotheksordner prüfen (F22). Gibt es ein Problem, fragt ein Dialog in einem
             // eigenen Thread; die App startet danach weiter.
@@ -2186,6 +2187,7 @@ pub fn run() {
             mail::mail_inbox_check,
             #[cfg(desktop)]
             mail::mail_inbox_remove,
+            mail::mail_inbox_turned_off,
             language::get_language,
             language::set_language,
             create_document,

@@ -340,6 +340,11 @@ export interface WeileApi {
   removeMailInbox(): Promise<MailInboxInfo>;
   /** Einstellungen oder Status des Mail-Eingangs haben sich geändert. */
   onMailInboxChanged(handler: () => void): () => void;
+  /**
+   * Ein anderes Gerät hat den Mail-Eingang hier ausgeschaltet; auch, wenn das vor dem Anmelden geschah, etwa beim Start.
+   * Jedes Mal einmal, und nur für einen: Zuhören soll nur das Hauptfenster.
+   */
+  onMailTurnedOff(handler: () => void): () => void;
   /** Ein Agent hat ein Dokument oder eine Person angelegt (ID). */
   onDocumentsChanged(handler: (id: string) => void): () => void;
   /** Können Notizen in eigenen Fenstern geöffnet werden (nur Desktop)? */
