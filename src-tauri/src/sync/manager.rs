@@ -470,7 +470,8 @@ impl Manager {
         env: Env,
         net: Net,
     ) -> Arc<Manager> {
-        let host = weile_core::library::hostname();
+        // Gekürzt wie ein selbst gewählter Name: Sonst hieße dieses Gerät hier anders als auf den anderen.
+        let host = clean_name(&weile_core::library::hostname());
         let view = View {
             settings: Settings {
                 enabled: false,
@@ -2037,7 +2038,7 @@ mod tests {
         let s = r.manager.status();
         assert!(s.available && !s.enabled && !s.paused && !s.running);
         assert_eq!((s.port, s.default_port), (47_333, 47_333));
-        assert_eq!(s.name, weile_core::library::hostname());
+        assert_eq!(s.name, clean_name(&weile_core::library::hostname()));
         assert_eq!((s.error, s.discovery_error, s.documents), (None, None, 0));
         assert!(r.manager.addr().is_none());
         assert_eq!(
