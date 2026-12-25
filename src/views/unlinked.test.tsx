@@ -85,6 +85,18 @@ describe('Nicht verlinkte Erwähnungen', () => {
     expect((await api.sharedSettings()).unlinkedHidden).toEqual({ [doc]: [anna.id, max.id].sort(), andere: [anna.id] });
   });
 
+  it('scheitert „Ausblenden“, steht der Vorschlag wieder da und der Fehler wird gemeldet', async () => {
+    const { api } = await world();
+    api.hideUnlinked = async () => {
+      throw new Error('Datenbank gesperrt');
+    };
+    const side = await openDoc(api);
+    const card = (await within(side).findByText('Max Huber')).closest('li')!;
+    fireEvent.click(within(card).getByRole('button', { name: 'Ausblenden' }));
+    expect(await screen.findByText(/Einstellung nicht gespeichert: .*Datenbank gesperrt/)).toBeInTheDocument();
+    expect(await within(side).findByText('Max Huber')).toBeInTheDocument();
+  });
+
   it('die Personenseite zeigt Notizen mit dem Namen ohne Erwähnung', async () => {
     const { api } = await world();
     render(<App api={api} now={() => BASE} />);

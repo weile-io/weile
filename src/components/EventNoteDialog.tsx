@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { CalendarEvent, WeileApi } from '../api/types';
 import { personStore } from '../editor/docLinkStore';
-import { eventNoteBlocks, eventTime, loadMyEmails, matchAttendees, othersOf, type AttendeeMatch } from '../lib/calendar';
+import { eventNoteBlocks, eventTime, loadMyEmails, looksLikeEmail, matchAttendees, othersOf, type AttendeeMatch } from '../lib/calendar';
 import { emptyPerson, splitName } from '../lib/people';
 import { trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
@@ -133,7 +133,7 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
                     </span>
                   </span>
                 </label>
-                {!m.person && m.attendee.email && (
+                {!m.person && looksLikeEmail(m.attendee.email) && (
                   <button
                     type="button"
                     className="wl-btn wl-btn--small wl-btn--quiet"

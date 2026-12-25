@@ -157,6 +157,17 @@ describe('Kalender-Abos', () => {
     await waitFor(async () => expect((await api.sharedSettings()).myEmails).toEqual(['ich@example.org', 'max@example.org']));
   });
 
+  it('„Das bin ich“ gibt es nur bei einer Adresse, die eine sein kann', async () => {
+    const { api } = await world();
+    api.putCalendar('Räume', [ev('Umzug', BASE + H, { attendees: [{ name: 'Raum 2', email: 'raum-2' }, { name: 'Max', email: 'max@example.org' }] })]);
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Umzug/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Umzug' });
+    expect(await within(dialog).findByRole('checkbox', { name: /Raum 2/ })).toBeInTheDocument();
+    expect(within(dialog).getAllByRole('button', { name: /ist meine Adresse/ })).toHaveLength(1);
+    expect(within(dialog).getByRole('button', { name: 'max@example.org ist meine Adresse' })).toBeInTheDocument();
+  });
+
   it('eigene Adressen: Ergänzen und Entfernen mit altem Stand lässt stehen, was inzwischen dazukam', async () => {
     const { api } = await world();
     await api.setMyEmail('alt@example.org', true);

@@ -1129,6 +1129,9 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       else myEmails.delete(email);
     },
     async hideUnlinked(documentId, personId) {
+      // Wie `hide_unlinked` im Kern, samt der größten Länge eines Schlüssels.
+      const tooLong = [...`unlinkedHidden:${documentId}:${personId}`].length > 512;
+      if (!documentId || documentId.includes(':') || !personId || tooLong) throw new Error('Ungültig: Kennung des Dokuments oder der Person fehlt oder ist ungültig');
       hiddenUnlinked.set(documentId, (hiddenUnlinked.get(documentId) ?? new Set()).add(personId));
     },
     async quickNoteStatus() {

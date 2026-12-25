@@ -124,6 +124,11 @@ describe('createMemoryApi', () => {
       unlinkedHidden: { d1: ['p1', 'p2'] },
     });
     await expect(api.setMyEmail(' ', true)).rejects.toThrow('Adresse fehlt');
+    // Wie im Kern: Der Schlüssel trennt Dokument und Person am ersten Doppelpunkt und hat höchstens 512 Zeichen.
+    for (const [doc, person] of [['', 'p'], ['d:1', 'p'], ['d', ''], ['d', 'p'.repeat(512)]]) {
+      await expect(api.hideUnlinked(doc, person)).rejects.toThrow('Ungültig');
+    }
+    expect((await api.sharedSettings()).unlinkedHidden).toEqual({ d1: ['p1', 'p2'] });
     for (const key of ['contextWindowHours', 'reminderTime', 'calendar.myEmails', 'calendar.myEmails:a@example.org', 'unlinkedHidden', 'mailInbox:dev-a']) {
       await expect(api.getSetting(key)).rejects.toThrow(key);
       await expect(api.setSetting(key, [])).rejects.toThrow(key);

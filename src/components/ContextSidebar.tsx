@@ -140,8 +140,12 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   };
 
   const hide = (u: UnlinkedMention) => {
-    setHiddenMap((m) => ({ ...m, [doc.id]: [...(m?.[doc.id] ?? []), u.person.id] }));
-    api.hideUnlinked(doc.id, u.person.id).catch(() => {});
+    const others = (m: SharedSettings['unlinkedHidden'] | null) => (m?.[doc.id] ?? []).filter((id) => id !== u.person.id);
+    setHiddenMap((m) => ({ ...m, [doc.id]: [...others(m), u.person.id] }));
+    api.hideUnlinked(doc.id, u.person.id).catch((e) => {
+      setHiddenMap((m) => ({ ...m, [doc.id]: others(m) }));
+      onError(t('Einstellung nicht gespeichert: {e}', { e: String(e) }));
+    });
   };
 
   // Termine aus Kalender-Abos im selben Zeitfenster (nur bei Notizen; ohne Abos bleibt der Abschnitt weg).
