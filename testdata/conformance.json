@@ -70,7 +70,7 @@
       ]
     },
     {
-      "name": "Suche: Wortanfang, ohne Akzente, alle Wörter in einer Zeile des Suchindex",
+      "name": "Suche: Wortanfang, ohne Akzente, Wörter über Titel und Blöcke verteilt",
       "steps": [
         {"op": "createDocument", "as": "a", "anchorAt": 1000000000000},
         {"op": "saveDocument", "doc": "a", "blocks": [{"id": "a1", "type": "paragraph", "props": {}, "children": [], "content": [{"type": "text", "text": "Termin vereinbaren mit Müller-Lüdenscheidt, Straße 5", "styles": {}}]}]},
@@ -92,7 +92,11 @@
         {"op": "search", "query": "termin OR rückmeldung", "expect": []},
         {"op": "search", "query": "umzug", "expect": ["t", "c"]},
         {"op": "search", "query": "berlin kisten", "expect": ["c"]},
-        {"op": "search", "query": "kisten schlüssel", "expect": []},
+        {"op": "search", "query": "kisten schlüssel", "expect": ["c"]},
+        {"op": "search", "query": "umzug wohnung", "expect": ["t"]},
+        {"op": "search", "query": "einleitung zauberwort", "expect": ["lang"]},
+        {"op": "search", "query": "einleitung & zauberwort", "expect": ["lang"]},
+        {"op": "search", "query": "kisten zauberwort", "expect": []},
         {"op": "search", "query": "zauberwort", "expect": ["lang"]},
         {"op": "search", "query": "#privat", "expect": ["t", "c"]},
         {"op": "search", "query": "#privat wohnung", "expect": ["t"]},

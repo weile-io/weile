@@ -558,8 +558,11 @@ sidebar is dropped for that time, because three columns would get too narrow.
 
 FTS5 over the plain text of the blocks (extracted from BlockNote's `text` elements, tags as
 `#tag`) plus the title (its own row with `block_id = ''`). Search words are matched as prefixes;
-several words must currently occur **in the same block** (or in the title) – a deliberate
-simplification for v1. Results are grouped/sorted **by anchor time** by default, not just by
+every word must occur somewhere in the document, in any block or in the title (since 25.12.2026;
+before that all of them in the same block). The index did not change: each word is looked up on its
+own and the documents are intersected. The excerpt comes from the block with most of the words,
+then the best rank. With 20 000 generated notes and very common words, a search for several words takes up to
+about 1.6 times as long as before (1.6 instead of 1.0 s for three words). Results are grouped/sorted **by anchor time** by default, not just by
 relevance.
 The excerpt (`snippet()`) marks hits with the control characters U+0002/U+0003. Unlike `[`/`]`,
 these cannot be confused with input. The frontend turns them into `<mark>`.

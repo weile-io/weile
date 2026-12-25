@@ -1011,12 +1011,12 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
         .map(metaOf)
         .sort(byAnchorDesc);
     },
-    // Wie `Store::search`: Jedes Wort trifft als Wortanfang, alle Wörter in derselben Zeile des
-    // Suchindex (Titel oder ein einzelner Block ohne seine Kinder); `#tag` filtert nach Tags.
+    // Wie `Store::search`: Jedes Wort trifft als Wortanfang und steht irgendwo im Dokument, in
+    // einer Zeile des Suchindex (Titel oder ein einzelner Block ohne seine Kinder); `#tag` filtert nach Tags.
     async search(query) {
       const words = query.split(/\s+/).filter(Boolean);
       const tags = words.filter((w) => w.startsWith('#')).map(normalizeTag).filter(Boolean);
-      const terms = words.filter((w) => !w.startsWith('#')).map(tokens);
+      const terms = words.filter((w) => !w.startsWith('#')).map(tokens).filter((term) => term.length);
       if (!tags.length && !terms.length) return [];
       const units = (e: Entry): string[] => {
         const out = e.meta.title.trim() ? [e.meta.title] : [];
@@ -1034,11 +1034,14 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
           const m = metaOf(e);
           if (!tags.every((t) => m.tags.includes(t))) return [];
           if (!terms.length) return [{ ...m, excerpt: m.snippet }];
-          const hit = units(e).find((u) => {
-            const ts = tokens(u);
-            return terms.every((term) => matchesTerm(ts, term));
+          const found = units(e).map((text) => {
+            const ts = tokens(text);
+            return { text, terms: terms.filter((term) => matchesTerm(ts, term)) };
           });
-          return hit === undefined ? [] : [{ ...m, excerpt: markFirst(hit, terms) }];
+          if (!terms.every((term) => found.some((u) => u.terms.includes(term)))) return [];
+          // Auszug aus der Zeile mit den meisten gesuchten Wörtern.
+          const best = found.reduce((a, b) => (b.terms.length > a.terms.length ? b : a));
+          return [{ ...m, excerpt: markFirst(best.text, best.terms) }];
         })
         .sort((a, b) => topicsFirst(a, b) || byAnchorDesc(a, b));
     },

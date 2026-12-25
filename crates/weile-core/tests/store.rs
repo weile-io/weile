@@ -670,6 +670,62 @@ fn search_limit_keeps_order_filters_and_best_excerpt() {
     );
 }
 
+/// Die Wörter dürfen über Titel und Absätze verteilt sein. Steht alles in einem Absatz, kommt der
+/// Auszug von dort, sonst aus dem mit den meisten gesuchten Wörtern.
+#[test]
+fn search_finds_words_spread_over_title_and_blocks() {
+    let mut s = store();
+    let id = s.create_document(T0, TZ, Some(T0)).unwrap().id;
+    s.set_title(&id, "Wattturnier", T0).unwrap();
+    s.save_document(
+        &id,
+        &[
+            p("1", "Besprechung Angebot Halle mit Drucker"),
+            p("2", "Preis folgt nächste Woche, Drucker fragen"),
+            p("3", "Drucker"),
+        ],
+        T0,
+    )
+    .unwrap();
+    let other = s.create_document(T0, TZ, Some(T0 + MIN)).unwrap().id;
+    s.save_document(&other, &[p("1", "Angebot ohne Zeitangabe")], T0)
+        .unwrap();
+    let find = |s: &Store, q: &str| {
+        s.search(q, 10)
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.meta.id, h.excerpt))
+            .collect::<Vec<_>>()
+    };
+
+    let hits = find(&s, "angebot woche");
+    assert_eq!(hits.len(), 1, "nur die Notiz mit beiden Wörtern");
+    assert_eq!(hits[0].0, id);
+    assert_eq!(find(&s, "wattturnier angebot").len(), 1, "Titel und Text");
+    assert_eq!(
+        find(&s, "drucker woche")[0].1,
+        "Preis folgt nächste \u{2}Woche\u{3}, \u{2}Drucker\u{3} fragen",
+        "Auszug aus dem Absatz mit beiden Wörtern"
+    );
+    assert!(
+        find(&s, "wattturnier halle drucker")[0]
+            .1
+            .starts_with("Besprechung"),
+        "Auszug aus dem Absatz mit den meisten Wörtern"
+    );
+    assert!(find(&s, "angebot fehlt").is_empty());
+    assert_eq!(
+        find(&s, "angebot & woche").len(),
+        1,
+        "Zeichen ohne Buchstaben zählen nicht als Wort"
+    );
+    assert_eq!(find(&s, "angebot angebot").len(), 2, "doppeltes Wort");
+    // Nach dem Kürzen einer Notiz trifft das entfernte Wort nicht mehr mit.
+    s.save_document(&id, &[p("1", "Besprechung Angebot Halle")], T0 + MIN)
+        .unwrap();
+    assert!(find(&s, "angebot woche").is_empty());
+}
+
 /// Regression: Ein mit Namen angelegtes Thema ist über seinen Titel zu finden, auch ohne Inhalt
 /// und ohne Umbenennen (vorher stand der Titel nicht im Suchindex).
 #[test]

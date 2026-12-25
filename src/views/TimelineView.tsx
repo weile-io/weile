@@ -1,5 +1,5 @@
 import { t, tn } from '../i18n';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { WeileApi, CalendarEvent, DocumentMeta, SearchHit } from '../api/types';
 import { EventNoteDialog } from '../components/EventNoteDialog';
 import { eventTime, loadMyEmails, othersOf, TIMELINE_EVENTS_SETTING, TIMELINE_FUTURE_DAYS } from '../lib/calendar';
@@ -15,6 +15,13 @@ import { AXIS_ZOOM_SETTING, type AxisZoom, buildTimelineRows, isAxisZoom, rowFor
 export const SEARCH_DELAY_MS = 200;
 const GOTO_NOTICE = 'goto-notice';
 
+/** Wo man in der Timeline war: damit „Zurück“ aus einer Notiz genau dorthin führt. */
+export interface TimelinePlace {
+  query: string;
+  /** Oberste sichtbare Zeile und ihr Abstand zum Fensterrand; `null` = ganz oben. */
+  row: { key: string; top: number; scrollY: number } | null;
+}
+
 interface Props {
   api: WeileApi;
   now: () => number;
@@ -25,6 +32,10 @@ interface Props {
   onError: (message: string) => void;
   /** Zeitpunkt, zu dessen Tag beim Öffnen gesprungen wird („Gehe zu …“ in der Befehlspalette). */
   goTo?: number;
+  /** Frühere Stelle, die beim Öffnen wieder gezeigt wird (geht vor `goTo`). */
+  place?: TimelinePlace;
+  /** Meldet die aktuelle Stelle, sobald sie sich ändert. */
+  onPlace?: (place: TimelinePlace) => void;
 }
 
 const ZOOM_LABELS: [AxisZoom, string][] = [
@@ -35,10 +46,13 @@ const ZOOM_LABELS: [AxisZoom, string][] = [
 ];
 
 /** Startansicht: Liste nach Tagen mit maßstabsgetreuer Zeitachse am Rand, darüber die Suche. */
-export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpenWindow }: Props) {
+export function TimelineView({ api, now, onOpen, onCreate, onError, goTo: goToDay, onOpenWindow, place, onPlace }: Props) {
+  // Nur der Stand beim Öffnen zählt, spätere Meldungen kommen von hier selbst.
+  const [start] = useState(place);
+  const goTo = start ? undefined : goToDay;
   const menu = useContextMenu();
   const [docs, setDocs] = useState<DocumentMeta[] | null>(null);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(start?.query ?? '');
   const [hits, setHits] = useState<SearchHit[] | null>(null); // null = keine Suche aktiv
   const searchRef = useRef<HTMLInputElement>(null);
   // Steigt, wenn ein KI-Agent ein Dokument angelegt hat: Liste und Suche neu laden, ohne die
@@ -50,6 +64,9 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [hasCalendars, setHasCalendars] = useState(false);
   const [showEvents, setShowEvents] = useState(true);
+  // Termine und „Termine zeigen“ kommen nach den Notizen und verschieben die Liste.
+  const [eventsLoaded, setEventsLoaded] = useState(false);
+  const [showEventsLoaded, setShowEventsLoaded] = useState(false);
   const [eventDialog, setEventDialog] = useState<CalendarEvent | null>(null);
   const [calendarVersion, setCalendarVersion] = useState(0);
   useEffect(() => {
@@ -59,10 +76,13 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     return () => offs.forEach((off) => off());
   }, [api]);
   useEffect(() => {
-    api.getSetting<boolean>(TIMELINE_EVENTS_SETTING).then(
-      (v) => setShowEvents(v !== false),
-      () => {},
-    );
+    api
+      .getSetting<boolean>(TIMELINE_EVENTS_SETTING)
+      .then(
+        (v) => setShowEvents(v !== false),
+        () => {},
+      )
+      .finally(() => setShowEventsLoaded(true));
   }, [api]);
   useEffect(() => {
     let alive = true;
@@ -77,7 +97,8 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
         // Die Teilnehmerzahl zählt einen selbst nicht mit.
         setEvents(evs.map((e) => ({ ...e, attendees: othersOf(e.attendees, own) })));
       })
-      .catch(() => alive && setEvents([]));
+      .catch(() => alive && setEvents([]))
+      .finally(() => alive && setEventsLoaded(true));
     return () => {
       alive = false;
     };
@@ -128,8 +149,13 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     };
   }, [api, onError, version]);
 
+  // Eine wiederhergestellte Suche läuft sofort, nur Getipptes wartet kurz.
+  const [searchFailed, setSearchFailed] = useState(false);
+  const restoredQuery = useRef(start?.query);
   useEffect(() => {
     const q = query.trim();
+    const delay = restoredQuery.current === query ? 0 : SEARCH_DELAY_MS;
+    restoredQuery.current = undefined;
     if (!q) {
       setHits(null);
       return;
@@ -138,9 +164,12 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     const timer = setTimeout(() => {
       api.search(q).then(
         (h) => alive && setHits(h),
-        (e) => onError(t('Suche fehlgeschlagen: {e}', { e: String(e) })),
+        (e) => {
+          if (alive) setSearchFailed(true);
+          onError(t('Suche fehlgeschlagen: {e}', { e: String(e) }));
+        },
       );
-    }, SEARCH_DELAY_MS);
+    }, delay);
     return () => {
       alive = false;
       clearTimeout(timer);
@@ -169,9 +198,26 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
 
   const hitIds = useMemo(() => (hits ? new Set(hits.map((h) => h.id)) : null), [hits]);
 
+  // Frühere Stelle: erst zeigen, wenn alles da ist, was die Liste verschiebt, dann vor dem Zeichnen einmal hinrollen.
+  // Nach der Zeile statt nach Pixeln, denn oben kann inzwischen etwas dazugekommen sein.
+  const [settled, setSettled] = useState(!start);
+  const loaded = docs !== null && eventsLoaded && showEventsLoaded && (!query.trim() || hits !== null || searchFailed);
+  const ready = settled || loaded;
+  useLayoutEffect(() => {
+    if (settled || !loaded) return;
+    setSettled(true);
+    const row = start?.row;
+    if (!row) return;
+    const el = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find((e) => e.dataset.row === row.key);
+    window.scrollTo(0, el ? window.scrollY + el.getBoundingClientRect().top - row.top : row.scrollY);
+  }, [settled, loaded, start]);
+
+  const placeRef = useRef({ query, onPlace });
+  placeRef.current = { query, onPlace };
   // Welche Einträge gerade zu sehen sind – als Band auf der Zeitachse.
   const [visible, setVisible] = useState<{ newest: number; oldest: number } | null>(null);
   useEffect(() => {
+    if (!settled) return;
     let frame = 0;
     const measure = () => {
       frame = 0;
@@ -186,6 +232,12 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
         window.innerHeight,
       );
       setVisible((v) => (v?.newest === span?.newest && v?.oldest === span?.oldest ? v : span));
+      if (!searchRef.current) return; // Ansicht schon verlassen
+      const row = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find((el) => el.getBoundingClientRect().bottom > top);
+      placeRef.current.onPlace?.({
+        query: placeRef.current.query,
+        row: window.scrollY > 0 && row ? { key: row.dataset.row!, top: row.getBoundingClientRect().top, scrollY: window.scrollY } : null,
+      });
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(measure);
@@ -198,9 +250,9 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
       document.removeEventListener('scroll', schedule, { capture: true });
       window.removeEventListener('resize', schedule);
     };
-  }, [docs, hits]);
+  }, [docs, hits, shownEvents, settled]);
 
-  if (docs === null) return <main className="wl-timeline" aria-busy="true" />;
+  if (docs === null || !ready) return <main className="wl-timeline" aria-busy="true" />;
 
   const nowMs = now();
   const excerpts = new Map(hits?.map((h) => [h.id, h.excerpt]));
@@ -295,7 +347,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
                   </li>
                 )}
                 {topicHits.map((h) => (
-                  <li key={`topic-${h.id}`}>
+                  <li key={`topic-${h.id}`} data-row={`topic-${h.id}`}>
                     <button type="button" className="wl-entry" onClick={() => onOpen(h.id)}>
                       <span className="wl-entry__time">{t('Thema')}</span>
                       <EntryText doc={h} excerpt={h.excerpt} />
@@ -317,7 +369,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
                       {r.label}
                     </li>
                   ) : r.kind === 'event' ? (
-                    <li key={r.key} data-anchor={r.event.startAt}>
+                    <li key={r.key} data-row={r.key} data-anchor={r.event.startAt}>
                       <button
                         type="button"
                         className="wl-entry wl-entry--event"
@@ -347,7 +399,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
                       <span>{r.label}</span>
                     </li>
                   ) : (
-                    <li key={r.key} data-anchor={r.doc.anchorAt}>
+                    <li key={r.key} data-row={r.key} data-anchor={r.doc.anchorAt}>
                       <button
                         type="button"
                         className="wl-entry"

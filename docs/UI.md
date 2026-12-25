@@ -53,6 +53,10 @@ Home view:                         Document open:
     into a line and clicks can no longer hit a day. A from–to filter was rejected: it hides the
     context the timeline is for, and jumping already exists ("Go to").
   - Hidden in narrow windows (< 700 px) together with the axis.
+- **Back to where you were** (25.12.2026): leaving a note with Back, Close or `Esc` returns to the
+  same entry of the list and to the same search. The place is remembered by entry, not by pixels, so
+  notes that arrive above it in the meantime do not shift it. The "Timeline" tab starts at the top
+  without a search. Nothing is kept after quitting.
 - Entries without a title show the start of the text instead. Tags appear as chips, not
   additionally in the start of the text (except in search results).
 - A calendar grid (week/month) may come later as an additional view.

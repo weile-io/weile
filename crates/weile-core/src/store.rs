@@ -1322,19 +1322,23 @@ impl Store {
 
     // ------------------------------------------------------------------ Suche & Vorschläge
 
-    /// Volltextsuche. Wörter werden als Präfix gesucht (UND innerhalb eines Blocks bzw. Titels),
-    /// `#tag` filtert zusätzlich nach Tags. Ergebnis: Themen zuerst, dann nach Ankerzeit absteigend.
+    /// Volltextsuche. Wörter werden als Präfix gesucht; jedes muss im Dokument vorkommen, egal in
+    /// welchem Block oder im Titel. `#tag` filtert zusätzlich nach Tags. Ergebnis: Themen zuerst, dann nach Ankerzeit absteigend.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         let mut tags = Vec::new();
-        let mut terms = Vec::new();
+        let mut terms: Vec<String> = Vec::new();
         for tok in query.split_whitespace() {
             if tok.starts_with('#') {
                 let t = normalize_tag(tok);
                 if !t.is_empty() {
                     tags.push(t);
                 }
-            } else {
-                terms.push(format!("\"{}\"*", tok.replace('"', "\"\"")));
+            } else if tok.chars().any(char::is_alphanumeric) {
+                // Nur Satzzeichen („&“, „–“) ergeben für FTS5 kein Wort und träfen allein nichts.
+                let term = format!("\"{}\"*", tok.replace('"', "\"\""));
+                if !terms.contains(&term) {
+                    terms.push(term);
+                }
             }
         }
         if tags.is_empty() && terms.is_empty() {
@@ -1359,7 +1363,8 @@ impl Store {
             hits.truncate(limit);
             return Ok(hits);
         }
-        // Je Dokument der passendste Block (FTS-Rang). Themen zuerst (sie sind die
+        // Je Suchwort die passenden Blöcke; ein Dokument trifft, wenn jedes Wort in einem davon steht.
+        // Je Dokument der Block mit den meisten Wörtern, dann der passendste (FTS-Rang). Themen zuerst (sie sind die
         // Nachschlage-Seiten), dann nach Ankerzeit; sortiert und begrenzt wird in SQL, damit
         // Metadaten und Auszug (`snippet`) nur für die angezeigten Treffer entstehen – vorher für
         // jeden Treffer der ganzen Bibliothek. Test: `search_limit_keeps_order_filters_and_best_excerpt`.
@@ -1367,27 +1372,45 @@ impl Store {
             .map(|i| {
                 format!(
                     " AND EXISTS (SELECT 1 FROM tags t WHERE t.document_id = d.id AND t.tag = ?{})",
-                    i + 3
+                    terms.len() + i + 2
+                )
+            })
+            .collect();
+        let per_term: Vec<String> = (0..terms.len())
+            .map(|i| {
+                format!(
+                    "SELECT {i} AS term, document_id, rowid AS rid, rank AS r \
+                     FROM blocks_fts WHERE blocks_fts MATCH ?{}",
+                    i + 2
                 )
             })
             .collect();
         let sql = format!(
-            "WITH best AS ( \
+            "WITH hits AS MATERIALIZED ({}), \
+             best AS ( \
                SELECT document_id, rid FROM ( \
-                 SELECT document_id, rowid AS rid, \
-                        row_number() OVER (PARTITION BY document_id ORDER BY rank, rowid) AS n \
-                 FROM blocks_fts WHERE blocks_fts MATCH ?1) \
+                 SELECT document_id, rid, \
+                        row_number() OVER (PARTITION BY document_id \
+                                           ORDER BY count(*) DESC, sum(r), rid) AS n \
+                 FROM hits \
+                 WHERE document_id IN (SELECT document_id FROM hits GROUP BY document_id \
+                                       HAVING count(DISTINCT term) = {}) \
+                 GROUP BY document_id, rid) \
                WHERE n = 1), \
              top AS ( \
                SELECT d.id AS id, b.rid AS rid, d.kind = 'topic' AS topic, d.anchor_at AS at \
                FROM best b JOIN documents d ON d.id = b.document_id \
                WHERE d.deleted_at IS NULL{tag_filter} \
-               ORDER BY topic DESC, at DESC, d.id DESC LIMIT ?2) \
+               ORDER BY topic DESC, at DESC, d.id DESC LIMIT ?1) \
              SELECT {META_COLS}, top.rid FROM top JOIN documents d ON d.id = top.id \
-             ORDER BY top.topic DESC, top.at DESC, d.id DESC"
+             ORDER BY top.topic DESC, top.at DESC, d.id DESC",
+            per_term.join(" UNION ALL "),
+            terms.len(),
         );
-        let mut args: Vec<rusqlite::types::Value> =
-            vec![terms.join(" ").into(), (limit as i64).into()];
+        // Der Auszug markiert jedes gesuchte Wort, das in seinem Block steht.
+        let any_term = terms.join(" OR ");
+        let mut args: Vec<rusqlite::types::Value> = vec![(limit as i64).into()];
+        args.extend(terms.into_iter().map(Into::into));
         args.extend(tags.into_iter().map(Into::into));
         let mut stmt = self.conn.prepare(&sql)?;
         let found: Vec<(DocumentMeta, i64)> = stmt
@@ -1403,7 +1426,7 @@ impl Store {
             .into_iter()
             .map(|(meta, rid)| {
                 let excerpt = excerpt.query_row(
-                    params![args[0], HIT_START.to_string(), HIT_END.to_string(), rid],
+                    params![any_term, HIT_START.to_string(), HIT_END.to_string(), rid],
                     |r| r.get(0),
                 )?;
                 Ok(SearchHit { meta, excerpt })
