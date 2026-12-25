@@ -121,6 +121,28 @@ describe('Erinnerungen', () => {
       expect(api.setReminderSettings).not.toHaveBeenCalled();
     });
 
+    it('gleich wieder zurückgestellt, während noch gespeichert wird: Es gilt die letzte', async () => {
+      const { api, time } = await world();
+      const write = api.setReminderSettings;
+      let saved = () => {};
+      const held = new Promise<void>((ok) => (saved = ok));
+      api.setReminderSettings = vi.fn(async (change) => {
+        await held;
+        return write(change);
+      });
+      const type = (value: string) => {
+        fireEvent.focus(time);
+        fireEvent.change(time, { target: { value } });
+        fireEvent.blur(time);
+      };
+      type('07:30');
+      type('09:00');
+      await act(async () => saved());
+      await waitFor(async () => expect(await api.reminderSettings()).toEqual({ enabled: true, allDayTime: '09:00' }));
+      expect(vi.mocked(api.setReminderSettings).mock.calls).toEqual([[{ allDayTime: '07:30' }], [{ allDayTime: '09:00' }]]);
+      await waitFor(() => expect(time).toHaveValue('09:00'));
+    });
+
     it('eine ältere Antwort macht die eigene Uhrzeit nicht rückgängig', async () => {
       const { api, time } = await world();
       const old = await api.reminderSettings();
@@ -154,6 +176,30 @@ describe('Erinnerungen', () => {
     expect(time).toHaveValue('09:00');
     fireEvent.click(within(section).getByRole('button', { name: 'Probemeldung' }));
     expect(await within(section).findByText(/kein Dienst/)).toBeInTheDocument();
+  });
+
+  it('ein Fehler beim Lesen verschwindet mit dem nächsten, das gelingt; einer beim Speichern bleibt', async () => {
+    const api = desktopApi();
+    const read = api.reminderSettings;
+    render(<App api={api} now={() => BASE} />);
+    const section = await openSettings();
+    api.reminderSettings = async () => {
+      throw new Error('gerade gesperrt');
+    };
+    act(() => api.emit('settings-changed'));
+    expect(await within(section).findByText(/gerade gesperrt/)).toBeInTheDocument();
+    api.reminderSettings = read;
+    act(() => api.emit('settings-changed'));
+    await waitFor(() => expect(within(section).queryByText(/gerade gesperrt/)).toBeNull());
+
+    const time = within(section).getByLabelText('Uhrzeit für ganztägige Aufgaben');
+    fireEvent.change(time, { target: { value: '' } });
+    fireEvent.blur(time);
+    expect(await within(section).findByText(/Ungültige Uhrzeit/)).toBeInTheDocument();
+    const again = vi.spyOn(api, 'reminderSettings');
+    await act(async () => api.emit('settings-changed'));
+    expect(again).toHaveBeenCalled();
+    expect(within(section).getByText(/Ungültige Uhrzeit/)).toBeInTheDocument();
   });
 
   it('Browser-Vorschau: kein Abschnitt, Attrappen lehnen ab', async () => {

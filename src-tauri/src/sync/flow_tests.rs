@@ -1568,16 +1568,17 @@ async fn a_note_back_from_the_trash_is_reported_once() {
 async fn a_shared_setting_is_reported_on_the_other_device() {
     let (a, b) = joined_with(rig(), rig()).await;
     same(&a, &b).await;
-    // Was der Beitritt noch meldet, soll nicht dazwischenkommen.
-    tokio::time::sleep(CHANGES_EVERY * 2).await;
-    b.log.events.lock().unwrap().clear();
     let set = |r: &Rig, hours: u32| {
         let mut s = r.store.lock().unwrap();
         s.set_shared_setting("contextWindowHours", &hours.into(), crate::now())
             .unwrap();
     };
-    set(&a, 72);
     let reported = |r: &Rig| r.log.events.lock().unwrap().contains(&SyncEvent::Settings);
+    // Gemeldet wird der Reihe nach, Einstellungen nach allem anderen: Danach steht vom Beitritt nichts mehr aus.
+    set(&a, 48);
+    wait("der Beitritt ist gemeldet", || reported(&b)).await;
+    b.log.events.lock().unwrap().clear();
+    set(&a, 72);
     wait("B meldet es", || reported(&b)).await;
     let hours = |r: &Rig| {
         let s = r.store.lock().unwrap();

@@ -619,16 +619,22 @@ function ReminderSection({ api }: { api: WeileApi }) {
   // Solange das Feld benutzt wird: was darin steht, und was es beim Betreten zeigte.
   const [typed, setTyped] = useState<{ value: string; from: string } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  // Eigener Zustand: Der nächste gelesene Stand löscht ihn, einen Fehler beim Speichern dagegen nicht.
+  const [unread, setUnread] = useState<string | null>(null);
   const [tested, setTested] = useState(false);
 
   const save = useSettingsReload(
     api,
     () => api.reminderSettings(),
-    setSettings,
-    (e) => setFailure(String(e)),
+    (now) => {
+      setSettings(now);
+      setUnread(null);
+    },
+    (e) => setUnread(String(e)),
   );
 
-  if (!settings && !failure) return null;
+  const problem = failure ?? unread;
+  if (!settings && !problem) return null;
 
   const change = async (next: Partial<ReminderSettings>) => {
     setFailure(null);
@@ -642,7 +648,8 @@ function ReminderSection({ api }: { api: WeileApi }) {
   const shown = typed?.value ?? settings?.allDayTime ?? "";
   /** Ohne Änderung zeigt das Feld wieder, was gilt; vielleicht kam inzwischen etwas vom anderen Gerät. */
   const leaveTime = async () => {
-    if (typed && typed.value !== typed.from && typed.value !== settings?.allDayTime)
+    // Nicht mit `settings` vergleichen: Ein laufendes Speichern ändert es vielleicht gerade.
+    if (typed && typed.value !== typed.from)
       await change({ allDayTime: typed.value });
     // Außer es wird schon wieder benutzt.
     setTyped((now) => (now === typed ? null : now));
@@ -702,7 +709,7 @@ function ReminderSection({ api }: { api: WeileApi }) {
           </p>
         </>
       )}
-      {failure && <p className="wl-hint wl-hint--error">{failure}</p>}
+      {problem && <p className="wl-hint wl-hint--error">{problem}</p>}
     </section>
   );
 }
