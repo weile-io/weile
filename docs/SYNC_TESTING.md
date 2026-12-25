@@ -49,7 +49,7 @@ echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
 ### TEST-Build besorgen
 
 **Alle Schritte brauchen den TEST-Build, und zwar auf beiden Rechnern denselben Stand.** Gebaut wird aus **`main`**.
-Etappe 5 ist dort enthalten, sobald sie zusammengeführt ist.
+Etappe 5 ist dort enthalten.
 
 **Hat dein Build Etappe 5?** Das siehst du in „Weile Test“, auf jedem Rechner für sich: „Einstellungen“ → „Kalender“ →
 „Meine E-Mail-Adressen“. Trage in das Feld `zz@example.org, aa@example.org` ein, in dieser Reihenfolge, und klicke auf
