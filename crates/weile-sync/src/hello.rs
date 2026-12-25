@@ -96,16 +96,25 @@ pub(crate) fn check_hello(own: &Hello, peer: &Hello) -> Result<HelloOutcome> {
     if own.protocol != peer.protocol || own.schema_version != peer.schema_version {
         let (name, theirs, mine) = (&peer.name, &peer.app_version, &own.app_version);
         let age = |h: &Hello| (h.protocol, h.schema_version);
-        return Ok(HelloOutcome::Paused(if age(peer) < age(own) {
-            tr!(
+        // Dieselbe Nummer auf beiden, etwa zwei selbst gebaute Stände: Die Zahlen allein erklären dann nichts.
+        let same = theirs == mine;
+        return Ok(HelloOutcome::Paused(match (age(peer) < age(own), same) {
+            (true, false) => tr!(
                 "{name} hat Weile {theirs}, dieses Gerät {mine}. Bitte Weile auf {name} aktualisieren.",
                 "{name} runs Weile {theirs}, this device {mine}. Please update Weile on {name}."
-            )
-        } else {
-            tr!(
+            ),
+            (false, false) => tr!(
                 "{name} hat Weile {theirs}, dieses Gerät {mine}. Bitte Weile auf diesem Gerät aktualisieren.",
                 "{name} runs Weile {theirs}, this device {mine}. Please update Weile on this device."
-            )
+            ),
+            (true, true) => tr!(
+                "{name} hat auch Weile {theirs}, aber einen älteren Stand. Bitte Weile auf {name} aktualisieren.",
+                "{name} also runs Weile {theirs}, but an older build. Please update Weile on {name}."
+            ),
+            (false, true) => tr!(
+                "{name} hat auch Weile {theirs}, aber einen neueren Stand. Bitte Weile auf diesem Gerät aktualisieren.",
+                "{name} also runs Weile {theirs}, but a newer build. Please update Weile on this device."
+            ),
         }));
     }
     Ok(HelloOutcome::Ok {
@@ -148,6 +157,29 @@ mod tests {
             panic!("{r:?}")
         };
         assert!(t.contains("auf Laptop aktualisieren"), "{t}");
+    }
+
+    /// Zwei Stände mit derselben Versionsnummer, etwa zwei selbst gebaute: Nur zweimal dieselbe Zahl erklärt nichts.
+    #[test]
+    fn same_version_number_says_which_is_older() {
+        let text = |own, peer| {
+            let r = check_hello(
+                &hello("0.2.0", own, None, 0),
+                &hello("0.2.0", peer, None, 0),
+            );
+            let HelloOutcome::Paused(t) = r.unwrap() else {
+                panic!("nicht angehalten")
+            };
+            t
+        };
+        assert_eq!(
+            text(19, 18),
+            "Laptop hat auch Weile 0.2.0, aber einen älteren Stand. Bitte Weile auf Laptop aktualisieren."
+        );
+        assert_eq!(
+            text(18, 19),
+            "Laptop hat auch Weile 0.2.0, aber einen neueren Stand. Bitte Weile auf diesem Gerät aktualisieren."
+        );
     }
 
     #[test]
