@@ -389,8 +389,9 @@ fn tombstone_known(
         // Anfang der Historie da. So bleibt die Notiz auf den anderen Geräten sichtbar (`Gate::Normal`).
         (lifted_range(conn, target)?.0, creation(conn, target)?)
     };
+    let mut latest = Latest::new();
     for (dev, upto) in range.into_iter().filter(|(dev, _)| dev != me) {
-        if let Some(first) = first_missing(conn, target, &dev, upto, created)? {
+        if let Some(first) = first_missing(conn, target, &dev, upto, created, &mut latest)? {
             if let Some(seq) = known.get_mut(&dev) {
                 *seq = (*seq).min(first - 1);
             }
@@ -434,6 +435,26 @@ fn creation(conn: &Connection, target: &SyncObject) -> Result<i64> {
     Ok((ms << 16) - 1)
 }
 
+/// Je Notiz der höchste `hlc` ihrer Fassungen; `None`, wenn es sie nicht gibt oder sie nie Inhalt
+/// hatte. Gemerkt für die Dauer eines Aufrufs: Eine lange Historie wird so nicht für jede ihrer
+/// Fassungen neu durchsucht.
+type Latest = HashMap<String, Option<i64>>;
+
+fn latest_with_content(conn: &Connection, doc: &str) -> Result<Option<i64>> {
+    let hlc: Option<i64> = conn.query_row(
+        "SELECT MAX(hlc) FROM (SELECT hlc FROM block_versions WHERE document_id = ?1 \
+           UNION ALL SELECT hlc FROM structure_versions WHERE document_id = ?1 \
+           UNION ALL SELECT hlc FROM document_versions WHERE document_id = ?1) \
+         WHERE EXISTS(SELECT 1 FROM documents WHERE id = ?1)",
+        [doc],
+        |r| r.get(0),
+    )?;
+    Ok(match hlc {
+        Some(hlc) if !never_had_content(conn, doc)? => Some(hlc),
+        _ => None,
+    })
+}
+
 /// Kleinste Protokollnummer von `dev` bis `upto`, die hier fehlt und unter der eine Bearbeitung von
 /// `target` stehen könnte, das nach `created` entstand. Bis [`last_before`] ist das ausgeschlossen.
 fn first_missing(
@@ -442,8 +463,9 @@ fn first_missing(
     dev: &str,
     upto: i64,
     created: i64,
+    latest: &mut Latest,
 ) -> Result<Option<i64>> {
-    let mut next = last_before(conn, target, dev, created)? + 1;
+    let mut next = last_before(conn, target, dev, created, latest)? + 1;
     let mut stmt = conn.prepare_cached(
         "SELECT seq FROM sync_changes WHERE origin_device = ?1 AND seq >= ?2 ORDER BY seq",
     )?;
@@ -469,7 +491,13 @@ fn first_missing(
 ///   und keine Fassung mit höherem `hlc`.
 ///
 /// Der unveränderte Anfang des Ziels zählt immer: Vor ihm steht keine andere Fassung des Ziels.
-fn last_before(conn: &Connection, target: &SyncObject, dev: &str, created: i64) -> Result<i64> {
+fn last_before(
+    conn: &Connection,
+    target: &SyncObject,
+    dev: &str,
+    created: i64,
+    latest: &mut Latest,
+) -> Result<i64> {
     let own = match target {
         SyncObject::Document(id) => id.as_str(),
         SyncObject::Person(_) => "",
@@ -500,16 +528,15 @@ fn last_before(conn: &Connection, target: &SyncObject, dev: &str, created: i64) 
         if doc == own && root && rev == 1 && kind == Ok(ChangeKind::Document) {
             return Ok(seq);
         }
-        let latest: bool = conn
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1) AND NOT EXISTS( \
-                   SELECT 1 FROM (SELECT hlc FROM block_versions WHERE document_id = ?1 \
-                     UNION ALL SELECT hlc FROM structure_versions WHERE document_id = ?1 \
-                     UNION ALL SELECT hlc FROM document_versions WHERE document_id = ?1) \
-                   WHERE hlc > ?2)",
-            )?
-            .query_row(params![doc, hlc], |r| r.get(0))?;
-        if latest && !never_had_content(conn, &doc)? {
+        let newest = match latest.get(&doc) {
+            Some(newest) => *newest,
+            None => {
+                let newest = latest_with_content(conn, &doc)?;
+                latest.insert(doc, newest);
+                newest
+            }
+        };
+        if newest.is_some_and(|newest| newest <= hlc) {
             return Ok(seq);
         }
     }
@@ -1140,5 +1167,62 @@ impl Store {
             DeletionState::Alive => false,
             DeletionState::Deleted { covered, .. } => covers(&covered, origin, Some(seq)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// Rechenschritte (in Hundert) von `last_before` neben einer Notiz mit `n` Fassungen vor `created` und
+    /// einer danach: Keine davon belegt etwas, also werden alle angesehen.
+    fn steps(n: i64) -> u64 {
+        const T0: i64 = 1_760_000_000_000;
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.create_document(T0, "UTC", None).unwrap().id;
+        store.set_title(&id, "Alt", T0).unwrap();
+        let block = |text: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": "b", "type": "paragraph", "props": {}, "children": [],
+                "content": [{"type": "text", "text": text, "styles": {}}],
+            }))
+            .unwrap()
+        };
+        for i in 1..=n + 1 {
+            let at = T0 + i * 3_600_000;
+            store
+                .save_document(&id, &[block(&format!("Fassung {i}"))], at)
+                .unwrap();
+        }
+        let versions: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM block_versions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(versions, n + 1);
+        let created = (T0 + n * 3_600_000 + 1_800_000) << 16;
+        let device = store.stamper.device().to_string();
+        let other = SyncObject::Document("andere".into());
+
+        let count = Arc::new(AtomicU64::new(0));
+        let counter = count.clone();
+        let tick = move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        store.conn.progress_handler(100, Some(tick)).unwrap();
+        let found = last_before(&store.conn, &other, &device, created, &mut Latest::new());
+        assert_eq!(found.unwrap(), 0);
+        count.load(Ordering::Relaxed)
+    }
+
+    /// Viermal so viele Fassungen kosten etwa viermal so viel, nicht sechzehnmal.
+    #[test]
+    fn a_long_history_does_not_slow_down_purging() {
+        let (short, long) = (steps(100), steps(400));
+        assert!(short > 0);
+        assert!(long < 8 * short, "{short} → {long}");
     }
 }
