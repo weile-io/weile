@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { CalendarEvent, WeileApi } from '../api/types';
 import { personStore } from '../editor/docLinkStore';
-import { eventNoteBlocks, eventTime, matchAttendees, MY_EMAILS_SETTING, normalizeEmail, othersOf, readMyEmails, type AttendeeMatch } from '../lib/calendar';
+import { eventNoteBlocks, eventTime, loadMyEmails, matchAttendees, othersOf, type AttendeeMatch } from '../lib/calendar';
 import { emptyPerson, splitName } from '../lib/people';
 import { trackSave } from '../lib/pendingSaves';
 import { formatDay, localTimeZone } from '../lib/time';
@@ -25,14 +25,12 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
   // Schlüssel je Teilnehmer (Index): bekannte → erwähnen, unbekannte → anlegen und erwähnen.
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
-  const [mine, setMine] = useState<string[]>([]);
 
   useEffect(() => {
     let alive = true;
-    Promise.all([api.listPeople(), api.getSetting(MY_EMAILS_SETTING).then(readMyEmails, () => [])]).then(
+    Promise.all([api.listPeople(), loadMyEmails(api)]).then(
       ([people, own]) => {
         if (!alive) return;
-        setMine(own);
         // Eigene Adressen tauchen nicht auf (man erwähnt sich nicht selbst).
         const m = matchAttendees(othersOf(event.attendees, own), people);
         setMatches(m);
@@ -50,9 +48,7 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
   const markMine = (i: number) => {
     const m = matches?.[i];
     if (!m?.attendee.email) return;
-    const next = [...new Set([...mine, normalizeEmail(m.attendee.email)])];
-    setMine(next);
-    api.setSetting(MY_EMAILS_SETTING, next).catch((e) => onError(t('Einstellung nicht gespeichert: {e}', { e: String(e) })));
+    api.setMyEmail(m.attendee.email, true).catch((e) => onError(t('Einstellung nicht gespeichert: {e}', { e: String(e) })));
     setMatches((ms) => ms && ms.filter((_, j) => j !== i));
     setPicked((p) => new Set([...p].filter((j) => j !== i).map((j) => (j > i ? j - 1 : j))));
   };

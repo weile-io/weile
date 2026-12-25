@@ -13,9 +13,10 @@ function desktopApi(initial: ReminderSettings = { enabled: true, allDayTime: '09
   const api = createMemoryApi(() => BASE);
   let settings = initial;
   api.reminderSettings = async () => settings;
-  api.setReminderSettings = vi.fn(async (s: ReminderSettings) => {
-    if (!/^\d{2}:\d{2}$/.test(s.allDayTime)) throw new Error(`Ungültige Uhrzeit: ${s.allDayTime}`);
-    settings = s;
+  api.setReminderSettings = vi.fn(async (change: Partial<ReminderSettings>) => {
+    const next = { ...settings, ...change };
+    if (!/^\d{2}:\d{2}$/.test(next.allDayTime)) throw new Error(`Ungültige Uhrzeit: ${next.allDayTime}`);
+    settings = next;
     return settings;
   });
   api.testNotification = vi.fn(async () => {});
@@ -46,18 +47,29 @@ describe('Erinnerungen', () => {
     expect(time).toHaveValue('09:00');
     fireEvent.change(time, { target: { value: '07:30' } });
     fireEvent.blur(time);
-    await waitFor(() => expect(api.setReminderSettings).toHaveBeenCalledWith({ enabled: true, allDayTime: '07:30' }));
+    await waitFor(() => expect(api.setReminderSettings).toHaveBeenCalledWith({ allDayTime: '07:30' }));
     fireEvent.blur(time); // unverändert: kein zweiter Aufruf
     expect(api.setReminderSettings).toHaveBeenCalledTimes(1);
 
     fireEvent.click(box);
     await waitFor(() => expect(box).not.toBeChecked());
-    expect(api.setReminderSettings).toHaveBeenLastCalledWith({ enabled: false, allDayTime: '07:30' });
+    expect(api.setReminderSettings).toHaveBeenLastCalledWith({ enabled: false });
+    expect(await api.reminderSettings()).toEqual({ enabled: false, allDayTime: '07:30' });
     expect(time).toBeDisabled();
 
     fireEvent.click(within(section).getByRole('button', { name: 'Probemeldung' }));
     expect(await within(section).findByText(/Gesendet/)).toBeInTheDocument();
     expect(api.testNotification).toHaveBeenCalled();
+  });
+
+  it('An/aus mit altem Stand lässt die Uhrzeit stehen, die inzwischen vom anderen Gerät kam', async () => {
+    const api = desktopApi();
+    render(<App api={api} now={() => BASE} />);
+    const section = await openSettings();
+    await api.setReminderSettings({ allDayTime: '06:15' });
+    fireEvent.click(within(section).getByRole('checkbox', { name: /Bei Fälligkeit/ }));
+    await waitFor(() => expect(within(section).getByLabelText('Uhrzeit für ganztägige Aufgaben')).toHaveValue('06:15'));
+    expect(await api.reminderSettings()).toEqual({ enabled: false, allDayTime: '06:15' });
   });
 
   it('Fehler beim Speichern und bei der Probemeldung werden gezeigt, die Uhrzeit springt zurück', async () => {

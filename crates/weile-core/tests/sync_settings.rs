@@ -377,3 +377,22 @@ fn setting_must_not_take_the_id_of_another_kind() {
     let text = format!("setting {id}: rev, hlc oder Art weichen vom Protokoll ab");
     assert_eq!(found, [text]);
 }
+
+/// In `settings` stünden sie nur auf diesem Gerät: Das Lesen und Schreiben dort fällt auf, statt am
+/// geteilten Wert vorbeizugehen.
+#[test]
+fn shared_keys_are_no_device_settings() {
+    let mut s = Store::open_in_memory().unwrap();
+    let entries = ["calendar.myEmails:a@example.org", "mailInbox:dev-a"];
+    for key in library::SHARED_SETTINGS.iter().chain(&entries) {
+        let read = s.get_setting(key);
+        assert!(matches!(read, Err(Error::Invalid(_))), "{key}: {read:?}");
+        let written = s.set_setting(key, &json!(1));
+        assert!(matches!(written, Err(Error::Invalid(_))), "{key}");
+    }
+    // Die Zugangsdaten bleiben eine Einstellung des Geräts.
+    for key in ["mailInbox", "reminders", "contextWindow"] {
+        s.set_setting(key, &json!(1)).unwrap();
+        assert_eq!(s.get_setting(key).unwrap(), Some(json!(1)));
+    }
+}

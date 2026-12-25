@@ -178,7 +178,12 @@ fn app_with(env: Env, net: Net) -> App {
                 crate::restore_person,
                 crate::append_blocks,
                 crate::archive_closed_tasks,
+                crate::get_setting,
                 crate::set_setting,
+                crate::shared_settings,
+                crate::set_context_window,
+                crate::set_my_email,
+                crate::hide_unlinked,
                 super::super::attachment_state,
                 crate::calendar::event_note_siblings,
                 crate::open_doc_window,
@@ -2088,4 +2093,55 @@ fn check_endpoint_file() {
     assert_eq!(Endpoint::read(&cfg), expected(b.agent()));
     agent::shutdown(&b.handle);
     assert_eq!(Endpoint::read(&cfg), None);
+}
+
+/// Geteilte Einstellungen gehen einzeln über eigene Befehle, die allgemeinen lehnen sie ab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shared_settings_have_their_own_commands() {
+    use serde_json::json;
+    let _one = mail::ONE_TEST.lock().await;
+    let b = app(TestHooks::default());
+    let library = Some(b.generation());
+    let call = |cmd: &str, args: Value| b.invoke(cmd, args, library);
+    let none = json!({"contextWindowHours": null, "myEmails": [], "unlinkedHidden": {}});
+    assert_eq!(call("shared_settings", Value::Null).unwrap(), none);
+    for (cmd, args) in [
+        ("set_context_window", json!({"hours": 72})),
+        (
+            "set_my_email",
+            json!({"address": " Ich@Example.org", "mine": true}),
+        ),
+        (
+            "set_my_email",
+            json!({"address": "alt@example.org", "mine": true}),
+        ),
+        (
+            "set_my_email",
+            json!({"address": "ALT@example.org", "mine": false}),
+        ),
+        (
+            "hide_unlinked",
+            json!({"documentId": "d1", "personId": "p1"}),
+        ),
+        (
+            "hide_unlinked",
+            json!({"documentId": "d1", "personId": "p2"}),
+        ),
+    ] {
+        call(cmd, args.clone()).unwrap_or_else(|e| panic!("{cmd} {args}: {e}"));
+        // Ein Fenster mit einer anderen Bibliothek schreibt nicht.
+        let e = b.invoke(cmd, args, Some(b.generation() + 1)).unwrap_err();
+        assert_eq!(e["kind"], "library_replaced", "{cmd}");
+    }
+    let all = json!({
+        "contextWindowHours": 72,
+        "myEmails": ["ich@example.org"],
+        "unlinkedHidden": {"d1": ["p1", "p2"]},
+    });
+    assert_eq!(call("shared_settings", Value::Null).unwrap(), all);
+    for key in weile_core::library::SHARED_SETTINGS {
+        call("get_setting", json!({"key": key})).unwrap_err();
+        call("set_setting", json!({"key": key, "value": []})).unwrap_err();
+    }
+    assert_eq!(call("shared_settings", Value::Null).unwrap(), all);
 }

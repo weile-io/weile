@@ -754,6 +754,58 @@ fn set_setting(db: WriteDb, key: String, value: Value) -> WriteResult<()> {
     write(&db, |s| s.set_setting(&key, &value))
 }
 
+/// Zeitfenster der Seitenleiste in Stunden.
+const CONTEXT_WINDOW_KEY: &str = "contextWindowHours";
+
+/// Geteilte Einstellungen, die die Oberfläche direkt liest (`weile_core::sync::settings`). Geändert
+/// werden sie einzeln: Eine Ansicht mit altem Stand überschriebe sonst, was inzwischen vom anderen
+/// Gerät kam.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SharedSettings {
+    /// Zeitfenster der Seitenleiste; `null`: nie gewählt.
+    context_window_hours: Option<u32>,
+    /// Eigene E-Mail-Adressen, klein geschrieben und sortiert.
+    my_emails: Vec<String>,
+    /// Ausgeblendete Namensvorschläge: Dokument → Personen.
+    unlinked_hidden: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+#[tauri::command(async)]
+fn shared_settings(db: Db) -> CmdResult<SharedSettings> {
+    with(&db, |s| {
+        let hours = s.shared_setting(CONTEXT_WINDOW_KEY)?;
+        Ok(SharedSettings {
+            context_window_hours: hours
+                .and_then(|v| v.as_u64())
+                .and_then(|h| h.try_into().ok()),
+            my_emails: s.my_emails()?,
+            unlinked_hidden: s.unlinked_hidden()?,
+        })
+    })
+}
+
+#[tauri::command(async)]
+fn set_context_window(db: WriteDb, hours: u32) -> WriteResult<()> {
+    let hours = Value::from(hours);
+    write(&db, |s| {
+        s.set_shared_setting(CONTEXT_WINDOW_KEY, &hours, now())
+    })
+}
+
+/// Ergänzt (`mine`) oder entfernt eine eigene Adresse.
+#[tauri::command(async)]
+fn set_my_email(db: WriteDb, address: String, mine: bool) -> WriteResult<()> {
+    write(&db, |s| s.set_my_email(&address, mine, now()))
+}
+
+/// Blendet den Vorschlag, die Person im Dokument zu verknüpfen, aus.
+#[tauri::command(async)]
+fn hide_unlinked(db: WriteDb, document_id: String, person_id: String) -> WriteResult<()> {
+    write(&db, |s| s.hide_unlinked(&document_id, &person_id, now()))
+}
+
 /// Zielordner für Exporte: der gewählte (`export_dir`), sonst Downloads, Dokumente oder Home.
 fn export_base(app: &tauri::AppHandle, db: &SharedStore) -> CmdResult<std::path::PathBuf> {
     let p = app.path();
@@ -1885,10 +1937,12 @@ fn reminder_settings(db: Db) -> CmdResult<reminders::Settings> {
 #[tauri::command]
 fn set_reminder_settings(
     db: WriteDb,
-    settings: reminders::Settings,
+    enabled: Option<bool>,
+    all_day_time: Option<String>,
 ) -> WriteResult<reminders::Settings> {
     let mut store = db.lock()?;
-    Ok(reminders::save(&mut store, &settings, now())?)
+    let time = all_day_time.as_deref();
+    Ok(reminders::change(&mut store, enabled, time, now())?)
 }
 
 /// Autostart beim Anmelden (Eintrag beim Betriebssystem).
@@ -2133,6 +2187,10 @@ pub fn run() {
             empty_trash,
             get_setting,
             set_setting,
+            shared_settings,
+            set_context_window,
+            set_my_email,
+            hide_unlinked,
             export_all,
             save_download,
             create_person,

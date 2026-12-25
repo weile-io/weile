@@ -185,6 +185,7 @@ mod tests {
         "person_documents",
         "person_history",
         "reminder_settings",
+        "shared_settings",
         "save_download",
         "search",
         "suggest_documents",

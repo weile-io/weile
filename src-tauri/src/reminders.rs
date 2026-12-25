@@ -72,7 +72,7 @@ pub fn load(store: &Store) -> Settings {
 /// Speichert an/aus für dieses Gerät und die Uhrzeit für alle. Die Uhrzeit nur, wenn sie sich
 /// ändert: Wer an- oder ausschaltet, soll keine verdrängen, die gerade vom anderen Gerät unterwegs
 /// ist.
-pub fn save(store: &mut Store, settings: &Settings, now: i64) -> Result<Settings, String> {
+fn save(store: &mut Store, settings: &Settings, now: i64) -> Result<Settings, String> {
     let ms = parse_time(&settings.all_day_time).ok_or_else(|| {
         tr!(
             "Ungültige Uhrzeit: {}",
@@ -93,6 +93,22 @@ pub fn save(store: &mut Store, settings: &Settings, now: i64) -> Result<Settings
         .set_setting(SETTING, &json!({"enabled": clean.enabled}))
         .map_err(|e| e.to_string())?;
     Ok(clean)
+}
+
+/// Ändert nur, was angegeben ist; das Übrige bleibt, wie es gespeichert ist. Die offenen
+/// Einstellungen zeigen vielleicht noch eine Uhrzeit, die ein anderes Gerät inzwischen geändert hat.
+pub fn change(
+    store: &mut Store,
+    enabled: Option<bool>,
+    all_day_time: Option<&str>,
+    now: i64,
+) -> Result<Settings, String> {
+    let current = load(store);
+    let next = Settings {
+        enabled: enabled.unwrap_or(current.enabled),
+        all_day_time: all_day_time.map_or(current.all_day_time, str::to_string),
+    };
+    save(store, &next, now)
 }
 
 fn label(t: &Task) -> String {
@@ -376,6 +392,59 @@ mod tests {
         assert_eq!(load(&store), off);
         store.set_setting(SETTING, &json!({"enabled": 1})).unwrap();
         assert_eq!(load(&store), Settings::default());
+    }
+
+    /// Zwei Geräte derselben Bibliothek.
+    fn pair() -> [Store; 2] {
+        ["dev-a", "dev-b"].map(|d| {
+            let mut s = Store::open_in_memory().unwrap().with_device(d).unwrap();
+            let library = json!("bibliothek");
+            s.set_setting(weile_core::LIBRARY_ID_SETTING, &library)
+                .unwrap();
+            s
+        })
+    }
+
+    fn sync(from: &Store, to: &mut Store) {
+        let known = to.version_vector().unwrap();
+        let changes = from.export_changes(&known, usize::MAX).unwrap();
+        to.import_changes(&changes, 100).unwrap();
+    }
+
+    fn settings(enabled: bool, time: &str) -> Settings {
+        Settings {
+            enabled,
+            all_day_time: time.into(),
+        }
+    }
+
+    #[test]
+    fn time_is_shared_and_switch_is_not() {
+        let [mut a, mut b] = pair();
+        change(&mut a, Some(false), Some("07:30"), 1).unwrap();
+        sync(&a, &mut b);
+        assert_eq!(load(&a), settings(false, "07:30"));
+        assert_eq!(load(&b), settings(true, "07:30"));
+        change(&mut b, None, Some("08:00"), 2).unwrap();
+        sync(&b, &mut a);
+        assert_eq!(load(&a), settings(false, "08:00"));
+    }
+
+    #[test]
+    fn switching_off_does_not_touch_the_time() {
+        let [mut a, mut b] = pair();
+        // Die offenen Einstellungen auf B zeigen noch 09:00, inzwischen kam 07:30 von A.
+        change(&mut a, None, Some("07:30"), 1).unwrap();
+        sync(&a, &mut b);
+        let logged = b.version_vector().unwrap();
+        let shown = change(&mut b, Some(false), None, 2).unwrap();
+        assert_eq!(shown, settings(false, "07:30"));
+        assert_eq!(load(&b), shown);
+        // Nichts zu übertragen: Auch eine spätere Uhrzeit von A, die noch unterwegs ist, gilt.
+        assert_eq!(b.version_vector().unwrap(), logged);
+        // Ebenso schaltet das Ändern der Uhrzeit nichts ein.
+        let shown = change(&mut b, None, Some("10:00"), 3).unwrap();
+        assert_eq!(shown, settings(false, "10:00"));
     }
 
     #[test]

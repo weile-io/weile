@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { applyTaskEdit, blockKey, exactKey, extractBlocks, findTasks, normalizeTag, structureKey, TASK_TYPE, taskEditApplied } from '../lib/blocks';
+import { normalizeEmail } from '../lib/calendar';
 import { displayName, fold, normalizePerson, personData, searchText, sortKey } from '../lib/people';
 import { applyInput, arrange, blockFields, blockOf, changedFields, knows, knowsAll, markOf, parseMark, stamp, withWrite, type Fields, type Other, type Stamps } from './memoryMarks';
 import { failure, memoryReview, type PurgeThere } from './memoryReview';
@@ -213,10 +214,18 @@ export interface MemoryApiExtras {
   };
 }
 
+/** Wie `library::SHARED_SETTINGS` im Kern: Diese Schlüssel haben eigene Befehle. */
+function rejectShared(key: string) {
+  if (/^(contextWindowHours|reminderTime|calendar\.myEmails|unlinkedHidden)(:|$)|^mailInbox:/.test(key)) throw new Error(`Ungültig: Einstellung ${key} ist geteilt und hat eigene Befehle`);
+}
+
 export function createMemoryApi(clock: () => number = Date.now): WeileApi & MemoryApiExtras {
   const docs = new Map<string, Entry>();
   const people = new Map<string, PersonEntry>();
   const settings = new Map<string, unknown>();
+  let contextWindow: number | null = null;
+  const myEmails = new Set<string>();
+  const hiddenUnlinked = new Map<string, Set<string>>();
   const exports: { folder: string; files: ExportFile[]; vcard?: string }[] = [];
   const downloads: { name: string; text: string }[] = [];
   const quickNoteHandlers = new Set<(at: number) => void>();
@@ -1098,10 +1107,29 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return ids.length;
     },
     async getSetting<T>(key: string) {
+      rejectShared(key);
       return (settings.has(key) ? clone(settings.get(key)) : null) as T | null;
     },
     async setSetting(key, value) {
+      rejectShared(key);
       settings.set(key, clone(value));
+    },
+    async sharedSettings() {
+      const unlinkedHidden: Record<string, string[]> = {};
+      for (const [doc, people] of hiddenUnlinked) unlinkedHidden[doc] = [...people].sort();
+      return { contextWindowHours: contextWindow, myEmails: [...myEmails].sort(), unlinkedHidden };
+    },
+    async setContextWindow(hours) {
+      contextWindow = hours;
+    },
+    async setMyEmail(address, mine) {
+      const email = normalizeEmail(address);
+      if (!email) throw new Error('Ungültig: Adresse fehlt');
+      if (mine) myEmails.add(email);
+      else myEmails.delete(email);
+    },
+    async hideUnlinked(documentId, personId) {
+      hiddenUnlinked.set(documentId, (hiddenUnlinked.get(documentId) ?? new Set()).add(personId));
     },
     async quickNoteStatus() {
       return null;

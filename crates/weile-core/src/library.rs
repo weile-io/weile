@@ -471,6 +471,14 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "mailInbox:",
 ];
 
+/// Gehört `key` zu [`SHARED_SETTINGS`], auch als Eintrag einer Liste (`name:eintrag`)?
+pub fn is_shared_setting(key: &str) -> bool {
+    SHARED_SETTINGS.iter().any(|name| {
+        let rest = key.strip_prefix(name);
+        rest.is_some_and(|r| r.is_empty() || r.starts_with(':') || name.ends_with(':'))
+    })
+}
+
 /// Einstellungen, die zur Datenbankdatei gehören: Sie kommen mit dem Schnappschuss, dürfen danach
 /// aber nie übertragen werden. Ausnahmen, die schon der Schnappschuss weglässt: die Kennung eines Geräts
 /// ([`device::LAST_DEVICE_SETTING`]) und seine gezeigten Erinnerungen darf kein anderes übernehmen.

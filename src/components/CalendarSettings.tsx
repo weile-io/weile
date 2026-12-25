@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Calendar, WeileApi } from '../api/types';
-import { looksLikeEmail, MY_EMAILS_SETTING, normalizeEmail, readMyEmails } from '../lib/calendar';
+import { loadMyEmails, looksLikeEmail, normalizeEmail } from '../lib/calendar';
 import { registerDraft } from '../lib/pendingSaves';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
@@ -202,20 +202,23 @@ function MyEmails({ api }: { api: WeileApi }) {
 
   useEffect(() => {
     let alive = true;
-    api.getSetting(MY_EMAILS_SETTING).then(
-      (v) => alive && setEmails(readMyEmails(v)),
-      () => alive && setEmails([]),
-    );
+    void loadMyEmails(api).then((own) => alive && setEmails(own));
     return () => {
       alive = false;
     };
   }, [api]);
 
-  const save = async (next: string[]) => {
+  /** Jede Adresse einzeln: Was inzwischen vom anderen Gerät kam, bleibt. Scheitert eine, sind die davor gespeichert. */
+  const save = async (addresses: string[], mine: boolean) => {
     setFailure(null);
     try {
-      await api.setSetting(MY_EMAILS_SETTING, next);
-      setEmails(next);
+      for (const a of addresses) {
+        await api.setMyEmail(a, mine);
+        setEmails((all) => {
+          const others = (all ?? []).filter((x) => x !== a);
+          return mine ? [...others, a].sort() : others;
+        });
+      }
       return true;
     } catch (e) {
       setFailure(t('Einstellung nicht gespeichert: {e}', { e: String(e) }));
@@ -232,7 +235,7 @@ function MyEmails({ api }: { api: WeileApi }) {
       return;
     }
     if (!parts.length || !emails) return;
-    if (await save([...new Set([...emails, ...parts])])) setDraft('');
+    if (await save(parts, true)) setDraft('');
   };
 
   return (
@@ -248,7 +251,7 @@ function MyEmails({ api }: { api: WeileApi }) {
                 type="button"
                 className="wl-btn wl-btn--small wl-btn--quiet"
                 aria-label={t('{email} entfernen', { email: m })}
-                onClick={() => void save(emails.filter((x) => x !== m))}
+                onClick={() => void save([m], false)}
               >
                 ×
               </button>

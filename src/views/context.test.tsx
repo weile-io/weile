@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { createMemoryApi } from '../api/memory';
 import type { BlockJson, WeileApi } from '../api/types';
 import { App } from '../App';
-import { cardTitle, DEFAULT_WINDOW_HOURS, WINDOW_SETTING } from '../components/ContextSidebar';
+import { cardTitle, DEFAULT_WINDOW_HOURS } from '../components/ContextSidebar';
 import { changedBlockIds } from '../lib/blocks';
 import { HOUR, MINUTE } from '../lib/time';
 
@@ -90,7 +90,7 @@ describe('Kontext-Seitenleiste', () => {
 
     fireEvent.change(near, { target: { value: '24' } });
     expect(await within(side).findByText('Am nächsten Tag ohne Titel')).toBeInTheDocument();
-    expect(await api.getSetting(WINDOW_SETTING)).toBe(24);
+    expect((await api.sharedSettings()).contextWindowHours).toBe(24);
 
     fireEvent.change(near, { target: { value: '1' } });
     expect(await within(side).findByText('Nichts in diesem Zeitfenster.')).toBeInTheDocument();
@@ -119,7 +119,7 @@ describe('Kontext-Seitenleiste', () => {
 
   it('gespeicherte Fenstergröße wird übernommen, ungültige ignoriert', async () => {
     const { api, now } = await world();
-    await api.setSetting(WINDOW_SETTING, 168);
+    await api.setContextWindow(168);
     const side = await openMain(api, now);
     await waitFor(() => expect(within(side).getByRole('combobox', { name: 'Zeitfenster' })).toHaveValue('168'));
   });

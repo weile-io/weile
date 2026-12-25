@@ -46,6 +46,7 @@ import type {
   SavedTitle,
   SaveResult,
   SearchHit,
+  SharedSettings,
   SyncCheckReport,
   SyncConnected,
   SyncConnectMode,
@@ -181,8 +182,16 @@ export interface WeileApi {
   listTrash(): Promise<DocumentMeta[]>;
   purge(id: string): Promise<void>;
   emptyTrash(): Promise<number>;
+  /** Einstellung dieses Geräts; geteilte (`sharedSettings`) lehnen beide ab. */
   getSetting<T = unknown>(key: string): Promise<T | null>;
   setSetting(key: string, value: unknown): Promise<void>;
+  /** Einstellungen, die auf allen Geräten gleich sind. Geändert werden sie einzeln, nie als ganze Liste. */
+  sharedSettings(): Promise<SharedSettings>;
+  setContextWindow(hours: number): Promise<void>;
+  /** Eigene E-Mail-Adresse ergänzen oder entfernen (Groß-/Kleinschreibung egal). */
+  setMyEmail(address: string, mine: boolean): Promise<void>;
+  /** Den Vorschlag ausblenden, die Person in diesem Dokument zu verknüpfen. */
+  hideUnlinked(documentId: string, personId: string): Promise<void>;
   /**
    * Schreibt JSON (alle Dokumente und Personen, mit Historie), die Markdown-Dateien und
    * optional `personen.vcf` in einen neuen Ordner; gibt den Pfad zurück.
@@ -250,7 +259,8 @@ export interface WeileApi {
   setAutostart(enabled: boolean): Promise<AutostartStatus>;
   /** `null` in der Browser-Vorschau (dort gibt es keine Systembenachrichtigungen). */
   reminderSettings(): Promise<ReminderSettings | null>;
-  setReminderSettings(settings: ReminderSettings): Promise<ReminderSettings>;
+  /** Ändert nur, was angegeben ist; zurück kommt der ganze gespeicherte Stand. */
+  setReminderSettings(change: Partial<ReminderSettings>): Promise<ReminderSettings>;
   /** Zeigt eine Probemeldung, um zu prüfen, ob das System Benachrichtigungen von Weile zeigt. */
   testNotification(): Promise<void>;
   /** Klick auf eine Erinnerung: Aufgabenansicht öffnen. */

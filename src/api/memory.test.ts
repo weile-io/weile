@@ -106,6 +106,30 @@ describe('createMemoryApi', () => {
     await api.setSetting('k', { h: 12 });
     expect(await api.getSetting('k')).toEqual({ h: 12 });
   });
+
+  it('geteilte Einstellungen einzeln; die allgemeinen Befehle lehnen sie ab', async () => {
+    const api = createMemoryApi();
+    expect(await api.sharedSettings()).toEqual({ contextWindowHours: null, myEmails: [], unlinkedHidden: {} });
+    await api.setContextWindow(72);
+    await api.setMyEmail(' Privat@Example.net ', true);
+    await api.setMyEmail('ich@example.org', true);
+    await api.setMyEmail('alt@example.org', true);
+    await api.setMyEmail('ALT@example.org', false);
+    await api.hideUnlinked('d1', 'p2');
+    await api.hideUnlinked('d1', 'p1');
+    await api.hideUnlinked('d1', 'p2');
+    expect(await api.sharedSettings()).toEqual({
+      contextWindowHours: 72,
+      myEmails: ['ich@example.org', 'privat@example.net'],
+      unlinkedHidden: { d1: ['p1', 'p2'] },
+    });
+    await expect(api.setMyEmail(' ', true)).rejects.toThrow('Adresse fehlt');
+    for (const key of ['contextWindowHours', 'reminderTime', 'calendar.myEmails', 'calendar.myEmails:a@example.org', 'unlinkedHidden', 'mailInbox:dev-a']) {
+      await expect(api.getSetting(key)).rejects.toThrow(key);
+      await expect(api.setSetting(key, [])).rejects.toThrow(key);
+    }
+    await api.setSetting('mailInbox', {});
+  });
 });
 
 describe('Suchauszug', () => {

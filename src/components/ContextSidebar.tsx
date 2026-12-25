@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { WeileApi, CalendarEvent, DocumentMeta, MentionedPerson, NearDocument, ParallelDocument } from '../api/types';
+import type { WeileApi, CalendarEvent, DocumentMeta, MentionedPerson, NearDocument, ParallelDocument, SharedSettings } from '../api/types';
 import { EventNoteDialog } from './EventNoteDialog';
 import { eventKey, eventTime } from '../lib/calendar';
 import { docLinkStore, documentLabel, documentWhen, personStore } from '../editor/docLinkStore';
@@ -9,10 +9,9 @@ import { formatDay, formatDelta, formatTime, HOUR } from '../lib/time';
 import { TaskBadge } from './TaskBadge';
 import { LocalGraph } from './LocalGraph';
 import { t } from '../i18n';
-import { findUnlinked, HIDDEN_UNLINKED_SETTING, linkFirst, type HiddenMap, type UnlinkedMention } from '../lib/unlinked';
+import { findUnlinked, linkFirst, type UnlinkedMention } from '../lib/unlinked';
 import type { EditBlock } from '../editor/Editor';
 
-export const WINDOW_SETTING = 'contextWindowHours';
 export const WINDOWS: { hours: number; label: string }[] = [
   { hours: 1, label: '±1 h' },
   { hours: 3, label: '±3 h' },
@@ -73,14 +72,20 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const [eventDialog, setEventDialog] = useState<CalendarEvent | null>(null);
   const [calendarVersion, setCalendarVersion] = useState(0);
   useEffect(() => api.onCalendarChanged(() => setCalendarVersion((v) => v + 1)), [api]);
-  const [hiddenMap, setHiddenMap] = useState<HiddenMap | null>(null);
+  const [hiddenMap, setHiddenMap] = useState<SharedSettings['unlinkedHidden'] | null>(null);
   const [linking, setLinking] = useState<string | null>(null);
   const canLink = !!onEditBlock;
 
   useEffect(() => {
-    api.getSetting<number>(WINDOW_SETTING).then(
-      (h) => setHours(WINDOWS.some((w) => w.hours === h) ? (h as number) : DEFAULT_WINDOW_HOURS),
-      () => setHours(DEFAULT_WINDOW_HOURS),
+    api.sharedSettings().then(
+      ({ contextWindowHours: h, unlinkedHidden }) => {
+        setHours(WINDOWS.some((w) => w.hours === h) ? h : DEFAULT_WINDOW_HOURS);
+        setHiddenMap(unlinkedHidden);
+      },
+      () => {
+        setHours(DEFAULT_WINDOW_HOURS);
+        setHiddenMap({});
+      },
     );
   }, [api]);
 
@@ -102,13 +107,6 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
       alive = false;
     };
   }, [api, doc.id, doc.anchorAt, doc.kind, hours, refreshKey, onError]);
-
-  useEffect(() => {
-    api.getSetting<HiddenMap>(HIDDEN_UNLINKED_SETTING).then(
-      (m) => setHiddenMap(m && typeof m === 'object' ? m : {}),
-      () => setHiddenMap({}),
-    );
-  }, [api]);
 
   // Namen im Text, die (noch) keine Erwähnung sind: aus dem gespeicherten Stand, nach jedem Speichern neu.
   useEffect(() => {
@@ -142,9 +140,8 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   };
 
   const hide = (u: UnlinkedMention) => {
-    const next: HiddenMap = { ...(hiddenMap ?? {}), [doc.id]: [...(hiddenMap?.[doc.id] ?? []), u.person.id] };
-    setHiddenMap(next);
-    api.setSetting(HIDDEN_UNLINKED_SETTING, next).catch(() => {});
+    setHiddenMap((m) => ({ ...m, [doc.id]: [...(m?.[doc.id] ?? []), u.person.id] }));
+    api.hideUnlinked(doc.id, u.person.id).catch(() => {});
   };
 
   // Termine aus Kalender-Abos im selben Zeitfenster (nur bei Notizen; ohne Abos bleibt der Abschnitt weg).
@@ -166,7 +163,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const pickWindow = (h: number) => {
     setHours(h);
     setPreview(null);
-    api.setSetting(WINDOW_SETTING, h).catch(() => {});
+    api.setContextWindow(h).catch(() => {});
   };
 
   const card = (m: DocumentMeta, meta: string, extra?: string, key = m.id, badges: string[] = []) => {

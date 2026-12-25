@@ -631,7 +631,7 @@ function ReminderSection({ api }: { api: WeileApi }) {
 
   if (!settings && !failure) return null;
 
-  const change = async (next: ReminderSettings) => {
+  const change = async (next: Partial<ReminderSettings>) => {
     setFailure(null);
     try {
       const saved = await api.setReminderSettings(next);
@@ -663,7 +663,7 @@ function ReminderSection({ api }: { api: WeileApi }) {
               type="checkbox"
               checked={settings.enabled}
               onChange={(e) =>
-                void change({ ...settings, enabled: e.target.checked })
+                void change({ enabled: e.target.checked })
               }
             />
             {t('Bei Fälligkeit einer Aufgabe benachrichtigen')}
@@ -679,7 +679,7 @@ function ReminderSection({ api }: { api: WeileApi }) {
               onChange={(e) => setTime(e.target.value)}
               onBlur={() =>
                 time !== settings.allDayTime &&
-                void change({ ...settings, allDayTime: time })
+                void change({ allDayTime: time })
               }
             />
           </label>

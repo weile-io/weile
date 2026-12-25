@@ -293,6 +293,8 @@ fn every_setting_key_is_classified() {
         "reminderTime",
         "mailInbox:",
         "contextWindowHours",
+        "calendar.myEmails",
+        "unlinkedHidden",
         "tasks.layout",
         "graphView",
     ] {

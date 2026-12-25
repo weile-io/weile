@@ -1859,7 +1859,9 @@ impl Store {
 
     // ------------------------------------------------------------------ Einstellungen
 
+    /// Einstellung aus `settings`; geteilte stehen woanders ([`Store::shared_setting`]).
     pub fn get_setting(&self, key: &str) -> Result<Option<Value>> {
+        reject_shared(key)?;
         let v: Option<String> = self
             .conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
@@ -1891,6 +1893,7 @@ impl Store {
     }
 
     pub fn set_setting(&mut self, key: &str, value: &Value) -> Result<()> {
+        reject_shared(key)?;
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, canonical(value)],
@@ -1900,6 +1903,17 @@ impl Store {
 }
 
 // ---------------------------------------------------------------------- Hilfsfunktionen
+
+/// Eine geteilte Einstellung in `settings` bliebe auf diesem Gerät und gälte nirgends.
+fn reject_shared(key: &str) -> Result<()> {
+    if crate::library::is_shared_setting(key) {
+        return Err(Error::Invalid(tr!(
+            "Einstellung {key} ist geteilt und hat eigene Befehle",
+            "Setting {key} is shared and has its own commands"
+        )));
+    }
+    Ok(())
+}
 
 pub(crate) fn load_meta(conn: &Connection, id: &str) -> Result<DocumentMeta> {
     let sql = format!("SELECT {META_COLS} FROM documents d WHERE d.id = ?1");

@@ -2,7 +2,7 @@ import { t, tn } from '../i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { WeileApi, CalendarEvent, DocumentMeta, SearchHit } from '../api/types';
 import { EventNoteDialog } from '../components/EventNoteDialog';
-import { eventTime, TIMELINE_EVENTS_SETTING, TIMELINE_FUTURE_DAYS, MY_EMAILS_SETTING, othersOf, readMyEmails } from '../lib/calendar';
+import { eventTime, loadMyEmails, othersOf, TIMELINE_EVENTS_SETTING, TIMELINE_FUTURE_DAYS } from '../lib/calendar';
 import { useContextMenu } from '../components/ContextMenu';
 import { Excerpt } from '../components/Excerpt';
 import { TaskBadge } from '../components/TaskBadge';
@@ -64,7 +64,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
     Promise.all([
       api.listCalendars(),
       api.calendarEvents(0, now() + TIMELINE_FUTURE_DAYS * DAY),
-      api.getSetting(MY_EMAILS_SETTING).then(readMyEmails, () => []),
+      loadMyEmails(api),
     ])
       .then(([cals, evs, own]) => {
         if (!alive) return;

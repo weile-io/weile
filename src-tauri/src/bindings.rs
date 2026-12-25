@@ -83,6 +83,7 @@ fn generate() -> String {
     c.visit::<crate::background::Status>();
     c.visit::<crate::background::QuitQuestion>();
     c.visit::<crate::reminders::Settings>();
+    c.visit::<crate::SharedSettings>();
     c.visit::<crate::claude_desktop::Status>();
     c.visit::<crate::agent::Status>();
     c.visit::<crate::backups::Status>();

@@ -139,7 +139,7 @@ describe('Kalender-Abos', () => {
     expect(await within(section).findByText('ich@example.org')).toBeInTheDocument();
     expect(within(section).getByText('privat@example.net')).toBeInTheDocument();
     fireEvent.click(within(section).getByRole('button', { name: 'privat@example.net entfernen' }));
-    await waitFor(async () => expect(await api.getSetting('calendar.myEmails')).toEqual(['ich@example.org']));
+    await waitFor(async () => expect((await api.sharedSettings()).myEmails).toEqual(['ich@example.org']));
     expect(input).toHaveValue('');
 
     // Zurück zur Timeline: „Ich“ zählt nicht mit, taucht im Dialog nicht auf.
@@ -154,7 +154,63 @@ describe('Kalender-Abos', () => {
     expect(within(dialog).queryByRole('button', { name: 'anna@example.org ist meine Adresse' })).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'max@example.org ist meine Adresse' }));
     expect(within(dialog).queryByRole('checkbox', { name: /Max Muster/ })).toBeNull();
-    await waitFor(async () => expect(await api.getSetting('calendar.myEmails')).toEqual(['ich@example.org', 'max@example.org']));
+    await waitFor(async () => expect((await api.sharedSettings()).myEmails).toEqual(['ich@example.org', 'max@example.org']));
+  });
+
+  it('eigene Adressen: Ergänzen und Entfernen mit altem Stand lässt stehen, was inzwischen dazukam', async () => {
+    const { api } = await world();
+    await api.setMyEmail('alt@example.org', true);
+    render(<App api={api} now={() => BASE} />);
+    const event = await screen.findByRole('button', { name: /Jour fixe/ });
+    const saved = async () => (await api.sharedSettings()).myEmails;
+
+    // Der Dialog kennt nur „alt“, vom anderen Gerät kam „neu“.
+    fireEvent.click(event);
+    const dialog = await screen.findByRole('dialog', { name: 'Jour fixe' });
+    const mine = await within(dialog).findByRole('button', { name: 'max@example.org ist meine Adresse' });
+    await api.setMyEmail('neu@example.org', true);
+    fireEvent.click(mine);
+    await waitFor(async () => expect(await saved()).toEqual(['alt@example.org', 'max@example.org', 'neu@example.org']));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    const section = await screen.findByRole('region', { name: 'Kalender-Abos' });
+    const remove = await within(section).findByRole('button', { name: 'max@example.org entfernen' });
+    // Entfernt wurde inzwischen „neu“, dazu kam „spät“.
+    await api.setMyEmail('neu@example.org', false);
+    await api.setMyEmail('spät@example.org', true);
+    fireEvent.click(remove);
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+    expect(await saved()).toEqual(['alt@example.org', 'spät@example.org']);
+    fireEvent.change(within(section).getByRole('textbox', { name: 'E-Mail-Adresse' }), { target: { value: 'b@example.org, a@example.org' } });
+    fireEvent.click(within(section).getByRole('button', { name: 'Hinzufügen' }));
+    await waitFor(async () => expect(await saved()).toEqual(['a@example.org', 'alt@example.org', 'b@example.org', 'spät@example.org']));
+  });
+
+  it('eigene Adressen: Scheitert eine von mehreren, steht die gespeicherte da und der Text bleibt zum Wiederholen', async () => {
+    const { api } = await world();
+    const { setMyEmail } = api;
+    api.setMyEmail = async (address, mine) => {
+      if (address.startsWith('b@')) throw new Error('Datenbank gesperrt');
+      return setMyEmail(address, mine);
+    };
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByRole('button', { name: /Jour fixe/ });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    const section = await screen.findByRole('region', { name: 'Kalender-Abos' });
+    const input = await within(section).findByRole('textbox', { name: 'E-Mail-Adresse' });
+    fireEvent.change(input, { target: { value: 'a@example.org b@example.org' } });
+    fireEvent.click(within(section).getByRole('button', { name: 'Hinzufügen' }));
+    expect(await within(section).findByText(/Einstellung nicht gespeichert: .*Datenbank gesperrt/)).toBeInTheDocument();
+    expect(within(section).getByText('a@example.org')).toBeInTheDocument();
+    expect(within(section).queryByText('b@example.org')).toBeNull();
+    expect(input).toHaveValue('a@example.org b@example.org');
+    api.setMyEmail = setMyEmail;
+    fireEvent.click(within(section).getByRole('button', { name: 'Hinzufügen' }));
+    expect(await within(section).findByText('b@example.org')).toBeInTheDocument();
+    expect(within(section).getAllByText('a@example.org')).toHaveLength(1);
+    expect(input).toHaveValue('');
+    expect(within(section).queryByText(/nicht gespeichert/)).toBeNull();
   });
 
   it('maskUrl zeigt nur Schema und Host', () => {

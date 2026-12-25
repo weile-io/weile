@@ -4,7 +4,6 @@ import type { BlockJson, WeileApi } from '../api/types';
 import { App } from '../App';
 import type { EditBlock } from '../editor/Editor';
 import { emptyPerson } from '../lib/people';
-import { HIDDEN_UNLINKED_SETTING } from '../lib/unlinked';
 
 // Editor-Attrappe mit der Brücke `editRef`: formt den Block um und speichert wie der echte Editor.
 vi.mock('../editor/Editor', () => ({
@@ -71,7 +70,19 @@ describe('Nicht verlinkte Erwähnungen', () => {
     const card = (await within(side).findByText('Max Huber')).closest('li')!;
     fireEvent.click(within(card).getByRole('button', { name: 'Ausblenden' }));
     await waitFor(() => expect(within(side).queryByText('Max Huber')).toBeNull());
-    expect(await api.getSetting(HIDDEN_UNLINKED_SETTING)).toEqual({ [doc]: [max.id] });
+    expect((await api.sharedSettings()).unlinkedHidden).toEqual({ [doc]: [max.id] });
+  });
+
+  it('„Ausblenden“ mit altem Stand lässt stehen, was inzwischen dazukam', async () => {
+    const { api, anna, max, doc } = await world();
+    const side = await openDoc(api);
+    const card = (await within(side).findByText('Max Huber')).closest('li')!;
+    // Vom anderen Gerät; die offene Seitenleiste weiß davon nichts.
+    await api.hideUnlinked(doc, anna.id);
+    await api.hideUnlinked('andere', anna.id);
+    fireEvent.click(within(card).getByRole('button', { name: 'Ausblenden' }));
+    await waitFor(() => expect(within(side).queryByText('Max Huber')).toBeNull());
+    expect((await api.sharedSettings()).unlinkedHidden).toEqual({ [doc]: [anna.id, max.id].sort(), andere: [anna.id] });
   });
 
   it('die Personenseite zeigt Notizen mit dem Namen ohne Erwähnung', async () => {

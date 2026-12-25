@@ -850,6 +850,25 @@ stale: boolean,
 error: string | null, };
 
 /**
+ * Geteilte Einstellungen, die die Oberfläche direkt liest (`weile_core::sync::settings`). Geändert
+ * werden sie einzeln: Eine Ansicht mit altem Stand überschriebe sonst, was inzwischen vom anderen
+ * Gerät kam.
+ */
+export type SharedSettings = { 
+/**
+ * Zeitfenster der Seitenleiste; `null`: nie gewählt.
+ */
+contextWindowHours: number | null, 
+/**
+ * Eigene E-Mail-Adressen, klein geschrieben und sortiert.
+ */
+myEmails: Array<string>, 
+/**
+ * Ausgeblendete Namensvorschläge: Dokument → Personen.
+ */
+unlinkedHidden: { [key in string]: Array<string> }, };
+
+/**
  * Ergebnis einer Prüfung, siehe [`CheckReport`].
  */
 export type SyncCheckReport = { 
