@@ -184,6 +184,7 @@ fn app_with(env: Env, net: Net) -> App {
                 crate::set_context_window,
                 crate::set_my_email,
                 crate::hide_unlinked,
+                crate::set_reminder_settings,
                 super::super::attachment_state,
                 crate::calendar::event_note_siblings,
                 crate::open_doc_window,
@@ -2144,4 +2145,58 @@ async fn shared_settings_have_their_own_commands() {
         call("set_setting", json!({"key": key, "value": []})).unwrap_err();
     }
     assert_eq!(call("shared_settings", Value::Null).unwrap(), all);
+}
+
+/// Eine geteilte Einstellung erfahren alle Fenster, ob sie hier geändert wurde oder vom anderen Gerät kam.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changed_settings_reach_all_windows() {
+    use serde_json::json;
+    let _one = mail::ONE_TEST.lock().await;
+    let b = app(TestHooks::default());
+    let library = Some(b.generation());
+    b.invoke_in("doc-a", "library_generation", json!({}), None)
+        .unwrap();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    for label in ["main", "doc-a"] {
+        let heard = heard.clone();
+        let window = b.handle.get_webview_window(label).unwrap();
+        window.listen(crate::SETTINGS_CHANGED, move |_| {
+            heard.lock().unwrap().push(label);
+        });
+    }
+    let told = || {
+        let mut heard = std::mem::take(&mut *heard.lock().unwrap());
+        heard.sort_unstable();
+        heard
+    };
+    for (cmd, good, bad) in [
+        (
+            "set_context_window",
+            json!({"hours": 72}),
+            json!({"hours": -1}),
+        ),
+        (
+            "set_my_email",
+            json!({"address": "ich@example.org", "mine": true}),
+            json!({"address": " ", "mine": true}),
+        ),
+        (
+            "hide_unlinked",
+            json!({"documentId": "d1", "personId": "p1"}),
+            json!({"documentId": "", "personId": "p1"}),
+        ),
+        (
+            "set_reminder_settings",
+            json!({"enabled": null, "allDayTime": "07:30"}),
+            json!({"enabled": null, "allDayTime": "25:00"}),
+        ),
+    ] {
+        b.invoke(cmd, good, library).unwrap();
+        assert_eq!(told(), ["doc-a", "main"], "{cmd}");
+        // Was nicht gelang, meldet nichts.
+        b.invoke(cmd, bad, library).unwrap_err();
+        assert_eq!(told(), [""; 0], "{cmd}");
+    }
+    AppSink::new(&b.handle).emit(SyncEvent::Settings);
+    assert_eq!(told(), ["doc-a", "main"]);
 }

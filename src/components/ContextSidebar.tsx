@@ -10,6 +10,7 @@ import { TaskBadge } from './TaskBadge';
 import { LocalGraph } from './LocalGraph';
 import { t } from '../i18n';
 import { findUnlinked, linkFirst, type UnlinkedMention } from '../lib/unlinked';
+import { useSettingsReload } from '../lib/settingsReload';
 import type { EditBlock } from '../editor/Editor';
 
 export const WINDOWS: { hours: number; label: string }[] = [
@@ -76,18 +77,19 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const [linking, setLinking] = useState<string | null>(null);
   const canLink = !!onEditBlock;
 
-  useEffect(() => {
-    api.sharedSettings().then(
-      ({ contextWindowHours: h, unlinkedHidden }) => {
-        setHours(WINDOWS.some((w) => w.hours === h) ? h : DEFAULT_WINDOW_HOURS);
-        setHiddenMap(unlinkedHidden);
-      },
-      () => {
-        setHours(DEFAULT_WINDOW_HOURS);
-        setHiddenMap({});
-      },
-    );
-  }, [api]);
+  const save = useSettingsReload(
+    api,
+    () => api.sharedSettings(),
+    ({ contextWindowHours: h, unlinkedHidden }) => {
+      setHours(WINDOWS.some((w) => w.hours === h) ? h : DEFAULT_WINDOW_HOURS);
+      setHiddenMap(unlinkedHidden);
+    },
+    () => {
+      setHours((h) => h ?? DEFAULT_WINDOW_HOURS);
+      setHiddenMap((m) => m ?? {});
+    },
+  );
+  const notSaved = (e: unknown) => onError(t('Einstellung nicht gespeichert: {e}', { e: String(e) }));
 
   useEffect(() => {
     if (hours === null) return;
@@ -142,9 +144,9 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const hide = (u: UnlinkedMention) => {
     const others = (m: SharedSettings['unlinkedHidden'] | null) => (m?.[doc.id] ?? []).filter((id) => id !== u.person.id);
     setHiddenMap((m) => ({ ...m, [doc.id]: [...others(m), u.person.id] }));
-    api.hideUnlinked(doc.id, u.person.id).catch((e) => {
+    save(() => api.hideUnlinked(doc.id, u.person.id)).catch((e) => {
       setHiddenMap((m) => ({ ...m, [doc.id]: others(m) }));
-      onError(t('Einstellung nicht gespeichert: {e}', { e: String(e) }));
+      notSaved(e);
     });
   };
 
@@ -167,7 +169,7 @@ export function ContextSidebar({ api, doc, refreshKey, onOpen, onOpenSide, onOpe
   const pickWindow = (h: number) => {
     setHours(h);
     setPreview(null);
-    api.setContextWindow(h).catch(() => {});
+    save(() => api.setContextWindow(h)).catch(notSaved);
   };
 
   const card = (m: DocumentMeta, meta: string, extra?: string, key = m.id, badges: string[] = []) => {

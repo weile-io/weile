@@ -43,6 +43,14 @@ it('hört auf die Ereignisse, die sync/mod.rs meldet', () => {
   }).toEqual(sent);
 });
 
+it('hört auf das Ereignis zu geteilten Einstellungen, das lib.rs meldet', () => {
+  vi.mocked(listen).mockClear();
+  const handler = vi.fn();
+  tauriApi.onSettingsChanged(handler)();
+  const [name] = vi.mocked(listen).mock.calls[0];
+  expect(name).toBe(rust.match(/const SETTINGS_CHANGED: &str = "([^"]+)";/)![1]);
+});
+
 it('fragt nach dem Anmelden nach, ob ein Versuch zu beenden vorbeiging, auch ein abgebrochener', async () => {
   calls.length = 0;
   const heard: string[] = [];

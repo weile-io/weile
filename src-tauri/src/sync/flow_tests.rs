@@ -1563,6 +1563,40 @@ async fn a_note_back_from_the_trash_is_reported_once() {
     assert_eq!(b.notices(), []);
 }
 
+/// Das Zeitfenster der Seitenleiste, auf A geändert: B meldet es, und nichts sonst zum Neuladen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shared_setting_is_reported_on_the_other_device() {
+    let (a, b) = joined_with(rig(), rig()).await;
+    same(&a, &b).await;
+    // Was der Beitritt noch meldet, soll nicht dazwischenkommen.
+    tokio::time::sleep(CHANGES_EVERY * 2).await;
+    b.log.events.lock().unwrap().clear();
+    let set = |r: &Rig, hours: u32| {
+        let mut s = r.store.lock().unwrap();
+        s.set_shared_setting("contextWindowHours", &hours.into(), crate::now())
+            .unwrap();
+    };
+    set(&a, 72);
+    let reported = |r: &Rig| r.log.events.lock().unwrap().contains(&SyncEvent::Settings);
+    wait("B meldet es", || reported(&b)).await;
+    let hours = |r: &Rig| {
+        let s = r.store.lock().unwrap();
+        s.shared_setting("contextWindowHours").unwrap()
+    };
+    assert_eq!(hours(&b), Some(72.into()));
+    let events = b.log.events.lock().unwrap().clone();
+    let of_content = |e: &&SyncEvent| {
+        let calendars = matches!(e, SyncEvent::Calendars);
+        calendars || matches!(e, SyncEvent::Documents(_) | SyncEvent::People)
+    };
+    assert_eq!(events.iter().find(of_content), None);
+
+    // Und zurück.
+    set(&b, 24);
+    wait("A meldet es", || reported(&a)).await;
+    wait("A hat es", || hours(&a) == Some(24.into())).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_arrived_attachment_is_reported_once() {
     let (a, b) = joined_with(rig(), rig()).await;

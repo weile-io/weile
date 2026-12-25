@@ -208,6 +208,7 @@ export const tauriApi: WeileApi = {
   setContextWindow: (hours) => call('set_context_window', { hours }),
   setMyEmail: (address, mine) => call('set_my_email', { address, mine }),
   hideUnlinked: (documentId, personId) => call('hide_unlinked', { documentId, personId }),
+  onSettingsChanged: (handler) => on<null>('settings-changed', () => handler()),
   exportAll: (folder, files, vcard) => call('export_all', { folder, files, vcard: vcard ?? null }),
   chooseExportDir: () => call('choose_export_dir'),
   saveDownload: (name, text) => call('save_download', { name, text }),

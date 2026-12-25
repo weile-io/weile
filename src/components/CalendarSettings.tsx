@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Calendar, WeileApi } from '../api/types';
-import { loadMyEmails, looksLikeEmail, normalizeEmail } from '../lib/calendar';
+import { looksLikeEmail, myEmailsOf, normalizeEmail } from '../lib/calendar';
 import { registerDraft } from '../lib/pendingSaves';
+import { useSettingsReload } from '../lib/settingsReload';
 import { formatDay, formatTime } from '../lib/time';
 import { t } from '../i18n';
 
@@ -200,25 +201,26 @@ function MyEmails({ api }: { api: WeileApi }) {
   const [draft, setDraft] = useState('');
   const [failure, setFailure] = useState<string | null>(null);
 
-  useEffect(() => {
-    let alive = true;
-    void loadMyEmails(api).then((own) => alive && setEmails(own));
-    return () => {
-      alive = false;
-    };
-  }, [api]);
+  const saveSettings = useSettingsReload(
+    api,
+    () => api.sharedSettings().then(myEmailsOf),
+    setEmails,
+    () => setEmails((all) => all ?? []),
+  );
 
   /** Jede Adresse einzeln: Was inzwischen vom anderen Gerät kam, bleibt. Scheitert eine, sind die davor gespeichert. */
   const save = async (addresses: string[], mine: boolean) => {
     setFailure(null);
     try {
-      for (const a of addresses) {
-        await api.setMyEmail(a, mine);
-        setEmails((all) => {
-          const others = (all ?? []).filter((x) => x !== a);
-          return mine ? [...others, a].sort() : others;
-        });
-      }
+      await saveSettings(async () => {
+        for (const a of addresses) {
+          await api.setMyEmail(a, mine);
+          setEmails((all) => {
+            const others = (all ?? []).filter((x) => x !== a);
+            return mine ? [...others, a].sort() : others;
+          });
+        }
+      });
       return true;
     } catch (e) {
       setFailure(t('Einstellung nicht gespeichert: {e}', { e: String(e) }));

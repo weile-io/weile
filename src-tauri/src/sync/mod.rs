@@ -125,6 +125,8 @@ pub enum SyncEvent {
     Documents(Vec<String>),
     People,
     Calendars,
+    /// Geteilte Einstellungen kamen vom anderen Gerät.
+    Settings,
     JoinProgress(JoinProgress),
     Notice(SyncNotice),
     AttachmentArrived(String),
@@ -492,6 +494,7 @@ impl<R: Runtime> Sink for AppSink<R> {
             // Dafür gibt es kein eigenes Ereignis; auch die Personen laden darauf neu.
             SyncEvent::People => app.emit(crate::agent::EVENT_CHANGED, ""),
             SyncEvent::Calendars => app.emit(crate::calendar::EVENT_CHANGED, ()),
+            SyncEvent::Settings => app.emit(crate::SETTINGS_CHANGED, ()),
         };
     }
 

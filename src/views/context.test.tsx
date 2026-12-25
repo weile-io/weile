@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import type { BlockJson, WeileApi } from '../api/types';
 import { App } from '../App';
@@ -122,6 +122,92 @@ describe('Kontext-Seitenleiste', () => {
     await api.setContextWindow(168);
     const side = await openMain(api, now);
     await waitFor(() => expect(within(side).getByRole('combobox', { name: 'Zeitfenster' })).toHaveValue('168'));
+  });
+});
+
+describe('Geteilte Einstellungen in der offenen Seitenleiste', () => {
+  const select = (side: HTMLElement) => within(side).getByRole('combobox', { name: 'Zeitfenster' });
+
+  it('das Zeitfenster wechselt, wenn es auf dem anderen Gerät geändert wurde; geschrieben wird dabei nichts', async () => {
+    const { api, now } = await world();
+    const side = await openMain(api, now);
+    await waitFor(() => expect(select(side)).toHaveValue('12'));
+    expect(within(side).queryByText('Am nächsten Tag ohne Titel')).toBeNull();
+    const write = vi.spyOn(api, 'setContextWindow');
+    const read = vi.spyOn(api, 'sharedSettings').mockResolvedValue({ contextWindowHours: 24, myEmails: [], unlinkedHidden: {} });
+    act(() => api.emit('settings-changed'));
+    await waitFor(() => expect(select(side)).toHaveValue('24'));
+    expect(await within(side).findByText('Am nächsten Tag ohne Titel')).toBeInTheDocument();
+    expect(write).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Lässt es sich nicht lesen, bleibt stehen, was da ist.
+    read.mockRejectedValue(new Error('Datenbank gesperrt'));
+    act(() => api.emit('settings-changed'));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(select(side)).toHaveValue('24');
+  });
+
+  it('eine ältere Antwort macht die eigene Wahl nicht rückgängig, auch nicht während des Speicherns', async () => {
+    const { api, now } = await world();
+    const side = await openMain(api, now);
+    await waitFor(() => expect(select(side)).toHaveValue('12'));
+    const { sharedSettings, setContextWindow } = api;
+    const old = await sharedSettings();
+    let answer = () => {};
+    api.sharedSettings = () => new Promise((ok) => (answer = () => ok(old)));
+    let saved = () => {};
+    const write = vi.fn((hours: number) => new Promise<void>((ok) => (saved = () => void setContextWindow(hours).then(ok))));
+    api.setContextWindow = write;
+    // Gelesen, bevor gewählt wurde; die Antwort kommt danach.
+    act(() => api.emit('settings-changed'));
+    fireEvent.change(select(side), { target: { value: '24' } });
+    await act(async () => answer());
+    expect(select(side)).toHaveValue('24');
+    // Noch vor dem Speichern gelesen.
+    const read = vi.fn(async () => old);
+    api.sharedSettings = read;
+    await act(async () => api.emit('settings-changed'));
+    expect(select(side)).toHaveValue('24');
+    // Ist gespeichert, gilt, was dann dasteht.
+    read.mockImplementation(sharedSettings);
+    await act(async () => saved());
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(select(side)).toHaveValue('24');
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('scheitert das Speichern, zeigt die Auswahl wieder den gespeicherten Wert und der Fehler wird gemeldet', async () => {
+    const { api, now } = await world();
+    const side = await openMain(api, now);
+    await waitFor(() => expect(select(side)).toHaveValue('12'));
+    api.setContextWindow = async () => {
+      throw new Error('Datenbank gesperrt');
+    };
+    fireEvent.change(select(side), { target: { value: '24' } });
+    expect(await screen.findByText(/Einstellung nicht gespeichert: .*Datenbank gesperrt/)).toBeInTheDocument();
+    await waitFor(() => expect(select(side)).toHaveValue('12'));
+  });
+
+  it('meldet sich beim Schließen ab', async () => {
+    const { api, now } = await world();
+    let open = 0;
+    const { onSettingsChanged } = api;
+    api.onSettingsChanged = (h) => {
+      const off = onSettingsChanged(h);
+      open++;
+      return () => {
+        off();
+        open--;
+      };
+    };
+    const { unmount } = render(<App api={api} now={now} />);
+    fireEvent.click(await screen.findByRole('button', { name: /(?<!@)Hauptdokument/ }));
+    await screen.findByRole('complementary', { name: 'Kontext' });
+    expect(open).toBeGreaterThan(0);
+    unmount();
+    expect(open).toBe(0);
   });
 });
 

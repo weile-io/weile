@@ -52,7 +52,12 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo, onOpen
   const [showEvents, setShowEvents] = useState(true);
   const [eventDialog, setEventDialog] = useState<CalendarEvent | null>(null);
   const [calendarVersion, setCalendarVersion] = useState(0);
-  useEffect(() => api.onCalendarChanged(() => setCalendarVersion((v) => v + 1)), [api]);
+  useEffect(() => {
+    const changed = () => setCalendarVersion((v) => v + 1);
+    // Mit den eigenen Adressen ändert sich die Zahl der Teilnehmer.
+    const offs = [api.onCalendarChanged(changed), api.onSettingsChanged(changed)];
+    return () => offs.forEach((off) => off());
+  }, [api]);
   useEffect(() => {
     api.getSetting<boolean>(TIMELINE_EVENTS_SETTING).then(
       (v) => setShowEvents(v !== false),

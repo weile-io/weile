@@ -192,6 +192,8 @@ export interface WeileApi {
   setMyEmail(address: string, mine: boolean): Promise<void>;
   /** Den Vorschlag ausblenden, die Person in diesem Dokument zu verknüpfen. */
   hideUnlinked(documentId: string, personId: string): Promise<void>;
+  /** Eine geteilte Einstellung (`sharedSettings`, Uhrzeit der Erinnerungen) hat sich geändert, hier oder auf einem anderen Gerät. */
+  onSettingsChanged(handler: () => void): () => void;
   /**
    * Schreibt JSON (alle Dokumente und Personen, mit Historie), die Markdown-Dateien und
    * optional `personen.vcf` in einen neuen Ordner; gibt den Pfad zurück.

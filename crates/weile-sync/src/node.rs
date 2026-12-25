@@ -116,14 +116,15 @@ const STATUS_EVERY: Duration = Duration::from_millis(250);
 pub enum NodeEvent {
     /// Änderungen einer Gegenstelle sind gespeichert. Die Listen haben die Bedeutung wie in
     /// `ImportReport` und sind nie alle leer; ein Objekt kann auch ohne sichtbare Änderung
-    /// genannt sein. `calendars`: Kalender-Abo oder Termin-Notiz. Offene Konflikte und Fragen
-    /// ([`PeerStatus`]) können sich damit auch geändert haben.
+    /// genannt sein. `calendars`: Kalender-Abo oder Termin-Notiz, `settings`: geteilte
+    /// Einstellung. Offene Konflikte und Fragen ([`PeerStatus`]) können sich damit auch geändert haben.
     Imported {
         documents: Vec<String>,
         people: Vec<String>,
         removed: Vec<SyncObject>,
         restored_from_trash: Vec<SyncObject>,
         calendars: bool,
+        settings: bool,
     },
     /// Eine fehlende Anhangdatei liegt jetzt an ihrem Platz.
     AttachmentArrived { hash: String },
@@ -149,7 +150,8 @@ impl Events {
             && r.people.is_empty()
             && r.removed.is_empty()
             && r.restored_from_trash.is_empty()
-            && !r.calendars;
+            && !r.calendars
+            && !r.settings;
         if r.applied == 0 || empty {
             return;
         }
@@ -159,6 +161,7 @@ impl Events {
             removed: r.removed.clone(),
             restored_from_trash: r.restored_from_trash.clone(),
             calendars: r.calendars,
+            settings: r.settings,
         });
     }
 }

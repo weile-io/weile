@@ -754,6 +754,24 @@ fn set_setting(db: WriteDb, key: String, value: Value) -> WriteResult<()> {
     write(&db, |s| s.set_setting(&key, &value))
 }
 
+/// Eine geteilte Einstellung hat sich geändert, hier oder auf einem anderen Gerät: Wer eine zeigt, lädt sie neu.
+pub(crate) const SETTINGS_CHANGED: &str = "settings-changed";
+
+/// Wie [`write`]; danach erfahren es alle Fenster, auch das eigene.
+fn write_setting<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &WriteDb,
+    f: impl FnOnce(&mut Store) -> Result<()>,
+) -> WriteResult<()> {
+    write(db, f)?;
+    settings_changed(app);
+    Ok(())
+}
+
+fn settings_changed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let _ = tauri::Emitter::emit(app, SETTINGS_CHANGED, ());
+}
+
 /// Zeitfenster der Seitenleiste in Stunden.
 const CONTEXT_WINDOW_KEY: &str = "contextWindowHours";
 
@@ -787,23 +805,39 @@ fn shared_settings(db: Db) -> CmdResult<SharedSettings> {
 }
 
 #[tauri::command(async)]
-fn set_context_window(db: WriteDb, hours: u32) -> WriteResult<()> {
+fn set_context_window<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    hours: u32,
+) -> WriteResult<()> {
     let hours = Value::from(hours);
-    write(&db, |s| {
+    write_setting(&app, &db, |s| {
         s.set_shared_setting(CONTEXT_WINDOW_KEY, &hours, now())
     })
 }
 
 /// Ergänzt (`mine`) oder entfernt eine eigene Adresse.
 #[tauri::command(async)]
-fn set_my_email(db: WriteDb, address: String, mine: bool) -> WriteResult<()> {
-    write(&db, |s| s.set_my_email(&address, mine, now()))
+fn set_my_email<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    address: String,
+    mine: bool,
+) -> WriteResult<()> {
+    write_setting(&app, &db, |s| s.set_my_email(&address, mine, now()))
 }
 
 /// Blendet den Vorschlag, die Person im Dokument zu verknüpfen, aus.
 #[tauri::command(async)]
-fn hide_unlinked(db: WriteDb, document_id: String, person_id: String) -> WriteResult<()> {
-    write(&db, |s| s.hide_unlinked(&document_id, &person_id, now()))
+fn hide_unlinked<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    db: WriteDb,
+    document_id: String,
+    person_id: String,
+) -> WriteResult<()> {
+    write_setting(&app, &db, |s| {
+        s.hide_unlinked(&document_id, &person_id, now())
+    })
 }
 
 /// Zielordner für Exporte: der gewählte (`export_dir`), sonst Downloads, Dokumente oder Home.
@@ -1935,14 +1969,16 @@ fn reminder_settings(db: Db) -> CmdResult<reminders::Settings> {
 
 #[cfg(desktop)]
 #[tauri::command]
-fn set_reminder_settings(
+fn set_reminder_settings<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     db: WriteDb,
     enabled: Option<bool>,
     all_day_time: Option<String>,
 ) -> WriteResult<reminders::Settings> {
-    let mut store = db.lock()?;
     let time = all_day_time.as_deref();
-    Ok(reminders::change(&mut store, enabled, time, now())?)
+    let saved = reminders::change(&mut *db.lock()?, enabled, time, now())?;
+    settings_changed(&app);
+    Ok(saved)
 }
 
 /// Autostart beim Anmelden (Eintrag beim Betriebssystem).

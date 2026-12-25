@@ -72,6 +72,74 @@ describe('Erinnerungen', () => {
     expect(await api.reminderSettings()).toEqual({ enabled: false, allDayTime: '06:15' });
   });
 
+  describe('die Uhrzeit ändert sich auf dem anderen Gerät', () => {
+    const label = 'Uhrzeit für ganztägige Aufgaben';
+    async function world() {
+      const api = desktopApi();
+      render(<App api={api} now={() => BASE} />);
+      const time = within(await openSettings()).getByLabelText(label);
+      const write = api.setReminderSettings;
+      api.setReminderSettings = vi.fn((change) => write(change));
+      const read = vi.spyOn(api, 'reminderSettings');
+      const there = async (allDayTime: string) => {
+        await write({ allDayTime });
+        read.mockClear();
+        await act(async () => api.emit('settings-changed'));
+        expect(read).toHaveBeenCalledTimes(1);
+      };
+      return { api, time, there };
+    }
+
+    it('ein ruhendes Feld zeigt sie sofort, ohne etwas zu schreiben', async () => {
+      const { api, time, there } = await world();
+      await there('06:15');
+      await waitFor(() => expect(time).toHaveValue('06:15'));
+      fireEvent.focus(time);
+      fireEvent.blur(time);
+      expect(api.setReminderSettings).not.toHaveBeenCalled();
+    });
+
+    it('Getipptes bleibt stehen und gilt nach dem Verlassen', async () => {
+      const { api, time, there } = await world();
+      fireEvent.focus(time);
+      fireEvent.change(time, { target: { value: '07:30' } });
+      await there('06:15');
+      expect(time).toHaveValue('07:30');
+      fireEvent.blur(time);
+      await waitFor(() => expect(api.setReminderSettings).toHaveBeenCalledWith({ allDayTime: '07:30' }));
+      expect(time).toHaveValue('07:30');
+    });
+
+    it('ein betretenes, aber unverändertes Feld zeigt sie nach dem Verlassen', async () => {
+      const { api, time, there } = await world();
+      fireEvent.focus(time);
+      await there('06:15');
+      // Halb Getipptes meldet der Browser nicht: Solange der Zeiger darin steht, ändert sich nichts.
+      expect(time).toHaveValue('09:00');
+      fireEvent.blur(time);
+      await waitFor(() => expect(time).toHaveValue('06:15'));
+      expect(api.setReminderSettings).not.toHaveBeenCalled();
+    });
+
+    it('eine ältere Antwort macht die eigene Uhrzeit nicht rückgängig', async () => {
+      const { api, time } = await world();
+      const old = await api.reminderSettings();
+      let answer = () => {};
+      api.reminderSettings = vi.fn(() => new Promise<ReminderSettings | null>((ok) => (answer = () => ok(old))));
+      act(() => api.emit('settings-changed'));
+      let saved = () => {};
+      api.setReminderSettings = vi.fn((change) => new Promise<ReminderSettings>((ok) => (saved = () => ok({ ...old!, ...change }))));
+      fireEvent.change(time, { target: { value: '07:30' } });
+      fireEvent.blur(time);
+      expect(time).toHaveValue('07:30');
+      api.reminderSettings = vi.fn(async () => ({ enabled: true, allDayTime: '07:30' }));
+      await act(async () => saved());
+      await waitFor(() => expect(api.reminderSettings).toHaveBeenCalled());
+      await act(async () => answer());
+      expect(time).toHaveValue('07:30');
+    });
+  });
+
   it('Fehler beim Speichern und bei der Probemeldung werden gezeigt, die Uhrzeit springt zurück', async () => {
     const api = desktopApi();
     api.testNotification = async () => {

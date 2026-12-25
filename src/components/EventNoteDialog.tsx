@@ -1,9 +1,10 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import type { CalendarEvent, WeileApi } from '../api/types';
 import { personStore } from '../editor/docLinkStore';
-import { eventNoteBlocks, eventTime, loadMyEmails, looksLikeEmail, matchAttendees, othersOf, type AttendeeMatch } from '../lib/calendar';
+import { eventNoteBlocks, eventTime, looksLikeEmail, matchAttendees, myEmailsOf, normalizeEmail, othersOf, type AttendeeMatch } from '../lib/calendar';
 import { emptyPerson, splitName } from '../lib/people';
 import { trackSave } from '../lib/pendingSaves';
+import { useSettingsReload } from '../lib/settingsReload';
 import { formatDay, localTimeZone } from '../lib/time';
 import { t } from '../i18n';
 
@@ -21,43 +22,57 @@ interface Props {
  */
 export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Props) {
   const titleId = useId();
-  const [matches, setMatches] = useState<AttendeeMatch[] | null>(null);
-  // Schlüssel je Teilnehmer (Index): bekannte → erwähnen, unbekannte → anlegen und erwähnen.
-  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [all, setAll] = useState<AttendeeMatch[] | null>(null);
+  const [own, setOwn] = useState<string[] | null>(null);
+  // Eigene Adressen tauchen nicht auf (man erwähnt sich nicht selbst), auch wenn sie erst jetzt dazukommen.
+  const matches = useMemo(() => {
+    if (!all || !own) return null;
+    const others = new Set(othersOf(event.attendees, own));
+    return all.filter((m) => others.has(m.attendee));
+  }, [all, own, event]);
+  // Teilnehmer: bekannte → erwähnen, unbekannte → anlegen und erwähnen.
+  const [picked, setPicked] = useState<Set<AttendeeMatch>>(new Set());
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let alive = true;
-    Promise.all([api.listPeople(), loadMyEmails(api)]).then(
-      ([people, own]) => {
+    api.listPeople().then(
+      (people) => {
         if (!alive) return;
-        // Eigene Adressen tauchen nicht auf (man erwähnt sich nicht selbst).
-        const m = matchAttendees(othersOf(event.attendees, own), people);
-        setMatches(m);
+        const m = matchAttendees(event.attendees, people);
+        setAll(m);
         // Bekannte sind vorausgewählt, Unbekannte nicht.
-        setPicked(new Set(m.flatMap((x, i) => (x.person ? [i] : []))));
+        setPicked(new Set(m.filter((x) => x.person)));
       },
-      () => alive && setMatches(matchAttendees(event.attendees, [])),
+      () => alive && setAll(matchAttendees(event.attendees, [])),
     );
     return () => {
       alive = false;
     };
   }, [api, event]);
 
-  /** „Das bin ich“: Adresse zu den eigenen nehmen und aus der Liste streichen. */
-  const markMine = (i: number) => {
-    const m = matches?.[i];
-    if (!m?.attendee.email) return;
-    api.setMyEmail(m.attendee.email, true).catch((e) => onError(t('Einstellung nicht gespeichert: {e}', { e: String(e) })));
-    setMatches((ms) => ms && ms.filter((_, j) => j !== i));
-    setPicked((p) => new Set([...p].filter((j) => j !== i).map((j) => (j > i ? j - 1 : j))));
+  const save = useSettingsReload(
+    api,
+    () => api.sharedSettings().then(myEmailsOf),
+    setOwn,
+    () => setOwn((o) => o ?? []),
+  );
+
+  /** „Das bin ich“: Adresse zu den eigenen nehmen und damit aus der Liste streichen. */
+  const markMine = (m: AttendeeMatch) => {
+    const address = normalizeEmail(m.attendee.email);
+    setOwn((o) => [...(o ?? []), address]);
+    save(() => api.setMyEmail(address, true)).catch((e) => {
+      setOwn((o) => (o ?? []).filter((x) => x !== address));
+      onError(t('Einstellung nicht gespeichert: {e}', { e: String(e) }));
+    });
   };
 
-  const toggle = (i: number) =>
+  const toggle = (m: AttendeeMatch) =>
     setPicked((p) => {
       const next = new Set(p);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
+      if (next.has(m)) next.delete(m);
+      else next.add(m);
       return next;
     });
 
@@ -66,8 +81,8 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
     setBusy(true);
     try {
       const ids: string[] = [];
-      for (const [i, m] of matches.entries()) {
-        if (!picked.has(i)) continue;
+      for (const m of matches) {
+        if (!picked.has(m)) continue;
         if (m.person) {
           ids.push(m.person.id);
           continue;
@@ -124,7 +139,7 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
             {matches.map((m, i) => (
               <div key={`${m.attendee.email}-${i}`} className="wl-event-dialog__row">
                 <label className="wl-event-dialog__person">
-                  <input type="checkbox" checked={picked.has(i)} onChange={() => toggle(i)} />
+                  <input type="checkbox" checked={picked.has(m)} onChange={() => toggle(m)} />
                   <span>
                     <span className="wl-event-dialog__name">{m.person ? m.person.displayName : m.name || m.attendee.email}</span>
                     <span className="wl-card__meta">
@@ -139,7 +154,7 @@ export function EventNoteDialog({ api, event, onCreated, onClose, onError }: Pro
                     className="wl-btn wl-btn--small wl-btn--quiet"
                     title={t('Adresse als eigene merken; sie wird bei Terminen nicht mehr vorgeschlagen (Einstellungen → Kalender)')}
                     aria-label={t('{email} ist meine Adresse', { email: m.attendee.email })}
-                    onClick={() => markMine(i)}
+                    onClick={() => markMine(m)}
                   >
                     {t('Das bin ich')}
                   </button>

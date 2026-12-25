@@ -1,4 +1,4 @@
-import type { Attendee, BlockJson, CalendarEvent, Person, WeileApi } from '../api/types';
+import type { Attendee, BlockJson, CalendarEvent, Person, SharedSettings, WeileApi } from '../api/types';
 import { t } from '../i18n';
 import { fold } from './people';
 import { DAY, formatTime } from './time';
@@ -13,12 +13,11 @@ export const normalizeEmail = (s: string) => s.trim().toLowerCase();
 /** Grobe Prüfung: etwas vor und nach genau einem @, ohne Leerzeichen. */
 export const looksLikeEmail = (s: string) => /^[^\s@]+@[^\s@]+$/.test(s.trim());
 
-/** Gespeicherte eigene Adressen ohne Unsinn (sonst keine); solche Teilnehmer werden nicht vorgeschlagen. */
-export const loadMyEmails = (api: WeileApi): Promise<string[]> =>
-  api.sharedSettings().then(
-    (s) => s.myEmails.filter(looksLikeEmail),
-    () => [],
-  );
+/** Gespeicherte eigene Adressen ohne Unsinn; solche Teilnehmer werden nicht vorgeschlagen. */
+export const myEmailsOf = (s: SharedSettings) => s.myEmails.filter(looksLikeEmail);
+
+/** Eigene Adressen; keine, wenn sie sich nicht lesen lassen. */
+export const loadMyEmails = (api: WeileApi): Promise<string[]> => api.sharedSettings().then(myEmailsOf, () => []);
 
 /** Teilnehmer ohne die eigenen Adressen. */
 export const othersOf = (attendees: Attendee[], mine: readonly string[]) =>

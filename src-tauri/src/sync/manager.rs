@@ -1579,31 +1579,45 @@ struct Imports {
     attachments: BTreeSet<String>,
     people: bool,
     calendars: bool,
-    /// Auch Konflikte, Löschabfragen und die Zahl der Dokumente können sich geändert haben.
+    settings: bool,
+    /// Mehr als Einstellungen: Auch Konflikte, Löschabfragen und die Zahl der Dokumente können sich geändert haben.
     any: bool,
 }
 
 impl Imports {
     fn is_empty(&self) -> bool {
-        !self.any && self.attachments.is_empty()
+        !self.any && !self.settings && self.attachments.is_empty()
     }
 
     fn add(&mut self, e: NodeEvent) {
-        let (documents, people, removed, restored_from_trash, calendars) = match e {
+        let (documents, people, removed, restored_from_trash, calendars, settings) = match e {
             NodeEvent::Imported {
                 documents,
                 people,
                 removed,
                 restored_from_trash,
                 calendars,
-            } => (documents, people, removed, restored_from_trash, calendars),
+                settings,
+            } => (
+                documents,
+                people,
+                removed,
+                restored_from_trash,
+                calendars,
+                settings,
+            ),
             NodeEvent::AttachmentArrived { hash } => {
                 self.attachments.insert(hash);
                 return;
             }
             NodeEvent::StatusChanged => return,
         };
-        self.any = true;
+        self.settings |= settings;
+        self.any |= calendars
+            || !documents.is_empty()
+            || !people.is_empty()
+            || !removed.is_empty()
+            || !restored_from_trash.is_empty();
         self.calendars |= calendars;
         self.people |= !people.is_empty();
         for o in &restored_from_trash {
@@ -1647,6 +1661,9 @@ impl Changes {
         }
         if new.calendars {
             sink.emit(SyncEvent::Calendars);
+        }
+        if new.settings {
+            sink.emit(SyncEvent::Settings);
         }
         for hash in new.attachments {
             sink.emit(SyncEvent::AttachmentArrived(hash));
@@ -3033,6 +3050,7 @@ mod tests {
             removed: vec![],
             restored_from_trash: vec![],
             calendars: false,
+            settings: false,
         }
     }
 
@@ -3053,6 +3071,7 @@ mod tests {
             removed: vec![Document("b".into()), Person("p".into())],
             restored_from_trash: vec![Document("a".into())],
             calendars: true,
+            settings: true,
         });
         let log = Log::default();
         changes.emit(&log).await;
@@ -3062,10 +3081,32 @@ mod tests {
                 SyncEvent::Documents(vec!["a".into(), "b".into()]),
                 SyncEvent::People,
                 SyncEvent::Calendars,
+                SyncEvent::Settings,
                 SyncEvent::AttachmentArrived("h".into()),
                 SyncEvent::Status,
             ]
         );
+        assert!(changes.new.is_empty());
+    }
+
+    /// Kamen nur Einstellungen, gibt es sonst nichts neu zu lesen.
+    #[tokio::test]
+    async fn settings_are_reported_alone() {
+        let mut changes = Changes::new(memory(), BTreeSet::new());
+        for _ in 0..2 {
+            changes.new.add(NodeEvent::Imported {
+                documents: vec![],
+                people: vec![],
+                removed: vec![],
+                restored_from_trash: vec![],
+                calendars: false,
+                settings: true,
+            });
+        }
+        assert!(!changes.new.is_empty());
+        let log = Log::default();
+        changes.emit(&log).await;
+        assert_eq!(*log.events.lock().unwrap(), [SyncEvent::Settings]);
         assert!(changes.new.is_empty());
     }
 
@@ -3104,6 +3145,7 @@ mod tests {
             removed: vec![],
             restored_from_trash: vec![SyncObject::Document(restored)],
             calendars: false,
+            settings: false,
         }
     }
 

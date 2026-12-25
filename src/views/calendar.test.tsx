@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryApi } from '../api/memory';
 import type { CalendarEvent } from '../api/types';
 import { App } from '../App';
@@ -171,6 +171,7 @@ describe('Kalender-Abos', () => {
   it('eigene Adressen: Ergänzen und Entfernen mit altem Stand lässt stehen, was inzwischen dazukam', async () => {
     const { api } = await world();
     await api.setMyEmail('alt@example.org', true);
+    api.onSettingsChanged = () => () => {}; // die Meldung kommt erst nach dem Klick
     render(<App api={api} now={() => BASE} />);
     const event = await screen.findByRole('button', { name: /Jour fixe/ });
     const saved = async () => (await api.sharedSettings()).myEmails;
@@ -222,6 +223,62 @@ describe('Kalender-Abos', () => {
     expect(within(section).getAllByText('a@example.org')).toHaveLength(1);
     expect(input).toHaveValue('');
     expect(within(section).queryByText(/nicht gespeichert/)).toBeNull();
+  });
+
+  it('eine Adresse vom anderen Gerät gilt sofort in Timeline und Dialog; Angekreuztes bleibt', async () => {
+    const { api } = await world();
+    render(<App api={api} now={() => BASE} />);
+    const entry = await screen.findByRole('button', { name: /Jour fixe/ });
+    await waitFor(() => expect(entry).toHaveTextContent('3 Teilnehmer'));
+    fireEvent.click(entry);
+    const dialog = await screen.findByRole('dialog', { name: 'Jour fixe' });
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /Ich/ }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Anna Berger/ }));
+    await act(() => api.setMyEmail('max@example.org', true));
+    await waitFor(() => expect(within(dialog).queryByRole('checkbox', { name: /Max Muster/ })).toBeNull());
+    expect(within(dialog).getByRole('checkbox', { name: /Ich/ })).toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: /Anna Berger/ })).not.toBeChecked();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Jour fixe/ })).toHaveTextContent('2 Teilnehmer'));
+    // Auch, was gerade dazukam, wird nicht erwähnt.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Notiz anlegen' }));
+    expect(await screen.findByDisplayValue('Jour fixe')).toBeInTheDocument();
+    expect((await api.listPeople()).map((p) => p.displayName).sort()).toEqual(['Anna Berger', 'Ich']);
+  });
+
+  it('scheitert „Das bin ich“, steht der Teilnehmer wieder da', async () => {
+    const { api } = await world();
+    api.setMyEmail = async () => {
+      throw new Error('Datenbank gesperrt');
+    };
+    render(<App api={api} now={() => BASE} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Jour fixe/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Jour fixe' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'max@example.org ist meine Adresse' }));
+    expect(await screen.findByText(/Einstellung nicht gespeichert: .*Datenbank gesperrt/)).toBeInTheDocument();
+    expect(await within(dialog).findByRole('checkbox', { name: /Max Muster/ })).toBeInTheDocument();
+  });
+
+  it('eigene Adressen folgen dem anderen Gerät; eine halb getippte neue bleibt stehen', async () => {
+    const { api } = await world();
+    render(<App api={api} now={() => BASE} />);
+    await screen.findByRole('button', { name: /Jour fixe/ });
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    const section = await screen.findByRole('region', { name: 'Kalender-Abos' });
+    const input = await within(section).findByRole('textbox', { name: 'E-Mail-Adresse' });
+    fireEvent.change(input, { target: { value: 'halb@' } });
+    await act(() => api.setMyEmail('dort@example.org', true));
+    expect(await within(section).findByText('dort@example.org')).toBeInTheDocument();
+    expect(input).toHaveValue('halb@');
+    // Lässt es sich nicht lesen, bleibt die Liste.
+    const read = vi.spyOn(api, 'sharedSettings').mockRejectedValue(new Error('Datenbank gesperrt'));
+    act(() => api.emit('settings-changed'));
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    await act(async () => {});
+    expect(within(section).getByText('dort@example.org')).toBeInTheDocument();
+    read.mockRestore();
+    await act(() => api.setMyEmail('dort@example.org', false));
+    await waitFor(() => expect(within(section).queryByText('dort@example.org')).toBeNull());
+    expect(input).toHaveValue('halb@');
   });
 
   it('maskUrl zeigt nur Schema und Host', () => {

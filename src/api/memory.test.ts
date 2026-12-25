@@ -137,6 +137,25 @@ describe('createMemoryApi', () => {
   });
 });
 
+it('jede eigene Änderung an geteilten Einstellungen wird gemeldet, eine abgelehnte nicht', async () => {
+  const api = createMemoryApi();
+  const heard = vi.fn();
+  const off = api.onSettingsChanged(heard);
+  await api.setContextWindow(72);
+  expect(heard).toHaveBeenCalledTimes(1);
+  await api.setMyEmail('ich@example.org', true);
+  expect(heard).toHaveBeenCalledTimes(2);
+  await api.hideUnlinked('d1', 'p1');
+  expect(heard).toHaveBeenCalledTimes(3);
+  await expect(api.setMyEmail(' ', true)).rejects.toThrow();
+  await expect(api.hideUnlinked('', 'p1')).rejects.toThrow();
+  await api.sharedSettings();
+  expect(heard).toHaveBeenCalledTimes(3);
+  off();
+  await api.setContextWindow(24);
+  expect(heard).toHaveBeenCalledTimes(3);
+});
+
 describe('Suchauszug', () => {
   it('markiert den ersten Treffer und schneidet davor ab', async () => {
     const api = createMemoryApi(() => 0);

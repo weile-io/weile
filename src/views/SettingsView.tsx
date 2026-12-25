@@ -13,6 +13,7 @@ import type {
   ReminderSettings,
 } from "../api/types";
 import { acceleratorFromEvent, acceleratorLabel, keyLabel } from "../lib/keys";
+import { useSettingsReload } from "../lib/settingsReload";
 import { getLang, resolveLang, setLang, t, tj, tn, type LangChoice } from "../i18n";
 import { AgentLog } from "../components/AgentLog";
 import { SyncSettings } from "./SyncView";
@@ -615,32 +616,36 @@ function AutostartSettings({ api }: { api: WeileApi }) {
 /** Erinnerungen an fällige Aufgaben (nur Desktop). */
 function ReminderSection({ api }: { api: WeileApi }) {
   const [settings, setSettings] = useState<ReminderSettings | null>(null);
-  const [time, setTime] = useState("");
+  // Solange das Feld benutzt wird: was darin steht, und was es beim Betreten zeigte.
+  const [typed, setTyped] = useState<{ value: string; from: string } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [tested, setTested] = useState(false);
 
-  useEffect(() => {
-    api.reminderSettings().then(
-      (s) => {
-        setSettings(s);
-        if (s) setTime(s.allDayTime);
-      },
-      (e) => setFailure(String(e)),
-    );
-  }, [api]);
+  const save = useSettingsReload(
+    api,
+    () => api.reminderSettings(),
+    setSettings,
+    (e) => setFailure(String(e)),
+  );
 
   if (!settings && !failure) return null;
 
   const change = async (next: Partial<ReminderSettings>) => {
     setFailure(null);
     try {
-      const saved = await api.setReminderSettings(next);
-      setSettings(saved);
-      setTime(saved.allDayTime);
+      await save(async () => setSettings(await api.setReminderSettings(next)));
     } catch (e) {
       setFailure(String(e));
-      if (settings) setTime(settings.allDayTime);
     }
+  };
+
+  const shown = typed?.value ?? settings?.allDayTime ?? "";
+  /** Ohne Änderung zeigt das Feld wieder, was gilt; vielleicht kam inzwischen etwas vom anderen Gerät. */
+  const leaveTime = async () => {
+    if (typed && typed.value !== typed.from && typed.value !== settings?.allDayTime)
+      await change({ allDayTime: typed.value });
+    // Außer es wird schon wieder benutzt.
+    setTyped((now) => (now === typed ? null : now));
   };
 
   const test = async () => {
@@ -674,13 +679,14 @@ function ReminderSection({ api }: { api: WeileApi }) {
               type="time"
               className="wl-input wl-input--time"
               aria-label={t('Uhrzeit für ganztägige Aufgaben')}
-              value={time}
+              value={shown}
               disabled={!settings.enabled}
-              onChange={(e) => setTime(e.target.value)}
-              onBlur={() =>
-                time !== settings.allDayTime &&
-                void change({ allDayTime: time })
-              }
+              onFocus={() => setTyped({ value: shown, from: shown })}
+              onChange={(e) => {
+                const { value } = e.target;
+                setTyped((now) => ({ value, from: now?.from ?? shown }));
+              }}
+              onBlur={() => void leaveTime()}
             />
           </label>
           <p className="wl-hint">

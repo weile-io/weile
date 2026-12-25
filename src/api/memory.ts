@@ -172,7 +172,7 @@ export interface MemoryApiExtras {
   triggerQuickNote: (at: number) => void;
   triggerQuickTask: (at: number) => void;
   /** So tun, als hätte das Backend ein Ereignis gemeldet. */
-  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'quit-question' | 'quit-cancelled' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
+  emit: (event: 'background-ask' | 'window-hidden' | 'quit-requested' | 'quit-question' | 'quit-cancelled' | 'open-tasks' | 'documents-changed' | 'calendar-changed' | 'settings-changed' | 'mail-inbox-changed' | 'sync-changed' | 'sync-pairing' | 'sync-join-progress' | 'library-replaced', payload?: string) => void;
   /** Aufrufe von requestQuit/quitReady/answerClose, in Reihenfolge. */
   calls: string[];
   /** So tun, als hätte ein Agent ein Werkzeug aufgerufen (Eintrag ins Zugriffsprotokoll). */
@@ -1121,19 +1121,23 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     },
     async setContextWindow(hours) {
       contextWindow = hours;
+      emit('settings-changed');
     },
     async setMyEmail(address, mine) {
       const email = normalizeEmail(address);
       if (!email) throw new Error('Ungültig: Adresse fehlt');
       if (mine) myEmails.add(email);
       else myEmails.delete(email);
+      emit('settings-changed');
     },
     async hideUnlinked(documentId, personId) {
       // Wie `hide_unlinked` im Kern, samt der größten Länge eines Schlüssels.
       const tooLong = [...`unlinkedHidden:${documentId}:${personId}`].length > 512;
       if (!documentId || documentId.includes(':') || !personId || tooLong) throw new Error('Ungültig: Kennung des Dokuments oder der Person fehlt oder ist ungültig');
       hiddenUnlinked.set(documentId, (hiddenUnlinked.get(documentId) ?? new Set()).add(personId));
+      emit('settings-changed');
     },
+    onSettingsChanged: (h) => subscribe('settings-changed', h),
     async quickNoteStatus() {
       return null;
     },
