@@ -102,6 +102,9 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Fixed
 
+- **Weile says why it cannot start.** If the library could not be opened (made by a newer version, folder not reachable, open on another
+  computer), Weile ended without a word on Linux instead of showing the message or question. Not tried on Windows
+  and macOS. The library itself was not changed.
 - **Quitting no longer loses text in note windows.** Weile saved only the main window before it quit; text typed
   in a separate note window within the last second was gone. Now every window saves first (for 5 seconds at most).
   `Ctrl/⌘ + Q` works in note windows too. While they save, the windows take no input, so nothing typed then is lost, and

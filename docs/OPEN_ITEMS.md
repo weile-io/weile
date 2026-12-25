@@ -265,9 +265,10 @@ order; details in the sections named.
 - **Library folder (F22):** copying, verifying, clean-up, lock and sync detection have Rust
   tests, the view has component tests. **Verified (13.12.2026, macOS):** moving in the real app
   (folder dialog, copy, continuing to work at the new location). **Not verified:** "Open another
-  library" and "Open library in default folder", "Delete old folder", MCP after switching, the
-  start-up dialogs for an unreachable location and a foreign lock, network shares,
-  Windows/Linux. The lock only protects if both machines see the folder; it is not renewed
+  library" and "Open library in default folder", "Delete old folder", MCP after switching, network shares,
+  Windows/Linux. The start-up dialogs (unreachable location, foreign lock, database that cannot be opened) were tried on
+  Linux on 25.12.2026, after a fix: until then Weile ended there without a word. Windows and macOS not tried; "Choose another
+  location …" not tried at all. The lock only protects if both machines see the folder; it is not renewed
   continuously. The app only recognises sync folders by known names.
 - **Note windows:** component tests for opening, bringing to the front, links into the main
   window and discarding on close. **Not verified:** several windows in the real app on Windows and

@@ -15,8 +15,8 @@ use std::ops::Deref;
 use std::sync::MutexGuard;
 
 use serde::Serialize;
-use tauri::ipc::{CommandArg, CommandItem, InvokeError};
-use tauri::{Runtime, State};
+use tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeError};
+use tauri::{Manager, Runtime, State};
 use weile_core::{tr, Store};
 
 use crate::sync::{SyncFailure, SyncFailureKind};
@@ -62,6 +62,29 @@ fn replaced() -> SyncFailure {
             "The library has been replaced in the meantime, this window still shows the previous one. Nothing was saved. Please reload."
         ),
     )
+}
+
+/// Ist die Bibliothek offen? Beim Start fragt davor vielleicht noch ein Dialog.
+pub fn is_open<R: Runtime>(app: &impl Manager<R>) -> bool {
+    app.try_state::<SharedStore>().is_some()
+}
+
+/// Weist jeden Befehl ab, solange die Bibliothek nicht offen ist. Das verborgene Hauptfenster schickt schon welche, während
+/// der Dialog beim Start fragt oder den Fehler meldet; griffe einer davon auf die Bibliothek zu, endete Weile ohne ein Wort.
+/// Ist sie offen, lädt die Oberfläche neu (`open_and_start`).
+pub fn when_open<R: Runtime>(
+    handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if is_open(invoke.message.webview_ref()) {
+            return handler(invoke);
+        }
+        invoke.resolver.reject(tr!(
+            "Die Bibliothek ist noch nicht geöffnet",
+            "The library is not open yet"
+        ));
+        true
+    }
 }
 
 /// Bibliothek zum Lesen.
@@ -139,6 +162,14 @@ impl<'de, R: Runtime> CommandArg<'de, R> for Checked {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets};
+    use tauri::webview::InvokeRequest;
+    use tauri::{AppHandle, Manager, Runtime, WebviewWindowBuilder};
+
+    use crate::SharedStore;
 
     const SOURCES: &[&str] = &[
         include_str!("lib.rs"),
@@ -290,5 +321,49 @@ mod tests {
         let listed: BTreeSet<&str> = UNGUARDED.iter().copied().collect();
         assert_eq!(open, listed);
         assert!(guarded(&"save_document".to_string()));
+    }
+
+    /// Nimmt die Bibliothek wie `list_calendars`: Ist sie nicht da, bricht Tauri ab.
+    #[tauri::command]
+    fn reads_store<R: Runtime>(app: AppHandle<R>) -> bool {
+        app.state::<SharedStore>().lock().is_ok()
+    }
+
+    #[test]
+    fn commands_before_the_library_is_open_are_refused() {
+        let app = mock_builder()
+            .invoke_handler(super::when_open(tauri::generate_handler![reads_store]))
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let call = || {
+            let url = if cfg!(any(windows, target_os = "android")) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            };
+            let request = InvokeRequest {
+                cmd: "reads_store".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            };
+            get_ipc_response(&window, request).map(|b| b.deserialize::<bool>().unwrap())
+        };
+        assert!(call().is_err());
+        let store = weile_core::Store::open_in_memory().unwrap();
+        app.manage::<SharedStore>(Arc::new(Mutex::new(store)));
+        assert_eq!(call(), Ok(true));
+    }
+
+    /// Ohne [`super::when_open`] im echten Programm hülfe der Test davor nichts.
+    #[test]
+    fn the_app_uses_when_open() {
+        assert!(SOURCES[0].contains(".invoke_handler(db::when_open(tauri::generate_handler!["));
     }
 }

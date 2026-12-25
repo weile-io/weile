@@ -49,7 +49,7 @@ echte Bibliothek von sich aus nicht an. Zwei Dinge musst du dafür lassen:
 ### TEST-Build besorgen
 
 **Alle Schritte brauchen den TEST-Build, und zwar auf beiden Rechnern denselben Stand.** Gebaut wird aus **`main`**.
-Etappe 5 ist dort enthalten, sobald sie zusammengeführt ist.
+Etappe 5 ist dort enthalten.
 
 **Hat dein Build Etappe 5?** Das siehst du in „Weile Test“, auf jedem Rechner für sich: „Einstellungen“ → „Kalender“ →
 „Meine E-Mail-Adressen“. Trage in das Feld `zz@example.org, aa@example.org` ein, in dieser Reihenfolge, und klicke auf
@@ -208,11 +208,12 @@ und lege eine Kopie der Sicherung als `weile.db` hinein. `attachments` bleibt, w
 
 **Alte App nicht mehr da?** Dann musst du sie bauen, und zwar passend zum alten Schema. In einem eigenen Klon `git checkout 0a2fb22`
 (Version 0.2.0, Schema 11), `ec35aaa` (Stand vom 21.12.2026, Schema 15) oder `11698ee` (24.12.2026, Schema 18), danach `npm ci` und
-`npx tauri build --config src-tauri/tauri.prod.conf.json`. Kennt der gebaute Stand das Schema nicht, sagt er es beim Start und ändert
-nichts; ein neuerer der drei öffnet auch eine ältere Bibliothek.
+`npx tauri build --config src-tauri/tauri.prod.conf.json`. Kennt der gebaute Stand das Schema nicht, startet er nicht und ändert
+nichts. Eine Meldung siehst du dabei vielleicht nicht: Unter Linux beenden sich diese alten Stände ohne ein Wort (Windows und macOS
+nicht ausprobiert). Ein neuerer der drei öffnet auch eine ältere Bibliothek.
 
-Nachgestellt ist der Rückweg mit dem Datenbank-Teil beider alten Stände unter Linux: Die Kopie und auch die Sicherung „vor
-Migration“ ließen sich öffnen, die umgestellte Bibliothek nicht. Mit der ganzen App auf Windows und macOS ist er **nicht** ausprobiert.
+Ausprobiert ist der Rückweg unter Linux mit der ganzen App 0.2.0 (`0a2fb22`, TEST-Build): Die Kopie und auch die Sicherung „vor
+Migration“ ließen sich öffnen, die umgestellte Bibliothek nicht; sie blieb unverändert. Auf Windows und macOS ist er **nicht** ausprobiert.
 
 ### Testnotizen anlegen
 
