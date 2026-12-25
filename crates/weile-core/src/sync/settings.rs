@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::log::{log_change, ChangeKind};
 use super::stamp::Stamper;
 use crate::blocks::canonical;
-use crate::library::DEVICE_SETTINGS;
+use crate::library::{redacted_setting, DEVICE_SETTINGS};
 use crate::{tr, Error, Result, Store, SyncPeer};
 
 /// Eigene E-Mail-Adressen: je Adresse `calendar.myEmails:<adresse>`.
@@ -44,7 +44,7 @@ pub(crate) fn check(key: &str, value: &str) -> Result<()> {
         return Err(Error::Invalid(tr!(
             "Einstellung {}: Der Wert ist kein JSON oder zu groß",
             "Setting {}: the value is not JSON or too large",
-            key
+            redacted_setting(key)
         )));
     }
     Ok(())

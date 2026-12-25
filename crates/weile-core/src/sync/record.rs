@@ -1,6 +1,7 @@
 //! Fremde Versionen: Protokolleintrag samt Datensatz lesen (Paketeintrag) und beim Empfänger
 //! speichern.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use rusqlite::types::Value as Sql;
@@ -11,6 +12,7 @@ use serde_json::{Map, Value};
 use super::log::{log_foreign, ChangeEntry, ChangeKind};
 use super::sets;
 use crate::calendar;
+use crate::library::redacted_setting;
 use crate::model::StructureNode;
 use crate::store::check_unique_ids;
 use crate::{tr, Error, Result};
@@ -174,6 +176,15 @@ fn object_columns(kind: ChangeKind) -> &'static [&'static str] {
     }
 }
 
+/// `uid` für Fehlertexte: Bei einer Einstellung ist sie der Schlüssel und kann eine Adresse enthalten.
+pub(crate) fn shown(kind: ChangeKind, uid: &str) -> Cow<'_, str> {
+    match kind {
+        ChangeKind::Setting => redacted_setting(uid).into(),
+        _ => uid.into(),
+    }
+}
+
+/// `uid` wie von [`shown`].
 pub(crate) fn invalid(uid: &str, field: &str) -> Error {
     Error::Invalid(tr!(
         "Paketeintrag {0}: Feld '{1}' fehlt oder hat den falschen Typ",
@@ -250,12 +261,13 @@ pub(crate) fn read_entry(conn: &Connection, change: &ChangeEntry) -> Result<Pack
         Error::NotFound(tr!(
             "Version {} zum Protokolleintrag",
             "Version {} of the change log entry",
-            change.uid
+            shown(change.kind, &change.uid)
         ))
     })?;
     let mut record = Map::new();
     for ((name, col), v) in cols.iter().zip(raw) {
-        record.insert(name.to_string(), to_json(&change.uid, name, *col, v)?);
+        let uid = shown(change.kind, &change.uid);
+        record.insert(name.to_string(), to_json(&uid, name, *col, v)?);
     }
     Ok(PackageEntry {
         origin_device: change.origin_device.clone(),
@@ -309,24 +321,25 @@ fn check_structure(e: &PackageEntry, obj: &Map<String, Value>) -> Result<()> {
 /// Speichert eine fremde Version (oder einen Löschdatensatz) und trägt sie mit `(origin, seq)`
 /// des Ursprungsgeräts ins Protokoll ein. Fehlende oder falsch getypte Felder → `Error::Invalid`.
 pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored> {
+    let uid = shown(e.kind, &e.uid);
     if e.origin_device.is_empty() {
         return Err(Error::Invalid(tr!(
             "Paketeintrag {} ohne Gerätekennung",
             "Package entry {} without device ID",
-            e.uid
+            uid
         )));
     }
     if e.uid.is_empty() || e.rev < 1 || e.seq < 1 {
-        return Err(invalid(&e.uid, "uid/rev/seq"));
+        return Err(invalid(&uid, "uid/rev/seq"));
     }
     let cols = columns(e.kind);
     let obj = e
         .record
         .as_object()
-        .ok_or_else(|| invalid(&e.uid, "record"))?;
+        .ok_or_else(|| invalid(&uid, "record"))?;
     let mut values: Vec<Sql> = Vec::with_capacity(cols.len());
     for (name, col) in cols {
-        values.push(to_sql(&e.uid, name, *col, obj.get(*name))?);
+        values.push(to_sql(&uid, name, *col, obj.get(*name))?);
     }
     if e.kind == ChangeKind::Structure {
         check_structure(e, obj)?;
@@ -353,7 +366,7 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
                 return Err(Error::Invalid(tr!(
                     "Einstellung {}: Der Schlüssel bezeichnet schon etwas anderes",
                     "Setting {}: the key already identifies something else",
-                    e.uid
+                    uid
                 )));
             }
         }
@@ -431,7 +444,7 @@ pub(crate) fn store_foreign(tx: &Transaction, e: &PackageEntry) -> Result<Stored
                     return Err(Error::Invalid(tr!(
                         "Paketeintrag {0}: Die Ersetzung ändert '{1}'",
                         "Package entry {0}: the replacement changes '{1}'",
-                        e.uid,
+                        uid,
                         name
                     )));
                 }

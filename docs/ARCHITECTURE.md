@@ -1918,7 +1918,8 @@ design: the spec above (sections 2, 4.8–4.11, 7, 8, 9 without UI, 11, 12, and 
   present is not covered by the vector: a file that arrives while computing counts as present, and
   one that arrives after an unequal comparison starts the quiet period again (`FilesArrived` tells
   the checking side). `resync_all` resends everything both ways, then `check_now`.
-  `CheckReport::diagnostic_json` has IDs and check values only. Stage 3 of the repair ("take
+  `CheckReport::diagnostic_json` has IDs and check values only; of a mail, an event and a setting it has a SHA-256 instead of
+  what identifies it (6.21i). Stage 3 of the repair ("take
   <device>'s state") is not built (OPEN_ITEMS 2m).
 - **Node:** `start(config) -> Running` with `status() -> Vec<PeerStatus>`, `remove_peer`, `leave`,
   `allow_pairing`, `pair_with`, `pairing_requests`, `connect`, `check_now`, `resync_all`,
@@ -2224,6 +2225,9 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
 - **Kind `setting`** in the log, in packages and in the check (`set:<key>`); its `uid` is the key itself. A key of more than 512
   characters, a value that is not JSON or larger than 64 KiB, or a key that is already the `uid` of another kind makes the import of the
   package fail, for own writes and foreign ones alike (`settings::check`).
+- **Outside the library only the name:** the diagnostics file and error texts show the name of a setting and a SHA-256 of
+  the entry after it (address, document and person, device). A name this version does not know was chosen by another device and is
+  hashed as a whole (`library::redacted_setting`).
 - **Existing values** get `hlc` 0, so every later change wins. If two paired devices had different values, that of the device with the
   larger ID holds; the lists are united. A time of 09:00 is not taken over, because it is the default and nobody may have chosen it.
   `prepare_migration` turns both lists into their keys before the SQL runs, so that they are exactly those the app

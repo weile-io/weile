@@ -574,7 +574,7 @@ Weile schreibt **keine Protokolldatei**. Schick stattdessen:
    Historie. Lass die Notiz danach, wie sie ist.
 5. Nach einer Prüfung mit Abweichungen: **„Diagnose speichern …“**. Die Datei `weile-sync-<Zahl>.json`
    liegt im Zielordner für Exporte (sonst „Downloads“). Sie enthält Kennungen, Prüfwerte und Zahlen,
-   keinen Text, keine Titel und keine Schlüssel.
+   keinen Text, keine Titel und keine Schlüssel. Von Einstellungen steht nur der Name darin, deine E-Mail-Adressen nicht.
 6. Falls es um gekoppelte oder doppelte Geräte geht: `device.json` aus dem Ordner von „Weile Test“ (siehe
    „Frisch anfangen“). Darin stehen nur Kennungen und Zähler.
 7. Stürzt Weile ab: am Mac der Bericht aus „Konsole → Absturzberichte“, unter Windows der Eintrag aus

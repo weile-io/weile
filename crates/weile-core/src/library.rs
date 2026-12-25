@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::attachments::PART_DIR;
 use crate::db::open_copy;
 use crate::sync::device;
+use crate::sync::digest::sha_hex;
 use crate::{backup, Error, Result};
 
 pub const DB_FILE: &str = "weile.db";
@@ -477,6 +478,22 @@ pub fn is_shared_setting(key: &str) -> bool {
         let rest = key.strip_prefix(name);
         rest.is_some_and(|r| r.is_empty() || r.starts_with(':') || name.ends_with(':'))
     })
+}
+
+/// `key` für Diagnose und Fehlertexte: Der Name der Einstellung bleibt lesbar, der Eintrag danach (Adresse, Notiz
+/// und Person, Gerät) wird zum SHA-256. Einen unbekannten Namen hat ein anderes Gerät gewählt; er kann alles
+/// enthalten und wird ganz zum SHA-256.
+pub fn redacted_setting(key: &str) -> String {
+    for name in SHARED_SETTINGS {
+        let name = name.trim_end_matches(':');
+        if key == name {
+            return key.to_string();
+        }
+        if let Some(entry) = key.strip_prefix(name).and_then(|r| r.strip_prefix(':')) {
+            return format!("{name}:{}", sha_hex(entry.as_bytes()));
+        }
+    }
+    sha_hex(key.as_bytes())
 }
 
 /// Einstellungen, die zur Datenbankdatei gehören: Sie kommen mit dem Schnappschuss, dürfen danach

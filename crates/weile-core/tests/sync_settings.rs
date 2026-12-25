@@ -351,6 +351,34 @@ fn snapshot_brings_shared_settings() {
     assert_in_sync(&a, &n);
 }
 
+/// Fehlertexte stehen in der Ansicht „Sync“ unter „Einzelheiten“ und gehen mit einem Fehlerbericht mit: Sie nennen
+/// die Einstellung, nicht den Eintrag.
+#[test]
+fn errors_do_not_show_the_entry() {
+    let (_d, mut a, mut b) = pair();
+    a.set_my_email("anna@example.org", true, T0 + MIN).unwrap();
+    let pkg = a
+        .export_changes(&b.version_vector().unwrap(), usize::MAX)
+        .unwrap();
+    let year = 365 * 24 * 60 * MIN;
+    let broken: [&dyn Fn(&mut PackageEntry); 7] = [
+        &|e| e.record["value"] = json!("kein JSON"),
+        &|e| e.record["value"] = json!(1),
+        &|e| e.record = json!([]),
+        &|e| e.rev = 0,
+        &|e| e.origin_device = String::new(),
+        &|e| e.hlc = -1,
+        &|e| e.hlc = (T0 + year) << 16,
+    ];
+    for (i, change) in broken.iter().enumerate() {
+        let mut p = pkg.clone();
+        change(&mut p.entries[0]);
+        let err = b.import_changes(&p, T0 + 10 * MIN).unwrap_err().to_string();
+        assert!(err.contains("calendar.myEmails:"), "{i}: {err}");
+        assert!(!err.contains("anna"), "{i}: {err}");
+    }
+}
+
 /// Kennungen sind über alle Arten eindeutig: Ein Schlüssel, der schon eine andere Art bezeichnet, würde
 /// deren Protokolleintrag verdrängen.
 #[test]
