@@ -844,6 +844,15 @@ order; details in the sections named.
   - Other notices, such as "back from the trash", may be lost right after the start in the same way as the one for the mail inbox was
     (read in the code, not tried).
 
+## 2p. Canvas: not verified
+
+- Operated only in Chromium under Linux (Playwright, in-memory API). In the app on macOS and Windows not tried: dragging, scrolling with a
+  trackpad, and pinching on macOS, where WebKit reports its own events (`gesturechange`) that no test here covers.
+- Two real devices with the same canvas open: covered only by tests of the core and of the view.
+- Large canvases (several hundred cards) were not measured.
+- Every key press in a card saves the whole block list after a pause, like in a note.
+- Schema 19 → 20 with a library of a real user: tested with generated libraries only.
+
 ## 3. Platforms and distribution
 
 - **Installers on real devices:** **macOS verified (16.12.2026)** by the project owner with the

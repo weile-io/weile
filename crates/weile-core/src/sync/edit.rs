@@ -272,7 +272,8 @@ impl<'t> Object<'t> {
             if removed.len() < 2 {
                 continue;
             }
-            let (shown, conflicts) = self.origins(&removed)?.merge(&removed);
+            let (shown, mut conflicts) = self.origins(&removed)?.merge(&removed);
+            conflicts.retain(|c| is_marked(self.kind, &c.field));
             if shown != *input {
                 continue;
             }

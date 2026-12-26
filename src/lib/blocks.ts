@@ -328,6 +328,10 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
     case 'textFile':
     case 'file':
       return t('Datei');
+    case 'canvasCard':
+      return t('Karte');
+    case 'canvasEdge':
+      return t('Pfeil');
     default:
       return b.type;
   }

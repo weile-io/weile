@@ -32,7 +32,7 @@ beitritt.
 testen, lies zuerst „In PROD testen“ weiter unten. Drei Gründe dagegen:
 
 1. Auf echten Rechnern ist das gleichzeitige Bearbeiten noch nie gelaufen. Genau das prüfst du hier.
-2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 19 (mit Etappe 4: 18). Weile 0.2.0 und ältere können sie
+2. Diese Version hebt eine Bibliothek beim Öffnen auf Schema 20 (mit Etappe 5: 19, mit Etappe 4: 18). Weile 0.2.0 und ältere können sie
    danach nicht mehr öffnen.
 3. Steht in einer Notiz „Nicht gespeichert – erneut versuchen“, fragt Weile vor dem Beenden und vor dem
    Schließen des Notizfensters. Auf Windows und macOS ist das noch nicht ausprobiert, und beim Abmelden
@@ -64,7 +64,7 @@ Ein „Weile Test“ vom ersten Durchgang (Etappe 3b) reicht nicht: Darin übers
 anderen Gerät kommt. Den alten erkennst du in der Ansicht „Sync“ am Satz „Bearbeite dieselbe Notiz nicht auf beiden
 Geräten gleichzeitig“.
 
-**Erst beide Rechner aktualisieren, dann weitermachen.** Etappe 5 hat Schema 19, Etappe 4 Schema 18. Haben die
+**Erst beide Rechner aktualisieren, dann weitermachen.** Mit dem Canvas ist es Schema 20, Etappe 5 hat 19, Etappe 4 hat 18. Haben die
 Rechner verschiedene, gleichen sie nicht ab. In der Ansicht „Sync“ steht dann auf beiden „Abgleich mit … ruht:
 verschiedene Weile-Versionen“ und darunter, welcher Rechner ein Update braucht. Die Versionsnummer hilft dabei nicht,
 sie ist auf beiden dieselbe. Es geht nichts verloren: Was du inzwischen schreibst, kommt nach dem Update an.
@@ -142,7 +142,7 @@ in PROD testen, gilt dieser Abschnitt statt „TEST-Build besorgen“ und „Fri
 - **Die Notizen auf dem Gerät, das beitritt (hier das MacBook), werden ersetzt.** Sie stehen danach nur noch in der Sicherung.
   Was es nur dort gibt und bleiben soll, überträgst du vorher auf den PC. Hat das MacBook die wichtigeren Notizen, vertausche
   in der ganzen Anleitung die Rollen.
-- **Schon der erste Start stellt die Bibliothek auf Schema 19 um,** auch wenn du den Sync nie einschaltest. Ältere Versionen
+- **Schon der erste Start stellt die Bibliothek auf Schema 20 um,** auch wenn du den Sync nie einschaltest. Ältere Versionen
   öffnen sie dann nicht mehr.
 - Fehler und Löschungen kommen auf dem anderen Gerät genauso an. Der Sync ist keine Sicherung.
 
@@ -197,7 +197,7 @@ Copy-Item "$env:USERPROFILE\weile-src\.installers\Weile-current-setup.exe" "$env
 geschrieben hast, fehlt dann; hebe die neue Bibliothek deshalb auf:
 
 1. Notizen, die du noch brauchst, vorher als Text herauskopieren. Weile auf beiden Geräten ganz beenden.
-2. Den Ordner `io.weile.desktop` in `io.weile.desktop-schema19` umbenennen und die Kopie `bibliothek` an seine Stelle legen, mit dem
+2. Den Ordner `io.weile.desktop` in `io.weile.desktop-neu` umbenennen und die Kopie `bibliothek` an seine Stelle legen, mit dem
    Namen `io.weile.desktop`. Lag die Bibliothek an einem anderen Speicherort, dort genauso.
 3. Die alte App zurückholen: am Mac `Weile.app` aus `weile-vor-sync` an den alten Platz legen, unter Windows `Weile-alt-setup.exe`
    ausführen. Erst dann starten.
@@ -207,10 +207,10 @@ bleibt mindestens 30 Tage. Beende Weile, nimm im Ordner der Bibliothek `weile.db
 und lege eine Kopie der Sicherung als `weile.db` hinein. `attachments` bleibt, wo es ist. Die alte App brauchst du auch hier.
 
 **Alte App nicht mehr da?** Dann musst du sie bauen, und zwar passend zum alten Schema. In einem eigenen Klon `git checkout 0a2fb22`
-(Version 0.2.0, Schema 11), `ec35aaa` (Stand vom 21.12.2026, Schema 15) oder `11698ee` (24.12.2026, Schema 18), danach `npm ci` und
+(Version 0.2.0, Schema 11), `ec35aaa` (Stand vom 21.12.2026, Schema 15), `11698ee` (24.12.2026, Schema 18) oder `1cdac45` (26.12.2026, Schema 19), danach `npm ci` und
 `npx tauri build --config src-tauri/tauri.prod.conf.json`. Kennt der gebaute Stand das Schema nicht, startet er nicht und ändert
 nichts. Eine Meldung siehst du dabei vielleicht nicht: Unter Linux beenden sich diese alten Stände ohne ein Wort (Windows und macOS
-nicht ausprobiert). Ein neuerer der drei öffnet auch eine ältere Bibliothek.
+nicht ausprobiert). Ein neuerer der vier öffnet auch eine ältere Bibliothek.
 
 Ausprobiert ist der Rückweg unter Linux mit der ganzen App 0.2.0 (`0a2fb22`, TEST-Build): Die Kopie und auch die Sicherung „vor
 Migration“ ließen sich öffnen, die umgestellte Bibliothek nicht; sie blieb unverändert. Auf Windows und macOS ist er **nicht** ausprobiert.

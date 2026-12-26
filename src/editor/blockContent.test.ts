@@ -12,7 +12,7 @@ describe('Inhalt je Block-Art', () => {
   it('Editor, In-Memory-API und testdata kennen dieselben Arten', () => {
     const specs = Object.entries(schema.blockSpecs).map(([type, s]) => [type, (s as { config: { content: string } }).config.content]);
     expect(Object.fromEntries(specs)).toEqual(file.blocks);
-    expect(BLOCK_CONTENT).toEqual(file.blocks);
+    expect(BLOCK_CONTENT).toEqual({ ...file.blocks, ...file.canvas });
     expect(Object.keys(schema.inlineContentSpecs).sort()).toEqual([...file.inline].sort());
     expect(INLINE_TYPES).toEqual(file.inline);
   });

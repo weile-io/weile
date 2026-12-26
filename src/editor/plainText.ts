@@ -1,5 +1,6 @@
 import type { BlockJson } from '../api/types';
 import { blockText, TASK_TYPE } from '../lib/blocks';
+import { EDGE_TYPE } from '../lib/canvas';
 import { formatDue } from '../lib/time';
 import { docLinkStore, personStore } from './docLinkStore';
 
@@ -9,6 +10,7 @@ const mark = (b: BlockJson) =>
 /** Eine Notiz als einfacher Text, zum Kopieren: Namen statt Verweise, Kinder eingerückt. */
 export function plainText(blocks: BlockJson[], depth = 0): string {
   return blocks
+    .filter((b) => b.type !== EDGE_TYPE)
     .map((b) => {
       const text = blockText(
         b,

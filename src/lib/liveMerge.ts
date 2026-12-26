@@ -135,7 +135,7 @@ export function liveMerge(sent: BlockJson[], live: BlockJson[], merged: BlockJso
   pairs?.forEach(({ before }, id) => before && !here.has(id) && kept.add(id));
 
   const next = target(was, live, here, merged, kept);
-  if (!next.length && blank) return { steps: [], kept };
+  if (!next.length && (blank || !live.length)) return { steps: [], kept };
 
   const removes: Step[] = [];
   const updates: Step[] = [];

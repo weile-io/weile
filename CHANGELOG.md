@@ -9,13 +9,16 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 19 (mail inbox, faster
-> search index, searchable topic titles, sync preparation, merging, the network core and shared settings). Weile
-> 0.2.0 cannot open it afterwards.
+> **Before updating:** this version upgrades the library to database schema 20 (mail inbox, faster
+> search index, searchable topic titles, sync preparation, merging, the network core, shared settings and canvas). Weile
+> 0.2.0 cannot open it afterwards. Devices that sync pause until all of them have this version; nothing is lost.
 > A backup is made automatically before the upgrade.
 
 ### Added
 
+- **Canvas:** arrange cards with text and existing notes freely and connect them with arrows. Created with "▾" next to
+  "+ New" or "New canvas" in the palette; it stands in the timeline with its point in time like a note, and is
+  covered by search, backlinks, history, trash, export and sync. Drag or scroll to move about, `Ctrl/⌘` + scroll to zoom.
 - **Claude Desktop** can use the notes: "Add to Claude Desktop" in Settings → AI agents adds
   Weile to its configuration file (other entries stay, the previous file is kept as a copy); the
   block to add by hand is there too. Claude Desktop then starts Weile as a bridge (`--mcp-stdio`, no window) to the running app;

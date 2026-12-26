@@ -60,7 +60,7 @@ export function QuickTaskDialog({ api, at, initialText = '', now, onCreated, onC
     let alive = true;
     const timer = setTimeout(() => {
       api.suggestDocuments(query.trim(), at).then(
-        (docs) => alive && setFound(docs.slice(0, SUGGESTIONS)),
+        (docs) => alive && setFound(docs.filter((d) => d.kind !== 'canvas').slice(0, SUGGESTIONS)),
         () => alive && setFound([]),
       );
     }, SEARCH_DELAY_MS);

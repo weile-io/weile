@@ -26,6 +26,7 @@ function on<T>(event: string, handler: (payload: T) => void, ready?: () => void,
 export const ORDERED_COMMANDS: ReadonlySet<string> = new Set([
   'create_document',
   'create_topic',
+  'create_canvas',
   'set_kind',
   'list_topics',
   'document_meta',
@@ -176,6 +177,7 @@ export const tauriApi: WeileApi = {
   listDocuments: (opts = {}) =>
     call('list_documents', { from: opts.from ?? null, to: opts.to ?? null, tag: opts.tag ?? null }),
   createTopic: (tz, title) => call('create_topic', { tz, title }),
+  createCanvas: (tz) => call('create_canvas', { tz }),
   setKind: (id, kind) => call('set_kind', { id, kind }),
   listTopics: () => call('list_topics'),
   history: (id) => call('history', { id }),

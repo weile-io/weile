@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use weile_core::attachments::{self, block_kind, guess_mime, PreparedFile, URL_PREFIX};
 use weile_core::{Block, Store};
 
-use crate::edit::{editable, path_of, siblings};
+use crate::edit::{path_of, siblings, text_editable};
 use crate::tools::{err, title, visible_meta};
 
 /// Größter Anhang, den ein Agent lesen kann.
@@ -269,7 +269,7 @@ pub fn attach_file(
     is_open: &dyn Fn(&str) -> bool,
     now: i64,
 ) -> Result<(String, String), String> {
-    let meta = editable(store, &a.document_id, is_open)?;
+    let meta = text_editable(store, &a.document_id, is_open)?;
     let mut blocks = store.get_document(&a.document_id).map_err(err)?.blocks;
     let at = match a.after_block_id.as_deref() {
         Some(id) => Some(path_of(&blocks, id).ok_or_else(|| {

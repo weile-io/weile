@@ -18,6 +18,10 @@
   "pdf": "none",
   "textFile": "none"
  },
+ "canvas": {
+  "canvasCard": "inline",
+  "canvasEdge": "none"
+ },
  "inline": ["text", "link", "docLink", "personMention", "tag", "due", "status"],
  "contents": [
   {"name": "nichts", "content": null, "fits": ["none"]},

@@ -8,7 +8,8 @@ import { CopyLost, keptText, LostText } from '../components/CopyUnsaved';
 import { DecideLine } from '../components/DecideDialog';
 import { useEventNotes } from '../components/eventNotes';
 import { useForeignHint } from '../components/ForeignHint';
-import type { EditBlock, LiveEditor } from '../editor/Editor';
+import type { EditBlock } from '../editor/Editor';
+import type { LiveEditor } from '../editor/useSaving';
 import { HistoryBar } from '../components/HistoryBar';
 import { BackIcon, ClockIcon, CloseIcon, NewWindowIcon, PromoteIcon } from '../components/icons';
 import { Menu } from '../components/Menu';
@@ -27,6 +28,7 @@ import { ADOPT_PAUSE_MS, isPending, keepLost, markFailed, markPending, markSaved
 
 // BlockNote ist groß und braucht ein echtes DOM: getrennt laden (auch für Tests austauschbar).
 const Editor = lazy(() => import('../editor/Editor').then((m) => ({ default: m.Editor })));
+const CanvasEditor = lazy(() => import('../editor/CanvasEditor').then((m) => ({ default: m.CanvasEditor })));
 
 export const TITLE_SAVE_DELAY_MS = 500;
 /**
@@ -198,7 +200,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
     gone: missing,
     onError,
     onCover,
-    focusBack: (target: string | null) => pane.current?.querySelector<HTMLElement>(target === 'title' ? '.wl-title' : '.bn-editor')?.focus({ preventScroll: true }),
+    focusBack: (target: string | null) => pane.current?.querySelector<HTMLElement>(target === 'title' ? '.wl-title' : '.bn-editor, .wl-canvas')?.focus({ preventScroll: true }),
   };
   const question = usePurgeQuestion({ ...deciding, kind: 'document', inNoteWindow });
   const conflicts = useConflicts({
@@ -689,12 +691,14 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
   // Bis der Stand zum gewählten Punkt geladen ist, bleibt der vorige stehen: Dazwischen darf der bearbeitbare Editor nicht
   // mit einem alten Stand aufgebaut werden.
   const shown = past && points && index < points.length - 1 ? past : null;
+  const isCanvas = meta.kind === 'canvas';
+  const Content = isCanvas ? CanvasEditor : Editor;
 
   return (
     <div className={side ? 'wl-docwrap wl-docwrap--side' : 'wl-docwrap'}>
       <Pane
         ref={pane as React.RefObject<HTMLDivElement>}
-        className="wl-doc"
+        className={isCanvas ? 'wl-doc wl-doc--canvas' : 'wl-doc'}
         aria-label={paneLabel}
         onDragOver={(e: React.DragEvent) => {
           if (!trashed && hasFiles(e)) e.preventDefault();
@@ -741,9 +745,8 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               label={t('Weitere Aktionen für dieses Dokument')}
               items={[
                 ...(onOpenWindow && !inNoteWindow ? [{ label: t('In neuem Fenster öffnen'), run: () => onOpenWindow(id) }] : []),
-                meta.kind === 'topic'
-                  ? { label: t('In Notiz umwandeln (mit Zeitpunkt)'), run: () => changeKind('note') }
-                  : { label: t('In Thema umwandeln (ohne Zeitpunkt)'), run: () => changeKind('topic') },
+                ...(meta.kind === 'topic' ? [{ label: t('In Notiz umwandeln (mit Zeitpunkt)'), run: () => changeKind('note') }] : []),
+                ...(meta.kind === 'note' ? [{ label: t('In Thema umwandeln (ohne Zeitpunkt)'), run: () => changeKind('topic') }] : []),
                 { label: t('In den Papierkorb'), danger: true, run: () => void moveToTrash() },
               ]}
             />
@@ -787,6 +790,11 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               {formatLong(meta.anchorAt)}
               {otherZone && <span className="wl-anchor__tz"> ({meta.anchorTz})</span>}
             </button>
+          )}
+          {isCanvas && (
+            <span className="wl-kind" title={t('Karten und Pfeile statt Text. Steht mit seinem Zeitpunkt in der Timeline.')}>
+              {t('Canvas')}
+            </span>
           )}
           <AgentMark meta={meta} />
         </div>
@@ -852,7 +860,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
         )}
         <Suspense fallback={<div className="wl-hint">{t('Editor wird geladen …')}</div>}>
           {shown ? (
-            <Editor
+            <Content
               key={`past-${shown.at}`}
               api={api}
               documentId={id}
@@ -864,7 +872,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
               removed={shown.removed}
             />
           ) : (
-            <Editor
+            <Content
               key={`live-${editorKey}-${trashed}`}
               editable={!trashed}
               api={api}
@@ -916,7 +924,7 @@ export function DocumentView({ api, id, now, theme, autoFocus, focusBlock, onOpe
       </Pane>
       {!side && !hideSidebar && (
         <ContextSidebar api={api} doc={meta} refreshKey={refreshKey} onOpen={onOpen} onOpenSide={onOpenSide} onOpenWindow={onOpenWindow} onOpenPerson={onOpenPerson} onOpenGraph={onOpenGraph} onError={onError}
-          onEditBlock={trashed || points ? undefined : editBlock}
+          onEditBlock={trashed || points || isCanvas ? undefined : editBlock}
         />
       )}
     </div>

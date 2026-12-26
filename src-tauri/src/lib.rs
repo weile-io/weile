@@ -192,6 +192,17 @@ fn create_document<R: tauri::Runtime>(
 }
 
 #[tauri::command(async)]
+fn create_canvas<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    tz: String,
+) -> WriteResult<DocumentMeta> {
+    let new = write(&db, |s| s.create_canvas(now(), &tz, None))?;
+    tell_others(&window, &new.id);
+    Ok(new)
+}
+
+#[tauri::command(async)]
 fn create_topic<R: tauri::Runtime>(
     window: tauri::Window<R>,
     db: WriteDb,
@@ -2203,6 +2214,7 @@ pub fn run() {
             set_anchor,
             list_documents,
             create_topic,
+            create_canvas,
             set_kind,
             list_topics,
             history,

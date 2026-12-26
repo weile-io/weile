@@ -415,6 +415,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo: goToDa
                         <span className="wl-entry__time">{formatTime(r.doc.anchorAt)}</span>
                         <EntryText doc={r.doc} excerpt={excerpts.get(r.doc.id)} />
                         <span className="wl-entry__tags">
+                          {r.doc.kind === 'canvas' && <span className="wl-kind">{t('Canvas')}</span>}
                           <TaskBadge meta={r.doc} now={now} />
                           {r.doc.tags.map((tag) => (
                             <span key={tag} className="wl-tag">

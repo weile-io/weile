@@ -138,11 +138,13 @@ export interface WeileApi {
    */
   setTitle(id: string, title: string, base?: TitleBase): Promise<SavedTitle>;
   setAnchor(id: string, anchorAt: number, tz: string): Promise<DocumentMeta>;
-  /** Notizen für die Timeline (ohne Themen), neueste Ankerzeit zuerst. */
+  /** Notizen und Canvas für die Timeline (ohne Themen), neueste Ankerzeit zuerst. */
   listDocuments(opts?: ListOptions): Promise<DocumentMeta[]>;
   /** Legt ein Thema an (Dokument ohne Zeitpunkt, nicht in der Timeline). */
   createTopic(tz: string, title: string): Promise<DocumentMeta>;
-  /** Notiz in Thema umwandeln oder umgekehrt; Ankerzeit und Inhalt bleiben. */
+  /** Legt ein leeres Canvas an (Karten und Pfeile); es steht mit dem Zeitpunkt von jetzt in der Timeline. */
+  createCanvas(tz: string): Promise<DocumentMeta>;
+  /** Notiz in Thema umwandeln oder umgekehrt; Ankerzeit und Inhalt bleiben. Ein Canvas lässt sich nicht umwandeln. */
   setKind(id: string, kind: DocumentKind): Promise<DocumentMeta>;
   /** Themen, zuletzt aktive zuerst (bearbeitet oder in einer Notiz verlinkt). */
   listTopics(): Promise<TopicSummary[]>;

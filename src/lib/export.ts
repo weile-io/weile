@@ -1,6 +1,7 @@
 import { t } from '../i18n';
 import type { BlockJson, DocumentData, ExportFile } from '../api/types';
 import { extractBlocks, statusChipOf } from './blocks';
+import { cardsOf, cardPosition, edgesOf } from './canvas';
 import { statusLabel } from './taskStatus';
 
 /** Datum/Uhrzeit-Teile eines Zeitpunkts in einer IANA-Zeitzone (ungültige Zone → UTC). */
@@ -128,6 +129,19 @@ export function prepareBlocks(
   }));
 }
 
+/**
+ * Karten und Pfeile als zwei Listen, denn Markdown kennt keinen Ort: Karten von oben nach unten, Pfeile mit dem Text beider
+ * Karten. Alles, auch die Orte, steht in der JSON-Datei daneben.
+ */
+export function canvasAsText(blocks: BlockJson[]): BlockJson[] {
+  const item = (id: string, content: unknown): BlockJson => ({ id, type: 'bulletListItem', props: {}, content, children: [] });
+  const cards = cardsOf(blocks).sort((a, b) => cardPosition(a).y - cardPosition(b).y || cardPosition(a).x - cardPosition(b).x);
+  const content = new Map(cards.map((b) => [b.id, Array.isArray(b.content) && b.content.length ? b.content : [{ type: 'text', text: t('leere Karte'), styles: {} }]]));
+  const edges = edgesOf(blocks).map((e) => item(e.id, [...content.get(e.from)!, { type: 'text', text: ' → ', styles: {} }, ...content.get(e.to)!]));
+  const heading: BlockJson = { id: 'arrows', type: 'heading', props: { level: 2 }, content: [{ type: 'text', text: t('Pfeile'), styles: {} }], children: [] };
+  return [...cards.map((b) => item(b.id, content.get(b.id))), ...(edges.length ? [heading, ...edges] : [])];
+}
+
 /** YAML-Frontmatter; Strings als JSON-Strings (gültiges YAML). `people`: Namen erwähnter Personen. */
 export function frontmatter(doc: DocumentData, people: string[] = []): string {
   return [
@@ -136,7 +150,7 @@ export function frontmatter(doc: DocumentData, people: string[] = []): string {
     `title: ${JSON.stringify(doc.title)}`,
     `anchor_at: ${isoWithOffset(doc.anchorAt, doc.anchorTz)}`,
     `anchor_tz: ${JSON.stringify(doc.anchorTz)}`,
-    ...(doc.kind === 'topic' ? ['kind: "topic"'] : []),
+    ...(doc.kind !== 'note' ? [`kind: ${JSON.stringify(doc.kind)}`] : []),
     `tags: ${JSON.stringify(doc.tags)}`,
     ...(people.length ? [`people: ${JSON.stringify(people)}`] : []),
     '---',
@@ -168,7 +182,7 @@ export function buildExportFiles(
     return {
       id: d.id,
       name: names.get(d.id)!,
-      markdown: frontmatter(d, people) + heading + toMarkdown(prepareBlocks(d.blocks, target, personName)),
+      markdown: frontmatter(d, people) + heading + toMarkdown(prepareBlocks(d.kind === 'canvas' ? canvasAsText(d.blocks) : d.blocks, target, personName)),
     };
   });
 }

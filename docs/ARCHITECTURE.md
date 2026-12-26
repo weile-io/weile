@@ -256,6 +256,9 @@ Shared settings (migration 0019, schema 19; details in 6.21i): `sync_changes.kin
 `sync_settings(key PRIMARY KEY, value, origin_device, hlc, rev)`; `value` is JSON, `null` means removed. Existing values move
 there from `settings`.
 
+Canvas (migration 0020, schema 20; details in 6.22): `documents.kind` additionally allows `canvas`. Only the column is replaced,
+because other tables refer to `documents`.
+
 ### Why content per block, structure per document?
 
 If the position were part of every block version, inserting a paragraph at the top would create a
@@ -2256,6 +2259,33 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
   Credential Manager ignores the case of the user name, so there both spellings are the same entry (`same_entry`), which must not
   be deleted.
 - **Without sync** (`Env::sync_available`): no `others`, no question, no entry.
+
+### 6.22 Canvas (26.12.2026, unreleased)
+
+- **A third kind of document** (`DocumentKind::Canvas`), not a view of notes: it has an anchor time and stands in the timeline, in
+  search, in "Close in time" and among the backlinks like a note. It cannot be converted in either direction, because a text editor
+  could not show its blocks.
+- **Cards and arrows are ordinary blocks**, flat on the top level, so history, search, backlinks, saving and sync needed nothing new:
+
+  | Block | Properties | Content |
+  |---|---|---|
+  | `canvasCard` | `pos` `{x, y}` (integers) | text, or exactly one `docLink` (a note as a card) |
+  | `canvasEdge` | `from`, `to` (block IDs) | none |
+
+  All cards have the same width (`CARD_WIDTH`), the height follows the text. The order of the blocks is the order in which they
+  overlap.
+- **Merging:** different cards merge like different blocks. `pos` is **one** field, so two moves never mix the x of one device with
+  the y of the other. It never asks: the last move holds (`fields::is_marked`). Text of the same card written on two
+  devices is a question as in a note, and so is a card deleted here and written there. An arrow whose card was deleted
+  elsewhere stays in the data and is neither shown nor exported (`edgesOf`).
+- **Schema 20 on purpose:** sync pauses between different schemas. An older version does not know the kind and must
+  not receive one.
+- **Interface:** `editor/CanvasEditor` stands in the document view in place of `Editor` and takes the same properties. Saving and taking
+  over changes is shared by both (`editor/useSaving`, a `Surface` says what differs). Own drawing with DOM and SVG instead of
+  a library: React Flow would bring its own state next to ours, tldraw has its own license.
+- **Undo** keeps a list of changed blocks of this session. A step is skipped for a block that another device has changed since.
+- **AI agents** read a canvas as a list of cards and a list of arrows (`read_note`) and cannot change it.
+- **Not included:** freehand drawing, colours, shapes, groups, resizing, files on a canvas, selecting several cards.
 
 ## 7. Project structure & tools
 

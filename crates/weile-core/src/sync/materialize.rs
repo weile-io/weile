@@ -250,7 +250,7 @@ pub(crate) fn version_fields(
     }
 }
 
-/// Führt die lebenden Köpfe eines Blocks zusammen; jede gelesene Version zählt in `parsed`.
+/// Führt die lebenden Köpfe eines Blocks zusammen und nennt die Konflikte, die zu markieren sind; jede gelesene Version zählt in `parsed`.
 fn merge_live(
     tx: &Transaction,
     doc: &str,
@@ -265,7 +265,11 @@ fn merge_live(
     };
     match live {
         [h] => Ok((read(h)?, Vec::new())),
-        _ => Ok(Zone::new(nodes, live, deleted).read(read)?.merge(live)),
+        _ => {
+            let (merged, mut conflicts) = Zone::new(nodes, live, deleted).read(read)?.merge(live);
+            conflicts.retain(|c| is_marked(ChangeKind::Block, &c.field));
+            Ok((merged, conflicts))
+        }
     }
 }
 

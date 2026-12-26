@@ -333,6 +333,22 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Export:** `Thema_<title>.md` (English UI: `Topic_<title>.md`) with `kind: "topic"` in the front matter.
 - No sub-topics or folders: relations are links (`@`) between topics.
 
+## 7c1a. Canvas (26.12.2026, unreleased)
+
+- **Why:** some thoughts are easier to arrange than to write down one below the other. Deliberately small: cards, notes, arrows.
+- **No tab of its own:** there are already five, and a canvas has a point in time. It is created with "▾" next to "+ New" →
+  "Canvas (cards and arrows)" or "New canvas" in the palette, and stands in the timeline with a "Canvas" chip. "+ New" and `Ctrl/⌘ + N`
+  still create a note with one click.
+- **Cards:** double-click on the surface or "+ Card"; double-click or Enter edits, Esc or a click beside it ends. A new card left
+  empty disappears. "+ Insert note" places a note, topic or canvas as a card; double-click or ↗ opens it, and it lists the
+  canvas among its backlinks.
+- **Arrows:** drag one of the four points of a card onto another card, or "Draw arrow" and click the target (Enter on the
+  keyboard).
+- **Moving about:** drag the surface or scroll; `Ctrl/⌘` + scroll or pinch zooms; + / − / ⤢ at the bottom right.
+- **Keyboard:** Tab goes through arrows and cards, arrow keys move a card (`Shift`: further), Del deletes, `Ctrl/⌘ + Z` undoes.
+- History, versions of one card, conflicts, trash and read-only work as in a note. Export: a Markdown list of cards and one of arrows, with
+  `kind: "canvas"`; the positions are in the JSON file.
+
 ## 7c2. Graph (17.12.2026, unreleased)
 
 - **"Graph" tab** after People (command palette: "Open graph"). Notes (blue circle), topics
