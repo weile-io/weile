@@ -487,17 +487,18 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     if (m !== null) setError((e) => (e === m ? null : e));
   }, [route]);
 
-  const create = useCallback(
-    async (anchorAt?: number) => {
+  const openNew = useCallback(
+    async (made: Promise<{ id: string }>) => {
       try {
-        const m = await api.createDocument(localTimeZone(), anchorAt);
-        go({ view: 'doc', id: m.id, fresh: true });
+        go({ view: 'doc', id: (await made).id, fresh: true });
       } catch (e) {
         setError(t('Dokument konnte nicht angelegt werden: {e}', { e: String(e) }));
       }
     },
-    [api, go],
+    [go],
   );
+  const create = useCallback((anchorAt?: number) => openNew(api.createDocument(localTimeZone(), anchorAt)), [api, openNew]);
+  const createCanvas = useCallback(() => openNew(api.createCanvas(localTimeZone())), [api, openNew]);
 
   // Dateien außerhalb einer Notiz losgelassen: neue Notiz mit allen Dateien, Ankerzeit = Datum der
   // Dateien (EXIF, sonst Änderungsdatum; das früheste).
@@ -688,6 +689,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
 
   const commands: Command[] = [
     { id: 'new', label: t('Neues Dokument'), hint: keyLabel('Mod+N'), run: () => void create() },
+    { id: 'new-canvas', label: t('Neues Canvas'), run: () => void createCanvas() },
     { id: 'new-task', label: t('Neue Aufgabe'), hint: keyLabel('Mod+Shift+N'), run: () => openTaskDialog(now()) },
     ...(api.windowsSupported && route.view === 'doc'
       ? [{ id: 'window', label: t('Notiz in neuem Fenster öffnen'), run: () => void openInWindow(route.id) }]
@@ -902,9 +904,21 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
             { label: t('Über Weile'), run: () => go({ view: 'about' }) },
           ]}
         />
-        <button type="button" className="wl-btn wl-btn--primary" onClick={() => void create()} title={t('Neues Dokument ({key})', { key: keyLabel('Mod+N') })}>
-          {t('+ Neu')}
-        </button>
+        <span className="wl-new">
+          <button type="button" className="wl-btn wl-btn--primary" onClick={() => void create()} title={t('Neues Dokument ({key})', { key: keyLabel('Mod+N') })}>
+            {t('+ Neu')}
+          </button>
+          <Menu
+            label={t('Was neu angelegt wird')}
+            className="wl-btn wl-btn--primary wl-new__more"
+            items={[
+              { label: t('Notiz'), hint: keyLabel('Mod+N'), run: () => void create() },
+              { label: t('Canvas (Karten und Pfeile)'), run: () => void createCanvas() },
+            ]}
+          >
+            ▾
+          </Menu>
+        </span>
       </header>
       {dropping && (
         <div className="wl-dropzone" aria-hidden="true">

@@ -53,7 +53,7 @@ pub enum ContentKind {
     None,
 }
 
-/// Alle Block-Arten des Editors (`src/editor/schema.tsx`). `testdata/block_content.json` hält diese Liste, die in
+/// Alle Block-Arten des Editors (`src/editor/schema.tsx`) und die des Canvas (`src/lib/canvas.ts`). `testdata/block_content.json` hält diese Liste, die in
 /// `src/lib/blockContent.ts` und den Editor selbst zusammen.
 pub const BLOCK_CONTENT: &[(&str, ContentKind)] = &[
     ("paragraph", ContentKind::Inline),
@@ -72,6 +72,8 @@ pub const BLOCK_CONTENT: &[(&str, ContentKind)] = &[
     ("file", ContentKind::None),
     ("pdf", ContentKind::None),
     ("textFile", ContentKind::None),
+    ("canvasCard", ContentKind::Inline),
+    ("canvasEdge", ContentKind::None),
 ];
 
 const INLINE_TYPES: &[&str] = &[
@@ -571,7 +573,9 @@ mod tests {
             .iter()
             .map(|(k, holds)| (k.to_string(), json!(name(*holds))))
             .collect();
-        assert_eq!(json!(here), file["blocks"]);
+        let mut all = file["blocks"].as_object().unwrap().clone();
+        all.extend(file["canvas"].as_object().unwrap().clone());
+        assert_eq!(json!(here), json!(all));
         assert_eq!(json!(INLINE_TYPES), file["inline"]);
         for (kind, holds) in BLOCK_CONTENT {
             for c in file["contents"].as_array().unwrap() {

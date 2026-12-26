@@ -458,8 +458,7 @@ fn settings_move_to_schema_19() {
     {
         // Vor der Zuordnung: ohne Gerät, `hlc` 0, je Zeile ein Eintrag.
         let mut c = Connection::open(&path).unwrap();
-        db::migrate(&mut c).unwrap();
-        assert_eq!(db::schema_version(&c).unwrap(), 19);
+        db::migrate_to(&mut c, 19).unwrap();
         assert_eq!(count(&c, "SELECT COUNT(*) FROM sync_settings"), 7);
         assert_eq!(
             count(

@@ -23,10 +23,16 @@ pub(crate) type Fields = BTreeMap<String, Value>;
 /// Feld für den Papierkorb (Dokument, Person).
 pub(crate) const DELETED_AT: &str = "deleted_at";
 
+/// Ort einer Karte (`canvasCard`), ein Feld für beide Koordinaten: Getrennt zusammengeführt läge sie, wo niemand
+/// sie hingelegt hat.
+const CARD_POSITION: &str = "props.pos";
+
 /// Wird ein Konflikt um dieses Feld markiert? Sonst gilt still der späteste Wert.
 pub(crate) fn is_marked(kind: ChangeKind, field: &str) -> bool {
     match kind {
         ChangeKind::Document => field == "title",
+        // Wo eine Karte auf dem Canvas liegt: Haben beide sie verschoben, gibt es nichts zu entscheiden.
+        ChangeKind::Block => field != CARD_POSITION,
         _ => field != DELETED_AT,
     }
 }

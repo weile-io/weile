@@ -886,3 +886,54 @@ form.wl-help__check { flex-wrap: wrap; }
 .wl-sync__conflicts h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }
 .wl-sync__conflicts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .wl-sync__conflicts button { font-size: 14px; overflow-wrap: anywhere; }
+
+/* Canvas: Karten und Pfeile auf einer Fläche, die sich verschieben und vergrößern lässt (editor/CanvasEditor). */
+.wl-new { display: inline-flex; }
+.wl-new > .wl-btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.wl-new .wl-new__more { min-width: 30px; padding: 0 8px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid color-mix(in srgb, var(--surface) 35%, var(--accent)); }
+.wl-entry__tags > .wl-kind { align-self: center; cursor: inherit; }
+.wl-doc--canvas { max-width: none; padding: 24px 24px 24px; }
+.wl-split--two .wl-doc--canvas { padding: 20px 20px 20px; }
+.wl-canvas { position: relative; flex: 1 1 auto; min-height: 420px; max-height: calc(100vh - 110px); border: 1px solid var(--line); border-radius: var(--radius); background-color: var(--surface); background-image: radial-gradient(circle at 1px 1px, var(--line-strong) 1px, transparent 0); overflow: hidden; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; outline: none; }
+.wl-canvas:active { cursor: grabbing; }
+.wl-canvas:focus-visible { border-color: var(--accent); box-shadow: var(--ring); }
+.wl-canvas__world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+.wl-canvas__card { position: absolute; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); box-shadow: var(--shadow-sm); font-size: 14px; line-height: 1.45; outline: none; }
+.wl-canvas__card--note { padding-right: 36px; border-left: 3px solid var(--accent); background: var(--surface); }
+.wl-canvas__text { min-height: 1.45em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wl-canvas__note { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.wl-canvas__note--missing { color: var(--muted); font-weight: 400; font-style: italic; }
+.wl-canvas__open { position: absolute; right: 4px; top: 6px; width: 28px; height: 28px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--accent); font-size: 15px; cursor: pointer; }
+.wl-canvas__open:hover { background: var(--subtle); }
+.wl-canvas__field { display: block; width: 100%; min-height: 1.45em; margin: 0; padding: 0; border: none; background: transparent; font: inherit; color: inherit; resize: none; overflow: hidden; outline: none; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.wl-canvas__card > .wl-conflict-pick { margin-top: 8px; }
+.wl-canvas__card.is-selected { border-color: var(--accent); box-shadow: var(--ring); }
+.wl-canvas__card.is-linking { border-color: var(--accent); border-style: dashed; }
+.wl-canvas__card.is-conflict { border-color: var(--conflict); }
+.wl-canvas__card.is-pulled { z-index: 1; box-shadow: var(--shadow-lg); }
+.wl-canvas__card.is-changed { background: var(--changed-bg); }
+.wl-canvas__card.is-removed { background: var(--removed-bg); text-decoration: line-through; text-decoration-color: var(--danger); opacity: 0.8; }
+.wl-canvas__card.is-flash { animation: wl-flash 2.5s ease-out; }
+.wl-canvas--linking .wl-canvas__card { cursor: crosshair; }
+.wl-canvas__handle { position: absolute; width: 20px; height: 20px; display: none; cursor: crosshair; }
+.wl-canvas__handle::after { content: ''; position: absolute; inset: 5px; border-radius: 50%; border: 2px solid var(--accent); background: var(--surface); }
+.wl-canvas__card:hover > .wl-canvas__handle, .wl-canvas__card.is-selected > .wl-canvas__handle { display: block; }
+.wl-canvas__card.is-pulled > .wl-canvas__handle, .wl-canvas--linking .wl-canvas__handle { display: none; }
+.wl-canvas__handle--top { left: calc(50% - 10px); top: -10px; }
+.wl-canvas__handle--bottom { left: calc(50% - 10px); bottom: -10px; }
+.wl-canvas__handle--left { top: calc(50% - 10px); left: -10px; }
+.wl-canvas__handle--right { top: calc(50% - 10px); right: -10px; }
+.wl-canvas__edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.wl-canvas__edge { outline: none; color: var(--muted); }
+.wl-canvas__edge.is-selected, .wl-canvas__edge:focus-visible { color: var(--accent); }
+.wl-canvas__edge.is-changed { color: var(--graph-tag); }
+.wl-canvas__edge.is-removed { color: var(--danger); stroke-dasharray: 4 4; }
+.wl-canvas__line { fill: none; stroke: currentColor; stroke-width: 1.75; }
+.wl-canvas__edge.is-selected .wl-canvas__line { stroke-width: 2.5; }
+.wl-canvas__head { fill: currentColor; }
+.wl-canvas__reach { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
+.wl-canvas__tools { position: absolute; left: 10px; top: 10px; right: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; pointer-events: none; }
+.wl-canvas__tools > * { pointer-events: auto; }
+.wl-canvas__hint { padding: 4px 10px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-ink); font-size: 13px; }
+.wl-canvas__empty { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
+@media (max-width: 900px) { .wl-canvas { min-height: 60vh; } }

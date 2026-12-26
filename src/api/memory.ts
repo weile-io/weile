@@ -828,6 +828,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       return metaOf(e);
     },
     async appendBlocks(id, blocks) {
+      if (get(id).meta.kind === 'canvas') throw new Error('Ungültig: An ein Canvas lässt sich kein Text anhängen');
       const res = storeWhole(get(id), [...get(id).blocks, ...clone(blocks)]);
       if (openDocuments.has(id)) {
         addPending(id, { kind: 'append', blocks: clone(blocks), at: res.created.length ? get(id).lastWrite : null, prior: [] });
@@ -898,14 +899,20 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       e.everTitled = e.meta.title !== '';
       return metaOf(e);
     },
+    async createCanvas(tz) {
+      const e = get((await api.createDocument(tz)).id);
+      e.meta.kind = 'canvas';
+      return metaOf(e);
+    },
     async setKind(id, kind) {
       const e = get(id);
+      if (e.meta.kind === 'canvas' || kind === 'canvas') throw new Error('Ungültig: Ein Canvas lässt sich nicht umwandeln');
       if (e.meta.deletedAt !== null) throw new Error(`Ungültig: Dokument ${id} liegt im Papierkorb`);
       if (e.meta.kind !== kind) Object.assign(e.meta, { kind, updatedAt: clock() });
       return metaOf(e);
     },
     async listTopics() {
-      const notes = live().filter((m) => m.kind === 'note');
+      const notes = live().filter((m) => m.kind !== 'topic');
       return live()
         .filter((m) => m.kind === 'topic')
         .map((m) => {
@@ -918,7 +925,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     async listDocuments(opts = {}) {
       const tag = opts.tag ? normalizeTag(opts.tag) : null;
       return live()
-        .filter((m) => m.kind === 'note')
+        .filter((m) => m.kind !== 'topic')
         .filter((m) => (opts.from === undefined || m.anchorAt >= opts.from) && (opts.to === undefined || m.anchorAt <= opts.to))
         .filter((m) => !tag || m.tags.includes(tag))
         .sort(byAnchorDesc);
@@ -964,7 +971,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       const me = metaOf(get(id));
       if (me.kind === 'topic') return [];
       return live()
-        .filter((m) => m.id !== id && m.kind === 'note' && Math.abs(m.anchorAt - me.anchorAt) <= windowMs)
+        .filter((m) => m.id !== id && m.kind !== 'topic' && Math.abs(m.anchorAt - me.anchorAt) <= windowMs)
         .sort((a, b) => Math.abs(a.anchorAt - me.anchorAt) - Math.abs(b.anchorAt - me.anchorAt))
         .map((m) => {
           const mine = extractBlocks(get(id).blocks).people;

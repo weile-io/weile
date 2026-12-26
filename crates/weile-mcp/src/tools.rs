@@ -67,11 +67,14 @@ pub(crate) fn line(meta: &DocumentMeta, extra: &str) -> String {
     )
 }
 
-/// Zeitpunkt einer Notiz bzw. „topic“ (Themen haben keinen).
+/// Zeitpunkt einer Notiz oder eines Canvas bzw. „topic“ (Themen haben keinen).
 pub(crate) fn when(meta: &DocumentMeta) -> String {
     match meta.kind {
         DocumentKind::Topic => "topic".into(),
         DocumentKind::Note => time::format(meta.anchor_at, &meta.anchor_tz),
+        DocumentKind::Canvas => {
+            format!("{} · canvas", time::format(meta.anchor_at, &meta.anchor_tz))
+        }
     }
 }
 
@@ -299,6 +302,10 @@ pub fn read_note(store: &Store, a: ReadArgs, tz: &TimeZone) -> ToolResult {
         }
         DocumentKind::Note => format!(
             "Anchor time: {}",
+            time::format(meta.anchor_at, &meta.anchor_tz)
+        ),
+        DocumentKind::Canvas => format!(
+            "Kind: canvas (cards and arrows)\nAnchor time: {}",
             time::format(meta.anchor_at, &meta.anchor_tz)
         ),
     };

@@ -55,6 +55,8 @@ export function blockOf(id: string, f: Fields): BlockJson {
   return { id, type: f.type as string, props: Object.fromEntries(props.map(([k, v]) => [k.slice(6), v])), content: f.content, children: [] };
 }
 
+/** Ort einer Karte: Der letzte gilt, ohne Frage (`fields::CARD_POSITION` im Kern). */
+const CARD_POSITION = 'props.pos';
 const FILE_PROPS = ['props.url', 'props.name', 'props.caption'];
 
 /** Wie `fits_as` im Kern: Passt alles zur Art des Blocks, oder schrieb es jemand schon so (`authored`)? */
@@ -94,7 +96,7 @@ export function applyInput(now: Fields, stamps: Stamps, before: Fields, input: F
     const last = stamps.get(k);
     const unseen = last !== undefined && !knows(heads, last.at);
     // Drüben geändert und zurückgenommen zählt auch; ein anderes Fenster hier nicht.
-    if (unseen && (last.by !== null || exactKey(now[k]) !== exactKey(before[k]))) others.push({ field: k, value: now[k], device: last.by });
+    if (k !== CARD_POSITION && unseen && (last.by !== null || exactKey(now[k]) !== exactKey(before[k]))) others.push({ field: k, value: now[k], device: last.by });
     next[k] = input[k];
   }
   if (!fitsAs(next, now, input)) {

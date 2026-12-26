@@ -40,6 +40,9 @@ fn render_blocks(blocks: &[Block], depth: usize, names: &Names, ids: bool, out: 
     let indent = "  ".repeat(depth);
     let mut number = 0;
     for b in blocks {
+        if b.kind == "canvasEdge" {
+            continue; // unten, nach allen Karten
+        }
         number = if b.kind == "numberedListItem" {
             number + 1
         } else {
@@ -86,6 +89,7 @@ fn render_blocks(blocks: &[Block], depth: usize, names: &Names, ids: bool, out: 
                 }
             }
             "divider" => "---".into(),
+            "canvasCard" => format!("- {}", text.replace('\n', "\n  ")),
             _ => text,
         };
         if ids {
@@ -95,6 +99,34 @@ fn render_blocks(blocks: &[Block], depth: usize, names: &Names, ids: bool, out: 
         }
         render_blocks(&b.children, depth + 1, names, ids, out);
     }
+    let arrows = arrows(blocks, names);
+    if !arrows.is_empty() {
+        out.push("\nArrows:".into());
+        out.extend(arrows);
+    }
+}
+
+/// Pfeile eines Canvas, je Pfeil die erste Zeile beider Karten. Ein Pfeil, dessen Karte fehlt, ist auch in der App
+/// nicht zu sehen.
+fn arrows(blocks: &[Block], names: &Names) -> Vec<String> {
+    let label = |e: &Block, end: &str| -> Option<String> {
+        let id = e.props.get(end)?.as_str()?;
+        let card = blocks
+            .iter()
+            .find(|b| b.id == id && b.kind == "canvasCard")?;
+        let text = inline(card.content.as_ref(), names);
+        let first = text.lines().next().unwrap_or("").trim().to_string();
+        Some(if first.is_empty() {
+            "(empty card)".into()
+        } else {
+            first
+        })
+    };
+    blocks
+        .iter()
+        .filter(|b| b.kind == "canvasEdge")
+        .filter_map(|e| Some(format!("- {} → {}", label(e, "from")?, label(e, "to")?)))
+        .collect()
 }
 
 fn media_label(kind: &str) -> &'static str {
@@ -674,6 +706,47 @@ mod tests {
         assert_eq!(
             to_markdown(&blocks, &NAMES),
             "## Ziel\nSiehe [[Planung]](weile:d1) #projekt**wichtig**\n- oben\n  - [x] erledigt\n1. eins\n2. zwei\n```rust\nfn main() {}\n```"
+        );
+    }
+
+    #[test]
+    fn renders_a_canvas_as_cards_and_arrows() {
+        let block = |id: &str, kind: &str, props: Value, content: Value| Block {
+            id: id.into(),
+            kind: kind.into(),
+            props,
+            content: Some(content),
+            children: vec![],
+        };
+        let text = |s: &str| json!([{ "type": "text", "text": s, "styles": {} }]);
+        let blocks = [
+            block("a", "canvasCard", json!({}), text("Fest\nim Juni")),
+            block(
+                "e",
+                "canvasEdge",
+                json!({"from": "a", "to": "b"}),
+                Value::Null,
+            ),
+            block(
+                "x",
+                "canvasEdge",
+                json!({"from": "a", "to": "weg"}),
+                Value::Null,
+            ),
+            block(
+                "b",
+                "canvasCard",
+                json!({}),
+                json!([{ "type": "docLink", "props": { "documentId": "d1" } }]),
+            ),
+        ];
+        let names = Names {
+            document: &|_| Some("Halle".into()),
+            person: &|_| None,
+        };
+        assert_eq!(
+            to_markdown(&blocks, &names),
+            "- Fest\n  im Juni\n- [[Halle]](weile:d1)\n\nArrows:\n- Fest → [[Halle]](weile:d1)"
         );
     }
 

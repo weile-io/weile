@@ -70,6 +70,8 @@ edited at the same time? On top of that come tags (#tag) and links between docum
 Topics are documents without a point in time that hold what is generally true, for example about \
 a project; notes link to them. `list_topics` lists them, `context_around` with a topic's ID shows \
 the notes that mention it. \
+A canvas is a document of cards and arrows with an anchor time; read it with `read_note` like a \
+note. Its cards cannot be changed by agents. \
 Notes are usually written in the user's language (often German).\n\
 How to work: find documents with `search_notes` or `list_notes`, read them with `read_note`, and \
 get the temporal context of a document or a point in time with `context_around`. Links in the \

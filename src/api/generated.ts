@@ -298,10 +298,11 @@ export type DocumentHeads = { meta: string, structure: string,
 blocks: { [key in string]: string }, };
 
 /**
- * Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema
- * (allgemein gültig, z. B. zu einem Projekt; ohne Zeitpunkt, nicht in der Timeline).
+ * Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline), Thema
+ * (allgemein gültig, z. B. zu einem Projekt; ohne Zeitpunkt, nicht in der Timeline) oder Canvas
+ * (Karten und Pfeile auf einer Fläche; mit Ankerzeit in der Timeline wie eine Notiz).
  */
-export type DocumentKind = "note" | "topic";
+export type DocumentKind = "note" | "topic" | "canvas";
 
 export type DocumentMeta = { id: string, title: string, anchorAt: number, anchorTz: string, snippet: string, tags: Array<string>, createdAt: number, updatedAt: number, deletedAt: number | null, 
 /**

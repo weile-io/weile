@@ -50,6 +50,9 @@ class Run {
       case 'createTopic':
         this.remember(step, (await api.createTopic(TZ, step.title as string)).id);
         return undefined;
+      case 'createCanvas':
+        this.remember(step, (await api.createCanvas(TZ)).id);
+        return undefined;
       case 'setTitle':
         await api.setTitle(this.id(step), step.title as string);
         return undefined;

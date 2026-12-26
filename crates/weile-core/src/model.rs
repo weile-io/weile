@@ -50,8 +50,9 @@ pub struct FlatBlock {
     pub content: Option<String>,
 }
 
-/// Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline) oder Thema
-/// (allgemein gültig, z. B. zu einem Projekt; ohne Zeitpunkt, nicht in der Timeline).
+/// Art eines Dokuments: Notiz (hängt an einer Ankerzeit, steht in der Timeline), Thema
+/// (allgemein gültig, z. B. zu einem Projekt; ohne Zeitpunkt, nicht in der Timeline) oder Canvas
+/// (Karten und Pfeile auf einer Fläche; mit Ankerzeit in der Timeline wie eine Notiz).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +60,7 @@ pub enum DocumentKind {
     #[default]
     Note,
     Topic,
+    Canvas,
 }
 
 impl DocumentKind {
@@ -66,6 +68,7 @@ impl DocumentKind {
         match self {
             Self::Note => "note",
             Self::Topic => "topic",
+            Self::Canvas => "canvas",
         }
     }
 
@@ -73,6 +76,7 @@ impl DocumentKind {
         match value {
             "note" => Some(Self::Note),
             "topic" => Some(Self::Topic),
+            "canvas" => Some(Self::Canvas),
             _ => None,
         }
     }

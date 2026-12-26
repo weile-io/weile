@@ -354,15 +354,36 @@ impl Store {
         tz: &str,
         anchor_at: Option<i64>,
     ) -> Result<DocumentMeta> {
+        self.create(now, tz, anchor_at, DocumentKind::Note)
+    }
+
+    /// Legt ein leeres Canvas an. Es steht wie eine Notiz mit seiner Ankerzeit in der Timeline; seine
+    /// Blöcke sind Karten (`canvasCard`) und Pfeile (`canvasEdge`).
+    pub fn create_canvas(
+        &mut self,
+        now: i64,
+        tz: &str,
+        anchor_at: Option<i64>,
+    ) -> Result<DocumentMeta> {
+        self.create(now, tz, anchor_at, DocumentKind::Canvas)
+    }
+
+    fn create(
+        &mut self,
+        now: i64,
+        tz: &str,
+        anchor_at: Option<i64>,
+        kind: DocumentKind,
+    ) -> Result<DocumentMeta> {
         if tz.trim().is_empty() {
             return Err(Error::Invalid(tr!("Zeitzone fehlt", "Time zone missing")));
         }
         let id = uuid::Uuid::now_v7().to_string();
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at, agent_created, agent_changed_at) \
-             VALUES (?1, '', ?2, ?3, ?4, ?4, ?5, CASE WHEN ?5 THEN ?4 END)",
-            params![id, anchor_at.unwrap_or(now), tz, now, self.agent_write],
+            "INSERT INTO documents (id, title, anchor_at, anchor_tz, created_at, updated_at, agent_created, agent_changed_at, kind) \
+             VALUES (?1, '', ?2, ?3, ?4, ?4, ?5, CASE WHEN ?5 THEN ?4 END, ?6)",
+            params![id, anchor_at.unwrap_or(now), tz, now, self.agent_write, kind.as_str()],
         )?;
         tx.execute(
             "INSERT INTO document_structure (document_id, structure, updated_at) VALUES (?1, '[]', ?2)",
@@ -425,7 +446,7 @@ impl Store {
     }
 
     /// Macht aus einer Notiz ein Thema oder umgekehrt. Ankerzeit und Inhalt bleiben; die Änderung
-    /// steht in der Historie des Dokuments.
+    /// steht in der Historie des Dokuments. Ein Canvas bleibt, was es ist.
     pub fn set_kind(&mut self, id: &str, kind: DocumentKind, now: i64) -> Result<DocumentMeta> {
         let agent = self.agent_write;
         let tx = self.conn.transaction()?;
@@ -438,6 +459,13 @@ impl Store {
         }
         if before.kind == kind {
             return Ok(before);
+        }
+        // Karten sind keine Absätze: Der Text-Editor könnte sie nicht zeigen.
+        if [before.kind, kind].contains(&DocumentKind::Canvas) {
+            return Err(Error::Invalid(tr!(
+                "Ein Canvas lässt sich nicht umwandeln",
+                "A canvas cannot be converted"
+            )));
         }
         tx.execute(
             "UPDATE documents SET kind = ?2, updated_at = ?3 WHERE id = ?1",
@@ -475,6 +503,12 @@ impl Store {
             return Err(Error::Invalid(tr!(
                 "Das Dokument liegt im Papierkorb",
                 "The document is in the trash"
+            )));
+        }
+        if doc.meta.kind == DocumentKind::Canvas {
+            return Err(Error::Invalid(tr!(
+                "An ein Canvas lässt sich kein Text anhängen",
+                "Text cannot be appended to a canvas"
             )));
         }
         let mut all = doc.blocks;
@@ -813,29 +847,29 @@ impl Store {
         Ok(meta)
     }
 
-    /// Timeline: nicht gelöschte Notizen (ohne Themen), neueste Ankerzeit zuerst, optional begrenzt.
+    /// Timeline: nicht gelöschte Notizen und Canvas (ohne Themen), neueste Ankerzeit zuerst, optional begrenzt.
     pub fn list_documents(
         &self,
         from: Option<i64>,
         to: Option<i64>,
         tag: Option<&str>,
     ) -> Result<Vec<DocumentMeta>> {
-        self.list_metas(Some(DocumentKind::Note), from, to, tag)
+        self.list_metas(true, from, to, tag)
     }
 
-    /// Alle nicht gelöschten Dokumente, Notizen und Themen (z. B. für den Export).
+    /// Alle nicht gelöschten Dokumente, auch Themen (z. B. für den Export).
     pub fn list_all_documents(&self) -> Result<Vec<DocumentMeta>> {
-        self.list_metas(None, None, None, None)
+        self.list_metas(false, None, None, None)
     }
 
     fn list_metas(
         &self,
-        kind: Option<DocumentKind>,
+        timeline: bool,
         from: Option<i64>,
         to: Option<i64>,
         tag: Option<&str>,
     ) -> Result<Vec<DocumentMeta>> {
-        Ok(self.list_metas_page(kind, from, to, tag, &[], None)?.0)
+        Ok(self.list_metas_page(timeline, from, to, tag, &[], None)?.0)
     }
 
     /// Notizen wie [`Self::list_documents`], aber ohne Dokumente mit einem der Tags in `exclude`
@@ -849,48 +883,43 @@ impl Store {
         exclude: &[&str],
         limit: usize,
     ) -> Result<(Vec<DocumentMeta>, usize)> {
-        let (docs, total) = self.list_metas_page(
-            Some(DocumentKind::Note),
-            from,
-            to,
-            tag,
-            exclude,
-            Some(limit),
-        )?;
+        let (docs, total) = self.list_metas_page(true, from, to, tag, exclude, Some(limit))?;
         Ok((docs, total.unwrap_or_default()))
     }
 
-    /// Gemeinsame Abfrage der Dokumentlisten. Mit `limit` auch die Gesamtzahl.
+    /// Gemeinsame Abfrage der Dokumentlisten; `timeline`: ohne Themen. Mit `limit` auch die Gesamtzahl.
     fn list_metas_page(
         &self,
-        kind: Option<DocumentKind>,
+        timeline: bool,
         from: Option<i64>,
         to: Option<i64>,
         tag: Option<&str>,
         exclude: &[&str],
         limit: Option<usize>,
     ) -> Result<(Vec<DocumentMeta>, Option<usize>)> {
-        let filter = "d.deleted_at IS NULL AND (?4 IS NULL OR d.kind = ?4) \
+        let filter = "d.deleted_at IS NULL AND (NOT ?4 OR d.kind <> 'topic') \
              AND (?1 IS NULL OR d.anchor_at >= ?1) AND (?2 IS NULL OR d.anchor_at <= ?2) \
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM tags t WHERE t.document_id = d.id AND t.tag = ?3)) \
              AND d.id NOT IN (SELECT document_id FROM tags WHERE tag IN (SELECT value FROM json_each(?5)))";
         let tag = tag.map(normalize_tag);
         let exclude: Vec<String> = exclude.iter().map(|t| normalize_tag(t)).collect();
         let exclude = serde_json::to_string(&exclude)?;
-        let kind = kind.map(DocumentKind::as_str);
         let sql = format!(
             "SELECT {META_COLS} FROM documents d WHERE {filter} \
              ORDER BY d.anchor_at DESC, d.id DESC LIMIT ?6"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let max = limit.map_or(-1, |l| l as i64);
-        let rows = stmt.query_map(params![from, to, tag, kind, exclude, max], meta_from_row)?;
+        let rows = stmt.query_map(
+            params![from, to, tag, timeline, exclude, max],
+            meta_from_row,
+        )?;
         let docs: Vec<DocumentMeta> = rows.collect::<rusqlite::Result<_>>()?;
         let total = match limit {
             Some(l) if docs.len() >= l => {
                 let n: i64 = self.conn.query_row(
                     &format!("SELECT count(*) FROM documents d WHERE {filter}"),
-                    params![from, to, tag, kind, exclude],
+                    params![from, to, tag, timeline, exclude],
                     |r| r.get(0),
                 )?;
                 Some(n as usize)
@@ -908,7 +937,7 @@ impl Store {
             "SELECT {META_COLS}, m.n, m.last FROM documents d LEFT JOIN ( \
                SELECT l.target_document_id AS doc, count(DISTINCT s.id) AS n, max(s.anchor_at) AS last \
                FROM links l JOIN documents s ON s.id = l.source_document_id \
-               WHERE s.deleted_at IS NULL AND s.kind = 'note' GROUP BY l.target_document_id) m ON m.doc = d.id \
+               WHERE s.deleted_at IS NULL AND s.kind <> 'topic' GROUP BY l.target_document_id) m ON m.doc = d.id \
              WHERE d.deleted_at IS NULL AND d.kind = 'topic' \
              ORDER BY max(d.updated_at, coalesce(m.last, 0)) DESC, d.id"
         );
@@ -1189,7 +1218,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let sql = format!(
-            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND d.id <> ?1 AND d.kind = 'note' \
+            "SELECT {META_COLS} FROM documents d WHERE d.deleted_at IS NULL AND d.id <> ?1 AND d.kind <> 'topic' \
              AND d.anchor_at BETWEEN ?2 - ?3 AND ?2 + ?3 ORDER BY abs(d.anchor_at - ?2), d.anchor_at LIMIT ?4"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -1346,7 +1375,7 @@ impl Store {
         }
         if terms.is_empty() {
             let mut hits: Vec<SearchHit> = self
-                .list_metas(None, None, None, Some(&tags[0]))?
+                .list_metas(false, None, None, Some(&tags[0]))?
                 .into_iter()
                 .filter(|meta| tags.iter().all(|t| meta.tags.contains(t)))
                 .map(|meta| SearchHit {
@@ -2774,7 +2803,7 @@ pub(crate) fn document_title(conn: &Connection, id: &str) -> Option<String> {
     if !title.trim().is_empty() {
         return Some(title);
     }
-    if kind != DocumentKind::Note.as_str() {
+    if kind == DocumentKind::Topic.as_str() {
         return None;
     }
     anchor_label(anchor_at, &tz)

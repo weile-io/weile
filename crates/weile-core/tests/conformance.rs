@@ -73,6 +73,10 @@ impl Run {
                 let m = s.create_topic(now, TZ, &str_of("title")).unwrap();
                 self.remember(step, &m.id);
             }
+            "createCanvas" => {
+                let m = s.create_canvas(now, TZ, None).unwrap();
+                self.remember(step, &m.id);
+            }
             "setTitle" => {
                 let id = self.id(step, "doc");
                 self.store.set_title(&id, &str_of("title"), now).unwrap();

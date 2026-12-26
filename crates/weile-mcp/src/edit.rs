@@ -69,6 +69,10 @@ pub struct AppendArgs {
     pub text: String,
 }
 
+pub(crate) const CANVAS: &str =
+    "This document is a canvas (cards and arrows). Agents can read it and \
+     change its title or anchor time, but not its cards, and it cannot become a note or topic.";
+
 /// Sichtbar (nicht privat, nicht im Papierkorb) und nicht in der App geöffnet.
 pub(crate) fn editable(
     store: &Store,
@@ -78,6 +82,20 @@ pub(crate) fn editable(
     let meta = visible_meta(store, id)?;
     if is_open(id) {
         return Err(OPEN_IN_APP.into());
+    }
+    Ok(meta)
+}
+
+/// Wie [`editable`], für Änderungen am Text. Karten und Pfeile eines Canvas sind keine Absätze: Dort
+/// ändert ein Agent nur Titel und Zeitpunkt.
+pub(crate) fn text_editable(
+    store: &Store,
+    id: &str,
+    is_open: &dyn Fn(&str) -> bool,
+) -> Result<DocumentMeta, String> {
+    let meta = editable(store, id, is_open)?;
+    if meta.kind == DocumentKind::Canvas {
+        return Err(CANVAS.into());
     }
     Ok(meta)
 }
@@ -146,7 +164,7 @@ pub fn append_to_note(
     if a.text.trim().is_empty() {
         return Err("Give a text to append.".into());
     }
-    let meta = editable(store, &a.id, is_open)?;
+    let meta = text_editable(store, &a.id, is_open)?;
     let added = import(store, &a.text);
     if added.is_empty() {
         return Err("Nothing to append.".into());
@@ -333,7 +351,11 @@ pub fn edit_note(
     if title_new == Some("") {
         return Err("The title must not be empty.".into());
     }
-    let meta = editable(store, &a.id, is_open)?;
+    let meta = if changes.is_empty() && a.kind.is_none() {
+        editable(store, &a.id, is_open)?
+    } else {
+        text_editable(store, &a.id, is_open)?
+    };
     let kind = a.kind.map(|k| match k {
         NewKind::Note => DocumentKind::Note,
         NewKind::Topic => DocumentKind::Topic,
@@ -385,7 +407,7 @@ pub fn edit_note(
     if kind.is_some() {
         done.push(match after.kind {
             DocumentKind::Topic => "now a topic".into(),
-            DocumentKind::Note => "now a note".into(),
+            DocumentKind::Note | DocumentKind::Canvas => "now a note".into(),
         });
     }
     if anchor.is_some() {
@@ -570,6 +592,36 @@ mod tests {
         );
         assert_eq!(r.unwrap_err(), format!("Not found: {doc}"));
         assert!(!s.get_task(&doc, "t1").unwrap().checked);
+    }
+
+    #[test]
+    fn a_canvas_takes_a_title_but_no_text() {
+        let mut s = Store::open_in_memory().unwrap();
+        let id = s.create_canvas(T0, "Europe/Berlin", None).unwrap().id;
+        let mut edit = |v: serde_json::Value| {
+            let mut v = v;
+            v["id"] = json!(id);
+            let a = serde_json::from_value(v).unwrap();
+            edit_note(&mut s, a, &closed, &tz(), T0 + S).map(|_| ())
+        };
+        edit(json!({ "title": "Sommerfest" })).unwrap();
+        let text = json!({ "changes": [{ "action": "insert_after", "text": "x" }] });
+        for refused in [text, json!({ "title": "Weg", "kind": "note" })] {
+            assert_eq!(edit(refused).unwrap_err(), CANVAS);
+        }
+        let append = AppendArgs {
+            id: id.clone(),
+            text: "x".into(),
+        };
+        assert_eq!(
+            append_to_note(&mut s, append, &closed, T0 + S).unwrap_err(),
+            CANVAS
+        );
+        let doc = s.get_document(&id).unwrap();
+        assert_eq!(
+            (doc.meta.title.as_str(), doc.blocks.len()),
+            ("Sommerfest", 0)
+        );
     }
 
     #[test]

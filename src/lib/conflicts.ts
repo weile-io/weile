@@ -69,7 +69,7 @@ const STYLES: [string, string][] = [
   ['code', 'Als Code'],
 ];
 /** Eigenschaften mit eigenen Worten; alle übrigen nennt `details` beim Namen. */
-const KNOWN = ['textColor', 'backgroundColor', 'textAlignment', 'checked', 'level', 'isToggleable', 'url', 'name', 'caption', 'previewWidth', 'showPreview', 'language', 'start'];
+const KNOWN = ['textColor', 'backgroundColor', 'textAlignment', 'checked', 'level', 'isToggleable', 'url', 'name', 'caption', 'previewWidth', 'showPreview', 'language', 'start', 'pos'];
 
 type Inline = { type?: string; text?: string; styles?: Record<string, unknown>; href?: string; content?: unknown; props?: Record<string, unknown> };
 

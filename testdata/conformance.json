@@ -103,6 +103,26 @@
         {"op": "search", "query": "-", "expect": []},
         {"op": "search", "query": "#", "expect": []}
       ]
+    },
+    {
+      "name": "Canvas: in Timeline, Suche und Rückverweisen wie eine Notiz",
+      "steps": [
+        {"op": "createDocument", "as": "a", "anchorAt": 1000000000000},
+        {"op": "setTitle", "doc": "a", "title": "Anruf Halle"},
+        {"op": "createTopic", "as": "t", "title": "Verein"},
+        {"op": "createCanvas", "as": "c"},
+        {"op": "saveDocument", "doc": "c", "blocks": [
+          {"id": "k1", "type": "canvasCard", "props": {"pos": {"x": 0, "y": 0}}, "children": [], "content": [{"type": "text", "text": "Sommerfest", "styles": {}}]},
+          {"id": "k2", "type": "canvasCard", "props": {"pos": {"x": 300, "y": 0}}, "children": [], "content": [{"type": "docLink", "props": {"documentId": "$a"}}]},
+          {"id": "k3", "type": "canvasCard", "props": {"pos": {"x": 300, "y": 200}}, "children": [], "content": [{"type": "docLink", "props": {"documentId": "$t"}}]},
+          {"id": "e1", "type": "canvasEdge", "props": {"from": "k1", "to": "k2"}, "children": [], "content": null}
+        ]},
+        {"op": "listDocuments", "expect": ["c", "a"]},
+        {"op": "search", "query": "sommerfest", "expect": ["c"]},
+        {"op": "search", "query": "halle", "expect": ["c", "a"]},
+        {"op": "backlinks", "doc": "a", "expect": ["c"]},
+        {"op": "listTopics", "expect": [{"doc": "t", "mentions": 1, "lastMentionAt": 1000000004000}]}
+      ]
     }
   ]
 }
