@@ -227,9 +227,12 @@ function BackgroundSettings({ api }: { api: WeileApi }) {
   );
 }
 
-/** Befehl, mit dem Claude Code den Server einträgt (Syntax laut Claude-Code-Doku, Abschnitt MCP). */
+/**
+ * Befehl, mit dem Claude Code den Server einträgt (Syntax laut Claude-Code-Doku, Abschnitt MCP).
+ * `--scope user`: gilt in jedem Ordner; ohne nur in dem, in dem man ihn ausführt.
+ */
 export function claudeCodeCommand(url: string, token: string): string {
-  return `claude mcp add --transport http weile ${url} --header "Authorization: Bearer ${token}"`;
+  return `claude mcp add --scope user --transport http weile ${url} --header "Authorization: Bearer ${token}"`;
 }
 
 /**

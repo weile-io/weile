@@ -86,7 +86,10 @@ order; details in the sections named.
 
 ## 2. Deliberate simplifications / known weaknesses
 
-- **Search:** several words must be in the same block (or in the title) (ARCHITECTURE.md 6.6).
+- **Search:** words are matched from their beginning only, so "turnier" does not find
+  "Wattturnier" (ARCHITECTURE.md 6.6).
+- **Back to the timeline** restores the place and the search only there; the search fields of Topics
+  and People still start empty. Checked in Chromium, not in the desktop app on macOS or Windows.
 - **Markdown export:** BlockNote's `blocksToMarkdownLossy` does not indent nested child blocks
   (verified with 0.57.1). The JSON is lossless.
 - **Export:** a folder instead of a ZIP; the history is always included and cannot be turned off.

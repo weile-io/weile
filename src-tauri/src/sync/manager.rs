@@ -3040,7 +3040,12 @@ mod tests {
         let addr = b.manager.addr().unwrap();
         lists.send_replace(vec![found(&b.device(), &a.library, vec![addr])]);
         for r in [&a, &b] {
-            wait("verbunden", || r.manager.status().peers[0].connected).await;
+            // Ist die Bibliothek gerade belegt, gilt der alte Stand weiter, noch ohne das Gerät.
+            wait("verbunden", || {
+                let peers = r.manager.status().peers;
+                peers.first().is_some_and(|p| p.connected)
+            })
+            .await;
         }
         let doc = {
             let mut s = a.store.lock().unwrap();

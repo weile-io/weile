@@ -45,6 +45,45 @@ describe('Treffer-Auszug', () => {
   });
 });
 
+describe('Zurück zur Timeline', () => {
+  const search = async () => {
+    const w = await world();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Suchen' }), { target: { value: 'planung' } });
+    await screen.findByText('1 Treffer');
+    fireEvent.click(screen.getByRole('button', { name: /Wattturnier/ }));
+    await screen.findByTestId('editor');
+    return w;
+  };
+  const field = () => screen.findByRole('searchbox', { name: 'Suchen' });
+
+  it.each([
+    ['Zurück', () => ctrl('[')],
+    ['Esc', () => fireEvent.keyDown(window, { key: 'Escape' })],
+    ['Schließen', () => fireEvent.click(screen.getByRole('button', { name: /Schließen/ }))],
+  ])('%s zeigt die Suche samt Treffern wieder', async (_, leave) => {
+    await search();
+    leave();
+    expect(await field()).toHaveValue('planung');
+    expect(screen.getByText('1 Treffer')).toBeInTheDocument(); // ohne kurz die ganze Liste zu zeigen
+    expect(screen.queryByRole('button', { name: /Telefonat/ })).toBeNull();
+  });
+
+  it('Der Reiter „Timeline“ fängt ohne Suche an', async () => {
+    await search();
+    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
+    expect(await field()).toHaveValue('');
+    expect(screen.getByRole('button', { name: /Telefonat/ })).toBeInTheDocument();
+  });
+
+  it('Scheitert die Suche beim Zurückgehen, bleibt die Timeline bedienbar', async () => {
+    const { api } = await search();
+    api.search = () => Promise.reject(new Error('kaputt'));
+    ctrl('[');
+    expect(await field()).toHaveValue('planung');
+    expect(await screen.findByText(/Suche fehlgeschlagen/)).toBeInTheDocument();
+  });
+});
+
 describe('Suche in der Timeline', () => {
   it('filtert die Liste, markiert Treffer und Punkte auf der Achse; Esc leert', async () => {
     await world();
