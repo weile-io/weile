@@ -30,7 +30,7 @@ library, one way, through a mailbox the user already has.)
 |----------------|--------------------------------------------------------------------------------|
 | Platform       | Desktop app, **Tauri v2**                                                      |
 | Backend        | **Rust** (Tauri core)                                                          |
-| Storage        | **SQLite** (one file in the app data directory), FTS5 for full-text search. Planned: selectable library folder with backups and attachments (6.11) |
+| Storage        | **SQLite** (one file in the app data directory), FTS5 for full-text search. Selectable library folder with backups and attachments (6.11) |
 | Frontend       | **React + TypeScript + Vite**                                                  |
 | Editor         | **BlockNote** (`@blocknote/core`, `@blocknote/react`, `@blocknote/mantine`; MPL-2.0) – **no `@blocknote/xl-*` packages** (GPL-3.0/commercial) |
 | Time model     | Anchor time per document (default "now", editable) **+** block history         |
@@ -1758,7 +1758,9 @@ design: the spec above (sections 2, 3, 4.1–4.7, 4.9, 4.12, 7, 12).
   history of inputs, after every action and every exchange on that device: each must be shown, replaced by a later
   input or choice for the same field, or held by a version the conflict row names. 150 seeds with two and 60 with three
   devices take about 58 s serially in debug (target 60 s); `WEILE_SYNC_SEEDS` sets the number,
-  `WEILE_SYNC_SEED` replays one seed.
+  `WEILE_SYNC_SEED` replays one seed, `WEILE_SYNC_PART=k/n` takes every n-th one. In CI, Linux runs all of them, Windows and
+  macOS a different quarter in each run (since 30.12.2026; this file alone took 8 minutes on Windows). An error that shows only
+  there and only in one seed can therefore take up to four runs to appear.
 - **Deviations from the spec** (decided in the plan): no stored merge result (4.1/4.3, see
   above); conflicts are derived instead of synchronised (2); people already in stage 2 (spec:
   stage 5); a device clock more than one day ahead rejects the package (spec: only a hint, stage
@@ -2373,7 +2375,7 @@ way logic and tests can be built without WebView libraries, and the Tauri layer 
   `macos-26`: GitHub rejected `macos-14` ("configuration … is not supported"), and the runner list
   (<https://github.com/actions/runner-images>, December 2026) only lists 15 and 26.
 - **Paths:** SQLite file in the platform's usual app data directory (Tauri `app_data_dir`).
-  Planned: freely selectable library folder (6.11).
+  The library folder can be chosen freely (6.11).
 
 ## 8. Risks
 

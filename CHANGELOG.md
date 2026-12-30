@@ -102,7 +102,7 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 - **Back to the timeline keeps your place.** Leaving a note with Back, Close or `Esc` returns to the same
   entry in the list and to the same search, instead of the top of the full list. The "Timeline" tab
-  starts at the top.
+  starts at the top. Links, Topics and People keep their search, filter and place in the same way when you go back.
 - **Search finds words spread over a note.** Several words no longer have to be in the same
   paragraph: they can be anywhere in the text or the title. This also applies to AI agents. The
   library format stays the same.

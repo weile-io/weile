@@ -89,6 +89,9 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 - Canvas: cards with text or notes, arranged freely and connected by arrows, in the timeline like a note.
 - Links: save web addresses with title, description and tags in a note or in the "Links" tab. Weile gets title and description from
   the page once, when you paste the address; you can change both.
+- Sync between your own computers in the same network ("…" → Sync), directly and encrypted, without a server; off until you
+  turn it on. Two devices pair with a six-digit code and keep one library in step. If both changed the same place, Weile shows
+  both versions and lets you choose. New since 0.2.0 and not released yet; make a backup on both devices first.
 - Topics: pages without a point in time for things that hold in general (a project, a club). Own
   tab "Topics", not in the timeline; link them from a note with `@`, and the topic's sidebar lists
   the notes that mention it. A note converts into a topic and back ("…" menu).
@@ -316,6 +319,7 @@ in [docs/RELEASING.md](docs/RELEASING.md), changes in [CHANGELOG.md](CHANGELOG.m
 crates/weile-core/   Rust core without Tauri: schema/migrations, block diff, history, context, search, people
 crates/weile-mcp/    MCP server for AI agents (tools, Markdown conversion, HTTP with token)
 crates/weile-mail/   mail inbox: IMAP over TLS, mail → note (without Tauri)
+crates/weile-sync/   sync between devices: pairing, encrypted connection, exchange (without Tauri)
 src-tauri/           Tauri shell: thin commands → weile-core
 src/                 React UI
   api/               interface to the backend (Tauri) + in-memory variant for browser/tests

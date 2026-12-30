@@ -297,7 +297,8 @@ fn sets_converge_in_property_run() {
         30,
         property_run::Mode::Sets,
     );
-    if s.seeds > 1 {
+    // Ein Teil der Seeds (`WEILE_SYNC_PART`) trifft nicht unbedingt jeden Fall.
+    if s.seeds >= 30 {
         assert!(s.reminders > 0 && s.mail_imports > 0 && s.settings > 0);
         assert!(
             s.set_duplicates > 0,

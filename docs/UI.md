@@ -195,6 +195,9 @@ Decided on 06.12.2026, the same on all three platforms:
   precedence over editor shortcuts. With no input the palette shows the 8 most recently edited
   documents. On closing, focus returns to where it was before.
 
+**Back into a list** (30.12.2026): Back from a note or person returns to the same search, filter (tag or company) and place in
+Links, Topics and People, as in the timeline; closing a topic does so in Topics. The tab itself starts empty.
+
 ## 7a. Deleting & trash (phase 3)
 
 - "…" → "Move to trash" in the document header moves it to the trash, goes to the timeline and

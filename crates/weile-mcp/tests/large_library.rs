@@ -1,8 +1,9 @@
 //! Grobe Zeitgrenzen für die Werkzeuge der Agenten und die häufigsten Schreibvorgänge der
 //! Oberfläche, auf einer erzeugten Bibliothek mit 2 000 Notizen.
 //!
-//! Die Grenzen liegen beim Fünffachen der langsamsten Zeit im Debug-Build (Suche, ~100 ms) und
-//! sollen keine feinen Unterschiede messen, sondern Rückfälle in überlineares Verhalten fangen.
+//! Die Grenzen liegen beim Fünffachen der langsamsten Zeit im Debug-Build (Suche nach drei
+//! Wörtern, ~230 ms; vor PR #71, das über Absätze hinweg sucht, ~100 ms) und sollen keine feinen
+//! Unterschiede messen, sondern Rückfälle in überlineares Verhalten fangen.
 //! Gegenprobe mit dem Stand vor PR #53 (Dokumentlisten gingen für jedes Dokument alle offenen
 //! Aufgaben durch): `list_notes`, `list_tasks`, `list_tags`, Timeline und Suche brauchten hier
 //! 1,4–2,3 s. Kosten, die nur linear mit der Bibliothek wachsen (das frühere Löschen aus dem
@@ -27,7 +28,7 @@ fn notes() -> usize {
         .unwrap_or(2_000)
 }
 
-const READ_LIMIT: Duration = Duration::from_millis(500);
+const READ_LIMIT: Duration = Duration::from_millis(1_200);
 const WRITE_LIMIT: Duration = Duration::from_millis(100);
 
 #[test]

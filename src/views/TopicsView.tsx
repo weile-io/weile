@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { TopicSummary, WeileApi } from '../api/types';
 import { TaskBadge } from '../components/TaskBadge';
 import { docLinkStore, documentLabel } from '../editor/docLinkStore';
-import { isTyping } from '../lib/keys';
 import { fold } from '../lib/people';
 import { localTimeZone, formatDay } from '../lib/time';
+import { useListPlace, type ListPlaceProps } from '../lib/useListPlace';
+import { useSlashFocus } from '../lib/useSlashFocus';
 import { t, tn } from '../i18n';
 
-interface Props {
+interface Props extends ListPlaceProps {
   api: WeileApi;
   /** Thema öffnen; `fresh` = gerade angelegt (Cursor in den Text). */
   onOpen: (id: string, fresh?: boolean) => void;
@@ -22,24 +23,14 @@ const matches = (m: TopicSummary, q: string) => fold(`${m.title} ${m.snippet}`).
  * Themen: Dokumente ohne Zeitpunkt, z. B. allgemeine Notizen zu einem Projekt. Ein Feld zum Suchen
  * und Anlegen (wie bei Personen); zuletzt aktive zuerst.
  */
-export function TopicsView({ api, onOpen, onError, focusNew }: Props) {
+export function TopicsView({ api, onOpen, onError, focusNew, ...at }: Props) {
   const [topics, setTopics] = useState<TopicSummary[] | null>(null);
-  const [query, setQuery] = useState('');
+  const { query, setQuery, restored } = useListPlace(at, topics !== null);
   const [reload, setReload] = useState(0);
   const [creating, setCreating] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // „/“ springt ins Suchfeld (wie in Timeline und Personen).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target) && searchRef.current) {
-        e.preventDefault();
-        searchRef.current.focus();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useSlashFocus(searchRef);
 
   useEffect(() => api.onDocumentsChanged(() => setReload((r) => r + 1)), [api]);
 
@@ -68,6 +59,7 @@ export function TopicsView({ api, onOpen, onError, focusNew }: Props) {
     setCreating(true);
     try {
       const m = await api.createTopic(localTimeZone(), typed);
+      setQuery('');
       onOpen(m.id, true);
     } catch (e) {
       onError(t('Thema konnte nicht angelegt werden: {e}', { e: String(e) }));
@@ -96,7 +88,7 @@ export function TopicsView({ api, onOpen, onError, focusNew }: Props) {
           aria-label={t('Themen suchen')}
           aria-describedby="wl-topics-hint"
           placeholder={t('Suchen oder neues Thema anlegen …  –  Taste /')}
-          autoFocus={focusNew}
+          autoFocus={focusNew && !restored}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {

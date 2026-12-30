@@ -1,11 +1,12 @@
 # Open items
 
-As of 13.12.2026, after phase 4, the system-wide quick note, background mode (F1), access for AI
+First written on 13.12.2026 and extended with every feature since; each section says from when it is.
+Done at that time: phase 4, the system-wide quick note, background mode (F1), access for AI
 agents (MCP), people (ARCHITECTURE.md 6.10), the UI rework, and the task view with due dates
 (F13), reminders (F14), autostart (F9), tasks on document cards (F15), documents side by side
 (F3), per-block history (F2), removed blocks in the history (F6), "Go to date" (F5) and folder
-selection for export (F4). Newly planned: library location, backups and attachments
-(ARCHITECTURE.md 6.11, F21–F23). Settings as a page of their own (UI.md 7d), including the agent
+selection for export (F4). Library location, backups and attachments
+(ARCHITECTURE.md 6.11, F21–F23) followed on the same day. Settings as a page of their own (UI.md 7d), including the agent
 port in the UI (previously the open item "Change the agent port in the UI").
 The four planned phases (see [ARCHITECTURE.md](ARCHITECTURE.md), section 10) are done. This
 document lists what is missing, what is deliberately simplified and what has not been verified.
@@ -88,8 +89,8 @@ order; details in the sections named.
 
 - **Search:** words are matched from their beginning only, so "turnier" does not find
   "Wattturnier" (ARCHITECTURE.md 6.6).
-- **Back to the timeline** restores the place and the search only there; the search fields of Topics
-  and People still start empty. Checked in Chromium, not in the desktop app on macOS or Windows.
+- **Back** restores the place and the search in the timeline, Links, Topics and People, not in the tasks (their layout, sorting and
+  collapsed parts are settings anyway) or the graph. Checked in Chromium, not in the desktop app on macOS or Windows.
 - **Markdown export:** BlockNote's `blocksToMarkdownLossy` does not indent nested child blocks
   (verified with 0.57.1). The JSON is lossless.
 - **Export:** a folder instead of a ZIP; the history is always included and cannot be turned off.
@@ -194,7 +195,7 @@ order; details in the sections named.
     notification is on screen, not from the Action Center; the app ID is only set for the
     installed app (not for `tauri dev`).
 - **In-memory API** (browser preview and tests) is simpler than the Rust core: one state per
-  save, no coalescing, search only in title and start of text. The same applies to people.
+  save, no coalescing. The same applies to people. What both must do alike is in `testdata/conformance.json`.
 - **People search** only folds common umlauts and accents (ä, ö, ü, ß, é, ñ, ø …), not all Unicode
   characters; the frontend (browser preview) folds a little more than the Rust core.
 - **Searching for people in notes** finds the name that applied at the last save or rename. A
@@ -1135,14 +1136,10 @@ order; details in the sections named.
 
 ## 5. Tests and quality
 
-- Frontend unit tests replace the BlockNote editor with a dummy. The real editor was only
-  checked by hand in the browser via Playwright; an automated end-to-end test (browser or real
-  app) is missing in CI.
+- Most frontend unit tests replace the BlockNote editor with a dummy. The browser tests (Playwright, `e2e/`) use the real
+  editor and run in CI, on Linux in Chromium only and with the in-memory API. An automated test of the real app is missing.
 - BlockNote is pre-1.0 (0.57.1). On updates, check ID stability again with the spike in
   `spikes/blocknote-ids/`. Keep avoiding the `@blocknote/xl-*` packages (GPL).
-- As of 13.12.2026: 304 frontend tests, 19 browser tests (Playwright) and 142 Rust tests of the
-  whole workspace (including `src-tauri`, `clippy` and `fmt` as in CI) green locally on Linux.
-- **CI has not run since 9.12.2026:** GitHub did not start the jobs because of a billing problem
-  on the account (red runs without test output). Everything since the last green run (7.12.) is
-  neither tested nor built on macOS and Windows. CI now builds with `--locked`, so that an
-  outdated `Cargo.lock` is noticed instead of being silently amended.
+- CI runs on Linux, macOS and Windows for every pull request. It builds with `--locked`, so that an outdated `Cargo.lock` is
+  noticed instead of being silently amended.
+- The random runs of the sync tests are complete only on Linux; Windows and macOS take a quarter per run (ARCHITECTURE.md 6.21a).

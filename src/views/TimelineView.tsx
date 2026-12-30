@@ -8,7 +8,8 @@ import { Excerpt } from '../components/Excerpt';
 import { TaskBadge } from '../components/TaskBadge';
 import { TimeAxis } from '../components/TimeAxis';
 import { docLinkStore } from '../editor/docLinkStore';
-import { isTyping, keyLabel } from '../lib/keys';
+import { keyLabel } from '../lib/keys';
+import { useSlashFocus } from '../lib/useSlashFocus';
 import { DAY, formatDay, formatTime, startOfDay } from '../lib/time';
 import { AXIS_ZOOM_SETTING, type AxisZoom, buildTimelineRows, isAxisZoom, rowForDay, snippetWithoutTags, visibleSpan } from '../lib/timeline';
 
@@ -122,17 +123,7 @@ export function TimelineView({ api, now, onOpen, onCreate, onError, goTo: goToDa
     api.setSetting(AXIS_ZOOM_SETTING, z).catch(() => {});
   };
 
-  // „/“ springt ins Suchfeld (wenn nicht gerade getippt wird).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target) && searchRef.current) {
-        e.preventDefault();
-        searchRef.current.focus();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useSlashFocus(searchRef);
 
   useEffect(() => {
     let alive = true;

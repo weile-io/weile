@@ -1915,6 +1915,7 @@ pub fn run_seed(seed: u64, devices: usize, via_files: bool, mode: Mode) -> Stats
 
 /// Seeds eines Tests: `base + 0..n`, verschoben um `WEILE_SYNC_OFFSET`. `WEILE_SYNC_SEED` wählt genau einen
 /// (vollständigen) Seed, wie ihn die Fehlermeldung nennt; er läuft nur im Test, zu dessen Seed-Raum er gehört.
+/// `WEILE_SYNC_PART=k/n` nimmt nur jeden n-ten davon: n aufeinanderfolgende `k` ergeben zusammen alle (CI auf Windows und macOS).
 fn seeds(base: u64, default: u64) -> Vec<u64> {
     if let Some(one) = std::env::var("WEILE_SYNC_SEED")
         .ok()
@@ -1934,7 +1935,18 @@ fn seeds(base: u64, default: u64) -> Vec<u64> {
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
-    (base + offset..base + offset + n).collect()
+    let all = base + offset..base + offset + n;
+    match std::env::var("WEILE_SYNC_PART") {
+        Ok(part) if !part.is_empty() => {
+            let (k, of) = part
+                .split_once('/')
+                .and_then(|(k, of)| Some((k.parse::<u64>().ok()?, of.parse::<u64>().ok()?)))
+                .filter(|(_, of)| *of > 0)
+                .expect("WEILE_SYNC_PART: k/n");
+            all.filter(|seed| seed % of == k % of).collect()
+        }
+        _ => all.collect(),
+    }
 }
 
 /// Läuft alle Seeds durch, sammelt die gescheiterten und meldet sie am Ende gemeinsam.
