@@ -16,9 +16,8 @@ platforms we could not test. Many things are only verified on Linux; see
 
 ## Language
 
-Please write issues and pull requests in **English**. The app's user interface is currently
-German only; an English UI is planned ([docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md), F24). When you
-refer to something in the app, quoting the German label is fine and helps us find it.
+Please write issues and pull requests in **English**. The app itself speaks English and German;
+when you refer to something in it, quoting the label in either language is fine and helps us find it.
 
 ## Reporting a bug
 
@@ -41,8 +40,8 @@ with a fresh library and made-up notes.
 
 Open an issue that describes the **problem** you want to solve, not only the solution you have
 in mind. Weile has a deliberate focus: time is the point of reference, and everything stays local.
-Sync between a person's own computers in the same network is in scope and exists in test builds (DEV
-and TEST) so far; a server, an account or a multi-user mode is not
+Sync between a person's own computers in the same network is in scope and built in (off until turned
+on, not released yet); a server, an account or a multi-user mode is not
 ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), sections 1 and 6.21). Suggestions that change that focus are
 welcome as a discussion, but may be declined.
 

@@ -3,15 +3,16 @@ import { useEffect, useRef, useState } from 'react';
 import type { WeileApi, Person } from '../api/types';
 import { Menu } from '../components/Menu';
 import { personStore } from '../editor/docLinkStore';
-import { isTyping } from '../lib/keys';
 import { emptyPerson, fold, splitName } from '../lib/people';
+import { useListPlace, type ListPlaceProps } from '../lib/useListPlace';
+import { useSlashFocus } from '../lib/useSlashFocus';
 import { parseVcards, peopleToVcards } from '../lib/vcard';
 
 export const PEOPLE_SEARCH_DELAY_MS = 150;
 /** Wert des Firmenfilters für „ohne Firma“: Firmennamen sind getrimmt, also nie ein Leerzeichen. */
 const NO_COMPANY = ' ';
 
-interface Props {
+interface Props extends ListPlaceProps {
   api: WeileApi;
   now: () => number;
   onOpen: (id: string, fresh?: boolean) => void;
@@ -36,29 +37,18 @@ export async function exportVcards(api: WeileApi, now: number): Promise<{ path: 
 }
 
 /** Personenliste: anlegen, suchen, nach Firma filtern, nach Firma gruppiert; vCard-Import/-Export. */
-export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
+export function PeopleView({ api, now, onOpen, onError, focusNew, ...at }: Props) {
   const [people, setPeople] = useState<Person[] | null>(null);
   // Suchtext und Firmenfilter, zu denen `people` gehört (die Suche läuft verzögert).
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [companies, setCompanies] = useState<[string, number][]>([]);
-  const [query, setQuery] = useState('');
-  const [company, setCompany] = useState('');
+  const { query, setQuery, filter: company, setFilter: setCompany, restored } = useListPlace(at, people !== null);
   const [status, setStatus] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // „/“ springt ins Suchfeld (wie in der Timeline).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target) && searchRef.current) {
-        e.preventDefault();
-        searchRef.current.focus();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useSlashFocus(searchRef);
 
   // Ein KI-Agent hat etwas angelegt (MCP): Liste neu laden.
   useEffect(() => api.onDocumentsChanged(() => setReload((r) => r + 1)), [api]);
@@ -67,8 +57,12 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
     api.companies().then(setCompanies, (e) => onError(t('Firmen konnten nicht geladen werden: {e}', { e: String(e) })));
   }, [api, onError, reload]);
 
+  // Eine wiederhergestellte Suche läuft sofort, nur Getipptes wartet kurz.
+  const restoredQuery = useRef(restored ? query : undefined);
   useEffect(() => {
     let alive = true;
+    const delay = query && restoredQuery.current !== query ? PEOPLE_SEARCH_DELAY_MS : 0;
+    restoredQuery.current = undefined;
     const c = company === '' ? undefined : company === NO_COMPANY ? '' : company;
     const timer = setTimeout(
       () =>
@@ -81,7 +75,7 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
           },
           (e) => onError(t('Personen konnten nicht geladen werden: {e}', { e: String(e) })),
         ),
-      query ? PEOPLE_SEARCH_DELAY_MS : 0,
+      delay,
     );
     return () => {
       alive = false;
@@ -192,7 +186,7 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
           aria-label={t('Personen suchen')}
           aria-describedby="wl-people-hint"
           placeholder={t('Suchen oder neue Person anlegen …  –  Taste /')}
-          autoFocus={focusNew}
+          autoFocus={focusNew && !restored}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -207,6 +201,8 @@ export function PeopleView({ api, now, onOpen, onError, focusNew }: Props) {
         />
         <select className="wl-select" aria-label={t('Firma')} value={company} onChange={(e) => setCompany(e.target.value)}>
           <option value="">{t('Alle Firmen')}</option>
+          {/* Die gewählte Firma bleibt da, auch wenn inzwischen niemand mehr dort ist. */}
+          {company !== '' && company !== NO_COMPANY && !companies.some(([c]) => c === company) && <option value={company}>{company} (0)</option>}
           {companies.map(([c, n]) => (
             <option key={c} value={c}>
               {c} ({n})

@@ -20,6 +20,7 @@ import { useKept } from './lib/afterReload';
 import { useAttachmentHost } from './lib/attachmentState';
 import { useLinkHost } from './lib/webLinks';
 import { useSync } from './lib/sync';
+import type { ListPlace } from './lib/useListPlace';
 import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { isTrashed, NOT_FOUND } from './lib/questions';
@@ -301,6 +302,9 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   }, [api, inTrash, checkTrashed]);
   // Wo man in der Timeline war (Suche und Stelle in der Liste), je Eintrag im Verlauf.
   const places = useRef(new WeakMap<Route, TimelinePlace>());
+  // Dasselbe für Links, Themen und Personen (Suche, Filter und Stelle).
+  const lists = useRef(new WeakMap<Route, ListPlace>());
+  const listPlace = (r: Route) => ({ place: lists.current.get(r), onPlace: (p: ListPlace) => void lists.current.set(r, p) });
   /** Aus einer Notiz oder Ansicht heraus zur Timeline: dorthin, wo man in ihr zuletzt war. Der Reiter fängt oben an. */
   const toTimeline = useCallback(() => {
     const { stack, pos } = nav.current;
@@ -312,6 +316,15 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   }, [go]);
   const nav = useRef({ stack, pos });
   nav.current = { stack, pos };
+  /** Aus einem Thema zurück zur Themenliste, ebenso. */
+  const toTopics = useCallback(() => {
+    const { stack, pos } = nav.current;
+    const last = stack.slice(0, pos + 1).findLast((r) => r.view === 'topics');
+    const to: Route = { view: 'topics' };
+    const place = last && lists.current.get(last);
+    if (place) lists.current.set(to, place);
+    go(to);
+  }, [go]);
   // Was ins eigene Fenster wandert und hier nicht als „leer verlassen“ verworfen wird.
   const inWindow = useRef(new Set<string>());
   // Zurück und Vorwärts überspringen, was sein eigenes Fenster hat (nie zwei Editoren auf einer Notiz). Kommt danach nichts
@@ -822,13 +835,13 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         forward();
       } else if (e.key === 'Escape' && route.view !== 'timeline' && !overlay && !isTyping(e.target)) {
         // Aus einem Thema zurück zur Themenliste, sonst zur Timeline.
-        if (route.view === 'doc' && openIsTopic) go({ view: 'topics' });
+        if (route.view === 'doc' && openIsTopic) toTopics();
         else toTimeline();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [create, back, forward, go, toTimeline, route.view, overlay, openIsTopic, openTaskDialog, now]);
+  }, [create, back, forward, toTopics, toTimeline, route.view, overlay, openIsTopic, openTaskDialog, now]);
 
   const app = (
     <AppFrame className={`wl-app wl-app--${theme}`} inert={covered}>
@@ -996,13 +1009,14 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       ) : route.view === 'topics' ? (
         <TopicsView
           key={`topics-${pos}-${reload}`}
+          {...listPlace(route)}
           api={api}
           focusNew={route.focusNew}
           onOpen={(id, fresh) => (fresh ? go({ view: 'doc', id, fresh }) : openDoc(id))}
           onError={onError}
         />
       ) : route.view === 'links' ? (
-        <LinksView key={`links-${pos}-${reload}`} api={api} focusNew={route.focusNew} onOpen={openDoc} onError={onError} />
+        <LinksView key={`links-${pos}-${reload}`} {...listPlace(route)} api={api} focusNew={route.focusNew} onOpen={openDoc} onError={onError} />
       ) : route.view === 'graph' ? (
         <GraphView
           key={`graph-${pos}-${reload}`}
@@ -1052,6 +1066,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
       ) : route.view === 'people' ? (
         <PeopleView
           key={`people-${pos}-${reload}`}
+          {...listPlace(route)}
           api={api}
           now={now}
           focusNew={route.focusNew}
@@ -1073,7 +1088,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
         />
       ) : (
         <div className={route.side ? 'wl-split wl-split--two' : 'wl-split'}>
-          <NoteBoundary key={route.id} onClose={() => (openIsTopic ? go({ view: 'topics' }) : toTimeline())}>
+          <NoteBoundary key={route.id} onClose={() => (openIsTopic ? toTopics() : toTimeline())}>
             <DocumentView
               api={api}
               id={route.id}
@@ -1086,7 +1101,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
               onOpenSide={openSide}
               onOpenWindow={api.windowsSupported ? (docId) => void openInWindow(docId) : undefined}
               onBack={() => (pos > 0 ? back() : go({ view: openIsTopic ? 'topics' : 'timeline' }))}
-              onClose={() => (openIsTopic ? go({ view: 'topics' }) : toTimeline())}
+              onClose={() => (openIsTopic ? toTopics() : toTimeline())}
               onKind={(kind) => setOpenKind((p) => (p?.id === route.id && p.kind === kind ? p : { id: route.id, kind }))}
               hideSidebar={route.side !== undefined}
               onOpenGraph={(focus) => go({ view: 'graph', focus })}

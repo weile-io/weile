@@ -42,4 +42,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Alle Fehler einer Plattform in einem Lauf zeigen, nicht nur die der ersten Testdatei.
+      # Die Zufallsabläufe des Syncs (sync_property, sync_sets) laufen unter Linux vollständig. Unter Windows und macOS, wo
+      # sie am längsten dauern, je Lauf ein anderes Viertel: vier Läufe nacheinander decken alle ab.
       - run: cargo test --workspace --locked --no-fail-fast
+        env:
+          WEILE_SYNC_PART: ${{ runner.os != 'Linux' && format('{0}/4', github.run_number) || '' }}

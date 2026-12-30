@@ -4,12 +4,13 @@ import { LinkBadge, LinkForm } from '../components/LinkForm';
 import { Menu } from '../components/Menu';
 import { docLinkStore, documentLabel } from '../editor/docLinkStore';
 import { t } from '../i18n';
-import { isTyping } from '../lib/keys';
 import { fold } from '../lib/people';
 import { formatDay, formatTime, localTimeZone } from '../lib/time';
+import { useListPlace, type ListPlaceProps } from '../lib/useListPlace';
+import { useSlashFocus } from '../lib/useSlashFocus';
 import { bareUrl, bookmarkBlock, fillLink, sameUrl, siteOf, useLookup, webUrl } from '../lib/webLinks';
 
-interface Props {
+interface Props extends ListPlaceProps {
   api: WeileApi;
   /** Zur Stelle in der Notiz springen. */
   onOpen: (documentId: string, blockId: string) => void;
@@ -146,26 +147,15 @@ function LinkRow({ api, link, onOpen, onError, onTag }: RowProps) {
  * Alle gespeicherten Links aus Notizen und Themen, neueste zuerst. Ein Feld zum Suchen und Einfügen; Neues kommt ins Thema
  * „Linksammlung“.
  */
-export function LinksView({ api, onOpen, onError, focusNew }: Props) {
+export function LinksView({ api, onOpen, onError, focusNew, ...at }: Props) {
   const [links, setLinks] = useState<SavedLink[] | null>(null);
-  const [query, setQuery] = useState('');
-  const [tag, setTag] = useState<string | null>(null);
+  const { query, setQuery, filter: tag, setFilter: setTag, restored } = useListPlace(at, links !== null);
   const [known, setKnown] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const saving = useRef(false);
   const field = useRef<HTMLInputElement>(null);
 
-  // „/“ springt ins Feld (wie in Timeline und Themen).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target) && field.current) {
-        e.preventDefault();
-        field.current.focus();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useSlashFocus(field);
 
   const changed = useCallback(() => setReload((r) => r + 1), []);
   useEffect(() => api.onDocumentsChanged(changed), [api, changed]);
@@ -189,7 +179,7 @@ export function LinksView({ api, onOpen, onError, focusNew }: Props) {
     saving.current = true;
     try {
       const there = (await api.listLinks()).find((l) => sameUrl(l.url, url));
-      setTag(null);
+      setTag('');
       if (there) {
         setQuery(there.url);
         setKnown(there.url);
@@ -239,7 +229,7 @@ export function LinksView({ api, onOpen, onError, focusNew }: Props) {
           aria-label={t('Links suchen oder Adresse einfügen')}
           aria-describedby="wl-links-hint"
           placeholder={t('Suchen oder Adresse einfügen …  –  Taste /')}
-          autoFocus={focusNew}
+          autoFocus={focusNew && !restored}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -269,7 +259,7 @@ export function LinksView({ api, onOpen, onError, focusNew }: Props) {
       {tags.length > 0 && (
         <div className="wl-chips" role="group" aria-label={t('Nach Tag filtern')}>
           {tags.map((x) => (
-            <button key={x} type="button" className="wl-link__tag" aria-pressed={x === tag} onClick={() => setTag(x === tag ? null : x)}>
+            <button key={x} type="button" className="wl-link__tag" aria-pressed={x === tag} onClick={() => setTag(x === tag ? '' : x)}>
               #{x}
             </button>
           ))}

@@ -66,3 +66,27 @@ test('Der Reiter „Timeline“ fängt oben an', async ({ page }) => {
   await entry(page, 'Meeting Team').waitFor();
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
+
+test('„Zurück“ zeigt auch in den Links dieselbe Stelle', async ({ page }) => {
+  await page.goto('/');
+  await entry(page, 'Meeting Team').waitFor();
+  await page.evaluate(async () => {
+    const api = (window as unknown as { __weileApi: WeileApi & MemoryApiExtras }).__weileApi;
+    const topic = await api.createTopic('Europe/Berlin', 'Viele Links');
+    const link = (i: number) => ({ id: `l${i}`, type: 'bookmark', props: { url: `https://s${i}.example/`, title: `Seite ${i}`, description: '', tags: '' }, children: [] });
+    await api.appendBlocks(topic.id, Array.from({ length: 40 }, (_, i) => link(i)));
+  });
+  await page.getByRole('button', { name: 'Links', exact: true }).click();
+  const row = page.locator('.wl-links__list .wl-link', { hasText: 'Seite 25' });
+  await row.scrollIntoViewIfNeeded();
+  const before = await page.evaluate(() => window.scrollY);
+  expect(before).toBeGreaterThan(100);
+  await page.waitForTimeout(100);
+  await row.getByRole('button', { name: 'Viele Links' }).click();
+  await page.locator('.bn-editor').waitFor();
+  await page.getByRole('button', { name: 'Zurück' }).first().click();
+  await row.waitFor();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before);
+  await page.getByRole('button', { name: 'Links', exact: true }).click();
+  await expect(page.getByRole('searchbox')).toBeVisible();
+});
