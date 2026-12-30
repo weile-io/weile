@@ -79,14 +79,16 @@ test('„Zurück“ zeigt auch in den Links dieselbe Stelle', async ({ page }) =
   await page.getByRole('button', { name: 'Links', exact: true }).click();
   const row = page.locator('.wl-links__list .wl-link', { hasText: 'Seite 25' });
   await row.scrollIntoViewIfNeeded();
-  const before = await page.evaluate(() => window.scrollY);
-  expect(before).toBeGreaterThan(100);
-  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+  const top = () => row.evaluate((el) => el.getBoundingClientRect().top);
+  await page.waitForTimeout(100); // die Stelle wird mit dem Rollen gemerkt
+  const before = await top();
   await row.getByRole('button', { name: 'Viele Links' }).click();
   await page.locator('.bn-editor').waitFor();
   await page.getByRole('button', { name: 'Zurück' }).first().click();
   await row.waitFor();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before);
+  // Bis auf ein Pixel: Die Schrift Inter lädt erst mit der Notiz (siehe `firstRow`).
+  await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThan(2);
   await page.getByRole('button', { name: 'Links', exact: true }).click();
   await expect(page.getByRole('searchbox')).toBeVisible();
 });
