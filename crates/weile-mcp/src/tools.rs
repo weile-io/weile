@@ -171,18 +171,33 @@ pub struct CreateTopicArgs {
 
 pub fn search(store: &Store, a: SearchArgs) -> ToolResult {
     let limit = a.limit.unwrap_or(20).clamp(1, 100);
-    // Mehr holen, weil private Treffer danach herausfallen.
+    // Mehr holen: Private Dokumente und Treffer, die nur über den Titel eines verlinkten privaten
+    // Dokuments zustande kamen, fallen danach heraus.
     let hits = store.search(&a.query, limit * 2).map_err(err)?;
-    let out = hits
-        .into_iter()
-        .filter(|h| !is_private(&h.meta))
-        .take(limit)
-        .map(|h| {
-            // Nicht den Auszug des Suchindex nehmen: Der kann den Titel eines verlinkten privaten
-            // Dokuments enthalten. Privat-sicher aus dem aktuellen Stand neu bilden.
-            (crate::redact::with_snippet(store, h.meta), String::new())
-        });
-    Ok(list(out, "No hits."))
+    let mut out = Vec::new();
+    for h in hits {
+        if is_private(&h.meta) {
+            continue;
+        }
+        // Agenten-sichtbarer Text (Titel privater verlinkter Dokumente entfernt). Trifft die
+        // Anfrage ihn nicht mehr, kam der Treffer allein über einen solchen Titel zustande (den der
+        // Suchindex enthält, der Nutzer-Oberfläche wegen) – verwerfen. Sonst daraus auch den Auszug
+        // bilden, nicht den des Suchindex. Der eigene Titel des Dokuments steht ebenfalls im Index
+        // (Migration 0015) und ist nie privat (sonst wäre das Dokument oben herausgefallen), gehört
+        // also in den geprüften Text; in den Auszug nicht, den zeigt `line` schon aus `meta.title`.
+        let text = crate::redact::full_text(store, &h.meta.id);
+        let haystack = format!("{} {}", h.meta.title, text);
+        if !store.text_matches_query(&a.query, &haystack).map_err(err)? {
+            continue;
+        }
+        let mut meta = h.meta;
+        meta.snippet = crate::redact::snippet_from(&text);
+        out.push((meta, String::new()));
+        if out.len() == limit {
+            break;
+        }
+    }
+    Ok(list(out.into_iter(), "No hits."))
 }
 
 pub fn list_notes(store: &Store, a: ListArgs, tz: &TimeZone) -> ToolResult {
@@ -673,16 +688,39 @@ mod tests {
         assert!(list.contains(&visible), "{list}");
         assert!(!list.contains("Scheidung"), "list leaks: {list}");
 
-        for query in ["scheidung", "anwalt"] {
-            let out = search(
+        let find = |query: &str| {
+            search(
                 &s,
                 SearchArgs {
                     query: query.into(),
                     limit: None,
                 },
             )
-            .unwrap();
+            .unwrap()
+        };
+        // Ein Suchwort, das nur im (privaten) verlinkten Titel steht, darf den Treffer nicht
+        // ergeben – weder den Titel zeigen noch die verlinkende Notiz überhaupt zurückgeben, sonst
+        // verrät schon ihr Auftauchen, dass das Wort in einem privaten Titel vorkommt.
+        for query in ["scheidung", "anwalt", "anwal"] {
+            let out = find(query);
             assert!(!out.contains("Scheidung"), "search `{query}` leaks: {out}");
+            assert!(
+                !out.contains(&visible),
+                "search `{query}` returns the linking note via a private title: {out}"
+            );
+        }
+        // Mehrwort: steht ein Wort nur im privaten Titel, zählt der ganze Treffer nicht.
+        assert!(
+            !find("anrufen anwalt").contains(&visible),
+            "a private-title word must not help a multi-word hit"
+        );
+        // Echte Treffer über den sichtbaren Text bleiben erhalten – auch über den eigenen Titel
+        // der Notiz („Woche“), als Präfix und über mehrere Blöcke hinweg.
+        for query in ["woche", "anrufen", "anruf", "siehe anrufen"] {
+            assert!(
+                find(query).contains(&visible),
+                "legitimate hit `{query}` was dropped"
+            );
         }
 
         let tasks =

@@ -77,15 +77,27 @@ fn walk(store: &Store, blocks: &[Block], out: &mut Vec<String>) {
     }
 }
 
-/// Privat-sicherer Textauszug eines Dokuments (ersetzt `meta.snippet` für Agenten). Leerer String,
-/// wenn das Dokument nicht lesbar ist.
-pub(crate) fn snippet(store: &Store, id: &str) -> String {
+/// Ganzer privat-sicherer Text eines Dokuments (ungekürzt), Verweise auf private oder gelöschte
+/// Ziele weggelassen. Grundlage für den Auszug und für die Treffer-Nachprüfung im Agentenpfad
+/// (`search`). Leerer String, wenn das Dokument nicht lesbar ist.
+pub(crate) fn full_text(store: &Store, id: &str) -> String {
     let Ok(doc) = store.get_document(id) else {
         return String::new();
     };
     let mut out = Vec::new();
     walk(store, &doc.blocks, &mut out);
-    truncate(&out.join(" "), SNIPPET_CHARS)
+    out.join(" ")
+}
+
+/// Kürzt einen agenten-sichtbaren Text auf die Länge des gespeicherten Auszugs.
+pub(crate) fn snippet_from(text: &str) -> String {
+    truncate(text, SNIPPET_CHARS)
+}
+
+/// Privat-sicherer Textauszug eines Dokuments (ersetzt `meta.snippet` für Agenten). Leerer String,
+/// wenn das Dokument nicht lesbar ist.
+pub(crate) fn snippet(store: &Store, id: &str) -> String {
+    snippet_from(&full_text(store, id))
 }
 
 /// Setzt `meta.snippet` auf den privat-sicheren Auszug und gibt die Metadaten zurück.
