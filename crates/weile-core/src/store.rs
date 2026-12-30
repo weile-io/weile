@@ -1375,22 +1375,7 @@ impl Store {
     /// Volltextsuche. Wörter werden als Präfix gesucht; jedes muss im Dokument vorkommen, egal in
     /// welchem Block oder im Titel. `#tag` filtert zusätzlich nach Tags. Ergebnis: Themen zuerst, dann nach Ankerzeit absteigend.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let mut tags = Vec::new();
-        let mut terms: Vec<String> = Vec::new();
-        for tok in query.split_whitespace() {
-            if tok.starts_with('#') {
-                let t = normalize_tag(tok);
-                if !t.is_empty() {
-                    tags.push(t);
-                }
-            } else if tok.chars().any(char::is_alphanumeric) {
-                // Nur Satzzeichen („&“, „–“) ergeben für FTS5 kein Wort und träfen allein nichts.
-                let term = format!("\"{}\"*", tok.replace('"', "\"\""));
-                if !terms.contains(&term) {
-                    terms.push(term);
-                }
-            }
-        }
+        let (tags, terms) = parse_query(query);
         if tags.is_empty() && terms.is_empty() {
             return Ok(Vec::new());
         }
@@ -1482,6 +1467,40 @@ impl Store {
                 Ok(SearchHit { meta, excerpt })
             })
             .collect()
+    }
+
+    /// Prüft, ob `text` **alle** FTS-Suchwörter aus `query` trifft – unter demselben Tokenizer
+    /// (`unicode61 remove_diacritics 2`) und mit derselben Präfix-Semantik wie [`search`](Self::search),
+    /// über eine temporäre FTS5-Tabelle. Gedacht für den Agentenpfad: Ein Treffer der Suche kann
+    /// nur dadurch zustande kommen, dass der Suchindex den – für Agenten entfernten – Titel eines
+    /// verlinkten privaten Dokuments enthält. Übergibt man hier den agenten-sichtbaren Text (ohne
+    /// solche Titel) und er trifft nicht mehr, war es ein solcher Treffer und gehört verworfen.
+    ///
+    /// Die temporäre Tabelle statt einer Nachbildung des Tokenizers in Rust: so folden Umlaute,
+    /// Groß-/Kleinschreibung, Wortgrenzen und Präfixe exakt wie im echten Index, also fallen keine
+    /// echten Treffer fälschlich heraus. Hat die Anfrage keine Suchwörter (nur Tags), ist über den
+    /// Text nichts zu prüfen: `true` (Tags treffen über die Tabelle `tags`, nicht über Titel).
+    pub fn text_matches_query(&self, query: &str, text: &str) -> Result<bool> {
+        let (_, terms) = parse_query(query);
+        if terms.is_empty() {
+            return Ok(true);
+        }
+        // In das temp-Schema, aber unqualifiziert angesprochen: FTS5 `MATCH` verlangt den bloßen
+        // Tabellennamen links, und SQLite löst unqualifizierte Namen zuerst im temp-Schema auf.
+        self.conn.execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS temp.agent_match \
+               USING fts5(text, tokenize = 'unicode61 remove_diacritics 2'); \
+             DELETE FROM agent_match;",
+        )?;
+        self.conn
+            .execute("INSERT INTO agent_match (text) VALUES (?1)", [text])?;
+        let query = terms.join(" AND ");
+        let hit: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_match WHERE agent_match MATCH ?1)",
+            [query],
+            |r| r.get(0),
+        )?;
+        Ok(hit)
     }
 
     /// Vorschläge für das `@`-Menü: Titel/Textanfang enthält `query`; Themen zuerst, dann nach
@@ -2879,6 +2898,29 @@ fn extract_block(conn: &Connection, fb: &FlatBlock) -> blocks::Extracted {
     ex
 }
 
+/// Zerlegt eine Suchanfrage in Tags (`#tag`, normalisiert) und FTS-Suchwörter. Jedes Wort wird zu
+/// `"wort"*`: ein in Anführungszeichen gefasstes Token (so sind Sonderzeichen sicher) mit Stern als
+/// Präfixsuche. Reine Satzzeichen ergeben für FTS5 kein Wort und fallen weg. Von `search` und
+/// `text_matches_query` genutzt, damit beide dieselben Wörter sehen.
+fn parse_query(query: &str) -> (Vec<String>, Vec<String>) {
+    let mut tags = Vec::new();
+    let mut terms: Vec<String> = Vec::new();
+    for tok in query.split_whitespace() {
+        if tok.starts_with('#') {
+            let t = normalize_tag(tok);
+            if !t.is_empty() {
+                tags.push(t);
+            }
+        } else if tok.chars().any(char::is_alphanumeric) {
+            let term = format!("\"{}\"*", tok.replace('"', "\"\""));
+            if !terms.contains(&term) {
+                terms.push(term);
+            }
+        }
+    }
+    (tags, terms)
+}
+
 /// Anzeigename einer Person, die nicht im Papierkorb liegt.
 pub(crate) fn person_name(conn: &Connection, id: &str) -> Option<String> {
     conn.query_row(
@@ -3373,6 +3415,24 @@ mod tests {
             .query_row("SELECT count(*) FROM search_text", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 1, "nur noch „Pokale besorgen“");
+    }
+
+    /// `text_matches_query` muss genau wie der echte Index falten (Umlaute, Groß-/Kleinschreibung,
+    /// Präfix) und alle Suchwörter verlangen, damit der Agentenpfad keine echten Treffer verwirft.
+    #[test]
+    fn text_matches_query_folds_like_the_index() {
+        let s = Store::open_in_memory().unwrap();
+        let m = |q: &str, t: &str| s.text_matches_query(q, t).unwrap();
+        // Umlaute und Groß-/Kleinschreibung falten wie `unicode61 remove_diacritics 2`.
+        assert!(m("anwaltin", "Die Anwältin ruft an"));
+        assert!(m("ANWALT", "anwältin"), "Präfix und Faltung");
+        // Alle Wörter müssen treffen (UND über die Blöcke, hier ein Text).
+        assert!(m("anrufen anwalt", "Anwalt anrufen"));
+        assert!(!m("anrufen anwalt", "nur anrufen"));
+        assert!(!m("scheidung", "siehe anrufen"));
+        // Nur Tags (oder leer): über den Text ist nichts zu prüfen.
+        assert!(m("#privat", "beliebig"));
+        assert!(m("", "beliebig"));
     }
 
     /// Regression: `parallel` liest die Fassungen anderer Dokumente über den Zeitindex (mit der
