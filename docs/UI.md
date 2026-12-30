@@ -63,6 +63,7 @@ Home view:                         Document open:
 
 ## 2a. Header bar (rework 13.12.2026)
 
+- (Since then Topics, Links and Graph were added: Timeline, Topics, Links, Tasks, People, Graph.)
 - On the left, tabs **Timeline**, **Tasks** (Aufgaben) and **People** (Personen) (the active one
   is highlighted; in a document Timeline counts as active, on a person page People); on the right
   "Search … ⌘K" (not on the timeline, which has its own search field), a **"…" menu** with Trash,
@@ -348,6 +349,21 @@ Decided on 06.12.2026, the same on all three platforms:
 - **Keyboard:** Tab goes through arrows and cards, arrow keys move a card (`Shift`: further), Del deletes, `Ctrl/⌘ + Z` undoes.
 - History, versions of one card, conflicts, trash and read-only work as in a note. Export: a Markdown list of cards and one of arrows, with
   `kind: "canvas"`; the positions are in the JSON file.
+
+## 7c1b. Links (30.12.2026, unreleased)
+
+- **Tab "Links"**, between Topics and Tasks: all saved links from notes and topics, newest first. The sixth tab is on purpose: a collection
+  is only useful if it is one click away.
+- **One field** to search and add (`/` focuses it). A pasted address is saved at once, in the topic "Saved links" ("Linksammlung"); title and
+  description follow. An address that is already there is shown instead of saved twice. Typed addresses (also without `https://`) are saved
+  with Enter.
+- **Each link:** title (opens the browser), description, site, date, the note it stands in (jumps to the place), tags. "…": Edit, Fetch
+  again, Copy address, Delete (asks; the note's history keeps it).
+- **Tags:** entered in the form, separated by commas or spaces, existing ones are suggested. The row below the field filters by one tag; a
+  click on a link's tag does the same. `#name` in the field searches too. With `#privat` the form says that the whole note is hidden from agents.
+- **No title?** The site's name stands there with "Title not available, enter it yourself"; the reason is in the tooltip.
+- **In a note:** an address pasted into an empty line becomes a card and writing goes on below. Pasted into a sentence it stays an ordinary
+  link. "Turn into text" makes a paragraph of the card.
 
 ## 7c2. Graph (17.12.2026, unreleased)
 

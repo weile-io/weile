@@ -2,12 +2,12 @@
 import type { BlockJson, ConflictSide, ConflictView } from '../api/types';
 import { docLinkStore, personStore } from '../editor/docLinkStore';
 import { t, tn } from '../i18n';
-import { blockKey, blockText, blockTypeLabel, exactKey, structureKey, TASK_TYPE } from './blocks';
+import { BOOKMARK_TYPE, blockKey, blockText, blockTypeLabel, exactKey, structureKey, TASK_TYPE } from './blocks';
 import { formatBirthday, personFieldLabel, SCALAR } from './people';
 import { formatDue, formatLongDay, formatTime, localTimeZone } from './time';
 
 const props = (b: BlockJson) => (b.props ?? {}) as Record<string, unknown>;
-const isFile = (b: BlockJson) => typeof props(b).url === 'string';
+const isFile = (b: BlockJson) => b.type !== BOOKMARK_TYPE && typeof props(b).url === 'string';
 
 /** Der Inhalt einer Seite als Text; bei einer Datei ihr Name. */
 export function sideText({ conflict }: ConflictView, side: ConflictSide): string {
@@ -69,7 +69,7 @@ const STYLES: [string, string][] = [
   ['code', 'Als Code'],
 ];
 /** Eigenschaften mit eigenen Worten; alle übrigen nennt `details` beim Namen. */
-const KNOWN = ['textColor', 'backgroundColor', 'textAlignment', 'checked', 'level', 'isToggleable', 'url', 'name', 'caption', 'previewWidth', 'showPreview', 'language', 'start', 'pos'];
+const KNOWN = ['title', 'description', 'tags', 'textColor', 'backgroundColor', 'textAlignment', 'checked', 'level', 'isToggleable', 'url', 'name', 'caption', 'previewWidth', 'showPreview', 'language', 'start', 'pos'];
 
 type Inline = { type?: string; text?: string; styles?: Record<string, unknown>; href?: string; content?: unknown; props?: Record<string, unknown> };
 
@@ -82,7 +82,7 @@ function details(b: BlockJson): Map<string, string> {
   if (b.type === TASK_TYPE) add(t('Haken'), p.checked === true ? t('gesetzt') : t('nicht gesetzt'));
   add(t('Textfarbe'), color(p.textColor));
   add(t('Hintergrund'), color(p.backgroundColor));
-  add(t('Ausrichtung'), t(ALIGN[String(p.textAlignment)] ?? 'Links'));
+  add(t('Ausrichtung'), t(ALIGN[String(p.textAlignment)] ?? 'Linksbündig'));
   if (p.caption) add(t('Bildunterschrift'), `„${p.caption}“`);
   if (p.previewWidth !== undefined) add(t('Breite'), t('{n} Pixel', { n: String(p.previewWidth) }));
   if (p.showPreview !== undefined) add(t('Vorschau'), p.showPreview ? t('an') : t('aus'));

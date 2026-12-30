@@ -6,6 +6,7 @@
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use weile_core::blocks::TaskEdit;
 use weile_core::{Block, DocumentMeta, Store, TaskStatus};
 
 const TZ: &str = "Europe/Berlin";
@@ -134,6 +135,30 @@ impl Run {
                         "lastMentionAt": t.last_mention_at})
                 });
                 return Some(Value::Array(out.collect()));
+            }
+            "listLinks" => {
+                let links = s.list_links().unwrap();
+                let out = links.iter().map(|l| {
+                    json!({"doc": self.name(&l.document_id), "block": l.block_id, "url": l.url, "title": l.title,
+                        "description": l.description, "tags": l.tags, "savedAt": l.saved_at})
+                });
+                return Some(Value::Array(out.collect()));
+            }
+            "linkCollection" => {
+                let title = step["title"].as_str().unwrap();
+                let topic = self.store.link_collection(now, TZ, title).unwrap();
+                return Some(json!(self.name(&topic.id)));
+            }
+            "editLink" => {
+                let edit = TaskEdit::Link {
+                    link: serde_json::from_value(step["link"].clone()).unwrap(),
+                };
+                let (id, block) = (self.id(step, "doc"), step["block"].as_str().unwrap());
+                self.store.edit_task(&id, block, &edit, now).unwrap();
+            }
+            "deleteLink" => {
+                let (id, block) = (self.id(step, "doc"), step["block"].as_str().unwrap());
+                self.store.delete_link(&id, block, now).unwrap();
             }
             "backlinks" => {
                 let id = self.id(step, "doc");

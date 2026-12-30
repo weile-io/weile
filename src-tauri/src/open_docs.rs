@@ -199,7 +199,7 @@ impl OpenDocs {
     /// Vor dem Speichern einer Änderung: ausstehend für jedes Fenster, das `doc` offen hat.
     /// Gibt eine Kennung für `cancel_pending` zurück (`None`: niemand hat es offen). Eine frühere
     /// Änderung desselben Merkmals derselben Aufgabe ist damit überholt und fällt weg.
-    pub fn add_pending(&self, doc: &str, op: Op) -> Option<u64> {
+    pub fn add_pending(&self, doc: &str, mut op: Op) -> Option<u64> {
         let mut inner = self.0.lock().expect("offene Dokumente");
         let ids = match &op {
             Op::Append(blocks) => all_ids(blocks),
@@ -220,10 +220,11 @@ impl OpenDocs {
         let id = inner.next_id;
         let list = inner.pending.entry(doc.into()).or_default();
         let mut earlier = None;
-        if let Op::Task { block_id, edit } = &op {
+        if let Op::Task { block_id, edit } = &mut op {
             list.retain_mut(|p| {
                 let overtaken = matches!(&p.op, Op::Task { block_id: b, edit: e } if b == block_id && e.same_field(edit));
-                if overtaken {
+                if let (true, Op::Task { edit: before, .. }) = (overtaken, &p.op) {
+                    edit.include(before);
                     earlier = p.steps.remove(block_id);
                 }
                 !overtaken
@@ -728,6 +729,35 @@ mod tests {
         let mut checked = vec![task("t", "x", true)];
         o.merge_pending("doc-1", "a", &mut checked);
         assert_eq!(status(&checked), (true, "x".into()));
+    }
+
+    /// Erst der Titel, dann die Tags desselben Links: Dem Editor fehlt danach beides.
+    #[test]
+    fn edits_of_a_link_add_up() {
+        use weile_core::blocks::LinkEdit;
+        let link = |title: Option<&str>, tags: Option<&str>| Op::Task {
+            block_id: "l".into(),
+            edit: TaskEdit::Link {
+                link: LinkEdit {
+                    title: title.map(Into::into),
+                    description: None,
+                    tags: tags.map(|t| vec![t.into()]),
+                },
+            },
+        };
+        let o = OpenDocs::default();
+        o.open("doc-1", "a");
+        o.add_pending("a", link(Some("Titel"), None));
+        o.add_pending("a", link(None, Some("verein")));
+        let mut stale: Vec<Block> = serde_json::from_value(serde_json::json!([{
+            "id": "l", "type": "bookmark", "props": {"url": "https://a.example", "title": "", "description": "selbst"},
+        }]))
+        .unwrap();
+        o.merge_pending("doc-1", "a", &mut stale);
+        assert_eq!(
+            stale[0].props,
+            serde_json::json!({"url": "https://a.example", "title": "Titel", "description": "selbst", "tags": "verein"})
+        );
     }
 
     #[test]

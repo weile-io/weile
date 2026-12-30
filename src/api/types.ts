@@ -22,11 +22,13 @@ import type {
   DocumentMeta,
   DueInput,
   ExportFile,
+  FetchedPage,
   GraphData,
   HistoryPoint,
   ImportResult,
   LibraryOpenResult,
   LibraryStatus,
+  LinkEdit,
   LoadedDocument,
   LoadedPerson,
   MailConfig,
@@ -43,6 +45,7 @@ import type {
   UnsavedText,
   ReminderSettings,
   SaveBase,
+  SavedLink,
   SavedTitle,
   SaveResult,
   SearchHit,
@@ -179,6 +182,18 @@ export interface WeileApi {
   archiveClosedTasks(): Promise<number>;
   /** Setzt die Fälligkeit (ersetzt ein vorhandenes `due`-Element im Block) oder entfernt sie mit `null`. */
   setTaskDue(documentId: string, blockId: string, due: DueInput | null): Promise<SaveResult>;
+  /** Gespeicherte Links aller Dokumente außerhalb des Papierkorbs, neueste zuerst. */
+  listLinks(): Promise<SavedLink[]>;
+  /** Das Thema, in dem der Reiter „Links“ Neues ablegt; `title`: sein Name, falls es noch keins gibt. */
+  linkCollection(tz: string, title: string): Promise<DocumentMeta>;
+  /** Ändert nur, was `link` nennt. */
+  editLink(documentId: string, blockId: string, link: LinkEdit): Promise<SaveResult>;
+  /** Scheitert, solange das Dokument in einem Editor offen ist. */
+  deleteLink(documentId: string, blockId: string): Promise<SaveResult>;
+  /** Holt den Kopf einer Seite aus dem Netz. Nur, wenn jemand hier eine Adresse einfügt oder „Neu abrufen“ wählt. */
+  fetchPage(url: string): Promise<FetchedPage>;
+  /** Öffnet eine Webadresse im Browser. */
+  openLink(url: string): Promise<void>;
   trash(id: string): Promise<DocumentMeta>;
   restore(id: string): Promise<DocumentMeta>;
   listTrash(): Promise<DocumentMeta[]>;

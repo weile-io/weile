@@ -10,6 +10,7 @@ import { ReturnFocus } from './components/SyncPairing';
 import { CloseUnsaved } from './components/UnsavedQuestion';
 import { LibraryReplaced } from './components/LibraryReplaced';
 import { useAttachmentHost } from './lib/attachmentState';
+import { useLinkHost } from './lib/webLinks';
 import { useLibraryReplaced } from './lib/libraryReplaced';
 import { anythingOpen, flushAll, unsavedTexts } from './lib/pendingSaves';
 import { documentNotFound } from './lib/questions';
@@ -35,6 +36,7 @@ export function DocWindow({ api: base, id, now = Date.now, onClose, onCloseReque
   const theme = useColorScheme();
   useLang();
   useAttachmentHost(base);
+  useLinkHost(base);
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState<string>('');
   const replaced = useLibraryReplaced(base);

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createApi } from './api';
+import { openLinksInBrowser } from './api/tauri';
 import { App } from './App';
 import { DocWindow } from './DocWindow';
 import { resolveLang, setLang } from './i18n';
@@ -13,6 +14,8 @@ async function windowKind(): Promise<{ docId: string } | null> {
   const label = getCurrentWindow().label;
   return label.startsWith('doc-') ? { docId: label.slice(4) } : null;
 }
+
+if ('__TAURI_INTERNALS__' in window) openLinksInBrowser();
 
 Promise.all([createApi(), windowKind()]).then(async ([api, kind]) => {
   // Sprache vor dem ersten Rendern setzen (F24); scheitert das, bleibt es bei Deutsch.

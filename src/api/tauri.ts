@@ -49,6 +49,10 @@ export const ORDERED_COMMANDS: ReadonlySet<string> = new Set([
   'suggest_documents',
   'all_tags',
   'set_task_due',
+  'list_links',
+  'link_collection',
+  'edit_link',
+  'delete_link',
   'list_tasks',
   'set_task_checked',
   'set_task_status',
@@ -196,6 +200,12 @@ export const tauriApi: WeileApi = {
   listTasks: (includeDone) => call('list_tasks', { includeDone }),
   setTaskChecked: (documentId, blockId, checked) => call('set_task_checked', { documentId, blockId, checked }),
   setTaskDue: (documentId, blockId, due) => call('set_task_due', { documentId, blockId, due }),
+  listLinks: () => call('list_links'),
+  linkCollection: (tz, title) => call('link_collection', { tz, title }),
+  editLink: (documentId, blockId, link) => call('edit_link', { documentId, blockId, link }),
+  deleteLink: (documentId, blockId) => call('delete_link', { documentId, blockId }),
+  fetchPage: (url) => call('fetch_page', { url }),
+  openLink: (url) => call('open_link', { url }),
   setTaskStatus: (documentId, blockId, status) => call('set_task_status', { documentId, blockId, status }),
   listArchivedTasks: () => call('list_archived_tasks'),
   archiveClosedTasks: () => call('archive_closed_tasks'),
@@ -368,3 +378,16 @@ export const tauriApi: WeileApi = {
   onSyncNotice: (handler) => on('sync-notice', handler),
   onAttachmentArrived: (handler) => on('attachment-arrived', handler),
 };
+
+/**
+ * Webadressen öffnet der Browser. `window.open` ist der Weg, den der Editor für Links im Text geht; in der App täte es sonst
+ * nichts, denn neue Fenster mit fremden Seiten gibt es hier nicht.
+ */
+export function openLinksInBrowser(): void {
+  const open = window.open.bind(window);
+  window.open = (url, ...rest) => {
+    if (!/^https?:/i.test(String(url ?? ''))) return open(url, ...rest);
+    tauriApi.openLink(String(url)).catch((e) => console.error('Link öffnen:', e));
+    return null;
+  };
+}

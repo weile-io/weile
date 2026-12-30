@@ -356,6 +356,25 @@ pub struct Task {
     pub document: DocumentMeta,
 }
 
+/// Ein gespeicherter Link: ein `bookmark`-Block in einem Dokument.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLink {
+    pub document_id: String,
+    pub block_id: String,
+    pub url: String,
+    /// Leer, solange keiner abgerufen oder eingetragen ist.
+    pub title: String,
+    pub description: String,
+    /// Eigene Tags des Links (nicht die übrigen des Dokuments).
+    pub tags: Vec<String>,
+    /// Seit wann der Block ein Link ist (ms UTC).
+    pub saved_at: i64,
+    /// Das Dokument, in dem der Link steht.
+    pub document: DocumentMeta,
+}
+
 // ---------------------------------------------------------------------- Personen
 
 /// Ein Wert mit Bezeichnung, z. B. `{label: "Arbeit", value: "anna@firma.de"}`.

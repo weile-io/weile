@@ -137,6 +137,15 @@ describe('Markdown über BlockNote', () => {
     expect(md).toContain(`[log.txt](attachment:${h})`);
   });
 
+  it('gespeicherte Links werden Markdown-Links mit Beschreibung und Tags', () => {
+    const web = (id: string, props: Record<string, string>): BlockJson => ({ id, type: 'bookmark', props, children: [] });
+    const md = toMarkdown(
+      prepareBlocks([web('1', { url: 'https://a.example/x', title: 'Alpha', description: 'Erster', tags: 'verein,rust' }), web('2', { url: 'https://b.example', title: '', description: '' })], () => null),
+    );
+    expect(md).toContain('[Alpha](https://a.example/x) – Erster #verein #rust');
+    expect(md).toMatch(/<https:\/\/b\.example>|\[https:\/\/b\.example\]\(https:\/\/b\.example\)|https:\/\/b\.example/);
+  });
+
   it('exportAll: alle lebenden Dokumente, Ordnername aus der Zeit', async () => {
     let t = Date.UTC(2026, 11, 6, 13, 0);
     const api = createMemoryApi(() => t);

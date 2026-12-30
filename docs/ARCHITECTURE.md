@@ -2287,6 +2287,30 @@ buttons and the dialog. `lib/conflicts.ts` puts the differences into words.
 - **AI agents** read a canvas as a list of cards and a list of arrows (`read_note`) and cannot change it.
 - **Not included:** freehand drawing, colours, shapes, groups, resizing, files on a canvas, selecting several cards.
 
+### 6.23 Saved links (30.12.2026, unreleased)
+
+- **A block, not a table:** `bookmark` without content, `props` `{url, title, description, tags}`. A link stands in the note where it is
+  needed; the "Links" view collects all of them (`Store::list_links`), as tasks are collected. History, search, trash, export and sync
+  needed nothing new. New links from the view go to one topic, remembered in the setting `links.collection` (per device; if it is gone,
+  a topic with the title "Linksammlung" / "Saved links" is taken, otherwise created). Links within text stay ordinary links and are not collected.
+- **Tags** are the tags of 6.5a. BlockNote properties are plain values, so they are one text with commas (`blocks::bookmark_tags`).
+  They count for the document too. That includes `#privat` / `#private`: it hides the **whole** document from agents, exactly as in a
+  paragraph; the form says so. A rule for single blocks would be a second kind of privacy that every tool would have to follow.
+- **Changes from outside the editor** are `TaskEdit::Link` and travel like due dates (`open_docs`). They name only what changes: a
+  fetched title must not take back tags that were just typed. A later one takes over what it does not name from the one it replaces.
+  Deleting is refused while the note is open.
+- **Fetching** (`src-tauri/src/links.rs`) happens only when someone here pastes an address or chooses "Fetch again": never when a link is
+  shown, by sync, or by an agent. `http(s)` only, no credentials, cookies, referrer or scripts; at most 10 s, 2 MB, 5 redirects, and only up to
+  `</head`. Addresses in the own network are refused by address, by resolved name and after redirects, so that a page cannot send Weile
+  there. Behind a proxy the proxy resolves names; then only literal addresses are checked. The site sees the IP address and `Weile/<version>`.
+- **Reading the page** is done in the interface with `DOMParser` (runs nothing, loads nothing), `lib/webLinks.ts`. A title that only
+  names the service ("X", "Amazon.de") counts as none, and so does a sign-in page after a redirect. What someone entered meanwhile stays.
+- **Titles and descriptions are text by strangers.** They are shown as text only. Agents read them in `read_note` like anything pasted.
+- **Opening** (`open_link`) accepts `http(s)` only and hands over to the system's browser. The interface may name the address here, unlike
+  `open_project_link`. `window.open`, which BlockNote uses for links in text, goes the same way (`openLinksInBrowser`).
+- **Schema 21 on purpose:** as with 20, an older version does not know the block. The migration itself only adds an index.
+- **Not included:** preview images and site icons (size, and a request to each site), importing browser bookmarks, checking for dead links.
+
 ## 7. Project structure & tools
 
 ```

@@ -9,13 +9,16 @@ How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
-> **Before updating:** this version upgrades the library to database schema 20 (mail inbox, faster
-> search index, searchable topic titles, sync preparation, merging, the network core, shared settings and canvas). Weile
+> **Before updating:** this version upgrades the library to database schema 21 (mail inbox, faster
+> search index, searchable topic titles, sync preparation, merging, the network core, shared settings, canvas and saved links). Weile
 > 0.2.0 cannot open it afterwards. Devices that sync pause until all of them have this version; nothing is lost.
 > A backup is made automatically before the upgrade.
 
 ### Added
 
+- **Saved links:** paste a web address into the new "Links" tab or an empty line of a note, and Weile saves it with the title and
+  description of the page. Both can be changed, and links can have tags to filter by. The page is fetched only at that moment or with "Fetch
+  again", never by sync or agents, and never from your own network. Links are covered by search, history, trash, export and sync.
 - **Canvas:** arrange cards with text and existing notes freely and connect them with arrows. Created with "▾" next to
   "+ New" or "New canvas" in the palette; it stands in the timeline with its point in time like a note, and is
   covered by search, backlinks, history, trash, export and sync. Drag or scroll to move about, `Ctrl/⌘` + scroll to zoom.

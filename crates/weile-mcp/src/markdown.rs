@@ -88,6 +88,18 @@ fn render_blocks(blocks: &[Block], depth: usize, names: &Names, ids: bool, out: 
                     None => format!("[{}: {name}]", media_label(&b.kind)),
                 }
             }
+            "bookmark" => {
+                let of = |key: &str| prop(key).and_then(Value::as_str).unwrap_or("").trim();
+                let url = of("url");
+                let title = Some(of("title")).filter(|t| !t.is_empty()).unwrap_or(url);
+                let about = match of("description") {
+                    "" => String::new(),
+                    about => format!(" – {about}"),
+                };
+                let tags = weile_core::blocks::bookmark_tags(&b.props);
+                let tags: String = tags.iter().map(|t| format!(" #{t}")).collect();
+                format!("[{title}]({url}){about}{tags}")
+            }
             "divider" => "---".into(),
             "canvasCard" => format!("- {}", text.replace('\n', "\n  ")),
             _ => text,
@@ -706,6 +718,26 @@ mod tests {
         assert_eq!(
             to_markdown(&blocks, &NAMES),
             "## Ziel\nSiehe [[Planung]](weile:d1) #projekt**wichtig**\n- oben\n  - [x] erledigt\n1. eins\n2. zwei\n```rust\nfn main() {}\n```"
+        );
+    }
+
+    #[test]
+    fn renders_saved_links_with_description_and_tags() {
+        let link = |props: Value| b("bookmark", props, Value::Null, vec![]);
+        let blocks = [
+            link(
+                json!({"url": "https://a.example", "title": "Alpha", "description": "Erster", "tags": "verein,rust"}),
+            ),
+            link(json!({"url": "https://b.example", "title": "", "description": ""})),
+        ];
+        let out = to_markdown(&blocks, &NAMES);
+        assert!(
+            out.contains("[Alpha](https://a.example) – Erster #verein #rust"),
+            "{out}"
+        );
+        assert!(
+            out.contains("[https://b.example](https://b.example)"),
+            "{out}"
         );
     }
 

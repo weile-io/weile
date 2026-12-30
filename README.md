@@ -87,6 +87,8 @@ Background and decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   In progress, Waiting and Done; drag cards or use their menu. Done tasks can be archived by
   hand (and restored). The phase is a chip in the task text (`/` → "In progress" / "Waiting").
 - Canvas: cards with text or notes, arranged freely and connected by arrows, in the timeline like a note.
+- Links: save web addresses with title, description and tags in a note or in the "Links" tab. Weile gets title and description from
+  the page once, when you paste the address; you can change both.
 - Topics: pages without a point in time for things that hold in general (a project, a club). Own
   tab "Topics", not in the timeline; link them from a note with `@`, and the topic's sidebar lists
   the notes that mention it. A note converts into a topic and back ("…" menu).

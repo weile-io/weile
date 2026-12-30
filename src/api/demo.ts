@@ -20,6 +20,7 @@ const due = (at: number, allDay = true) => ({ type: 'due', props: { at, allDay, 
 const status = (value: string) => ({ type: 'status', props: { value } });
 const tag = (name: string) => ({ type: 'tag', props: { name } });
 const link = (documentId: string) => ({ type: 'docLink', props: { documentId } });
+const web = (url: string, title: string, description: string, tags = ''): BlockJson => ({ id: id(), type: 'bookmark', props: { url, title, description, tags }, children: [] });
 const who = (personId: string) => ({ type: 'personMention', props: { personId } });
 
 /** Beispieldaten für die Browser-Vorschau (nicht in der Desktop-App). */
@@ -66,6 +67,7 @@ export async function seedDemo(api: WeileApi, now: number, setClock: (t: number 
     li('Anmeldung bis 10. Januar, Startgeld 10 €'),
     li('Preise stiftet der Verein, Freibier die Brauerei'),
     todo('Sponsoren für nächstes Jahr anfragen'),
+    web('https://de.wikipedia.org/wiki/Watten', 'Watten – Wikipedia', '', 'verein'),
   ]);
   const plan = await mk(today - DAY + 19 * HOUR + 40 * MINUTE, 'Wattturnier Planung', [
     p(text('Zu '), link(turnier)),
