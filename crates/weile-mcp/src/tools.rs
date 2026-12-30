@@ -178,12 +178,9 @@ pub fn search(store: &Store, a: SearchArgs) -> ToolResult {
         .filter(|h| !is_private(&h.meta))
         .take(limit)
         .map(|h| {
-            let excerpt = h
-                .excerpt
-                .replace([weile_core::HIT_START, weile_core::HIT_END], "**");
-            let mut m = h.meta;
-            m.snippet = excerpt;
-            (m, String::new())
+            // Nicht den Auszug des Suchindex nehmen: Der kann den Titel eines verlinkten privaten
+            // Dokuments enthalten. Privat-sicher aus dem aktuellen Stand neu bilden.
+            (crate::redact::with_snippet(store, h.meta), String::new())
         });
     Ok(list(out, "No hits."))
 }
@@ -203,7 +200,9 @@ pub fn list_notes(store: &Store, a: ListArgs, tz: &TimeZone) -> ToolResult {
         .list_documents_page(from, to, a.tag.as_deref(), &PRIVATE_TAGS, limit)
         .map_err(err)?;
     let mut out = list(
-        visible.into_iter().map(|m| (m, String::new())),
+        visible
+            .into_iter()
+            .map(|m| (crate::redact::with_snippet(store, m), String::new())),
         "No documents in this time range.",
     );
     if total > limit {
@@ -239,7 +238,7 @@ pub fn list_topics(store: &Store, a: TopicsArgs) -> ToolResult {
                     time::format(last, &t.meta.anchor_tz)
                 ),
             };
-            (t.meta, extra)
+            (crate::redact::with_snippet(store, t.meta), extra)
         });
     Ok(list(out, "No topics."))
 }
@@ -339,7 +338,10 @@ pub fn context_around(store: &Store, a: AroundArgs, tz: &TimeZone) -> ToolResult
                         shared
                             .push_str(&format!(" · shared people: {}", n.shared_people.join(", ")));
                     }
-                    (n.meta, format!(" · {}{shared}", time::delta(n.delta_ms)))
+                    (
+                        crate::redact::with_snippet(store, n.meta),
+                        format!(" · {}{shared}", time::delta(n.delta_ms)),
+                    )
                 }),
                 "None.",
             );
@@ -354,7 +356,7 @@ pub fn context_around(store: &Store, a: AroundArgs, tz: &TimeZone) -> ToolResult
                             time::format(p.from, &p.meta.anchor_tz),
                             time::format(p.to, &p.meta.anchor_tz)
                         );
-                        (p.meta, when)
+                        (crate::redact::with_snippet(store, p.meta), when)
                     }),
                 "None.",
             );
@@ -362,7 +364,7 @@ pub fn context_around(store: &Store, a: AroundArgs, tz: &TimeZone) -> ToolResult
             let back = list(
                 back.into_iter()
                     .filter(|m| !is_private(m))
-                    .map(|m| (m, String::new())),
+                    .map(|m| (crate::redact::with_snippet(store, m), String::new())),
                 "None.",
             );
             if me.kind == DocumentKind::Topic {
@@ -618,6 +620,109 @@ mod tests {
                 block_ids: None
             },
             &tz()
+        )
+        .is_err());
+    }
+
+    /// Verlinkt eine sichtbare Notiz auf eine private, darf deren **Titel** nicht über den Auszug
+    /// (snippet), die Suche, die Aufgaben oder den Kontext zu einem Agenten gelangen. `read_note`
+    /// war schon sicher; der gespeicherte Auszug und der Suchindex waren es nicht.
+    #[test]
+    fn private_link_title_never_reaches_agents() {
+        let mut s = Store::open_in_memory().unwrap();
+        let secret = doc(&mut s, T0, "Scheidung Anwalt", "geheim ", &["privat"]);
+        let link = json!({ "type": "docLink", "props": { "documentId": secret } });
+        let m = s
+            .create_document(T0 + H, "Europe/Berlin", Some(T0 + H))
+            .unwrap();
+        s.set_title(&m.id, "Woche", T0 + H).unwrap();
+        s.save_document(
+            &m.id,
+            &[
+                para(
+                    "b1",
+                    json!([{ "type": "text", "text": "siehe ", "styles": {} }, link]),
+                ),
+                Block {
+                    id: "t1".into(),
+                    kind: "checkListItem".into(),
+                    props: json!({ "checked": false }),
+                    content: Some(json!([
+                        { "type": "text", "text": "anrufen ", "styles": {} }, link
+                    ])),
+                    children: vec![],
+                },
+            ],
+            T0 + H,
+        )
+        .unwrap();
+        let visible = m.id;
+        let tz = tz();
+
+        let list = list_notes(
+            &s,
+            ListArgs {
+                from: None,
+                to: None,
+                tag: None,
+                limit: None,
+            },
+            &tz,
+        )
+        .unwrap();
+        assert!(list.contains(&visible), "{list}");
+        assert!(!list.contains("Scheidung"), "list leaks: {list}");
+
+        for query in ["scheidung", "anwalt"] {
+            let out = search(
+                &s,
+                SearchArgs {
+                    query: query.into(),
+                    limit: None,
+                },
+            )
+            .unwrap();
+            assert!(!out.contains("Scheidung"), "search `{query}` leaks: {out}");
+        }
+
+        let tasks =
+            crate::tasks::list_tasks(&s, serde_json::from_value(json!({})).unwrap(), &tz, T0 + H)
+                .unwrap();
+        assert!(tasks.contains("anrufen"), "{tasks}");
+        assert!(!tasks.contains("Scheidung"), "tasks leak: {tasks}");
+
+        let context = context_around(
+            &s,
+            AroundArgs {
+                id: Some(visible.clone()),
+                time: None,
+                window_hours: Some(3.0),
+            },
+            &tz,
+        )
+        .unwrap();
+        assert!(!context.contains("Scheidung"), "context leaks: {context}");
+
+        // read_note zeigt den Platzhalter statt des Titels, die private Notiz selbst bleibt zu.
+        let read = read_note(
+            &s,
+            ReadArgs {
+                id: visible,
+                at: None,
+                block_ids: None,
+            },
+            &tz,
+        )
+        .unwrap();
+        assert!(!read.contains("Scheidung"), "read leaks: {read}");
+        assert!(read_note(
+            &s,
+            ReadArgs {
+                id: secret,
+                at: None,
+                block_ids: None
+            },
+            &tz
         )
         .is_err());
     }

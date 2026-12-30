@@ -252,7 +252,11 @@ pub fn read_person(store: &Store, a: PersonArgs, details: bool, tz: &TimeZone) -
     if notes.is_empty() {
         out.push_str("None.\n");
     } else {
-        let lines: Vec<String> = notes.iter().take(MAX_NOTES).map(|m| line(m, "")).collect();
+        let lines: Vec<String> = notes
+            .iter()
+            .take(MAX_NOTES)
+            .map(|m| line(&crate::redact::with_snippet(store, m.clone()), ""))
+            .collect();
         out.push_str(&lines.join("\n"));
         out.push('\n');
         if notes.len() > MAX_NOTES {

@@ -150,7 +150,7 @@ pub fn update_task(
         .map_err(err)?;
     let task = store.get_task(&a.document_id, &a.task_id).map_err(err)?;
     Ok((
-        format!("Updated:\n{}", task_line(&task, now)),
+        format!("Updated:\n{}", task_line(store, &task, now)),
         a.document_id,
     ))
 }
