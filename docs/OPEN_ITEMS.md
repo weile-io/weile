@@ -855,8 +855,8 @@ order; details in the sections named.
 
 ## 2q. Saved links: not verified
 
-- Operated only in Chromium under Linux (Playwright, in-memory API). In the app on macOS and Windows not tried: pasting an address, and
-  whether a click on a card, and on an ordinary link in a note, opens the browser.
+- Tried in the app under Linux (WebKitGTK): pasting in the tab and in a note, fetching two real pages, and opening from the tab and from a
+  link in text. In the app on macOS and Windows not tried: pasting an address, and whether a click opens the browser.
 - Fetching was tried against 15 real sites from a server: 7 gave a usable title. Some refuse programs (403, 429) or send a page
   that only names the service. From a private connection the result may differ.
 - Behind a proxy, names that lead into the own network are not recognised (the proxy resolves them).
